@@ -16,388 +16,695 @@
 // under the License.
 
 use std::{
-    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result, bail, ensure};
-use toml::Value;
+use anyhow::{Context, Result, ensure};
 
 use crate::{
-    ClusterProcessRole, LaunchProfile,
+    ClusterProcessRole, CrossProcessConfigOverlay, CrossProcessRuntime, FE_STATE_STORE_FILE_NAME,
+    LaunchProfile, PreparedRpcTrustFixture, RoleFile, RoleOverride, RoleTarget, RpcEndpoint,
+    RpcTrustFixtureMode, SYSTEM_RPC_TRUST_SECRET_ENV,
     preconfigured_catalog::{java_properties, launcher_property_value},
     role_catalog_directory, stage_role_catalogs,
 };
 
-pub(crate) fn write_role_directory(
-    runtime_dir: &Path,
-    role: ClusterProcessRole,
-    index: usize,
-    rendered: &str,
-    catalog_source: Option<&Path>,
-    profile: LaunchProfile,
-) -> Result<(PathBuf, Option<PathBuf>)> {
-    let rendered: toml::Table = toml::from_str(rendered)?;
-    let directory = role_catalog_directory(runtime_dir, role, index);
-    fs::create_dir_all(directory.parent().context("role directory parent")?)?;
-    fs::create_dir(&directory).context("create exclusive role directory")?;
-    if let Some(source) = catalog_source {
-        stage_role_catalogs(&directory, source)?;
+impl RoleTarget {
+    fn matches(self, role: ClusterProcessRole, index: usize) -> bool {
+        match self {
+            Self::Fe => role == ClusterProcessRole::Fe,
+            Self::AllBe => role == ClusterProcessRole::Be,
+            Self::Be(target) => role == ClusterProcessRole::Be && target == index,
+        }
     }
-    let mut config = BTreeMap::new();
-    let mut sidecar = BTreeMap::new();
-    let trust = table(&rendered, "native_trust")?;
-    let transport = table(trust, "transport")?;
-    let server = table(&rendered, "server")?;
-    let cluster = table(&rendered, "cluster")?;
-    let log = log_path(runtime_dir, role, &rendered, profile)?;
-    let state = logical_state_config(role, &rendered)?;
-    let fe = role == ClusterProcessRole::Fe;
+}
 
-    config.insert("coordinator".to_owned(), fe.to_string());
-    config.insert(
-        "http-server.http.port".to_owned(),
-        scalar(server, "http_port")?,
-    );
-    if fe {
-        config.insert(
-            "node-scheduler.include-coordinator".to_owned(),
-            "false".to_owned(),
+impl RoleFile {
+    fn path(&self) -> Result<PathBuf> {
+        Ok(match self {
+            Self::Node => "node.properties".into(),
+            Self::Config => "config.properties".into(),
+            Self::Log => "log.properties".into(),
+            Self::Sidecar => "novarocks.properties".into(),
+            Self::Secrets => "secrets.toml".into(),
+            Self::Catalog(name) => {
+                ensure!(
+                    !name.is_empty()
+                        && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')),
+                    "catalog property override requires a catalog name"
+                );
+                PathBuf::from("catalog").join(format!("{name}.properties"))
+            }
+        })
+    }
+}
+
+pub(crate) fn validate_overlay(
+    overlay: &CrossProcessConfigOverlay,
+    cluster_size: usize,
+) -> Result<()> {
+    for target in overlay
+        .role_overrides
+        .iter()
+        .map(|item| item.target)
+        .chain(overlay.catalogs.iter().map(|(target, _)| *target))
+    {
+        if let RoleTarget::Be(index) = target {
+            ensure!(
+                index < cluster_size,
+                "backend config index {index} is outside cluster size {cluster_size}"
+            );
+        }
+    }
+    for item in &overlay.role_overrides {
+        let reserved = match item.file {
+            RoleFile::Node => matches!(
+                item.key.as_str(),
+                "node.id"
+                    | "node.data-dir"
+                    | "node.internal-address"
+                    | "node.bind-ip"
+                    | "node.environment"
+            ),
+            RoleFile::Config => matches!(
+                item.key.as_str(),
+                "http-server.http.port" | "discovery.uri" | "internal-communication.shared-secret"
+            ),
+            RoleFile::Sidecar => {
+                item.key == "novarocks.local-client.port"
+                    || item.key.starts_with("novarocks.internal-communication.")
+                    || item.key.starts_with("novarocks.state-store.")
+            }
+            _ => false,
+        };
+        ensure!(
+            !reserved,
+            "role config override cannot modify harness-owned property {}",
+            item.key
         );
     }
-    config.insert(
-        "internal-communication.shared-secret".to_owned(),
-        scalar(trust, "shared_secret")?,
-    );
-    if let Some(catalog) = rendered.get("catalog") {
-        render_catalog(
-            &mut config,
-            &mut sidecar,
-            catalog.as_table().context("expected catalog table")?,
+    Ok(())
+}
+
+pub(crate) struct RoleDirectoryInput<'a> {
+    pub template: &'a Path,
+    pub runtime: &'a CrossProcessRuntime,
+    pub runtime_dir: &'a Path,
+    pub overlay: &'a CrossProcessConfigOverlay,
+    pub rpc_trust: &'a PreparedRpcTrustFixture,
+    pub profile: LaunchProfile,
+}
+
+impl RoleDirectoryInput<'_> {
+    pub fn write(
+        &self,
+        role: ClusterProcessRole,
+        index: usize,
+        advertised: Option<(u16, u16)>,
+    ) -> Result<(PathBuf, Option<PathBuf>)> {
+        let frontend = role == ClusterProcessRole::Fe;
+        let role_base = self.template.join(if frontend { "fe" } else { "be" });
+        let root = role_catalog_directory(self.runtime_dir, role, index);
+        fs::create_dir_all(
+            root.parent()
+                .context("role template output has no parent")?,
         )?;
-    }
-    if let Some(path) = log.as_ref() {
-        config.insert("log.path".to_owned(), path_text(path)?.to_owned());
-    }
+        copy_template(&role_base, &root)?;
 
-    sidecar.insert(
-        "novarocks.native.port".to_owned(),
-        scalar(server, "grpc_port")?,
-    );
-    if let Some(control) = server.get("control_grpc_port") {
-        sidecar.insert(
-            "novarocks.native.control-port".to_owned(),
-            scalar_value(control)?,
-        );
-    }
-    let mode = scalar(transport, "mode")?;
-    sidecar.insert(
-        "novarocks.native.transport".to_owned(),
-        if mode == "disabled" {
-            "h2c".to_owned()
+        let node = if frontend {
+            "fe".to_owned()
         } else {
-            mode
-        },
-    );
-    for name in [
-        "certificate_chain_path",
-        "private_key_path",
-        "trust_roots_path",
-    ] {
-        if let Some(value) = transport.get(name) {
-            sidecar.insert(
-                format!("novarocks.native.tls.{}", name.replace('_', "-")),
-                scalar_value(value)?,
-            );
-        }
-    }
-    for name in [
-        "frontend_endpoint",
-        "advertise_port",
-        "advertise_control_port",
-    ] {
-        if let Some(value) = cluster.get(name) {
-            sidecar.insert(
-                format!("novarocks.native.{}", name.replace('_', "-")),
-                scalar_value(value)?,
-            );
-        }
-    }
-    for key in [
-        "heartbeat_interval_ms",
-        "heartbeat_timeout_retries",
-        "backend_announce_lease_ttl_ms",
-        "backend_announce_interval_ms",
-        "backend_announce_initial_backoff_ms",
-        "backend_announce_max_backoff_ms",
-    ] {
-        if let Some(value) = cluster.get(key) {
-            sidecar.insert(
-                format!("novarocks.cluster.{}", key.replace('_', "-")),
-                scalar_value(value)?,
-            );
-        }
-    }
-    for key in ["frontend_drain_timeout_ms", "frontend_cleanup_timeout_ms"] {
-        if let Some(value) = server.get(key) {
-            sidecar.insert(
-                format!("novarocks.server.{}", key.replace('_', "-")),
-                scalar_value(value)?,
-            );
-        }
-    }
-    if fe {
-        let client = table(&rendered, "standalone_server")?;
-        sidecar.insert(
-            "novarocks.local-client.port".to_owned(),
-            scalar(client, "trino_port")?,
-        );
-        for (name, key) in [
-            ("user", "novarocks.local-client.user"),
+            format!("be-{index}")
+        };
+        let host = self.rpc_trust.fixture.advertise_host();
+        let data = self.runtime_dir.join("data").join(&node);
+        for (key, value) in [
+            ("node.id", node),
+            ("node.data-dir", path_value(&data)?),
             (
-                "trino_default_time_zone",
-                "novarocks.local-client.default-time-zone",
+                "node.environment",
+                self.rpc_trust.fixture.deployment_id.clone(),
+            ),
+            ("node.internal-address", host.to_owned()),
+            ("node.bind-ip", "127.0.0.1".to_owned()),
+        ] {
+            set(&root, &RoleFile::Node, key, Some(&value))?;
+        }
+        set(
+            &root,
+            &RoleFile::Config,
+            "internal-communication.shared-secret",
+            Some(&format!("${{ENV:{SYSTEM_RPC_TRUST_SECRET_ENV}}}")),
+        )?;
+        set(&root, &RoleFile::Config, "discovery.uri", None)?;
+
+        let (http, grpc) = if frontend {
+            ensure!(
+                advertised.is_none(),
+                "only a backend can advertise proxy ports"
+            );
+            sidecar(
+                &root,
+                "novarocks.local-client.port",
+                self.runtime.fe_trino_port,
+            )?;
+            sidecar(
+                &root,
+                "novarocks.state-store.path",
+                path_value(&self.runtime_dir.join(FE_STATE_STORE_FILE_NAME))?,
+            )?;
+            (self.runtime.fe_http_port, self.runtime.fe_grpc_port)
+        } else {
+            let be = &self.runtime.be[index];
+            sidecar(
+                &root,
+                "novarocks.internal-communication.control-port",
+                be.control_grpc,
+            )?;
+            let endpoint = RpcEndpoint::from_host_port(host, self.runtime.fe_grpc_port)
+                .map_err(anyhow::Error::msg)
+                .context("resolve frontend endpoint for the RPC trust fixture")?;
+            sidecar(
+                &root,
+                "novarocks.internal-communication.frontend-endpoint",
+                endpoint,
+            )?;
+            if let Some((data, control)) = advertised {
+                ensure!(
+                    data != 0 && control != 0,
+                    "backend proxy ports must be nonzero"
+                );
+                sidecar(
+                    &root,
+                    "novarocks.internal-communication.advertise-port",
+                    data,
+                )?;
+                sidecar(
+                    &root,
+                    "novarocks.internal-communication.advertise-control-port",
+                    control,
+                )?;
+            }
+            (be.http, be.grpc)
+        };
+        set(
+            &root,
+            &RoleFile::Config,
+            "http-server.http.port",
+            Some(&http.to_string()),
+        )?;
+        sidecar(&root, "novarocks.internal-communication.port", grpc)?;
+
+        let mode = self.rpc_trust.fixture.mode();
+        let transport = match mode {
+            RpcTrustFixtureMode::Plaintext => "h2c",
+            _ => mode.config_mode(),
+        };
+        sidecar(
+            &root,
+            "novarocks.internal-communication.transport",
+            transport,
+        )?;
+        for (key, path) in [
+            (
+                "novarocks.internal-communication.tls.certificate-chain-path",
+                &self.rpc_trust.pem_paths.certificate_chain,
+            ),
+            (
+                "novarocks.internal-communication.tls.private-key-path",
+                &self.rpc_trust.pem_paths.private_key,
+            ),
+            (
+                "novarocks.internal-communication.tls.trust-roots-path",
+                &self.rpc_trust.pem_paths.trust_roots,
             ),
         ] {
-            if let Some(value) = client.get(name) {
-                sidecar.insert(key.to_owned(), scalar_value(value)?);
-            }
+            let path = (mode == RpcTrustFixtureMode::Pem)
+                .then(|| path_value(path))
+                .transpose()?;
+            set(&root, &RoleFile::Sidecar, key, path.as_deref())?;
         }
-        for (name, key) in [
-            ("trino_client_timeout_ms", "query.client.timeout"),
-            ("trino_query_max_length", "query.max-length"),
-            ("trino_query_max_run_time_ms", "query.max-run-time"),
-            ("trino_max_recursion_depth", "max-recursion-depth"),
-            ("trino_enable_dynamic_filtering", "enable-dynamic-filtering"),
-        ] {
-            if let Some(value) = client.get(name) {
-                let spelling = scalar_value(value)?;
-                let value = if name.ends_with("_ms") {
-                    format!("{spelling}ms")
-                } else {
-                    spelling
-                };
-                config.insert(key.to_owned(), value);
-            }
-        }
-    }
-    if let Some(state) = state {
-        insert_properties(&mut sidecar, "novarocks.state-store", &state)?;
-    }
-    if let Some(application) = rendered.get("application") {
-        insert_properties(
-            &mut sidecar,
-            "novarocks.application",
-            application
-                .as_table()
-                .context("expected application table")?,
-        )?;
-    }
-    if let Some(runtime) = rendered.get("runtime") {
-        let mut runtime = runtime
-            .as_table()
-            .context("expected runtime table")?
-            .clone();
-        if let Some(memory) = runtime.get_mut("memory").and_then(Value::as_table_mut) {
-            if let Some(headroom) = memory.remove("headroom_bytes") {
-                config.insert(
-                    "memory.heap-headroom-per-node".to_owned(),
-                    format!("{}B", scalar_value(&headroom)?),
-                );
-            }
-            if let Some(node_limit) = memory.remove("trino_query_max_memory_per_node") {
-                config.insert(
-                    "query.max-memory-per-node".to_owned(),
-                    scalar_value(&node_limit)?,
-                );
-            }
-        }
-        insert_properties(&mut sidecar, "novarocks.runtime", &runtime)?;
-    }
 
-    let instance = if fe {
-        "fe".to_owned()
+        apply_overlay(&root, self.overlay, role, index)?;
+        let log = read_setting(&root, &RoleFile::Config, "log.path")?
+            .map(|path| self.runtime_dir.join(path))
+            .or_else(|| {
+                (frontend && self.profile == LaunchProfile::FaultScenario)
+                    .then(|| self.runtime_dir.join("fe-server-log/novarocks.INFO"))
+            });
+        if let Some(log) = &log {
+            set(
+                &root,
+                &RoleFile::Config,
+                "log.path",
+                Some(&path_value(log)?),
+            )?;
+        }
+        Ok((root, log))
+    }
+}
+
+fn copy_template(source: &Path, destination: &Path) -> Result<()> {
+    fs::create_dir(destination)
+        .with_context(|| format!("create role directory {}", destination.display()))?;
+    let entries =
+        fs::read_dir(source).with_context(|| format!("read role template {}", source.display()))?;
+    for entry in entries {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let path = destination.join(entry.file_name());
+        if kind.is_dir() {
+            copy_template(&entry.path(), &path)?;
+        } else {
+            ensure!(
+                kind.is_file(),
+                "role template entry must be a regular file: {}",
+                entry.path().display()
+            );
+            fs::write(path, fs::read(entry.path())?)?;
+        }
+    }
+    Ok(())
+}
+
+fn apply_overlay(
+    root: &Path,
+    overlay: &CrossProcessConfigOverlay,
+    role: ClusterProcessRole,
+    index: usize,
+) -> Result<()> {
+    // A backend-specific overlay follows the common backend overlay.
+    for target in [
+        if role == ClusterProcessRole::Fe {
+            RoleTarget::Fe
+        } else {
+            RoleTarget::AllBe
+        },
+        RoleTarget::Be(index),
+    ] {
+        if !target.matches(role, index) {
+            continue;
+        }
+        for (_, catalog) in overlay
+            .catalogs
+            .iter()
+            .filter(|(candidate, _)| *candidate == target)
+        {
+            stage_role_catalogs(root, catalog)?;
+        }
+        for RoleOverride {
+            file, key, value, ..
+        } in overlay
+            .role_overrides
+            .iter()
+            .filter(|item| item.target == target)
+        {
+            set(root, file, key, value.as_deref())?;
+        }
+    }
+    Ok(())
+}
+
+fn path_value(path: &Path) -> Result<String> {
+    path.to_str()
+        .map(ToOwned::to_owned)
+        .context("role runtime path must be UTF-8")
+}
+
+fn sidecar(root: &Path, key: &str, value: impl ToString) -> Result<()> {
+    set(root, &RoleFile::Sidecar, key, Some(&value.to_string()))
+}
+
+fn set(root: &Path, file: &RoleFile, key: &str, value: Option<&str>) -> Result<()> {
+    let path = root.join(file.path()?);
+    let previous = read_optional(&path)?;
+    let updated = if matches!(file, RoleFile::Secrets) {
+        edit_secret_provider(&previous, key, value)?
     } else {
-        format!("be-{index}")
+        let assignment = value.map(|value| {
+            if matches!(file, RoleFile::Node) {
+                format!("{key}={}\n", launcher_property_value(value))
+            } else {
+                java_properties(&[(key.to_owned(), value.to_owned())].into())
+            }
+        });
+        replace_property(&previous, key, assignment.as_deref())
     };
-    let data_dir = runtime_dir.join("data").join(&instance);
-    fs::create_dir_all(&data_dir)?;
-    let name = scalar(trust, "deployment_id")?;
-    let bind = scalar(server, "host")?;
-    let advertised = scalar(cluster, "advertise_host")?;
-    let node = format!(
-        "node.id={instance}\nnode.environment={name}\nnode.bind-ip={bind}\nnode.internal-address={advertised}\nnode.data-dir={}\n",
-        launcher_property_value(path_text(&data_dir)?),
-    );
-    fs::write(
-        directory.join("config.properties"),
-        java_properties(&config),
-    )?;
-    fs::write(directory.join("node.properties"), node)?;
-    fs::write(
-        directory.join("novarocks.properties"),
-        java_properties(&sidecar),
-    )?;
-
-    let levels = log_levels(&rendered)?;
-    if !levels.is_empty() {
-        fs::write(directory.join("log.properties"), java_properties(&levels))?;
+    if updated != previous {
+        fs::create_dir_all(path.parent().context("role file has no parent")?)?;
+        fs::write(path, updated)?;
     }
-
-    Ok((directory, log))
+    Ok(())
 }
 
-fn logical_state_config(
-    role: ClusterProcessRole,
-    root: &toml::Table,
-) -> Result<Option<toml::Table>> {
-    if role == ClusterProcessRole::Be {
-        return Ok(None);
+fn read_optional(file: &Path) -> Result<Vec<u8>> {
+    match fs::read(file) {
+        Ok(bytes) => Ok(bytes),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => {
+            Err(error).with_context(|| format!("read role template file {}", file.display()))
+        }
     }
-    let mut state = table(root, "state_store")?.clone();
+}
+
+pub(crate) fn read_setting(root: &Path, file: &RoleFile, key: &str) -> Result<Option<String>> {
+    let source = read_optional(&root.join(file.path()?))?;
+    Ok(source
+        .split(|&byte| byte == b'\n')
+        .filter_map(property_fields)
+        .rfind(|(candidate, _)| decode_property(candidate) == key)
+        .map(|(_, value)| decode_property(value.trim_ascii_end())))
+}
+
+fn property_fields(line: &[u8]) -> Option<(&[u8], &[u8])> {
+    let line = line.trim_ascii_start();
+    if line.is_empty() || matches!(line[0], b'#' | b'!') {
+        return None;
+    }
+    let mut escaped = false;
+    let end = line
+        .iter()
+        .position(|&byte| {
+            let separator = !escaped && (byte.is_ascii_whitespace() || matches!(byte, b'=' | b':'));
+            escaped = !escaped && byte == b'\\';
+            separator
+        })
+        .unwrap_or(line.len());
+    let value = line[end..].trim_ascii_start();
+    let value = value
+        .strip_prefix(b"=")
+        .or_else(|| value.strip_prefix(b":"))
+        .unwrap_or(value);
+    Some((&line[..end], value.trim_ascii_start()))
+}
+
+fn decode_property(mut source: &[u8]) -> String {
+    let mut decoded = Vec::with_capacity(source.len());
+    while let Some((&byte, rest)) = source.split_first() {
+        source = rest;
+        if byte != b'\\' {
+            decoded.push(byte);
+            continue;
+        }
+        let Some((&escaped, rest)) = source.split_first() else {
+            decoded.push(byte);
+            break;
+        };
+        source = rest;
+        if escaped == b'u'
+            && let Some(hex) = source.get(..4)
+            && let Ok(hex) = std::str::from_utf8(hex)
+            && let Ok(unit) = u16::from_str_radix(hex, 16)
+            && let Some(character) = char::from_u32(u32::from(unit))
+        {
+            let mut bytes = [0; 4];
+            decoded.extend_from_slice(character.encode_utf8(&mut bytes).as_bytes());
+            source = &source[4..];
+            continue;
+        }
+        decoded.push(match escaped {
+            b't' => b'\t',
+            b'n' => b'\n',
+            b'r' => b'\r',
+            b'f' => b'\x0c',
+            other => other,
+        });
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
+}
+
+fn replace_property(source: &[u8], key: &str, assignment: Option<&str>) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(source.len() + assignment.map_or(0, str::len));
+    let mut continuation = false;
+    let mut remove = false;
+    for line in source.split_inclusive(|&byte| byte == b'\n') {
+        if !continuation {
+            remove = property_fields(line)
+                .is_some_and(|(candidate, _)| decode_property(candidate) == key);
+        }
+        if !remove {
+            bytes.extend_from_slice(line);
+        }
+        continuation = line
+            .trim_ascii_end()
+            .iter()
+            .rev()
+            .take_while(|&&byte| byte == b'\\')
+            .count()
+            % 2
+            == 1;
+    }
+    if let Some(assignment) = assignment {
+        if !bytes.is_empty() && !bytes.ends_with(b"\n") {
+            bytes.push(b'\n');
+        }
+        bytes.extend_from_slice(assignment.as_bytes());
+    }
+    bytes
+}
+
+fn edit_secret_provider(source: &[u8], key: &str, value: Option<&str>) -> Result<Vec<u8>> {
+    let (table, key) = key
+        .split_once('.')
+        .context("secrets override requires a provider and key")?;
     ensure!(
-        state.remove("provider").as_ref().and_then(Value::as_str) == Some("sqlite"),
-        "the FE harness requires its own local SQLite StateStore"
+        !table.is_empty() && !key.is_empty(),
+        "secrets override requires a provider and key"
     );
-    Ok(Some(state))
-}
-
-fn render_catalog(
-    config: &mut BTreeMap<String, String>,
-    sidecar: &mut BTreeMap<String, String>,
-    catalog: &toml::Table,
-) -> Result<()> {
-    for (key, value) in catalog {
-        match key.as_str() {
-            "management" => {
-                config.insert("catalog.management".to_owned(), scalar_value(value)?);
-            }
-            "store" => {
-                config.insert("catalog.store".to_owned(), scalar_value(value)?);
-            }
-            "config_dir" => {
-                let directory = scalar_value(value)?;
-                ensure!(
-                    directory == "catalog",
-                    "role catalogs must be bound to their frozen role directory"
-                );
-                config.insert("catalog.config-dir".to_owned(), "etc/catalog".to_owned());
-            }
-            "skip_catalogs" => {
-                let names = value.as_array().context("expected catalog skip list")?;
-                let names = names
-                    .iter()
-                    .map(|value| value.as_str().context("catalog skip entry is not a string"))
-                    .collect::<Result<Vec<_>>>()?;
-                sidecar.insert(
-                    "novarocks.catalog.skip-catalogs".to_owned(),
-                    serde_json::to_string(&names)?,
-                );
-            }
-            "disabled_catalogs" => {
-                let names = value.as_array().context("expected disabled catalog list")?;
-                let names = names
-                    .iter()
-                    .map(|value| {
-                        value
-                            .as_str()
-                            .context("disabled catalog entry is not a string")
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                config.insert("catalog.disabled-catalogs".to_owned(), names.join(","));
-            }
-            _ => bail!("unknown harness catalog setting {key}"),
-        }
-    }
-    Ok(())
-}
-
-fn log_path(
-    runtime: &Path,
-    role: ClusterProcessRole,
-    root: &toml::Table,
-    profile: LaunchProfile,
-) -> Result<Option<PathBuf>> {
-    if let Some(value) = root
-        .get("log")
-        .and_then(Value::as_table)
-        .and_then(|log| log.get("path"))
-    {
-        let configured = PathBuf::from(
-            value
-                .as_str()
-                .context("harness log.path must be a string")?,
+    for name in [table, key] {
+        ensure!(
+            name.bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.')),
+            "invalid secrets provider override key"
         );
-        return Ok(Some(if configured.is_absolute() {
-            configured
-        } else {
-            runtime.join(configured)
-        }));
     }
-    if let Some(directory) = root.get("sys_log_dir").and_then(Value::as_str) {
-        return Ok(Some(runtime.join(directory).join("novarocks.INFO")));
-    }
-    Ok(
-        (role == ClusterProcessRole::Fe && profile == LaunchProfile::FaultScenario)
-            .then(|| runtime.join("fe-server-log/novarocks.INFO")),
-    )
-}
-
-fn log_levels(root: &toml::Table) -> Result<BTreeMap<String, String>> {
-    let Some(filter) = root.get("log_filter").or_else(|| root.get("log_level")) else {
-        return Ok(BTreeMap::new());
-    };
-    let mut levels = BTreeMap::new();
-    let filter = filter
-        .as_str()
-        .context("harness log filter must be a string")?;
-    for directive in filter.split(',') {
-        let (target, level) = directive.split_once('=').unwrap_or(("", directive));
-        levels.insert(target.to_owned(), level.to_ascii_uppercase());
-    }
-    Ok(levels)
-}
-
-fn insert_properties(
-    output: &mut BTreeMap<String, String>,
-    prefix: &str,
-    table: &toml::Table,
-) -> Result<()> {
-    for (key, value) in table {
-        let name = format!("{prefix}.{}", key.replace('_', "-"));
-        if let Some(table) = value.as_table() {
-            insert_properties(output, &name, table)?;
-        } else {
-            output.insert(name, scalar_value(value)?);
+    let document = std::str::from_utf8(source).context("secrets configuration must be UTF-8")?;
+    let header = format!("[{table}]");
+    let mut lines = document.split_inclusive('\n').peekable();
+    let mut result = String::new();
+    let mut found = false;
+    while let Some(line) = lines.next() {
+        result.push_str(line);
+        if line.trim() == header {
+            found = true;
+            let mut section = String::new();
+            while let Some(line) = lines.next_if(|line| !line.trim_start().starts_with('[')) {
+                section.push_str(line);
+            }
+            let value = value
+                .map(|value| -> Result<String> {
+                    Ok(format!("{key} = {}\n", serde_json::to_string(value)?))
+                })
+                .transpose()?;
+            if !result.ends_with('\n') {
+                result.push('\n');
+            }
+            result.push_str(std::str::from_utf8(&replace_property(
+                section.as_bytes(),
+                key,
+                value.as_deref(),
+            ))?);
         }
     }
-    Ok(())
-}
-
-fn scalar_value(value: &Value) -> Result<String> {
-    match value {
-        Value::String(value) => Ok(value.to_owned()),
-        Value::Integer(value) => Ok(value.to_string()),
-        Value::Float(value) => Ok(value.to_string()),
-        Value::Boolean(value) => Ok(value.to_string()),
-        _ => bail!("expected one scalar harness setting"),
+    if !found && let Some(value) = value {
+        if !result.is_empty() && !result.ends_with('\n') {
+            result.push('\n');
+        }
+        result.push_str(&format!(
+            "{header}\n{key} = {}\n",
+            serde_json::to_string(value)?
+        ));
     }
+    Ok(result.into_bytes())
 }
 
-fn path_text(path: &Path) -> Result<&str> {
-    path.to_str().context("harness path must be UTF-8")
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{BePorts, RpcTrustFixture};
 
-fn scalar(root: &toml::Table, name: &str) -> Result<String> {
-    scalar_value(
-        root.get(name)
-            .with_context(|| format!("missing harness setting {name}"))?,
-    )
-}
+    fn test_template() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/ci/fixtures/system-scenarios-base")
+    }
 
-fn table<'a>(root: &'a toml::Table, name: &str) -> Result<&'a toml::Table> {
-    root.get(name)
-        .and_then(Value::as_table)
-        .with_context(|| format!("missing harness table {name}"))
+    #[test]
+    fn role_templates_keep_unrelated_files_and_isolate_indexed_overrides() {
+        let work = tempfile::tempdir().unwrap();
+        let template = work.path().join("template");
+        copy_template(&test_template(), &template).unwrap();
+        fs::write(template.join("be/auxiliary"), b"unchanged role input\n").unwrap();
+        let mut overlay = CrossProcessConfigOverlay::default();
+        let threads = "novarocks.runtime.data-runtime-worker-threads";
+        overlay.set(RoleTarget::Be(1), RoleFile::Sidecar, threads, "4");
+        overlay.set(RoleTarget::AllBe, RoleFile::Sidecar, threads, "3");
+        overlay.set(RoleTarget::AllBe, RoleFile::Log, "io.trino", "INFO");
+        overlay.delete(RoleTarget::Be(1), RoleFile::Log, "io.trino");
+        let fixture = work.path().join("catalog-fixture");
+        fs::create_dir_all(fixture.join("catalog")).unwrap();
+        fs::write(
+            fixture.join("catalog/lake.properties"),
+            b"connector.name=iceberg\n",
+        )
+        .unwrap();
+        overlay.install_catalogs(RoleTarget::Be(1), &fixture);
+        overlay.set(
+            RoleTarget::Be(1),
+            RoleFile::Catalog("lake".into()),
+            "iceberg.catalog.type",
+            "rest",
+        );
+        validate_overlay(&overlay, 2).unwrap();
+        let runtime = CrossProcessRuntime {
+            fe_trino_port: 11,
+            fe_http_port: 12,
+            fe_grpc_port: 13,
+            be: vec![
+                BePorts {
+                    http: 14,
+                    grpc: 15,
+                    control_grpc: 16,
+                },
+                BePorts {
+                    http: 17,
+                    grpc: 18,
+                    control_grpc: 19,
+                },
+            ],
+        };
+        let fixture = RpcTrustFixture::default()
+            .with_deployment_id("harness_test")
+            .unwrap();
+        let trust = PreparedRpcTrustFixture::prepare(fixture, work.path()).unwrap();
+        let input = RoleDirectoryInput {
+            template: &template,
+            runtime: &runtime,
+            runtime_dir: work.path(),
+            overlay: &overlay,
+            rpc_trust: &trust,
+            profile: LaunchProfile::FaultScenario,
+        };
+        let (fe, log) = input.write(ClusterProcessRole::Fe, 0, None).unwrap();
+        let (be0, _) = input.write(ClusterProcessRole::Be, 0, None).unwrap();
+        let (be1, _) = input
+            .write(ClusterProcessRole::Be, 1, Some((21, 22)))
+            .unwrap();
+        let config = |path, file, key| read_setting(path, &file, key).unwrap();
+        assert_eq!(
+            config(&fe, RoleFile::Sidecar, "novarocks.local-client.port").as_deref(),
+            Some("11")
+        );
+        assert_eq!(
+            config(
+                &be1,
+                RoleFile::Sidecar,
+                "novarocks.internal-communication.port"
+            )
+            .as_deref(),
+            Some("18")
+        );
+        assert_eq!(
+            config(
+                &be1,
+                RoleFile::Sidecar,
+                "novarocks.internal-communication.advertise-port"
+            )
+            .as_deref(),
+            Some("21")
+        );
+        assert_eq!(
+            config(&be1, RoleFile::Node, "node.environment").as_deref(),
+            Some("harness_test")
+        );
+        assert_eq!(
+            config(&be0, RoleFile::Sidecar, threads).as_deref(),
+            Some("3")
+        );
+        assert_eq!(
+            config(&be1, RoleFile::Sidecar, threads).as_deref(),
+            Some("4")
+        );
+        assert_eq!(
+            config(&be0, RoleFile::Log, "io.trino").as_deref(),
+            Some("INFO")
+        );
+        assert_eq!(config(&be1, RoleFile::Log, "io.trino"), None);
+        assert_eq!(
+            config(&be0, RoleFile::Config, "catalog.management").as_deref(),
+            Some("dynamic")
+        );
+        assert_eq!(
+            config(&be1, RoleFile::Config, "catalog.management").as_deref(),
+            Some("static")
+        );
+        assert_eq!(
+            config(
+                &be1,
+                RoleFile::Catalog("lake".into()),
+                "iceberg.catalog.type"
+            )
+            .as_deref(),
+            Some("rest")
+        );
+        assert_eq!(
+            fs::read(be1.join("auxiliary")).unwrap(),
+            b"unchanged role input\n"
+        );
+        assert!(!log.unwrap().exists());
+        assert!(!work.path().join("data").exists());
+    }
+
+    #[test]
+    fn validates_every_target_and_rejects_owned_keys_before_rendering() {
+        for (file, key) in [
+            (RoleFile::Node, "node.data-dir"),
+            (RoleFile::Config, "http-server.http.port"),
+            (
+                RoleFile::Sidecar,
+                "novarocks.internal-communication.control-port",
+            ),
+            (RoleFile::Sidecar, "novarocks.state-store.cluster-id"),
+        ] {
+            let mut overlay = CrossProcessConfigOverlay::default();
+            overlay.delete(RoleTarget::Be(0), file, key);
+            let err = validate_overlay(&overlay, 1).unwrap_err().to_string();
+            assert!(err.contains(key));
+        }
+        let mut overlay = CrossProcessConfigOverlay::default();
+        overlay.set(
+            RoleTarget::Be(2),
+            RoleFile::Config,
+            "query.max-run-time",
+            "2m",
+        );
+        assert!(validate_overlay(&overlay, 2).is_err());
+    }
+
+    #[test]
+    fn exact_key_edits_decode_escaped_log_targets() {
+        let source = b"novarocks\\:\\:query_work=INFO\nother=keep\n";
+        assert_eq!(
+            replace_property(source, "novarocks::query_work", None),
+            b"other=keep\n"
+        );
+        assert_eq!(
+            replace_property(
+                b"\\u006eode.id=before\n",
+                "node.id",
+                Some("node.id=after\n")
+            ),
+            b"node.id=after\n"
+        );
+    }
+
+    #[test]
+    fn editing_properties_skips_continuations_and_preserves_other_lines() {
+        let source =
+            b"# Comment\r\na=previous\\\n  continued\nother=keep\\\na=continued\na=duplicate\n";
+        let edited = replace_property(source, "a", Some("a=replacement\n"));
+        assert_eq!(
+            edited,
+            b"# Comment\r\nother=keep\\\na=continued\na=replacement\n"
+        );
+    }
 }

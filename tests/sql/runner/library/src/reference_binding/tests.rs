@@ -20,6 +20,7 @@ use novarocks_cluster_harness::reference_inputs::{ArtifactRef, TrinoImageRef};
 
 fn reference() -> ResolvedReference {
     ResolvedReference {
+        trino_helm_directories: None,
         trino_image: Some(TrinoImageRef {
             alias: "reference-alias".into(),
             image_id: "image-id".into(),

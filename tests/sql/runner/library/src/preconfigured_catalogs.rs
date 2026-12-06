@@ -25,13 +25,17 @@ use novarocks_cluster_harness::preconfigured_catalog::{
     PreparedRoleCatalogDirectory, RoleCatalogFixture, launcher_property_value,
     role_directory_digest,
 };
-use novarocks_cluster_harness::{CrossProcessChildEnvironment, CrossProcessConfigOverlay};
+use novarocks_cluster_harness::{
+    CrossProcessChildEnvironment, CrossProcessConfigOverlay, RoleTarget,
+};
 use novarocks_test_trino_client::StatementFailure;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
+const HMS_METASTORE_CATALOG_TYPE: &str = "hive_metastore";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 pub enum CatalogPurpose {
@@ -157,7 +161,11 @@ impl FixtureCatalogs {
                 CatalogPurpose::Hadoop | CatalogPurpose::HadoopAddFiles => {
                     ("hadoop", Some(format!("{scratch_root}/hadoop")), None)
                 }
-                CatalogPurpose::Hms => ("hive", Some(format!("{scratch_root}/hms")), None),
+                CatalogPurpose::Hms => (
+                    HMS_METASTORE_CATALOG_TYPE,
+                    Some(format!("{scratch_root}/hms")),
+                    None,
+                ),
                 CatalogPurpose::Ssb | CatalogPurpose::TpcH | CatalogPurpose::TpcDs => {
                     let suite = purpose.dataset_suite().expect("READY dataset purpose");
                     let dataset = datasets.get(suite).with_context(|| {
@@ -228,7 +236,7 @@ impl FixtureCatalogs {
                     "hadoop" => {
                         properties.insert("iceberg.catalog.warehouse".into(), warehouse.clone());
                     }
-                    "hive" => {
+                    HMS_METASTORE_CATALOG_TYPE => {
                         extension.insert("hms.warehouse".into(), warehouse.clone());
                     }
                     _ => unreachable!("closed fixture catalog binding"),
@@ -319,22 +327,12 @@ impl FixtureCatalogs {
         serde_json::json!({"frontend_catalog_sha256":self.frontend.sha256(),"backend_catalog_sha256":self.backend.sha256(),"bindings":self.bindings})
     }
 
-    pub fn launch_inputs(
-        &self,
-        backends: usize,
-    ) -> Result<(CrossProcessConfigOverlay, CrossProcessChildEnvironment)> {
-        Ok((
-            CrossProcessConfigOverlay {
-                fe: Some(self.frontend.overlay()?),
-                be: Some(self.backend.overlay()?),
-                fe_catalog_root: Some(self.frontend.root().to_owned()),
-                be_catalog_roots: (0..backends)
-                    .map(|index| (index, self.backend.root().to_owned()))
-                    .collect(),
-                ..Default::default()
-            },
-            self.environment.clone(),
-        ))
+    pub fn launch_inputs(&self) -> (CrossProcessConfigOverlay, CrossProcessChildEnvironment) {
+        let mut overlay = CrossProcessConfigOverlay::default();
+        self.frontend.apply_to_overlay(&mut overlay, RoleTarget::Fe);
+        self.backend
+            .apply_to_overlay(&mut overlay, RoleTarget::AllBe);
+        (overlay, self.environment.clone())
     }
 
     pub fn hadoop_warehouse(&self) -> Option<&str> {
@@ -702,3 +700,6 @@ mod external_binding_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod tests;

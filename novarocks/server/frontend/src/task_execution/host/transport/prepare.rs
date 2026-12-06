@@ -24,7 +24,7 @@ use super::{
 use crate::rpc::{
     apply_send_owner::{ApplySendPort, RegistrationFailure, SharedApplyPreparation},
     task_transport::{RpcCallSource, RpcPhysicalOffer},
-    transport::{Client, RpcChannelSource, RpcDialHandoff},
+    transport::{ChannelAcquisitionError, Client, RpcChannelSource, RpcDialHandoff},
     transport_capacity::{RpcTransportCapacity, TransportCapacityLane},
 };
 use crate::task_execution::host::custody::{
@@ -53,19 +53,29 @@ use std::{
     sync::Arc,
     task::{Context, Poll},
 };
+use tokio::sync::futures::OwnedNotified;
 
 #[allow(
     dead_code,
     reason = "Preparation returns the original governance, runtime or channel cause to the send owner."
 )]
 pub(crate) enum PreparationFailure {
+    /// The original workload authority refused to issue a local offer.
+    WorkloadAdmission(WorkError),
     Governance(WorkError),
     Runtime(RuntimeError),
     Role(RegistrationFailure),
-    Channel(crate::rpc::transport::ChannelAcquisitionError),
+    Channel(ChannelAcquisitionError),
     LocalCall(Box<dyn std::error::Error + Send + Sync>),
-    GenerationRetired,
     Layout(crate::rpc::transport_capacity::TransportCapacityError),
+}
+
+impl PreparationFailure {
+    fn retired_generation() -> Self {
+        Self::Channel(ChannelAcquisitionError::retryable_network(
+            "selected RPC channel generation retired before dispatch",
+        ))
+    }
 }
 
 /// No encoded bytes or child Work has started. A withdrawal destroys the
@@ -105,7 +115,51 @@ enum BackendWait {
 struct WarmAttempt {
     acquired: crate::rpc::data_runtime::CachedRpcChannel,
     sdk: Option<novarocks_native_adapter::rpc_lane::SelectedRpcCall>,
-    stream_wait: Option<Pin<Box<tokio::sync::futures::OwnedNotified>>>,
+    generation_wait: Option<Pin<Box<OwnedNotified>>>,
+    stream_wait: Option<Pin<Box<OwnedNotified>>>,
+}
+
+impl WarmAttempt {
+    fn observe_generation(
+        &mut self,
+        client: &Client,
+        cx: &mut Context<'_>,
+    ) -> Result<(), PreparationFailure> {
+        register_readiness(&mut self.generation_wait, cx, || {
+            client.original_ready_notified()
+        });
+        if self.acquired.is_retired() {
+            return Err(PreparationFailure::retired_generation());
+        }
+        Ok(())
+    }
+
+    fn observe_streams(&mut self, cx: &mut Context<'_>) {
+        register_readiness(&mut self.stream_wait, cx, || {
+            self.acquired.channel().stream_ready_notified()
+        });
+    }
+}
+
+/// Poll the original notifier before inspecting the corresponding resource.
+/// A notification that raced an earlier inspection is consumed before
+/// arming the next waiter. The first Pending has a registered waker.
+fn register_readiness(
+    waiter: &mut Option<Pin<Box<OwnedNotified>>>,
+    cx: &mut Context<'_>,
+    notified: impl Fn() -> OwnedNotified,
+) {
+    loop {
+        if waiter
+            .get_or_insert_with(|| Box::pin(notified()))
+            .as_mut()
+            .poll(cx)
+            .is_pending()
+        {
+            return;
+        }
+        drop(waiter.take());
+    }
 }
 pub(crate) struct PrepareSend {
     admission: RpcAsyncActionAdmission,
@@ -129,7 +183,6 @@ pub(crate) struct PrepareSend {
     warm: Option<WarmAttempt>,
     backend_wait: BackendWait,
     released: Arc<LedgerReleaseWake>,
-    generation_wait: Option<Pin<Box<tokio::sync::futures::OwnedNotified>>>,
 }
 impl PrepareSend {
     /// Only preparation-private allocations. Backend source pointees are
@@ -174,9 +227,9 @@ impl PrepareSend {
                 },
                 quote,
             )
-            .map_err(PreparationFailure::Governance)?
+            .map_err(PreparationFailure::WorkloadAdmission)?
             .begin_when_available()
-            .map_err(|failure| PreparationFailure::Governance(failure.error))?;
+            .map_err(|failure| PreparationFailure::WorkloadAdmission(failure.error))?;
         let items = inputs.len();
         assert!(
             items != 0,
@@ -204,7 +257,6 @@ impl PrepareSend {
             warm: None,
             backend_wait: BackendWait::None,
             released: LedgerReleaseWake::new(),
-            generation_wait: None,
         })
     }
 }
@@ -213,28 +265,8 @@ impl Future for PrepareSend {
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
         this.released.refresh(cx.waker());
-        if let Some(warm) = &this.warm {
-            loop {
-                if this.generation_wait.is_none() {
-                    let mut wait = Box::pin(this.client.original_ready_notified());
-                    wait.as_mut().enable();
-                    this.generation_wait = Some(wait);
-                }
-                if warm.acquired.is_retired() {
-                    return Poll::Ready(Err(PreparationFailure::GenerationRetired));
-                }
-                if this
-                    .generation_wait
-                    .as_mut()
-                    .unwrap()
-                    .as_mut()
-                    .poll(cx)
-                    .is_pending()
-                {
-                    break;
-                }
-                drop(this.generation_wait.take());
-            }
+        if let Some(warm) = &mut this.warm {
+            warm.observe_generation(&this.client, cx)?;
         }
         // Backend/WC refund wakes are not permission to retry the physical
         // author. First wait on the EXACT resource that blocked this source.
@@ -258,7 +290,7 @@ impl Future for PrepareSend {
             BackendWait::Sdk => {
                 let warm = this.warm.as_mut().expect("same selected SDK source");
                 if warm.acquired.is_retired() {
-                    return Poll::Ready(Err(PreparationFailure::GenerationRetired));
+                    return Poll::Ready(Err(PreparationFailure::retired_generation()));
                 }
                 match warm
                     .sdk
@@ -275,42 +307,25 @@ impl Future for PrepareSend {
             }
             BackendWait::Stream => {
                 let warm = this.warm.as_mut().expect("same SDK-qualified source");
-                loop {
-                    match warm.sdk.as_mut().unwrap().poll_sdk_ready(cx) {
-                        Poll::Pending => {
-                            this.backend_wait = BackendWait::Sdk;
-                            return Poll::Pending;
-                        }
-                        Poll::Ready(Err(error)) => {
-                            return Poll::Ready(Err(PreparationFailure::LocalCall(error)));
-                        }
-                        Poll::Ready(Ok(())) => {}
-                    }
-                    if warm.acquired.is_retired() {
-                        return Poll::Ready(Err(PreparationFailure::GenerationRetired));
-                    }
-                    if warm.stream_wait.is_none() {
-                        let mut wait = Box::pin(warm.acquired.channel().stream_ready_notified());
-                        wait.as_mut().enable();
-                        warm.stream_wait = Some(wait);
-                    }
-                    if warm.acquired.channel().available_streams() != 0 {
-                        drop(warm.stream_wait.take());
-                        this.backend_wait = BackendWait::None;
-                        break;
-                    }
-                    if warm
-                        .stream_wait
-                        .as_mut()
-                        .unwrap()
-                        .as_mut()
-                        .poll(cx)
-                        .is_pending()
-                    {
+                match warm.sdk.as_mut().unwrap().poll_sdk_ready(cx) {
+                    Poll::Pending => {
+                        this.backend_wait = BackendWait::Sdk;
                         return Poll::Pending;
                     }
-                    drop(warm.stream_wait.take());
+                    Poll::Ready(Err(error)) => {
+                        return Poll::Ready(Err(PreparationFailure::LocalCall(error)));
+                    }
+                    Poll::Ready(Ok(())) => {}
                 }
+                if warm.acquired.is_retired() {
+                    return Poll::Ready(Err(PreparationFailure::retired_generation()));
+                }
+                warm.observe_streams(cx);
+                if warm.acquired.channel().available_streams() == 0 {
+                    return Poll::Pending;
+                }
+                drop(warm.stream_wait.take());
+                this.backend_wait = BackendWait::None;
             }
         }
         if this.registrant.is_none() {
@@ -331,7 +346,7 @@ impl Future for PrepareSend {
         {
             Poll::Pending => return Poll::Pending,
             Poll::Ready(Err(failure)) => {
-                return Poll::Ready(Err(PreparationFailure::Governance(failure.error)));
+                return Poll::Ready(Err(PreparationFailure::WorkloadAdmission(failure.error)));
             }
             Poll::Ready(Ok(offer)) => offer,
         };
@@ -440,6 +455,7 @@ impl Future for PrepareSend {
                         this.warm = Some(WarmAttempt {
                             acquired,
                             sdk: Some(sdk),
+                            generation_wait: None,
                             stream_wait: None,
                         });
                     }
@@ -456,9 +472,7 @@ impl Future for PrepareSend {
                 .warm
                 .as_mut()
                 .expect("same warm source retained across Pending");
-            if warm.acquired.is_retired() {
-                return Err(PreparationFailure::GenerationRetired);
-            }
+            warm.observe_generation(&this.client, cx)?;
             match warm.sdk.as_mut().unwrap().poll_sdk_ready(cx) {
                 Poll::Pending => {
                     this.backend_wait = BackendWait::Sdk;
@@ -469,11 +483,7 @@ impl Future for PrepareSend {
             }
             // The SAME SDK qualification survives a stream refusal. It is
             // never dropped then reacquired behind other observers.
-            if warm.stream_wait.is_none() {
-                let mut wait = Box::pin(warm.acquired.channel().stream_ready_notified());
-                wait.as_mut().enable();
-                warm.stream_wait = Some(wait);
-            }
+            warm.observe_streams(cx);
             let mut call = None;
             match novarocks_native_adapter::rpc_lane::SelectedRpcCall::try_reserve_qualified_in(
                 &mut warm.sdk,

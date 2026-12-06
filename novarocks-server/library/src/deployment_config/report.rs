@@ -20,23 +20,13 @@ use std::path::PathBuf;
 
 use novarocks_types::ClusterRole;
 
+use super::declarations::{DefaultPolicy, InventoryKey, KeyKind, Policy, PropertyDeclaration};
+pub use super::declarations::{FilePurpose, Impact};
 use super::resource::ProtectionReport;
 use super::{
     properties::PropertyErrorKind,
     references::{NamespaceErrorKind, ResolveError},
 };
-
-/// A caller chooses the reader by purpose before supplying the file bytes.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub enum FilePurpose {
-    Node,
-    Server,
-    Logging,
-    Sidecar,
-    Catalog,
-    Secrets,
-    Plugin,
-}
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct Source {
@@ -44,19 +34,6 @@ pub struct Source {
     pub path: PathBuf,
     pub key: Option<String>,
     pub line: Option<usize>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Impact {
-    Performance,
-    Observability,
-    Security,
-    #[serde(rename = "result-semantics")]
-    Result,
-    Persistence,
-    ResourceProtection,
-    Unclassified,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -247,5 +224,190 @@ pub struct EffectiveReport {
     pub node: String,
     pub role: ClusterRole,
     pub properties: Vec<PropertyReport>,
+    pub catalog_properties: Vec<CatalogPropertyReport>,
     pub plugins: Vec<PluginReport>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CatalogPropertyReport {
+    pub catalog: String,
+    pub property: PropertyReport,
+    pub sensitive: bool,
+    pub owner: &'static str,
+    pub recovery: Option<&'static str>,
+    pub impact: Option<Impact>,
+}
+
+pub(super) struct CatalogObservation<'a> {
+    pub catalog: &'a str,
+    pub connector: &'static str,
+    pub key: &'a str,
+    pub source: Source,
+    pub runtime: RuntimeState,
+    pub reference: Option<ReferenceUse>,
+    pub sensitive: bool,
+}
+
+pub(super) fn catalog_property_report(
+    registry: &super::DeclarationRegistry,
+    observation: CatalogObservation<'_>,
+) -> CatalogPropertyReport {
+    use super::declarations::{Domain, Roles, SERVER};
+
+    let declaration = registry.catalog_declaration(observation.connector, observation.key);
+    let metadata = registry
+        .upstream
+        .keys_for(Domain::Catalog, observation.key)
+        .filter(|key| key.kind == KeyKind::Canonical)
+        .find(|key| {
+            key.profiles.is_empty()
+                || key.profiles.iter().any(|profile| {
+                    profile
+                        .strip_prefix(observation.connector)
+                        .is_some_and(|suffix| suffix.starts_with('-'))
+                })
+        });
+    let sensitive = observation.sensitive
+        || declaration.is_some_and(|entry| entry.sensitive)
+        || metadata.is_some_and(|key| key.sensitive);
+    let owner = declaration
+        .map(|entry| entry.owner)
+        .or_else(|| registry.catalog_owner(observation.connector))
+        .unwrap_or(SERVER);
+    let policy = declaration
+        .map(|entry| entry.policy)
+        .or_else(|| {
+            metadata.map(|key| super::impact::classify(&key.binding_class, observation.key).0)
+        })
+        .unwrap_or(Policy::Unsupported(Impact::Unclassified));
+    let report_declaration = declaration.map(|entry| PropertyDeclaration {
+        purpose: FilePurpose::Catalog,
+        key: entry.key,
+        roles: Roles::Both,
+        policy: entry.policy,
+        default: entry.default,
+        sensitive,
+        session_property: None,
+        description: entry.description,
+        owner,
+        recovery: entry.recovery,
+    });
+    let description = declaration.map_or("Trino catalog property", |entry| entry.description);
+    let mut row = property_report(
+        observation.key,
+        observation.source,
+        report_declaration,
+        metadata,
+        description,
+    );
+    row.legacy_alias = row
+        .source
+        .key
+        .as_deref()
+        .is_some_and(|spelling| spelling != observation.key);
+    row.reference = observation.reference;
+    if sensitive {
+        row.default.reference = None;
+        row.default.fixed = None;
+    }
+    row.runtime = if sensitive {
+        RuntimeState::Redacted
+    } else {
+        observation.runtime
+    };
+    if row.runtime == RuntimeState::AcceptedNoEffect {
+        row.status = PropertyStatus::AcceptedNoEffect;
+    }
+    CatalogPropertyReport {
+        catalog: observation.catalog.to_owned(),
+        property: row,
+        sensitive,
+        owner: owner.name,
+        recovery: declaration
+            .and_then(|entry| entry.recovery)
+            .map(|recovery| recovery.0),
+        impact: match policy {
+            Policy::AcceptedNoEffect(impact) | Policy::Unsupported(impact) => Some(impact),
+            _ => None,
+        },
+    }
+}
+
+fn policy_of(
+    declaration: Option<PropertyDeclaration>,
+    metadata: Option<&InventoryKey>,
+    key: &str,
+) -> (Policy, &'static str) {
+    if let Some(declaration) = declaration {
+        return (declaration.policy, declaration.description);
+    }
+    if let Some(metadata) = metadata {
+        return super::impact::classify(&metadata.binding_class, key);
+    }
+    (
+        Policy::Unsupported(Impact::Unclassified),
+        "No capability owner declaration",
+    )
+}
+
+pub(super) fn property_report(
+    property: &str,
+    source: Source,
+    declaration: Option<PropertyDeclaration>,
+    metadata: Option<&InventoryKey>,
+    description: &'static str,
+) -> PropertyReport {
+    let policy = policy_of(declaration, metadata, property).0;
+    let status = match policy {
+        Policy::Supported(_) | Policy::Required => PropertyStatus::Supported,
+        Policy::Mapped { .. } => PropertyStatus::Mapped,
+        Policy::AcceptedNoEffect(_) => PropertyStatus::AcceptedNoEffect,
+        Policy::Unsupported(impact) => PropertyStatus::Unsupported(impact),
+        Policy::Resource(_) => PropertyStatus::ResourceProtection,
+    };
+    let mut reference = metadata
+        .filter(|metadata| !metadata.sensitive)
+        .and_then(|metadata| metadata.trino_default.clone());
+    let fixed = declaration.and_then(|declaration| {
+        let DefaultPolicy::Fixed(value) = declaration.default else {
+            return None;
+        };
+        Some(
+            if declaration.sensitive {
+                "<redacted>"
+            } else {
+                value
+            }
+            .to_owned(),
+        )
+    });
+    let source_kind = match declaration.map(|declaration| declaration.default) {
+        Some(DefaultPolicy::Trino(value)) => {
+            reference = Some(if declaration.is_some_and(|entry| entry.sensitive) {
+                "<redacted>".to_owned()
+            } else {
+                value.to_owned()
+            });
+            DefaultSource::Trino
+        }
+        Some(DefaultPolicy::Fixed(_)) => DefaultSource::FixedByOwner,
+        Some(DefaultPolicy::DerivedByOwner(_)) => DefaultSource::DerivedByOwner,
+        Some(DefaultPolicy::Required) => DefaultSource::Required,
+        _ => DefaultSource::Unavailable,
+    };
+    PropertyReport {
+        property: property.to_owned(),
+        source,
+        default: PropertyDefault {
+            reference,
+            fixed,
+            source: source_kind,
+        },
+        runtime: RuntimeState::Unavailable,
+        description,
+        reference: None,
+        status,
+        legacy_alias: metadata.is_some_and(|key| key.kind == KeyKind::Legacy),
+        protection: None,
+    }
 }

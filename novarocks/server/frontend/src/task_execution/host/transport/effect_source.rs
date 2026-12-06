@@ -1176,12 +1176,14 @@ impl EffectSource for AttemptTransportSource {
                                 original.downcast_ref::<super::PreparationFailure>()
                             });
                             let preparation_kind = preparation.map(|original| match original {
+                                super::PreparationFailure::WorkloadAdmission(_) => {
+                                    "WorkloadAdmission"
+                                }
                                 super::PreparationFailure::Governance(_) => "Governance",
                                 super::PreparationFailure::Runtime(_) => "Runtime",
                                 super::PreparationFailure::Role(_) => "Role",
                                 super::PreparationFailure::Channel(_) => "Channel",
                                 super::PreparationFailure::LocalCall(_) => "LocalCall",
-                                super::PreparationFailure::GenerationRetired => "GenerationRetired",
                                 super::PreparationFailure::Layout(_) => "Layout",
                             });
                             eprintln!(
@@ -1212,7 +1214,10 @@ impl EffectSource for AttemptTransportSource {
                                 _ => {}
                             }
                             match preparation {
-                                Some(super::PreparationFailure::Governance(original)) => {
+                                Some(
+                                    super::PreparationFailure::WorkloadAdmission(original)
+                                    | super::PreparationFailure::Governance(original),
+                                ) => {
                                     eprintln!("original AP send governance refusal: {original:?}")
                                 }
                                 Some(super::PreparationFailure::Runtime(original)) => {

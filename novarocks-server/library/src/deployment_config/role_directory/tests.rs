@@ -19,6 +19,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use super::*;
+use crate::deployment_config::declared;
 
 #[test]
 fn node_wins_before_reference_resolution_and_data_root_is_literal() {
@@ -42,12 +43,18 @@ fn node_wins_before_reference_resolution_and_data_root_is_literal() {
         panic!("Unexpected lookup {key}")
     })
     .unwrap();
-    let env = role.take_public("node.environment").unwrap().unwrap();
+    let env = role
+        .take_public(public_declaration("node.environment"))
+        .unwrap()
+        .unwrap();
     assert_eq!(env.as_str(), "two");
     assert_eq!(env.source.path, etc.join("node.properties"));
     assert_eq!(env.source.line, Some(2));
     assert_eq!(env.reference_use(), ReferenceUse::Literal);
-    let port = role.take_public("http-server.http.port").unwrap().unwrap();
+    let port = role
+        .take_public(public_declaration("http-server.http.port"))
+        .unwrap()
+        .unwrap();
     assert_eq!(port.as_str(), "8080");
     assert_eq!(port.source.path, etc.join("config.properties"));
 
@@ -97,9 +104,12 @@ fn a_whole_reference_has_field_specific_visibility_and_one_lookup() {
             Some(OsString::from("public_canary"))
         })
         .unwrap();
-    let public = role.take_public("node.environment").unwrap().unwrap();
+    let public = role
+        .take_public(public_declaration("node.environment"))
+        .unwrap()
+        .unwrap();
     let private = role
-        .take_public("internal-communication.shared-secret")
+        .take_public(public_declaration("internal-communication.shared-secret"))
         .unwrap()
         .unwrap();
     assert_eq!(lookups.get(), 1);
@@ -156,7 +166,7 @@ fn wrong_field_and_mixed_or_case_changed_reference_refuse_without_lookup() {
         ),
         (
             "${ENV:NAME}",
-            "novarocks.public-source.novarocks.native.control-port=env:NAME",
+            "novarocks.public-source.novarocks.internal-communication.control-port=env:NAME",
         ),
         (
             "blue_${ENV:NAME}",
@@ -175,7 +185,9 @@ fn wrong_field_and_mixed_or_case_changed_reference_refuse_without_lookup() {
         .unwrap();
         fs::write(&sidecar, authorization).unwrap();
         let refusal = match read() {
-            Ok(mut role) => role.take_public("node.environment").unwrap_err(),
+            Ok(mut role) => role
+                .take_public(public_declaration("node.environment"))
+                .unwrap_err(),
             Err(error) => error.downcast::<Diagnostic>().unwrap(),
         };
         assert!(matches!(
@@ -286,7 +298,10 @@ fn selected_publication_pins_sidecar_catalog_root_and_level_file() {
     assert_eq!(role.etc_dir(), first);
     assert!(role.loader_path("etc/catalog/first.properties").is_file());
     let local_user = role
-        .take_sidecar("novarocks.local-client.user", Roles::Fe)
+        .take_sidecar(declared(
+            FilePurpose::Sidecar,
+            "novarocks.local-client.user",
+        ))
         .unwrap()
         .unwrap();
     assert_eq!(local_user.as_str(), "first");
@@ -325,7 +340,7 @@ fn an_explicit_private_log_file_error_retains_source_without_expanded_path() {
         })
         .unwrap();
     assert_eq!(
-        role.take_public("log.path")
+        role.take_public(public_declaration("log.path"))
             .unwrap()
             .unwrap()
             .source
@@ -401,7 +416,7 @@ fn consumed_public_winner_remains_available_for_later_diagnostics() {
     .unwrap();
     let mut role = RoleDirectory::read(&cwd, &cwd, &cwd, ClusterRole::Fe).unwrap();
     let key = "http-server.http.enabled";
-    let winner = role.take_public(key).unwrap().unwrap();
+    let winner = role.take_public(public_declaration(key)).unwrap().unwrap();
     role.record_value(
         key,
         &winner,

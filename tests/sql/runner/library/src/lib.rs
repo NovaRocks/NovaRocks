@@ -8684,9 +8684,8 @@ fn start_publication_catalog_fixture(
 #[cfg(test)]
 mod tests {
     use crate::cluster::{
-        BePorts, ClusterMode, ClusterProcessRole, CrossProcessRuntime, build_novarocks_command,
-        discover_novarocks_binary_with_override, render_cross_process_config,
-        startup_timeout_from_env, validate_cluster_args,
+        ClusterMode, build_novarocks_command, discover_novarocks_binary_with_override,
+        resolve_role_template, startup_timeout_from_env, validate_cluster_args,
     };
     use crate::config::substitute_placeholders;
     use crate::parser::{extract_suite_hook, load_sql_case_from_file};
@@ -10757,54 +10756,18 @@ mod tests {
     }
 
     #[test]
-    fn cross_process_configs_preserve_base_sections_and_patch_cluster_ports() {
-        let runtime = CrossProcessRuntime {
-            be: vec![BePorts {
-                http: 18080,
-                grpc: 19070,
-                control_grpc: 19071,
-            }],
-            fe_http_port: 28080,
-            fe_grpc_port: 29070,
-            fe_trino_port: 28081,
-        };
-        let base = r#"
-[standalone_server]
-trino_port = 8080
+    fn cross_process_selects_the_checked_in_role_template() {
+        let repository = crate::resolve_repo_root().expect("repo root");
+        let template = resolve_role_template(&repository).expect("role template directory");
 
-[catalog]
-management = "static"
-config_dir = "catalog"
-
-"#;
-
-        let fe = render_cross_process_config(base, ClusterProcessRole::Fe, 0, &runtime)
-            .expect("render fe config");
-        let be = render_cross_process_config(base, ClusterProcessRole::Be, 0, &runtime)
-            .expect("render be config");
-
-        let fe_value: toml::Value = fe.parse().expect("parse fe toml");
-        let be_value: toml::Value = be.parse().expect("parse be toml");
-
-        assert!(fe_value.get("metadata").is_none());
-        assert!(be_value.get("metadata").is_none());
-        assert_eq!(fe_value["catalog"]["config_dir"].as_str(), Some("catalog"));
         assert_eq!(
-            fe_value["standalone_server"]["trino_port"].as_integer(),
-            Some(i64::from(runtime.fe_trino_port))
+            template,
+            repository.join("tools/ci/fixtures/system-scenarios-base")
         );
-        assert!(
-            be_value
-                .get("standalone_server")
-                .and_then(|table| table.get("trino_port"))
-                .is_none()
-        );
-        assert_eq!(fe_value["cluster"]["role"].as_str(), Some("fe"));
-        assert!(fe_value["cluster"].get("backends").is_none());
-
-        assert_eq!(be_value["cluster"]["role"].as_str(), Some("be"));
-        assert_eq!(be_value["server"]["grpc_port"].as_integer(), Some(19070));
-        assert_eq!(be_value["catalog"]["config_dir"].as_str(), Some("catalog"));
+        for role in ["fe", "be"] {
+            assert!(template.join(role).join("config.properties").is_file());
+            assert!(template.join(role).join("node.properties").is_file());
+        }
     }
 
     #[test]
@@ -10848,7 +10811,13 @@ config_dir = "catalog"
         let command = build_novarocks_command(
             PathBuf::from("ignored-binary").as_path(),
             "fe",
-            PathBuf::from("runner.toml").as_path(),
+            PathBuf::from("runtime/roles/fe").as_path(),
+        );
+        assert!(
+            command
+                .get_args()
+                .zip(command.get_args().skip(1))
+                .any(|(flag, value)| flag == "--etc-dir" && value == "runtime/roles/fe",),
         );
         let no_proxy = command
             .get_envs()

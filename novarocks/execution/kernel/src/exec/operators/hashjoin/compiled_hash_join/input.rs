@@ -177,13 +177,22 @@ impl JoinInputSink {
             return None;
         }
         let work = self.control.query_memory()?.delivery_account()?;
-        let limit = work.work_limit_bytes()?;
+        let work_limit = work.work_limit_bytes()?;
         let task = self.error.task_identity()?;
         let slot = self.slot?;
-        scope.emit("join_build_keys_retained", || format!(
-            "attempt={} node={} slot={slot} input_slots={} retained_rows={rows} closing={closing} work_account={} query_limit={limit}",
-            task.query_execution_id().attempt_id().get(), self.declaration.node().index(), self.declaration.participants.inputs, work.id().get()
-        ));
+        scope.emit("join_build_keys_retained", || {
+            let node_query_limit = work.node_query_memory_limit().map_or_else(
+                || "none".to_owned(),
+                |limit| limit.effective_bytes().to_string(),
+            );
+            format!(
+                "attempt={} node={} slot={slot} input_slots={} retained_rows={rows} closing={closing} work_account={} work_limit={work_limit} node_query_limit={node_query_limit}",
+                task.query_execution_id().attempt_id().get(),
+                self.declaration.node().index(),
+                self.declaration.participants.inputs,
+                work.id().get(),
+            )
+        });
         Some(rows)
     }
     fn validate_payload(&self, chunk: &Chunk) -> ExecutionResult<()> {

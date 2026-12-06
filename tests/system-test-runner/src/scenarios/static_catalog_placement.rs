@@ -5,6 +5,7 @@ use crate::scenario::{
     Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures, ScenarioLaunchConfig,
 };
 use anyhow::{Context, Result, ensure};
+use novarocks_cluster_harness::RoleTarget;
 use novarocks_cluster_harness::preconfigured_catalog::{
     PreparedRoleCatalogDirectory, RoleCatalogFixture,
 };
@@ -51,8 +52,7 @@ impl Scenario for StaticCatalogPlacement {
             &[a.clone(), b.clone(), shared.clone(), missing],
         )?;
         let mut launch = ScenarioLaunchConfig::default();
-        launch.config_overlay.fe = Some(fe.overlay()?);
-        launch.config_overlay.fe_catalog_root = Some(fe.root().to_owned());
+        fe.apply_to_overlay(&mut launch.config_overlay, RoleTarget::Fe);
         for (index, catalogs) in [
             vec![a, shared.clone()],
             vec![wrong_a, b.clone(), shared],
@@ -65,14 +65,7 @@ impl Scenario for StaticCatalogPlacement {
                 &root.join(format!("catalogs-be-{index}")),
                 &catalogs,
             )?;
-            launch
-                .config_overlay
-                .be_by_index
-                .insert(index, be.overlay()?);
-            launch
-                .config_overlay
-                .be_catalog_roots
-                .insert(index, be.root().to_owned());
+            be.apply_to_overlay(&mut launch.config_overlay, RoleTarget::Be(index));
         }
         Ok(launch)
     }

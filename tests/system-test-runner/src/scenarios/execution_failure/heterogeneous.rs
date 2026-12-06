@@ -11,6 +11,7 @@ use crate::scenario::{
     Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures, ScenarioLaunchConfig,
 };
 use crate::scenarios::static_catalog_placement::new_catalog;
+use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use novarocks_cluster_harness::{
     TestClusterOwner, preconfigured_catalog::PreparedRoleCatalogDirectory,
 };
@@ -100,29 +101,36 @@ impl Scenario for NodeQueryLimits {
         ];
         let fe = PreparedRoleCatalogDirectory::prepare(&root.join("catalogs-fe"), &catalogs)?;
         let mut launch = ScenarioLaunchConfig::default();
-        launch.config_overlay.fe = Some(fe.overlay()?);
-        launch.config_overlay.fe_catalog_root = Some(fe.root().to_owned());
+        fe.apply_to_overlay(&mut launch.config_overlay, RoleTarget::Fe);
         for (index, catalog) in catalogs.iter().enumerate() {
             let be = PreparedRoleCatalogDirectory::prepare(
                 &root.join(format!("catalogs-be-{index}")),
                 std::slice::from_ref(catalog),
             )?;
-            let memory = match ADMIN_LIMITS.get(index) {
-                Some(limit) => {
-                    format!("[runtime.memory]\ntrino_query_max_memory_per_node = '{limit}MB'")
-                }
-                None => format!(
-                    "[runtime]\nmem_limit = '1G'\n[runtime.memory]\ncapacity_bytes = {DEFAULT_BACKEND_CAPACITY}"
+            let target = RoleTarget::Be(index);
+            match ADMIN_LIMITS.get(index) {
+                Some(limit) => launch.config_overlay.set(
+                    target,
+                    RoleFile::Config,
+                    "query.max-memory-per-node",
+                    format!("{limit}MB"),
                 ),
-            };
-            launch
-                .config_overlay
-                .be_by_index
-                .insert(index, be.apply_to_config(&memory)?);
-            launch
-                .config_overlay
-                .be_catalog_roots
-                .insert(index, be.root().to_owned());
+                None => {
+                    launch.config_overlay.set(
+                        target,
+                        RoleFile::Sidecar,
+                        "novarocks.runtime.mem-limit",
+                        "1G",
+                    );
+                    launch.config_overlay.set(
+                        target,
+                        RoleFile::Sidecar,
+                        "novarocks.runtime.memory.capacity-bytes",
+                        DEFAULT_BACKEND_CAPACITY.to_string(),
+                    );
+                }
+            }
+            be.apply_to_overlay(&mut launch.config_overlay, RoleTarget::Be(index));
         }
         Ok(launch)
     }

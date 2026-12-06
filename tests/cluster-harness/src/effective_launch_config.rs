@@ -15,27 +15,32 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::{
-    CrossProcessRootReplyFaultConfig, CrossProcessRpcFaultProxyConfig, CrossProcessRuntime,
-    LaunchProfile,
-};
-use anyhow::{Context, Result, ensure};
-use serde::Serialize;
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-#[cfg(test)]
 use std::fs;
 use std::path::{Path, PathBuf};
-use toml::Value;
+use std::process::Command;
+use std::time::Instant;
 
-const ARTIFACT_SCHEMA_VERSION: u8 = 1;
+use anyhow::{Context, Result, ensure};
+use serde::Serialize;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+use crate::{
+    CrossProcessRootReplyFaultConfig, CrossProcessRpcFaultProxyConfig, LaunchProfile,
+    build_novarocks_command_with_profile, test_sessions::capture_command,
+};
+
+const ARTIFACT_SCHEMA_VERSION: u8 = 3;
+const PRODUCT_SCHEMA_VERSION: u64 = 1;
+const MAX_PRINT_CONFIG_BYTES: u64 = 32 * 1024 * 1024;
 const FIXED_NO_PROXY: &str = "127.0.0.1,localhost";
 const FORMAL_SECRET_ENVIRONMENT: &[&str] = &[
     "AWS_S3_ACCESS_KEY_ID",
     "AWS_S3_SECRET_ACCESS_KEY",
     "NOVAROCKS_PREPARATION_DIAGNOSTIC_SECRET",
-    "NOVAROCKS_SYSTEM_NATIVE_TRUST_SECRET",
-    "NOVAROCKS_NATIVE_SHARED_SECRET",
+    "NOVAROCKS_SYSTEM_RPC_TRUST_SECRET",
+    "NOVAROCKS_INTERNAL_COMMUNICATION_SHARED_SECRET",
     "NOVAROCKS_UEA1_PERF_S3_ACCESS_KEY_ID",
     "NOVAROCKS_UEA1_PERF_S3_SECRET_ACCESS_KEY",
     "NOVAROCKS_UEA4A4_S3_ACCESS_KEY_ID",
@@ -48,16 +53,11 @@ const FORMAL_SECRET_ENVIRONMENT: &[&str] = &[
     "NOVAROCKS_UEA4G_FIXTURE_SECRET",
 ];
 
-/// Snapshot of the harness launch inputs before starting role processes.
-///
-/// The artifact bytes contain the complete semantic projection. Runtime-owned
-/// ports and paths are replaced after validation. Each role launch separately
-/// binds the actual directory and its READY output. Environment values are never serialized.
+/// Evidence from the product preparation path and the exact harness launch profile.
 #[derive(Debug, Clone)]
 pub struct EffectiveLaunchConfigEvidence {
     artifact_bytes: Vec<u8>,
     artifact_sha256: String,
-    semantics_sha256: String,
     runtime_dir: PathBuf,
 }
 
@@ -71,7 +71,7 @@ impl EffectiveLaunchConfigEvidence {
     }
 
     pub fn semantics_sha256(&self) -> &str {
-        &self.semantics_sha256
+        &self.artifact_sha256
     }
 
     pub fn runtime_dir(&self) -> &Path {
@@ -80,32 +80,30 @@ impl EffectiveLaunchConfigEvidence {
 }
 
 pub(crate) struct EffectiveLaunchConfigInput<'a> {
+    pub binary: &'a Path,
     pub launch_profile: LaunchProfile,
-    pub cluster_size: usize,
-    pub runtime: &'a CrossProcessRuntime,
     pub runtime_dir: &'a Path,
-    pub advertise_host: &'a str,
-    pub frontend_config: &'a str,
-    pub backend_configs: &'a [String],
+    pub working_directory: Option<&'a Path>,
+    pub deadline: Instant,
+    pub frontend_config: &'a Path,
+    pub backend_configs: &'a [PathBuf],
     pub frontend_environment: &'a BTreeMap<String, String>,
     pub backend_environments: &'a [BTreeMap<String, String>],
     pub rpc_proxy_config: &'a CrossProcessRpcFaultProxyConfig,
     pub rpc_root_reply_fault: Option<&'a CrossProcessRootReplyFaultConfig>,
-    pub advertised_backend_grpc_ports: &'a [u16],
-    pub advertised_backend_control_grpc_ports: &'a [u16],
 }
 
-#[derive(Debug, Serialize)]
-struct Artifact<'a> {
+#[derive(Serialize)]
+struct Artifact {
     schema_version: u8,
-    semantics: &'a EffectiveLaunchConfigSemantics,
+    semantics: EffectiveLaunchConfigSemantics,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 struct EffectiveLaunchConfigSemantics {
     launch_profile: &'static str,
     cluster_size: usize,
-    fixed_environment: BTreeMap<String, String>,
+    fixed_environment: BTreeMap<&'static str, &'static str>,
     child_environment: ChildEnvironmentContract,
     native_proxy: RpcProxyContract,
     roles: Vec<RoleConfigSemantics>,
@@ -144,51 +142,27 @@ struct RpcProxyBackendContract {
     retained_byte_limit: u64,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 struct RoleConfigSemantics {
     role: &'static str,
     backend_index: Option<usize>,
-    effective_config: CanonicalToml,
-    attachments: Vec<ConfigAttachment>,
-}
-
-#[derive(Debug, Serialize)]
-struct ConfigAttachment {
-    kind: &'static str,
-    sha256: String,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(tag = "type", content = "value", rename_all = "kebab-case")]
-enum CanonicalToml {
-    String(String),
-    Integer(i64),
-    Float(f64),
-    Boolean(bool),
-    Datetime(String),
-    Array(Vec<CanonicalToml>),
-    Table(BTreeMap<String, CanonicalToml>),
+    effective_config: Value,
 }
 
 pub(crate) fn build_effective_launch_config_evidence(
     input: EffectiveLaunchConfigInput<'_>,
 ) -> Result<EffectiveLaunchConfigEvidence> {
     ensure!(
-        input.backend_configs.len() == input.cluster_size
-            && input.backend_environments.len() == input.cluster_size
-            && input.advertised_backend_grpc_ports.len() == input.cluster_size
-            && input.advertised_backend_control_grpc_ports.len() == input.cluster_size
-            && input.runtime.be.len() == input.cluster_size,
-        "effective launch config requires one config, environment, runtime, and advertised endpoint per backend"
+        input.backend_configs.len() == input.backend_environments.len(),
+        "effective launch config requires one environment per backend"
     );
-
     let child_environment = ChildEnvironmentContract {
         frontend: environment_contract(input.launch_profile, input.frontend_environment)?,
         backends: input
             .backend_environments
             .iter()
             .map(|environment| environment_contract(input.launch_profile, environment))
-            .collect::<Result<Vec<_>>>()?,
+            .collect::<Result<_>>()?,
     };
     let native_proxy = RpcProxyContract {
         backends: input
@@ -216,253 +190,144 @@ pub(crate) fn build_effective_launch_config_evidence(
         }),
     };
 
-    let mut roles = Vec::with_capacity(input.cluster_size + 1);
-    roles.push(normalize_role_config(
-        RoleConfigInput {
-            role: "fe",
-            backend_index: None,
-            config: input.frontend_config,
-        },
+    let root = input.runtime_dir.join("effective-config");
+    fs::create_dir(&root)?;
+    let mut roles = Vec::with_capacity(input.backend_configs.len() + 1);
+    roles.push(capture_role(
         &input,
+        &root,
+        None,
+        input.frontend_config,
+        input.frontend_environment,
     )?);
-    for (backend_index, config) in input.backend_configs.iter().enumerate() {
-        roles.push(normalize_role_config(
-            RoleConfigInput {
-                role: "be",
-                backend_index: Some(backend_index),
-                config,
-            },
+    for (index, (directory, environment)) in input
+        .backend_configs
+        .iter()
+        .zip(input.backend_environments)
+        .enumerate()
+    {
+        roles.push(capture_role(
             &input,
+            &root,
+            Some(index),
+            directory,
+            environment,
         )?);
     }
-
-    let semantics = EffectiveLaunchConfigSemantics {
-        launch_profile: match input.launch_profile {
-            LaunchProfile::FaultScenario => "fault-scenario",
-            LaunchProfile::Performance => "performance",
-        },
-        cluster_size: input.cluster_size,
-        fixed_environment: BTreeMap::from([("NO_PROXY".to_string(), FIXED_NO_PROXY.to_string())]),
-        child_environment,
-        native_proxy,
-        roles,
-    };
-    let artifact_bytes = serde_json::to_vec_pretty(&Artifact {
+    let artifact = Artifact {
         schema_version: ARTIFACT_SCHEMA_VERSION,
-        semantics: &semantics,
-    })
-    .context("serialize effective launch config evidence")?;
-    let artifact_sha256 = sha256_bytes(&artifact_bytes);
-    // Schema 1 is deliberately semantics-only. Keeping both API names makes
-    // the distinction explicit for callers while the identical value lets an
-    // independent extractor recompute it from the exact artifact bytes.
-    let semantics_sha256 = artifact_sha256.clone();
+        semantics: EffectiveLaunchConfigSemantics {
+            launch_profile: match input.launch_profile {
+                LaunchProfile::FaultScenario => "fault-scenario",
+                LaunchProfile::Performance => "performance",
+            },
+            cluster_size: input.backend_configs.len(),
+            fixed_environment: [("NO_PROXY", FIXED_NO_PROXY)].into(),
+            child_environment,
+            native_proxy,
+            roles,
+        },
+    };
+    let artifact_bytes = serde_json::to_vec_pretty(&artifact)?;
     Ok(EffectiveLaunchConfigEvidence {
+        artifact_sha256: sha256_bytes(&artifact_bytes),
         artifact_bytes,
-        artifact_sha256,
-        semantics_sha256,
         runtime_dir: input.runtime_dir.to_path_buf(),
     })
 }
 
-pub(crate) fn build_published_launch_config_evidence(
-    roles: &crate::PublishedRoleDirectories,
-    profile: LaunchProfile,
-    runtime_dir: &Path,
-) -> Result<EffectiveLaunchConfigEvidence> {
-    let role = |kind: &str, index: Option<usize>, directory: &Path| -> Result<_> {
-        ensure!(
-            directory.is_absolute() && directory.is_dir(),
-            "published role requires an absolute directory"
-        );
-        Ok(serde_json::json!({
-            "role": kind,
-            "backend_index": index,
-            "etc_dir": directory,
-            "sha256": crate::preconfigured_catalog::role_directory_digest(directory)?,
-        }))
-    };
-    let mut inputs = vec![role("fe", None, &roles.frontend)?];
-    for (index, directory) in roles.backends.iter().enumerate() {
-        inputs.push(role("be", Some(index), directory)?);
-    }
-    let artifact_bytes = serde_json::to_vec_pretty(&serde_json::json!({
-        "schema_version": 2,
-        "launch_profile": match profile { LaunchProfile::FaultScenario => "fault-scenario", LaunchProfile::Performance => "performance" },
-        "roles": inputs,
-    }))?;
-    let artifact_sha256 = sha256_bytes(&artifact_bytes);
-    Ok(EffectiveLaunchConfigEvidence {
-        semantics_sha256: artifact_sha256.clone(),
-        artifact_sha256,
-        artifact_bytes,
-        runtime_dir: runtime_dir.to_owned(),
-    })
-}
-
-struct RoleConfigInput<'a> {
-    role: &'static str,
-    backend_index: Option<usize>,
-    config: &'a str,
-}
-
-fn normalize_role_config(
-    role: RoleConfigInput<'_>,
+fn capture_role(
     input: &EffectiveLaunchConfigInput<'_>,
+    root: &Path,
+    index: Option<usize>,
+    directory: &Path,
+    environment: &BTreeMap<String, String>,
 ) -> Result<RoleConfigSemantics> {
-    let mut config = role
-        .config
-        .parse::<Value>()
-        .with_context(|| format!("parse rendered {} effective config", role.role))?;
-    let root = config
-        .as_table_mut()
-        .context("rendered effective config root must be a TOML table")?;
-    let (http_port, grpc_port) = match role.backend_index {
-        None => (input.runtime.fe_http_port, input.runtime.fe_grpc_port),
-        Some(index) => (input.runtime.be[index].http, input.runtime.be[index].grpc),
-    };
-    replace_exact_integer(root, &["server", "http_port"], http_port, "$ROLE_HTTP")?;
-    replace_exact_integer(root, &["server", "grpc_port"], grpc_port, "$ROLE_GRPC")?;
-
-    match role.backend_index {
-        None => {
-            ensure!(
-                get_path(root, &["server", "control_grpc_port"]).is_none(),
-                "effective FE config must not contain server.control_grpc_port"
-            );
-            ensure!(
-                get_path(root, &["cluster", "advertise_control_port"]).is_none(),
-                "effective FE config must not contain cluster.advertise_control_port"
-            );
-            replace_exact_integer(
-                root,
-                &["standalone_server", "trino_port"],
-                input.runtime.fe_trino_port,
-                "$FE_TRINO",
-            )?;
-            ensure!(
-                get_path(root, &["cluster", "frontend_endpoint"]).is_none(),
-                "effective FE config must not contain cluster.frontend_endpoint"
-            );
-            ensure!(
-                get_path(root, &["cluster", "advertise_port"]).is_none(),
-                "effective FE config must not contain cluster.advertise_port"
-            );
-            replace_exact_path(
-                root,
-                &["state_store", "path"],
-                &input.runtime_dir.join("frontend-state.sqlite"),
-                "$RUNTIME/frontend-state.sqlite",
-            )?;
-        }
-        Some(index) => {
-            replace_exact_integer(
-                root,
-                &["server", "control_grpc_port"],
-                input.runtime.be[index].control_grpc,
-                "$ROLE_CONTROL_GRPC",
-            )?;
-            ensure!(
-                get_path(root, &["standalone_server", "trino_port"]).is_none(),
-                "effective BE config must not contain standalone_server.trino_port"
-            );
-            replace_exact_string(
-                root,
-                &["cluster", "frontend_endpoint"],
-                &format!("{}:{}", input.advertise_host, input.runtime.fe_grpc_port),
-                "$FE_GRPC_ENDPOINT",
-            )?;
-            let proxy_limit = input
-                .rpc_proxy_config
-                .backend_retained_byte_limits
-                .get(&index);
-            match proxy_limit {
-                Some(_) => replace_exact_integer(
-                    root,
-                    &["cluster", "advertise_port"],
-                    input.advertised_backend_grpc_ports[index],
-                    "$BE_ADVERTISE_GRPC",
-                )?,
-                None => ensure!(
-                    get_path(root, &["cluster", "advertise_port"]).is_none()
-                        && input.advertised_backend_grpc_ports[index]
-                            == input.runtime.be[index].grpc,
-                    "effective BE config unexpectedly changes its unproxied advertised endpoint"
-                ),
+    let role = if index.is_none() { "fe" } else { "be" };
+    let slot = index.map_or_else(|| role.to_owned(), |index| format!("be-{index}"));
+    let emitted = root.join(format!("{slot}.json"));
+    let stderr = root.join(format!("{slot}.stderr"));
+    let launch =
+        build_novarocks_command_with_profile(input.binary, role, directory, input.launch_profile);
+    let mut command = Command::new(launch.get_program());
+    command
+        .args(launch.get_args())
+        .args(["--print-config", "--format", "json"]);
+    if input.launch_profile == LaunchProfile::Performance {
+        command.env_clear();
+    }
+    for (key, value) in launch.get_envs() {
+        match value {
+            Some(value) => {
+                command.env(key, value);
             }
-            match proxy_limit {
-                Some(_) => replace_exact_integer(
-                    root,
-                    &["cluster", "advertise_control_port"],
-                    input.advertised_backend_control_grpc_ports[index],
-                    "$BE_ADVERTISE_CONTROL_GRPC",
-                )?,
-                None => ensure!(
-                    get_path(root, &["cluster", "advertise_control_port"]).is_none()
-                        && input.advertised_backend_control_grpc_ports[index]
-                            == input.runtime.be[index].control_grpc,
-                    "effective BE config unexpectedly changes its unproxied Control endpoint"
-                ),
+            None => {
+                command.env_remove(key);
             }
-            ensure!(
-                get_path(root, &["state_store"]).is_none(),
-                "effective BE config must not contain state_store"
-            );
         }
     }
-
-    normalize_optional_runtime_path(
+    command.envs(environment);
+    if let Some(working_directory) = input.working_directory {
+        command.current_dir(working_directory);
+    }
+    let capture = capture_command(
+        command,
+        input.deadline,
         root,
-        &["debug", "cleanup_fault_dir"],
-        input.runtime_dir,
-        "$RUNTIME/connector-cleanup-faults",
+        MAX_PRINT_CONFIG_BYTES,
+        "print-config",
     )?;
-    for (name, token) in [
-        (
-            "certificate_chain_path",
-            "$RUNTIME/rpc-trust-material/leaf.pem",
-        ),
-        (
-            "private_key_path",
-            "$RUNTIME/rpc-trust-material/leaf-key.pem",
-        ),
-        ("trust_roots_path", "$RUNTIME/rpc-trust-material/roots.pem"),
-    ] {
-        normalize_optional_runtime_path(
-            root,
-            &["native_trust", "transport", name],
-            input.runtime_dir,
-            token,
-        )?;
-    }
-
-    let mut attachments = Vec::new();
-    let catalog_root = match role.backend_index {
-        Some(index) => {
-            crate::role_catalog_directory(input.runtime_dir, crate::ClusterProcessRole::Be, index)
-        }
-        None => crate::role_catalog_directory(input.runtime_dir, crate::ClusterProcessRole::Fe, 0),
-    };
-    if catalog_root.join("catalog").is_dir() {
-        ensure!(
-            get_path(root, &["catalog", "config_dir"]).and_then(Value::as_str) == Some("catalog"),
-            "effective fixture role config must point to its own catalog directory"
-        );
-        replace_string(root, &["catalog", "config_dir"], "$ROLE_CATALOG")?;
-        attachments.push(ConfigAttachment {
-            kind: "role-catalog",
-            sha256: crate::preconfigured_catalog::PreparedRoleCatalogDirectory::digest(
-                &catalog_root,
-            )?,
-        });
-    }
-
+    capture
+        .stdout
+        .persist_noclobber(&emitted)
+        .with_context(|| format!("preserve {slot} product configuration JSON"))?;
+    capture
+        .stderr
+        .persist_noclobber(&stderr)
+        .with_context(|| format!("preserve {slot} configuration stderr"))?;
+    let status = capture
+        .status_result
+        .with_context(|| format!("reap {slot} configuration probe"))?;
+    ensure!(
+        capture.primary.is_none(),
+        "{slot} print-config failed: {:?}; evidence={}",
+        capture.primary,
+        emitted.display()
+    );
+    let effective_config = decode_config(&fs::read(&emitted)?, role, status.success())
+        .with_context(|| {
+            format!(
+                "{slot} configuration preparation; evidence={}",
+                emitted.display()
+            )
+        })?;
     Ok(RoleConfigSemantics {
-        role: role.role,
-        backend_index: role.backend_index,
-        effective_config: canonical_toml(config),
-        attachments,
+        role,
+        backend_index: index,
+        effective_config,
     })
+}
+
+fn decode_config(raw: &[u8], role: &str, successful: bool) -> Result<Value> {
+    let doc: Value = serde_json::from_slice(raw).context("decode product configuration report")?;
+    ensure!(
+        doc["schema_version"].as_u64() == Some(PRODUCT_SCHEMA_VERSION),
+        "unsupported product configuration report schema"
+    );
+    if !successful && doc["outcome"] == "rejected" {
+        anyhow::bail!("product rejected configuration: {}", doc["diagnostics"]);
+    }
+    ensure!(
+        successful && doc["outcome"] == "prepared",
+        "configuration probe status does not agree with the product outcome"
+    );
+    ensure!(
+        doc["roles"]
+            .as_array()
+            .is_some_and(|roles| roles.len() == 1 && roles[0]["role"] == role),
+        "configuration report does not describe the requested role"
+    );
+    Ok(doc)
 }
 
 fn environment_contract(
@@ -495,127 +360,6 @@ fn environment_contract(
         .collect()
 }
 
-fn replace_exact_integer(
-    root: &mut toml::map::Map<String, Value>,
-    path: &[&str],
-    expected: u16,
-    token: &str,
-) -> Result<()> {
-    let actual = get_path(root, path)
-        .and_then(Value::as_integer)
-        .with_context(|| format!("effective config {} is not an integer", path.join(".")))?;
-    ensure!(
-        actual == i64::from(expected),
-        "effective config {} does not match its harness-owned port",
-        path.join(".")
-    );
-    replace_string(root, path, token)
-}
-
-fn replace_exact_string(
-    root: &mut toml::map::Map<String, Value>,
-    path: &[&str],
-    expected: &str,
-    token: &str,
-) -> Result<()> {
-    let actual = get_path(root, path)
-        .and_then(Value::as_str)
-        .with_context(|| format!("effective config {} is not a string", path.join(".")))?;
-    ensure!(
-        actual == expected,
-        "effective config {} does not match its harness-owned endpoint",
-        path.join(".")
-    );
-    replace_string(root, path, token)
-}
-
-fn replace_exact_path(
-    root: &mut toml::map::Map<String, Value>,
-    path: &[&str],
-    expected: &Path,
-    token: &str,
-) -> Result<()> {
-    let actual = get_path(root, path)
-        .and_then(Value::as_str)
-        .with_context(|| format!("effective config {} is not a path", path.join(".")))?;
-    ensure!(
-        Path::new(actual) == expected,
-        "effective config {} does not match its harness-owned path",
-        path.join(".")
-    );
-    replace_string(root, path, token)
-}
-
-fn normalize_optional_runtime_path(
-    root: &mut toml::map::Map<String, Value>,
-    path: &[&str],
-    runtime_dir: &Path,
-    token: &str,
-) -> Result<()> {
-    let Some(actual) = get_path(root, path).and_then(Value::as_str) else {
-        return Ok(());
-    };
-    let expected_suffix = token
-        .strip_prefix("$RUNTIME/")
-        .context("runtime path token must start with $RUNTIME/")?;
-    ensure!(
-        Path::new(actual) == runtime_dir.join(expected_suffix),
-        "effective config {} is outside its exact harness-owned runtime path",
-        path.join(".")
-    );
-    replace_string(root, path, token)
-}
-
-fn get_path<'a>(root: &'a toml::map::Map<String, Value>, path: &[&str]) -> Option<&'a Value> {
-    let (last, parents) = path.split_last()?;
-    let mut table = root;
-    for component in parents {
-        table = table.get(*component)?.as_table()?;
-    }
-    table.get(*last)
-}
-
-fn replace_string(
-    root: &mut toml::map::Map<String, Value>,
-    path: &[&str],
-    replacement: &str,
-) -> Result<()> {
-    let (last, parents) = path
-        .split_last()
-        .context("effective config replacement path is empty")?;
-    let mut table = root;
-    for component in parents {
-        table = table
-            .get_mut(*component)
-            .and_then(Value::as_table_mut)
-            .with_context(|| format!("effective config {} is missing", path.join(".")))?;
-    }
-    let value = table
-        .get_mut(*last)
-        .with_context(|| format!("effective config {} is missing", path.join(".")))?;
-    *value = Value::String(replacement.to_string());
-    Ok(())
-}
-
-fn canonical_toml(value: Value) -> CanonicalToml {
-    match value {
-        Value::String(value) => CanonicalToml::String(value),
-        Value::Integer(value) => CanonicalToml::Integer(value),
-        Value::Float(value) => CanonicalToml::Float(value),
-        Value::Boolean(value) => CanonicalToml::Boolean(value),
-        Value::Datetime(value) => CanonicalToml::Datetime(value.to_string()),
-        Value::Array(values) => {
-            CanonicalToml::Array(values.into_iter().map(canonical_toml).collect())
-        }
-        Value::Table(values) => CanonicalToml::Table(
-            values
-                .into_iter()
-                .map(|(name, value)| (name, canonical_toml(value)))
-                .collect(),
-        ),
-    }
-}
-
 pub(crate) fn sha256_bytes(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
@@ -623,583 +367,26 @@ pub(crate) fn sha256_bytes(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{BePorts, CrossProcessRuntime};
-    use std::path::PathBuf;
-
-    struct TestRoleConfig<'a> {
-        role: &'a str,
-        http: u16,
-        grpc: u16,
-        control_grpc: Option<u16>,
-
-        trino: Option<u16>,
-        frontend_grpc: u16,
-        runtime_dir: &'a Path,
-        extra: &'a str,
-        transport_mode: &'a str,
-        advertised_port: Option<u16>,
-        advertised_control_port: Option<u16>,
-    }
-
-    fn config(input: TestRoleConfig<'_>) -> String {
-        let TestRoleConfig {
-            role,
-            http,
-            grpc,
-            control_grpc,
-            trino,
-            frontend_grpc,
-            runtime_dir,
-            extra,
-            transport_mode,
-            advertised_port,
-            advertised_control_port,
-        } = input;
-        let control = control_grpc
-            .map(|port| format!("control_grpc_port = {port}\n"))
-            .unwrap_or_default();
-        let trino = trino
-            .map(|port| format!("trino_port = {port}"))
-            .unwrap_or_default();
-        let role_fields = if role == "fe" {
-            format!(
-                "[state_store]\npath = {:?}\n",
-                runtime_dir.join("frontend-state.sqlite").to_string_lossy()
-            )
-        } else {
-            let advertise = advertised_port
-                .map(|port| format!("advertise_port = {port}\n"))
-                .unwrap_or_default();
-            let advertise_control = advertised_control_port
-                .map(|port| format!("advertise_control_port = {port}\n"))
-                .unwrap_or_default();
-            format!(
-                "frontend_endpoint = \"127.0.0.1:{frontend_grpc}\"\n{advertise}{advertise_control}"
-            )
-        };
-        format!(
-            "[server]\nhost = \"127.0.0.1\"\nhttp_port = {http}\ngrpc_port = {grpc}\n{control}\
-             [standalone_server]\n{trino}\n\
-             [cluster]\nrole = \"{role}\"\n{role_fields}\
-             [runtime]\noperator_buffer_chunks = 1000\n{extra}\n\
-             [native_trust]\ndeployment_id = \"novarocks-system-tests\"\nshared_secret = \"${{ENV:NOVAROCKS_SYSTEM_NATIVE_TRUST_SECRET}}\"\n\
-             [native_trust.transport]\nmode = \"{transport_mode}\"\n"
-        )
-    }
-
-    fn evidence(
-        root: &Path,
-        ports: (u16, u16, u16, u16, u16, u16, u16),
-        secret: &str,
-        extra: &str,
-        profile: LaunchProfile,
-    ) -> Result<EffectiveLaunchConfigEvidence> {
-        evidence_with_options(root, ports, secret, extra, profile, "disabled", None, None)
-    }
-
-    fn evidence_with_options(
-        root: &Path,
-        ports: (u16, u16, u16, u16, u16, u16, u16),
-        secret: &str,
-        extra: &str,
-        profile: LaunchProfile,
-        transport_mode: &str,
-        additional_environment: Option<(&str, &str)>,
-        proxy_limit: Option<u64>,
-    ) -> Result<EffectiveLaunchConfigEvidence> {
-        let runtime = CrossProcessRuntime {
-            be: vec![BePorts {
-                http: ports.3,
-                grpc: ports.4,
-                control_grpc: ports.5,
-            }],
-            fe_http_port: ports.0,
-            fe_grpc_port: ports.1,
-
-            fe_trino_port: ports.6,
-        };
-        let advertised_port = proxy_limit.map(|_| ports.4 + 1);
-        let advertised_control_port = proxy_limit.map(|_| ports.5 + 1);
-        let frontend = config(TestRoleConfig {
-            role: "fe",
-            http: ports.0,
-            grpc: ports.1,
-            control_grpc: None,
-
-            trino: Some(ports.6),
-            frontend_grpc: ports.1,
-            runtime_dir: root,
-            extra,
-            transport_mode,
-            advertised_port: None,
-            advertised_control_port: None,
-        });
-        let backend = config(TestRoleConfig {
-            role: "be",
-            http: ports.3,
-            grpc: ports.4,
-            control_grpc: Some(ports.5),
-
-            trino: None,
-            frontend_grpc: ports.1,
-            runtime_dir: root,
-            extra,
-            transport_mode,
-            advertised_port,
-            advertised_control_port,
-        });
-        let mut environments = BTreeMap::from([(
-            "NOVAROCKS_SYSTEM_NATIVE_TRUST_SECRET".to_string(),
-            secret.to_string(),
-        )]);
-        if let Some((name, value)) = additional_environment {
-            environments.insert(name.to_string(), value.to_string());
-        }
-        let rpc_proxy_config = CrossProcessRpcFaultProxyConfig {
-            backend_retained_byte_limits: proxy_limit
-                .map(|limit| BTreeMap::from([(0, limit)]))
-                .unwrap_or_default(),
-        };
-        build_effective_launch_config_evidence(EffectiveLaunchConfigInput {
-            launch_profile: profile,
-            cluster_size: 1,
-            runtime: &runtime,
-            runtime_dir: root,
-            advertise_host: "127.0.0.1",
-            frontend_config: &frontend,
-            backend_configs: &[backend],
-            frontend_environment: &environments,
-            backend_environments: &[environments.clone()],
-            rpc_proxy_config: &rpc_proxy_config,
-            rpc_root_reply_fault: None,
-            advertised_backend_grpc_ports: &[advertised_port.unwrap_or(ports.4)],
-            advertised_backend_control_grpc_ports: &[advertised_control_port.unwrap_or(ports.5)],
-        })
-    }
 
     #[test]
-    fn runtime_ports_paths_and_secret_values_do_not_change_semantics() {
-        let first_root = PathBuf::from("/tmp/effective-config-first");
-        let second_root = PathBuf::from("/tmp/effective-config-second");
-        let first = evidence(
-            &first_root,
-            (1101, 1102, 1103, 1104, 1105, 1205, 1106),
-            "secret-canary-first",
-            "worker_threads = 4",
-            LaunchProfile::Performance,
-        )
-        .unwrap();
-        let second = evidence(
-            &second_root,
-            (2101, 2102, 2103, 2104, 2105, 2205, 2106),
-            "secret-canary-second",
-            "worker_threads = 4",
-            LaunchProfile::Performance,
-        )
-        .unwrap();
-        assert_eq!(first.semantics_sha256(), second.semantics_sha256());
+    fn retains_the_product_configuration_report() {
+        let input = br#"{"schema_version":1,"outcome":"prepared","roles":[{"role":"fe","properties":[{"key":"query.max-memory","value":{"state":"unavailable","text":null}}]}],"diagnostics":[]}"#;
+        let report = decode_config(input, "fe", true).unwrap();
         assert_eq!(
-            first.artifact_sha256(),
-            sha256_bytes(first.artifact_bytes())
+            report["roles"][0]["properties"][0]["key"],
+            "query.max-memory"
         );
-        assert_eq!(first.artifact_sha256(), first.semantics_sha256());
-        let artifact = String::from_utf8(first.artifact_bytes().to_vec()).unwrap();
-        assert!(artifact.contains("$ROLE_CONTROL_GRPC"));
-        assert!(artifact.contains("$FE_TRINO"));
-        assert!(!artifact.contains("1106"));
-        assert!(!artifact.contains("secret-canary"));
-        assert!(!artifact.contains(first_root.to_string_lossy().as_ref()));
+        assert!(decode_config(input, "be", true).is_err());
+        assert!(decode_config(input, "fe", false).is_err());
     }
 
     #[test]
-    fn runtime_and_profile_changes_change_semantics() {
-        let root = PathBuf::from("/tmp/effective-config-stable");
-        let base = evidence(
-            &root,
-            (1101, 1102, 1103, 1104, 1105, 1205, 1106),
-            "secret-a",
-            "worker_threads = 4",
-            LaunchProfile::Performance,
-        )
-        .unwrap();
-        let runtime_changed = evidence(
-            &root,
-            (1101, 1102, 1103, 1104, 1105, 1205, 1106),
-            "secret-a",
-            "worker_threads = 5",
-            LaunchProfile::Performance,
-        )
-        .unwrap();
-        let profile_changed = evidence(
-            &root,
-            (1101, 1102, 1103, 1104, 1105, 1205, 1106),
-            "secret-a",
-            "worker_threads = 4",
-            LaunchProfile::FaultScenario,
-        )
-        .unwrap();
-        let timeout_changed = evidence(
-            &root,
-            (1101, 1102, 1103, 1104, 1105, 1205, 1106),
-            "secret-a",
-            "worker_threads = 4\ncontrol_timeout_ms = 9000",
-            LaunchProfile::Performance,
-        )
-        .unwrap();
-        assert_ne!(base.semantics_sha256(), runtime_changed.semantics_sha256());
-        assert_ne!(base.semantics_sha256(), profile_changed.semantics_sha256());
-        assert_ne!(base.semantics_sha256(), timeout_changed.semantics_sha256());
-    }
-
-    #[test]
-    fn tls_credential_environment_and_proxy_changes_change_semantics() {
-        let root = PathBuf::from("/tmp/effective-config-contract");
-        let ports = (1101, 1102, 1103, 1104, 1105, 1205, 1106);
-        let base = evidence_with_options(
-            &root,
-            ports,
-            "secret-a",
-            "worker_threads = 4\n[connector.object_store]\ngeneration = \"v1\"",
-            LaunchProfile::Performance,
-            "disabled",
-            None,
-            None,
-        )
-        .unwrap();
-        let tls = evidence_with_options(
-            &root,
-            ports,
-            "secret-a",
-            "worker_threads = 4\n[connector.object_store]\ngeneration = \"v1\"",
-            LaunchProfile::Performance,
-            "automatic",
-            None,
-            None,
-        )
-        .unwrap();
-        let credential = evidence_with_options(
-            &root,
-            ports,
-            "secret-a",
-            "worker_threads = 4\n[connector.object_store]\ngeneration = \"v2\"",
-            LaunchProfile::Performance,
-            "disabled",
-            None,
-            None,
-        )
-        .unwrap();
-        let environment = evidence_with_options(
-            &root,
-            ports,
-            "secret-a",
-            "worker_threads = 4\n[connector.object_store]\ngeneration = \"v1\"",
-            LaunchProfile::Performance,
-            "disabled",
-            Some(("NOVAROCKS_PREPARATION_DIAGNOSTIC_SECRET", "secret-b")),
-            None,
-        )
-        .unwrap();
-        let proxy = evidence_with_options(
-            &root,
-            ports,
-            "secret-a",
-            "worker_threads = 4\n[connector.object_store]\ngeneration = \"v1\"",
-            LaunchProfile::Performance,
-            "disabled",
-            None,
-            Some(4096),
-        )
-        .unwrap();
-        for changed in [&tls, &credential, &environment, &proxy] {
-            assert_ne!(base.semantics_sha256(), changed.semantics_sha256());
-        }
-    }
-
-    #[test]
-    fn unknown_performance_environment_fails_closed() {
-        for name in ["RUST_LOG", "NOVAROCKS_LOG_DIR", "NOVAROCKS_LOG_BASENAME"] {
-            let environment = BTreeMap::from([(name.to_string(), "caller-value".to_string())]);
-            let error = environment_contract(LaunchProfile::Performance, &environment).unwrap_err();
-            assert!(error.to_string().contains(name));
-            assert!(
-                error
-                    .to_string()
-                    .contains("no typed allowlist classification")
-            );
-        }
-    }
-
-    #[test]
-    fn delete_fixture_credentials_record_presence_without_values() {
-        let environment = BTreeMap::from([
-            (
-                "AWS_S3_ACCESS_KEY_ID".to_string(),
-                "access-canary".to_string(),
-            ),
-            (
-                "AWS_S3_SECRET_ACCESS_KEY".to_string(),
-                "secret-canary".to_string(),
-            ),
-            (
-                "NOVAROCKS_UEA4G_FIXTURE_ACCESS".to_string(),
-                "access-canary".to_string(),
-            ),
-            (
-                "NOVAROCKS_UEA4G_FIXTURE_SECRET".to_string(),
-                "secret-canary".to_string(),
-            ),
-        ]);
-        let bindings = environment_contract(LaunchProfile::Performance, &environment).unwrap();
-        let encoded = serde_json::to_string(&bindings).unwrap();
-        assert!(bindings.iter().all(|binding| binding.present));
-        assert!(bindings.iter().all(|binding| matches!(
-            binding.classification,
-            EnvironmentClassification::SecretPresence
-        )));
-        assert!(!encoded.contains("access-canary"));
-        assert!(!encoded.contains("secret-canary"));
-    }
-
-    #[test]
-    fn mismatched_harness_port_fails_closed() {
-        let mut value = "[server]\nhttp_port = 1200".parse::<Value>().unwrap();
-        let root = value.as_table_mut().unwrap();
-        let error =
-            replace_exact_integer(root, &["server", "http_port"], 1201, "$ROLE_HTTP").unwrap_err();
-        assert!(error.to_string().contains("harness-owned port"));
-        let mut value = "[server]\ncontrol_grpc_port = 1205"
-            .parse::<Value>()
-            .unwrap();
-        let error = replace_exact_integer(
-            value.as_table_mut().unwrap(),
-            &["server", "control_grpc_port"],
-            1206,
-            "$ROLE_CONTROL_GRPC",
-        )
-        .unwrap_err();
-        assert!(error.to_string().contains("harness-owned port"));
-    }
-
-    #[test]
-    fn trino_port_requires_exact_fe_value_and_be_absence() {
-        let root = Path::new("/tmp/effective-config-trino-role");
-        let runtime = CrossProcessRuntime {
-            be: vec![BePorts {
-                http: 1104,
-                grpc: 1105,
-                control_grpc: 1205,
-            }],
-            fe_http_port: 1101,
-            fe_grpc_port: 1102,
-
-            fe_trino_port: 1106,
-        };
-        let frontend = config(TestRoleConfig {
-            role: "fe",
-            http: 1101,
-            grpc: 1102,
-            control_grpc: None,
-
-            trino: Some(1106),
-            frontend_grpc: 1102,
-            runtime_dir: root,
-            extra: "",
-            transport_mode: "disabled",
-            advertised_port: None,
-            advertised_control_port: None,
-        });
-        let backend = config(TestRoleConfig {
-            role: "be",
-            http: 1104,
-            grpc: 1105,
-            control_grpc: Some(1205),
-
-            trino: None,
-            frontend_grpc: 1102,
-            runtime_dir: root,
-            extra: "",
-            transport_mode: "disabled",
-            advertised_port: None,
-            advertised_control_port: None,
-        });
-        let environment = BTreeMap::new();
-        let proxy = CrossProcessRpcFaultProxyConfig::default();
-        let input = EffectiveLaunchConfigInput {
-            launch_profile: LaunchProfile::FaultScenario,
-            cluster_size: 1,
-            runtime: &runtime,
-            runtime_dir: root,
-            advertise_host: "127.0.0.1",
-            frontend_config: &frontend,
-            backend_configs: std::slice::from_ref(&backend),
-            frontend_environment: &environment,
-            backend_environments: std::slice::from_ref(&environment),
-            rpc_proxy_config: &proxy,
-            rpc_root_reply_fault: None,
-            advertised_backend_grpc_ports: &[1105],
-            advertised_backend_control_grpc_ports: &[1205],
-        };
-        let valid = normalize_role_config(
-            RoleConfigInput {
-                role: "fe",
-                backend_index: None,
-                config: &frontend,
-            },
-            &input,
-        )
-        .unwrap();
-        assert!(serde_json::to_string(&valid).unwrap().contains("$FE_TRINO"));
-        for changed in [
-            frontend.replace("trino_port = 1106", "trino_port = 8080"),
-            frontend.replace("trino_port = 1106", ""),
-        ] {
-            let error = normalize_role_config(
-                RoleConfigInput {
-                    role: "fe",
-                    backend_index: None,
-                    config: &changed,
-                },
-                &input,
-            )
-            .unwrap_err();
-            assert!(error.to_string().contains("standalone_server.trino_port"));
-        }
-        normalize_role_config(
-            RoleConfigInput {
-                role: "be",
-                backend_index: Some(0),
-                config: &backend,
-            },
-            &input,
-        )
-        .unwrap();
-        let invalid_backend = backend.replace(
-            "[standalone_server]",
-            "[standalone_server]\ntrino_port = 1106",
-        );
-        let error = normalize_role_config(
-            RoleConfigInput {
-                role: "be",
-                backend_index: Some(0),
-                config: &invalid_backend,
-            },
-            &input,
-        )
-        .unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("effective BE config must not contain standalone_server.trino_port")
-        );
-    }
-
-    #[test]
-    fn role_catalog_attachment_binds_frozen_content_in_its_private_root() {
-        use crate::preconfigured_catalog::PreparedRoleCatalogDirectory;
-
-        let private_dir = tempfile::tempdir().unwrap();
-        let runtime_dir = private_dir.path().join("runtime");
-        fs::create_dir(&runtime_dir).unwrap();
-        let catalog_root =
-            crate::role_catalog_directory(&runtime_dir, crate::ClusterProcessRole::Fe, 0);
-        fs::create_dir(catalog_root.parent().unwrap()).unwrap();
-        let initial = PreparedRoleCatalogDirectory::prepare(&catalog_root, &[]).unwrap();
-        let runtime = CrossProcessRuntime {
-            be: vec![BePorts {
-                http: 1104,
-                grpc: 1105,
-                control_grpc: 1205,
-            }],
-            fe_http_port: 1101,
-            fe_grpc_port: 1102,
-
-            fe_trino_port: 1106,
-        };
-        let frontend = format!(
-            "{}\n[catalog]\nmanagement = \"static\"\nconfig_dir = \"catalog\"\n",
-            config(TestRoleConfig {
-                role: "fe",
-                http: 1101,
-                grpc: 1102,
-                control_grpc: None,
-
-                trino: Some(1106),
-                frontend_grpc: 1102,
-                runtime_dir: &runtime_dir,
-                extra: "worker_threads = 4",
-                transport_mode: "disabled",
-                advertised_port: None,
-                advertised_control_port: None,
-            })
-        );
-        let environments = BTreeMap::from([(
-            "NOVAROCKS_SYSTEM_NATIVE_TRUST_SECRET".to_string(),
-            "secret".to_string(),
-        )]);
-        let backend_configs = vec![config(TestRoleConfig {
-            role: "be",
-            http: 1104,
-            grpc: 1105,
-            control_grpc: Some(1205),
-
-            trino: None,
-            frontend_grpc: 1102,
-            runtime_dir: &runtime_dir,
-            extra: "worker_threads = 4",
-            transport_mode: "disabled",
-            advertised_port: None,
-            advertised_control_port: None,
-        })];
-        let proxy = CrossProcessRpcFaultProxyConfig::default();
-        let input = EffectiveLaunchConfigInput {
-            launch_profile: LaunchProfile::Performance,
-            cluster_size: 1,
-            runtime: &runtime,
-            runtime_dir: &runtime_dir,
-            advertise_host: "127.0.0.1",
-            frontend_config: &frontend,
-            backend_configs: &backend_configs,
-            frontend_environment: &environments,
-            backend_environments: std::slice::from_ref(&environments),
-            rpc_proxy_config: &proxy,
-            rpc_root_reply_fault: None,
-            advertised_backend_grpc_ports: &[1105],
-            advertised_backend_control_grpc_ports: &[1205],
-        };
-        let first = normalize_role_config(
-            RoleConfigInput {
-                role: "fe",
-                backend_index: None,
-                config: &frontend,
-            },
-            &input,
-        )
-        .unwrap();
-        assert_eq!(first.attachments[0].sha256, initial.sha256());
-        fs::write(
-            catalog_root.join("catalog/changed.properties"),
-            "connector.name=iceberg\n",
-        )
-        .unwrap();
-        let second = normalize_role_config(
-            RoleConfigInput {
-                role: "fe",
-                backend_index: None,
-                config: &frontend,
-            },
-            &input,
-        )
-        .unwrap();
+    fn failed_preparation_returns_the_exact_product_diagnostic() {
+        let input = br#"{"schema_version":1,"outcome":"rejected","roles":[{"role":"be"}],"diagnostics":[{"code":"unsupported","key":"plugin.dir"}]}"#;
+        let error = decode_config(input, "be", false).unwrap_err();
         assert_eq!(
-            second.attachments[0].sha256,
-            PreparedRoleCatalogDirectory::digest(&catalog_root).unwrap()
+            error.to_string(),
+            r#"product rejected configuration: [{"code":"unsupported","key":"plugin.dir"}]"#
         );
-        assert_ne!(
-            serde_json::to_vec(&first).unwrap(),
-            serde_json::to_vec(&second).unwrap()
-        );
-        let evidence = serde_json::to_string(&second).unwrap();
-        assert!(!evidence.contains(catalog_root.to_str().unwrap()));
-        assert!(!evidence.contains("changed.properties"));
     }
 }

@@ -18,8 +18,16 @@
 use std::fmt::Display;
 use std::str::FromStr;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
+use novarocks_config_declaration::{
+    Component, Policy, PropertyDeclaration, ProtectionOffer, ProtectionRequest, ProtectionVerdict,
+    Recovery, UnavailableProtection, judge,
+};
 use novarocks_config_value::{HeapSize, parse_boolean, parse_duration, parse_heap_size};
+use novarocks_memory::{
+    NodeQueryMemoryLimit,
+    protection::{self, ExecutionHost, ProtectionEnforcement},
+};
 use novarocks_trino_http::QueryTextLimit;
 
 use super::{
@@ -28,8 +36,8 @@ use super::{
 };
 use crate::deployment_config::{
     CapacityBasis, DefaultSource, Diagnostic, DiagnosticKind, FilePurpose, ProtectionConstraint,
-    ProtectionKey, ProtectionReport, ProtectionStatus, RoleDirectory, RoleValue, Roles,
-    RuntimeState,
+    ProtectionKey, ProtectionReport, ProtectionStatus, RoleDirectory, RoleValue, RuntimeState,
+    declared, protection_request, public_declaration,
 };
 use crate::state_store_config::{StateStoreAppConfig, StateStoreConfig};
 use crate::state_store_limits::StateStoreLimitOverrides;
@@ -87,34 +95,32 @@ pub(crate) fn scalar<T: FromStr>(
 fn number<T>(
     input: &mut RoleDirectory,
     key: &str,
-    roles: Roles,
     default: Option<T>,
     unit: &'static str,
 ) -> Result<Option<T>, Diagnostic>
 where
     T: FromStr + Display,
 {
-    applies(input, roles, key, default, unit, |input, value| {
+    applies(input, key, default, unit, |input, value| {
         scalar(input, value, "Invalid number for this setting")
     })
 }
 
 fn applies<T: Display>(
     input: &mut RoleDirectory,
-    roles: Roles,
     key: &str,
     default: Option<T>,
     description: &'static str,
     parse: impl FnOnce(&RoleDirectory, &RoleValue) -> Result<T, Diagnostic>,
 ) -> Result<Option<T>, Diagnostic> {
-    if let Some(value) = input.take_sidecar(key, roles)? {
+    if let Some(value) = input.take_sidecar(declared(FilePurpose::Sidecar, key))? {
         let parsed = parse(input, &value)?;
         public_record(input, key, &value, &parsed, description);
         return Ok(Some(parsed));
     }
-    let applicable = matches!(
-        (roles, input.role()),
-        (Roles::Both, _) | (Roles::Fe, ClusterRole::Fe) | (Roles::Be, ClusterRole::Be)
+    let applicable = crate::deployment_config::roles_include(
+        declared(FilePurpose::Sidecar, key).roles,
+        input.role(),
     );
     if applicable {
         input.record_default(
@@ -142,7 +148,7 @@ pub(crate) fn public_bool(
     default: bool,
     description: &'static str,
 ) -> Result<bool, Diagnostic> {
-    match input.take_public(key)? {
+    match input.take_public(public_declaration(key))? {
         Some(value) => {
             let parsed = parse_boolean(value.as_str())
                 .map_err(|_| invalid(input, &value, "Expected true or false"))?;
@@ -190,7 +196,7 @@ pub(crate) fn apply_runtime_and_state(
     macro_rules! settings {
         ($prefix:literal, $group:expr, $role:ident, { $($key:literal => $field:ident : $unit:literal),* $(,)? }) => {
             $(
-                if let Some(value) = number(input, concat!($prefix, $key), Roles::$role, Some($group.$field), $unit)? {
+                if let Some(value) = number(input, concat!($prefix, $key), Some($group.$field), $unit)? {
                     $group.$field = value;
                 }
             )*
@@ -199,7 +205,7 @@ pub(crate) fn apply_runtime_and_state(
     macro_rules! optional_settings {
         ($prefix:literal, $group:expr, $role:ident, { $($key:literal => $field:ident : $unit:literal),* $(,)? }) => {
             $(
-                if let Some(value) = number(input, concat!($prefix, $key), Roles::$role, $group.$field, $unit)? {
+                if let Some(value) = number(input, concat!($prefix, $key), $group.$field, $unit)? {
                     $group.$field = Some(value);
                 }
             )*
@@ -287,7 +293,7 @@ pub(crate) fn apply_runtime_and_state(
         "io-coalesce-read-max-buffer-size" => io_coalesce_read_max_buffer_size: "Bytes",
         "io-coalesce-read-max-distance-size" => io_coalesce_read_max_distance_size: "Bytes",
     });
-    settings!("novarocks.runtime.native-ingress.", runtime.native_ingress, Both, {
+    settings!("novarocks.runtime.internal-communication-ingress.", runtime.native_ingress, Both, {
         "worker-threads" => worker_threads: "Count",
         "max-blocking-threads" => max_blocking_threads: "Count",
         "ordinary-running" => ordinary_running: "Count",
@@ -297,7 +303,7 @@ pub(crate) fn apply_runtime_and_state(
         "control-request-max-bytes" => control_request_max_bytes: "Bytes",
         "control-response-max-bytes" => control_response_max_bytes: "Bytes",
     });
-    settings!("novarocks.runtime.native-ingress.", runtime.native_ingress, Be, {
+    settings!("novarocks.runtime.internal-communication-ingress.", runtime.native_ingress, Be, {
         "control-worker-threads" => control_worker_threads: "Count",
         "control-running" => control_running: "Count",
         "control-waiting" => control_waiting: "Count",
@@ -362,7 +368,10 @@ pub(crate) fn apply_runtime_and_state(
         "backend-announce-initial-backoff-ms" => backend_announce_initial_backoff_ms: "Milliseconds",
         "backend-announce-max-backoff-ms" => backend_announce_max_backoff_ms: "Milliseconds",
     });
-    let mem_limit = input.take_sidecar("novarocks.runtime.mem-limit", Roles::Both)?;
+    let mem_limit = input.take_sidecar(declared(
+        FilePurpose::Sidecar,
+        "novarocks.runtime.mem-limit",
+    ))?;
     let capacity_sensitive = input.report_mut().properties.iter().any(|row| {
         row.property == "novarocks.runtime.memory.capacity-bytes"
             && row.runtime == RuntimeState::Redacted
@@ -404,14 +413,12 @@ pub(crate) fn apply_runtime_and_state(
     let max_bytes = number(
         input,
         "novarocks.runtime.frontend-workload.query-history.max-bytes",
-        Roles::Fe,
         None,
         "Bytes of client query history",
     )?;
     let max_age_ms = number(
         input,
         "novarocks.runtime.frontend-workload.query-history.max-age-ms",
-        Roles::Fe,
         None,
         "Milliseconds of client query history",
     )?;
@@ -439,8 +446,12 @@ pub(crate) fn apply_runtime_and_state(
         "operation-timeout-ms" => operation_timeout_ms: "Milliseconds",
         "max-attempts" => max_attempts: "Attempts",
     });
-    let state_path = input.take_sidecar("novarocks.state-store.path", Roles::Fe)?;
-    let cluster_id = input.take_sidecar("novarocks.state-store.cluster-id", Roles::Fe)?;
+    let state_path =
+        input.take_sidecar(declared(FilePurpose::Sidecar, "novarocks.state-store.path"))?;
+    let cluster_id = input.take_sidecar(declared(
+        FilePurpose::Sidecar,
+        "novarocks.state-store.cluster-id",
+    ))?;
     if input.role() == ClusterRole::Fe {
         let path = match state_path {
             Some(ref value) => {
@@ -527,25 +538,27 @@ fn project_memory(
     input: &mut RoleDirectory,
     runtime: &mut super::RuntimeConfig,
     process_bound: u64,
-    private: bool,
+    private_capacity: bool,
 ) -> Result<()> {
-    let key = "memory.heap-headroom-per-node";
-    let raw = input.take_public(key)?;
-    let mut percentage = None;
-    if let Some(value) = &raw {
-        let bytes = match parse_heap_size(value.as_str())
-            .map_err(|_| invalid(input, value, "Expected a data size or heap percentage"))?
-        {
-            HeapSize::Absolute(bytes) => bytes,
-            HeapSize::Percent(percent) => {
-                let bytes = percent.bytes_floor(process_bound);
-                percentage = Some(percent.to_string());
-                bytes
-            }
-        };
-        runtime.memory.headroom_bytes = Some(bytes);
-    }
-    let private = private || raw.as_ref().is_some_and(RoleValue::is_sensitive);
+    let headroom = public_declaration("memory.heap-headroom-per-node");
+    let raw_headroom = input.take_public(headroom)?;
+    let (requested_headroom, headroom_percentage) = raw_headroom
+        .as_ref()
+        .map(|value| {
+            parse_memory_amount(
+                input,
+                value,
+                process_bound,
+                "Expected a data size or heap percentage",
+            )
+        })
+        .transpose()?
+        .map_or((None, None), |(bytes, percentage)| {
+            (Some(bytes), percentage)
+        });
+    runtime.memory.headroom_bytes = requested_headroom;
+
+    let private = private_capacity || raw_headroom.as_ref().is_some_and(RoleValue::is_sensitive);
     let authority = runtime.memory.authority_config(process_bound).map_err(|error| {
         if private {
             anyhow::anyhow!("The configured process memory bound, governed capacity and reserve are incompatible")
@@ -557,113 +570,167 @@ fn project_memory(
         runtime.memory.control_bytes <= authority.capacity_bytes,
         "The process control floor exceeds governed capacity"
     );
-    let headroom = authority.headroom_budget_bytes;
-    let effective = |value: u64| {
-        if private {
-            RuntimeState::Redacted
-        } else {
-            RuntimeState::Effective(value.to_string())
-        }
-    };
-    if let Some(value) = &raw {
-        input.record_value(
-            key,
-            value,
-            effective(headroom),
-            "Untracked reserve based on the NovaRocks process bound",
-        );
+
+    let backend = input.role() == ClusterRole::Be;
+    let node_limit = public_declaration("query.max-memory-per-node");
+    let (raw_node, node_bytes, node_percentage) = if backend {
+        let raw = input.take_public(node_limit)?;
+        let (bytes, percentage) = match raw.as_ref() {
+            Some(value) => {
+                let reason =
+                    "Expected a positive data size or percentage within BE governed capacity";
+                let (bytes, percentage) =
+                    parse_memory_amount(input, value, authority.capacity_bytes, reason)?;
+                let bytes = std::num::NonZeroU64::new(bytes)
+                    .filter(|bytes| bytes.get() <= authority.capacity_bytes)
+                    .ok_or_else(|| invalid(input, value, reason))?;
+                (bytes, percentage)
+            }
+            None => (
+                protection::default_node_query_limit(authority.capacity_bytes)?,
+                None,
+            ),
+        };
+        runtime.memory.prepared_node_query_limit = Some(bytes);
+        (raw, Some(bytes), percentage)
     } else {
-        input.record_default(
-            FilePurpose::Server,
-            key,
-            effective(headroom),
-            DefaultSource::DerivedByOwner,
-            "One quarter of the NovaRocks process bound",
-        );
-    }
-    let headroom_key = ProtectionKey::HeapHeadroom;
-    let constraint = ProtectionConstraint {
-        scope: headroom_key.scope(),
-        metric: headroom_key.metric(),
-        mode: headroom_key.mode(),
-        kind: headroom_key.kind(),
-        bytes: headroom,
+        (None, None, None)
     };
-    if let Some(row) = input.report_mut().properties.last_mut() {
-        row.protection = Some(ProtectionReport {
-            key: headroom_key,
-            status: ProtectionStatus::Satisfied,
-            trino_default: "30% of Trino JVM max heap",
-            owner: "MEM-1",
-            basis: "NovaRocks process bound",
-            recovery: headroom_key.recovery(),
-            requested: (!private && raw.is_some()).then_some(constraint),
-            actual: (!private).then_some(constraint),
-            percentage_basis: (!private && percentage.is_some()).then_some(CapacityBasis {
+
+    let host = if backend {
+        ExecutionHost::QueryExecution
+    } else {
+        ExecutionHost::Coordination
+    };
+    let quota = node_bytes.map(|limit| NodeQueryMemoryLimit::new(limit.get(), None));
+    let (enforced, unavailable) = protection::enforced_protections(host, &authority, quota);
+    let offers: Vec<_> = enforced
+        .into_iter()
+        .map(|offer| ProtectionOffer {
+            constraint: protection_request(offer.scope, offer.metered, offer.enforcement),
+            bytes: offer.bytes,
+        })
+        .collect();
+
+    record_enforced_protection(
+        input,
+        &offers,
+        EnforcedProperty {
+            declaration: headroom,
+            key: ProtectionKey::HeapHeadroom,
+            raw: raw_headroom.as_ref(),
+            requested_bytes: requested_headroom,
+            basis: CapacityBasis {
                 bytes: process_bound,
                 source: "NovaRocks process bound",
-            }),
-            percentage: if private { None } else { percentage },
-            redacted: private,
-        });
+            },
+            percentage: headroom_percentage,
+            private,
+        },
+    )?;
+    if let Some(bytes) = node_bytes {
+        let redacted = raw_node.as_ref().is_some_and(RoleValue::is_sensitive)
+            || (private && (raw_node.is_none() || node_percentage.is_some()));
+        record_enforced_protection(
+            input,
+            &offers,
+            EnforcedProperty {
+                declaration: node_limit,
+                key: ProtectionKey::NodeQueryMemory,
+                raw: raw_node.as_ref(),
+                requested_bytes: raw_node.as_ref().map(|_| bytes.get()),
+                basis: CapacityBasis {
+                    bytes: authority.capacity_bytes,
+                    source: "Configured BE governed capacity",
+                },
+                percentage: node_percentage,
+                private: redacted,
+            },
+        )?;
     }
-    if input.role() == ClusterRole::Be {
-        project_node_query_memory(input, runtime, authority.capacity_bytes, private)?;
-    }
-    for (key, protection_key, trino_default) in [
+
+    for (declaration, key) in [
+        (node_limit, ProtectionKey::NodeQueryMemory),
         (
-            "query.max-memory-per-node",
-            ProtectionKey::NodeQueryMemory,
-            "30% of Trino JVM max heap",
+            public_declaration("query.max-memory"),
+            ProtectionKey::QueryUserMemory,
         ),
-        ("query.max-memory", ProtectionKey::QueryUserMemory, "20GB"),
         (
-            "query.max-total-memory",
+            public_declaration("query.max-total-memory"),
             ProtectionKey::QueryTotalMemory,
-            "Twice query.max-memory",
         ),
     ] {
-        if protection_key == ProtectionKey::NodeQueryMemory && input.role() == ClusterRole::Be {
+        if key == ProtectionKey::NodeQueryMemory && backend {
             continue;
         }
-        if let Some(source) = input.public_source(key) {
+        let request = protection_property_request(declaration);
+        let gap = unavailable
+            .iter()
+            .find(|gap| {
+                protection_request(
+                    gap.scope,
+                    gap.metered,
+                    ProtectionEnforcement::QueryGrowthCap,
+                ) == request
+            })
+            .context("Memory owner omitted the unavailable protection")?;
+        let ProtectionVerdict::Unavailable(unavailable) = judge(
+            request,
+            None,
+            &offers,
+            UnavailableProtection {
+                constraint: request,
+                owner: MEMORY_COMPONENT,
+                recovery: Recovery(gap.recovery),
+            },
+        ) else {
+            anyhow::bail!(
+                "No role input binding for memory protection {}",
+                declaration.key
+            );
+        };
+        let recovery = unavailable.recovery.0;
+        if let Some(source) = input.public_source(declaration.key) {
             return Err(input
                 .error(
                     source,
                     DiagnosticKind::UnfulfilledProtection,
-                    Some(protection_key.recovery()),
+                    Some(recovery),
                 )
                 .into());
         }
         input.record_default(
             FilePurpose::Server,
-            key,
+            declaration.key,
             RuntimeState::Unavailable,
             DefaultSource::Unavailable,
-            protection_key.recovery(),
+            declaration.description,
         );
-        if let Some(row) = input.report_mut().properties.last_mut() {
-            row.protection = Some(ProtectionReport {
-                key: protection_key,
-                status: ProtectionStatus::Unavailable,
-                trino_default,
-                owner: "MEM-1",
-                basis: "The configured owner does not measure logical-query lifetime consumption",
-                recovery: protection_key.recovery(),
-                requested: None,
-                actual: None,
-                percentage_basis: None,
-                percentage: None,
-                redacted: false,
-            });
-        }
+        input
+            .report_mut()
+            .properties
+            .last_mut()
+            .expect("Recorded memory protection")
+            .protection = Some(ProtectionReport {
+            key,
+            status: ProtectionStatus::Unavailable,
+            trino_default: trino_memory_default(key),
+            owner: protection::COMPONENT,
+            basis: "Memory is accounted within a process",
+            recovery,
+            requested: None,
+            actual: None,
+            percentage_basis: None,
+            percentage: None,
+            redacted: false,
+        });
     }
-    if input.role() == ClusterRole::Be {
+    if backend {
         let work = runtime.memory.query_work_limit(authority.capacity_bytes)?;
         input.record_default(
             FilePurpose::Sidecar,
             "novarocks.effective.memory.query-work-bytes",
-            effective(work.get()),
+            memory_state(work.get(), private),
             DefaultSource::DerivedByOwner,
             "One quarter of governed capacity per Work",
         );
@@ -671,82 +738,134 @@ fn project_memory(
     Ok(())
 }
 
-fn project_node_query_memory(
+fn parse_memory_amount(
+    input: &RoleDirectory,
+    value: &RoleValue,
+    basis: u64,
+    reason: &'static str,
+) -> Result<(u64, Option<String>), Diagnostic> {
+    match parse_heap_size(value.as_str()).map_err(|_| invalid(input, value, reason))? {
+        HeapSize::Absolute(bytes) => Ok((bytes, None)),
+        HeapSize::Percent(percentage) => {
+            Ok((percentage.bytes_floor(basis), Some(percentage.to_string())))
+        }
+    }
+}
+
+struct EnforcedProperty<'a> {
+    declaration: &'static PropertyDeclaration,
+    key: ProtectionKey,
+    raw: Option<&'a RoleValue>,
+    requested_bytes: Option<u64>,
+    basis: CapacityBasis,
+    percentage: Option<String>,
+    private: bool,
+}
+
+fn record_enforced_protection(
     input: &mut RoleDirectory,
-    runtime: &mut super::RuntimeConfig,
-    governed_capacity: u64,
-    private_capacity: bool,
+    offers: &[ProtectionOffer],
+    property: EnforcedProperty<'_>,
 ) -> Result<()> {
-    let key = "query.max-memory-per-node";
-    let protection_key = ProtectionKey::NodeQueryMemory;
-    let raw = input.take_public(key)?;
-    let mut percentage = None;
-    let bytes = if let Some(value) = &raw {
-        let reason = "Expected a positive data size or percentage within BE governed capacity";
-        let configured =
-            parse_heap_size(value.as_str()).map_err(|_| invalid(input, value, reason))?;
-        let bytes = match configured {
-            HeapSize::Absolute(bytes) => bytes,
-            HeapSize::Percent(percent) => {
-                percentage = Some(percent.to_string());
-                percent.bytes_floor(governed_capacity)
-            }
-        };
-        std::num::NonZeroU64::new(bytes)
-            .filter(|bytes| bytes.get() <= governed_capacity)
-            .ok_or_else(|| invalid(input, value, reason))?
-    } else {
-        super::RuntimeMemoryConfig::derive_query_work_limit(
-            governed_capacity,
-            std::num::NonZeroU32::new(250_000).unwrap(),
-        )?
+    let key = property.declaration.key;
+    let request = protection_property_request(property.declaration);
+    let recovery = property
+        .declaration
+        .recovery
+        .expect("Resource recovery condition");
+    let unavailable = UnavailableProtection {
+        constraint: request,
+        owner: MEMORY_COMPONENT,
+        recovery,
     };
-    runtime.memory.prepared_node_query_limit = Some(bytes);
-    let redacted = raw.as_ref().is_some_and(RoleValue::is_sensitive)
-        || (private_capacity && (raw.is_none() || percentage.is_some()));
-    let effective = if redacted {
-        RuntimeState::Redacted
-    } else {
-        RuntimeState::Effective(bytes.to_string())
+    let ProtectionVerdict::Satisfied(offer) =
+        judge(request, property.requested_bytes, offers, unavailable)
+    else {
+        if let Some(value) = property.raw {
+            return Err(input
+                .error(
+                    &value.source,
+                    DiagnosticKind::UnfulfilledProtection,
+                    Some(recovery.0),
+                )
+                .into());
+        }
+        anyhow::bail!("Memory owner did not provide the configured default protection for {key}");
     };
-    let description = "Memory limit shared by the same logical query on this BE";
-    if let Some(value) = &raw {
-        input.record_value(key, value, effective, description);
+
+    let state = memory_state(offer.bytes, property.private);
+    if let Some(value) = property.raw {
+        input.record_value(key, value, state, property.declaration.description);
     } else {
         input.record_default(
             FilePurpose::Server,
             key,
-            effective,
+            state,
             DefaultSource::DerivedByOwner,
-            description,
+            property.declaration.description,
         );
     }
-    let constraint = ProtectionConstraint {
-        scope: protection_key.scope(),
-        metric: protection_key.metric(),
-        mode: protection_key.mode(),
-        kind: protection_key.kind(),
-        bytes: bytes.get(),
+    let constraint = |request: ProtectionRequest, bytes| ProtectionConstraint {
+        scope: request.scope,
+        metric: request.metric,
+        mode: request.mode,
+        kind: request.kind,
+        bytes,
     };
-    if let Some(row) = input.report_mut().properties.last_mut() {
-        row.protection = Some(ProtectionReport {
-            key: protection_key,
-            status: ProtectionStatus::Satisfied,
-            trino_default: "30% of Trino JVM max heap",
-            owner: "MEM-1",
-            basis: "Configured BE governed capacity",
-            recovery: protection_key.recovery(),
-            requested: (!redacted && raw.is_some()).then_some(constraint),
-            actual: (!redacted).then_some(constraint),
-            percentage_basis: (!redacted && percentage.is_some()).then_some(CapacityBasis {
-                bytes: governed_capacity,
-                source: "Configured BE governed capacity",
-            }),
-            percentage: if redacted { None } else { percentage },
-            redacted,
-        });
-    }
+    input
+        .report_mut()
+        .properties
+        .last_mut()
+        .expect("Recorded memory protection")
+        .protection = Some(ProtectionReport {
+        key: property.key,
+        status: ProtectionStatus::Satisfied,
+        trino_default: trino_memory_default(property.key),
+        owner: protection::COMPONENT,
+        basis: property.basis.source,
+        recovery: recovery.0,
+        requested: property
+            .requested_bytes
+            .filter(|_| !property.private)
+            .map(|bytes| constraint(request, bytes)),
+        actual: (!property.private).then_some(constraint(offer.constraint, offer.bytes)),
+        percentage_basis: (!property.private && property.percentage.is_some())
+            .then_some(property.basis),
+        percentage: property.percentage.filter(|_| !property.private),
+        redacted: property.private,
+    });
     Ok(())
+}
+
+const MEMORY_COMPONENT: Component = Component {
+    name: protection::COMPONENT,
+    issue: None,
+};
+
+fn memory_state(bytes: u64, private: bool) -> RuntimeState {
+    if private {
+        RuntimeState::Redacted
+    } else {
+        RuntimeState::Effective(bytes.to_string())
+    }
+}
+
+fn protection_property_request(declaration: &PropertyDeclaration) -> ProtectionRequest {
+    let Policy::Resource(request) = declaration.policy else {
+        unreachable!(
+            "Memory property {} has no protection request",
+            declaration.key
+        )
+    };
+    request
+}
+
+fn trino_memory_default(key: ProtectionKey) -> &'static str {
+    match key {
+        ProtectionKey::HeapHeadroom | ProtectionKey::NodeQueryMemory => "30% of Trino JVM max heap",
+        ProtectionKey::QueryUserMemory => "20GB",
+        ProtectionKey::QueryTotalMemory => "Twice query.max-memory",
+    }
 }
 
 pub(crate) fn apply_query_settings(
@@ -757,7 +876,7 @@ pub(crate) fn apply_query_settings(
         if input.role() != ClusterRole::Fe {
             continue;
         }
-        let value = input.take_public(key)?;
+        let value = input.take_public(public_declaration(key))?;
         let description = match key {
             "query.client.timeout" => {
                 if let Some(value) = &value {
@@ -798,7 +917,7 @@ pub(crate) fn apply_query_settings(
         }
     };
     let timeout_key = "query.max-run-time";
-    let timeout = input.take_public(timeout_key)?;
+    let timeout = input.take_public(public_declaration(timeout_key))?;
     let timeout_description = "Query run time from completed session preparation";
     let max_run_time = if let Some(value) = &timeout {
         let invalid_timeout = || {
@@ -827,7 +946,7 @@ pub(crate) fn apply_query_settings(
     };
 
     let depth_key = "max-recursion-depth";
-    let recursion = input.take_public(depth_key)?;
+    let recursion = input.take_public(public_declaration(depth_key))?;
     let depth_description = "Maximum permitted recursive query depth";
     let max_depth = if let Some(value) = &recursion {
         let reason = "Expected a positive SQL INTEGER recursion depth";
@@ -843,7 +962,7 @@ pub(crate) fn apply_query_settings(
     };
 
     let filter_key = "enable-dynamic-filtering";
-    let dynamic_filtering = input.take_public(filter_key)?;
+    let dynamic_filtering = input.take_public(public_declaration(filter_key))?;
     let filter_description = "Allow placement of dynamic filters in eligible queries";
     let enable_dynamic_filtering = if let Some(value) = &dynamic_filtering {
         let enabled = parse_boolean(value.as_str())

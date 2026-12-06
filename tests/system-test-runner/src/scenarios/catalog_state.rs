@@ -12,6 +12,7 @@ use novarocks_cluster_harness::TestClusterOwner;
 use novarocks_cluster_harness::fixture_run::RunBudget;
 use novarocks_cluster_harness::isolated_iceberg_rest::LocalWarehouseRestFixture;
 use novarocks_cluster_harness::preconfigured_catalog::RoleCatalogFixture;
+use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -191,10 +192,22 @@ impl Scenario for CatalogAttachmentRestart {
 
 fn development_catalog_launch() -> ScenarioLaunchConfig {
     ScenarioLaunchConfig {
-        config_overlay: novarocks_cluster_harness::CrossProcessConfigOverlay {
-            fe: Some("[catalog]\nmanagement = 'dynamic'\nstore = 'memory'\n".to_owned()),
-            be: Some("[catalog]\nmanagement = 'dynamic'\n".to_owned()),
-            ..Default::default()
+        config_overlay: {
+            let mut overlay = novarocks_cluster_harness::CrossProcessConfigOverlay::default();
+            overlay.set(
+                RoleTarget::Fe,
+                RoleFile::Config,
+                "catalog.management",
+                "dynamic",
+            );
+            overlay.set(RoleTarget::Fe, RoleFile::Config, "catalog.store", "memory");
+            overlay.set(
+                RoleTarget::AllBe,
+                RoleFile::Config,
+                "catalog.management",
+                "dynamic",
+            );
+            overlay
         },
         ..Default::default()
     }

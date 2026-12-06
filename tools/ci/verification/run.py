@@ -102,7 +102,11 @@ def selection(repo, base, native):
     return chosen
 
 
-def freeze_selection(repo, inputs, base, *, sql_config=None, system_config=None, profile=None):
+FROZEN_SELECTION_SCHEMA = 3
+DEFAULT_SYSTEM_ROLE_TEMPLATE_DIR = 'tools/ci/fixtures/system-scenarios-base'
+
+
+def freeze_selection(repo, inputs, base, *, sql_config=None, system_role_template_dir=None, profile=None):
     native = inventory(repo, inputs)
     chosen = selection(repo, base, native)
     scope_values = scopes(repo, native, chosen)
@@ -113,12 +117,14 @@ def freeze_selection(repo, inputs, base, *, sql_config=None, system_config=None,
     def config(value):
         return str((Path(repo) / value).resolve()) if value else None
 
+    role_template = config(system_role_template_dir or DEFAULT_SYSTEM_ROLE_TEMPLATE_DIR)
     native['settings'] = {
         'nextest_profile': prepared['profile'],
         'sql_config': config(sql_config or os.environ.get('NOVAROCKS_SQL_TEST_CONFIG')),
         'sql_arguments': ['--mode', 'verify', '--cluster-mode', 'cross-process',
                           '--cluster-size', '3', '-j', '1'],
-        'system_config': config(system_config or 'tools/ci/fixtures/system-scenarios-base.toml'),
+        'system_role_template_dir': role_template,
+        'system_role_template_sha256': identity_snapshot.role_template_digest(role_template),
         'system_arguments': ['--cluster-size', '3', '--timeout-secs', '900'],
     }
     native['stage_specs'] = {
@@ -126,7 +132,7 @@ def freeze_selection(repo, inputs, base, *, sql_config=None, system_config=None,
         for item in chosen['stages'] if native_stage_mode(item) == 'default'
     }
     return {
-        'schema': 2, 'selection': chosen, 'scopes': [scope_dict(scope) for scope in scope_values],
+        'schema': FROZEN_SELECTION_SCHEMA, 'selection': chosen, 'scopes': [scope_dict(scope) for scope in scope_values],
         'native': {key: native[key] for key in ('receipt', 'settings', 'metadata', 'stage_specs',
                                                'regular_inventory', 'ignored_units', 'repo', 'inputs')},
     }
@@ -250,9 +256,10 @@ def system_argv(native,item,output):
     # Match the native shell owner's argv order as well as its effective inputs.
     argv = [native['receipt']['novarocks-system-tests']['path'],
         '--binary',native['receipt']['novarocks']['path']]
-    config = native.get('settings', {}).get('system_config', str(repo/'tools/ci/fixtures/system-scenarios-base.toml'))
+    role_template = native.get('settings', {}).get(
+        'system_role_template_dir', str(repo / DEFAULT_SYSTEM_ROLE_TEMPLATE_DIR))
     options = native.get('settings', {}).get('system_arguments', ['--cluster-size','3','--timeout-secs','900'])
-    argv += ['--config', config, '--artifact-root', str(output), *options, '--only', item['name']]
+    argv += ['--role-template-dir', role_template, '--artifact-root', str(output), *options, '--only', item['name']]
     return argv
 
 
@@ -279,9 +286,13 @@ def stage_argv(repo,native,item,output):
 
 def system_spec(native,item):
     declaration=item['declaration']
-    # execution_spec captures the actual runner, programs and config from argv.
-    return {'inputs':[],'env_inputs':declaration.get('env_inputs') or [],'declaration':declaration,
-            'declared':declaration.get('env_inputs') is not None}
+    spec = {'inputs': [], 'env_inputs': declaration.get('env_inputs') or [],
+            'declaration': declaration, 'declared': declaration.get('env_inputs') is not None}
+    settings = native.get('settings', {})
+    if 'system_role_template_sha256' in settings:
+        spec['role_template'] = {'path': settings['system_role_template_dir'],
+                                 'sha256': settings['system_role_template_sha256']}
+    return spec
 
 
 def invoke(root,repo,kind,name,units,argv,spec,materials,environment=None):
@@ -905,6 +916,7 @@ def execute(repo, root, native, chosen, scope_values, target, pending=None, prio
     attempt = exclusive(root / 'attempts')
     env.update(NOVA_VERIFY_RUN_ID=target['run_id'], NOVA_VERIFY_ATTEMPT_ID=attempt.name,
                NOVA_VERIFY_PREPARED=native['inputs'],
+               NOVA_CI_ARTIFACT_RECEIPT=str(Path(native['inputs']) / 'artifacts.json'),
                NEXTEST_PROFILE=native['settings']['nextest_profile'])
     if exception:
         exception['batch_output']=str(attempt/'rust')
@@ -1018,7 +1030,9 @@ def execute(repo, root, native, chosen, scope_values, target, pending=None, prio
                 argv=system_argv(native,item,output)
                 scene=output/item['name'].replace('/','-')
                 code=invoke(attempt,repo,'system-scenario',item['name'],[UnitKey('system-scenario',item['name'])],argv,system_spec(native,item),
-                    {'evidence':str(scene/'scenario-evidence.json'),'teardown':str(scene/'scenario-teardown.json')},env)
+                    {'evidence': str(scene/'scenario-evidence.json'),
+                     'effective_launch_config': str(scene/'scenario-effective-launch-config.json'),
+                     'teardown': str(scene/'scenario-teardown.json')}, env)
                 if code:record_error('system-scenario',item['name'],code=code)
             except (OSError,ValueError,subprocess.SubprocessError) as error:record_error('system-scenario',item['name'],error=error)
         for item in chosen['stages']:

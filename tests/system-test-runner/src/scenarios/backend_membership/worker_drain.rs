@@ -19,6 +19,7 @@ use crate::scenarios::sql_execution_controls::SqlIntentOwner;
 use crate::scenarios::static_catalog_placement::new_catalog;
 use crate::scenarios::task_creation::receipt_verdict;
 use anyhow::{Context, Result, ensure};
+use novarocks_cluster_harness::RoleTarget;
 use novarocks_cluster_harness::TestClusterOwner;
 use novarocks_cluster_harness::preconfigured_catalog::PreparedRoleCatalogDirectory;
 use novarocks_cluster_harness::test_sessions::{ClusterTestSessionPlan, RoleSlot};
@@ -72,21 +73,13 @@ impl Scenario for WorkerDrainShutdown {
         let definition = std::slice::from_ref(&source);
         let fe = PreparedRoleCatalogDirectory::prepare(&root.join("catalogs-fe"), definition)?;
         let mut launch = ScenarioLaunchConfig::default();
-        launch.config_overlay.fe = Some(fe.overlay()?);
-        launch.config_overlay.fe_catalog_root = Some(fe.root().to_owned());
+        fe.apply_to_overlay(&mut launch.config_overlay, RoleTarget::Fe);
         for index in 0..REQUIRED_BACKENDS {
             let be = PreparedRoleCatalogDirectory::prepare(
                 &root.join(format!("catalogs-be-{index}")),
                 definition,
             )?;
-            launch
-                .config_overlay
-                .be_by_index
-                .insert(index, be.overlay()?);
-            launch
-                .config_overlay
-                .be_catalog_roots
-                .insert(index, be.root().to_owned());
+            be.apply_to_overlay(&mut launch.config_overlay, RoleTarget::Be(index));
         }
         Ok(launch)
     }

@@ -44,6 +44,7 @@ use novarocks_control_runtime::actor_turn::{
 use novarocks_control_runtime_core::identity::InputId;
 use novarocks_coordination_types::{AttemptActionId, MonotonicInstant};
 use novarocks_execution_contract::{ParticipationRef, TaskOperationId};
+use novarocks_workload_control::WorkError;
 use std::{
     alloc::Layout,
     num::NonZeroU64,
@@ -281,15 +282,16 @@ impl SendReports {
         failure: PreparationFailure,
     ) -> BodyOutcome {
         assert_eq!(operations.len(), keys.len());
-        // A SAME WC cancellation is an ordinary local preparation refusal.
-        // Preserve its original WorkError in each receipt position so Core
-        // can refer to the Source-held cause through acknowledgement retirement.
-        let cancelled = match (self, &failure) {
+        // Preserve an original Workload Control stop in every paid receipt.
+        // Only workload admission can identify an already released authority.
+        // A missing physical row or claim still requires infrastructure custody.
+        let stopped = match (self, &failure) {
             (
                 Self::Actor(_),
-                PreparationFailure::Governance(
-                    original @ novarocks_workload_control::WorkError::Cancelled(_),
-                ),
+                PreparationFailure::WorkloadAdmission(
+                    original @ (WorkError::Released | WorkError::Cancelled(_)),
+                )
+                | PreparationFailure::Governance(original @ WorkError::Cancelled(_)),
             ) => Some(original),
             _ => None,
         };
@@ -302,7 +304,7 @@ impl SendReports {
             _ => None,
         };
         for (intent, &key) in operations.iter().zip(keys) {
-            let acknowledgement = match cancelled {
+            let acknowledgement = match stopped {
                 Some(original) => OperationAcknowledgement::local_governance_refusal(
                     intent.operation_id(),
                     intent.kind(),
@@ -320,7 +322,7 @@ impl SendReports {
         // Both typed actor paths recorded every exact original receipt.
         // All other failures retain their original raw custody. Source still
         // waits for actual Join/result/header retirement for every generation.
-        if channel_dispatch.is_some() || cancelled.is_some() {
+        if channel_dispatch.is_some() || stopped.is_some() {
             BodyOutcome::ReceiptsRecorded
         } else {
             BodyOutcome::RawFailure(Box::new(failure))
@@ -709,6 +711,42 @@ mod tests {
     #[test]
     fn retryable_channel_preparation_reports_unknown_for_the_original_abort() {
         use crate::rpc::transport::ChannelAcquisitionError;
+        assert_original_abort_preparation_refusal(
+            PreparationFailure::Channel(ChannelAcquisitionError::retryable_network(
+                "original channel was unavailable",
+            )),
+            OperationDispatchResult::TransportUnknown,
+            None,
+            true,
+        );
+    }
+
+    #[test]
+    fn released_workload_admission_reports_the_original_stop() {
+        assert_original_abort_preparation_refusal(
+            PreparationFailure::WorkloadAdmission(WorkError::Released),
+            OperationDispatchResult::NonWorkerRejected,
+            Some(WorkError::Released),
+            true,
+        );
+    }
+
+    #[test]
+    fn released_physical_preparation_retains_raw_failure_custody() {
+        assert_original_abort_preparation_refusal(
+            PreparationFailure::Governance(WorkError::Released),
+            OperationDispatchResult::NonWorkerRejected,
+            None,
+            false,
+        );
+    }
+
+    fn assert_original_abort_preparation_refusal(
+        failure: PreparationFailure,
+        expected_dispatch: OperationDispatchResult,
+        expected_workload: Option<WorkError>,
+        receipts_recorded: bool,
+    ) {
         use novarocks_attempt::input::{LocalDispatchResult, OperationReplyResult};
         use novarocks_execution_contract::{AbortCause, AbortParticipation};
 
@@ -742,10 +780,11 @@ mod tests {
             participation,
             AbortCause::QueryFailed,
         ));
+        let failures = FailureRecords::default();
         let report = SendMemberReport::new(
             inbox.reserve_backend_receipt(&work, key, abort.kind()),
             None,
-            FailureRecords::default(),
+            Arc::clone(&failures),
             None,
         );
         let original = Arc::new(ActorSendReports::new(
@@ -756,28 +795,50 @@ mod tests {
             },
         ));
         let reports = SendReports::Actor(Arc::clone(&original));
-        assert!(matches!(
-            reports.preparation_failed(
-                &[abort],
-                &[key],
-                PreparationFailure::Channel(ChannelAcquisitionError::retryable_network(
-                    "original channel was unavailable",
-                )),
-            ),
-            BodyOutcome::ReceiptsRecorded
-        ));
+        match (
+            receipts_recorded,
+            reports.preparation_failed(&[abort], &[key], failure),
+        ) {
+            (true, BodyOutcome::ReceiptsRecorded) => {}
+            (false, BodyOutcome::RawFailure(original)) => assert!(matches!(
+                original.downcast_ref::<PreparationFailure>(),
+                Some(PreparationFailure::Governance(WorkError::Released))
+            )),
+            _ => panic!("the original preparation outcome was misclassified"),
+        }
         let (_, ExecutorFact::Operation(observed)) = inbox.try_commit_next().unwrap() else {
             panic!("expected the original operation result");
         };
         assert_eq!(observed.generation, key.generation);
         assert_eq!(observed.reply.operation_id(), key.operation);
-        assert!(matches!(
-            observed.reply.result,
-            OperationReplyResult::Local {
-                result: LocalDispatchResult::TransportUnknown,
-                ..
+        let OperationReplyResult::Local {
+            result, failure, ..
+        } = observed.reply.result
+        else {
+            panic!("local preparation cannot return a Worker receipt");
+        };
+        let expected_local = match expected_dispatch {
+            OperationDispatchResult::TransportUnknown => LocalDispatchResult::TransportUnknown,
+            OperationDispatchResult::NonWorkerRejected => LocalDispatchResult::NonWorkerRejected,
+            _ => unreachable!("the preparation test uses a local dispatch result"),
+        };
+        assert_eq!(result, expected_local);
+        match (&expected_workload, failure) {
+            (Some(expected), Some(projected)) => {
+                assert_eq!(
+                    projected.kind,
+                    novarocks_attempt::failure::HostFailureKind::Workload
+                );
+                assert_eq!(projected.original.0, NonZeroU64::MIN);
+                assert!(matches!(
+                    failures.lock().unwrap().remove(&projected.original),
+                    Some(TaskExecutionError::Workload(original)) if &original == expected
+                ));
             }
-        ));
+            (None, None) => {}
+            _ => panic!("the original workload refusal was not preserved"),
+        }
+        assert!(failures.lock().unwrap().is_empty());
         assert!(inbox.try_commit_next().is_none());
 
         work.body_exited().unwrap();
@@ -799,9 +860,10 @@ mod tests {
             panic!("expected the original receipt after actual exit");
         };
         assert_eq!(returned, key);
+        assert_eq!(receipt.original.dispatch_result(), expected_dispatch);
         assert_eq!(
-            receipt.original.dispatch_result(),
-            OperationDispatchResult::TransportUnknown
+            receipt.original.governance_failure(),
+            expected_workload.as_ref()
         );
         assert!(matches!(
             retirement.advance().unwrap(),

@@ -528,9 +528,8 @@ class Run(unittest.TestCase):
         resources=[{'owner':'isolated-iceberg-rest','id':'unique','label':'compose-fixture','registration':ref,'state':'unsettled'} for ref in refs]
         teardown=put(attempt/'scenario-teardown.json',{'schema':1,'fixture':{'launch_config':'failed','teardown':{'status':'ok'},'resources':resources},
             'cluster':{'launch':'not_attempted','shutdown':'not_applicable','partial_cleanup':None}})
-        evidence=put(attempt/'scenario-evidence.json',{'schema_version':5,'scenario':'scene','outcome':'failed'})
         invocation(attempt, '0001-scene', 'system-scenario', units=['system-scenario:scene'],
-            exit={'code':1}, ended_at='now', materials={'evidence':str(evidence),'teardown':str(teardown)},
+            exit={'code':1}, ended_at='now', materials={'teardown':str(teardown)},
             cleanup={'source':'producer','summary':'unknown','refs':[str(teardown)]+refs})
         return attempt
 
@@ -645,7 +644,7 @@ class Run(unittest.TestCase):
         self.assertFalse(rehearsal['qualifies_for_admission'])
         self.assertTrue(rehearsal['scopes'][0]['observations'])
 
-    def test_system_execution_and_resume_use_the_original_server_binding(self):
+    def test_system_execution_and_resume_use_the_original_preparation(self):
         server = self.base / 'prepared-server'
         server.write_text('original Server')
         server.chmod(0o700)
@@ -653,7 +652,7 @@ class Run(unittest.TestCase):
             'path': str(server),
         }
         self.native['receipt']['novarocks-system-tests'] = {'path': sys.executable}
-        receipt = put(self.inputs / 'artifacts.json', self.native['receipt'])
+        receipt = put(self.inputs / 'artifacts.json', {'schema': 1, 'programs': self.native['receipt']})
         before = receipt.read_bytes()
         declaration = {'env_inputs': [], 'initial_state': 'isolated'}
         items = [{'name': name, 'declaration': declaration} for name in ('fixture/one', 'fixture/two')]
@@ -666,17 +665,20 @@ class Run(unittest.TestCase):
             self.assertEqual(argv[:3], [sys.executable, '--binary', str(server)])
             self.assertEqual(argv.count('--binary'), 1)
             self.assertEqual(environment['NOVAROCKS_BIN'], str(server))
+            self.assertEqual(environment['NOVA_CI_ARTIFACT_RECEIPT'], str(receipt))
             calls.append(name)
             return 23 if name == 'fixture/two' else 0
 
-        with mock.patch.object(run, 'invoke', side_effect=invoke):
+        with mock.patch.object(run, 'invoke', side_effect=invoke), mock.patch.dict(os.environ):
+            os.environ.pop('NOVA_CI_ARTIFACT_RECEIPT', None)
             _, _, first = self.execute(self.base / 'system', self.native, chosen, scopes)
+            os.environ['NOVA_CI_ARTIFACT_RECEIPT'] = str(self.base / 'different-artifacts.json')
             _, _, resumed = self.execute(self.base / 'system', self.native, chosen, scopes,
                                         {scopes[1].key})
 
         self.assertEqual(calls, ['fixture/one', 'fixture/two', 'fixture/two'])
         self.assertEqual(receipt.read_bytes(), before)
-        self.assertEqual(self.native['receipt'], json.loads(before))
+        self.assertEqual(self.native['receipt'], json.loads(before)['programs'])
         for attempt in (first, resumed):
             errors = json.loads((attempt / 'execution.json').read_text())['errors']
             self.assertEqual(errors, [{'kind': 'system-scenario', 'name': 'fixture/two', 'exit': 23}])
@@ -715,7 +717,7 @@ class RunEntry(unittest.TestCase):
         run_store.finish_preparation(self.inputs, registration, 0)
 
     def freeze(self, scopes):
-        return {'schema': 2, 'native': self.native,
+        return {'schema': run.FROZEN_SELECTION_SCHEMA, 'native': self.native,
                 'scopes': [run.scope_dict(scope) for scope in scopes],
                 'selection': dict(self.chosen, base={
                     'argument': 'moving', 'commit': self.target['source_start']['source']['commit'],

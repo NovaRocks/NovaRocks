@@ -36,7 +36,7 @@ under the License.
   novarocks/catalog-extensions/lake.properties
 ```
 
-文件名去掉 `.properties` 即准确的 catalog 名。使用小写名称，`system` 和 `default_catalog` 由 NovaRocks 保留。文件中的属性使用 Java Properties 语法。显式设置的 `disabled_catalogs` 和 `skip_catalogs` 都使用准确的 catalog 名。缺省目录不存在时，角色仍可启动内置目录。
+文件名去掉 `.properties` 即准确的 catalog 名。使用小写名称，`system` 和 `default_catalog` 由 NovaRocks 保留。文件中的属性使用 Java Properties 语法。显式设置的 `catalog.disabled-catalogs` 和 `novarocks.catalog.skip-catalogs` 都使用准确的 catalog 名。缺省目录不存在时，角色仍可启动内置目录。
 
 ## Iceberg REST 和独立凭据服务
 
@@ -75,7 +75,7 @@ Iceberg HMS 在公共目录声明 `connector.name=iceberg`、`iceberg.catalog.ty
 
 ## 迁移与滚动部署
 
-1. 将旧 `[catalog_source]`、v3 catalog 快照与 `[[connector.credentials]]` 转换为各角色的属性文件和实际使用的本地身份。将旧动态目录中需要长期保留的定义导出并安装为静态文件。保留原湖中数据和 StateStore 中的其他状态。
+1. 将需要保留的 catalog 定义导出到各角色的静态属性文件。为实际需要访问 Provider 的角色配置本地身份，保留湖上数据和 FE 的其余状态。
 2. 通过同名文件将一致的公共定义、扩展和 scope 内容下发到 FE 与足够的 BE。准确的声明内容决定版本。各角色的访问凭据仍独立发放。
 3. 分批更新时，为仍使用旧版本与开始使用新版本的 fragment 分别预留 BE 容量。某个版本的 catalog 只在声明了该版本并已通过准入的 BE 上放置。
 4. 回退时成套恢复原二进制、角色配置、本地身份及授权范围。提前保留旧配置及重建旧目录所需的输入。

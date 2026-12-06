@@ -60,7 +60,7 @@ NOVA_ENV_COMPOSE_FILE NOVA_ENV_COMPOSE_ENV NOVA_ENV_MINIO_PORT NOVA_ENV_MINIO_CO
 NOVA_ENV_REST_PORT NOVA_ENV_SPARK_UI_PORT NOVA_ENV_TRINO_PORT NOVA_ENV_MYSQL_PORT NOVA_ENV_FE_GRPC_PORT
 NOVA_ENV_REST_MV_PORT NOVA_ENV_REST_MV_SERVER_WAREHOUSE_URI NOVAROCKS_SPARK_REST_MV_URI
 NOVAROCKS_ICEBERG_REST_MV_URI NOVAROCKS_ICEBERG_REST_MV_WAREHOUSE
-NOVA_ENV_FE_HTTP_PORT NOVA_ENV_BE_GRPC_PORT NOVA_ENV_BE_CONTROL_GRPC_PORT NOVA_ENV_BE_HTTP_PORT NOVAROCKS_NATIVE_SHARED_SECRET
+NOVA_ENV_FE_HTTP_PORT NOVA_ENV_BE_GRPC_PORT NOVA_ENV_BE_CONTROL_GRPC_PORT NOVA_ENV_BE_HTTP_PORT NOVAROCKS_INTERNAL_COMMUNICATION_SHARED_SECRET
 AWS_S3_ENDPOINT AWS_S3_ACCESS_KEY_ID AWS_S3_SECRET_ACCESS_KEY MINIO_ROOT_USER MINIO_ROOT_PASSWORD
 AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_SECURITY_TOKEN
 AWS_REQUEST_CHECKSUM_CALCULATION AWS_RESPONSE_CHECKSUM_VALIDATION
@@ -264,7 +264,7 @@ def render_entry(context: dict[str, Any], staging_dir: Path) -> list[str]:
             "NOVA_ENV_REST_PORT": record["ports"]["rest"], "NOVA_ENV_SPARK_UI_PORT": record["ports"]["spark"],
             "NOVA_ENV_OBJECT_STORE_RUNTIME": (machine_record or record)["id"], "NOVA_ENV_CATALOG_RUNTIME": record["id"],
             "NOVA_ENV_OBJECT_STORE_CONTAINER": (machine_record or record).get("containers", {}).get("minio", ""),
-            "NOVAROCKS_NATIVE_SHARED_SECRET": trust["shared_secret"],
+            "NOVAROCKS_INTERNAL_COMMUNICATION_SHARED_SECRET": trust["shared_secret"],
             "AWS_S3_ENDPOINT": store_endpoint,
             "iceberg_object_store_credential_name": data_name, "iceberg_object_store_credential_generation": generation,
             "iceberg_object_store_metadata_credential_name": metadata_name, "iceberg_object_store_data_credential_name": data_name,
@@ -440,7 +440,7 @@ def render_role_configs(staging: Path, stable: Path, env_id: str, ports: dict, *
             "coordinator": str(front).lower(),
             "http-server.http.port": endpoint["http_port"],
             "discovery.uri": "${ENV:NOVA_TRINO_DISCOVERY_URI}",
-            "internal-communication.shared-secret": "${ENV:NOVAROCKS_NATIVE_SHARED_SECRET}",
+            "internal-communication.shared-secret": "${ENV:NOVAROCKS_INTERNAL_COMMUNICATION_SHARED_SECRET}",
             "catalog.management": "static",
         }
         if front:
@@ -456,7 +456,7 @@ def render_role_configs(staging: Path, stable: Path, env_id: str, ports: dict, *
             "node.bind-ip": "0.0.0.0",
         }, launcher=True)
         sidecar = {
-            "novarocks.native.port": endpoint["native_port"],
+            "novarocks.internal-communication.port": endpoint["native_port"],
             "novarocks.public-source.node.internal-address": "env:NOVA_TRINO_NODE_ADDRESS",
         }
         if front:
@@ -473,8 +473,8 @@ def render_role_configs(staging: Path, stable: Path, env_id: str, ports: dict, *
             })
         else:
             sidecar.update({
-                "novarocks.native.control-port": endpoint["control_port"],
-                "novarocks.native.frontend-endpoint": f"127.0.0.1:{ports['fe_grpc']}",
+                "novarocks.internal-communication.control-port": endpoint["control_port"],
+                "novarocks.internal-communication.frontend-endpoint": f"127.0.0.1:{ports['fe_grpc']}",
             })
         write_properties(root, "novarocks.properties", sidecar)
         text_file(root, "jvm.config",

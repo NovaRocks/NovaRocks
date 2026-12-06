@@ -390,7 +390,7 @@ fn assert_retained_query_work(
     let task_prefix = format!("{}/", execution.query_id());
     let mut retained_work_observed = false;
     for index in 0..context.handle().be_count() {
-        let mut work_account = None;
+        let mut work_identity = None;
         let log = context.handle().be_log_contents(index)?;
         for line in log.lines().filter(|line| {
             line.contains(
@@ -408,23 +408,27 @@ fn assert_retained_query_work(
                 continue;
             }
             let account = scalar(line, "work_account")?;
+            let work_limit = scalar(line, "work_limit")?;
+            let node_query_limit = scalar(line, "node_query_limit")?;
+            let input_slots = scalar(line, "input_slots")?;
             ensure!(
                 account > 0
-                    && work_account.is_none_or(|original| original == account)
-                    && scalar(line, "query_limit")? == CAPACITY_BYTES
-                    && scalar(line, "input_slots")? == u64::from(CAPACITY_SETTINGS.pipeline_dop),
-                "retained build does not identify the query's original Work account"
+                    && work_limit > 0
+                    && work_identity.is_none_or(|original| original == (account, work_limit))
+                    && node_query_limit == CAPACITY_BYTES
+                    && input_slots == u64::from(CAPACITY_SETTINGS.pipeline_dop),
+                "retained build did not identify the original Work and node query limit on BE[{index}]: {line}"
             );
             ensure!(
                 scalar(line, "retained_rows")? > 0,
                 "retained build witness lacks actual key rows"
             );
-            work_account = Some(account);
+            work_identity = Some((account, work_limit));
             context.action(format!(
                 "original retained-key witness on BE[{index}]: {line}"
             ));
         }
-        retained_work_observed |= work_account.is_some();
+        retained_work_observed |= work_identity.is_some();
     }
     ensure!(
         retained_work_observed,
