@@ -419,7 +419,7 @@ mod tests {
             "s3.region=cn-beijing\n",
         );
         let root = tempfile::tempdir().unwrap();
-        let registry = DeclarationRegistry::trino_484(&[]).unwrap();
+        let registry = DeclarationRegistry::trino_484().unwrap();
         let public = format!("{REST}fs.s3.enabled=true\n");
         let mut versions = std::collections::BTreeSet::new();
         for (name, ext, expected) in [
