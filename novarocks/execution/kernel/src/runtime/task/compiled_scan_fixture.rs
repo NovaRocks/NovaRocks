@@ -684,6 +684,7 @@ impl FixtureScanOp {
                 chunks: Mutex::new(Some(chunks.into())),
                 endless,
                 claims: AtomicUsize::new(0),
+                chunks_delivered: Arc::new(AtomicUsize::new(0)),
                 closes: Arc::new(AtomicUsize::new(0)),
             }),
             terminations: AtomicUsize::new(0),
@@ -696,6 +697,10 @@ impl FixtureScanOp {
 
     pub(crate) fn closes(&self) -> usize {
         self.source.closes.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn chunks_delivered(&self) -> usize {
+        self.source.chunks_delivered.load(Ordering::Acquire)
     }
 
     pub(crate) fn claims(&self) -> usize {
@@ -722,6 +727,7 @@ struct FixtureStreamSource {
     chunks: Mutex<Option<VecDeque<Chunk>>>,
     endless: bool,
     claims: AtomicUsize,
+    chunks_delivered: Arc<AtomicUsize>,
     closes: Arc<AtomicUsize>,
 }
 
@@ -748,6 +754,7 @@ impl ScanStreamSource for FixtureStreamSource {
         Ok(Box::pin(FixtureStream {
             chunks,
             endless: self.endless,
+            chunks_delivered: self.chunks_delivered.clone(),
             closes: Arc::clone(&self.closes),
         }))
     }
@@ -756,6 +763,7 @@ impl ScanStreamSource for FixtureStreamSource {
 struct FixtureStream {
     chunks: VecDeque<Chunk>,
     endless: bool,
+    chunks_delivered: Arc<AtomicUsize>,
     closes: Arc<AtomicUsize>,
 }
 
@@ -765,7 +773,10 @@ impl Stream for FixtureStream {
     fn poll_next(self: Pin<&mut Self>, _context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let this = self.get_mut();
         match this.chunks.pop_front() {
-            Some(chunk) => Poll::Ready(Some(Ok(chunk))),
+            Some(chunk) => {
+                this.chunks_delivered.fetch_add(1, Ordering::AcqRel);
+                Poll::Ready(Some(Ok(chunk)))
+            }
             // An endless scan never delivers again; only a stop ends it.
             None if this.endless => Poll::Pending,
             None => Poll::Ready(None),

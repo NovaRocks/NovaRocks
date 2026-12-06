@@ -20,14 +20,15 @@ use crate::exec::{
     chunk::Chunk,
     operators::{family_fixture::int64_rows, hashjoin::join_completion::tests::fixture},
     pipeline::{
-        builder::with_hash_probe,
+        builder::{with_hash_probe, with_open_nested_mark_probe},
         driver_step::{DriverStep, DriverTurn, WorkPages},
-        operator::Operator,
+        operator::{ExitProgress, Operator},
         step::NextStep,
     },
 };
-use crate::runtime::runtime_state::RuntimeState;
+use crate::runtime::{runtime_state::RuntimeState, task::ExecutionFailure};
 use novarocks_failure_types::{FailureClass, FailureProjection};
+use novarocks_functions::KernelFailure;
 use novarocks_spi::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
 use novarocks_value_arrays::decode::ValueConversionContext;
 use std::num::{NonZeroU32, NonZeroU64};
@@ -87,6 +88,58 @@ fn duplicate_matches_across_work_pages_keep_eos_behind_the_cursor() {
         rows.sort();
         assert_eq!(rows, expected);
         output
+    });
+}
+
+#[test]
+fn nested_loop_mark_cancel_releases_an_open_probe_and_its_build_pages() {
+    with_open_nested_mark_probe(|probe, runtime| {
+        probe.cancel();
+        assert!(runtime.error().is_none());
+    });
+}
+
+#[test]
+fn cancel_compiled_hash_probe_stops_at_the_next_page_and_retires_the_cursor() {
+    let probe_rows = [(Some(1), Some(20))];
+    let build_rows = (0..600)
+        .map(|value| (Some(1), Some(value)))
+        .collect::<Vec<_>>();
+    with_hash_probe(&probe_rows, &build_rows, |probe, runtime, tracker, _| {
+        let error = runtime.error_state();
+        let pages = WorkPages::new(ScanOutputPolicy {
+            max_rows: NonZeroU32::new(4).unwrap(),
+            ..ENGINE_OUTPUT_POLICY
+        });
+        let mut turn = DriverTurn::with_pages(NonZeroU64::MIN, pages);
+        let mut conversions = ValueConversionContext::default();
+        let page = probe
+            .drive(&mut DriverStep::new(&error, &mut turn, &mut conversions))
+            .expect("first real hash probe page");
+        assert!(matches!(page.next, NextStep::Runnable));
+        assert!(
+            page.output
+                .as_ref()
+                .is_none_or(|chunk| chunk.len() <= pages.rows())
+        );
+        drop(page);
+        assert!(tracker.current() > 0);
+
+        let cancellation: ExecutionFailure = KernelFailure::Cancelled.into();
+        error.set_error(cancellation.clone());
+        let Err(observed) = probe.drive(&mut DriverStep::new(&error, &mut turn, &mut conversions))
+        else {
+            panic!("the active probe must observe the original cancellation before publishing");
+        };
+        assert!(observed.same_occurrence(&cancellation));
+        probe.begin_exit().unwrap();
+        assert!(matches!(
+            probe.observe_exit().progress,
+            ExitProgress::Exited
+        ));
+        probe.close().unwrap();
+        assert!(error.error().unwrap().same_occurrence(&cancellation));
+        Vec::new()
     });
 }
 

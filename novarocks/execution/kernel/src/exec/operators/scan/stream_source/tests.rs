@@ -77,6 +77,7 @@ struct StreamControl {
     staged: Mutex<Option<Chunk>>,
     polls: AtomicUsize,
     close_requested: AtomicBool,
+    close_finished: AtomicBool,
     /// Exercises a stream whose work body is not covered by its ledger.
     requires_close_body: AtomicBool,
     operations: ConnectorSourceOperations,
@@ -98,6 +99,7 @@ impl Default for StreamControl {
             staged: Default::default(),
             polls: Default::default(),
             close_requested: Default::default(),
+            close_finished: Default::default(),
             requires_close_body: Default::default(),
             operations: ConnectorSourceOperations::for_test(),
             terminations: Default::default(),
@@ -228,10 +230,14 @@ impl ScanChunkStream for ScriptedStream {
         }
         self.control.close_requested.store(true, Ordering::Release);
         self.control.operations.seal();
-        let exit = self.control.operations.exited();
+        let control = self.control.clone();
+        let exit = control.operations.exited();
         Box::pin(async move {
             match exit.await {
-                novarocks_spi::connector::read_stack::ConnectorSourceExitProof::Exited => Ok(()),
+                novarocks_spi::connector::read_stack::ConnectorSourceExitProof::Exited => {
+                    control.close_finished.store(true, Ordering::Release);
+                    Ok(())
+                }
                 novarocks_spi::connector::read_stack::ConnectorSourceExitProof::Unresolved => {
                     futures::future::pending().await
                 }

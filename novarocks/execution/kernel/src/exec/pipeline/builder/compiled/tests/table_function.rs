@@ -846,6 +846,18 @@ fn rows() -> Vec<Row> {
     ]
 }
 
+pub(super) fn sliced_unnest_program() -> (Arc<LocalProgram>, Vec<Vec<Option<i64>>>) {
+    let rows = [(
+        71,
+        vec![Some((0..13).map(|i| (i != 5).then_some(i)).collect())],
+    )];
+    let spec = Spec::unnest(false);
+    (
+        single_program(&rows, &spec, false).expect("compile a wide UNNEST row"),
+        oracle(&rows, &spec),
+    )
+}
+
 #[test]
 fn compiled_table_function_lowers_to_an_argument_project_feeding_a_table_cursor() {
     let program = single_program(&rows(), &Spec::unnest(false), false).unwrap();

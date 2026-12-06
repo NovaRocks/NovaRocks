@@ -135,6 +135,7 @@ impl ConnectorTurnState {
     }
 }
 
+// Design: ADR-0306 (docs/adr/ADR-0306-driver-owns-time-slices-and-bounded-work-pages.md)
 /// The host's unique authority to start a turn for a set of connector streams.
 pub struct ConnectorTurnControl(Arc<ConnectorTurnState>);
 

@@ -359,11 +359,24 @@ pub(crate) fn test_execution_runtime() -> Arc<ExecutionRuntime> {
 pub(crate) fn test_execution_runtime_with_functions(
     functions: Arc<SealedExecutionFunctionSet>,
 ) -> Arc<ExecutionRuntime> {
+    test_runtime_with_functions_and_slice(functions, DEFAULT_DRIVER_TIME_SLICE)
+}
+
+#[cfg(test)]
+pub(crate) fn test_execution_runtime_with_slice(slice: Duration) -> Arc<ExecutionRuntime> {
+    test_runtime_with_functions_and_slice(test_execution_function_set(), slice)
+}
+
+#[cfg(any(test, novarocks_dev_controls))]
+fn test_runtime_with_functions_and_slice(
+    functions: Arc<SealedExecutionFunctionSet>,
+    driver_time_slice: Duration,
+) -> Arc<ExecutionRuntime> {
     Arc::new(
         ExecutionRuntime::new(
             ExecutionRuntimeConfig {
                 driver_threads: 1,
-                driver_time_slice: crate::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
+                driver_time_slice,
                 exchange_io_max_inflight_bytes: 1024,
                 exchange_max_transmit_batched_bytes: 1024,
                 operator_buffer_chunks: 1,

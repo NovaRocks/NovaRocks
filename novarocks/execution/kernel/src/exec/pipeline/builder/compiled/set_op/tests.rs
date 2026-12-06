@@ -28,7 +28,11 @@ use novarocks_physical_plan::{
 use super::super::family_fixture::{cell, compile, int64, int64_rows, package, run, values};
 use std::collections::BTreeSet;
 
-fn execute(kind: SetOperationKind, branches: &[Vec<Option<i64>>], dop: usize) -> Vec<Option<i64>> {
+fn program(
+    kind: SetOperationKind,
+    branches: &[Vec<Option<i64>>],
+    dop: usize,
+) -> std::sync::Arc<novarocks_local_program::LocalProgram> {
     let sources = super::super::family_fixture::constant_sources::Sources::new();
     let mut builder = super::super::family_fixture::constant_sources::FragmentBuilder::new(
         FragmentId::new(5),
@@ -77,6 +81,11 @@ fn execute(kind: SetOperationKind, branches: &[Vec<Option<i64>>], dop: usize) ->
         dop,
     );
     assert_eq!(program.graph().profile().pipeline_dop().get(), dop);
+    program
+}
+
+fn execute(kind: SetOperationKind, branches: &[Vec<Option<i64>>], dop: usize) -> Vec<Option<i64>> {
+    let program = program(kind, branches, dop);
     let mut rows = int64_rows(&run(&program))
         .into_iter()
         .map(|row| {
@@ -100,4 +109,23 @@ fn oracle(kind: SetOperationKind, branches: &[Vec<Option<i64>>]) -> Vec<Option<i
             SetOperationKind::UnionAll => panic!("independent DISTINCT set semantics only"),
         })
         .collect()
+}
+
+pub(in crate::exec::pipeline::builder::compiled) fn sliced_intersect_program() -> (
+    std::sync::Arc<novarocks_local_program::LocalProgram>,
+    Vec<Vec<Option<i64>>>,
+) {
+    let branches = vec![
+        (0..21).map(Some).chain([None, Some(5), Some(5)]).collect(),
+        (4..17).map(Some).chain([None, Some(5)]).collect(),
+        (7..19).map(Some).chain([None, Some(8)]).collect(),
+    ];
+    let kind = SetOperationKind::Intersect;
+    (
+        program(kind, &branches, 1),
+        oracle(kind, &branches)
+            .into_iter()
+            .map(|key| vec![key])
+            .collect(),
+    )
 }

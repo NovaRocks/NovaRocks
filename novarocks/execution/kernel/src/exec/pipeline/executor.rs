@@ -31,7 +31,6 @@ use crate::runtime::task::{ExecutionFailure, ExecutionResult};
 use novarocks_local_program::KernelAbiVersion;
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use crate::exec::pipeline::binding::{ExchangeBindings, ScanBindings};
 use crate::runtime::runtime_state::RuntimeState;

@@ -391,3 +391,105 @@ fn retained_backing_refusal_precedes_drop_of_the_new_claim() {
     assert_eq!(error(graph.claim(&normal)), cause);
     assert_eq!(error(graph.take_ready(&normal)), cause);
 }
+
+#[test]
+fn key_worker_cancel_retires_multiple_original_build_tasks_without_publication() {
+    use crate::runtime::task::ExecutionFailureCause;
+    use novarocks_functions::{KernelEvaluationControl, KernelFailure};
+    use std::sync::atomic::AtomicBool;
+
+    #[derive(Default)]
+    struct CancelAtCheckpoint(AtomicBool);
+
+    impl KernelEvaluationControl for CancelAtCheckpoint {
+        fn checkpoint(&self, _: u32) -> Result<(), KernelFailure> {
+            if self.0.load(Ordering::Acquire) {
+                return Err(KernelFailure::Cancelled);
+            }
+            Ok(())
+        }
+
+        fn wait(&self, _: std::time::Duration) -> Result<(), KernelFailure> {
+            panic!("cooperative key work does not wait inside a step");
+        }
+    }
+
+    let (owner, tracker) = fixture();
+    let control = CancelAtCheckpoint::default();
+    let controlled = work(owner.as_ref(), &tracker, &control);
+    let observer = work(owner.as_ref(), &tracker, &Control);
+    let (graph, input) = captured_graph(
+        &[vec![Some(3); 1024], vec![Some(17); 1024]],
+        true,
+        &controlled,
+    );
+    let changed = Observable::new();
+    let mut workers: [_; 3] =
+        std::array::from_fn(|_| KeyBuildWorker::new(&controlled, test_contract));
+    for _ in 0..10_000 {
+        for worker in &mut workers {
+            let mut turn = turn_with_pages(1);
+            assert!(
+                worker
+                    .step(&graph, &changed, &mut turn, &controlled)
+                    .unwrap()
+                    != KeyWorkerStep::Finished
+            );
+        }
+        if workers
+            .iter()
+            .filter(|worker| worker.retained() > 0)
+            .count()
+            >= 2
+        {
+            break;
+        }
+    }
+    assert!(
+        workers
+            .iter()
+            .filter(|worker| worker.retained() > 0)
+            .count()
+            >= 2
+    );
+    assert!(tracker.current() > 0);
+    let generation_before_cancel = changed.generation();
+    control.0.store(true, Ordering::Release);
+
+    let (worker, remaining_workers) = workers.split_first_mut().unwrap();
+    let mut turn = turn_with_pages(1);
+    let work_before = worker.key_work_facts();
+    let cancelled = worker
+        .step(&graph, &changed, &mut turn, &controlled)
+        .unwrap_err();
+    assert!(matches!(
+        cancelled.cause(),
+        ExecutionFailureCause::Kernel(KernelFailure::Cancelled)
+    ));
+    assert_eq!(worker.key_work_facts(), work_before);
+    assert_ne!(changed.generation(), generation_before_cancel);
+    for worker in remaining_workers {
+        let work_before = worker.key_work_facts();
+        let mut turn = turn_with_pages(1);
+        let observed = worker
+            .step(&graph, &changed, &mut turn, &controlled)
+            .unwrap_err();
+        assert!(observed.same_occurrence(&cancelled));
+        assert_eq!(worker.key_work_facts(), work_before);
+    }
+    drop(workers);
+    match graph.take_ready(&observer) {
+        Err(observed) => assert!(observed.same_occurrence(&cancelled)),
+        Ok(_) => panic!("the cancelled key graph cannot publish Ready"),
+    }
+    drop(graph);
+    drop(input);
+    drop(controlled);
+    drop(observer);
+    drop(owner);
+    assert_eq!(
+        tracker.current(),
+        0,
+        "all original task and page owners exited"
+    );
+}

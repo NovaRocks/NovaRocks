@@ -92,6 +92,10 @@ pub struct DriverTurn {
     steps: usize,
 }
 impl DriverTurn {
+    pub(crate) fn step_count(&self) -> usize {
+        self.steps
+    }
+
     pub(crate) fn record_step(&mut self) {
         self.steps = self.steps.saturating_add(1);
     }

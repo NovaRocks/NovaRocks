@@ -56,6 +56,7 @@ use super::{
     step::{AdmissionNext, InputResult, NextStep, RootPending, RootStep, UpstreamPull, WaitFact},
 };
 use crate::exec::pipeline::schedule::observer::Observable;
+use crate::runtime::dispatch_metrics::{DriverTurnEnd, observe_driver_step, observe_driver_turn};
 use crate::runtime::mem_tracker::MemTracker;
 use crate::runtime::profile::Profiler;
 use crate::runtime::profile::{CounterRef, OperatorProfiles, ProfileUnit, clamp_u128_to_i64};
@@ -401,6 +402,7 @@ impl PipelineDriverBindings {
 #[derive(Clone)]
 struct OperatorCounters {
     operator_total_time: CounterRef,
+    max_step_time: CounterRef,
     push_total_time: CounterRef,
     pull_total_time: CounterRef,
     set_finishing_time: CounterRef,
@@ -413,6 +415,28 @@ struct OperatorCounters {
     wait_time: Option<CounterRef>,
     receiver_process_total_time: Option<CounterRef>,
     network_time: Option<CounterRef>,
+}
+
+fn record_operator_step(counters: Option<&OperatorCounters>, elapsed: Duration) {
+    observe_driver_step(elapsed);
+    if let Some(counters) = counters {
+        let elapsed_ns = clamp_u128_to_i64(elapsed.as_nanos());
+        let counter = &counters.max_step_time;
+        if elapsed_ns > counter.value() {
+            counter.set(elapsed_ns);
+        }
+    }
+}
+
+fn turn_end(state: &DriverState) -> Option<DriverTurnEnd> {
+    match state {
+        DriverState::Ready => Some(DriverTurnEnd::Slice),
+        DriverState::Blocked(_) => Some(DriverTurnEnd::Wait),
+        DriverState::PendingFinish => Some(DriverTurnEnd::PendingFinish),
+        DriverState::Finished => Some(DriverTurnEnd::Finished),
+        DriverState::Failed(_) | DriverState::Canceled => Some(DriverTurnEnd::FailureOrCancel),
+        DriverState::Running => None,
+    }
 }
 
 impl PipelineDriver {
@@ -532,6 +556,7 @@ impl PipelineDriver {
                     };
                     OperatorCounters {
                         operator_total_time: p.common.add_timer("OperatorTotalTime"),
+                        max_step_time: p.common.add_timer("OperatorMaxStepTime"),
                         push_total_time: p.common.add_timer("PushTotalTime"),
                         pull_total_time: p.common.add_timer("PullTotalTime"),
                         set_finishing_time: p.common.add_timer("SetFinishingTime"),
@@ -949,21 +974,16 @@ impl PipelineDriver {
         })
     }
 
+    // Design: ADR-0306 (docs/adr/ADR-0306-driver-owns-time-slices-and-bounded-work-pages.md)
     fn process_in_scope(&mut self, time_slice: Duration) -> DriverState {
         let driver_start = Instant::now();
-        if let Err(failure) = self.turn_work.begin_turn_at(driver_start, time_slice) {
-            return self.finish_with_state(DriverState::Failed(failure));
-        }
-        if self.state == DriverState::Ready {
-            // Print structure on first run or when explicitly needed.
-            // To avoid spam, we might want to do this only once per driver.
-            // But process() is called frequently.
-            // Ideally we call this in Executor when creating the task.
-            // For now let's just log it once in new() via a separate call or hack it here.
-            // Actually, let's just log it in new() if possible, but new() is static.
-            // So we'll rely on the user to check logs.
-        }
-        let mut state = self.process_inner();
+        let (mut state, steps) = match self.turn_work.begin_turn_at(driver_start, time_slice) {
+            Ok(()) => {
+                let state = self.process_inner();
+                (state, self.turn_work.step_count())
+            }
+            Err(failure) => (self.finish_with_state(DriverState::Failed(failure)), 0),
+        };
         if matches!(
             state,
             DriverState::Ready | DriverState::Running | DriverState::Blocked(_)
@@ -972,9 +992,12 @@ impl PipelineDriver {
         {
             state = self.finish_with_state(DriverState::Failed(error));
         }
-        let elapsed_ns = clamp_u128_to_i64(driver_start.elapsed().as_nanos());
+        let elapsed = driver_start.elapsed();
         if let Some(counter) = self.driver_total_time.as_ref() {
-            counter.add(elapsed_ns);
+            counter.add(clamp_u128_to_i64(elapsed.as_nanos()));
+        }
+        if let Some(end) = turn_end(&state) {
+            observe_driver_turn(end, elapsed, steps);
         }
         state
     }
@@ -1220,18 +1243,23 @@ impl PipelineDriver {
         let control = self.runtime_state.error_state();
         while let Some(operator) = self.operators.get_mut(pass.next_operator) {
             let allow_page = draining || !self.turn_work.slice_expired_after_step(Instant::now());
-            let (step, visited) = {
+            let start = Instant::now();
+            let (result, visited) = {
                 let mut context =
                     DriverStep::new(&control, &mut self.turn_work, &mut self.value_conversions)
                         .with_delivery_account(self.runtime_state.query_delivery_account())
                         .with_control_page_allowed(allow_page);
-                let step = operator.poll_control(&mut context)?;
-                (step, context.visited_work())
+                let result = operator.poll_control(&mut context);
+                (result, context.visited_work())
             };
             if visited {
                 self.turn_work.record_step();
+                record_operator_step(
+                    self.operator_counters.get(pass.next_operator),
+                    start.elapsed(),
+                );
             }
-            if matches!(step, ControlStep::PagePending) {
+            if matches!(result?, ControlStep::PagePending) {
                 if !allow_page {
                     self.control_pass = Some(pass);
                     return Ok(false);
@@ -1982,9 +2010,10 @@ impl PipelineDriver {
         let mut context =
             DriverStep::new(&control, &mut self.turn_work, &mut self.value_conversions)
                 .with_delivery_account(self.runtime_state.query_delivery_account());
-        let step = terminal
-            .drive(&mut context)
-            .map_err(|error| error.at_operator(idx, PipelineOperation::Pull))?;
+        let start = Instant::now();
+        let result = terminal.drive(&mut context);
+        record_operator_step(self.operator_counters.get(idx), start.elapsed());
+        let step = result.map_err(|error| error.at_operator(idx, PipelineOperation::Pull))?;
         if step.output.is_some() {
             return Err(DriverFailure::TerminalOutput.into());
         }
@@ -2035,6 +2064,7 @@ impl PipelineDriver {
         let result = self.operators[downstream_idx].try_push(&mut context, input);
         let accepted = matches!(result, InputResult::Accepted(_));
         let elapsed = start.elapsed();
+        record_operator_step(self.operator_counters.get(downstream_idx), elapsed);
         if self.profiler.is_some() {
             let elapsed_ns = i64::try_from(elapsed.as_nanos()).unwrap_or(i64::MAX);
             let after_net = self.operator_counters[downstream_idx]
@@ -2113,7 +2143,12 @@ impl PipelineDriver {
         let admission = if retained_root_input {
             UpstreamPull::Uncovered
         } else {
-            downstream.reserve_upstream(&mut context)?
+            let start = Instant::now();
+            let result = downstream.reserve_upstream(&mut context);
+            if !matches!(&result, Ok(UpstreamPull::Uncovered)) {
+                record_operator_step(self.operator_counters.get(downstream_idx), start.elapsed());
+            }
+            result?
         };
         let admitted = matches!(admission, UpstreamPull::Uncovered | UpstreamPull::Root(_));
         if e == 0 {
@@ -2167,6 +2202,7 @@ impl PipelineDriver {
             Some((edge, input)) if *edge == e => upstream.drive_precovered(&mut context, input),
             _ => upstream.drive(&mut context).map(RootStep::Complete),
         };
+        record_operator_step(self.operator_counters.get(upstream_idx), start.elapsed());
         let (maybe, pending) = match step {
             Ok(RootStep::Complete(step)) => {
                 if matches!(
@@ -2351,6 +2387,7 @@ impl PipelineDriver {
                 .with_delivery_account(self.runtime_state.query_delivery_account());
         let result = op.finish(&mut context);
         let elapsed = start.elapsed();
+        record_operator_step(self.operator_counters.get(idx), elapsed);
         if self.profiler.is_some() {
             let elapsed_ns = i64::try_from(elapsed.as_nanos()).unwrap_or(i64::MAX);
             let counters = &self.operator_counters[idx];

@@ -559,16 +559,6 @@ fn float_key_plan(
     catalog: &novarocks_functions::PureEngineFunctionCatalog,
     keys: &[Option<f64>],
 ) -> PhysicalPlan {
-    let fixture_sources = crate::exec::operators::family_fixture::constant_sources::Sources::new();
-    let parameters = novarocks_type_contract::SemanticParameters::try_new([]).unwrap();
-
-    let count = bind(catalog, "count", &[]);
-    let key_type = FunctionValueType::new(DataType::Float64, true);
-    let mut only = crate::exec::operators::family_fixture::constant_sources::FragmentBuilder::new(
-        SOURCE,
-        &fixture_sources,
-    );
-    let values_node = only.reserve_node_id().unwrap();
     let rows = keys
         .iter()
         .map(|key| {
@@ -582,11 +572,34 @@ fn float_key_plan(
             )]
         })
         .collect::<Vec<_>>();
+    grouped_count_plan(
+        catalog,
+        FunctionValueType::new(DataType::Float64, true),
+        &rows,
+        u32::try_from(DOP).unwrap(),
+    )
+}
+
+fn grouped_count_plan(
+    catalog: &novarocks_functions::PureEngineFunctionCatalog,
+    key_type: FunctionValueType,
+    rows: &[Vec<novarocks_functions::ConstantValue>],
+    pipeline_dop: u32,
+) -> PhysicalPlan {
+    let fixture_sources = crate::exec::operators::family_fixture::constant_sources::Sources::new();
+    let parameters = novarocks_type_contract::SemanticParameters::try_new([]).unwrap();
+
+    let count = bind(catalog, "count", &[]);
+    let mut only = crate::exec::operators::family_fixture::constant_sources::FragmentBuilder::new(
+        SOURCE,
+        &fixture_sources,
+    );
+    let values_node = only.reserve_node_id().unwrap();
     let columns = values(
         &mut only,
         values_node,
         std::slice::from_ref(&key_type),
-        &rows,
+        rows,
     );
     let (node, _) = add_aggregate(
         &mut only,
@@ -605,7 +618,7 @@ fn float_key_plan(
         only,
         node,
         FragmentSink::Result,
-        u32::try_from(DOP).unwrap(),
+        pipeline_dop,
         catalog,
         &parameters,
     );
@@ -624,6 +637,30 @@ fn float_key_plan(
     .unwrap();
     plan.finish_observed(&FixtureControl)
         .unwrap_or_else(|error| panic!("the single-phase aggregate plan validates: {error:?}"))
+}
+
+pub(super) fn sliced_aggregate_program() -> (std::sync::Arc<LocalProgram>, Vec<Vec<Option<i64>>>) {
+    // Complete aggregation retains its existing 4,096-row transmission
+    // boundary. Include a full batch and an independent short tail.
+    let keys = (0..4_109)
+        .flat_map(|key| std::iter::repeat_n(Some(key), 1 + (key as usize % 3)))
+        .chain([None, None])
+        .collect::<Vec<Option<i64>>>();
+    let rows = keys.iter().map(|&key| vec![cell(key)]).collect::<Vec<_>>();
+    let catalog = extrema_catalog();
+    let plan = grouped_count_plan(&catalog, int64(true), &rows, 1);
+    let program = compile(packages(&plan).remove(&SOURCE).unwrap(), &catalog, 1, true);
+    assert_eq!(grouping(&program), CompiledAggregateGrouping::Complete);
+
+    let mut expected = BTreeMap::new();
+    for key in keys {
+        *expected.entry(key).or_insert(0) += 1;
+    }
+    let expected = expected
+        .into_iter()
+        .map(|(key, count)| vec![key, Some(count)])
+        .collect();
+    (program, expected)
 }
 
 fn run_single(

@@ -22,14 +22,110 @@
 //! is on the ready queue, and the ready queue until a worker starts the
 //! driver. Coalesced wake-ups keep the earliest time; notifications and
 //! deadlines that no longer match a parked driver are counted apart.
+//! Once on a worker, the driver observes its turn and its actual bounded calls.
 
 use std::time::Duration;
 
 use once_cell::sync::Lazy;
-use prometheus::{HistogramOpts, HistogramVec, IntCounterVec, Opts, Registry};
+use prometheus::{Histogram, HistogramOpts, HistogramVec, IntCounterVec, Opts, Registry};
 
 pub const DRIVER_DISPATCH_LATENCY_SECONDS: &str = "novarocks_driver_dispatch_latency_seconds";
 pub const DRIVER_DISPATCH_STALE_EVENTS: &str = "novarocks_driver_dispatch_stale_events_total";
+pub const DRIVER_TURN_DURATION_SECONDS: &str = "novarocks_driver_turn_duration_seconds";
+pub const DRIVER_TURN_STEPS: &str = "novarocks_driver_turn_steps";
+pub const DRIVER_STEP_DURATION_SECONDS: &str = "novarocks_driver_step_duration_seconds";
+
+static TURN_DURATION: Lazy<HistogramVec> = Lazy::new(|| {
+    let histogram = HistogramVec::new(
+        HistogramOpts::new(
+            DRIVER_TURN_DURATION_SECONDS,
+            "Time spent on the worker in a driver turn.",
+        )
+        .buckets(prometheus::exponential_buckets(1e-6, 4.0, 12).expect("turn buckets")),
+        &["end"],
+    )
+    .expect("construct driver turn duration metrics");
+    for end in DriverTurnEnd::ALL {
+        histogram.with_label_values(&[end.label()]);
+    }
+    histogram
+});
+
+static TURN_STEPS: Lazy<Histogram> = Lazy::new(|| {
+    Histogram::with_opts(
+        HistogramOpts::new(
+            DRIVER_TURN_STEPS,
+            "Actual bounded calls in one driver turn.",
+        )
+        .buckets(vec![
+            0.0, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0, 256.0, 1024.0, 4096.0,
+        ]),
+    )
+    .expect("construct driver turn steps metrics")
+});
+
+static STEP_DURATION: Lazy<Histogram> = Lazy::new(|| {
+    Histogram::with_opts(
+        HistogramOpts::new(
+            DRIVER_STEP_DURATION_SECONDS,
+            "Duration of an actual driver data call or bounded control page.",
+        )
+        .buckets(prometheus::exponential_buckets(1e-6, 4.0, 12).expect("step buckets")),
+    )
+    .expect("construct driver step duration metrics")
+});
+
+#[derive(Clone, Copy)]
+pub(crate) enum DriverTurnEnd {
+    Slice,
+    Wait,
+    PendingFinish,
+    Finished,
+    FailureOrCancel,
+}
+
+impl DriverTurnEnd {
+    const ALL: [Self; 5] = [
+        Self::Slice,
+        Self::Wait,
+        Self::PendingFinish,
+        Self::Finished,
+        Self::FailureOrCancel,
+    ];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Slice => "slice",
+            Self::Wait => "wait",
+            Self::PendingFinish => "pending_finish",
+            Self::Finished => "finished",
+            Self::FailureOrCancel => "failure_or_cancel",
+        }
+    }
+}
+
+pub(crate) fn observe_driver_turn(end: DriverTurnEnd, elapsed: Duration, steps: usize) {
+    TURN_DURATION
+        .with_label_values(&[end.label()])
+        .observe(elapsed.as_secs_f64());
+    TURN_STEPS.observe(steps as f64);
+}
+
+pub(crate) fn observe_driver_step(elapsed: Duration) {
+    STEP_DURATION.observe(elapsed.as_secs_f64());
+}
+
+pub fn register_driver_turn_metrics(registry: &Registry) -> Result<(), String> {
+    registry
+        .register(Box::new(Lazy::force(&TURN_DURATION).clone()))
+        .map_err(|error| format!("register driver turn duration metrics: {error}"))?;
+    registry
+        .register(Box::new(Lazy::force(&TURN_STEPS).clone()))
+        .map_err(|error| format!("register driver turn steps metrics: {error}"))?;
+    registry
+        .register(Box::new(Lazy::force(&STEP_DURATION).clone()))
+        .map_err(|error| format!("register driver step duration metrics: {error}"))
+}
 
 static LATENCY: Lazy<HistogramVec> = Lazy::new(|| {
     HistogramVec::new(
@@ -143,5 +239,40 @@ mod tests {
             Duration::from_micros(30),
         );
         assert_eq!(sample_count(&registry, "deadline_to_enqueue"), before + 1);
+    }
+    #[test]
+    fn turn_exits_steps_and_call_duration_are_exposed_separately() {
+        let registry = Registry::new();
+        register_driver_turn_metrics(&registry).expect("register");
+        let count = |family, label: Option<&str>| {
+            registry
+                .gather()
+                .iter()
+                .find(|metric| metric.get_name() == family)
+                .unwrap()
+                .get_metric()
+                .iter()
+                .find(|metric| match label {
+                    Some(end) => metric
+                        .get_label()
+                        .iter()
+                        .any(|label| label.get_value() == end),
+                    None => metric.get_label().is_empty(),
+                })
+                .unwrap()
+                .get_histogram()
+                .get_sample_count()
+        };
+        let waiting = count(DRIVER_TURN_DURATION_SECONDS, Some("wait"));
+        let turns = count(DRIVER_TURN_STEPS, None);
+        let calls = count(DRIVER_STEP_DURATION_SECONDS, None);
+        observe_driver_turn(DriverTurnEnd::Wait, Duration::from_micros(50), 0);
+        observe_driver_step(Duration::from_micros(19));
+        assert!(count(DRIVER_TURN_DURATION_SECONDS, Some("wait")) > waiting);
+        assert!(count(DRIVER_TURN_STEPS, None) > turns);
+        assert!(count(DRIVER_STEP_DURATION_SECONDS, None) > calls);
+        for end in DriverTurnEnd::ALL {
+            let _ = count(DRIVER_TURN_DURATION_SECONDS, Some(end.label()));
+        }
     }
 }

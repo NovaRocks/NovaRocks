@@ -5,19 +5,22 @@ domain: [pipeline-execution, provider-spi, runtime-filter]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by: [ADR-0306]
+partially-superseded-by-scope:
+  ADR-0306: "Host scheduling allowance, split and reader cooperation, and the distinction between cooperation and actual I/O pending."
 date: 2026-09-25
 provenance:
   - "PR: <backfill after merge>"
   - "discussion: 2026-09-20..2026-09-24 driver-polled connector scan streams, scan-branch fan-out and event-only finish"
 code-anchors:
-  - "novarocks/spi/src/connector/read_stack/page_stream.rs (ConnectorPageStream, ConnectorPollBudget, ConnectorSourceOperations)"
-  - "novarocks/execution/src/exec/node/scan.rs (ScanOp::stream_source)"
-  - "novarocks/execution/src/exec/operators/scan/stream_source.rs (StreamScanSourceOperator, SCAN_STREAM_TURN_BUDGET)"
-  - "novarocks/execution/src/exec/pipeline/builder.rs (hand_off_to_dop)"
-  - "novarocks/execution/src/exec/operators/local_exchanger.rs (LocalExchanger::new_handoff, close_consumer)"
-  - "novarocks/execution/src/exec/pipeline/operator.rs (Operator::pending_finish, FinishWatch)"
-  - "novarocks/execution/src/exec/pipeline/schedule/event_scheduler.rs (add_pending_finish)"
-  - "novarocks/execution/src/exec/operators/runtime_filter/mod.rs (poll_gate)"
+  - "novarocks/spi/src/connector/read_stack/page_stream.rs (ConnectorPageStream, ConnectorSourceOperations)"
+  - "novarocks/execution/kernel/src/exec/pipeline/builder/compiled.rs (StreamScanSourceFactory)"
+  - "novarocks/execution/kernel/src/exec/operators/scan/stream_source.rs (StreamScanSourceOperator)"
+  - "novarocks/execution/kernel/src/exec/pipeline/builder.rs (hand_off_to_dop)"
+  - "novarocks/execution/kernel/src/exec/operators/local_exchanger.rs (LocalExchanger::new_handoff, close_consumer)"
+  - "novarocks/execution/kernel/src/exec/pipeline/operator.rs (Operator::pending_finish, FinishWatch)"
+  - "novarocks/execution/kernel/src/exec/pipeline/schedule/event_scheduler.rs (add_pending_finish)"
+  - "novarocks/execution/kernel/src/exec/operators/runtime_filter/mod.rs (poll_gate)"
   - "novarocks/worker/src/typed_connector_runtime/stream.rs (TypedConnectorScanStream)"
   - "novarocks/worker/src/query_context.rs (QueryExecutionKey)"
 ---
@@ -36,7 +39,7 @@ BE 上的 connector scan 由谁推进 CPU、等待远端 I/O 时怎样交还线�
 | 宿主轮次预算 | 每个 driver 轮次补满一次（`SCAN_STREAM_TURN_BUDGET`），嵌套 stream 与 SDK 共用；耗尽时让出一次并 self-wake；是 CPU 配额，不是内存配额 | `ConnectorPollBudget` |
 | Task source 操作表 | 叶操作（GET、HEAD、access 等待、后台加载）在提交前登记；封闭后拒绝新提交、停掉已登记者；exit 汇总首个真实错误 | `ConnectorSourceOperations` |
 | Worker typed scan stream | 把 split 队列、B/N 后继窗口和每个 split 的 page stream 合成一条流：一次只有一个 current split，它的 close 观察到退出后才开下一个；切换 split 也花 1 单位预算 | `TypedConnectorScanStream`、`TypedSystemTableStream` |
-| driver-owned scan adapter | 经 `ScanOp::stream_source` 一次性领取这条流；poll 前采样 readiness 代次、每轮补预算、执行 scan 的 conjunct/RF/LIMIT 与指标；EOS 后以 close future 进入 PendingFinish | `StreamScanSourceOperator` |
+| driver-owned scan adapter | 经 [`StreamScanSourceFactory`](../../novarocks/execution/kernel/src/exec/pipeline/builder/compiled.rs) 一次性领取这条流；poll 前采样 readiness 代次、每轮补预算、执行 scan 的 conjunct/RF/LIMIT 与指标；EOS 后以 close future 进入 PendingFinish | `StreamScanSourceOperator` |
 | scan 分支的扇出 | 目标 DOP=N>1 时，scan 管线为 [adapter → 共享队列 sink]（DOP=1），scan 节点返回 N 个队列 consumer 组成的管线（`Any(N)`）；N=1 直连 | `hand_off_to_dop` |
 | 共享交接队列 | Single 分区整块入队，N 个 consumer 竞争领取；容量是整队列 `operator_buffer_chunks` 块（默认 8），不乘 DOP、不 spill；按 consumer 身份幂等关闭 | `LocalExchanger::new_handoff`、`close_consumer` |
 | driver 与事件调度 | 唯一 DriverTask；Pending 时按稳定 observable 与 poll 前代次挂起；所有未完成的 finish 以 `FinishWatch`（`Notify` 或 `RecheckAfter`）进入同一事件入口，没有独立 poller | `Operator::pending_finish`、`add_pending_finish` |
@@ -53,7 +56,7 @@ BE 上的 connector scan 由谁推进 CPU、等待远端 I/O 时怎样交还线�
 
 名字与实际的对照：`ConnectorPreparedPageSource::promote` 交出的是 page stream，名字沿用了已退役的 pull page source；Worker 的 `typed_page_source.rs` 只剩 marker 与文件指标；`ConnectorBatchBudget` 是 FE 扫描请求的每页行数/字节预算，与已退役的 batch reader 无关。
 
-正例锚点：改 scan 推进前先读 `StreamScanSourceOperator`（poll 前采样代次、每轮补预算、EOS 后以 close 进入 PendingFinish）和 `TypedConnectorScanStream`（领取、后继窗口、切换与 close 全部由 poll 推进，不阻塞）。
+正例锚点：改 scan 推进前先读 [`StreamScanSourceOperator`](../../novarocks/execution/kernel/src/exec/operators/scan/stream_source.rs)（poll 前采样代次、每轮补预算、EOS 后以 close 进入 PendingFinish）和 `TypedConnectorScanStream`（领取、后继窗口、切换与 close 全部由 poll 推进，不阻塞）。
 
 ## 考虑过的选项
 

@@ -64,3 +64,79 @@ fn a_cooperating_stream_is_runnable_then_resumes_without_losing_chunks() {
         NextStep::Finished
     ));
 }
+
+#[test]
+fn cancel_a_cooperating_scan_joins_the_original_stream_close_without_delivery() {
+    use crate::exec::pipeline::{
+        global_driver_executor::{DriverGroupCompletion, DriverRunner, GlobalDriverExecutor},
+        task_context::TaskContext,
+    };
+    use crate::runtime::task::ExecutionFailure;
+    use novarocks_spi::connector::read_stack::ConnectorOperationExit;
+    use std::sync::mpsc;
+
+    let Pipeline {
+        state,
+        mut driver,
+        control,
+        source,
+        values,
+    } = pipeline();
+    control.requires_close_body.store(true, Ordering::Release);
+    control.push(one_row(89));
+    let (stop_sent, stop_received) = mpsc::channel();
+    let ticket = control
+        .operations
+        .admit(Arc::new(move || {
+            let _ = stop_sent.send(());
+        }))
+        .unwrap();
+
+    // Run the original source until its first cooperative checkpoint. A zero
+    // slice keeps the acquired Provider chunk unpublished at that checkpoint.
+    for _ in 0..16 {
+        assert!(matches!(driver.process(Duration::ZERO), DriverState::Ready));
+        if control.polls.load(Ordering::Acquire) > 0 {
+            break;
+        }
+    }
+    let polls_at_cancel = control.polls.load(Ordering::Acquire);
+    let values_at_cancel = values.lock().unwrap().clone();
+
+    let failure: ExecutionFailure = novarocks_functions::KernelFailure::Cancelled.into();
+    state.error_state().set_error(failure.clone());
+    let completion = DriverGroupCompletion::new(1, state.error_state());
+    let context = Arc::new(TaskContext::new(
+        None,
+        state.clone(),
+        None,
+        None,
+        None,
+        None,
+    ));
+    let runner = DriverRunner::new(driver, completion.clone(), context, Duration::ZERO);
+    let executor = GlobalDriverExecutor::new(1);
+    let submitted = executor.submit(vec![runner]);
+    let requested_operation_stop = stop_received.recv_timeout(Duration::from_secs(2));
+    let stopped_while_operation_live = completion.stopped_fact().is_some();
+    let closed_while_operation_live = control.close_finished.load(Ordering::Acquire);
+
+    ticket.end(ConnectorOperationExit::Exited);
+    let shutdown = executor.shutdown();
+
+    assert!(submitted);
+    assert_eq!(polls_at_cancel, 1);
+    assert!(values_at_cancel.is_empty());
+    assert!(requested_operation_stop.is_ok());
+    assert!(!stopped_while_operation_live);
+    assert!(!closed_while_operation_live);
+    shutdown.unwrap();
+    assert!(completion.stopped_fact().is_some());
+    assert!(control.close_finished.load(Ordering::Acquire));
+    assert!(control.operations.is_exited());
+    assert_eq!(source.claims.load(Ordering::Acquire), 1);
+    assert_eq!(control.terminations.load(Ordering::Acquire), 1);
+    assert_eq!(control.polls.load(Ordering::Acquire), polls_at_cancel);
+    assert!(values.lock().unwrap().is_empty());
+    assert!(state.error().unwrap().same_occurrence(&failure));
+}

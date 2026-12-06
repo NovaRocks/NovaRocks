@@ -290,8 +290,7 @@ fn empty_build_probe(
     (q, declaration, runtime, construction)
 }
 
-#[test]
-fn nested_loop_mark_cancel_releases_an_open_probe_and_its_build_pages() {
+pub(crate) fn with_open_nested_mark_probe(inspect: impl FnOnce(&mut dyn Operator, &RuntimeState)) {
     let right_rows = vec![(None, Some(20)); 600];
     let mut packages = packages(&single_plan(
         Spec::nested(JoinKind::LeftMark, true),
@@ -355,14 +354,13 @@ fn nested_loop_mark_cancel_releases_an_open_probe_and_its_build_pages() {
     assert!(page.output.is_none());
     assert!(matches!(page.next, NextStep::Runnable));
     assert!(tracker.current() > 0);
-    probe.cancel();
+    inspect(probe.as_mut(), &runtime);
     for mut operator in [probe, build, finalize_build] {
         operator.begin_exit().unwrap();
         operator.close().unwrap();
     }
     drop(construction);
     drop(declaration);
-    assert!(runtime.error().is_none());
     assert_eq!(tracker.current(), 0);
 }
 

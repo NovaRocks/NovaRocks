@@ -23,6 +23,8 @@
 
 #[path = "compiled_family_fixture/constant_sources.rs"]
 pub(crate) mod constant_sources;
+#[path = "compiled_family_fixture/delivery.rs"]
+pub(crate) mod delivery;
 use constant_sources as cv;
 pub(crate) use constant_sources::FragmentBuilder;
 use std::collections::BTreeMap;

@@ -1016,6 +1016,21 @@ pub(super) fn sorted(mut rows: Rows) -> Rows {
     rows
 }
 
+pub(super) fn sliced_probe_program() -> (Arc<LocalProgram>, Rows) {
+    let spec = Spec::hash(JoinKind::Inner, false);
+    let mut probe = (0..5)
+        .map(|value| (Some(11), Some(value)))
+        .collect::<Vec<Row>>();
+    probe.extend([(Some(12), Some(100)), (None, Some(101))]);
+    let mut build = (10..27)
+        .map(|value| (Some(11), Some(value)))
+        .collect::<Vec<Row>>();
+    build.push((None, Some(27)));
+    let mut packages = packages(&single_plan(spec, &probe, &build));
+    let program = compile(packages.remove(&SINGLE).unwrap(), 1, true);
+    (program, sorted(oracle(spec, &probe, &build)))
+}
+
 fn try_run_single(spec: Spec, left: &[Row], right: &[Row]) -> Result<Rows, String> {
     let mut packages = packages(&single_plan(spec, left, right));
     let program = compile(packages.remove(&SINGLE).unwrap(), 1, true);
@@ -3165,6 +3180,7 @@ fn b3_residual_gathers_only_original_referenced_columns_from_published_pages() {
 
 #[path = "compiled_phased_join_tests.rs"]
 mod phased;
+pub(crate) use phased::with_open_nested_mark_probe;
 
 #[derive(Clone, Copy)]
 enum NaaEligibilityFixture {

@@ -54,8 +54,8 @@ use crate::{
     exec::{
         operators::{
             compiled_change_router::CompiledChangeRouterFactory,
+            family_fixture::delivery::{DeliveryBuffer, RecordingSink},
             logical_change_summary::SummarySourceFactory,
-            result_sink::{ResultSinkBuffer, ResultSinkFactory},
         },
         pipeline::builder::IndependentSinkPipeline,
         pipeline::executor::{
@@ -237,6 +237,10 @@ fn stream(role: ProgramOutputRole, destination: i32, layout: &StaticLayout) -> S
 }
 
 fn program() -> Arc<LocalProgram> {
+    program_with_dop(TAIL_DOP)
+}
+
+fn program_with_dop(dop: usize) -> Arc<LocalProgram> {
     let content = (DataType::Int64, false);
     let weight = (DataType::Int8, false);
     let position = [
@@ -399,7 +403,7 @@ fn program() -> Arc<LocalProgram> {
         root,
         &units,
         CompileProfile::new(
-            NonZeroUsize::new(TAIL_DOP).unwrap(),
+            NonZeroUsize::new(dop).unwrap(),
             None,
             expanded.identity().unwrap(),
             KernelAbiVersion::CURRENT,
@@ -469,9 +473,9 @@ fn program() -> Arc<LocalProgram> {
 }
 
 struct Outputs {
-    rows: ResultSinkBuffer,
-    counts: ResultSinkBuffer,
-    verification: ResultSinkBuffer,
+    rows: DeliveryBuffer,
+    counts: DeliveryBuffer,
+    verification: DeliveryBuffer,
 }
 
 fn state() -> RuntimeState {
@@ -498,6 +502,10 @@ fn state() -> RuntimeState {
             .unwrap(),
         )
     });
+    state_with_runtime(runtime)
+}
+
+fn state_with_runtime(runtime: &Arc<ExecutionRuntime>) -> RuntimeState {
     RuntimeState::for_local_execution(
         Some(crate::runtime::query_options::QueryOptions {
             query_max_run_time_ms: Some(15_000),
@@ -513,12 +521,16 @@ fn state() -> RuntimeState {
 }
 
 fn prepare(state: RuntimeState) -> (PreparedPipelineExecution, Outputs) {
-    let program = program();
+    prepare_with_dop(state, TAIL_DOP)
+}
+
+fn prepare_with_dop(state: RuntimeState, dop: usize) -> (PreparedPipelineExecution, Outputs) {
+    let program = program_with_dop(dop);
     let state = Arc::new(state);
     let outputs = Outputs {
-        rows: ResultSinkBuffer::new(),
-        counts: ResultSinkBuffer::new(),
-        verification: ResultSinkBuffer::new(),
+        rows: DeliveryBuffer::default(),
+        counts: DeliveryBuffer::default(),
+        verification: DeliveryBuffer::default(),
     };
     let prepared = prepare_compiled_program_with_sink_materializer(
         program.clone(),
@@ -532,7 +544,7 @@ fn prepare(state: RuntimeState) -> (PreparedPipelineExecution, Outputs) {
             states
                 .get(SummaryKind::DeleteVerification)
                 .unwrap()
-                .validate_units(TAIL_DOP)
+                .validate_units(dop)
                 .unwrap();
             let StaticSinkProgram::ChangeStreamRouter {
                 effect_slot,
@@ -545,7 +557,7 @@ fn prepare(state: RuntimeState) -> (PreparedPipelineExecution, Outputs) {
             let router = CompiledChangeRouterFactory::new(
                 *effect_slot,
                 routes.clone(),
-                vec![Arc::new(ResultSinkFactory::new(outputs.rows.clone()))],
+                vec![Arc::new(RecordingSink::new(outputs.rows.clone()))],
                 Some(change_counts),
             )
             .unwrap();
@@ -567,7 +579,7 @@ fn prepare(state: RuntimeState) -> (PreparedPipelineExecution, Outputs) {
                             )
                             .unwrap(),
                         ),
-                        sink: Box::new(ResultSinkFactory::new(buffer.clone())),
+                        sink: Box::new(RecordingSink::new(buffer.clone())),
                     }
                 })
                 .collect();
@@ -581,7 +593,7 @@ fn prepare(state: RuntimeState) -> (PreparedPipelineExecution, Outputs) {
         Default::default(),
         None,
         None,
-        TAIL_DOP as i32,
+        i32::try_from(dop).unwrap(),
         novarocks_spi::connector::ScanOutputPolicy {
             max_rows: std::num::NonZeroU32::MIN,
             ..novarocks_spi::connector::ENGINE_OUTPUT_POLICY
@@ -594,7 +606,7 @@ fn prepare(state: RuntimeState) -> (PreparedPipelineExecution, Outputs) {
     (prepared, outputs)
 }
 
-fn summary(buffer: &ResultSinkBuffer) -> crate::exec::chunk::Chunk {
+fn summary(buffer: &DeliveryBuffer) -> crate::exec::chunk::Chunk {
     let mut chunks = buffer.take_chunks();
     assert_eq!(chunks.len(), 1);
     let chunk = chunks.pop().unwrap();
@@ -664,6 +676,84 @@ fn compiled_content_apply_runs_tail_units_and_both_summaries_on_one_task() {
         .downcast_ref::<FixedSizeBinaryArray>()
         .unwrap();
     assert_ne!(fingerprint.value(0), &[0; 16]);
+}
+
+#[test]
+fn compiled_content_apply_keeps_batches_and_summary_boundaries_across_time_slices() {
+    let slices = [Duration::ZERO, Duration::from_secs(30)];
+    let [short, long] = slices.map(|slice| {
+        let runtime = crate::runtime::execution_runtime::test_execution_runtime_with_slice(slice);
+        let (prepared, outputs) = prepare_with_dop(state_with_runtime(&runtime), 1);
+        let drivers = prepared.driver_count();
+        let running = prepared.start();
+        let result = running.join();
+        let stopped = running.stopped_fact().is_some();
+        let executor_exit = runtime.shutdown_driver_execution();
+        let io_exit = runtime.shutdown_sink_io();
+        result.unwrap();
+        assert_eq!(running.submitted_driver_count(), drivers);
+        assert!(stopped);
+        executor_exit.unwrap();
+        io_exit.unwrap();
+        assert_eq!(outputs.rows.eof_count(), 1);
+        assert_eq!(outputs.counts.eof_count(), 1);
+        assert_eq!(outputs.verification.eof_count(), 1);
+
+        let batches = outputs
+            .rows
+            .take_chunks()
+            .into_iter()
+            .map(|chunk| {
+                let values = chunk.columns()[0]
+                    .as_any()
+                    .downcast_ref::<Int64Array>()
+                    .unwrap();
+                let effects = chunk.columns()[1]
+                    .as_any()
+                    .downcast_ref::<Int8Array>()
+                    .unwrap();
+                values
+                    .values()
+                    .iter()
+                    .copied()
+                    .zip(effects.values().iter().copied())
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        let counts = decode_counts(&summary(&outputs.counts));
+        let verification = summary(&outputs.verification);
+        let fingerprint = verification.columns()[3]
+            .as_any()
+            .downcast_ref::<FixedSizeBinaryArray>()
+            .unwrap()
+            .value(0)
+            .to_vec();
+        assert_eq!(
+            counts,
+            LogicalChangeCounts::try_new(3, 0, 2).unwrap().into_wire()
+        );
+        assert_eq!(decode_counts(&verification), [3, 2, 1]);
+        assert_ne!(fingerprint, [0; 16]);
+        (batches, fingerprint)
+    });
+    assert_eq!(
+        short, long,
+        "batches, row order and verification fingerprint"
+    );
+    let (batches, _) = short;
+    assert!(batches.len() > 1);
+    let mut actual = batches.into_iter().flatten().collect::<Vec<_>>();
+    actual.sort_unstable();
+    assert_eq!(
+        actual,
+        [
+            (10, Effect::Delete as i8),
+            (10, Effect::Delete as i8),
+            (30, Effect::Insert as i8),
+            (30, Effect::Insert as i8),
+            (40, Effect::Insert as i8)
+        ]
+    );
 }
 
 #[test]

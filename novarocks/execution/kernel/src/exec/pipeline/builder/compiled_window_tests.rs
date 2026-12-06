@@ -315,6 +315,29 @@ fn run(program: &Arc<LocalProgram>) -> Vec<crate::exec::chunk::ChunkBatchProject
         .collect()
 }
 
+pub(super) fn sliced_window_program() -> (Arc<LocalProgram>, Vec<Vec<Option<i64>>>) {
+    let input = rows();
+    let shape = Shape {
+        partition: vec![P],
+        order: vec![key(O, true, false), key(X, true, false)],
+        calls: vec![Call::window(
+            "lag",
+            &[Arg::Column(X), Arg::Constant(1), Arg::Constant(-1)],
+        )],
+    };
+    let catalog = installed_catalog();
+    let program = compile(package(&input, 3, &shape, &catalog, 1), &catalog, 1);
+    let expected = oracle(&input, &shape)
+        .into_iter()
+        .map(|row| {
+            row.into_iter()
+                .map(|value| value.map(|v| v.parse::<i64>().unwrap()))
+                .collect()
+        })
+        .collect();
+    (program, expected)
+}
+
 /// Compile and run `shape` over `rows` at every DOP, against the oracle.
 fn check(rows: &[Row], shape: &Shape) {
     let catalog = installed_catalog();
