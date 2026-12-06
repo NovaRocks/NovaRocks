@@ -36,7 +36,7 @@ h2.workspace = true
 http.workspace = true
 libc.workspace = true
 novarocks-cluster-harness.workspace = true
-novarocks-iceberg.workspace = true
+novarocks-iceberg = { workspace = true, features = ["rest-test-catalog"] }
 novarocks-fs.workspace = true
 novarocks-functions.workspace = true
 novarocks-physical-plan.workspace = true

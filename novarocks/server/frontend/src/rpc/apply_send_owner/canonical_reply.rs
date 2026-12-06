@@ -28,6 +28,12 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
+#[derive(Debug)]
+pub(crate) enum RpcOfferRefusal {
+    ApplyRow(novarocks_workload_control::WorkError),
+    Workload(novarocks_workload_control::WorkError),
+}
+
 pub(crate) struct ReservationBacking {
     // Physical/input custody is retired independently after original F exits.
     pub(super) physical: Mutex<Option<ApplyReservations>>,
@@ -401,15 +407,14 @@ impl ApplySlot {
         &self,
         offer: &mut JointLocalOffer<'_>,
         physical: &mut Option<super::super::task_transport::RpcPhysicalOffer>,
-    ) -> Result<
-        novarocks_workload_control::WorkloadProgressNotification,
-        novarocks_workload_control::WorkError,
-    > {
-        let mut row = self.rpc_row()?;
-        offer.accept_in(
-            physical,
-            &mut row.original.as_mut().unwrap().accepted_rpc.accepted,
-        )
+    ) -> Result<novarocks_workload_control::WorkloadProgressNotification, RpcOfferRefusal> {
+        let mut row = self.rpc_row().map_err(RpcOfferRefusal::ApplyRow)?;
+        offer
+            .accept_in(
+                physical,
+                &mut row.original.as_mut().unwrap().accepted_rpc.accepted,
+            )
+            .map_err(RpcOfferRefusal::Workload)
     }
     #[cfg(test)]
     pub(crate) fn shrink_encoding(

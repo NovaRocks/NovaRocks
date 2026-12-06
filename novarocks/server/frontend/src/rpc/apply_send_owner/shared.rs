@@ -372,11 +372,10 @@ impl SharedApplyPreparation {
         &self,
         offer: &mut novarocks_workload_control::joint_admission::JointLocalOffer<'_>,
         physical: &mut Option<super::super::task_transport::RpcPhysicalOffer>,
-    ) -> Result<
-        novarocks_workload_control::WorkloadProgressNotification,
-        novarocks_workload_control::WorkError,
-    > {
-        self.original_slot()?.accept_rpc_in(offer, physical)
+    ) -> Result<novarocks_workload_control::WorkloadProgressNotification, RpcOfferRefusal> {
+        self.original_slot()
+            .map_err(RpcOfferRefusal::ApplyRow)?
+            .accept_rpc_in(offer, physical)
     }
     pub(crate) fn prepare_rpc_in(
         &self,

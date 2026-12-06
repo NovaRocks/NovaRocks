@@ -53,9 +53,6 @@ primary = "iceberg.schema"
 [case_functions.default_boolean]
 primary = "iceberg.defaults"
 
-[case_functions.default_complex]
-primary = "iceberg.defaults"
-
 [case_functions.default_date]
 primary = "iceberg.defaults"
 

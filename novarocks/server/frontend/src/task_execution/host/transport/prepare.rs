@@ -22,7 +22,9 @@ use super::{
     proposal_wait::ProposalWait, queue_input::SendInputLoan, release_wake::LedgerReleaseWake,
 };
 use crate::rpc::{
-    apply_send_owner::{ApplySendPort, RegistrationFailure, SharedApplyPreparation},
+    apply_send_owner::{
+        ApplySendPort, RegistrationFailure, RpcOfferRefusal, SharedApplyPreparation,
+    },
     task_transport::{RpcCallSource, RpcPhysicalOffer},
     transport::{ChannelAcquisitionError, Client, RpcChannelSource, RpcDialHandoff},
     transport_capacity::{RpcTransportCapacity, TransportCapacityLane},
@@ -60,7 +62,7 @@ use tokio::sync::futures::OwnedNotified;
     reason = "Preparation returns the original governance, runtime or channel cause to the send owner."
 )]
 pub(crate) enum PreparationFailure {
-    /// The original workload authority refused to issue a local offer.
+    /// The original workload authority refused to issue or accept a local offer.
     WorkloadAdmission(WorkError),
     Governance(WorkError),
     Runtime(RuntimeError),
@@ -75,6 +77,15 @@ impl PreparationFailure {
         Self::Channel(ChannelAcquisitionError::retryable_network(
             "selected RPC channel generation retired before dispatch",
         ))
+    }
+}
+
+impl From<RpcOfferRefusal> for PreparationFailure {
+    fn from(refusal: RpcOfferRefusal) -> Self {
+        match refusal {
+            RpcOfferRefusal::ApplyRow(error) => Self::Governance(error),
+            RpcOfferRefusal::Workload(error) => Self::WorkloadAdmission(error),
+        }
     }
 }
 
@@ -563,7 +574,7 @@ impl Future for PrepareSend {
                     Ok(notice) => notice.notify(),
                     Err(error) => return Poll::Ready(Err(error)),
                 };
-                return Poll::Ready(Err(PreparationFailure::Governance(error)));
+                return Poll::Ready(Err(error.into()));
             }
         };
         drop(offer);

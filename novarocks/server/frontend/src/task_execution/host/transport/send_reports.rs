@@ -723,8 +723,10 @@ mod tests {
 
     #[test]
     fn released_workload_admission_reports_the_original_stop() {
+        use crate::rpc::apply_send_owner::RpcOfferRefusal;
+
         assert_original_abort_preparation_refusal(
-            PreparationFailure::WorkloadAdmission(WorkError::Released),
+            RpcOfferRefusal::Workload(WorkError::Released).into(),
             OperationDispatchResult::NonWorkerRejected,
             Some(WorkError::Released),
             true,
@@ -733,8 +735,10 @@ mod tests {
 
     #[test]
     fn released_physical_preparation_retains_raw_failure_custody() {
+        use crate::rpc::apply_send_owner::RpcOfferRefusal;
+
         assert_original_abort_preparation_refusal(
-            PreparationFailure::Governance(WorkError::Released),
+            RpcOfferRefusal::ApplyRow(WorkError::Released).into(),
             OperationDispatchResult::NonWorkerRejected,
             None,
             false,

@@ -16,9 +16,8 @@
 -- under the License.
 
 -- @order_sensitive=true
--- Test Point: DEFAULT for complex/unsupported types (Array/Struct/etc.) is rejected at DDL time.
--- Method: ALTER ADD COLUMN with an ARRAY type and a DEFAULT expression; expect a "DEFAULT not supported" error.
--- Scope: D2 — complex-type defaults are out of scope; reject at parse time.
+-- A nonliteral array DEFAULT is rejected at parse time.
+-- Empty collection literals are covered by connector/iceberg-complex-defaults.
 
 -- query 1
 -- @skip_result_check=true
