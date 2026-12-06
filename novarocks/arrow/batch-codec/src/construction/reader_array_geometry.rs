@@ -41,6 +41,12 @@ enum BufferRepair {
     Selected(&'static [usize]),
 }
 
+#[derive(Clone, Copy)]
+enum VecGrowthAccounting {
+    AllocationRequests,
+    LiveBacking,
+}
+
 impl BufferRepair {
     fn models_payload(self) -> bool {
         !matches!(self, Self::HeadersOnly)
@@ -170,21 +176,24 @@ impl<H> ReaderArrayStructureObserver<'_, H> {
         count: usize,
         final_class: ReaderArrayHeaderClass,
     ) -> Result<(), ReaderStructureFailure<H>> {
-        self.push_growth::<T>(count, final_class, true)
+        self.push_growth::<T>(count, final_class, VecGrowthAccounting::AllocationRequests)
     }
 
     fn push_growth<T>(
         &mut self,
         count: usize,
         final_class: ReaderArrayHeaderClass,
-        observe_each_push: bool,
+        accounting: VecGrowthAccounting,
     ) -> Result<(), ReaderStructureFailure<H>> {
         let mut len = 0usize;
         while len < count {
             let next = len.checked_add(1).ok_or(LayoutResourceError::Arithmetic)?;
             let facts = original_resize_growth::<T>(len, len, next)?;
             let target = facts.requested_capacity.min(count);
-            if let Some(layout) = facts.requested_backing {
+            if let Some(layout) = facts.requested_backing
+                && (matches!(accounting, VecGrowthAccounting::AllocationRequests)
+                    || target == count)
+            {
                 self.layout(
                     layout,
                     if target == count {
@@ -194,7 +203,7 @@ impl<H> ReaderArrayStructureObserver<'_, H> {
                     },
                 )?;
             }
-            if observe_each_push {
+            if matches!(accounting, VecGrowthAccounting::AllocationRequests) {
                 for _ in len..target {
                     self.step()?;
                 }
@@ -861,12 +870,12 @@ impl<H> ReaderArrayStructureObserver<'_, H> {
         &mut self,
         extra: usize,
         class: ReaderArrayHeaderClass,
-        observe_each_push: bool,
+        accounting: VecGrowthAccounting,
     ) -> Result<(), ReaderStructureFailure<H>> {
         let all = extra
             .checked_add(2)
             .ok_or(LayoutResourceError::Arithmetic)?;
-        self.push_growth::<Buffer>(all, ReaderArrayHeaderClass::Temporary, observe_each_push)?;
+        self.push_growth::<Buffer>(all, ReaderArrayHeaderClass::Temporary, accounting)?;
         self.array::<Buffer>(all - 1, ReaderArrayHeaderClass::Temporary)?;
         self.layout(
             arc_layout(
@@ -1081,7 +1090,7 @@ impl<H> ReaderArrayStructureObserver<'_, H> {
                     ReaderStructureFailure::SourceModel("IPC variadic count missing"),
                 )?)
                 .map_err(|_| LayoutResourceError::Arithmetic)?;
-                self.read_view_buffers(extra, class, true)?;
+                self.read_view_buffers(extra, class, VecGrowthAccounting::AllocationRequests)?;
             }
             _ => self.pushes::<Buffer>(1, ReaderArrayHeaderClass::Temporary)?,
         }
@@ -1324,9 +1333,12 @@ impl<H> ReaderArrayStructureObserver<'_, H> {
         self.array::<crate::record_geometry::RecursiveNodeGeometry<'_>>(fields, temporary)
     }
 
-    /// Price the canonical representation of the exact flat Int64/Utf8View
-    /// recipe using only its frozen schema and a whole wire length.
-    pub fn flat_int64_utf8_view_record_batch_headers(
+    /// Quote Work for the canonical flat Int64/Utf8View reader from its
+    /// frozen schema and wire length. The reader's initial Buffer Vec grows
+    /// by reallocating the same backing. Work observes the net resize; only
+    /// its largest backing can coexist with the separately allocated tables.
+    /// The general record reader still reports every allocation request.
+    pub fn flat_int64_utf8_view_record_batch_work_headers(
         &mut self,
         schema: &Schema,
         wire_bytes: usize,
@@ -1348,7 +1360,7 @@ impl<H> ReaderArrayStructureObserver<'_, H> {
             &mut std::iter::empty(),
             &mut |_| Ok(false),
         )?;
-        self.read_view_buffers(variadic_buffers, retained, false)?;
+        self.read_view_buffers(variadic_buffers, retained, VecGrowthAccounting::LiveBacking)?;
         self.finish_read_node(tail.data_type(), retained)?;
         self.private_headers(INT64_UTF8_VALUE_REPAIRS.len(), retained)?;
         self.pushes::<ArrayRef>(2, temporary)?;
@@ -1807,7 +1819,7 @@ mod tests {
         // Use the real descriptor vector's byte extent as the lower bound on
         // possible wire length to test maximum-count geometry directly.
         let quote = observer
-            .flat_int64_utf8_view_record_batch_headers(
+            .flat_int64_utf8_view_record_batch_work_headers(
                 &schema,
                 descriptors.len() * std::mem::size_of::<arrow_ipc::Buffer>(),
             )
@@ -1825,7 +1837,11 @@ mod tests {
                 |_| Ok(false),
             )
             .unwrap();
-        assert!(header_upper >= structures.get());
+        // The temporary ten-buffer Vec grows through capacities 4, 8 and
+        // 16. Its superseded capacities are only counted as requests by
+        // the full reader observer, never live alongside the last backing.
+        let superseded = Layout::array::<Buffer>(4 + 8).unwrap().size();
+        assert_eq!(header_upper + superseded, structures.get());
         assert_eq!(opaque.get() - repair_headers, 2 * 64);
         let decoded = arrow_ipc::reader::read_record_batch(
             &Buffer::from(body),

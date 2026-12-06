@@ -267,13 +267,13 @@ fn view_decode_peak(schema: &Schema, wire_bytes: usize) -> Option<usize> {
             opaque: &mut |bytes, _| add(bytes),
             work: &mut || Ok(()),
         }
-        .flat_int64_utf8_view_record_batch_headers(schema, tables)
+        .flat_int64_utf8_view_record_batch_work_headers(schema, tables)
         .ok()?;
         add_string_custody(&DataType::Utf8View, view.variadic_buffers, &mut |bytes| {
             add(bytes).ok()
         })?;
-        let payload =
-            with_attribution(body)?.checked_mul(view.repair_buffer_descriptors.checked_add(1)?)?;
+        let payload = allocated_work_bytes(body)?
+            .checked_mul(view.repair_buffer_descriptors.checked_add(1)?)?;
         peak = peak.max(headers.get().checked_add(payload)?);
         first = last.checked_add(1)?;
     }
@@ -426,6 +426,7 @@ fn string_split_budget(
         )
     };
     let mut sizing_bytes = 0usize;
+    let mut previous_table = 0usize;
     // A distinct dictionary key needs one Int64 record value and one
     // dictionary offset. The two IPC messages cannot overlap each other.
     let dictionary_keys = u128::from(wire_bytes / 12).min(row_limit);
@@ -433,9 +434,13 @@ fn string_split_budget(
         usize::try_from(dictionary_keys).ok()?,
         &mut |layout| {
             let overflow = HashMapResourceError::Arithmetic("exchange sizing table extent overflow");
-            sizing_bytes = sizing_bytes
-                .checked_add(with_attribution(layout.size()).ok_or(overflow)?)
-                .ok_or(overflow)?;
+            let table = allocated_work_bytes(layout.size()).ok_or(overflow)?;
+            // A hash table growth allocates the new table before dropping
+            // the previous one. Each rehash finishes before the next call;
+            // the warmed Work lane only retains those two live blocks.
+            let overlap = table.checked_add(previous_table).ok_or(overflow)?;
+            sizing_bytes = sizing_bytes.max(overlap);
+            previous_table = table;
             Ok(())
         },
     )
@@ -466,4 +471,11 @@ fn with_attribution(bytes: usize) -> Option<usize> {
     // distinct allocation requests contribute a footer.
     let tagged = bytes / ATTRIBUTION_THRESHOLD_BYTES;
     bytes.checked_add(tagged.checked_mul(ATTRIBUTION_TOKEN_BYTES)?)
+}
+
+fn allocated_work_bytes(bytes: usize) -> Option<usize> {
+    if bytes < ATTRIBUTION_THRESHOLD_BYTES {
+        return Some(0);
+    }
+    bytes.checked_add(ATTRIBUTION_TOKEN_BYTES)
 }
