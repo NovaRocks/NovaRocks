@@ -37,6 +37,12 @@ const UTF8_DICTIONARY_OFFSET_REPAIR: &[usize] = &[1];
 pub const INT64_UTF8_RECORD_BODY_ALIGNMENT: usize = std::mem::align_of::<i64>();
 pub const INT64_UTF8_DICTIONARY_BODY_ALIGNMENT: usize = std::mem::align_of::<i32>();
 
+/// A single original IPC body can back all remapped long views when each
+/// absolute offset fits Arrow's u32 offset and the IPC bytes are native.
+pub fn flat_view_remap_fits(bytes: usize) -> bool {
+    cfg!(target_endian = "little") && u32::try_from(bytes).is_ok()
+}
+
 #[derive(Clone, Copy)]
 enum BufferRepair {
     HeadersOnly,
@@ -1377,15 +1383,48 @@ impl<H> ReaderArrayStructureObserver<'_, H> {
         schema: &Schema,
         wire_bytes: usize,
     ) -> Result<FlatUtf8ViewRecordBounds, ReaderStructureFailure<H>> {
-        let tail = Self::int64_utf8_view_tail(schema)?;
-        let temporary = ReaderArrayHeaderClass::Temporary;
-        let retained = ReaderArrayHeaderClass::Retained;
         // A verified, inline 16-byte Buffer vector contains the four fixed
         // descriptors and then the variadic buffers. Body extents can alias
         // each other but this metadata vector must still fit in the frame.
         let variadic_buffers =
             (wire_bytes / std::mem::size_of::<arrow_ipc::Buffer>()).saturating_sub(4);
         self.flat_preflight_tables(2)?;
+        self.flat_int64_utf8_view_headers(schema, variadic_buffers)?;
+        Ok(FlatUtf8ViewRecordBounds {
+            variadic_buffers,
+            repair_buffer_descriptors: INT64_UTF8_VALUE_REPAIRS.len(),
+        })
+    }
+
+    /// Bound either remapping or the original reader when it already has at
+    /// most one variadic buffer, including the complete metadata preflight.
+    pub fn bounded_flat_int64_utf8_view_work_headers(
+        &mut self,
+        schema: &Schema,
+    ) -> Result<(), ReaderStructureFailure<H>> {
+        self.flat_preflight_tables(2)?;
+        self.remapped_flat_int64_utf8_view_headers(schema)
+    }
+
+    /// Price the array construction after the original metadata preflight.
+    /// The rebased view vector itself is requested by the codec at its exact
+    /// row count. The existing one-buffer reader models a superset of header
+    /// allocations, including the temporary table and the backing header.
+    pub fn remapped_flat_int64_utf8_view_headers(
+        &mut self,
+        schema: &Schema,
+    ) -> Result<(), ReaderStructureFailure<H>> {
+        self.flat_int64_utf8_view_headers(schema, 1)
+    }
+
+    fn flat_int64_utf8_view_headers(
+        &mut self,
+        schema: &Schema,
+        variadic_buffers: usize,
+    ) -> Result<(), ReaderStructureFailure<H>> {
+        let tail = Self::int64_utf8_view_tail(schema)?;
+        let temporary = ReaderArrayHeaderClass::Temporary;
+        let retained = ReaderArrayHeaderClass::Retained;
         self.array::<i64>(4, temporary)?;
         self.read_node(
             &schema.fields()[0],
@@ -1397,11 +1436,7 @@ impl<H> ReaderArrayStructureObserver<'_, H> {
         self.read_view_buffers(variadic_buffers, retained, VecGrowthAccounting::LiveBacking)?;
         self.finish_read_node(tail.data_type(), retained)?;
         self.private_headers(INT64_UTF8_VALUE_REPAIRS.len(), retained)?;
-        self.pushes::<ArrayRef>(2, temporary)?;
-        Ok(FlatUtf8ViewRecordBounds {
-            variadic_buffers,
-            repair_buffer_descriptors: INT64_UTF8_VALUE_REPAIRS.len(),
-        })
+        self.pushes::<ArrayRef>(2, temporary)
     }
 
     fn int64_utf8_view_tail(

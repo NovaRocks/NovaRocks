@@ -31,7 +31,7 @@ use novarocks_arrow_batch_codec::{
     BatchRecipe,
     construction::{
         FlatFixedRecordBounds, INT64_UTF8_DICTIONARY_BODY_ALIGNMENT,
-        INT64_UTF8_RECORD_BODY_ALIGNMENT, ReaderArrayStructureObserver,
+        INT64_UTF8_RECORD_BODY_ALIGNMENT, ReaderArrayStructureObserver, flat_view_remap_fits,
         original_reader_buffer_header_upper_bound,
     },
 };
@@ -244,6 +244,34 @@ impl ReadAheadBound {
 }
 
 fn view_decode_peak(schema: &Schema, wire_bytes: usize) -> Option<usize> {
+    if !flat_view_remap_fits(wire_bytes) {
+        return general_view_decode_peak(schema, wire_bytes);
+    }
+    let headers = Cell::new(0);
+    let add = |bytes| add_structure(&headers, bytes);
+    ReaderArrayStructureObserver {
+        request: &mut |layout, _| add(layout.size()),
+        opaque: &mut |bytes, _| add(bytes),
+        work: &mut || Ok(()),
+    }
+    .bounded_flat_int64_utf8_view_work_headers(schema)
+    .ok()?;
+    add_string_custody(&DataType::Utf8View, 1, &mut |bytes| add(bytes).ok())?;
+    // The aligned original body and either the rewritten views or the
+    // single remaining original-reader alignment repair can coexist. The
+    // original body already contains a 16-byte record for every view.
+    let body = wire_bytes.max(8);
+    let padded_body = body
+        .checked_add(INT64_UTF8_RECORD_BODY_ALIGNMENT - 1)?
+        .checked_next_multiple_of(64)?;
+    let views = body.checked_next_multiple_of(64)?;
+    headers
+        .get()
+        .checked_add(allocated_work_bytes(padded_body)?)?
+        .checked_add(allocated_work_bytes(views)?)
+}
+
+fn general_view_decode_peak(schema: &Schema, wire_bytes: usize) -> Option<usize> {
     let descriptor_bytes = std::mem::size_of::<arrow::ipc::Buffer>();
     let descriptors = (wire_bytes / descriptor_bytes).saturating_sub(4);
     let mut peak = 0;

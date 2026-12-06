@@ -239,7 +239,7 @@ fn int64_string_read_ahead_funds_both_representations_and_reuses_sizing_stock() 
     use crate::exec::chunk::ChunkSlotSchema;
     use crate::exec::chunk::output_batch::{OutputBatchBuilder, OutputBatchRows};
     use crate::runtime::query_memory::QueryMemoryBinding;
-    use arrow::array::{DictionaryArray, Int32Array, StringArray};
+    use arrow::array::{DictionaryArray, Int32Array, StringArray, builder::StringViewBuilder};
     use arrow::datatypes::Int32Type;
     use novarocks_memory::{AuthorityConfig, ExternalRef, MemoryAuthority};
     use novarocks_spi::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
@@ -304,6 +304,15 @@ fn int64_string_read_ahead_funds_both_representations_and_reuses_sizing_stock() 
     let dictionary = chunk(Arc::new(
         DictionaryArray::<Int32Type>::try_new(keys, values).unwrap(),
     ));
+    let mut multi_buffer = StringViewBuilder::with_capacity(rows);
+    for label in &labels {
+        let index =
+            multi_buffer.append_block(arrow::buffer::Buffer::from_slice_ref(label.as_bytes()));
+        multi_buffer
+            .try_append_view(index, 0, label.len() as u32)
+            .unwrap();
+    }
+    let multi_buffer = chunk(Arc::new(multi_buffer.finish()));
     let schema = plain.chunk_schema_ref();
     let factory = test_receiver_creation_factory();
     let recipe = prepare_recipe(&schema, &slots, factory.as_ref()).unwrap();
@@ -321,16 +330,39 @@ fn int64_string_read_ahead_funds_both_representations_and_reuses_sizing_stock() 
     let execution = QueryExecutionId::new(QueryId::new(31, 2), AttemptId::new(1).unwrap()).unwrap();
     let binding = QueryMemoryBinding::try_new(execution, authority, work.clone()).unwrap();
 
-    for original in [plain, dictionary] {
-        let bytes = encode(&recipe, &original, factory.as_ref(), &control).unwrap();
+    for (original, preserve_buffers) in [(plain, false), (dictionary, false), (multi_buffer, true)]
+    {
+        let bytes = if preserve_buffers {
+            let retained = factory.begin_input_construction(&original).unwrap();
+            let temporary = factory.begin_input_construction(&original).unwrap();
+            let mut observer = UnitConstruction {
+                schema: temporary.as_ref(),
+                constructing_schema: false,
+                retained: retained.as_ref(),
+                temporary: temporary.as_ref(),
+                control: Some(&control),
+                ordinary_work: None,
+                body_retirement: None,
+                #[cfg(novarocks_dev_controls)]
+                body_copied_bytes: 0,
+            };
+            // A legal Unit can come in with multiple buffers even though
+            // the production sender normally compacts them before encoding.
+            novarocks_arrow_batch_codec::encode_unit(
+                &recipe.value,
+                original.record_batch(),
+                &mut observer,
+            )
+            .unwrap()
+        } else {
+            encode(&recipe, &original, factory.as_ref(), &control).unwrap()
+        };
         let (decode, split) = recipe.read_ahead(bytes.len() as u64, policy).unwrap();
         // The contiguous slices retain the original payload. Only the sizing
         // table needs separate physical Work on these small flat wrappers.
         assert_eq!(split.peak_bytes, 0);
         assert_ne!(split.sizing_bytes, 0);
-        // The larger canonical decode envelope already covers the original
-        // dictionary decode and its following sizing phase for these Units.
-        assert_eq!(split.stock_bytes().unwrap(), 0);
+        assert!(split.stock_bytes().unwrap() <= split.sizing_bytes);
         let (wire, construction) =
             ExchangeWireFunding::request_with_decode(&binding, bytes.len() as u64, decode, split)
                 .unwrap();
@@ -346,6 +378,13 @@ fn int64_string_read_ahead_funds_both_representations_and_reuses_sizing_stock() 
         )
         .unwrap();
         assert_eq!(decoded.chunk.record_batch(), original.record_batch());
+        if preserve_buffers && cfg!(target_endian = "little") {
+            let view = decoded.chunk.columns()[1]
+                .as_any()
+                .downcast_ref::<StringViewArray>()
+                .unwrap();
+            assert_eq!(view.data_buffers().len(), 1);
+        }
         let dictionary = matches!(original.columns()[1].data_type(), DataType::Dictionary(..));
         assert_eq!(decoded.split.is_some(), dictionary);
         let mut input = Some(decoded.chunk);

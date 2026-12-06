@@ -17,7 +17,7 @@
 
 //! Retained wire custody and driver-side ordered input publication.
 
-// Design: ADR-0293 (docs/adr/ADR-0293-exchange-consumers-publish-ordered-input-prefixes.md)
+// Design: ADR-0306 (docs/adr/ADR-0306-exchange-consumers-publish-ordered-input-prefixes.md)
 
 use super::*;
 use crate::runtime::exchange_slots::{

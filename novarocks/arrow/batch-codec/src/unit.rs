@@ -39,6 +39,8 @@ use crate::{
     recipe::{UnitRecipe, reserve},
 };
 
+mod flat_view;
+
 const MAGIC: &[u8; 4] = b"NRU1";
 const HEADER_BYTES: usize = 36;
 
@@ -132,6 +134,11 @@ pub trait UnitObserver {
         dictionaries: &HashMap<i64, ArrayRef>,
         kind: DecodeKind,
     ) -> Result<(), Self::Error>;
+    /// Observe the fixed array headers before remapping the flat view. An
+    /// owner with no model for this construction uses the original reader.
+    fn before_flat_view_remap(&mut self, _schema: &Schema) -> Result<bool, Self::Error> {
+        Ok(false)
+    }
     fn before_recipe(&mut self, fields: &[RecipeField<'_>]) -> Result<(), Self::Error>;
     fn before_unit_recipe(&mut self, recipe: &BatchRecipe, tags: &[u8]) -> Result<(), Self::Error>;
     /// The actual role's existing metadata projection author. This cannot
@@ -410,26 +417,34 @@ pub fn decode_unit<O: UnitObserver>(
     let buffer = observer
         .copy_verified_body(parsed.body, &unit.schema, batch, DecodeKind::RecordBatch)
         .map_err(CodecError::Observer)?;
-    observer
-        .before_arrow_decode(
-            &unit.schema,
-            batch,
+    let output = if flat_view::can_remap(&unit.schema, batch, buffer.len())
+        && observer
+            .before_flat_view_remap(&unit.schema)
+            .map_err(CodecError::Observer)?
+    {
+        flat_view::decode(unit.schema, batch, &buffer, observer)?
+    } else {
+        observer
+            .before_arrow_decode(
+                &unit.schema,
+                batch,
+                &buffer,
+                &dictionaries,
+                DecodeKind::RecordBatch,
+            )
+            .map_err(CodecError::Observer)?;
+        RecordBatchDecoder::try_new(
             &buffer,
+            batch,
+            unit.schema,
             &dictionaries,
-            DecodeKind::RecordBatch,
+            &MetadataVersion::V5,
         )
-        .map_err(CodecError::Observer)?;
-    let output = RecordBatchDecoder::try_new(
-        &buffer,
-        batch,
-        Arc::clone(&unit.schema),
-        &dictionaries,
-        &MetadataVersion::V5,
-    )
-    .map_err(CodecError::Arrow)?
-    .with_require_alignment(false)
-    .read_record_batch()
-    .map_err(CodecError::Arrow)?;
+        .map_err(CodecError::Arrow)?
+        .with_require_alignment(false)
+        .read_record_batch()
+        .map_err(CodecError::Arrow)?
+    };
     observer.checkpoint().map_err(CodecError::Observer)?;
     Ok(output)
 }

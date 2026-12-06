@@ -78,5 +78,5 @@ mod reader_array_geometry;
 pub use reader_array_geometry::{
     FlatFixedRecordBounds, FlatUtf8ViewRecordBounds, INT64_UTF8_DICTIONARY_BODY_ALIGNMENT,
     INT64_UTF8_RECORD_BODY_ALIGNMENT, ReaderArrayHeaderClass, ReaderArrayStructureObserver,
-    flat_int64_utf8_body_prefix, original_reader_buffer_header_upper_bound,
+    flat_int64_utf8_body_prefix, flat_view_remap_fits, original_reader_buffer_header_upper_bound,
 };

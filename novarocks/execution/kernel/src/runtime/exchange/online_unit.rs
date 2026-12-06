@@ -303,6 +303,48 @@ struct UnitConstruction<'a> {
 }
 
 impl UnitConstruction<'_> {
+    fn observe_arrow_arrays(
+        &self,
+        describe: impl FnOnce(
+            &mut novarocks_arrow_batch_codec::construction::ReaderArrayStructureObserver<
+                '_,
+                ExchangeFailure,
+            >,
+        ) -> Result<
+            (),
+            novarocks_arrow_batch_codec::construction::ReaderStructureFailure<ExchangeFailure>,
+        >,
+    ) -> Result<(), ExchangeFailure> {
+        use novarocks_arrow_batch_codec::construction::{
+            ReaderArrayHeaderClass, ReaderArrayStructureObserver,
+        };
+        let mut request = |layout, class| -> Result<(), ExchangeFailure> {
+            match class {
+                ReaderArrayHeaderClass::Retained => self.retained.request(layout)?,
+                ReaderArrayHeaderClass::Temporary => self.temporary.request(layout)?,
+            }
+            Ok(())
+        };
+        let mut opaque = |bytes, class| -> Result<(), ExchangeFailure> {
+            match class {
+                ReaderArrayHeaderClass::Retained => {
+                    self.retained.observe_opaque_upper_bound(bytes)?
+                }
+                ReaderArrayHeaderClass::Temporary => {
+                    self.temporary.observe_opaque_upper_bound(bytes)?
+                }
+            }
+            Ok(())
+        };
+        let mut work = || observe_work(self.temporary);
+        describe(&mut ReaderArrayStructureObserver {
+            request: &mut request,
+            opaque: &mut opaque,
+            work: &mut work,
+        })
+        .map_err(super::reader_structure::model_error)
+    }
+
     fn check_actual_backing(&self) -> Result<(), ExchangeFailure> {
         if let Some(work) = self.ordinary_work {
             work.check_work_publication()
@@ -513,9 +555,7 @@ impl UnitObserver for UnitConstruction<'_> {
         dictionaries: &HashMap<i64, ArrayRef>,
         kind: DecodeKind,
     ) -> Result<(), Self::Error> {
-        use novarocks_arrow_batch_codec::construction::{
-            ReaderArrayHeaderClass, ReaderArrayStructureObserver,
-        };
+        use novarocks_arrow_batch_codec::construction::ReaderArrayHeaderClass;
         if let DecodeKind::Dictionary { id } = kind
             && !dictionaries.contains_key(&id)
         {
@@ -526,31 +566,7 @@ impl UnitObserver for UnitConstruction<'_> {
                 self.temporary.observe_opaque_upper_bound(bytes)?;
             }
         }
-        let mut request = |layout, class| -> Result<(), ExchangeFailure> {
-            match class {
-                ReaderArrayHeaderClass::Retained => self.retained.request(layout)?,
-                ReaderArrayHeaderClass::Temporary => self.temporary.request(layout)?,
-            }
-            Ok(())
-        };
-        let mut opaque = |bytes, class| -> Result<(), ExchangeFailure> {
-            match class {
-                ReaderArrayHeaderClass::Retained => {
-                    self.retained.observe_opaque_upper_bound(bytes)?
-                }
-                ReaderArrayHeaderClass::Temporary => {
-                    self.temporary.observe_opaque_upper_bound(bytes)?
-                }
-            }
-            Ok(())
-        };
-        let mut work = || observe_work(self.temporary);
-        let mut model = ReaderArrayStructureObserver {
-            request: &mut request,
-            opaque: &mut opaque,
-            work: &mut work,
-        };
-        match kind {
+        self.observe_arrow_arrays(|model| match kind {
             DecodeKind::Dictionary { id } => {
                 model.dictionary_batch_with_repair_payload(schema, id, batch, body.as_slice())
             }
@@ -564,8 +580,12 @@ impl UnitObserver for UnitConstruction<'_> {
                     Ok(dictionaries.contains_key(&id))
                 },
             ),
-        }
-        .map_err(super::reader_structure::model_error)
+        })
+    }
+
+    fn before_flat_view_remap(&mut self, schema: &Schema) -> Result<bool, Self::Error> {
+        self.observe_arrow_arrays(|model| model.remapped_flat_int64_utf8_view_headers(schema))?;
+        Ok(true)
     }
 }
 
