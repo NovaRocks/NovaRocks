@@ -21,10 +21,11 @@ use novarocks_iceberg::catalog_config::declarations::{OAUTH_EXCHANGE, OAUTH_REFR
 use novarocks_iceberg::catalog_config::{
     IcebergCatalogConfiguration, IcebergCatalogDeploymentSettings, IcebergCatalogKind,
     IcebergOAuth2DeploymentInput, IcebergRestDeploymentAuthentication,
-    IcebergRestDeploymentHeaders, IcebergRestDeploymentInput, PreparedIcebergRestDeployment,
-    PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY, REST_SERVER_ROUTING_HEADERS_PROPERTY,
-    REST_VIEW_ENDPOINTS_ENABLED_PROPERTY, REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY,
-    prepare_hms_deployment_configuration, prepare_role_rest_deployment_configuration,
+    IcebergRestDeploymentHeaders, IcebergRestDeploymentInput,
+    PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY, PreparedIcebergRestDeployment,
+    REST_SERVER_ROUTING_HEADERS_PROPERTY, REST_VIEW_ENDPOINTS_ENABLED_PROPERTY,
+    REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY, prepare_hms_deployment_configuration,
+    prepare_role_rest_deployment_configuration,
 };
 use novarocks_types::ClusterRole;
 
