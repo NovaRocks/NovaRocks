@@ -157,7 +157,9 @@ impl FixtureCatalogs {
                 CatalogPurpose::Hadoop | CatalogPurpose::HadoopAddFiles => {
                     ("hadoop", Some(format!("{scratch_root}/hadoop")), None)
                 }
-                CatalogPurpose::Hms => ("hive", Some(format!("{scratch_root}/hms")), None),
+                CatalogPurpose::Hms => {
+                    ("hive_metastore", Some(format!("{scratch_root}/hms")), None)
+                }
                 CatalogPurpose::Ssb | CatalogPurpose::TpcH | CatalogPurpose::TpcDs => {
                     let suite = purpose.dataset_suite().expect("READY dataset purpose");
                     let dataset = datasets.get(suite).with_context(|| {
@@ -228,7 +230,7 @@ impl FixtureCatalogs {
                     "hadoop" => {
                         properties.insert("iceberg.catalog.warehouse".into(), warehouse.clone());
                     }
-                    "hive" => {
+                    "hive_metastore" => {
                         extension.insert("hms.warehouse".into(), warehouse.clone());
                     }
                     _ => unreachable!("closed fixture catalog binding"),
