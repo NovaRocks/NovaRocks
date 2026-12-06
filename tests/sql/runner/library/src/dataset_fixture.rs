@@ -15,8 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::suite_manifest::PreparedDatasetRequirement;
-use crate::types::RunnerConfig;
+use crate::suite_manifest::{DatasetName, PreparedDatasetRequirement};
+use crate::types::{ConnectionConfig, RunnerConfig};
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::fixture_run::{RunBudget, canonical_s3};
 use serde::{Deserialize, Serialize};
@@ -36,6 +36,17 @@ pub struct ReadyDatasetBinding {
     pub publication_etag: String,
     #[serde(skip_serializing)]
     tables: BTreeMap<String, String>,
+}
+
+impl DatasetName {
+    pub(crate) fn catalog_and_namespace(self) -> (&'static str, &'static str) {
+        use crate::preconfigured_catalogs::CatalogPurpose;
+        match self {
+            Self::Ssb => (CatalogPurpose::Ssb.name(), "ssb"),
+            Self::TpcH => (CatalogPurpose::TpcH.name(), "tpch"),
+            Self::TpcDs => (CatalogPurpose::TpcDs.name(), "tpcds"),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -248,16 +259,12 @@ impl ReadyDatasetBinding {
     /// Install catalog pointers only, in a fresh REST instance bound to the original MinIO.
     pub(crate) fn register_in_private_rest(
         &self,
+        dataset: DatasetName,
         rest_uri: &str,
         budget: &RunBudget,
     ) -> Result<()> {
-        let suite = self.dataset_key.get("suite").map(String::as_str);
-        let namespace = match suite {
-            Some("ssb") => "ssb",
-            Some("tpc-h") => "tpch",
-            Some("tpc-ds") => "tpcds",
-            _ => bail!("READY dataset has no benchmark namespace"),
-        };
+        self.assert_dataset(dataset)?;
+        let (_, namespace) = dataset.catalog_and_namespace();
         let client = reqwest::blocking::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -297,6 +304,55 @@ impl ReadyDatasetBinding {
             );
         }
         Ok(())
+    }
+
+    /// Test the installed catalog through the launched SQL endpoint. REST
+    /// registration alone does not exercise the role's credentials or scans.
+    pub(crate) fn require_visible(
+        &self,
+        dataset: DatasetName,
+        connection: &ConnectionConfig,
+        query_timeout: u64,
+        budget: &RunBudget,
+    ) -> Result<()> {
+        self.assert_dataset(dataset)?;
+        for (table, sql) in self.visibility_checks(dataset) {
+            budget.check_work()?;
+            crate::session::run_trino_sql_until(
+                connection,
+                query_timeout,
+                &sql,
+                Some(budget.work_deadline()),
+            )
+            .with_context(|| {
+                format!(
+                    "read READY dataset {} table {table} through SQL",
+                    dataset.as_str()
+                )
+            })?;
+        }
+        Ok(())
+    }
+
+    fn assert_dataset(&self, dataset: DatasetName) -> Result<()> {
+        ensure!(
+            self.dataset_key.get("suite").map(String::as_str) == Some(dataset.as_str()),
+            "READY binding differs from the selected dataset"
+        );
+        Ok(())
+    }
+
+    fn visibility_checks(&self, dataset: DatasetName) -> impl Iterator<Item = (&str, String)> {
+        let (catalog, namespace) = dataset.catalog_and_namespace();
+        self.tables.keys().map(move |table| {
+            // The checked manifest admits only simple lower-case table identifiers.
+            let name = format!(r#""{catalog}"."{namespace}"."{table}""#);
+            let sql = match dataset {
+                DatasetName::Ssb => format!("SHOW CREATE TABLE {name};"),
+                DatasetName::TpcH | DatasetName::TpcDs => format!("SELECT 1 FROM {name} LIMIT 1;"),
+            };
+            (table.as_str(), sql)
+        })
     }
 }
 
@@ -748,6 +804,33 @@ END
                 format!("s3://fixture/{suite}/warehouse/data/lineitem/metadata/v1.json")
             );
         }
+        assert_eq!(
+            bindings[0]
+                .visibility_checks(DatasetName::Ssb)
+                .collect::<Vec<_>>(),
+            vec![(
+                "lineitem",
+                r#"SHOW CREATE TABLE "ice_ssb"."ssb"."lineitem";"#.into()
+            )],
+        );
+        assert_eq!(
+            bindings[1]
+                .visibility_checks(DatasetName::TpcH)
+                .collect::<Vec<_>>(),
+            vec![(
+                "lineitem",
+                r#"SELECT 1 FROM "ice_tpch"."tpch"."lineitem" LIMIT 1;"#.into()
+            )],
+        );
+        assert_eq!(
+            bindings[2]
+                .visibility_checks(DatasetName::TpcDs)
+                .collect::<Vec<_>>(),
+            vec![(
+                "lineitem",
+                r#"SELECT 1 FROM "ice_tpcds"."tpcds"."lineitem" LIMIT 1;"#.into()
+            )],
+        );
         assert_eq!(
             std::fs::read_to_string(temp.path().join("calls"))
                 .unwrap()

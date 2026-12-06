@@ -96,11 +96,12 @@ impl CatalogPurpose {
         self != Self::Hms
     }
 
-    fn dataset_suite(self) -> Option<&'static str> {
+    fn dataset(self) -> Option<crate::suite_manifest::DatasetName> {
+        use crate::suite_manifest::DatasetName;
         match self {
-            Self::Ssb => Some("ssb"),
-            Self::TpcH => Some("tpc-h"),
-            Self::TpcDs => Some("tpc-ds"),
+            Self::Ssb => Some(DatasetName::Ssb),
+            Self::TpcH => Some(DatasetName::TpcH),
+            Self::TpcDs => Some(DatasetName::TpcDs),
             _ => None,
         }
     }
@@ -169,9 +170,9 @@ impl FixtureCatalogs {
                     None,
                 ),
                 CatalogPurpose::Ssb | CatalogPurpose::TpcH | CatalogPurpose::TpcDs => {
-                    let suite = purpose.dataset_suite().expect("READY dataset purpose");
+                    let dataset = purpose.dataset().expect("READY dataset purpose");
                     ensure!(
-                        datasets.contains_key(suite),
+                        datasets.contains_key(dataset.as_str()),
                         "fixture catalog {} requires an admitted READY input",
                         purpose.name()
                     );
@@ -252,7 +253,7 @@ impl FixtureCatalogs {
             );
             let physical = if let Some(origin) = &origin {
                 properties.insert("iceberg.rest-catalog.uri".into(), origin.clone());
-                if purpose.dataset_suite().is_some() {
+                if purpose.dataset().is_some() {
                     Catalog::ReadyDataset
                 } else {
                     Catalog::Rest(origin.trim_end_matches('/').to_owned())

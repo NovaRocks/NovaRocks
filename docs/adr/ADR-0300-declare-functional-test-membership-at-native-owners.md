@@ -5,6 +5,10 @@ domain: [test-capabilities]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0306
+    scope: "Suite-level SQL input preparation and execution eligibility."
+    link: "ADR-0306-resolve-sql-execution-conditions-per-case.md"
 date: 2026-12-04
 provenance:
   - "discussion: 2026-12-04, shared functional vocabulary and native membership for SQL and System"

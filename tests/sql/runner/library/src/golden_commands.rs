@@ -128,13 +128,11 @@ mod tests {
             result_dir: Some(root.join(name).join("result")),
             sql_glob: "*.sql".into(),
             default_catalog: "default_catalog".into(),
-            default_db: String::new(),
             auto_case_db: false,
             verify_default: true,
             init_sql: None,
             cleanup_sql: None,
             manifest: SuiteManifest {
-                explicit_only: disabled,
                 disabled_reason: disabled.then(|| "disabled for execution".into()),
                 ..Default::default()
             },

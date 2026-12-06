@@ -1011,7 +1011,7 @@ fixture_publication="$(python3 -c 'from pathlib import Path; print(Path("docker/
 source "$fixture_publication/env.sh"
 cargo run --manifest-path tests/sql/runner/Cargo.toml -- \
   --config "$NOVAROCKS_SQL_TEST_CONFIG" \
-  --suite iceberg --mode verify --cluster-mode cross-process --cluster-size 3 -j 1
+  --suite iceberg --mode verify --cluster-mode cross-process --cluster-size 3
 ```
 
 Run cross-engine Iceberg compatibility tests where Spark writes through REST
@@ -1022,7 +1022,7 @@ docker/iceberg-rest/up.sh
 source docker/iceberg-rest/runtime/current/env.sh
 cargo run --manifest-path tests/sql/runner/Cargo.toml -- \
   --config "$NOVAROCKS_SQL_TEST_CONFIG" \
-  --suite iceberg-compatibility --mode verify
+  --suite iceberg-compatibility --include-explicit --mode verify
 ```
 
 Run NovaRocks-only Iceberg REST end-to-end smoke (no Spark, NovaRocks both
@@ -1181,7 +1181,7 @@ With a generated runner config:
 source docker/iceberg-rest/runtime/current/env.sh
 cargo run --manifest-path tests/sql/runner/Cargo.toml -- \
   --config "$NOVAROCKS_SQL_TEST_CONFIG" \
-  --suite iceberg --mode verify --cluster-mode cross-process --cluster-size 3 -j 1
+  --suite iceberg --mode verify --cluster-mode cross-process --cluster-size 3
 ```
 
 Suites are discovered from `tests/sql/correctness/`; ask the runner for the
@@ -1194,7 +1194,7 @@ The SQL grammar source for this cutover is recorded in [ADR-0241](docs/adr/ADR-0
 prerequisites. Use the runner's `--list-declarations` for member selection.
 `ssb`, `tpc-h` and `tpc-ds` are explicit-only
 dataset correctness suites in this same root. They require prepared READY inputs,
-`--cluster-mode cross-process --cluster-size 3 -j 1` and explicit
+`--cluster-mode cross-process --cluster-size 3` and explicit
 `--cluster-launch-profile performance`. That launch profile selects the clean
 harness configuration; it does not measure performance. The consumer only checks
 inputs, runs suite init/cases/cleanup and owns actual FE/BE shutdown.

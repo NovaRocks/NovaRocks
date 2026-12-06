@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use crate::case_conditions::{CaseConditions, CaseRequirements};
 use crate::types::SuiteConfig;
 use anyhow::{Context, Result, bail};
 use novarocks_test_functional_catalog::{Member, Selection, catalog};
@@ -31,26 +32,15 @@ pub struct SuiteManifest {
     pub functional: SuiteFeatures,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub case_functions: BTreeMap<String, CaseFeatureOverride>,
-    pub explicit_only: bool,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub fixture_catalogs: Vec<crate::preconfigured_catalogs::CatalogPurpose>,
+    #[serde(skip_serializing_if = "CaseConditions::is_empty")]
+    pub conditions: CaseConditions,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub fixture_case_catalogs: BTreeMap<String, Vec<crate::preconfigured_catalogs::CatalogPurpose>>,
+    pub case_conditions: BTreeMap<String, CaseConditions>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub fixture_case_add_files_targets: BTreeMap<String, Vec<AddFilesTarget>>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub fixture_case_local_views: BTreeMap<String, Vec<LocalViewTarget>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub case_input: Option<CaseInputRecipe>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub reference_inputs: Vec<novarocks_cluster_harness::reference_inputs::ReferenceInput>,
     pub disabled_reason: Option<String>,
-    pub prepared_dataset: Option<PreparedDatasetRequirement>,
-    pub heavy: Option<HeavyDeclaration>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub env_inputs: Option<Vec<EnvInput>>,
-    #[serde(skip_serializing_if = "SuiteSessionDefaults::is_empty")]
-    pub session: SuiteSessionDefaults,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -101,6 +91,15 @@ pub(crate) fn functional_members(
                 .and_then(|stem| stem.to_str())
                 .with_context(|| format!("invalid SQL case name: {}", file.display()))?;
             let override_features = manifest.case_functions.get(case);
+            if let Err(error) = manifest
+                .requirements(&manifest_path, case)
+                .validate_declarations()
+            {
+                violations.push(format!(
+                    "{} [sql-case:{name}/{case}]: {error:#}",
+                    manifest_path.display()
+                ));
+            }
             let primary = override_features
                 .and_then(|features| features.primary.as_deref())
                 .or(suite_primary);
@@ -126,6 +125,14 @@ pub(crate) fn functional_members(
             if !cases.contains_key(case) {
                 violations.push(format!(
                     "{} [case_functions.{case}]: no such case",
+                    manifest_path.display()
+                ));
+            }
+        }
+        for case in manifest.case_conditions.keys() {
+            if !cases.contains_key(case) {
+                violations.push(format!(
+                    "{} [case_conditions.{case}]: no such case",
                     manifest_path.display()
                 ));
             }
@@ -222,10 +229,6 @@ pub struct SuiteSessionDefaults {
 }
 
 impl SuiteSessionDefaults {
-    pub fn is_empty(&self) -> bool {
-        self.pipeline_dop.is_none()
-    }
-
     pub(crate) fn validate(&self) -> Result<()> {
         anyhow::ensure!(
             self.pipeline_dop != Some(0),
@@ -292,7 +295,7 @@ impl DatasetName {
         }
     }
 
-    fn golden_scale(self) -> &'static str {
+    pub(crate) fn golden_scale(self) -> &'static str {
         match self {
             Self::Ssb | Self::TpcH => "1",
             Self::TpcDs => "1GB",
@@ -301,26 +304,47 @@ impl DatasetName {
 }
 
 impl SuiteManifest {
+    pub(crate) fn requirements(&self, manifest_path: &Path, case: &str) -> CaseRequirements {
+        self.conditions
+            .resolve(self.case_conditions.get(case), manifest_path, case)
+    }
+
+    pub(crate) fn case_is_explicit(&self, case: &str) -> bool {
+        self.case_conditions
+            .get(case)
+            .and_then(|conditions| conditions.explicit_only)
+            .or(self.conditions.explicit_only)
+            .unwrap_or(false)
+    }
+
     pub(crate) fn catalogs_for_case(
         &self,
         case: &str,
     ) -> impl Iterator<Item = crate::preconfigured_catalogs::CatalogPurpose> + '_ {
-        self.fixture_catalogs.iter().copied().chain(
-            self.fixture_case_catalogs
-                .get(case)
-                .into_iter()
-                .flatten()
-                .copied(),
-        )
+        self.case_conditions
+            .get(case)
+            .and_then(|conditions| conditions.catalogs.as_ref())
+            .or(self.conditions.catalogs.as_ref())
+            .into_iter()
+            .flatten()
+            .copied()
     }
 
     pub(crate) fn has_preconfigured_catalogs(&self) -> bool {
-        !self.fixture_catalogs.is_empty() || !self.fixture_case_catalogs.is_empty()
+        self.conditions
+            .catalogs
+            .as_ref()
+            .is_some_and(|catalogs| !catalogs.is_empty())
+            || self.case_conditions.values().any(|conditions| {
+                conditions
+                    .catalogs
+                    .as_ref()
+                    .is_some_and(|catalogs| !catalogs.is_empty())
+            })
     }
 
     pub fn parse(content: &str) -> Result<Self> {
         let manifest: Self = toml::from_str(content).context("failed to parse suite manifest")?;
-        manifest.session.validate()?;
         for (case, targets) in &manifest.fixture_case_add_files_targets {
             for target in targets {
                 anyhow::ensure!(
@@ -341,38 +365,6 @@ impl SuiteManifest {
                 );
             }
         }
-        anyhow::ensure!(
-            manifest.reference_inputs.is_empty()
-                || (manifest.explicit_only && manifest.heavy.is_some()),
-            "reference input suites require explicit_only = true and a heavy declaration"
-        );
-        anyhow::ensure!(
-            manifest.case_input.is_none() || manifest.explicit_only,
-            "case input recipes require explicit_only = true"
-        );
-        if let Some(requirement) = &manifest.prepared_dataset {
-            anyhow::ensure!(
-                manifest.explicit_only,
-                "prepared dataset suites require explicit_only = true"
-            );
-            anyhow::ensure!(
-                requirement.scale == requirement.dataset.golden_scale(),
-                "dataset {} scale {} does not match checked-in golden scale {}",
-                requirement.dataset.as_str(),
-                requirement.scale,
-                requirement.dataset.golden_scale()
-            );
-        }
-        if let Some(heavy) = &manifest.heavy {
-            anyhow::ensure!(
-                !heavy.detail.trim().is_empty(),
-                "heavy declaration requires detail"
-            );
-        }
-        anyhow::ensure!(
-            !manifest.explicit_only || manifest.heavy.is_some(),
-            "explicit SQL suites require a heavy declaration"
-        );
         Ok(manifest)
     }
 
@@ -386,16 +378,16 @@ impl SuiteManifest {
     }
 }
 
-pub fn select_suite_names(
+/// Resolve the named source containers. Individual eligibility is resolved
+/// against the source stems before applying the member filters.
+pub(crate) fn requested_suite_names(
     requested: &str,
     suites: &BTreeMap<String, SuiteConfig>,
 ) -> Result<Vec<String>> {
     let suite_names: Vec<String> = if requested.eq_ignore_ascii_case("all") {
         suites
             .iter()
-            .filter(|(_, suite)| {
-                !suite.manifest.explicit_only && suite.manifest.disabled_reason.is_none()
-            })
+            .filter(|(_, suite)| suite.manifest.disabled_reason.is_none())
             .map(|(name, _)| name.clone())
             .collect()
     } else {
@@ -425,12 +417,16 @@ pub fn select_suite_names(
         }
     }
 
-    Ok(suite_names)
+    let mut seen = BTreeSet::new();
+    Ok(suite_names
+        .into_iter()
+        .filter(|name| seen.insert(name.clone()))
+        .collect())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{SuiteManifest, functional_members, select_suite_names};
+    use super::{SuiteManifest, functional_members, requested_suite_names};
     use crate::types::SuiteConfig;
     use std::collections::BTreeMap;
     use std::fs;
@@ -441,10 +437,8 @@ mod tests {
             .into_iter()
             .map(|(name, explicit_only)| {
                 let name = name.to_string();
-                let manifest = SuiteManifest {
-                    explicit_only,
-                    ..SuiteManifest::default()
-                };
+                let mut manifest = SuiteManifest::default();
+                manifest.conditions.explicit_only = explicit_only.then_some(true);
                 (
                     name.clone(),
                     SuiteConfig {
@@ -453,7 +447,6 @@ mod tests {
                         result_dir: None,
                         sql_glob: "*.sql".to_string(),
                         default_catalog: "default_catalog".to_string(),
-                        default_db: String::new(),
                         auto_case_db: false,
                         verify_default: true,
                         init_sql: None,
@@ -465,62 +458,76 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn manifest_accepts_static_declarations_and_rejects_runtime_fields() {
-        assert!(
-            SuiteManifest::parse(
-                r#"explicit_only = true
-heavy = { reason = "cost", detail = "Exhaustive native matrix" }
-"#
-            )
-            .unwrap()
-            .explicit_only
-        );
-        assert!(SuiteManifest::parse("cluster_size = 3\n").is_err());
+    fn validate_member(content: &str) -> anyhow::Result<SuiteManifest> {
+        let manifest = SuiteManifest::parse(content)?;
+        manifest
+            .requirements(Path::new("suite.toml"), "member")
+            .validate_declarations()?;
+        Ok(manifest)
     }
 
     #[test]
-    fn reference_declarations_require_explicit_heavy_suites_and_reject_unknown_inputs() {
-        for manifest in [
+    fn manifest_accepts_typed_conditions_and_rejects_legacy_top_level_fields() {
+        let manifest = validate_member("[conditions]\nreal_backends = 3").unwrap();
+        assert_eq!(manifest.conditions.real_backends, Some(3));
+        for input in [
+            "cluster_size = 3",
+            "[conditions]\ncluster_size = 3",
+            "explicit_only = true",
+            "fixture_catalogs = []",
+        ] {
+            assert!(SuiteManifest::parse(input).is_err(), "accepted {input:?}");
+        }
+        assert!(validate_member("[conditions]\nreal_backends = 0").is_err());
+    }
+
+    #[test]
+    fn reference_declarations_require_explicit_heavy_members_and_reject_unknown_inputs() {
+        for conditions in [
             "reference_inputs = ['trino-image']",
             "explicit_only = true\nreference_inputs = ['trino-image']",
             "explicit_only = true\nreference_inputs = ['unknown-reference']\nheavy = { reason='fixture', detail='reference' }",
         ] {
-            assert!(SuiteManifest::parse(manifest).is_err());
+            assert!(validate_member(&format!("[conditions]\n{conditions}")).is_err());
         }
         assert!(
             serde_json::to_value(SuiteManifest::default())
                 .unwrap()
-                .get("reference_inputs")
+                .get("conditions")
                 .is_none()
         );
-        let manifest = SuiteManifest::parse("explicit_only = true\nreference_inputs = ['trino-image']\nheavy = { reason='fixture', detail='reference' }").unwrap();
+        let manifest = validate_member("[conditions]\nexplicit_only = true\nreference_inputs = ['trino-image']\nheavy = { reason='fixture', detail='reference' }").unwrap();
         assert_eq!(
-            serde_json::to_value(manifest).unwrap()["reference_inputs"],
+            serde_json::to_value(manifest).unwrap()["conditions"]["reference_inputs"],
             serde_json::json!(["trino-image"])
         );
     }
 
     #[test]
     fn dataset_manifest_fixes_the_golden_scale() {
-        let prefix = r#"explicit_only = true
+        let prefix = r#"[conditions]
+explicit_only = true
 heavy = { reason = "dataset", detail = "Requires READY SSB scale 1" }
-[prepared_dataset]
+[conditions.prepared_dataset]
 dataset = "ssb"
 "#;
-        assert!(SuiteManifest::parse(&format!("{prefix}scale = \"1\"\n")).is_ok());
-        assert!(SuiteManifest::parse(&format!("{prefix}scale = \"10\"\n")).is_err());
+        assert!(validate_member(&format!("{prefix}scale = \"1\"\n")).is_ok());
+        assert!(validate_member(&format!("{prefix}scale = \"10\"\n")).is_err());
         assert!(
-            SuiteManifest::parse("[prepared_dataset]\ndataset = \"ssb\"\nscale = \"1\"\n").is_err()
+            validate_member("[conditions.prepared_dataset]\ndataset = \"ssb\"\nscale = \"1\"\n")
+                .is_err()
         );
     }
 
     #[test]
-    fn all_selection_excludes_explicit_only_suites() {
+    fn suite_scope_preserves_sources_for_member_eligibility() {
         let suites = fixture_suites([("filter", false), ("explicit", true)]);
-        assert_eq!(select_suite_names("all", &suites).unwrap(), vec!["filter"]);
         assert_eq!(
-            select_suite_names("explicit", &suites).unwrap(),
+            requested_suite_names("all", &suites).unwrap(),
+            vec!["explicit", "filter"]
+        );
+        assert_eq!(
+            requested_suite_names("explicit,explicit", &suites).unwrap(),
             vec!["explicit"]
         );
     }
@@ -530,17 +537,21 @@ dataset = "ssb"
         let mut suites = fixture_suites([("filter", false), ("suspended", false)]);
         suites.get_mut("suspended").unwrap().manifest =
             SuiteManifest::parse("disabled_reason = \"pending design\"\n").unwrap();
-        assert_eq!(select_suite_names("all", &suites).unwrap(), vec!["filter"]);
-        let error = select_suite_names("suspended", &suites).unwrap_err();
+        assert_eq!(
+            requested_suite_names("all", &suites).unwrap(),
+            vec!["filter"]
+        );
+        let error = requested_suite_names("suspended", &suites).unwrap_err();
         assert!(error.to_string().contains("is disabled: pending design"));
     }
 
     #[test]
-    fn explicit_suites_require_a_nonempty_heavy_basis() {
-        assert!(SuiteManifest::parse("explicit_only = true\n").is_err());
+    fn explicit_members_require_a_nonempty_heavy_basis() {
+        assert!(validate_member("[conditions]\nexplicit_only = true\n").is_err());
         assert!(
-            SuiteManifest::parse(
-                r#"explicit_only = true
+            validate_member(
+                r#"[conditions]
+explicit_only = true
 heavy = { reason = "cost", detail = "" }
 "#
             )
@@ -551,22 +562,21 @@ heavy = { reason = "cost", detail = "" }
     #[test]
     fn suite_session_defaults_are_explicit_positive_and_closed() {
         let absent = SuiteManifest::parse("").unwrap();
-        assert!(absent.session.is_empty());
-        assert_eq!(absent.session.pipeline_dop, None);
+        assert_eq!(absent.conditions.session, None);
         for dop in [1, 5, u32::MAX] {
             let manifest =
-                SuiteManifest::parse(&format!("[session]\npipeline_dop = {dop}\n")).unwrap();
-            assert_eq!(manifest.session.pipeline_dop, Some(dop));
+                validate_member(&format!("[conditions.session]\npipeline_dop = {dop}\n")).unwrap();
+            assert_eq!(manifest.conditions.session.unwrap().pipeline_dop, Some(dop));
         }
         for input in [
-            "[session]\npipeline_dop = 0\n",
-            "[session]\npipeline_dop = -1\n",
-            "[session]\npipeline_dop = 4294967296\n",
-            "[session]\npipeline_dop = 1.5\n",
-            "[session]\npipeline_dop = '5'\n",
-            "[session]\npipeline_dop = 5\nunknown = true\n",
+            "[conditions.session]\npipeline_dop = 0\n",
+            "[conditions.session]\npipeline_dop = -1\n",
+            "[conditions.session]\npipeline_dop = 4294967296\n",
+            "[conditions.session]\npipeline_dop = 1.5\n",
+            "[conditions.session]\npipeline_dop = '5'\n",
+            "[conditions.session]\npipeline_dop = 5\nunknown = true\n",
         ] {
-            assert!(SuiteManifest::parse(input).is_err(), "accepted {input:?}");
+            assert!(validate_member(input).is_err(), "accepted {input:?}");
         }
     }
 
@@ -592,12 +602,12 @@ heavy = { reason = "cost", detail = "" }
             );
             let manifest = SuiteManifest::load(&manifest_path).unwrap();
             assert!(manifest.functional.primary.is_some() || !manifest.case_functions.is_empty());
-            if manifest.explicit_only {
-                assert!(
-                    manifest.heavy.is_some(),
-                    "missing heavy declaration in {}",
-                    manifest_path.display()
-                );
+            for source in crate::config::list_sql_files(&path.join("sql"), "*.sql").unwrap() {
+                let case = source.file_stem().and_then(|stem| stem.to_str()).unwrap();
+                manifest
+                    .requirements(&manifest_path, case)
+                    .validate_declarations()
+                    .unwrap();
             }
         }
         assert!(found, "the SQL correctness corpus must be discoverable");
@@ -605,9 +615,18 @@ heavy = { reason = "cost", detail = "" }
 
     #[test]
     fn accepts_optional_environment_inputs_and_rejects_retired_declarations() {
-        assert!(SuiteManifest::parse("").unwrap().env_inputs.is_none());
+        assert!(
+            SuiteManifest::parse("")
+                .unwrap()
+                .conditions
+                .env_inputs
+                .is_none()
+        );
         assert_eq!(
-            SuiteManifest::parse("env_inputs = []").unwrap().env_inputs,
+            SuiteManifest::parse("[conditions]\nenv_inputs = []")
+                .unwrap()
+                .conditions
+                .env_inputs,
             Some(Vec::new())
         );
         assert!(SuiteManifest::parse("[impact]\npaths = []").is_err());

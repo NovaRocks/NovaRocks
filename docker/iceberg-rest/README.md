@@ -304,7 +304,7 @@ source "$fixture_publication/env.sh"
 docker/iceberg-rest/up.sh
 cargo run --manifest-path tests/sql/runner/Cargo.toml -- \
   --config "$NOVAROCKS_SQL_TEST_CONFIG" \
-  --suite iceberg-compatibility --only novarocks_rest_minio_mv_table_read_by_spark \
+  --suite iceberg-compatibility --include-explicit --only novarocks_rest_minio_mv_table_read_by_spark \
   --mode verify
 ```
 

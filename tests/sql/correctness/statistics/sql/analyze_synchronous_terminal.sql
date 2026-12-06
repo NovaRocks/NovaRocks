@@ -22,26 +22,26 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA IF NOT EXISTS ice_rest.nr_synchronous_${suite_uuid0};
+CREATE SCHEMA IF NOT EXISTS ice_rest.nr_synchronous_${uuid0};
 
 -- query 2
 -- @skip_result_check=true
-CREATE TABLE ice_rest.nr_synchronous_${suite_uuid0}.terminal_${uuid0} (
+CREATE TABLE ice_rest.nr_synchronous_${uuid0}.terminal_${uuid0} (
     k BIGINT NOT NULL
 );
 
 -- query 3
 -- @skip_result_check=true
-INSERT INTO ice_rest.nr_synchronous_${suite_uuid0}.terminal_${uuid0} VALUES
+INSERT INTO ice_rest.nr_synchronous_${uuid0}.terminal_${uuid0} VALUES
     ROW(1), ROW(2), ROW(3);
 
 -- query 4
 -- @skip_result_check=true
-ANALYZE ice_rest.nr_synchronous_${suite_uuid0}.terminal_${uuid0} WITH (columns = ARRAY['k']);
+ANALYZE ice_rest.nr_synchronous_${uuid0}.terminal_${uuid0} WITH (columns = ARRAY['k']);
 
 -- query 5
-SHOW STATS FOR ice_rest.nr_synchronous_${suite_uuid0}.terminal_${uuid0};
+SHOW STATS FOR ice_rest.nr_synchronous_${uuid0}.terminal_${uuid0};
 
 -- query 6
 -- @skip_result_check=true
-DROP TABLE ice_rest.nr_synchronous_${suite_uuid0}.terminal_${uuid0};
+DROP TABLE ice_rest.nr_synchronous_${uuid0}.terminal_${uuid0};

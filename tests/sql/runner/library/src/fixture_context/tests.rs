@@ -31,6 +31,74 @@ fn load_namespace_bound_case(
 }
 
 use super::*;
+
+#[test]
+fn suite_member_eligibility_precedes_case_filters_and_limit() {
+    use clap::Parser;
+
+    let root = tempfile::tempdir().unwrap();
+    let suite = root.path().join("tests/sql/correctness/mixed");
+    std::fs::create_dir_all(suite.join("sql")).unwrap();
+    std::fs::write(
+        suite.join("suite.toml"),
+        "[functional]\nprimary = 'limit'\n\
+         [case_conditions.a_explicit]\nexplicit_only = true\n\
+         heavy = { reason = 'cost', detail = 'Explicit test member' }\n",
+    )
+    .unwrap();
+    for stem in ["a_explicit", "z_regular"] {
+        std::fs::write(suite.join(format!("sql/{stem}.sql")), "SELECT 1;\n").unwrap();
+    }
+    let configs = crate::config::build_suite_configs(root.path()).unwrap();
+    let meta = Regex::new(r"^--\s*@([a-zA-Z0-9_]+)\s*=\s*(.+?)\s*$").unwrap();
+    let marker = Regex::new(r"(?i)^--\s*query\s+(\d+)(?:\s+.*)?$").unwrap();
+    let select = |args: &[&str]| {
+        let cli = crate::Cli::try_parse_from(
+            ["runner", "--suite", "mixed"]
+                .into_iter()
+                .chain(args.iter().copied()),
+        )
+        .unwrap();
+        let files = selected_sources(&cli, root.path(), &["mixed".to_owned()], &configs).unwrap();
+        filter_selected_sources(&cli, &files, &configs, None, &meta, &marker).unwrap()
+    };
+    let regular = select(&["--limit", "1"]);
+    assert_eq!(
+        regular.requirements["mixed"].keys().collect::<Vec<_>>(),
+        ["z_regular"]
+    );
+    let both = select(&["--include-explicit"]);
+    assert_eq!(
+        both.requirements["mixed"].keys().collect::<Vec<_>>(),
+        ["a_explicit", "z_regular"]
+    );
+    let explicit_not_allowed = select(&["--only", "a_explicit"]);
+    assert!(explicit_not_allowed.active_suite_names().is_empty());
+    assert!(
+        explicit_not_allowed
+            .empty_reason()
+            .contains("--include-explicit")
+    );
+    let explicit = select(&["--only", "a_explicit", "--include-explicit"]);
+    assert_eq!(
+        explicit.requirements["mixed"].keys().collect::<Vec<_>>(),
+        ["a_explicit"]
+    );
+    let unknown = select(&["--only", "unknown"]);
+    assert!(unknown.active_suite_names().is_empty());
+    assert!(unknown.excluded_explicit.is_empty());
+    let regular_file = suite.join("sql/z_regular.sql");
+    assert_eq!(regular.load_source(&regular_file).unwrap(), "SELECT 1;\n");
+    std::fs::write(&regular_file, "-- @restart_fe_after_step=true\nSELECT 1;\n").unwrap();
+    assert!(
+        regular
+            .load_source(&regular_file)
+            .unwrap_err()
+            .to_string()
+            .contains("changed after execution conditions were resolved")
+    );
+}
+
 fn typed_expected(source: &str) -> crate::types::ResultSet {
     let section = crate::golden::GoldenFile::parse(source)
         .unwrap()

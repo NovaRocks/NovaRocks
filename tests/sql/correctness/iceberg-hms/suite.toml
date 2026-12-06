@@ -1,8 +1,14 @@
 # Requires the separately started Hive Metastore fixture and an FE/BE cluster.
+
+[conditions]
 explicit_only = true
-fixture_catalogs = ["ice_hms"]
+real_backends = 3
+catalogs = ["ice_hms"]
 case_input = "hms-read-only-compatibility-v1"
-heavy = { reason = "fixture", detail = "Requires docker/iceberg-hive, Spark-authored HMS inputs, 1FE+3BE and serial execution; Spark owns writes and cleanup." }
+heavy = { reason = "fixture", detail = "Requires docker/iceberg-hive and Spark-authored HMS inputs; Spark owns writes and cleanup." }
+
+[case_conditions.iceberg_hms_read_only_compatibility]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [functional]
 primary = "iceberg.interop"

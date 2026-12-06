@@ -15,15 +15,19 @@
 # specific language governing permissions and limitations
 # under the License.
 
+[conditions]
 explicit_only = false
-fixture_catalogs = ["ice_rest"]
+catalogs = ["ice_rest"]
 
-[fixture_case_catalogs]
-rwm18_metadata_delete_transforms = ["ice_rest"]
-variant_get = ["ice_rest"]
-variant_insert = ["ice_rest"]
-variant_mutations = ["ice_rest"]
-writer_large_prepared_set = ["ice_rest_large_writer"]
+[case_conditions.rwm18_metadata_delete_identity]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.writer_large_prepared_set]
+catalogs = ["ice_rest", "ice_rest_large_writer"]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.writer_open_partition_limit]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [functional]
 primary = "iceberg.dml"

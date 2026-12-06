@@ -48,7 +48,7 @@ HMS拥有自己的项目和Derby卷，只连接准确machine外部网络，不�
 
 ```bash
 cargo run --manifest-path tests/sql/runner/Cargo.toml -- \
-  --config "$NOVAROCKS_SQL_TEST_CONFIG" --suite iceberg-hms --mode verify
+  --config "$NOVAROCKS_SQL_TEST_CONFIG" --suite iceberg-hms --include-explicit --mode verify
 printf 'SHOW NAMESPACES IN hms_catalog;\n' > /tmp/hms-check.sql
 docker/iceberg-rest/spark-sql.sh /tmp/hms-check.sql
 ```

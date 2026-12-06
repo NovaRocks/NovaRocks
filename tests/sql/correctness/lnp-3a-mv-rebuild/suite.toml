@@ -1,10 +1,16 @@
 # LNP-3A verifies the production topology in cross-process mode.
-explicit_only = true
-heavy = { reason = "fixture", detail = "Requires private REST Catalog and MinIO, destructive lake wipe/rebuild, 1FE+3BE and serial execution." }
-env_inputs = []
 
-[fixture_case_catalogs]
-mv_lake_wipe_rebuild = ["ice_rest"]
+[conditions]
+explicit_only = true
+real_backends = 3
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+env_inputs = []
+heavy = { reason = "fixture", detail = "Destructive lake wipe and rebuild against a private REST Catalog and MinIO." }
+default_catalog = "default_catalog"
+
+[case_conditions.mv_lake_wipe_rebuild]
+sequential_reason = { kind = "derived" }
 
 [functional]
 primary = "mv.recovery"

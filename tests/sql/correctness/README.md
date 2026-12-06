@@ -42,53 +42,53 @@ authoritative current list.
 <!-- sql-suite-map:start -->
 | Suite | Default primary feature | Tier and prerequisites |
 |---|---|---|
-| `aggregate` | `aggregate` | admission |
-| `analytic` | `window` | admission |
-| `analytic-exhaustive` | `window` | full<br>cost: Two exhaustive window frame matrices; run serially on 1FE+3BE. |
-| `complex-type` | `collection.array` | admission |
-| `cte` | `cte` | admission |
-| `decimal` | `decimal` | admission |
-| `distributed-resilience` | `task.lifecycle` | admission |
-| `filter` | `filter` | admission |
-| `function` | `scalar-function` | admission |
-| `iceberg` | `iceberg.metadata` | admission |
-| `iceberg-compatibility` | `iceberg.interop` | admission |
-| `iceberg-ddl` | `iceberg.ddl` | admission |
-| `iceberg-dml` | `iceberg.dml` | admission |
-| `iceberg-hms` | `iceberg.interop` | full<br>fixture: Requires docker/iceberg-hive, Spark-authored HMS inputs, 1FE+3BE and serial execution; Spark owns writes and cleanup. |
-| `iceberg-ivm` | `mv.refresh` | admission |
-| `iceberg-mv-apply` | `mv.refresh` | admission |
-| `iceberg-rest` | `iceberg.dml` | admission |
-| `iceberg-rest-object-store` | `object-storage` | full<br>fixture: Requires an explicitly prepared Iceberg REST object store fixture and 1FE+3BE execution. |
-| `join` | `join` | admission |
-| `lake-publication` | `iceberg.publication` | full<br>fixture: Requires a controlled publication Catalog fault fixture, 1FE+3BE and serial execution. |
-| `limit` | `limit` | admission |
-| `lnp-3a-mv-rebuild` | `mv.recovery` | full<br>fixture: Requires private REST Catalog and MinIO, destructive lake wipe/rebuild, 1FE+3BE and serial execution. |
-| `lnp-3c-runtime-cut` | `state.lifecycle` | full<br>cost: 1FE+3BE acceptance of runtime-state cut across an FE restart; run serially. |
-| `lnp-3d-mv-accelerator` | `mv.recovery` | full<br>fixture: Requires private REST Catalog and MinIO, Accelerator wipe/restart/isolation, 1FE+3BE and serial execution. |
-| `low-cardinality` | `dictionary` | admission |
-| `materialized-view` | `mv.lifecycle` | admission |
-| `mv-publication-v11` | `mv.publication` | full<br>fixture: Builds the checked-in REST publication-hook image on provisioned base inputs; requires private REST and MinIO, 1FE+3BE and serial execution. |
-| `mv-rewrite` | `mv.rewrite` | admission |
-| `mv-storage-contract` | `mv.storage` | full<br>fixture: Requires private REST Catalog and MinIO, 1FE+3BE and serial execution; covers MV document/storage recovery and operator continuation. |
-| `mv-storage-physical-occ` | `mv.publication` | full<br>fixture: Requires private REST Catalog and MinIO with an external target writer, 1FE+3BE and serial execution. |
-| `optimizer` | `optimizer.plan` | admission |
-| `optimizer-dist` | `optimizer.distribution` | admission |
-| `paimon` | `paimon` | full<br>fixture: Requires external Spark/Paimon-authored append-only and primary-key fixtures; provider suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14.<br>DISABLED: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14 |
-| `project` | `projection` | admission |
-| `runtime-filter` | `runtime-filter` | admission |
-| `runtime-filter-distributed` | `runtime-filter` | admission |
-| `session` | `sql.session` | admission |
-| `set-op` | `set-operation` | admission |
-| `sort` | `sort` | admission |
-| `sql-reject` | `sql.syntax` | admission |
-| `ssb` | `workload-query` | full<br>dataset: Requires a READY scale 1 SSB dataset, 1FE+3BE, serial execution and a clean performance launch. |
-| `statistics` | `statistics` | admission |
-| `subquery` | `subquery` | admission |
-| `table-function` | `table-function` | admission |
-| `tpc-ds` | `workload-query` | full<br>dataset: Requires a READY scale 1GB TPC-DS dataset, 1FE+3BE, serial execution and a clean performance launch. |
-| `tpc-h` | `workload-query` | full<br>dataset: Requires a READY scale 1 TPC-H dataset, 1FE+3BE, serial execution and a clean performance launch. |
-| `trino-reference` | `statistics` | full<br>fixture: Requires the declared Trino reference image, the shared REST/MinIO fixture and 1FE+3BE |
+| `aggregate` | `aggregate` | admission<br>runner-owned cross-process<br>catalogs: ice_rest |
+| `analytic` | `window` | admission<br>runner-owned cross-process<br>catalogs: ice_rest |
+| `analytic-exhaustive` | `window` | full<br>3 real BEs<br>catalogs: ice_rest<br>cost: Two exhaustive window frame matrices. |
+| `complex-type` | `collection.array` | admission<br>runner-owned cross-process<br>catalogs: ice_rest |
+| `cte` | `cte` | admission<br>runner-owned cross-process<br>catalogs: ice_rest |
+| `decimal` | `decimal` | admission<br>catalogs: ice_rest |
+| `distributed-resilience` | `task.lifecycle` | admission<br>3 real BEs<br>catalogs: ice_rest |
+| `filter` | `filter` | admission<br>catalogs: ice_rest |
+| `function` | `scalar-function` | admission<br>runner-owned cross-process<br>catalogs: ice_rest |
+| `iceberg` | `iceberg.metadata` | admission<br>runner-owned cross-process<br>catalogs: ice_rest |
+| `iceberg-compatibility` | `iceberg.interop` | admission<br>runner-owned cross-process<br>catalogs: ice_rest_add_files<br>catalogs: ice_rest_add_files, ice_rest<br>catalogs: ice_rest_add_files, ice_rest_mv<br>catalogs: ice_rest_add_files, ice_rest_parquet_session, ice_rest_parquet_output |
+| `iceberg-ddl` | `iceberg.ddl` | admission<br>runner-owned cross-process<br>catalogs: ice_rest<br>catalogs: ice_rest, ice_rest_mv |
+| `iceberg-dml` | `iceberg.dml` | admission<br>runner-owned cross-process<br>catalogs: ice_rest<br>catalogs: ice_rest, ice_rest_large_writer |
+| `iceberg-hms` | `iceberg.interop` | full<br>3 real BEs<br>catalogs: ice_hms<br>fixture: Requires docker/iceberg-hive and Spark-authored HMS inputs; Spark owns writes and cleanup. |
+| `iceberg-ivm` | `mv.refresh` | admission<br>runner-owned cross-process<br>private MV REST |
+| `iceberg-mv-apply` | `mv.refresh` | admission<br>runner-owned cross-process<br>private MV REST |
+| `iceberg-rest` | `iceberg.dml` | admission<br>catalogs: ice_rest<br>catalogs: ice_rest, ice_rest_mv<br>catalogs: ice_rest, ice_rest_mv, ice_rest_stock<br>catalogs: ice_rest, ice_rest_stock |
+| `iceberg-rest-object-store` | `object-storage` | full<br>3 real BEs<br>catalogs: ice_rest<br>fixture: Requires an explicitly prepared Iceberg REST object store fixture. |
+| `join` | `join` | admission<br>runner-owned cross-process<br>catalogs: ice_rest |
+| `lake-publication` | `iceberg.publication` | full<br>3 real BEs<br>catalogs: ice_rest<br>catalogs: ice_rest, ice_rest_no_warehouse<br>fixture: Exercises publication decisions with controlled Catalog faults. |
+| `limit` | `limit` | admission<br>catalogs: ice_rest |
+| `lnp-3a-mv-rebuild` | `mv.recovery` | full<br>3 real BEs<br>private MV REST<br>fixture: Destructive lake wipe and rebuild against a private REST Catalog and MinIO. |
+| `lnp-3c-runtime-cut` | `state.lifecycle` | full<br>3 real BEs<br>catalogs: ice_rest<br>cost: Acceptance of runtime-state cut across an FE restart. |
+| `lnp-3d-mv-accelerator` | `mv.recovery` | full<br>3 real BEs<br>private MV REST<br>fixture: Accelerator wipe, restart and isolation against a private REST Catalog and MinIO. |
+| `low-cardinality` | `dictionary` | admission<br>runner-owned cross-process<br>catalogs: ice_rest |
+| `materialized-view` | `mv.lifecycle` | admission<br>runner-owned cross-process<br>private MV REST |
+| `mv-publication-v11` | `mv.publication` | full<br>3 real BEs<br>private MV REST<br>fixture: Builds the checked-in REST publication-hook image on provisioned base inputs. |
+| `mv-rewrite` | `mv.rewrite` | admission<br>private MV REST |
+| `mv-storage-contract` | `mv.storage` | full<br>3 real BEs<br>private MV REST<br>fixture: Private REST Catalog and MinIO cover MV document and storage recovery and operator continuation. |
+| `mv-storage-physical-occ` | `mv.publication` | full<br>3 real BEs<br>private MV REST<br>fixture: Requires a private REST Catalog and MinIO with an external target writer. |
+| `optimizer` | `optimizer.plan` | admission<br>catalogs: ice_rest<br>catalogs: ice_rest, ice_rest_mv |
+| `optimizer-dist` | `optimizer.distribution` | admission<br>3 real BEs<br>catalogs: ice_rest |
+| `paimon` | `paimon` | full<br>catalogs: ice_rest<br>fixture: Requires external Spark/Paimon-authored append-only and primary-key fixtures; provider suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14.<br>DISABLED: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14 |
+| `project` | `projection` | admission<br>catalogs: ice_rest |
+| `runtime-filter` | `runtime-filter` | admission<br>catalogs: ice_rest |
+| `runtime-filter-distributed` | `runtime-filter` | admission<br>3 real BEs<br>runner-owned cross-process<br>catalogs: ice_rest |
+| `session` | `sql.session` | admission<br>catalogs: ice_rest<br>catalogs: ice_rest_parquet_session |
+| `set-op` | `set-operation` | admission<br>catalogs: ice_rest |
+| `sort` | `sort` | admission<br>catalogs: ice_rest |
+| `sql-reject` | `sql.syntax` | admission<br>catalogs: ice_rest |
+| `ssb` | `workload-query` | full<br>3 real BEs<br>ssb scale 1 READY<br>dataset: Requires a READY scale 1 SSB dataset. |
+| `statistics` | `statistics` | admission<br>runner-owned cross-process<br>catalogs: ice_rest |
+| `subquery` | `subquery` | admission<br>catalogs: ice_rest |
+| `table-function` | `table-function` | admission<br>catalogs: ice_rest |
+| `tpc-ds` | `workload-query` | full<br>3 real BEs<br>tpc-ds scale 1GB READY<br>dataset: Requires a READY scale 1GB TPC-DS dataset. |
+| `tpc-h` | `workload-query` | full<br>3 real BEs<br>tpc-h scale 1 READY<br>dataset: Requires a READY scale 1 TPC-H dataset. |
+| `trino-reference` | `statistics` | full<br>3 real BEs<br>catalogs: ice_rest<br>fixture: Requires the declared Trino reference image and the shared REST and MinIO fixture. |
 <!-- sql-suite-map:end -->
 
 The table shows each suite's default primary feature. See the

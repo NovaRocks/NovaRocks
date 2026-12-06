@@ -115,7 +115,7 @@ class Run(unittest.TestCase):
         put(self.inputs/'prepared.json',{'schema':2,'profile':'default','nextest_version':'fixture',
             'cwd':str(self.repo),'list_argv':['native-nextest','nextest','list','--message-format','json']})
         (self.inputs/'nextest.toml').write_text('[profile.default]\n')
-        self.chosen={'rust_filterset':None,'doctest':False,'sql_suites':[],'system_scenarios':[],'stages':[], 'functional_verification':{}}
+        self.chosen={'rust_filterset':None,'doctest':False,'sql_cases':[],'system_scenarios':[],'stages':[], 'functional_verification':{}}
         template = self.repo / run.DEFAULT_SYSTEM_ROLE_TEMPLATE_DIR
         (template / 'fe').mkdir(parents=True)
         (template / 'be').mkdir()
@@ -266,13 +266,25 @@ class Run(unittest.TestCase):
         native=run.owned_attempt(attempt,[regular],run_id='run')
         self.assertTrue(any(obs.unit==regular.units[0] and obs.result=='pass' for obs in native.observations))
 
+    def test_formal_scopes_use_member_eligibility_in_a_mixed_suite(self):
+        declarations = {'suites': [{'name': 'mixed', 'cases': [
+            {'id': 'sql-case:mixed/default', 'explicit_only': False},
+            {'id': 'sql-case:mixed/heavy', 'explicit_only': True},
+        ]}]}
+        scopes = run.sql_scopes(declarations, {'mixed'})
+        self.assertEqual(
+            [(scope.tier, tuple(str(unit) for unit in scope.units)) for scope in scopes],
+            [('regular', ('sql-case:mixed/default',)), ('heavy', ('sql-case:mixed/heavy',))],
+        )
+        self.assertEqual(len({scope.key for scope in scopes}), 2)
+
     def test_sql_mixed_profiles_use_one_native_invocation_and_one_budget(self):
         self.native['receipt']['novarocks-sql-test'] = {'path': sys.executable}
         members = ('sql-case:fixture-suite/recover', 'sql-case:dataset/q2')
         scopes = [Scope('functional:sql', members)]
-        chosen = dict(self.chosen, sql_suites=[
-            {'name': 'fixture-suite', 'env_inputs': [{'name': 'ROLE', 'kind': 'value'}]},
-            {'name': 'dataset', 'env_inputs': [{'name': 'CATALOG', 'kind': 'file-content'}]},
+        chosen = dict(self.chosen, sql_cases=[
+            {'id': members[0], 'conditions': {'env_inputs': [{'name': 'ROLE', 'kind': 'value'}]}},
+            {'id': members[1], 'conditions': {'env_inputs': [{'name': 'CATALOG', 'kind': 'file-content'}]}},
         ], functional_verification={'sql': {
             'arguments': ['--feature', 'query.recovery', '--member', members[1]],
             'batch_requirements': [{'profile': 'fault-scenario'}, {'profile': 'performance'}]}})
@@ -296,6 +308,7 @@ class Run(unittest.TestCase):
         self.assertEqual(argv[argv.index('--cluster-mode') + 1], 'cross-process')
         self.assertNotIn('--cluster-launch-profile', argv)
         self.assertNotIn('--suite', argv)
+        self.assertNotIn('-j', argv)
         self.assertEqual({item['name'] for item in spec['env_inputs']}, {'ROLE', 'CATALOG'})
         self.assertEqual(spec['batch_requirements'], chosen['functional_verification']['sql']['batch_requirements'])
         self.assertFalse(value['layer_ok'], 'mocked command exit is not native positive evidence')

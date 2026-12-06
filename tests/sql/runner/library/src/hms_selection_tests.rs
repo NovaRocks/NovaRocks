@@ -46,6 +46,7 @@ fn resource_free_hms_cli_never_invokes_executable_sentinels() {
                 "sql-test",
                 "--suite",
                 "iceberg-hms",
+                "--include-explicit",
                 option,
                 "--config",
                 root.join("must-not-read-runtime-config.toml")

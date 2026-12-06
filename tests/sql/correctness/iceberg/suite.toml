@@ -15,13 +15,39 @@
 # specific language governing permissions and limitations
 # under the License.
 
+[conditions]
 explicit_only = false
-fixture_catalogs = ["ice_rest"]
+catalogs = ["ice_rest"]
 
-[fixture_case_catalogs]
-iceberg_v3_remove_orphan_files = ["ice_rest"]
-novarocks_full_metadata_depth64 = ["ice_rest"]
-novarocks_history_future_partition_source = ["ice_rest"]
+[case_conditions.iceberg_spark_procedures_basic]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.iceberg_spark_procedures_errors]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.iceberg_v3_branch_row_lineage]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.iceberg_v3_optimize_compact_data_files]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.iceberg_v3_optimize_row_lineage]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.iceberg_v3_row_lineage_uniqueness]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.novarocks_full_metadata_depth64]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.novarocks_history_future_partition_source]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.optimize_retains_statistics]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.optimize_trino_selection]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [functional]
 primary = "iceberg.metadata"

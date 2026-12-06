@@ -20,6 +20,8 @@ mod trino_namespace;
 use trino_namespace::TrinoNamespaceAuthor;
 pub(crate) use trino_namespace::TrinoNamespaceBoundary;
 
+use crate::case_conditions::CaseRequirements;
+use crate::parser::{CaseSourceDefinition, CaseSourceStep};
 use crate::source_map::{SourceEdit, SourceMap};
 use crate::types::{RunnerConfig, SuiteConfig};
 use anyhow::{Context, Result, ensure};
@@ -280,10 +282,8 @@ impl RunNames {
             .unwrap_or(false);
         let hms = hms_producer_command()?;
         for (suite, files) in sources {
-            if machine && suites[suite].manifest.case_input.is_some() {
-                self.hms_warehouses
-                    .insert(suite.clone(), format!("{}/hms", self.scope));
-            }
+            let config_suite = &suites[suite];
+            let manifest_path = config_suite.sql_dir.with_file_name("suite.toml");
             if machine {
                 for file in files {
                     let source = std::fs::read_to_string(file)?;
@@ -300,7 +300,7 @@ impl RunNames {
             }
 
             let mut variables = config.values.clone();
-            crate::config::apply_suite_placeholder_defaults(&mut variables, suite);
+            crate::config::apply_fixture_placeholder_defaults(&mut variables);
             self.extend_suite_variables(suite, &mut variables)?;
             variables.insert("suite".into(), suite.clone());
             for path in [&suites[suite].init_sql, &suites[suite].cleanup_sql]
@@ -317,15 +317,17 @@ impl RunNames {
                     .and_then(|v| v.to_str())
                     .context("invalid case identity")?;
                 let variables = crate::config::case_placeholder_variables(&variables, case)?;
-                if suites[suite].manifest.case_input.is_some() {
+                let requirements = config_suite.manifest.requirements(&manifest_path, case);
+                if requirements.conditions.case_input.is_some() {
+                    if machine {
+                        self.hms_warehouses
+                            .insert(suite.clone(), format!("{}/hms", self.scope));
+                    }
                     ensure!(
-                        suite == crate::hms_case_input::SUITE
-                            && case == crate::hms_case_input::CASE
-                            && suites[suite]
-                                .manifest
-                                .catalogs_for_case(case)
-                                .any(|purpose| purpose
-                                    == crate::preconfigured_catalogs::CatalogPurpose::Hms),
+                        case == crate::hms_case_input::CASE
+                            && requirements
+                                .catalogs()
+                                .contains(&crate::preconfigured_catalogs::CatalogPurpose::Hms),
                         "HMS deferred q12 requires its selected preconfigured catalog"
                     );
                 } else {
@@ -600,7 +602,107 @@ pub(crate) struct SelectedSources {
     pub files: BTreeMap<String, Vec<std::path::PathBuf>>,
     pub load_failures: BTreeMap<String, Vec<crate::CaseLoadFailure>>,
     pub available_case_ids: std::collections::HashSet<String>,
-    pub fault_suites: BTreeSet<String>,
+    pub requirements: BTreeMap<String, BTreeMap<String, CaseRequirements>>,
+    pub publication_steps: BTreeMap<(String, String), Vec<CaseSourceStep>>,
+    source_digests: BTreeMap<PathBuf, String>,
+    pub excluded_explicit: BTreeMap<String, Vec<String>>,
+}
+
+impl SelectedSources {
+    pub(crate) fn load_source(&self, file: &Path) -> Result<String> {
+        let source = std::fs::read_to_string(file)
+            .with_context(|| format!("read selected SQL case {}", file.display()))?;
+        self.require_source_digest(file, &crate::results_record::digest(source.as_bytes()))?;
+        Ok(source)
+    }
+
+    pub(crate) fn require_source_digest(&self, file: &Path, digest: &str) -> Result<()> {
+        ensure!(
+            self.source_digests
+                .get(file)
+                .is_some_and(|frozen| frozen == digest),
+            "SQL case source changed after execution conditions were resolved: {}",
+            file.display(),
+        );
+        Ok(())
+    }
+
+    pub(crate) fn active_suite_names(&self) -> Vec<String> {
+        self.files
+            .iter()
+            .filter(|(suite, files)| !files.is_empty() || !self.load_failures[*suite].is_empty())
+            .map(|(suite, _)| suite.clone())
+            .collect()
+    }
+
+    pub(crate) fn empty_reason(&self) -> String {
+        if self.excluded_explicit.is_empty() {
+            "No SQL members matched the requested case selectors".into()
+        } else {
+            format!(
+                "No SQL members selected. Explicit members in {} require --include-explicit with --suite, or selection with --member or --feature",
+                self.excluded_explicit
+                    .keys()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        }
+    }
+
+    pub(crate) fn load_errors(&self) -> Vec<String> {
+        self.load_failures
+            .iter()
+            .flat_map(|(suite, failures)| {
+                failures.iter().map(move |failure| {
+                    format!(
+                        "sql-case:{suite}/{} ({}): {}",
+                        failure.case_id,
+                        failure.source_file.display(),
+                        failure.error
+                    )
+                })
+            })
+            .collect()
+    }
+}
+
+pub(crate) fn case_requirements(
+    suite: &SuiteConfig,
+    id: &str,
+    file: &Path,
+    meta_re: &Regex,
+    marker_re: &Regex,
+) -> Result<(CaseRequirements, CaseSourceDefinition, String)> {
+    let source = std::fs::read_to_string(file)
+        .with_context(|| format!("read SQL case {}", file.display()))?;
+    let digest = crate::results_record::digest(source.as_bytes());
+    let mut requirements = suite
+        .manifest
+        .requirements(&suite.sql_dir.with_file_name("suite.toml"), id);
+    if requirements.conditions.case_input.is_some() {
+        ensure!(
+            requirements
+                .catalogs()
+                .contains(&crate::preconfigured_catalogs::CatalogPurpose::Hms),
+            "HMS input recipe requires its preconfigured HMS catalog"
+        );
+        let definition = crate::hms_case_input::Definition::load(file, meta_re, marker_re)
+            .context("HMS input definition")?;
+        ensure!(
+            definition.source_digest() == digest,
+            "HMS definition changed during selection"
+        );
+    }
+    let definition = crate::parser::extract_case_source_definition(&source, meta_re, marker_re)?;
+    ensure!(
+        definition.steps.iter().any(|step| !step.sql.is_empty()),
+        "SQL case contains no executable steps"
+    );
+    requirements
+        .derive_from_source(file, &source, &definition)
+        .context("resolve execution conditions")?;
+    Ok((requirements, definition, digest))
 }
 
 pub(crate) fn external_selection_digest(
@@ -616,7 +718,8 @@ pub(crate) fn external_selection_digest(
     field(&mut hash, b"novarocks-external-sql-selection-v1");
     for (suite, sources) in ordinal_sources {
         field(&mut hash, suite.as_bytes());
-        let input = crate::results_record::suite_inputs(&suites[suite])?;
+        let selected = selection.requirements[suite].keys().cloned().collect();
+        let input = crate::results_record::suite_inputs_for_cases(&suites[suite], Some(&selected))?;
         field(&mut hash, &serde_json::to_vec(&input)?);
         for file in sources {
             field(&mut hash, file.as_os_str().as_encoded_bytes());
@@ -644,8 +747,12 @@ pub(crate) fn filter_selected_sources(
     let mut selected = BTreeMap::new();
     let mut load_failures = BTreeMap::new();
     let mut available = std::collections::HashSet::new();
-    let mut fault_suites = BTreeSet::new();
+    let mut requirements = BTreeMap::new();
+    let mut publication_steps = BTreeMap::new();
+    let mut source_digests = BTreeMap::new();
+    let mut excluded_explicit = BTreeMap::<String, Vec<String>>::new();
     for (suite, files) in sources {
+        let manifest = &suites[suite].manifest;
         let cases = files
             .iter()
             .map(|file| {
@@ -662,6 +769,7 @@ pub(crate) fn filter_selected_sources(
         available.extend(case_ids);
         let mut executable = Vec::new();
         let mut failures = Vec::new();
+        let mut effective = BTreeMap::new();
         for (id, file) in cases {
             if (!only.is_empty() && !only.contains(id))
                 || skip.contains(id)
@@ -669,38 +777,28 @@ pub(crate) fn filter_selected_sources(
             {
                 continue;
             }
-            let hms = suites[suite].manifest.case_input.is_some();
-            let definition = if hms {
-                crate::hms_case_input::Definition::load(file, meta_re, marker_re)
-                    .map(|_| false)
-                    .context("HMS input definition")
-            } else {
-                let definition = || -> Result<bool> {
-                    let source = std::fs::read_to_string(file)
-                        .with_context(|| format!("read SQL case {}", file.display()))?;
-                    let definition =
-                        crate::parser::extract_case_source_definition(&source, meta_re, marker_re)?;
-                    ensure!(
-                        definition.steps.iter().any(|step| !step.sql.is_empty()),
-                        "SQL case contains no executable steps"
-                    );
-                    Ok(definition
-                        .steps
-                        .iter()
-                        .filter(|step| !step.sql.is_empty())
-                        .any(|step| {
-                            crate::selected_meta_requires_lifecycle(&step.meta)
-                                || step.meta.cleanup_fault.is_some()
-                        }))
-                };
-                definition()
-            };
-            match definition {
-                Ok(has_faults) if cli.limit.is_none_or(|limit| executable.len() < limit) => {
+            if feature_cases.is_none() && !cli.include_explicit && manifest.case_is_explicit(id) {
+                excluded_explicit
+                    .entry(suite.clone())
+                    .or_default()
+                    .push(id.into());
+                continue;
+            }
+            match case_requirements(&suites[suite], id, file, meta_re, marker_re) {
+                Ok((condition, definition, digest))
+                    if cli.limit.is_none_or(|limit| executable.len() < limit) =>
+                {
                     executable.push(file.clone());
-                    if has_faults {
-                        fault_suites.insert(suite.clone());
+                    source_digests.insert(file.clone(), digest);
+                    let publication: Vec<_> = definition
+                        .steps
+                        .into_iter()
+                        .filter(|step| crate::has_publication_directive(&step.meta))
+                        .collect();
+                    if !publication.is_empty() {
+                        publication_steps.insert((suite.clone(), id.into()), publication);
                     }
+                    effective.insert(id.to_owned(), condition);
                 }
                 Ok(_) => {}
                 Err(error) => failures.push(crate::CaseLoadFailure {
@@ -712,12 +810,16 @@ pub(crate) fn filter_selected_sources(
         }
         selected.insert(suite.clone(), executable);
         load_failures.insert(suite.clone(), failures);
+        requirements.insert(suite.clone(), effective);
     }
     Ok(SelectedSources {
         files: selected,
         load_failures,
         available_case_ids: available,
-        fault_suites,
+        requirements,
+        publication_steps,
+        source_digests,
+        excluded_explicit,
     })
 }
 

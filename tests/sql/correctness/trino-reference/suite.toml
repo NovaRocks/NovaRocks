@@ -1,7 +1,12 @@
+[conditions]
 explicit_only = true
-fixture_catalogs = ["ice_rest"]
+real_backends = 3
+catalogs = ["ice_rest"]
 reference_inputs = ["trino-image"]
-heavy = { reason = "fixture", detail = "Requires the declared Trino reference image, the shared REST/MinIO fixture and 1FE+3BE" }
+heavy = { reason = "fixture", detail = "Requires the declared Trino reference image and the shared REST and MinIO fixture." }
+
+[case_conditions.trino_rest_puffin_show_stats]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [functional]
 primary = "statistics"

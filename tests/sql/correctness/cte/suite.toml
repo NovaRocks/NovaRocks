@@ -15,8 +15,12 @@
 # specific language governing permissions and limitations
 # under the License.
 
+[conditions]
 explicit_only = false
-fixture_catalogs = ["ice_rest"]
+catalogs = ["ice_rest"]
+
+[case_conditions.cte_recursive]
+sequential_reason = { kind = "cluster", detail = "Concurrent recursive CTE planning can interfere on the same frontend." }
 
 [functional]
 primary = "cte"

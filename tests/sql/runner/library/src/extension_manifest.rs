@@ -152,7 +152,6 @@ mod tests {
             result_dir: None,
             sql_glob: "*.sql".to_string(),
             default_catalog: "default_catalog".to_string(),
-            default_db: String::new(),
             auto_case_db: false,
             verify_default: true,
             init_sql: None,
