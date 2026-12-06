@@ -589,7 +589,7 @@ fn receiver_uses_required_wire_recipe_and_nullable_local_schema() {
     fixture.receive(frame).unwrap();
     let decoded = fixture
         .receiver_pin()
-        .try_pop_next_with_stats(1)
+        .consume_unit_for_fixture(1)
         .unwrap()
         .unwrap();
     let ExchangePopResult::Chunk(decoded) = decoded else {
@@ -2233,7 +2233,7 @@ fn installed_expected_schema_retags_queued_wire_chunks() {
     f.register(&frame);
     f.receive(frame).unwrap();
     let Some(ExchangePopResult::Chunk(chunk)) =
-        f.receiver_pin().try_pop_next_with_stats(1).unwrap()
+        f.receiver_pin().consume_unit_for_fixture(1).unwrap()
     else {
         panic!("expected queued chunk")
     };
@@ -2250,7 +2250,7 @@ fn installed_expected_schema_preserves_queued_zero_column_row_count() {
     f.register(&frame);
     f.receive(frame).unwrap();
     let Some(ExchangePopResult::Chunk(chunk)) =
-        f.receiver_pin().try_pop_next_with_stats(1).unwrap()
+        f.receiver_pin().consume_unit_for_fixture(1).unwrap()
     else {
         panic!("expected queued zero-column chunk")
     };
@@ -2461,7 +2461,7 @@ fn positional_receiver_binds_a_reversed_slot_sender_by_wire_position() {
     unit.receive(frame).unwrap();
     let receiver_pin = unit.receiver_pin();
     let Some(ExchangePopResult::Chunk(retagged)) = receiver_pin
-        .try_pop_next_with_stats(1)
+        .consume_unit_for_fixture(1)
         .expect("pop queued chunk")
     else {
         panic!("expected the queued chunk");
@@ -2519,15 +2519,24 @@ fn stream_fixture() -> (UnitFixture, ExchangeUnitReceiverFrame, Chunk) {
 }
 
 #[test]
-fn exchange_decode_failure_does_not_advance_and_unit_replays_are_idempotent() {
-    // A real decoder refusal retains its Task source; physical lease release
-    // neither advances custody nor turns that refusal into a retry success.
+fn native_exchange_custody_is_irreversible_and_unit_replays_are_idempotent() {
     let (invalid_fixture, frame, _) = stream_fixture();
     let invalid = invalid_fixture.frame(0, 1, vec![0xff], false);
     invalid_fixture.register(&invalid);
+    assert_eq!(
+        invalid_fixture
+            .receive(invalid.clone())
+            .unwrap()
+            .facts
+            .custody_through,
+        1
+    );
+    assert!(invalid_fixture.task.accepted().is_none());
     let error = invalid_fixture
-        .receive(invalid)
-        .unwrap_err()
+        .receiver_pin()
+        .consume_unit_for_fixture(1)
+        .err()
+        .expect("invalid bytes fail in the consumer")
         .into_execution();
     let accepted = invalid_fixture.task.accepted().unwrap();
     assert!(
@@ -2542,7 +2551,19 @@ fn exchange_decode_failure_does_not_advance_and_unit_replays_are_idempotent() {
             .facts(frame.stream)
             .unwrap()
             .custody_through,
+        1
+    );
+    assert_eq!(
+        invalid_fixture
+            .slots()
+            .stream_snapshot(frame.stream)
+            .unwrap()
+            .handed_off_through,
         0
+    );
+    assert_eq!(
+        invalid_fixture.receive(invalid).unwrap().verdict,
+        ExchangeAdmissionVerdict::Idempotent
     );
     assert_eq!(invalid_fixture.slots().snapshot().decoding, 0);
     assert_eq!(
@@ -2551,7 +2572,7 @@ fn exchange_decode_failure_does_not_advance_and_unit_replays_are_idempotent() {
             .lock()
             .unwrap()
             .recv_request_count,
-        0
+        1,
     );
 
     let (f, frame, _) = stream_fixture();
@@ -2623,7 +2644,7 @@ fn exchange_decode_failure_does_not_advance_and_unit_replays_are_idempotent() {
         f.registry
             .snapshot_receiver_state(f.key)
             .unwrap()
-            .queued_chunks,
+            .queued_units,
         1
     );
 
@@ -2638,7 +2659,7 @@ fn exchange_decode_failure_does_not_advance_and_unit_replays_are_idempotent() {
     assert!(
         reordered
             .receiver_pin()
-            .try_pop_next_with_stats(1)
+            .consume_unit_for_fixture(1)
             .unwrap()
             .is_none()
     );
@@ -2654,18 +2675,24 @@ fn exchange_decode_failure_does_not_advance_and_unit_replays_are_idempotent() {
             .registry
             .snapshot_receiver_state(reordered.key)
             .unwrap()
-            .queued_chunks,
+            .queued_units,
         2
     );
 }
 
 #[test]
-fn exchange_invalid_schema_retains_its_task_failure_without_custody() {
+fn native_exchange_invalid_schema_retains_its_task_failure_without_handoff() {
     let (f, frame, _) = stream_fixture();
     let incompatible = exchange_test_zero_column_chunk(1);
     let invalid = f.frame(0, 1, online_unit(&[incompatible], true).unwrap(), false);
     f.register(&invalid);
-    let error = f.receive(invalid).unwrap_err().into_execution();
+    assert_eq!(f.receive(invalid).unwrap().facts.custody_through, 1);
+    let error = f
+        .receiver_pin()
+        .consume_unit_for_fixture(1)
+        .err()
+        .expect("incompatible payload fails in the consumer")
+        .into_execution();
     assert!(
         f.task
             .accepted()
@@ -2674,12 +2701,19 @@ fn exchange_invalid_schema_retains_its_task_failure_without_custody() {
             .unwrap()
             .same_occurrence(&error)
     );
-    assert_eq!(f.slots().facts(frame.stream).unwrap().custody_through, 0);
+    assert_eq!(f.slots().facts(frame.stream).unwrap().custody_through, 1);
+    assert_eq!(
+        f.slots()
+            .stream_snapshot(frame.stream)
+            .unwrap()
+            .handed_off_through,
+        0
+    );
     assert_eq!(
         f.registry
             .snapshot_receiver_state(f.key)
             .unwrap()
-            .queued_chunks,
+            .queued_units,
         0
     );
 }
@@ -2703,14 +2737,14 @@ fn exchange_consumed_requires_source_exhaustion_and_retains_final_data_end_seque
     );
     assert!(receiver_pin.complete_input_consumption(1).is_err());
     let Some(SourcedExchangePopResult::Chunk(data)) =
-        receiver_pin.try_pop_sourced_with_stats(1).unwrap()
+        receiver_pin.consume_sourced_unit_for_fixture(1).unwrap()
     else {
         panic!("source data is retained")
     };
     assert_eq!(data.source(), Some(stream.source()));
     assert_eq!(data.len(), chunk.len());
     assert!(matches!(
-        receiver_pin.try_pop_sourced_with_stats(1).unwrap(),
+        receiver_pin.consume_sourced_unit_for_fixture(1).unwrap(),
         Some(SourcedExchangePopResult::Finished(_))
     ));
     assert_eq!(
@@ -2794,7 +2828,7 @@ fn exchange_concurrent_same_sequence_has_one_admission() {
         f.registry
             .snapshot_receiver_state(f.key)
             .unwrap()
-            .queued_chunks,
+            .queued_units,
         1
     );
 }
@@ -2868,21 +2902,6 @@ fn paused_decoder_fixture(
         senders,
         factory.clone(),
     );
-    let full = online_unit(std::slice::from_ref(&chunk), true).unwrap();
-    for stream in &f.streams {
-        f.registry
-            .decode_chunks_for_sender(
-                f.key,
-                ExchangeSenderIdentity::remote_task(
-                    stream.source().task_key(),
-                    stream.source().sender_ordinal(),
-                ),
-                &full,
-            )
-            .unwrap();
-    }
-    // No metadata construction runs under the receiver lock on this payload:
-    // both exact senders retain the metadata established immediately above.
     let frame = f.frame(0, 1, online_unit(&[chunk], false).unwrap(), false);
     f.register(&frame);
     factory
@@ -2895,50 +2914,62 @@ fn exchange_one_stream_decoder_does_not_serialize_other_sources() {
     let (f, first, entered, release) = paused_decoder_fixture(2);
     let second = f.frame(1, 1, first.payload.to_vec(), false);
     f.register(&second);
-    let registry = f.registry.clone();
-    let key = f.key;
-    let worker = std::thread::spawn(move || registry.receive_unit(key, first));
+    f.receive(first).unwrap();
+    let receiver = f.receiver_pin();
+    let worker = std::thread::spawn(move || receiver.consume_unit_for_fixture(2));
     entered
         .recv_timeout(std::time::Duration::from_secs(2))
         .expect("first actual decoder entered");
     assert_eq!(f.slots().snapshot().decoding, 1);
+    assert_eq!(f.slots().snapshot().preparing, 0);
+    f.receive(second).unwrap();
     let (sent, received) = std::sync::mpsc::channel();
-    let registry = f.registry.clone();
-    let other = std::thread::spawn(move || sent.send(registry.receive_unit(key, second)).unwrap());
+    let second_receiver = f.receiver_pin();
+    let other = std::thread::spawn(move || {
+        sent.send(second_receiver.consume_unit_for_fixture(2))
+            .unwrap()
+    });
     let result = received.recv_timeout(std::time::Duration::from_secs(2));
     release.send(()).unwrap();
-    worker.join().unwrap().unwrap();
+    assert!(matches!(
+        worker.join().unwrap().unwrap(),
+        Some(ExchangePopResult::Chunk(_))
+    ));
     other.join().unwrap();
-    result
-        .expect("another source progresses while one actual decoder is occupied")
-        .unwrap();
+    assert!(matches!(
+        result
+            .expect("another exact stream is consumable while the first decoder is occupied")
+            .unwrap(),
+        Some(ExchangePopResult::Chunk(_))
+    ));
     assert_eq!(
         f.registry
             .snapshot_receiver_state(f.key)
             .unwrap()
-            .queued_chunks,
-        2
+            .queued_units,
+        0
     );
 }
+
 #[test]
-fn exchange_cancellation_retains_slots_until_actual_decoder_exit() {
+fn native_exchange_cancel_observes_the_actual_decoder_after_its_slot_is_released() {
     let (f, frame, entered, release) = paused_decoder_fixture(1);
-    let registry = f.registry.clone();
-    let key = f.key;
-    let worker = std::thread::spawn(move || registry.receive_unit(key, frame));
+    f.receive(frame).unwrap();
+    let receiver = f.receiver_pin();
+    let worker = std::thread::spawn(move || receiver.consume_unit_for_fixture(1));
     entered
         .recv_timeout(std::time::Duration::from_secs(2))
         .expect("actual decoder entered");
     let slots = f.slots();
-    f.registry.cancel_exchange_key(key);
+    f.registry.cancel_exchange_key(f.key);
     assert_eq!(slots.snapshot().decoding, 1);
-    assert_eq!(slots.snapshot().in_use, 1);
+    assert_eq!(slots.snapshot().in_use, 0);
     assert_eq!(
         slots.facts(f.streams[0]).unwrap().receiver_closed,
         Some(super::ExchangeCloseDisposition::Withdrawn)
     );
     release.send(()).unwrap();
-    worker.join().unwrap().unwrap();
+    assert!(worker.join().unwrap().is_err());
     assert_eq!(slots.snapshot().decoding, 0);
     assert_eq!(slots.snapshot().in_use, 0);
     assert!(

@@ -35,7 +35,7 @@ use std::{alloc::Layout, marker::PhantomData};
 use std::{any::Any, panic::RefUnwindSafe, sync::Arc};
 
 use crate::source_custody_resources::{
-    SourceCustodyRequestFacts, SourceRequestPricing, model_failure,
+    self, SourceCustodyRequestFacts, SourceRequestPricing, model_failure,
 };
 
 /// Construction failure destroys the original loan before its admitted
@@ -122,7 +122,7 @@ fn custom_buffer_metadata_facts() -> Result<usize, ScalarResourceError> {
 /// A type-structure envelope for the custody route before a result exists.
 /// Original scalar output has at most three data buffers and one validity
 /// buffer per node; its child tables contain at most one entry per child node.
-pub(crate) fn custody_type_metadata_upper_bound(nodes: usize) -> Result<usize, KernelFailure> {
+pub fn custody_type_metadata_upper_bound(nodes: usize) -> Result<usize, KernelFailure> {
     let concrete_body = [
         size_of::<arrow_array::StructArray>(),
         size_of::<arrow_array::MapArray>(),
@@ -1097,6 +1097,25 @@ impl<C: Send + Sync + 'static> SourceBackingOwner<C> {
         SourceCustodyRequestFacts::owned(
             HostShared::<C>::allocation_layout(),
             HostAggregateAllocator::metadata_allocation_bytes(),
+        )
+    }
+
+    /// Upper bounds for rewrapping a built-in IPC Utf8View or Int32/Utf8
+    /// dictionary. The caller supplies a proved upper bound on external
+    /// view buffers, or zero for a dictionary. Either carrier may have
+    /// validity buffers. The original payload, preparation prefix and typed
+    /// source owner initialization are separate. A nonzero global size floor
+    /// excludes individually known smaller view-buffer wrappers.
+    pub fn flat_ipc_request_upper(
+        data_type: &DataType,
+        max_variadic_buffers: usize,
+        global_minimum_size: usize,
+    ) -> Result<SourceCustodyRequestFacts, KernelFailure> {
+        source_custody_resources::flat_ipc_request_upper(
+            data_type,
+            max_variadic_buffers,
+            global_minimum_size,
+            &source_request_pricing::<C>(),
         )
     }
 

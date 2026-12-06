@@ -65,6 +65,7 @@ const POLL: Duration = Duration::from_millis(20);
 pub(super) struct FlowSnapshot {
     pub(super) backend_index: usize,
     pub(super) in_use: u64,
+    pub(super) preparing: u64,
     pub(super) decoding: u64,
     pub(super) pending_demands: u64,
     pub(super) live_instances: u64,
@@ -85,6 +86,7 @@ pub(super) struct FlowSnapshot {
 impl FlowSnapshot {
     fn idle(&self) -> bool {
         self.in_use == 0
+            && self.preparing == 0
             && self.decoding == 0
             && self.pending_demands == 0
             && self.floating_in_use == 0
@@ -174,6 +176,7 @@ pub(super) fn flow_snapshots(context: &mut ScenarioContext) -> Result<Option<Vec
         let snapshot = FlowSnapshot {
             backend_index: index,
             in_use: position("in_use")?,
+            preparing: position("preparing")?,
             decoding: position("decoding")?,
             pending_demands: position("pending_demands")?,
             live_instances: position("live_instances")?,

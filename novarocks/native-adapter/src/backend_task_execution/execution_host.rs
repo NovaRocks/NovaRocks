@@ -1316,7 +1316,7 @@ impl RpcTaskExecutionHost {
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             self.exchange_receiver_port
-                .bind_unit_receiver_with_work(
+                .bind_unit_receiver_with_memory(
                     novarocks_execution::runtime::task::io::ExchangeReceiverKey {
                         task_key: descriptor.task_key(),
                         node_id: input.node_id().get(),
@@ -1330,8 +1330,7 @@ impl RpcTaskExecutionHost {
                     self.execution_runtime
                         .exchange_flow_limits()
                         .max_unit_payload_bytes() as u64,
-                    Some(project_binding.observation().clone()),
-                    project_binding.delivery_account().cloned(),
+                    project_binding.clone(),
                 )
                 .map_err(host_failure)?;
         }
@@ -6751,7 +6750,7 @@ pub(crate) mod tests {
                         "unread DATA+End cannot be consumed"
                     );
                     assert!(matches!(
-                        receiver.try_pop_next_with_stats(1).unwrap(),
+                        receiver.consume_unit_for_fixture(1).unwrap(),
                         Some(novarocks_execution::runtime::exchange::ExchangePopResult::Chunk(_))
                     ));
                 }

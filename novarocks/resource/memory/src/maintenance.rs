@@ -416,7 +416,7 @@ impl FundingDomain {
             if self.affiliation().id() != account.id() {
                 continue;
             }
-            if s.active || s.awaiting_first_scope {
+            if s.active || s.awaiting_funded_scope {
                 return 0;
             }
             // Floor-backed lanes return idle to the protected account pool;

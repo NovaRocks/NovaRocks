@@ -163,7 +163,7 @@ pub(super) fn retain_received_buffer(
         )
         .unwrap();
         match receiver_pin
-            .try_pop_next_with_stats(1)
+            .consume_unit_for_fixture(1)
             .unwrap()
             .expect("synchronous delivered frame")
         {
@@ -202,7 +202,7 @@ pub(super) fn retain_received_buffer(
     }
     drop(parts);
     let ExchangePopResult::Finished(stats) = receiver_pin
-        .try_pop_next_with_stats(1)
+        .consume_unit_for_fixture(1)
         .unwrap()
         .expect("the final Unit carries the real End")
     else {

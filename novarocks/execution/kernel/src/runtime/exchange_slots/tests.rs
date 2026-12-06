@@ -100,13 +100,13 @@ fn claim(
     stream: ExchangeStreamIdentity,
     n: u64,
     end: bool,
-) -> ExchangeDecodeSlotPermit {
+) -> ExchangeCustodySlotObligation {
     match instance.begin_admission(stream, unit(n, end)).unwrap() {
-        ExchangeSlotAdmission::Decode(lease) => lease,
+        ExchangeSlotAdmission::Prepare(lease) => lease,
         other => panic!("expected one decode lease, got {other:?}"),
     }
 }
-fn commit(lease: ExchangeDecodeSlotPermit) -> ExchangeSlotDecodeResult {
+fn commit(lease: ExchangeCustodySlotObligation) -> ExchangeSlotCustodyResult {
     lease.finish_with(|result| result).unwrap()
 }
 fn transfer(instance: &ExchangeSlotInstance, stream: ExchangeStreamIdentity, n: u64) {
@@ -123,7 +123,7 @@ fn retire(instance: &ExchangeSlotInstance, streams: &[ExchangeStreamIdentity]) {
 }
 
 #[test]
-fn flow_observation_keeps_retired_decoding_positions_until_actual_lease_exit() {
+fn flow_observation_keeps_retired_preparing_positions_until_actual_lease_exit() {
     let registry = ExchangeSlotRegistry::new(limits(1, 2, 1));
     let config = registration(900, 1, 1);
     let stream = config.streams[0];
@@ -156,9 +156,10 @@ fn flow_observation_keeps_retired_decoding_positions_until_actual_lease_exit() {
             retained.live_instances,
             retained.closed_instances,
             retained.in_use,
+            retained.preparing,
             retained.decoding
         ),
-        (1, 1, 1, 1)
+        (1, 1, 1, 1, 0)
     );
     assert_eq!(retained.replayed_items, 1);
     drop(lease);
@@ -167,11 +168,12 @@ fn flow_observation_keeps_retired_decoding_positions_until_actual_lease_exit() {
         (
             exited.live_instances,
             exited.in_use,
+            exited.preparing,
             exited.decoding,
             exited.floating_in_use,
             exited.pending_demands
         ),
-        (0, 0, 0, 0, 0)
+        (0, 0, 0, 0, 0, 0)
     );
     assert_eq!(exited.replayed_items, 1);
 }
@@ -424,7 +426,7 @@ fn in_progress_replay_has_one_decode_and_stop_fences_late_work() {
         instance.begin_admission(stream, unit(1, false)).unwrap(),
         ExchangeSlotAdmission::Observed(_)
     ));
-    assert_eq!(instance.snapshot().decoding, 1);
+    assert_eq!(instance.snapshot().preparing, 1);
     instance.stop_sender(stream).unwrap();
     assert!(
         instance
@@ -445,7 +447,7 @@ fn in_progress_replay_has_one_decode_and_stop_fences_late_work() {
     exit.wait();
     assert_eq!(
         work.join().unwrap().disposition,
-        ExchangeDecodeCommit::Committed
+        ExchangeCustodyCommit::Committed
     );
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     transfer(&instance, stream, 1);
@@ -476,7 +478,7 @@ fn retirement_keeps_the_decode_slot_until_actual_exit() {
     assert!(retained.upgrade().is_some());
     let result = commit(lease);
     assert!(retained.upgrade().is_none());
-    assert_eq!(result.disposition, ExchangeDecodeCommit::Discarded);
+    assert_eq!(result.disposition, ExchangeCustodyCommit::Discarded);
     assert_eq!(result.receipt.facts.custody_through, 0);
     assert_eq!(registry.snapshot().registered_instances, 0);
 }
@@ -591,6 +593,13 @@ fn listener_callbacks_reenter_reads_and_retain_the_final_close_facts() {
     struct Listener {
         core: Weak<RegistryCore>,
         seen: Mutex<Vec<ExchangeStreamObservation>>,
+        backing_exited: AtomicBool,
+    }
+    struct Detached<'a>(&'a AtomicBool);
+    impl Drop for Detached<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
     }
     impl ExchangeUnitStateListener for Listener {
         fn changed(&self, observation: ExchangeStreamObservation) {
@@ -603,6 +612,7 @@ fn listener_callbacks_reenter_reads_and_retain_the_final_close_facts() {
                 node_id: observation.stream.destination_node().get(),
             });
             if observation.facts.receiver_closed.is_some() {
+                assert!(self.backing_exited.load(Ordering::Acquire));
                 assert!(
                     instance.is_some(),
                     "the final close is handed off before directory removal"
@@ -618,6 +628,7 @@ fn listener_callbacks_reenter_reads_and_retain_the_final_close_facts() {
     let listener = Arc::new(Listener {
         core: Arc::downgrade(&registry.core),
         seen: Mutex::new(Vec::new()),
+        backing_exited: AtomicBool::new(false),
     });
     registry.set_listener(listener.clone()).unwrap();
     let config = registration(1, 1, 1);
@@ -625,7 +636,11 @@ fn listener_callbacks_reenter_reads_and_retain_the_final_close_facts() {
     let instance = registry.register(config.clone()).unwrap();
     instance.register_demand(stream, demand(1)).unwrap();
     let lease = claim(&instance, stream, 1, false);
-    retire(&instance, &config.streams);
+    instance
+        .retire_with(&[(stream, ExchangeUnitCloseDisposition::Withdrawn)], || {
+            Detached(&listener.backing_exited)
+        })
+        .unwrap();
     lease.abandon();
     let seen = listener.seen.lock().unwrap();
     assert!(seen.iter().any(|state| state.facts.granted_through == 1));
@@ -678,6 +693,11 @@ fn an_invalid_close_set_cannot_close_a_prefix_of_streams() {
     instance
         .complete_input_consumption(config.streams[0])
         .unwrap();
+    {
+        let state = instance.instance.state.lock().unwrap();
+        assert!(!state.replay_backing.contains_key(&config.streams[0]));
+        assert!(state.replay_backing.contains_key(&config.streams[1]));
+    }
     let closes: Vec<_> = config
         .streams
         .iter()
@@ -700,6 +720,15 @@ fn an_invalid_close_set_cannot_close_a_prefix_of_streams() {
         assert_eq!(instance.facts(*stream).unwrap().receiver_closed, None);
     }
     retire(&instance, &config.streams);
+    assert!(
+        instance
+            .instance
+            .state
+            .lock()
+            .unwrap()
+            .replay_backing
+            .is_empty()
+    );
 }
 
 #[derive(Default)]
@@ -860,4 +889,59 @@ fn repeated_retire_cannot_remove_the_directory_before_final_fact_handoff() {
     work.join().unwrap();
     assert!(registry.get(instance.key()).is_none());
     assert_eq!(registry.snapshot().registered_instances, 0);
+}
+
+#[test]
+fn parked_grant_observes_the_exact_kind_of_memory_progress() {
+    let observed_at = std::time::Instant::now();
+    let mut coverage = CoverageReceipt {
+        epoch: 3,
+        scanned: 9,
+        upper: 20,
+        complete: false,
+        deferred_active: 0,
+        capacity_revision: 5,
+        root_revision: 7,
+        membership_revision: 11,
+        work_revision: 13,
+        started_at: observed_at,
+        observed_at,
+    };
+    let prefix = GrantWait {
+        generation: 2,
+        refund_revision: None,
+        shared: None,
+    };
+    let work = GrantWait {
+        generation: 2,
+        refund_revision: Some(4),
+        shared: None,
+    };
+    let shortage = GrantWait {
+        generation: 2,
+        refund_revision: Some(4),
+        shared: Some(SharedGrantWake::Shortage(
+            SharedGrantWake::capacity_revisions(&coverage),
+        )),
+    };
+    let pending = GrantWait {
+        generation: 2,
+        refund_revision: Some(4),
+        shared: Some(SharedGrantWake::Settlement {
+            epoch: coverage.epoch,
+            scanned: coverage.scanned,
+        }),
+    };
+    assert!(!prefix.eligible(2, 99, Some(&coverage)));
+    assert!(prefix.eligible(3, 4, None));
+    assert!(!work.eligible(2, 4, Some(&coverage)));
+    assert!(work.eligible(2, 5, None));
+    assert!(!shortage.eligible(2, 4, Some(&coverage)));
+    assert!(!pending.eligible(2, 4, Some(&coverage)));
+    coverage.root_revision += 1;
+    assert!(shortage.eligible(2, 4, Some(&coverage)));
+    assert!(!pending.eligible(2, 4, Some(&coverage)));
+    coverage.scanned = coverage.upper;
+    coverage.complete = true;
+    assert!(pending.eligible(2, 4, Some(&coverage)));
 }

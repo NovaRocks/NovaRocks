@@ -30,11 +30,12 @@ use super::{
 use crate::{
     exec::chunk::Chunk,
     runtime::{
+        exchange::ExchangeHandoffObligation,
         mem_tracker::MemTracker,
         query_memory::QueryMemoryBinding,
         runtime_state::{RuntimeErrorState, RuntimeState},
         task::{
-            ExecutionFailure,
+            ExecutionFailure, ExecutionResult,
             io::{RootInputPermit, RootWorkExitProgress, TaskEventSink},
         },
     },
@@ -51,6 +52,7 @@ pub(crate) struct EdgeRetirement {
     chunk: Option<ManuallyDrop<Chunk>>,
     permit: Option<ManuallyDrop<RootInputPermit>>,
     upstream_permit: Option<ManuallyDrop<RootInputPermit>>,
+    exchange_handoff: Option<ManuallyDrop<ExchangeHandoffObligation>>,
     permit_unresolved: bool,
     workspace_unresolved: bool,
     quantum_unresolved: bool,
@@ -62,6 +64,7 @@ impl EdgeRetirement {
             chunk: None,
             permit: None,
             upstream_permit: None,
+            exchange_handoff: None,
             permit_unresolved: false,
             workspace_unresolved: false,
             quantum_unresolved: false,
@@ -85,6 +88,34 @@ impl EdgeRetirement {
             "one original upstream grant"
         );
         self.upstream_permit = Some(ManuallyDrop::new(permit));
+    }
+    pub(crate) fn retain_exchange_handoff(&mut self, handoff: ExchangeHandoffObligation) {
+        assert!(
+            self.exchange_handoff.is_none(),
+            "one unpublished exchange prefix per edge"
+        );
+        self.exchange_handoff = Some(ManuallyDrop::new(handoff));
+    }
+    #[cfg(test)]
+    pub(super) fn has_exchange_handoff(&self) -> bool {
+        self.exchange_handoff.is_some()
+    }
+    pub(crate) fn publish_exchange_handoff(
+        &mut self,
+        failures: &RuntimeErrorState,
+    ) -> ExecutionResult<()> {
+        debug_assert!(!self.is_unresolved());
+        if self.exchange_handoff.is_some() {
+            if let Some(original) = failures.error() {
+                return Err(original);
+            }
+            let handoff = self
+                .exchange_handoff
+                .take()
+                .expect("original exchange handoff");
+            ManuallyDrop::into_inner(handoff).publish()?;
+        }
+        Ok(())
     }
     pub(crate) fn is_unresolved(&self) -> bool {
         self.quantum_unresolved
@@ -124,7 +155,7 @@ impl EdgeRetirement {
         assert!(self.chunk.is_none() && self.permit.is_none() && self.upstream_permit.is_none());
         self.retain_upstream(permit);
         self.retire_workspace(failures, release);
-        self.retire(failures);
+        self.retire_resources(failures);
         let empty = self.chunk.is_none() && self.permit.is_none() && self.upstream_permit.is_none();
         let healthy = empty && !self.is_unresolved() && self.scope.reset_healthy_root_quantum();
         self.quantum_unresolved |= !healthy;
@@ -153,6 +184,28 @@ impl EdgeRetirement {
         }
     }
     pub(crate) fn retire(&mut self, failures: &RuntimeErrorState) {
+        self.retire_resources(failures);
+        if self.is_unresolved() || self.exchange_handoff.is_none() {
+            return;
+        }
+        let result = self
+            .scope
+            .run(
+                ExitAction::Dispose,
+                failures,
+                || DriverFailure::ExitHookPanicked(ExitHook::ReleaseInput).into(),
+                || {
+                    drop(self.exchange_handoff.take().map(ManuallyDrop::into_inner));
+                    Ok(())
+                },
+            )
+            .into_cleanup_result();
+        if let Err(cause) = result {
+            failures.report_cleanup(&cause);
+        }
+    }
+
+    fn retire_resources(&mut self, failures: &RuntimeErrorState) {
         // Unknown workspace may still retain/alias this input. Neither its
         // original Chunk nor its permission can be released or retried.
         if self.is_unresolved() {

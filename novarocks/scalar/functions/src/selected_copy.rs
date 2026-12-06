@@ -66,7 +66,10 @@ mod concat_host;
 pub use concat_host::{RetainedConcatResult, concat_copy_in};
 #[path = "selected_copy/concat_structure.rs"]
 mod concat_structure;
-pub use concat_structure::{ConcatStructureFailure, preflight_concat_structure_construction};
+pub use concat_structure::{
+    ConcatStructureFailure, flat_concat_preflight_scratch_upper,
+    preflight_concat_structure_construction,
+};
 #[path = "selected_copy/row_conversion.rs"]
 mod row_conversion;
 pub use row_conversion::{RowConversionStructureFailure, preflight_row_converter_structure};

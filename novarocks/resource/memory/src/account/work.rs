@@ -454,6 +454,15 @@ impl Account {
         self.0.work.as_ref().map(WorkBudget::committed_bytes)
     }
 
+    /// Passive progress fact for a parked request. An advanced generation
+    /// allows a fresh admission attempt and does not grant capacity.
+    pub fn work_refund_revision(&self) -> Option<u64> {
+        self.0
+            .work
+            .as_ref()
+            .map(|work| work.commitment.get().refund_revision())
+    }
+
     pub fn work_peak_committed_bytes(&self) -> Option<u64> {
         self.0.work.as_ref().map(WorkBudget::peak_committed_bytes)
     }

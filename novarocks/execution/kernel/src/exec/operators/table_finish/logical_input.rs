@@ -238,11 +238,11 @@ impl LogicalFinish {
         match input.input.poll(ctx)? {
             SummaryRead::Summary(summary) => {
                 input.wait = None;
-                input
+                let coverage = input
                     .coverage
                     .as_mut()
-                    .ok_or(ConstructionFailure::MissingOwner)?
-                    .accept(summary)?;
+                    .ok_or(ConstructionFailure::MissingOwner)?;
+                input.input.accept_received(summary, coverage, ctx)?;
             }
             SummaryRead::Pending(wait) => input.wait = Some(wait),
             SummaryRead::End => {

@@ -532,6 +532,80 @@ fn source_custody_resources_sparse_union_and_view_tables_have_independent_reques
     assert!(many.global().bytes() > base.global().bytes());
     assert!(many.global().requests() > base.global().requests());
 }
+
+#[test]
+fn source_custody_resources_flat_ipc_quote_uses_the_original_request_geometry() {
+    let control = Control::default();
+    let mut work = EvaluationCheckpoints::new(&control);
+    let view = StringViewArray::from(vec![
+        Some("a long value stored in an external buffer"),
+        None,
+    ]);
+    let inline = StringViewArray::from(vec![Some("inline"), None]);
+    let mut previous = None::<SourceCustodyRequestFacts>;
+    for (view, extra) in [
+        (&inline, 0),
+        (&view, 0),
+        (&view, 1),
+        (&view, 4),
+        (&view, 511),
+    ] {
+        let mut buffers = view.data_buffers().to_vec();
+        buffers.resize(buffers.len() + extra, Buffer::from_vec(Vec::<u8>::new()));
+        let count = buffers.len();
+        let array: ArrayRef = Arc::new(
+            StringViewArray::try_new(view.views().clone(), buffers, view.nulls().cloned()).unwrap(),
+        );
+        let actual = PreparedSourceCustody::<()>::prepare(&array, &mut work)
+            .unwrap()
+            .request_facts();
+        let (quote, allocation) = measured(|| {
+            SourceBackingOwner::<()>::flat_ipc_request_upper(array.data_type(), count, 0).unwrap()
+        });
+        assert_eq!(allocation, (0, 0, 0, 0));
+        assert_eq!(quote, actual);
+        let (tagged, allocation) = measured(|| {
+            SourceBackingOwner::<()>::flat_ipc_request_upper(array.data_type(), count, 512).unwrap()
+        });
+        assert_eq!(allocation, (0, 0, 0, 0));
+        assert_eq!(tagged.typed(), quote.typed());
+        assert_eq!(
+            quote.global().requests() - tagged.global().requests(),
+            2 * (count + 2)
+        );
+        assert!(tagged.global_peak_upper() < quote.global_peak_upper());
+        if let Some(previous) = previous {
+            assert_eq!(quote.typed(), previous.typed());
+            assert!(quote.global().bytes() > previous.global().bytes());
+        }
+        previous = Some(quote);
+    }
+
+    let dictionary: ArrayRef = Arc::new(
+        DictionaryArray::<Int32Type>::try_new(
+            Int32Array::from(vec![Some(0), None, Some(1)]),
+            Arc::new(StringArray::from(vec![Some("word"), None])),
+        )
+        .unwrap(),
+    );
+    let actual = PreparedSourceCustody::<()>::prepare(&dictionary, &mut work)
+        .unwrap()
+        .request_facts();
+    let (quote, allocation) = measured(|| {
+        SourceBackingOwner::<()>::flat_ipc_request_upper(dictionary.data_type(), 0, 0).unwrap()
+    });
+    assert_eq!(allocation, (0, 0, 0, 0));
+    assert_eq!(quote, actual);
+    assert!(
+        SourceBackingOwner::<()>::flat_ipc_request_upper(dictionary.data_type(), 1, 0).is_err()
+    );
+    assert!(SourceBackingOwner::<()>::flat_ipc_request_upper(&DataType::Int64, 0, 0).is_err());
+    assert_eq!(
+        SourceBackingOwner::<()>::flat_ipc_request_upper(&DataType::Utf8View, usize::MAX, 0),
+        Err(KernelFailure::ResourceExhausted)
+    );
+}
+
 #[test]
 fn source_custody_resources_prefix_and_checked_arithmetic_preserve_typed_failures() {
     let prefix = source_custody_prefix_facts();

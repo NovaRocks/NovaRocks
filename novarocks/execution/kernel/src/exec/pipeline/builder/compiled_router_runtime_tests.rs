@@ -765,7 +765,7 @@ mod router_runtime_tests {
             let receiver_pin = port.receiver_pin(*key, 1).unwrap();
             let mut chunks = Vec::new();
             while let ExchangePopResult::Chunk(chunk) = receiver_pin
-                .try_pop_next_with_stats(1)
+                .consume_unit_for_fixture(1)
                 .unwrap()
                 .expect("joined sender must have delivered data and EOS")
             {

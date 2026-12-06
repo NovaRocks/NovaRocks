@@ -22,6 +22,7 @@ mod construction_failure;
 mod filtered_output;
 mod hydrate;
 mod memory;
+pub(crate) mod output_batch;
 mod output_metadata;
 mod required_dictionary_nulls;
 mod root_array_storage;

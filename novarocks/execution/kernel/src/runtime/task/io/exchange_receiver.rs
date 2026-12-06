@@ -42,21 +42,25 @@ pub trait ExchangeReceiverPort: Send + Sync + 'static {
         grantable_unit_bytes: u64,
         observation: Option<novarocks_memory::lane::LaneShards>,
     ) -> Result<(), crate::runtime::exchange::ExchangeFailure>;
-    /// The original host supplies the receiver Work installed before admission.
-    /// Implementations without that path may only accept observation-only binding.
-    fn bind_unit_receiver_with_work(
+    /// Uses the exact memory binding already installed by the original Task.
+    fn bind_unit_receiver_with_memory(
         &self,
         key: ExchangeReceiverKey,
         streams: Vec<novarocks_execution_contract::ExchangeStreamIdentity>,
         control: Arc<crate::runtime::runtime_state::RuntimeErrorState>,
         grantable_unit_bytes: u64,
-        observation: Option<novarocks_memory::lane::LaneShards>,
-        work: Option<novarocks_memory::Account>,
+        memory: crate::runtime::query_memory::QueryMemoryBinding,
     ) -> Result<(), crate::runtime::exchange::ExchangeFailure> {
-        if work.is_some() {
+        if memory.delivery_account().is_some() {
             return Err(crate::runtime::exchange::ExchangeFailure::receiver_unavailable());
         }
-        self.bind_unit_receiver(key, streams, control, grantable_unit_bytes, observation)
+        self.bind_unit_receiver(
+            key,
+            streams,
+            control,
+            grantable_unit_bytes,
+            Some(memory.observation().clone()),
+        )
     }
 
     fn register_unit_demand(
@@ -192,24 +196,22 @@ impl ExchangeReceiverPort for ExecutionRuntimeExchangeReceiverPort {
         )
     }
 
-    fn bind_unit_receiver_with_work(
+    fn bind_unit_receiver_with_memory(
         &self,
         key: ExchangeReceiverKey,
         streams: Vec<novarocks_execution_contract::ExchangeStreamIdentity>,
         control: Arc<crate::runtime::runtime_state::RuntimeErrorState>,
         grantable_unit_bytes: u64,
-        observation: Option<novarocks_memory::lane::LaneShards>,
-        work: Option<novarocks_memory::Account>,
+        memory: crate::runtime::query_memory::QueryMemoryBinding,
     ) -> Result<(), crate::runtime::exchange::ExchangeFailure> {
         self.runtime
             .exchange_registry()
-            .bind_unit_receiver_with_work(
+            .bind_unit_receiver_with_memory(
                 Self::key(key),
                 streams,
                 control,
                 grantable_unit_bytes,
-                observation,
-                work,
+                memory,
             )
     }
 

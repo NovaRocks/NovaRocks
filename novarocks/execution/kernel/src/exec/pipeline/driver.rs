@@ -51,9 +51,9 @@ use super::{
     },
     driver_step::{DEFAULT_TURN_WORK_UNITS, DriverStep, TurnWork},
     input::RawInput,
-    instance::OperatorInstance,
+    instance::{EdgePull, OperatorInstance},
     shape::StepOperator,
-    step::{AdmissionNext, InputResult, NextStep, RootPending, RootStep, UpstreamPull, WaitFact},
+    step::{AdmissionNext, InputResult, NextStep, RootPending, UpstreamPull, WaitFact},
 };
 use crate::exec::pipeline::schedule::observer::Observable;
 use crate::runtime::mem_tracker::MemTracker;
@@ -1932,12 +1932,18 @@ impl PipelineDriver {
                 &mut self.value_conversions,
             )
             .with_delivery_account(self.runtime_state.query_delivery_account());
-            let step = match self.edge_root_input.as_ref() {
-                Some((edge, input)) if *edge == e => upstream.drive_precovered(&mut context, input),
-                _ => upstream.drive(&mut context).map(RootStep::Complete),
-            };
+            let grant = self
+                .edge_root_input
+                .as_ref()
+                .filter(|(edge, _)| *edge == e)
+                .map(|(_, input)| input);
+            let step = upstream.drive_edge(&mut context, grant);
             let (maybe, pending) = match step {
-                Ok(RootStep::Complete(step)) => {
+                Ok(EdgePull::Complete(step)) => {
+                    if let Some(handoff) = step.exchange_handoff {
+                        self.edge_retirement[e].retain_exchange_handoff(handoff);
+                        *made_progress = true;
+                    }
                     if matches!(step.next, NextStep::NeedInput | NextStep::Finished) {
                         *made_progress = true;
                     }
@@ -1947,7 +1953,28 @@ impl PipelineDriver {
                     }
                     (Ok(step.output), None)
                 }
-                Ok(RootStep::Pending(pending)) => (Ok(None), Some(pending)),
+                Ok(EdgePull::Pending(pending)) => (Ok(None), Some(pending)),
+                Ok(EdgePull::PublicationRefused { step, failure }) => {
+                    let edge = &mut self.edge_retirement[e];
+                    edge.retain_exchange_handoff(
+                        step.exchange_handoff
+                            .expect("refused exchange candidate owns its prefix"),
+                    );
+                    let mut root_output = false;
+                    if let Some(chunk) = step.output {
+                        let permit = self
+                            .edge_root_input
+                            .take_if(|(index, _)| *index == e)
+                            .map(|(_, permit)| permit);
+                        root_output = permit.is_some();
+                        self.edge_chunks[e] = Some(RawInput::new(chunk, permit));
+                    }
+                    context.report_failure(failure.clone());
+                    if root_output {
+                        edge.finish_output_quantum(&control, || upstream.release_root_workspace());
+                    }
+                    (Err(failure), None)
+                }
                 Err(error) => (Err(error), None),
             };
             if pending.is_none()
@@ -2061,6 +2088,9 @@ impl PipelineDriver {
                 }
                 *made_progress = true;
             }
+            self.edge_retirement[e]
+                .publish_exchange_handoff(&control)
+                .map_err(|error| error.at_operator(upstream_idx, PipelineOperation::Pull))?;
             if self.operators[upstream_idx].is_finished() {
                 self.retire_prefix_through(upstream_idx)?;
             }
@@ -5137,6 +5167,8 @@ mod fanout_exit_tests;
 #[cfg(test)]
 mod root_quantum_retirement_tests {
     use super::*;
+    use crate::exec::pipeline::step::RootStep;
+    use crate::runtime::exchange::{ExchangeHandoffObligation, ExchangeReceiverPin};
     use crate::runtime::execution_health::ExecutionHealth;
     use crate::runtime::task::io::{
         ResultWriteCredit, RootInputAdmission, RootInputAuthority, RootInputReservationAdmission,
@@ -5213,6 +5245,7 @@ mod root_quantum_retirement_tests {
         storage: Arc<Mutex<Vec<Weak<Storage>>>>,
         arrays: Arc<Mutex<Vec<Weak<arrow::array::Int32Array>>>>,
         workspace: Option<Workspace>,
+        exchange_handoff: Option<ExchangeHandoffObligation>,
         output: bool,
         fault: bool,
         opaque: Arc<[AtomicUsize; 2]>,
@@ -5246,7 +5279,16 @@ mod root_quantum_retirement_tests {
             &mut self,
             _: &mut DriverStep<'_>,
         ) -> ExecutionResult<super::super::step::StepResult> {
-            panic!("must borrow exact Root input")
+            let handoff = self
+                .exchange_handoff
+                .take()
+                .expect("ordinary fixture requires an exchange candidate");
+            self.counts.pulls.fetch_add(1, Ordering::SeqCst);
+            let chunk = self.output.then(Chunk::default);
+            Ok(
+                super::super::step::StepResult::new(chunk, NextStep::Finished, 0)
+                    .with_exchange_handoff(handoff),
+            )
         }
         fn finish(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<()> {
             panic!("source EOS")
@@ -5294,7 +5336,7 @@ mod root_quantum_retirement_tests {
             } else {
                 None
             };
-            Ok(RootStep::Complete(super::super::step::StepResult::new(
+            let mut step = super::super::step::StepResult::new(
                 chunk,
                 if quantum == 1 {
                     NextStep::Finished
@@ -5302,7 +5344,11 @@ mod root_quantum_retirement_tests {
                     NextStep::Runnable
                 },
                 0,
-            )))
+            );
+            if let Some(handoff) = self.exchange_handoff.take() {
+                step = step.with_exchange_handoff(handoff);
+            }
+            Ok(RootStep::Complete(step))
         }
         fn release_root_workspace(&mut self) {
             self.counts.workspace.fetch_add(1, Ordering::SeqCst);
@@ -5317,6 +5363,7 @@ mod root_quantum_retirement_tests {
         finishing: bool,
         generations: Arc<Mutex<Vec<u64>>>,
         credit_fault: bool,
+        direct_root: bool,
         credit_data: Arc<Mutex<Vec<Weak<Storage>>>>,
         credit_opaque: Arc<[AtomicUsize; 2]>,
         storage_drops: Arc<AtomicUsize>,
@@ -5336,6 +5383,9 @@ mod root_quantum_retirement_tests {
             NextStep::NeedInput
         }
         fn reserve_upstream(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<UpstreamPull> {
+            if !self.direct_root {
+                return Ok(UpstreamPull::Uncovered);
+            }
             let RootInputReservationAdmission::Granted(mut reservation) =
                 self.authority.try_reserve().unwrap()
             else {
@@ -5428,15 +5478,35 @@ mod root_quantum_retirement_tests {
         authority: RootInputAuthority,
     }
     fn fixture(output: bool, workspace_fault: bool, credit_fault: bool) -> Fixture {
+        fixture_with_handoff(
+            output,
+            workspace_fault,
+            credit_fault,
+            None,
+            true,
+            Arc::new(RuntimeState::default()),
+        )
+    }
+
+    fn fixture_with_handoff(
+        output: bool,
+        workspace_fault: bool,
+        credit_fault: bool,
+        exchange_handoff: Option<ExchangeHandoffObligation>,
+        direct_root: bool,
+        state: Arc<RuntimeState>,
+    ) -> Fixture {
         use novarocks_types::{
             AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
         };
-        let task = novarocks_execution_contract::TaskIdentity::new(
-            QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap(),
-            StageId::new(1).unwrap(),
-            TaskId::new(1).unwrap(),
-            BackendProcessId::new_v7(),
-        );
+        let task = state.error_state().task_identity().unwrap_or_else(|| {
+            novarocks_execution_contract::TaskIdentity::new(
+                QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap(),
+                StageId::new(1).unwrap(),
+                TaskId::new(1).unwrap(),
+                BackendProcessId::new_v7(),
+            )
+        });
         let spec = RootResultWriteSpec {
             task,
             contract: Arc::new(novarocks_result_types::RootOutputContract::new(
@@ -5463,6 +5533,7 @@ mod root_quantum_retirement_tests {
                     storage: storage.clone(),
                     arrays: arrays.clone(),
                     workspace: None,
+                    exchange_handoff,
                     output,
                     fault: workspace_fault,
                     opaque: workspace_opaque.clone(),
@@ -5473,6 +5544,7 @@ mod root_quantum_retirement_tests {
                     finishing: false,
                     generations: generations.clone(),
                     credit_fault,
+                    direct_root,
                     credit_data: credit_data.clone(),
                     credit_opaque: credit_opaque.clone(),
                     storage_drops: storage_drops.clone(),
@@ -5480,7 +5552,7 @@ mod root_quantum_retirement_tests {
             ],
             None,
             Vec::new(),
-            Arc::new(RuntimeState::default()),
+            state,
             None,
         );
         Fixture {
@@ -5495,6 +5567,232 @@ mod root_quantum_retirement_tests {
             workspace_opaque,
             credit_opaque,
             authority,
+        }
+    }
+
+    fn claimed_exchange_unit(
+        rows: usize,
+        work_limit: Option<NonZeroU64>,
+    ) -> (
+        ExchangeReceiverPin,
+        ExchangeHandoffObligation,
+        Arc<RuntimeState>,
+    ) {
+        use crate::exec::operators::compiled_expression::RuntimeKernelControl;
+        use crate::runtime::exchange::{ExchangeUnitPoll, online_unit};
+        use crate::runtime::task::io::{
+            ExchangeReceiverKey, ExchangeReceiverRegistration,
+            exchange::test_support::Fixture,
+            exchange_unit::{
+                ExchangeDemandEntry, ExchangeDemandOperation, ExchangeUnitDemand, ExchangeUnitItem,
+                ExchangeUnitReceiverFrame, ExchangeUnitSequence,
+            },
+        };
+        let fixture = Fixture::new();
+        let source = UniqueId::new(42_101, 1);
+        let task_key = UniqueId::new(42_101, 2);
+        let key = ExchangeReceiverKey {
+            task_key,
+            node_id: 7,
+        };
+        let factory = fixture.creation(task_key);
+        let arrow_schema = Arc::new(arrow::datatypes::Schema::empty());
+        let layout = crate::exec::chunk::typed_fixture::layout(arrow_schema.clone(), &[], &[]);
+        let schema = factory.create_compiled_chunk_schema(&layout).unwrap();
+        fixture
+            .port
+            .register(ExchangeReceiverRegistration {
+                key,
+                expected_senders: 1,
+                wire_chunk_schema: schema.clone(),
+                expected_chunk_schema: schema.clone(),
+                column_binding: crate::runtime::exchange::ExchangeColumnBinding::Positional,
+                creation_factory: factory.clone(),
+            })
+            .unwrap();
+        let state = fixture.state(task_key);
+        let stream = fixture.stream(source, task_key, key.node_id, 0);
+        let state = if let Some(work_limit) = work_limit {
+            let authority = fixture.runtime.memory_authority().clone();
+            let work = authority
+                .create_governed_work(novarocks_memory::ExternalRef::NONE, work_limit)
+                .unwrap();
+            let memory = crate::runtime::query_memory::QueryMemoryBinding::try_new(
+                stream.destination().query_execution_id(),
+                authority,
+                work,
+            )
+            .unwrap();
+            fixture
+                .port
+                .bind_unit_receiver_with_memory(
+                    key,
+                    vec![stream],
+                    state.error_state(),
+                    fixture
+                        .runtime
+                        .exchange_flow_limits()
+                        .max_unit_payload_bytes() as u64,
+                    memory.clone(),
+                )
+                .unwrap();
+            Arc::new(
+                RuntimeState::new(
+                    None,
+                    None,
+                    None,
+                    Some(task_key),
+                    state.backend_num(),
+                    state.mem_tracker(),
+                    Some(fixture.runtime.clone()),
+                    state.error_state(),
+                )
+                .with_query_memory(Some(memory)),
+            )
+        } else {
+            fixture.bind(key, &[source]);
+            state
+        };
+        let control = RuntimeKernelControl::new(state.error_state());
+        let batch = arrow::record_batch::RecordBatch::try_new_with_options(
+            arrow_schema,
+            vec![],
+            &arrow::record_batch::RecordBatchOptions::new().with_row_count(Some(rows)),
+        )
+        .unwrap();
+        let recipe = online_unit::prepare_recipe(&schema, &[], factory.as_ref()).unwrap();
+        let payload = bytes::Bytes::from(
+            online_unit::encode(
+                &recipe,
+                &Chunk::new_with_chunk_schema(batch, schema),
+                factory.as_ref(),
+                &control,
+            )
+            .unwrap(),
+        );
+        let demand = ExchangeUnitDemand {
+            sequence: ExchangeUnitSequence::FIRST,
+            wire_bytes: payload.len() as u64,
+        };
+        fixture
+            .port
+            .register_unit_demand(
+                key,
+                ExchangeDemandEntry {
+                    stream,
+                    operation: ExchangeDemandOperation::Register(demand),
+                },
+            )
+            .unwrap();
+        let receipt = fixture
+            .port
+            .receive_unit(
+                key,
+                ExchangeUnitReceiverFrame {
+                    stream,
+                    sender_count: 1,
+                    sender_id: 0,
+                    backend_number: 0,
+                    item: ExchangeUnitItem::Unit {
+                        demand,
+                        end_after_unit: true,
+                    },
+                    payload,
+                    next_demand: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(receipt.facts.custody_through, 2);
+        let pin = fixture.port.receiver_pin(key, 1).unwrap();
+        let ExchangeUnitPoll::Unit(unit) = pin.poll_unit(1, None, &control).unwrap() else {
+            panic!("the exact data and End reached custody");
+        };
+        assert_eq!(unit.chunk.len(), rows);
+        let handoff = pin.handoff(vec![(unit.stream, unit.sequence)]).unwrap();
+        (pin, handoff, state)
+    }
+
+    #[test]
+    fn exchange_output_publication_waits_for_verified_root_workspace_exit() {
+        use crate::exec::operators::compiled_expression::RuntimeKernelControl;
+        use crate::runtime::exchange::ExchangeUnitPoll;
+        for output in [true, false] {
+            for workspace_fault in [false, true] {
+                let (pin, handoff, state) = claimed_exchange_unit(if output { 3 } else { 0 }, None);
+                let control = RuntimeKernelControl::new(state.error_state());
+                assert!(pin.complete_input_consumption(1).is_err());
+                let mut f = fixture_with_handoff(
+                    output,
+                    workspace_fault,
+                    false,
+                    Some(handoff),
+                    true,
+                    state.clone(),
+                );
+                f.driver.drive_pull_edges(&mut false).unwrap();
+                assert_eq!(f.counts.accepted.load(Ordering::SeqCst), 0);
+                assert_eq!(f.driver.edge_chunks[0].is_some(), output);
+                assert_eq!(
+                    f.driver.edge_retirement[0].has_exchange_handoff(),
+                    workspace_fault
+                );
+                if workspace_fault {
+                    assert!(f.driver.edge_retirement[0].quantum_unresolved());
+                    assert!(matches!(
+                        pin.poll_unit(1, None, &control).unwrap(),
+                        ExchangeUnitPoll::Pending
+                    ));
+                    assert!(pin.complete_input_consumption(1).is_err());
+                } else {
+                    assert!(matches!(
+                        pin.poll_unit(1, None, &control).unwrap(),
+                        ExchangeUnitPoll::Finished(_)
+                    ));
+                    pin.complete_input_consumption(1).unwrap();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn exchange_output_publication_refusal_keeps_original_candidate_and_prefix() {
+        use novarocks_failure_types::{FailureClass, FailureProjection};
+        use novarocks_memory::attribution::{ATTRIBUTION_TOKEN_BYTES, AttributingAllocator};
+        use std::alloc::{GlobalAlloc, Layout, System};
+
+        const LIMIT: u64 = 16 * 1024 * 1024;
+        for direct_root in [false, true] {
+            let (pin, handoff, state) = claimed_exchange_unit(3, NonZeroU64::new(LIMIT));
+            let mut f = fixture_with_handoff(
+                true,
+                false,
+                false,
+                Some(handoff),
+                direct_root,
+                state.clone(),
+            );
+            let work = state.query_delivery_account().unwrap();
+            let allocator = AttributingAllocator::new(System);
+            let layout = Layout::from_size_align(512, 8).unwrap();
+            let initial = work.work_committed_bytes().unwrap();
+            work.prefund(LIMIT - initial + 1 - (layout.size() + ATTRIBUTION_TOKEN_BYTES) as u64)
+                .unwrap();
+            let sibling_backing = work
+                .run_work_scope(|| unsafe { allocator.alloc(layout) })
+                .unwrap();
+            assert!(!sibling_backing.is_null());
+            let result = f.driver.drive_pull_edges(&mut false);
+            // SAFETY: the simulated sibling owns the exact allocation and
+            // original layout until the driver has decided its publication.
+            unsafe { allocator.dealloc(sibling_backing, layout) };
+            let failure = result.unwrap_err();
+            assert_eq!(failure.failure_fact().class(), FailureClass::Resource);
+            assert!(state.error().unwrap().same_occurrence(&failure));
+            assert_eq!(f.counts.pulls.load(Ordering::SeqCst), 1);
+            assert_eq!(f.counts.accepted.load(Ordering::SeqCst), 0);
+            assert!(f.driver.edge_chunks[0].is_some());
+            assert!(f.driver.edge_retirement[0].has_exchange_handoff());
+            assert!(pin.complete_input_consumption(1).is_err());
         }
     }
     #[test]

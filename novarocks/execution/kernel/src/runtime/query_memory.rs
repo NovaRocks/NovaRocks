@@ -20,6 +20,8 @@ use novarocks_memory::{Account, CapacityError, MemoryAuthority};
 use novarocks_types::identity::QueryExecutionId;
 use std::sync::Arc;
 
+use super::work_backing_retirement::WorkBackingRetirements;
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum QueryMemoryBindingError {
     OwnerAttemptMismatch,
@@ -63,6 +65,7 @@ pub struct QueryMemoryBinding {
     authority: Arc<MemoryAuthority>,
     account: Account,
     observation: novarocks_memory::lane::LaneShards,
+    backing_retirements: Arc<WorkBackingRetirements>,
 }
 impl QueryMemoryBinding {
     pub fn try_new(
@@ -93,6 +96,7 @@ impl QueryMemoryBinding {
             authority,
             account,
             observation,
+            backing_retirements: Arc::default(),
         })
     }
     pub const fn execution(&self) -> QueryExecutionId {
@@ -104,6 +108,10 @@ impl QueryMemoryBinding {
     pub fn account(&self) -> &Account {
         &self.account
     }
+    pub(crate) fn backing_retirements(&self) -> &Arc<WorkBackingRetirements> {
+        &self.backing_retirements
+    }
+
     /// This authority comes from the already-bound original Work. It is
     /// never recovered from an attempt ID or current thread.
     pub fn delivery_account(&self) -> Option<&Account> {

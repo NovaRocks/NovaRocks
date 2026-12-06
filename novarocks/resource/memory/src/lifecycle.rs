@@ -231,7 +231,7 @@ impl FundingDomain {
             s.authorized = s.authorized.min(live);
             s.committed = live;
             s.settled_live = live;
-            s.awaiting_first_scope = false;
+            s.awaiting_funded_scope = false;
             let receiver = (1..path.len)
                 .find(|&i| {
                     !path.node(i).is_descendant_of(retiring) && !states[i].as_ref().unwrap().closed
@@ -308,7 +308,7 @@ impl FundingDomain {
             s.committed = live;
             s.authorized = retained_backing;
             s.settled_live = live;
-            s.awaiting_first_scope = false;
+            s.awaiting_funded_scope = false;
             if s.registered_active {
                 account.0.shared.domains.lock().unwrap().active -= 1;
             }
