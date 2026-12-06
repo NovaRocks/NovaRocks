@@ -376,10 +376,8 @@ mod tests {
     use super::*;
     use novarocks_config_value::parse_boolean;
     use novarocks_iceberg::catalog_config::{
-        PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY, REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY,
-    };
-    use novarocks_iceberg::catalog_config::{
-        IcebergCatalogKind, REST_VIEW_ENDPOINTS_ENABLED_PROPERTY,
+        IcebergCatalogKind, PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY,
+        REST_VIEW_ENDPOINTS_ENABLED_PROPERTY, REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY,
     };
     use novarocks_types::ClusterRole;
 

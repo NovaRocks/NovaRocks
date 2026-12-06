@@ -576,10 +576,7 @@ pub fn validate(key: &str, value: &str, profile: Profile) -> Result<(), Rejectio
 /// Canonicalize a public literal before hashing, using the original
 /// configuration rules. Invalid literals without an early check are kept for
 /// validation after role binding, and unlisted inputs remain byte-exact.
-pub fn normalize_definition_literal<'a>(
-    key: &str,
-    value: &'a str,
-) -> Result<&'a str, Rejection> {
+pub fn normalize_definition_literal<'a>(key: &str, value: &'a str) -> Result<&'a str, Rejection> {
     let normalization = rule(key).map_or(Canonicalization::Unchanged, |row| row.canonicalization);
     Ok(match normalization {
         Canonicalization::Unchanged => value,
