@@ -166,6 +166,7 @@ struct StreamFunds {
 struct UnitFunds {
     wire: u64,
     construction: u64,
+    sizing_scratch: u64,
 }
 
 impl StreamFunds {
@@ -183,8 +184,9 @@ impl StreamFunds {
                 .checked_add(unit.construction)
                 .ok_or_else(invalid_wire_size)?;
             peak = peak.max(live);
-            // The source destroys this wire before it advances the stream.
-            live -= unit.wire;
+            // The source retires this wire and all row-sizing scratch before
+            // it can claim the next Unit. Only output backing may survive.
+            live -= unit.wire + unit.sizing_scratch;
         }
         Ok(peak)
     }
@@ -241,6 +243,7 @@ impl ExchangeStreamFunding {
                         UnitFunds {
                             wire: physical as u64,
                             construction: construction as u64,
+                            sizing_scratch: split.additional_sizing_stock() as u64,
                         }
                     )
                     .is_none(),
@@ -532,13 +535,16 @@ pub(crate) struct ExchangeSplitBudget {
 }
 
 impl ExchangeSplitBudget {
+    fn additional_sizing_stock(self) -> usize {
+        self.sizing_bytes - self.dictionary_sizing_overlap.unwrap_or(0)
+    }
+
     pub(in crate::runtime::exchange) fn stock_bytes(
         self,
     ) -> Result<usize, ExchangeFundingUnavailable> {
-        let sizing = self.sizing_bytes - self.dictionary_sizing_overlap.unwrap_or(0);
         self.peak_bytes
             .checked_mul(self.windows)
-            .and_then(|retained| retained.checked_add(sizing))
+            .and_then(|retained| retained.checked_add(self.additional_sizing_stock()))
             .ok_or_else(invalid_wire_size)
     }
 }
@@ -750,5 +756,64 @@ mod tests {
         assert!(settled.units.is_empty());
         assert_eq!(settled.paid, 0);
         assert!(settled.ready.is_none());
+    }
+
+    #[test]
+    fn ordered_units_reuse_sizing_stock_while_all_output_can_stay_live() {
+        let wire_bytes = 80 * 1024;
+        let decode_peak = 128 * 1024;
+        let split = ExchangeSplitBudget {
+            peak_bytes: 1024,
+            windows: 2,
+            sizing_bytes: 96 * 1024,
+            dictionary_sizing_overlap: Some(16 * 1024),
+        };
+        let retained = decode_peak + split.peak_bytes * split.windows;
+        let scratch = split.additional_sizing_stock();
+        let wire_backing = wire_bytes + ATTRIBUTION_TOKEN_BYTES;
+        let prefix_peak = (2 * retained + wire_backing + scratch) as u64;
+        let previous_peak = prefix_peak + scratch as u64;
+        let limit = 464 * 1024;
+        assert!(prefix_peak < limit && limit < previous_peak);
+
+        let authority = Arc::new(
+            MemoryAuthority::new(AuthorityConfig::new(32 << 20, 16 << 20, 16 << 20)).unwrap(),
+        );
+        let work = authority
+            .create_governed_work(ExternalRef::NONE, NonZeroU64::new(limit).unwrap())
+            .unwrap();
+        let execution =
+            QueryExecutionId::new(QueryId::new(47, 9), AttemptId::new(1).unwrap()).unwrap();
+        let binding = QueryMemoryBinding::try_new(execution, authority, work.clone()).unwrap();
+        let stream = Arc::new(ExchangeStreamFunding::default());
+        let mut units = Vec::new();
+        for sequence in 1..=2 {
+            units.push(
+                stream
+                    .request_unit(&binding, sequence, wire_bytes as u64, decode_peak, split)
+                    .unwrap(),
+            );
+        }
+        assert_eq!(stream.state.lock().unwrap().paid, prefix_peak);
+
+        let bytes = vec![0; wire_bytes];
+        let units: Vec<_> = units
+            .into_iter()
+            .map(|(wire, decode)| {
+                (
+                    RetainedExchangeUnit::copy_from(&bytes, Some(wire)).unwrap(),
+                    decode,
+                )
+            })
+            .collect();
+        for (wire, decode) in units {
+            let (_, funding) = decode.run(|_, _| Ok(())).unwrap();
+            wire.release_wire().unwrap();
+            let mut funding = funding.unwrap();
+            for _ in 0..2 {
+                funding.run(|| Ok(())).unwrap();
+            }
+        }
+        assert_eq!(stream.state.lock().unwrap().paid, 0);
     }
 }
