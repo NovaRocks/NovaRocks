@@ -1300,13 +1300,15 @@ impl ExchangeReceiverPin {
         let decode_ns = started.elapsed().as_nanos();
         let retiring = owner
             .slots
-            .begin_backing_retirement(payload.has_charged_backing() && checked.is_ok());
-        drop(payload);
-        if let Ok(unit) = &checked
-            && let Some(split) = &unit.split
-        {
-            split.release_decode_stock();
-        }
+            .begin_backing_retirement(payload.refunds_work_on_release() && checked.is_ok());
+        let refund = payload.release_wire();
+        let checked = checked.and_then(|unit| {
+            refund?;
+            if let Some(split) = &unit.split {
+                split.release_decode_stock();
+            }
+            Ok(unit)
+        });
         drop(retiring);
         drop(actual_decode);
         #[cfg(novarocks_dev_controls)]

@@ -184,9 +184,30 @@ impl ReadyKernelMemory {
         KernelBackingSettlement(self.domain.clone())
     }
 
-    pub(crate) fn trim_continuation_stock(&self, retained_free: u64) {
+    pub(crate) fn trim_continuation_stock(&self, retained_free: u64) -> u64 {
         novarocks_memory::attribution::binding::flush_current();
-        self.domain.trim_funded_continuation_to(retained_free);
+        self.domain.trim_funded_continuation_to(retained_free)
+    }
+
+    pub(crate) fn grow_stock(&self, bytes: u64) -> Result<(), CapacityError> {
+        self.domain.refill(bytes)
+    }
+
+    pub(crate) fn move_stock_to(&self, target: &Self, bytes: u64) -> Result<(), CapacityError> {
+        self.domain.transfer_free_to(&target.domain, bytes)
+    }
+
+    pub(crate) fn return_free_stock_to(&self, target: &Self) -> Result<u64, CapacityError> {
+        novarocks_memory::attribution::binding::flush_current();
+        let before = self.domain.snapshot();
+        if before.free != 0 {
+            self.move_stock_to(target, before.free)?;
+        }
+        Ok(before.authorized - before.free)
+    }
+
+    pub(crate) fn available_stock(&self) -> u64 {
+        self.domain.snapshot().free
     }
 
     pub(crate) fn backing_storage(&self) -> novarocks_type_contract::ValueTypeStorageLifetime {

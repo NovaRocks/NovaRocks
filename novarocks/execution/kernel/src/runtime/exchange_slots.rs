@@ -51,7 +51,8 @@ use novarocks_memory_failure::WorkPublicationFailure;
 use novarocks_types::{BackendProcessId, QueryExecutionId, UniqueId};
 
 use super::exchange::online_unit::{
-    ExchangeConstructionFunding, ExchangeFundingUnavailable, ExchangeRecipe, ExchangeWireFunding,
+    ExchangeConstructionFunding, ExchangeFundingUnavailable, ExchangeRecipe, ExchangeStreamFunding,
+    ExchangeWireFunding,
 };
 use super::execution_runtime::ExchangeFlowLimits;
 use super::kernel_memory::{
@@ -247,6 +248,7 @@ struct GrantPolicy {
     binding: QueryMemoryBinding,
     recipe: Arc<ExchangeRecipe>,
     control: Arc<RuntimeErrorState>,
+    prefix_funding: BTreeMap<ExchangeStreamIdentity, Arc<ExchangeStreamFunding>>,
 }
 
 pub(super) struct GrantFunding {
@@ -437,8 +439,22 @@ impl GrantPolicy {
             .recipe
             .read_ahead(wire_bytes, novarocks_spi::connector::ENGINE_OUTPUT_POLICY);
         if let Some((decode, split)) = bound {
-            match ExchangeWireFunding::request_with_decode(&self.binding, wire_bytes, decode, split)
-            {
+            let prepared = match self.prefix_funding.get(&candidate.stream) {
+                Some(prefix) => prefix.request_unit(
+                    &self.binding,
+                    candidate.demand.sequence.get(),
+                    wire_bytes,
+                    decode,
+                    split,
+                ),
+                None => ExchangeWireFunding::request_with_decode(
+                    &self.binding,
+                    wire_bytes,
+                    decode,
+                    split,
+                ),
+            };
+            match prepared {
                 Ok((wire, decode)) => {
                     return GrantPreparation::Ready(Some(GrantFunding {
                         wire,
@@ -913,9 +929,9 @@ impl RegistryCore {
         let mut displaced = None;
         let mut retiring_backing = None;
         let mut new_grant = None;
+        let mut discard_prefix = false;
         let mut publish = || {
             let mut state = instance.state.lock().expect("exchange slot instance lock");
-            state.preparing_grant = false;
             let mut pool = self.pool.lock().expect("exchange slot process pool lock");
             let borrowed = state.in_use >= self.limits.instance_floor_slots();
             let valid = !state.closed
@@ -924,6 +940,13 @@ impl RegistryCore {
                 && state.streams[&candidate.stream].pending_demand() == Some(candidate.demand);
             let can_publish = state.in_use < capacity
                 && (!borrowed || pool.floating_in_use < self.limits.floating_slots());
+            // A losing stream quote still owns this Unit until it is returned
+            // outside the slot transaction. Don't prepare the same quote twice.
+            discard_prefix = !(valid && can_publish)
+                && matches!(preparation, GrantPreparation::Ready(Some(_)))
+                && policy
+                    .is_some_and(|policy| policy.prefix_funding.contains_key(&candidate.stream));
+            state.preparing_grant = discard_prefix;
             let mut failure = None;
             if valid && can_publish {
                 if let Some(storage) = storage.take() {
@@ -994,6 +1017,12 @@ impl RegistryCore {
         drop(storage);
         drop(displaced);
         drop(retiring_backing);
+        if discard_prefix {
+            let mut state = instance.state.lock().expect("exchange slot instance lock");
+            state.preparing_grant = false;
+            let mut pool = self.pool.lock().expect("exchange slot process pool lock");
+            self.queue_floating(instance, &state, &mut pool);
+        }
         if let Some(grant) = new_grant {
             changes.push(grant);
         }
@@ -1535,13 +1564,26 @@ impl ExchangeSlotInstance {
         recipe: Arc<ExchangeRecipe>,
         control: Arc<RuntimeErrorState>,
     ) {
+        let prefix_funding = if recipe.proves_ordered_prefix() {
+            self.instance
+                .state
+                .lock()
+                .expect("exchange slot instance lock")
+                .streams
+                .keys()
+                .map(|&stream| (stream, Arc::new(ExchangeStreamFunding::default())))
+                .collect()
+        } else {
+            BTreeMap::new()
+        };
         assert!(
             self.instance
                 .grant_policy
                 .set(GrantPolicy {
                     binding,
                     recipe,
-                    control
+                    control,
+                    prefix_funding,
                 })
                 .is_ok()
         );

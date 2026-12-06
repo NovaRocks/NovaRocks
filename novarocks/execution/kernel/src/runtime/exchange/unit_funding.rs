@@ -34,7 +34,10 @@ use novarocks_memory_failure::{
     ShortageFailureProjection, WorkPublicationFailure, WorkPublicationFailureProjection,
 };
 use novarocks_type_contract::ValueTypeStorageLifetime;
-use std::sync::{Arc, Weak};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex, Weak},
+};
 
 #[derive(Debug)]
 pub(crate) enum ExchangeFundingUnavailable {
@@ -144,6 +147,211 @@ fn run<T>(
     Ok((value, receipt.accepted_live))
 }
 
+/// The receiver owns one funded ordered prefix per stream. Parallel streams
+/// never borrow each other's stock.
+#[derive(Debug, Default)]
+pub(crate) struct ExchangeStreamFunding {
+    state: Mutex<StreamFunds>,
+}
+
+#[derive(Debug, Default)]
+struct StreamFunds {
+    ready: Option<ReadyKernelMemory>,
+    paid: u64,
+    units: BTreeMap<u64, UnitFunds>,
+    failure: Option<CapacityError>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct UnitFunds {
+    wire: u64,
+    construction: u64,
+}
+
+impl StreamFunds {
+    fn required(&self) -> Result<u64, ExchangeFundingUnavailable> {
+        let mut live = self
+            .units
+            .values()
+            .try_fold(0u64, |total, unit| total.checked_add(unit.wire))
+            .ok_or_else(invalid_wire_size)?;
+        let mut peak = live;
+        for unit in self.units.values() {
+            // Pay every pending wire and provision the current Unit's whole
+            // construction while earlier outputs can still be retained.
+            live = live
+                .checked_add(unit.construction)
+                .ok_or_else(invalid_wire_size)?;
+            peak = peak.max(live);
+            // The source destroys this wire before it advances the stream.
+            live -= unit.wire;
+        }
+        Ok(peak)
+    }
+
+    fn ready(&self) -> &ReadyKernelMemory {
+        self.ready
+            .as_ref()
+            .expect("published stream stock owns its original lane")
+    }
+
+    fn release_excess(&mut self) {
+        if let (Some(ready), Ok(required)) = (&self.ready, self.required()) {
+            let excess = self.paid.saturating_sub(required);
+            let retained = ready.available_stock().saturating_sub(excess);
+            self.paid -= ready.trim_continuation_stock(retained);
+        }
+        if self.units.is_empty() && self.paid == 0 {
+            self.ready = None;
+        }
+    }
+}
+
+impl ExchangeStreamFunding {
+    pub(crate) fn request_unit(
+        self: &Arc<Self>,
+        binding: &QueryMemoryBinding,
+        sequence: u64,
+        wire_bytes: u64,
+        decode_peak: usize,
+        split: ExchangeSplitBudget,
+    ) -> Result<(ExchangeWireFunding, ExchangeConstructionFunding), ExchangeFundingUnavailable>
+    {
+        let wire_bytes = usize::try_from(wire_bytes).map_err(|_| invalid_wire_size())?;
+        let (capacity, physical) = compact_wire_layout(wire_bytes)?;
+        let construction = decode_peak
+            .checked_add(split.stock_bytes()?)
+            .ok_or_else(invalid_wire_size)?;
+        let decode_live_upper = physical
+            .checked_add(decode_peak)
+            .ok_or_else(invalid_wire_size)?;
+        // The original Unit's wire copy and driver decode use successive
+        // scopes of the same lane. No reader depends on another Unit's writer.
+        let ready = Arc::new(request(binding, 0)?);
+        {
+            let mut state = self.state.lock().expect("exchange stream funding lock");
+            if let Some(failure) = &state.failure {
+                return Err(ExchangeFundingUnavailable::Refused(failure.clone()));
+            }
+            assert!(
+                state
+                    .units
+                    .insert(
+                        sequence,
+                        UnitFunds {
+                            wire: physical as u64,
+                            construction: construction as u64,
+                        }
+                    )
+                    .is_none(),
+                "one unpublished prepared grant per Unit"
+            );
+            let prepare = |state: &mut StreamFunds| -> Result<(), ExchangeFundingUnavailable> {
+                let required = state.required()?;
+                if let Some(ready) = &state.ready {
+                    let increment = required.saturating_sub(state.paid);
+                    if increment != 0 {
+                        ready
+                            .grow_stock(increment)
+                            .map_err(ExchangeFundingUnavailable::Refused)?;
+                        state.paid += increment;
+                    }
+                } else {
+                    let required_bytes =
+                        usize::try_from(required).map_err(|_| invalid_wire_size())?;
+                    state.ready = Some(request(binding, required_bytes)?);
+                    state.paid = required;
+                }
+                state
+                    .ready()
+                    .move_stock_to(&ready, physical as u64)
+                    .map_err(ExchangeFundingUnavailable::Refused)
+            };
+            if let Err(error) = prepare(&mut state) {
+                state.units.remove(&sequence);
+                state.release_excess();
+                return Err(error);
+            }
+        }
+        let prefix = Arc::new(PrefixUnitFunding {
+            stream: Arc::clone(self),
+            sequence,
+            ready: Arc::clone(&ready),
+            wire: physical as u64,
+            construction: construction as u64,
+        });
+        Ok((
+            ExchangeWireFunding {
+                ready: Arc::clone(&ready),
+                wire_bytes,
+                capacity,
+                wire_peak: physical as u64,
+                has_continuation: true,
+                prefix: Some(Arc::clone(&prefix)),
+            },
+            ExchangeConstructionFunding {
+                ready,
+                decode_peak: decode_peak as u64,
+                decode_live_upper: decode_live_upper as u64,
+                split,
+                prefix: Some(prefix),
+            },
+        ))
+    }
+}
+
+/// The original Unit lane outlives its issuer. Only unused rights go back
+/// to the stream, while live arrays retain exactly their original lane.
+#[derive(Debug)]
+struct PrefixUnitFunding {
+    stream: Arc<ExchangeStreamFunding>,
+    sequence: u64,
+    ready: Arc<ReadyKernelMemory>,
+    wire: u64,
+    construction: u64,
+}
+
+impl PrefixUnitFunding {
+    fn begin_decode(&self) -> Result<(), CapacityError> {
+        let state = self
+            .stream
+            .state
+            .lock()
+            .expect("exchange stream funding lock");
+        if let Some(failure) = &state.failure {
+            return Err(failure.clone());
+        }
+        state.ready().move_stock_to(&self.ready, self.construction)
+    }
+
+    fn return_wire(&self) -> Result<(), CapacityError> {
+        let state = self
+            .stream
+            .state
+            .lock()
+            .expect("exchange stream funding lock");
+        self.ready.move_stock_to(state.ready(), self.wire)
+    }
+}
+
+impl Drop for PrefixUnitFunding {
+    fn drop(&mut self) {
+        let mut state = self
+            .stream
+            .state
+            .lock()
+            .expect("exchange stream funding lock");
+        match self.ready.return_free_stock_to(state.ready()) {
+            Ok(retained) => state.paid -= retained,
+            Err(error) => {
+                state.failure.get_or_insert(error);
+            }
+        }
+        state.units.remove(&self.sequence);
+        state.release_excess();
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct ExchangeWireFunding {
     ready: Arc<ReadyKernelMemory>,
@@ -151,6 +359,7 @@ pub(crate) struct ExchangeWireFunding {
     capacity: usize,
     wire_peak: u64,
     has_continuation: bool,
+    prefix: Option<Arc<PrefixUnitFunding>>,
 }
 impl ExchangeWireFunding {
     pub(crate) fn request(
@@ -165,6 +374,7 @@ impl ExchangeWireFunding {
             capacity,
             wire_peak: physical as u64,
             has_continuation: false,
+            prefix: None,
         })
     }
 
@@ -186,6 +396,7 @@ impl ExchangeWireFunding {
                 capacity,
                 wire_peak: physical as u64,
                 has_continuation: true,
+                prefix: None,
             },
             decode,
         ))
@@ -219,6 +430,7 @@ pub(crate) struct RetainedExchangeUnit {
     _settlement: Option<KernelBackingSettlement>,
     decode_origin: Option<Weak<ReadyKernelMemory>>,
     charged: bool,
+    prefix: Option<Arc<PrefixUnitFunding>>,
 }
 impl RetainedExchangeUnit {
     pub(crate) fn copy_from(
@@ -239,6 +451,7 @@ impl RetainedExchangeUnit {
                 _settlement: None,
                 decode_origin: None,
                 charged: false,
+                prefix: None,
             });
         };
         if bytes.len() != funding.wire_bytes {
@@ -260,7 +473,17 @@ impl RetainedExchangeUnit {
                 .has_continuation
                 .then(|| Arc::downgrade(&funding.ready)),
             charged: charged != 0,
+            prefix: funding.prefix,
         })
+    }
+
+    pub(in crate::runtime::exchange) fn release_wire(self) -> Result<(), ExchangeFailure> {
+        let prefix = self.prefix.clone();
+        drop(self);
+        if let Some(prefix) = prefix {
+            prefix.return_wire().map_err(capacity_failure)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn as_slice(&self) -> &[u8] {
@@ -269,6 +492,12 @@ impl RetainedExchangeUnit {
 
     pub(in crate::runtime::exchange) fn has_charged_backing(&self) -> bool {
         self.charged
+    }
+
+    pub(in crate::runtime::exchange) fn refunds_work_on_release(&self) -> bool {
+        // A pooled wire returns stock to its own stream, which cannot fund
+        // an unrelated ordinary Work request.
+        self.charged && self.prefix.is_none()
     }
 
     pub(in crate::runtime::exchange) fn bind_required_construction(
@@ -320,6 +549,7 @@ pub(crate) struct ExchangeConstructionFunding {
     decode_peak: u64,
     decode_live_upper: u64,
     split: ExchangeSplitBudget,
+    prefix: Option<Arc<PrefixUnitFunding>>,
 }
 
 impl ExchangeConstructionFunding {
@@ -350,6 +580,7 @@ impl ExchangeConstructionFunding {
             decode_peak: decode_peak as u64,
             decode_live_upper: decode_live_upper as u64,
             split,
+            prefix: None,
         })
     }
 
@@ -357,12 +588,15 @@ impl ExchangeConstructionFunding {
         self,
         body: impl FnOnce(ValueTypeStorageLifetime, &ReadyKernelMemory) -> Result<T, ExchangeFailure>,
     ) -> Result<(T, Option<ExchangeSplitFunding>), ExchangeFailure> {
+        if let Some(prefix) = &self.prefix {
+            prefix.begin_decode().map_err(capacity_failure)?;
+        }
         let backing = self.ready.backing_storage();
         let split = self.split.windows != 0;
         let (value, live) = run(
             &self.ready,
             self.decode_peak,
-            split.then_some(self.decode_live_upper),
+            (split || self.prefix.is_some()).then_some(self.decode_live_upper),
             || body(backing, &self.ready),
         )?;
         let continuation = split.then(|| ExchangeSplitFunding {
@@ -372,6 +606,7 @@ impl ExchangeConstructionFunding {
             dictionary_sizing: self.split.dictionary_sizing_overlap.is_some(),
             live_upper: live,
             remaining: self.split.windows,
+            prefix: self.prefix,
         });
         Ok((value, continuation))
     }
@@ -387,6 +622,7 @@ pub(crate) struct ExchangeSplitFunding {
     dictionary_sizing: bool,
     live_upper: u64,
     remaining: usize,
+    prefix: Option<Arc<PrefixUnitFunding>>,
 }
 
 impl ExchangeSplitFunding {
@@ -404,8 +640,10 @@ impl ExchangeSplitFunding {
     /// decoded data and the stock already promised to the remaining windows.
     pub(in crate::runtime::exchange) fn release_decode_stock(&self) {
         let windows = self.retained_per_window * self.remaining as u64;
-        self.ready
-            .trim_continuation_stock(windows + self.sizing_bytes);
+        if self.prefix.is_none() {
+            self.ready
+                .trim_continuation_stock(windows + self.sizing_bytes);
+        }
     }
 
     pub(crate) fn run<T>(
@@ -443,5 +681,74 @@ impl ExchangeSplitFunding {
         })
         .map(|(value, _)| value)
         .map_err(ExchangeFailure::into_execution)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use novarocks_memory::{AuthorityConfig, ExternalRef, MemoryAuthority};
+    use novarocks_types::identity::{AttemptId, QueryExecutionId, QueryId};
+    use std::num::NonZeroU64;
+
+    #[test]
+    fn stream_funds_retire_wire_before_the_next_unit_construction() {
+        let limit = 376 * 1024;
+        let authority = Arc::new(
+            MemoryAuthority::new(AuthorityConfig::new(32 << 20, 16 << 20, 16 << 20)).unwrap(),
+        );
+        let work = authority
+            .create_governed_work(ExternalRef::NONE, NonZeroU64::new(limit).unwrap())
+            .unwrap();
+        let execution =
+            QueryExecutionId::new(QueryId::new(47, 8), AttemptId::new(1).unwrap()).unwrap();
+        let binding = QueryMemoryBinding::try_new(execution, authority, work.clone()).unwrap();
+        let stream = Arc::new(ExchangeStreamFunding::default());
+        let wire_bytes = 80 * 1024;
+        let decode_peak = 128 * 1024;
+        let (first_wire, first_decode) = stream
+            .request_unit(
+                &binding,
+                1,
+                wire_bytes,
+                decode_peak,
+                ExchangeSplitBudget::default(),
+            )
+            .unwrap();
+        let (second_wire, second_decode) = stream
+            .request_unit(
+                &binding,
+                2,
+                wire_bytes,
+                decode_peak,
+                ExchangeSplitBudget::default(),
+            )
+            .unwrap();
+        let bytes = vec![0; wire_bytes as usize];
+        let second = RetainedExchangeUnit::copy_from(&bytes, Some(second_wire)).unwrap();
+        let first = RetainedExchangeUnit::copy_from(&bytes, Some(first_wire)).unwrap();
+        let independent_funding =
+            2 * (wire_bytes + ATTRIBUTION_TOKEN_BYTES as u64 + decode_peak as u64);
+        assert!(independent_funding > limit);
+        assert!(work.work_committed_bytes().unwrap() < limit);
+
+        for (wire, decode) in [(first, first_decode), (second, second_decode)] {
+            assert!(wire.accepts_decode_funding(Some(&decode)));
+            let (_, split) = decode
+                .run(|_, ready| {
+                    assert_eq!(
+                        ready.domain().snapshot().authorized,
+                        wire_bytes + ATTRIBUTION_TOKEN_BYTES as u64 + decode_peak as u64
+                    );
+                    Ok(())
+                })
+                .unwrap();
+            assert!(split.is_none());
+            wire.release_wire().unwrap();
+        }
+        let settled = stream.state.lock().unwrap();
+        assert!(settled.units.is_empty());
+        assert_eq!(settled.paid, 0);
+        assert!(settled.ready.is_none());
     }
 }

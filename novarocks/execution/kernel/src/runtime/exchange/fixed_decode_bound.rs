@@ -151,6 +151,10 @@ impl ReadAheadBound {
         })
     }
 
+    pub(super) fn proves_ordered_prefix(self) -> bool {
+        matches!(self.shape, ReadAheadShape::Int64Utf8View { .. })
+    }
+
     pub(super) fn decode_peaks(self, schema: &Schema, wire_bytes: u64) -> Option<DecodePeaks> {
         // Online IPC permits overlapping descriptors, so the repair author
         // may allocate each described extent independently. Its maximum

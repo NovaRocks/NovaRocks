@@ -51,7 +51,7 @@ use ipc_body_retirement::IpcBodyRetirement;
 
 pub(crate) use funding::{
     ExchangeConstructionFunding, ExchangeFundingUnavailable, ExchangeSplitBudget,
-    ExchangeSplitFunding, ExchangeWireFunding, RetainedExchangeUnit,
+    ExchangeSplitFunding, ExchangeStreamFunding, ExchangeWireFunding, RetainedExchangeUnit,
 };
 
 pub(crate) struct ExchangeRecipe {
@@ -71,6 +71,11 @@ impl ExchangeRecipe {
                 .decode_peaks(self.value.schema(), wire_bytes)?
                 .maximum,
         )
+    }
+
+    pub(crate) fn proves_ordered_prefix(&self) -> bool {
+        self.read_ahead
+            .is_some_and(read_ahead_bound::ReadAheadBound::proves_ordered_prefix)
     }
 
     pub(crate) fn read_ahead(
