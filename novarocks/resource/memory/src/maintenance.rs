@@ -408,6 +408,16 @@ impl FundingDomain {
     /// Floor-funded rights return to their protected pool. An active lane's
     /// stock is never touched by this caller-owned control operation.
     pub fn trim_idle_to(&self, retained_free: u64) -> u64 {
+        self.trim_inactive_to(retained_free, false)
+    }
+
+    /// The owner of a funded continuation can release excess stock after the
+    /// previous phase ends. Active scopes and ordinary idle lanes are ignored.
+    pub fn trim_funded_continuation_to(&self, retained_free: u64) -> u64 {
+        self.trim_inactive_to(retained_free, true)
+    }
+
+    fn trim_inactive_to(&self, retained_free: u64, funded_continuation: bool) -> u64 {
         loop {
             let account = self.affiliation();
             let path = Path::new(&account);
@@ -416,7 +426,7 @@ impl FundingDomain {
             if self.affiliation().id() != account.id() {
                 continue;
             }
-            if s.active || s.awaiting_funded_scope {
+            if s.active || s.awaiting_funded_scope != funded_continuation {
                 return 0;
             }
             // Floor-backed lanes return idle to the protected account pool;

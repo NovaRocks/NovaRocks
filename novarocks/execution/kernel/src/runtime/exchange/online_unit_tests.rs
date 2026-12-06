@@ -350,6 +350,12 @@ fn int64_string_read_ahead_funds_both_representations_and_reuses_sizing_stock() 
         assert_eq!(decoded.split.is_some(), dictionary);
         let mut input = Some(decoded.chunk);
         let mut continuation = decoded.split;
+        let committed_with_wire = work.committed_bytes();
+        drop(retained);
+        if let Some(funding) = &continuation {
+            funding.release_decode_stock();
+            assert!(work.committed_bytes() < committed_with_wire);
+        }
         let mut acknowledged = 0;
         let mut builder = OutputBatchBuilder::new(policy);
         let mut windows = Vec::new();

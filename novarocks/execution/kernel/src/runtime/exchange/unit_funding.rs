@@ -219,7 +219,6 @@ pub(crate) struct RetainedExchangeUnit {
     _settlement: Option<KernelBackingSettlement>,
     decode_origin: Option<Weak<ReadyKernelMemory>>,
     charged: bool,
-    wire_shares_decode: bool,
 }
 impl RetainedExchangeUnit {
     pub(crate) fn copy_from(
@@ -240,7 +239,6 @@ impl RetainedExchangeUnit {
                 _settlement: None,
                 decode_origin: None,
                 charged: false,
-                wire_shares_decode: false,
             });
         };
         if bytes.len() != funding.wire_bytes {
@@ -262,7 +260,6 @@ impl RetainedExchangeUnit {
                 .has_continuation
                 .then(|| Arc::downgrade(&funding.ready)),
             charged: charged != 0,
-            wire_shares_decode: funding.has_continuation,
         })
     }
 
@@ -272,10 +269,6 @@ impl RetainedExchangeUnit {
 
     pub(in crate::runtime::exchange) fn has_charged_backing(&self) -> bool {
         self.charged
-    }
-
-    pub(in crate::runtime::exchange) fn releases_independently_of_split(&self) -> bool {
-        !self.wire_shares_decode
     }
 
     pub(in crate::runtime::exchange) fn bind_required_construction(
@@ -405,6 +398,14 @@ impl ExchangeSplitFunding {
             self.sizing_bytes = 0;
         }
         (self.retained_per_window != 0 || self.sizing_bytes != 0).then_some(self)
+    }
+
+    /// The wire allocation and decode phase are finished. Keep the live
+    /// decoded data and the stock already promised to the remaining windows.
+    pub(in crate::runtime::exchange) fn release_decode_stock(&self) {
+        let windows = self.retained_per_window * self.remaining as u64;
+        self.ready
+            .trim_continuation_stock(windows + self.sizing_bytes);
     }
 
     pub(crate) fn run<T>(

@@ -1298,15 +1298,15 @@ impl ExchangeReceiverPin {
             Ok(unit)
         });
         let decode_ns = started.elapsed().as_nanos();
-        // A split continuation can still retain the original lane's stock
-        // after the wire allocation exits. It supplies no independent refund.
-        let retiring = owner.slots.begin_backing_retirement(
-            payload.has_charged_backing()
-                && checked.as_ref().is_ok_and(|unit| {
-                    unit.split.is_none() || payload.releases_independently_of_split()
-                }),
-        );
+        let retiring = owner
+            .slots
+            .begin_backing_retirement(payload.has_charged_backing() && checked.is_ok());
         drop(payload);
+        if let Ok(unit) = &checked
+            && let Some(split) = &unit.split
+        {
+            split.release_decode_stock();
+        }
         drop(retiring);
         drop(actual_decode);
         #[cfg(novarocks_dev_controls)]

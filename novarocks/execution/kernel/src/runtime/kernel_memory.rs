@@ -184,6 +184,11 @@ impl ReadyKernelMemory {
         KernelBackingSettlement(self.domain.clone())
     }
 
+    pub(crate) fn trim_continuation_stock(&self, retained_free: u64) {
+        novarocks_memory::attribution::binding::flush_current();
+        self.domain.trim_funded_continuation_to(retained_free);
+    }
+
     pub(crate) fn backing_storage(&self) -> novarocks_type_contract::ValueTypeStorageLifetime {
         novarocks_type_contract::ValueTypeStorageLifetime::held(Arc::new(self.backing_settlement()))
     }

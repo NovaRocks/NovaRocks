@@ -219,14 +219,17 @@ fn phased_funding_cannot_lose_its_already_paid_continuation_to_a_drain() {
         let account = authority
             .create_account(AccountKind::Work, ExternalRef::NONE)
             .unwrap();
-        let domain = account.create_domain(2).unwrap();
+        let domain = account.create_domain(3).unwrap();
         let mut wire_scope = domain.activate(1, 0).unwrap();
         let wire = wire_scope.record_allocation(1);
         let collector = authority.clone();
         let maintenance = thread::spawn(move || collector.maintain(1));
         assert!(wire_scope.finish_retaining_unused().next_step.is_ok());
         maintenance.join().unwrap();
+        assert_eq!(domain.trim_funded_continuation_to(1), 1);
         assert_eq!(domain.snapshot().authorized, 2);
+        assert_eq!(domain.snapshot().live, 1);
+        assert_eq!(domain.trim_idle_to(0), 0);
 
         let second_phase = domain.clone();
         thread::spawn(move || {
