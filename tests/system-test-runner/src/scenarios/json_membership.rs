@@ -413,7 +413,7 @@ fn assert_retained_query_work(
                     && work_account.is_none_or(|original| original == account)
                     && scalar(line, "query_limit")? == CAPACITY_BYTES
                     && scalar(line, "input_slots")? == u64::from(CAPACITY_SETTINGS.pipeline_dop),
-                "retained build does not identify the query's original Work account"
+                "retained build does not identify the query's original Work account: {line}"
             );
             ensure!(
                 scalar(line, "retained_rows")? > 0,

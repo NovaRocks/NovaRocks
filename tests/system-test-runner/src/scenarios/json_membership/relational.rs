@@ -563,6 +563,7 @@ fn observed_query(
 struct BackendLog {
     process: String,
     log: String,
+    work_log: String,
 }
 
 fn work_log_dir(root: &Path, index: usize) -> PathBuf {
@@ -582,7 +583,8 @@ fn backend_logs(context: &mut ScenarioContext) -> Result<Vec<BackendLog>> {
                 .with_context(|| format!("read original BE Work at {}", work_path.display()))?;
             Ok(BackendLog {
                 process: cluster.backend_process_id(index)?.to_string(),
-                log: format!("{}\n{work}", cluster.be_log_contents(index)?),
+                log: cluster.be_log_contents(index)?,
+                work_log: work,
             })
         })
         .collect()
@@ -734,7 +736,12 @@ impl Observed {
             mark_keys: vec![],
         };
 
-        for BackendLog { process, log } in logs {
+        for BackendLog {
+            process,
+            log,
+            work_log,
+        } in logs
+        {
             for line in log
                 .lines()
                 .filter(|line| value(line, "execution_id") == Some(&execution))
@@ -786,7 +793,7 @@ impl Observed {
                     });
                 }
             }
-            for line in log.lines().filter(|line| {
+            for line in work_log.lines().filter(|line| {
                 line.contains(QUERY_WORK_RETIREMENT)
                     && value(line, "query") == Some(&query_id)
                     && value(line, "attempt") == Some(&attempt_id)
@@ -805,7 +812,7 @@ impl Observed {
             }
         }
 
-        for BackendLog { process, log } in logs {
+        for BackendLog { process, log, .. } in logs {
             for line in log.lines().filter(|line| {
                 line.contains(WRITER_DIAGNOSTIC)
                     && value(line, "event") == Some("join_build_keys_retained")
@@ -1068,9 +1075,16 @@ mod tests {
                 reason: novarocks_cluster_harness::RuntimeFilterTerminalRollupUnavailable::TerminalOutcomesIncomplete,
             },
         };
+        let query = QueryId::new(-1, 9);
+        let retirement = format!(
+            "{QUERY_WORK_RETIREMENT} query={query} attempt=2 backend=a account=7 committed_bytes=0 peak_committed_bytes=8 limit_bytes=16"
+        );
         let source = BackendLog {
             process: "a".into(),
-            log: format!("{TASK_CREATE_APPLIED} execution_id=-1:9:2 stage=6 task=3 backend=a"),
+            log: format!(
+                "{TASK_CREATE_APPLIED} execution_id=-1:9:2 stage=6 task=3 backend=a\n{retirement}"
+            ),
+            work_log: retirement,
         };
         let destination = BackendLog {
             process: "b".into(),
@@ -1079,11 +1093,14 @@ mod tests {
             {EXCHANGE_SNAPSHOT} event=source_data_handoff execution_id=-1:9:1 edge=11 source_fragment=2 source=a source_stage=6 source_task=3 destination=b destination_stage=9 destination_task=4 node_id=2 driver_id=1 task_key=b-4 sender_ordinal=0 rows=999\n\
             {EXCHANGE_SNAPSHOT} event=source_data_handoff execution_id=-1:9:2 edge=11 source_fragment=2 source=a source_stage=6 source_task=3 destination=b destination_stage=9 destination_task=4 node_id=2 driver_id=1 task_key=b-4 sender_ordinal=0 rows=2"
             ),
+            work_log: String::new(),
         };
         let actual = Observed::from_logs(&[source, destination], &terminal).unwrap();
         assert_eq!(actual.handoffs.len(), 1);
         assert_eq!(actual.handoffs[0].rows, 2);
         assert_eq!(actual.actual_count(9), 1);
+        assert_eq!(actual.work.len(), 1);
+        assert_eq!(actual.require_work("a").unwrap().account, 7);
         let mut expected = ExplainedReceiver {
             destination_fragment: 1,
             node: 2,
@@ -1100,6 +1117,7 @@ mod tests {
                 "{TASK_CREATE_APPLIED} execution_id=-1:9:2 stage=9 task=4 backend=b\n\
             {EXCHANGE_SNAPSHOT} event=source_data_handoff execution_id=-1:9:2 edge=11 source_fragment=2 source=a source_stage=6 source_task=3 destination=b destination_stage=9 destination_task=4 node_id=2 driver_id=1 task_key=b-4 sender_ordinal=0 rows=2"
             ),
+            work_log: String::new(),
         };
         assert!(Observed::from_logs(&[destination], &terminal).is_err());
     }
