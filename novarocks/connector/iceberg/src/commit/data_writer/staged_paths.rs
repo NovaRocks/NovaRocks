@@ -279,6 +279,7 @@ impl StagedPathJournal {
             .map(|entry| entry.path.clone())
     }
 
+    #[cfg(test)]
     pub(crate) fn has_unproven(&self) -> bool {
         self.paths
             .lock()
