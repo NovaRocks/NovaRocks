@@ -624,23 +624,30 @@ mod tests {
             binding,
             runtime.handle().clone(),
         ));
-        let request = factory_request(
-            &factory,
-            "ice",
-            vec![("iceberg.catalog.type".to_string(), "unknown".to_string())],
-        );
-
-        let error = factory
-            .prepare_unpublished(&request)
-            .expect_err("invalid catalog properties must not create a runtime");
-        assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
-        assert!(error.to_string().contains("hadoop|rest|hive"));
+        for kind in [Some("unknown"), Some("hadoop"), None] {
+            let mut properties = vec![(
+                "iceberg.catalog.warehouse".into(),
+                "file:///tmp/warehouse".into(),
+            )];
+            if let Some(kind) = kind {
+                properties.push(("iceberg.catalog.type".into(), kind.into()));
+            }
+            let request = factory_request(&factory, "ice", properties);
+            let error = factory
+                .prepare_unpublished(&request)
+                .expect_err("invalid catalog properties must not create a runtime");
+            assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest, "{kind:?}");
+            assert!(
+                error.to_string().contains("iceberg.catalog.type"),
+                "{kind:?}: {error}"
+            );
+        }
     }
 
     #[test]
     fn unpublished_generation_uses_only_typed_catalog_properties() {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
-        let warehouse = tempfile::tempdir().expect("warehouse");
+        let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
         let binding = crate::access_binding::IcebergReadBinding::new(
             None,
             FsAccessResolver::new(),
@@ -652,22 +659,13 @@ mod tests {
             binding,
             runtime.handle().clone(),
         ));
-        let request_properties = vec![
-            ("type".to_string(), "iceberg".to_string()),
-            (
-                "iceberg.catalog.warehouse".to_string(),
-                warehouse.path().display().to_string(),
-            ),
-            ("aws.s3.access_key".to_string(), "not-durable".to_string()),
-            ("aws.s3.secret_key".to_string(), "not-durable".to_string()),
-        ];
-        let typed_properties = vec![
-            ("type".to_string(), "iceberg".to_string()),
-            (
-                "iceberg.catalog.warehouse".to_string(),
-                warehouse.path().display().to_string(),
-            ),
-        ];
+        let mut typed_properties = warehouse.catalog_properties().to_vec();
+        typed_properties.push(("type".into(), "iceberg".into()));
+        let mut request_properties = typed_properties.clone();
+        request_properties.extend([
+            ("aws.s3.access_key".into(), "not-durable".into()),
+            ("aws.s3.secret_key".into(), "not-durable".into()),
+        ]);
         let instance_id = ConnectorInstanceId::parse("ice").expect("instance ID");
         let request = factory_request_with_catalog_properties(
             &factory,
@@ -696,6 +694,7 @@ mod tests {
 
     #[test]
     fn rejects_request_credentials_when_the_role_has_no_matching_binding() {
+        let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         let binding = crate::access_binding::IcebergReadBinding::new(
             None,
@@ -709,6 +708,8 @@ mod tests {
             runtime.handle().clone(),
         ));
         let request_properties = vec![
+            ("iceberg.catalog.type".into(), "rest".into()),
+            ("uri".into(), warehouse.uri()),
             (
                 "iceberg.catalog.warehouse".to_string(),
                 "s3://warehouse/iceberg".to_string(),
@@ -746,6 +747,7 @@ mod tests {
 
     #[test]
     fn restore_reuses_server_credentials_from_typed_binding() {
+        let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         let config = object_store_config();
         let binding = crate::access_binding::IcebergReadBinding::new(
@@ -760,6 +762,8 @@ mod tests {
             runtime.handle().clone(),
         ));
         let typed_properties = vec![
+            ("iceberg.catalog.type".into(), "rest".into()),
+            ("uri".into(), warehouse.uri()),
             (
                 "iceberg.catalog.warehouse".to_string(),
                 "s3://warehouse/iceberg".to_string(),
@@ -815,7 +819,7 @@ mod tests {
     #[test]
     fn created_binding_installs_exact_generation_control_capabilities() {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
-        let warehouse = tempfile::tempdir().expect("warehouse");
+        let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
         let binding = crate::access_binding::IcebergReadBinding::new(
             None,
             FsAccessResolver::new(),
@@ -827,14 +831,7 @@ mod tests {
             binding,
             runtime.handle().clone(),
         ));
-        let request = factory_request(
-            &factory,
-            "ice",
-            vec![(
-                "iceberg.catalog.warehouse".to_string(),
-                warehouse.path().display().to_string(),
-            )],
-        );
+        let request = factory_request(&factory, "ice", warehouse.catalog_properties().to_vec());
 
         let creation = factory.create_control(request).expect("control creation");
         let maintenance = creation
@@ -886,9 +883,7 @@ mod tests {
             cleanup.binding_key().incarnation,
             creation.binding().incarnation()
         );
-        // The slot says the Iceberg connector implements staged creation, not
-        // that this catalog can serve any particular request. A Hadoop
-        // generation installs it and refuses CTAS at admission instead.
+        // The slot is part of this generation's exact control group.
         assert!(
             creation.binding().staged_create().is_some(),
             "every Iceberg generation installs the staged-create adapter"
@@ -905,7 +900,7 @@ mod tests {
     #[test]
     fn read_registration_is_fallible_and_is_owned_by_the_completed_catalog_handle() {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
-        let warehouse = tempfile::tempdir().expect("warehouse");
+        let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
         let binding = crate::access_binding::IcebergReadBinding::new(
             None,
             FsAccessResolver::new(),
@@ -935,14 +930,7 @@ mod tests {
                 Ok(lease)
             },
         ));
-        let request = factory_request(
-            &factory,
-            "ice",
-            vec![(
-                "iceberg.catalog.warehouse".to_string(),
-                warehouse.path().display().to_string(),
-            )],
-        );
+        let request = factory_request(&factory, "ice", warehouse.catalog_properties().to_vec());
 
         let creation = factory.create_control(request).expect("control creation");
         assert!(observed_key.lock().expect("key lock").is_none());
@@ -984,7 +972,7 @@ mod tests {
     #[test]
     fn read_registration_error_prevents_catalog_handle_stamping() {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
-        let warehouse = tempfile::tempdir().expect("warehouse");
+        let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
         let binding = crate::access_binding::IcebergReadBinding::new(
             None,
             FsAccessResolver::new(),
@@ -1002,14 +990,7 @@ mod tests {
                 "read-control registration rejected",
             ))
         }));
-        let request = factory_request(
-            &factory,
-            "ice",
-            vec![(
-                "iceberg.catalog.warehouse".to_string(),
-                warehouse.path().display().to_string(),
-            )],
-        );
+        let request = factory_request(&factory, "ice", warehouse.catalog_properties().to_vec());
 
         let creation = factory.create_control(request).expect("control creation");
         let (binding, _) = creation.into_parts();
@@ -1260,7 +1241,7 @@ mod tests {
         use novarocks_spi::connector::{ConnectorRequestContext, ConnectorStopOwner};
         use std::time::{Duration, Instant};
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
-        let warehouse = tempfile::tempdir().expect("warehouse");
+        let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
         let access = crate::access_binding::IcebergReadBinding::new(
             None,
             FsAccessResolver::new(),
@@ -1275,10 +1256,7 @@ mod tests {
             runtime.handle().clone(),
         ))
         .with_table_coordination(Arc::clone(&coordination));
-        let properties = vec![(
-            "iceberg.catalog.warehouse".to_string(),
-            warehouse.path().display().to_string(),
-        )];
+        let properties = warehouse.catalog_properties().to_vec();
         let (first_creation, first) = factory
             .create_control_with_runtime(factory_request(&factory, "ice", properties.clone()))
             .unwrap();

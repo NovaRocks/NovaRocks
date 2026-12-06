@@ -273,13 +273,6 @@
     "reason": "The existing runtime configuration owns this serialized field."
   },
   {
-    "path": "novarocks/connector/iceberg/src/catalog_config.rs",
-    "token": "native",
-    "context": "return Err(\"Hadoop test catalogs do not support HDFS: complete native conditional installation is unavailable\".into());",
-    "category": "generic",
-    "reason": "upstream, provider, platform, or native physical representation"
-  },
-  {
     "path": "novarocks/connector/iceberg/src/catalog_control/staged_create/existing_layout.rs",
     "token": "native",
     "context": "\"native partitioning display uses the declared array\"",
@@ -308,20 +301,6 @@
     "reason": "upstream, provider, platform, or native physical representation"
   },
   {
-    "path": "novarocks/connector/iceberg/src/hadoop_catalog/create_publication.rs",
-    "token": "native",
-    "context": "\"Hadoop catalog storage lacks native conditional install\",",
-    "category": "generic",
-    "reason": "upstream, provider, platform, or native physical representation"
-  },
-  {
-    "path": "novarocks/connector/iceberg/src/hadoop_catalog/publication.rs",
-    "token": "native",
-    "context": "\"Hadoop storage lacks native conditional install\",",
-    "category": "generic",
-    "reason": "upstream, provider, platform, or native physical representation"
-  },
-  {
     "path": "novarocks/connector/iceberg/src/table_properties/partitioning_binding.rs",
     "token": "native",
     "context": "/// resolution stays with Schema; stored names/IDs stay with the native author.",
@@ -334,13 +313,6 @@
     "context": "// Native name, so its exact declaration survives a JSON round trip.",
     "category": "generic",
     "reason": "underlying Iceberg provider name or declaration owner"
-  },
-  {
-    "path": "novarocks/connector/iceberg/tests/hadoop_catalog_fencing.rs",
-    "token": "native",
-    "context": "\"storage must advertise native create-if-absent for {metadata_location}\"",
-    "category": "generic",
-    "reason": "upstream, provider, platform, or native physical representation"
   },
   {
     "path": "novarocks/constant-contract/src/scalar_factory_tests.rs",
@@ -887,13 +859,6 @@
     "context": "/// MySQL has one natively, so the fixture hands back the provider's own store",
     "category": "generic",
     "reason": "underlying StateStore provider types, errors and commit contracts"
-  },
-  {
-    "path": "novarocks/storage/fs/src/access.rs",
-    "token": "native",
-    "context": "\"filesystem does not support native conditional create\",",
-    "category": "generic",
-    "reason": "upstream, provider, platform, or native physical representation"
   },
   {
     "path": "novarocks/storage/fs/src/access.rs",

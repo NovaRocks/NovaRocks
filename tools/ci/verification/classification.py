@@ -71,14 +71,8 @@ def classify(path, dispositions=None, admission_membership=False):
         units = tuple(UnitKey('sql-case', suite['suite'] + '/' + case['case']) for case in suite['cases'])
         if not units:
             continue
-        declaration = suite.get('declaration', {})
         # Local CI is a rehearsal. It does not mint formal-attempt authority.
-        scopes.append(Scope('sql-suite:' + suite['suite'], units,
-            initial_state=declaration.get('initial_state')))
-    # The raw reader respects case-scoped declarations. Normalize grouping only
-    # for this invocation summary; no cross-lifecycle or cross-attempt reuse.
-    for observation in observations:
-        observation.scope = 'sql-suite:' + observation.unit.id.split('/', 1)[0]
+        scopes.append(Scope('sql-suite:' + suite['suite'], units))
     attempt = Attempt(path.stem, run_id, observations, current=True, errors=errors)
     composition = compose({'run_id': run_id}, 'dev', [attempt], scopes, disposition)
     # A local admission rehearsal uses the same membership exclusions while

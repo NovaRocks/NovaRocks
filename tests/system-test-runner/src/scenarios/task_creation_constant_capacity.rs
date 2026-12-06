@@ -18,6 +18,7 @@
 //! SQL witnesses for constant capacity on the managed cluster.
 
 use crate::scenario::ScenarioFeatures;
+use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use std::{collections::BTreeSet, fs, path::Path, time::Instant};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -137,7 +138,11 @@ impl Scenario for Witness {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        declarations::for_module("task_creation", self.name(), self.is_explicit_stage())
+        declarations::for_container("task_creation", self.name(), self.is_explicit_stage())
+    }
+
+    fn required_launch_profile(&self) -> Option<LaunchProfile> {
+        Some(LaunchProfile::FaultScenario)
     }
 
     fn validate_runner_inputs(&self, profile: LaunchProfile) -> Result<()> {
@@ -156,16 +161,17 @@ impl Scenario for Witness {
         let mut launch = ScenarioLaunchConfig::default();
         match self.group {
             Group::LargeStatic => {
-                launch.config_overlay.fe = Some(format!(
-                    "[standalone_server]\ntrino_query_max_length = {LARGE_QUERY_LENGTH}\n"
-                ));
+                launch.config_overlay.set(
+                    RoleTarget::Fe,
+                    RoleFile::Config,
+                    "query.max-length",
+                    LARGE_QUERY_LENGTH.to_string(),
+                );
             }
             Group::Oversize => {
-                let overlay = format!(
-                    "[runtime.native_ingress]\nordinary_request_max_bytes = {OVERSIZE_REQUEST_LIMIT}\n"
-                );
-                launch.config_overlay.fe = Some(overlay.clone());
-                launch.config_overlay.be = Some(overlay);
+                for target in [RoleTarget::Fe, RoleTarget::AllBe] {
+                    launch.config_overlay.set(target, RoleFile::Sidecar, "novarocks.runtime.internal-communication-ingress.ordinary-request-max-bytes", OVERSIZE_REQUEST_LIMIT.to_string());
+                }
             }
             Group::DefaultStatic | Group::DefaultFold => {}
         }
@@ -703,44 +709,44 @@ fn record_config(context: &ScenarioContext, group: Group, baseline_build: bool) 
         .iter()
         .find(|entry| entry["role"] == "fe")
         .context("effective frontend config is missing")?;
-    let effective = &fe["effective_config"]["value"];
-    let query = &effective["standalone_server"]["value"]["trino_query_max_length"];
-    let result = &effective["runtime"]["value"]["frontend_workload"]["value"]["client_result_all_objects_bytes"];
-    let configured = |entry: &Value, field| -> Result<Option<usize>> {
-        if entry.is_null() {
-            Ok(None)
-        } else {
-            Ok(Some(usize::try_from(
-                entry["value"]
-                    .as_u64()
-                    .with_context(|| format!("invalid {field}"))?,
-            )?))
-        }
+
+    let read = |role: &Value, key: &str| -> Result<(u64, Option<u64>)> {
+        let row = crate::scenario::effective_property(role, key)?;
+        let value = crate::scenario::effective_unsigned(role, key)?;
+        let explicit = match row["origin"].as_str() {
+            Some("explicit") => Some(value),
+            Some("default") => None,
+            _ => anyhow::bail!("invalid effective {key} origin"),
+        };
+        Ok((value, explicit))
     };
-    let query = configured(query, "trino_query_max_length")?;
-    let result = configured(result, "client_result_all_objects_bytes")?;
-    let query_limit = query.unwrap_or(DEFAULT_QUERY_LENGTH);
-    let result_limit = result.unwrap_or(DEFAULT_RESULT_BYTES);
+    let (query_limit, query) = read(fe, "query.max-length")?;
+    let (result_limit, result) = read(
+        fe,
+        "novarocks.runtime.frontend-workload.client-result-all-objects-bytes",
+    )?;
+    let query_limit = usize::try_from(query_limit)?;
+    let result_limit = usize::try_from(result_limit)?;
     ensure!(
         query_limit == group.query_limit() && result_limit == DEFAULT_RESULT_BYTES,
         "unexpected effective query limit {query_limit} or Client window {result_limit}"
     );
-    let request_limits =
-        roles
-            .iter()
-            .map(|role| {
-                let entry = &role["effective_config"]["value"]["runtime"]["value"]["native_ingress"]
-                    ["value"]["ordinary_request_max_bytes"];
-                let configured = configured(entry, "ordinary_request_max_bytes")?;
-                let limit = configured.unwrap_or(DEFAULT_REQUEST_LIMIT);
-                ensure!(
-                    limit == group.request_limit(),
-                    "unexpected Request limit {limit} for {}",
-                    role["role"]
-                );
-                Ok(json!({"role": role["role"], "configured": configured, "effective": limit}))
-            })
-            .collect::<Result<Vec<_>>>()?;
+    let request_limits = roles
+        .iter()
+        .map(|role| {
+            let (limit, configured) = read(
+                role,
+                "novarocks.runtime.internal-communication-ingress.ordinary-request-max-bytes",
+            )?;
+            let limit = usize::try_from(limit)?;
+            ensure!(
+                limit == group.request_limit(),
+                "unexpected Request limit {limit} for {}",
+                role["role"]
+            );
+            Ok(json!({"role": role["role"], "configured": configured, "effective": limit}))
+        })
+        .collect::<Result<Vec<_>>>()?;
     ensure!(
         request_limits.len() == REQUIRED_BACKENDS + 1,
         "missing exact role configuration"
@@ -941,26 +947,35 @@ mod tests {
         assert!(grid.len() > 6 * GRID_CELL_BYTES && grid.len() < LARGE_QUERY_LENGTH);
         for scenario in scenarios() {
             let launch = scenario.launch_config(Path::new("unused")).unwrap();
+
+            let changes = &launch.config_overlay.role_overrides;
             if scenario.name() == LARGE_STATIC {
-                let config: toml::Value = launch.config_overlay.fe.unwrap().parse().unwrap();
+                let [change] = changes.as_slice() else {
+                    panic!("expected one query length override")
+                };
+                assert_eq!(change.target, RoleTarget::Fe);
+                assert_eq!(change.file, RoleFile::Config);
+                assert_eq!(change.key, "query.max-length");
                 assert_eq!(
-                    config["standalone_server"]["trino_query_max_length"].as_integer(),
-                    Some(LARGE_QUERY_LENGTH as i64)
+                    change.value.as_deref(),
+                    Some(LARGE_QUERY_LENGTH.to_string().as_str())
                 );
-                assert!(config.get("runtime").is_none());
-                assert!(launch.config_overlay.be.is_none());
             } else if scenario.name() == OVERSIZE {
-                let fe = launch.config_overlay.fe.unwrap();
-                assert_eq!(launch.config_overlay.be.as_deref(), Some(fe.as_str()));
-                let config: toml::Value = fe.parse().unwrap();
-                assert_eq!(
-                    config["runtime"]["native_ingress"]["ordinary_request_max_bytes"].as_integer(),
-                    Some(OVERSIZE_REQUEST_LIMIT as i64)
-                );
-                assert!(config["runtime"].get("frontend_workload").is_none());
+                assert_eq!(changes.len(), 2);
+                for target in [RoleTarget::Fe, RoleTarget::AllBe] {
+                    let values = crate::scenario::override_values(
+                        &launch.config_overlay,
+                        target,
+                        RoleFile::Sidecar,
+                    );
+                    assert_eq!(values.len(), 1);
+                    assert_eq!(
+                        values["novarocks.runtime.internal-communication-ingress.ordinary-request-max-bytes"],
+                        Some(OVERSIZE_REQUEST_LIMIT.to_string().as_str())
+                    );
+                }
             } else {
-                assert!(launch.config_overlay.fe.is_none());
-                assert!(launch.config_overlay.be.is_none());
+                assert!(changes.is_empty());
             }
         }
     }

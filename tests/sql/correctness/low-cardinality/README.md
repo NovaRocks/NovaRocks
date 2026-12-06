@@ -40,7 +40,7 @@ never renders the physical plan tree.
 ## Storage (Iceberg v3)
 
 All cases here run on **Iceberg v3** through the preconfigured
-`ice_hadoop` catalog. Low-cardinality execution uses
+`ice_rest` catalog. Low-cardinality execution uses
 file- or batch-local dictionary carriers and does not require statistics
 collection.
 

@@ -38,7 +38,7 @@ impl DeploymentId {
         }
 
         let mut sha256 = Sha256::new();
-        sha256.update(b"novarocks/native-environment/v1\0");
+        sha256.update(b"novarocks/rpc-environment/v1\0");
         sha256.update(environment.as_bytes());
         let digest = sha256.finalize();
 
@@ -136,15 +136,15 @@ mod tests {
         let vectors = [
             (
                 "blue_".to_owned(),
-                "env1.lusqjjglyhmkkk4hk3hx4twfgb3prcrv5frvhvw4lxrl6mtblyla",
+                "env1.2bujhlsjzcxpjt6ugipg4pra4shzro33qlg4eirfezzpwbhm7xpq",
             ),
             (
                 format!("{long}_"),
-                "env1.pq3ykz5eyeev7npa365tauys2gkz3hyo3gfvluh6fnsiwqhmlj6q",
+                "env1.yjzfssowmee2pzxycgyppsguglsykklnjf5mh4vpr2gfy7jyf75q",
             ),
             (
                 format!("{long}1"),
-                "env1.7wqoyui5y7lbd6copaxdavus3rebzcjoutp7qeuuun6ffndmy7xq",
+                "env1.2nqfjikvbzdyrecpa4avsuchlqgfwl4jkt6kpvur33jbr2kf5cba",
             ),
         ];
         for (input, expected) in vectors {

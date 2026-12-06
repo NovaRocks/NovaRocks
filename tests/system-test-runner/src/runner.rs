@@ -1,14 +1,15 @@
 use crate::cli::Cli;
 use crate::config::RunnerConfig;
+use crate::invocation::{SystemInvocation, artifact_directory, profile_name, scenario_id};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioContextParams, ScenarioEvidenceOutcome};
 use crate::scenario_settlement::ScenarioSettlement;
 use crate::scenarios;
 use anyhow::{Context, Result, bail};
-use novarocks_cluster_harness::fixture_run::RunBudget;
+use novarocks_cluster_harness::fixture_run::{FixtureBudgetExpired, RunBudget};
 use novarocks_cluster_harness::reference_inputs::{self, ReferenceInput, ResolvedReference};
-use novarocks_cluster_harness::{CrossProcessCluster, CrossProcessClusterOptions};
-use novarocks_test_functional_catalog::{Member, Selection, catalog};
-use std::collections::BTreeSet;
+use novarocks_cluster_harness::{CrossProcessCluster, CrossProcessClusterOptions, LaunchProfile};
+use novarocks_test_functional_catalog::{InputKind, Member, Selection, catalog};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
@@ -27,11 +28,10 @@ fn run_dispatch_with_reference_resolver(
 ) -> Result<()> {
     let scenarios = scenarios::all();
     validate_features(&scenarios)?;
-    let selection = if cli.features.is_empty() {
-        None
-    } else {
-        Some(expand_features(&scenarios, &cli.features)?)
-    };
+    let selection = cli
+        .has_functional_selectors()
+        .then(|| expand_members(&scenarios, &cli.features, &cli.members))
+        .transpose()?;
     if cli.list_declarations {
         println!(
             "{}",
@@ -39,6 +39,7 @@ fn run_dispatch_with_reference_resolver(
                 &scenarios,
                 &cli.only,
                 selection.as_ref(),
+                cli.launch_profile,
             )?)?
         );
         return Ok(());
@@ -68,19 +69,127 @@ fn run_dispatch_with_reference_resolver(
         selected
     };
     let mut config = RunnerConfig::from_cli(&cli, build)?;
-    for scenario in &selected {
-        scenario
-            .validate_runner_inputs(config.launch_profile)
-            .with_context(|| format!("validate runner inputs for {}", scenario.name()))?;
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let batches = launch_batches(&selected, cli.launch_profile, selection.is_some());
+    let check_static = selection.is_some() || cli.check_run_inputs;
+    validate_run_inputs(&batches, &config, check_static)?;
+    if cli.check_run_inputs {
+        reference_inputs::check_static_inputs(&repository, &selected_reference_inputs(&selected))?;
     }
-    config.reference = resolve_selected_reference(
+    if cli.check_run_inputs {
+        return Ok(());
+    }
+    let mut invocation = selection
+        .as_ref()
+        .map(|_| {
+            SystemInvocation::begin(
+                &config.artifact_root,
+                cli.fixture_budget_secs,
+                &config.fixture_budget,
+                batches
+                    .iter()
+                    .map(|batch| (batch.profile, batch.scenarios.clone())),
+            )
+        })
+        .transpose()?;
+    config.reference = match resolve_selected_reference(
         &selected,
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
+        &repository,
         &config.fixture_budget,
         resolver,
-    )?;
-    for scenario in selected {
-        run_one(scenario, &config)?;
+    ) {
+        Ok(reference) => reference,
+        Err(error) => {
+            if let Some(invocation) = &mut invocation {
+                invocation.finish(Some("reference-resolution"))?;
+            }
+            return Err(error);
+        }
+    };
+    let mut batch_config = config.clone();
+    let mut index = 0;
+    for batch in batches {
+        batch_config.launch_profile = batch.profile;
+        for scenario in batch.scenarios {
+            if let Err(error) = batch_config.fixture_budget.check_work() {
+                if let Some(invocation) = &mut invocation {
+                    invocation.finish(Some("work-budget"))?;
+                }
+                return Err(error.context(format!(
+                    "System invocation work budget exhausted before {}",
+                    scenario.name()
+                )));
+            }
+            let dispatch = invocation.as_mut().map(|record| (record, index));
+            let result = run_one(scenario, &batch_config, dispatch);
+            if let Some(invocation) = &mut invocation
+                && result.is_err()
+            {
+                invocation.finish(Some("scenario"))?;
+            }
+            result?;
+            index += 1;
+        }
+    }
+    if let Some(invocation) = &mut invocation {
+        invocation.finish(None)?;
+    }
+    Ok(())
+}
+
+struct LaunchBatch<'a> {
+    profile: LaunchProfile,
+    scenarios: Vec<&'a dyn Scenario>,
+}
+
+fn launch_batches<'a>(
+    selected: &[&'a dyn Scenario],
+    ordinary: LaunchProfile,
+    functional_selection: bool,
+) -> Vec<LaunchBatch<'a>> {
+    let mut batches: Vec<LaunchBatch<'a>> = Vec::new();
+    for &scenario in selected {
+        let profile = effective_profile(scenario, ordinary, functional_selection);
+        if let Some(batch) = batches.iter_mut().find(|batch| batch.profile == profile) {
+            batch.scenarios.push(scenario);
+        } else {
+            batches.push(LaunchBatch {
+                profile,
+                scenarios: vec![scenario],
+            });
+        }
+    }
+    batches
+}
+
+fn effective_profile(
+    scenario: &dyn Scenario,
+    ordinary: LaunchProfile,
+    functional_selection: bool,
+) -> LaunchProfile {
+    if functional_selection {
+        scenario.required_launch_profile().unwrap_or(ordinary)
+    } else {
+        ordinary
+    }
+}
+
+fn validate_run_inputs(
+    batches: &[LaunchBatch<'_>],
+    config: &RunnerConfig,
+    check_static: bool,
+) -> Result<()> {
+    for batch in batches {
+        for scenario in &batch.scenarios {
+            scenario
+                .validate_runner_inputs(batch.profile)
+                .with_context(|| format!("validate runner inputs for {}", scenario.name()))?;
+            if check_static {
+                scenario
+                    .check_static_run_inputs(config.cluster_size, &config.fixture_budget)
+                    .with_context(|| format!("check static run inputs for {}", scenario.name()))?;
+            }
+        }
     }
     Ok(())
 }
@@ -104,13 +213,14 @@ pub(crate) fn validate_features(scenarios: &[Box<dyn Scenario>]) -> Result<()> {
     Ok(())
 }
 
-fn scenario_id(name: &str) -> String {
-    format!("system-scenario:{name}")
-}
-
-fn expand_features(scenarios: &[Box<dyn Scenario>], features: &[String]) -> Result<Selection> {
+fn expand_members(
+    scenarios: &[Box<dyn Scenario>],
+    features: &[String],
+    members: &[String],
+) -> Result<Selection> {
     Selection::expand(
         features,
+        members,
         scenarios.iter().map(|scenario| {
             let features = scenario.features();
             Member {
@@ -152,14 +262,18 @@ fn resolve_selected_reference(
     budget: &RunBudget,
     resolver: impl FnOnce(&Path, &BTreeSet<ReferenceInput>, &RunBudget) -> Result<ResolvedReference>,
 ) -> Result<ResolvedReference> {
-    let needed = selected
-        .iter()
-        .flat_map(|scenario| scenario.reference_inputs().iter().copied())
-        .collect::<BTreeSet<_>>();
+    let needed = selected_reference_inputs(selected);
     if needed.is_empty() {
         return Ok(ResolvedReference::default());
     }
     resolver(repository, &needed, budget)
+}
+
+fn selected_reference_inputs(selected: &[&dyn Scenario]) -> BTreeSet<ReferenceInput> {
+    selected
+        .iter()
+        .flat_map(|scenario| scenario.reference_inputs().iter().copied())
+        .collect()
 }
 
 fn list_scenarios(
@@ -177,6 +291,7 @@ fn scenario_declarations(
     scenarios: &[Box<dyn Scenario>],
     only: &[String],
     selection: Option<&Selection>,
+    ordinary_profile: LaunchProfile,
 ) -> Result<serde_json::Value> {
     for requested in only {
         anyhow::ensure!(
@@ -187,6 +302,7 @@ fn scenario_declarations(
         );
     }
     let member_ids = selection.map(feature_member_ids);
+    let mut owned_paths = BTreeMap::new();
     let entries = scenarios
         .iter()
         .filter(|scenario| {
@@ -200,20 +316,61 @@ fn scenario_declarations(
             let paused_reason = scenarios::disabled_reason(scenario.name());
             let mut declaration = scenario.declaration();
             declaration.reference_inputs = scenario.reference_inputs().to_vec();
-            serde_json::json!({
+            anyhow::ensure!(
+                !declaration.owned_inputs.is_empty(),
+                "System scenario {} has no definition input",
+                scenario.name()
+            );
+            for input in &declaration.owned_inputs {
+                if let Some((kind, name)) =
+                    owned_paths.insert(input.path.clone(), (input.kind, scenario.name()))
+                {
+                    anyhow::ensure!(
+                        kind == input.kind,
+                        "System definition input {} has conflicting kinds",
+                        input.path
+                    );
+                    anyhow::ensure!(
+                        kind != InputKind::Member || name == scenario.name(),
+                        "System member input {} is shared by {name} and {}",
+                        input.path,
+                        scenario.name()
+                    );
+                }
+            }
+            Ok(serde_json::json!({
+                "id": scenario_id(scenario.name()),
                 "name": scenario.name(),
                 "default": !scenario.is_explicit_stage() && paused_reason.is_none(),
                 "explicit": scenario.is_explicit_stage(),
                 "paused": paused_reason.is_some(),
                 "paused_reason": paused_reason,
                 "features": scenario.features(),
+                "owned_inputs": declaration.owned_inputs,
+                "launch_profile": profile_name(effective_profile(
+                    scenario.as_ref(), ordinary_profile, true,
+                )),
                 "declaration": declaration,
-            })
+            }))
         })
-        .collect::<Vec<_>>();
+        .collect::<Result<Vec<_>>>()?;
     let mut document = serde_json::json!({"schema": 1, "scenarios": entries});
     if let Some(selection) = selection {
         document["selection"] = serde_json::to_value(selection)?;
+        let active = runnable_feature_scenarios(scenarios, selection);
+        document["batch_requirements"] = serde_json::Value::Array(
+            launch_batches(&active, ordinary_profile, true)
+                .into_iter()
+                .map(|batch| {
+                    serde_json::json!({
+                        "launch_profile": profile_name(batch.profile),
+                        "members": batch.scenarios.iter()
+                            .map(|scenario| scenario_id(scenario.name()))
+                            .collect::<Vec<_>>(),
+                    })
+                })
+                .collect(),
+        );
     }
     Ok(document)
 }
@@ -247,11 +404,20 @@ fn select<'a>(
     Ok(selected)
 }
 
-fn run_one(scenario: &dyn Scenario, config: &RunnerConfig) -> Result<()> {
+fn run_one(
+    scenario: &dyn Scenario,
+    config: &RunnerConfig,
+    mut dispatch: Option<(&mut SystemInvocation<'_>, usize)>,
+) -> Result<()> {
     if let Some(reason) = scenarios::disabled_reason(scenario.name()) {
         bail!("system scenario {} is disabled: {reason}", scenario.name());
     }
-    let scenario_root = config.artifact_root.join(scenario.name().replace('/', "-"));
+    if let Some((invocation, index)) = &mut dispatch {
+        invocation.member_started(*index)?;
+    }
+    let scenario_root = config
+        .artifact_root
+        .join(artifact_directory(scenario.name()));
     fs::create_dir_all(&scenario_root)
         .with_context(|| format!("create scenario artifact root {}", scenario_root.display()))?;
     let settlement = ScenarioSettlement::new(scenario.name(), &scenario_root)?;
@@ -262,8 +428,8 @@ fn run_one(scenario: &dyn Scenario, config: &RunnerConfig) -> Result<()> {
                 .subset(&scenario.reference_inputs().iter().copied().collect()),
         )?;
     }
-    let result = run_one_inner(scenario, config, scenario_root, &settlement);
-    match settlement.write() {
+    let result = run_one_inner(scenario, config, scenario_root, &settlement, &mut dispatch);
+    let result = match settlement.write() {
         Ok(()) => result,
         Err(error) => {
             let bounded = result
@@ -272,7 +438,11 @@ fn run_one(scenario: &dyn Scenario, config: &RunnerConfig) -> Result<()> {
                 .is_some_and(|error| observed_failure_presentation(error).is_some());
             finish_prelaunch_scenario(bounded, result.err(), Err(error), Ok(()))
         }
+    };
+    if let Some((invocation, index)) = dispatch {
+        invocation.member_finished(index, result.is_ok(), settlement.published_registrations())?;
     }
+    result
 }
 
 fn run_one_inner(
@@ -280,6 +450,7 @@ fn run_one_inner(
     config: &RunnerConfig,
     scenario_root: std::path::PathBuf,
     settlement: &ScenarioSettlement,
+    dispatch: &mut Option<(&mut SystemInvocation<'_>, usize)>,
 ) -> Result<()> {
     if let Some(reason) = scenarios::disabled_reason(scenario.name()) {
         bail!("system scenario {} is disabled: {reason}", scenario.name());
@@ -287,14 +458,18 @@ fn run_one_inner(
     let bounded_binding = false;
     let preparation_budget = (|| -> Result<_> {
         config.fixture_budget.check_work()?;
-        Ok(std::time::Instant::now()
+        std::time::Instant::now()
             .checked_add(config.timeout)
-            .context("system original scenario deadline overflow")?
-            .min(config.fixture_budget.work_deadline()))
+            .context("system original scenario deadline overflow")
     })();
-    let scenario_deadline = match preparation_budget {
+    let member_deadline = match preparation_budget {
         Ok(deadline) => deadline,
         Err(error) => {
+            if error.is::<FixtureBudgetExpired>()
+                && let Some((invocation, index)) = &mut *dispatch
+            {
+                invocation.member_deadline_reached(*index);
+            }
             return finish_prelaunch_scenario(
                 bounded_binding,
                 Some(error),
@@ -303,6 +478,26 @@ fn run_one_inner(
             );
         }
     };
+    let side_deadline = config.fixture_budget.work_deadline();
+    let scenario_deadline = side_deadline.min(member_deadline);
+    if let Some((invocation, index)) = &mut *dispatch
+        && let Err(error) = invocation.member_deadline(
+            *index,
+            scenario_deadline,
+            if side_deadline <= member_deadline {
+                "work-budget"
+            } else {
+                "scenario-timeout"
+            },
+        )
+    {
+        return finish_prelaunch_scenario(
+            bounded_binding,
+            Some(error),
+            Ok(()),
+            settlement.teardown(scenario),
+        );
+    }
     let scenario_budget = config
         .fixture_budget
         .clone()
@@ -311,6 +506,11 @@ fn run_one_inner(
         match scenario.launch_config_with_fixture_run(&scenario_root, &scenario_budget) {
             Ok(config) => config,
             Err(error) => {
+                if error.is::<FixtureBudgetExpired>()
+                    && let Some((invocation, index)) = &mut *dispatch
+                {
+                    invocation.member_deadline_reached(*index);
+                }
                 return finish_prelaunch_scenario(
                     bounded_binding,
                     Some(error),
@@ -320,6 +520,16 @@ fn run_one_inner(
             }
         };
     settlement.launch_config_succeeded();
+    if let Some((invocation, index)) = dispatch
+        && let Err(error) = invocation.member_resources(*index)
+    {
+        return finish_prelaunch_scenario(
+            bounded_binding,
+            Some(error),
+            Ok(()),
+            settlement.teardown(scenario),
+        );
+    }
     let root_observation_clock = match scenario.root_observation_deadline() {
         Ok(clock) => clock,
         Err(error) => {
@@ -335,6 +545,18 @@ fn run_one_inner(
     let original_deadline = root_observation_clock.map_or(scenario_deadline, |deadline| {
         deadline.min(scenario_deadline)
     });
+    if original_deadline < scenario_deadline
+        && let Some((invocation, index)) = &mut *dispatch
+        && let Err(error) =
+            invocation.member_deadline(*index, original_deadline, "original-observation")
+    {
+        return finish_prelaunch_scenario(
+            bounded_original,
+            Some(error),
+            Ok(()),
+            settlement.teardown(scenario),
+        );
+    }
 
     if bounded_original
         && (config.launch_profile != novarocks_cluster_harness::LaunchProfile::FaultScenario
@@ -367,7 +589,9 @@ fn run_one_inner(
 
     let cluster_options = CrossProcessClusterOptions {
         binary: config.binary.clone(),
-        base_config_path: config.base_config_path.clone(),
+        role_template_dir: launch_config
+            .role_template_dir
+            .unwrap_or_else(|| config.role_template_dir.clone()),
         // Reports and the retained scenario evidence live at `scenario_root`.
         // The harness may remove only this disposable child directory after a
         // successful scenario, while a failure keeps it for log inspection.
@@ -455,7 +679,8 @@ fn run_one_inner(
         original_deadline,
         fixture_budget: scenario_budget.with_work_deadline_limit(original_deadline),
         binary: config.binary.clone(),
-        base_config_path: config.base_config_path.clone(),
+        role_template_dir: config.role_template_dir.clone(),
+        role_template_sha256: config.role_template_sha256.clone(),
         cluster_size: config.cluster_size,
         launch_profile: config.launch_profile,
         build: config.build,
@@ -463,11 +688,16 @@ fn run_one_inner(
     context.action("cluster launched and topology barrier passed");
     let result = scenario.run(&mut context).and_then(|()| {
         if std::time::Instant::now() >= original_deadline {
-            return Err(novarocks_cluster_harness::fixture_run::FixtureBudgetExpired.into());
+            return Err(FixtureBudgetExpired.into());
         }
         Ok(())
     });
     if let Err(error) = &result {
+        if error.is::<FixtureBudgetExpired>()
+            && let Some((invocation, index)) = &mut *dispatch
+        {
+            invocation.member_deadline_reached(*index);
+        }
         context.retain_artifacts();
         let evidence_path = match context.write_evidence(ScenarioEvidenceOutcome::Failed) {
             Ok(path) => path.display().to_string(),
@@ -489,10 +719,10 @@ fn run_one_inner(
             novarocks_cluster_harness::LaunchProfile::Performance => "performance",
         };
         eprintln!(
-            "rerun: novarocks-system-tests --only {} --binary {} --config {} --artifact-root {} --cluster-size {} --timeout-secs {} --launch-profile {}",
+            "rerun: novarocks-system-tests --only {} --binary {} --role-template-dir {} --artifact-root {} --cluster-size {} --timeout-secs {} --launch-profile {}",
             context.name(),
             config.binary.display(),
-            config.base_config_path.display(),
+            config.role_template_dir.display(),
             config.artifact_root.display(),
             config.cluster_size,
             config.timeout.as_secs(),
@@ -590,6 +820,16 @@ mod tests {
             self.features
         }
 
+        fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
+            crate::scenario::ScenarioDeclaration {
+                owned_inputs: vec![novarocks_test_functional_catalog::OwnedInput {
+                    path: "tests/system-test-runner/src/scenarios/test_fixture.rs".into(),
+                    kind: novarocks_test_functional_catalog::InputKind::Container,
+                }],
+                ..Default::default()
+            }
+        }
+
         fn is_explicit_stage(&self) -> bool {
             true
         }
@@ -602,7 +842,8 @@ mod tests {
     #[test]
     fn declarations_cover_registry_flags_and_all_explicit_reasons() {
         let scenarios = crate::scenarios::all();
-        let document = scenario_declarations(&scenarios, &[], None).unwrap();
+        let document =
+            scenario_declarations(&scenarios, &[], None, LaunchProfile::FaultScenario).unwrap();
         assert!(document.get("selection").is_none());
         let entries = document["scenarios"].as_array().unwrap();
         assert_eq!(entries.len(), scenarios.len());
@@ -618,10 +859,7 @@ mod tests {
                 scenarios::disabled_reason(scenario.name()).is_some()
             );
             assert!(
-                !entry["declaration"]["impact"]["paths"]
-                    .as_array()
-                    .unwrap()
-                    .is_empty(),
+                !entry["owned_inputs"].as_array().unwrap().is_empty(),
                 "{}",
                 scenario.name()
             );
@@ -647,10 +885,30 @@ mod tests {
                         .is_some_and(|reason| !reason.is_empty())
                 );
                 assert_eq!(entry["default"], false);
-                assert_eq!(scenario_declarations(&scenarios, &[scenario.name().into()], None).unwrap()["scenarios"].as_array().unwrap().len(), 1);
+                assert_eq!(
+                    scenario_declarations(
+                        &scenarios,
+                        &[scenario.name().into()],
+                        None,
+                        LaunchProfile::FaultScenario
+                    )
+                    .unwrap()["scenarios"]
+                        .as_array()
+                        .unwrap()
+                        .len(),
+                    1
+                );
             }
         }
-        assert!(scenario_declarations(&scenarios, &["missing".into()], None).is_err());
+        assert!(
+            scenario_declarations(
+                &scenarios,
+                &["missing".into()],
+                None,
+                LaunchProfile::FaultScenario
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -706,15 +964,30 @@ mod tests {
             "paimon",
             "table-function",
         ];
-        let selected = expand_features(&registry, &request.map(str::to_owned)).unwrap();
-        let document = scenario_declarations(&registry, &[], Some(&selected)).unwrap();
-        assert_eq!(document["scenarios"].as_array().unwrap().len(), 2);
+        let selected = expand_members(
+            &registry,
+            &request.map(str::to_owned),
+            &[
+                "system-scenario:fixture/both".into(),
+                "system-scenario:fixture/omitted".into(),
+            ],
+        )
+        .unwrap();
+        let document = scenario_declarations(
+            &registry,
+            &[],
+            Some(&selected),
+            LaunchProfile::FaultScenario,
+        )
+        .unwrap();
+        assert_eq!(document["scenarios"].as_array().unwrap().len(), 3);
         assert_eq!(document["scenarios"][0]["explicit"], true);
         assert_eq!(document["scenarios"][1]["paused"], true);
         assert_eq!(
             document["selection"]["members"][0],
             serde_json::json!({
                 "id": "system-scenario:fixture/both",
+                "explicit": true,
                 "reasons": [
                     { "feature": "limit", "role": "primary" },
                     { "feature": "exchange.gather", "role": "secondary" },
@@ -733,15 +1006,30 @@ mod tests {
             ]),
         );
         let runnable = runnable_feature_scenarios(&registry, &selected);
-        assert_eq!(runnable.len(), 1);
-        assert_eq!(runnable[0].name(), "fixture/both");
+        assert_eq!(
+            runnable
+                .iter()
+                .map(|scenario| scenario.name())
+                .collect::<Vec<_>>(),
+            ["fixture/both", "fixture/omitted"]
+        );
+        assert_eq!(
+            document["batch_requirements"],
+            serde_json::json!([{
+                "launch_profile": "fault-scenario",
+                "members": ["system-scenario:fixture/both", "system-scenario:fixture/omitted"]
+            }])
+        );
+        assert!(
+            expand_members(&registry, &[], &["system-scenario:fixture/missing".into()]).is_err()
+        );
     }
 
     #[test]
     fn registry_limit_selection_excludes_neighbors() {
         let scenarios = crate::scenarios::all();
         let selected =
-            expand_features(&scenarios, &["limit".into(), "exchange.gather".into()]).unwrap();
+            expand_members(&scenarios, &["limit".into(), "exchange.gather".into()], &[]).unwrap();
         let mut names = runnable_feature_scenarios(&scenarios, &selected)
             .into_iter()
             .map(Scenario::name)
@@ -754,6 +1042,124 @@ mod tests {
                 "query-lifecycle/limit-zero-unknown-sender"
             ]
         );
+    }
+
+    #[test]
+    fn definitions_preserve_member_and_container_ownership() {
+        let scenarios = crate::scenarios::all();
+        let declarations =
+            scenario_declarations(&scenarios, &[], None, LaunchProfile::FaultScenario).unwrap();
+        let entries = declarations["scenarios"].as_array().unwrap();
+        for (name, module, kind) in [
+            (
+                "query-lifecycle/distributed-limit-stages",
+                "query_lifecycle/distributed_limit.rs",
+                "member",
+            ),
+            (
+                "query-lifecycle/limit-zero-unknown-sender",
+                "query_lifecycle/limit_zero.rs",
+                "member",
+            ),
+            (
+                "query-lifecycle/distributed-baseline",
+                "query_lifecycle.rs",
+                "container",
+            ),
+            (
+                "deployment/role-directories-trino-484",
+                "role_directories.rs",
+                "container",
+            ),
+            (
+                "deployment/role-health-trino-484",
+                "role_directories/health.rs",
+                "member",
+            ),
+            (
+                "trino-interop/encoding-conformance",
+                "trino_interop.rs",
+                "container",
+            ),
+        ] {
+            let entry = entries.iter().find(|entry| entry["name"] == name).unwrap();
+            assert_eq!(
+                entry["owned_inputs"],
+                serde_json::json!([{
+                    "path": format!("tests/system-test-runner/src/scenarios/{module}"),
+                    "kind": kind,
+                }]),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn union_batches_apply_only_owner_required_profiles() {
+        let scenarios = crate::scenarios::all();
+        let names = [
+            "query-lifecycle/distributed-limit-stages",
+            "uea4/catalog-planning-smoke",
+            "query-lifecycle/limit-zero-unknown-sender",
+        ];
+        let selected = names.map(|name| {
+            scenarios
+                .iter()
+                .find(|scenario| scenario.name() == name)
+                .unwrap()
+                .as_ref()
+        });
+        let batches = launch_batches(&selected, LaunchProfile::Performance, true);
+        assert_eq!(batches.len(), 2);
+        assert_eq!(batches[0].profile, LaunchProfile::FaultScenario);
+        assert_eq!(batches[0].scenarios[0].name(), names[0]);
+        assert_eq!(batches[0].scenarios[1].name(), names[2]);
+        assert_eq!(batches[1].profile, LaunchProfile::Performance);
+        assert_eq!(batches[1].scenarios[0].name(), names[1]);
+        let legacy = launch_batches(&selected, LaunchProfile::Performance, false);
+        assert_eq!(legacy.len(), 1);
+        assert_eq!(legacy[0].profile, LaunchProfile::Performance);
+    }
+
+    #[test]
+    fn readonly_preflight_runs_no_program_or_fixture() {
+        let root = tempfile::tempdir().unwrap();
+        let binary = root.path().join("not-an-executable");
+        let template = root.path().join("role-template");
+        let artifacts = root.path().join("artifacts");
+        fs::write(&binary, "fake binary").unwrap();
+        fs::create_dir_all(template.join("fe")).unwrap();
+        fs::create_dir_all(template.join("be")).unwrap();
+        for (cluster_size, valid) in [("2", false), ("3", true)] {
+            let cli = Cli::parse(
+                [
+                    "--check-run-inputs",
+                    "--member",
+                    "system-scenario:query-lifecycle/distributed-limit-stages",
+                    "--binary",
+                    binary.to_str().unwrap(),
+                    "--role-template-dir",
+                    template.to_str().unwrap(),
+                    "--artifact-root",
+                    artifacts.to_str().unwrap(),
+                    "--cluster-size",
+                    cluster_size,
+                ]
+                .map(str::to_owned),
+            )
+            .unwrap();
+            let result = run_dispatch_with_reference_resolver(
+                cli,
+                crate::build_information::BuildInformation::fixture(),
+                |_, _, _| panic!("preflight must not run reference resolution"),
+            );
+            if valid {
+                result.unwrap();
+            } else {
+                assert!(format!("{:#}", result.unwrap_err()).contains("requires 1FE+3BE"));
+            }
+            assert!(!artifacts.exists());
+        }
     }
 
     #[test]
@@ -884,13 +1290,14 @@ mod tests {
         let binary = root.path().join("binary");
         let config = root.path().join("config");
         fs::write(&binary, "not an executable").unwrap();
-        fs::write(&config, "not a server config").unwrap();
+        fs::create_dir_all(config.join("fe")).unwrap();
+        fs::create_dir_all(config.join("be")).unwrap();
         let arguments = vec![
             "--only".to_owned(),
             "trino-interop/encoding-conformance".to_owned(),
             "--binary".to_owned(),
             binary.display().to_string(),
-            "--config".to_owned(),
+            "--role-template-dir".to_owned(),
             config.display().to_string(),
             "--artifact-root".to_owned(),
             root.path().display().to_string(),
@@ -1243,7 +1650,8 @@ mod neutral_root_prelaunch_tests {
             reference: Default::default(),
             build: crate::build_information::BuildInformation::fixture(),
             binary: root.join("no-binary"),
-            base_config_path: root.join("no-config"),
+            role_template_dir: root.join("no-config"),
+            role_template_sha256: String::new(),
             artifact_root: root.into(),
             cluster_size: 3,
             timeout: Duration::from_secs(20),
@@ -1286,7 +1694,7 @@ mod neutral_root_prelaunch_tests {
             Instant::now() - Duration::from_secs(2),
         )
         .unwrap();
-        let error = run_one(&fixture, &config).unwrap_err();
+        let error = run_one(&fixture, &config, None).unwrap_err();
         assert!(error.is::<novarocks_cluster_harness::fixture_run::FixtureBudgetExpired>());
         assert!(fixture.clock.lock().unwrap().is_none());
         assert_eq!(fixture.teardowns.load(Ordering::SeqCst), 1);
@@ -1315,7 +1723,7 @@ mod neutral_root_prelaunch_tests {
             std::env::temp_dir().join(format!("novarocks-neutral-source-{}", std::process::id()));
         for mode in [Mode::LaunchFailure, Mode::ClockFailure] {
             let fixture = Fixture::new(mode);
-            let outcome = run_one(&fixture, &configuration(&root));
+            let outcome = run_one(&fixture, &configuration(&root), None);
             let cleanup = std::fs::remove_dir_all(&root);
             assert!(cleanup.is_ok());
             let error = outcome.unwrap_err();
@@ -1348,7 +1756,7 @@ mod neutral_root_prelaunch_tests {
             let mut config = configuration(&root);
             config.launch_profile = profile;
             config.cluster_size = count;
-            let outcome = run_one(&fixture, &config);
+            let outcome = run_one(&fixture, &config, None);
             let cleanup = std::fs::remove_dir_all(&root);
             assert!(cleanup.is_ok());
             let error = outcome.unwrap_err();
@@ -1442,7 +1850,8 @@ mod settlement_integration_tests {
             reference: Default::default(),
             build: crate::build_information::BuildInformation::fixture(),
             binary: root.join("deliberately-missing-binary"),
-            base_config_path: root.join("deliberately-missing-config"),
+            role_template_dir: root.join("deliberately-missing-config"),
+            role_template_sha256: String::new(),
             artifact_root: root.to_owned(),
             cluster_size: 3,
             timeout: Duration::from_millis(100),
@@ -1477,7 +1886,7 @@ mod settlement_integration_tests {
                     teardown_fails,
                     teardowns: AtomicUsize::new(0),
                 };
-                assert!(run_one(&fixture, &config(root.path())).is_err());
+                assert!(run_one(&fixture, &config(root.path()), None).is_err());
                 assert_eq!(fixture.teardowns.load(Ordering::SeqCst), 1);
                 let record: serde_json::Value = serde_json::from_slice(
                     &fs::read(scenario_root.join("scenario-teardown.json")).unwrap(),

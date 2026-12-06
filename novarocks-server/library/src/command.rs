@@ -34,6 +34,8 @@ fn usage() {
     eprintln!("Usage:");
     eprintln!("  novarocks standalone --role fe --etc-dir <FE-etc-dir>");
     eprintln!("  novarocks standalone --role be --etc-dir <BE-etc-dir>");
+    eprintln!("  Add --print-config [--format table|json] to inspect a role directory.");
+    eprintln!("  novarocks --config-support");
     eprintln!(
         "  novarocks standalone --role all-in-one --fe-etc-dir <FE-etc-dir> --be-etc-dir <BE-etc-dir>"
     );
@@ -414,8 +416,9 @@ fn run(
     let provider_manifest = ServerProviderManifest::seal()?;
     let provider_manifest = Arc::new(provider_manifest);
     let runtime = init_process(process_role)?;
+    let declarations = crate::deployment_config::DeclarationRegistry::trino_484()?;
     for role in std::iter::once(process_role).chain(other_role) {
-        tracing::debug!(?role.report, "Prepared role deployment");
+        crate::deployment_config::effective::log_role(role, declarations);
     }
     // After `init_process`, because composing the authority is the first thing
     // this process reports about its own memory and logging is not installed
@@ -525,6 +528,16 @@ fn build_information_value(
 
 pub fn main(build: crate::build_information::BuildInformation) {
     let args = env::args().skip(1).collect::<Vec<_>>();
+    if args.as_slice() == ["--config-support"] {
+        match crate::deployment_config::effective::render_support_matrix() {
+            Ok(markdown) => print!("{markdown}"),
+            Err(error) => {
+                eprintln!("{error:#}");
+                process::exit(1);
+            }
+        }
+        return;
+    }
     if args.as_slice() == ["--build-info"] {
         match build_information_value(&build) {
             Ok(value) => println!("{value}"),
@@ -560,6 +573,16 @@ pub fn main(build: crate::build_information::BuildInformation) {
             process::exit(1);
         }
     };
+    if parsed.print_config.is_some() {
+        match crate::deployment_config::effective::print_config(parsed) {
+            Ok(true) => return,
+            Ok(false) => process::exit(1),
+            Err(error) => {
+                eprintln!("{error:#}");
+                process::exit(1);
+            }
+        }
+    }
     if let Err(error) = run(parsed, &build) {
         eprintln!("{error:#}");
         process::exit(1);

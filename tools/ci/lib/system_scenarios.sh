@@ -84,7 +84,7 @@ ci_select_system_scenarios() {
 ci_run_system_scenarios() {
   local runner="$1"
   local binary="$2"
-  local base_config="$3"
+  local role_template_dir="$3"
   local artifact_root="$4"
   local cluster_size="$5"
   local timeout_secs="$6"
@@ -158,7 +158,11 @@ SELECTION
 import json, sys
 from pathlib import Path
 root=Path(sys.argv[1])
-print(json.dumps({"evidence":str(root/'scenario-evidence.json'),"teardown":str(root/'scenario-teardown.json')}))
+print(json.dumps({
+    "evidence": str(root/'scenario-evidence.json'),
+    "effective_launch_config": str(root/'scenario-effective-launch-config.json'),
+    "teardown": str(root/'scenario-teardown.json'),
+}))
 MATERIALS
 )"
     local declaration_file="$CI_RUN_DIR/system/$slug.declaration.json" spec_file="$CI_RUN_DIR/system/$slug.inputs.json"
@@ -173,7 +177,7 @@ declaration=selected[0]['declaration']
 with open(sys.argv[2], 'w') as stream:
     json.dump({'inputs':[], 'env_inputs':declaration['env_inputs'] or [], 'declaration':declaration, 'declared':declaration['env_inputs'] is not None},stream)
 INPUTS
-    local invocation_args=("$runner" --binary "$binary" --config "$base_config"
+    local invocation_args=("$runner" --binary "$binary" --role-template-dir "$role_template_dir"
       --artifact-root "$artifact_dir" --cluster-size "$cluster_size" --timeout-secs "$timeout_secs" --only "$scenario")
     record="$(CI_INVOCATION_SPEC="$spec_file" ci_invocation_start system-scenario "$scenario" "${invocation_args[@]}")" || return $?
     code=0

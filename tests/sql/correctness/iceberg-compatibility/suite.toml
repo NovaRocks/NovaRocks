@@ -18,88 +18,8 @@
 explicit_only = false
 fixture_catalogs = ["ice_rest_add_files"]
 
-[impact]
-paths = [
-    "novarocks/connector/iceberg/**",
-    "novarocks/storage/fs/src/read.rs",
-    "novarocks/storage/fs/src/cache/parquet_cache.rs",
-    "novarocks/storage/fs/src/physical_reader/**",
-    "novarocks/scalar/value-arrays/src/measure/**",
-    "novarocks/server/frontend/src/query_execution/provider_read_facts.rs",
-    "novarocks/server/frontend/src/query_execution/package_reads.rs",
-    "novarocks/execution/kernel/src/connector/page_adapter.rs",
-    "novarocks/worker/src/typed_connector_runtime/stream.rs",
-    "novarocks/types/src/value/variant.rs",
-    "novarocks/result/render/src/encoder.rs",
-    "novarocks/scalar/functions/src/evaluation.rs",
-    "novarocks/scalar/functions/src/kernel_input.rs",
-    "novarocks/scalar/expression-types/**",
-    "novarocks/scalar/expression/**",
-    "novarocks/scalar/functions/src/cast.rs",
-    "novarocks/server/frontend/src/query_execution/dml/mutation_flow.rs",
-    "novarocks/sql/planner/src/analyzer/write_assignment.rs",
-    "novarocks/sql/planner/src/compiler/write_assignment.rs",
-    "novarocks/server/frontend/src/query_execution/planning/write_sink.rs",
-    "novarocks/execution/kernel/src/exec/operators/compiled_writer.rs",
-    "novarocks/execution/kernel/src/exec/operators/compiled_change_events.rs",
-    "novarocks/type-contract/src/write_input_projection.rs",
-    "novarocks/scalar/value-arrays/src/hydrate/**",
-    "tests/sql/fixtures/iceberg-add-files/**",
-    "tests/sql/fixtures/iceberg-variant/generate.scala",
-    "tests/sql/fixtures/iceberg-variant/uuid.scala",
-    "tests/sql/fixtures/iceberg-delete-applicability/generate.scala",
-    "tests/sql/fixtures/iceberg-delete-applicability/avro.scala",
-    "tests/sql/fixtures/iceberg-delete-applicability/row_lineage.scala",
-    "tests/sql/fixtures/iceberg-delete-applicability/mutation.scala",
-    "novarocks/execution/kernel/src/exec/operators/position_shard.rs",
-    "tests/sql/fixtures/iceberg-delete-applicability/run.sh",
-    "tests/sql/fixtures/iceberg-delete-applicability/validate_receipts.py",
-    "tests/sql/fixtures/mv-visible-content-encodings/**",
-    "tests/sql/fixtures/mv_view_storage.py",
-    "docker/iceberg-rest/spark-shell.sh",
-    "tests/sql/fixtures/iru5-commit-interop/SparkCommitInterop.scala",
-    "novarocks/scalar/functions/src/array_projection.rs",
-    "novarocks/scalar/functions/src/selected_copy.rs",
-    "novarocks/scalar/functions/src/selected_copy/guarded_nested.rs",
-    "novarocks/scalar/functions/src/arrow_result_custody.rs",
-    "novarocks/scalar/functions/src/array_backing_geometry.rs",
-    "novarocks/scalar/functions/src/source_custody_resources.rs",
-    "novarocks/scalar/functions/src/cast/**",
-    "novarocks/scalar/functions/src/builtin/value_conversion*.rs",
-    "novarocks/scalar/functions/src/builtin/value_conversion/**",
-    "novarocks/scalar/functions/src/builtin/value_conversion_kernel/**",
-    "novarocks/scalar/functions/src/list_cast*.rs",
-    "novarocks/scalar/functions/src/integral_decimal128.rs",
-    "novarocks/scalar/functions/src/float_decimal128.rs",
-    "novarocks/scalar/functions/src/decimal*.rs",
-    "novarocks/scalar/functions/src/calendar_numeric.rs",
-    "novarocks/scalar/functions/src/datetime_value.rs",
-    "novarocks/scalar/functions/src/carrier_text.rs",
-    "novarocks/scalar/functions/src/binary_text.rs",
-    "novarocks/scalar/functions/src/largeint_text.rs",
-    "novarocks/scalar/functions/src/date_float_cast.rs",
-    "novarocks/scalar/functions/src/float_date_cast.rs",
-    "novarocks/scalar/functions/src/time*_cast.rs",
-    "novarocks/scalar/functions/src/temporal_carrier.rs",
-    "novarocks/sql/planner/src/compiler/mod.rs",
-    "novarocks/sql/planner/src/compiler/completion_driver.rs",
-    "novarocks/sql/planner/src/compiler/materialized_values.rs",
-    "novarocks/sql/planner/src/analyzer/declaration_widening.rs",
-    "novarocks/sql/planner/src/optimizer/rewrite/rules/fold_constant.rs",
-    "novarocks/sql/planner/src/optimizer/rewrite/rules/fold_constant/**",
-    "novarocks/server/frontend/src/query_execution/internal_consumer/write.rs",
-    "novarocks/server/frontend/src/query/statement_computation.rs",
-    "novarocks/query/statements/src/coordination/executor/backend.rs",
-    "novarocks/server/frontend/src/query_execution/internal_result_cpu.rs",
-]
-
-[reuse]
-scope = "suite"
-# Initial state and environment inputs remain undeclared; historical results are not reusable.
-
 [fixture_case_catalogs]
 connector_data_mutation_add_files = ["ice_rest"]
-connector_data_mutation_add_files_hadoop = ["ice_hadoop_add_files"]
 iceberg_read_block_output_policy = ["ice_rest_parquet_session", "ice_rest_parquet_output"]
 novarocks_mv_recursive_schema = ["ice_rest_mv"]
 novarocks_mv_visible_content_encodings = ["ice_rest_mv"]
@@ -116,9 +36,6 @@ connector_data_mutation_add_files = [{ catalog = "ice_rest", table = "rwm17c_mai
 primary = "iceberg.interop"
 
 [case_functions.connector_data_mutation_add_files]
-primary = "iceberg.dml"
-
-[case_functions.connector_data_mutation_add_files_hadoop]
 primary = "iceberg.dml"
 
 [case_functions.connector_data_mutation_add_files_nested]

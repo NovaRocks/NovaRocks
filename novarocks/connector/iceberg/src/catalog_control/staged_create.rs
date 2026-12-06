@@ -1505,7 +1505,6 @@ impl IcebergStagedCreateAdapter {
                     Arc::clone(&request.table.namespace),
                     Arc::clone(&request.table.table),
                 ),
-                request.context.initiation(),
             ),
         ) {
             return Ok(ConnectorStagedCreatePrepareOutcome::KnownUncommitted {
@@ -2260,7 +2259,6 @@ impl ConnectorStagedCreate for IcebergStagedCreateAdapter {
                     Arc::clone(&request.table.namespace),
                     Arc::clone(&request.table.table),
                 ),
-                request.context.initiation(),
             ),
         ) {
             return Ok(ConnectorStagedCreatePrepareOutcome::KnownUncommitted {

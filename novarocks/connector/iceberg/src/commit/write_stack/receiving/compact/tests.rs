@@ -460,9 +460,7 @@ fn final_delete_keeps_only_the_unshared_effect_and_the_admitted_addition() {
         )
         .unwrap(),
     )
-    .try_with_creation(
-        IcebergCreationReceipt::try_new(placement(), [7; 16], [6; 32], 256, [5; 32]).unwrap(),
-    )
+    .try_with_creation(IcebergCreationReceipt::try_new(placement(), [6; 32], 256, [5; 32]).unwrap())
     .unwrap();
     let mut original = Some(decode(&adapter, fragment, &author));
     let compact = CompactEntry::from_arrival(&adapter, &mut original, 0, &author).unwrap();

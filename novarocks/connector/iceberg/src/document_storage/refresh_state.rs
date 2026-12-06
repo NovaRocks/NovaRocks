@@ -16,7 +16,7 @@
 // under the License.
 
 //! Iceberg's standard materialized view refresh-state snapshot summary.
-// Design: ADR-0301 (docs/adr/ADR-0301-iceberg-mv-publication-and-query-freshness.md)
+// Design: ADR-0305 (docs/adr/ADR-0305-iceberg-mv-publication-and-query-freshness.md)
 
 use novarocks_spi::connector::{
     ConnectorError, ConnectorErrorKind, ConnectorMvRefreshState, ConnectorMvSourceName,

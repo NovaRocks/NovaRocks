@@ -28,13 +28,19 @@ under the License.
 - Rust toolchain（参考 `CLAUDE.md` 的"Build Mode"段）
 - Trino CLI（用于连接 FE 的 HTTP statement 入口）
 
-Catalog 的当前能力与 fixture 准备方式见 [Catalog 接入](catalog.md)；Hadoop catalog 仅用于单写者测试，生产写入使用 REST catalog。
+示例使用本机 REST fixture。先启动 fixture 并加载其本轮配置。
 
 ---
 
 ## 1. 启动 standalone
 
-先按 [本地部署](../deployment/standalone.md) 准备普通 FE/BE 配置，并将两份角色目录分别导出为 `NOVAROCKS_FE_ETC_DIR` 和 `NOVAROCKS_BE_ETC_DIR`。
+在仓库根目录启动本机 REST 与 MinIO fixture。发布目录提供导出的 FE、BE 角色配置和 `ice_rest` catalog。 [Catalog 接入](catalog.md#rest-本地测试)
+
+```bash
+docker/iceberg-rest/up.sh
+fixture_publication="$(python3 -c 'from pathlib import Path; print(Path("docker/iceberg-rest/runtime/current/published").resolve(strict=True))')"
+source "$fixture_publication/env.sh"
+```
 
 ```bash
 # Debug build（编译快，查询慢，适合学习与功能验证）
@@ -46,7 +52,7 @@ NO_PROXY=127.0.0.1,localhost cargo run --release -p novarocks-server -- standalo
   --fe-etc-dir "$NOVAROCKS_FE_ETC_DIR" --be-etc-dir "$NOVAROCKS_BE_ETC_DIR"
 ```
 
-FE 的 Trino SQL 本机入口监听 `127.0.0.1`。在 READY 行读取实际的 `trino_port` 后连接。示例配置使用 `novarocks.local-client.port=8080`。
+FE 的 Trino SQL 本机入口监听 `127.0.0.1`。在 READY 行读取实际的 `trino_port` 后连接。将下方命令的端口替换为该值。
 
 ## 2. 连接
 
@@ -57,11 +63,9 @@ trino --server http://127.0.0.1:8080 --user root
 ## 3. 创建一个 Iceberg v3 表
 
 ``` sql
-CREATE CATALOG ice USING iceberg WITH ("iceberg.catalog.type" = 'hadoop', "warehouse" = 'file:///tmp/iceberg-warehouse');
+CREATE SCHEMA ice_rest.demo;
 
-CREATE SCHEMA ice.demo;
-
-USE ice.demo;
+USE ice_rest.demo;
 
 CREATE TABLE orders (
   id      BIGINT,

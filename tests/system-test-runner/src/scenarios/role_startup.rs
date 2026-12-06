@@ -61,7 +61,7 @@ impl Scenario for RoleStartupSigterm {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        super::declarations::for_module("role_directories", self.name(), true)
+        super::declarations::for_container("role_directories", self.name(), true)
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
@@ -218,8 +218,8 @@ fn exercise_role(
         )
     } else {
         format!(
-            "novarocks.native.control-port={}
-novarocks.native.frontend-endpoint=127.0.0.1:{}
+            "novarocks.internal-communication.control-port={}
+novarocks.internal-communication.frontend-endpoint=127.0.0.1:{}
 ",
             secondary.port(),
             absent_fe.port(),
@@ -253,7 +253,7 @@ internal-communication.shared-secret={}
     fs::write(
         etc.join("novarocks.properties"),
         format!(
-            "novarocks.native.port={}
+            "novarocks.internal-communication.port={}
 {sidecar}",
             rpc.port()
         ),

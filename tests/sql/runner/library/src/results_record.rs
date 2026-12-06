@@ -19,9 +19,11 @@
 use crate::suite_manifest::{EnvInputKind, SuiteManifest};
 use crate::types::{SqlCase, SqlStep, SuiteConfig};
 use anyhow::{Context, Result};
+use novarocks_cluster_harness::role_template_digest;
+use novarocks_test_functional_catalog::{InputKind as OwnedInputKind, OwnedInput};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -58,7 +60,7 @@ pub(crate) fn optional_hash(path: Option<&Path>) -> Result<Option<String>> {
 }
 pub(crate) fn environment(manifest: &SuiteManifest) -> Result<Value> {
     let mut env = BTreeMap::new();
-    for input in manifest.reuse.env_inputs.iter().flatten() {
+    for input in manifest.env_inputs.iter().flatten() {
         let value = match std::env::var_os(&input.name) {
             None => "unset".to_owned(),
             Some(value) => match input.kind {
@@ -71,11 +73,76 @@ pub(crate) fn environment(manifest: &SuiteManifest) -> Result<Value> {
     Ok(serde_json::to_value(env)?)
 }
 
+fn capture_environment_references(
+    reference: &regex::bytes::Regex,
+    text: &[u8],
+    environment: &mut BTreeMap<String, String>,
+) {
+    for capture in reference.captures_iter(text) {
+        let name = std::str::from_utf8(&capture[1]).expect("ASCII environment reference");
+        let state = if std::env::var_os(name).is_some() {
+            "set"
+        } else {
+            "unset"
+        };
+        environment.insert(name.to_owned(), state.to_owned());
+    }
+}
+
+fn capture_template_environment(
+    root: &Path,
+    reference: &regex::bytes::Regex,
+    environment: &mut BTreeMap<String, String>,
+) -> Result<()> {
+    let mut directories = vec![root.to_path_buf()];
+    while let Some(directory) = directories.pop() {
+        for entry in fs::read_dir(&directory)
+            .with_context(|| format!("read role template {}", directory.display()))?
+        {
+            let entry = entry?;
+            let path = entry.path();
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                directories.push(path);
+            } else {
+                anyhow::ensure!(
+                    kind.is_file(),
+                    "invalid role template input {}",
+                    path.display()
+                );
+                capture_environment_references(reference, &fs::read(&path)?, environment);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum InputKind {
+    File,
+    RoleTemplate,
+}
+
+impl InputKind {
+    fn hash(self, path: &Path) -> Result<String> {
+        match self {
+            Self::File => hash_file(path),
+            Self::RoleTemplate => role_template_digest(path),
+        }
+    }
+}
+
+#[derive(Debug, Eq, PartialEq)]
+struct TrackedInput {
+    kind: InputKind,
+    sha256: String,
+}
+
 pub(crate) struct ResultsWriter {
     path: PathBuf,
     file: Mutex<File>,
     error: Mutex<Option<String>>,
-    input_files: Mutex<BTreeMap<PathBuf, String>>,
+    inputs: Mutex<BTreeMap<PathBuf, TrackedInput>>,
     batch: AtomicU64,
 }
 impl ResultsWriter {
@@ -113,7 +180,7 @@ impl ResultsWriter {
             path,
             file: Mutex::new(file),
             error: Mutex::new(None),
-            input_files: Mutex::new(BTreeMap::new()),
+            inputs: Mutex::new(BTreeMap::new()),
             batch: AtomicU64::new(0),
         }))
     }
@@ -128,30 +195,20 @@ impl ResultsWriter {
         root: &Path,
         config: &crate::types::RunnerConfig,
     ) -> Result<PathBuf> {
-        let mut files = BTreeMap::new();
-        if let Some(path) = &config.path {
-            files.insert("runner", path.clone());
-        }
-        if cli.cluster_mode == crate::ClusterMode::CrossProcess && !cli.dry_run {
-            files.insert("harness", crate::cluster::resolve_cluster_settings(root)?);
-        }
         let mut source_hashes = BTreeMap::new();
         let mut env = BTreeMap::new();
-        let reference = regex::Regex::new(r"\$\{ENV:([A-Za-z_][A-Za-z0-9_]*)\}")?;
-        for (role, path) in &files {
-            source_hashes.insert(*role, self.track_file(path)?);
-            for capture in reference.captures_iter(&fs::read_to_string(path)?) {
-                let name = &capture[1];
-                env.insert(
-                    name.to_owned(),
-                    if std::env::var_os(name).is_some() {
-                        "set"
-                    } else {
-                        "unset"
-                    }
-                    .to_owned(),
-                );
-            }
+        let reference = regex::bytes::Regex::new(r"\$\{ENV:([A-Za-z_][A-Za-z0-9_]*)\}")?;
+        if let Some(path) = &config.path {
+            source_hashes.insert("runner", self.track_file(path)?);
+            capture_environment_references(&reference, &fs::read(path)?, &mut env);
+        }
+        if cli.cluster_mode == crate::ClusterMode::CrossProcess && !cli.dry_run {
+            let template = crate::cluster::resolve_role_template(root)?;
+            source_hashes.insert(
+                "harness",
+                self.track_input(&template, InputKind::RoleTemplate)?,
+            );
+            capture_template_environment(&template, &reference, &mut env)?;
         }
         for name in [
             "NOVAROCKS_SQL_TEST_HOST",
@@ -221,25 +278,37 @@ impl ResultsWriter {
         Ok(path)
     }
     pub fn track_file(&self, path: &Path) -> Result<String> {
-        let digest = hash_file(path)?;
-        let mut inputs = self.input_files.lock().unwrap();
+        self.track_input(path, InputKind::File)
+    }
+
+    fn track_input(&self, path: &Path, kind: InputKind) -> Result<String> {
+        let sha256 = kind.hash(path)?;
+        let mut inputs = self.inputs.lock().unwrap();
         if let Some(previous) = inputs.get(path) {
             anyhow::ensure!(
-                *previous == digest,
+                previous.kind == kind && previous.sha256 == sha256,
                 "execution input {} changed before launch",
                 path.display()
             );
         } else {
-            inputs.insert(path.to_path_buf(), digest.clone());
+            inputs.insert(
+                path.to_path_buf(),
+                TrackedInput {
+                    kind,
+                    sha256: sha256.clone(),
+                },
+            );
         }
-        Ok(digest)
+        Ok(sha256)
     }
+
     fn inputs_stable(&self) -> bool {
-        self.input_files
-            .lock()
-            .unwrap()
-            .iter()
-            .all(|(path, digest)| hash_file(path).is_ok_and(|value| value == *digest))
+        self.inputs.lock().unwrap().iter().all(|(path, tracked)| {
+            tracked
+                .kind
+                .hash(path)
+                .is_ok_and(|value| value == tracked.sha256)
+        })
     }
     pub fn select_batch(&self, batch: u64) {
         self.batch.store(batch, Ordering::Relaxed);
@@ -260,7 +329,15 @@ impl ResultsWriter {
         file.flush()?;
         if matches!(
             record["kind"].as_str(),
-            Some("suite" | "server" | "fixture" | "end")
+            Some(
+                "suite"
+                    | "server"
+                    | "fixture"
+                    | "batch_start"
+                    | "batch_end"
+                    | "batch_unstarted"
+                    | "end"
+            )
         ) {
             file.sync_all()?;
         }
@@ -284,12 +361,21 @@ impl ResultsWriter {
 }
 
 pub(crate) fn suite_inputs(suite: &SuiteConfig) -> Result<Value> {
+    suite_inputs_for_cases(suite, None)
+}
+
+pub(crate) fn suite_inputs_for_cases(
+    suite: &SuiteConfig,
+    selected: Option<&BTreeSet<String>>,
+) -> Result<Value> {
     let manifest_path = suite
         .sql_dir
         .parent()
         .context("suite directory has no parent")?
         .join("suite.toml");
-    let cases = crate::config::list_sql_files(&suite.sql_dir, &suite.sql_glob)?.into_iter().map(|source| {
+    let cases = crate::config::list_sql_files(&suite.sql_dir, &suite.sql_glob)?.into_iter().filter(|source| {
+        selected.is_none_or(|cases| source.file_stem().and_then(|stem| stem.to_str()).is_some_and(|stem| cases.contains(stem)))
+    }).map(|source| {
         let id = source.file_stem().and_then(|s| s.to_str()).context("invalid SQL case name")?.to_owned();
         let expected = suite.result_dir.as_ref().map(|dir| crate::results::case_result_path(dir, &id));
         Ok(json!({"case":id,"source":source,"source_sha256":hash_file(&source).ok(),"expected":expected,
@@ -297,7 +383,13 @@ pub(crate) fn suite_inputs(suite: &SuiteConfig) -> Result<Value> {
     }).collect::<Result<Vec<Value>>>()?;
     let mut facts = json!({"manifest_sha256":optional_hash(Some(&manifest_path))?,
         "init_sha256":optional_hash(suite.init_sql.as_deref())?, "cleanup_sha256":optional_hash(suite.cleanup_sql.as_deref())?,
-        "env":environment(&suite.manifest)?,"declaration":suite.manifest.reuse,"cases":cases});
+        "env":environment(&suite.manifest)?,"cases":cases});
+    if let Some(inputs) = &suite.manifest.env_inputs {
+        facts["env_inputs"] = json!(inputs);
+    }
+    if let Some(cases) = selected {
+        facts["input_cases"] = json!(cases);
+    }
     if !suite.manifest.session.is_empty() {
         facts["session"] = json!(suite.manifest.session);
     }
@@ -307,25 +399,25 @@ pub(crate) fn suite_inputs(suite: &SuiteConfig) -> Result<Value> {
     Ok(value)
 }
 
-/// Every SQL suite consumes this runner and its shared launch/control
-/// mechanics, independently of the suite's engine-specific assertions.
-fn suite_impact(manifest: &SuiteManifest) -> crate::suite_manifest::ImpactDeclaration {
-    let mut impact = manifest.impact.clone();
-    for path in [
-        "tests/sql/runner/**",
-        "tests/trino-client/**",
-        "tests/cluster-harness/**",
-        "tests/test-support/**",
-        "novarocks/failpoint/**",
-    ] {
-        if !impact.paths.iter().any(|declared| declared == path) {
-            impact.paths.push(path.to_owned());
-        }
-    }
-    impact
+fn owned_input(root: &Path, path: &Path, kind: OwnedInputKind) -> Result<OwnedInput> {
+    let path = path
+        .strip_prefix(root)
+        .with_context(|| {
+            format!(
+                "SQL test input is outside the repository: {}",
+                path.display()
+            )
+        })?
+        .to_str()
+        .context("SQL test input path is not UTF-8")?;
+    Ok(OwnedInput {
+        path: path.to_owned(),
+        kind,
+    })
 }
 
 pub(crate) fn declarations(
+    root: &Path,
     suites: &BTreeMap<String, SuiteConfig>,
     members: &crate::suite_manifest::FunctionalMembers<'_>,
     selection: Option<&crate::suite_manifest::FeatureSelection>,
@@ -334,43 +426,63 @@ pub(crate) fn declarations(
         .values()
         .filter(|suite| selection.is_none_or(|selected| selected.cases.contains_key(&suite.name)))
         .map(|suite| {
-            let mut facts = suite_inputs(suite)?;
-            let cases = facts["cases"]
-                .as_array_mut()
-                .context("SQL case facts must be an array")?;
-            if let Some(selected) = selection {
-                cases.retain(|entry| {
-                    entry["case"]
-                        .as_str()
-                        .is_some_and(|case| selected.cases[&suite.name].contains(case))
-                });
+            let suite_dir = suite
+                .sql_dir
+                .parent()
+                .context("SQL suite directory has no parent")?;
+            let containers = ["suite.toml", "init.sql", "cleanup.sql"]
+                .into_iter()
+                .map(|name| owned_input(root, &suite_dir.join(name), OwnedInputKind::Container))
+                .collect::<Result<Vec<_>>>()?;
+            let mut cases = Vec::new();
+            for source in crate::config::list_sql_files(&suite.sql_dir, &suite.sql_glob)? {
+                let case = source
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .context("invalid SQL case name")?;
+                if selection.is_some_and(|selected| !selected.cases[&suite.name].contains(case)) {
+                    continue;
+                }
+                let features = members[suite.name.as_str()]
+                    .get(case)
+                    .with_context(|| format!("undeclared SQL case {}/{case}", suite.name))?;
+                let expected = suite
+                    .result_dir
+                    .as_ref()
+                    .map(|dir| crate::results::case_result_path(dir, case));
+                let mut inputs = vec![owned_input(root, &source, OwnedInputKind::Member)?];
+                if let Some(path) = &expected {
+                    inputs.push(owned_input(root, path, OwnedInputKind::Member)?);
+                }
+                inputs.extend(containers.iter().cloned());
+                cases.push(json!({
+                    "case": case,
+                    "id": format!("sql-case:{}/{case}", suite.name),
+                    "source": source,
+                    "expected": expected,
+                    "owned_inputs": inputs,
+                    "features": features
+                }));
             }
-            for entry in cases {
-                let case = entry["case"]
-                    .as_str()
-                    .context("SQL case identity is missing")?;
-                entry["features"] = serde_json::to_value(
-                    members[suite.name.as_str()]
-                        .get(case)
-                        .with_context(|| format!("undeclared SQL case {}/{case}", suite.name))?,
-                )?;
-            }
-            facts["name"] = json!(suite.name);
-            facts["functional"] = json!(suite.manifest.functional);
-            facts["explicit_only"] = json!(suite.manifest.explicit_only);
-            facts["disabled_reason"] = json!(suite.manifest.disabled_reason);
-            facts["heavy"] = json!(suite.manifest.heavy);
-            facts["prepared_dataset"] = json!(suite.manifest.prepared_dataset);
+            let mut facts = json!({
+                "name": suite.name,
+                "cases": cases,
+                "functional": suite.manifest.functional,
+                "explicit_only": suite.manifest.explicit_only,
+                "disabled_reason": suite.manifest.disabled_reason,
+                "heavy": suite.manifest.heavy,
+                "prepared_dataset": suite.manifest.prepared_dataset,
+                "tier": if suite.manifest.explicit_only { "full" } else { "admission" }
+            });
             if !suite.manifest.reference_inputs.is_empty() {
                 facts["reference_inputs"] = json!(suite.manifest.reference_inputs);
             }
-            facts["tier"] = json!(if suite.manifest.explicit_only {
-                "full"
-            } else {
-                "admission"
-            });
-            facts["impact"] = json!(suite_impact(&suite.manifest));
-            facts["reuse"] = json!(suite.manifest.reuse);
+            if !suite.manifest.session.is_empty() {
+                facts["session"] = json!(suite.manifest.session);
+            }
+            if let Some(inputs) = &suite.manifest.env_inputs {
+                facts["env_inputs"] = json!(inputs);
+            }
             Ok(facts)
         })
         .collect::<Result<Vec<Value>>>()?;
@@ -573,7 +685,13 @@ impl SuiteRecorder {
             seen: Mutex::new(Default::default()),
         }
     }
-    pub fn case(&self, case: &SqlCase, outcome: &crate::CaseOutcome, evidence: &CaseEvidence) {
+    pub fn case(
+        &self,
+        case: &SqlCase,
+        outcome: &crate::CaseOutcome,
+        evidence: &CaseEvidence,
+        reason: Option<&str>,
+    ) {
         let expected = self
             .config
             .result_dir
@@ -588,7 +706,7 @@ impl SuiteRecorder {
             },
             evidence.failure.clone(),
             &evidence.diagnostics,
-            None,
+            reason,
         );
     }
     fn write_case(
@@ -609,7 +727,7 @@ impl SuiteRecorder {
         let (status, reason) = match outcome.status {
             crate::CaseStatus::Pass => ("pass", reason),
             crate::CaseStatus::Fail => ("fail", reason),
-            crate::CaseStatus::Skipped => ("not_run", Some("aborted")),
+            crate::CaseStatus::Skipped => ("not_run", reason.or(Some("aborted"))),
         };
         let failure = if status == "fail" {
             Some(failure.unwrap_or_else(|| json!({"class":"error", "error_code":null,"statement_index":null,"actual_digest":null})))
@@ -676,7 +794,14 @@ impl SuiteRecorder {
                 );
             }
         }
-        let end = suite_inputs(&self.config);
+        let end = self
+            .start
+            .get("input_cases")
+            .cloned()
+            .map(serde_json::from_value::<BTreeSet<String>>)
+            .transpose()
+            .map_err(anyhow::Error::from)
+            .and_then(|selected| suite_inputs_for_cases(&self.config, selected.as_ref()));
         let (end_hash, stable) = match end {
             Ok(ref end) => (
                 end["inputs_sha256"].clone(),
@@ -684,10 +809,17 @@ impl SuiteRecorder {
             ),
             Err(_) => (Value::Null, false),
         };
+        let init_status = if outcome.work_deadline_before_start {
+            "not_run"
+        } else if init_errors.is_empty() {
+            "ok"
+        } else {
+            "failed"
+        };
         let mut record = json!({"kind":"suite","suite":self.config.name,"lifecycle_id":self.lifecycle,
             "executed_cases":outcome.outcomes.iter().filter(|o| init_errors.is_empty() && o.status != crate::CaseStatus::Skipped).map(|o|o.case_id.clone()).collect::<Vec<_>>(),
             "inputs_end_sha256":end_hash,"inputs_stable":stable,
-            "init":{"status":if init_errors.is_empty(){"ok"}else{"failed"},"error":if init_errors.is_empty(){Value::Null}else{json!(init_errors.join("; "))}},
+            "init":{"status":init_status,"error":if init_errors.is_empty(){Value::Null}else{json!(init_errors.join("; "))}},
             "cleanup":{"status":if outcome.cleanup_errors.is_empty(){"ok"}else{"failed"},"errors":outcome.cleanup_errors},"aborted":aborted});
         if let Some(reference) = self.start.get("reference") {
             record["reference"] = reference.clone();
@@ -1146,6 +1278,7 @@ mod lifecycle_tests {
                     vec![]
                 },
                 wall_time: Default::default(),
+                work_deadline_before_start: false,
             };
             ps.ctx
                 .results
@@ -1184,6 +1317,7 @@ mod lifecycle_tests {
                 log: String::new(),
             },
             &evidence,
+            None,
         );
         let record = &rows(dir.path())[0];
         assert_eq!(record["status"], "pass");
@@ -1212,84 +1346,106 @@ mod lifecycle_tests {
     }
 
     #[test]
-    fn declarations_keep_suite_facts_and_cover_shared_sql_launch_owners() {
+    fn declarations_keep_static_suite_facts_and_own_missing_logical_paths() {
         let dir = tempfile::tempdir().unwrap();
-        let (prepared, _) = prepared(dir.path());
-        let original = prepared.ctx.results.as_ref().unwrap().config.clone();
-        let mut suites = BTreeMap::new();
-        for (name, explicit) in [("regular", false), ("heavy", true)] {
-            let mut suite = original.clone();
-            suite.name = name.to_owned();
-            suite.manifest.functional.primary = Some("limit".to_owned());
-            suite.manifest.impact.paths = vec![
-                "novarocks/sql/planner/src/optimizer/**".to_owned(),
-                "tests/sql/runner/**".to_owned(),
-            ];
-            suite.manifest.explicit_only = explicit;
-            if explicit {
-                suite.manifest.heavy = Some(crate::suite_manifest::HeavyDeclaration {
-                    reason: crate::suite_manifest::HeavyReason::Dataset,
-                    detail: "Existing independently selected dataset fixture".to_owned(),
-                });
-                suite.manifest.prepared_dataset =
-                    Some(crate::suite_manifest::PreparedDatasetRequirement {
-                        dataset: crate::suite_manifest::DatasetName::Ssb,
-                        scale: "1".to_owned(),
-                    });
-            }
-            suites.insert(name.to_owned(), suite);
+        let corpus = dir.path().join("tests/sql/correctness");
+        for (name, metadata) in [
+            ("regular", ""),
+            (
+                "heavy",
+                "explicit_only = true\nprepared_dataset = { dataset = 'ssb', scale = '1' }\nheavy = { reason = 'dataset', detail = 'Prepared input' }\nenv_inputs = []\n",
+            ),
+            ("paused", "disabled_reason = 'Temporarily paused'\n"),
+        ] {
+            let path = corpus.join(name);
+            fs::create_dir_all(path.join("sql")).unwrap();
+            fs::write(path.join("sql/one.sql"), "SELECT 1;").unwrap();
+            fs::write(
+                path.join("suite.toml"),
+                format!("{metadata}[functional]\nprimary = 'limit'\n"),
+            )
+            .unwrap();
         }
+        let suites = crate::config::build_suite_configs(dir.path()).unwrap();
         let members = crate::suite_manifest::functional_members(&suites).unwrap();
-        let declared = declarations(&suites, &members, None).unwrap();
+        let declared = declarations(dir.path(), &suites, &members, None).unwrap();
         assert!(declared.get("selection").is_none());
         assert_eq!(declared["suites"].as_array().unwrap().len(), suites.len());
         for entry in declared["suites"].as_array().unwrap() {
             let name = entry["name"].as_str().unwrap();
-            let original = &suites[name];
-            let paths = entry["impact"]["paths"].as_array().unwrap();
-            for shared in [
-                "tests/sql/runner/**",
-                "tests/trino-client/**",
-                "tests/cluster-harness/**",
-                "tests/test-support/**",
-                "novarocks/failpoint/**",
-            ] {
-                assert_eq!(
-                    paths
-                        .iter()
-                        .filter(|path| path.as_str() == Some(shared))
-                        .count(),
-                    1
-                );
+            let manifest = &suites[name].manifest;
+            assert_eq!(entry["explicit_only"], json!(manifest.explicit_only));
+            assert_eq!(entry["heavy"], json!(manifest.heavy));
+            assert_eq!(entry["prepared_dataset"], json!(manifest.prepared_dataset));
+            assert_eq!(entry["disabled_reason"], json!(manifest.disabled_reason));
+            assert_eq!(
+                entry.get("env_inputs"),
+                manifest.env_inputs.as_ref().map(|_| &entry["env_inputs"])
+            );
+            if name == "heavy" {
+                assert_eq!(entry["env_inputs"], json!([]));
             }
-            assert!(
-                paths
-                    .iter()
-                    .any(|path| path.as_str() == Some("novarocks/sql/planner/src/optimizer/**"))
-            );
+            assert!(entry.get("inputs_sha256").is_none());
+            let case = &entry["cases"][0];
+            assert_eq!(case["features"], json!({"primary":"limit","secondary":[]}));
+            assert_eq!(case["id"], format!("sql-case:{name}/one"));
+            let prefix = format!("tests/sql/correctness/{name}");
             assert_eq!(
-                entry["explicit_only"],
-                json!(original.manifest.explicit_only)
-            );
-            assert_eq!(entry["heavy"], json!(original.manifest.heavy));
-            assert_eq!(
-                entry["prepared_dataset"],
-                json!(original.manifest.prepared_dataset)
-            );
-            assert_eq!(entry["reuse"], json!(original.manifest.reuse));
-            assert_eq!(entry["functional"], json!({"primary":"limit"}));
-            let mut case = entry["cases"][0].clone();
-            assert_eq!(
-                case.as_object_mut().unwrap().remove("features").unwrap(),
-                json!({"primary":"limit","secondary":[]})
-            );
-            assert_eq!(case, suite_inputs(original).unwrap()["cases"][0]);
-            assert_eq!(
-                original.manifest.impact.paths.len(),
-                2,
-                "native projection must not mutate the suite's own declaration"
+                case["owned_inputs"],
+                json!([
+                    {"path": format!("{prefix}/sql/one.sql"), "kind": "member"},
+                    {"path": format!("{prefix}/result/one.result"), "kind": "member"},
+                    {"path": format!("{prefix}/suite.toml"), "kind": "container"},
+                    {"path": format!("{prefix}/init.sql"), "kind": "container"},
+                    {"path": format!("{prefix}/cleanup.sql"), "kind": "container"},
+                ])
             );
         }
+        fs::write(corpus.join("regular/sql/two.sql"), "SELECT 2;").unwrap();
+        fs::remove_file(corpus.join("regular/suite.toml")).unwrap();
+        let mut suites = crate::config::build_suite_configs(dir.path()).unwrap();
+        suites
+            .get_mut("regular")
+            .unwrap()
+            .manifest
+            .functional
+            .primary = Some("limit".into());
+        let members = crate::suite_manifest::functional_members(&suites).unwrap();
+        let after = declarations(dir.path(), &suites, &members, None).unwrap();
+        let regular = &after["suites"][2];
+        assert_eq!(regular["name"], "regular");
+        for case in regular["cases"].as_array().unwrap() {
+            assert_eq!(
+                case["owned_inputs"][2],
+                json!({"path":"tests/sql/correctness/regular/suite.toml","kind":"container"})
+            );
+        }
+    }
+
+    #[test]
+    fn selected_inputs_hash_only_the_native_union_members() {
+        let dir = tempfile::tempdir().unwrap();
+        let (prepared, _) = prepared(dir.path());
+        let config = &prepared.ctx.results.as_ref().unwrap().config;
+        let selected = BTreeSet::from(["one".into()]);
+        let original = suite_inputs_for_cases(config, Some(&selected)).unwrap();
+        assert_eq!(original["input_cases"], json!(["one"]));
+        fs::write(config.sql_dir.join("unselected.sql"), "SELECT 2;").unwrap();
+        assert_eq!(
+            suite_inputs_for_cases(config, Some(&selected)).unwrap(),
+            original
+        );
+        fs::remove_file(config.result_dir.as_ref().unwrap().join("one.result")).unwrap();
+        let changed = suite_inputs_for_cases(config, Some(&selected)).unwrap();
+        assert!(changed["cases"][0]["expected_sha256"].is_null());
+        assert_ne!(changed["inputs_sha256"], original["inputs_sha256"]);
+        assert_eq!(
+            suite_inputs(config).unwrap()["cases"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
     }
 
     fn rows(root: &Path) -> Vec<Value> {
@@ -1333,6 +1489,7 @@ mod lifecycle_tests {
                 log: String::new(),
             },
             &evidence,
+            None,
         );
         let record = &rows(dir.path())[0];
         assert_eq!(record["failure"]["class"], "error");
@@ -1369,6 +1526,7 @@ mod lifecycle_tests {
                 log: String::new(),
             },
             &evidence,
+            None,
         );
         let record = &rows(dir.path())[0];
         assert_eq!(record["failure"]["class"], "error");
@@ -1392,6 +1550,42 @@ mod lifecycle_tests {
         assert_eq!(records[0]["oracle"]["executed"], json!([]));
         assert_eq!(records[1]["executed_cases"], json!([]));
     }
+    #[test]
+    fn exhausted_work_budget_skips_unstarted_suite_and_keeps_cleanup_reserve() {
+        use std::time::Instant;
+        let dir = tempfile::tempdir().unwrap();
+        let (mut ps, _) = prepared(dir.path());
+        let cleanup = ps.ctx.cleanup_deadline();
+        ps.ctx.fixture_budget = ps
+            .ctx
+            .fixture_budget
+            .clone()
+            .with_work_deadline_limit(Instant::now());
+        assert_eq!(ps.ctx.cleanup_deadline(), cleanup);
+        assert!(Instant::now() < cleanup);
+        let hook = |name: &str| SuiteHook {
+            path: dir.path().join(name),
+            sql: name.into(),
+            catalog: None,
+            db: None,
+        };
+        ps.init_hook = Some(hook("init"));
+        ps.cleanup_hook = Some(hook("cleanup"));
+        let out = crate::run_suite_with_hooks(
+            &ps,
+            &AtomicBool::new(false),
+            &Mutex::new(()),
+            |_, _, _, _| panic!("an unstarted suite cannot run its hooks"),
+        );
+        assert_eq!(out.outcomes[0].status, CaseStatus::Skipped);
+        let records = rows(dir.path());
+        assert_eq!(records[0]["status"], "not_run");
+        assert_eq!(records[0]["reason"], "fixture_work_deadline");
+        assert_eq!(records[0]["oracle"]["executed"], json!([]));
+        assert_eq!(records[1]["init"]["status"], "not_run");
+        assert_eq!(records[1]["executed_cases"], json!([]));
+    }
+
     #[test]
     fn init_and_cleanup_failures_are_distinct_and_cases_are_recorded() {
         let dir = tempfile::tempdir().unwrap();
@@ -1511,10 +1705,13 @@ mod lifecycle_tests {
         // run_cli projects fixture variables before any workers exist. Keep
         // that existing mutation inside this test's own process.
         let root = tempfile::tempdir().unwrap();
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
+        let executable = std::env::current_exe().unwrap();
+        let output = std::process::Command::new(&executable)
             .args(["--exact", name, "--nocapture"])
             .env(CHILD, name)
             .env(ROOT, root.path())
+            // The test reaches path recording before rejecting the launch policy.
+            .env("NOVAROCKS_BIN", &executable)
             .output()
             .unwrap();
         assert!(
@@ -1544,7 +1741,12 @@ mod lifecycle_tests {
         fs::write(&env_file, "# Test-owned input; no external services.\n").unwrap();
         fs::write(
             root.join("manifest.json"),
-            r#"{"ready":true,"runtime":{"catalog":{"phase":"ready"}}}"#,
+            serde_json::to_vec(&json!({
+                "ready": true,
+                "runtime": {"catalog": {"phase": "ready"}},
+                "storage_domains": {"independent": {"worktree": "s3://novarocks/sql-cli-test"}}
+            }))
+            .unwrap(),
         )
         .unwrap();
         let values = [
@@ -2284,14 +2486,66 @@ mod lifecycle_tests {
         assert!(!writer.inputs_stable());
     }
     #[test]
-    fn declared_environment_distinguishes_unset_and_empty_without_mutating_process_env() {
-        let mut m = SuiteManifest::default();
-        m.reuse.env_inputs = Some(vec![crate::suite_manifest::EnvInput {
-            name: format!("NOVAROCKS_UNSET_{}", now()),
-            kind: EnvInputKind::Value,
-        }]);
+    fn effective_configuration_binds_the_role_template_tree_and_its_references() {
+        use clap::Parser;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let writer = ResultsWriter::create(root, root.join("results.jsonl").to_str()).unwrap();
+        let corpus = root.join("tests/sql/correctness");
+        fs::create_dir_all(&corpus).unwrap();
+        fs::write(
+            corpus.join("corpus.toml"),
+            "[session]\ntime_zone = \"UTC\"\n",
+        )
+        .unwrap();
+        let template = root.join("tools/ci/fixtures/system-scenarios-base");
+        fs::create_dir_all(template.join("fe")).unwrap();
+        fs::create_dir_all(template.join("be/catalog")).unwrap();
+        fs::write(template.join("fe/config.properties"), "coordinator=true").unwrap();
+        fs::write(template.join("be/config.properties"), "coordinator=false").unwrap();
+        let environment_name = format!("NOVAROCKS_ABSENT_{}", now());
+        let catalog_path = template.join("be/catalog/lake.properties");
+        let catalog_text = format!("s3.aws-secret-key=${{ENV:{environment_name}}}");
+        fs::write(&catalog_path, &catalog_text).unwrap();
+        let cli = crate::Cli::try_parse_from([
+            "sql-test",
+            "--suite",
+            "optimizer",
+            "--cluster-mode",
+            "cross-process",
+        ])
+        .unwrap();
+        let config = crate::types::RunnerConfig::default();
+        let snapshot = writer.capture_configuration(&cli, root, &config).unwrap();
+        let facts: Value = serde_json::from_str(&fs::read_to_string(snapshot).unwrap()).unwrap();
+
         assert_eq!(
-            environment(&m)
+            facts["source_hashes"]["harness"],
+            role_template_digest(&template).unwrap()
+        );
+        assert_eq!(facts["environment"][environment_name], "unset");
+        assert!(writer.inputs_stable());
+
+        fs::write(&catalog_path, "changed").unwrap();
+        assert!(!writer.inputs_stable());
+        fs::write(&catalog_path, catalog_text).unwrap();
+        assert!(writer.inputs_stable());
+
+        fs::create_dir(template.join("fe/catalog")).unwrap();
+        assert!(!writer.inputs_stable());
+    }
+
+    #[test]
+    fn declared_environment_distinguishes_unset_and_empty_without_mutating_process_env() {
+        let manifest = SuiteManifest {
+            env_inputs: Some(vec![crate::suite_manifest::EnvInput {
+                name: format!("NOVAROCKS_UNSET_{}", now()),
+                kind: EnvInputKind::Value,
+            }]),
+            ..SuiteManifest::default()
+        };
+        assert_eq!(
+            environment(&manifest)
                 .unwrap()
                 .as_object()
                 .unwrap()

@@ -14,6 +14,7 @@ use crate::scenario::{
     ScenarioLaunchConfig,
 };
 use anyhow::{Context, Result, anyhow, ensure};
+use novarocks_cluster_harness::RoleTarget;
 use novarocks_cluster_harness::RpcTrustFixture;
 use novarocks_cluster_harness::fixture_run::RunBudget;
 use novarocks_cluster_harness::isolated_iceberg_rest::IsolatedIcebergRestFixture;
@@ -51,22 +52,8 @@ impl Scenario for RoleLocalRestMv {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        let mut declaration = super::declarations::for_module("connector", self.name(), true);
-        declaration.impact.paths.extend([
-            "novarocks/catalog/service/**".into(),
-            "novarocks/maintenance/mv/**".into(),
-            "novarocks-server/library/src/deployment_config/catalog*".into(),
-            "tests/cluster-harness/src/isolated_iceberg_rest.rs".into(),
-            "tests/cluster-harness/src/preconfigured_catalog.rs".into(),
-            "tests/system-test-runner/src/scenarios/catalog_manifest_pages.rs".into(),
-            "tests/system-test-runner/src/scenarios/connector_control_plan.rs".into(),
-            "tests/system-test-runner/src/scenarios/mv_uea7.rs".into(),
-            "tests/system-test-runner/src/scenarios/mv_uea7_documents.rs".into(),
-            "tests/system-test-runner/src/scenarios/role_local_rest_mv.rs".into(),
-        ]);
-        declaration.basis = Some(
-            "Private storage-table-capable REST, MinIO, and independent static role declarations",
-        );
+        let mut declaration = super::declarations::for_member("connector", self.name(), true);
+
         declaration.heavy = Some(ScenarioHeavyReason {
             reason: "fixture",
             detail: "requires private rest-mv, MinIO, and 1FE+3BE",
@@ -120,8 +107,7 @@ impl Scenario for RoleLocalRestMv {
         }
         let catalogs = std::slice::from_ref(&definition);
         let fe = PreparedRoleCatalogDirectory::prepare(&root.join("mv-catalog-fe"), catalogs)?;
-        launch.config_overlay.fe = Some(fe.overlay()?);
-        launch.config_overlay.fe_catalog_root = Some(fe.root().to_owned());
+        fe.apply_to_overlay(&mut launch.config_overlay, RoleTarget::Fe);
         for index in 0..3 {
             let be = PreparedRoleCatalogDirectory::prepare(
                 &root.join(format!("mv-catalog-be-{index}")),
@@ -131,14 +117,7 @@ impl Scenario for RoleLocalRestMv {
                 be.sha256() == fe.sha256(),
                 "BE[{index}] catalog declaration differs from FE"
             );
-            launch
-                .config_overlay
-                .be_by_index
-                .insert(index, be.overlay()?);
-            launch
-                .config_overlay
-                .be_catalog_roots
-                .insert(index, be.root().to_owned());
+            be.apply_to_overlay(&mut launch.config_overlay, RoleTarget::Be(index));
         }
         Ok(launch)
     }

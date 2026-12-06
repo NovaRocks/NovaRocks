@@ -74,7 +74,7 @@ ALTER TABLE lake.sales.orders EXECUTE add_files(
 
 目录中的隐藏条目及目录标记跳过，末尾斜杠不改变这个规则。候选按路径处理，读取时检查实际 Parquet footer。对象存储前缀完全不存在时返回 `NOT_FOUND`。存在的目录或前缀若只有 `_SUCCESS` 等跳过项，仍提交一次空 append。成功返回 `metric_name varchar` 和 `metric_value bigint`，一行 `('added_data_files', N)`。Trino update type 为 `ALTER TABLE EXECUTE`。
 
-标准 REST 登记有嵌入式 field ID 的文件。无 ID 文件需要能比较整版 metadata 并进行条件安装的 Hadoop catalog。已有 `schema.name-mapping.default` 时沿用，缺省时随 append 安装经核对的映射。已有映射的 REST 表可正常读取无 ID 文件，登记新无 ID 文件仍返回 `NOT_SUPPORTED`。
+登记要求 Parquet 带嵌入式 field ID。文件缺少 ID 时在准备阶段返回 `NOT_SUPPORTED`，目录没有收到提交请求。已有 `schema.name-mapping.default` 的表仍可按该映射读取原文件。
 
 登记先共享实际读取绑定，能正常忽略未映射的额外列。文件的原始字段只有部分 ID、目标绑定使用当前未支持的载体（如 INT96），都会拒绝。必填列有 NULL 或无法从 footer 确认其 NULL 个数为零时返回 `CONSTRAINT_VIOLATION`。重复的存活路径返回 `ICEBERG_COMMIT_ERROR`。成功后可从 `"orders$files"` 检查登记路径、记录数和列指标，并从 `"orders$snapshots"` 核对追加快照。
 
@@ -183,7 +183,7 @@ phase 1 仅覆盖 INSERT / UPDATE / DELETE 写指定 branch，MERGE INTO 暂未�
 CREATE TABLE t_new AS SELECT * FROM t_old;
 ```
 
-CTAS 要求支持标准 staged create 的 REST Catalog。Hadoop 和 HMS 会在产生副作用前拒绝 CTAS。
+CTAS 要求支持标准 staged create 的 REST Catalog。HMS 在产生副作用前拒绝 CTAS。
 
 REST CTAS 与普通 `CREATE TABLE` 共用位置规则。显式 `location` 优先。其次使用 namespace location
 下的 `<表名>-<UUID>`。namespace 没有 location 时由 Catalog 分配。NovaRocks 选择的位置在写入或

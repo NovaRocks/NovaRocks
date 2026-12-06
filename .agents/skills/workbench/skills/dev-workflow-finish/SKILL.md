@@ -16,6 +16,7 @@ description: "Finish a verified change by reviewing evidence and, when explicitl
 4. 检查当前 goal、plan 清单、git diff、分支、本地检查点 commits 和验证结果。
 5. 按 contract 第 8.8 节复核目标提交的最终组合记录与 plan 必需验证；引用旧结果时核实输入身份、复用范围、
    初始状态合同、完成级别和实际验证义务，失效范围补跑。开发阶段结论不代表准入或全量通过，不因发布默认重跑本地全量。
+   项目采用声明验证时，核对获批功能及理由仍完整，执行追加项有标记与理由，最终声明与目标运行的冻结副本一致。
 6. 判断是否形成新的长期架构决策或真实妥协；适用 `AGENTS.md` 定义了 ADR 流程时按其执行，否则在现有项目文档中
    记录决定。
 7. 确认没有把无关用户改动混入提交。
@@ -46,6 +47,7 @@ description: "Finish a verified change by reviewing evidence and, when explicitl
 3. 只 push 到项目明确授权的 remote，不默认把 upstream 视为可写目标。
 4. 创建 ready-for-review PR。
 5. 在 PR 正文说明问题、设计、实现、验证和风险；不添加 AI co-author trailer。
+   项目采用声明验证时，按项目格式带上目标运行的最终声明块。回归范围的结果来自独立运行材料，尚无运行时记为未运行。
 
 ## PR 后归档
 

@@ -16,56 +16,11 @@
 # under the License.
 
 explicit_only = false
-fixture_catalogs = ["ice_hadoop"]
+fixture_catalogs = ["ice_rest"]
 
 # EXPLAIN snapshots declare their driver domain independently of host CPU count.
 [session]
 pipeline_dop = 5
-
-[impact]
-paths = [
-    "novarocks/sql/planner/src/optimizer/**",
-    "novarocks/sql/planner/src/explain/**",
-    "novarocks/scalar/functions/src/evaluation.rs",
-    "novarocks/scalar/functions/src/kernel_input.rs",
-    "novarocks/scalar/expression-types/**",
-    "novarocks/scalar/expression/**",
-    "novarocks/scalar/functions/src/cast.rs",
-    "novarocks/scalar/functions/src/arithmetic.rs",
-    "novarocks/scalar/functions/src/comparison.rs",
-    "novarocks/scalar/functions/src/array_projection.rs",
-    "novarocks/scalar/functions/src/selected_copy.rs",
-    "novarocks/scalar/functions/src/selected_copy/guarded_nested.rs",
-    "novarocks/scalar/functions/src/arrow_result_custody.rs",
-    "novarocks/scalar/functions/src/array_backing_geometry.rs",
-    "novarocks/scalar/functions/src/source_custody_resources.rs",
-    "novarocks/scalar/functions/src/cast/**",
-    "novarocks/scalar/functions/src/builtin/value_conversion*.rs",
-    "novarocks/scalar/functions/src/builtin/value_conversion/**",
-    "novarocks/scalar/functions/src/builtin/value_conversion_kernel/**",
-    "novarocks/scalar/functions/src/list_cast*.rs",
-    "novarocks/scalar/functions/src/integral_decimal128.rs",
-    "novarocks/scalar/functions/src/float_decimal128.rs",
-    "novarocks/scalar/functions/src/decimal*.rs",
-    "novarocks/scalar/functions/src/calendar_numeric.rs",
-    "novarocks/scalar/functions/src/datetime_value.rs",
-    "novarocks/scalar/functions/src/carrier_text.rs",
-    "novarocks/scalar/functions/src/binary_text.rs",
-    "novarocks/scalar/functions/src/largeint_text.rs",
-    "novarocks/scalar/functions/src/date_float_cast.rs",
-    "novarocks/scalar/functions/src/float_date_cast.rs",
-    "novarocks/scalar/functions/src/time*_cast.rs",
-    "novarocks/scalar/functions/src/temporal_carrier.rs",
-    "novarocks/sql/planner/src/planner/distributed/build/contract_lowering/standalone_scalar.rs",
-    "novarocks/sql/planner/src/planner/optimizer_bridge/scalar.rs",
-    "novarocks/sql/planner/src/compiler/selected_scalar_call.rs",
-    "novarocks/sql/planner/src/compiler/completion_driver.rs",
-    "novarocks/sql/planner/src/compiler/mod.rs",
-]
-
-[reuse]
-scope = "suite"
-# Initial state and environment inputs remain undeclared; historical results are not reusable.
 
 [fixture_case_catalogs]
 imv_aggregate_filter_join_logical = ["ice_rest_mv"]

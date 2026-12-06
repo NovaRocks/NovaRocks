@@ -19,6 +19,7 @@ use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunc
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
 use novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan;
+use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use reqwest::blocking::Client;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -69,7 +70,7 @@ impl Scenario for Documents {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "mv_uea7_documents",
             self.name(),
             self.is_explicit_stage(),
@@ -93,17 +94,15 @@ impl Scenario for Documents {
             // collected artifacts. Public SQL errors never carry document keys.
             let diagnostics = root.join("provider-diagnostics");
             fs::create_dir_all(&diagnostics)?;
-            launch
-                .config_overlay
-                .fe
-                .get_or_insert_with(String::new)
-                .push_str(&format!(
-                    "\n[log]\npath = {:?}\n",
-                    diagnostics
-                        .canonicalize()?
-                        .join("mv-document-consistent.log")
-                        .to_string_lossy(),
-                ));
+            let path = diagnostics
+                .canonicalize()?
+                .join("mv-document-consistent.log");
+            launch.config_overlay.set(
+                RoleTarget::Fe,
+                RoleFile::Config,
+                "log.path",
+                path.to_string_lossy().into_owned(),
+            );
         }
         let mut slot = self
             .fixture

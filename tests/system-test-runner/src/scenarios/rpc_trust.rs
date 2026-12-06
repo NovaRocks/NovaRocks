@@ -62,10 +62,10 @@ const APPLY_TASK_OPERATIONS_PATH: &str = "/novarocks.NovaRocksGrpc/ApplyTaskOper
 const AUTOMATIC_ENCODED_IP: &str = "rpc-trust/automatic-encoded-ip";
 const PEM_ENCODED_IP: &str = "rpc-trust/pem-encoded-ip";
 const ENVIRONMENT_BLOCK: &str = "abcdefghijklmnopqrstuvwxyz0123456789_abcdefghijklmnopqrstuvwxyz0";
-const BLUE_DOMAIN: &str = "env1.lusqjjglyhmkkk4hk3hx4twfgb3prcrv5frvhvw4lxrl6mtblyla";
-const DOMAIN_65_BYTES: &str = "env1.6dssc4c4dofvin6fpdxpgdeovl23i66t7gfvka4k2vyiil3rm3nq";
-const DOMAIN_257_BYTES: &str = "env1.fk6n5xh4rkjprrcaqopew7tyvht5vqz6dihi2f2ltfzs36wf5f4q";
-const VENDED_PARITY_BEARER_ENV: &str = "NOVAROCKS_NATIVE_TRUST_REST_BEARER";
+const BLUE_DOMAIN: &str = "env1.2bujhlsjzcxpjt6ugipg4pra4shzro33qlg4eirfezzpwbhm7xpq";
+const DOMAIN_65_BYTES: &str = "env1.cqs23aymyalj353bzdnbchegzqn6bd5l2zilmhb2qcm33g7s6dwa";
+const DOMAIN_257_BYTES: &str = "env1.di2v7vzdxx7ycmpsb4q7cc725l5qow3oiv7jezrqwa6nzrtvjriq";
+const VENDED_PARITY_BEARER_ENV: &str = "NOVAROCKS_RPC_TRUST_REST_BEARER";
 const VENDED_PARITY_CATALOG: &str = "vended_parity";
 
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
@@ -130,7 +130,7 @@ impl Scenario for RpcTrustPositive {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "rpc_trust",
             self.name(),
             self.is_explicit_stage(),
@@ -401,7 +401,7 @@ impl Scenario for RpcTrustNegative {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "rpc_trust",
             self.name(),
             self.is_explicit_stage(),
@@ -524,7 +524,7 @@ impl Scenario for VendedCredentialTransportParity {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "rpc_trust",
             self.name(),
             self.is_explicit_stage(),

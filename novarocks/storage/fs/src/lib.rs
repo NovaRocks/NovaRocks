@@ -51,6 +51,7 @@ mod http_transport;
 
 mod object_store_credentials;
 mod object_store_settings;
+mod object_upload_witness;
 mod physical_reader;
 mod predicate;
 mod range_operation;
@@ -58,8 +59,7 @@ mod range_service;
 mod read;
 mod resources;
 mod runtime;
-mod s3_upload_witness;
-pub use s3_upload_witness::S3UploadWitness;
+pub use object_upload_witness::ObjectUploadWitness;
 mod storage_authority;
 
 #[cfg(unix)]
@@ -67,10 +67,10 @@ pub use access::ConditionalLocalFile;
 pub use access::{
     BoundFile, ConditionalCreateOutcome, FileIdentity, FsAccessHandle, FsAccessResolver,
     FsListEntry, FsListStream, FsLocation, FsScheme, ObjectStoreAccessContext, ObjectStoreConfig,
-    ObjectStoreEndpointConfig, ObjectStoreProviderPool, ObjectStoreProviderPoolMetrics,
-    ObjectStoreProviderPoolOptions, ObjectStoreSecretMaterial, ResolvedFsPath,
-    is_object_store_location_parse_only, map_object_store_io_error, map_object_store_listing_error,
-    normalize_s3_endpoint, parse_object_store_path_parse_only,
+    ObjectStoreEndpointConfig, ObjectStoreProtocol, ObjectStoreProviderPool,
+    ObjectStoreProviderPoolMetrics, ObjectStoreProviderPoolOptions, ObjectStoreSecretMaterial,
+    ResolvedFsPath, is_object_store_location_parse_only, map_object_store_io_error,
+    map_object_store_listing_error, normalize_s3_endpoint, parse_object_store_path_parse_only,
 };
 pub use aliyun_ecs_credentials::{AliyunEcsRamRoleConfig, AliyunEcsStorageScope};
 pub use cache::{

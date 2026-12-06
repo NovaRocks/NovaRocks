@@ -29,11 +29,14 @@ use crate::actors::sql::{SqlSession, StatementFailure, StatementResult, TrinoVal
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::delayed_s3::{DelayedS3Config, DelayedS3Proxy};
-use novarocks_cluster_harness::{
-    CrossProcessChildEnvironment, CrossProcessConfigOverlay, LaunchProfile,
+use novarocks_cluster_harness::preconfigured_catalog::{
+    PreparedRoleCatalogDirectory, RoleCatalogFixture,
 };
+use novarocks_cluster_harness::{CrossProcessChildEnvironment, LaunchProfile};
+use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::env;
 use std::fs::{self, File};
 use std::io::{BufReader, Read};
@@ -170,40 +173,49 @@ impl CheckedFixture {
         )
     }
 
-    fn catalog_sql(&self, slow: bool, s3_endpoint: &str) -> String {
-        let name = self.catalog_name(slow);
-        let properties = if self.provider == "iceberg" {
-            format!(
-                "\"iceberg.catalog.type\" = 'rest',\"uri\" = '{}',\"iceberg.catalog.warehouse\" = '{}'",
-                sql_string(self.facts.rest_uri.as_deref().unwrap_or_default()),
-                sql_string(&self.facts.warehouse_uri)
-            )
-        } else {
-            format!(
-                "\"paimon.catalog.type\" = 'filesystem',\"warehouse\" = '{}'",
-                sql_string(&self.facts.warehouse_uri)
-            )
-        };
-        format!(
-            "CREATE CATALOG {name} USING {} WITH ({properties},\
-             \"aws.s3.endpoint\" = '{}',\"aws.s3.region\" = '{}',\
-             \"aws.s3.enable_path_style_access\" = 'true',\
-             \"credential.object-store-metadata.consumer-role\" = 'frontend',\
-             \"credential.object-store-metadata.mode\" = 'static',\
-             \"credential.object-store-metadata.name\" = '{}',\
-             \"credential.object-store-metadata.generation\" = '{}',\
-             \"credential.object-store-data.consumer-role\" = 'backend',\
-             \"credential.object-store-data.mode\" = 'static',\
-             \"credential.object-store-data.name\" = '{}',\
-             \"credential.object-store-data.generation\" = '{}')",
-            self.provider,
-            sql_string(s3_endpoint),
-            sql_string(&self.facts.region),
-            self.facts.credential_name,
-            self.facts.credential_generation,
-            self.facts.credential_name,
-            self.facts.credential_generation,
-        )
+    fn catalog(&self, slow: bool, s3_endpoint: &str) -> RoleCatalogFixture {
+        if self.provider == "paimon" {
+            return super::paimon::dormant_paimon_catalog(
+                &self.catalog_name(slow),
+                &self.facts.warehouse_uri,
+                s3_endpoint,
+                &self.facts.region,
+                ACCESS_KEY_ENV,
+                SECRET_KEY_ENV,
+            );
+        }
+        RoleCatalogFixture {
+            name: self.catalog_name(slow),
+            properties: BTreeMap::from([
+                ("connector.name".into(), "iceberg".into()),
+                ("iceberg.catalog.type".into(), "rest".into()),
+                (
+                    "iceberg.rest-catalog.uri".into(),
+                    self.facts
+                        .rest_uri
+                        .clone()
+                        .expect("validated Iceberg fixture URI"),
+                ),
+                (
+                    "iceberg.rest-catalog.warehouse".into(),
+                    self.facts.warehouse_uri.clone(),
+                ),
+                ("fs.s3.enabled".into(), "true".into()),
+                ("s3.endpoint".into(), s3_endpoint.into()),
+                ("s3.region".into(), self.facts.region.clone()),
+                ("s3.path-style-access".into(), "true".into()),
+                (
+                    "s3.aws-access-key".into(),
+                    format!("${{ENV:{ACCESS_KEY_ENV}}}"),
+                ),
+                (
+                    "s3.aws-secret-key".into(),
+                    format!("${{ENV:{SECRET_KEY_ENV}}}"),
+                ),
+            ]),
+            extension: None,
+            trino_compatible: true,
+        }
     }
 }
 
@@ -229,6 +241,10 @@ impl FunctionalPlanningSetup {
         }
     }
 
+    fn required_launch_profile(&self) -> Option<LaunchProfile> {
+        Some(LaunchProfile::Performance)
+    }
+
     fn validate_runner_inputs(&self, profile: LaunchProfile) -> Result<()> {
         ensure!(
             profile == LaunchProfile::Performance,
@@ -239,8 +255,14 @@ impl FunctionalPlanningSetup {
         Ok(())
     }
 
-    fn launch_config(&self, _scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        launch_planning_config(&self.fixtures, self.concurrency_limit, 16, Duration::ZERO)
+    fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
+        launch_planning_config(
+            scenario_root,
+            &self.fixtures,
+            self.concurrency_limit,
+            16,
+            Duration::ZERO,
+        )
     }
 
     fn teardown(&self) -> Result<()> {
@@ -253,6 +275,7 @@ impl FunctionalPlanningSetup {
 }
 
 fn launch_planning_config(
+    root: &Path,
     fixtures: &Mutex<Option<LiveFixtures>>,
     concurrency_limit: usize,
     minimum_data_files: u64,
@@ -281,25 +304,37 @@ fn launch_planning_config(
         values.insert(ACCESS_KEY_ENV.to_owned(), access_key.clone());
         values.insert(SECRET_KEY_ENV.to_owned(), secret_key.clone());
     }
-    let mut fe = format!(
-        "[runtime.frontend_workload]\nconcurrency_limit = {}\nwaiting_limit = 512\ncapacity_wait_timeout_ms = 30000\n",
-        concurrency_limit
-    );
-    let mut be = String::new();
-    let mut credentials = std::collections::BTreeSet::new();
-    for fixture in [&iceberg, &paimon] {
-        credentials.insert((
-            fixture.facts.credential_name.as_str(),
-            fixture.facts.credential_generation.as_str(),
-        ));
+    let mut launch = ScenarioLaunchConfig {
+        child_environment,
+        ..Default::default()
+    };
+    for (key, value) in [
+        (
+            "novarocks.runtime.frontend-workload.concurrency-limit",
+            concurrency_limit,
+        ),
+        ("novarocks.runtime.frontend-workload.waiting-limit", 512),
+        (
+            "novarocks.runtime.frontend-workload.capacity-wait-timeout-ms",
+            30000,
+        ),
+    ] {
+        launch
+            .config_overlay
+            .set(RoleTarget::Fe, RoleFile::Sidecar, key, value.to_string());
     }
-    for (name, generation) in credentials {
-        fe.push_str(&credential_overlay(
-            "object-store-metadata",
-            name,
-            generation,
-        ));
-        be.push_str(&credential_overlay("object-store-data", name, generation));
+    let definitions = [
+        iceberg.catalog(false, &iceberg.facts.s3_endpoint),
+        iceberg.catalog(true, iceberg_slow.endpoint()),
+        paimon.catalog(false, &paimon.facts.s3_endpoint),
+        paimon.catalog(true, paimon_slow.endpoint()),
+    ];
+    for (target, role) in [(RoleTarget::Fe, "fe"), (RoleTarget::AllBe, "be")] {
+        PreparedRoleCatalogDirectory::prepare(
+            &root.join(format!("planning-catalogs-{role}")),
+            &definitions,
+        )?
+        .apply_to_overlay(&mut launch.config_overlay, target);
     }
     *fixtures
         .lock()
@@ -309,25 +344,7 @@ fn launch_planning_config(
         iceberg_slow,
         paimon_slow,
     });
-    Ok(ScenarioLaunchConfig {
-        child_environment,
-        config_overlay: CrossProcessConfigOverlay {
-            fe: Some(fe),
-            be: Some(be),
-            ..Default::default()
-        },
-        ..Default::default()
-    })
-}
-
-fn credential_overlay(purpose: &str, name: &str, generation: &str) -> String {
-    format!(
-        "[[connector.credentials]]\npurpose = \"{purpose}\"\nname = \"{name}\"\ngeneration = \"{generation}\"\nkind = \"s3\"\naccess_key_id = \"${{ENV:{ACCESS_KEY_ENV}}}\"\naccess_key_secret = \"${{ENV:{SECRET_KEY_ENV}}}\"\n"
-    )
-}
-
-fn sql_string(value: &str) -> String {
-    value.replace('\'', "''")
+    Ok(launch)
 }
 
 fn sha256(bytes: &[u8]) -> String {
@@ -386,7 +403,7 @@ impl Scenario for CatalogPlanningResponsibility {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "uea4_catalog_planning",
             self.name(),
             self.is_explicit_stage(),
@@ -399,6 +416,10 @@ impl Scenario for CatalogPlanningResponsibility {
 
     fn is_explicit_stage(&self) -> bool {
         true
+    }
+
+    fn required_launch_profile(&self) -> Option<LaunchProfile> {
+        self.setup.required_launch_profile()
     }
 
     fn validate_runner_inputs(&self, launch_profile: LaunchProfile) -> Result<()> {
@@ -419,27 +440,6 @@ impl Scenario for CatalogPlanningResponsibility {
         let fixtures = fixtures
             .as_ref()
             .context("UEA-4A-4 fixture was not prepared")?;
-        let mut control =
-            SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
-        for fixture in [&fixtures.iceberg, &fixtures.paimon] {
-            control
-                .execute(fixture.catalog_sql(
-                    true,
-                    if fixture.provider == "iceberg" {
-                        fixtures.iceberg_slow.endpoint()
-                    } else {
-                        fixtures.paimon_slow.endpoint()
-                    },
-                ))
-                .map(|_| ())
-                .with_context(|| format!("create {} held-read catalog", fixture.provider))?;
-            control
-                .execute(fixture.catalog_sql(false, &fixture.facts.s3_endpoint))
-                .map(|_| ())
-                .with_context(|| format!("create {} independent catalog", fixture.provider))?;
-        }
-        drop(control);
-
         let iceberg_sql = format!(
             "SELECT COUNT(*) FROM {} WHERE id BETWEEN 1 AND 1000",
             fixtures.iceberg.table_name(true)
@@ -578,7 +578,7 @@ impl Scenario for CatalogPlanningNoFeQuota {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "uea4_catalog_planning",
             self.name(),
             self.is_explicit_stage(),
@@ -591,6 +591,10 @@ impl Scenario for CatalogPlanningNoFeQuota {
 
     fn is_explicit_stage(&self) -> bool {
         true
+    }
+
+    fn required_launch_profile(&self) -> Option<LaunchProfile> {
+        self.setup.required_launch_profile()
     }
 
     fn validate_runner_inputs(&self, launch_profile: LaunchProfile) -> Result<()> {
@@ -614,10 +618,6 @@ impl Scenario for CatalogPlanningNoFeQuota {
         let mut connection =
             SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
         for fixture in [&fixtures.iceberg, &fixtures.paimon] {
-            connection
-                .execute(fixture.catalog_sql(false, &fixture.facts.s3_endpoint))
-                .map(|_| ())
-                .with_context(|| format!("create {} no-quota catalog", fixture.provider))?;
             let table = fixture.table_name(false);
             let count: Option<u64> = connection
                 .execute(format!("SELECT COUNT(*) FROM {table}"))
@@ -701,7 +701,7 @@ impl Scenario for IcebergHeldReadCancellation {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "uea4_catalog_planning",
             self.name(),
             self.is_explicit_stage(),
@@ -714,6 +714,10 @@ impl Scenario for IcebergHeldReadCancellation {
 
     fn is_explicit_stage(&self) -> bool {
         true
+    }
+
+    fn required_launch_profile(&self) -> Option<LaunchProfile> {
+        self.setup.required_launch_profile()
     }
 
     fn validate_runner_inputs(&self, launch_profile: LaunchProfile) -> Result<()> {
@@ -736,25 +740,10 @@ impl Scenario for IcebergHeldReadCancellation {
             .context("UEA-4A-4 fixture was not prepared")?;
         let fixture = &fixtures.iceberg;
         let proxy = &fixtures.iceberg_slow;
-        let mut control =
-            SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
-        control
-            .execute(fixture.catalog_sql(true, proxy.endpoint()))
-            .map(|_| ())
-            .context("create Iceberg held-read catalog")?;
-        control
-            .execute(
-                fixtures
-                    .paimon
-                    .catalog_sql(false, &fixtures.paimon.facts.s3_endpoint),
-            )
-            .map(|_| ())
-            .context("create independent Paimon follow-up catalog")?;
         let table = fixture.table_name(true);
         let read_sql = format!("SELECT COUNT(*) FROM {table} WHERE id BETWEEN 1 AND 1000");
         let followup_sql = format!("SELECT COUNT(*) FROM {}", fixtures.paimon.table_name(false));
         let followup_count = fixtures.paimon.facts.row_count;
-        drop(control);
 
         for (owner, suffix) in [("sdk-manifest", ".avro"), ("rpc-data", ".parquet")] {
             context.action(format!(
@@ -1243,7 +1232,7 @@ impl Scenario for CatalogPlanningSmoke {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "uea4_catalog_planning",
             self.name(),
             self.is_explicit_stage(),
@@ -1256,6 +1245,10 @@ impl Scenario for CatalogPlanningSmoke {
     fn is_explicit_stage(&self) -> bool {
         true
     }
+    fn required_launch_profile(&self) -> Option<LaunchProfile> {
+        self.setup.required_launch_profile()
+    }
+
     fn validate_runner_inputs(&self, profile: LaunchProfile) -> Result<()> {
         self.setup.validate_runner_inputs(profile)
     }
@@ -1275,17 +1268,8 @@ impl Scenario for CatalogPlanningSmoke {
         let baseline = resource_baseline(context)?;
         let mut connection =
             SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
-        for (fixture, proxy) in [
-            (&fixtures.iceberg, &fixtures.iceberg_slow),
-            (&fixtures.paimon, &fixtures.paimon_slow),
-        ] {
-            for (slow, endpoint) in [
-                (false, fixture.facts.s3_endpoint.as_str()),
-                (true, proxy.endpoint()),
-            ] {
-                connection
-                    .execute(fixture.catalog_sql(slow, endpoint))
-                    .map(|_| ())?;
+        for fixture in [&fixtures.iceberg, &fixtures.paimon] {
+            for slow in [false, true] {
                 verify_provider_rows(&mut connection, &fixture.table_name(slow), fixture)?;
             }
         }
@@ -1339,7 +1323,7 @@ impl Scenario for ProviderReadQueuedProgress {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "uea4_catalog_planning",
             self.name(),
             self.is_explicit_stage(),
@@ -1352,6 +1336,10 @@ impl Scenario for ProviderReadQueuedProgress {
     fn is_explicit_stage(&self) -> bool {
         true
     }
+    fn required_launch_profile(&self) -> Option<LaunchProfile> {
+        self.setup.required_launch_profile()
+    }
+
     fn validate_runner_inputs(&self, profile: LaunchProfile) -> Result<()> {
         self.setup.validate_runner_inputs(profile)
     }
@@ -1387,15 +1375,6 @@ fn run_queued_provider(
     proxy: &DelayedS3Proxy,
 ) -> Result<()> {
     let baseline = resource_baseline(context)?;
-    let mut connection =
-        SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
-    connection
-        .execute(fixture.catalog_sql(true, proxy.endpoint()))
-        .map(|_| ())?;
-    connection
-        .execute(fixture.catalog_sql(false, &fixture.facts.s3_endpoint))
-        .map(|_| ())?;
-    drop(connection);
     let hold = proxy.hold_next_read_with_suffix(".parquet")?;
     let mut actors = Vec::new();
     let mut completed = [false; 2];

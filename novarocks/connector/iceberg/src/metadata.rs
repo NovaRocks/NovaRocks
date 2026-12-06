@@ -508,7 +508,7 @@ impl ConnectorMetadata for IcebergMetadata {
         request: novarocks_spi::connector::ConnectorTableJobAdmissionRequest,
     ) -> Result<(), ConnectorError> {
         use crate::catalog::admission::{
-            CatalogAdmissionRequest, CatalogInitiation, CatalogOperation, connector_unsupported,
+            CatalogAdmissionRequest, CatalogOperation, connector_unsupported,
         };
         use novarocks_spi::connector::ConnectorTableJobKind;
         if request.table.instance_id != self.descriptor.instance_id {
@@ -526,7 +526,6 @@ impl ConnectorMetadata for IcebergMetadata {
             .admit(&CatalogAdmissionRequest::new(
                 operation,
                 crate::catalog::CatalogTableName::new(request.table.namespace, request.table.table),
-                CatalogInitiation::Statement,
             ))
             .map(|_| ())
             .map_err(connector_unsupported)
@@ -1326,7 +1325,7 @@ impl ConnectorMetadata for IcebergMetadata {
         let (table_name, metadata_table_type) =
             resolve_table_request(&request.table.table, request.resolution)?;
         // A metadata load is the Provider's observation boundary for catalog
-        // truth. External engines can evolve a REST/Hadoop table without going
+        // truth. External engines can evolve a REST table without going
         // through this process, so a process-lifetime physical cache entry must
         // not seal an obsolete schema or snapshot into a new SQL statement.
         self.runtime
@@ -3262,21 +3261,42 @@ mod plan_splits_pruning_tests {
         .expect("request context")
     }
 
-    fn provider() -> (tokio::runtime::Runtime, tempfile::TempDir, IcebergMetadata) {
-        provider_with_catalog("hadoop", "127.0.0.1:1")
+    fn provider() -> (
+        tokio::runtime::Runtime,
+        crate::testkit::rest_catalog::RestTestCatalog,
+        IcebergMetadata,
+    ) {
+        let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
+        let origin = warehouse.uri();
+        let (executor, provider) = provider_with_catalog_at(
+            "rest",
+            origin.strip_prefix("http://").unwrap(),
+            warehouse.path(),
+        );
+        (executor, warehouse, provider)
     }
 
     fn provider_with_catalog(
         catalog_type: &str,
         address: &str,
     ) -> (tokio::runtime::Runtime, tempfile::TempDir, IcebergMetadata) {
-        let executor = tokio::runtime::Runtime::new().expect("runtime");
         let warehouse = tempfile::tempdir().expect("warehouse");
+        let (executor, provider) =
+            provider_with_catalog_at(catalog_type, address, warehouse.path());
+        (executor, warehouse, provider)
+    }
+
+    fn provider_with_catalog_at(
+        catalog_type: &str,
+        address: &str,
+        warehouse: &std::path::Path,
+    ) -> (tokio::runtime::Runtime, IcebergMetadata) {
+        let executor = tokio::runtime::Runtime::new().expect("runtime");
         let mut properties = vec![
             ("iceberg.catalog.type".to_string(), catalog_type.to_string()),
             (
                 "iceberg.catalog.warehouse".to_string(),
-                warehouse.path().display().to_string(),
+                warehouse.display().to_string(),
             ),
         ];
         if catalog_type == "hive" {
@@ -3315,7 +3335,7 @@ mod plan_splits_pruning_tests {
             ProviderBindingEpoch::from_bytes([7; 16]),
             runtime,
         );
-        (executor, warehouse, provider)
+        (executor, provider)
     }
 
     #[test]
@@ -4528,7 +4548,7 @@ mod plan_splits_pruning_tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let address = listener.local_addr().unwrap().to_string();
-        for catalog_type in ["hive", "hadoop", "rest"] {
+        for catalog_type in ["hive", "rest"] {
             let (_executor, warehouse, provider) = provider_with_catalog(catalog_type, &address);
             {
                 let job = ConnectorTableJobKind::Statistics;
@@ -4547,7 +4567,6 @@ mod plan_splits_pruning_tests {
                         assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
                         assert!(error.message().contains("read-only compatibility entry"));
                     }
-                    "hadoop" => answer.unwrap(),
                     "rest" => answer.unwrap(),
                     _ => unreachable!(),
                 }

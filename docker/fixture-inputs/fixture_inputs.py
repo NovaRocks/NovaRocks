@@ -133,8 +133,9 @@ def read_recommendations(path: Path) -> dict[str, Any]:
     for key in ("images", "artifacts", "derived_images"):
         if not isinstance(lock.get(key), dict):
             raise FixtureInputError(f"fixture input lock has no {key} object")
-    if "python_environments" in lock and not isinstance(lock["python_environments"], dict):
-        raise FixtureInputError("fixture python environments must be an object")
+    for key in ("python_environments", "derived_directories"):
+        if not isinstance(lock.get(key, {}), dict):
+            raise FixtureInputError(f"fixture {key} must be an object")
     for kind in ("images", "derived_images", "python_environments"):
         for name, item in lock.get(kind, {}).items():
             if not isinstance(item, dict) or not isinstance(item.get("variants"), dict) or not item["variants"]:
@@ -146,6 +147,11 @@ def read_recommendations(path: Path) -> dict[str, Any]:
                     raise FixtureInputError(f"fixture variant platform mismatch: {kind}/{name}/{target}")
                 if kind == "images":
                     image = {**item, **variant}
+                    if "digest" in image and (
+                        not isinstance(image["digest"], str)
+                        or re.fullmatch(r"sha256:[0-9a-f]{64}", image["digest"]) is None
+                    ):
+                        raise FixtureInputError(f"invalid fixture image digest: {name}/{target}")
                     if ("creation_check" in image
                             and image["creation_check"] != "trino-cli-version"):
                         raise FixtureInputError(f"unknown fixture creation_check: {name}/{target}")
@@ -204,6 +210,19 @@ def read_recommendations(path: Path) -> dict[str, Any]:
                 raise FixtureInputError(f"invalid fixture Python alternatives: {name}")
             for version in (None, *versions):
                 validate_python_recipe(name, python_recipe(name, item, version), lock["artifacts"])
+    for name, item in lock.get("derived_directories", {}).items():
+        require_relative(name)
+        if not isinstance(item, dict) or item.get("recipe") != "trino-helm":
+            raise FixtureInputError(f"unknown fixture directory recipe: {name}")
+        for field, group in (("helm_image", "images"), ("chart_artifact", "artifacts")):
+            reference = item.get(field)
+            if not isinstance(reference, str) or reference not in lock[group]:
+                raise FixtureInputError(f"invalid fixture directory {field}: {name}")
+        chart = lock["artifacts"][item["chart_artifact"]]
+        if (not isinstance(chart, dict) or type(chart.get("bytes")) is not int or chart["bytes"] < 1
+                or not isinstance(chart.get("sha1"), str) or re.fullmatch(r"[0-9a-f]{40}", chart["sha1"]) is None
+                or not isinstance(chart.get("sha256"), str) or re.fullmatch(r"[0-9a-f]{64}", chart["sha256"]) is None):
+            raise FixtureInputError(f"fixture directory chart is not content-locked: {name}")
     return lock
 
 
@@ -213,7 +232,10 @@ def resolve_inputs(
     target = normalize_platform(platform)
     # Select variant facts before walking recipe dependencies. Missing variants
     # remain explicit unsupported nodes, never silently omitted from `all`.
-    potential: dict[str, Any] = {"schema": 1, "platform": target, "artifacts": source["artifacts"]}
+    potential: dict[str, Any] = {
+        "schema": 1, "platform": target, "artifacts": source["artifacts"],
+        "derived_directories": source.get("derived_directories", {}),
+    }
     unavailable: set[tuple[str, str]] = set()
     for kind in ("images", "derived_images", "python_environments"):
         potential[kind] = {}
@@ -276,12 +298,13 @@ def required_input_names(
 
 def selected_input_names(lock: Mapping[str, Any], consumer: str) -> dict[str, set[str]]:
     """Resolve one closed graph, including host tools and derived image bases."""
-    groups = ("images", "artifacts", "derived_images", "python_environments")
+    groups = ("images", "artifacts", "derived_images", "python_environments", "derived_directories")
     if consumer == "all":
         roots = tuple((kind, name) for kind in groups for name in lock.get(kind, {}))
     else:
         roots = CONSUMER_INPUT_ROOTS.get(consumer)
-    for prefix, kind in (("derived:", "derived_images"), ("image:", "images"), ("artifact:", "artifacts"), ("python:", "python_environments")):
+    for prefix, kind in (("derived:", "derived_images"), ("image:", "images"), ("artifact:", "artifacts"),
+                         ("python:", "python_environments"), ("directory:", "derived_directories")):
         if consumer.startswith(prefix):
             roots = ((kind, consumer.removeprefix(prefix)),)
             break
@@ -309,6 +332,10 @@ def selected_input_names(lock: Mapping[str, Any], consumer: str) -> dict[str, se
                 visit("images", base)
             for base in derived_bases.values():
                 visit("derived_images", base)
+        if kind == "derived_directories":
+            item = lock[kind][name]
+            visit("images", item.get("helm_image"))
+            visit("artifacts", item.get("chart_artifact"))
         if kind in {"derived_images", "python_environments"}:
             item = lock[kind][name]
             dependencies = item.get("artifacts")
@@ -445,7 +472,14 @@ def confirm_container_absent(cid: str, *, timeout_seconds: int) -> None:
 
 def run_owned_check(image_id: str, platform: str, *, timeout_seconds: int = 180, work_dir: Path | None = None
                     ) -> subprocess.CompletedProcess[str]:
-    # Design: docs/adr/ADR-0231-reference-inputs-declared-once-and-bound-per-run.md
+    return _run_owned_container(platform, ["--entrypoint", "trino", image_id, "--version"],
+                                timeout_seconds=timeout_seconds, work_dir=work_dir)
+
+
+def _run_owned_container(
+    platform: str, arguments: list[str], *, timeout_seconds: int, work_dir: Path | None
+) -> subprocess.CompletedProcess[str]:
+    # Design: ADR-0231 (docs/adr/ADR-0231-reference-inputs-declared-once-and-bound-per-run.md)
     """Retain exact container custody through client exit and confirmed removal.
 
     A missing cidfile after dispatch leaves creation unknown. Retain that work
@@ -454,7 +488,7 @@ def run_owned_check(image_id: str, platform: str, *, timeout_seconds: int = 180,
     work = Path(tempfile.mkdtemp(prefix="fixture-image-check-", dir=work_dir))
     cidfile = work / "container-id"
     command = ["docker", "run", "--rm", "--pull", "never", "--platform", platform,
-               "--cidfile", str(cidfile), "--entrypoint", "trino", image_id, "--version"]
+               "--cidfile", str(cidfile), *arguments]
     proc = None
     primary = None
     stdout, stderr = "", ""
@@ -539,6 +573,84 @@ def run_owned_check(image_id: str, platform: str, *, timeout_seconds: int = 180,
         if handle_term:
             signal.signal(signal.SIGTERM, previous_term)
             signal.signal(signal.SIGINT, previous_int)
+
+
+TRINO_CONFIGMAP_DECODER = r"""
+{{- $maps := list }}
+{{- range regexSplit "(?m)^---\n" (.Files.Get "rendered.yaml") -1 }}
+{{- if trim . }}
+{{- $document := fromYaml . }}
+{{- if hasKey $document "Error" }}
+{{- fail $document.Error }}
+{{- end }}
+{{- if eq ($document.kind | default "") "ConfigMap" }}
+{{- $maps = append $maps $document }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- mustToJson (dict "apiVersion" "v1" "kind" "List" "items" $maps) }}
+"""
+
+
+def helm_configmaps(image: Mapping[str, str], chart: Path, work: Path, *, timeout_seconds: int) -> list:
+    """Render the original chart and decode Helm's generated YAML with Helm itself."""
+    decoder = work / "decoder"
+    (decoder / "templates").mkdir(parents=True)
+    (decoder / "Chart.yaml").write_text("apiVersion: v2\nname: configmap-decoder\nversion: 0.1.0\n")
+    (decoder / "templates" / "list.yaml").write_text(TRINO_CONFIGMAP_DECODER)
+    _run_owned_container(image["platform"], [
+        "--network", "none",
+        "--mount", f"type=bind,src={chart},dst=/trino-chart.tgz,readonly",
+        "--mount", f"type=bind,src={decoder},dst=/decoder",
+        "--entrypoint", "/bin/sh", image["image_id"], "-ec",
+        "helm template cfg-3g /trino-chart.tgz >/decoder/rendered.yaml\n"
+        "helm template configmap-decoder /decoder >/decoder/configmaps.json",
+    ], timeout_seconds=timeout_seconds, work_dir=work)
+    try:
+        # The decoder emits one JSON object under Helm's YAML document header.
+        lines = (decoder / "configmaps.json").read_text().splitlines()
+        payload = "\n".join(line for line in lines if line != "---" and not line.startswith("#"))
+        result = json.loads(payload)
+    except (OSError, ValueError) as error:
+        raise FixtureInputError(f"cannot decode rendered Helm ConfigMaps: {decoder}") from error
+    if not isinstance(result, dict) or result.get("kind") != "List" or not isinstance(result.get("items"), list):
+        raise FixtureInputError(f"invalid rendered Helm ConfigMap list: {decoder}")
+    return result["items"]
+
+
+def write_trino_helm_directories(configmaps: list, output: Path) -> None:
+    """Write literal ConfigMap strings to the two standalone role directories."""
+    role_files = {"config.properties", "node.properties", "jvm.config", "log.properties"}
+    maps: dict[str, dict[str, str]] = {}
+    for configmap in configmaps:
+        if not isinstance(configmap, dict) or configmap.get("kind") != "ConfigMap":
+            raise FixtureInputError("invalid rendered Helm ConfigMap")
+        metadata = configmap.get("metadata")
+        labels = metadata.get("labels") if isinstance(metadata, dict) else None
+        component = labels.get("app.kubernetes.io/component") if isinstance(labels, dict) else None
+        data = configmap.get("data")
+        if component not in ("coordinator", "worker", "catalogs") or data is None:
+            continue
+        if not isinstance(data, dict) or not all(isinstance(value, str) for value in data.values()):
+            raise FixtureInputError(f"rendered Helm ConfigMap data must be text: {component}")
+        if component in maps:
+            raise FixtureInputError(f"duplicate rendered Helm ConfigMap: {component}")
+        maps[component] = data
+    if maps.keys() != {"coordinator", "worker", "catalogs"}:
+        raise FixtureInputError("rendered Helm chart must provide coordinator, worker, and catalog ConfigMaps")
+    for component in ("coordinator", "worker"):
+        if maps[component].keys() != role_files:
+            raise FixtureInputError(f"unexpected rendered Helm role files: {component}")
+    catalogs = maps["catalogs"]
+    if not catalogs or any(Path(name).name != name or Path(name).suffix != ".properties" for name in catalogs):
+        raise FixtureInputError("invalid rendered Helm catalog file names")
+    for role, component in (("fe", "coordinator"), ("be", "worker")):
+        directory = output / role
+        (directory / "catalog").mkdir(parents=True)
+        for name, content in maps[component].items():
+            (directory / name).write_bytes(content.encode("utf-8"))
+        for name, content in catalogs.items():
+            (directory / "catalog" / name).write_bytes(content.encode("utf-8"))
 
 
 def inspect_image(reference: str) -> Mapping[str, Any] | None:

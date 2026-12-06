@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::rpc::{HEARTBEAT_PATH, authorization_header, raw_unary_response_until, raw_unary_until};
+use super::static_catalog_placement::StaticRestCatalogs;
 use crate::actors::sql::{SqlSession, TrinoValue};
 use crate::scenario::{
     Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures, ScenarioLaunchConfig,
@@ -8,6 +9,7 @@ use crate::scenario::{
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
 use novarocks_cluster_harness::preconfigured_catalog::PreparedRoleCatalogDirectory;
+use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use novarocks_execution_contract::{
     CatalogManifestProgress, CatalogManifestReader, CatalogManifestRoot, VerifiedCatalogManifest,
 };
@@ -21,7 +23,10 @@ use std::num::NonZeroUsize;
 use std::path::Path;
 use std::time::Instant;
 
-pub(super) struct CatalogManifestPages;
+#[derive(Default)]
+pub(super) struct CatalogManifestPages {
+    rest_catalogs: StaticRestCatalogs,
+}
 
 const MANIFEST_PATH: &str = "/novarocks.NovaRocksGrpc/FetchCatalogManifestPage";
 const PAGE_BYTES: usize = 2048;
@@ -41,26 +46,19 @@ impl Scenario for CatalogManifestPages {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        let mut declaration =
-            super::declarations::for_module("backend_membership", self.name(), true);
-        declaration.impact.paths.extend([
-            "novarocks/execution-contract/src/membership/catalog_manifest.rs".into(),
-            "novarocks/server/frontend/src/topology/catalog_manifest/**".into(),
-            "novarocks/server/frontend/src/topology/catalog_manifest.rs".into(),
-            "novarocks/native-adapter/src/backend_catalog_manifest.rs".into(),
-            "novarocks/proto-codec/src/catalog_manifest.rs".into(),
-            "tests/system-test-runner/src/scenarios/catalog_manifest_pages.rs".into(),
-            "tests/system-test-runner/src/scenarios/rpc.rs".into(),
-        ]);
-        declaration.basis = Some("Fresh role configuration and isolated Hadoop warehouse");
-        declaration
+        super::declarations::for_container("backend_membership", self.name(), true)
     }
 
-    fn launch_config(&self, root: &Path) -> Result<ScenarioLaunchConfig> {
+    fn launch_config_with_fixture_run(
+        &self,
+        root: &Path,
+        budget: &novarocks_cluster_harness::fixture_run::RunBudget,
+    ) -> Result<ScenarioLaunchConfig> {
         let catalogs = (0..CATALOG_COUNT)
             .map(|ordinal| {
-                super::static_catalog_placement::new_catalog(
+                self.rest_catalogs.catalog(
                     root,
+                    budget,
                     &fixture_name(ordinal),
                     "manifest-warehouse",
                 )
@@ -70,22 +68,23 @@ impl Scenario for CatalogManifestPages {
         let large =
             PreparedRoleCatalogDirectory::prepare(&root.join("manifest-be-large"), &catalogs)?;
         let empty = PreparedRoleCatalogDirectory::prepare(&root.join("manifest-be-empty"), &[])?;
-        let paging =
-            format!("[runtime.native_ingress]\ncontrol_response_max_bytes = {PAGE_BYTES}\n");
         let mut launch = ScenarioLaunchConfig::default();
-        launch.config_overlay.fe = Some(fe.apply_to_config(&paging)?);
-        launch.config_overlay.fe_catalog_root = Some(fe.root().to_owned());
-        launch.config_overlay.be = Some(empty.apply_to_config(&paging)?);
-        launch.config_overlay.be_catalog_root = Some(empty.root().to_owned());
-        launch
-            .config_overlay
-            .be_by_index
-            .insert(0, large.overlay()?);
-        launch
-            .config_overlay
-            .be_catalog_roots
-            .insert(0, large.root().to_owned());
+        fe.apply_to_overlay(&mut launch.config_overlay, RoleTarget::Fe);
+        empty.apply_to_overlay(&mut launch.config_overlay, RoleTarget::AllBe);
+        large.apply_to_overlay(&mut launch.config_overlay, RoleTarget::Be(0));
+        for target in [RoleTarget::Fe, RoleTarget::AllBe] {
+            launch.config_overlay.set(
+                target,
+                RoleFile::Sidecar,
+                "novarocks.runtime.internal-communication-ingress.control-response-max-bytes",
+                PAGE_BYTES.to_string(),
+            );
+        }
         Ok(launch)
+    }
+
+    fn teardown(&self) -> Result<()> {
+        self.rest_catalogs.shutdown()
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {

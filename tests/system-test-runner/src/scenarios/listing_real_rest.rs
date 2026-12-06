@@ -688,7 +688,7 @@ impl Scenario for RealRestListing {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_member(
             "listing_real_rest",
             self.name(),
             self.is_explicit_stage(),
@@ -782,6 +782,8 @@ impl Scenario for RealRestListing {
                 Ok(json!({"sql":{"catalog":"cl_normal"},"provider":audit}))
             },
         )?);
+        // The frozen fixture gives tables and views disjoint name prefixes.
+        // Requesting TABLE_TYPE would also load the view metadata for classification.
         for clients in [1usize, 8, 16] {
             phases.push(record_listing_phase(context, "real-rest-information-schema", || {
                 let result = fixture.phase(&format!("information_schema_{clients}"), timeout, Some(0), || {
@@ -793,7 +795,7 @@ impl Scenario for RealRestListing {
                             scope.spawn(move || -> Result<()> {
                                 barrier.wait();
                                 let mut connection = SqlSession::new_with_request_timeout_cap(user, port, deadline, timeout)?;
-                                let count = listing_sql(&mut connection, "SELECT COUNT(*) FROM cl_normal.information_schema.tables WHERE TABLE_CATALOG='cl_normal' AND TABLE_SCHEMA LIKE 'cl_ns_%' AND TABLE_TYPE='BASE TABLE'", deadline).and_then(|result| listing_count(&result).map(Some))?;
+                                let count = listing_sql(&mut connection, "SELECT COUNT(*) FROM cl_normal.information_schema.tables WHERE TABLE_CATALOG='cl_normal' AND TABLE_SCHEMA LIKE 'cl_ns_%' AND substr(table_name, 1, 9) = 'cl_table_'", deadline).and_then(|result| listing_count(&result).map(Some))?;
                                 ensure!(count == Some(16384), "real REST information_schema omitted or duplicated tables");
                                 Ok(())
                             })
@@ -807,8 +809,13 @@ impl Scenario for RealRestListing {
                     })?;
                     Ok(json!({"clients":clients,"rows_per_client":16384}))
                 })?;
-                ensure!(result["provider"]["routes"]["list_tables"].as_u64() == Some((clients * 64) as u64),
-                    "real REST information_schema skipped or duplicated actual table pages");
+                let audit = &result["provider"];
+                ensure!(route_attempts(audit, "list_namespaces")? == clients as u64,
+                    "real REST information_schema skipped or duplicated actual namespace pages");
+                for route in ["list_tables", "list_views"] {
+                    ensure!(route_attempts(audit, route)? == (clients * 64) as u64,
+                        "real REST information_schema skipped or duplicated actual {route} pages");
+                }
                 ensure!(actual_count(&result["provider"], "mutations")? == 0, "information_schema mutated provider state");
                 Ok(result)
             })?);
@@ -828,7 +835,7 @@ impl Scenario for RealRestListing {
                                 format!("USE cl_normal.cl_ns_{namespace:04}"),
                                 deadline,
                             )?;
-                            let mut views = listing_sql(&mut control, format!("SELECT table_name FROM information_schema.tables WHERE table_schema='cl_ns_{namespace:04}' AND table_type='VIEW' ORDER BY table_name"), deadline)
+                            let mut views = listing_sql(&mut control, format!("SELECT table_name FROM information_schema.tables WHERE table_schema='cl_ns_{namespace:04}' AND substr(table_name, 1, 8) = 'cl_view_' ORDER BY table_name"), deadline)
                                 .and_then(listing_views)?;
                             views.sort();
                             let expected = (0..512)
@@ -841,10 +848,12 @@ impl Scenario for RealRestListing {
                             Ok(json!({"namespace":namespace,"rows":views.len()}))
                         },
                     )?;
-                    ensure!(
-                        result["provider"]["routes"]["list_views"].as_u64() == Some(2),
-                        "view-row query did not read both actual REST pages"
-                    );
+                    for route in ["list_tables", "list_views"] {
+                        ensure!(
+                            route_attempts(&result["provider"], route)? == 2,
+                            "view-row query skipped or duplicated actual {route} pages"
+                        );
+                    }
                     ensure!(
                         actual_count(&result["provider"], "mutations")? == 0,
                         "view-row query mutated provider state"

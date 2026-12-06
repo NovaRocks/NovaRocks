@@ -84,12 +84,12 @@ fn write_config(
         )
     } else {
         format!(
-            "novarocks.native.control-port={secondary}\nnovarocks.native.frontend-endpoint=127.0.0.1:{fe_rpc}"
+            "novarocks.internal-communication.control-port={secondary}\nnovarocks.internal-communication.frontend-endpoint=127.0.0.1:{fe_rpc}"
         )
     };
     std::fs::write(
         root.path().join("novarocks.properties"),
-        format!("novarocks.native.port={rpc}\n{settings}\n{extra_sidecar}"),
+        format!("novarocks.internal-communication.port={rpc}\n{settings}\n{extra_sidecar}"),
     )
     .expect("write sidecar");
     root
@@ -836,5 +836,136 @@ fn insufficient_fd_baseline_refuses_before_role_startup_side_effects() {
     assert_eq!(
         (after.rlim_cur, after.rlim_max),
         (parent_limits.rlim_cur, parent_limits.rlim_max)
+    );
+}
+
+#[test]
+fn print_config_uses_the_launch_preparation_and_never_initializes_the_role() {
+    let _lock = lock_server_binary_smoke();
+    let mut pair = ConfigPair::new();
+    let fe = pair.fe_config.path().to_str().unwrap();
+    let base = ["standalone", "--role", "fe", "--etc-dir", fe];
+    let run = |tail: &[&str]| {
+        let mut args = base.to_vec();
+        args.extend_from_slice(tail);
+        run_binary(&args)
+    };
+    let expect_ambiguous = |tail: &[&str], message: &str| {
+        let mut args = base.to_vec();
+        args.extend_from_slice(tail);
+        assert_rejected(&args, message);
+    };
+    expect_ambiguous(&["--format", "json"], "--format");
+    if cfg!(debug_assertions) {
+        expect_ambiguous(
+            &[
+                "--print-config",
+                "--test-session",
+                "unread-declaration.json",
+            ],
+            "--print-config",
+        );
+    }
+
+    #[cfg(unix)]
+    let original_permissions = {
+        use std::os::unix::fs::PermissionsExt;
+        let original = std::fs::metadata(fe).unwrap().permissions();
+        std::fs::set_permissions(fe, std::fs::Permissions::from_mode(0o555)).unwrap();
+        original
+    };
+    // All six port reservations are still live during both output modes.
+    let output = run(&["--print-config", "--format", "json"]);
+    let table = run(&["--print-config"]);
+    #[cfg(unix)]
+    std::fs::set_permissions(fe, original_permissions).unwrap();
+    assert!(output.status.success(), "{:?}", output);
+    assert!(table.status.success(), "{:?}", table);
+    let document: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(document["schema_version"], 1);
+    assert_eq!(document["outcome"], "prepared");
+    let role = &document["roles"][0];
+    assert_eq!(role["role"], "fe");
+    assert_eq!(role["node"], "fe");
+    let properties = role["properties"].as_array().unwrap();
+    let secret = properties
+        .iter()
+        .find(|row| row["key"] == "internal-communication.shared-secret")
+        .unwrap();
+    assert_eq!(secret["value"]["state"], "redacted");
+    assert!(secret["value"]["text"].is_null() && secret["default"]["value"].is_null());
+    assert!(
+        role["missing_default_protections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|gap| gap["key"] == "query.max-memory" && gap["owner"] == "novarocks-memory")
+    );
+    const SECRET: &str = "0123456789abcdef0123456789abcdef";
+    let table = String::from_utf8(table.stdout).unwrap();
+    assert!(!table.contains(SECRET));
+    assert!(!String::from_utf8(output.stdout).unwrap().contains(SECRET));
+    assert!(!pair.runtime.path().join("data").exists());
+    assert!(!pair.runtime.path().join("logs").exists());
+    assert!(!pair.runtime.path().join("frontend-state.sqlite").exists());
+
+    let config = pair.fe_config.path().join("config.properties");
+    let original = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(
+        &config,
+        format!("{original}plugin.dir=/example/plugins\nquery.max-memory=1GB\n"),
+    )
+    .unwrap();
+    let rejected = run(&["--print-config", "--format", "json"]);
+    let startup = run(&[]);
+    assert!(!rejected.status.success() && !startup.status.success());
+    let rejected: serde_json::Value = serde_json::from_slice(&rejected.stdout).unwrap();
+    assert_eq!(rejected["outcome"], "rejected");
+    let message = rejected["diagnostics"][0]["message"].as_str().unwrap();
+    assert!(String::from_utf8_lossy(&startup.stderr).contains(message));
+    let required_changes = rejected["roles"][0]["required_changes"].as_array().unwrap();
+    for key in ["plugin.dir", "query.max-memory"] {
+        assert!(
+            required_changes
+                .iter()
+                .any(|change| change["action"] == "delete-key" && change["key"] == key)
+        );
+    }
+    std::fs::write(config, original).unwrap();
+
+    pair.release_fe();
+    let mut process = spawn_novarocks(
+        "fe",
+        pair.fe_config.path(),
+        "NOVAROCKS_READY role=fe trino_port=",
+        &[],
+    );
+    let log = process.log_contents().unwrap();
+    for expected in table.lines() {
+        assert!(
+            log.lines().any(|line| line.contains(expected)),
+            "missing startup INFO line {expected:?}"
+        );
+    }
+    assert!(!log.contains(SECRET));
+    process.stop().unwrap();
+}
+
+#[test]
+fn published_support_matrix_matches_the_binary_output() {
+    let generated = run_binary(&["--config-support"]);
+    assert!(generated.status.success(), "{:?}", generated);
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/guides/deployment/config-support.md");
+    let published = std::fs::read(&path).unwrap_or_else(|error| {
+        panic!(
+            "Read {}: {error}. Regenerate with novarocks --config-support.",
+            path.display()
+        )
+    });
+    assert!(
+        generated.stdout == published,
+        "Regenerate {} with novarocks --config-support",
+        path.display()
     );
 }

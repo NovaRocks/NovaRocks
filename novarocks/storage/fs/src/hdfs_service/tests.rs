@@ -137,7 +137,18 @@ async fn original_capabilities_do_not_gain_append_copy_or_presign() {
         &service,
         &OperationContext::default(),
         "file",
-        raw::OpWrite::default().with_append(true),
+        raw::OpWrite::from_options(
+            &opendal::Capability {
+                write_can_append: true,
+                ..capability
+            },
+            opendal::options::WriteOptions {
+                append: true,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .0,
     );
     let Err(error) = result else {
         panic!("unchecked HDFS append was accepted")

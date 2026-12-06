@@ -115,9 +115,17 @@ class Run(unittest.TestCase):
         put(self.inputs/'prepared.json',{'schema':2,'profile':'default','nextest_version':'fixture',
             'cwd':str(self.repo),'list_argv':['native-nextest','nextest','list','--message-format','json']})
         (self.inputs/'nextest.toml').write_text('[profile.default]\n')
-        self.chosen={'rust_filterset':None,'doctest':False,'sql_suites':[],'system_scenarios':[],'stages':[]}
+        self.chosen={'rust_filterset':None,'doctest':False,'sql_suites':[],'system_scenarios':[],'stages':[], 'functional_verification':{}}
+        template = self.repo / run.DEFAULT_SYSTEM_ROLE_TEMPLATE_DIR
+        (template / 'fe').mkdir(parents=True)
+        (template / 'be').mkdir()
         self.native['settings'] = {'nextest_profile': 'default', 'sql_config': 'fixture.toml',
-            'sql_arguments': ['--mode', 'verify', '--cluster-mode', 'cross-process', '--cluster-size', '3']}
+            'sql_arguments': ['--mode', 'verify', '--cluster-mode', 'cross-process', '--cluster-size', '3'],
+            'system_role_template_dir': str(template),
+            'system_role_template_sha256': run.identity_snapshot.role_template_digest(template),
+            'system_arguments': ['--cluster-size', '3', '--timeout-secs', '900'],
+            'fixture_budget_secs': 120,
+            'fixture_parent_environment': {key: None for key in run.FIXTURE_PARENT_INPUTS}}
         self.native['stage_specs'] = {}
         self.target = {'run_id': 'run', 'inputs': str(self.inputs), 'adopted_preparation': False,
                        'source_start': run.identity_snapshot.source_snapshot(self.repo)}
@@ -258,32 +266,68 @@ class Run(unittest.TestCase):
         native=run.owned_attempt(attempt,[regular],run_id='run')
         self.assertTrue(any(obs.unit==regular.units[0] and obs.result=='pass' for obs in native.observations))
 
-    def test_sql_dataset_launch_uses_native_prepared_fact_without_changing_regular_or_scope(self):
-        self.native['receipt']['novarocks-sql-test']={'path':sys.executable}
-        prepared={'dataset':'ssb','scale':'1'}
-        for label,fact,heavy in [('regular',None,None),('cost-heavy',None,{'reason':'cost'}),
-                                 ('dataset',prepared,{'reason':'dataset'})]:
-            declaration={'name':'fixture-suite','prepared_dataset':fact,'heavy':heavy,
-                         'reuse':{'scope':'suite','env_inputs':[]}}
-            selected=[Scope('sql-suite:fixture-suite',
-                            ('sql-case:fixture-suite/first', 'sql-case:fixture-suite/second'))]
-            with self.subTest(label=label),mock.patch.dict(os.environ,{'NOVAROCKS_SQL_TEST_CONFIG':'fixture.toml'}),mock.patch.object(run,'invoke',return_value=0) as invoked:
-                value,_,_=self.execute(self.base/label,self.native,
-                    dict(self.chosen,sql_suites=[declaration]),selected)
-            invoked.assert_called_once()
-            argv=invoked.call_args[0][5]
-            if fact is not None:
-                self.assertEqual(argv[-2:],['--cluster-launch-profile','performance'])
-                self.assertEqual(argv.count('--cluster-launch-profile'),1)
-            else:
-                self.assertNotIn('--cluster-launch-profile',argv)
-            self.assertEqual(argv[argv.index('--suite')+1],'fixture-suite')
-            self.assertEqual(argv[argv.index('--cluster-mode')+1],'cross-process')
-            self.assertEqual(argv[argv.index('--cluster-size')+1],'3')
-            self.assertNotIn('--only',argv)
-            self.assertNotIn('--query-timeout',argv)
-            self.assertEqual(invoked.call_args[0][4],[unit for scope in selected for unit in scope.units])
-            self.assertFalse(value['layer_ok'],'mocked command exit is not native positive evidence')
+    def test_sql_mixed_profiles_use_one_native_invocation_and_one_budget(self):
+        self.native['receipt']['novarocks-sql-test'] = {'path': sys.executable}
+        members = ('sql-case:fixture-suite/recover', 'sql-case:dataset/q2')
+        scopes = [Scope('functional:sql', members)]
+        chosen = dict(self.chosen, sql_suites=[
+            {'name': 'fixture-suite', 'env_inputs': [{'name': 'ROLE', 'kind': 'value'}]},
+            {'name': 'dataset', 'env_inputs': [{'name': 'CATALOG', 'kind': 'file-content'}]},
+        ], functional_verification={'sql': {
+            'arguments': ['--feature', 'query.recovery', '--member', members[1]],
+            'batch_requirements': [{'profile': 'fault-scenario'}, {'profile': 'performance'}]}})
+        real_command = subprocess.run
+
+        def preflight(argv, *args, **kwargs):
+            if '--check-run-inputs' in argv:
+                return subprocess.CompletedProcess(argv, 0, '', '')
+            return real_command(argv, *args, **kwargs)
+
+        with mock.patch.object(run, 'invoke', return_value=0) as invoked, \
+             mock.patch.object(run.subprocess, 'run', side_effect=preflight):
+            value, _, _ = self.execute(self.base / 'mixed', self.native, chosen, scopes)
+        invoked.assert_called_once()
+        name, units, argv, spec = invoked.call_args.args[3:7]
+        self.assertEqual(name, 'sql')
+        self.assertEqual(tuple(str(unit) for unit in units), members)
+        self.assertIn('--feature', argv)
+        self.assertEqual(argv[argv.index('--member') + 1], members[1])
+        self.assertEqual(argv[argv.index('--fixture-budget-secs') + 1], '120')
+        self.assertEqual(argv[argv.index('--cluster-mode') + 1], 'cross-process')
+        self.assertNotIn('--cluster-launch-profile', argv)
+        self.assertNotIn('--suite', argv)
+        self.assertEqual({item['name'] for item in spec['env_inputs']}, {'ROLE', 'CATALOG'})
+        self.assertEqual(spec['batch_requirements'], chosen['functional_verification']['sql']['batch_requirements'])
+        self.assertFalse(value['layer_ok'], 'mocked command exit is not native positive evidence')
+
+    def test_both_sides_preflight_before_any_side_or_workspace_stage_runs(self):
+        self.native['receipt'].update({program: {'path': sys.executable} for program in run.RUNNERS.values()})
+        chosen = dict(self.chosen, functional_verification={
+            side: {'arguments': ['--feature', 'limit'], 'batch_requirements': []}
+            for side in ('sql', 'system')})
+        scopes = [Scope('functional:sql', ('sql-case:s/c',)),
+                  Scope('functional:system', ('system-scenario:fixture/one',)),
+                  self.scope('stage', 'guard')]
+        called = []
+        real_command = subprocess.run
+
+        def preflight(argv, *args, **kwargs):
+            if '--check-run-inputs' in argv:
+                called.append('system' if '--binary' in argv else 'sql')
+                if '--binary' in argv:
+                    return subprocess.CompletedProcess(argv, 2, '', 'fixture configuration is missing')
+                return subprocess.CompletedProcess(argv, 0, '', '')
+            return real_command(argv, *args, **kwargs)
+
+        with mock.patch.object(run, 'invoke') as perform, \
+             mock.patch.object(run.subprocess, 'run', side_effect=preflight):
+            value, _, attempt = self.execute(self.base / 'bad-config', self.native, chosen, scopes)
+        perform.assert_not_called()
+        self.assertEqual(called, ['sql', 'system'])
+        self.assertFalse(value['layer_ok'])
+        self.assertEqual(value['execution_errors'][0]['name'], 'system')
+        self.assertIn('configuration', value['execution_errors'][0]['error'])
+        self.assertTrue((attempt / 'functional-preflight.json').exists())
 
     def test_doctest_only_gap_does_not_secretly_rerun_satisfied_tests(self):
         doc=self.scope('rust-doctest','workspace')
@@ -528,9 +572,8 @@ class Run(unittest.TestCase):
         resources=[{'owner':'isolated-iceberg-rest','id':'unique','label':'compose-fixture','registration':ref,'state':'unsettled'} for ref in refs]
         teardown=put(attempt/'scenario-teardown.json',{'schema':1,'fixture':{'launch_config':'failed','teardown':{'status':'ok'},'resources':resources},
             'cluster':{'launch':'not_attempted','shutdown':'not_applicable','partial_cleanup':None}})
-        evidence=put(attempt/'scenario-evidence.json',{'schema_version':5,'scenario':'scene','outcome':'failed'})
         invocation(attempt, '0001-scene', 'system-scenario', units=['system-scenario:scene'],
-            exit={'code':1}, ended_at='now', materials={'evidence':str(evidence),'teardown':str(teardown)},
+            exit={'code':1}, ended_at='now', materials={'teardown':str(teardown)},
             cleanup={'source':'producer','summary':'unknown','refs':[str(teardown)]+refs})
         return attempt
 
@@ -645,51 +688,63 @@ class Run(unittest.TestCase):
         self.assertFalse(rehearsal['qualifies_for_admission'])
         self.assertTrue(rehearsal['scopes'][0]['observations'])
 
-    def test_system_execution_and_resume_use_the_original_server_binding(self):
-        server = self.base / 'prepared-server'
+    def test_system_execution_and_resume_keep_all_original_members_and_server(self):
+        server = self.base / 'same-server'
         server.write_text('original Server')
         server.chmod(0o700)
-        self.native['receipt']['novarocks'] = {
-            'path': str(server),
-        }
+        self.native['receipt']['novarocks']['path'] = str(server)
         self.native['receipt']['novarocks-system-tests'] = {'path': sys.executable}
-        receipt = put(self.inputs / 'artifacts.json', self.native['receipt'])
+        receipt = put(self.inputs / 'artifacts.json', {'schema': 1, 'programs': self.native['receipt']})
         before = receipt.read_bytes()
-        declaration = {'env_inputs': [], 'initial_state': 'isolated'}
-        items = [{'name': name, 'declaration': declaration} for name in ('fixture/one', 'fixture/two')]
-        chosen = dict(self.chosen, system_scenarios=items)
-        scopes = [self.scope('system-scenario', item['name']) for item in items]
+        members = ('system-scenario:fixture/one', 'system-scenario:fixture/two')
+        scope = Scope('functional:system', members)
+        self.native['settings']['fixture_parent_environment']['NOVA_FIXTURE_RUN_CONTEXT'] = 'original deadline'
+        chosen = dict(self.chosen, functional_verification={'system': {
+            'arguments': ['--member', members[0], '--member', members[1]],
+            'batch_requirements': []}})
         calls = []
 
         def invoke(root, repo, kind, name, units, argv, spec, materials, environment):
-            self.assertEqual(kind, 'system-scenario')
-            self.assertEqual(argv[:3], [sys.executable, '--binary', str(server)])
+            self.assertEqual(kind, 'functional-system')
+            self.assertEqual(argv[argv.index('--binary') + 1], str(server))
             self.assertEqual(argv.count('--binary'), 1)
             self.assertEqual(environment['NOVAROCKS_BIN'], str(server))
-            calls.append(name)
-            return 23 if name == 'fixture/two' else 0
+            self.assertEqual(environment['NOVA_CI_ARTIFACT_RECEIPT'], str(receipt))
+            self.assertEqual(environment['NOVA_FIXTURE_RUN_CONTEXT'], 'original deadline')
+            self.assertNotIn('NOVA_FIXTURE_RUN_STORAGE', environment)
+            self.assertEqual(argv.count('--member'), 2)
+            self.assertIn('system_invocation', materials)
+            calls.append(tuple(str(unit) for unit in units))
+            return 23
 
-        with mock.patch.object(run, 'invoke', side_effect=invoke):
-            _, _, first = self.execute(self.base / 'system', self.native, chosen, scopes)
-            _, _, resumed = self.execute(self.base / 'system', self.native, chosen, scopes,
-                                        {scopes[1].key})
-
-        self.assertEqual(calls, ['fixture/one', 'fixture/two', 'fixture/two'])
+        with (mock.patch.object(run, 'invoke', side_effect=invoke),
+              mock.patch.object(run, 'functional_preflight', return_value={}),
+              mock.patch.dict(os.environ, {'NOVA_FIXTURE_RUN_CONTEXT': 'different deadline',
+                                          'NOVA_FIXTURE_RUN_STORAGE': 'different storage',
+                                          'NOVA_CI_ARTIFACT_RECEIPT': 'different receipt'})):
+            _, _, first = self.execute(self.base / 'system', self.native, chosen, [scope])
+            _, _, resumed = self.execute(self.base / 'system', self.native, chosen, [scope], {scope.key})
+        self.assertEqual(calls, [members, members])
         self.assertEqual(receipt.read_bytes(), before)
-        self.assertEqual(self.native['receipt'], json.loads(before))
+        self.assertEqual(self.native['receipt'], json.loads(before)['programs'])
         for attempt in (first, resumed):
             errors = json.loads((attempt / 'execution.json').read_text())['errors']
-            self.assertEqual(errors, [{'kind': 'system-scenario', 'name': 'fixture/two', 'exit': 23}])
+            self.assertEqual(errors, [{'kind': 'functional-system', 'name': 'system', 'exit': 23}])
         selected = json.loads((resumed / 'selection.json').read_text())['executed_scope_keys']
-        self.assertEqual(selected, [scopes[1].key])
+        self.assertEqual(selected, [scope.key])
 
 
 class RunEntry(unittest.TestCase):
     """Tests the shared CLI entry against a complete, owner-shaped preparation."""
     setUp = Run.setUp
     scope = Run.scope
+    declaration = {'version': 1, 'features': [], 'inputs': [],
+                   'workspace_evidence': 'Exercise the selected Workspace evidence'}
 
     def cli(self, action, *options):
+        if action in {'run', 'plan'} and '--declaration' not in options:
+            path = put(self.base / 'declaration.json', self.declaration)
+            options = (*options, '--declaration', path)
         output = io.StringIO()
         with redirect_stdout(output):
             code = cli.main([action, '--root', str(self.base / 'verification'), *map(str, options)])
@@ -715,9 +770,9 @@ class RunEntry(unittest.TestCase):
         run_store.finish_preparation(self.inputs, registration, 0)
 
     def freeze(self, scopes):
-        return {'schema': 2, 'native': self.native,
+        return {'schema': run.FROZEN_SELECTION_SCHEMA, 'native': self.native,
                 'scopes': [run.scope_dict(scope) for scope in scopes],
-                'selection': dict(self.chosen, base={
+                'selection': dict(self.chosen, declaration=self.declaration, base={
                     'argument': 'moving', 'commit': self.target['source_start']['source']['commit'],
                     'merge_base': self.target['source_start']['source']['commit']})}
 
@@ -792,6 +847,28 @@ class RunEntry(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'preparation is no longer current'):
             self.cli('resume')
 
+    def test_invalid_declaration_is_refused_before_preparation(self):
+        self.prime()
+        invalid = put(self.base / 'invalid.json', {'version': 1, 'features': [], 'inputs': []})
+        with mock.patch.object(run, 'prepare') as prepare:
+            code, outcome = self.cli('run', '--declaration', invalid)
+        prepare.assert_not_called()
+        self.assertEqual(code, 1)
+        self.assertEqual(outcome['setup_error']['phase'], 'declaration')
+        self.assertIn('workspace_evidence', outcome['setup_error']['error'])
+
+    def test_no_obligations_is_success_with_distinct_status_and_no_attempt(self):
+        self.prime()
+        self.start_preparation()
+        with (mock.patch.object(cli, 'freeze', return_value=self.freeze([])),
+              mock.patch.object(run, 'invoke') as invoked):
+            code, outcome = self.cli('run', '--prepared', self.inputs)
+        invoked.assert_not_called()
+        self.assertEqual(code, 0)
+        self.assertEqual(outcome['status'], 'NO_OBLIGATIONS')
+        self.assertIsNone(outcome['attempt'])
+        self.assertEqual(self.cli('resume')[1]['status'], 'NO_OBLIGATIONS')
+
     def test_recorded_source_change_remains_invalid_after_restore(self):
         self.prime()
         self.start_preparation()
@@ -841,11 +918,11 @@ class RunEntry(unittest.TestCase):
         with mock.patch.object(cli, 'freeze', return_value=self.freeze([regular, *modes])), \
              mock.patch.object(run, '_rust_batch', side_effect=executed) as batch:
             code, outcome = self.cli('run', '--prepared', self.inputs)
-            self.assertEqual(code, 0)
+            self.assertEqual(code, 1)
             self.assertEqual(outcome['delivery']['status'], 'incomplete')
             for _ in range(2):
                 code, outcome = self.cli('resume')
-                self.assertEqual(code, 0)
+                self.assertEqual(code, 1)
                 self.assertIsNone(outcome['attempt'])
                 self.assertEqual(set(outcome['independent_obligations']), {scope.key for scope in modes})
         self.assertEqual(batch.call_count, 1)
@@ -864,7 +941,7 @@ class RunEntry(unittest.TestCase):
         for expected, paths in [('pass', [loom, miri]), ('fail', [failed, miri]), ('incomplete', [loom])]:
             arguments = [value for path in paths for value in ('--independent-result', path)]
             code, outcome = self.cli('compose', *arguments)
-            self.assertEqual(code, 0)
+            self.assertEqual(code, 0 if expected == 'pass' else 1)
             self.assertEqual(outcome['delivery']['status'], expected)
             result = json.loads(Path(outcome['composition']).read_text())
             self.assertEqual([item['key'] for item in result['scopes']], [regular.key])

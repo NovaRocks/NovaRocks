@@ -18,45 +18,7 @@
 explicit_only = false
 fixture_catalogs = ["ice_rest"]
 
-[impact]
-paths = ["novarocks/maintenance/tables/**", "novarocks/server/frontend/src/query_execution/maintenance/**", "novarocks/server/frontend/src/table_maintenance/**",
-    "novarocks/maintenance/mv/**",
-    "novarocks/server/frontend/src/mv/domain/**",
-    "novarocks/connector/iceberg/src/change_planning.rs",
-    "novarocks/connector/iceberg/src/change_planning/**",
-    "novarocks/connector/iceberg/src/snapshot_history.rs",
-    "novarocks/connector/iceberg/src/typed_read/change_window*",
-    "novarocks/connector/iceberg/src/typed_read/change_window*/**",
-    "novarocks/connector/iceberg/src/typed_read/split_source.rs",
-    "novarocks/connector/iceberg/src/typed_boundary.rs",
-    "novarocks/connector/iceberg/src/catalog_control/statistics/scoped_prepared_source.rs",
-    "docker/iceberg-rest/spark-sql.sh",
-    "docker/iceberg-rest/spark-shell.sh",
-    "tests/sql/fixtures/iceberg-delete-applicability/generate.scala",
-    "novarocks/result/types/**",
-    "novarocks/execution/kernel/src/exec/operators/logical_change_summary.rs",
-    "novarocks/execution/kernel/src/exec/operators/compiled_change_router.rs",
-    "novarocks/execution/kernel/src/exec/operators/table_finish.rs",
-    "novarocks/execution/kernel/src/exec/operators/table_finish/**",
-    "novarocks/execution/kernel/src/runtime/task/sink.rs",
-    "novarocks/spi/src/connector/read.rs",
-    "novarocks/spi/src/connector/read_stack/**",
-    "novarocks/spi/src/connector/write_stack/**",
-    "novarocks/native-adapter/src/root_write_commit_codec.rs",
-    "novarocks/native-adapter/src/compiled_writer_binding.rs",
-    "novarocks/server/frontend/src/query_execution/write_result.rs",
-    "novarocks/server/frontend/src/task_execution/completion.rs",
-    "novarocks/server/frontend/src/task_execution/protocol_facts.rs",
-    "novarocks/server/frontend/src/task_execution/manifest_projection.rs",
-]
-
-[reuse]
-scope = "suite"
-# The fixture is private, but external Spark scripts and their environment are not fully bound by the current SQL input contract.
-# Initial state and environment inputs remain undeclared; historical results are not reusable.
-
 [fixture_case_catalogs]
-iceberg_ivm_hadoop_catalog_refuses_managed_mv = ["ice_hadoop"]
 
 [functional]
 primary = "mv.refresh"
@@ -78,9 +40,6 @@ primary = "mv.lifecycle"
 
 [case_functions.iceberg_ivm_empty_delta_metadata_only]
 primary = "mv.publication"
-
-[case_functions.iceberg_ivm_hadoop_catalog_refuses_managed_mv]
-primary = "mv.admission"
 
 [case_functions.iceberg_ivm_join_reject_unsupported]
 primary = "mv.admission"

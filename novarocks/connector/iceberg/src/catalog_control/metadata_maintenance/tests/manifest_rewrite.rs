@@ -895,7 +895,7 @@ fn rewrite_real_lost_reply_keeps_one_dispatch_and_reconciles_the_original_journa
     assert_eq!(
         loaded.metadata().snapshots().len(),
         3,
-        "actual Hadoop metadata changed once"
+        "actual REST metadata changed once"
     );
     let current = loaded.metadata().current_snapshot().unwrap();
     let marker: IcebergMetadataMaintenanceMarkerV1 = decode_canonical_json(
@@ -952,7 +952,7 @@ fn rewrite_real_lost_reply_keeps_one_dispatch_and_reconciles_the_original_journa
             cleanup: _,
             effect: ExternalMutationEffect::Applied,
             receipt,
-            finalization: ExternalMutationFinalization::Failed(failure),
+            finalization: ExternalMutationFinalization::Complete,
         } = executor.block_on(lease.execute(execute())).unwrap()
         else {
             panic!("read-only marker attribution must refine that original Unknown")
@@ -988,9 +988,6 @@ fn rewrite_real_lost_reply_keeps_one_dispatch_and_reconciles_the_original_journa
             journal.catalog_entry_outcome(entry),
             ExternalMutationOutcome::KnownCommitted { .. }
         ));
-        // Attribution proves publication, but the original owner cache
-        // finalizer was dropped with the reply and was never observed.
-        assert!(failure.message().contains("finalization"));
         if let Some(expected) = &committed_receipt {
             assert_eq!(&receipt, expected);
         } else {

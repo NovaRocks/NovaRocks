@@ -302,7 +302,7 @@ class FixtureContractTest(unittest.TestCase):
             runtime.fe_etc_dir.mkdir()
             (runtime.fe_etc_dir / "config.properties").write_text("coordinator=true\n")
             (runtime.fe_etc_dir / "novarocks.properties").write_text(
-                "novarocks.native.port=9080\n"
+                "novarocks.internal-communication.port=9080\n"
                 "example.s3.access-key=test-access\n"
                 "example.s3.secret-key=test-secret\n"
             )
@@ -318,7 +318,7 @@ class FixtureContractTest(unittest.TestCase):
             self.assertNotIn("test-secret", published)
             self.assertIn("${ENV:AWS_S3_ACCESS_KEY_ID}", published)
             self.assertIn("${ENV:AWS_S3_SECRET_ACCESS_KEY}", published)
-            self.assertIn("novarocks.native.port=9080\n", sidecar)
+            self.assertIn("novarocks.internal-communication.port=9080\n", sidecar)
             self.assertEqual((output / "base-server" / "config.properties").read_text(), "coordinator=true\n")
             (output / "leak.txt").write_text("test-secret")
             with self.assertRaises(fixture.FixtureError):

@@ -31,6 +31,7 @@ use novarocks_cluster_harness::{
     TestClusterOwner,
     test_sessions::{ClusterTestSessionPlan, RoleSlot},
 };
+use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use novarocks_iceberg::catalog_config::PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY;
 use novarocks_test_trino_client::{CancelHandle, PendingStatement, TrinoError};
 use serde_json::{Value, json};
@@ -106,7 +107,7 @@ impl Scenario for PublicationScenario {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "catalog_publication",
             self.name(),
             self.is_explicit_stage(),
@@ -139,28 +140,27 @@ impl Scenario for PublicationScenario {
             // Retain this FE's original file diagnostics with its scenario.
             let diagnostics = root.join("provider-diagnostics");
             fs::create_dir_all(&diagnostics)?;
-            launch
-                .config_overlay
-                .fe
-                .get_or_insert_with(String::new)
-                .push_str(&format!(
-                    "\n[log]\npath = {:?}\n",
-                    diagnostics
-                        .canonicalize()?
-                        .join("publication-maintenance.log")
-                        .to_string_lossy(),
-                ));
+            let path = diagnostics
+                .canonicalize()?
+                .join("publication-maintenance.log");
+            launch.config_overlay.set(
+                RoleTarget::Fe,
+                RoleFile::Config,
+                "log.path",
+                path.to_string_lossy().into_owned(),
+            );
         }
         // Let both SQL actors enter while the publication is held.
         if matches!(
             self.property,
             Property::ExpiryConcurrency | Property::ManifestReprepare
         ) {
-            launch
-                .config_overlay
-                .fe
-                .get_or_insert_with(String::new)
-                .push_str("\n[runtime]\nquery_blocking_worker_threads = 2\n");
+            launch.config_overlay.set(
+                RoleTarget::Fe,
+                RoleFile::Sidecar,
+                "novarocks.runtime.query-blocking-worker-threads",
+                "2",
+            );
         }
         let catalogs = self
             .property

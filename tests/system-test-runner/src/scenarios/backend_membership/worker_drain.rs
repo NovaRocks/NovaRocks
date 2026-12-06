@@ -16,9 +16,10 @@ use crate::scenarios::rpc::{
     raw_apply_task_operations_until, raw_participation, raw_unary,
 };
 use crate::scenarios::sql_execution_controls::SqlIntentOwner;
-use crate::scenarios::static_catalog_placement::new_catalog;
+use crate::scenarios::static_catalog_placement::StaticRestCatalogs;
 use crate::scenarios::task_creation::receipt_verdict;
 use anyhow::{Context, Result, ensure};
+use novarocks_cluster_harness::RoleTarget;
 use novarocks_cluster_harness::TestClusterOwner;
 use novarocks_cluster_harness::preconfigured_catalog::PreparedRoleCatalogDirectory;
 use novarocks_cluster_harness::test_sessions::{ClusterTestSessionPlan, RoleSlot};
@@ -39,6 +40,7 @@ const SELECT: &str = "SELECT v FROM worker_drain.probe.source ORDER BY v";
 
 #[derive(Default)]
 pub(super) struct WorkerDrainShutdown {
+    rest_catalogs: StaticRestCatalogs,
     intent: SqlIntentOwner,
 }
 
@@ -56,37 +58,27 @@ impl Scenario for WorkerDrainShutdown {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        let mut declaration =
-            crate::scenarios::declarations::for_module("backend_membership", self.name(), true);
-        declaration.impact.paths.extend([
-            "novarocks/worker/src/control_runtime/**".into(),
-            "novarocks/native-adapter/src/backend_*.rs".into(),
-            "novarocks/native-adapter/src/worker_node_ingress.rs".into(),
-            "novarocks-server/library/src/roles/backend.rs".into(),
-        ]);
-        declaration
+        crate::scenarios::declarations::for_member("backend_membership", self.name(), true)
     }
 
-    fn launch_config(&self, root: &Path) -> Result<ScenarioLaunchConfig> {
-        let source = new_catalog(root, CATALOG, "worker-drain-warehouse")?;
+    fn launch_config_with_fixture_run(
+        &self,
+        root: &Path,
+        budget: &novarocks_cluster_harness::fixture_run::RunBudget,
+    ) -> Result<ScenarioLaunchConfig> {
+        let source = self
+            .rest_catalogs
+            .catalog(root, budget, CATALOG, "worker-drain-warehouse")?;
         let definition = std::slice::from_ref(&source);
         let fe = PreparedRoleCatalogDirectory::prepare(&root.join("catalogs-fe"), definition)?;
         let mut launch = ScenarioLaunchConfig::default();
-        launch.config_overlay.fe = Some(fe.overlay()?);
-        launch.config_overlay.fe_catalog_root = Some(fe.root().to_owned());
+        fe.apply_to_overlay(&mut launch.config_overlay, RoleTarget::Fe);
         for index in 0..REQUIRED_BACKENDS {
             let be = PreparedRoleCatalogDirectory::prepare(
                 &root.join(format!("catalogs-be-{index}")),
                 definition,
             )?;
-            launch
-                .config_overlay
-                .be_by_index
-                .insert(index, be.overlay()?);
-            launch
-                .config_overlay
-                .be_catalog_roots
-                .insert(index, be.root().to_owned());
+            be.apply_to_overlay(&mut launch.config_overlay, RoleTarget::Be(index));
         }
         Ok(launch)
     }
@@ -104,6 +96,10 @@ impl Scenario for WorkerDrainShutdown {
             cluster_size,
             deadline,
         )?))
+    }
+
+    fn teardown(&self) -> Result<()> {
+        self.rest_catalogs.shutdown()
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {

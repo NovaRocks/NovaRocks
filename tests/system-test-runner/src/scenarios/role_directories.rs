@@ -12,7 +12,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
-use novarocks_cluster_harness::fixture_run::{RunBudget, RunStorageScope, rejected};
+use novarocks_cluster_harness::fixture_run::RunBudget;
 use novarocks_cluster_harness::reference_inputs::ReferenceInput;
 use novarocks_cluster_harness::resource_registration::{Registration, register};
 use novarocks_cluster_harness::{
@@ -30,6 +30,7 @@ use crate::scenario::{
 };
 
 mod health;
+mod migration;
 pub(super) use health::RoleHealthTrino484;
 
 const INSTANCES: [&str; 4] = ["fe", "be0", "be1", "be2"];
@@ -67,11 +68,24 @@ impl Scenario for RoleDirectories {
     }
 
     fn reference_inputs(&self) -> &'static [ReferenceInput] {
-        &[ReferenceInput::TrinoImage]
+        &[
+            ReferenceInput::TrinoImage,
+            ReferenceInput::TrinoHelmDirectories,
+        ]
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        role_declaration(self.name(), self.reference_inputs())
+        role_declaration(
+            self.name(),
+            self.reference_inputs(),
+            novarocks_test_functional_catalog::InputKind::Container,
+        )
+    }
+
+    fn check_static_run_inputs(&self, cluster_size: usize, budget: &RunBudget) -> Result<()> {
+        ensure!(cluster_size == 3, "role directories require 1FE+3BE");
+        crate::scenario::supplied_rest_publication(budget)?;
+        Ok(())
     }
 
     fn launch_config_with_fixture_run(
@@ -80,14 +94,7 @@ impl Scenario for RoleDirectories {
         budget: &RunBudget,
     ) -> Result<ScenarioLaunchConfig> {
         budget.check_work()?;
-        let env_file = std::env::var_os("NOVA_ENV_REST_ENV_FILE")
-            .map(PathBuf::from)
-            .ok_or_else(|| {
-                rejected(anyhow::anyhow!(
-                    "missing role-directory fixture publication"
-                ))
-            })?;
-        let env_file = env_file.canonicalize()?;
+        let (env_file, storage) = crate::scenario::supplied_rest_publication(budget)?;
         let publication = env_file
             .parent()
             .context("role-directory publication parent")?;
@@ -95,7 +102,7 @@ impl Scenario for RoleDirectories {
             .map(PathBuf::from)
             .map_or_else(|| Ok(publication.to_path_buf()), fs::canonicalize)
             .context("resolve the NovaRocks mount of the role publication")?;
-        let storage = RunStorageScope::from_publication(&env_file, budget)?.to_json()?;
+        let storage = storage.to_json()?;
         let manifest: Value =
             serde_json::from_slice(&fs::read(publication.join("manifest.json"))?)?;
         let settings = &manifest["novarocks"];
@@ -220,6 +227,8 @@ impl Scenario for RoleDirectories {
             .as_ref()
             .context("Trino reference image was not resolved")?
             .image_id;
+        let (handwritten, stock_inputs, stock_manifest) =
+            migration::prepare_handwritten(context, &prepared.root, &prepared.deployment)?;
         prepared.registration = Some(register(
             &prepared.root,
             "role-directories",
@@ -243,6 +252,8 @@ impl Scenario for RoleDirectories {
                 &name,
                 "--image",
                 image,
+                "--migrated-role-manifest",
+                path_text(&stock_manifest)?,
             ],
             false,
         )?;
@@ -251,7 +262,8 @@ impl Scenario for RoleDirectories {
             stock["started"] == true && stock["image_id"] == *image,
             "stock cluster receipt is incomplete"
         );
-        let role_mounts = verify_instances(prepared, context, &stock)?;
+        stock_inputs.verify_receipt(&stock_manifest, &stock)?;
+        let role_mounts = verify_instances(prepared, context, &stock, &stock_inputs)?;
         let versions = observed_versions(context)?;
         verify_primary_from_container(prepared, &stock, &versions)?;
         context.action("Verified role-local RPC readiness and primary HTTP policies from the stock container network");
@@ -333,15 +345,35 @@ impl Scenario for RoleDirectories {
             &json_rows(&nova_nodes.rows)?,
         )?;
 
+        context.shutdown()?;
+        let helm = context
+            .reference()
+            .trino_helm_directories
+            .as_ref()
+            .context("official Helm-derived role directories were not provided")?;
+        let helm =
+            migration::prepare_helm(context, &prepared.root, [&helm.frontend, &helm.backend])?;
+        let mut helm_cluster = helm.launch(context, "helm-migration", None)?;
+        helm_cluster.shutdown()?;
+        let mut migrated = handwritten.launch(
+            context,
+            "handwritten-migration",
+            Some(&prepared.deployment.advertise_host),
+        )?;
+        let mut writer = SqlSession::new(
+            migrated.sql_user(),
+            migrated.runtime().fe_trino_port,
+            deadline,
+        )?;
         let schema = prepared.budget.identity().resource_name("cfg3d")?;
         let table = format!("ice_rest.{schema}.physical_rows");
-        nova.execute(format!("CREATE SCHEMA ice_rest.{schema}"))?;
-        nova.execute(format!(
+        writer.execute(format!("CREATE SCHEMA ice_rest.{schema}"))?;
+        writer.execute(format!(
             "CREATE TABLE {table} (value INTEGER) WITH (format_version = 2)"
         ))?;
-        nova.execute(format!("INSERT INTO {table} VALUES (13), (37), (484)"))?;
+        writer.execute(format!("INSERT INTO {table} VALUES (13), (37), (484)"))?;
         let query = format!("SELECT value FROM {table} ORDER BY value");
-        let nova_result = nova.execute(&query)?;
+        let nova_result = writer.execute(&query)?;
         ensure!(
             integer_column(&nova_result)? == [13, 37, 484],
             "NovaRocks physical row oracle failed"
@@ -349,7 +381,7 @@ impl Scenario for RoleDirectories {
         let files_query = format!(
             "SELECT file_path, record_count FROM ice_rest.{schema}.\"physical_rows$files\" ORDER BY file_path"
         );
-        let files = nova.execute(&files_query)?;
+        let files = writer.execute(&files_query)?;
         ensure!(
             !files.rows.is_empty(),
             "fixture table has no data file identity"
@@ -363,8 +395,8 @@ impl Scenario for RoleDirectories {
         )?;
 
         // Each engine owns its original lifecycle. The shared table remains until both reads have completed.
-        context.shutdown()?;
-        context.action("Observed NovaRocks FE and three BE exits before the stock scan");
+        migrated.shutdown()?;
+        context.action("Observed migrated NovaRocks FE and three BE exits before the stock scan");
         let host_port = port(&stock, "coordinator_host_port")?;
         let client = TrinoClient::new(ClientConfig {
             host: "127.0.0.1".into(),
@@ -454,11 +486,14 @@ impl Scenario for RoleDirectories {
             &prepared.original_files,
         )?;
         verify_files(&prepared.nova_role_mount, &prepared.original_files)?;
+        stock_inputs.verify_files()?;
         context.action("Verified byte-identical inputs and the stock Trino worker's physical scan for the exact statement");
-        ensure!(
-            role_mounts,
-            "NovaRocks also requires an actual read-only role directory mount"
-        );
+        if prepared.env_file.parent() != Some(prepared.nova_role_mount.as_path()) {
+            ensure!(
+                role_mounts,
+                "an explicit alternate role mount must be read-only"
+            );
+        }
         Ok(())
     }
 
@@ -514,11 +549,13 @@ impl Scenario for RoleDirectories {
     }
 }
 
+#[track_caller]
 fn role_declaration(
     name: &'static str,
     reference_inputs: &[ReferenceInput],
+    kind: novarocks_test_functional_catalog::InputKind,
 ) -> ScenarioDeclaration {
-    let mut declaration = super::declarations::for_module("role_directories", name, true);
+    let mut declaration = super::declarations::for_definition("role_directories", name, true, kind);
     declaration.reference_inputs = reference_inputs.to_vec();
     declaration.env_inputs = vec![
         ScenarioEnvironmentInput {
@@ -542,8 +579,7 @@ fn role_declaration(
             kind: "value",
         },
     ];
-    declaration.basis =
-        Some("One fixed publication, distinct role processes, and a fresh fixture-run namespace.");
+
     declaration.heavy = Some(ScenarioHeavyReason {
         reason: "external-programs",
         detail: "Requires a pinned Trino 484 image, the shared Docker REST and object-store publication, and network access between the host and fixture containers.",
@@ -551,7 +587,12 @@ fn role_declaration(
     declaration
 }
 
-fn verify_instances(prepared: &Prepared, context: &ScenarioContext, stock: &Value) -> Result<bool> {
+fn verify_instances(
+    prepared: &Prepared,
+    context: &ScenarioContext,
+    stock: &Value,
+    stock_inputs: &migration::StockRoleManifest,
+) -> Result<bool> {
     let identities = context.recheck_live_process_launch_identities()?;
     ensure!(
         identities.len() == INSTANCES.len(),
@@ -559,10 +600,6 @@ fn verify_instances(prepared: &Prepared, context: &ScenarioContext, stock: &Valu
     );
     let mut read_only = BTreeMap::new();
     let mut observed_mounts = BTreeMap::new();
-    let publication = prepared
-        .env_file
-        .parent()
-        .context("role directory publication")?;
     for (instance, identity) in INSTANCES.into_iter().zip(identities) {
         let live = identity
             .ready
@@ -570,9 +607,10 @@ fn verify_instances(prepared: &Prepared, context: &ScenarioContext, stock: &Valu
         let mounted = &stock["instances"][instance];
         let relative = Path::new("roles").join(instance);
         let stock_source = Path::new(required_text(mounted, "etc_dir")?);
+        stock_inputs.verify_mount(instance, stock_source)?;
         ensure!(
             live.etc_dir == prepared.nova_role_mount.join(&relative)
-                && stock_source == publication.join(relative)
+                && mounted["installation_id"] == prepared.installation_ids[instance]
                 && live.environment == prepared.deployment.environment
                 && live.installation_node_id == prepared.installation_ids[instance]
                 && mounted["etc_read_only"] == true

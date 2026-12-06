@@ -28,7 +28,8 @@ source "$REPO_ROOT/tools/ci/lib/sql_suites.sh"
 tmpdir="$(mktemp -d)"
 trap 'rm -rf "$tmpdir"' EXIT
 real_repo="$REPO_ROOT"
-mkdir -p "$tmpdir/bin" "$tmpdir/repo/tools"
+mkdir -p "$tmpdir/bin" "$tmpdir/repo/tools" "$tmpdir/base/be" "$tmpdir/base/fe"
+printf 'coordinator=true\n' >"$tmpdir/base/fe/config.properties"
 ln -s "$REPO_ROOT/tools/ci" "$tmpdir/repo/tools/ci"
 REPO_ROOT="$tmpdir/repo"
 export FAKE_CARGO_CALLS="$tmpdir/cargo.calls" FAKE_SCENARIO_CALLS="$tmpdir/scenario.calls"
@@ -82,19 +83,40 @@ while [ "$#" -gt 0 ]; do
     --only) scenario="$2"; shift 2 ;;
     --artifact-root) artifact_root="$2"; shift 2 ;;
     --binary) [ -z "${server:-}" ] && [ -x "$2" ] || exit 4; server="$2"; shift 2 ;;
-    --config|--cluster-size|--timeout-secs) shift 2 ;;
+    --role-template-dir) template="$2"; shift 2 ;;
+    --cluster-size) cluster_size="$2"; shift 2 ;;
+    --timeout-secs) shift 2 ;;
     *) exit 2 ;;
   esac
 done
-[ -n "${server:-}" ] || exit 4
-python3 - "$artifact_root/${scenario//\//-}" "${FAKE_SCENARIO_CLEANUP:-ok}" "$scenario" "${FAKE_COLLECTION_EVIDENCE:-}" "${FAKE_SCENARIO_FAILURE:-}" <<'TEARDOWN'
-import json,sys
+[ -n "${server:-}" ] && [ -d "${template:-}" ] || exit 4
+python3 - "$artifact_root/${scenario//\//-}" "${FAKE_SCENARIO_CLEANUP:-ok}" "$scenario" "${FAKE_COLLECTION_EVIDENCE:-}" "${FAKE_SCENARIO_FAILURE:-}" "$template" "$cluster_size" <<'TEARDOWN'
+import hashlib,json,sys
 from pathlib import Path
 root=Path(sys.argv[1]);root.mkdir(parents=True,exist_ok=True)
 if sys.argv[2]!='missing':
     resource=[] if sys.argv[2]=='ok' else [{"state":sys.argv[2]}]
     (root/'scenario-teardown.json').write_text(json.dumps({"schema":1,"fixture":{"launch_config":"ok","teardown":{"status":"ok"},"resources":resource},"cluster":{"launch":"ok","shutdown":"ok","partial_cleanup":None}}))
-(root/'scenario-evidence.json').write_text(json.dumps({"schema_version":5,"scenario":sys.argv[3],"outcome":("failed" if sys.argv[3]==sys.argv[5] else "passed") if sys.argv[4] else "Passed"}))
+cluster_size = int(sys.argv[7])
+roles = [
+    {'role': role, 'backend_index': index,
+     'effective_config': {'schema_version': 1, 'outcome': 'prepared', 'roles': [{'role': role}]}}
+    for role, index in [('fe', None)] + [('be', i) for i in range(cluster_size)]
+]
+config = {'schema_version': 3, 'semantics': {
+    'launch_profile': 'fault-scenario', 'cluster_size': cluster_size, 'roles': roles}}
+raw = json.dumps(config).encode()
+digest = hashlib.sha256(raw).hexdigest()
+(root/'scenario-effective-launch-config.json').write_bytes(raw)
+(root/'scenario-evidence.json').write_text(json.dumps({
+    'schema_version': 6, 'scenario': sys.argv[3],
+    'outcome': ('failed' if sys.argv[3] == sys.argv[5] else 'passed') if sys.argv[4] else 'Passed',
+    'role_template_dir': str(Path(sys.argv[6]).resolve()),
+    'role_template_sha256': 'd1c31bf0e1fe83e4d60b08866a9f1acd39e70940e0f6199616c489f81ffcfab3',
+    'launch_profile': 'fault-scenario', 'cluster_size': cluster_size,
+    'effective_launch_config_sha256': digest, 'effective_launch_config_semantics_sha256': digest,
+    'effective_launch_config': config,
+}))
 TEARDOWN
 printf '%s\n' "$scenario" >>"$FAKE_SCENARIO_CALLS"
 if [ "$scenario" = "${FAKE_SCENARIO_FAILURE:-}" ]; then echo 'original scenario error' >&2; exit "${FAKE_SCENARIO_EXIT:-23}"; fi
@@ -131,7 +153,7 @@ ci_run_system_scenarios "$runner" "$binary" "$tmpdir/base" "$tmpdir/runtime" 3 3
   CI_RUN_DIR="$tmpdir/full-selection"
   CI_SUMMARY="$CI_RUN_DIR/summary.md"
   CI_STARTED_EPOCH="$(ci_epoch)"
-  SYSTEM_SCENARIO_BASE_CONFIG="$tmpdir/base"
+  SYSTEM_SCENARIO_ROLE_TEMPLATE_DIR="$tmpdir/base"
   mkdir -p "$CI_RUN_DIR"
   ci_init_summary_state
   ci_list_stages >"$CI_RUN_DIR/stages.json"
@@ -166,6 +188,10 @@ for scene in scenes:
     args = scene['argv']
     assert args[:3] == [runner, '--binary', server]
     assert args.count('--binary') == 1
+    assert args[3] == '--role-template-dir'
+    assert '--config' not in args
+    assert scene['role_template']['path'] == str(Path(args[4]).resolve())
+    assert scene['role_template']['sha256'] == 'd1c31bf0e1fe83e4d60b08866a9f1acd39e70940e0f6199616c489f81ffcfab3'
     assert scene['programs']['primary'] == server
 ARGUMENTS
 )

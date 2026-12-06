@@ -22,19 +22,19 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA ice_hadoop.iv32_db_${uuid0};
+CREATE SCHEMA ice_rest.iv32_db_${uuid0};
 
 -- query 2
 -- @skip_result_check=true
-CREATE TABLE ice_hadoop.iv32_db_${uuid0}.t_${uuid0} (id INT, v INT) WITH (format_version = 3);
+CREATE TABLE ice_rest.iv32_db_${uuid0}.t_${uuid0} (id INT, v INT) WITH (format_version = 3);
 
 -- query 3
 -- @skip_result_check=true
-INSERT INTO ice_hadoop.iv32_db_${uuid0}.t_${uuid0} VALUES ROW(1, 10), ROW(2, 20);
+INSERT INTO ice_rest.iv32_db_${uuid0}.t_${uuid0} VALUES ROW(1, 10), ROW(2, 20);
 
 -- query 4
 -- @skip_result_check=true
-INSERT INTO ice_hadoop.iv32_db_${uuid0}.t_${uuid0} VALUES ROW(3, 30);
+INSERT INTO ice_rest.iv32_db_${uuid0}.t_${uuid0} VALUES ROW(3, 30);
 
 -- query 5
 -- Latest append summary carries exact total records/data-files + engine-name.
@@ -51,14 +51,14 @@ FROM (
     summary[CAST('total-records' AS VARCHAR)] = '3'           AS total_records_is_3,
     summary[CAST('total-files-size' AS VARCHAR)] IS NOT NULL  AS has_total_files_size,
     summary[CAST('engine-name' AS VARCHAR)] IS NOT NULL       AS has_engine_name
-  FROM ice_hadoop.iv32_db_${uuid0}."t_${uuid0}$snapshots"
+  FROM ice_rest.iv32_db_${uuid0}."t_${uuid0}$snapshots"
   ORDER BY committed_at DESC
   LIMIT 1
 ) t;
 
 -- query 6
 -- @skip_result_check=true
-DELETE FROM ice_hadoop.iv32_db_${uuid0}.t_${uuid0} WHERE id = 1;
+DELETE FROM ice_rest.iv32_db_${uuid0}.t_${uuid0} WHERE id = 1;
 
 -- query 7
 -- A v3 DELETE adds a DV and preserves the three physical data-file records.
@@ -69,11 +69,11 @@ FROM (
     committed_at,
     summary[CAST('total-records' AS VARCHAR)] = '3'          AS total_records_is_3,
     summary[CAST('engine-name' AS VARCHAR)] IS NOT NULL      AS has_engine_name
-  FROM ice_hadoop.iv32_db_${uuid0}."t_${uuid0}$snapshots"
+  FROM ice_rest.iv32_db_${uuid0}."t_${uuid0}$snapshots"
   ORDER BY committed_at DESC
   LIMIT 1
 ) t;
 
 -- query 8
 -- @skip_result_check=true
-DROP SCHEMA ice_hadoop.iv32_db_${uuid0};
+DROP SCHEMA ice_rest.iv32_db_${uuid0} CASCADE;

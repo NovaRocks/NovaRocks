@@ -126,8 +126,15 @@ impl MemoryAuthority {
                     // this cutoff invalidates actionable coverage until recheck.
                     let cutoff = domain.0.lane.record().sequence.load(Ordering::Acquire);
                     domain.settle();
-                    if domain.0.state.lock().unwrap().active {
-                        domain.0.state.lock().unwrap().drain_requested = true;
+                    let deferred_to_writer = {
+                        let mut state = domain.0.state.lock().unwrap();
+                        // Record the request while this writer still owns its detach.
+                        if state.active {
+                            state.drain_requested = true;
+                        }
+                        state.active
+                    };
+                    if deferred_to_writer {
                         deferred += 1;
                         domain.0.covered_sequence.store(cutoff, Ordering::Relaxed);
                         domain.0.covered_epoch.store(epoch, Ordering::Release);

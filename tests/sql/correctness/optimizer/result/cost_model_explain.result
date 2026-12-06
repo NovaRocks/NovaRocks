@@ -1,7 +1,7 @@
 -- query 6
 -- types	varchar
 Explain String
-TABLE STATS ref=0 table=ice_hadoop.${case_db}.cost_model_explain_t rows=1000 confidence=Exact source=IcebergManifest
+TABLE STATS ref=0 table=ice_rest.${case_db}.cost_model_explain_t rows=1000 confidence=Exact source=IcebergManifest
 PLAN FRAGMENT 0
   OUTPUT EXPRS: *
   STAGE PLACEMENT: singleton
@@ -25,7 +25,7 @@ PLAN FRAGMENT 1
 -- query 7
 -- types	varchar
 Explain String
-TABLE STATS ref=0 table=ice_hadoop.${case_db}.cost_model_explain_t rows=1000 confidence=Exact source=IcebergManifest
+TABLE STATS ref=0 table=ice_rest.${case_db}.cost_model_explain_t rows=1000 confidence=Exact source=IcebergManifest
 PLAN FRAGMENT 0
   OUTPUT EXPRS: *
   STAGE PLACEMENT: singleton
@@ -60,7 +60,7 @@ PLAN FRAGMENT 2
 -- query 8
 -- types	varchar
 Explain String
-TABLE STATS ref=0 table=ice_hadoop.${case_db}.cost_model_explain_t rows=1000 confidence=Exact source=IcebergManifest
+TABLE STATS ref=0 table=ice_rest.${case_db}.cost_model_explain_t rows=1000 confidence=Exact source=IcebergManifest
 PLAN FRAGMENT 0
   OUTPUT EXPRS: *
   STAGE PLACEMENT: singleton

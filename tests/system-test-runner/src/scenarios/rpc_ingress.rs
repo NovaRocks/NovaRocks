@@ -28,6 +28,7 @@ use bytes::Bytes;
 use h2::client;
 use http::{Request, header};
 use novarocks_cluster_harness::TestClusterOwner;
+use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use novarocks_proto::novarocks as proto;
 use novarocks_rpc_trust::RpcEndpointConnector;
 use novarocks_types::BackendProcessId;
@@ -120,7 +121,7 @@ impl Scenario for OuterPreflightRejection {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "rpc_ingress",
             self.name(),
             self.is_explicit_stage(),
@@ -235,7 +236,7 @@ impl Scenario for QueryMessageBounds {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "rpc_ingress",
             self.name(),
             self.is_explicit_stage(),
@@ -409,7 +410,7 @@ impl Scenario for CurrentGateObservation {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "rpc_ingress",
             self.name(),
             self.is_explicit_stage(),
@@ -422,6 +423,10 @@ impl Scenario for CurrentGateObservation {
 
     fn is_explicit_stage(&self) -> bool {
         true
+    }
+
+    fn required_launch_profile(&self) -> Option<LaunchProfile> {
+        Some(LaunchProfile::FaultScenario)
     }
 
     fn validate_runner_inputs(&self, launch_profile: LaunchProfile) -> Result<()> {
@@ -567,7 +572,7 @@ impl Scenario for BlockingSaturationControl {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "rpc_ingress",
             self.name(),
             self.is_explicit_stage(),
@@ -582,6 +587,10 @@ impl Scenario for BlockingSaturationControl {
         true
     }
 
+    fn required_launch_profile(&self) -> Option<LaunchProfile> {
+        Some(LaunchProfile::FaultScenario)
+    }
+
     fn validate_runner_inputs(&self, launch_profile: LaunchProfile) -> Result<()> {
         ensure!(
             launch_profile == LaunchProfile::FaultScenario,
@@ -592,10 +601,36 @@ impl Scenario for BlockingSaturationControl {
 
     fn launch_config(&self, _scenario_root: &std::path::Path) -> Result<ScenarioLaunchConfig> {
         let mut launch = ScenarioLaunchConfig::default();
-        launch.config_overlay.be = Some(
-            "[runtime.native_ingress]\nmax_blocking_threads = 8\nordinary_running = 8\nordinary_waiting = 8\ncontrol_worker_threads = 4\ncontrol_running = 4\ncontrol_waiting = 4\n"
-                .to_string(),
-        );
+        for (key, value) in [
+            (
+                "novarocks.runtime.internal-communication-ingress.max-blocking-threads",
+                "8",
+            ),
+            (
+                "novarocks.runtime.internal-communication-ingress.ordinary-running",
+                "8",
+            ),
+            (
+                "novarocks.runtime.internal-communication-ingress.ordinary-waiting",
+                "8",
+            ),
+            (
+                "novarocks.runtime.internal-communication-ingress.control-worker-threads",
+                "4",
+            ),
+            (
+                "novarocks.runtime.internal-communication-ingress.control-running",
+                "4",
+            ),
+            (
+                "novarocks.runtime.internal-communication-ingress.control-waiting",
+                "4",
+            ),
+        ] {
+            launch
+                .config_overlay
+                .set(RoleTarget::AllBe, RoleFile::Sidecar, key, value);
+        }
         Ok(launch)
     }
 
@@ -926,7 +961,7 @@ impl Scenario for AsyncSchedulingPressure {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "rpc_ingress",
             self.name(),
             self.is_explicit_stage(),
@@ -1064,7 +1099,7 @@ impl Scenario for PartialBodyDeadline {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "rpc_ingress",
             self.name(),
             self.is_explicit_stage(),
@@ -1133,7 +1168,7 @@ impl Scenario for RegistryContentionControl {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "rpc_ingress",
             self.name(),
             self.is_explicit_stage(),
@@ -1146,6 +1181,10 @@ impl Scenario for RegistryContentionControl {
 
     fn is_explicit_stage(&self) -> bool {
         true
+    }
+
+    fn required_launch_profile(&self) -> Option<LaunchProfile> {
+        Some(LaunchProfile::FaultScenario)
     }
 
     fn validate_runner_inputs(&self, launch_profile: LaunchProfile) -> Result<()> {

@@ -28,7 +28,7 @@ import shutil
 import subprocess
 import sys
 
-from identity_snapshot import atomic_json, env_inputs
+from identity_snapshot import atomic_json, env_inputs, role_template_digest
 
 
 VERIFICATION_ENV = {
@@ -63,7 +63,8 @@ def stage_argument_indexes(name):
     return [int(index) for index in value.split(',')] if value else []
 
 
-def start(root, repo, kind, name, units, argv, spec=None, environment=None, *, run_id=None, attempt_id=None):
+def start(root, repo, kind, name, units, argv, spec=None, environment=None, *, run_id=None,
+          attempt_id=None, materials=None):
     root, repo = Path(root), Path(repo)
     environment = effective_environment(argv, os.environ if environment is None else environment)
     spec = spec or {}
@@ -73,6 +74,12 @@ def start(root, repo, kind, name, units, argv, spec=None, environment=None, *, r
     attempt_id = attempt_id or environment.get(VERIFICATION_ENV['attempt_id']) or root.resolve().name
     run_id = run_id or environment.get(VERIFICATION_ENV['run_id']) or attempt_id
     files = command_inputs(native_argv, environment)
+    role_template = None
+    if kind in {'system-scenario', 'functional-system'} and '--role-template-dir' in files:
+        template = (repo / files['--role-template-dir']).resolve()
+        role_template = {'path': str(template), 'sha256': role_template_digest(template)}
+        if 'role_template' in spec and spec['role_template'] != role_template:
+            raise ValueError('role template differs from the frozen verification selection')
     # The bound server is a program path even if an old declaration called it
     # a file input. Its contents are never an invocation input.
     declarations = [item for item in spec.get('env_inputs', []) if item['name'] != 'NOVAROCKS_BIN']
@@ -101,6 +108,13 @@ def start(root, repo, kind, name, units, argv, spec=None, environment=None, *, r
               'env': declared_environment, 'programs': {'executor': files.get('executor'), 'primary': primary}}
     if 'native_command' in spec:
         record['native_argv'] = native_argv
+    if materials is not None:
+        record['materials'] = materials
+    if 'batch_requirements' in spec:
+        record['batch_requirements'] = spec['batch_requirements']
+        record['env_inputs_by_owner'] = spec['env_inputs_by_owner']
+    if role_template is not None:
+        record['role_template'] = role_template
     atomic_json(path, record)
     return path
 
@@ -206,7 +220,7 @@ def cleanup_facts(kind, materials):
                     add(monitor(path))
         except (OSError, TypeError, ValueError, KeyError):
             add('unknown')
-    elif kind == 'sql-suite':
+    elif kind in ('sql-suite', 'functional-sql'):
         path = materials.get('sql_results')
         refs += [str(path)] if path else []
         try:
@@ -219,20 +233,23 @@ def cleanup_facts(kind, materials):
                 add('violation' if value['shutdown']['status'] == 'failed' else 'ok')
                 resource(value.get('resources', []))
             for value in servers:
-                add('violation' if value['cleanup']['status'] == 'failed' else 'ok')
+                status = value['cleanup']['status']
+                add('violation' if status == 'failed' else 'unknown' if status == 'unknown' else 'ok')
         except (OSError, TypeError, ValueError, KeyError):
             add('unknown')
         if external := materials.get('external_fixture'):
             external_refs, status = external_sql_cleanup(Path(external))
             refs.extend(external_refs)
             add(status)
+    elif kind == 'functional-system':
+        return {'source': 'producer', 'refs': [materials['system_invocation']], 'summary': 'unknown'}
     else:
         return {'source': 'none', 'refs': [], 'summary': 'ok'}
     summary = 'violation' if 'violation' in statuses else 'unknown' if 'unknown' in statuses else 'ok'
     return {'source': 'producer', 'refs': refs, 'summary': summary}
 
 
-def finish(path, code, log=None, materials=None, *, spawn_error=None):
+def finish(path, code, log=None, materials=None, *, spawn_error=None, wrapper_code=None):
     path = Path(path)
     record = json.loads(path.read_text())
     if record.get('schema') != 2 or path.name != record['invocation_id'] + '.started.json':
@@ -244,13 +261,18 @@ def finish(path, code, log=None, materials=None, *, spawn_error=None):
             inferred = signal.Signals(-code if code < 0 else code - 128).name
         except ValueError:
             pass
-    if code is None:
+    if code is None and (spawn_error or {}).get('type') == 'UnknownNativeExit':
+        record['execution'] = {'started': None, 'error': spawn_error}
+        cleanup = {'source': 'producer', 'refs': [materials['process_cleanup']], 'summary': 'unknown'}
+    elif code is None:
         record['execution'] = {'started': False, 'error': spawn_error}
         cleanup = {'source': 'none', 'refs': [], 'summary': 'ok'}
     else:
         cleanup = cleanup_facts(record['kind'], materials)
     record.update(ended_at=now(), exit={'code': code, 'signal_inferred': inferred},
                   log=log, materials=materials, cleanup=cleanup)
+    if wrapper_code is not None:
+        record['wrapper_exit'] = wrapper_code
     destination = path.with_name(record['invocation_id'] + '.json')
     atomic_json(destination, record)
     return destination
@@ -288,7 +310,7 @@ def command_inputs(argv, environment=None):
     executor = shutil.which(command[0], path=effective.get('PATH', os.defpath))
     if executor:
         files['executor'] = executor
-    path_options = {'--binary', '--config', '--external-fixture-proof'}
+    path_options = {'--binary', '--config', '--external-fixture-proof', '--role-template-dir'}
     for index, arg in enumerate(command[1:], 1):
         option, separator, value = arg.partition('=')
         if option in path_options:
@@ -313,8 +335,7 @@ def sql_selection(repo, name, argv, files):
     cases = [case['case'] for case in suite['cases'] if (not only or case['case'] in only) and case['case'] not in skip]
     if '--limit' in argv:
         cases = cases[:int(option('--limit'))]
-    reuse = suite['reuse']
-    spec = {'env_inputs': reuse.get('env_inputs') or []}
+    spec = {'env_inputs': suite.get('env_inputs') or []}
     return ['sql-case:'+name+'/'+case for case in cases], spec
 
 

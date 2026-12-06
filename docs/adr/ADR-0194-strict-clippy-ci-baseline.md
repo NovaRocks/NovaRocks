@@ -15,7 +15,7 @@ code-anchors:
   - "tools/ci/local-full-ci.sh (cargo clippy stage)"
   - "Cargo.toml ([workspace.lints.clippy])"
   - "clippy.toml (too-many-arguments-threshold)"
-  - "novarocks/native-trust/clippy.toml (nearest Clippy configuration)"
+  - "novarocks/rpc/trust/clippy.toml (nearest Clippy configuration)"
 ---
 
 ## 问题
@@ -32,7 +32,7 @@ Clippy 级别与 Clippy 配置属于不同的配置面：
 |---|---|---|
 | workspace 的 lint 级别 | 根 `Cargo.toml` 的 `[workspace.lints.clippy]` | 只集中放宽 `result_large_err = "allow"`；理由是 typed failure 事实有意保持完整，当前阶段不以错误类型栈大小作为优化目标 |
 | 参数数量阈值 | 根 `clippy.toml` | `too-many-arguments-threshold = 10` |
-| native-trust 的 API 限制 | `novarocks/native-trust/clippy.toml` 与该 crate 的 deny 属性 | 本地配置禁止从信任 crate 读取配置来源、文件系统及绕开连接 owner 的接口，并重复根阈值 |
+| native-trust 的 API 限制 | `novarocks/rpc/trust/clippy.toml` 与该 crate 的 deny 属性 | 本地配置禁止从信任 crate 读取配置来源、文件系统及绕开连接 owner 的接口，并重复根阈值 |
 | 局部例外 | 具体 lint 触发位置 | 新增例外必须使用带 `reason` 的 `#[expect(...)]`，不新增 `#[allow]` |
 
 `clippy.toml` 只读取离 crate 最近的一份，不合并。因而 native-trust 的局部文件必须保留自己的 API 限制，并同步根配置中的共享阈值。严格参数覆盖 workspace 的默认 feature、dev profile、all-targets 与 locked 构建；非 workspace 依赖没有因此被重新定义为 Clippy 检查目标。

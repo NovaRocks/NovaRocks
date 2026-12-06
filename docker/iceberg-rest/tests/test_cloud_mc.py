@@ -69,6 +69,14 @@ class CloudAdapterTests(unittest.TestCase):
         self.assertEqual((status, out), (75, ''))
         self.assertEqual(self.calls, [])
 
+    def test_cloud_work_rejects_partial_prefix_discovery(self):
+        for operation in ['list-prefix', 'list-multipart-prefix', 'cleanup-directories']:
+            request = json.loads(self.request(self.identity.scope_root))
+            request['args'][0] = operation
+            status, out, _ = self.invoke(json.dumps(request), ['--oss-operation'])
+            self.assertEqual((status, out), (1, ''))
+        self.owner.backend.run_oss.assert_not_called()
+
     def test_cloud_raw_mc_cannot_reach_iam_or_container(self):
         status, out, _ = self.invoke('mc admin user disable store foreign')
         self.assertEqual((status, out), (1, ''))

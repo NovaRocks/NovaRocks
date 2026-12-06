@@ -123,7 +123,7 @@ impl Scenario for AcceptedAfterAckDrop {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "runtime_filter",
             self.name(),
             self.is_explicit_stage(),
@@ -165,7 +165,7 @@ impl Scenario for CancelWithTerminalAckReplay {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "runtime_filter",
             self.name(),
             self.is_explicit_stage(),
@@ -204,7 +204,7 @@ impl Scenario for Ncp5PartitionedFeedbackPruning {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "runtime_filter",
             self.name(),
             self.is_explicit_stage(),
@@ -231,7 +231,7 @@ impl Scenario for Ncp5FeedbackContractDigestCorrupt {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "runtime_filter",
             self.name(),
             self.is_explicit_stage(),
@@ -275,7 +275,7 @@ impl Scenario for Ncp5FeedbackUnavailable {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "runtime_filter",
             self.name(),
             self.is_explicit_stage(),
@@ -317,7 +317,7 @@ impl Scenario for Nid2ForeignAttemptRejection {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "runtime_filter",
             self.name(),
             self.is_explicit_stage(),
@@ -363,7 +363,7 @@ impl Scenario for RpcTrustDirectional {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "runtime_filter",
             self.name(),
             self.is_explicit_stage(),
@@ -414,7 +414,7 @@ fn run_accepted_after_ack_drop(
     let deadline = context.deadline();
     (|| {
         let control = &mut control;
-        let tables = create_runtime_filter_tables(context, control, "retry")?;
+        let (tables, _warehouse) = create_runtime_filter_tables(context, control, "retry")?;
         configure_partitioned_runtime_filter(control, deadline)?;
         assert_partitioned_runtime_filter_plan(control, &tables, deadline)?;
         let candidate_query = runtime_filter_count_query(&tables);
@@ -565,7 +565,7 @@ fn run_cancel_with_terminal_ack_replay(
     let deadline = context.deadline();
     (|| {
         let control = &mut control;
-        let tables = create_runtime_filter_tables(context, control, "cancel")?;
+        let (tables, _warehouse) = create_runtime_filter_tables(context, control, "cancel")?;
         let baseline = resource_snapshot(context)?;
         // Captured before the query under test starts, so every count below is this
         // query's own. The fixture setup above already ran distributed statements.
@@ -674,7 +674,7 @@ fn run_ncp5_partitioned_feedback_pruning(context: &mut ScenarioContext) -> Resul
     let deadline = context.deadline();
     (|| {
         let control = &mut control;
-        let tables = create_ncp5_pruning_tables(context, control)?;
+        let (tables, _warehouse) = create_ncp5_pruning_tables(context, control)?;
         configure_partitioned_runtime_filter(control, deadline)?;
         assert_partitioned_runtime_filter_plan(control, &tables, deadline)?;
         let query = runtime_filter_count_query(&tables);
@@ -743,7 +743,7 @@ fn run_ncp5_feedback_contract_digest_corrupt(
     let deadline = context.deadline();
     (|| {
         let control = &mut control;
-        let tables = create_ncp5_pruning_tables(context, control)?;
+        let (tables, _warehouse) = create_ncp5_pruning_tables(context, control)?;
         configure_broadcast_runtime_filter(control, deadline)?;
         let baseline = resource_snapshot(context)?;
         let corrupt_baseline =
@@ -819,7 +819,7 @@ fn run_ncp5_feedback_unavailable(
     let deadline = context.deadline();
     (|| {
         let control = &mut control;
-        let tables = create_ncp5_pruning_tables(context, control)?;
+        let (tables, _warehouse) = create_ncp5_pruning_tables(context, control)?;
         configure_broadcast_runtime_filter(control, deadline)?;
         let unavailable_baseline = be_marker_counts(context, TASK_FEEDBACK_UNAVAILABLE_MARKER)?;
         let query = format!("EXPLAIN ANALYZE {}", runtime_filter_count_query(&tables));
@@ -903,7 +903,7 @@ fn run_nid2_foreign_attempt_rejection(
     let deadline = context.deadline();
     (|| {
         let control = &mut control;
-        let tables = create_ncp5_pruning_tables(context, control)?;
+        let (tables, _warehouse) = create_ncp5_pruning_tables(context, control)?;
         configure_broadcast_runtime_filter(control, deadline)?;
         let baseline = resource_snapshot(context)?;
         let foreign_baseline = be_marker_counts(context, TASK_FEEDBACK_FOREIGN_ATTEMPT_MARKER)?;
@@ -1203,16 +1203,20 @@ fn create_runtime_filter_tables(
     context: &mut ScenarioContext,
     control: &mut SqlSession,
     suffix: &str,
-) -> Result<RuntimeFilterTables> {
+) -> Result<(
+    RuntimeFilterTables,
+    novarocks_cluster_harness::isolated_iceberg_rest::LocalWarehouseRestFixture,
+)> {
     let deadline = context.deadline();
-    let warehouse = context
-        .runtime_dir()
-        .join("warehouses")
-        .join(format!("runtime-filter-{suffix}"));
-    std::fs::create_dir_all(&warehouse)
-        .with_context(|| format!("create Runtime Filter warehouse {}", warehouse.display()))?;
+    let warehouse =
+        super::connector::create_warehouse(context, &format!("runtime-filter-{suffix}"))?;
     let tables = runtime_filter_tables(suffix);
-    create_hadoop_catalog(control, &tables.catalog, &warehouse, context.deadline())?;
+    rf_execute(
+        control,
+        super::connector::local_rest_catalog_sql(&tables.catalog, &warehouse),
+        deadline,
+    )
+    .context("create Runtime Filter scenario catalog")?;
     rf_execute(
         control,
         format!("CREATE SCHEMA {}.{}", tables.catalog, tables.database),
@@ -1268,7 +1272,7 @@ fn create_runtime_filter_tables(
     )
     .context("analyze Runtime Filter build table")?;
     context.action("created and analyzed a local Iceberg Runtime Filter join fixture");
-    Ok(tables)
+    Ok((tables, warehouse))
 }
 
 /// Write three disjoint `k` ranges as separate Iceberg commits. The build
@@ -1278,13 +1282,19 @@ fn create_runtime_filter_tables(
 fn create_ncp5_pruning_tables(
     context: &mut ScenarioContext,
     control: &mut SqlSession,
-) -> Result<RuntimeFilterTables> {
+) -> Result<(
+    RuntimeFilterTables,
+    novarocks_cluster_harness::isolated_iceberg_rest::LocalWarehouseRestFixture,
+)> {
     let deadline = context.deadline();
-    let warehouse = context.runtime_dir().join("warehouses").join("ncp-5");
-    std::fs::create_dir_all(&warehouse)
-        .with_context(|| format!("create NCP-5 warehouse {}", warehouse.display()))?;
+    let warehouse = super::connector::create_warehouse(context, "ncp-5")?;
     let tables = ncp5_tables();
-    create_hadoop_catalog(control, &tables.catalog, &warehouse, context.deadline())?;
+    rf_execute(
+        control,
+        super::connector::local_rest_catalog_sql(&tables.catalog, &warehouse),
+        deadline,
+    )
+    .context("create NCP-5 catalog")?;
     rf_execute(
         control,
         format!("CREATE SCHEMA {}.{}", tables.catalog, tables.database),
@@ -1358,21 +1368,7 @@ fn create_ncp5_pruning_tables(
     )
     .context("analyze NCP-5 build table")?;
     context.action("created three disjoint Iceberg probe ranges for NCP-5 whole-file pruning");
-    Ok(tables)
-}
-
-fn create_hadoop_catalog(
-    control: &mut SqlSession,
-    catalog: &str,
-    warehouse: &Path,
-    deadline: Instant,
-) -> Result<()> {
-    let warehouse = warehouse.to_string_lossy().replace('\'', "''");
-    rf_execute(control, format!(
-            "CREATE CATALOG {catalog} USING iceberg WITH (\"iceberg.catalog.type\" = 'hadoop', \"iceberg.catalog.warehouse\" = '{warehouse}')"
-        ), deadline)
-        .with_context(|| format!("create local Hadoop Iceberg catalog {catalog}"))
-        .map(|_| ())
+    Ok((tables, warehouse))
 }
 
 fn configure_broadcast_runtime_filter(control: &mut SqlSession, deadline: Instant) -> Result<()> {

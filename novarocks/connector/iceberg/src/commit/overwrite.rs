@@ -652,26 +652,14 @@ mod tests {
         owner: Arc<dyn crate::catalog::NovaRocksCatalog>,
         binding: crate::access_binding::IcebergReadBinding,
         table_ident: TableIdent,
-        _warehouse: tempfile::TempDir,
+        _warehouse: crate::testkit::rest_catalog::RestTestCatalog,
     }
 
     async fn empty_local_table(format_version: FormatVersion) -> LocalTableFixture {
-        let warehouse = tempfile::tempdir().expect("warehouse tempdir");
-        let warehouse_uri = format!("file://{}", warehouse.path().join("warehouse").display());
+        let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
         let binding = local_test_binding();
-        let concrete = Arc::new(
-            crate::hadoop_catalog::HadoopFileSystemCatalog::new_with_binding(
-                crate::fs_io::build_file_io_for_location(&warehouse_uri, binding.clone()),
-                warehouse_uri,
-                binding.clone(),
-                crate::resources::IcebergCatalogRuntime::new(tokio::runtime::Handle::current())
-                    .iceberg_runtime()
-                    .clone(),
-            ),
-        );
-        let catalog: Arc<dyn Catalog> = concrete.clone();
-        let owner =
-            crate::catalog::factory::NovaRocksCatalogFactory::adopt_hadoop_for_test(concrete);
+        let owner = warehouse.production_owner(binding.clone()).await;
+        let catalog: Arc<dyn Catalog> = Arc::new(warehouse.observer_catalog().await);
         let namespace = NamespaceIdent::new("db".to_string());
         let schema = Schema::builder()
             .with_fields(vec![Arc::new(NestedField::required(

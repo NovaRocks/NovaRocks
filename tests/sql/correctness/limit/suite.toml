@@ -16,34 +16,12 @@
 # under the License.
 
 explicit_only = false
-fixture_catalogs = ["ice_hadoop"]
+fixture_catalogs = ["ice_rest"]
 
 [fixture_case_local_views]
 trino_table_sequence_view = [
     { schema = "${case_db}", view = "sequence_view" },
 ]
-
-[impact]
-paths = [
-    "novarocks/execution/kernel/src/exec/operators/limit_processor.rs",
-    "novarocks/execution/kernel/src/exec/operators/compiled_generate_series.rs",
-    "novarocks/sql/planner/src/analyzer/resolve_from.rs",
-    "novarocks/sql/planner/src/compiler/table_sequence.rs",
-    "novarocks/sql/planner/src/compiler/completion_driver.rs",
-    "novarocks/sql/planner/src/compiler/dml_catalog.rs",
-    "novarocks/execution/local-compiler/src/lowering.rs",
-    "novarocks/execution/local-compiler/src/stream_sink.rs",
-    "novarocks/execution/kernel/src/runtime/task/sink.rs",
-    "novarocks/execution/kernel/src/exec/operators/compiled_multicast.rs",
-    "novarocks/execution/kernel/src/exec/pipeline/shape/fanout.rs",
-    "novarocks/server/frontend/src/query_execution/physical_encoding.rs",
-    "novarocks/native-adapter/src/task_submission.rs",
-    "novarocks/sql/planner/src/planner/distributed/build/contract_lowering.rs",
-]
-
-[reuse]
-scope = "suite"
-# Initial state and environment inputs remain undeclared; historical results are not reusable.
 
 [functional]
 primary = "limit"

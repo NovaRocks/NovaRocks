@@ -43,16 +43,15 @@
 //!
 //! The scenarios read Iceberg tables they create through this worktree's REST
 //! catalog and object store, and Paimon tables from the READY fixture named by
-//! `NOVAROCKS_PAIMON_FIXTURE_MANIFEST`. Run them with that fixture's
-//! `base-server.toml` as the base config: it defines the static object-store
-//! credential both providers' catalogs use.
+//! `NOVAROCKS_PAIMON_FIXTURE_MANIFEST`. Role-local catalogs use the scoped
+//! fixture object-store credentials.
 
 use super::connector::{
     await_resource_convergence, connector_reader_environment, require_three_backends,
     resource_baseline,
 };
 use super::paimon::scan_statement_actor::{ScanActor, combine};
-use super::paimon::{Fixture as PaimonFixture, create_paimon_catalog, load_shared_fixture};
+use super::paimon::{Fixture as PaimonFixture, load_shared_fixture};
 use super::sql_execution_controls::{SelectedStatement, SqlIntentOwner, StatementSpec};
 use super::uea4_catalog_planning::await_frontend_local_exit;
 use crate::actors::sql::{self, SqlSession, StatementFailure, StatementResult, TrinoValue};
@@ -62,13 +61,17 @@ use novarocks_cluster_harness::delayed_s3::{
     DelayedS3Config, DelayedS3ConnectionEventKind, DelayedS3EventKind, DelayedS3Proxy,
     DelayedS3ReadHold,
 };
-use novarocks_cluster_harness::{CrossProcessConfigOverlay, LaunchProfile, TestClusterOwner};
+use novarocks_cluster_harness::preconfigured_catalog::{
+    PreparedRoleCatalogDirectory, RoleCatalogFixture,
+};
+use novarocks_cluster_harness::{LaunchProfile, TestClusterOwner};
+use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::path::Path;
-use std::sync::mpsc;
+use std::sync::{Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -98,10 +101,6 @@ const CONVERGENCE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Rows of the one-file table whose single row group decodes into many more
 /// pages than one turn's budget allows.
 const LONG_TABLE_ROWS: u64 = 400_000;
-/// Caches off, so every read of a file under test is a real object read that
-/// the proxy can hold, even after another catalog read the same file.
-const NO_CACHE_OVERLAY: &str = "[runtime.cache]\npage_cache_enable = false\nparquet_meta_cache_enable = false\nparquet_page_cache_enable = false\n";
-
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
         Box::new(ScanProducerReadiness::default()),
@@ -109,26 +108,60 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     ]
 }
 
-/// Backends read data files under the fixture's static credential; the base
-/// config defines only the frontend's metadata credential, which the harness
-/// keeps off backends.
-fn launch_config(driver_workers: usize) -> Result<ScenarioLaunchConfig> {
+fn launch_config(root: &Path, catalogs: &Mutex<Option<Catalogs>>) -> Result<ScenarioLaunchConfig> {
     let environment = Environment::load()?;
-    let (credential, generation) = environment.paimon.credential();
-    Ok(ScenarioLaunchConfig {
+    let proxy = DelayedS3Proxy::start(DelayedS3Config {
+        downstream: environment.s3_endpoint.clone(),
+        delay: Duration::ZERO,
+    })?;
+    let definitions = [
+        environment.iceberg_catalog(DIRECT_ICEBERG, &environment.s3_endpoint),
+        environment.iceberg_catalog(HELD_ICEBERG, proxy.endpoint()),
+        environment
+            .paimon
+            .catalog(DIRECT_PAIMON, environment.paimon.endpoint()),
+        environment.paimon.catalog(HELD_PAIMON, proxy.endpoint()),
+    ];
+    let mut launch = ScenarioLaunchConfig {
         child_environment: connector_reader_environment(),
-        config_overlay: CrossProcessConfigOverlay {
-            be: Some(format!(
-                "[runtime]\npipeline_exec_thread_pool_thread_num = {driver_workers}\n{NO_CACHE_OVERLAY}\
-                 [[connector.credentials]]\npurpose = \"object-store-data\"\n\
-                 name = \"{credential}\"\ngeneration = \"{generation}\"\nkind = \"s3\"\n\
-                 access_key_id = \"${{ENV:AWS_S3_ACCESS_KEY_ID}}\"\n\
-                 access_key_secret = \"${{ENV:AWS_S3_SECRET_ACCESS_KEY}}\"\n"
-            )),
-            ..Default::default()
-        },
         ..Default::default()
-    })
+    };
+    for variable in ["AWS_S3_ACCESS_KEY_ID", "AWS_S3_SECRET_ACCESS_KEY"] {
+        let value =
+            env::var(variable).with_context(|| format!("scan fixture requires {variable}"))?;
+        launch
+            .child_environment
+            .fe
+            .insert(variable.into(), value.clone());
+        launch.child_environment.be.insert(variable.into(), value);
+    }
+    // With the caches off, the proxy observes every object read even after
+    // another catalog reads the same file.
+    for (key, value) in [
+        (
+            "novarocks.runtime.pipeline-exec-thread-pool-thread-num",
+            "1",
+        ),
+        ("novarocks.runtime.cache.page-cache-enable", "false"),
+        ("novarocks.runtime.cache.parquet-meta-cache-enable", "false"),
+        ("novarocks.runtime.cache.parquet-page-cache-enable", "false"),
+    ] {
+        launch
+            .config_overlay
+            .set(RoleTarget::AllBe, RoleFile::Sidecar, key, value);
+    }
+    for (target, role) in [(RoleTarget::Fe, "fe"), (RoleTarget::AllBe, "be")] {
+        PreparedRoleCatalogDirectory::prepare(
+            &root.join(format!("scan-catalogs-{role}")),
+            &definitions,
+        )?
+        .apply_to_overlay(&mut launch.config_overlay, target);
+    }
+    *catalogs
+        .lock()
+        .map_err(|_| anyhow::anyhow!("scan catalog fixture lock poisoned"))? =
+        Some(Catalogs { proxy });
+    Ok(launch)
 }
 
 fn validate_environment(launch_profile: LaunchProfile) -> Result<()> {
@@ -162,71 +195,56 @@ impl Environment {
         })
     }
 
-    fn iceberg_catalog_sql(&self, name: &str, s3_endpoint: &str) -> String {
-        let (credential, generation) = self.paimon.credential();
-        format!(
-            "CREATE CATALOG {name} USING iceberg WITH (\
-             \"iceberg.catalog.type\" = 'rest',\"uri\" = '{}',\
-             \"iceberg.catalog.warehouse\" = '{}',\
-             \"aws.s3.endpoint\" = '{}',\"aws.s3.region\" = '{}',\
-             \"aws.s3.enable_path_style_access\" = 'true',\
-             \"credential.object-store-metadata.consumer-role\" = 'frontend',\
-             \"credential.object-store-metadata.mode\" = 'static',\
-             \"credential.object-store-metadata.name\" = '{credential}',\
-             \"credential.object-store-metadata.generation\" = '{generation}',\
-             \"credential.object-store-data.consumer-role\" = 'backend',\
-             \"credential.object-store-data.mode\" = 'static',\
-             \"credential.object-store-data.name\" = '{credential}',\
-             \"credential.object-store-data.generation\" = '{generation}')",
-            sql_string(&self.rest_uri),
-            sql_string(&self.warehouse),
-            sql_string(s3_endpoint),
-            sql_string(self.paimon.region()),
-        )
+    fn iceberg_catalog(&self, name: &str, endpoint: &str) -> RoleCatalogFixture {
+        RoleCatalogFixture {
+            name: name.to_owned(),
+            properties: BTreeMap::from([
+                ("connector.name".into(), "iceberg".into()),
+                ("iceberg.catalog.type".into(), "rest".into()),
+                ("iceberg.rest-catalog.uri".into(), self.rest_uri.clone()),
+                (
+                    "iceberg.rest-catalog.warehouse".into(),
+                    self.warehouse.clone(),
+                ),
+                ("fs.s3.enabled".into(), "true".into()),
+                ("s3.endpoint".into(), endpoint.into()),
+                ("s3.region".into(), self.paimon.region().into()),
+                ("s3.path-style-access".into(), "true".into()),
+                (
+                    "s3.aws-access-key".into(),
+                    "${ENV:AWS_S3_ACCESS_KEY_ID}".into(),
+                ),
+                (
+                    "s3.aws-secret-key".into(),
+                    "${ENV:AWS_S3_SECRET_ACCESS_KEY}".into(),
+                ),
+            ]),
+            extension: None,
+            trino_compatible: true,
+        }
     }
 }
 
-/// The catalogs of one scenario run: each provider is reachable directly and
-/// through the proxy that can hold its object reads.
+/// The proxy used by the held catalogs prepared before the roles start.
 struct Catalogs {
     proxy: DelayedS3Proxy,
 }
 
-impl Catalogs {
-    fn create(context: &mut ScenarioContext, with_paimon: bool) -> Result<Self> {
-        let environment = Environment::load()?;
-        let proxy = DelayedS3Proxy::start(DelayedS3Config {
-            downstream: environment.s3_endpoint.clone(),
-            delay: Duration::ZERO,
-        })?;
-        let mut control = connect(context, "connect catalog setup session")?;
-        for (name, endpoint) in [
-            (DIRECT_ICEBERG, environment.s3_endpoint.clone()),
-            (HELD_ICEBERG, proxy.endpoint().to_owned()),
-        ] {
-            control
-                .execute(format!("DROP CATALOG IF EXISTS {name}"))
-                .map(|_| ())
-                .with_context(|| format!("remove stale catalog {name}"))?;
-            control
-                .execute(environment.iceberg_catalog_sql(name, &endpoint))
-                .map(|_| ())
-                .with_context(|| format!("create Iceberg catalog {name}"))?;
-        }
-        control
-            .execute(format!(
-                "CREATE SCHEMA IF NOT EXISTS {DIRECT_ICEBERG}.{DATABASE}"
-            ))
-            .map(|_| ())
-            .context("create the scenario's Iceberg namespace")?;
-        if with_paimon {
-            create_paimon_catalog(&mut control, DIRECT_PAIMON, &environment.paimon)?;
-            let mut held = environment.paimon.clone();
-            held.endpoint = proxy.endpoint().to_owned();
-            create_paimon_catalog(&mut control, HELD_PAIMON, &held)?;
-        }
-        Ok(Self { proxy })
-    }
+fn take_catalogs(slot: &Mutex<Option<Catalogs>>) -> Result<Catalogs> {
+    slot.lock()
+        .map_err(|_| anyhow::anyhow!("scan catalog fixture lock poisoned"))?
+        .take()
+        .context("scan catalogs were not prepared")
+}
+
+fn create_test_namespace(context: &ScenarioContext) -> Result<()> {
+    let mut control = connect(context, "connect catalog setup session")?;
+    control
+        .execute(format!(
+            "CREATE SCHEMA IF NOT EXISTS {DIRECT_ICEBERG}.{DATABASE}"
+        ))
+        .map(|_| ())
+        .context("create the scenario's Iceberg namespace")
 }
 
 /// One Iceberg table of exactly one data file, created through the direct
@@ -325,10 +343,6 @@ fn connect(context: &ScenarioContext, operation: &str) -> Result<SqlSession> {
     context.remaining(operation)?;
     SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())
         .map_err(Into::into)
-}
-
-fn sql_string(value: &str) -> String {
-    value.replace('\'', "''")
 }
 
 /// Preserve actual type declarations, NULL and typed values. Catalog names are
@@ -628,6 +642,7 @@ fn write_report(context: &ScenarioContext, file: &str, report: &impl Serialize) 
 #[derive(Default)]
 struct ScanProducerReadiness {
     intent: SqlIntentOwner,
+    catalogs: Mutex<Option<Catalogs>>,
 }
 
 const HELD_ICE_STATEMENT: usize = PAIMON_CANDIDATES.len();
@@ -849,7 +864,7 @@ impl Scenario for ScanProducerReadiness {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "uea4_scan_readiness",
             self.name(),
             self.is_explicit_stage(),
@@ -864,12 +879,24 @@ impl Scenario for ScanProducerReadiness {
         true
     }
 
+    fn required_launch_profile(&self) -> Option<LaunchProfile> {
+        Some(LaunchProfile::FaultScenario)
+    }
+
     fn validate_runner_inputs(&self, launch_profile: LaunchProfile) -> Result<()> {
         validate_environment(launch_profile)
     }
 
-    fn launch_config(&self, _scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        launch_config(1)
+    fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
+        launch_config(scenario_root, &self.catalogs)
+    }
+
+    fn teardown(&self) -> Result<()> {
+        self.catalogs
+            .lock()
+            .map_err(|_| anyhow::anyhow!("scan catalog fixture lock poisoned"))?
+            .take();
+        Ok(())
     }
 
     fn test_session_plan(
@@ -889,7 +916,8 @@ impl Scenario for ScanProducerReadiness {
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
-        let catalogs = Catalogs::create(context, true)?;
+        let catalogs = take_catalogs(&self.catalogs)?;
+        create_test_namespace(context)?;
         let proxy = &catalogs.proxy;
         let mut control = connect(context, "connect table setup session")?;
         let open = IcebergTable::create(&mut control, "t_open", 1_000)?;
@@ -1012,6 +1040,7 @@ impl Scenario for ScanProducerReadiness {
 #[derive(Default)]
 struct ScanProducerCancel {
     intent: SqlIntentOwner,
+    catalogs: Mutex<Option<Catalogs>>,
 }
 
 #[derive(Serialize)]
@@ -1106,7 +1135,7 @@ impl Scenario for ScanProducerCancel {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "uea4_scan_readiness",
             self.name(),
             self.is_explicit_stage(),
@@ -1121,12 +1150,24 @@ impl Scenario for ScanProducerCancel {
         true
     }
 
+    fn required_launch_profile(&self) -> Option<LaunchProfile> {
+        Some(LaunchProfile::FaultScenario)
+    }
+
     fn validate_runner_inputs(&self, launch_profile: LaunchProfile) -> Result<()> {
         validate_environment(launch_profile)
     }
 
-    fn launch_config(&self, _scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        launch_config(1)
+    fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
+        launch_config(scenario_root, &self.catalogs)
+    }
+
+    fn teardown(&self) -> Result<()> {
+        self.catalogs
+            .lock()
+            .map_err(|_| anyhow::anyhow!("scan catalog fixture lock poisoned"))?
+            .take();
+        Ok(())
     }
 
     fn test_session_plan(
@@ -1146,7 +1187,8 @@ impl Scenario for ScanProducerCancel {
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
-        let catalogs = Catalogs::create(context, true)?;
+        let catalogs = take_catalogs(&self.catalogs)?;
+        create_test_namespace(context)?;
         let proxy = &catalogs.proxy;
         let mut control = connect(context, "connect table setup session")?;
         let cancel = IcebergTable::create(&mut control, "t_cancel", 1_000)?;

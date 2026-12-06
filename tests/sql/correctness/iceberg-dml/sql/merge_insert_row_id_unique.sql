@@ -27,7 +27,7 @@ CREATE TABLE ${case_db}.t_merge_row_id (id BIGINT, v VARCHAR) WITH (format_versi
 CREATE TABLE ${case_db}.s_merge_row_id (id BIGINT, v VARCHAR) WITH (format_version = 3);
 INSERT INTO ${case_db}.t_merge_row_id VALUES ROW(1,'a'),ROW(2,'b'),ROW(3,'c');
 INSERT INTO ${case_db}.s_merge_row_id VALUES ROW(2,'bb'),ROW(4,'d'),ROW(5,'e');
-ALTER TABLE ice_hadoop.${case_db}.t_merge_row_id EXECUTE create_tag(name => 'before_merge', replace => false, if_not_exists => false);
+ALTER TABLE ice_rest.${case_db}.t_merge_row_id EXECUTE create_tag(name => 'before_merge', replace => false, if_not_exists => false);
 MERGE INTO ${case_db}.t_merge_row_id AS t USING ${case_db}.s_merge_row_id AS s ON t.id=s.id
 WHEN MATCHED THEN UPDATE SET v=s.v WHEN NOT MATCHED THEN INSERT (id,v) VALUES (s.id,s.v);
 INSERT INTO ${case_db}.t_merge_row_id VALUES ROW(6,'f'),ROW(7,'g');
@@ -46,6 +46,6 @@ SELECT id,v FROM ${case_db}.t_merge_row_id ORDER BY id;
 
 -- query 5
 -- @skip_result_check=true
-ALTER TABLE ice_hadoop.${case_db}.t_merge_row_id EXECUTE drop_tag(name => 'before_merge', if_exists => false);
+ALTER TABLE ice_rest.${case_db}.t_merge_row_id EXECUTE drop_tag(name => 'before_merge', if_exists => false);
 DROP TABLE ${case_db}.t_merge_row_id ;
 DROP TABLE ${case_db}.s_merge_row_id ;

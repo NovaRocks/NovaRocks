@@ -30,7 +30,8 @@ import fixture_runtime as runtime
 SCHEMA = 2
 # Presentation changes get a fresh immutable identity without rewriting files
 # still pinned by an existing consumer. Readers verify older schema-2 records.
-RENDERER_REVISION = 12
+RENDERER_REVISION = 14
+REST_ONLY_REVISION = 14
 ROLE_CATALOGS_REVISION = 10
 ROLE_DIRECTORIES_REVISION = 11
 ROLE_INSTANCES = ("fe", "be0", "be1", "be2")
@@ -43,8 +44,8 @@ _ROLE_INPUTS = (
     "novarocks/catalog-extensions/ice_rest.properties",
     "novarocks/catalog-extensions/ice_rest_mv.properties",
     "novarocks/catalog-extensions/storage-scope.json",
-    "novarocks/catalog/ice_hadoop.properties",
 )
+_LEGACY_ROLE_INPUTS = (*_ROLE_INPUTS, "novarocks/catalog/ice_hadoop.properties")
 
 
 def role_etc_path(instance):
@@ -58,14 +59,15 @@ def files_for_renderer(revision):
         return (*runtime.ENTRY_FILES, LEGACY_CATALOG_SQL)
     if revision < ROLE_CATALOGS_REVISION:
         return runtime.ENTRY_FILES
+    role_inputs = _LEGACY_ROLE_INPUTS if revision < REST_ONLY_REVISION else _ROLE_INPUTS
     if revision < ROLE_DIRECTORIES_REVISION:
         return (*_PUBLICATION_LINKS, *(
             f"roles/{role}/{part}" for role in ("fe", "be")
-            for part in (f"{role}.toml", *_ROLE_INPUTS)
+            for part in (f"{role}.toml", *role_inputs)
         ))
     return (*_PUBLICATION_LINKS, *(
         f"{role_etc_path(instance)}/{part}" for instance in ROLE_INSTANCES
-        for part in ("node.properties", "config.properties", "novarocks.properties", "jvm.config", *_ROLE_INPUTS)
+        for part in ("node.properties", "config.properties", "novarocks.properties", "jvm.config", *role_inputs)
     ))
 
 

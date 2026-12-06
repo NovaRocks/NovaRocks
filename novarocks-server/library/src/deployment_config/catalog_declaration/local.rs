@@ -21,7 +21,11 @@ use std::ffi::OsString;
 use std::ops::Range;
 
 use anyhow::{Result, anyhow};
-use novarocks_config_value::{parse_boolean, parse_enum};
+use novarocks_config_value::parse_boolean;
+use novarocks_iceberg::catalog_config::declarations::{
+    self as iceberg, CatalogPropertySource, Profile as IcebergProfile, REST_SESSION, REST_VENDING,
+    RoleUse,
+};
 use novarocks_iceberg::catalog_config::{IcebergCatalogKind, IcebergDeploymentText};
 use novarocks_types::ClusterRole;
 
@@ -33,9 +37,6 @@ use crate::deployment_config::report::RuntimeState;
 use crate::deployment_config::value::ResolvedText;
 
 mod provider;
-
-const REST_URI: &str = "iceberg.rest-catalog.uri";
-const S3_MAPPING: &str = "s3.security-mapping.enabled";
 
 /// Role-local inputs for Provider preflight. Property values remain private
 /// and retain the source of each substituted span.
@@ -104,6 +105,81 @@ struct LocalProperty {
 }
 
 impl PreparedIcebergDeclaration {
+    pub(in crate::deployment_config) fn configuration_report(
+        &self,
+        registry: &DeclarationRegistry,
+        inputs: &IcebergRoleInputs,
+        file: &Path,
+    ) -> Vec<super::super::report::CatalogPropertyReport> {
+        use super::super::report::{
+            CatalogObservation, FilePurpose, ReferenceUse, Source, catalog_property_report,
+        };
+
+        let catalog = self.handle.catalog_name().as_str();
+        let mut rows = Vec::new();
+        for (key, declared) in &self.properties {
+            let shape = References::scan(&declared.text).shape();
+            let reference = match shape {
+                ReferenceShape::Literal => ReferenceUse::Literal,
+                ReferenceShape::Whole => ReferenceUse::Whole,
+                ReferenceShape::Mixed => ReferenceUse::Mixed,
+            };
+            let runtime = if let Some(local) = inputs.properties.get(key) {
+                if local.text.is_sensitive() {
+                    RuntimeState::Redacted
+                } else {
+                    RuntimeState::Effective(local.text.for_owner().to_owned())
+                }
+            } else if let Some(state) = inputs.not_applied.get(key) {
+                state.clone()
+            } else if declared.sensitive || shape != ReferenceShape::Literal {
+                RuntimeState::Redacted
+            } else {
+                RuntimeState::Effective(declared.text.clone())
+            };
+            rows.push(catalog_property_report(
+                registry,
+                CatalogObservation {
+                    catalog,
+                    connector: "iceberg",
+                    key,
+                    source: Source {
+                        purpose: FilePurpose::Catalog,
+                        path: declared.source.clone(),
+                        key: Some(declared.spelling.clone()),
+                        line: Some(declared.line),
+                    },
+                    runtime,
+                    reference: Some(reference),
+                    sensitive: declared.sensitive || shape != ReferenceShape::Literal,
+                },
+            ));
+        }
+        for (key, value) in
+            iceberg::digest_defaults(Some(inputs.kind), inputs.s3_enabled, inputs.oauth2)
+                .filter(|(key, _)| !self.properties.contains_key(*key))
+        {
+            rows.push(catalog_property_report(
+                registry,
+                CatalogObservation {
+                    catalog,
+                    connector: "iceberg",
+                    key,
+                    source: Source {
+                        purpose: FilePurpose::Catalog,
+                        path: file.to_owned(),
+                        key: None,
+                        line: None,
+                    },
+                    runtime: RuntimeState::Effective(value.to_owned()),
+                    reference: None,
+                    sensitive: false,
+                },
+            ));
+        }
+        rows
+    }
+
     /// Bind the effective modules and resolve only the current role's inputs.
     /// The caller passes the same frozen declaration to the Provider so local
     /// resolution cannot change the public handle, scopes, or allowed origins.
@@ -143,68 +219,57 @@ impl PreparedIcebergDeclaration {
             lookup,
             local: BTreeMap::new(),
         };
-        let kind = if self.proprietary {
-            IcebergCatalogKind::Hadoop
-        } else {
-            match resolver.value(CATALOG_TYPE)? {
-                None => IcebergCatalogKind::Hive,
-                Some(value) => match parse_enum(value, &["REST", "HIVE_METASTORE"]) {
-                    Ok("REST") => IcebergCatalogKind::Rest,
-                    Ok("HIVE_METASTORE") => IcebergCatalogKind::Hive,
-                    _ => return Err(self.error(CATALOG_TYPE, "requires REST or HIVE_METASTORE")),
-                },
-            }
-        };
+        let kind = iceberg::catalog_kind(resolver.value(CATALOG_TYPE)?)
+            .map_err(|error| self.error(CATALOG_TYPE, &error.to_string()))?;
         let s3_enabled = resolver.boolean(S3_ENABLED, false)?;
-        let mut oauth2 = false;
-        let mut vended = false;
+        let mut profile = IcebergProfile {
+            kind,
+            s3_enabled,
+            oauth2: false,
+            vended: false,
+        };
         if kind == IcebergCatalogKind::Rest {
             if let Some(value) = resolver.value(REST_SECURITY)? {
-                oauth2 = match parse_enum(value, &["NONE", "OAUTH2"]) {
-                    Ok("NONE") => false,
-                    Ok("OAUTH2") => true,
-                    _ => return Err(self.error(REST_SECURITY, "supports NONE or OAUTH2")),
-                };
+                profile.oauth2 = iceberg::rest_oauth2(value)
+                    .map_err(|error| self.error(REST_SECURITY, &error.to_string()))?;
             }
-            if let Some(value) = resolver.value(REST_SESSION)?
-                && parse_enum(value, &["NONE"]).is_err()
-            {
-                return Err(self.error(REST_SESSION, "only supports NONE"));
+            if let Some(value) = resolver.value(REST_SESSION)? {
+                iceberg::validate(REST_SESSION, value, profile)
+                    .map_err(|error| self.error(REST_SESSION, &error.to_string()))?;
             }
-            vended = resolver.boolean(REST_VENDING, false)?;
-            if vended && !s3_enabled {
-                return Err(self.error(REST_VENDING, "requires fs.s3.enabled=true"));
+            if let Some(value) = resolver.value(REST_VENDING)? {
+                iceberg::validate(REST_VENDING, value, profile)
+                    .map_err(|error| self.error(REST_VENDING, &error.to_string()))?;
+                profile.vended = parse_boolean(value).expect("Provider validated the Boolean");
             }
         }
+        let IcebergProfile { oauth2, vended, .. } = profile;
 
         let active = profile_id(role, kind, s3_enabled, oauth2);
         let alternatives = self.alternate_profiles(role, kind, s3_enabled);
-        let frontend = role == ClusterRole::Fe;
-        let consumes_rest_identity = frontend || vended;
         let mut not_applied = BTreeMap::new();
         for key in self.properties.keys() {
             if resolver.local.contains_key(key) {
                 continue;
             }
-            if let Some(selector) = inactive_extension(key, kind, s3_enabled) {
-                if self.has_template(selector) {
+            let rule = iceberg::role_use(key, profile);
+            let source = iceberg::source(key);
+            if source == Some(CatalogPropertySource::Extension)
+                && let Some(RoleUse::Inactive {
+                    selector,
+                    rejection,
+                }) = rule
+            {
+                if selector.is_some_and(|selector| self.has_template(selector)) {
                     not_applied.insert(key.clone(), RuntimeState::Unavailable);
                     continue;
                 }
-                return Err(self.error(key, "is not applicable to the selected Iceberg profile"));
+                return Err(self.error(key, &rejection.to_string()));
             }
-            if matches!(
-                key.as_str(),
-                ICEBERG_METADATA_SCOPE_FILE
-                    | ICEBERG_DATA_SCOPE_FILE
-                    | REST_ALLOWED_CREDENTIAL_ORIGINS_PROPERTY
-            ) {
-                // The immutable facts prepared with the declaration are used.
+            if rule == Some(RoleUse::Frozen) {
                 continue;
             }
-            let binding = if extension_key(key).is_some()
-                || (self.proprietary && key == "iceberg.catalog.warehouse")
-            {
+            let binding = if source == Some(CatalogPropertySource::Extension) {
                 None
             } else {
                 let binding = registry
@@ -230,62 +295,23 @@ impl PreparedIcebergDeclaration {
                 Some(binding)
             };
 
-            let consume = match key.as_str() {
-                CONNECTOR_NAME | CATALOG_TYPE | S3_PATH_STYLE | "s3.endpoint" | "s3.region"
-                | "s3.aws-access-key" | "s3.aws-secret-key" => true,
-                REST_URI => consumes_rest_identity,
-                "iceberg.rest-catalog.warehouse"
-                | "iceberg.rest-catalog.prefix"
-                | "iceberg.rest-catalog.http-headers" => frontend,
-                "iceberg.rest-catalog.oauth2.credential"
-                | "iceberg.rest-catalog.oauth2.token"
-                | "iceberg.rest-catalog.oauth2.server-uri"
-                | "iceberg.rest-catalog.oauth2.scope"
-                | OAUTH_REFRESH
-                | OAUTH_EXCHANGE => consumes_rest_identity,
-                "hive.metastore.uri" | "hive.metastore.authentication.type" => {
-                    if kind != IcebergCatalogKind::Hive {
-                        return Err(self.error(key, "requires HIVE_METASTORE"));
+            match rule {
+                Some(RoleUse::Consume(roles)) if super::super::roles_include(roles, role) => {
+                    if let Some(value) = resolver.value(key)? {
+                        iceberg::validate(key, value, profile)
+                            .map_err(|error| self.error(key, &error.to_string()))?;
                     }
-                    frontend
                 }
-                "hms.warehouse" if kind == IcebergCatalogKind::Hive => frontend,
-                "iceberg.catalog.warehouse" if kind == IcebergCatalogKind::Hadoop => true,
-                REST_SERVER_ROUTING_HEADERS_PROPERTY if kind == IcebergCatalogKind::Rest => {
-                    frontend
+                Some(RoleUse::Consume(_)) => {
+                    not_applied.insert(key.clone(), RuntimeState::OtherRole);
                 }
-                REST_VIEW_ENDPOINTS_ENABLED_PROPERTY | REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY
-                    if kind == IcebergCatalogKind::Rest =>
-                {
-                    true
+                Some(RoleUse::Inactive { rejection, .. }) => {
+                    return Err(self.error(key, &rejection.to_string()));
                 }
-                "s3.session-token" | "s3.credential-source" | "s3.role-name" if s3_enabled => true,
-                "iceberg.add-files-procedure.enabled"
-                | "iceberg.max-partitions-per-writer"
-                | "iceberg.target-max-file-size"
-                | "iceberg.expire-snapshots.min-retention"
-                | "iceberg.remove-orphan-files.min-retention"
-                | "iceberg.incremental-refresh-enabled"
-                | "parquet.max-read-block-row-count"
-                | "parquet.max-read-block-size"
-                | PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY => frontend,
-                "parquet.use-column-index" => !frontend,
-                "fs.hadoop.enabled" | "fs.azure.enabled" | "fs.gcs.enabled"
-                | "fs.local.enabled" | "fs.cache.enabled" | S3_MAPPING => {
-                    if resolver.boolean(key, false)? {
-                        return Err(self.error(key, "enables an unsupported capability"));
-                    }
-                    continue;
+                Some(RoleUse::Frozen) => {
+                    unreachable!("Frozen Iceberg properties were handled above")
                 }
-                "iceberg.security" => {
-                    if let Some(value) = resolver.value(key)?
-                        && parse_enum(value, &["ALLOW_ALL"]).is_err()
-                    {
-                        return Err(self.error(key, "only supports ALLOW_ALL"));
-                    }
-                    continue;
-                }
-                _ => {
+                None => {
                     if let Some(binding) = binding {
                         let (policy, reason) = classify(&binding.binding_class, key);
                         if matches!(policy, Policy::AcceptedNoEffect(_)) {
@@ -298,11 +324,6 @@ impl PreparedIcebergDeclaration {
                         self.error(key, "is not applicable to the selected Iceberg profile")
                     );
                 }
-            };
-            if consume {
-                resolver.value(key)?;
-            } else {
-                not_applied.insert(key.clone(), RuntimeState::OtherRole);
             }
         }
         Ok(IcebergRoleInputs {
@@ -325,12 +346,9 @@ impl PreparedIcebergDeclaration {
         kind: IcebergCatalogKind,
         s3_enabled: bool,
     ) -> Vec<String> {
-        if self.proprietary {
-            return Vec::new();
-        }
         let rest_auth = self.properties.get(REST_SECURITY);
-        let oauth2_literal = rest_auth
-            .is_some_and(|entry| parse_enum(&entry.text, &["NONE", "OAUTH2"]) == Ok("OAUTH2"));
+        let oauth2_literal =
+            rest_auth.is_some_and(|entry| iceberg::rest_oauth2(&entry.text) == Ok(true));
         let can_switch_type = self.has_template(CATALOG_TYPE);
         let can_switch_s3 = self.has_template(S3_ENABLED);
         let can_switch_auth = self.has_template(REST_SECURITY);
@@ -376,33 +394,6 @@ impl PreparedIcebergDeclaration {
     }
 }
 
-fn inactive_extension(
-    key: &str,
-    kind: IcebergCatalogKind,
-    s3_enabled: bool,
-) -> Option<&'static str> {
-    match key {
-        "hms.warehouse" if kind != IcebergCatalogKind::Hive => Some(CATALOG_TYPE),
-        REST_ALLOWED_CREDENTIAL_ORIGINS_PROPERTY
-        | REST_SERVER_ROUTING_HEADERS_PROPERTY
-        | PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY
-            if kind != IcebergCatalogKind::Rest =>
-        {
-            Some(CATALOG_TYPE)
-        }
-        ICEBERG_METADATA_SCOPE_FILE
-        | ICEBERG_DATA_SCOPE_FILE
-        | "s3.session-token"
-        | "s3.credential-source"
-        | "s3.role-name"
-            if !s3_enabled =>
-        {
-            Some(S3_ENABLED)
-        }
-        _ => None,
-    }
-}
-
 fn profile_id(
     role: ClusterRole,
     kind: IcebergCatalogKind,
@@ -412,7 +403,7 @@ fn profile_id(
     let connector = match kind {
         IcebergCatalogKind::Rest if oauth2 => "rest-oauth2",
         IcebergCatalogKind::Rest => "rest",
-        IcebergCatalogKind::Hive | IcebergCatalogKind::Hadoop => "hms",
+        IcebergCatalogKind::Hive => "hms",
     };
     let s3 = if s3_enabled { "-s3" } else { "" };
     let role = match role {

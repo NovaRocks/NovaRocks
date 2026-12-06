@@ -40,8 +40,12 @@ impl Scenario for QueryTool {
         true
     }
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        super::declarations::for_module("query_tool", self.name(), true)
+        super::declarations::for_member("query_tool", self.name(), true)
     }
+    fn required_launch_profile(&self) -> Option<LaunchProfile> {
+        Some(LaunchProfile::FaultScenario)
+    }
+
     fn validate_runner_inputs(&self, profile: LaunchProfile) -> Result<()> {
         ensure!(
             profile == LaunchProfile::FaultScenario,

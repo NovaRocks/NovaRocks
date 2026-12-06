@@ -6,6 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0303
+    scope: "The Hadoop concrete client behind the provider-private catalog owner."
+    link: "ADR-0303-iceberg-writes-through-rest-catalogs.md"
   - id: ADR-0294
     scope: "Whole-table Iceberg REST purge for eligible MV backing objects. Ordinary table DROP keeps the current lifecycle."
     link: "ADR-0294-iceberg-materialized-views-bind-public-definitions-to-private-storage.md"

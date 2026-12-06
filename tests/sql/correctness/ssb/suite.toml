@@ -6,12 +6,5 @@ heavy = { reason = "dataset", detail = "Requires a READY scale 1 SSB dataset, 1F
 dataset = "ssb"
 scale = "1"
 
-[impact]
-paths = ["novarocks/sql/planner/**", "novarocks/sql/testkit/**", "novarocks/execution/kernel/**"]
-
-[reuse]
-scope = "suite"
-# Initial state and environment inputs remain undeclared; historical results are not reusable.
-
 [functional]
 primary = "workload-query"

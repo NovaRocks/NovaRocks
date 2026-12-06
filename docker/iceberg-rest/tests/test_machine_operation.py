@@ -222,16 +222,16 @@ def run_owner(root):
                 else:
                     output = owner.backend.command(arguments)
             else:
-                if options.get("gate_start_deadline"):
+                if options.get("gate_start_deadline") or options.get("gate_create_deadline"):
                     original_popen = machine.subprocess.Popen
                     expected = [sys.executable, str(HERE.parents[1] / "machine_operation.py")]
-                    def clocked_start_monitor(argv, **kwargs):
+                    def clocked_mc_monitor(argv, **kwargs):
                         if (len(argv) != 9 or argv[:2] != expected or
                                 argv[3::2] != ["--control-fd", "--lock-fd", "--timeout"]):
                             raise AssertionError("unexpected production supervisor launch")
                         return original_popen([sys.executable, str(HERE), "--fixture-clocked-monitor",
                                                str(root), *argv[2:]], **kwargs)
-                    with patch.object(machine.subprocess, "Popen", side_effect=clocked_start_monitor):
+                    with patch.object(machine.subprocess, "Popen", side_effect=clocked_mc_monitor):
                         output = owner.backend.run_mc(record, "echo fixture-command", binary=options.get("binary", False))
                 else:
                     output = owner.backend.run_mc(record, "echo fixture-command", binary=options.get("binary", False))
@@ -256,11 +256,17 @@ def run_clocked_monitor(root, arguments):
     start_mode = options.get("gate_start_deadline") and options.get("hold_start") and options.get("operation") != "control"
     control_mode = (options.get("gate_control_deadline") and options.get("hold_control")
                     and options.get("operation") == "control")
-    if sum(bool(mode) for mode in (plugin_mode, start_mode, control_mode)) != 1:
+    create_mode = (options.get("gate_create_deadline") and (options.get("hold_create") or options.get("hold_created"))
+                   and options.get("operation") != "control")
+    gates = {
+        "control": control_mode, "plugin": plugin_mode, "start": start_mode, "create": create_mode,
+    }
+    active = [mode for mode, enabled in gates.items() if enabled]
+    if len(active) != 1:
         raise AssertionError("clock helper requires one original entered-work timeout case")
-    gate = ("control-deadline-release" if control_mode else
-            "plugin-deadline-release" if plugin_mode else "start-deadline-release")
-    clock_fact = "control-clock-expired.json" if control_mode else "plugin-clock-expired.json"
+    mode = active[0]
+    gate = f"{mode}-deadline-release"
+    clock_fact = f"{'plugin' if start_mode else mode}-clock-expired.json"
     journal = Path(arguments[0])
     if not journal.resolve().is_relative_to((root / "state").resolve()):
         raise AssertionError("clock helper journal is outside this test owner")
@@ -388,6 +394,7 @@ class MachineOperationTests(unittest.TestCase):
         # A failed setup must not leave a clock-frozen creating=True monitor
         # retaining its inherited flock after this test's owner is killed.
         for name in ("plugin-deadline-release", "start-deadline-release", "control-deadline-release",
+                     "create-deadline-release",
                      "create-release", "start-release", "rm-release",
                      "late-release", "control-release", "plugin-release"):
             self.release(name)
@@ -442,30 +449,50 @@ class MachineOperationTests(unittest.TestCase):
         self.assertFalse(self.lock_held())
 
     def test_cleaned_create_timeout_records_top_level_timeout_without_start(self):
-        self.start_owner(hold_created=True, timeout=0.4)
+        self.start_owner(hold_created=True, timeout=0.4, gate_create_deadline=True)
+        self.until(lambda: self.event("create.saved"), "original CREATE saved its stopped container", timeout=10)
+        self.assertTrue(self.lock_held())
+        created = json.loads((self.root / "container.json").read_text())
+        self.assertFalse(created["State"]["Running"])
+        request = self.journal_path().with_suffix(".request")
+        original_request = request.read_bytes()
+        self.release("create-deadline-release")
         self.assertEqual(self.wait_owner(1)["error"], "DockerOperationTimeout")
+        clock = json.loads((self.root / "create-clock-expired.json").read_text())
+        self.assertEqual(clock["original_request_sha256"], hashlib.sha256(original_request).hexdigest())
+        self.assertEqual(request.read_bytes(), original_request)
         fact = self.fact()
+        self.assertTrue(fact["create_dispatched"])
         self.assertTrue(fact["create_timed_out"])
         self.assertTrue(fact["timed_out"])
         self.assertEqual(fact["phase"], "settled")
         self.assertTrue(fact["container_absent"])
+        self.assertIsNone(self.event("create.exit"), "CREATE must remain blocked until the supervisor ends it")
         self.assertIsNone(self.event("start.entered"))
+        self.assertEqual(self.event("rm.entered")["args"], ["container", "rm", "--force", created["Id"]])
+        self.assertFalse((self.root / "container.json").exists())
         self.assertFalse(self.lock_held())
 
     def release_create_after_work_deadline(self):
-        self.until(lambda: self.event("create.entered"), "original CREATE dispatch")
+        self.until(lambda: self.event("create.entered"), "original CREATE dispatch", timeout=10)
         request = self.journal_path().with_suffix(".request")
         original = request.read_bytes()
-        deadline = json.loads(original)["deadline_monotonic"]
-        self.until(lambda: time.monotonic() >= deadline + 0.05, "original work deadline")
+        self.release("create-deadline-release")
+        clock_path = self.root / "create-clock-expired.json"
+        self.until(clock_path.exists, "original CREATE work deadline")
+        clock = json.loads(clock_path.read_text())
+        self.assertEqual(clock["original_deadline_monotonic"], json.loads(original)["deadline_monotonic"])
+        self.assertEqual(clock["original_request_sha256"], hashlib.sha256(original).hexdigest())
+        self.until(lambda: time.monotonic() >= clock["real_anchor_monotonic"] + 0.05, "CREATE remains in flight past expiry")
         self.assertTrue(self.lock_held())
         self.assertIsNone(self.event("create.exit"), "original CREATE reply must remain in flight")
         self.release("create-release")
-        return request, original, deadline
+        return request, original, clock
 
     def test_late_authoritative_create_reply_is_cleaned_without_start_and_stays_timeout(self):
-        self.start_owner(hold_create=True, timeout=0.8)
-        request, original, deadline = self.release_create_after_work_deadline()
+        self.start_owner(hold_create=True, timeout=0.8, gate_create_deadline=True)
+        request, original, clock = self.release_create_after_work_deadline()
+        deadline = clock["original_deadline_monotonic"]
         self.assertEqual(self.wait_owner(1)["error"], "DockerOperationTimeout")
         fact = self.fact()
         self.assertTrue(fact["create_dispatched"])
@@ -480,13 +507,16 @@ class MachineOperationTests(unittest.TestCase):
         self.assertFalse(fact["command_succeeded"])
         self.assertIsNone(self.event("start.entered"))
         self.assertEqual(self.event("rm.entered")["args"], ["container", "rm", "--force", "4444444444444444444444444444444444444444444444444444444444444444"])
-        self.assertGreater(self.event("create.exit")["at_monotonic"], deadline)
-        self.assertLess(self.event("create.exit")["at_monotonic"], deadline + 5)
+        # The fake CLI records real monotonic time, while the supervisor uses the
+        # original deadline with the release event as its real-time anchor.
+        reply_after_deadline = self.event("create.exit")["at_monotonic"] - clock["real_anchor_monotonic"]
+        self.assertGreater(reply_after_deadline, 0)
+        self.assertLess(reply_after_deadline, 5)
         self.assertEqual(request.read_bytes(), original)
         self.assertFalse(self.lock_held())
 
     def test_late_create_reply_with_cleanup_failure_remains_unconfirmed(self):
-        self.start_owner(hold_create=True, timeout=0.8, rm_exit=17)
+        self.start_owner(hold_create=True, timeout=0.8, rm_exit=17, gate_create_deadline=True)
         self.release_create_after_work_deadline()
         self.assertEqual(self.wait_owner(1)["error"], "ContainerCleanupUnconfirmed")
         fact = self.fact()
@@ -497,8 +527,8 @@ class MachineOperationTests(unittest.TestCase):
         self.assertIsNone(self.event("start.entered"))
 
     def test_owner_loss_during_create_still_observes_late_reply_and_cleans_exact_id(self):
-        self.start_owner(hold_create=True, timeout=0.8)
-        self.until(lambda: self.event("create.entered"), "original CREATE dispatch")
+        self.start_owner(hold_create=True, timeout=0.8, gate_create_deadline=True)
+        self.until(lambda: self.event("create.entered"), "original CREATE dispatch", timeout=10)
         self.owner_process.kill()
         self.assertEqual(self.owner_process.wait(timeout=3), -signal.SIGKILL)
         self.release_create_after_work_deadline()
@@ -513,10 +543,14 @@ class MachineOperationTests(unittest.TestCase):
         self.assertIsNone(self.event("start.entered"))
 
     def test_create_without_reply_by_fixed_settlement_limit_remains_unknown(self):
-        self.start_owner(hold_create=True, timeout=0.4)
-        self.until(lambda: self.event("create.entered"), "original CREATE dispatch")
-        request = json.loads(self.journal_path().with_suffix(".request").read_text())
+        self.start_owner(hold_create=True, timeout=0.4, gate_create_deadline=True)
+        self.until(lambda: self.event("create.entered"), "original CREATE dispatch", timeout=10)
+        request_path = self.journal_path().with_suffix(".request")
+        original = request_path.read_bytes()
+        self.release("create-deadline-release")
         self.assertEqual(self.wait_owner(1)["error"], "ContainerCleanupUnconfirmed")
+        self.assertEqual(request_path.read_bytes(), original)
+        request = json.loads(original)
         fact = self.fact()
         self.assertEqual(fact["phase"], "create-unknown")
         self.assertTrue(fact["create_dispatched"])
@@ -749,25 +783,25 @@ class MachineOperationTests(unittest.TestCase):
         self.assertEqual(sum(e["event"] == "control.entered" for e in self.events()), 1)
 
     def test_mutating_control_timeout_remains_unknown_and_blocks_next_activation(self):
-        self.start_owner(operation="control", hold_control=True, timeout=0.5)
-        self.wait_owner(1)
+        self.start_owner(operation="control", hold_control=True, timeout=0.5, gate_control_deadline=True)
+        entered = self.until(lambda: self.event("control.entered"), "original mutating control RPC", timeout=10)
+        self.assertTrue(self.lock_held())
+        self.assertIsNone(self.event("control.exit"))
+        self.release("control-deadline-release")
+        self.assertEqual(self.wait_owner(1)["error"], "MachineOperationUnconfirmed")
         fact = self.control_fact()
         self.assertEqual(fact["phase"], "command-unknown")
         self.assertTrue(fact["timed_out"])
         self.assertTrue(fact["mutating"])
         self.assertTrue(fact["command_dispatched"])
-        self.assertGreater(fact["cli_pid"], 0)
-        # The original deadline includes interpreter startup. A dispatched CLI
-        # may exit before its first event; neither outcome authorizes replay.
-        entered = sum(e["event"] == "control.entered" for e in self.events())
-        self.assertIn(entered, (0, 1))
+        self.assertEqual(fact["cli_pid"], entered["pid"])
         self.assertFalse(self.lock_held())
         owner = owner_for(self.root)
         with self.assertRaises(runtime.RuntimeFailure) as caught:
             owner.activate({})
         self.assertEqual(caught.exception.code, "MachineOperationUnconfirmed")
         self.assertEqual(self.control_fact()["phase"], "command-unknown")
-        self.assertEqual(sum(e["event"] == "control.entered" for e in self.events()), entered)
+        self.assertEqual(sum(e["event"] == "control.entered" for e in self.events()), 1)
         self.assertFalse((self.root / "control-side-effect").exists())
 
     def test_control_rpc_does_not_receive_mc_create_reply_settlement_window(self):

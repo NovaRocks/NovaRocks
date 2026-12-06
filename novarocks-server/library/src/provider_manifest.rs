@@ -464,8 +464,9 @@ fn build_iceberg_control_factory(
                 RoleIcebergCatalog::Rest(prepared) => {
                     (prepared.catalog.clone(), Some(prepared.access.clone()))
                 }
-                RoleIcebergCatalog::Hive(Some(configuration))
-                | RoleIcebergCatalog::Hadoop(configuration) => (configuration.clone(), None),
+                RoleIcebergCatalog::Hive(Some(configuration)) => {
+                    (configuration.as_ref().clone(), None)
+                }
                 RoleIcebergCatalog::Hive(None) => {
                     anyhow::bail!("FE static Iceberg HMS definition was not prepared")
                 }

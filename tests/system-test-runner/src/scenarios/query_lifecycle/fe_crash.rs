@@ -18,9 +18,9 @@
 use super::super::exchange_flow::{QueryJob, explain_partitioned_join_streams, settings};
 use super::super::mv_uea7::install_role_local_catalogs;
 use super::super::paimon::scan_statement_actor::combine;
-use super::super::static_catalog_placement::new_catalog;
 use super::*;
 use crate::scenario::ScenarioFeatures;
+use crate::scenarios::static_catalog_placement::StaticRestCatalogs;
 use novarocks_cluster_harness::process_resources::{
     ProcessLaunchIdentity, recheck_process_launch_identity,
 };
@@ -52,6 +52,7 @@ const READY_LIMIT: Duration = Duration::from_secs(40);
 const OFFLINE_LIMIT: Duration = Duration::from_secs(30);
 
 pub(super) struct FrontendCrash {
+    rest_catalogs: StaticRestCatalogs,
     retained_build: bool,
     intent: SqlIntentOwner,
     successor: Mutex<Option<RoleLaunchReference>>,
@@ -61,6 +62,7 @@ impl FrontendCrash {
     pub(super) fn slow_read() -> Self {
         Self {
             retained_build: false,
+            rest_catalogs: StaticRestCatalogs::default(),
             intent: SqlIntentOwner::default(),
             successor: Mutex::new(None),
         }
@@ -309,15 +311,21 @@ impl Scenario for FrontendCrash {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        super::super::declarations::for_module(
+        super::super::declarations::for_container(
             "query_lifecycle",
             self.name(),
             self.is_explicit_stage(),
         )
     }
 
-    fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        let catalog = new_catalog(scenario_root, "i4_catalog", "i4-warehouse")?;
+    fn launch_config_with_fixture_run(
+        &self,
+        scenario_root: &Path,
+        budget: &novarocks_cluster_harness::fixture_run::RunBudget,
+    ) -> Result<ScenarioLaunchConfig> {
+        let catalog =
+            self.rest_catalogs
+                .catalog(scenario_root, budget, "i4_catalog", "i4-warehouse")?;
         let mut launch = ScenarioLaunchConfig::default();
         install_role_local_catalogs(scenario_root, &mut launch, &[catalog])?;
         Ok(launch)
@@ -368,6 +376,10 @@ impl Scenario for FrontendCrash {
         ensure!(saved.is_none(), "ordinary successor already reserved");
         *saved = Some(successor);
         Ok(Some(plan))
+    }
+
+    fn teardown(&self) -> Result<()> {
+        self.rest_catalogs.shutdown()
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {

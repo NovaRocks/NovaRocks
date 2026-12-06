@@ -83,7 +83,19 @@ impl Scenario for RoleHealthTrino484 {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        super::role_declaration(self.name(), self.reference_inputs())
+        super::role_declaration(
+            self.name(),
+            self.reference_inputs(),
+            novarocks_test_functional_catalog::InputKind::Member,
+        )
+    }
+
+    fn check_static_run_inputs(&self, cluster_size: usize, budget: &RunBudget) -> Result<()> {
+        ensure!(
+            cfg!(target_os = "linux"),
+            "Trino localhost health checks require Linux"
+        );
+        self.0.check_static_run_inputs(cluster_size, budget)
     }
 
     fn launch_config_with_fixture_run(

@@ -5,6 +5,10 @@ domain: [connector, iceberg, execution]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0301
+    scope: "Managed object writes and creation marker attribution; position effects, exact content and actual upload exit remain active."
+    link: "ADR-0301-iceberg-managed-files-own-exclusive-object-keys.md"
 date: 2026-11-11
 provenance:
   - "RWM-6 approved spec v5 and plan v3 at 8f767eac6e2ade0eec3b1dc5215cc6f6b052a2f8"

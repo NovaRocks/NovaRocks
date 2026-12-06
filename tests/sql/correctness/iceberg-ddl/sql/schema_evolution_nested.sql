@@ -24,8 +24,8 @@
 -- unit tests in `connector::iceberg::catalog::schema_update`.
 
 -- query 1
-CREATE SCHEMA ice_hadoop.schema_nested_${uuid0};
-USE ice_hadoop.schema_nested_${uuid0};
+CREATE SCHEMA ice_rest.schema_nested_${uuid0};
+USE ice_rest.schema_nested_${uuid0};
 DROP TABLE IF EXISTS people;
 CREATE TABLE people (
   id INT,
@@ -54,4 +54,4 @@ ALTER TABLE people DROP COLUMN address.bogus;
 
 -- query 8
 DROP TABLE people;
-DROP SCHEMA ice_hadoop.schema_nested_${uuid0};
+DROP SCHEMA ice_rest.schema_nested_${uuid0};

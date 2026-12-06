@@ -18,19 +18,19 @@
 -- @order_sensitive=true
 -- Validate Iceberg writes when write.metadata.metrics.default is set to none.
 -- query 1
-CREATE SCHEMA ice_hadoop.iceberg_none_db_${uuid0};
+CREATE SCHEMA ice_rest.iceberg_none_db_${uuid0};
 -- query 2
-CREATE TABLE ice_hadoop.iceberg_none_db_${uuid0}.iceberg_none_tbl_${uuid0} (
+CREATE TABLE ice_rest.iceberg_none_db_${uuid0}.iceberg_none_tbl_${uuid0} (
   k1 INT
 ) WITH (extra_properties = MAP(ARRAY['write.metadata.metrics.default'], ARRAY['none']));
 -- query 3
-INSERT INTO ice_hadoop.iceberg_none_db_${uuid0}.iceberg_none_tbl_${uuid0}
+INSERT INTO ice_rest.iceberg_none_db_${uuid0}.iceberg_none_tbl_${uuid0}
 SELECT 1;
 -- query 4
 SELECT k1
-FROM ice_hadoop.iceberg_none_db_${uuid0}.iceberg_none_tbl_${uuid0};
+FROM ice_rest.iceberg_none_db_${uuid0}.iceberg_none_tbl_${uuid0};
 -- query 5
 -- query 6
-DROP TABLE ice_hadoop.iceberg_none_db_${uuid0}.iceberg_none_tbl_${uuid0} ;
+DROP TABLE ice_rest.iceberg_none_db_${uuid0}.iceberg_none_tbl_${uuid0} ;
 -- query 7
-DROP SCHEMA ice_hadoop.iceberg_none_db_${uuid0};
+DROP SCHEMA ice_rest.iceberg_none_db_${uuid0};

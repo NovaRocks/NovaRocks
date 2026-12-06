@@ -52,7 +52,6 @@ pub(crate) mod catalog;
 pub mod catalog_cache;
 pub mod catalog_config;
 pub mod catalog_control;
-mod catalog_metadata_root;
 pub use catalog_control::metadata_maintenance::metadata_maintenance_io_geometry;
 pub use commit::write_stack::control::write_control_io_geometry;
 pub mod catalog_runtime;
@@ -70,7 +69,6 @@ pub use execution_authority::IcebergExecutionRestAuthority;
 pub mod file_pruning;
 pub mod file_reader;
 pub mod fs_io;
-pub mod hadoop_catalog;
 
 pub mod loaded_table;
 pub mod manifest;
@@ -115,6 +113,8 @@ pub mod storage_inspector;
 pub mod table_definition;
 pub mod table_properties;
 mod temporal;
+#[cfg(any(test, feature = "rest-test-catalog"))]
+pub mod testkit;
 pub mod typed_boundary;
 pub mod typed_provider_factory;
 pub mod typed_read;

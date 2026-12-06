@@ -99,12 +99,17 @@ allow-wildcard-paths = true
 highlight = "simplest-path"
 skip = [
     # Connector and StateStore stacks resolve distinct encoding/crypto lines.
-    { crate = "base64@0.23.1", reason = "transitive through Arrow/Parquet 60, OpenDAL 0.58 core/S3, and Reqsign 3" },
+    { crate = "asyncband@0.8.1", reason = "Reqsign core 3.3.4 requires asyncband 0.8; OpenDAL 0.59 retains asyncband 0.7" },
+    { crate = "base64@0.23.1", reason = "transitive through Arrow/Parquet 60, OpenDAL 0.59 core/S3, and Reqsign 3" },
     { crate = "block-buffer@0.12.1", reason = "transitive through opendal-core and digest 0.11" },
     { crate = "const-oid@0.9.6", reason = "transitive through the current DER stack" },
     { crate = "cpufeatures@0.3.0", reason = "transitive through foundationdb/mysql_async rand 0.10" },
     { crate = "crypto-common@0.2.2", reason = "transitive through opendal-core and digest 0.11" },
     { crate = "digest@0.11.3", reason = "transitive through opendal-core and md-5 0.11" },
+    { crate = "jiff@1.1.0", reason = "Reqsign core 3.3.4 requires Jiff 1; OpenDAL 0.59 retains Jiff 0.2" },
+    { crate = "jiff-core@1.1.0", reason = "transitive through Jiff 1" },
+    { crate = "jiff-tzdb@1.0.0", reason = "transitive through Jiff 1 platform time-zone data" },
+    { crate = "jiff-tzdb-platform@1.0.0", reason = "transitive through Jiff 1 platform time-zone data" },
     { crate = "md-5@0.11.0", reason = "transitive through opendal-core" },
 
     # The public OpenDAL/HDFS migration retains disjoint upstream API lines.
@@ -121,7 +126,7 @@ skip = [
     { crate = "darling@0.20.11", reason = "transitive through derive_builder" },
     { crate = "darling_core@0.20.11", reason = "transitive through darling 0.20" },
     { crate = "darling_macro@0.20.11", reason = "transitive through darling 0.20" },
-    { crate = "syn@3.0.5", reason = "transitive through the SQL runner clap derive line" },
+    { crate = "syn@3.0.5", reason = "transitive through the SQL runner clap derive line and Jiff 1" },
     { crate = "thiserror@1.0.69", reason = "transitive through Pilota and Prometheus" },
     { crate = "thiserror-impl@1.0.69", reason = "transitive through thiserror 1" },
 
@@ -146,7 +151,6 @@ skip = [
     { crate = "prost-derive@0.14.3", reason = "transitive through prost 0.14" },
     { crate = "prost-types@0.14.3", reason = "transitive through the HDFS provider" },
     { crate = "quick-xml@0.37.5", reason = "transitive through reqsign" },
-    { crate = "quick-xml@0.42.0", reason = "Reqsign AWS 3 requires quick-xml 0.42; OpenDAL 0.58 core and S3 retain quick-xml 0.41" },
     { crate = "roaring@0.11.3", reason = "vendored Iceberg 0.11 retains roaring 0.11; first-party Iceberg and Functions retain roaring 0.10" },
     { crate = "socket2@0.5.10", reason = "transitive through tonic and Volo" },
     { crate = "tower@0.4.13", reason = "transitive through tonic 0.12" },

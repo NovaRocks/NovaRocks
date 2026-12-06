@@ -55,11 +55,10 @@ serde_json.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
 time = { version = "0.3", features = ["parsing"] }
-toml.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 tokio-stream.workspace = true
 tower.workspace = true
 
 [package.metadata.novarocks.test]
-runtime-inputs = ["tools/ci/fixtures/system-scenarios-base.toml", "docker/iceberg-rest/*.sh", "docker/iceberg-rest/*.py", "docker/iceberg-rest/templates/**", "docker/iceberg-rest/spark/Dockerfile", "docker/fixture-inputs/*.sh", "docker/fixture-inputs/*.py", "docker/fixture-inputs/versions.json", "tests/fixtures/iceberg-rest-publication/**", "target/debug/build/novarocks-test-support-*/out/novarocks-test-monitor"]
+runtime-inputs = ["tools/ci/fixtures/system-scenarios-base/**", "docker/iceberg-rest/*.sh", "docker/iceberg-rest/*.py", "docker/iceberg-rest/templates/**", "docker/iceberg-rest/spark/Dockerfile", "docker/fixture-inputs/*.sh", "docker/fixture-inputs/*.py", "docker/fixture-inputs/versions.json", "tests/fixtures/iceberg-rest-publication/**", "target/debug/build/novarocks-test-support-*/out/novarocks-test-monitor"]
 env-inputs = [{ name = "PATH", kind = "value" },{ name = "LANG", kind = "value" },{ name = "LC_ALL", kind = "value" },{ name = "SSL_CERT_FILE", kind = "file-content" },{ name = "DOCKER_CONTEXT", kind = "value" },{ name = "DOCKER_HOST", kind = "value" },{ name = "DOCKER_TLS_VERIFY", kind = "value" },{ name = "DOCKER_CERT_PATH", kind = "value" },{ name = "DOCKER_CONFIG", kind = "value" },{ name = "NOVA_FIXTURE_STORE", kind = "value" },{ name = "HOME", kind = "value" },{ name = "XDG_CACHE_HOME", kind = "value" }]

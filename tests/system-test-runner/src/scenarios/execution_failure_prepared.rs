@@ -29,6 +29,7 @@ use crate::actors::sql;
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::{QueryExecutionResourceSnapshot, TestClusterOwner};
+use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use novarocks_execution_contract::{
     failure::{FailureClass, FailureEvidence, domain},
     task_execution::status::{
@@ -77,7 +78,7 @@ impl Scenario for AcceptedPreparedFailureDelayedExit {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        super::declarations::for_module(
+        super::declarations::for_container(
             "execution_failure_prepared",
             self.name(),
             self.is_explicit_stage(),
@@ -105,8 +106,25 @@ impl Scenario for AcceptedPreparedFailureDelayedExit {
     }
     fn launch_config(&self, _root: &Path) -> Result<ScenarioLaunchConfig> {
         let mut launch = ScenarioLaunchConfig::default();
-        launch.config_overlay.fe = Some("[runtime]\ntask_dispatch_create_permits = 2\n".into());
-        launch.config_overlay.be = Some("[runtime]\ntask_preparation_max_tasks_per_participation = 2\ntask_preparation_max_tasks = 3\ntask_preparation_max_bytes = 67108864\ntask_preparation_max_workers = 1\n".into());
+        launch.config_overlay.set(
+            RoleTarget::Fe,
+            RoleFile::Sidecar,
+            "novarocks.runtime.task-dispatch-create-permits",
+            "2",
+        );
+        for (key, value) in [
+            (
+                "novarocks.runtime.task-preparation-max-tasks-per-participation",
+                "2",
+            ),
+            ("novarocks.runtime.task-preparation-max-tasks", "3"),
+            ("novarocks.runtime.task-preparation-max-bytes", "67108864"),
+            ("novarocks.runtime.task-preparation-max-workers", "1"),
+        ] {
+            launch
+                .config_overlay
+                .set(RoleTarget::AllBe, RoleFile::Sidecar, key, value);
+        }
         Ok(launch)
     }
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
@@ -756,10 +774,44 @@ mod participation_owner_panic {
         // Preserve the original application writer, not a synthetic state
         // source or a replacement cleanup command.
         let log = root.join("owner-application-log");
-        launch.config_overlay.be = Some(format!(
-            "sys_log_dir = {:?}\nlog_filter = \"info,novarocks_native_adapter::backend_application=debug,novarocks_worker::control_runtime::node_bootstrap=debug,novarocks_worker::control_runtime::node=debug,novarocks_worker::control_runtime::task=debug,novarocks_worker::control_runtime::participation_host::requests=debug,novarocks_worker::control_runtime::causal=debug,novarocks_worker::control_runtime::participation_host::task_io=debug,novarocks_worker::control_runtime::participation_host::teardown=debug,novarocks_worker::control_runtime::participation_host::failure=debug,novarocks_worker::control_runtime::process_control::rejected_ingress=debug\"\n",
-            log.to_string_lossy(),
-        ));
+        launch.config_overlay.set(
+            RoleTarget::AllBe,
+            RoleFile::Config,
+            "log.path",
+            log.join("novarocks.INFO").to_string_lossy().as_ref(),
+        );
+        for (key, value) in [
+            ("", "INFO"),
+            ("novarocks_native_adapter::backend_application", "DEBUG"),
+            ("novarocks_worker::control_runtime::node_bootstrap", "DEBUG"),
+            ("novarocks_worker::control_runtime::node", "DEBUG"),
+            ("novarocks_worker::control_runtime::task", "DEBUG"),
+            (
+                "novarocks_worker::control_runtime::participation_host::requests",
+                "DEBUG",
+            ),
+            ("novarocks_worker::control_runtime::causal", "DEBUG"),
+            (
+                "novarocks_worker::control_runtime::participation_host::task_io",
+                "DEBUG",
+            ),
+            (
+                "novarocks_worker::control_runtime::participation_host::teardown",
+                "DEBUG",
+            ),
+            (
+                "novarocks_worker::control_runtime::participation_host::failure",
+                "DEBUG",
+            ),
+            (
+                "novarocks_worker::control_runtime::process_control::rejected_ingress",
+                "DEBUG",
+            ),
+        ] {
+            launch
+                .config_overlay
+                .set(RoleTarget::AllBe, RoleFile::Log, key, value);
+        }
         Ok(launch)
     }
 
@@ -782,7 +834,7 @@ mod participation_owner_panic {
         }
 
         fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-            super::super::declarations::for_module(
+            super::super::declarations::for_container(
                 "execution_failure_prepared",
                 self.name(),
                 self.is_explicit_stage(),
@@ -1091,7 +1143,7 @@ mod participation_owner_panic {
         }
 
         fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-            super::super::declarations::for_module(
+            super::super::declarations::for_container(
                 "execution_failure_prepared",
                 self.name(),
                 self.is_explicit_stage(),

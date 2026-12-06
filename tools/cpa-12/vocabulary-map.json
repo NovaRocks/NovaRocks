@@ -11040,19 +11040,6 @@
       "new": "backend_guard"
     },
     {
-      "kind": "rust-identifier",
-      "old": "native_hadoop_rejects_every_document_management_operation_before_catalog_io",
-      "category": "deployment",
-      "reason": "CPA-12 §2.2 ⑤: deployment wording",
-      "definitions": [
-        {
-          "path": "novarocks/connector/iceberg/src/document_storage/create.rs",
-          "line": 195
-        }
-      ],
-      "new": "hadoop_rejects_every_document_management_operation_before_catalog_io"
-    },
-    {
       "kind": "identifier",
       "old": "native_handler",
       "category": "deployment",
@@ -15706,32 +15693,6 @@
         }
       ],
       "new": "sums_named_profile_counters_from_trees"
-    },
-    {
-      "kind": "rust-identifier",
-      "old": "supports_native_install",
-      "category": "deployment",
-      "reason": "CPA-12 §2.2 ⑤: deployment wording",
-      "definitions": [
-        {
-          "path": "novarocks/connector/iceberg/src/hadoop_catalog/publication.rs",
-          "line": 418
-        }
-      ],
-      "new": "supports_install"
-    },
-    {
-      "kind": "rust-identifier",
-      "old": "supports_native_update_install",
-      "category": "deployment",
-      "reason": "CPA-12 §2.2 ⑤: deployment wording",
-      "definitions": [
-        {
-          "path": "novarocks/connector/iceberg/src/hadoop_catalog/publication.rs",
-          "line": 427
-        }
-      ],
-      "new": "supports_update_install"
     },
     {
       "kind": "identifier",
@@ -22557,38 +22518,6 @@
     },
     {
       "kind": "wording",
-      "old": "NOVAROCKS_NATIVE_SHARED_SECRET",
-      "category": "exception",
-      "reason": "CPA-12 §2.2: established configuration, persistence, or retained owner",
-      "paths": [
-        "README.md",
-        "docs/guides/deployment/distributed.md",
-        "docs/guides/deployment/native-trust.md",
-        "novarocks-be.toml.example",
-        "novarocks-fe.toml.example"
-      ]
-    },
-    {
-      "kind": "identifier",
-      "old": "NOVAROCKS_NATIVE_TRUST_REST_BEARER",
-      "category": "exception",
-      "reason": "CPA-12 §2.2: configuration identity retained for CFG-3d",
-      "paths": [
-        "tests/system-test-runner/src/scenarios/native_trust.rs"
-      ]
-    },
-    {
-      "kind": "identifier",
-      "old": "NOVAROCKS_SYSTEM_NATIVE_TRUST_SECRET",
-      "category": "exception",
-      "reason": "CPA-12 §2.2: configuration identity retained for CFG-3d",
-      "paths": [
-        "tests/cluster-harness/src/effective_launch_config.rs",
-        "tests/cluster-harness/src/lib.rs"
-      ]
-    },
-    {
-      "kind": "wording",
       "old": "NativeCodeLoader",
       "category": "generic",
       "reason": "CPA-12 §2.2 G: independent technical meaning or upstream name",
@@ -23063,71 +22992,6 @@
       "paths": [
         "novarocks/native-adapter/src/backend_metrics.rs",
         "tests/cluster-harness/src/lib.rs"
-      ]
-    },
-    {
-      "kind": "rust-identifier",
-      "old": "native_trust",
-      "category": "exception",
-      "reason": "CPA-12 §2.2: configuration identity retained for CFG-3d",
-      "definitions": [
-        {
-          "path": "novarocks-server/library/src/lib.rs",
-          "line": 60
-        },
-        {
-          "path": "novarocks-server/library/tests/catalog_deployment_app_config.rs",
-          "line": 22
-        },
-        {
-          "path": "novarocks/native-adapter/src/lib.rs",
-          "line": 420
-        },
-        {
-          "path": "novarocks/server/frontend/src/native/data_runtime.rs",
-          "line": 488
-        },
-        {
-          "path": "tests/system-test-runner/src/scenarios/mod.rs",
-          "line": 38
-        }
-      ],
-      "paths": [
-        "AGENTS.md",
-        "README.md",
-        "docs/guides/deployment/README.md",
-        "docs/guides/deployment/distributed.md",
-        "docs/guides/deployment/native-trust.md",
-        "docs/guides/deployment/standalone.md",
-        "novarocks-be.toml.example",
-        "novarocks-fe.toml.example",
-        "novarocks-server/library/src/app_config.rs",
-        "novarocks-server/library/src/command.rs",
-        "novarocks-server/library/src/composition.rs",
-        "novarocks-server/library/src/launch.rs",
-        "novarocks-server/library/src/lib.rs",
-        "novarocks-server/library/src/native_trust.rs",
-        "novarocks-server/library/tests/catalog_deployment_app_config.rs",
-        "novarocks-server/library/tests/state_store_app_config.rs",
-        "novarocks-server/tests/server_binary_smoke.rs",
-        "novarocks/maintenance/mv/src/management/ownership.rs",
-        "novarocks/native-adapter/src/backend_application.rs",
-        "novarocks/native-adapter/src/backend_application_host_tests.rs",
-        "novarocks/native-adapter/src/exchange_grant_subscription.rs",
-        "novarocks/native-adapter/src/exchange_transmitter.rs",
-        "novarocks/native-adapter/src/lib.rs",
-        "novarocks/native-adapter/src/native_client.rs",
-        "novarocks/native-adapter/src/native_server.rs",
-        "novarocks/server/frontend/src/application.rs",
-        "novarocks/server/frontend/src/native/data_runtime.rs",
-        "novarocks/server/frontend/src/native/report_server.rs",
-        "novarocks/server/frontend/src/native/transport.rs",
-        "novarocks/server/frontend/src/server.rs",
-        "tests/cluster-harness/src/effective_launch_config.rs",
-        "tests/cluster-harness/src/lib.rs",
-        "tests/system-test-runner/src/scenarios/mod.rs",
-        "tests/system-test-runner/src/scenarios/result_delivery.rs",
-        "tools/ci/fixtures/system-scenarios-base.toml"
       ]
     },
     {
@@ -24163,20 +24027,6 @@
     },
     {
       "kind": "wording",
-      "path": "novarocks/connector/iceberg/src/hadoop_catalog/create_publication.rs",
-      "lines": [
-        85
-      ]
-    },
-    {
-      "kind": "wording",
-      "path": "novarocks/connector/iceberg/src/hadoop_catalog/publication.rs",
-      "lines": [
-        536
-      ]
-    },
-    {
-      "kind": "wording",
       "path": "novarocks/connector/iceberg/src/loaded_table.rs",
       "lines": [
         459
@@ -24258,13 +24108,6 @@
       "path": "novarocks/connector/iceberg/src/wire/mod.rs",
       "lines": [
         18
-      ]
-    },
-    {
-      "kind": "wording",
-      "path": "novarocks/connector/iceberg/tests/hadoop_catalog_fencing.rs",
-      "lines": [
-        317
       ]
     },
     {

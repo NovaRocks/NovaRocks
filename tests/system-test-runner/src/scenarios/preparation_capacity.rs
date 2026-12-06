@@ -17,6 +17,7 @@
 
 //! Temporary preparation ownership through the authenticated RPC listener.
 
+use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use std::fs;
 
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -71,16 +72,11 @@ impl Scenario for PreparationCapacity {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        let mut declaration = crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "preparation_capacity",
             self.name(),
             self.is_explicit_stage(),
-        );
-        declaration
-            .impact
-            .paths
-            .push("tests/system-test-runner/src/scenarios/rpc.rs".into());
-        declaration
+        )
     }
 
     fn name(&self) -> &'static str {
@@ -132,10 +128,34 @@ impl Scenario for PreparationCapacity {
         } else {
             (2, 3, 64 * 1024 * 1024)
         };
-        launch.config_overlay.fe = Some("[runtime]\ntask_dispatch_create_permits = 2\n".to_owned());
-        launch.config_overlay.be = Some(format!(
-            "[runtime]\ntask_preparation_max_tasks_per_participation = {per_participation}\ntask_preparation_max_tasks = {count}\ntask_preparation_max_bytes = {bytes}\ntask_preparation_max_workers = 1\n"
-        ));
+        launch.config_overlay.set(
+            RoleTarget::Fe,
+            RoleFile::Sidecar,
+            "novarocks.runtime.task-dispatch-create-permits",
+            "2",
+        );
+        for (key, value) in [
+            (
+                "novarocks.runtime.task-preparation-max-tasks-per-participation",
+                per_participation.to_string(),
+            ),
+            (
+                "novarocks.runtime.task-preparation-max-tasks",
+                count.to_string(),
+            ),
+            (
+                "novarocks.runtime.task-preparation-max-bytes",
+                bytes.to_string(),
+            ),
+            (
+                "novarocks.runtime.task-preparation-max-workers",
+                "1".to_owned(),
+            ),
+        ] {
+            launch
+                .config_overlay
+                .set(RoleTarget::AllBe, RoleFile::Sidecar, key, value);
+        }
         Ok(launch)
     }
 
@@ -169,7 +189,7 @@ impl Scenario for PreparationInterleaving {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "preparation_capacity",
             self.name(),
             self.is_explicit_stage(),
@@ -213,8 +233,25 @@ impl Scenario for PreparationInterleaving {
 
     fn launch_config(&self, _root: &Path) -> Result<ScenarioLaunchConfig> {
         let mut launch = ScenarioLaunchConfig::default();
-        launch.config_overlay.fe = Some("[runtime]\ntask_dispatch_create_permits = 2\n".into());
-        launch.config_overlay.be = Some("[runtime]\ntask_preparation_max_tasks_per_participation = 2\ntask_preparation_max_tasks = 4\ntask_preparation_max_bytes = 67108864\ntask_preparation_max_workers = 2\n".into());
+        launch.config_overlay.set(
+            RoleTarget::Fe,
+            RoleFile::Sidecar,
+            "novarocks.runtime.task-dispatch-create-permits",
+            "2",
+        );
+        for (key, value) in [
+            (
+                "novarocks.runtime.task-preparation-max-tasks-per-participation",
+                "2",
+            ),
+            ("novarocks.runtime.task-preparation-max-tasks", "4"),
+            ("novarocks.runtime.task-preparation-max-bytes", "67108864"),
+            ("novarocks.runtime.task-preparation-max-workers", "2"),
+        ] {
+            launch
+                .config_overlay
+                .set(RoleTarget::AllBe, RoleFile::Sidecar, key, value);
+        }
         Ok(launch)
     }
 

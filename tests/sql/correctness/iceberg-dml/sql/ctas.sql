@@ -16,10 +16,8 @@
 -- under the License.
 
 -- @order_sensitive=true
--- Ordinary iceberg-dml runs without the test-only fenced REST proxy. CTAS
--- therefore has to fail closed before source execution. The positive CTAS
--- publication fault matrix lives in the explicit-only lake-publication
--- suite, where the runner-owned fenced catalog capability is enabled.
+-- The REST catalog publishes both CTAS forms. The explicit-only
+-- lake-publication suite covers faults at the publication boundary.
 
 -- query 1
 -- @skip_result_check=true
@@ -30,13 +28,22 @@ CREATE TABLE ${case_db}.src (id INT, name VARCHAR(16)) WITH (format_version = 3)
 INSERT INTO ${case_db}.src VALUES ROW(1, 'alice'), ROW(2, 'bob');
 
 -- query 3
--- @expect_error=staged
-CREATE TABLE ${case_db}.hadoop_dst AS SELECT id, UPPER(name) AS uname FROM ${case_db}.src;
+-- @skip_result_check=true
+CREATE TABLE ${case_db}.ctas_dst AS SELECT id, UPPER(name) AS uname FROM ${case_db}.src;
 
 -- query 4
--- @expect_error=staged
-CREATE TABLE IF NOT EXISTS ${case_db}.hadoop_dst_if_missing AS SELECT id FROM ${case_db}.src;
+-- @skip_result_check=true
+CREATE TABLE IF NOT EXISTS ${case_db}.ctas_dst_if_missing AS SELECT id FROM ${case_db}.src;
 
 -- query 5
+SELECT id, CAST(uname AS VARCHAR) AS uname FROM ${case_db}.ctas_dst ORDER BY id;
+
+-- query 6
+SELECT id FROM ${case_db}.ctas_dst_if_missing ORDER BY id;
+
+-- query 7
+-- @cleanup=true
 -- @skip_result_check=true
-DROP TABLE ${case_db}.src ;
+DROP TABLE IF EXISTS ${case_db}.ctas_dst_if_missing;
+DROP TABLE IF EXISTS ${case_db}.ctas_dst;
+DROP TABLE IF EXISTS ${case_db}.src;

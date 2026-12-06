@@ -48,12 +48,6 @@ SQL_PARTITION_ALGORITHM_DIRECTIVE = re.compile(
     r"-- @result_contains=algorithm=novarocks\.native-"
     r"(?:exchange\.v[12]|bucket-crc32\.v1|hierarchical\.v1|variant(?:-grouping)?\.v1)"
 )
-DEPLOYMENT_SPELLINGS = (
-    r"(?:\b|(?<=\\n))(?:novarocks\.(?:native\.|runtime\.native-ingress\.)[a-z0-9.-]*"
-    r"|novarocks\.effective\.native-domain\b|NOVAROCKS_NATIVE_SHARED_SECRET\b)"
-    r"|\bnovarocks/native-environment/v1\b"
-    r"|\bnovarocks/native-trust/(?:jwt-hs256-key|automatic-tls-key)/v1\b"
-)
 PACKAGE_REFERENCE_CORRECTIONS = {
     "AGENTS.md": {
         "`logical-execution-protocol`": "`logical-execution`",
@@ -241,7 +235,7 @@ class PackageMigration:
                      if any(str(parent) in roots for parent in directory.parents))
         root_paths = r"(?<![\w.~-])(?P<package_root>" + alternation(roots) + r")(?=$|[^\w-])"
         self.references = re.compile(
-            f"(?P<deployment>{DEPLOYMENT_SPELLINGS})|{RELATIVE_REFERENCE.pattern}|{root_paths}",
+            f"{RELATIVE_REFERENCE.pattern}|{root_paths}",
             flags=re.MULTILINE,
         )
         self.known = self.files | {parent for path in files for parent in path.parents}
@@ -276,8 +270,6 @@ class PackageMigration:
 
     def path_reference(self, match, contents, source, destination):
         old = match[0]
-        if match.lastgroup == "deployment":
-            return old
         if match.lastgroup == "package_root":
             new = str(self.target(PurePosixPath(old)))
         else:
@@ -371,7 +363,6 @@ class VocabularyMigration:
         parts = [
             f"(?P<historical>{HISTORICAL_ADR_NAME})",
             f"(?P<directive>{SQL_OBSERVATION_DIRECTIVE})",
-            f"(?P<deployment>{DEPLOYMENT_SPELLINGS})",
         ]
         preserved = self.table.get("preserved_string_keys", {})
         if preserved:
@@ -422,7 +413,7 @@ class VocabularyMigration:
         pattern = self.pattern(literals, tokens)
 
         def replace(match):
-            if match.lastgroup in {"historical", "preserved", "directive", "deployment"}:
+            if match.lastgroup in {"historical", "preserved", "directive"}:
                 return match[0]
             index = rows[match[0]]
             self.counts[index] += 1

@@ -135,7 +135,7 @@ impl Scenario for FrozenReplayAndMembership {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "task_creation",
             self.name(),
             self.is_explicit_stage(),
@@ -1331,7 +1331,7 @@ impl Scenario for CreationPayloadLifetime {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "task_creation",
             self.name(),
             self.is_explicit_stage(),
@@ -1947,7 +1947,7 @@ impl Scenario for FixedPlanRecovery {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "task_creation",
             self.name(),
             self.is_explicit_stage(),
@@ -2164,7 +2164,7 @@ impl Scenario for NormalCloseRetainedAdmission {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "task_creation",
             self.name(),
             self.is_explicit_stage(),
@@ -2473,7 +2473,7 @@ impl Scenario for AcceptedPreparationControlRaces {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "task_creation",
             self.name(),
             self.is_explicit_stage(),

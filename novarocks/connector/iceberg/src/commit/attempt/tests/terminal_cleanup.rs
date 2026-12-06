@@ -235,7 +235,7 @@ async fn committed_merge_keeps_data_and_only_frozen_metadata_references() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unknown_incremental_publication_retains_written_objects_and_refunds_compact_input() {
     crate::commit::run::assert_compact_keyed_unknown_retains_artifacts().await;
 }
@@ -266,7 +266,7 @@ fn incomplete_v3_delete_cannot_grant_cleanup_or_prepare_a_manifest() {
         .unwrap();
     let fragment = fixed_dv_fragment(&path_uri, "s3://b/data/target.parquet", Vec::new())
         .try_with_creation(
-            IcebergCreationReceipt::try_new(physical, [6; 16], identity, 1024, [7; 32]).unwrap(),
+            IcebergCreationReceipt::try_new(physical, identity, 1024, [7; 32]).unwrap(),
         )
         .unwrap();
     let commit = lake.adapter.wrap_commit_session(handle);

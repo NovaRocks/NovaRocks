@@ -4,10 +4,12 @@
 # information. Licensed under the Apache License, Version 2.0.
 """Bind stock Trino containers to their exact image, inputs and fixture run."""
 import argparse
+import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -83,6 +85,7 @@ def role_mounts(env_file, manifest):
     hashes = runtime.read_json(directory / "files.json")
     settings = manifest["novarocks"]
     mounts = {}
+    node_hashes = {}
     for instance in publication.ROLE_INSTANCES:
         relative = publication.role_etc_path(instance)
         etc = (directory / relative).resolve(strict=True)
@@ -101,13 +104,130 @@ def role_mounts(env_file, manifest):
         mounts[instance] = {"etc_dir": str(etc), "data_dir": str(data),
                             "installation_id": settings["role_endpoints"][instance]["installation_id"],
                             "sha256": runtime.digest(actual)}
-    return mounts
+        node_hashes[instance] = actual.get("node.properties")
+    return mounts, node_hashes
+
+
+def migrated_path(value, root):
+    if not isinstance(value, str) or not value or "\0" in value:
+        raise runtime.RuntimeFailure("InvalidConfiguration", "migrated Trino input path must be absolute")
+    path = Path(value)
+    try:
+        canonical = path.is_absolute() and value == str(path) and path.resolve(strict=True) == path
+    except (OSError, RuntimeError):
+        canonical = False
+    if not canonical or path == root or root not in path.parents:
+        raise runtime.RuntimeFailure("RuntimeIdentityMismatch", "migrated Trino input must be canonical under the receipt directory")
+    return path
+
+
+def migrated_file(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise OSError("not a regular file")
+    return os.fdopen(fd, "rb")
+
+
+def migrated_paths(etc, budget):
+    pending = [etc]
+    while pending:
+        budget.check()
+        directory = pending.pop()
+        if directory.resolve(strict=True) != directory:
+            raise runtime.RuntimeFailure("RuntimeIdentityMismatch", "migrated Trino directory is no longer canonical")
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                budget.check()
+                path = Path(entry.path)
+                if entry.is_dir(follow_symlinks=False):
+                    pending.append(path)
+                else:
+                    yield path
+
+
+def migrated_inventory(etc, expected, budget):
+    actual = {}
+    try:
+        for path in migrated_paths(etc, budget):
+            if not stat.S_ISREG(path.lstat().st_mode):
+                raise runtime.RuntimeFailure("RuntimeIdentityMismatch", "migrated Trino directory contains a non-regular input")
+            relative = path.relative_to(etc).as_posix()
+            if relative not in expected:
+                raise runtime.RuntimeFailure("RuntimeIdentityMismatch", "migrated Trino file inventory differs from its manifest")
+            digest = hashlib.sha256()
+            with migrated_file(path) as stream:
+                for chunk in iter(lambda: stream.read(64 * 1024), b""):
+                    budget.check()
+                    digest.update(chunk)
+            actual[relative] = digest.hexdigest()
+    except OSError as error:
+        raise runtime.RuntimeFailure("RuntimeIdentityMismatch", "migrated Trino input became unreadable") from error
+    if actual != expected:
+        raise runtime.RuntimeFailure("RuntimeIdentityMismatch", "migrated Trino file inventory or hashes differ from its manifest")
+    return runtime.digest(actual)
+
+
+def unique_manifest_keys(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError("duplicate manifest key")
+        obj[key] = value
+    return obj
+
+
+def migrated_role_mounts(manifest_path, receipt_path, mounts, node_hashes, budget):
+    if budget is None:
+        raise runtime.RuntimeFailure("RunBudgetRejected", "migrated Trino inputs require a bounded fixture run")
+    budget.check()
+    receipt_root = receipt_path.parent.resolve(strict=True)
+    path = migrated_path(str(manifest_path), receipt_root)
+    try:
+        with migrated_file(path) as stream:
+            body = stream.read(1024 * 1024 + 1)
+        if len(body) > 1024 * 1024:
+            raise ValueError("migrated manifest exceeds its input bound")
+        manifest = json.loads(body, object_pairs_hook=unique_manifest_keys)
+    except (OSError, ValueError) as error:
+        raise runtime.RuntimeFailure("InvalidConfiguration", "unreadable migrated Trino role manifest") from error
+    budget.check()
+    if (not isinstance(manifest, dict) or set(manifest) != {"schema_version", "roles"}
+            or type(manifest["schema_version"]) is not int or manifest["schema_version"] != 1
+            or not isinstance(manifest["roles"], dict) or set(manifest["roles"]) != set(mounts)):
+        raise runtime.RuntimeFailure("InvalidConfiguration", "migrated Trino manifest requires schema 1 and four exact roles")
+    directories = {Path(mount["etc_dir"]) for mount in mounts.values()}
+    if any(directory in path.parents for directory in directories):
+        raise runtime.RuntimeFailure("RuntimeIdentityMismatch", "migrated Trino manifest overlaps the publication")
+    inventories = {}
+    for instance, mount in mounts.items():
+        row = manifest["roles"][instance]
+        if not isinstance(row, dict) or set(row) != {"etc_dir", "files"} or not isinstance(row["files"], dict):
+            raise runtime.RuntimeFailure("InvalidConfiguration", "invalid migrated Trino role manifest row")
+        etc = migrated_path(row["etc_dir"], receipt_root)
+        if (not etc.is_dir() or any(character in str(etc) for character in ',"\r\n')
+                or etc in path.parents or etc in directories
+                or any(etc in other.parents or other in etc.parents for other in directories)):
+            raise runtime.RuntimeFailure("RuntimeIdentityMismatch", "migrated Trino role directories must be disjoint bind sources")
+        expected = row["files"]
+        for name, digest in expected.items():
+            relative = PurePosixPath(name)
+            if (not relative.parts or relative.is_absolute() or ".." in relative.parts
+                    or relative.as_posix() != name or "\\" in name or "\0" in name
+                    or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)):
+                raise runtime.RuntimeFailure("InvalidConfiguration", "invalid migrated Trino relative file hash")
+        if "node.properties" not in expected or expected["node.properties"] != node_hashes[instance]:
+            raise runtime.RuntimeFailure("RuntimeIdentityMismatch", "migrated Trino node.properties differs from publication")
+        mount.update(etc_dir=str(etc), sha256=migrated_inventory(etc, expected, budget))
+        directories.add(etc)
+        inventories[instance] = expected
+    return {"path": str(path), "sha256": hashlib.sha256(body).hexdigest()}, inventories
 
 
 def stock_environment(values, names, coordinator_port, instance):
     required = {
         "NOVAROCKS_SPARK_REST_URI", "NOVAROCKS_SPARK_S3_ENDPOINT",
-        "NOVAROCKS_NATIVE_SHARED_SECRET", "AWS_S3_ACCESS_KEY_ID", "AWS_S3_SECRET_ACCESS_KEY",
+        "NOVAROCKS_INTERNAL_COMMUNICATION_SHARED_SECRET", "AWS_S3_ACCESS_KEY_ID", "AWS_S3_SECRET_ACCESS_KEY",
     }
     missing = required.difference(values)
     if missing:
@@ -118,7 +238,7 @@ def stock_environment(values, names, coordinator_port, instance):
         "NOVA_TRINO_NODE_ADDRESS": names[instance],
         "NOVAROCKS_ICEBERG_REST_URI": values["NOVAROCKS_SPARK_REST_URI"],
         "AWS_S3_ENDPOINT": values["NOVAROCKS_SPARK_S3_ENDPOINT"],
-        "NOVAROCKS_NATIVE_SHARED_SECRET": values["NOVAROCKS_NATIVE_SHARED_SECRET"],
+        "NOVAROCKS_INTERNAL_COMMUNICATION_SHARED_SECRET": values["NOVAROCKS_INTERNAL_COMMUNICATION_SHARED_SECRET"],
         "AWS_S3_ACCESS_KEY_ID": values["AWS_S3_ACCESS_KEY_ID"],
         "AWS_S3_SECRET_ACCESS_KEY": values["AWS_S3_SECRET_ACCESS_KEY"],
     }
@@ -144,13 +264,17 @@ def stop_instance(backend, identity, *, expected_image=None, expected_name=None)
         raise runtime.RuntimeFailure("ResourcesStillPresent", "Trino fixture did not exit")
 
 
-def start_cluster(env_file, image, name, receipt_path, backend=None):
+def start_cluster(env_file, image, name, receipt_path, backend=None, *, migrated_role_manifest=None):
     if not image or not name or receipt_path is None:
         raise runtime.RuntimeFailure("InvalidConfiguration", "cluster start requires an image, name and new receipt")
     runtime.safe_component(name)
     env_file = Path(env_file).resolve(strict=True)
     values, manifest, budget = fixture_run.admit(env_file)
-    mounts = role_mounts(env_file, manifest)
+    mounts, node_hashes = role_mounts(env_file, manifest)
+    migrated = None
+    if migrated_role_manifest is not None:
+        migrated, inventories = migrated_role_mounts(
+            migrated_role_manifest, receipt_path, mounts, node_hashes, budget)
     backend = backend or runtime.Docker(timeout=90)
     if budget:
         backend.timeout = min(backend.timeout, budget.remaining_seconds(work=True))
@@ -172,6 +296,8 @@ def start_cluster(env_file, image, name, receipt_path, backend=None):
                "image_id": info["Id"], "coordinator_port": coordinator_port,
                "run_context": budget.as_dict() if budget else None,
                "instances": mounts, "started": False}
+    if migrated is not None:
+        receipt["migrated_role_manifest"] = migrated
     with receipt_path.open("x", encoding="utf-8") as stream:
         json.dump(receipt, stream)
         stream.write("\n")
@@ -226,6 +352,8 @@ def start_cluster(env_file, image, name, receipt_path, backend=None):
                 if not 1 <= host_port <= 65535:
                     raise runtime.RuntimeFailure("RuntimeIdentityMismatch", "invalid loopback Trino coordinator port")
                 receipt["coordinator_host_port"] = host_port
+            if migrated is not None:
+                migrated_inventory(Path(mount["etc_dir"]), inventories[instance], budget)
             mount.update(etc_read_only=True, data_private=True)
         receipt["started"] = True
         runtime.atomic_json(receipt_path, receipt)
@@ -263,6 +391,7 @@ def main(argv=None):
     parser.add_argument("--config-dir", type=Path)
     parser.add_argument("--container")
     parser.add_argument("--receipt", type=Path)
+    parser.add_argument("--migrated-role-manifest")
     parser.add_argument("--evidence-dir", type=Path)
     parser.add_argument("--metrics")
     parser.add_argument("--source", type=Path)
@@ -270,6 +399,8 @@ def main(argv=None):
     args, rest = parser.parse_known_args(argv)
     rest = rest[1:] if rest[:1] == ["--"] else rest
     runtime.install_signal_handlers()
+    if args.migrated_role_manifest is not None and args.operation != "start-cluster":
+        raise runtime.RuntimeFailure("InvalidConfiguration", "migrated Trino role manifest requires start-cluster")
     if args.operation in ("cli", "jdbc"):
         import trino_client_owner
         if not args.image or args.evidence_dir is None:
@@ -287,7 +418,9 @@ def main(argv=None):
         print(start(args.env_file, args.image, args.name, args.config_dir))
         return 0
     if args.operation == "start-cluster":
-        print(json.dumps(start_cluster(args.env_file, args.image, args.name, args.receipt), sort_keys=True))
+        receipt = start_cluster(args.env_file, args.image, args.name, args.receipt,
+                                migrated_role_manifest=args.migrated_role_manifest)
+        print(json.dumps(receipt, sort_keys=True))
         return 0
     receipt = None
     if args.operation == "stop-cluster":

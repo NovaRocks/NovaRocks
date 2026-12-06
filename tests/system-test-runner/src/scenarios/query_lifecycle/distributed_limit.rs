@@ -19,6 +19,7 @@ use crate::actors::sql::{StatementFailure, StatementResult};
 use crate::scenario::ScenarioFeatures;
 use crate::scenarios::paimon::scan_statement_actor::combine;
 use crate::scenarios::task_create_hold::{HeldCreate, HoldListener};
+use novarocks_cluster_harness::{LaunchProfile, fixture_run::RunBudget};
 use novarocks_failpoint::observation_marker::{
     EXCHANGE_SNAPSHOT, FE_FROZEN_LIMIT, ObservationAction, TASK_PREPARED_DOP, TASK_PREPARED_LIMIT,
     TASK_SPLIT_ASSIGNMENT_ACCEPTED,
@@ -52,7 +53,7 @@ impl Scenario for DistributedLimitStages {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_member(
             "query_lifecycle",
             self.name(),
             self.is_explicit_stage(),
@@ -65,6 +66,18 @@ impl Scenario for DistributedLimitStages {
 
     fn is_explicit_stage(&self) -> bool {
         true
+    }
+
+    fn required_launch_profile(&self) -> Option<LaunchProfile> {
+        Some(LaunchProfile::FaultScenario)
+    }
+
+    fn check_static_run_inputs(&self, cluster_size: usize, _: &RunBudget) -> Result<()> {
+        ensure!(
+            cluster_size == REQUIRED_BACKENDS,
+            "distributed LIMIT requires 1FE+3BE"
+        );
+        Ok(())
     }
 
     fn launch_config(&self, _: &Path) -> Result<ScenarioLaunchConfig> {

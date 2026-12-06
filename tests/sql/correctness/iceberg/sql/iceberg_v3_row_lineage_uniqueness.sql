@@ -33,50 +33,50 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA ice_hadoop.ns_${uuid0};
-CREATE TABLE ice_hadoop.ns_${uuid0}.uniq (id INT, v INT) WITH (format_version = 3);
+CREATE SCHEMA ice_rest.ns_${uuid0};
+CREATE TABLE ice_rest.ns_${uuid0}.uniq (id INT, v INT) WITH (format_version = 3);
 
 -- query 2
 -- @skip_result_check=true
-INSERT INTO ice_hadoop.ns_${uuid0}.uniq VALUES ROW(1, 10), ROW(2, 20), ROW(3, 30), ROW(4, 40), ROW(5, 50);
-ALTER TABLE ice_hadoop.ns_${uuid0}.uniq EXECUTE create_tag(name => 't1', replace => false, if_not_exists => false);
+INSERT INTO ice_rest.ns_${uuid0}.uniq VALUES ROW(1, 10), ROW(2, 20), ROW(3, 30), ROW(4, 40), ROW(5, 50);
+ALTER TABLE ice_rest.ns_${uuid0}.uniq EXECUTE create_tag(name => 't1', replace => false, if_not_exists => false);
 
 -- query 3
 -- @skip_result_check=true
-DELETE FROM ice_hadoop.ns_${uuid0}.uniq WHERE id = 4;
-ALTER TABLE ice_hadoop.ns_${uuid0}.uniq EXECUTE create_tag(name => 't2', replace => false, if_not_exists => false);
+DELETE FROM ice_rest.ns_${uuid0}.uniq WHERE id = 4;
+ALTER TABLE ice_rest.ns_${uuid0}.uniq EXECUTE create_tag(name => 't2', replace => false, if_not_exists => false);
 
 -- query 4
 -- @skip_result_check=true
-UPDATE ice_hadoop.ns_${uuid0}.uniq SET v = v + 1 WHERE id = 1;
-ALTER TABLE ice_hadoop.ns_${uuid0}.uniq EXECUTE create_tag(name => 't3', replace => false, if_not_exists => false);
+UPDATE ice_rest.ns_${uuid0}.uniq SET v = v + 1 WHERE id = 1;
+ALTER TABLE ice_rest.ns_${uuid0}.uniq EXECUTE create_tag(name => 't3', replace => false, if_not_exists => false);
 
 -- query 5
--- @db=ice_hadoop.ns_${uuid0}
+-- @db=ice_rest.ns_${uuid0}
 ALTER TABLE uniq EXECUTE optimize;
 
 -- query 6
 -- @skip_result_check=true
-ALTER TABLE ice_hadoop.ns_${uuid0}.uniq EXECUTE create_tag(name => 't4', replace => false, if_not_exists => false);
-INSERT INTO ice_hadoop.ns_${uuid0}.uniq VALUES ROW(10, 100), ROW(20, 200);
-ALTER TABLE ice_hadoop.ns_${uuid0}.uniq EXECUTE create_tag(name => 't5', replace => false, if_not_exists => false);
+ALTER TABLE ice_rest.ns_${uuid0}.uniq EXECUTE create_tag(name => 't4', replace => false, if_not_exists => false);
+INSERT INTO ice_rest.ns_${uuid0}.uniq VALUES ROW(10, 100), ROW(20, 200);
+ALTER TABLE ice_rest.ns_${uuid0}.uniq EXECUTE create_tag(name => 't5', replace => false, if_not_exists => false);
 
 -- query 7
--- @db=ice_hadoop.ns_${uuid0}
+-- @db=ice_rest.ns_${uuid0}
 ALTER TABLE uniq EXECUTE optimize;
 
 -- query 8
 -- @skip_result_check=true
-ALTER TABLE ice_hadoop.ns_${uuid0}.uniq EXECUTE create_tag(name => 't6', replace => false, if_not_exists => false);
+ALTER TABLE ice_rest.ns_${uuid0}.uniq EXECUTE create_tag(name => 't6', replace => false, if_not_exists => false);
 
 -- query 9
 -- I1 — current snapshot intra-snapshot uniqueness.
--- @db=ice_hadoop.ns_${uuid0}
+-- @db=ice_rest.ns_${uuid0}
 SELECT count() - count(DISTINCT _row_id) AS row_id_collisions FROM uniq;
 
 -- query 10
 -- I1 — same invariant on each historical tag.
--- @db=ice_hadoop.ns_${uuid0}
+-- @db=ice_rest.ns_${uuid0}
 SELECT
   (SELECT count() - count(DISTINCT _row_id) FROM uniq FOR VERSION AS OF 't1') AS t1_collisions,
   (SELECT count() - count(DISTINCT _row_id) FROM uniq FOR VERSION AS OF 't2') AS t2_collisions,
@@ -89,7 +89,7 @@ SELECT
 -- I2 — cross-snapshot row-id uniqueness per logical id.
 -- For every id observed across all tags, the set of _row_id values must
 -- have size 1 (id keeps the same row-lineage identity through its life).
--- @db=ice_hadoop.ns_${uuid0}
+-- @db=ice_rest.ns_${uuid0}
 SELECT max(distinct_row_ids) AS max_row_ids_per_id
   FROM (
     SELECT id, count(DISTINCT _row_id) AS distinct_row_ids
@@ -111,11 +111,11 @@ SELECT max(distinct_row_ids) AS max_row_ids_per_id
 
 -- query 12
 -- @skip_result_check=true
-ALTER TABLE ice_hadoop.ns_${uuid0}.uniq EXECUTE drop_tag(name => 't1', if_exists => false);
-ALTER TABLE ice_hadoop.ns_${uuid0}.uniq EXECUTE drop_tag(name => 't2', if_exists => false);
-ALTER TABLE ice_hadoop.ns_${uuid0}.uniq EXECUTE drop_tag(name => 't3', if_exists => false);
-ALTER TABLE ice_hadoop.ns_${uuid0}.uniq EXECUTE drop_tag(name => 't4', if_exists => false);
-ALTER TABLE ice_hadoop.ns_${uuid0}.uniq EXECUTE drop_tag(name => 't5', if_exists => false);
-ALTER TABLE ice_hadoop.ns_${uuid0}.uniq EXECUTE drop_tag(name => 't6', if_exists => false);
-DROP TABLE ice_hadoop.ns_${uuid0}.uniq ;
-DROP SCHEMA ice_hadoop.ns_${uuid0};
+ALTER TABLE ice_rest.ns_${uuid0}.uniq EXECUTE drop_tag(name => 't1', if_exists => false);
+ALTER TABLE ice_rest.ns_${uuid0}.uniq EXECUTE drop_tag(name => 't2', if_exists => false);
+ALTER TABLE ice_rest.ns_${uuid0}.uniq EXECUTE drop_tag(name => 't3', if_exists => false);
+ALTER TABLE ice_rest.ns_${uuid0}.uniq EXECUTE drop_tag(name => 't4', if_exists => false);
+ALTER TABLE ice_rest.ns_${uuid0}.uniq EXECUTE drop_tag(name => 't5', if_exists => false);
+ALTER TABLE ice_rest.ns_${uuid0}.uniq EXECUTE drop_tag(name => 't6', if_exists => false);
+DROP TABLE ice_rest.ns_${uuid0}.uniq ;
+DROP SCHEMA ice_rest.ns_${uuid0};

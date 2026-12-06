@@ -20,6 +20,7 @@
 use crate::fixture_run::{FixturePolicy, RunBudget};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -29,6 +30,7 @@ use std::path::{Path, PathBuf};
 pub enum ReferenceInput {
     TrinoImage,
     TrinoJdbcDriver,
+    TrinoHelmDirectories,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,12 +47,26 @@ pub struct ArtifactRef {
     pub sha256: String,
 }
 
+/// Published default chart directories. Copy a role directory before editing it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrinoHelmDirectoriesRef {
+    pub frontend: PathBuf,
+    pub backend: PathBuf,
+    pub chart: String,
+    pub chart_sha256: String,
+    pub helm_image_id: String,
+    pub helm_version: String,
+    pub rendered_sha256: String,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResolvedReference {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trino_image: Option<TrinoImageRef>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trino_jdbc_driver: Option<ArtifactRef>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trino_helm_directories: Option<TrinoHelmDirectoriesRef>,
 }
 
 impl ResolvedReference {
@@ -63,6 +79,10 @@ impl ResolvedReference {
             trino_jdbc_driver: inputs
                 .contains(&ReferenceInput::TrinoJdbcDriver)
                 .then(|| self.trino_jdbc_driver.clone())
+                .flatten(),
+            trino_helm_directories: inputs
+                .contains(&ReferenceInput::TrinoHelmDirectories)
+                .then(|| self.trino_helm_directories.clone())
                 .flatten(),
         }
     }
@@ -91,11 +111,118 @@ pub fn resolve_until(
     )
 }
 
+/// Check selected, already supplied reference inputs. This uses only the
+/// pinned declaration, Docker image inspection, and local artifact bytes.
+/// Provisioning and binding the final identity belong to execution.
+pub fn check_static_inputs(repo_root: &Path, inputs: &BTreeSet<ReferenceInput>) -> Result<()> {
+    if inputs.is_empty() {
+        return Ok(());
+    }
+    let declarations = repo_root.join("docker/fixture-inputs/versions.json");
+    let lock: serde_json::Value = serde_json::from_slice(
+        &fs::read(&declarations).with_context(|| format!("read {}", declarations.display()))?,
+    )
+    .context("decode reference input declarations")?;
+    let trino = &lock["images"]["trino"];
+    if inputs.contains(&ReferenceInput::TrinoImage) {
+        let platform = match std::env::consts::ARCH {
+            "x86_64" => "linux/amd64",
+            "aarch64" => "linux/arm64",
+            architecture => {
+                anyhow::bail!("unsupported Trino reference architecture {architecture}")
+            }
+        };
+        let alias = required_string(&trino["variants"][platform], "alias")?;
+        let output = std::process::Command::new("docker")
+            .args([
+                "image",
+                "inspect",
+                "--format",
+                "{{.Os}}/{{.Architecture}} {{.Id}}",
+                alias,
+            ])
+            .output()
+            .context("inspect pre-supplied Trino reference image")?;
+        let result = String::from_utf8_lossy(&output.stdout);
+        let identity = result.trim().split_once(' ');
+        ensure!(
+            output.status.success()
+                && identity.is_some_and(|(actual, id)| actual == platform && !id.is_empty()),
+            "missing pre-supplied Trino reference image {alias} for {platform}"
+        );
+    }
+    if inputs.contains(&ReferenceInput::TrinoJdbcDriver) {
+        let name = required_string(trino, "jdbc_artifact")?;
+        ensure!(
+            matches!(
+                Path::new(name).components().collect::<Vec<_>>().as_slice(),
+                [std::path::Component::Normal(_)]
+            ),
+            "invalid Trino JDBC reference filename {name:?}"
+        );
+        let declaration = &lock["artifacts"][name];
+        let size = declaration["bytes"]
+            .as_u64()
+            .context("Trino JDBC reference has no declared size")?;
+        let expected_sha256 = required_string(declaration, "sha256")?;
+        let cache = std::env::var_os("XDG_CACHE_HOME")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
+            .context("local reference store requires XDG_CACHE_HOME or HOME")?;
+        let jar = cache.join("novarocks/fixture-inputs/artifacts").join(name);
+        let mut file = File::open(&jar)
+            .with_context(|| format!("inspect pre-supplied Trino JDBC driver {}", jar.display()))?;
+        let metadata = file.metadata()?;
+        ensure!(
+            metadata.is_file() && metadata.len() == size,
+            "pre-supplied Trino JDBC driver has an invalid file or size: {}",
+            jar.display()
+        );
+        let mut digest = Sha256::new();
+        std::io::copy(&mut file, &mut digest)?;
+        ensure!(
+            format!("{:x}", digest.finalize()) == expected_sha256,
+            "pre-supplied Trino JDBC driver has an invalid SHA-256: {}",
+            jar.display()
+        );
+    }
+    Ok(())
+}
+
 fn required_string<'a>(value: &'a serde_json::Value, name: &str) -> Result<&'a str> {
     value[name]
         .as_str()
         .filter(|value| !value.trim().is_empty())
         .with_context(|| format!("fixture builder result omitted {name}"))
+}
+
+const TRINO_HELM_DIRECTORIES: &str = "trino-helm-directories";
+
+fn trino_helm_directories(result: &serde_json::Value) -> Result<TrinoHelmDirectoriesRef> {
+    let directories = &result["derived_directories"][TRINO_HELM_DIRECTORIES];
+    let frontend = PathBuf::from(required_string(directories, "frontend")?);
+    let backend = PathBuf::from(required_string(directories, "backend")?);
+    for path in [&frontend, &backend] {
+        ensure!(
+            path.is_absolute() && path.is_dir(),
+            "fixture builder role path is not an existing absolute directory: {}",
+            path.display()
+        );
+    }
+    ensure!(
+        frontend != backend,
+        "fixture builder returned one directory for both roles"
+    );
+    Ok(TrinoHelmDirectoriesRef {
+        frontend,
+        backend,
+        chart: required_string(directories, "chart")?.to_owned(),
+        chart_sha256: required_string(directories, "chart_sha256")?.to_owned(),
+        helm_image_id: required_string(directories, "helm_image_id")?.to_owned(),
+        helm_version: required_string(directories, "helm_version")?.to_owned(),
+        rendered_sha256: required_string(directories, "rendered_sha256")?.to_owned(),
+    })
 }
 
 pub(crate) fn resolve_with_builder(
@@ -122,6 +249,7 @@ pub(crate) fn resolve_with_builder(
             ReferenceInput::TrinoJdbcDriver => {
                 format!("artifact:{}", artifact_name.expect("driver declaration"))
             }
+            ReferenceInput::TrinoHelmDirectories => format!("directory:{TRINO_HELM_DIRECTORIES}"),
         };
         // Keep both channels and the original invocation even if spawn or JSON decoding fails.
         let evidence_root = repo_root.join("logs/reference-inputs");
@@ -182,6 +310,9 @@ pub(crate) fn resolve_with_builder(
                         image_id: required_string(image, "image_id")?.to_owned(),
                         version: required_string(image, "version")?.to_owned(),
                     });
+                }
+                ReferenceInput::TrinoHelmDirectories => {
+                    resolved.trino_helm_directories = Some(trino_helm_directories(&value)?);
                 }
                 ReferenceInput::TrinoJdbcDriver => {
                     let name = artifact_name.expect("driver declaration");

@@ -29,6 +29,7 @@ doctest = false
 
 [features]
 reader-test-fixture = []
+rest-test-catalog = ["dep:tempfile"]
 
 [dependencies]
 novarocks-failpoint = { workspace = true, features = ["typed"] }
@@ -54,6 +55,7 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["raw_value", "unbounded_depth"] }
 sha2.workspace = true
 tracing.workspace = true
+tempfile = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
 typetag = "0.2"
 url.workspace = true
@@ -63,6 +65,7 @@ novarocks-functions.workspace = true
 novarocks-sql-parser.workspace = true
 novarocks-connector-contract.workspace = true
 novarocks-config-value.workspace = true
+novarocks-config-declaration.workspace = true
 novarocks-failure-types.workspace = true
 novarocks-iceberg-functions.workspace = true
 novarocks-proto-codec.workspace = true
@@ -74,7 +77,6 @@ novarocks-value-arrays.workspace = true
 
 [dev-dependencies]
 novarocks-cluster-harness.workspace = true
-novarocks-test-support.workspace = true
 iceberg-catalog-rest = "0.11.0"
 tempfile.workspace = true
 

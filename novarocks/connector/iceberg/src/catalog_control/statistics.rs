@@ -1662,15 +1662,16 @@ mod tests {
         .expect("provider complete type author")
     }
 
-    fn provider() -> (tokio::runtime::Runtime, tempfile::TempDir, IcebergMetadata) {
+    fn provider() -> (
+        tokio::runtime::Runtime,
+        crate::testkit::rest_catalog::RestTestCatalog,
+        IcebergMetadata,
+    ) {
         let executor = tokio::runtime::Runtime::new().expect("runtime");
-        let warehouse = tempfile::tempdir().expect("warehouse");
+        let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
         let configuration = crate::catalog_config::parse_catalog_configuration(
             "ice",
-            &[(
-                "iceberg.catalog.warehouse".to_string(),
-                warehouse.path().display().to_string(),
-            )],
+            &warehouse.catalog_properties(),
         )
         .expect("configuration");
         let binding = IcebergReadBinding::new(

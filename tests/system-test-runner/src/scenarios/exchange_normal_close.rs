@@ -15,6 +15,7 @@
 
 //! One real producer keeps sending to B after A's exact normal departure.
 
+use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use std::path::Path;
 use std::sync::Mutex;
 use std::thread;
@@ -224,7 +225,7 @@ impl Scenario for SameProducerNormalClose {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "exchange_normal_close",
             self.name(),
             self.is_explicit_stage(),
@@ -256,16 +257,16 @@ impl Scenario for SameProducerNormalClose {
     fn launch_config(&self, _: &Path) -> Result<ScenarioLaunchConfig> {
         let mut launch = ScenarioLaunchConfig::default();
         if self.multicast {
-            launch.config_overlay.be = Some(
-                concat!(
-                    "[runtime]\n",
-                    "exchange_instance_floor_slots = 1\n",
-                    "exchange_instance_max_slots = 1\n",
-                    "exchange_floating_slots = 0\n",
-                    "exchange_stream_window = 1\n",
-                )
-                .into(),
-            );
+            for (key, value) in [
+                ("novarocks.runtime.exchange-instance-floor-slots", "1"),
+                ("novarocks.runtime.exchange-instance-max-slots", "1"),
+                ("novarocks.runtime.exchange-floating-slots", "0"),
+                ("novarocks.runtime.exchange-stream-window", "1"),
+            ] {
+                launch
+                    .config_overlay
+                    .set(RoleTarget::AllBe, RoleFile::Sidecar, key, value);
+            }
             launch.fault_proxies = CrossProcessRpcFaultProxyConfig {
                 backend_retained_byte_limits: [(0, 1024 * 1024)].into(),
             };

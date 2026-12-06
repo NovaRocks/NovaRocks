@@ -109,7 +109,7 @@ impl Scenario for AggregateConformance {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "mv_recovery",
             self.name(),
             matches!(

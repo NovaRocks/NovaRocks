@@ -19,13 +19,13 @@ under the License.
 
 # 测试准入、尝试材料与证据边界
 
-开发规则由 [workflow-contract](../../../.agents/skills/workbench/skills/workbench/references/workflow-contract.md) §8.5–§8.8 定义；本指南落实 NovaRocks 的位置、操作责任和现有报告解释，不建立第二套运行协议或结果 schema。新资产及实质扩展从规则合入起消费合同；存量按领域迁移，文件存在或一次通过不表示已经合规。当前阶段仅维护功能和数据正确性；SQL 原生入口仅发现 correctness suite，旧常设测量载体已退出。
+开发规则由 [workflow-contract](../../../.agents/skills/workbench/skills/workbench/references/workflow-contract.md) §8.1–§8.8 定义；本指南落实 NovaRocks 的位置、操作责任和现有报告解释，不建立第二套运行协议或结果 schema。新资产及实质扩展从规则合入起消费合同；存量按领域迁移，文件存在或一次通过不表示已经合规。当前阶段仅维护功能和数据正确性；SQL 原生入口仅发现 correctness suite，旧常设测量载体已退出。
 
 ## 三层验证与证据组合
 
 | 层 | 必需集合与来源 | 结论边界 |
 |---|---|---|
-| 开发阶段 | 影响图选中的原生单元及必需模式，本运行的执行与独立模式交付引用 | 改动相关部分已验证；其余常规项明确延后给准入，重项履行作者义务或写明理由 |
+| 开发阶段 | Workspace/Rust 按影响选择，SQL/System 按功能与测试自有输入选择。本运行执行并保留独立模式交付引用 | 结论限于实际完成的义务。未选 Workspace 常规项延后给准入，SQL/System 其余范围由联合全量发现回归。按实际记录报告其状态 |
 | PR 准入 | 合入队列的合并组提交上，常规集合中已经启用的单元及必需模式；当前正式尝试，暂不跨运行复用 | 仅对启用范围下结论；未纳入、无纳入计划和列举缺口逐项保留；不读影响图 |
 | 合入后全量 | 全部未暂停单元及全部必需模式，仅认本轮执行 | 登记新失败、仍失败、最近一次通过但未关闭、已关闭与未运行；不阻断合入 |
 
@@ -33,7 +33,7 @@ G15 交付集合派生、证据组合和续跑规则；PR 准入入口提供正�
 
 组合记录把五件事分开：来源是当前或同一运行的早期尝试；原始结果是通过、失败、未知、取消还是未运行；记录/单元/共享清理/整个尝试分别完成到哪一级；输入与验证义务是否适用；本层如何处置。`complete=true` 不等于通过，整个尝试未完成也不必抹掉其中已收束的独立范围。旧材料与所有反例保留，组合只写派生记录。
 
-开发组合只读取目标运行的材料。贡献覆盖的单元须实际执行所需断言并完成对应生命周期和必要清理。SQL 默认按整个 suite 结算，具备明确 case 范围和初始状态时可按例选择。一个运行内同一单元一败一过判为不一致。取消后可在同一运行内补覆盖，原始取消和未结清义务继续可见。
+开发组合只读取目标运行的材料。SQL/System 每侧由同一次完整原生调用证明所选活动成员的验证与收束。同一运行内同一单元一败一过判为不一致。取消后可在同一运行内补覆盖，原始取消和未结清义务继续可见。正式准入与全量分别按 SQL suite 和 System 场景归组，保留现有成员、模式与启用规则。
 
 层级与排除状态相互独立。常规项进入准入，重项在全量中运行；重的依据必须是额外程序、fixture、大数据集、nightly 工具链等准入环境外前置，或实测超出准入预算。暂停项由原生 DISABLED/paused 声明排除所有层，保留原因与 owner；不稳定项由处置记录退出准入判定，全量仍运行；已知失败只处置已诊断的具体失败，不删除执行义务。
 
@@ -63,21 +63,49 @@ tools/ci/admission.sh --output /absolute/new/admission-attempt
 
 上线顺序是本地验证、经授权发布/合入、main 正式基线、经授权启用规则集、真实队列成功/失败/修复再入队验收。本地可发布检查点不等于门禁交付；未执行的正式基线、设置和队列验收继续记为 NOT_RUN。长期规则见 [ADR-0189](../../adr/ADR-0189-merge-queue-admission-and-current-attempt-evidence.md)。
 
-## 影响声明、发现与开发入口
+## 功能声明、发现与开发入口
 
-Rust 从 Cargo 归属和原生 nextest `rdeps()` 选择，不另造依赖图；运行输入与环境声明在 package metadata，ignored 项区分内部 helper 与需要作者履行的 heavy 测试。SQL 的 `--list-declarations` 是 suite impact、环境输入、reuse 与 explicit-only 的单一来源，[suite map](../../../tests/sql/correctness/README.md) 由其生成。System 同名原生列举给出 default/explicit/paused、impact、环境输入、初始状态及重项依据。具名静态检查与 Loom/Miri 保留 owner 的独立 stage 和模式。
+Workspace 继续用 Cargo 归属、runtime inputs、原生 nextest `rdeps()` 和具名阶段选择。package metadata 区分内部 ignored helper 与作者须履行的重项，Loom/Miri 保留独立入口和必需模式。Workspace 未覆盖路径按已知 owner 扩大，无法界定时广选。共享类型、wire、持久格式和公共契约先覆盖已知受影响领域。
 
-影响图只用于开发阶段。未覆盖路径产生可见缺口：可界定 owner 时扩大到该领域及其重项，无法界定时广覆盖；共享类型、wire、持久格式和跨模块公共合同先扩大到已知受影响领域。修补映射，不能长期依赖扩大。重项由作者合入前本地运行或手动派发到 G16，结果或跳过理由写入 PR 验证记录；准入不检查这份作者记录。明确获批的 plan 必跑项仍必须执行。
+SQL/System 两侧从功能词表与原生 `--list-declarations` 展开。成员的主次功能、常规与显式状态、暂停原因和执行前提由 runner 发布。成员身份为 `sql-case:<suite>/<stem>` 或 `system-scenario:<registry-name>`。开发入口取功能、直接成员输入和容器说明的并集，保留全部命中理由。每项功能须在至少一侧有活动成员。 [功能词表与成员目录](../../../tests/functional-catalog/README.md)
 
-```bash
-# plan and run prepare the workspace unless --prepared adopts a successful preparation.
-tools/ci/dev-verify.sh plan --base origin/main --root /absolute/local/task-evidence
-tools/ci/dev-verify.sh run --base origin/main --root /absolute/local/task-evidence
-tools/ci/dev-verify.sh resume --root /absolute/local/task-evidence
-tools/ci/dev-verify.sh compose --root /absolute/local/task-evidence
+计划作者在 plan 中写入版本 1 的 `novarocks-verification` JSON 块。如同时改动 LIMIT 和 Gather，可声明下面的两个领域。纯内部改动可用 `"features": []`，并填写非空的 `workspace_evidence`，说明由哪个 Workspace 验证回答验收问题。
+
+```novarocks-verification
+{
+  "version": 1,
+  "features": [
+    {"id": "limit", "kind": "behavior", "reason": "Verify the admitted row limit."},
+    {"id": "exchange.gather", "kind": "implementation", "reason": "Verify the changed gather path."}
+  ],
+  "inputs": []
+}
 ```
 
-运行保存原准备、固定选择和独占尝试。续跑只补同一运行内未满足的义务，并要求该运行与准备仍是 worktree 的当前记录。组合读取现有材料。开发层保留逐项 Rust、workspace doctest 和独立模式交付义务，原生 workspace 聚合延后到准入。只剩 doctest 时按 [CI README](../../../tools/ci/README.md#development-selection-and-evidence-composition) 的例外附带重复一个已满足的常规 nextest 单元。原始失败和清理义务继续可查。
+执行者把已批准的块复制到尝试目录 `declaration.json`。原生 `owned_inputs` 为每个成员发表仓库相对 `path` 和用途 `kind`。变更专有 `member` 输入时直接选择存活成员，包括删除仍被 SQL 用例消费的 golden。每个改动的 `container` 需要一条 `inputs` 说明，写路径、英文理由和 `members`。可指定 `"all"`、该容器的完整成员 ID 数组或 `[]`。只从容器删去已退役的元数据可说明为空，改变初始化或执行条件则选受影响的成员。容器用途与成员数量无关。执行中新增功能只追加，记录 `added_during_execution: true` 和理由，并保留所有已批准条目。
+
+若这个 LIMIT 和 Gather 改动仅在生命周期模块登记新子模块，执行者把下面的条目放入 `inputs`。新增场景以各自专有输入和命中的功能入选，其余共享成员不因这条注册变更入选。若其他理由也选中了其中一个共享成员，组合仍记录该成员为实际选中。
+
+```json
+{
+  "path": "tests/system-test-runner/src/scenarios/query_lifecycle.rs",
+  "members": [],
+  "reason": "Only registers the new scenario modules."
+}
+```
+
+```bash
+tools/ci/dev-verify.sh plan --base origin/main --root "$evidence" --declaration "$decl"
+tools/ci/dev-verify.sh run --base origin/main --root "$evidence" --declaration "$decl"
+tools/ci/dev-verify.sh resume --root "$evidence"
+tools/ci/dev-verify.sh compose --root "$evidence"
+```
+
+`$evidence` 指向任务证据根，`$decl` 指向本次声明文件。`plan` 用原生 runner 列举成员与前提，无需启动或配置现场 fixture。两个入口均可用 `--prepared` 采用当前工作树最近一次匹配的成功准备。`run` 冻结选择、声明和参数。在任一集群或 fixture 启动前，先完成两侧所选成员的原生只读配置预检。有活动成员的一侧执行一次原生调用，调用内按相容的 profile 与 fixture 分批。每侧 `--fixture-budget-secs` 默认 3600 秒，有父预算时继承其原截止和清理预留。
+
+`resume` 使用同一运行的冻结选择。已完成侧保持原调用结果，未完成侧须在旧进程和资源收束后整侧重跑。开发层保留逐项 Rust、workspace doctest 和独立模式义务，原生 Workspace 聚合延后给准入。只剩 doctest 时沿用一次重复 nextest 的例外。 [CI README](../../../tools/ci/README.md#development-selection-and-evidence-composition)
+
+`compose` 的 `PASS` 表示本运行有验证义务且各域满足。Workspace、SQL 和 System 均无义务时输出 `NO_OBLIGATIONS`，退出码同样为 0。回归范围没有实际联合全量记录时标 `NOT_RUN`。发布者核对获批声明、执行追加和本运行的冻结副本，在 PR 中保留与冻结副本一致的最终块。
 
 新增不随进程退出消失的外部资源 owner，必须在首个副作用前登记，并在所有 shutdown/失败路径写出释放或清理失败；失去 owner、坏记录与未收束保留未完成。登记不是删除权限，复跑不能代替确认旧资源退出。具体 API、现有 binding-only 场景的 G5 缺口见 [System README](../../../tests/system-test-runner/README.md#声明与收束材料)。
 
@@ -174,8 +202,8 @@ PY_CREATE
 
 | 写出端/材料 | 当前能表达的事实 | 尚不能由它单独证明、后续责任 |
 |---|---|---|
-| system [scenario.rs `write_evidence`](../../../tests/system-test-runner/src/scenario.rs) → 场景根 `scenario-evidence.json` | `scenario`、`command`、开始/结束时间、`source_revision/source_dirty/source_tree_sha256`、runner identity/路径、Cargo.lock hash、平台、`actions/phase_observations`、runtime/binary/config 路径及 config hash、`cluster_size`、`launch_profile`、进程 launch identities、有效配置及 hash、`outcome/exit_code`、失败 diagnostics；当前 schema 5 | `launch_profile` 是 harness 的 `fault-scenario/performance` 配置，不是 Cargo profile。binary 路径与 runner identity 不证明各 FE/BE 实际能力；实际 role-build-information 单独保留。字段不保证每个阶段均被观察或此次已运行，各领域仍须提供性质/退出观察。 |
-| system [runner.rs `run_one`](../../../tests/system-test-runner/src/runner.rs) → stdout/stderr、场景 evidence 与 runtime/log 根 | 选择由 registry/`--only` 决定；失败保留材料、动作、诊断和 rerun 命令。正常路径先检查 cluster shutdown 与 fixture teardown，追加 cleanup action，再写 Passed；失败路径先写 Failed，随后处理 cleanup 错误 | evidence 的 `exit_code` 按 outcome 合成 0/1，不是每个子进程退出码。schema 5 的 Failed 可能先于 cleanup 写出，不能单独证明收束；另读 schema 1 `scenario-teardown.json` 的 fixture/cluster 终态与资源登记。缺收束记录保持未知；部分 cluster 启动由对应 monitor 事实补足。打印的旧 rerun 根不能直接复用，复跑换新根。 |
+| system [scenario.rs `write_evidence`](../../../tests/system-test-runner/src/scenario.rs) → 场景根 `scenario-evidence.json` | `scenario`、`command`、开始/结束时间、`source_revision/source_dirty/source_tree_sha256`、runner identity/路径、Cargo.lock hash、平台、`actions/phase_observations`、runtime/binary 路径、`role_template_dir` 与 `role_template_sha256`、`cluster_size`、`launch_profile`、进程 launch identities、有效配置及 hash、`outcome/exit_code`、失败 diagnostics；当前 schema 6，原始证据见同目录的 `scenario-effective-launch-config.json` | `launch_profile` 是 harness 的 `fault-scenario/performance` 配置，不是 Cargo profile。binary 路径与 runner identity 不证明各 FE/BE 实际能力；实际 role-build-information 单独保留。字段不保证每个阶段均被观察或此次已运行，各领域仍须提供性质/退出观察。 |
+| system [runner.rs `run_one`](../../../tests/system-test-runner/src/runner.rs) → stdout/stderr、场景 evidence 与 runtime/log 根 | 选择由 registry/`--only` 决定；失败保留材料、动作、诊断和 rerun 命令。正常路径先检查 cluster shutdown 与 fixture teardown，追加 cleanup action，再写 Passed；失败路径先写 Failed，随后处理 cleanup 错误 | evidence 的 `exit_code` 按 outcome 合成 0/1，不是每个子进程退出码。schema 6 的 Failed 可能先于 cleanup 写出，不能单独证明收束；另读 schema 1 `scenario-teardown.json` 的 fixture/cluster 终态与资源登记。缺收束记录保持未知；部分 cluster 启动由对应 monitor 事实补足。打印的旧 rerun 根不能直接复用，复跑换新根。 |
 | CI [logging.sh `ci_render_summary`](../../../tools/ci/lib/logging.sh) → `CI_SUMMARY` | 外层传入的 Status、开始/结束/耗时、Repo/Branch/Commit/Run dir、runtime/SQL config 与 Trino port；stage、system scenario、SQL suite/case rows 的原生 status/耗时/log/artifact；可选 blocked、SQL failure classification、failure tail | summary 是外层记录的汇总，未写入的行不能补为通过；Commit 不等于二进制来源或能力，config 路径不证明有效配置。状态不代替实际进程退出/清理日志、不可变判据引用或共享保留。G2 补构建事实；实际 CI/领域 owner 与 G6b 保留运行边界；共享历史服务尚未交付。 |
 
 构建身份 的来源在薄 CLI build.rs 冻结并注入 Version，不是能力或发布认证。实际产物的 `--build-info` 由 [Server build_information](../../../novarocks-server/library/src/build_information.rs) 与两 runner 各自写出；owner 能力来自实际 crate 的编译事实，binary 的 `actual_cfg` 与 build-script 的 package 局部事实分列。未声明 profile、不可观测的最终 LTO/codegen/dependency overrides/额外 flags 保留 null/unknown；不能从源码 HEAD、target 路径、文件名、identity 或 runner profile 补造。`release_certification` 明确为 `not-certified-by-self-report`，字段存在不证明 G2 全部验收通过。
@@ -213,11 +241,11 @@ nextest 日常使用原生最低版本要求 **0.9.148**，兼容新版不因自
 
 正式材料不受普通 release/GC 影响，继续遵守上文正式保留/交接规则。运行锁及状态目录只支持经实际 FD 检查的本地 APFS/ext/XFS/Btrfs/tmpfs；容器显式 bind-mount 支持的本地状态目录，overlay/网络/未知文件系统不降级。完整范围、嵌套示例、平台验证缺口和 macOS 按需排查入口见 [test-support README](../../../tests/test-support/README.md)。当前 Linux x86_64 仍缺本轮生命周期/FD及真实消费者证据，文档和 macOS 定向通过不能替代该平台验收。
 
-Hadoop local fencing 由父测试按准确名称进入同一个测试程序的子进程分支，子进程使用父测试提供的私有输入。默认 Rust 单测无需另行准备 Server、Docker 或外部服务。MinIO、MySQL 和 FoundationDB 依赖由各自的专项入口准备，Paimon 暂停边界保留。Loom/Miri 保留专用工具链与 Tree Borrows 等条件。nextest 全量不自动扩展这些矩阵，也不接管 Docker、外部实例或所有 raw spawn 的生命周期。
+Iceberg 单测用进程内 REST 服务建立目录与提交证据，SQL 和 System 测试用真实 REST 服务。默认 Rust 单测无需另行准备 Server、Docker 或外部服务。MinIO、MySQL 和 FoundationDB 依赖由各自的专项入口准备，Paimon 暂停边界保留。Loom/Miri 保留专用工具链与 Tree Borrows 等条件。nextest 全量不自动扩展这些矩阵，也不接管 Docker、外部实例或所有 raw spawn 的生命周期。
 
 ### 原生集群验证
 
-`local-full-ci.sh` 执行原生 `--list-default` 的功能集合。按声明的影响和输入执行具名显式场景，
+`local-full-ci.sh` 执行原生 `--list-default` 的功能集合。按功能声明或计划中的具名义务执行选中的显式场景，
 暂停项继续列出它们的原因。System 使用所绑定的一个 Server，所有角色和后继启动复用该程序。
 版本不符的诊断与放置隔离由成员 codec 和 FE 拓扑测试覆盖，同版排空与同址替换由原生
 [System 场景](../../../tests/system-test-runner/README.md#集群成员与就绪)覆盖。
@@ -269,9 +297,9 @@ G2 的范围限于既有测试入口。RWM-10c 的 owner 交接与最终候选�
 | 慢端、并发结果与原查询期限 | system 精确 selector；1FE+3BE、显式 | writer/buffer/ACK/取消/helper 改动必跑；领域维护者每周手工轮次 |
 | range/delete/planning/DOP | system 显式功能组；真实 fixture 和 1FE+3BE，成本较高 | provider/cache/delete/range/admission/fixture 改动必跑；每周相关领域轮次，缺输入如实记录 |
 | MV/OPTIMIZE | SQL correctness 的具体 case | publication/maintenance 改动必跑，沿既有 suite |
-| SSB/TPC-H/TPC-DS | 原生 SQL 三套 `explicit_only`；高成本 | runner/输入绑定改动必跑三套；领域 SQL 按相关性选择，每周手工完整数据集轮次 |
+| SSB/TPC-H/TPC-DS | 原生 SQL 三套 `explicit_only`，需独立供给 READY 输入 | 选择、分批和证据改动用 TPC-H `q2` 验证混合批次。READY 解析、publication/ETag、物理 warehouse/fixture 或原输入绑定作者改动须完整跑三套。维护者每周手工完整轮次 |
 
-这些周期是手工维护责任，G17 的正式全量调度尚未交付；没有真实运行就不记录周期通过。触发由原生 impact 声明维护，本表说明成本与责任，不是第二份选择清单。完整发现与默认执行分别由 `--list/--list-default`（system）和 `--list-suites`/suite manifest（SQL）定义；机器选择均消费 `--list-declarations`。`performance` launch profile 只选择干净的原生 harness 配置，支持 release binary 并拒绝 fault 注入，不是性能实验。相关指南见 [system](../../../tests/system-test-runner/README.md) 与 [SQL](../../../tests/sql/README.md)。
+这些周期是手工维护责任。G17 的正式全量调度尚未交付，周期通过须有该次运行材料。完整发现与默认执行分别由 `--list/--list-default`（System）和 `--list-suites`/suite manifest（SQL）定义。机器选择消费 `--list-declarations`。`performance` launch profile 选择 clean harness，用于数据正确性验证。
 
 SSB/TPC 输入 owner 显式供给 READY，消费者仅 check，不在失败后自动 ensure。SQL 正常成功、语句错误、结果 mismatch 和清理失败分别保留原生返回值、case/expected/actual/diff、FE/BE 日志和实际退出；耗时只作普通运行说明，不转成测量 CSV 或比较门。FE preparation 运行级路由和计时钩子退出，独立鉴权的 statement observation 保留功能消费者；这不表示 G2 发布能力门控完成。
 

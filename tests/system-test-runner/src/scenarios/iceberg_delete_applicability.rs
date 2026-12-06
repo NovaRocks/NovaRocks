@@ -31,6 +31,7 @@ use novarocks_cluster_harness::CrossProcessConfigOverlay;
 use novarocks_cluster_harness::delayed_s3::{DelayedS3Config, DelayedS3Proxy};
 use novarocks_cluster_harness::fixture_run::{RUN_CONTEXT_ENV, RUN_STORAGE_ENV, RunBudget};
 use novarocks_cluster_harness::isolated_iceberg_rest::IsolatedIcebergRestFixture;
+use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -41,8 +42,6 @@ use std::time::Duration;
 const ACCESS_ENV: &str = "NOVAROCKS_UEA4G_FIXTURE_ACCESS";
 const SECRET_ENV: &str = "NOVAROCKS_UEA4G_FIXTURE_SECRET";
 pub(super) const CATALOG: &str = "uea4g_native";
-const CACHE: &str =
-    "[runtime.cache]\npage_cache_enable = false\nparquet_page_cache_enable = false\n";
 
 pub(super) struct GeneratedDeleteReceipt {
     pub(super) path: PathBuf,
@@ -181,15 +180,19 @@ pub(super) fn table_name(raw: &str) -> Result<String> {
     Ok(format!("{CATALOG}.{}.{}", parts[1], parts[2]))
 }
 fn cache_overlay(enabled: bool) -> CrossProcessConfigOverlay {
-    let cache = if enabled {
-        "[runtime.cache]\npage_cache_enable = true\nparquet_page_cache_enable = true\n"
-    } else {
-        CACHE
-    };
-    CrossProcessConfigOverlay {
-        be: Some(cache.to_owned()),
-        ..Default::default()
+    let mut overlay = CrossProcessConfigOverlay::default();
+    for key in [
+        "novarocks.runtime.cache.page-cache-enable",
+        "novarocks.runtime.cache.parquet-page-cache-enable",
+    ] {
+        overlay.set(
+            RoleTarget::AllBe,
+            RoleFile::Sidecar,
+            key,
+            enabled.to_string(),
+        );
     }
+    overlay
 }
 type ExpectedRow = (Option<i64>, Option<i64>, Option<String>);
 
@@ -285,7 +288,7 @@ impl Scenario for IcebergDeleteApplicability {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_member(
             "iceberg_delete_applicability",
             self.name(),
             self.is_explicit_stage(),

@@ -295,7 +295,7 @@ fn map_footer_error(error: FileError) -> ConnectorError {
         FileErrorKind::NotFound | FileErrorKind::Corrupt => ConnectorErrorKind::CorruptData,
         FileErrorKind::Permission => ConnectorErrorKind::PermissionDenied,
         FileErrorKind::ResourceExhausted => ConnectorErrorKind::ResourceExhausted,
-        FileErrorKind::Transient => ConnectorErrorKind::Unavailable,
+        FileErrorKind::Transient | FileErrorKind::Conflict => ConnectorErrorKind::Unavailable,
         FileErrorKind::DeadlineExceeded => ConnectorErrorKind::DeadlineExceeded,
         FileErrorKind::Cancelled => ConnectorErrorKind::Cancelled,
         FileErrorKind::AlreadyExists | FileErrorKind::Internal => ConnectorErrorKind::Internal,

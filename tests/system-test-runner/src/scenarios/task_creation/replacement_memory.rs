@@ -4,11 +4,12 @@ use super::*;
 use crate::scenarios::execution_failure::{
     assert_node_query_memory_error, assert_node_query_memory_fact, terminal_json,
 };
-use crate::scenarios::static_catalog_placement::new_catalog;
+use crate::scenarios::static_catalog_placement::StaticRestCatalogs;
 use novarocks_cluster_harness::{
     QueryLifecycleFailureSite, QueryLifecycleStructuredSnapshot,
     preconfigured_catalog::PreparedRoleCatalogDirectory,
 };
+use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use novarocks_execution_contract::TaskFailurePhase;
 use novarocks_failpoint::{
     QueryLifecycleFaultKind,
@@ -26,6 +27,7 @@ const READ: &str = "WITH SESSION query_max_memory_per_node = '100MB' \
 const WORK_LOG: &str = "backing-owner-work.log";
 
 struct ReplacementMemory {
+    rest_catalogs: StaticRestCatalogs,
     retained: u64,
     requested: u64,
     release_first: bool,
@@ -39,6 +41,7 @@ pub(super) fn scenarios() -> impl Iterator<Item = Box<dyn Scenario>> {
             [false, true].map(move |release_first| {
                 Box::new(ReplacementMemory {
                     retained,
+                    rest_catalogs: StaticRestCatalogs::default(),
                     requested,
                     release_first,
                     intent: SqlIntentOwner::default(),
@@ -80,48 +83,52 @@ impl Scenario for ReplacementMemory {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        let mut declaration =
-            super::super::declarations::for_module("task_creation", self.name(), true);
-        declaration.impact.paths.extend([
-            "novarocks/resource/memory/src/node_query.rs".into(),
-            "novarocks/worker/src/control_runtime/participation_host/**".into(),
-            "tests/system-test-runner/src/scenarios/task_creation/replacement_memory.rs".into(),
-        ]);
-        declaration.basis = Some("Real backing and fixed-plan recovery in the original BE process");
-        declaration
+        super::super::declarations::for_container("task_creation", self.name(), true)
     }
 
-    fn launch_config(&self, root: &Path) -> Result<ScenarioLaunchConfig> {
-        let fixed = new_catalog(root, "memory_fixed", "memory-fixed")?;
-        let peer = new_catalog(root, "memory_peer", "memory-peer")?;
+    fn launch_config_with_fixture_run(
+        &self,
+        root: &Path,
+        budget: &novarocks_cluster_harness::fixture_run::RunBudget,
+    ) -> Result<ScenarioLaunchConfig> {
+        let fixed = self
+            .rest_catalogs
+            .catalog(root, budget, "memory_fixed", "memory-fixed")?;
+        let peer = self
+            .rest_catalogs
+            .catalog(root, budget, "memory_peer", "memory-peer")?;
         let fe = PreparedRoleCatalogDirectory::prepare(
             &root.join("catalogs-fe"),
             &[fixed.clone(), peer.clone()],
         )?;
         let mut config = ScenarioLaunchConfig::default();
-        config.config_overlay.fe = Some(fe.overlay()?);
-        config.config_overlay.fe_catalog_root = Some(fe.root().to_owned());
+        fe.apply_to_overlay(&mut config.config_overlay, RoleTarget::Fe);
         for (index, catalog) in [fixed, peer.clone(), peer].into_iter().enumerate() {
             let be = PreparedRoleCatalogDirectory::prepare(
                 &root.join(format!("catalogs-be-{index}")),
                 &[catalog],
             )?;
-            let mut overlay =
-                String::from("[runtime.memory]\ntrino_query_max_memory_per_node = '100MB'\n");
+            let target = RoleTarget::Be(index);
+            config.config_overlay.set(
+                target,
+                RoleFile::Config,
+                "query.max-memory-per-node",
+                "100MB",
+            );
             if index == 0 {
-                overlay = format!(
-                    "log_filter = \"info,novarocks::query_work=debug\"\n{overlay}[log]\npath = {:?}\n",
-                    root.canonicalize()?.join(WORK_LOG).to_string_lossy(),
+                let path = root.canonicalize()?.join(WORK_LOG);
+                config.config_overlay.set(
+                    target,
+                    RoleFile::Config,
+                    "log.path",
+                    path.to_string_lossy().into_owned(),
                 );
+                config.config_overlay.set(target, RoleFile::Log, "", "INFO");
+                config
+                    .config_overlay
+                    .set(target, RoleFile::Log, "novarocks::query_work", "DEBUG");
             }
-            config
-                .config_overlay
-                .be_by_index
-                .insert(index, be.apply_to_config(&overlay)?);
-            config
-                .config_overlay
-                .be_catalog_roots
-                .insert(index, be.root().to_owned());
+            be.apply_to_overlay(&mut config.config_overlay, RoleTarget::Be(index));
         }
         Ok(config)
     }
@@ -141,6 +148,10 @@ impl Scenario for ReplacementMemory {
             cluster_size,
             deadline,
         )?))
+    }
+
+    fn teardown(&self) -> Result<()> {
+        self.rest_catalogs.shutdown()
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {

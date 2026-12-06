@@ -25,6 +25,7 @@ use novarocks_cluster_harness::publication_catalog::{
 };
 use novarocks_cluster_harness::s3_write_fault::S3WriteFault;
 use novarocks_cluster_harness::test_sessions::{ClusterTestSessionPlan, RoleSlot};
+use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use novarocks_failpoint::observation_marker::{
     MV_ACTION_ACTUAL_EXIT, MV_SCAN_PRUNING_COVERAGE, ObservationAction,
     RF_SPLIT_INITIAL_WAIT_RESOLVED, WRITER_DIAGNOSTIC,
@@ -110,7 +111,7 @@ impl Scenario for MvExternallyTriggeredRefresh {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module("mv_recovery", self.name(), false)
+        crate::scenarios::declarations::for_container("mv_recovery", self.name(), false)
     }
 
     fn name(&self) -> &'static str {
@@ -548,12 +549,15 @@ impl Scenario for MvExternallyTriggeredRefresh {
 }
 
 fn disable_aggregate_observation_caches(launch: &mut ScenarioLaunchConfig) {
-    const CACHE: &str = "\n[runtime.cache]\npage_cache_enable = false\nparquet_meta_cache_enable = false\nparquet_page_cache_enable = false\n";
-    launch
-        .config_overlay
-        .be
-        .get_or_insert_with(String::new)
-        .push_str(CACHE);
+    for key in [
+        "novarocks.runtime.cache.page-cache-enable",
+        "novarocks.runtime.cache.parquet-meta-cache-enable",
+        "novarocks.runtime.cache.parquet-page-cache-enable",
+    ] {
+        launch
+            .config_overlay
+            .set(RoleTarget::AllBe, RoleFile::Sidecar, key, "false");
+    }
 }
 
 fn require_read_only_catalog_requests(proxy: &FixtureControl, offset: usize) -> Result<()> {
@@ -853,7 +857,7 @@ impl Scenario for MvConcurrentExternalRefresh {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module("mv_recovery", self.name(), false)
+        crate::scenarios::declarations::for_container("mv_recovery", self.name(), false)
     }
 
     fn name(&self) -> &'static str {
@@ -2505,7 +2509,7 @@ impl Scenario for MvNameGraceRestart {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "mv_recovery",
             self.name(),
             self.is_explicit_stage(),
@@ -2791,7 +2795,7 @@ impl Scenario for MvContentEffect {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "mv_recovery",
             self.name(),
             self.is_explicit_stage(),
@@ -3408,7 +3412,7 @@ impl Scenario for MvContentPendingRecovery {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "mv_recovery",
             self.name(),
             self.is_explicit_stage(),
@@ -3428,11 +3432,12 @@ impl Scenario for MvContentPendingRecovery {
         let proxy = PublicationCatalogFixture::start(fixture.rest_uri().to_owned())?;
         let mut launch = fixture.static_launch(scenario_root, Self::CATALOG, proxy.uri())?;
         if self.mode == ContentRecoveryMode::Budget {
-            launch
-                .config_overlay
-                .fe
-                .get_or_insert_with(String::new)
-                .push_str("\n[runtime]\noptimizer_query_mem_limit_bytes = 1\n");
+            launch.config_overlay.set(
+                RoleTarget::Fe,
+                RoleFile::Sidecar,
+                "novarocks.runtime.optimizer-query-mem-limit-bytes",
+                "1",
+            );
         }
         let mut slot = self
             .fixture
@@ -4383,7 +4388,7 @@ impl Scenario for MvStateStoreRestart {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "mv_recovery",
             self.name(),
             self.is_explicit_stage(),
@@ -4767,7 +4772,7 @@ impl Scenario for MvRewriteBindingBarrier {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "mv_recovery",
             self.name(),
             self.is_explicit_stage(),
@@ -5527,7 +5532,7 @@ impl Scenario for MvCurrentDependencyRecheck {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "mv_recovery",
             self.name(),
             self.is_explicit_stage(),
@@ -5717,7 +5722,7 @@ impl Scenario for MvStagedPublishedRecovery {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "mv_recovery",
             self.name(),
             self.is_explicit_stage(),
@@ -5927,7 +5932,7 @@ impl Scenario for MvFirstRefreshStaging {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "mv_recovery",
             self.name(),
             self.is_explicit_stage(),
@@ -6158,7 +6163,7 @@ impl Scenario for MvBaseIdentityReplacement {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "mv_recovery",
             self.name(),
             self.is_explicit_stage(),
@@ -6378,7 +6383,7 @@ impl Scenario for MvLakePublicationRestartRebuild {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "mv_recovery",
             self.name(),
             self.is_explicit_stage(),

@@ -22,10 +22,11 @@
 //! is gone. Raw origins are used under their actual one-publication/one-free
 //! unsafe contract. No copied origin is accessed after its final decrement.
 //!
-//! Search boundary: two or three spawned participants, one scope or lifecycle
-//! operation per participant, a one-member maintenance batch during races,
-//! and two preemptions. max_branches is an error limit, not truncation accepted
-//! as a pass; neither wall-clock nor permutation limits are set. The final
+//! Search boundary: one to three spawned participants, up to two serialized
+//! scope turns or one lifecycle operation per participant, a one-member
+//! maintenance batch during races, and two preemptions. max_branches is an
+//! error limit, not truncation accepted as a pass; neither wall-clock nor
+//! permutation limits are set. The final
 //! complete quiescent sweep is deterministic and verifies true convergence:
 //! first finish any race-time epoch, then cover one entire successor epoch.
 //! A late free after a cursor passed is not included in the old epoch's
@@ -91,6 +92,59 @@ fn complete_quiescent_successor(authority: &MemoryAuthority) {
     let successor = authority.maintain(8);
     assert!(successor.complete);
     assert!(successor.epoch > previous.epoch);
+}
+
+#[test]
+fn collector_cannot_leave_a_drain_after_a_serialized_writer_turn() {
+    model(|| {
+        let authority = Arc::new(authority(2));
+        let account = authority
+            .create_account(AccountKind::Work, ExternalRef::NONE)
+            .unwrap();
+        let baseline = authority.root().committed_bytes();
+        let domain = account.create_domain(1).unwrap();
+        let first = domain.activate(1, 0).unwrap();
+
+        let (collector_ready, wait_for_collector) = loom::sync::mpsc::channel();
+        let collector = authority.clone();
+        let maintenance = thread::spawn(move || {
+            collector_ready.send(()).unwrap();
+            collector.maintain(1);
+        });
+        wait_for_collector.recv().unwrap();
+
+        // Match the aggregate allocator's single writer: finish and trim are
+        // both complete before the next turn activates this same domain.
+        first.finish();
+        domain.trim_idle_to(0);
+        maintenance.join().unwrap();
+
+        let next = domain
+            .activate(0, 0)
+            .expect("collector must never defer a drain to an already detached writer");
+        next.finish();
+        domain.trim_idle_to(0);
+
+        // A later sweep would hide the lost handoff.
+        let (active, pending, authorized, committed) = {
+            let state = domain.0.state.lock().unwrap();
+            (
+                state.active,
+                state.drain_requested,
+                state.authorized,
+                state.committed,
+            )
+        };
+        assert_eq!(
+            (active, pending, authorized, committed),
+            (false, false, 0, 0)
+        );
+        assert_eq!(
+            authority.root().committed_bytes(),
+            baseline + OWNER_METADATA_BYTES
+        );
+        complete_quiescent_successor(&authority);
+    });
 }
 
 #[test]

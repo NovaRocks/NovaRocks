@@ -23,7 +23,7 @@ under the License.
 
 ## 原生运行与输入
 
-生产验收使用 cross-process 1FE+3BE。runner 通过唯一显式 `NOVAROCKS_BIN` 指定主 Server，原生 owner 为实际选中有限动作建立准确授权并拥有 spawn、READY、执行和实际 shutdown；`all-in-one` 只作 smoke。标准 dev 的能力由实际 cfg 编入，能力不授予控制权。
+生产验收使用 cross-process 1FE+3BE。runner 从仓库的 [FE 和 BE 角色模板](../../tools/ci/fixtures/system-scenarios-base/) 为本次运行生成角色目录，通过显式 `NOVAROCKS_BIN` 启动 Server。角色目录接收本次准入的 catalog 文件与各角色的运行参数。`--config` 指定 SQL runner 及其 fixture 输入。`all-in-one` 只作 smoke。原生 owner 为实际选中有限动作建立准确授权并拥有 spawn、READY、执行和实际 shutdown。标准 dev 的能力由实际 cfg 编入，能力不授予控制权。
 
 先用规范 [dev-test.sh](../../tools/ci/dev-test.sh) 同次准备 workspace tests/bins，真实 Cargo JSON 绑定路径、自报和 hash。CLI 保留原 `tests/sql/runner/Cargo.toml` 与包身份，库位于其子目录；裸 `cargo run --manifest-path tests/sql/runner/Cargo.toml -- ...` 仍明确运行 SQL CLI。日常/CI 使用已准备程序，退出次级构建。完整合同见 [构建选择](../../docs/guides/development/test-governance.md#构建选择与控制授权)。
 
@@ -40,16 +40,19 @@ export NOVAROCKS_BIN="$(ci_bound_binary novarocks)"
 sql_runner="$(ci_bound_binary novarocks-sql-test)"
 "$sql_runner" \
   --config "$NOVAROCKS_SQL_TEST_CONFIG" --suite filter --mode verify \
-  --cluster-mode cross-process --cluster-size 3 -j 1
+  --cluster-mode cross-process --cluster-size 3 -j 1 \
+  --results-file logs/sql-attempt/filter.results.jsonl
 ```
 
 共享 fixture 由机器 owner 显式启动或升级。普通 `up.sh` 附着同版本的 ready 机器。runner 在首次 scratch 或私有 fixture 写入前冻结选择并准入 `--fixture-budget-secs`（默认 3600）。一次调用继承原 run ID、suite/case ordinal 和完整期限，给实际清理留出原预算。角色重启、shell 和重试继承这份身份和期限。独立运行在角色及 producer 退出后按 catalog、IAM、文件的顺序清理，嵌套和外部启动由原 owner 给出实际清理结果。见 [ADR-0191](../../docs/adr/ADR-0191-machine-shared-fixture-and-bounded-scratch.md)。
 
-普通 suite 在 `suite.toml` 声明 `fixture_catalogs`，用 `fixture_case_catalogs` 声明某个 case 的附加来源。runner 按实际选集把 alias、物理 endpoint、warehouse 和角色凭据引用写入 FE 启动快照。每个 case 用原 run 和 ordinal 分配 schema，清理入口先检查 catalog 与 schema 再枚举对象。目录故障带独占物理发现域。FE 重启复用本批快照。READY suite 读取既有数据集及固定 schema。
+SQL 结果旁的 `*.effective-config.json` 记录角色模板目录摘要，以及 runner 配置与 SQL corpus 输入的摘要。
+
+普通 suite 在 `suite.toml` 声明 `fixture_catalogs`，用 `fixture_case_catalogs` 声明某个 case 的附加来源。runner 按实际选集把 alias、物理 endpoint、warehouse 和角色凭据引用写入 FE 启动快照。每个 case 用原 run 和 ordinal 分配 schema，清理入口先检查 catalog 与 schema 再枚举对象。目录故障带独占物理发现域。FE 重启复用本批快照。READY 基准套件在私有 REST 中登记既有数据集，沿用原 MinIO 和固定 schema。
 
 `fixture_case_local_views` 声明该 case 在内置 `default_catalog` 中实际需要的 schema、视图名与操作。runner 在绑定 case 变量后只允许对应视图操作。普通视图支持创建、替换和删除。明确声明的 `create-materialized-view` 让原负例到达 FE 做产品准入。这些声明只授予对象级操作，原 schema 清理仍受 catalog 和 schema 归属检查约束。
 
-依赖 HMS fixture 的功能测试只维护在 `iceberg-hms` suite，除非明确要求，否则不运行。列举准入资源上界由默认 connector 组件测试保护。
+依赖 HMS fixture 的功能测试只维护在 `iceberg-hms` suite，除非明确要求，否则不运行。runner 为该 suite 生成 `iceberg.catalog.type=hive_metastore` 和本次运行的 HMS warehouse 扩展。列举准入资源上界由默认 connector 组件测试保护。
 
 HMS 的 `iceberg-hms` suite 以封闭的 `hms-read-only-compatibility-v1` case 输入合同声明准备工作。runner 先做纯定义读取和 case 选择，由同一运行的 owner 在最终 SQL 绑定前准备真实表并冻结首个 append snapshot ID；只读发现入口不启动 producer，也不补造 snapshot ID。准备沿原 run 身份、namespace、storage 和截止时间执行，cloneable 的 SQL case 不携带清理权限。
 
@@ -57,9 +60,9 @@ HMS 的 `iceberg-hms` suite 以封闭的 `hms-read-only-compatibility-v1` case �
 
 该 owner 在公共收尾中保管失败、取消和未使用的准备结果；清理首次派发前持久登记，同一次失败或 Unknown 不自动重派。远端 Spark settlement、原 host 进程组及 Server 的真实退出分别取证，未知状态保留原 intent，截止时间不续期。具体 fixture 操作见 [HMS fixture](fixtures/iceberg-hms/README.md)。
 
-`--list-suites` 列出所有注册套件，包括 explicit-only；`--list-declarations` 输出 schema 1 的 suite impact、环境输入、reuse 初始状态/范围、重项依据与 case 清单，不启动集群。`--suite all` 按 suite manifest 排除 explicit-only 和 DISABLED，构成常规 SQL 集合的原生来源。`--list-extensions` 只列出 runner 指令，无需启动集群。SQL 文法扩展见 [ADR-0241](../../docs/adr/ADR-0241-sole-trino-sql-dialect-and-closed-syntax-extensions.md)。默认配置不提供完整 fixture 端点，不能用旧环境补造缺项。隔离 REST 套件由 runner 启停私有 fixture，准备和测试分离，见 [fixture 操作](../../docker/iceberg-rest/README.md)。
+`--list-suites` 列出注册套件，包括 explicit-only。`--list-declarations` 输出 schema 1，包含成员及其功能、自有输入、环境输入、重项依据和暂停原因。列举不启动集群。`--suite all` 按原生 manifest 排除 explicit-only 和 DISABLED，构成常规 SQL 集合。`--list-extensions` 列出 runner 指令。执行前提供选中套件所需配置与 fixture，隔离 REST 套件仍由 runner 启停私有 fixture。 [SQL 文法扩展](../../docs/adr/ADR-0241-sole-trino-sql-dialect-and-closed-syntax-extensions.md) · [fixture 操作](../../docker/iceberg-rest/README.md)
 
-`iceberg`、`iceberg-compatibility`、`iceberg-rest`、`lake-publication`、`lnp-3c-runtime-cut`、`optimizer` 和 `statistics` 的 REST 数据均由本次 SQL 或外部 writer 创建。本地 MinIO 模式下，这七套明确复用原隔离 fixture，由真实 handle 绑定存储权限，保留原预算、进程退出和 fixture 清理；node-local 对象存储继续原 publication 路径，不启动 MinIO，也不改变原成功/拒绝边界。原本强制隔离的 MV suite 继续拒绝 node-local。选择使用原对象存储类型解析结果，未知、空值或冲突 alias 均拒绝。`iceberg` 与 `optimizer` 保持 Hadoop 主 catalog 类型；隔离时 Hadoop 的 catalog/test warehouse 从同一 fixture 生成的 `sql-test.toml` 投影，不能保留旧对象存储的根或猜 URI。REST、对象存储凭据和原 env-file 同步传给 NovaRocks、Spark、Trino；`lake-publication` 仍沿原 publication proxy 与物理 downstream 执行。同一调用可以包含多个 suite。不同发现域由 runner 分批启动，确认上一批角色和代理退出后才启动后续批次。外部私有 publication 的端点不授予存储权限，也不会关闭 NamespaceGuard。
+MinIO 模式下，runner 按选中用例的 `fixture_catalogs` 和 `fixture_case_catalogs` 声明编排批次。使用 REST 的批次启动私有 REST fixture，普通写入批次同时使用该 fixture 的私有 MinIO。READY 基准批次在各自的私有 REST 服务中登记已检查的表元数据地址，继续从原共享 MinIO 读取数据。需要 MV 元数据的批次选择 `rest-mv`；`lake-publication` 通过原 publication proxy 请求物理 downstream。OSS 任务机的普通 REST 批次使用机器级 REST 服务，基准登记和要求私有 MV fixture 的套件在准备阶段拒绝。一次调用可以选择多个批次，runner 确认上一批角色、代理及 fixture 退出后启动下一批。角色配置、Spark、Trino 和 runner 分别使用本批实际 publication 的端点与凭据。
 
 能力需求来自 merge/过滤后真正选中的有限步骤、已有指令与原生 capability tag；普通 SQL 仍使用同一主产物，内部断言不能因缺测试产物而跳过。feature 编入、profile、suite 名或旧环境不授予控制，裸测试 CALL 也没有自动权限。`test-capability:mv-document-observation` 只声明非破坏观察，不授予 wipe；未知 `test-capability:` 值明确拒绝。`mv_storage_contract_shared_document_revisions.sql` query 5/6 已就近声明此 tag，并保留原六个普通标签；两步只请求非破坏观察，SQL/expected/oracle 不变。G2 的完整 storage-contract 十个 case 已通过，验证范围与未运行项见 [G2 验证记录](../../docs/guides/development/tst-g2-validation-status.md)。
 
@@ -202,13 +205,15 @@ U 只在迁移账中标 `NOT_EXECUTED`，保留 authoring 的完整实际结果�
 
 ## 开发选择与逐 case 证据
 
-开发阶段用 `tools/ci/dev-verify.sh plan|run|resume|compose` 消费原生声明和已准备产物，见 [层规则与入口](../../docs/guides/development/test-governance.md#三层验证与证据组合)。本地完整入口的 SQL 集合来自原生默认发现，已知失败和不稳定在 [dispositions.json](../../tools/ci/baselines/dispositions.json) 中显式处置。`explicit_only` 表示重项；它与暂停、不稳定及已知失败是不同状态。相关重项仍是作者义务。正式准入与合入后全量由 G17 运行，本地结果不能自行成为正式来源。
+开发入口按功能与自有输入选择。多个 `--feature <id>` 与 `--member sql-case:<suite>/<stem>` 可取并集，列举和执行使用同一选择。源文件与规范 golden 是成员输入，suite 配置和钩子是容器输入。删除仍由存活成员使用的 golden 会留下验证义务。显式重项、暂停、不稳定和已知失败各有独立语义。 [开发声明格式与入口](../../docs/guides/development/test-governance.md#功能声明发现与开发入口) · [处置登记](../../tools/ci/baselines/dispositions.json)
 
-加 `--results-file /absolute/local/new-attempt/sql.results.jsonl` 写出独占 schema 1 JSONL。先写 run。每批在启动角色前写 selection，包含加载失败项及本批配置。逐个 case 完成后追加 case。suite 保留 init、cleanup 和输入确认。一次调用的 end 汇总各批 Server 和 fixture 收束结果。原 SQL golden、断言、原始日志和退出码保持权威；case 记录包含声明与实际执行的 oracle、断言策略、有效 verify 开关、输入摘要、失败特征与快照引用。缺 end、坏记录、缺 case 终态和未验证不能补成通过。
+`--check-run-inputs` 使用执行选择和配置，只读校验可在启动前确认的 profile、拓扑、fixture、数据集和参考输入。实际运行只有一次原生调用，按所选成员的 profile 和 fixture 条件分批，整侧共享 `--fixture-budget-secs`。旧的 `--suite/--only` 仍用于具名执行或直接诊断。
+
+加 `--results-file /absolute/local/new-attempt/sql.results.jsonl` 写出独占 schema 2 JSONL。run 先记录调用和选择，各批在启动角色前记录本批成员和配置，逐个追加 case。suite 保留 init、cleanup 和输入确认，一次调用的 end 汇总各批的收束结果。原 SQL golden、断言、日志和退出码保持权威。case 记录声明与实际执行的 oracle、有效 verify 开关、输入摘要、失败特征和快照引用。
 
 case的`diagnostics`独立保存publication故障中原查询的错误、部分执行和保留状态，不进入`oracle.required/executed`。保留诊断不授予正确性断言或完整`R_old`输入资格；真实保留失败仍使原case失败，不能靠诊断字段伪造PASS。
 
-共享生命周期默认以整个 suite 为复用范围，只有原生 owner 声明 case 范围及 `isolated/reset/immutable` 初始状态后开发工具才可拆 case；当前 corpus 仍以 suite 为范围。直接 `--only` 可用于定位，它不能自动得到可复用的独立范围。`--no-verify`、record/update、自定义 epsilon、关闭 oracle 或改变断言策略的结果保留为诊断，不满足默认验证义务。结束确认输入改变、旧失败、新失败、取消和清理违约分别保留；一次定向通过不能覆盖旧反例。
+开发结论要求固定选择中的全部活动成员在同一次完整侧调用中通过 verify 并实际收束。正式准入与全量按 suite 归组。`--no-verify`、record/update、自定义 epsilon、关闭 oracle 或改变断言策略的结果保留为诊断。结束确认输入改变、失败、取消和清理违约分别保留。
 
 ## 受管进程与原始双流
 
@@ -254,7 +259,7 @@ tests/sql/fixtures/benchmarks/bootstrap_benchmark_data.sh \
   --cluster-mode cross-process --cluster-size 3 -j 1 --cluster-launch-profile performance
 ```
 
-`performance` 是 clean harness 启动配置，支持 release binary、拒绝 fault 注入；本命令不测吞吐或延迟分位数。三套高成本 suite 是 explicit-only，不扩默认 CI。runner/输入绑定变更必跑三套；领域 SQL 变更按相关性选择；维护者每周手工完整轮次，自动调度尚未交付。邻近说明见 [SSB](correctness/ssb/README.md)、[TPC-H](correctness/tpc-h/README.md)、[TPC-DS](correctness/tpc-ds/README.md)。
+`performance` 是 clean harness 启动配置，支持 release binary、拒绝 fault 注入。三套数据正确性 suite 是 explicit-only，维护者每周执行完整轮次。只改选择、相容批次或证据时，用 TPC-H `q2` 验证混合批次。改动触及 READY 解析、publication/ETag、物理 warehouse/fixture 或原输入绑定作者时，使用对应 READY 配置完整执行三套，保存各套的原生结果和清理。 [SSB](correctness/ssb/README.md) · [TPC-H](correctness/tpc-h/README.md) · [TPC-DS](correctness/tpc-ds/README.md)
 
 ## 失败、材料与退出
 

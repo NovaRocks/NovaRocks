@@ -42,7 +42,7 @@ ALL_DISCOVERED_REQUESTED="false"
 KEEP_RUNTIME="false"
 SKIP_CARGO_TEST="false"
 SKIP_SYSTEM_SCENARIOS="false"
-SYSTEM_SCENARIO_BASE_CONFIG="$SCRIPT_DIR/fixtures/system-scenarios-base.toml"
+SYSTEM_SCENARIO_ROLE_TEMPLATE_DIR="$SCRIPT_DIR/fixtures/system-scenarios-base"
 SYSTEM_SCENARIO_CLUSTER_SIZE="${NOVA_CI_SYSTEM_CLUSTER_SIZE:-3}"
 SYSTEM_SCENARIO_TIMEOUT_SECS="${NOVA_CI_SYSTEM_TIMEOUT_SECS:-900}"
 REQUESTED_SUITES=()
@@ -773,7 +773,7 @@ run_system_scenarios_stage() {
   ci_run_system_scenarios \
     "$runner" \
     "$binary" \
-    "$SYSTEM_SCENARIO_BASE_CONFIG" \
+    "$SYSTEM_SCENARIO_ROLE_TEMPLATE_DIR" \
     "$CI_RUN_DIR/system/artifacts" \
     "$SYSTEM_SCENARIO_CLUSTER_SIZE" \
     "$SYSTEM_SCENARIO_TIMEOUT_SECS" \

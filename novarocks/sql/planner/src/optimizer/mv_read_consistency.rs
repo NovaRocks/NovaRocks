@@ -16,7 +16,7 @@
 // under the License.
 
 //! Select a physical plan whose uses of each original read agree on content.
-// Design: ADR-0301 (docs/adr/ADR-0301-iceberg-mv-publication-and-query-freshness.md)
+// Design: ADR-0305 (docs/adr/ADR-0305-iceberg-mv-publication-and-query-freshness.md)
 
 use std::collections::{BTreeMap, BTreeSet};
 

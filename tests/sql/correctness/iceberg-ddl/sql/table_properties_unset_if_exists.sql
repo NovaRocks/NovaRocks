@@ -19,8 +19,8 @@
 -- UNSET TBLPROPERTIES strict vs IF EXISTS.
 
 -- query 1
-CREATE SCHEMA ice_hadoop.tblprops_ifexists_${uuid0};
-USE ice_hadoop.tblprops_ifexists_${uuid0};
+CREATE SCHEMA ice_rest.tblprops_ifexists_${uuid0};
+USE ice_rest.tblprops_ifexists_${uuid0};
 DROP TABLE IF EXISTS p;
 CREATE TABLE p (id INT) WITH (format_version = 2);
 ALTER TABLE p SET PROPERTIES extra_properties = MAP(ARRAY['a', 'b'], ARRAY['1', '2']);
@@ -46,4 +46,4 @@ SELECT count() FROM p;
 
 -- query 7
 DROP TABLE p;
-DROP SCHEMA ice_hadoop.tblprops_ifexists_${uuid0};
+DROP SCHEMA ice_rest.tblprops_ifexists_${uuid0};

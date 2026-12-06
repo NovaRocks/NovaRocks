@@ -19,7 +19,7 @@ under the License.
 
 # Catalog 接入
 
-Catalog 决定 Iceberg 元数据如何发现和提交。当前 provider 的 `NovaRocksCatalogFactory::adopt` 按已经验证的配置选择 Hadoop、REST 或 Hive 实现，并保留当前 generation 已构造的唯一客户端。代码入口是 `novarocks/connector/iceberg/src/catalog/{factory,rest,hive}.rs` 与 `catalog_runtime.rs`；这份操作指南不再使用早期 PR 的完成度作为当前能力判断。
+Catalog 决定 Iceberg 元数据如何发现和提交。当前 provider 的 `NovaRocksCatalogFactory::adopt` 按已经验证的配置选择 REST 或 Hive Metastore 实现，并保留当前 generation 已构造的唯一客户端。代码入口是 `novarocks/connector/iceberg/src/catalog/{factory,rest,hive}.rs` 与 `catalog_runtime.rs`；这份操作指南不再使用早期 PR 的完成度作为当前能力判断。
 
 ## REST 本地测试
 
@@ -49,7 +49,7 @@ cargo run --manifest-path tests/sql/runner/Cargo.toml -- \
 
 ## ADD FILES 准入
 
-`iceberg.add-files-procedure.enabled` 是 Iceberg catalog 的字符串布尔属性，默认 `false`。在支持登记的 catalog 中可以显式设置为 `"true"`。标准 REST 仅登记带嵌入式 field ID 的文件。无 ID 文件依赖支持整版 metadata 条件安装的 Hadoop catalog。用法与清理边界见 [ADD FILES](dml.md#登记已有-parquet-文件)。
+`iceberg.add-files-procedure.enabled` 是 Iceberg catalog 的字符串布尔属性，默认 `false`。在支持登记的 catalog 中可以显式设置为 `"true"`。登记要求 Parquet 带嵌入式 field ID。文件缺少 ID 时在准备阶段返回 `NOT_SUPPORTED`。用法与清理边界见 [ADD FILES](dml.md#登记已有-parquet-文件)。
 
 ## REST 认证
 
@@ -76,15 +76,13 @@ FE 的认证 owner 处理 `/v1/config`、目录读取与变更请求，以及本
 
 认证、路由与变更的长期契约见 [ADR-0292](../../adr/ADR-0292-install-catalogs-and-credentials-per-native-role.md) 与 [ADR-0175](../../adr/ADR-0175-iceberg-rest-session-authority-and-mutation-evidence.md)。
 
-## Hadoop 与 Hive
-
-Hadoop 仅用于单写者测试，入口为 `novarocks/connector/iceberg/src/hadoop_catalog.rs`；在每个角色的 `novarocks/catalog/<name>.properties` 使用 `connector.name=iceberg`、`iceberg.catalog.type=hadoop` 和 `iceberg.catalog.warehouse`。CREATE/UPDATE 安装完整且不替换的版本文件，hint 仅作收尾；读路径按 hint 前探，缺失/非法时完整列举，损坏内容可显式 DROP。metadata 根固定，不支持其他 CREATE location、SetLocation、write.metadata.path 或 HDFS。它不提供生产并发、跨引擎 CAS、断电恢复或 Unknown 后安全继续；生产写入使用 REST catalog。详见 [ADR-0196](../../adr/ADR-0196-hadoop-test-catalog-complete-version-installation.md)。
+## Hive Metastore
 
 **Hive Metastore（HMS）是永久只读兼容入口。** NovaRocks 可以读取由 Spark 等外部引擎写入的表，查询元数据表并进行 branch 或 snapshot ID 时间旅行。HMS 上的建库、建表、ALTER、ref/view 变更、CTAS、DML、TRUNCATE、ADD FILES、维护、ANALYZE、OPTIMIZE 与 MV 管理均在第一次外部副作用之前拒绝；不会因为这些请求写出数据或规划文件，也不会建立统计或 OPTIMIZE 作业。HMS 定义由各角色的部署文件管理。
 
-被拒绝时，错误会说明 `Hive Metastore catalog is a read-only compatibility entry`，列出操作并提示使用 Iceberg REST 或 Hadoop catalog 写入。需要写入时请选择这两类 catalog；HMS 不提供恢复写入的开关。长期边界见 [ADR-0169](../../adr/ADR-0169-read-only-hms-and-single-writer-admission.md)。
+被拒绝时，错误会说明 `Hive Metastore catalog is a read-only compatibility entry`，列出操作并提示使用 Iceberg REST catalog 写入。长期边界见 [ADR-0169](../../adr/ADR-0169-read-only-hms-and-single-writer-admission.md)。
 
-**HMS 读取的三项回退。** HMS 直接使用上游 `iceberg-catalog-hms`，不维护补丁。上游做不到的三处，读取行为与 REST、Hadoop 不同：
+**HMS 读取的三项回退。** HMS 直接使用上游 `iceberg-catalog-hms`，不维护补丁。上游做不到的三处，读取行为与 REST 不同：
 
 - **列表返回库中的全部名称。** `SHOW TABLES` 与 `information_schema.tables` 列出 Metastore 库中的全部条目，包括 Hive 表、Hive 视图与 Iceberg 视图。名称与 Trino 一致，类型不区分：`information_schema.tables` 把每个条目都标为 `BASE TABLE`，视图不会以 `VIEW` 出现。读取非 Iceberg 条目报 `No 'metadata_location' set on table`，并归为数据损坏；它表示该条目不是 Iceberg 表，不是 Iceberg 元数据损坏。列举不再按固定条目数或名字字节总量拒绝；完整枚举仍受原请求期限、取消与实际 I/O 资源约束。HMS 不支持视图列举，因此按 `table_type = 'VIEW'` 过滤时没有 VIEW 行，不因缺少这项能力报错。
 - **缺表报为服务不可用。** 读取不存在的表时，错误不是 `unknown table`，而是 `Unavailable` 类的 provider 错误：正文为 `Operation failed for hitting thrift error`，其后的错误来源中含 `NoSuchObjectException` 与表名。看到这一组合时先核对库名与表名；它表示缺表，不是 Metastore 故障。按错误类别自动重试的调用方可能会重试它。

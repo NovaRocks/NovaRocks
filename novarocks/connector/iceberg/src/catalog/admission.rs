@@ -21,22 +21,7 @@
 
 use super::error::CatalogUnsupported;
 use super::{CatalogCreateIntent, CatalogNamespaceName, CatalogTableName};
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind, ConnectorRequestInitiation};
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum CatalogInitiation {
-    Statement,
-    Background,
-}
-
-impl From<ConnectorRequestInitiation> for CatalogInitiation {
-    fn from(value: ConnectorRequestInitiation) -> Self {
-        match value {
-            ConnectorRequestInitiation::Statement => Self::Statement,
-            ConnectorRequestInitiation::Background => Self::Background,
-        }
-    }
-}
+use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CatalogOperation {
@@ -147,22 +132,19 @@ impl From<CatalogNamespaceName> for CatalogAdmissionTarget {
 pub(crate) struct CatalogAdmissionRequest {
     pub(crate) operation: CatalogOperation,
     pub(crate) target: CatalogAdmissionTarget,
-    pub(crate) initiation: CatalogInitiation,
 }
 impl CatalogAdmissionRequest {
     pub(crate) fn new(
         operation: CatalogOperation,
         target: impl Into<CatalogAdmissionTarget>,
-        initiation: impl Into<CatalogInitiation>,
     ) -> Self {
         Self {
             operation,
             target: target.into(),
-            initiation: initiation.into(),
         }
     }
     pub(crate) fn statement(operation: CatalogOperation, table: CatalogTableName) -> Self {
-        Self::new(operation, table, CatalogInitiation::Statement)
+        Self::new(operation, table)
     }
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

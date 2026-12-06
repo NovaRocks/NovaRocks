@@ -310,7 +310,7 @@ impl Scenario for RootReplyRefusal {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "result_delivery_root_reply",
             self.name(),
             self.is_explicit_stage(),
@@ -328,6 +328,10 @@ impl Scenario for RootReplyRefusal {
     fn is_explicit_stage(&self) -> bool {
         true
     }
+    fn required_launch_profile(&self) -> Option<LaunchProfile> {
+        Some(LaunchProfile::FaultScenario)
+    }
+
     fn validate_runner_inputs(&self, profile: LaunchProfile) -> Result<()> {
         ensure!(
             profile == LaunchProfile::FaultScenario,
@@ -1146,38 +1150,22 @@ fn check_effective(context: &ScenarioContext, evidence: &mut Value) -> Result<()
         .context("missing effective role configs")?;
     let fe: Vec<_> = roles.iter().filter(|r| r["role"] == "fe").collect();
     ensure!(fe.len() == 1, "effective FE role config is not unique");
-    let config = &fe[0]["effective_config"];
-    ensure!(
-        config["type"] == "table",
-        "effective FE config is not canonical table"
-    );
-    let runtime = &config["value"]["runtime"];
-    ensure!(
-        runtime.is_null() || runtime["type"] == "table",
-        "effective FE runtime is not canonical table"
-    );
-    let queue = &runtime["value"]["task_operation_queue_residence_ms"];
-    let (millis, source) = if queue.is_null() {
-        // Server serde default is derived from this public budget constant.
-        (
-            u64::try_from(
-                TransportBudget::DEFAULT
-                    .frontend_queue_residence()
-                    .as_millis(),
-            )?,
-            "server-serde-default",
-        )
-    } else {
-        ensure!(
-            queue["type"] == "integer",
-            "effective queue residence has wrong type"
-        );
-        (
-            queue["value"]
-                .as_u64()
-                .context("effective queue residence is not positive millis")?,
-            "effective-explicit-config",
-        )
+    let key = "novarocks.runtime.task-operation-queue-residence-ms";
+    let row = crate::scenario::effective_property(fe[0], key)?;
+    let millis = crate::scenario::effective_unsigned(fe[0], key)?;
+    let source = match row["origin"].as_str() {
+        Some("default") => {
+            ensure!(
+                u128::from(millis)
+                    == TransportBudget::DEFAULT
+                        .frontend_queue_residence()
+                        .as_millis(),
+                "effective FE RPC queue grace differs from the Transport budget default"
+            );
+            "server-serde-default"
+        }
+        Some("explicit") => "effective-explicit-config",
+        _ => anyhow::bail!("invalid effective FE RPC queue grace origin"),
     };
     ensure!(
         millis >= 5000,

@@ -35,6 +35,7 @@ use novarocks_cluster_harness::{
     TestClusterOwner,
     rpc_fault_proxy::{ProxyDirection, ProxyMode, RpcFaultProxyControl},
 };
+use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -99,7 +100,7 @@ impl Scenario for WarehouseAdmission {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "query_concurrency",
             self.name(),
             self.is_explicit_stage(),
@@ -145,7 +146,7 @@ impl Scenario for TerminalReleasesSlot {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "query_concurrency",
             self.name(),
             self.is_explicit_stage(),
@@ -264,7 +265,7 @@ impl Scenario for RemoteCleanupRetires {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "query_concurrency",
             self.name(),
             self.is_explicit_stage(),
@@ -378,7 +379,7 @@ impl Scenario for LateParticipationLeaseExpiry {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "query_concurrency",
             self.name(),
             self.is_explicit_stage(),
@@ -484,7 +485,7 @@ impl Scenario for QueryConcurrency {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "query_concurrency",
             self.name(),
             self.is_explicit_stage(),
@@ -497,26 +498,7 @@ impl Scenario for QueryConcurrency {
 
     fn launch_config(&self, _scenario_root: &std::path::Path) -> Result<ScenarioLaunchConfig> {
         Ok(ScenarioLaunchConfig {
-            config_overlay: CrossProcessConfigOverlay {
-                fe: Some(format!(
-                    "[runtime.frontend_workload]\n\
-                     concurrency_limit = {CONCURRENCY_LIMIT}\n\
-                     waiting_limit = {WAITING_LIMIT}\n\
-                     control_inflight_limit = {CONCURRENCY_LIMIT}\n\
-                     control_ready_limit = {CONTROL_READY_LIMIT}\n\
-                     logical_participation_admission_issue_capacity = {CONCURRENCY_LIMIT}\n\
-                     logical_participation_establish_capacity = {CONCURRENCY_LIMIT}\n"
-                )),
-                // One cooperative driver per BE keeps the production 1FE+3BE
-                // boundary while ensuring this is a queue/credit test, not a
-                // host CPU saturation benchmark.
-                be: Some(
-                    "[runtime]\n\
-                     pipeline_exec_thread_pool_thread_num = 1\n"
-                        .to_string(),
-                ),
-                ..CrossProcessConfigOverlay::default()
-            },
+            config_overlay: workload_overlay(CONCURRENCY_LIMIT),
             ..ScenarioLaunchConfig::default()
         })
     }
@@ -992,26 +974,57 @@ fn bounded_io_timeout(context: &ScenarioContext, operation: &str) -> Result<Dura
     Ok(context.remaining(operation)?.min(IO_TIMEOUT_CAP))
 }
 
+fn workload_overlay(concurrency_limit: usize) -> CrossProcessConfigOverlay {
+    let mut overlay = CrossProcessConfigOverlay::default();
+    for (key, value) in [
+        (
+            "novarocks.runtime.frontend-workload.concurrency-limit",
+            concurrency_limit,
+        ),
+        (
+            "novarocks.runtime.frontend-workload.waiting-limit",
+            WAITING_LIMIT,
+        ),
+        (
+            "novarocks.runtime.frontend-workload.control-inflight-limit",
+            concurrency_limit,
+        ),
+        (
+            "novarocks.runtime.frontend-workload.control-ready-limit",
+            CONTROL_READY_LIMIT,
+        ),
+        (
+            "novarocks.runtime.frontend-workload.logical-participation-admission-issue-capacity",
+            concurrency_limit,
+        ),
+        (
+            "novarocks.runtime.frontend-workload.logical-participation-establish-capacity",
+            concurrency_limit,
+        ),
+    ] {
+        overlay.set(RoleTarget::Fe, RoleFile::Sidecar, key, value.to_string());
+    }
+    // One cooperative driver per BE keeps the production 1FE+3BE boundary
+    // while isolating queue and credit behavior from host CPU saturation.
+    overlay.set(
+        RoleTarget::AllBe,
+        RoleFile::Sidecar,
+        "novarocks.runtime.pipeline-exec-thread-pool-thread-num",
+        "1",
+    );
+    overlay
+}
+
 fn fault_launch_config(concurrency_limit: usize, cleanup_timeout_ms: u64) -> ScenarioLaunchConfig {
+    let mut overlay = workload_overlay(concurrency_limit);
+    overlay.set(
+        RoleTarget::Fe,
+        RoleFile::Sidecar,
+        "novarocks.runtime.frontend-workload.logical-remote-cleanup-timeout-ms",
+        cleanup_timeout_ms.to_string(),
+    );
     ScenarioLaunchConfig {
-        config_overlay: CrossProcessConfigOverlay {
-            fe: Some(format!(
-                "[runtime.frontend_workload]\n\
-                 concurrency_limit = {concurrency_limit}\n\
-                 waiting_limit = {WAITING_LIMIT}\n\
-                 control_inflight_limit = {concurrency_limit}\n\
-                 control_ready_limit = {CONTROL_READY_LIMIT}\n\
-                 logical_participation_admission_issue_capacity = {concurrency_limit}\n\
-                 logical_participation_establish_capacity = {concurrency_limit}\n\
-                 logical_remote_cleanup_timeout_ms = {cleanup_timeout_ms}\n"
-            )),
-            be: Some(
-                "[runtime]\n\
-                 pipeline_exec_thread_pool_thread_num = 1\n"
-                    .to_string(),
-            ),
-            ..CrossProcessConfigOverlay::default()
-        },
+        config_overlay: overlay,
         fault_proxies: CrossProcessRpcFaultProxyConfig {
             backend_retained_byte_limits: BTreeMap::from([
                 (0, 64 * 1024),

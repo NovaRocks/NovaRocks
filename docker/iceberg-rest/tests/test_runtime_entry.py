@@ -89,7 +89,16 @@ class RendererTests(RendererCase):
         self.assertTrue(result["ready"])
         self.assertEqual(config["benchmark"]["shared_root"].rstrip('/'), snapshot["config"]["benchmark_root"])
         self.assertEqual(fixture.backend.events, ["ensure"])
-        self.assertNotIn("minio", json.loads((Path(result["published_dir"]) / "manifest.json").read_text()))
+        publication_dir = Path(result["published_dir"])
+        manifest = json.loads((publication_dir / "manifest.json").read_text())
+        self.assertNotIn("minio", manifest)
+        self.assertEqual(manifest["object_store"]["config"], CLOUD)
+        self.assertNotIn("bucket_preflight", result)
+        for role in publication.ROLE_INSTANCES:
+            role_root = publication_dir / publication.role_etc_path(role)
+            props = role_properties(role_root / "novarocks/catalog-extensions/ice_rest.properties")
+            self.assertEqual(props["s3.storage-protocol"], "oss")
+            self.assertFalse((role_root / "novarocks/catalog/ice_hadoop.properties").exists())
 
     def test_cloud_render_has_independent_role_sources_and_no_static_material(self):
         cloud = {"kind": "aliyun-oss", "region": "cn-beijing", "bucket": "test-bucket",
@@ -123,12 +132,19 @@ class RendererTests(RendererCase):
         for name in ("AWS_S3_ACCESS_KEY_ID", "AWS_S3_SECRET_ACCESS_KEY", "MINIO_ROOT_USER", "NOVA_ENV_MINIO_PORT"):
             self.assertNotIn(name, environment)
         self.assertEqual(environment["NOVA_ENV_OBJECT_STORE_CONFIG"], snapshot["object_store_config_file"])
+        self.assertEqual(environment["AWS_S3_ENDPOINT"], "https://s3.oss-cn-beijing-internal.aliyuncs.com")
+        self.assertEqual(environment["NOVAROCKS_SPARK_S3_ENDPOINT"], environment["AWS_S3_ENDPOINT"])
         for name in ("AWS_REQUEST_CHECKSUM_CALCULATION", "AWS_RESPONSE_CHECKSUM_VALIDATION"):
             self.assertEqual("WHEN_REQUIRED", environment[name])
             self.assertIn(name, entry.MANAGED)
         manifest = json.loads((output / "manifest.json").read_text())
         self.assertNotIn("minio", manifest)
         self.assertEqual(manifest["storage_owner"], snapshot["storage_owner"])
+        self.assertEqual(manifest["object_store"]["endpoint"], environment["AWS_S3_ENDPOINT"])
+        self.assertEqual(manifest["spark"]["object_store_endpoint"], environment["AWS_S3_ENDPOINT"])
+        self.assertNotIn("bucket_preflight", manifest["object_store"])
+        native = "https://oss-cn-beijing-internal.aliyuncs.com"
+        self.assertEqual(manifest["object_store"]["native_endpoint"], native)
         for role in publication.ROLE_INSTANCES:
             role_root = output / publication.role_etc_path(role)
             config = role_properties(role_root / "config.properties")
@@ -140,12 +156,24 @@ class RendererTests(RendererCase):
             self.assertIn("s3.role-name=test-role\n", facts)
             self.assertIn("s3.metadata.scope-prefixes-file=storage-scope.json\n", facts)
             self.assertIn("s3.data.scope-prefixes-file=storage-scope.json\n", facts)
+            self.assertFalse((role_root / "novarocks/catalog/ice_hadoop.properties").exists())
+            for catalog in ("ice_rest", "ice_rest_mv"):
+                self.assertEqual(role_properties(extensions / f"{catalog}.properties")["s3.storage-protocol"], "oss")
+                self.assertNotIn("s3.oss.conditional-create.enabled", role_properties(extensions / f"{catalog}.properties"))
+                props = role_properties(role_root / f"catalog/{catalog}.properties")
+                self.assertEqual(props["s3.endpoint"], native)
+                self.assertEqual(props["s3.region"], "cn-beijing")
+                self.assertEqual(props["s3.path-style-access"], "false")
             self.assertEqual(json.loads((extensions / "storage-scope.json").read_text()),
                              ["s3://test-bucket/fixture/"])
             self.assertNotIn("s3.aws-access-key", (role_root / "catalog/ice_rest.properties").read_text())
         values = tomllib.loads((output / "sql-test.toml").read_text())["env"]
         self.assertNotIn("oss_ak", values)
         self.assertEqual(values["oss_path_style"], "false")
+        self.assertEqual(values["oss_endpoint"], environment["AWS_S3_ENDPOINT"])
+        self.assertEqual(values["oss_native_endpoint"], native)
+        for retired in ("oss_conditional_create", "iceberg_catalog_type", "iceberg_catalog_warehouse"):
+            self.assertNotIn(retired, values)
         spark = (output / "spark-defaults.conf").read_text()
         self.assertIn("AliyunEcsCredentialsProvider", spark)
         self.assertIn("AliyunEcsV1CredentialsProvider", spark)
@@ -164,6 +192,14 @@ class RendererTests(RendererCase):
         self.assertEqual(manifest['runtime']['machine']['generation'], self.snapshot['generation'])
         self.assertNotIn('catalog', manifest['runtime'])
         self.assertNotIn('object_store', manifest['runtime'])
+        for role in publication.ROLE_INSTANCES:
+            role_root = directory / publication.role_etc_path(role)
+            self.assertFalse((role_root / "novarocks/catalog/ice_hadoop.properties").exists())
+            props = role_properties(role_root / "catalog/ice_rest.properties")
+            self.assertEqual(props["s3.endpoint"], "${ENV:AWS_S3_ENDPOINT}")
+            self.assertEqual(props["s3.path-style-access"], "true")
+            extension = role_properties(role_root / "novarocks/catalog-extensions/ice_rest.properties")
+            self.assertNotIn("s3.storage-protocol", extension)
         self.assertEqual(manifest['runtime']['producer_receipt'], self.snapshot['producer_receipt'])
         env = self.environment(directory / 'env.sh', REST_IMAGE='foreign',
             AWS_REQUEST_CHECKSUM_CALCULATION='WHEN_REQUIRED', AWS_RESPONSE_CHECKSUM_VALIDATION='WHEN_REQUIRED')
@@ -190,7 +226,7 @@ class RendererTests(RendererCase):
                 bind_ports.add(int(sidecar["novarocks.local-client.port"]))
             else:
                 self.assertNotIn("node-scheduler.include-coordinator", settings)
-                bind_ports.add(int(sidecar["novarocks.native.control-port"]))
+                bind_ports.add(int(sidecar["novarocks.internal-communication.control-port"]))
             self.assertEqual(node["node.environment"], manifest["novarocks"]["node_environment"])
             self.assertEqual(node["node.id"], manifest["novarocks"]["role_endpoints"][instance]["installation_id"])
             self.assertEqual(node["node.data-dir"], manifest["novarocks"]["role_data_dirs"][instance])
@@ -198,7 +234,7 @@ class RendererTests(RendererCase):
             ids.add(node["node.id"])
             data_roots.add(node["node.data-dir"])
             bind_ports.add(int(settings["http-server.http.port"]))
-            bind_ports.add(int(sidecar["novarocks.native.port"]))
+            bind_ports.add(int(sidecar["novarocks.internal-communication.port"]))
             properties = (role_root / "catalog/ice_rest.properties").read_text()
             self.assertIn("iceberg.rest-catalog.uri=${ENV:NOVAROCKS_ICEBERG_REST_URI}", properties)
             self.assertIn("s3.endpoint=${ENV:AWS_S3_ENDPOINT}", properties)
@@ -301,8 +337,9 @@ class RendererTests(RendererCase):
 
     def test_attach_operation_can_exceed_lock_wait_without_shortening_outer_budget(self):
         now = [100.0]
-        def pending(base):
-            self.assertEqual(self.backend.operation_deadline, 190.0)
+        def pending(base, *, deadline):
+            self.assertEqual(deadline, 190.0)
+            self.assertEqual(self.backend.operation_deadline, deadline)
             now[0] += 3.0
             return []
         with mock.patch.object(entry.time, 'monotonic', side_effect=lambda: now[0]), \
@@ -335,8 +372,9 @@ class RendererTests(RendererCase):
                 self.bind()
                 self.assertTrue(publication.read(self.entry)['ready'])
                 self.backend.operation_deadline = outer
-                def healthy(snapshot):
-                    self.assertEqual(self.backend.operation_deadline, 190.0 if outer is None else outer)
+                def healthy(snapshot, *, deadline):
+                    self.assertEqual(deadline, 190.0 if outer is None else outer)
+                    self.assertEqual(self.backend.operation_deadline, deadline)
                     now[0] = health_end
                     return []
                 with mock.patch.object(entry.time, 'monotonic', side_effect=lambda: now[0]), \
@@ -455,6 +493,22 @@ class RendererTests(RendererCase):
         self.assertEqual(old_hashes, self.publication_hashes(old_directory))
         self.assertFalse((self.entry / publication.LEGACY_CATALOG_SQL).is_symlink())
         self.assertFalse((Path(final['published_dir']) / publication.LEGACY_CATALOG_SQL).exists())
+
+    def test_rest_only_renderer_preserves_pinned_hadoop_publications(self):
+        legacy_revision = publication.REST_ONLY_REVISION - 1
+        with mock.patch.object(publication, "RENDERER_REVISION", legacy_revision):
+            old = self.bind()
+        old_directory = Path(old["published_dir"])
+        old_hashes = self.publication_hashes(old_directory)
+        self.assertEqual(publication.read(self.entry)["renderer_revision"], legacy_revision)
+        self.assertEqual(len([path for path in old_hashes if path.endswith("/ice_hadoop.properties")]),
+                         len(publication.ROLE_INSTANCES))
+
+        new = self.bind()
+        self.assertNotEqual(new["published_dir"], old["published_dir"])
+        self.assertEqual(old_hashes, self.publication_hashes(old_directory))
+        self.assertFalse(any(path.endswith("/ice_hadoop.properties")
+                             for path in publication.files_for_renderer(new["renderer_revision"])))
 
     def test_new_activation_changes_identity_and_old_snapshot_remains_immutable(self):
         first = self.bind()
@@ -586,9 +640,10 @@ class InheritedAttachBudgetTests(RendererCase):
         def verified(config):
             config['fixture_inputs'].update(lock_sha256=bom()['lock_sha256'], verified=True)
             return bom()
-        def healthy(snapshot):
+        def healthy(snapshot, *, deadline):
             if expected_deadline is not None:
-                self.assertEqual(self.backend.operation_deadline, expected_deadline)
+                self.assertEqual(deadline, expected_deadline)
+            self.assertEqual(self.backend.operation_deadline, deadline)
             now[0] += health_seconds
             return []
         stdout, stderr = io.StringIO(), io.StringIO()
@@ -702,7 +757,7 @@ class SharedEnvironmentTests(RendererCase):
 
     def test_invalid_warehouse_cannot_publish_ready(self):
         self.bind()
-        self.config['warehouses']['catalog'] = 's3://novarocks/shared/benchmarks/catalog'
+        self.config['warehouses']['test'] = 's3://novarocks/shared/benchmarks/test'
         with self.assertRaisesRegex(runtime.RuntimeFailure, 'exact worktree storage root'):
             self.bind()
         self.assertFalse(publication.read(self.entry)['ready'])
@@ -714,7 +769,7 @@ class SharedEnvironmentTests(RendererCase):
         record = {'external_minio': self.snapshot, 'run_context': {'identity': {'scope_root': original}}}
         domains = entry.storage_domains(config, record, shared=False)
         self.assertEqual(domains['independent']['run_root'], original + '/')
-        self.assertEqual(len(domains['owned_children']), 4)
+        self.assertEqual(set(domains['owned_children']), {'test', 'rest_client', 'rest_mv_client'})
         self.assertNotIn('s3://novarocks/', domains['independent'].values())
         config['warehouses']['rest_client'] = 's3://warehouse/fixture-machine/rest/private'
         with self.assertRaisesRegex(runtime.RuntimeFailure, 'original run storage root'):
@@ -752,7 +807,11 @@ class SharedEnvironmentTests(RendererCase):
         self.assertEqual(a['NOVA_FIXTURE_MACHINE_ID'], b['NOVA_FIXTURE_MACHINE_ID'])
         self.assertEqual(a['AWS_S3_ENDPOINT'], b['AWS_S3_ENDPOINT'])
         self.assertEqual(a['NOVA_ENV_SHARED_BENCHMARK_ROOT'], b['NOVA_ENV_SHARED_BENCHMARK_ROOT'])
-        self.assertNotEqual(a['CATALOG_WAREHOUSE_URI'], b['CATALOG_WAREHOUSE_URI'])
+        roots = [runtime.read_json(Path(p['published_dir']) / 'manifest.json')['storage_domains']['independent']['worktree']
+                 for p in (first, second)]
+        self.assertNotEqual(*roots)
+        self.assertNotIn('CATALOG_WAREHOUSE_URI', a)
+        self.assertNotIn('CATALOG_WAREHOUSE_URI', b)
         self.assertEqual(self.backend.events, ['ensure'])
 
     def test_declaration_checkouts_share_consumer_entry_lock_and_local_ports(self):

@@ -18,6 +18,7 @@
 use crate::actors::sql::{SqlSession, StatementFailure, StatementResult, TrinoValue};
 use crate::scenario::{ScenarioContext, ScenarioLaunchConfig};
 use anyhow::{Context, Result, bail};
+use novarocks_cluster_harness::RoleTarget;
 use novarocks_cluster_harness::isolated_iceberg_rest::IsolatedIcebergRestFixture;
 use novarocks_cluster_harness::preconfigured_catalog::{
     PreparedRoleCatalogDirectory, RoleCatalogFixture,
@@ -298,10 +299,8 @@ pub(super) fn install_role_local_catalogs(
     let fe = PreparedRoleCatalogDirectory::prepare(&root.join("role-catalog-fe"), catalogs)?;
     let be = PreparedRoleCatalogDirectory::prepare(&root.join("role-catalog-be"), catalogs)?;
     let overlay = &mut launch.config_overlay;
-    overlay.fe = Some(fe.apply_to_config(overlay.fe.as_deref().unwrap_or_default())?);
-    overlay.be = Some(be.apply_to_config(overlay.be.as_deref().unwrap_or_default())?);
-    overlay.fe_catalog_root = Some(fe.root().to_owned());
-    overlay.be_catalog_root = Some(be.root().to_owned());
+    fe.apply_to_overlay(overlay, RoleTarget::Fe);
+    be.apply_to_overlay(overlay, RoleTarget::AllBe);
     Ok(())
 }
 

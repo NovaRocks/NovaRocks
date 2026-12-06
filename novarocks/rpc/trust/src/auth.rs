@@ -22,8 +22,8 @@ use tower::{Layer, Service};
 
 use crate::{DeploymentId, RpcTransportMode, RpcTrustFailureKind, ValidatedSharedSecret};
 
-const JWT_KEY_INFO: &[u8] = b"novarocks/native-trust/jwt-hs256-key/v1";
-const AUTOMATIC_TLS_KEY_INFO: &[u8] = b"novarocks/native-trust/automatic-tls-key/v1";
+const JWT_KEY_INFO: &[u8] = b"novarocks/rpc-trust/jwt-hs256-key/v1";
+const AUTOMATIC_TLS_KEY_INFO: &[u8] = b"novarocks/rpc-trust/automatic-tls-key/v1";
 const MAX_TOKEN_BYTES: usize = 2048;
 const MAX_CLOCK_SKEW_SECONDS: i64 = 5 * 60;
 const TOKEN_REFRESH_THRESHOLD_SECONDS: i64 = 5 * 60;
@@ -753,7 +753,7 @@ mod tests {
         RpcTrust, RpcTrustFailureKind, TOKEN_LIFETIME_SECONDS, ValidatedSharedSecret,
     };
 
-    const REFERENCE_TOKEN: &str = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhdWQiOiJhbmFseXRpY3MtcHJvZCIsInN1YiI6ImZlQDEyNy4wLjAuMTo5MDgwIiwiaWF0IjoxNzAwMDAwMDAwLCJleHAiOjE3MDAwMDAzNjB9.PFzl2xOOm_UE6NWzXZCdz8-OuujaqQY1CeC5B5K-1YM";
+    const REFERENCE_TOKEN: &str = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhdWQiOiJhbmFseXRpY3MtcHJvZCIsInN1YiI6ImZlQDEyNy4wLjAuMTo5MDgwIiwiaWF0IjoxNzAwMDAwMDAwLCJleHAiOjE3MDAwMDAzNjB9.fOTEHr88nVKtYVIk7jbXWOXCr00pL50IiIFpbX5UEAM";
 
     fn trust(clock: Arc<ManualClock>) -> RpcTrust {
         RpcTrust::new_with_clock(
@@ -1081,11 +1081,11 @@ mod tests {
         let trust = trust(clock);
         assert_eq!(
             hex::encode(trust.jwt_hmac_key_for_vector()),
-            "533ac6e603e3d233e61bdb905dfdbab26fc479d05b3a34cabff154e0a243da11"
+            "2f384c5b592d5113c5b51fa50688f89e36eef5ca06b738f6e0a3446b717b07ba"
         );
         assert_eq!(
             hex::encode(trust.automatic_ed25519_seed_for_vector()),
-            "469d8b1b1ff5a80e55c4d2189b1080789bf72e7cf8bfcd687c2ddcd4bf22dd87"
+            "9a77089ff951dcb7376bdf1e68c4d4ff8091924074a2a9a0121929b6809dfc7d"
         );
         assert_eq!(trust.current_token().unwrap(), REFERENCE_TOKEN);
     }

@@ -1,10 +1,12 @@
 use anyhow::{Context, Result, bail};
+use novarocks_cluster_harness::fixture_run::{RunBudget, RunStorageScope, rejected};
 use novarocks_cluster_harness::reference_inputs::{ReferenceInput, ResolvedReference};
 use novarocks_cluster_harness::{
     CrossProcessChildEnvironment, CrossProcessCluster, CrossProcessConfigOverlay,
     CrossProcessRootReplyFaultConfig, CrossProcessRpcFaultProxyConfig, LaunchProfile,
     PrelaunchConfigCheck, RpcTrustFixture, TestClusterOwner,
 };
+use novarocks_test_functional_catalog::{InputKind, OwnedInput};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -18,7 +20,7 @@ pub trait Scenario: Send + Sync {
 
     fn features(&self) -> ScenarioFeatures;
 
-    /// Owner-declared impact and initial-state facts; absent contracts disable reuse.
+    /// Native input and execution declarations published by the scenario owner.
     fn declaration(&self) -> ScenarioDeclaration {
         ScenarioDeclaration::default()
     }
@@ -27,6 +29,29 @@ pub trait Scenario: Send + Sync {
     /// process. Scenarios with special profiles fail here.
     fn validate_runner_inputs(&self, _launch_profile: LaunchProfile) -> Result<()> {
         Ok(())
+    }
+
+    /// A profile fixed by this scenario's assertions or fixture. Unrestricted
+    /// scenarios use the caller's ordinary launch profile.
+    fn required_launch_profile(&self) -> Option<LaunchProfile> {
+        None
+    }
+
+    /// Check fixed external inputs without acquiring a resource or spawning a
+    /// program. Ordinary launch remains responsible for I/O and ownership.
+    fn check_static_run_inputs(
+        &self,
+        _cluster_size: usize,
+        _budget: &novarocks_cluster_harness::fixture_run::RunBudget,
+    ) -> Result<()> {
+        Ok(())
+    }
+
+    /// A scenario may opt into the managed-runtime scope only when every
+    /// application process is registered by the harness and all other
+    /// effects are confined to the invocation's disposable local runtime.
+    fn managed_runtime_only(&self) -> bool {
+        false
     }
 
     /// Explicit stages with external fixtures
@@ -111,16 +136,47 @@ impl ScenarioFeatures {
 pub struct ScenarioDeclaration {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub reference_inputs: Vec<ReferenceInput>,
-    pub impact: ScenarioImpact,
+    #[serde(skip_serializing)]
+    pub owned_inputs: Vec<OwnedInput>,
     pub env_inputs: Vec<ScenarioEnvironmentInput>,
-    pub initial_state: Option<&'static str>,
-    pub basis: Option<&'static str>,
     pub heavy: Option<ScenarioHeavyReason>,
 }
 
-#[derive(Clone, Debug, Default, Serialize)]
-pub struct ScenarioImpact {
-    pub paths: Vec<String>,
+pub(crate) fn definition_input(file: &str, kind: InputKind) -> OwnedInput {
+    const PACKAGE: &str = "tests/system-test-runner/";
+    let file = file.replace('\\', "/");
+    // Cargo normally emits a workspace-relative location. Package-relative
+    // and absolute locations can also be emitted by direct or remapped builds.
+    let relative = file
+        .strip_prefix(PACKAGE)
+        .or_else(|| {
+            file.split_once("/tests/system-test-runner/")
+                .map(|(_, path)| path)
+        })
+        .unwrap_or(&file);
+    assert!(
+        relative.starts_with("src/scenarios/"),
+        "scenario definition location is outside the System scenario source directory: {file}"
+    );
+    OwnedInput {
+        path: format!("{PACKAGE}{relative}"),
+        kind,
+    }
+}
+
+pub(crate) fn supplied_rest_publication(budget: &RunBudget) -> Result<(PathBuf, RunStorageScope)> {
+    let path = std::env::var_os("NOVA_ENV_REST_ENV_FILE")
+        .map(PathBuf::from)
+        .ok_or_else(|| {
+            rejected(anyhow::anyhow!(
+                "missing generated REST fixture publication"
+            ))
+        })?
+        .canonicalize()
+        .context("resolve generated REST fixture publication")?;
+    anyhow::ensure!(path.is_file(), "REST fixture publication is not a file");
+    let storage = RunStorageScope::from_publication(&path, budget)?;
+    Ok((path, storage))
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -137,6 +193,8 @@ pub struct ScenarioHeavyReason {
 
 #[derive(Debug, Clone, Default)]
 pub struct ScenarioLaunchConfig {
+    /// A scenario-owned template prepared from its declared inputs.
+    pub role_template_dir: Option<PathBuf>,
     /// Optional fixture-frozen startup limit. The enclosing work budget also
     /// applies and remains available to independent post fixture work.
     pub startup_deadline: Option<Instant>,
@@ -161,7 +219,8 @@ pub struct ScenarioContext {
     actions: Vec<String>,
     phase_observations: Vec<ScenarioPhaseObservation>,
     binary: PathBuf,
-    base_config_path: PathBuf,
+    role_template_dir: PathBuf,
+    role_template_sha256: String,
     cluster_size: usize,
     startup_timeout: Duration,
     launch_profile: LaunchProfile,
@@ -198,8 +257,8 @@ struct ScenarioEvidence<'a> {
     phase_observations: &'a [ScenarioPhaseObservation],
     runtime_dir: String,
     primary_binary: String,
-    base_config_path: String,
-    base_config_sha256: String,
+    role_template_dir: String,
+    role_template_sha256: String,
     cluster_size: usize,
     launch_profile: &'static str,
     process_launch_identities:
@@ -245,7 +304,8 @@ pub(crate) struct ScenarioContextParams {
     pub original_deadline: Instant,
     pub fixture_budget: novarocks_cluster_harness::fixture_run::RunBudget,
     pub binary: PathBuf,
-    pub base_config_path: PathBuf,
+    pub role_template_dir: PathBuf,
+    pub role_template_sha256: String,
     pub cluster_size: usize,
     pub launch_profile: LaunchProfile,
     pub build: crate::build_information::BuildInformation,
@@ -262,7 +322,8 @@ impl ScenarioContext {
             original_deadline,
             fixture_budget,
             binary,
-            base_config_path,
+            role_template_dir,
+            role_template_sha256,
             cluster_size,
             launch_profile,
             build,
@@ -278,12 +339,17 @@ impl ScenarioContext {
             actions: Vec::new(),
             phase_observations: Vec::new(),
             binary,
-            base_config_path,
+            role_template_dir,
+            role_template_sha256,
             cluster_size,
             startup_timeout: timeout,
             launch_profile,
             started_at: SystemTime::now(),
         }
+    }
+
+    pub(crate) fn server_binary(&self) -> &Path {
+        &self.binary
     }
 
     pub fn reference(&self) -> &ResolvedReference {
@@ -400,6 +466,10 @@ impl ScenarioContext {
         self.handle.runtime_dir()
     }
 
+    pub(crate) fn fixture_budget(&self) -> &novarocks_cluster_harness::fixture_run::RunBudget {
+        &self.fixture_budget
+    }
+
     pub fn scenario_root(&self) -> &Path {
         &self.scenario_root
     }
@@ -408,8 +478,8 @@ impl ScenarioContext {
         &self.binary
     }
 
-    pub fn base_config_path(&self) -> &Path {
-        &self.base_config_path
+    pub fn role_template_dir(&self) -> &Path {
+        &self.role_template_dir
     }
 
     pub fn launch_profile(&self) -> LaunchProfile {
@@ -443,17 +513,16 @@ impl ScenarioContext {
         let effective_launch_config_value =
             serde_json::from_slice(effective_launch_config.artifact_bytes())
                 .context("decode secret-free effective launch config for scenario evidence")?;
-        let config_bytes = fs::read(self.base_config_path()).with_context(|| {
-            format!(
-                "read base config for scenario evidence {}",
-                self.base_config_path().display()
-            )
-        })?;
         let source = source_checkout_identity()?;
         let repository = workspace_root()?;
         let runner_executable = runner_executable_identity()?;
-        // Keep the original sealed schema5/oracle unchanged. Build facts are a
-        // separate retained artifact before the disposable cluster is removed.
+        fs::write(
+            self.scenario_root()
+                .join("scenario-effective-launch-config.json"),
+            effective_launch_config.artifact_bytes(),
+        )
+        .context("retain exact effective launch config evidence")?;
+        // Keep the actual role build facts before the disposable cluster is removed.
         fs::write(
             self.scenario_root()
                 .join("scenario-role-build-information.json"),
@@ -461,7 +530,7 @@ impl ScenarioContext {
         )
         .context("retain actual role binary build information")?;
         let evidence = ScenarioEvidence {
-            schema_version: 5,
+            schema_version: 6,
             scenario: self.name,
             outcome,
             exit_code: match outcome {
@@ -482,8 +551,8 @@ impl ScenarioContext {
             phase_observations: &self.phase_observations,
             runtime_dir: self.runtime_dir().display().to_string(),
             primary_binary: self.primary_binary().display().to_string(),
-            base_config_path: self.base_config_path().display().to_string(),
-            base_config_sha256: format!("{:x}", Sha256::digest(config_bytes)),
+            role_template_dir: self.role_template_dir().display().to_string(),
+            role_template_sha256: self.role_template_sha256.clone(),
             cluster_size: self.cluster_size,
             launch_profile: match self.launch_profile {
                 LaunchProfile::FaultScenario => "fault-scenario",
@@ -562,7 +631,9 @@ impl ScenarioContext {
         let runtime_root = self.scenario_root.join(name);
         let options = novarocks_cluster_harness::CrossProcessClusterOptions {
             binary: self.binary.clone(),
-            base_config_path: self.base_config_path.clone(),
+            role_template_dir: launch_config
+                .role_template_dir
+                .unwrap_or_else(|| self.role_template_dir.clone()),
             runtime_root,
             cluster_size: self.cluster_size,
             launch_profile: self.launch_profile,
@@ -709,6 +780,66 @@ fn unix_millis(time: SystemTime) -> Result<u128> {
         .duration_since(UNIX_EPOCH)
         .context("system clock is before the Unix epoch")?
         .as_millis())
+}
+
+pub(crate) fn effective_property<'a>(
+    role: &'a serde_json::Value,
+    key: &str,
+) -> Result<&'a serde_json::Value> {
+    let config = &role["effective_config"];
+    anyhow::ensure!(
+        config["schema_version"] == 1 && config["outcome"] == "prepared",
+        "invalid prepared configuration for {}",
+        role["role"],
+    );
+    let roles = config["roles"]
+        .as_array()
+        .context("missing prepared role inventory")?;
+    let [prepared_role] = roles.as_slice() else {
+        bail!("expected one prepared role");
+    };
+    anyhow::ensure!(
+        prepared_role["role"] == role["role"],
+        "prepared role does not match the launched role"
+    );
+    let rows = prepared_role["properties"]
+        .as_array()
+        .context("missing effective properties")?;
+    let mut matches = rows
+        .iter()
+        .filter(|row| row["key"] == key && row["catalog"].is_null());
+    let property = matches
+        .next()
+        .with_context(|| format!("missing effective {key} for {}", role["role"]))?;
+    anyhow::ensure!(matches.next().is_none(), "duplicate effective {key}");
+    Ok(property)
+}
+
+pub(crate) fn effective_unsigned(role: &serde_json::Value, key: &str) -> Result<u64> {
+    let row = effective_property(role, key)?;
+    anyhow::ensure!(
+        row["value"]["state"] == "effective",
+        "{key} has no effective value"
+    );
+    row["value"]["text"]
+        .as_str()
+        .with_context(|| format!("missing effective {key} text"))?
+        .parse()
+        .with_context(|| format!("effective {key} is not an unsigned integer"))
+}
+
+#[cfg(test)]
+pub(crate) fn override_values(
+    overlay: &CrossProcessConfigOverlay,
+    target: novarocks_cluster_harness::RoleTarget,
+    file: novarocks_cluster_harness::RoleFile,
+) -> BTreeMap<&str, Option<&str>> {
+    overlay
+        .role_overrides
+        .iter()
+        .filter(|change| change.target == target && change.file == file)
+        .map(|change| (change.key.as_str(), change.value.as_deref()))
+        .collect()
 }
 
 #[cfg(test)]

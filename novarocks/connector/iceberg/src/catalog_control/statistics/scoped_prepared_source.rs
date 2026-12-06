@@ -954,7 +954,7 @@ mod tests {
     #[test]
     fn frozen_source_prepares_snapshot_and_closed_lineage_without_catalog_or_from_io() {
         let executor = tokio::runtime::Runtime::new().unwrap();
-        let warehouse = tempfile::tempdir().unwrap();
+        let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
         let context = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(30),
             novarocks_spi::connector::ConnectorStopOwner::new().view(),
@@ -983,10 +983,7 @@ mod tests {
                 crate::catalog_control::IcebergCatalogControlState::new(
                     crate::catalog_config::parse_catalog_configuration(
                         "ice",
-                        &[(
-                            "iceberg.catalog.warehouse".into(),
-                            warehouse.path().display().to_string(),
-                        )],
+                        &warehouse.catalog_properties(),
                     )
                     .unwrap(),
                 ),

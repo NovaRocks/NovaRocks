@@ -4,14 +4,20 @@ use crate::actors::sql::{self, SqlSession, StatementFailure};
 use crate::scenario::{
     Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures, ScenarioLaunchConfig,
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
+use novarocks_cluster_harness::RoleTarget;
+use novarocks_cluster_harness::fixture_run::RunBudget;
+use novarocks_cluster_harness::isolated_iceberg_rest::LocalWarehouseRestFixture;
 use novarocks_cluster_harness::preconfigured_catalog::{
     PreparedRoleCatalogDirectory, RoleCatalogFixture,
 };
 use novarocks_cluster_harness::{BackendTopologyRow, TestClusterOwner};
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path, sync::Mutex};
 
-pub(super) struct StaticCatalogPlacement;
+#[derive(Default)]
+pub(super) struct StaticCatalogPlacement {
+    rest_catalogs: StaticRestCatalogs,
+}
 
 const CLUSTER_SIZE: usize = 3;
 
@@ -29,30 +35,35 @@ impl Scenario for StaticCatalogPlacement {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        let mut declaration = super::declarations::for_module("connector", self.name(), true);
-        declaration.impact.paths.extend([
-            "novarocks/query/statements/src/coordination/schedule*".into(),
-            "novarocks/worker/src/catalog*".into(),
-            "novarocks-server/library/src/deployment_config/catalog*".into(),
-            "tests/system-test-runner/src/scenarios/static_catalog_placement.rs".into(),
-        ]);
-        declaration.basis = Some("Fresh role catalogs and isolated local Hadoop warehouses");
-        declaration
+        super::declarations::for_container("connector", self.name(), true)
     }
 
-    fn launch_config(&self, root: &Path) -> Result<ScenarioLaunchConfig> {
-        let a = new_catalog(root, "cfg_a", "warehouse-a")?;
-        let b = new_catalog(root, "cfg_b", "warehouse-b")?;
-        let shared = new_catalog(root, "cfg_shared", "warehouse-b")?;
-        let wrong_a = new_catalog(root, "cfg_a", "wrong-warehouse-a")?;
-        let missing = new_catalog(root, "cfg_absent", "warehouse-a")?;
+    fn launch_config_with_fixture_run(
+        &self,
+        root: &Path,
+        budget: &RunBudget,
+    ) -> Result<ScenarioLaunchConfig> {
+        let a = self
+            .rest_catalogs
+            .catalog(root, budget, "cfg_a", "warehouse-a")?;
+        let b = self
+            .rest_catalogs
+            .catalog(root, budget, "cfg_b", "warehouse-b")?;
+        let shared = self
+            .rest_catalogs
+            .catalog(root, budget, "cfg_shared", "warehouse-b")?;
+        let wrong_a = self
+            .rest_catalogs
+            .catalog(root, budget, "cfg_a", "wrong-warehouse-a")?;
+        let missing = self
+            .rest_catalogs
+            .catalog(root, budget, "cfg_absent", "warehouse-a")?;
         let fe = PreparedRoleCatalogDirectory::prepare(
             &root.join("catalogs-fe"),
             &[a.clone(), b.clone(), shared.clone(), missing],
         )?;
         let mut launch = ScenarioLaunchConfig::default();
-        launch.config_overlay.fe = Some(fe.overlay()?);
-        launch.config_overlay.fe_catalog_root = Some(fe.root().to_owned());
+        fe.apply_to_overlay(&mut launch.config_overlay, RoleTarget::Fe);
         for (index, catalogs) in [
             vec![a, shared.clone()],
             vec![wrong_a, b.clone(), shared],
@@ -65,16 +76,13 @@ impl Scenario for StaticCatalogPlacement {
                 &root.join(format!("catalogs-be-{index}")),
                 &catalogs,
             )?;
-            launch
-                .config_overlay
-                .be_by_index
-                .insert(index, be.overlay()?);
-            launch
-                .config_overlay
-                .be_catalog_roots
-                .insert(index, be.root().to_owned());
+            be.apply_to_overlay(&mut launch.config_overlay, RoleTarget::Be(index));
         }
         Ok(launch)
+    }
+
+    fn teardown(&self) -> Result<()> {
+        self.rest_catalogs.shutdown()
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
@@ -192,26 +200,79 @@ impl Scenario for StaticCatalogPlacement {
     }
 }
 
-pub(super) fn new_catalog(root: &Path, name: &str, warehouse: &str) -> Result<RoleCatalogFixture> {
-    let warehouse = root.join(warehouse);
-    std::fs::create_dir_all(&warehouse)?;
-    Ok(RoleCatalogFixture {
-        name: name.into(),
-        properties: [
-            ("connector.name".into(), "iceberg".into()),
-            ("iceberg.catalog.type".into(), "hadoop".into()),
-            (
-                "iceberg.catalog.warehouse".into(),
-                warehouse
-                    .to_str()
-                    .context("invalid placement warehouse path")?
-                    .into(),
-            ),
-        ]
-        .into(),
-        extension: None,
-        trino_compatible: false,
-    })
+/// Owns the private REST service for each warehouse referenced by the role
+/// definitions. Catalog aliases for one warehouse share the exact endpoint.
+#[derive(Default)]
+pub(super) struct StaticRestCatalogs {
+    fixtures: Mutex<BTreeMap<String, LocalWarehouseRestFixture>>,
+}
+
+impl StaticRestCatalogs {
+    pub(super) fn catalog(
+        &self,
+        root: &Path,
+        budget: &RunBudget,
+        name: &str,
+        warehouse: &str,
+    ) -> Result<RoleCatalogFixture> {
+        let mut fixtures = self
+            .fixtures
+            .lock()
+            .map_err(|_| anyhow::anyhow!("local REST fixtures lock poisoned"))?;
+        let rest = match fixtures.entry(warehouse.to_owned()) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(LocalWarehouseRestFixture::start(root, warehouse, budget)?)
+            }
+        };
+        Ok(RoleCatalogFixture {
+            name: name.into(),
+            properties: [
+                ("connector.name".into(), "iceberg".into()),
+                ("iceberg.catalog.type".into(), "rest".into()),
+                ("iceberg.rest-catalog.uri".into(), rest.uri().into()),
+                (
+                    "iceberg.rest-catalog.warehouse".into(),
+                    rest.warehouse_uri().into(),
+                ),
+            ]
+            .into(),
+            extension: None,
+            trino_compatible: true,
+        })
+    }
+
+    pub(super) fn catalog_sql(&self, name: &str, warehouse: &str) -> Result<String> {
+        let fixtures = self
+            .fixtures
+            .lock()
+            .map_err(|_| anyhow::anyhow!("local REST fixtures lock poisoned"))?;
+        let rest = fixtures
+            .get(warehouse)
+            .ok_or_else(|| anyhow::anyhow!("private REST warehouse {warehouse} is missing"))?;
+        Ok(super::connector::local_rest_catalog_sql(name, rest))
+    }
+
+    pub(super) fn shutdown(&self) -> Result<()> {
+        let mut fixtures = self
+            .fixtures
+            .lock()
+            .map_err(|_| anyhow::anyhow!("local REST fixtures lock poisoned"))?;
+        let errors = std::mem::take(&mut *fixtures)
+            .into_iter()
+            .filter_map(|(warehouse, mut rest)| {
+                rest.shutdown()
+                    .err()
+                    .map(|error| format!("{warehouse}: {error:#}"))
+            })
+            .collect::<Vec<_>>();
+        ensure!(
+            errors.is_empty(),
+            "private REST cleanup failed: {}",
+            errors.join("; ")
+        );
+        Ok(())
+    }
 }
 
 fn connect(context: &ScenarioContext) -> Result<SqlSession> {

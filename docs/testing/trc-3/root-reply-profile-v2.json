@@ -1,5 +1,5 @@
 {
-  "scenario": "result-delivery/native-root-reply-profile-refusal",
+  "scenario": "result-delivery/root-reply-profile-refusal",
   "topology": "1FE+3BE",
   "sql": "SELECT rpad('', 64, 'x') AS payload",
   "mutation": "ProfileTwo",

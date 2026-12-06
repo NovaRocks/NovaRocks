@@ -34,6 +34,7 @@ use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::{
     QueryExecutionResourceSnapshot, QueryLifecycleStructuredSnapshot, TestClusterOwner,
 };
+use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use novarocks_failpoint::observation_marker::{
     EXCHANGE_SNAPSHOT, ObservationAction, QUERY_WORK_RETIREMENT, ROOT_ASYNC_WORK_COMPLETED,
     TASK_CREATE_APPLIED, WRITER_DIAGNOSTIC,
@@ -139,34 +140,7 @@ impl Scenario for JsonRelationalKeys {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        let mut declaration =
-            super::super::declarations::for_module("query_lifecycle", self.name(), true);
-        declaration.impact.paths.extend(
-            [
-                "novarocks/sql/planner/**",
-                "novarocks/sql/testkit/**",
-                "novarocks/execution/kernel/**",
-                "novarocks/scalar/functions/src/json_canonical*.rs",
-                "novarocks/scalar/functions/src/builtin/json_canonical*.rs",
-                "novarocks/scalar/functions/src/builtin/aggregate_any_value*.rs",
-                "novarocks/type-contract/**",
-                "novarocks/execution/local-compiler/**",
-                "novarocks/execution/local-program/**",
-                "novarocks/execution/physical-plan/**",
-                "novarocks/execution/plan-codec/**",
-                "novarocks/failpoint/**",
-                "idl/novarocks/physical_package_v2.proto",
-                "tests/system-test-runner/src/scenarios/json_membership.rs",
-                "tests/system-test-runner/src/scenarios/json_membership/**",
-                "tests/system-test-runner/src/scenarios/exchange_flow.rs",
-            ]
-            .into_iter()
-            .map(str::to_owned),
-        );
-        declaration.basis = Some(
-            "Fresh FE+3BE and private Hadoop Iceberg splits. Independently differing raw key routes and actual nonempty exchange handoffs tie each result to the original Tasks and backend processes.",
-        );
-        declaration
+        super::super::declarations::for_member("query_lifecycle", self.name(), true)
     }
 
     fn launch_config(&self, scenario_root: &Path) -> Result<crate::scenario::ScenarioLaunchConfig> {
@@ -175,12 +149,20 @@ impl Scenario for JsonRelationalKeys {
             let log_dir = work_log_dir(scenario_root, index);
             std::fs::create_dir_all(&log_dir)?;
             let path = log_dir.canonicalize()?.join("novarocks.log");
-            let overlay = config.config_overlay.be_by_index.entry(index).or_default();
-            // Log levels remain test-runner inputs to the generated role directory.
-            let previous = std::mem::take(overlay);
-            *overlay = format!(
-                "log_filter = \"info,novarocks::query_work=debug\"\n{previous}\n[log]\npath = {:?}\n",
-                path.to_string_lossy(),
+            config.config_overlay.set(
+                RoleTarget::Be(index),
+                RoleFile::Config,
+                "log.path",
+                path.to_string_lossy().into_owned(),
+            );
+            config
+                .config_overlay
+                .set(RoleTarget::Be(index), RoleFile::Log, "", "INFO");
+            config.config_overlay.set(
+                RoleTarget::Be(index),
+                RoleFile::Log,
+                "novarocks::query_work",
+                "DEBUG",
             );
         }
         Ok(config)
@@ -562,7 +544,8 @@ fn observed_query(
 
 struct BackendLog {
     process: String,
-    log: String,
+    managed: String,
+    work: String,
 }
 
 fn work_log_dir(root: &Path, index: usize) -> PathBuf {
@@ -582,7 +565,8 @@ fn backend_logs(context: &mut ScenarioContext) -> Result<Vec<BackendLog>> {
                 .with_context(|| format!("read original BE Work at {}", work_path.display()))?;
             Ok(BackendLog {
                 process: cluster.backend_process_id(index)?.to_string(),
-                log: format!("{}\n{work}", cluster.be_log_contents(index)?),
+                managed: cluster.be_log_contents(index)?,
+                work,
             })
         })
         .collect()
@@ -734,8 +718,13 @@ impl Observed {
             mark_keys: vec![],
         };
 
-        for BackendLog { process, log } in logs {
-            for line in log
+        for BackendLog {
+            process,
+            managed,
+            work,
+        } in logs
+        {
+            for line in managed
                 .lines()
                 .filter(|line| value(line, "execution_id") == Some(&execution))
             {
@@ -786,7 +775,9 @@ impl Observed {
                     });
                 }
             }
-            for line in log.lines().filter(|line| {
+            // The managed stderr may mirror this tracing record. Only the
+            // original Work file supplies the single retirement receipt.
+            for line in work.lines().filter(|line| {
                 line.contains(QUERY_WORK_RETIREMENT)
                     && value(line, "query") == Some(&query_id)
                     && value(line, "attempt") == Some(&attempt_id)
@@ -805,8 +796,11 @@ impl Observed {
             }
         }
 
-        for BackendLog { process, log } in logs {
-            for line in log.lines().filter(|line| {
+        for BackendLog {
+            process, managed, ..
+        } in logs
+        {
+            for line in managed.lines().filter(|line| {
                 line.contains(WRITER_DIAGNOSTIC)
                     && value(line, "event") == Some("join_build_keys_retained")
                     && value(line, "attempt") == Some(&attempt_id)
@@ -926,18 +920,13 @@ impl Observed {
                 && original.committed_bytes <= original.peak_committed_bytes,
             "original Work failed to demonstrate live charging and its balance at retirement: {original:?}"
         );
-        let mut roots = self
+        // Scope retirement fences active work. Memory keeps the charge for
+        // actual backing until its final owner releases it.
+        for root in self
             .client_roots
             .iter()
             .filter(|root| root.task.backend == backend)
-            .peekable();
-        if roots.peek().is_none() {
-            ensure!(
-                original.committed_bytes == 0,
-                "non-root Work retained bytes at its original scope retirement: {original:?}"
-            );
-        }
-        for root in roots {
+        {
             ensure!(
                 root.account == original.account
                     && root.limit_bytes == original.limit_bytes
@@ -1068,19 +1057,28 @@ mod tests {
                 reason: novarocks_cluster_harness::RuntimeFilterTerminalRollupUnavailable::TerminalOutcomesIncomplete,
             },
         };
+        let retirement = format!(
+            "{QUERY_WORK_RETIREMENT} query={} attempt=2 backend=b account=56 committed_bytes=1504 peak_committed_bytes=1922396 limit_bytes=3913788948",
+            QueryId::new(-1, 9)
+        );
         let source = BackendLog {
             process: "a".into(),
-            log: format!("{TASK_CREATE_APPLIED} execution_id=-1:9:2 stage=6 task=3 backend=a"),
+            managed: format!("{TASK_CREATE_APPLIED} execution_id=-1:9:2 stage=6 task=3 backend=a"),
+            work: String::new(),
         };
         let destination = BackendLog {
             process: "b".into(),
-            log: format!(
+            managed: format!(
                 "{TASK_CREATE_APPLIED} execution_id=-1:9:2 stage=9 task=4 backend=b\n\
             {EXCHANGE_SNAPSHOT} event=source_data_handoff execution_id=-1:9:1 edge=11 source_fragment=2 source=a source_stage=6 source_task=3 destination=b destination_stage=9 destination_task=4 node_id=2 driver_id=1 task_key=b-4 sender_ordinal=0 rows=999\n\
-            {EXCHANGE_SNAPSHOT} event=source_data_handoff execution_id=-1:9:2 edge=11 source_fragment=2 source=a source_stage=6 source_task=3 destination=b destination_stage=9 destination_task=4 node_id=2 driver_id=1 task_key=b-4 sender_ordinal=0 rows=2"
+            {EXCHANGE_SNAPSHOT} event=source_data_handoff execution_id=-1:9:2 edge=11 source_fragment=2 source=a source_stage=6 source_task=3 destination=b destination_stage=9 destination_task=4 node_id=2 driver_id=1 task_key=b-4 sender_ordinal=0 rows=2\n{retirement}"
             ),
+            work: retirement.clone(),
         };
-        let actual = Observed::from_logs(&[source, destination], &terminal).unwrap();
+        let mut logs = [source, destination];
+        let actual = Observed::from_logs(&logs, &terminal).unwrap();
+        assert_eq!(actual.work.len(), 1);
+        assert_eq!(actual.require_work("b").unwrap().account, 56);
         assert_eq!(actual.handoffs.len(), 1);
         assert_eq!(actual.handoffs[0].rows, 2);
         assert_eq!(actual.actual_count(9), 1);
@@ -1094,18 +1092,24 @@ mod tests {
         expected.edge = 12;
         assert_eq!(actual.edge(&expected).count(), 0);
 
+        logs[1].work.push_str(&format!("\n{retirement}"));
+        let repeated = Observed::from_logs(&logs, &terminal).unwrap();
+        assert_eq!(repeated.work.len(), 2);
+        assert!(repeated.require_work("b").is_err());
+
         let destination = BackendLog {
             process: "b".into(),
-            log: format!(
+            managed: format!(
                 "{TASK_CREATE_APPLIED} execution_id=-1:9:2 stage=9 task=4 backend=b\n\
             {EXCHANGE_SNAPSHOT} event=source_data_handoff execution_id=-1:9:2 edge=11 source_fragment=2 source=a source_stage=6 source_task=3 destination=b destination_stage=9 destination_task=4 node_id=2 driver_id=1 task_key=b-4 sender_ordinal=0 rows=2"
             ),
+            work: String::new(),
         };
         assert!(Observed::from_logs(&[destination], &terminal).is_err());
     }
 
     #[test]
-    fn json_relational_keys_only_exact_client_root_work_can_retire_with_delivery_backing() {
+    fn json_relational_keys_retained_work_keeps_bounds_and_exact_client_root() {
         let task = Task {
             backend: "client-root".into(),
             stage: 1,
@@ -1125,7 +1129,19 @@ mod tests {
             }],
             mark_keys: vec![],
         };
+        assert_eq!(
+            observed
+                .require_work(&task.backend)
+                .unwrap()
+                .committed_bytes,
+            3668
+        );
+        observed.work[0].committed_bytes = 450_001;
         assert!(observed.require_work(&task.backend).is_err());
+        observed.work[0].committed_bytes = 3668;
+        observed.work[0].peak_committed_bytes = 0;
+        assert!(observed.require_work(&task.backend).is_err());
+        observed.work[0].peak_committed_bytes = 450_000;
         observed.client_roots.push(RootWork {
             task: task.clone(),
             account: 3,

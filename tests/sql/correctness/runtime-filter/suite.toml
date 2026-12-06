@@ -16,29 +16,7 @@
 # under the License.
 
 explicit_only = false
-fixture_catalogs = ["ice_hadoop"]
-
-[impact]
-paths = [
-    "novarocks/execution/kernel/src/exec/hash_table/**",
-    "novarocks/execution/kernel/src/exec/operators/hashjoin/**",
-    "novarocks/execution/kernel/src/exec/operators/aggregate/**",
-    "novarocks/execution/kernel/src/exec/operators/compiled_aggregate*.rs",
-    "novarocks/scalar/value-arrays/**",
-    "novarocks/execution/kernel/src/runtime_filter/**",
-    "novarocks/execution/kernel/src/exec/operators/runtime_filter/**",
-    "novarocks/sql/planner/src/planner/physical/runtime_filter_placement.rs",
-    "novarocks/sql/planner/src/planner/physical/topn_runtime_filter_placement.rs",
-    "novarocks/execution/local-compiler/src/runtime_filter.rs",
-    "novarocks/execution/local-compiler/src/runtime_filter/**",
-    "novarocks/execution/local-program/src/runtime_filter.rs",
-    "novarocks/execution/kernel/src/exec/pipeline/builder/runtime_filter.rs",
-    "novarocks/server/frontend/src/runtime_filter/**",
-]
-
-[reuse]
-scope = "suite"
-# Initial state and environment inputs remain undeclared; historical results are not reusable.
+fixture_catalogs = ["ice_rest"]
 
 [functional]
 primary = "runtime-filter"

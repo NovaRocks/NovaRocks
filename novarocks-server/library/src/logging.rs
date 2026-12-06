@@ -35,7 +35,7 @@ use tracing_subscriber::{Registry, fmt as tracing_fmt};
 
 use crate::deployment_config::{
     DefaultSource, Diagnostic, DiagnosticKind, FilePurpose, Impact, RoleDirectory, RoleValue,
-    RuntimeState,
+    RuntimeState, public_declaration,
 };
 
 const DEFAULT_MAX_FILE_BYTES: u64 = 100 << 20;
@@ -108,7 +108,7 @@ impl LoggingSettings {
             true,
             "Console log output",
         )?;
-        let file = input.take_public("log.path")?;
+        let file = input.take_public(public_declaration("log.path"))?;
         let max_file_bytes = log_size(input, "log.max-size", DEFAULT_MAX_FILE_BYTES)?;
         let max_total_bytes = log_size(input, "log.max-total-size", DEFAULT_MAX_TOTAL_BYTES)?;
         let file = file
@@ -219,7 +219,7 @@ impl LoggingSettings {
 }
 
 fn log_size(input: &mut RoleDirectory, key: &str, default: u64) -> Result<u64, Diagnostic> {
-    let Some(value): Option<RoleValue> = input.take_public(key)? else {
+    let Some(value): Option<RoleValue> = input.take_public(public_declaration(key))? else {
         crate::app_config::role_settings::public_default(input, key, default, "Bytes");
         return Ok(default);
     };

@@ -33,7 +33,7 @@ impl Scenario for WipeStartRebuild {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "state_family",
             self.name(),
             self.is_explicit_stage(),
@@ -53,18 +53,12 @@ impl Scenario for WipeStartRebuild {
 
         // The warehouse lives outside the durable store, so it is the lake for
         // the purposes of this scenario and must survive the wipe untouched.
-        let warehouse = context
-            .runtime_dir()
-            .join("warehouses")
-            .join("state-family");
-        std::fs::create_dir_all(&warehouse)
-            .with_context(|| format!("create warehouse {}", warehouse.display()))?;
-        let warehouse = warehouse.to_string_lossy().replace('\'', "''");
+        let warehouse = super::connector::create_warehouse(context, "state-family")?;
 
         context.remaining("connect state family client")?;
         let mut connection =
             sql::SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
-        attach_catalog(&mut connection, "wipe_before", &warehouse)?;
+        super::connector::create_catalog(&mut connection, "wipe_before", &warehouse)?;
         connection
             .execute("CREATE SCHEMA wipe_before.ns")
             .context("create pre-wipe namespace")?;
@@ -138,7 +132,7 @@ impl Scenario for WipeStartRebuild {
         context.action("verified the pre-wipe catalog attachment no longer resolves");
 
         // Re-attaching the same warehouse must rebuild everything from the lake.
-        attach_catalog(&mut connection, "wipe_after", &warehouse)?;
+        super::connector::create_catalog(&mut connection, "wipe_after", &warehouse)?;
         let restored = attachment_rows(
             &connection
                 .execute("SELECT id, amount FROM wipe_after.ns.orders ORDER BY id")
@@ -171,15 +165,6 @@ impl Scenario for WipeStartRebuild {
             .context("drop the post-wipe catalog attachment")?;
         Ok(())
     }
-}
-
-fn attach_catalog(connection: &mut sql::SqlSession, name: &str, warehouse: &str) -> Result<()> {
-    connection
-        .execute(format!(
-            "CREATE CATALOG {name} USING iceberg WITH (\"iceberg.catalog.type\" = 'hadoop', \"iceberg.catalog.warehouse\" = '{warehouse}')"
-        ))
-        .with_context(|| format!("create catalog attachment {name}"))
-        .map(|_| ())
 }
 
 fn attachment_rows(result: &StatementResult) -> Result<Vec<(i32, i32)>> {

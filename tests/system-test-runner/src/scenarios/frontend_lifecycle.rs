@@ -1,3 +1,4 @@
+use super::static_catalog_placement::StaticRestCatalogs;
 use crate::actors::sql::{self, SqlSession, StatementFailure, StatementResult, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use anyhow::{Context, Result, bail, ensure};
@@ -5,6 +6,7 @@ use novarocks_cluster_harness::preconfigured_catalog::{
     PreparedRoleCatalogDirectory, RoleCatalogFixture,
 };
 use novarocks_cluster_harness::{CrossProcessConfigOverlay, TestClusterOwner};
+use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use std::fs;
 use std::path::Path;
 use std::sync::{
@@ -22,8 +24,8 @@ const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
-        Box::new(StaticFileDisposableCarrier),
-        Box::new(CatalogPartialReadiness),
+        Box::new(StaticFileDisposableCarrier::default()),
+        Box::new(CatalogPartialReadiness::default()),
         Box::new(GracefulDrain),
         Box::new(ForcedDrain),
         Box::new(management_response_drain::ManagementResponseDrain::default()),
@@ -31,9 +33,15 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     ]
 }
 
-struct StaticFileDisposableCarrier;
+#[derive(Default)]
+struct StaticFileDisposableCarrier {
+    rest_catalogs: StaticRestCatalogs,
+}
 
-struct CatalogPartialReadiness;
+#[derive(Default)]
+struct CatalogPartialReadiness {
+    rest_catalogs: StaticRestCatalogs,
+}
 
 impl Scenario for CatalogPartialReadiness {
     fn features(&self) -> ScenarioFeatures {
@@ -41,7 +49,7 @@ impl Scenario for CatalogPartialReadiness {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "frontend_lifecycle",
             self.name(),
             self.is_explicit_stage(),
@@ -52,9 +60,14 @@ impl Scenario for CatalogPartialReadiness {
         "frontend-lifecycle/catalog-partial-readiness"
     }
 
-    fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        let healthy = super::static_catalog_placement::new_catalog(
+    fn launch_config_with_fixture_run(
+        &self,
+        scenario_root: &Path,
+        budget: &novarocks_cluster_harness::fixture_run::RunBudget,
+    ) -> Result<ScenarioLaunchConfig> {
+        let healthy = self.rest_catalogs.catalog(
             scenario_root,
+            budget,
             "lnp8_healthy",
             "partial-ready-warehouse",
         )?;
@@ -73,6 +86,10 @@ impl Scenario for CatalogPartialReadiness {
             trino_compatible: false,
         };
         role_catalog_launch(scenario_root, &[healthy.clone(), paused], &[healthy])
+    }
+
+    fn teardown(&self) -> Result<()> {
+        self.rest_catalogs.shutdown()
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
@@ -148,7 +165,7 @@ impl Scenario for StaticFileDisposableCarrier {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "frontend_lifecycle",
             self.name(),
             self.is_explicit_stage(),
@@ -159,13 +176,22 @@ impl Scenario for StaticFileDisposableCarrier {
         "frontend-lifecycle/static-file-disposable-carrier"
     }
 
-    fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        let catalogs = [super::static_catalog_placement::new_catalog(
+    fn launch_config_with_fixture_run(
+        &self,
+        scenario_root: &Path,
+        budget: &novarocks_cluster_harness::fixture_run::RunBudget,
+    ) -> Result<ScenarioLaunchConfig> {
+        let catalogs = [self.rest_catalogs.catalog(
             scenario_root,
+            budget,
             "lnp8_static",
             "static-file-warehouse",
         )?];
         role_catalog_launch(scenario_root, &catalogs, &catalogs)
+    }
+
+    fn teardown(&self) -> Result<()> {
+        self.rest_catalogs.shutdown()
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
@@ -181,14 +207,16 @@ impl Scenario for StaticFileDisposableCarrier {
             context.remaining("connect StaticFile client")?;
             SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?
         };
+        let new_catalog = self
+            .rest_catalogs
+            .catalog_sql("cfg3c_static_admission", "static-file-warehouse")?;
+        let reserved_catalog = self
+            .rest_catalogs
+            .catalog_sql("system", "static-file-warehouse")?;
         let catalog_admission = [
-            (
-                r#"CREATE CATALOG cfg3c_static_admission USING iceberg WITH ("iceberg.catalog.type" = 'hadoop', "warehouse" = 'file:///tmp/cfg3c-static-admission')"#,
-                13,
-                "NOT_SUPPORTED",
-            ),
+            (new_catalog.as_str(), 13, "NOT_SUPPORTED"),
             ("DROP CATALOG lnp8_static", 13, "NOT_SUPPORTED"),
-            ("CREATE CATALOG system USING iceberg", 12, "ALREADY_EXISTS"),
+            (reserved_catalog.as_str(), 12, "ALREADY_EXISTS"),
             (
                 r#"CREATE CATALOG cfg3c_static_admission USING iceberg WITH ("type" = 'paimon')"#,
                 124,
@@ -326,7 +354,7 @@ impl Scenario for BlueGreenSessionCutover {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "frontend_lifecycle",
             self.name(),
             self.is_explicit_stage(),
@@ -339,6 +367,27 @@ impl Scenario for BlueGreenSessionCutover {
 
     fn is_explicit_stage(&self) -> bool {
         true
+    }
+
+    fn check_static_run_inputs(
+        &self,
+        cluster_size: usize,
+        _: &novarocks_cluster_harness::fixture_run::RunBudget,
+    ) -> Result<()> {
+        ensure!(
+            cluster_size == REQUIRED_BACKENDS,
+            "blue/green requires 1FE+3BE"
+        );
+        for key in [
+            "NOVAROCKS_ICEBERG_REST_URI",
+            "NOVAROCKS_ICEBERG_REST_WAREHOUSE",
+            "AWS_S3_ENDPOINT",
+            "AWS_S3_ACCESS_KEY_ID",
+            "AWS_S3_SECRET_ACCESS_KEY",
+        ] {
+            rest_fixture_input(key)?;
+        }
+        Ok(())
     }
 
     fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
@@ -373,7 +422,7 @@ impl Scenario for ForcedDrain {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "frontend_lifecycle",
             self.name(),
             self.is_explicit_stage(),
@@ -386,13 +435,21 @@ impl Scenario for ForcedDrain {
 
     fn launch_config(&self, _scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
         Ok(ScenarioLaunchConfig {
-            config_overlay: CrossProcessConfigOverlay {
-                fe: Some(
-                    "[server]\nfrontend_drain_timeout_ms = 500\nfrontend_cleanup_timeout_ms = 2000\n"
-                        .to_string(),
-                ),
-                be: None,
-                ..Default::default()
+            config_overlay: {
+                let mut overlay = CrossProcessConfigOverlay::default();
+                overlay.set(
+                    RoleTarget::Fe,
+                    RoleFile::Sidecar,
+                    "novarocks.server.frontend-drain-timeout-ms",
+                    "500",
+                );
+                overlay.set(
+                    RoleTarget::Fe,
+                    RoleFile::Sidecar,
+                    "novarocks.server.frontend-cleanup-timeout-ms",
+                    "2000",
+                );
+                overlay
             },
             ..Default::default()
         })
@@ -440,7 +497,7 @@ impl Scenario for GracefulDrain {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "frontend_lifecycle",
             self.name(),
             self.is_explicit_stage(),
@@ -600,22 +657,17 @@ fn role_catalog_launch(
 ) -> Result<ScenarioLaunchConfig> {
     let fe = PreparedRoleCatalogDirectory::prepare(&root.join("role-catalog-fe"), fe_catalogs)?;
     let be = PreparedRoleCatalogDirectory::prepare(&root.join("role-catalog-be"), be_catalogs)?;
-    Ok(ScenarioLaunchConfig {
-        config_overlay: CrossProcessConfigOverlay {
-            fe: Some(fe.overlay()?),
-            be: Some(be.overlay()?),
-            fe_catalog_root: Some(fe.root().to_owned()),
-            be_catalog_root: Some(be.root().to_owned()),
-            ..Default::default()
-        },
-        ..Default::default()
-    })
+    let mut launch = ScenarioLaunchConfig::default();
+    fe.apply_to_overlay(&mut launch.config_overlay, RoleTarget::Fe);
+    be.apply_to_overlay(&mut launch.config_overlay, RoleTarget::AllBe);
+    Ok(launch)
+}
+
+fn rest_fixture_input(key: &str) -> Result<String> {
+    std::env::var(key).with_context(|| format!("blue/green REST fixture omitted {key}"))
 }
 
 fn rest_catalog_launch(root: &Path, name: &str) -> Result<ScenarioLaunchConfig> {
-    let env = |key: &str| {
-        std::env::var(key).with_context(|| format!("blue/green REST fixture omitted {key}"))
-    };
     let catalogs = [RoleCatalogFixture {
         name: name.into(),
         properties: [
@@ -623,14 +675,14 @@ fn rest_catalog_launch(root: &Path, name: &str) -> Result<ScenarioLaunchConfig> 
             ("iceberg.catalog.type".into(), "rest".into()),
             (
                 "iceberg.rest-catalog.uri".into(),
-                env("NOVAROCKS_ICEBERG_REST_URI")?,
+                rest_fixture_input("NOVAROCKS_ICEBERG_REST_URI")?,
             ),
             (
                 "iceberg.rest-catalog.warehouse".into(),
-                env("NOVAROCKS_ICEBERG_REST_WAREHOUSE")?,
+                rest_fixture_input("NOVAROCKS_ICEBERG_REST_WAREHOUSE")?,
             ),
             ("fs.s3.enabled".into(), "true".into()),
-            ("s3.endpoint".into(), env("AWS_S3_ENDPOINT")?),
+            ("s3.endpoint".into(), rest_fixture_input("AWS_S3_ENDPOINT")?),
             ("s3.path-style-access".into(), "true".into()),
             (
                 "s3.aws-access-key".into(),
@@ -647,7 +699,7 @@ fn rest_catalog_launch(root: &Path, name: &str) -> Result<ScenarioLaunchConfig> 
     }];
     let mut launch = role_catalog_launch(root, &catalogs, &catalogs)?;
     for key in ["AWS_S3_ACCESS_KEY_ID", "AWS_S3_SECRET_ACCESS_KEY"] {
-        let value = env(key)?;
+        let value = rest_fixture_input(key)?;
         launch
             .child_environment
             .fe

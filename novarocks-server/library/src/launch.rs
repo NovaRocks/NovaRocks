@@ -66,12 +66,20 @@ impl ServerLaunchMode {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum PrintConfigFormat {
+    #[default]
+    Table,
+    Json,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StandaloneLaunchArgs {
     pub mode: ServerLaunchMode,
     pub etc_dir: Option<PathBuf>,
     pub fe_etc_dir: Option<PathBuf>,
     pub be_etc_dir: Option<PathBuf>,
+    pub print_config: Option<PrintConfigFormat>,
     #[cfg(novarocks_dev_controls)]
     pub test_session_paths: Vec<PathBuf>,
 }
@@ -84,6 +92,8 @@ pub fn parse_standalone_launch_args(
     let mut etc_dir = None;
     let mut fe_etc_dir = None;
     let mut be_etc_dir = None;
+    let mut print_config = false;
+    let mut format = None;
     #[cfg(novarocks_dev_controls)]
     let mut test_session_paths = Vec::new();
 
@@ -128,6 +138,22 @@ pub fn parse_standalone_launch_args(
                     return Err("--be-etc-dir may only be supplied once".to_string());
                 }
             }
+            "--print-config" => {
+                if std::mem::replace(&mut print_config, true) {
+                    return Err("--print-config may only be supplied once".into());
+                }
+            }
+            "--format" => {
+                index += 1;
+                let selection = match args.get(index).map(String::as_str) {
+                    Some("table") => PrintConfigFormat::Table,
+                    Some("json") => PrintConfigFormat::Json,
+                    _ => return Err("--format requires table or json".into()),
+                };
+                if format.replace(selection).is_some() {
+                    return Err("--format may only be supplied once".into());
+                }
+            }
             #[cfg(novarocks_dev_controls)]
             "--test-session" => {
                 index += 1;
@@ -152,6 +178,13 @@ pub fn parse_standalone_launch_args(
         index += 1;
     }
 
+    if format.is_some() && !print_config {
+        return Err("--format requires --print-config".into());
+    }
+    #[cfg(novarocks_dev_controls)]
+    if print_config && !test_session_paths.is_empty() {
+        return Err("--print-config cannot be combined with --test-session".into());
+    }
     let mode = mode.ok_or_else(|| "missing required --role <fe|be|all-in-one>".to_string())?;
     match mode {
         ServerLaunchMode::Fe | ServerLaunchMode::Be => {
@@ -183,6 +216,7 @@ pub fn parse_standalone_launch_args(
         etc_dir,
         fe_etc_dir,
         be_etc_dir,
+        print_config: print_config.then(|| format.unwrap_or_default()),
         #[cfg(novarocks_dev_controls)]
         test_session_paths,
     }))
@@ -547,12 +581,12 @@ mod tests {
             format!("novarocks.local-client.port={secondary}")
         } else {
             format!(
-                "novarocks.native.control-port={secondary}\nnovarocks.native.frontend-endpoint=localhost:19080"
+                "novarocks.internal-communication.control-port={secondary}\nnovarocks.internal-communication.frontend-endpoint=localhost:19080"
             )
         };
         fs::write(
             path.join("novarocks.properties"),
-            format!("novarocks.native.port={rpc_port}\n{role}\n{sidecar}"),
+            format!("novarocks.internal-communication.port={rpc_port}\n{role}\n{sidecar}"),
         )
         .unwrap();
     }
@@ -691,12 +725,12 @@ mod tests {
         }
         fs::write(
             fixture.path().join("novarocks.properties"),
-            "novarocks.native.frontend-endpoint=localhost:19080\n",
+            "novarocks.internal-communication.frontend-endpoint=localhost:19080\n",
         )
         .unwrap();
         let message = launch_error(single(ServerLaunchMode::Be, fixture.path()));
         assert!(
-            message.contains("novarocks.native.control-port"),
+            message.contains("novarocks.internal-communication.control-port"),
             "{message}"
         );
     }
@@ -782,6 +816,42 @@ mod tests {
         assert!(role.report.properties.iter().any(|row| row.property
             == "novarocks.effective.memory.query-work-bytes"
             && row.runtime == RuntimeState::Effective(work.to_string())));
+    }
+
+    #[test]
+    fn separate_memory_percentages_use_their_explicit_basis() {
+        use crate::deployment_config::ProtectionStatus;
+
+        let fixture = tempfile::tempdir().unwrap();
+        write_config(
+            fixture.path(),
+            false,
+            "127.0.0.1",
+            (19081, 18041, 19082),
+            "memory.heap-headroom-per-node=25%\nquery.max-memory-per-node=25%\n",
+            "novarocks.runtime.mem-limit=1G\nnovarocks.runtime.memory.capacity-bytes=536870912\n",
+        );
+        let role = single(ServerLaunchMode::Be, fixture.path()).unwrap();
+        let authority = role.config.runtime.effective_authority_config().unwrap();
+        for (name, basis) in [
+            (
+                "memory.heap-headroom-per-node",
+                authority.process_bound_bytes,
+            ),
+            ("query.max-memory-per-node", authority.capacity_bytes),
+        ] {
+            let protection = role
+                .report
+                .properties
+                .iter()
+                .find(|row| row.property == name)
+                .and_then(|row| row.protection.as_ref())
+                .expect("the role must report the percentage protection");
+            assert_eq!(protection.status, ProtectionStatus::Satisfied);
+            assert_eq!(protection.percentage_basis.unwrap().bytes, basis);
+            assert_eq!(protection.requested.unwrap().bytes, basis / 4);
+            assert_eq!(protection.actual.unwrap().bytes, basis / 4);
+        }
     }
 
     #[test]

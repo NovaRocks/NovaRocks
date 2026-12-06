@@ -23,61 +23,61 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA ice_hadoop.iceberg_meta_db_${uuid0};
+CREATE SCHEMA ice_rest.iceberg_meta_db_${uuid0};
 
 -- query 2
 -- @skip_result_check=true
-CREATE TABLE ice_hadoop.iceberg_meta_db_${uuid0}.metasnap_${uuid0} (id INT, v INT) WITH (format_version = 3);
+CREATE TABLE ice_rest.iceberg_meta_db_${uuid0}.metasnap_${uuid0} (id INT, v INT) WITH (format_version = 3);
 
 -- query 3
 -- @skip_result_check=true
-INSERT INTO ice_hadoop.iceberg_meta_db_${uuid0}.metasnap_${uuid0} VALUES ROW(1, 10);
+INSERT INTO ice_rest.iceberg_meta_db_${uuid0}.metasnap_${uuid0} VALUES ROW(1, 10);
 
 -- query 4
 -- @skip_result_check=true
-INSERT INTO ice_hadoop.iceberg_meta_db_${uuid0}.metasnap_${uuid0} VALUES ROW(2, 20);
+INSERT INTO ice_rest.iceberg_meta_db_${uuid0}.metasnap_${uuid0} VALUES ROW(2, 20);
 
 -- query 5
 -- @skip_result_check=true
-INSERT INTO ice_hadoop.iceberg_meta_db_${uuid0}.metasnap_${uuid0} VALUES ROW(3, 30);
+INSERT INTO ice_rest.iceberg_meta_db_${uuid0}.metasnap_${uuid0} VALUES ROW(3, 30);
 
 -- query 6
 -- 3 snapshots committed.
 SELECT count(*) AS n_snapshots
-  FROM ice_hadoop.iceberg_meta_db_${uuid0}."metasnap_${uuid0}$snapshots";
+  FROM ice_rest.iceberg_meta_db_${uuid0}."metasnap_${uuid0}$snapshots";
 
 -- query 7
 -- All 3 snapshot operations are 'append'.
 SELECT operation, count(*) AS n
-  FROM ice_hadoop.iceberg_meta_db_${uuid0}."metasnap_${uuid0}$snapshots"
+  FROM ice_rest.iceberg_meta_db_${uuid0}."metasnap_${uuid0}$snapshots"
   GROUP BY operation
   ORDER BY operation;
 
 -- query 8
 -- Exactly one snapshot has parent_id NULL (the first one).
 SELECT count(*) AS n_root
-  FROM ice_hadoop.iceberg_meta_db_${uuid0}."metasnap_${uuid0}$snapshots"
+  FROM ice_rest.iceberg_meta_db_${uuid0}."metasnap_${uuid0}$snapshots"
   WHERE parent_id IS NULL;
 
 -- query 9
 -- All 3 snapshots have non-null snapshot_id.
 SELECT count(*) AS n_with_id
-  FROM ice_hadoop.iceberg_meta_db_${uuid0}."metasnap_${uuid0}$snapshots"
+  FROM ice_rest.iceberg_meta_db_${uuid0}."metasnap_${uuid0}$snapshots"
   WHERE snapshot_id IS NOT NULL;
 
 -- query 10
 -- Alias works.
 SELECT count(*) AS n_root_aliased
-  FROM ice_hadoop.iceberg_meta_db_${uuid0}."metasnap_${uuid0}$snapshots" AS s
+  FROM ice_rest.iceberg_meta_db_${uuid0}."metasnap_${uuid0}$snapshots" AS s
   WHERE s.parent_id IS NULL;
 
 -- query 11
-SELECT * FROM ice_hadoop.iceberg_meta_db_${uuid0}."metasnap_${uuid0}$snapshots" LIMIT 0;
+SELECT * FROM ice_rest.iceberg_meta_db_${uuid0}."metasnap_${uuid0}$snapshots" LIMIT 0;
 
 -- query 12
 -- @skip_result_check=true
-DROP TABLE ice_hadoop.iceberg_meta_db_${uuid0}.metasnap_${uuid0};
+DROP TABLE ice_rest.iceberg_meta_db_${uuid0}.metasnap_${uuid0};
 
 -- query 13
 -- @skip_result_check=true
-DROP SCHEMA ice_hadoop.iceberg_meta_db_${uuid0};
+DROP SCHEMA ice_rest.iceberg_meta_db_${uuid0};

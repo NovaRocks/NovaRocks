@@ -35,6 +35,7 @@ use novarocks_cluster_harness::{
     CrossProcessRootReplyFaultConfig, CrossProcessRpcFaultProxyConfig, LaunchProfile,
     QueryLifecycleStatementObservation, TestClusterOwner,
 };
+use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use novarocks_test_trino_client::{CancelHandle, TrinoError};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -454,7 +455,7 @@ impl QueryJob {
                 self.deadline,
             );
         cleanup = combine(cleanup, terminal.and_then(|terminal| {
-            if let Outcome::NodeQueryLimit(limit, expected_backend) = expected {
+            if let Outcome::NodeQueryLimit(limit, held_producer) = expected {
                 let Some(novarocks_cluster_harness::QueryLifecycleFailureSite::Task {
                     identity,
                     phase: novarocks_execution_contract::TaskFailurePhase::Execution,
@@ -462,8 +463,9 @@ impl QueryJob {
                     bail!("the node query limit did not originate during Task execution: {terminal:?}");
                 };
                 ensure!(
-                    identity.backend_process_id() == expected_backend,
-                    "the node query limit did not originate on the held probe sender's BE: {terminal:?}"
+                    identity.query_execution_id() == held_producer.query_execution_id()
+                        && identity.backend_process_id() == held_producer.backend_process_id(),
+                    "the node query limit did not originate in the held producer's attempt and BE: {terminal:?}"
                 );
                 let fact = terminal.failure_fact.context("original node query limit fact is absent")?;
                 super::execution_failure::assert_node_query_memory_fact(fact, limit)?;
@@ -474,6 +476,9 @@ impl QueryJob {
                 );
                 let node_query_limit = json!({
                     "failure_site": format!("{:?}", terminal.failure_site),
+                    "query_id": identity.query_execution_id().query_id().to_string(),
+                    "attempt_id": identity.query_execution_id().attempt_id().get(),
+                    "backend_process_id": identity.backend_process_id().to_string(),
                     "stage": identity.stage_id().get(),
                     "task": identity.task_id().get(),
                     "committed_bytes": resource.committed,
@@ -595,7 +600,7 @@ fn expected_failure(failure: StatementFailure, expected: Outcome) -> Result<Trin
 #[derive(Clone, Copy)]
 enum Outcome {
     Rows,
-    NodeQueryLimit(u64, novarocks_types::BackendProcessId),
+    NodeQueryLimit(u64, novarocks_execution_contract::TaskIdentity),
     Deadline,
     Cancelled,
 }
@@ -667,7 +672,10 @@ fn plan_text(result: &StatementResult) -> Result<String> {
         .map(|lines| lines.join("\n"))
 }
 
-fn seed(context: &mut ScenarioContext, include_broadcast_build: bool) -> Result<()> {
+fn seed(
+    context: &mut ScenarioContext,
+    include_broadcast_build: bool,
+) -> Result<novarocks_cluster_harness::isolated_iceberg_rest::LocalWarehouseRestFixture> {
     let warehouse = create_warehouse(context, "exchange-flow")?;
     let mut control =
         SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
@@ -687,7 +695,7 @@ fn seed(context: &mut ScenarioContext, include_broadcast_build: bool) -> Result<
             &files,
         )?;
     }
-    Ok(())
+    Ok(warehouse)
 }
 
 fn qualified_table(relation: &str) -> String {
@@ -818,18 +826,26 @@ impl ExchangeFlow {
 
 fn exchange_launch_config() -> Result<ScenarioLaunchConfig> {
     let mut config = connector_launch_config();
-    let original = config
-        .config_overlay
-        .be
-        .take()
-        .context("connector runtime overlay is absent")?;
-    ensure!(
-        original.contains("[runtime]\n"),
-        "connector overlay has no runtime table"
-    );
-    config.config_overlay.be = Some(original.replacen("[runtime]\n", &format!(
-        "[runtime]\nexchange_instance_floor_slots = 1\nexchange_instance_max_slots = 2\nexchange_floating_slots = 1\nexchange_stream_window = 2\nexchange_transport_timeout_ms = {TRANSPORT_MILLIS}\nexchange_io_max_inflight_bytes = 262144\nexchange_max_transmit_batched_bytes = 8192\n"
-    ), 1));
+
+    for (key, value) in [
+        ("novarocks.runtime.exchange-instance-floor-slots", "1"),
+        ("novarocks.runtime.exchange-instance-max-slots", "2"),
+        ("novarocks.runtime.exchange-floating-slots", "1"),
+        ("novarocks.runtime.exchange-stream-window", "2"),
+        (
+            "novarocks.runtime.exchange-transport-timeout-ms",
+            TRANSPORT_MILLIS.to_string().as_str(),
+        ),
+        ("novarocks.runtime.exchange-io-max-inflight-bytes", "262144"),
+        (
+            "novarocks.runtime.exchange-max-transmit-batched-bytes",
+            "8192",
+        ),
+    ] {
+        config
+            .config_overlay
+            .set(RoleTarget::AllBe, RoleFile::Sidecar, key, value);
+    }
     config.rpc_root_reply_fault = Some(CrossProcessRootReplyFaultConfig {
         backend_indices: (0..3).collect(),
         bounds: RootReplyFaultBounds::default(),
@@ -861,14 +877,11 @@ impl Scenario for ExchangeFlow {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        let mut declaration = super::declarations::for_module("exchange_flow", self.name(), false);
-        if matches!(self.case, Case::Replay) {
-            declaration
-                .impact
-                .paths
-                .push("tests/system-test-runner/src/scenarios/rpc.rs".into());
-        }
-        declaration
+        super::declarations::for_container("exchange_flow", self.name(), false)
+    }
+
+    fn required_launch_profile(&self) -> Option<LaunchProfile> {
+        Some(LaunchProfile::FaultScenario)
     }
 
     fn validate_runner_inputs(&self, profile: LaunchProfile) -> Result<()> {
@@ -925,7 +938,7 @@ impl Scenario for ExchangeFlow {
         // open long-lived grant subscriptions. No fault is captured here.
         let fault = context.handle().rpc_exchange_fault(0)?;
         let baseline = resource_baseline(context)?;
-        seed(context, matches!(self.case, Case::Bounded))?;
+        let _warehouse = seed(context, matches!(self.case, Case::Bounded))?;
         await_resource_convergence(context, &baseline, "ordinary private Exchange seed SQL")?;
         let idle = await_flow_idle(context)?;
         ensure!(
@@ -2577,36 +2590,42 @@ mod tests {
     #[test]
     fn explicit_flow_overlay_preserves_the_original_connector_configuration() {
         let base = connector_launch_config();
-        let mut expected: toml::Value = base.config_overlay.be.unwrap().parse().unwrap();
         let configured = ExchangeFlow {
             case: Case::Bounded,
             intent: SqlIntentOwner::default(),
         }
         .launch_config(Path::new("unused"))
         .unwrap();
-        let mut actual: toml::Value = configured.config_overlay.be.unwrap().parse().unwrap();
+        let expected = crate::scenario::override_values(
+            &base.config_overlay,
+            RoleTarget::AllBe,
+            RoleFile::Sidecar,
+        );
+        let mut actual = crate::scenario::override_values(
+            &configured.config_overlay,
+            RoleTarget::AllBe,
+            RoleFile::Sidecar,
+        );
         let fields = [
-            ("exchange_instance_floor_slots", 1),
-            ("exchange_instance_max_slots", 2),
-            ("exchange_floating_slots", 1),
-            ("exchange_stream_window", 2),
-            ("exchange_transport_timeout_ms", 1000),
-            ("exchange_io_max_inflight_bytes", 262144),
-            ("exchange_max_transmit_batched_bytes", 8192),
+            ("novarocks.runtime.exchange-instance-floor-slots", "1"),
+            ("novarocks.runtime.exchange-instance-max-slots", "2"),
+            ("novarocks.runtime.exchange-floating-slots", "1"),
+            ("novarocks.runtime.exchange-stream-window", "2"),
+            ("novarocks.runtime.exchange-transport-timeout-ms", "1000"),
+            ("novarocks.runtime.exchange-io-max-inflight-bytes", "262144"),
+            (
+                "novarocks.runtime.exchange-max-transmit-batched-bytes",
+                "8192",
+            ),
         ];
-        for (name, value) in fields {
-            assert_eq!(
-                actual["runtime"]
-                    .as_table_mut()
-                    .unwrap()
-                    .remove(name)
-                    .unwrap()
-                    .as_integer(),
-                Some(value)
-            );
-            expected["runtime"].as_table_mut().unwrap().remove(name);
+        for (key, value) in fields {
+            assert_eq!(actual.remove(key), Some(Some(value)));
         }
         assert_eq!(actual, expected);
+        assert_eq!(
+            configured.config_overlay.role_overrides.len(),
+            expected.len() + fields.len()
+        );
         assert_eq!(
             configured.rpc_root_reply_fault.unwrap().backend_indices,
             configured

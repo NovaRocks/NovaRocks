@@ -1057,9 +1057,12 @@ fn advance_probe(
             }
         }
     }
-    let mut comparison = funded_vec(work.owner, pairs.len())?;
-    comparison.resize(pairs.len(), Some(true));
-    if let (ProbeLookup::Naa(page), LoadedLookup::Naa(store)) = (&cursor.lookup, &loaded.lookup) {
+    // Only NAA pair comparison can restrict the original pair-page domain.
+    let naa_selection = if let (ProbeLookup::Naa(page), LoadedLookup::Naa(store)) =
+        (&cursor.lookup, &loaded.lookup)
+    {
+        let mut comparison = funded_vec(work.owner, pairs.len())?;
+        comparison.resize(pairs.len(), Some(true));
         let mut probe_rows = funded_vec(work.owner, pairs.len())?;
         let mut build_rows = funded_vec(work.owner, pairs.len())?;
         for pair in &pairs {
@@ -1067,15 +1070,21 @@ fn advance_probe(
             build_rows.push(pair.build.expect("build pair"));
         }
         store.compare_pairs(page, &probe_rows, &build_rows, &mut comparison, work)?;
-    }
-    let mut eligible = funded_vec(work.owner, pairs.len())?;
-    for (position, &c) in comparison.iter().enumerate() {
-        if c != Some(false) {
-            eligible.push(position);
+        let mut eligible = funded_vec(work.owner, pairs.len())?;
+        for (position, &c) in comparison.iter().enumerate() {
+            if c != Some(false) {
+                eligible.push(position);
+            }
         }
-    }
+        Some((comparison, eligible))
+    } else {
+        None
+    };
+    let eligible_count = naa_selection
+        .as_ref()
+        .map_or(pairs.len(), |(_, eligible)| eligible.len());
     let predicate = if let Some(site) = prep.definition.predicate {
-        if eligible.is_empty() {
+        if eligible_count == 0 {
             None
         } else {
             let gather = residual.ok_or_else(|| {
@@ -1096,25 +1105,26 @@ fn advance_probe(
             let instance = roots
                 .last_mut()
                 .ok_or_else(|| build_contract("join predicate has no original root instance"))?;
-            Some(if eligible.len() == pairs.len() {
-                evaluate_projected_chunk_all(
+            Some(match &naa_selection {
+                Some((_, eligible)) if eligible_count != pairs.len() => {
+                    evaluate_projected_chunk_rows(
+                        instance,
+                        site,
+                        &input,
+                        gather.declared(),
+                        gather.projection(),
+                        eligible,
+                        control,
+                    )?
+                }
+                _ => evaluate_projected_chunk_all(
                     instance,
                     site,
                     &input,
                     gather.declared(),
                     gather.projection(),
                     control,
-                )?
-            } else {
-                evaluate_projected_chunk_rows(
-                    instance,
-                    site,
-                    &input,
-                    gather.declared(),
-                    gather.projection(),
-                    &eligible,
-                    control,
-                )?
+                )?,
             })
         }
     } else {
@@ -1130,9 +1140,15 @@ fn advance_probe(
         })
         .transpose()?;
     let mut output = funded_vec(work.owner, pairs.len() + (cursor.row - closed_start))?;
-    for (ordinal, &position) in eligible.iter().enumerate() {
+    for ordinal in 0..eligible_count {
         control.checkpoint(1)?;
-        let c = comparison[position];
+        let (position, c) = match &naa_selection {
+            Some((comparison, eligible)) => {
+                let position = eligible[ordinal];
+                (position, comparison[position])
+            }
+            None => (ordinal, Some(true)),
+        };
         let on = match truth {
             Some(truth) => {
                 if truth.is_null(ordinal) {

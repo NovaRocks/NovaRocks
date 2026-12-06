@@ -22,7 +22,7 @@ NULL 表示本 FE 缺相应观察。跨部署核对数据资格、原 P 与标�
 ## 空 Store 与配置迁移
 
 为临时集群预置可部署的 catalog 配置。原 FE 完成退出后可离线迁移本地 SQLite 文件及其 sidecar，再启动并按名访问目标。
-从配置中移除 `[mv_management]` 及其子段、`mv_refresh_scheduler_*` 和 `iceberg_maintenance_*`。
+从角色目录中移除旧的 MV 管理调度和 Iceberg 维护配置。现有维护命令和迁移边界如下。
 新建 MV 时移除旧刷新策略、间隔、暂停和写者属性。通用 Iceberg 表的显式维护仍使用该表支持的过程。
 
 ## 旧对象与名字重用

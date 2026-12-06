@@ -16,30 +16,8 @@
 # under the License.
 
 explicit_only = true
-fixture_catalogs = ["ice_hadoop"]
+fixture_catalogs = ["ice_rest"]
 heavy = { reason = "cost", detail = "Two exhaustive window frame matrices; run serially on 1FE+3BE." }
-
-[impact]
-paths = [
-    "novarocks/execution/kernel/src/exec/operators/analytic_*.rs",
-    "novarocks/scalar/functions/src/evaluation.rs",
-    "novarocks/scalar/functions/src/kernel_input.rs",
-    "novarocks/scalar/expression-types/**",
-    "novarocks/scalar/expression/**",
-    "novarocks/execution/kernel/src/exec/operators/compiled_window*.rs",
-    "novarocks/scalar/functions/src/window_call.rs",
-    "novarocks/scalar/functions/src/window_invocation_input.rs",
-    "novarocks/scalar/functions/src/aggregate_call/encoding.rs",
-    "novarocks/execution/local-compiler/src/expressions.rs",
-    "novarocks/scalar/functions/src/array_projection.rs",
-    "novarocks/scalar/functions/src/arrow_result_custody.rs",
-    "novarocks/scalar/functions/src/array_backing_geometry.rs",
-    "novarocks/scalar/functions/src/source_custody_resources.rs",
-]
-
-[reuse]
-scope = "suite"
-# Initial state and environment inputs remain undeclared; historical results are not reusable.
 
 [functional]
 primary = "window"

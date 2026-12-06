@@ -16,7 +16,7 @@
 # under the License.
 
 explicit_only = false
-fixture_catalogs = ["ice_hadoop"]
+fixture_catalogs = ["ice_rest"]
 
 [fixture_case_local_views]
 trino_definition_column_names = [
@@ -30,23 +30,6 @@ trino_view_schema_contract = [
     { schema = "default", view = "trc_local_recursive_${uuid0}" },
     { schema = "default", view = "trc_local_nested_recursive_${uuid0}" },
 ]
-
-[impact]
-paths = [
-    "novarocks/connector/iceberg/**",
-    "novarocks/sql/planner/src/planning/**",
-    "tests/sql/fixtures/iceberg-read-policy/**",
-    "novarocks/sql/planner/src/system_table.rs",
-    "novarocks/query/statements/src/system_tables/**",
-    "novarocks/server/frontend/src/system_tables/**",
-    "novarocks/sql/planner/src/compiler/required_constant.rs",
-    "novarocks/query/statements/src/sql/property_evaluation.rs",
-    "novarocks/server/frontend/src/query_execution/required_constant_eval.rs",
-]
-
-[reuse]
-scope = "suite"
-# Initial state and environment inputs remain undeclared; historical results are not reusable.
 
 [fixture_case_catalogs]
 b7a_iceberg_row_schema = ["ice_rest"]
@@ -102,9 +85,6 @@ primary = "catalog.view"
 
 [case_functions.drop_last_field]
 primary = "iceberg.schema"
-
-[case_functions.hadoop_atomic_create_fencing]
-primary = "iceberg.publication"
 
 [case_functions.partition_evolution_basic]
 primary = "iceberg.partitioning"

@@ -3,28 +3,6 @@
 explicit_only = true
 heavy = { reason = "fixture", detail = "Requires private REST Catalog and MinIO with an external target writer, 1FE+3BE and serial execution." }
 
-[impact]
-paths = [
-    "docker/iceberg-rest/spark-shell.sh",
-    "docker/iceberg-rest/spark-sql.sh",
-    "novarocks/connector/iceberg/src/commit/**",
-    "novarocks/connector/iceberg/src/document_storage/**",
-    "novarocks/maintenance/mv/**",
-    "novarocks/server/frontend/src/mv/**",
-    "novarocks/server/frontend/src/query/mv_action/**",
-    "novarocks/server/frontend/src/query_execution/mv_assembly/**",
-    "novarocks/spi/src/connector/document_storage/**",
-    "tests/cluster-harness/src/mv_snapshot_oracle.rs",
-    "tests/fixtures/iceberg-rest-publication/**",
-    "tests/sql/runner/library/src/mv_rest_document_graph.rs",
-    "tests/sql/runner/library/src/mv_rest_document_graph/**",
-]
-
-[reuse]
-scope = "suite"
-# The fixture is private, but external Spark scripts and their environment are not fully bound by the current SQL input contract.
-# Initial state and environment inputs remain undeclared; historical results are not reusable.
-
 [fixture_case_catalogs]
 mv_storage_contract_physical_occ_conflict = ["ice_rest"]
 

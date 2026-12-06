@@ -58,7 +58,6 @@ pub(crate) struct CommitProof {
     pub(crate) metadata_location: Option<Arc<str>>,
     /// Digest of the exact metadata bytes acknowledged by the storage request
     /// or positively read back. This fact does not itself decide the effect.
-    pub(crate) metadata_digest: Option<Arc<str>>,
     pub(crate) metadata_predecessor: MetadataPredecessorObservation,
     /// Whether the catalog state changed or the request was already satisfied.
     pub(crate) effect: ExternalMutationEffect,
@@ -85,7 +84,6 @@ impl std::fmt::Debug for CommitProof {
                 "metadata_location_present",
                 &self.metadata_location.is_some(),
             )
-            .field("metadata_digest_present", &self.metadata_digest.is_some())
             .field("metadata_predecessor", &self.metadata_predecessor)
             .field("effect", &self.effect)
             .finish()
@@ -98,7 +96,6 @@ impl CommitProof {
             snapshot_id: None,
             table_uuid: None,
             metadata_location: None,
-            metadata_digest: None,
             metadata_predecessor: MetadataPredecessorObservation::NotReported,
             effect,
         }
@@ -117,16 +114,6 @@ impl CommitProof {
 
     pub(crate) fn with_table_uuid(mut self, uuid: impl Into<Arc<str>>) -> Self {
         self.table_uuid = Some(uuid.into());
-        self
-    }
-
-    pub(crate) fn with_metadata(
-        mut self,
-        location: impl Into<Arc<str>>,
-        digest: impl Into<Arc<str>>,
-    ) -> Self {
-        self.metadata_location = Some(location.into());
-        self.metadata_digest = Some(digest.into());
         self
     }
 }

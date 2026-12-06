@@ -919,7 +919,6 @@ fn validate_commit_fragment(
             .ok_or_else(|| missing(path.clone(), "commit fragment requires one artifact"))?;
         if let Some(creation) = &fragment.creation {
             let field = path.field("creation");
-            require_exact_bytes::<16>(&creation.create_id, field.field("create_id"))?;
             require_exact_bytes::<32>(&creation.identity, field.field("identity"))?;
             require_exact_bytes::<32>(&creation.content_sha256, field.field("content_sha256"))?;
             let physical = creation.physical.as_ref().ok_or_else(|| {

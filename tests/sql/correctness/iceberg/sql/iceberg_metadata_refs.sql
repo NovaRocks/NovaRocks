@@ -21,45 +21,45 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA ice_hadoop.iceberg_meta_db_${uuid0};
+CREATE SCHEMA ice_rest.iceberg_meta_db_${uuid0};
 
 -- query 2
 -- @skip_result_check=true
-CREATE TABLE ice_hadoop.iceberg_meta_db_${uuid0}.metaref_${uuid0} (id INT) WITH (format_version = 3);
+CREATE TABLE ice_rest.iceberg_meta_db_${uuid0}.metaref_${uuid0} (id INT) WITH (format_version = 3);
 
 -- query 3
 -- @skip_result_check=true
-INSERT INTO ice_hadoop.iceberg_meta_db_${uuid0}.metaref_${uuid0} VALUES ROW(1);
+INSERT INTO ice_rest.iceberg_meta_db_${uuid0}.metaref_${uuid0} VALUES ROW(1);
 
 -- query 4
 -- @skip_result_check=true
-CREATE BRANCH dev IN TABLE ice_hadoop.iceberg_meta_db_${uuid0}.metaref_${uuid0};
+CREATE BRANCH dev IN TABLE ice_rest.iceberg_meta_db_${uuid0}.metaref_${uuid0};
 
 -- query 5
 -- @skip_result_check=true
-ALTER TABLE ice_hadoop.iceberg_meta_db_${uuid0}.metaref_${uuid0} EXECUTE create_tag(name => 'v1', replace => false, if_not_exists => false);
+ALTER TABLE ice_rest.iceberg_meta_db_${uuid0}.metaref_${uuid0} EXECUTE create_tag(name => 'v1', replace => false, if_not_exists => false);
 
 -- query 6
 -- 3 refs total: dev (BRANCH), main (BRANCH), v1 (TAG). Names are tab-stable.
 SELECT name, type
-  FROM ice_hadoop.iceberg_meta_db_${uuid0}."metaref_${uuid0}$refs"
+  FROM ice_rest.iceberg_meta_db_${uuid0}."metaref_${uuid0}$refs"
   ORDER BY name;
 
 -- query 7
-SELECT * FROM ice_hadoop.iceberg_meta_db_${uuid0}."metaref_${uuid0}$refs" LIMIT 0;
+SELECT * FROM ice_rest.iceberg_meta_db_${uuid0}."metaref_${uuid0}$refs" LIMIT 0;
 
 -- query 8
 -- @skip_result_check=true
-ALTER TABLE ice_hadoop.iceberg_meta_db_${uuid0}.metaref_${uuid0} EXECUTE drop_tag(name => 'v1', if_exists => false);
+ALTER TABLE ice_rest.iceberg_meta_db_${uuid0}.metaref_${uuid0} EXECUTE drop_tag(name => 'v1', if_exists => false);
 
 -- query 9
 -- @skip_result_check=true
-DROP BRANCH dev IN TABLE ice_hadoop.iceberg_meta_db_${uuid0}.metaref_${uuid0};
+DROP BRANCH dev IN TABLE ice_rest.iceberg_meta_db_${uuid0}.metaref_${uuid0};
 
 -- query 10
 -- @skip_result_check=true
-DROP TABLE ice_hadoop.iceberg_meta_db_${uuid0}.metaref_${uuid0};
+DROP TABLE ice_rest.iceberg_meta_db_${uuid0}.metaref_${uuid0};
 
 -- query 11
 -- @skip_result_check=true
-DROP SCHEMA ice_hadoop.iceberg_meta_db_${uuid0};
+DROP SCHEMA ice_rest.iceberg_meta_db_${uuid0};

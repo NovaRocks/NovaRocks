@@ -244,32 +244,4 @@ object MetadataHistoryFixture {
     finally tasks.close()
     println("FUTURE_PARTITION_SOURCE_CURRENT")
   }
-  def hadoopCatalog(ns: String, warehouse: String): org.apache.iceberg.catalog.Catalog = {
-    require(ns == namespace && ownedLocation(warehouse), "Hadoop warehouse leaves the original run")
-    val session = DeleteApplicabilityFixture.spark
-    val prefix = "spark.sql.catalog.nr_hadoop_read"
-    session.conf.set(prefix, "org.apache.iceberg.spark.SparkCatalog")
-    session.conf.set(prefix + ".type", "hadoop")
-    session.conf.set(prefix + ".warehouse", warehouse.replaceFirst("^s3://", "s3a://"))
-    session.conf.set(prefix + ".io-impl", "org.apache.iceberg.aws.s3.S3FileIO")
-    Seq("s3.endpoint", "s3.region", "s3.path-style-access", "s3.access-key-id", "s3.secret-access-key").foreach { key =>
-      session.conf.getOption("spark.sql.catalog.ice_rest." + key).foreach(v => session.conf.set(prefix + "." + key, v))
-    }
-    Spark3Util.loadIcebergCatalog(session, "nr_hadoop_read")
-  }
-  def hadoopObserve(ns: String, warehouse: String): Unit = {
-    val t = hadoopCatalog(ns, warehouse).loadTable(TableIdentifier.of(ns, "metadata_depth_native"))
-    t.refresh()
-    require(ownedLocation(t.location()) && fieldDepth(t.schema()) == 1)
-    val before = tag(t, "depth_before_drop"); val original = snapshotSchema(t, before)
-    require(fieldDepth(original) == 64 && original.findType(DeepPath) == Types.IntegerType.get())
-    require(t.currentSnapshot().snapshotId() != before && t.snapshots().asScala.size == 3)
-    require(bag(t, before, original) == expected(original, Vector(
-      depthRow(original, 1, None), depthRow(original, 1, None), depthRow(original, 2, None), depthRow(original, 4, Some(7)))))
-    val rows = bag(t, t.currentSnapshot().snapshotId(), t.schema())
-    require(rows == Map("{\"id\":1}" -> 2, "{\"id\":2}" -> 1, "{\"id\":3}" -> 1, "{\"id\":4}" -> 1))
-    emit(obj("record" -> "hadoop_metadata_depth_observed", "facts" -> facts(t),
-      "historical_snapshot" -> before, "current_bag" -> bagFact(rows)))
-    println("HADOOP_METADATA_DEPTH_OBSERVED")
-  }
 }

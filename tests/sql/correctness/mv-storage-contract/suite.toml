@@ -5,33 +5,6 @@
 explicit_only = true
 heavy = { reason = "fixture", detail = "Requires private REST Catalog and MinIO, 1FE+3BE and serial execution; covers MV document/storage recovery and operator continuation." }
 
-[impact]
-paths = [
-    "docker/iceberg-rest/spark-shell.sh",
-    "docker/iceberg-rest/spark-sql.sh",
-    "novarocks/connector/iceberg/src/commit/**",
-    "novarocks/connector/iceberg/src/document_storage/**",
-    "novarocks/maintenance/mv/**",
-    "novarocks/server/frontend/src/mv/**",
-    "novarocks/server/frontend/src/query/mv_action/**",
-    "novarocks/server/frontend/src/query_execution/mv_assembly/**",
-    "novarocks/spi/src/connector/document_storage/**",
-    "tests/cluster-harness/src/mv_snapshot_oracle.rs",
-    "tests/sql/fixtures/iceberg-delete-applicability/generate.scala",
-    "tests/sql/fixtures/mv-visible-content-encodings/name-mapping.scala",
-    "tests/sql/fixtures/mv-visible-content-encodings/run-name-mapping.sh",
-    "tests/sql/correctness/materialized-view/mv_public_view_read_receipts.py",
-    "tests/sql/fixtures/mv_view_storage.py",
-    "tests/sql/fixtures/mv_half_publication.py",
-    "tests/sql/runner/library/src/mv_rest_document_graph.rs",
-    "tests/sql/runner/library/src/mv_rest_document_graph/**",
-]
-
-[reuse]
-scope = "suite"
-# The fixture is private, but external Spark scripts and their environment are not fully bound by the current SQL input contract.
-# Initial state and environment inputs remain undeclared; historical results are not reusable.
-
 [fixture_case_catalogs]
 mv_actual_storage_mapping = ["ice_rest"]
 mv_definition_recovery = ["ice_rest"]

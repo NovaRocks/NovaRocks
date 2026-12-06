@@ -17,9 +17,9 @@ code-anchors:
   - "novarocks-server/library/src/deployment_config/role_directory.rs (RoleDirectory)"
   - "novarocks-server/library/src/app_config/role_settings.rs (apply_runtime_and_state)"
   - "novarocks/http-access/src/lib.rs (HttpAccess)"
-  - "novarocks-server/library/src/deployment_config/prepare.rs (DeclarationRegistry::prepare_with_env)"
+  - "novarocks-server/library/src/deployment_config/declarations.rs (DeclarationRegistry::compose)"
   - "novarocks-server/library/src/deployment_config/plugins.rs (inspect)"
-  - "novarocks-server/library/src/deployment_config/resource.rs (ResourceProtectionOwner)"
+  - "novarocks/config/declaration/src/lib.rs (ProtectionRequest, ProtectionOffer, judge)"
   - "novarocks/connector/iceberg/src/catalog_config.rs (prepare_rest_deployment_configuration)"
 ---
 

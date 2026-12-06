@@ -1,14 +1,6 @@
 # LNP-3A verifies the production topology in cross-process mode.
 explicit_only = true
 heavy = { reason = "fixture", detail = "Requires private REST Catalog and MinIO, destructive lake wipe/rebuild, 1FE+3BE and serial execution." }
-
-[impact]
-paths = ["novarocks/maintenance/mv/**"]
-
-[reuse]
-scope = "suite"
-initial_state = "isolated"
-basis = "The SQL runner starts and shuts down a private REST Catalog and MinIO for this suite; its Server and fixture lifecycle is recorded."
 env_inputs = []
 
 [fixture_case_catalogs]

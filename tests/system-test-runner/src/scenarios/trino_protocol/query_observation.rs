@@ -41,11 +41,28 @@ const ADMINISTRATIVE: (i64, &str, &str) = (38, "ADMINISTRATIVELY_KILLED", "USER_
 const NOT_FOUND: (i64, &str, &str) = (5, "NOT_FOUND", "USER_ERROR");
 const NOT_SUPPORTED: (i64, &str, &str) = (13, "NOT_SUPPORTED", "USER_ERROR");
 
-pub(super) fn frontend_overlay() -> String {
-    format!(
-        "[standalone_server]\ntrino_client_timeout_ms = {CLIENT_TIMEOUT_MS}\n\n\
-         [runtime.frontend_workload.query_history]\nmax_bytes = {HISTORY_MAX_BYTES}\nmax_age_ms = {HISTORY_MAX_AGE_MS}\n"
-    )
+pub(super) fn apply_frontend_overrides(
+    overlay: &mut novarocks_cluster_harness::CrossProcessConfigOverlay,
+) {
+    use novarocks_cluster_harness::{RoleFile, RoleTarget};
+    overlay.set(
+        RoleTarget::Fe,
+        RoleFile::Config,
+        "query.client.timeout",
+        format!("{CLIENT_TIMEOUT_MS}ms"),
+    );
+    overlay.set(
+        RoleTarget::Fe,
+        RoleFile::Sidecar,
+        "novarocks.runtime.frontend-workload.query-history.max-bytes",
+        HISTORY_MAX_BYTES.to_string(),
+    );
+    overlay.set(
+        RoleTarget::Fe,
+        RoleFile::Sidecar,
+        "novarocks.runtime.frontend-workload.query-history.max-age-ms",
+        HISTORY_MAX_AGE_MS.to_string(),
+    );
 }
 
 struct OriginalQuery {

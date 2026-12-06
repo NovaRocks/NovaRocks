@@ -17,13 +17,15 @@
 
 //! Backend-owned filesystem I/O runtime and actual-work drain.
 
+use std::future::Future;
 use std::num::NonZeroUsize;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use novarocks_fs::{
-    FileBytesFuture, FileError, FileErrorKind, FileIoFuture, FileIoJob, FileIoRuntime,
-    FileIoSpawner, FileRangeService, FileResult, FileU64Future, TokioFileIoRuntime,
-    TokioFileIoSpawner,
+    AcquisitionFailure, AuthorityMaterial, FileBytesFuture, FileError, FileErrorKind, FileIoFuture,
+    FileIoJob, FileIoRuntime, FileIoSpawner, FileRangeService, FileResult, FileU64Future,
+    TokioFileIoRuntime, TokioFileIoSpawner,
 };
 use tokio::runtime::{Handle, Runtime, RuntimeFlavor};
 use tokio::sync::Notify;
@@ -124,6 +126,35 @@ impl FileIoRuntime for TrackedFileIoRuntime {
         });
         self.inner
             .block_on_u64(Box::pin(async move { map_scan_join(task.await) }))
+    }
+
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Dispatches credential acquisition on the same tracked scan-I/O carrier."
+    )]
+    fn block_on_authority_material(
+        &self,
+        future: Pin<Box<dyn Future<Output = Result<AuthorityMaterial, AcquisitionFailure>> + Send>>,
+    ) -> Result<AuthorityMaterial, AcquisitionFailure> {
+        ensure_blocking_bridge_available()
+            .map_err(|error| AcquisitionFailure::Transient(error.to_string()))?;
+        let flight = self
+            .flight
+            .enter()
+            .map_err(|error| AcquisitionFailure::Transient(error.to_string()))?;
+        let stop = self.flight.stop.view();
+        let task = self.handle.spawn(async move {
+            let _flight = flight;
+            tokio::select! {
+                value = future => value,
+                _ = stop.stopped() => Err(AcquisitionFailure::Transient("backend scan I/O is stopping".into())),
+            }
+        });
+        self.inner.block_on_authority_material(Box::pin(async move {
+            task.await.map_err(|error| {
+                AcquisitionFailure::Transient(format!("backend scan I/O task failed: {error}"))
+            })?
+        }))
     }
 }
 
@@ -382,6 +413,43 @@ mod tests {
             .expect_err("current-thread synchronous bridge must fail");
         assert_eq!(error.kind(), FileErrorKind::Internal);
         assert_eq!(runtime.flight.inner.lock().expect("flight lock").active, 0);
+        runtime.shutdown().await.expect("drain scan runtime");
+    }
+
+    #[tokio::test]
+    async fn authority_material_uses_scan_runtime_and_closed_admission_refuses_it() {
+        use novarocks_secret::SecretValue;
+
+        let runtime = ScanIoRuntime::start(&RuntimeConfig::default()).expect("scan runtime");
+        let services = runtime.services();
+        std::thread::spawn(move || {
+            let file_runtime = services.file_runtime();
+            file_runtime
+                .block_on_authority_material(Box::pin(async {
+                    assert!(
+                        std::thread::current()
+                            .name()
+                            .is_some_and(|name| name.starts_with("novarocks-scan-io"))
+                    );
+                    Ok(AuthorityMaterial::new(
+                        SecretValue::new("test-access-key"),
+                        SecretValue::new("test-secret"),
+                        None,
+                        std::time::Instant::now() + std::time::Duration::from_secs(60),
+                    ))
+                }))
+                .expect("cold scan can acquire storage credentials");
+
+            services.close_admission();
+            let error = file_runtime
+                .block_on_authority_material(Box::pin(async {
+                    panic!("rejected acquisition must not be polled");
+                }))
+                .expect_err("closed scan I/O must refuse acquisition");
+            assert!(matches!(error, AcquisitionFailure::Transient(_)));
+        })
+        .join()
+        .expect("credential acquisition caller");
         runtime.shutdown().await.expect("drain scan runtime");
     }
 }

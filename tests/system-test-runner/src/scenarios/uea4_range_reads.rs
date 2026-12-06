@@ -29,10 +29,11 @@ use super::provider_mysql_actors::{
 use crate::actors::sql::{SqlSession, StatementFailure};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use anyhow::{Context, Result, ensure};
+use novarocks_cluster_harness::CrossProcessChildEnvironment;
 use novarocks_cluster_harness::delayed_s3::{DelayedS3Config, DelayedS3Proxy};
 use novarocks_cluster_harness::fixture_run::{RunBudget, canonical_s3};
 use novarocks_cluster_harness::isolated_iceberg_rest::IsolatedIcebergRestFixture;
-use novarocks_cluster_harness::{CrossProcessChildEnvironment, CrossProcessConfigOverlay};
+use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fs;
@@ -41,8 +42,6 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 // Actual range/cancellation probes require object reads rather than cached pages.
-const FUNCTIONAL_CACHE_OVERLAY: &str =
-    "[runtime.cache]\npage_cache_enable = false\nparquet_page_cache_enable = false\n";
 const ACCESS_KEY_ENV: &str = "NOVAROCKS_UEA4A2_S3_ACCESS_KEY_ID";
 const SECRET_KEY_ENV: &str = "NOVAROCKS_UEA4A2_S3_SECRET_ACCESS_KEY";
 const CATALOG: &str = "range_fixture";
@@ -230,7 +229,7 @@ impl Scenario for RangeFunctional {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "uea4_range_reads",
             self.name(),
             self.is_explicit_stage(),
@@ -297,12 +296,16 @@ impl Scenario for RangeFunctional {
         }
         let mut launch = ScenarioLaunchConfig {
             child_environment: child,
-            config_overlay: CrossProcessConfigOverlay {
-                be: Some(FUNCTIONAL_CACHE_OVERLAY.into()),
-                ..Default::default()
-            },
             ..Default::default()
         };
+        for key in [
+            "novarocks.runtime.cache.page-cache-enable",
+            "novarocks.runtime.cache.parquet-page-cache-enable",
+        ] {
+            launch
+                .config_overlay
+                .set(RoleTarget::AllBe, RoleFile::Sidecar, key, "false");
+        }
         install_role_local_catalogs(scenario_root, &mut launch, &[catalog])?;
         Ok(launch)
     }

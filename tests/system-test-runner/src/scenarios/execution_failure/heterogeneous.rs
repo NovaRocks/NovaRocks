@@ -10,7 +10,8 @@ use crate::actors::sql::{PendingStatement, StatementFailure, expect_update_count
 use crate::scenario::{
     Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures, ScenarioLaunchConfig,
 };
-use crate::scenarios::static_catalog_placement::new_catalog;
+use crate::scenarios::static_catalog_placement::StaticRestCatalogs;
+use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use novarocks_cluster_harness::{
     TestClusterOwner, preconfigured_catalog::PreparedRoleCatalogDirectory,
 };
@@ -40,6 +41,7 @@ const REJECTIONS: [(usize, Option<u64>, u64); 4] = [
 
 #[derive(Default)]
 pub(super) struct NodeQueryLimits {
+    rest_catalogs: StaticRestCatalogs,
     intent: SqlIntentOwner,
 }
 
@@ -79,50 +81,58 @@ impl Scenario for NodeQueryLimits {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        let mut declaration =
-            super::super::declarations::for_module("execution_failure", self.name(), true);
-        declaration.impact.paths.extend([
-            "novarocks/resource/memory/src/node_query.rs".into(),
-            "novarocks/worker/src/control_runtime/participation_host/*".into(),
-            "novarocks-server/library/src/app_config*".into(),
-            "tests/cluster-harness/src/role_directory.rs".into(),
-            "tests/system-test-runner/src/scenarios/execution_failure/heterogeneous.rs".into(),
-        ]);
-        declaration.basis = Some("Disjoint role catalogs pin the original scan to each BE");
-        declaration
+        super::super::declarations::for_member("execution_failure", self.name(), true)
     }
 
-    fn launch_config(&self, root: &Path) -> Result<ScenarioLaunchConfig> {
+    fn launch_config_with_fixture_run(
+        &self,
+        root: &Path,
+        budget: &novarocks_cluster_harness::fixture_run::RunBudget,
+    ) -> Result<ScenarioLaunchConfig> {
         let catalogs = [
-            new_catalog(root, CATALOGS[0], "memory-narrow")?,
-            new_catalog(root, CATALOGS[1], "memory-wide")?,
-            new_catalog(root, CATALOGS[DEFAULT_BACKEND], "memory-default")?,
+            self.rest_catalogs
+                .catalog(root, budget, CATALOGS[0], "memory-narrow")?,
+            self.rest_catalogs
+                .catalog(root, budget, CATALOGS[1], "memory-wide")?,
+            self.rest_catalogs.catalog(
+                root,
+                budget,
+                CATALOGS[DEFAULT_BACKEND],
+                "memory-default",
+            )?,
         ];
         let fe = PreparedRoleCatalogDirectory::prepare(&root.join("catalogs-fe"), &catalogs)?;
         let mut launch = ScenarioLaunchConfig::default();
-        launch.config_overlay.fe = Some(fe.overlay()?);
-        launch.config_overlay.fe_catalog_root = Some(fe.root().to_owned());
+        fe.apply_to_overlay(&mut launch.config_overlay, RoleTarget::Fe);
         for (index, catalog) in catalogs.iter().enumerate() {
             let be = PreparedRoleCatalogDirectory::prepare(
                 &root.join(format!("catalogs-be-{index}")),
                 std::slice::from_ref(catalog),
             )?;
-            let memory = match ADMIN_LIMITS.get(index) {
-                Some(limit) => {
-                    format!("[runtime.memory]\ntrino_query_max_memory_per_node = '{limit}MB'")
-                }
-                None => format!(
-                    "[runtime]\nmem_limit = '1G'\n[runtime.memory]\ncapacity_bytes = {DEFAULT_BACKEND_CAPACITY}"
+            let target = RoleTarget::Be(index);
+            match ADMIN_LIMITS.get(index) {
+                Some(limit) => launch.config_overlay.set(
+                    target,
+                    RoleFile::Config,
+                    "query.max-memory-per-node",
+                    format!("{limit}MB"),
                 ),
-            };
-            launch
-                .config_overlay
-                .be_by_index
-                .insert(index, be.apply_to_config(&memory)?);
-            launch
-                .config_overlay
-                .be_catalog_roots
-                .insert(index, be.root().to_owned());
+                None => {
+                    launch.config_overlay.set(
+                        target,
+                        RoleFile::Sidecar,
+                        "novarocks.runtime.mem-limit",
+                        "1G",
+                    );
+                    launch.config_overlay.set(
+                        target,
+                        RoleFile::Sidecar,
+                        "novarocks.runtime.memory.capacity-bytes",
+                        DEFAULT_BACKEND_CAPACITY.to_string(),
+                    );
+                }
+            }
+            be.apply_to_overlay(&mut launch.config_overlay, RoleTarget::Be(index));
         }
         Ok(launch)
     }
@@ -150,6 +160,10 @@ impl Scenario for NodeQueryLimits {
             cluster_size,
             deadline,
         )?))
+    }
+
+    fn teardown(&self) -> Result<()> {
+        self.rest_catalogs.shutdown()
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {

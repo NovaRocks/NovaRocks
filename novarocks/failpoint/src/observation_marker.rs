@@ -61,6 +61,7 @@ pub enum MarkerFamily {
     Process,
     MaterializedView,
     Fixture,
+    Storage,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -100,6 +101,7 @@ use ObservationAction::{
 };
 
 marker_registry! {
+    NATIVE_OSS_RESPONSE => ("NOVAROCKS_NATIVE_OSS_RESPONSE", Storage, Unconditional, ["host", "method", "signing", "status", "request_id"]),
     BACKEND_FIRST_RUNNING_ANNOUNCE => ("NOVAROCKS_BACKEND_FIRST_RUNNING_ANNOUNCE", Process, FaultInjection, ["pid"]),
     MANAGEMENT_HTTP_WRITE_EXPIRED => ("NOVAROCKS_MANAGEMENT_HTTP_WRITE_EXPIRED", Process, Unconditional, ["peer_port", "pid"]),
     ROLE_LIFECYCLE_HELD => ("NOVAROCKS_ROLE_LIFECYCLE_HELD", Process, FaultInjection, ["pid", "point"]),
@@ -201,7 +203,7 @@ marker_registry! {
     TASK_STATUS_SUBSCRIPTION_DROPPED => ("NOVAROCKS_TASK_STATUS_SUBSCRIPTION_DROPPED", Task, FaultInjection, ["backend_index", "execution_id", "token"]),
     TASK_TERMINAL_RETAINED => ("NOVAROCKS_TASK_TERMINAL_RETAINED", Task, Observation(TaskProtocol), ["backend", "execution_id", "stage", "state", "task"]),
     TASK_UPDATE_TERMINAL_ACK_DROPPED => ("NOVAROCKS_TASK_UPDATE_TERMINAL_ACK_DROPPED", Task, FaultInjection, ["backend_index", "execution_id", "token"]),
-    WRITER_DIAGNOSTIC => ("NOVAROCKS_WRITER_DIAGNOSTIC", Writer, Observation(ExchangeSnapshot), ["aborting", "block_epoch", "contributors", "core_next", "counts", "current_generation", "cursor", "dest_node", "driver_id", "emitted", "end_sent", "event", "exiting", "expected", "failed", "finish_counted", "finished", "finishing", "frozen_generation", "generation", "generations", "last_driver", "output_claimed", "pending_chunks", "pending_payloads", "reason", "receiver_occupied", "reduction", "remaining", "remaining_drivers", "sender_state", "service", "sink", "source", "summary_end", "summary_wait", "task", "task_key", "writer_end", "writer_pending"]),
+    WRITER_DIAGNOSTIC => ("NOVAROCKS_WRITER_DIAGNOSTIC", Writer, Observation(ExchangeSnapshot), ["aborting", "attempt", "block_epoch", "contributors", "core_next", "counts", "current_generation", "cursor", "dest_node", "driver_id", "emitted", "end_sent", "event", "exiting", "expected", "failed", "finish_counted", "finished", "finishing", "frozen_generation", "generation", "generations", "input_slots", "last_driver", "node_query_limit", "output_claimed", "pending_chunks", "pending_payloads", "reason", "receiver_occupied", "reduction", "remaining", "remaining_drivers", "retained_rows", "sender_state", "service", "sink", "source", "summary_end", "summary_wait", "task", "task_key", "work_account", "work_limit", "writer_end", "writer_pending"]),
 }
 
 pub fn markers() -> &'static [ObservationMarker] {

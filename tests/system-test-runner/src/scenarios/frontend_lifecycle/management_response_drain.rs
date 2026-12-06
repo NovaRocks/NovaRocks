@@ -28,6 +28,7 @@ use novarocks_cluster_harness::{
     process_resources::ProcessLaunchIdentity,
     test_sessions::{ClusterTestSessionPlan, RoleSlot},
 };
+use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use novarocks_failpoint::{
     ROLE_AFTER_WORKER_DRAIN, ROLE_LIFECYCLE_DOMAIN, ROLE_METRICS_GATHER,
     ROLE_METRICS_GATHER_HEADER, observation_marker::MANAGEMENT_HTTP_WRITE_EXPIRED,
@@ -68,7 +69,7 @@ impl Scenario for ManagementResponseDrain {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_member(
             "frontend_lifecycle",
             self.name(),
             self.is_explicit_stage(),
@@ -85,13 +86,21 @@ impl Scenario for ManagementResponseDrain {
 
     fn launch_config(&self, _root: &Path) -> Result<ScenarioLaunchConfig> {
         Ok(ScenarioLaunchConfig {
-            config_overlay: CrossProcessConfigOverlay {
-                fe: Some(format!(
-                    "[server]\nfrontend_drain_timeout_ms = {}\nfrontend_cleanup_timeout_ms = {}\n",
-                    FE_DRAIN.as_millis(),
-                    FE_CLEANUP.as_millis(),
-                )),
-                ..Default::default()
+            config_overlay: {
+                let mut overlay = CrossProcessConfigOverlay::default();
+                overlay.set(
+                    RoleTarget::Fe,
+                    RoleFile::Sidecar,
+                    "novarocks.server.frontend-drain-timeout-ms",
+                    FE_DRAIN.as_millis().to_string(),
+                );
+                overlay.set(
+                    RoleTarget::Fe,
+                    RoleFile::Sidecar,
+                    "novarocks.server.frontend-cleanup-timeout-ms",
+                    FE_CLEANUP.as_millis().to_string(),
+                );
+                overlay
             },
             ..Default::default()
         })

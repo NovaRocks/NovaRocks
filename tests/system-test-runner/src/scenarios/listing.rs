@@ -23,9 +23,11 @@ use crate::actors::sql::{self, SqlSession, StatementFailure, StatementResult, Tr
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::listing_rest::{
-    ListingMode, ListingRestFixture, MEMBERS, NAMESPACES, OBJECT_STORE_LIST_BODY_BYTES,
+    ListingMode, ListingRestFixture, ListingSnapshot, MEMBERS, NAMESPACES,
+    OBJECT_STORE_LIST_BODY_BYTES,
 };
 use novarocks_cluster_harness::preconfigured_catalog::RoleCatalogFixture;
+use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -80,25 +82,7 @@ fn require_listing_snapshot_capacity(context: &ScenarioContext) -> Result<()> {
     let roles = evidence["semantics"]["roles"]
         .as_array()
         .context("missing effective listing role configurations")?;
-    let value_at = |role: &serde_json::Value, path: &[&str]| -> Result<i64> {
-        let mut value = &role["effective_config"];
-        for key in path {
-            ensure!(
-                value["type"] == "table",
-                "missing listing config table before {}",
-                path.join(".")
-            );
-            value = &value["value"][*key];
-        }
-        ensure!(
-            value["type"] == "integer",
-            "listing config {} is not an integer",
-            path.join(".")
-        );
-        value["value"]
-            .as_i64()
-            .context("listing config integer is not represented")
-    };
+    use crate::scenario::effective_unsigned;
     let frontend = roles
         .iter()
         .filter(|role| role["role"] == "fe")
@@ -108,13 +92,9 @@ fn require_listing_snapshot_capacity(context: &ScenarioContext) -> Result<()> {
         "listing requires one effective FE config"
     );
     ensure!(
-        value_at(
+        effective_unsigned(
             frontend[0],
-            &[
-                "runtime",
-                "frontend_workload",
-                "client_result_all_objects_bytes"
-            ]
+            "novarocks.runtime.frontend-workload.client-result-all-objects-bytes"
         )? == 201326592,
         "listing FE must retain the declared 192 MiB Client budget"
     );
@@ -128,9 +108,12 @@ fn require_listing_snapshot_capacity(context: &ScenarioContext) -> Result<()> {
     );
     for backend in backends {
         ensure!(
-            value_at(backend, &["runtime", "result_retained_bytes_per_root"])? == 268435456
-                && value_at(backend, &["runtime", "result_retained_bytes_per_process"])?
-                    == 4294967296,
+            effective_unsigned(backend, "novarocks.runtime.result-retained-bytes-per-root")?
+                == 268435456
+                && effective_unsigned(
+                    backend,
+                    "novarocks.runtime.result-retained-bytes-per-process"
+                )? == 4294967296,
             "listing BE must retain the declared 256 MiB Root and 4 GiB process budgets"
         );
     }
@@ -154,10 +137,23 @@ fn listing_fixture_launch_config() -> ScenarioLaunchConfig {
 
 fn listing_snapshot_launch_config() -> ScenarioLaunchConfig {
     let mut config = listing_fixture_launch_config();
-    config.config_overlay.fe =
-        Some("[runtime.frontend_workload]\nclient_result_all_objects_bytes = 201326592\n".into());
-    config.config_overlay.be = Some(
-        "[runtime]\nresult_retained_bytes_per_root = 268435456\nresult_retained_bytes_per_process = 4294967296\n".into(),
+    config.config_overlay.set(
+        RoleTarget::Fe,
+        RoleFile::Sidecar,
+        "novarocks.runtime.frontend-workload.client-result-all-objects-bytes",
+        "201326592",
+    );
+    config.config_overlay.set(
+        RoleTarget::AllBe,
+        RoleFile::Sidecar,
+        "novarocks.runtime.result-retained-bytes-per-root",
+        "268435456",
+    );
+    config.config_overlay.set(
+        RoleTarget::AllBe,
+        RoleFile::Sidecar,
+        "novarocks.runtime.result-retained-bytes-per-process",
+        "4294967296",
     );
     config
 }
@@ -168,7 +164,11 @@ impl Scenario for CatalogListing {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module("listing", self.name(), self.is_explicit_stage())
+        crate::scenarios::declarations::for_container(
+            "listing",
+            self.name(),
+            self.is_explicit_stage(),
+        )
     }
 
     fn name(&self) -> &'static str {
@@ -267,34 +267,44 @@ impl Scenario for CatalogListing {
             })?);
         }
         fixture.set_mode(ListingMode::PagedOverflow)?;
-        phases.push(record_listing_phase(context,"views-beyond-old-entries",|| {
-            let views=listing_sql(&mut control,"SELECT table_name FROM information_schema.tables WHERE table_schema='cl_ns_0000' AND table_type='VIEW' ORDER BY table_name",deadline).and_then(listing_views)?;
-            ensure!(views.len()==65537 && views.iter().enumerate().all(|(index,name)|*name==format!("cl_view_{index:06}")),"view rows beyond the former entry quota were truncated or duplicated");
-            let audit=fixture.snapshot()?;
-            ensure!(audit.view_pages==257 && audit.table_pages==0 && audit.active_listing_requests==0 && audit.destructive_mutations==0 && audit.table_commits==0,"large view listing violated pagination or performed unrelated work: {audit:?}");
-            Ok(json!({"rows":views.len(),"provider":audit}))
-        })?);
+        phases.push(record_listing_phase(
+            context,
+            "views-beyond-old-entries",
+            || {
+                let views = listing_sql(&mut control, VIEWS_ONLY_LISTING_SQL, deadline)
+                    .and_then(listing_views)?;
+                require_numbered_view_names(&views, 65537)?;
+                let audit = views_only_listing_audit(fixture, 257)?;
+                Ok(json!({"rows":views.len(),"provider":audit}))
+            },
+        )?);
         fixture.set_mode(ListingMode::NameOverflow)?;
-        phases.push(record_listing_phase(context,"views-beyond-old-name-bytes",|| {
-            let views=listing_sql(&mut control,"SELECT table_name FROM information_schema.tables WHERE table_schema='cl_ns_0000' AND table_type='VIEW' ORDER BY table_name",deadline).and_then(listing_views)?;
-            ensure!(views.len()==257 && views[..256].iter().all(|name|name.len()==65536) && views.last().map(String::as_str)==Some("x"),"view names beyond the former byte quota were truncated or incomplete");
-            let name_bytes=views.iter().map(String::len).sum::<usize>();
-            ensure!(name_bytes==16777217,"large view names lost their original bytes");
-            let audit=fixture.snapshot()?;
-            ensure!(audit.view_pages==2 && audit.table_pages==0 && audit.active_listing_requests==0 && audit.destructive_mutations==0 && audit.table_commits==0,"large-name listing violated pagination or performed unrelated work: {audit:?}");
-            Ok(json!({"rows":views.len(),"name_bytes":name_bytes,"provider":audit}))
-        })?);
+        phases.push(record_listing_phase(
+            context,
+            "views-beyond-old-name-bytes",
+            || {
+                let views = listing_sql(&mut control, VIEWS_ONLY_LISTING_SQL, deadline)
+                    .and_then(listing_views)?;
+                let name_bytes = views.iter().map(String::len).sum::<usize>();
+                ensure!(
+                    views.len() == 257
+                        && views[..256].iter().all(|name| name.len() == 65536)
+                        && views.last().map(String::as_str) == Some("x")
+                        && name_bytes == 16777217,
+                    "view names beyond the former byte quota were incomplete: {} rows, {name_bytes} name bytes",
+                    views.len()
+                );
+                let audit = views_only_listing_audit(fixture, 2)?;
+                Ok(json!({"rows":views.len(),"name_bytes":name_bytes,"provider":audit}))
+            },
+        )?);
         fixture.set_mode(ListingMode::ExactEntries)?;
         phases.push(record_listing_phase(context, "exact-entries", || {
-            let views =
-                listing_sql(&mut control, "SELECT table_name FROM information_schema.tables WHERE table_schema='cl_ns_0000' AND table_type='VIEW' ORDER BY table_name", deadline).and_then(listing_views)?;
-            ensure!(
-                views.len() == 65536
-                    && views.first().map(String::as_str) == Some("cl_view_000000")
-                    && views.last().map(String::as_str) == Some("cl_view_065535"),
-                "fixed-scale view list was truncated or incomplete"
-            );
-            Ok(json!({"rows":views.len(),"provider":fixture.snapshot()?}))
+            let views = listing_sql(&mut control, VIEWS_ONLY_LISTING_SQL, deadline)
+                .and_then(listing_views)?;
+            require_numbered_view_names(&views, 65536)?;
+            let audit = views_only_listing_audit(fixture, 256)?;
+            Ok(json!({"rows":views.len(),"provider":audit}))
         })?);
         fixture.set_mode(ListingMode::Normal)?;
         phases.push(record_listing_phase(context, "drop-success", || {
@@ -329,6 +339,41 @@ impl Scenario for CatalogListing {
     fn teardown(&self) -> Result<()> {
         self.fixtures.teardown()
     }
+}
+
+// These phases expose a views-only provider inventory. Request only names so
+// the former listing quotas are exercised without loading view definitions.
+const VIEWS_ONLY_LISTING_SQL: &str = "SELECT table_name FROM information_schema.tables WHERE table_schema='cl_ns_0000' ORDER BY table_name";
+
+fn require_numbered_view_names(views: &[String], expected: usize) -> Result<()> {
+    let first_mismatch = views
+        .iter()
+        .enumerate()
+        .position(|(index, name)| *name != format!("cl_view_{index:06}"));
+    ensure!(
+        views.len() == expected && first_mismatch.is_none(),
+        "expected {expected} ordered view names, got {} rows, first mismatched index: {first_mismatch:?}",
+        views.len()
+    );
+    Ok(())
+}
+
+fn views_only_listing_audit(
+    fixture: &ListingRestFixture,
+    expected_view_pages: u64,
+) -> Result<ListingSnapshot> {
+    let audit = fixture.snapshot()?;
+    ensure!(
+        audit.view_pages == expected_view_pages
+            && audit.table_pages == 1
+            && audit.view_loads == 0
+            && audit.table_loads == 0
+            && audit.active_listing_requests == 0
+            && audit.destructive_mutations == 0
+            && audit.table_commits == 0,
+        "views-only listing violated pagination or performed unrelated work: {audit:?}"
+    );
+    Ok(audit)
 }
 
 fn observe_listing_catalog_attachment(
@@ -584,7 +629,11 @@ impl Scenario for ObjectStoreListingBoundary {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module("listing", self.name(), self.is_explicit_stage())
+        crate::scenarios::declarations::for_container(
+            "listing",
+            self.name(),
+            self.is_explicit_stage(),
+        )
     }
 
     fn name(&self) -> &'static str {
@@ -672,7 +721,11 @@ impl Scenario for CatalogListingCancellation {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module("listing", self.name(), self.is_explicit_stage())
+        crate::scenarios::declarations::for_container(
+            "listing",
+            self.name(),
+            self.is_explicit_stage(),
+        )
     }
 
     fn name(&self) -> &'static str {
@@ -685,12 +738,12 @@ impl Scenario for CatalogListingCancellation {
         let mut config = listing_snapshot_launch_config();
         // One synchronous SQL worker serializes view-row queries before the eight
         // actors can reach the catalog generation's listing admission.
-        config
-            .config_overlay
-            .fe
-            .as_mut()
-            .context("listing cancellation requires the FE fixture overlay")?
-            .push_str("\n[runtime]\nquery_blocking_worker_threads = 8\n");
+        config.config_overlay.set(
+            RoleTarget::Fe,
+            RoleFile::Sidecar,
+            "novarocks.runtime.query-blocking-worker-threads",
+            "8",
+        );
         self.fixtures.launch(
             root,
             config,
@@ -1165,23 +1218,31 @@ mod snapshot_configuration_tests {
         let root = tempfile::tempdir().unwrap();
         let scenario = CatalogListingCancellation::default();
         let launch = scenario.launch_config(root.path()).unwrap();
-        let fe: toml::Value = toml::from_str(launch.config_overlay.fe.as_ref().unwrap()).unwrap();
-        let be: toml::Value = toml::from_str(launch.config_overlay.be.as_ref().unwrap()).unwrap();
-        assert_eq!(
-            fe["runtime"]["frontend_workload"]["client_result_all_objects_bytes"].as_integer(),
-            Some(201326592)
+        let fe = crate::scenario::override_values(
+            &launch.config_overlay,
+            RoleTarget::Fe,
+            RoleFile::Sidecar,
+        );
+        let be = crate::scenario::override_values(
+            &launch.config_overlay,
+            RoleTarget::AllBe,
+            RoleFile::Sidecar,
         );
         assert_eq!(
-            fe["runtime"]["query_blocking_worker_threads"].as_integer(),
-            Some(8)
+            fe["novarocks.runtime.frontend-workload.client-result-all-objects-bytes"],
+            Some("201326592")
         );
         assert_eq!(
-            be["runtime"]["result_retained_bytes_per_root"].as_integer(),
-            Some(268435456)
+            fe["novarocks.runtime.query-blocking-worker-threads"],
+            Some("8")
         );
         assert_eq!(
-            be["runtime"]["result_retained_bytes_per_process"].as_integer(),
-            Some(4294967296)
+            be["novarocks.runtime.result-retained-bytes-per-root"],
+            Some("268435456")
+        );
+        assert_eq!(
+            be["novarocks.runtime.result-retained-bytes-per-process"],
+            Some("4294967296")
         );
         scenario.teardown().unwrap();
     }

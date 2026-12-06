@@ -21,6 +21,8 @@ use test_sessions::{ClusterTestSessionPlan, RoleSlot};
 #[cfg(unix)]
 mod original_role_sources;
 mod role_directory;
+mod role_template_digest;
+pub use role_template_digest::role_template_digest;
 mod root_observation_identity;
 
 pub use effective_launch_config::EffectiveLaunchConfigEvidence;
@@ -76,7 +78,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use toml::Value;
 
 /// Validates the prepared role configuration before a fixture launches processes.
 pub type PrelaunchConfigCheck<'a> = &'a dyn Fn(&EffectiveLaunchConfigEvidence) -> Result<()>;
@@ -84,7 +85,7 @@ pub type PrelaunchConfigCheck<'a> = &'a dyn Fn(&EffectiveLaunchConfigEvidence) -
 pub type ProcessLogOwnerCheck<'a> = &'a dyn Fn(&str, &ManagedProcessLogSource) -> Result<()>;
 
 const LIFECYCLE_CONVERGENCE_DEBUG_PATH: &str = "/debug/query-lifecycle/latest";
-const SYSTEM_RPC_TRUST_SECRET_ENV: &str = "NOVAROCKS_SYSTEM_NATIVE_TRUST_SECRET";
+const SYSTEM_RPC_TRUST_SECRET_ENV: &str = "NOVAROCKS_SYSTEM_RPC_TRUST_SECRET";
 const MAX_FAILURE_LOG_REDACTION_VALUE_BYTES: usize = 64 * 1024;
 const PREPARATION_DIAGNOSTIC_SECRET_ENV: &str = "NOVAROCKS_PREPARATION_DIAGNOSTIC_SECRET";
 
@@ -763,46 +764,6 @@ impl PreparedRpcTrustFixture {
         })
     }
 
-    fn apply_config(&self, root: &mut toml::map::Map<String, Value>) {
-        let native_trust = table_mut(root, "native_trust");
-        native_trust.insert(
-            "deployment_id".to_string(),
-            Value::String(self.fixture.deployment_id.clone()),
-        );
-        native_trust.insert(
-            "shared_secret".to_string(),
-            Value::String(format!("${{ENV:{SYSTEM_RPC_TRUST_SECRET_ENV}}}")),
-        );
-        let transport = table_mut(native_trust, "transport");
-        transport.insert(
-            "mode".to_string(),
-            Value::String(self.fixture.mode.config_mode().to_string()),
-        );
-        if self.fixture.mode == RpcTrustFixtureMode::Pem {
-            transport.insert(
-                "certificate_chain_path".to_string(),
-                Value::String(
-                    self.pem_paths
-                        .certificate_chain
-                        .to_string_lossy()
-                        .into_owned(),
-                ),
-            );
-            transport.insert(
-                "private_key_path".to_string(),
-                Value::String(self.pem_paths.private_key.to_string_lossy().into_owned()),
-            );
-            transport.insert(
-                "trust_roots_path".to_string(),
-                Value::String(self.pem_paths.trust_roots.to_string_lossy().into_owned()),
-            );
-        } else {
-            transport.remove("certificate_chain_path");
-            transport.remove("private_key_path");
-            transport.remove("trust_roots_path");
-        }
-    }
-
     fn probe_connector(
         &self,
         endpoint: RpcEndpoint,
@@ -954,24 +915,75 @@ impl std::fmt::Debug for CrossProcessChildEnvironment {
     }
 }
 
-/// Consumer-provided TOML fragments applied after role and port rendering.
-///
-/// Harness-owned role, endpoint, topology and StateStore keys are rejected;
-/// the harness reapplies those values after the fragment is merged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoleTarget {
+    Fe,
+    AllBe,
+    Be(usize),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RoleFile {
+    Config,
+    Node,
+    Log,
+    Sidecar,
+    Catalog(String),
+    Secrets,
+}
+
+#[derive(Debug, Clone)]
+pub struct RoleOverride {
+    pub target: RoleTarget,
+    pub file: RoleFile,
+    pub key: String,
+    pub value: Option<String>,
+}
+
+/// Scenario inputs applied after copying a role template and assigning runtime bindings.
 #[derive(Debug, Clone, Default)]
 pub struct CrossProcessConfigOverlay {
-    pub fe: Option<String>,
-    pub be: Option<String>,
-    /// Per-index BE TOML overlays applied after `be`. Each fragment passes the
-    /// same harness-owned-key guard as the common overlay.
-    pub be_by_index: BTreeMap<usize, String>,
-    /// Prepared catalog inputs copied into each selected role directory.
-    pub fe_catalog_root: Option<PathBuf>,
-    pub be_catalog_root: Option<PathBuf>,
-    pub be_catalog_roots: BTreeMap<usize, PathBuf>,
-    /// A fixture-owned publication shared with another engine. These role
-    /// directories are launched in place, with no overlay or mutation.
+    pub role_overrides: Vec<RoleOverride>,
+    pub catalogs: Vec<(RoleTarget, PathBuf)>,
     pub published_roles: Option<PublishedRoleDirectories>,
+}
+
+impl CrossProcessConfigOverlay {
+    pub fn set(
+        &mut self,
+        target: RoleTarget,
+        file: RoleFile,
+        key: impl Into<String>,
+        value: impl Into<String>,
+    ) {
+        self.role_overrides.push(RoleOverride {
+            target,
+            file,
+            key: key.into(),
+            value: Some(value.into()),
+        });
+    }
+
+    pub fn delete(&mut self, target: RoleTarget, file: RoleFile, key: impl Into<String>) {
+        self.role_overrides.push(RoleOverride {
+            target,
+            file,
+            key: key.into(),
+            value: None,
+        });
+    }
+
+    pub fn install_catalogs(&mut self, target: RoleTarget, root: impl Into<PathBuf>) {
+        self.catalogs.push((target, root.into()));
+        self.set(target, RoleFile::Config, "catalog.management", "static");
+        self.set(
+            target,
+            RoleFile::Config,
+            "catalog.config-dir",
+            "etc/catalog",
+        );
+        self.delete(target, RoleFile::Config, "catalog.store");
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1013,8 +1025,8 @@ impl std::str::FromStr for LaunchProfile {
 #[derive(Debug, Clone)]
 pub struct CrossProcessClusterOptions {
     pub binary: PathBuf,
-    /// Runner settings used to author role properties for generated clusters.
-    pub base_config_path: PathBuf,
+    /// Directory containing the frontend and backend role templates.
+    pub role_template_dir: PathBuf,
     pub runtime_root: PathBuf,
     pub cluster_size: usize,
     pub launch_profile: LaunchProfile,
@@ -3306,260 +3318,6 @@ pub struct FeStateStoreFiles {
     pub shared_memory_bytes: Option<u64>,
 }
 
-/// Combine the runner's typed inputs for a per-process role directory.
-///
-/// `be_index` is used when `role == Be` to select which BE's ports to use.
-/// It is ignored for `role == Fe`.
-pub fn render_cross_process_config(
-    base_config: &str,
-    role: ClusterProcessRole,
-    be_index: usize,
-    runtime: &CrossProcessRuntime,
-) -> Result<String> {
-    let mut value = if base_config.trim().is_empty() {
-        Value::Table(Default::default())
-    } else {
-        base_config
-            .parse::<Value>()
-            .context("parse standalone config for cross-process mode")?
-    };
-    let root = value
-        .as_table_mut()
-        .ok_or_else(|| anyhow::anyhow!("standalone config root must be a TOML table"))?;
-    ensure!(
-        !root
-            .get("standalone_server")
-            .and_then(Value::as_table)
-            .is_some_and(|server| server.contains_key("mysql_port")),
-        "standalone_server.mysql_port is retired; use standalone_server.trino_port"
-    );
-
-    let server = table_mut(root, "server");
-    server.insert("host".to_string(), Value::String("127.0.0.1".to_string()));
-    match role {
-        ClusterProcessRole::Fe => {
-            server.remove("control_grpc_port");
-            server.insert(
-                "http_port".to_string(),
-                Value::Integer(i64::from(runtime.fe_http_port)),
-            );
-            server.insert(
-                "grpc_port".to_string(),
-                Value::Integer(i64::from(runtime.fe_grpc_port)),
-            );
-        }
-        ClusterProcessRole::Be => {
-            server.remove("frontend_drain_timeout_ms");
-            server.remove("frontend_cleanup_timeout_ms");
-            let be = &runtime.be[be_index];
-            server.insert("http_port".to_string(), Value::Integer(i64::from(be.http)));
-            server.insert("grpc_port".to_string(), Value::Integer(i64::from(be.grpc)));
-            server.insert(
-                "control_grpc_port".to_string(),
-                Value::Integer(i64::from(be.control_grpc)),
-            );
-        }
-    }
-
-    match role {
-        ClusterProcessRole::Fe => {
-            let standalone_server = table_mut(root, "standalone_server");
-            standalone_server.insert(
-                "trino_port".to_string(),
-                Value::Integer(i64::from(runtime.fe_trino_port)),
-            );
-        }
-        ClusterProcessRole::Be => {
-            if let Some(standalone_server) = root
-                .get_mut("standalone_server")
-                .and_then(Value::as_table_mut)
-            {
-                standalone_server.remove("trino_port");
-            }
-        }
-    }
-
-    let cluster = table_mut(root, "cluster");
-    match role {
-        ClusterProcessRole::Fe => {
-            cluster.insert("role".to_string(), Value::String("fe".to_string()));
-            cluster.insert("heartbeat_interval_ms".to_string(), Value::Integer(500));
-            cluster.insert("heartbeat_timeout_retries".to_string(), Value::Integer(2));
-            cluster.remove("backends");
-            cluster.remove("frontend_endpoint");
-            cluster.remove("advertise_control_port");
-            cluster.remove("advertise_port");
-        }
-        ClusterProcessRole::Be => {
-            cluster.insert("role".to_string(), Value::String("be".to_string()));
-            cluster.remove("advertise_port");
-            cluster.remove("advertise_control_port");
-            cluster.remove("backends");
-            cluster.insert(
-                "frontend_endpoint".to_string(),
-                Value::String(format!("127.0.0.1:{}", runtime.fe_grpc_port)),
-            );
-        }
-    }
-
-    if role == ClusterProcessRole::Be {
-        root.remove("state_store");
-        root.remove("application");
-        root.remove("catalog_source");
-        if let Some(catalog) = root.get_mut("catalog").and_then(Value::as_table_mut) {
-            catalog.remove("store");
-        }
-        if let Some(runtime) = root.get_mut("runtime").and_then(Value::as_table_mut) {
-            runtime.remove("query_blocking_worker_threads");
-            runtime.remove("query_blocking_queue_capacity");
-        }
-    }
-
-    project_connector_credentials_for_role(root, role);
-
-    toml::to_string(&value).context("serialize cross-process standalone config")
-}
-
-/// Project shared fixture credentials onto the process role authorized to own
-/// them. Malformed or unknown entries remain visible so normal Server config
-/// validation still rejects them.
-fn project_connector_credentials_for_role(
-    root: &mut toml::map::Map<String, Value>,
-    role: ClusterProcessRole,
-) {
-    let Some(credentials) = root
-        .get_mut("connector")
-        .and_then(Value::as_table_mut)
-        .and_then(|connector| connector.get_mut("credentials"))
-        .and_then(Value::as_array_mut)
-    else {
-        return;
-    };
-    credentials.retain(|credential| {
-        let Some(purpose) = credential
-            .as_table()
-            .and_then(|entry| entry.get("purpose"))
-            .and_then(Value::as_str)
-        else {
-            return true;
-        };
-        !matches!(
-            (role, purpose),
-            (ClusterProcessRole::Fe, "object-store-data")
-                | (ClusterProcessRole::Be, "object-store-metadata")
-        )
-    });
-}
-
-struct CrossProcessLaunchConfig<'a> {
-    base_config: &'a str,
-    role: ClusterProcessRole,
-    be_index: usize,
-    runtime: &'a CrossProcessRuntime,
-    be_advertised_grpc_port: Option<u16>,
-    be_advertised_control_grpc_port: Option<u16>,
-    runtime_dir: &'a Path,
-    query_lifecycle_faults_enabled: bool,
-    cleanup_faults_enabled: bool,
-    overlays: Vec<&'a str>,
-    rpc_trust_fixture: &'a PreparedRpcTrustFixture,
-}
-
-fn render_cross_process_launch_config(config: CrossProcessLaunchConfig<'_>) -> Result<String> {
-    let CrossProcessLaunchConfig {
-        base_config,
-        role,
-        be_index,
-        runtime,
-        be_advertised_grpc_port,
-        be_advertised_control_grpc_port,
-        runtime_dir,
-        query_lifecycle_faults_enabled,
-        cleanup_faults_enabled,
-        overlays,
-        rpc_trust_fixture,
-    } = config;
-    ensure!(
-        be_advertised_grpc_port.is_some() == be_advertised_control_grpc_port.is_some(),
-        "Fault proxies require both Data and Control advertised endpoints"
-    );
-    let rendered = render_cross_process_config(base_config, role, be_index, runtime)?;
-    let mut value = rendered
-        .parse::<Value>()
-        .context("parse rendered cross-process launch config")?;
-    let root = value
-        .as_table_mut()
-        .context("rendered cross-process launch config root must be a TOML table")?;
-    for overlay in overlays {
-        merge_safe_config_overlay(root, overlay)?;
-    }
-    ensure!(
-        role == ClusterProcessRole::Fe || !root.contains_key("catalog_source"),
-        "cross-process BE config cannot select a catalog source"
-    );
-    rpc_trust_fixture.apply_config(root);
-    let cluster = table_mut(root, "cluster");
-    cluster.insert(
-        "advertise_host".to_string(),
-        Value::String(rpc_trust_fixture.fixture.advertise_host().to_string()),
-    );
-    if let Some(port) = be_advertised_grpc_port {
-        ensure!(
-            role == ClusterProcessRole::Be && port != 0,
-            "an advertised RPC proxy port requires a BE and a nonzero port"
-        );
-        cluster.insert(
-            "advertise_port".to_string(),
-            Value::Integer(i64::from(port)),
-        );
-    }
-    if let Some(port) = be_advertised_control_grpc_port {
-        ensure!(
-            role == ClusterProcessRole::Be && port != 0,
-            "an advertised Control RPC proxy port requires a BE and a nonzero port"
-        );
-        cluster.insert(
-            "advertise_control_port".to_string(),
-            Value::Integer(i64::from(port)),
-        );
-    }
-    if role == ClusterProcessRole::Be {
-        let frontend_endpoint = RpcEndpoint::from_host_port(
-            rpc_trust_fixture.fixture.advertise_host(),
-            runtime.fe_grpc_port,
-        )
-        .map_err(anyhow::Error::msg)
-        .context("render frontend endpoint with the exact RPC trust reference")?;
-        cluster.insert(
-            "frontend_endpoint".to_string(),
-            Value::String(frontend_endpoint.to_string()),
-        );
-    }
-    // Every ephemeral FE owns isolated local persistent state. Backend
-    // membership remains the live, rebuildable projection of authenticated roles.
-    if role == ClusterProcessRole::Fe {
-        let state_store = root
-            .get_mut("state_store")
-            .and_then(Value::as_table_mut)
-            .context("cross-process FE config requires [state_store]")?;
-        state_store.insert(
-            "path".to_string(),
-            Value::String(
-                runtime_dir
-                    .join(FE_STATE_STORE_FILE_NAME)
-                    .to_string_lossy()
-                    .into_owned(),
-            ),
-        );
-    }
-    // Query-lifecycle faults select runner-owned file fixtures below. They no
-    // longer require a second terminal-retention configuration: terminal and
-    // finite remote-cleanup policy are resolved by the FE workload owner.
-    let _ = query_lifecycle_faults_enabled;
-    let _ = cleanup_faults_enabled;
-    toml::to_string(&value).context("serialize cross-process launch config")
-}
-
 struct QueryLifecycleFaultFiles {
     root: PathBuf,
     be_count: usize,
@@ -4072,7 +3830,7 @@ impl CrossProcessCluster {
             .map(fixture_run::RunBudget::work_deadline);
         let CrossProcessClusterOptions {
             binary,
-            base_config_path,
+            role_template_dir,
             runtime_root,
             cluster_size,
             launch_profile,
@@ -4084,7 +3842,6 @@ impl CrossProcessCluster {
         if let Some(plan) = &mut test_sessions {
             plan.validate_and_freeze(cluster_size)?;
         }
-        let query_lifecycle_faults_enabled = test_sessions.is_some();
         let cleanup_faults_enabled = false;
         let mut fe_environment = child_environment.fe;
         let mut be_environments = resolve_be_environments(
@@ -4104,12 +3861,8 @@ impl CrossProcessCluster {
                 "published role directories require every configured backend instance"
             );
             ensure!(
-                config_overlay.fe.is_none()
-                    && config_overlay.be.is_none()
-                    && config_overlay.be_by_index.is_empty()
-                    && config_overlay.fe_catalog_root.is_none()
-                    && config_overlay.be_catalog_root.is_none()
-                    && config_overlay.be_catalog_roots.is_empty()
+                config_overlay.role_overrides.is_empty()
+                    && config_overlay.catalogs.is_empty()
                     && proxy_config.backend_retained_byte_limits.is_empty()
                     && root_reply_fault_config.is_none(),
                 "published role directories cannot be combined with overlays or RPC proxies"
@@ -4129,12 +3882,14 @@ impl CrossProcessCluster {
                 .map_err(anyhow::Error::msg)
                 .context("published fixture RPC reference")?;
             rpc_trust_fixture.fixture.advertise_host = roles.advertise_host.clone();
-            const PUBLISHED_SECRET: &str = "NOVAROCKS_NATIVE_SHARED_SECRET";
+            const PUBLISHED_SECRET: &str = "NOVAROCKS_INTERNAL_COMMUNICATION_SHARED_SECRET";
             rpc_trust_fixture.shared_secret = fe_environment
                 .get(PUBLISHED_SECRET)
                 .cloned()
                 .or_else(|| std::env::var(PUBLISHED_SECRET).ok())
-                .context("published roles require NOVAROCKS_NATIVE_SHARED_SECRET")?;
+                .context(
+                    "published roles require NOVAROCKS_INTERNAL_COMMUNICATION_SHARED_SECRET",
+                )?;
             fe_environment.insert(
                 PUBLISHED_SECRET.to_owned(),
                 rpc_trust_fixture.shared_secret.clone(),
@@ -4195,8 +3950,7 @@ impl CrossProcessCluster {
         let be_grpc_ports = fault_proxies.advertised_ports(&runtime);
         let be_control_grpc_ports = fault_proxies.advertised_control_ports(&runtime);
 
-        validate_be_config_overrides(&config_overlay.be_by_index, cluster_size)?;
-        validate_be_config_overrides(&config_overlay.be_catalog_roots, cluster_size)?;
+        role_directory::validate_overlay(&config_overlay, cluster_size)?;
         let fragment_failure_trigger_paths = (0..cluster_size)
             .map(|index| {
                 runtime_dir
@@ -4205,145 +3959,68 @@ impl CrossProcessCluster {
             })
             .collect::<Vec<_>>();
 
-        let (
-            fe_config_path,
-            be_config_paths,
-            sql_user,
-            fe_server_info_log,
-            effective_launch_config_evidence,
-        ) = if let Some(roles) = published {
-            (
-                roles.frontend.clone(),
-                roles.backends.clone(),
-                roles.local_sql_user.clone(),
-                None,
-                effective_launch_config::build_published_launch_config_evidence(
-                    roles,
-                    launch_profile,
-                    runtime_dir.path(),
-                )?,
-            )
-        } else {
-            let base_config = fs::read_to_string(&base_config_path).with_context(|| {
-                format!(
-                    "read harness settings for cross-process mode: {}",
-                    base_config_path.display()
-                )
-            })?;
-            let render = |role: ClusterProcessRole, be_index: usize| -> Result<String> {
-                render_cross_process_launch_config(CrossProcessLaunchConfig {
-                    base_config: &base_config,
-                    role,
-                    be_index,
-                    runtime: &runtime,
-                    be_advertised_grpc_port: (role == ClusterProcessRole::Be)
-                        .then(|| fault_proxies.advertised_port(be_index))
-                        .flatten(),
-                    be_advertised_control_grpc_port: (role == ClusterProcessRole::Be)
-                        .then(|| fault_proxies.advertised_control_port(be_index))
-                        .flatten(),
-                    runtime_dir: runtime_dir.path(),
-                    query_lifecycle_faults_enabled,
-                    cleanup_faults_enabled,
-                    overlays: match role {
-                        ClusterProcessRole::Fe => {
-                            config_overlay.fe.as_deref().into_iter().collect()
-                        }
-                        ClusterProcessRole::Be => config_overlay
-                            .be
-                            .as_deref()
-                            .into_iter()
-                            .chain(
-                                config_overlay
-                                    .be_by_index
-                                    .get(&be_index)
-                                    .map(String::as_str),
-                            )
-                            .collect(),
-                    },
-                    rpc_trust_fixture: &rpc_trust_fixture,
-                })
-            };
-
-            // Write per-BE configs.
-            let mut be_config_paths: Vec<PathBuf> = Vec::with_capacity(cluster_size);
-            let mut rendered_be_configs: Vec<String> = Vec::with_capacity(cluster_size);
-            for i in 0..cluster_size {
-                let be_catalog_root = config_overlay
-                    .be_catalog_roots
-                    .get(&i)
-                    .or(config_overlay.be_catalog_root.as_ref())
-                    .map(PathBuf::as_path);
-                let rendered =
-                    bind_role_catalog_config(render(ClusterProcessRole::Be, i)?, be_catalog_root)?;
-                let (be_config_path, _) = role_directory::write_role_directory(
-                    runtime_dir.path(),
-                    ClusterProcessRole::Be,
-                    i,
-                    &rendered,
-                    be_catalog_root,
-                    launch_profile,
-                )?;
-                be_config_paths.push(be_config_path);
-                rendered_be_configs.push(rendered);
-            }
-
-            // Write FE config.
-            let rendered_fe_config = bind_role_catalog_config(
-                render(ClusterProcessRole::Fe, 0)?,
-                config_overlay.fe_catalog_root.as_deref(),
-            )?;
-            let effective_fe_settings = rendered_fe_config.parse::<Value>()?;
-            let sql_user = effective_fe_settings
-                .get("standalone_server")
-                .and_then(|server| server.get("user"))
-                .and_then(Value::as_str)
-                .unwrap_or("root")
-                .to_owned();
-            let (fe_config_path, fe_server_info_log) = role_directory::write_role_directory(
-                runtime_dir.path(),
-                ClusterProcessRole::Fe,
-                0,
-                &rendered_fe_config,
-                config_overlay.fe_catalog_root.as_deref(),
-                launch_profile,
-            )?;
-            let effective_launch_config_evidence =
-                effective_launch_config::build_effective_launch_config_evidence(
-                    effective_launch_config::EffectiveLaunchConfigInput {
-                        launch_profile,
-                        cluster_size,
-                        runtime: &runtime,
-                        runtime_dir: runtime_dir.path(),
-                        advertise_host: rpc_trust_fixture.fixture.advertise_host(),
-                        frontend_config: &rendered_fe_config,
-                        backend_configs: &rendered_be_configs,
-                        frontend_environment: &fe_environment,
-                        backend_environments: &be_environments,
-                        rpc_proxy_config: &rpc_proxy_config,
-                        rpc_root_reply_fault: root_reply_fault_config.as_ref(),
-                        advertised_backend_grpc_ports: &be_grpc_ports,
-                        advertised_backend_control_grpc_ports: &be_control_grpc_ports,
-                    },
-                )?;
-            (
-                fe_config_path,
-                be_config_paths,
-                sql_user,
-                fe_server_info_log,
-                effective_launch_config_evidence,
-            )
-        };
-
-        if let Some(check) = prelaunch_check {
-            check(&effective_launch_config_evidence)?;
-        }
         let initial_deadline = test_sessions.as_ref().map_or_else(
             || Instant::now() + startup_timeout,
             ClusterTestSessionPlan::deadline,
         );
         let initial_deadline =
             fixture_deadline.map_or(initial_deadline, |end| end.min(initial_deadline));
+        let (fe_config_path, be_config_paths, sql_user, fe_server_info_log) =
+            if let Some(roles) = published {
+                (
+                    roles.frontend.clone(),
+                    roles.backends.clone(),
+                    roles.local_sql_user.clone(),
+                    None,
+                )
+            } else {
+                let input = role_directory::RoleDirectoryInput {
+                    template: &role_template_dir,
+                    runtime: &runtime,
+                    runtime_dir: runtime_dir.path(),
+                    overlay: &config_overlay,
+                    rpc_trust: &rpc_trust_fixture,
+                    profile: launch_profile,
+                };
+                let (frontend, info_log) = input.write(ClusterProcessRole::Fe, 0, None)?;
+                let backends = (0..cluster_size)
+                    .map(|index| {
+                        let advertised = fault_proxies
+                            .advertised_port(index)
+                            .zip(fault_proxies.advertised_control_port(index));
+                        input
+                            .write(ClusterProcessRole::Be, index, advertised)
+                            .map(|(path, _)| path)
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                let user = role_directory::read_setting(
+                    &frontend,
+                    &RoleFile::Sidecar,
+                    "novarocks.local-client.user",
+                )?
+                .unwrap_or_else(|| "root".to_owned());
+                (frontend, backends, user, info_log)
+            };
+
+        let effective_launch_config_evidence =
+            effective_launch_config::build_effective_launch_config_evidence(
+                effective_launch_config::EffectiveLaunchConfigInput {
+                    binary: &binary,
+                    launch_profile,
+                    runtime_dir: runtime_dir.path(),
+                    working_directory: role_working_directory.as_deref(),
+                    deadline: initial_deadline,
+                    frontend_config: &fe_config_path,
+                    backend_configs: &be_config_paths,
+                    frontend_environment: &fe_environment,
+                    backend_environments: &be_environments,
+                    rpc_proxy_config: &rpc_proxy_config,
+                    rpc_root_reply_fault: root_reply_fault_config.as_ref(),
+                },
+            )?;
+        if let Some(check) = prelaunch_check {
+            check(&effective_launch_config_evidence)?;
+        }
         let fe_declaration = if let Some(plan) = &mut test_sessions {
             plan.prepare_launch(
                 RoleSlot::Frontend,
@@ -5031,10 +4708,8 @@ impl CrossProcessCluster {
 
     /// Path of this launch's FE durable SQLite StateStore.
     ///
-    /// `render_cross_process_launch_config` renders exactly this path into the
-    /// generated FE config, and `merge_safe_config_overlay` rejects any overlay
-    /// that touches `[state_store]`, so the launched FE cannot own a different
-    /// durable store.
+    /// The template launcher reserves the StateStore path for this runtime.
+    /// Offline mutation also verifies the launched FE actually owns this file.
     pub fn fe_state_store_path(&self) -> PathBuf {
         self.runtime_dir.join(FE_STATE_STORE_FILE_NAME)
     }
@@ -6633,7 +6308,7 @@ pub fn build_novarocks_command(binary: &Path, role: &str, config_path: &Path) ->
     build_novarocks_command_with_profile(binary, role, config_path, LaunchProfile::FaultScenario)
 }
 
-fn build_novarocks_command_with_profile(
+pub(crate) fn build_novarocks_command_with_profile(
     binary: &Path,
     role: &str,
     config_path: &Path,
@@ -6985,109 +6660,12 @@ fn sensitive_environment_name(name: &str) -> bool {
     .any(|marker| name.contains(marker))
 }
 
-fn merge_safe_config_overlay(
-    root: &mut toml::map::Map<String, Value>,
-    overlay: &str,
-) -> Result<()> {
-    let overlay = overlay
-        .parse::<Value>()
-        .context("parse cross-process config overlay")?;
-    let overlay = overlay
-        .as_table()
-        .context("cross-process config overlay root must be a TOML table")?;
-    for key in ["cluster", "state_store"] {
-        if overlay.contains_key(key) {
-            bail!("cross-process config overlay cannot modify [{key}]");
-        }
-    }
-    if let Some(server) = overlay.get("server").and_then(Value::as_table) {
-        for key in server.keys() {
-            if !matches!(
-                key.as_str(),
-                "frontend_drain_timeout_ms" | "frontend_cleanup_timeout_ms"
-            ) {
-                bail!(
-                    "cross-process config overlay cannot modify server.{key}; only frontend drain budgets are scenario-safe"
-                );
-            }
-        }
-    }
-    if overlay
-        .get("standalone_server")
-        .and_then(Value::as_table)
-        .is_some_and(|table| table.contains_key("mysql_port") || table.contains_key("trino_port"))
-    {
-        bail!("cross-process config overlay cannot modify frontend listener ports");
-    }
-    ensure!(
-        !(overlay.contains_key("catalog_source") && overlay.contains_key("catalog")),
-        "cross-process config overlay cannot combine catalog sources"
-    );
-    if overlay.contains_key("catalog_source") || overlay.contains_key("catalog") {
-        root.remove("catalog_source");
-        root.remove("catalog");
-    }
-    if overlay
-        .get("connector")
-        .and_then(Value::as_table)
-        .is_some_and(|connector| connector.contains_key("credentials"))
-    {
-        // Credentialed legacy fixtures still select their original runtime
-        // through P09. Their replacement uses an explicit role catalog input.
-        root.remove("catalog");
-    }
-    if overlay.contains_key("catalog")
-        && let Some(connector) = root.get_mut("connector").and_then(Value::as_table_mut)
-    {
-        connector.remove("credentials");
-    }
-    merge_toml_table(root, overlay);
-    Ok(())
-}
-
-fn merge_toml_table(
-    target: &mut toml::map::Map<String, Value>,
-    overlay: &toml::map::Map<String, Value>,
-) {
-    for (key, value) in overlay {
-        match (target.get_mut(key), value) {
-            (Some(Value::Table(target)), Value::Table(overlay)) => {
-                merge_toml_table(target, overlay);
-            }
-            _ => {
-                target.insert(key.clone(), value.clone());
-            }
-        }
-    }
-}
-
 fn role_catalog_directory(runtime: &Path, role: ClusterProcessRole, index: usize) -> PathBuf {
     let roles = runtime.join("roles");
     match role {
         ClusterProcessRole::Fe => roles.join("fe"),
         ClusterProcessRole::Be => roles.join(format!("be-{index}")),
     }
-}
-
-fn bind_role_catalog_config(rendered: String, fixture: Option<&Path>) -> Result<String> {
-    let Some(fixture) = fixture else {
-        return Ok(rendered);
-    };
-    let mut config: toml::Table = toml::from_str(&rendered)?;
-    let role_catalog = config
-        .get_mut("catalog")
-        .and_then(Value::as_table_mut)
-        .context("fixture role config requires local catalog management")?;
-    let path = role_catalog
-        .get("config_dir")
-        .and_then(Value::as_str)
-        .context("fixture role config requires its prepared catalog directory")?;
-    ensure!(
-        Path::new(path) == fixture.join("catalog"),
-        "fixture role catalog directory differs from its prepared input"
-    );
-    role_catalog.insert("config_dir".to_owned(), Value::String("catalog".to_owned()));
-    toml::to_string(&config).context("serialize frozen role catalog config")
 }
 
 pub fn stage_role_catalogs(role_root: &Path, fixture: &Path) -> Result<()> {
@@ -7136,20 +6714,6 @@ fn resolve_be_environments(
             environment
         })
         .collect())
-}
-
-fn validate_be_config_overrides<T>(
-    overrides: &BTreeMap<usize, T>,
-    cluster_size: usize,
-) -> Result<()> {
-    for index in overrides.keys() {
-        if *index >= cluster_size {
-            bail!(
-                "BE config overlay index {index} is out of bounds for cross-process cluster with {cluster_size} BE(s)"
-            );
-        }
-    }
-    Ok(())
 }
 
 fn next_fragment_failure_token(index: usize) -> String {
@@ -7428,19 +6992,6 @@ fn create_runtime_dir(runtime_root: &Path) -> Result<PathBuf> {
     let path = runtime_root.join(format!("{}_{}", std::process::id(), nanos));
     fs::create_dir_all(&path).with_context(|| format!("create {}", path.display()))?;
     Ok(path)
-}
-
-fn table_mut<'a>(
-    table: &'a mut toml::map::Map<String, Value>,
-    key: &str,
-) -> &'a mut toml::map::Map<String, Value> {
-    if !matches!(table.get(key), Some(Value::Table(_))) {
-        table.insert(key.to_string(), Value::Table(Default::default()));
-    }
-    table
-        .get_mut(key)
-        .and_then(Value::as_table_mut)
-        .expect("table inserted")
 }
 
 #[cfg(test)]
@@ -9001,148 +8552,12 @@ mod tests {
         }
     }
 
-    fn make_runtime_2be() -> CrossProcessRuntime {
-        CrossProcessRuntime {
-            be: vec![
-                BePorts {
-                    http: 18080,
-                    grpc: 19070,
-                    control_grpc: 19170,
-                },
-                BePorts {
-                    http: 18081,
-                    grpc: 19071,
-                    control_grpc: 19171,
-                },
-            ],
-            fe_http_port: 28080,
-            fe_grpc_port: 29070,
-            fe_trino_port: 28081,
-        }
-    }
-
-    #[test]
-    fn rpc_proxy_default_preserves_listen_and_advertised_endpoints() {
-        let runtime = make_runtime_2be();
-        let proxies = BackendRpcFaultProxies::start(
-            &runtime,
-            CrossProcessRpcFaultProxyConfig::default(),
-            None,
-            &rendered_rpc_trust_fixture(),
-        )
-        .unwrap();
-        assert!(proxies.proxies.is_empty());
-        assert_eq!(proxies.advertised_ports(&runtime), vec![19070, 19071]);
-        assert_eq!(proxies.advertised_port(0), None);
-        assert_eq!(
-            proxies.advertised_control_ports(&runtime),
-            vec![19170, 19171]
-        );
-        assert_eq!(proxies.advertised_control_port(0), None);
-        let fixture = rendered_rpc_trust_fixture();
-        let rendered = render_cross_process_launch_config(CrossProcessLaunchConfig {
-            base_config: BASE_CONFIG,
-            role: ClusterProcessRole::Be,
-            be_index: 0,
-            runtime: &runtime,
-            be_advertised_grpc_port: proxies.advertised_port(0),
-            be_advertised_control_grpc_port: proxies.advertised_control_port(0),
-            runtime_dir: Path::new("/tmp/novarocks-no-rpc-proxy"),
-            query_lifecycle_faults_enabled: false,
-            cleanup_faults_enabled: false,
-            overlays: Vec::new(),
-            rpc_trust_fixture: &fixture,
-        })
-        .unwrap();
-        let config: Value = rendered.parse().unwrap();
-        assert_eq!(config["server"]["grpc_port"].as_integer(), Some(19070));
-        assert_eq!(
-            config["server"]["control_grpc_port"].as_integer(),
-            Some(19170)
-        );
-        assert!(config["cluster"].get("advertise_port").is_none());
-        assert!(config["cluster"].get("advertise_control_port").is_none());
-    }
-
-    #[test]
-    fn rpc_proxy_renders_only_selected_be_advertisement_and_topology() {
-        let runtime = make_runtime_2be();
-        let mut proxies = BackendRpcFaultProxies::start(
-            &runtime,
-            CrossProcessRpcFaultProxyConfig {
-                backend_retained_byte_limits: BTreeMap::from([(1, 1024)]),
-            },
-            None,
-            &rendered_rpc_trust_fixture(),
-        )
-        .unwrap();
-        let advertised = proxies.advertised_ports(&runtime);
-        assert_eq!(advertised[0], runtime.be[0].grpc);
-        assert_ne!(advertised[1], runtime.be[1].grpc);
-        let advertised_control = proxies.advertised_control_ports(&runtime);
-        assert_eq!(advertised_control[0], runtime.be[0].control_grpc);
-        assert_ne!(advertised_control[1], runtime.be[1].control_grpc);
-        assert_ne!(advertised_control[1], advertised[1]);
-        let mut fixture = rendered_rpc_trust_fixture();
-        fixture.fixture = RpcTrustFixture::automatic_dns();
-        let rendered = render_cross_process_launch_config(CrossProcessLaunchConfig {
-            base_config: BASE_CONFIG,
-            role: ClusterProcessRole::Be,
-            be_index: 1,
-            runtime: &runtime,
-            be_advertised_grpc_port: proxies.advertised_port(1),
-            be_advertised_control_grpc_port: proxies.advertised_control_port(1),
-            runtime_dir: Path::new("/tmp/novarocks-rpc-proxy-config"),
-            query_lifecycle_faults_enabled: false,
-            cleanup_faults_enabled: false,
-            overlays: Vec::new(),
-            rpc_trust_fixture: &fixture,
-        })
-        .unwrap();
-        let config: Value = rendered.parse().unwrap();
-        assert_eq!(config["server"]["grpc_port"].as_integer(), Some(19071));
-        assert_eq!(
-            config["server"]["control_grpc_port"].as_integer(),
-            Some(19171)
-        );
-        assert_eq!(
-            config["cluster"]["advertise_control_port"].as_integer(),
-            Some(i64::from(advertised_control[1]))
-        );
-        assert_eq!(
-            config["cluster"]["advertise_port"].as_integer(),
-            Some(i64::from(advertised[1]))
-        );
-        assert_eq!(
-            config["cluster"]["advertise_host"].as_str(),
-            Some("localhost")
-        );
-        assert_eq!(
-            config["cluster"]["frontend_endpoint"].as_str(),
-            Some("localhost:29070")
-        );
-        let rows = vec![
-            backend_row(advertised[0], "Live", true),
-            backend_row(advertised[1], "Live", true),
-        ];
-        validate_live_backend_topology(&advertised, &rows).unwrap();
-        assert!(validate_live_backend_topology(&[19070, 19071], &rows).is_err());
-        let control = proxies.proxies[&1].control();
-        let lifecycle_control = proxies.control_proxies[&1].control();
-        proxies.stop();
-        assert!(control.is_stopped());
-        assert!(lifecycle_control.is_stopped());
-        let listener =
-            std::net::TcpListener::bind(control.address()).expect("release advertised port");
-        drop(listener);
-        let listener = std::net::TcpListener::bind(lifecycle_control.address())
-            .expect("release advertised Control port");
-        drop(listener);
-    }
-
     #[test]
     fn rpc_proxy_rejects_invalid_backend_configuration() {
         let runtime = make_runtime_1be();
+        let directory = tempfile::tempdir().unwrap();
+        let trust =
+            PreparedRpcTrustFixture::prepare(RpcTrustFixture::default(), directory.path()).unwrap();
         for (index, limit) in [(1, 1024), (0, 0)] {
             let result = BackendRpcFaultProxies::start(
                 &runtime,
@@ -9150,108 +8565,10 @@ mod tests {
                     backend_retained_byte_limits: BTreeMap::from([(index, limit)]),
                 },
                 None,
-                &rendered_rpc_trust_fixture(),
+                &trust,
             );
             assert!(result.is_err());
         }
-    }
-
-    #[test]
-    fn rpc_trust_deployment_is_unique_per_cluster_and_stable_for_all_role_renders() {
-        let mut first = rendered_rpc_trust_fixture();
-        first.shared_secret = "test-only-rpc-trust-secret-at-least-32-bytes".into();
-        let second = rendered_rpc_trust_fixture();
-        assert_ne!(first.fixture.deployment_id, second.fixture.deployment_id);
-        let mut fe = toml::map::Map::new();
-        let mut be = toml::map::Map::new();
-        let mut restarted = toml::map::Map::new();
-        first.apply_config(&mut fe);
-        first.apply_config(&mut be);
-        first.clone().apply_config(&mut restarted);
-        let expected = first.fixture.deployment_id.as_str();
-        assert_eq!(fe["native_trust"]["deployment_id"].as_str(), Some(expected));
-        assert_eq!(be["native_trust"]["deployment_id"].as_str(), Some(expected));
-        assert_eq!(
-            restarted["native_trust"]["deployment_id"].as_str(),
-            Some(expected)
-        );
-        let probe = first
-            .fixture
-            .probe_trust(
-                &first.shared_secret,
-                RpcProcessIdentity::Frontend(first.probe_frontend),
-            )
-            .unwrap();
-        assert_eq!(
-            probe.deployment_id(),
-            &DeploymentId::from_node_environment(expected).unwrap()
-        );
-    }
-
-    #[test]
-    fn explicit_deployment_reaches_role_renderer_restart_and_both_probes() {
-        let expected = "retained_native_deployment";
-        let mut fixture = rendered_rpc_trust_fixture();
-        fixture.fixture = RpcTrustFixture::automatic_dns()
-            .with_deployment_id(expected)
-            .expect("admit explicit cold recovery identity");
-        fixture.shared_secret = "test-only-rpc-trust-secret-at-least-32-bytes".into();
-        let runtime = make_runtime_1be();
-        let render = |fixture: &PreparedRpcTrustFixture, role| {
-            render_cross_process_launch_config(CrossProcessLaunchConfig {
-                base_config: BASE_CONFIG,
-                role,
-                be_index: 0,
-                runtime: &runtime,
-                be_advertised_grpc_port: None,
-                be_advertised_control_grpc_port: None,
-                runtime_dir: Path::new("/tmp/novarocks-explicit-deployment"),
-                query_lifecycle_faults_enabled: false,
-                cleanup_faults_enabled: false,
-                overlays: Vec::new(),
-                rpc_trust_fixture: fixture,
-            })
-            .expect("render explicit deployment role")
-            .parse::<Value>()
-            .expect("parse actual rendered role config")
-        };
-        let fe = render(&fixture, ClusterProcessRole::Fe);
-        let be = render(&fixture, ClusterProcessRole::Be);
-        let restarted = render(&fixture.clone(), ClusterProcessRole::Fe);
-        for config in [&fe, &be, &restarted] {
-            assert_eq!(
-                config["native_trust"]["deployment_id"].as_str(),
-                Some(expected)
-            );
-            assert_eq!(
-                config["native_trust"]["transport"]["mode"].as_str(),
-                Some("automatic")
-            );
-            assert_eq!(
-                config["native_trust"]["shared_secret"].as_str(),
-                Some(format!("${{ENV:{SYSTEM_RPC_TRUST_SECRET_ENV}}}").as_str())
-            );
-        }
-        assert_eq!(be["cluster"]["advertise_host"].as_str(), Some("localhost"));
-        assert_eq!(
-            be["cluster"]["frontend_endpoint"].as_str(),
-            Some("localhost:29070")
-        );
-        let frontend_probe = fixture.probe_trust().expect("original frontend probe");
-        let backend_probe = fixture
-            .backend_probe_trust()
-            .expect("original backend probe");
-        let domain = DeploymentId::from_node_environment(expected).unwrap();
-        assert_eq!(frontend_probe.deployment_id(), &domain);
-        assert_eq!(backend_probe.deployment_id(), &domain);
-        assert_eq!(
-            frontend_probe.local_process_identity(),
-            Some(RpcProcessIdentity::Frontend(fixture.probe_frontend))
-        );
-        assert_eq!(
-            backend_probe.local_process_identity(),
-            Some(RpcProcessIdentity::Backend(fixture.probe_backend))
-        );
     }
 
     #[test]
@@ -9266,520 +8583,6 @@ mod tests {
         ] {
             assert!(RpcTrustFixture::default().with_deployment_id(id).is_err());
         }
-    }
-
-    fn rendered_rpc_trust_fixture() -> PreparedRpcTrustFixture {
-        PreparedRpcTrustFixture {
-            fixture: RpcTrustFixture::plaintext_ip(),
-            shared_secret: "test-only-fixture-secret".to_string(),
-            probe_frontend: novarocks_types::FrontendProcessId::new_v7(),
-            probe_backend: novarocks_types::BackendProcessId::new_v7(),
-            pem_paths: RpcTrustPemPaths {
-                certificate_chain: PathBuf::from("/tmp/novarocks-test-leaf.pem"),
-                private_key: PathBuf::from("/tmp/novarocks-test-leaf-key.pem"),
-                trust_roots: PathBuf::from("/tmp/novarocks-test-roots.pem"),
-            },
-        }
-    }
-
-    static BASE_CONFIG: &str = r#"
-[state_store]
-provider = "sqlite"
-cluster_id = "novarocks-sql-test-cross-process"
-path = "tmp/novarocks-sql-test-state-store.sqlite"
-
-[catalog_source]
-mode = "dynamic-state-store"
-
-[standalone_server]
-trino_port = 8080
-user = "root"
-
-[[connector.credentials]]
-purpose = "object-store-data"
-name = "test-data"
-generation = "v1"
-kind = "s3"
-access_key_id = "admin"
-access_key_secret = "admin123"
-
-[[connector.credentials]]
-purpose = "object-store-metadata"
-name = "test-metadata"
-generation = "v1"
-kind = "s3"
-access_key_id = "admin"
-access_key_secret = "admin123"
-"#;
-
-    #[test]
-    fn render_cross_process_config_patches_fe_and_be_independently() {
-        let runtime = make_runtime_1be();
-
-        let fe = render_cross_process_config(BASE_CONFIG, ClusterProcessRole::Fe, 0, &runtime)
-            .expect("render fe config");
-        let be = render_cross_process_config(BASE_CONFIG, ClusterProcessRole::Be, 0, &runtime)
-            .expect("render be config");
-
-        let fe_value: toml::Value = fe.parse().expect("parse fe toml");
-        let be_value: toml::Value = be.parse().expect("parse be toml");
-
-        assert_eq!(
-            fe_value["state_store"]["path"].as_str(),
-            Some("tmp/novarocks-sql-test-state-store.sqlite")
-        );
-        assert!(
-            fe_value.get("metadata").is_none(),
-            "FE rendering must not create a legacy metadata store"
-        );
-        assert_eq!(
-            fe_value["connector"]["credentials"][0]["purpose"].as_str(),
-            Some("object-store-metadata")
-        );
-        assert_eq!(
-            fe_value["connector"]["credentials"][0]["name"].as_str(),
-            Some("test-metadata")
-        );
-        assert_eq!(
-            fe_value["connector"]["credentials"]
-                .as_array()
-                .unwrap()
-                .len(),
-            1
-        );
-        assert_eq!(fe_value["server"]["host"].as_str(), Some("127.0.0.1"));
-        assert_eq!(fe_value["server"]["http_port"].as_integer(), Some(28080));
-        assert_eq!(fe_value["server"]["grpc_port"].as_integer(), Some(29070));
-        assert_eq!(
-            fe_value["standalone_server"]["trino_port"].as_integer(),
-            Some(i64::from(runtime.fe_trino_port))
-        );
-        assert_eq!(fe_value["standalone_server"]["user"].as_str(), Some("root"));
-        assert_eq!(fe_value["cluster"]["role"].as_str(), Some("fe"));
-        assert_eq!(
-            fe_value["catalog_source"]["mode"].as_str(),
-            Some("dynamic-state-store")
-        );
-        assert_eq!(
-            fe_value["cluster"]["heartbeat_interval_ms"].as_integer(),
-            Some(500)
-        );
-        assert_eq!(
-            fe_value["cluster"]["heartbeat_timeout_retries"].as_integer(),
-            Some(2)
-        );
-        assert!(fe_value["cluster"].get("backends").is_none());
-
-        assert!(
-            be_value.get("state_store").is_none(),
-            "BE rendering must not own frontend StateStore"
-        );
-        assert!(
-            be_value.get("catalog_source").is_none(),
-            "BE rendering must not retain the FE catalog source"
-        );
-        assert!(
-            be_value.get("metadata").is_none(),
-            "BE rendering must not create a legacy metadata store"
-        );
-        assert_eq!(
-            be_value["connector"]["credentials"][0]["generation"].as_str(),
-            Some("v1")
-        );
-        assert_eq!(
-            be_value["connector"]["credentials"]
-                .as_array()
-                .unwrap()
-                .len(),
-            1
-        );
-        assert_eq!(be_value["server"]["host"].as_str(), Some("127.0.0.1"));
-        assert_eq!(be_value["server"]["http_port"].as_integer(), Some(18080));
-        assert_eq!(be_value["server"]["grpc_port"].as_integer(), Some(19070));
-        assert_eq!(be_value["standalone_server"]["user"].as_str(), Some("root"));
-        assert!(
-            be_value
-                .get("standalone_server")
-                .and_then(|value| value.get("trino_port"))
-                .is_none()
-        );
-        assert_eq!(be_value["cluster"]["role"].as_str(), Some("be"));
-        assert_eq!(
-            be_value["cluster"]["frontend_endpoint"].as_str(),
-            Some("127.0.0.1:29070")
-        );
-        assert!(
-            be_value
-                .get("cluster")
-                .and_then(|value| value.get("backends"))
-                .is_none()
-        );
-        assert!(
-            be_value
-                .get("cluster")
-                .and_then(|value| value.get("heartbeat_interval_ms"))
-                .is_none()
-        );
-        assert!(
-            be_value
-                .get("cluster")
-                .and_then(|value| value.get("heartbeat_timeout_retries"))
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn rpc_trust_fixture_renders_env_secret_and_exact_advertise_reference() {
-        let runtime = make_runtime_1be();
-        let mut root =
-            render_cross_process_config(BASE_CONFIG, ClusterProcessRole::Fe, 0, &runtime)
-                .expect("render base FE config")
-                .parse::<Value>()
-                .expect("parse rendered config");
-        let root = root.as_table_mut().expect("config root table");
-        let fixture = PreparedRpcTrustFixture {
-            fixture: RpcTrustFixture::automatic_dns(),
-            shared_secret: "test-only-fixture-secret".to_string(),
-            probe_frontend: novarocks_types::FrontendProcessId::new_v7(),
-            probe_backend: novarocks_types::BackendProcessId::new_v7(),
-            pem_paths: RpcTrustPemPaths {
-                certificate_chain: PathBuf::from("/not-retained/leaf.pem"),
-                private_key: PathBuf::from("/not-retained/leaf-key.pem"),
-                trust_roots: PathBuf::from("/not-retained/roots.pem"),
-            },
-        };
-        fixture.apply_config(root);
-        let cluster = table_mut(root, "cluster");
-        cluster.insert(
-            "advertise_host".to_string(),
-            Value::String(fixture.fixture.advertise_host().to_string()),
-        );
-        let rendered = toml::to_string(root).expect("serialize rendered fixture config");
-        assert!(rendered.contains("${ENV:NOVAROCKS_SYSTEM_NATIVE_TRUST_SECRET}"));
-        assert_eq!(
-            root["native_trust"]["transport"]["mode"].as_str(),
-            Some("automatic")
-        );
-        assert_eq!(
-            root["cluster"]["advertise_host"].as_str(),
-            Some("localhost")
-        );
-        assert!(
-            root["native_trust"]["transport"]
-                .get("private_key_path")
-                .is_none(),
-            "automatic profile must not emit PEM paths"
-        );
-
-        let be = render_cross_process_launch_config(CrossProcessLaunchConfig {
-            base_config: BASE_CONFIG,
-            role: ClusterProcessRole::Be,
-            be_index: 0,
-            runtime: &runtime,
-            be_advertised_grpc_port: None,
-            be_advertised_control_grpc_port: None,
-            runtime_dir: Path::new("/tmp/novarocks-rpc-trust-reference"),
-            query_lifecycle_faults_enabled: false,
-            cleanup_faults_enabled: false,
-            overlays: Vec::new(),
-            rpc_trust_fixture: &fixture,
-        })
-        .expect("render automatic BE config");
-        let be: Value = be.parse().expect("parse automatic BE config");
-        assert_eq!(
-            be["cluster"]["frontend_endpoint"].as_str(),
-            Some("localhost:29070"),
-            "BE announce must use the same DNS reference as the FE automatic TLS listener"
-        );
-    }
-
-    #[test]
-    fn render_cross_process_config_does_not_add_runtime_selector() {
-        let runtime = make_runtime_1be();
-
-        let fe = render_cross_process_config(BASE_CONFIG, ClusterProcessRole::Fe, 0, &runtime)
-            .expect("render fe config");
-        let be = render_cross_process_config(BASE_CONFIG, ClusterProcessRole::Be, 0, &runtime)
-            .expect("render be config");
-
-        let fe_value: toml::Value = fe.parse().expect("parse fe toml");
-        let be_value: toml::Value = be.parse().expect("parse be toml");
-
-        assert!(
-            fe_value.get("runtime").is_none(),
-            "FE config must not add a runtime selector"
-        );
-        assert!(
-            be_value.get("runtime").is_none(),
-            "BE config must not add a runtime selector"
-        );
-    }
-
-    #[test]
-    fn render_cross_process_config_preserves_retired_base_runtime_key() {
-        let runtime = make_runtime_1be();
-        let retired_key = ["plan", "wire", "format"].join("_");
-        let base_config = format!("{}\n[runtime]\n{retired_key} = \"thrift\"\n", BASE_CONFIG);
-
-        let fe = render_cross_process_config(&base_config, ClusterProcessRole::Fe, 0, &runtime)
-            .expect("render fe config");
-        let be = render_cross_process_config(&base_config, ClusterProcessRole::Be, 0, &runtime)
-            .expect("render be config");
-
-        let fe_value: toml::Value = fe.parse().expect("parse fe toml");
-        let be_value: toml::Value = be.parse().expect("parse be toml");
-
-        assert_eq!(
-            fe_value["runtime"]
-                .get(&retired_key)
-                .and_then(Value::as_str),
-            Some("thrift"),
-            "renderer must leave retired base keys for the product loader to reject"
-        );
-        assert_eq!(
-            be_value["runtime"]
-                .get(&retired_key)
-                .and_then(Value::as_str),
-            Some("thrift"),
-            "renderer must leave retired base keys for the product loader to reject"
-        );
-    }
-
-    #[test]
-    fn ordinary_cross_process_launches_do_not_share_persisted_backend_rows() {
-        let runtime = make_runtime_1be();
-        let rpc_trust_fixture = rendered_rpc_trust_fixture();
-        let first_runtime = Path::new("/tmp/novarocks-cross-process-run-a");
-        let second_runtime = Path::new("/tmp/novarocks-cross-process-run-b");
-
-        let first = render_cross_process_launch_config(CrossProcessLaunchConfig {
-            base_config: BASE_CONFIG,
-            role: ClusterProcessRole::Fe,
-            be_index: 0,
-            runtime: &runtime,
-            be_advertised_grpc_port: None,
-            be_advertised_control_grpc_port: None,
-            runtime_dir: first_runtime,
-            query_lifecycle_faults_enabled: false,
-            cleanup_faults_enabled: false,
-            overlays: Vec::new(),
-            rpc_trust_fixture: &rpc_trust_fixture,
-        })
-        .unwrap()
-        .parse::<Value>()
-        .unwrap();
-        let second = render_cross_process_launch_config(CrossProcessLaunchConfig {
-            base_config: BASE_CONFIG,
-            role: ClusterProcessRole::Fe,
-            be_index: 0,
-            runtime: &runtime,
-            be_advertised_grpc_port: None,
-            be_advertised_control_grpc_port: None,
-            runtime_dir: second_runtime,
-            query_lifecycle_faults_enabled: false,
-            cleanup_faults_enabled: false,
-            overlays: Vec::new(),
-            rpc_trust_fixture: &rpc_trust_fixture,
-        })
-        .unwrap()
-        .parse::<Value>()
-        .unwrap();
-
-        assert_eq!(
-            first["state_store"]["path"].as_str(),
-            first_runtime.join("frontend-state.sqlite").to_str()
-        );
-        assert_eq!(
-            second["state_store"]["path"].as_str(),
-            second_runtime.join("frontend-state.sqlite").to_str()
-        );
-        assert!(first.get("metadata").is_none());
-        assert!(second.get("metadata").is_none());
-        assert_ne!(
-            first["state_store"]["path"], second["state_store"]["path"],
-            "ephemeral clusters must not restore stale backend rows from another launch"
-        );
-        assert!(
-            first.get("debug").is_none(),
-            "ordinary cross-process config must not render debug knobs"
-        );
-        assert!(
-            second.get("debug").is_none(),
-            "ordinary cross-process config must not render debug knobs"
-        );
-    }
-
-    #[test]
-    fn frozen_role_catalog_files_are_copied_with_the_role_config() {
-        use preconfigured_catalog::{PreparedRoleCatalogDirectory, RoleCatalogFixture};
-
-        let root = tempfile::tempdir().unwrap();
-        let fixture = PreparedRoleCatalogDirectory::prepare(
-            &root.path().join("fixture"),
-            &[RoleCatalogFixture {
-                name: "fixture_catalog".into(),
-                properties: BTreeMap::from([("connector.name".into(), "iceberg".into())]),
-                extension: Some(BTreeMap::from([(
-                    "iceberg.rest.allowed-credential-origins".into(),
-                    "https://credentials.example".into(),
-                )])),
-                trino_compatible: true,
-            }],
-        )
-        .unwrap();
-        assert!(PreparedRoleCatalogDirectory::prepare(fixture.root(), &[]).is_err());
-        let output = root.path().join("runtime");
-        fs::create_dir(&output).unwrap();
-        let runtime = make_runtime_1be();
-        let trust = rendered_rpc_trust_fixture();
-        let overlay = fixture.overlay().unwrap();
-        for role in [ClusterProcessRole::Fe, ClusterProcessRole::Be] {
-            let rendered = render_cross_process_launch_config(CrossProcessLaunchConfig {
-                base_config: BASE_CONFIG,
-                role,
-                be_index: 0,
-                runtime: &runtime,
-                be_advertised_grpc_port: None,
-                be_advertised_control_grpc_port: None,
-                runtime_dir: &output,
-                query_lifecycle_faults_enabled: false,
-                cleanup_faults_enabled: false,
-                overlays: vec![&overlay],
-                rpc_trust_fixture: &trust,
-            })
-            .unwrap();
-            let rendered = bind_role_catalog_config(rendered, Some(fixture.root())).unwrap();
-            let (directory, _) = role_directory::write_role_directory(
-                &output,
-                role,
-                0,
-                &rendered,
-                Some(fixture.root()),
-                LaunchProfile::Performance,
-            )
-            .unwrap();
-            let config = fs::read_to_string(directory.join("config.properties")).unwrap();
-            assert!(
-                config
-                    .lines()
-                    .any(|line| line == "catalog.config-dir=etc/catalog")
-            );
-            assert_eq!(
-                PreparedRoleCatalogDirectory::digest(&directory).unwrap(),
-                fixture.sha256()
-            );
-        }
-    }
-
-    #[test]
-    fn render_cross_process_config_empty_base_patches_fe_heartbeat_only() {
-        let runtime = make_runtime_1be();
-
-        let fe = render_cross_process_config("", ClusterProcessRole::Fe, 0, &runtime)
-            .expect("render fe config");
-        let be = render_cross_process_config("", ClusterProcessRole::Be, 0, &runtime)
-            .expect("render be config");
-
-        let fe_value: toml::Value = fe.parse().expect("parse fe toml");
-        let be_value: toml::Value = be.parse().expect("parse be toml");
-
-        assert_eq!(fe_value["cluster"]["role"].as_str(), Some("fe"));
-        assert_eq!(
-            fe_value["cluster"]["heartbeat_interval_ms"].as_integer(),
-            Some(500)
-        );
-        assert_eq!(
-            fe_value["cluster"]["heartbeat_timeout_retries"].as_integer(),
-            Some(2)
-        );
-        assert!(fe_value["cluster"].get("backends").is_none());
-
-        assert_eq!(be_value["cluster"]["role"].as_str(), Some("be"));
-        assert!(
-            be_value
-                .get("cluster")
-                .and_then(|value| value.get("heartbeat_interval_ms"))
-                .is_none()
-        );
-        assert!(
-            be_value
-                .get("cluster")
-                .and_then(|value| value.get("heartbeat_timeout_retries"))
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn render_cross_process_config_2be_fe_has_no_backend_seeds() {
-        let runtime = make_runtime_2be();
-
-        let fe = render_cross_process_config(BASE_CONFIG, ClusterProcessRole::Fe, 0, &runtime)
-            .expect("render fe config");
-        let fe_value: toml::Value = fe.parse().expect("parse fe toml");
-
-        assert_eq!(fe_value["cluster"]["role"].as_str(), Some("fe"));
-        assert_eq!(
-            fe_value["cluster"]["heartbeat_interval_ms"].as_integer(),
-            Some(500)
-        );
-        assert_eq!(
-            fe_value["cluster"]["heartbeat_timeout_retries"].as_integer(),
-            Some(2)
-        );
-        assert!(fe_value["cluster"].get("backends").is_none());
-    }
-
-    #[test]
-    fn render_cross_process_config_2be_each_be_has_own_ports() {
-        let runtime = make_runtime_2be();
-
-        let be0 = render_cross_process_config(BASE_CONFIG, ClusterProcessRole::Be, 0, &runtime)
-            .expect("render be0 config");
-        let be1 = render_cross_process_config(BASE_CONFIG, ClusterProcessRole::Be, 1, &runtime)
-            .expect("render be1 config");
-
-        let be0_value: toml::Value = be0.parse().expect("parse be0 toml");
-        let be1_value: toml::Value = be1.parse().expect("parse be1 toml");
-
-        // BE[0]
-        assert_eq!(be0_value["cluster"]["role"].as_str(), Some("be"));
-        assert_eq!(
-            be0_value["cluster"]["frontend_endpoint"].as_str(),
-            Some("127.0.0.1:29070")
-        );
-        assert!(
-            be0_value
-                .get("cluster")
-                .and_then(|c| c.get("backends"))
-                .is_none()
-        );
-        assert_eq!(be0_value["server"]["http_port"].as_integer(), Some(18080));
-        assert_eq!(be0_value["server"]["grpc_port"].as_integer(), Some(19070));
-
-        // BE[1]
-        assert_eq!(be1_value["cluster"]["role"].as_str(), Some("be"));
-        assert_eq!(
-            be1_value["cluster"]["frontend_endpoint"].as_str(),
-            Some("127.0.0.1:29070")
-        );
-        assert!(
-            be1_value
-                .get("cluster")
-                .and_then(|c| c.get("backends"))
-                .is_none()
-        );
-        assert_eq!(be1_value["server"]["http_port"].as_integer(), Some(18081));
-        assert_eq!(be1_value["server"]["grpc_port"].as_integer(), Some(19071));
-
-        // Ports must differ between the two BEs.
-        assert_ne!(
-            be0_value["server"]["http_port"].as_integer(),
-            be1_value["server"]["http_port"].as_integer()
-        );
-        assert_ne!(
-            be0_value["server"]["grpc_port"].as_integer(),
-            be1_value["server"]["grpc_port"].as_integer()
-        );
     }
 
     #[test]
@@ -10103,131 +8906,6 @@ access_key_secret = "admin123"
         let error = resolve_be_environments(&BTreeMap::new(), &overrides, 2)
             .expect_err("out of range override must fail");
         assert!(format!("{error:#}").contains("out of bounds"));
-    }
-
-    #[test]
-    fn be_config_overlay_rejects_out_of_range_index() {
-        let overrides =
-            BTreeMap::from([(2, "[runtime]\noperator_buffer_chunks = 1\n".to_string())]);
-        let error = validate_be_config_overrides(&overrides, 2)
-            .expect_err("out of range config overlay must fail");
-        assert!(format!("{error:#}").contains("out of bounds"));
-    }
-
-    #[test]
-    fn per_be_config_overlay_applies_after_common_overlay() {
-        let runtime = make_runtime_1be();
-        let fixture = rendered_rpc_trust_fixture();
-        let output = tempfile::tempdir().unwrap();
-        let rendered = render_cross_process_launch_config(CrossProcessLaunchConfig {
-            base_config: BASE_CONFIG,
-            role: ClusterProcessRole::Be,
-            be_index: 0,
-            runtime: &runtime,
-            be_advertised_grpc_port: None,
-            be_advertised_control_grpc_port: None,
-            runtime_dir: output.path(),
-            query_lifecycle_faults_enabled: false,
-            cleanup_faults_enabled: false,
-            overlays: vec![
-                "[runtime]\noperator_buffer_chunks = 11\n[runtime.memory]\ntrino_query_max_memory_per_node = '128MB'\n",
-                "[runtime]\noperator_buffer_chunks = 29\n[runtime.memory]\ntrino_query_max_memory_per_node = '64MB'\n",
-            ],
-            rpc_trust_fixture: &fixture,
-        })
-        .expect("render BE config with ordered overlays");
-        let (directory, _) = role_directory::write_role_directory(
-            output.path(),
-            ClusterProcessRole::Be,
-            0,
-            &rendered,
-            None,
-            LaunchProfile::Performance,
-        )
-        .unwrap();
-        let properties = fs::read_to_string(directory.join("novarocks.properties")).unwrap();
-        assert!(
-            properties
-                .lines()
-                .any(|line| line == "novarocks.runtime.operator-buffer-chunks=29")
-        );
-        assert!(!properties.contains("operator-buffer-chunks=11"));
-        assert!(!properties.contains("trino-query-max-memory-per-node"));
-        let config = fs::read_to_string(directory.join("config.properties")).unwrap();
-        assert!(
-            config
-                .lines()
-                .any(|line| line == "query.max-memory-per-node=64MB")
-        );
-        assert!(!config.contains("query.max-memory-per-node=128MB"));
-    }
-
-    #[test]
-    fn per_be_config_overlay_cannot_change_harness_owned_keys() {
-        let runtime = make_runtime_1be();
-        let fixture = rendered_rpc_trust_fixture();
-        let error = render_cross_process_launch_config(CrossProcessLaunchConfig {
-            base_config: BASE_CONFIG,
-            role: ClusterProcessRole::Be,
-            be_index: 0,
-            runtime: &runtime,
-            be_advertised_grpc_port: None,
-            be_advertised_control_grpc_port: None,
-            runtime_dir: Path::new("/tmp/novarocks-be-config-overlay-guard"),
-            query_lifecycle_faults_enabled: false,
-            cleanup_faults_enabled: false,
-            overlays: vec!["[cluster]\nrole = 'fe'\n"],
-            rpc_trust_fixture: &fixture,
-        })
-        .expect_err("per-BE config overlay must preserve harness-owned cluster keys");
-        assert!(format!("{error:#}").contains("cannot modify [cluster]"));
-    }
-
-    #[test]
-    fn config_overlay_merges_allowed_tables_and_rejects_harness_owned_values() {
-        let mut config: Value = BASE_CONFIG.parse().expect("parse base config");
-        let root = config.as_table_mut().expect("config root");
-        merge_safe_config_overlay(
-            root,
-            "[standalone_server]\nmv_refresh_scheduler_enabled = true\n[runtime]\noperator_buffer_chunks = 42\n",
-        )
-        .expect("merge safe overlay");
-        assert_eq!(
-            root["standalone_server"]["mv_refresh_scheduler_enabled"].as_bool(),
-            Some(true)
-        );
-        assert_eq!(
-            root["runtime"]["operator_buffer_chunks"].as_integer(),
-            Some(42)
-        );
-        merge_safe_config_overlay(
-            root,
-            "[[connector.credentials]]\npurpose = 'object-store-data'\nname = 'test-data'\ngeneration = 'v1'\nkind = 's3'\naccess_key_id = '${ENV:SCENARIO_ACCESS_KEY}'\naccess_key_secret = '${ENV:SCENARIO_SECRET_KEY}'\n",
-        )
-        .expect("replace shared fixture credentials with scenario credentials");
-        let credentials = root["connector"]["credentials"]
-            .as_array()
-            .expect("credential array");
-        assert_eq!(credentials.len(), 1);
-        assert_eq!(credentials[0]["name"].as_str(), Some("test-data"));
-        assert_eq!(
-            credentials[0]["access_key_id"].as_str(),
-            Some("${ENV:SCENARIO_ACCESS_KEY}")
-        );
-        assert!(merge_safe_config_overlay(root, "[cluster]\nrole = 'be'\n").is_err());
-        assert!(merge_safe_config_overlay(root, "[server]\ngrpc_port = 1\n").is_err());
-        assert!(merge_safe_config_overlay(root, "[server]\ncontrol_grpc_port = 1\n").is_err());
-        merge_safe_config_overlay(
-            root,
-            "[server]\nfrontend_drain_timeout_ms = 500\nfrontend_cleanup_timeout_ms = 2000\n",
-        )
-        .expect("merge scenario-safe frontend drain budgets");
-        assert_eq!(
-            root["server"]["frontend_drain_timeout_ms"].as_integer(),
-            Some(500)
-        );
-        assert!(merge_safe_config_overlay(root, "[standalone_server]\nmysql_port = 1\n").is_err());
-        assert!(merge_safe_config_overlay(root, "[standalone_server]\ntrino_port = 1\n").is_err());
     }
 
     #[test]

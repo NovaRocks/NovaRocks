@@ -105,34 +105,23 @@ with a normal PUT after the manifest and referenced objects are complete.
 READY records the completed data location; simultaneous manual producers are
 not coordinated. Published data and sibling contract keys are retained.
 
-## Runner Auto Bootstrap
+## 通过 SQL runner 读取 READY 数据集
 
-The SQL test runner auto bootstraps benchmark data before verifying supported
-benchmark suites. For example:
+在已准备好 MinIO READY 输入的工作树启动 fixture，再运行套件。
 
 ```bash
+docker/iceberg-rest/up.sh
 fixture_publication="$(python3 -c 'from pathlib import Path; print(Path("docker/iceberg-rest/runtime/current/published").resolve(strict=True))')"
 source "$fixture_publication/env.sh"
-docker/iceberg-rest/up.sh
 cargo run --manifest-path tests/sql/runner/Cargo.toml -- \
   --config "$NOVAROCKS_SQL_TEST_CONFIG" \
   --suite ssb \
   --mode verify
 ```
 
-Use `--suite tpc-h` or `--suite tpc-ds` for the other benchmark suites. Override
-scales with `--benchmark-scale`, for example `--benchmark-scale tpc-ds=10GB`.
+TPC-H 与 TPC-DS 分别选择 `--suite tpc-h` 和 `--suite tpc-ds`。标准比例来自各套件的 `[prepared_dataset]` 声明。
 
-Disable benchmark auto bootstrap when you need to inspect runner behavior
-without preparing data:
-
-```bash
-cargo run --manifest-path tests/sql/runner/Cargo.toml -- \
-  --config "$NOVAROCKS_SQL_TEST_CONFIG" \
-  --suite ssb \
-  --mode verify \
-  --no-auto-bootstrap-benchmark-data
-```
+runner 通过 `--check` 绑定已有 READY，读取 manifest 中每张表的元数据地址，并把地址登记到本批私有 REST catalog 的 `ssb`、`tpch` 或 `tpcds` schema。REST 服务与角色继续读取原 MinIO 中的元数据和数据文件，catalog 在 SQL runner 中保持只读。运行结束后私有 REST 的登记随容器回收，原 READY 对象保留。准备输入仍使用上面的手动 `--ensure` 命令。基准登记需要 MinIO，OSS 的共享 REST 环境在启动套件前拒绝该用途。
 
 ## Manual Generator Cache Recovery
 

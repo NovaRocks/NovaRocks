@@ -30,65 +30,65 @@ stable catalog alias and an invocation-owned schema. The runner binds the
 selected catalogs before suite and case SQL. Cases that compare catalog
 properties declare both aliases and keep their original data and error oracles.
 
-Pick suites by the engine area a change touches; do not run the whole corpus to
-verify one fix. `--suite all` excludes suites whose manifest declares `explicit_only`;
-these must be named. For machine-readable impact, cost and reuse declarations,
-use the prepared runner's `--list-declarations`. Ask
+Development verification selects declared features and changed native member
+inputs. Use the prepared runner's `--list-declarations` for the native members,
+features and prerequisites. `--suite all` excludes paused and explicit-only
+suites. Ask
 `cargo run --locked --profile dev --target-dir target --manifest-path tests/sql/runner/Cargo.toml --bin novarocks-sql-test -- --list-suites` for the
 authoritative current list.
 
-列表不启动产品或建立会话。规范入口先联合准备 workspace tests/bins，再直接运行已绑定的 SQL runner。实际运行仅显式设置主 `NOVAROCKS_BIN`，普通与有限控制步骤使用同一 dev 程序；主缓存属于当前 worktree 的 `target/`，兼容变体按需独立复制最终程序，详见 [SQL 入口](../README.md) 和 [构建选择](../../../docs/guides/development/test-governance.md#构建选择与控制授权)。每个实际角色读取自己的 `--build-info`，保留已知/unknown 与实际退出；路径、profile、feature 编入都不是授权或发布认证。
+列表无需启动产品或建立会话。规范入口先联合准备 workspace tests/bins，再直接运行已绑定的 SQL runner。普通与有限控制步骤用同一主 `NOVAROCKS_BIN`，主缓存属于当前 worktree 的 `target/`。每个实际角色读取自己的 `--build-info`，保留已知与 unknown 字段及实际退出。 [SQL 入口](../README.md) · [构建选择](../../../docs/guides/development/test-governance.md#构建选择与控制授权)
 
 <!-- sql-suite-map:start -->
-| Suite | Default primary feature | Tier and prerequisites | Reuse scope and initial state |
-|---|---|---|---|
-| `aggregate` | `aggregate` | admission | suite; undeclared |
-| `analytic` | `window` | admission | suite; undeclared |
-| `analytic-exhaustive` | `window` | full<br>cost: Two exhaustive window frame matrices; run serially on 1FE+3BE. | suite; undeclared |
-| `complex-type` | `collection.array` | admission | suite; undeclared |
-| `cte` | `cte` | admission | suite; undeclared |
-| `decimal` | `decimal` | admission | suite; undeclared |
-| `distributed-resilience` | `task.lifecycle` | admission | suite; undeclared |
-| `filter` | `filter` | admission | suite; undeclared |
-| `function` | `scalar-function` | admission | suite; undeclared |
-| `iceberg` | `iceberg.metadata` | admission | suite; undeclared |
-| `iceberg-compatibility` | `iceberg.interop` | admission | suite; undeclared |
-| `iceberg-ddl` | `iceberg.ddl` | admission | suite; undeclared |
-| `iceberg-dml` | `iceberg.dml` | admission | suite; undeclared |
-| `iceberg-hms` | `iceberg.interop` | full<br>fixture: Requires docker/iceberg-hive, Spark-authored HMS inputs, 1FE+3BE and serial execution; Spark owns writes and cleanup. | suite; undeclared |
-| `iceberg-ivm` | `mv.refresh` | admission | suite; undeclared |
-| `iceberg-mv-apply` | `mv.refresh` | admission | suite; isolated |
-| `iceberg-rest` | `iceberg.dml` | admission | suite; undeclared |
-| `iceberg-rest-object-store` | `object-storage` | full<br>fixture: Requires an explicitly prepared Iceberg REST object store fixture and 1FE+3BE execution. | suite; undeclared |
-| `join` | `join` | admission | suite; undeclared |
-| `lake-publication` | `iceberg.publication` | full<br>fixture: Requires a controlled publication Catalog fault fixture, 1FE+3BE and serial execution. | suite; undeclared |
-| `limit` | `limit` | admission | suite; undeclared |
-| `lnp-3a-mv-rebuild` | `mv.recovery` | full<br>fixture: Requires private REST Catalog and MinIO, destructive lake wipe/rebuild, 1FE+3BE and serial execution. | suite; isolated |
-| `lnp-3c-runtime-cut` | `state.lifecycle` | full<br>cost: 1FE+3BE acceptance of runtime-state cut across an FE restart; run serially. | suite; undeclared |
-| `lnp-3d-mv-accelerator` | `mv.recovery` | full<br>fixture: Requires private REST Catalog and MinIO, Accelerator wipe/restart/isolation, 1FE+3BE and serial execution. | suite; isolated |
-| `low-cardinality` | `dictionary` | admission | suite; undeclared |
-| `materialized-view` | `mv.lifecycle` | admission | suite; isolated |
-| `mv-publication-v11` | `mv.publication` | full<br>fixture: Builds the checked-in REST publication-hook image on provisioned base inputs; requires private REST and MinIO, 1FE+3BE and serial execution. | suite; undeclared |
-| `mv-rewrite` | `mv.rewrite` | admission | suite; isolated |
-| `mv-storage-contract` | `mv.storage` | full<br>fixture: Requires private REST Catalog and MinIO, 1FE+3BE and serial execution; covers MV document/storage recovery and operator continuation. | suite; undeclared |
-| `mv-storage-physical-occ` | `mv.publication` | full<br>fixture: Requires private REST Catalog and MinIO with an external target writer, 1FE+3BE and serial execution. | suite; undeclared |
-| `optimizer` | `optimizer.plan` | admission | suite; undeclared |
-| `optimizer-dist` | `optimizer.distribution` | admission | suite; undeclared |
-| `paimon` | `paimon` | full<br>fixture: Requires external Spark/Paimon-authored append-only and primary-key fixtures; provider suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14.<br>DISABLED: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14 | suite; undeclared |
-| `project` | `projection` | admission | suite; undeclared |
-| `runtime-filter` | `runtime-filter` | admission | suite; undeclared |
-| `runtime-filter-distributed` | `runtime-filter` | admission | suite; undeclared |
-| `session` | `sql.session` | admission | suite; undeclared |
-| `set-op` | `set-operation` | admission | suite; undeclared |
-| `sort` | `sort` | admission | suite; undeclared |
-| `sql-reject` | `sql.syntax` | admission | suite; undeclared |
-| `ssb` | `workload-query` | full<br>dataset: Requires a READY scale 1 SSB dataset, 1FE+3BE, serial execution and a clean performance launch. | suite; undeclared |
-| `statistics` | `statistics` | admission | suite; undeclared |
-| `subquery` | `subquery` | admission | suite; undeclared |
-| `table-function` | `table-function` | admission | suite; undeclared |
-| `tpc-ds` | `workload-query` | full<br>dataset: Requires a READY scale 1GB TPC-DS dataset, 1FE+3BE, serial execution and a clean performance launch. | suite; undeclared |
-| `tpc-h` | `workload-query` | full<br>dataset: Requires a READY scale 1 TPC-H dataset, 1FE+3BE, serial execution and a clean performance launch. | suite; undeclared |
-| `trino-reference` | `statistics` | full<br>fixture: Requires the declared Trino reference image, the shared REST/MinIO fixture and 1FE+3BE | suite; undeclared |
+| Suite | Default primary feature | Tier and prerequisites |
+|---|---|---|
+| `aggregate` | `aggregate` | admission |
+| `analytic` | `window` | admission |
+| `analytic-exhaustive` | `window` | full<br>cost: Two exhaustive window frame matrices; run serially on 1FE+3BE. |
+| `complex-type` | `collection.array` | admission |
+| `cte` | `cte` | admission |
+| `decimal` | `decimal` | admission |
+| `distributed-resilience` | `task.lifecycle` | admission |
+| `filter` | `filter` | admission |
+| `function` | `scalar-function` | admission |
+| `iceberg` | `iceberg.metadata` | admission |
+| `iceberg-compatibility` | `iceberg.interop` | admission |
+| `iceberg-ddl` | `iceberg.ddl` | admission |
+| `iceberg-dml` | `iceberg.dml` | admission |
+| `iceberg-hms` | `iceberg.interop` | full<br>fixture: Requires docker/iceberg-hive, Spark-authored HMS inputs, 1FE+3BE and serial execution; Spark owns writes and cleanup. |
+| `iceberg-ivm` | `mv.refresh` | admission |
+| `iceberg-mv-apply` | `mv.refresh` | admission |
+| `iceberg-rest` | `iceberg.dml` | admission |
+| `iceberg-rest-object-store` | `object-storage` | full<br>fixture: Requires an explicitly prepared Iceberg REST object store fixture and 1FE+3BE execution. |
+| `join` | `join` | admission |
+| `lake-publication` | `iceberg.publication` | full<br>fixture: Requires a controlled publication Catalog fault fixture, 1FE+3BE and serial execution. |
+| `limit` | `limit` | admission |
+| `lnp-3a-mv-rebuild` | `mv.recovery` | full<br>fixture: Requires private REST Catalog and MinIO, destructive lake wipe/rebuild, 1FE+3BE and serial execution. |
+| `lnp-3c-runtime-cut` | `state.lifecycle` | full<br>cost: 1FE+3BE acceptance of runtime-state cut across an FE restart; run serially. |
+| `lnp-3d-mv-accelerator` | `mv.recovery` | full<br>fixture: Requires private REST Catalog and MinIO, Accelerator wipe/restart/isolation, 1FE+3BE and serial execution. |
+| `low-cardinality` | `dictionary` | admission |
+| `materialized-view` | `mv.lifecycle` | admission |
+| `mv-publication-v11` | `mv.publication` | full<br>fixture: Builds the checked-in REST publication-hook image on provisioned base inputs; requires private REST and MinIO, 1FE+3BE and serial execution. |
+| `mv-rewrite` | `mv.rewrite` | admission |
+| `mv-storage-contract` | `mv.storage` | full<br>fixture: Requires private REST Catalog and MinIO, 1FE+3BE and serial execution; covers MV document/storage recovery and operator continuation. |
+| `mv-storage-physical-occ` | `mv.publication` | full<br>fixture: Requires private REST Catalog and MinIO with an external target writer, 1FE+3BE and serial execution. |
+| `optimizer` | `optimizer.plan` | admission |
+| `optimizer-dist` | `optimizer.distribution` | admission |
+| `paimon` | `paimon` | full<br>fixture: Requires external Spark/Paimon-authored append-only and primary-key fixtures; provider suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14.<br>DISABLED: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14 |
+| `project` | `projection` | admission |
+| `runtime-filter` | `runtime-filter` | admission |
+| `runtime-filter-distributed` | `runtime-filter` | admission |
+| `session` | `sql.session` | admission |
+| `set-op` | `set-operation` | admission |
+| `sort` | `sort` | admission |
+| `sql-reject` | `sql.syntax` | admission |
+| `ssb` | `workload-query` | full<br>dataset: Requires a READY scale 1 SSB dataset, 1FE+3BE, serial execution and a clean performance launch. |
+| `statistics` | `statistics` | admission |
+| `subquery` | `subquery` | admission |
+| `table-function` | `table-function` | admission |
+| `tpc-ds` | `workload-query` | full<br>dataset: Requires a READY scale 1GB TPC-DS dataset, 1FE+3BE, serial execution and a clean performance launch. |
+| `tpc-h` | `workload-query` | full<br>dataset: Requires a READY scale 1 TPC-H dataset, 1FE+3BE, serial execution and a clean performance launch. |
+| `trino-reference` | `statistics` | full<br>fixture: Requires the declared Trino reference image, the shared REST/MinIO fixture and 1FE+3BE |
 <!-- sql-suite-map:end -->
 
 The table shows each suite's default primary feature. See the
@@ -102,10 +102,10 @@ after joint preparation to check both generated sections. `admission` denotes
 regular coverage and `full` explicit coverage. These are cost tiers; paused, known-failure
 and quarantine dispositions are separate states. The runner's default collection,
 minus paused items, defines regular SQL coverage; dispositions do not create a
-second suite list. An undeclared initial state grants no historical reuse. Scope
-remains suite-wide for the current corpus, including direct `--only` diagnostic
-runs. Actual oracle execution and shared lifecycle cleanup must be confirmed
-before any result can satisfy a composition. See [SQL evidence](../README.md#开发选择与逐-case-证据).
+second suite list. Formal admission and full verification group by suite.
+Development can pick exact native members across suites and expects one
+complete SQL invocation with actual oracle execution and cleanup.
+[SQL evidence](../README.md#开发选择与逐-case-证据)
 
 `analytic-exhaustive` owns the two exhaustive window-frame matrices formerly
 in `analytic`; its SQL and expected results are unchanged.
@@ -113,12 +113,10 @@ in `analytic`; its SQL and expected results are unchanged.
 position/DV/equality sequence boundaries with independent Java row bags and
 a real writer/manifest closure on 1FE+3BE.
 
-Iceberg suites that create an external catalog need the object store.
-`iceberg-compatibility`, `iceberg-rest`, `materialized-view` and `statistics`
-also need REST; the suites declaring isolated reuse start private REST and MinIO. `docker/iceberg-rest/up.sh`
-provides both, while `iceberg-hms` additionally needs `docker/iceberg-hive/up.sh`.
-Suites with their own `README.md` keep the authority on their internals; this
-table only routes a change to the right suite.
+The runner selects Iceberg REST fixtures from suite and case catalog
+declarations. Prepare the shared fixture with `docker/iceberg-rest/up.sh`.
+`iceberg-hms` also needs `docker/iceberg-hive/up.sh`. Suites with their own
+`README.md` document their remaining prerequisites.
 
 这里的 suite 分类不授予产品控制。授权只来自 merge/过滤后的有限步骤：正常 SQL 继续普通产物，内部观察/故障步骤缺能力必须失败，不能省略断言或按整个 MV suite 发 wipe 权。旧 env、`fault-scenario`/`performance` 名称及普通裸测试 CALL 不授予权限。非破坏观察与 wipe 各自独立，未知 `test-capability:` 标签明确拒绝。
 
@@ -146,33 +144,17 @@ UEA-7B6 的独立 REST oracle 从 S 快照读取标准 `refresh-state` 与私有
 T 写入不带公开状态。既有 `mv_show_create`、`mv_public_view_read_receipts`、`mv_rewrite_freshness`
 和刷新计数用例分别保护公开策略、注释承接、宽限读取、整份计划的源版本一致和命令行数。
 
-An unmapped change creates an explicit impact-analysis gap. If its owner is
-bounded, expand to that domain and its heavy units; if unbounded, request broad
-coverage. Fix the declaration rather than silently treating the gap as no SQL
-impact. Development may defer unaffected regular units to admission; author
-obligations for selected heavy units require execution or a recorded reason.
-Suite declarations are the mapping authority; this generated table is a view.
+Each changed suite container needs an explanation of which native members it
+affects. A changed case or its expected golden selects the surviving case
+directly. Keep the scope and result of selected heavy obligations in the
+development evidence. The generated table reflects native suite declarations.
 
 ### Suites that get their own REST Catalog
 
-相同输入的 worktree 附着同一版本化 catalog，因而共享其数据库和 namespace 列表；不同输入的 catalog 版本可以并存。  Object-storage prefixes are per worktree and generated names
-carry a uuid, so nothing collides -- but every attachment still enumerates
-every worktree's tables.
+MinIO 上使用 REST 的用例按目录声明进入私有 REST 批次。普通写入批次同时启动私有 MinIO，READY 基准批次在专属 REST 服务中登记原共享 MinIO 中的表。需要 MV 元数据的批次选用 `rest-mv`。普通 OSS 批次使用任务独占的机器级 REST。一个 runner 调用可以包含多个批次，各批次分别建立角色、目录和清理边界。
 
-A suite that restarts a frontend and lets it rediscover its own materialized
-views adopts the other worktrees' views too. Even without a restart, a suite's
-`DROP CATALOG` guard sees those foreign MV references and refuses cleanup.
-Those suites are listed in `ISOLATED_REST_CATALOG_SUITES`
-(`tests/sql/runner/library/src/lib.rs`). The runner starts private `rest` and `rest-mv` catalogs and
-MinIO for them
-(`tests/cluster-harness/src/isolated_iceberg_rest.rs`), overriding
-`iceberg_rest_uri`, `iceberg_rest_warehouse`, `iceberg_rest_mv_uri`,
-`iceberg_rest_mv_warehouse` and the object-store placeholders
-and environment for the whole run.  Such a suite cannot share a run with an
-ordinary one, and the runner says so rather than silently redirecting it.
+私有 fixture 由 runner 启停，使用已 provision 的 BOM 与本机 Docker。每批的 REST 和对象存储参数来自实际 publication，并统一投影到角色、runner 和受控子进程。私有 fixture 有独立 Compose 项目并设置 `NOVA_ENV_UPDATE_CURRENT=false`。MV 两项同时导出为 `NOVAROCKS_ICEBERG_REST_MV_URI` 和 `NOVAROCKS_ICEBERG_REST_MV_WAREHOUSE`。`rest-mv` 保存 view version 的 `storage-table`，stock `rest` 保留该字段缺省的对照。
 
-隔离 fixture 由 runner 启停，需要已 provision 的 BOM 与本机 Docker；不回退固定端点。端点统一投影到 runner 配置及受控子进程环境。它有自己的唯一项目，并设置 `NOVA_ENV_UPDATE_CURRENT=false`，不会占用共享 current。
-七项必需端点由同一 publication 投影：`iceberg_rest_uri`、`iceberg_rest_warehouse`、`iceberg_rest_mv_uri`、`iceberg_rest_mv_warehouse`、`oss_ak`、`oss_sk`、`oss_endpoint`。MV 两项同时导出为 `NOVAROCKS_ICEBERG_REST_MV_URI` 和 `NOVAROCKS_ICEBERG_REST_MV_WAREHOUSE`，供受控子进程使用。`rest-mv` 保存 view version 的 `storage-table`，stock `rest` 保留为不支持该字段的对照；具体套件按自身契约选择端点。
 `@iceberg_view_fixture=<rest|rest-mv>:<[catalog.]namespace.view>:<trino-mv|spark-mv>[:<storage-table-name>]` 在该步骤前用共享 JSON 样例向已绑定的 REST 服务创建 view。目标必须位于本用例声明的 namespace，省略 catalog 时取当前 session 的 catalog。存储表名默认 `mv_storage`。runner 检查 REST 响应，要求 `rest-mv` 原样保存存储表标识，stock `rest` 返回空标识。
 
 `@iceberg_view_fixture_unchanged` 在该步骤后通过 REST GET 核对 view UUID、当前版本号与存储表标识。存在多个 fixture 时用 `@iceberg_view_fixture_unchanged=<[catalog.]namespace.view>` 指明目标，或与该步骤的安装指令同用。runner 在 `@cleanup=true` 的 SQL 和自动 namespace 清理前经 REST 删除 view，安装或 SQL 失败也走同一清理路径。

@@ -681,7 +681,10 @@ async fn acquire_replacement_admissions(
                     return Err(ReplacementQualificationFailure::Rejected);
                 }
                 match sent.original.preparation_failure() {
-                    Some(PreparationFailure::Governance(error)) => {
+                    Some(
+                        PreparationFailure::WorkloadAdmission(error)
+                        | PreparationFailure::Governance(error),
+                    ) => {
                         return Err(ReplacementQualificationFailure::DomainRefused(
                             error.failure_fact(),
                         ));

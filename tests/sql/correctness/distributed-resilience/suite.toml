@@ -1,17 +1,5 @@
 explicit_only = false
-fixture_catalogs = ["ice_hadoop"]
-
-[impact]
-paths = [
-    "novarocks/scalar/value-arrays/**",
-    "novarocks/worker/src/control_runtime/task.rs",
-    "novarocks/server/frontend/src/task_execution/**",
-    "novarocks/coordination/attempt/**",
-]
-
-[reuse]
-scope = "suite"
-# Initial state and environment inputs remain undeclared; historical results are not reusable.
+fixture_catalogs = ["ice_rest"]
 
 [functional]
 primary = "task.lifecycle"

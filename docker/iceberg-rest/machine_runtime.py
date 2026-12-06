@@ -711,6 +711,43 @@ class MachineDocker(runtime.Docker):
             return False
         return False
 
+    @staticmethod
+    def _operation_journal_paths(base, check_deadline):
+        # Match the direct operations directory and the literal operations
+        # directory at each level below activations. Recursive descent does not
+        # follow links, while these literal path components retain their scope.
+        base = Path(base)
+        directories = [(base / "operations", False, True), (base / "activations", True, True)]
+        while directories:
+            directory, recursive, optional = directories.pop()
+            check_deadline()
+            try:
+                try:
+                    entries = os.scandir(directory)
+                except FileNotFoundError:
+                    if optional:
+                        try:
+                            directory.lstat()
+                        except FileNotFoundError:
+                            continue
+                    raise
+                with entries:
+                    while True:
+                        check_deadline()
+                        entry = next(entries, None)
+                        check_deadline()
+                        if entry is None:
+                            break
+                        path = Path(entry.path)
+                        if directory.name == "operations" and entry.name.endswith(".json"):
+                            yield path
+                        if recursive and entry.is_dir(follow_symlinks=False):
+                            directories.append((path, True, False))
+                        elif recursive and entry.name == "operations" and entry.is_symlink():
+                            directories.append((path, False, False))
+            except OSError as error:
+                raise runtime.RuntimeFailure("RuntimeStateUnreadable", "cannot enumerate operation journal directory " + str(directory)) from error
+
     def unsettled_operations(self, base, *, include_disposed=False, deadline=None):
         def check_deadline():
             if deadline is not None and time.monotonic() >= deadline:
@@ -718,12 +755,17 @@ class MachineDocker(runtime.Docker):
 
         check_deadline()
         pending = []
-        paths = [*Path(base).glob("activations/**/operations/*.json"), *Path(base).glob("operations/*.json")]
-        for path in sorted(paths):
+        for path in sorted(self._operation_journal_paths(base, check_deadline)):
             check_deadline()
-            if path.is_symlink():
+            try:
+                regular = stat.S_ISREG(path.lstat().st_mode)
+            except OSError as error:
+                raise runtime.RuntimeFailure("RuntimeStateUnreadable", "cannot observe operation journal " + str(path)) from error
+            check_deadline()
+            if not regular:
                 raise runtime.RuntimeFailure("RuntimeStateUnreadable", "operation journal is not a regular owned file")
             fact = runtime.read_json(path)
+            check_deadline()
             if fact.get("schema") != 1 or fact.get("phase") not in {"intent", "creating", "create-unknown", "created", "running", "settled", "cleanup-failed", "command-unknown"}:
                 raise runtime.RuntimeFailure("RuntimeStateUnreadable", "invalid operation journal")
             if fact["phase"] != "settled":
@@ -1330,9 +1372,13 @@ class MachineOwner:
                     raise runtime.RuntimeFailure("MachineUnavailable", "fixture has no usable saved configuration; maintain it manually")
                 if expected_generation is not None and state["generation"] != expected_generation:
                     raise runtime.RuntimeFailure("MachineUnavailable", "original fixture activation changed")
-                if self.backend.unsettled_operations(self.base):
-                    raise runtime.RuntimeFailure("MachineUnavailable", "finish unsettled machine operations manually")
+                try:
+                    pending = self.backend.unsettled_operations(self.base, deadline=effective)
+                except SweepInventoryTimeout as error:
+                    raise runtime.RuntimeFailure("RunBudgetExpired", "original fixture operation deadline expired during inventory") from error
                 check_deadline()
+                if pending:
+                    raise runtime.RuntimeFailure("MachineUnavailable", "finish unsettled machine operations manually")
                 yield copy.deepcopy(state)
         finally:
             self.backend.operation_deadline = previous

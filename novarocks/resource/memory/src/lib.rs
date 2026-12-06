@@ -39,6 +39,7 @@ mod membership;
 mod node_query;
 pub mod observe;
 pub mod policy;
+pub mod protection;
 pub mod snapshot;
 mod sync;
 pub use account::{

@@ -42,7 +42,6 @@ use super::statistics::scoped_cpu::{IcebergMetadataCpuOriginal, run_provider_met
 use crate::access_binding::IcebergReadBinding;
 use crate::catalog::listing_admission::ListingAdmission;
 use crate::catalog_config::IcebergCatalogConfiguration;
-use crate::catalog_metadata_root::is_catalog_metadata_root;
 use crate::fs_io::{
     IcebergFsAccess, format_resolved_location, resolve_request_access_for_location,
 };
@@ -52,7 +51,6 @@ use crate::iceberg::table::Table;
 use crate::opendal::{Error as StorageError, Operator, raw::Timestamp};
 
 const DELETE_BATCH_SIZE: usize = 1000;
-const VERSION_HINT: &str = "version-hint.text";
 
 /// The same Source exposes only original, observed deletion evidence. An
 /// unanswered request is conservative even if an earlier batch was confirmed.
@@ -215,8 +213,7 @@ impl OrphanScan<'_> {
             self.check_active()?;
             valid.insert(file_name(path), &mut budget).await?;
         }
-        let active_files =
-            (valid.names.len() - usize::from(valid.names.contains(VERSION_HINT))) as u64;
+        let active_files = valid.names.len() as u64;
         let scanned_files = self
             .scan_storage(&storage, cutoff, &valid, &mut budget)
             .await?;
@@ -392,21 +389,14 @@ impl OrphanScan<'_> {
                 }
                 scanned = scanned.checked_add(1).ok_or_else(resource)?;
                 let (modified, size) = required_file_facts(&metadata, self.table_name)?;
-                if modified >= cutoff
-                    || file_name(&path) == VERSION_HINT
-                    || valid.names.contains(file_name(&path))
-                {
+                if modified >= cutoff || valid.names.contains(file_name(&path)) {
                     continue;
                 }
                 let full_backing = storage.location_backing(path.len())?;
                 budget.retain(full_backing).await?;
                 let full = format_resolved_location(storage.access.handle(), &path)
                     .map_err(|_| filesystem_error(self.table_name))?;
-                if storage.is_protected(&path, &full)? {
-                    drop(full);
-                    budget.release(full_backing);
-                    continue;
-                }
+                storage.validate_candidate_location(&path, &full)?;
                 let entry = Candidate {
                     path,
                     full,
@@ -444,9 +434,7 @@ impl OrphanScan<'_> {
     ) -> Result<(), ConnectorError> {
         // Recheck the exact full location at the dispatch boundary.
         for candidate in candidates {
-            if storage.is_protected(&candidate.path, &candidate.full)? {
-                return Err(filesystem_error(self.table_name));
-            }
+            storage.validate_candidate_location(&candidate.path, &candidate.full)?;
         }
         #[cfg(test)]
         crate::fs_io::note_test_storage_request("orphan_delete_batch", &storage.full_root);
@@ -601,7 +589,7 @@ impl<'a> ScanStorage<'a> {
         location_backing(&self.access, path_bytes)
     }
 
-    fn is_protected(&self, path: &str, full: &str) -> Result<bool, ConnectorError> {
+    fn validate_candidate_location(&self, path: &str, full: &str) -> Result<(), ConnectorError> {
         let relative = path.strip_prefix(self.prefix.trim_start_matches('/'));
         if !relative.is_some_and(|path| {
             !path.is_empty() && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
@@ -611,7 +599,7 @@ impl<'a> ScanStorage<'a> {
         if full.strip_prefix(&self.full_root) != relative {
             return Err(filesystem_error(self.table_name));
         }
-        Ok(is_catalog_metadata_root(full))
+        Ok(())
     }
 }
 

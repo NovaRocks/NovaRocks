@@ -84,7 +84,7 @@ class _DeadlineConnection(http.client.HTTPConnection):
         self.sock = _DeadlineSocket(self.sock, self.deadline, self.monotonic)
 
 
-def s3_parts(uri: str) -> tuple[str, str]:
+def s3_parts(uri: str, *, literal_object_key=False) -> tuple[str, str]:
     if not isinstance(uri, str):
         raise runtime.RuntimeFailure("InvalidScratchScope", "S3 scope must be a string")
     # urlsplit strips leading C0/space and removes TAB/CR/LF anywhere. Reject
@@ -94,7 +94,8 @@ def s3_parts(uri: str) -> tuple[str, str]:
     parsed = urlsplit(uri)
     parts = parsed.path.strip("/").split("/") if parsed.path.strip("/") else []
     if (parsed.scheme != "s3" or not re.fullmatch(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]", parsed.netloc)
-            or parsed.query or parsed.fragment or any(c in uri for c in ("%", "*", "?", "#")) or "//" in parsed.path
+            or parsed.query or parsed.fragment or any(c in uri for c in ("*", "?", "#")) or "//" in parsed.path
+            or re.search(r"%(?![0-9A-Fa-f]{2})" if literal_object_key else "%", uri)
             or any(p in {"", ".", ".."} or any(ord(c) <= 32 for c in p) for p in parts)):
         raise runtime.RuntimeFailure("InvalidScratchScope", "invalid S3 scope")
     return parsed.netloc, "/".join(parts)
@@ -1040,19 +1041,6 @@ class ScratchSweeper:
         self._check(deadline)
         return value
 
-    def _cloud_rows(self, operation, prefix, deadline):
-        field = "objects" if operation == "list" else "uploads"
-        rows = self._oss(operation, prefix, deadline).get(field)
-        if not isinstance(rows, list) or len(rows) > MAX_PENDING_PREFIXES:
-            raise runtime.RuntimeFailure("InvalidObjectStoreResponse", "invalid bounded OSS listing")
-        for row in rows:
-            if (not isinstance(row, dict) or not isinstance(row.get("uri"), str)
-                    or not contains(prefix, row["uri"])):
-                raise runtime.RuntimeFailure("InvalidScratchScope", "OSS listing leaves its requested prefix")
-            if operation == "list-multipart" and (not isinstance(row.get("upload_id"), str) or not row["upload_id"]):
-                raise runtime.RuntimeFailure("InvalidObjectStoreResponse", "multipart identity is missing")
-        return rows
-
     def _cleanup_cloud_scope(self, scope, deadline, report):
         barrier = report.get("catalog_barrier", {}).get(scope.identity.run_id, {})
         if barrier.get("complete") is not True:
@@ -1061,35 +1049,35 @@ class ScratchSweeper:
         # A multipart upload may be the only trace of an owned namespace. Both
         # inventories are observations; only the exact original run is removed.
         for service in ("rest", "rest_mv"):
-            warehouse = scope.ranges[service]["warehouse"]
-            for operation in ("list", "list-multipart"):
-                for row in self._cloud_rows(operation, warehouse, deadline):
-                    relative = canonical_s3(row["uri"])[len(canonical_s3(warehouse)) + 1:]
-                    namespace = relative.split("/", 1)[0]
+            entry = scope.ranges[service]
+            warehouse = entry["warehouse"]
+            namespace_prefix = warehouse + entry["namespace_prefix"]
+            for operation in ("list-prefix", "list-multipart-prefix"):
+                candidates = self._oss(operation, namespace_prefix, deadline).get("prefixes")
+                if not isinstance(candidates, list) or len(candidates) > MAX_PENDING_PREFIXES:
+                    raise runtime.RuntimeFailure("InvalidObjectStoreResponse", "invalid OSS namespace listing")
+                for candidate in candidates:
+                    if (not isinstance(candidate, str) or not candidate.startswith(namespace_prefix)
+                            or not candidate.endswith("/") or "/" in candidate[len(warehouse):-1]):
+                        raise runtime.RuntimeFailure("InvalidScratchScope", "OSS namespace leaves its requested prefix")
+                    namespace = candidate[len(warehouse):-1]
                     if scope.owns_namespace(namespace):
-                        prefixes.add(warehouse + namespace + "/")
-        objects, uploads = set(), set()
-        for prefix in sorted(prefixes):
+                        prefixes.add(candidate)
+        directories = sorted(prefixes)
+        for prefix in directories:
             if not scope.belongs(prefix) or self._protected(prefix, deletion=True):
                 raise runtime.RuntimeFailure("InvalidScratchScope", "cloud cleanup leaves its exact original run")
-            for operation in ("list", "list-multipart"):
-                for row in self._cloud_rows(operation, prefix, deadline):
-                    if not scope.belongs(row["uri"]) or self._protected(row["uri"], deletion=True):
-                        raise runtime.RuntimeFailure("InvalidScratchScope", "cloud object leaves its exact original run")
-                    if operation == "list":
-                        objects.add(row["uri"])
-                    else:
-                        uploads.add((row["uri"], row["upload_id"]))
-        # All catalog and object inventories are validated before mutating OSS.
-        for uri, upload_id in sorted(uploads):
-            self._oss("abort-multipart", uri, deadline, "--upload-id", upload_id)
-            report["removed"].append(dict(kind="s3-multipart", uri=uri))
-        for uri in sorted(objects):
-            self._oss("delete", uri, deadline)
-            report["removed"].append(dict(kind="s3-object", uri=uri))
-        for prefix in sorted(prefixes):
-            if self._cloud_rows("list", prefix, deadline) or self._cloud_rows("list-multipart", prefix, deadline):
-                raise runtime.RuntimeFailure("ScratchCleanupIncomplete", "owned cloud objects remain after cleanup")
+        owner_root = f"s3://{self.cloud_owner['bucket']}/{self.cloud_owner['root_prefix']}"
+        receipt = self._oss("cleanup-directories", owner_root, deadline, "--directories",
+                            json.dumps(directories, ensure_ascii=False)).get("removed")
+        if (not isinstance(receipt, list) or len(receipt) != len(directories)
+                or any(not isinstance(item, dict) or item.get("directory") != directory
+                       or any(type(item.get(field)) is not int or item[field] < 0 for field in ("objects", "uploads"))
+                       for item, directory in zip(receipt, directories))):
+            raise runtime.RuntimeFailure("ScratchCleanupIncomplete", "OSS cleanup receipt differs from its directories")
+        for item in receipt:
+            if item["objects"] or item["uploads"]:
+                report["removed"].append(dict(kind="s3-directory-contents", **item))
 
     def _s3(self, expired_only, deadline, report):
         # The optional private cursor is only a continuation of enumeration.

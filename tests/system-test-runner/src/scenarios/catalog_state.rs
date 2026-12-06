@@ -12,6 +12,7 @@ use novarocks_cluster_harness::TestClusterOwner;
 use novarocks_cluster_harness::fixture_run::RunBudget;
 use novarocks_cluster_harness::isolated_iceberg_rest::LocalWarehouseRestFixture;
 use novarocks_cluster_harness::preconfigured_catalog::RoleCatalogFixture;
+use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -41,7 +42,7 @@ impl Scenario for CatalogAttachmentRestart {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "catalog_state",
             self.name(),
             self.is_explicit_stage(),
@@ -77,22 +78,8 @@ impl Scenario for CatalogAttachmentRestart {
         context.remaining("connect catalog attachment client")?;
         let mut connection =
             sql::SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
-        let warehouse = context
-            .runtime_dir()
-            .join("warehouses")
-            .join("catalog-attachment");
-        std::fs::create_dir_all(&warehouse).with_context(|| {
-            format!(
-                "create catalog attachment warehouse {}",
-                warehouse.display()
-            )
-        })?;
-        let warehouse = warehouse.to_string_lossy().replace('\'', "''");
-        let create_catalog = format!(
-            "CREATE CATALOG tst3_attachment USING iceberg WITH (\"iceberg.catalog.type\" = 'hadoop', \"iceberg.catalog.warehouse\" = '{warehouse}')"
-        );
-        connection
-            .execute(&create_catalog)
+        let warehouse = super::connector::create_warehouse(context, "catalog-attachment")?;
+        super::connector::create_catalog(&mut connection, "tst3_attachment", &warehouse)
             .context("create development catalog")?;
         connection
             .execute("CREATE SCHEMA tst3_attachment.ns")
@@ -138,8 +125,7 @@ impl Scenario for CatalogAttachmentRestart {
         context.remaining("reconnect after catalog attachment restart")?;
         let mut connection =
             sql::SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
-        connection
-            .execute(&create_catalog)
+        super::connector::create_catalog(&mut connection, "tst3_attachment", &warehouse)
             .context("recreate development catalog with the same definition")?;
         let restored = attachment_rows(
             &connector_control_plan::query(
@@ -191,10 +177,22 @@ impl Scenario for CatalogAttachmentRestart {
 
 fn development_catalog_launch() -> ScenarioLaunchConfig {
     ScenarioLaunchConfig {
-        config_overlay: novarocks_cluster_harness::CrossProcessConfigOverlay {
-            fe: Some("[catalog]\nmanagement = 'dynamic'\nstore = 'memory'\n".to_owned()),
-            be: Some("[catalog]\nmanagement = 'dynamic'\n".to_owned()),
-            ..Default::default()
+        config_overlay: {
+            let mut overlay = novarocks_cluster_harness::CrossProcessConfigOverlay::default();
+            overlay.set(
+                RoleTarget::Fe,
+                RoleFile::Config,
+                "catalog.management",
+                "dynamic",
+            );
+            overlay.set(RoleTarget::Fe, RoleFile::Config, "catalog.store", "memory");
+            overlay.set(
+                RoleTarget::AllBe,
+                RoleFile::Config,
+                "catalog.management",
+                "dynamic",
+            );
+            overlay
         },
         ..Default::default()
     }
@@ -219,10 +217,9 @@ impl Scenario for CatalogDropBlockedByMv {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        let mut declaration = super::declarations::for_module("catalog_state", self.name(), true);
-        declaration.basis = Some(
-            "Two 1FE+3BE deployments use the same private rest-mv catalog and absolute local warehouse. A static peer creates the MV. The development catalog refreshes it, survives the MV reference rejection, and drops after SQL cleanup.",
-        );
+        let mut declaration =
+            super::declarations::for_container("catalog_state", self.name(), true);
+
         declaration.heavy = Some(ScenarioHeavyReason {
             reason: "fixture",
             detail: "requires private local-warehouse rest-mv and two 1FE+3BE deployments",

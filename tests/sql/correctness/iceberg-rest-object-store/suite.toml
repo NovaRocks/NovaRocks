@@ -19,12 +19,5 @@ explicit_only = true
 fixture_catalogs = ["ice_rest"]
 heavy = { reason = "fixture", detail = "Requires an explicitly prepared Iceberg REST object store fixture and 1FE+3BE execution." }
 
-[impact]
-paths = ["novarocks/connector/iceberg/**", "novarocks/storage/fs/**"]
-
-[reuse]
-scope = "suite"
-# Initial state and environment inputs remain undeclared; historical results are not reusable.
-
 [functional]
 primary = "object-storage"

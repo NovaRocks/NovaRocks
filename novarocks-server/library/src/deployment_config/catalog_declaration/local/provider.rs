@@ -17,19 +17,19 @@
 
 use anyhow::{Result, anyhow};
 use novarocks_config_value::parse_boolean;
+use novarocks_iceberg::catalog_config::declarations::{OAUTH_EXCHANGE, OAUTH_REFRESH, REST_URI};
 use novarocks_iceberg::catalog_config::{
     IcebergCatalogConfiguration, IcebergCatalogDeploymentSettings, IcebergCatalogKind,
     IcebergOAuth2DeploymentInput, IcebergRestDeploymentAuthentication,
-    IcebergRestDeploymentHeaders, IcebergRestDeploymentInput, PreparedIcebergRestDeployment,
-    REST_SERVER_ROUTING_HEADERS_PROPERTY, prepare_hms_deployment_configuration,
+    IcebergRestDeploymentHeaders, IcebergRestDeploymentInput,
+    PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY, PreparedIcebergRestDeployment,
+    REST_SERVER_ROUTING_HEADERS_PROPERTY, REST_VIEW_ENDPOINTS_ENABLED_PROPERTY,
+    REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY, prepare_hms_deployment_configuration,
     prepare_role_rest_deployment_configuration,
 };
 use novarocks_types::ClusterRole;
 
-use super::{
-    IcebergRoleInputs, OAUTH_EXCHANGE, OAUTH_REFRESH, PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY,
-    REST_URI,
-};
+use super::IcebergRoleInputs;
 
 const REST_HTTP_HEADERS: &str = "iceberg.rest-catalog.http-headers";
 
@@ -134,10 +134,9 @@ impl IcebergRoleInputs {
                     .for_provider("iceberg.incremental-refresh-enabled"),
                 private_session_defaults: &private_session_defaults,
                 publication_evidence_timeout: self.value(PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY),
-                rest_view_endpoints_enabled: self
-                    .value(super::REST_VIEW_ENDPOINTS_ENABLED_PROPERTY),
+                rest_view_endpoints_enabled: self.value(REST_VIEW_ENDPOINTS_ENABLED_PROPERTY),
                 rest_view_storage_table_enabled: self
-                    .value(super::REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY),
+                    .value(REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY),
             })
             .map_err(|error| self.provider_error(error.property_key(), error))
     }

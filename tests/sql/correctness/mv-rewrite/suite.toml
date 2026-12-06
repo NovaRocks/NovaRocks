@@ -17,30 +17,6 @@
 
 explicit_only = false
 fixture_catalogs = ["ice_rest"]
-
-[impact]
-paths = [
-    "novarocks/connector/iceberg/src/commit/**",
-    "novarocks/connector/iceberg/src/document_storage/**",
-    "novarocks/maintenance/mv/**",
-    "novarocks/query/statements/src/sql/trino_admission.rs",
-    "novarocks/server/frontend/src/mv/**",
-    "novarocks/server/frontend/src/query/mv_action/**",
-    "novarocks/server/frontend/src/query_execution/completion_facts/view_storage.rs",
-    "novarocks/server/frontend/src/query_execution/mv_assembly/**",
-    "novarocks/spi/src/connector/document_storage/**",
-    "novarocks/sql/planner/src/compiler/**",
-    "novarocks/sql/planner/src/optimizer/**",
-    "novarocks/sql/planner/src/planner/payload.rs",
-    "tests/cluster-harness/src/mv_snapshot_oracle.rs",
-    "tests/sql/runner/library/src/mv_rest_document_graph.rs",
-    "tests/sql/runner/library/src/mv_rest_document_graph/**",
-]
-
-[reuse]
-scope = "suite"
-initial_state = "isolated"
-basis = "The SQL runner starts and shuts down a private REST Catalog and MinIO for this suite; its Server and fixture lifecycle is recorded."
 env_inputs = []
 
 [functional]

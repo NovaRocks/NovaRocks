@@ -29,6 +29,10 @@ SQL 用例在 `suite.toml` 中继承 `[functional].primary`。用
 `Scenario::features()` 声明。每个成员有一个主功能。添加次功能时，成员须有保护
 该领域的独立断言。
 
+开发验证用功能 ID 和完整成员 ID 组成选集。两侧原生 `--list-declarations` 提供成员、
+自有输入、执行前提和暂停事实。说明改动本身要验证的功能以及共享测试输入的作用范围。
+[开发验证声明](../../docs/guides/development/test-governance.md#功能声明发现与开发入口)
+
 使用下面的命令从同一次准备的两个 runner 刷新本页和 SQL suite 表。加上 `--check`
 可检查生成区是否需要更新。
 
@@ -212,10 +216,10 @@ Connector metadata planning, admission, and scan preparation
 
 **System primary**
 
-- `system-scenario:catalog/provider-read-queued-progress`
-- `system-scenario:uea4/catalog-planning-no-fe-quota`
-- `system-scenario:uea4/catalog-planning-responsibility`
-- `system-scenario:uea4/catalog-planning-smoke`
+- `system-scenario:catalog/provider-read-queued-progress` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
+- `system-scenario:uea4/catalog-planning-no-fe-quota` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
+- `system-scenario:uea4/catalog-planning-responsibility` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
+- `system-scenario:uea4/catalog-planning-smoke` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
 
 ### `catalog.publication`
 
@@ -483,7 +487,6 @@ Iceberg namespace and table definition and property management
 - `sql-case:iceberg-ddl/catalog_complex_type`
 - `sql-case:iceberg-ddl/catalog_time_type`
 - `sql-case:iceberg-ddl/create_table_like`
-- `sql-case:iceberg-ddl/full_metadata_depth64_hadoop`
 - `sql-case:iceberg-ddl/pkfk_property`
 - `sql-case:iceberg-ddl/table_properties_combined_reject`
 - `sql-case:iceberg-ddl/table_properties_reject_document_prefix`
@@ -571,7 +574,6 @@ Iceberg insert, update, merge, and write-side value adaptation
 **SQL primary**
 
 - `sql-case:iceberg-compatibility/connector_data_mutation_add_files`
-- `sql-case:iceberg-compatibility/connector_data_mutation_add_files_hadoop`
 - `sql-case:iceberg-compatibility/connector_data_mutation_add_files_nested`
 - `sql-case:iceberg-ddl/truncate`
 - `sql-case:iceberg-dml/create_insert_select`
@@ -724,7 +726,6 @@ Iceberg commit validation, conflict handling, and snapshot publication
 
 **SQL primary**
 
-- `sql-case:iceberg-ddl/hadoop_atomic_create_fencing`
 - `sql-case:lake-publication/iru5_append_reprepare`
 - `sql-case:lake-publication/iru5_read_dependency_conflict`
 - `sql-case:lake-publication/rwm12_dangling_dv`
@@ -964,7 +965,6 @@ Materialized view definition eligibility and explicit capability rejection
 **SQL primary**
 
 - `sql-case:iceberg-ivm/iceberg_backed_mv_pk_invalid`
-- `sql-case:iceberg-ivm/iceberg_ivm_hadoop_catalog_refuses_managed_mv`
 - `sql-case:iceberg-ivm/iceberg_ivm_join_reject_unsupported`
 - `sql-case:iceberg-ivm/iceberg_ivm_rejects_non_v3_base`
 - `sql-case:iceberg-ivm/iceberg_ivm_source_v2_admission`
@@ -1439,21 +1439,21 @@ Paimon catalog admission and query behavior
 
 **SQL primary**
 
-- `sql-case:paimon/append_and_types`
-- `sql-case:paimon/deduplicate_current_snapshot`
-- `sql-case:paimon/filter_limit`
-- `sql-case:paimon/iceberg_paimon_read`
-- `sql-case:paimon/schema_evolution`
-- `sql-case:paimon/unsupported_capabilities`
+- `sql-case:paimon/append_and_types` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
+- `sql-case:paimon/deduplicate_current_snapshot` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
+- `sql-case:paimon/filter_limit` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
+- `sql-case:paimon/iceberg_paimon_read` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
+- `sql-case:paimon/schema_evolution` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
+- `sql-case:paimon/unsupported_capabilities` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
 
 **System primary**
 
-- `system-scenario:connector/iceberg-paimon-read`
-- `system-scenario:connector/paimon-cancel-and-budget`
-- `system-scenario:connector/paimon-merge-filter-correctness`
-- `system-scenario:connector/paimon-read-data`
-- `system-scenario:connector/paimon-snapshot-and-schema`
-- `system-scenario:connector/paimon-unsupported-and-binding`
+- `system-scenario:connector/iceberg-paimon-read` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
+- `system-scenario:connector/paimon-cancel-and-budget` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
+- `system-scenario:connector/paimon-merge-filter-correctness` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
+- `system-scenario:connector/paimon-read-data` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
+- `system-scenario:connector/paimon-snapshot-and-schema` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
+- `system-scenario:connector/paimon-unsupported-and-binding` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
 
 ### `plan.capacity`
 
@@ -1503,13 +1503,13 @@ Query cancellation and cleanup of canceled execution
 - `system-scenario:trino-protocol/abandon-releases`
 - `system-scenario:trino-protocol/delete-cancels`
 - `system-scenario:trino-protocol/query-observation-and-kill`
-- `system-scenario:uea4/iceberg-held-read-cancellation`
-- `system-scenario:uea4/scan-producer-cancel`
+- `system-scenario:uea4/iceberg-held-read-cancellation` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
+- `system-scenario:uea4/scan-producer-cancel` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
 
 **System secondary**
 
 - `system-scenario:catalog/mem-1-m07-sdk-listing-cancellation`
-- `system-scenario:connector/paimon-cancel-and-budget`
+- `system-scenario:connector/paimon-cancel-and-budget` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
 - `system-scenario:task-execution/cte-retained-cancel`
 
 ### `query.memory`
@@ -1529,7 +1529,7 @@ Runtime query memory attribution and retention
 
 **System secondary**
 
-- `system-scenario:uea4/catalog-planning-no-fe-quota`
+- `system-scenario:uea4/catalog-planning-no-fe-quota` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
 
 ### `query.recovery`
 
@@ -1599,6 +1599,7 @@ Native role settings, directories, and startup readiness
 
 **System primary**
 
+- `system-scenario:deployment/example-role-directories`
 - `system-scenario:deployment/role-directories-trino-484`
 - `system-scenario:deployment/role-startup-sigterm`
 
@@ -1770,7 +1771,7 @@ Data-split placement and scan producer execution across pipelines
 **System primary**
 
 - `system-scenario:connector/uea5d-multi-split-dop`
-- `system-scenario:uea4/scan-producer-readiness`
+- `system-scenario:uea4/scan-producer-readiness` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
 
 ### `set-operation`
 

@@ -16,52 +16,7 @@
 # under the License.
 
 explicit_only = false
-fixture_catalogs = ["ice_hadoop"]
-
-[impact]
-paths = [
-    "novarocks/connector/iceberg/src/test_observation.rs",
-    "novarocks/connector/iceberg/src/typed_boundary.rs",
-    "novarocks/connector/iceberg/src/typed_read/**",
-    "novarocks/storage/fs/src/read.rs",
-    "novarocks/storage/fs/src/cache/parquet_cache.rs",
-    "novarocks/storage/fs/src/physical_reader/**",
-    "novarocks/server/frontend/src/query_execution/provider_read_facts.rs",
-    "novarocks/server/frontend/src/query_execution/package_reads.rs",
-    "novarocks/server/frontend/src/test_session.rs",
-    "novarocks/execution/kernel/src/connector/page_adapter.rs",
-    "novarocks/execution/kernel/src/exec/chunk/schema.rs",
-    "novarocks/execution/kernel/src/exec/hash_table/**",
-    "novarocks/execution/kernel/src/exec/operators/hashjoin/**",
-    "novarocks/execution/kernel/src/exec/operators/aggregate/**",
-    "novarocks/execution/kernel/src/exec/operators/compiled_aggregate*.rs",
-    "novarocks/scalar/value-arrays/**",
-    "novarocks/execution/kernel/src/exec/dict_encode.rs",
-    "novarocks/execution/kernel/src/exec/chunk/hydrate.rs",
-    "novarocks/execution/kernel/src/exec/chunk/typed_array_normalization.rs",
-    "novarocks/execution/kernel/src/exec/chunk/required_dictionary_nulls.rs",
-    "novarocks/scalar/functions/src/array_projection/required_dictionary_nulls.rs",
-    "novarocks/scalar/functions/src/selected_copy.rs",
-    "novarocks/scalar/functions/src/kernel_input.rs",
-    "novarocks/scalar/expression-types/**",
-    "novarocks/scalar/expression/**",
-    "novarocks/execution/kernel/src/exec/operators/compiled_expression.rs",
-    "novarocks/execution/local-compiler/src/expressions.rs",
-    "novarocks/scalar/functions/src/array_projection.rs",
-    "novarocks/scalar/functions/src/array_projection/**",
-    "novarocks/execution/kernel/src/exec/pipeline/input_construction.rs",
-    "novarocks/execution/kernel/src/exec/pipeline/input_construction/**",
-    "novarocks/scalar/functions/src/lib.rs",
-    "novarocks/scalar/functions/src/evaluation.rs",
-    "novarocks/scalar/functions/src/selected_copy/guarded_nested.rs",
-    "novarocks/scalar/functions/src/arrow_result_custody.rs",
-    "novarocks/scalar/functions/src/array_backing_geometry.rs",
-    "novarocks/scalar/functions/src/source_custody_resources.rs",
-]
-
-[reuse]
-scope = "suite"
-# Initial state and environment inputs remain undeclared; historical results are not reusable.
+fixture_catalogs = ["ice_rest"]
 
 [functional]
 primary = "dictionary"

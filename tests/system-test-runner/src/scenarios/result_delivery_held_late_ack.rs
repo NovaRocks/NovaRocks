@@ -109,7 +109,7 @@ impl Scenario for HeldLateAck {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        super::declarations::for_module("result_delivery_held_late_ack", self.name(), true)
+        super::declarations::for_container("result_delivery_held_late_ack", self.name(), true)
     }
     fn name(&self) -> &'static str {
         NAME
@@ -117,6 +117,10 @@ impl Scenario for HeldLateAck {
     fn is_explicit_stage(&self) -> bool {
         true
     }
+    fn required_launch_profile(&self) -> Option<LaunchProfile> {
+        Some(LaunchProfile::FaultScenario)
+    }
+
     fn validate_runner_inputs(&self, profile: LaunchProfile) -> Result<()> {
         ensure!(
             profile == LaunchProfile::FaultScenario,
@@ -520,6 +524,25 @@ fn run_owned(
     intent: &SqlIntentOwner,
 ) -> Result<()> {
     let original_roles = original_role_inventory(context.process_launch_identities())?;
+    let effective_launch_config_sha256 = {
+        let effective = context.effective_launch_config_evidence();
+        let config_evidence: Value = serde_json::from_slice(effective.artifact_bytes())?;
+        let role_configs = config_evidence["semantics"]["roles"]
+            .as_array()
+            .context("held late ACK requires effective role configurations")?;
+        ensure!(
+            role_configs.len() == 4,
+            "effective role inventory differs from original roles"
+        );
+        for (role, expected) in role_configs.iter().zip(["fe", "be", "be", "be"]) {
+            ensure!(
+                role["role"] == expected,
+                "unexpected role in effective config"
+            );
+            crate::scenario::effective_property(role, "http-server.http.port")?;
+        }
+        effective.artifact_sha256().to_owned()
+    };
     let control = context.handle().rpc_root_reply_fault(0)?;
     let mut actor: Option<HeldRootResponse> = None;
     let mut job: Option<PublicJob> = None;
@@ -934,7 +957,7 @@ fn run_owned(
     let receipt = json!({"schema_version":3,"status":if errors.iter().all(Option::is_none){"COMPONENT_AND_SCENE_ASSERTIONS_PASSED_PENDING_RUNNER_ROLE_EVIDENCE"}else{"FAILED"},
         "native_acceptance":false,"original_roles":original_roles,"selected_root":facts.root.map(identity),
         "independent_target_source":facts.target_source,"closed_acks":facts.closed_acks,
-        "effective_launch_config_sha256":context.effective_launch_config_evidence().artifact_sha256(),
+        "effective_launch_config_sha256":effective_launch_config_sha256,
         "health_before_tasks_created":facts.health_before_tasks_created,"health_after_tasks_created":facts.health_after_tasks_created,
         "protocol_complete":facts.protocol_complete,"actor":facts.actor,"actor_actual_join":facts.actor_actual_join,
         "query_actual_join":facts.query_actual_join,"delete_attempted":facts.delete_attempted,"delete_returned":facts.delete_returned,

@@ -24,13 +24,12 @@ use clap::ValueEnum;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-#[allow(unused_imports)]
-pub(crate) use novarocks_cluster_harness::{
-    BePorts, ClusterProcessRole, CrossProcessRuntime, QueryLifecyclePhase, ServerFailureLogSources,
-    TestClusterOwner, build_novarocks_command, render_cross_process_config,
-    startup_timeout_from_env,
-};
+#[cfg(test)]
+pub(crate) use novarocks_cluster_harness::build_novarocks_command;
 use novarocks_cluster_harness::{CrossProcessCluster, CrossProcessClusterOptions, LaunchProfile};
+pub(crate) use novarocks_cluster_harness::{
+    ServerFailureLogSources, TestClusterOwner, startup_timeout_from_env,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum ClusterMode {
@@ -70,12 +69,12 @@ pub(crate) fn launch_server(
         }
         ClusterMode::CrossProcess => {
             let (config_overlay, child_environment) = match catalogs {
-                Some(catalogs) => catalogs.launch_inputs(cluster_size)?,
+                Some(catalogs) => catalogs.launch_inputs(),
                 None => (Default::default(), Default::default()),
             };
             let options = CrossProcessClusterOptions {
                 binary: discover_novarocks_binary(repo_root)?,
-                base_config_path: resolve_cluster_settings(repo_root)?,
+                role_template_dir: resolve_role_template(repo_root)?,
                 runtime_root: repo_root
                     .join("tests/sql/.runtime/cluster")
                     .join(&budget.identity().run_id),
@@ -141,14 +140,14 @@ pub(crate) fn discover_novarocks_binary_with_override(
     )
 }
 
-pub(crate) fn resolve_cluster_settings(repo_root: &Path) -> Result<PathBuf> {
-    let settings = repo_root.join("tools/ci/fixtures/system-scenarios-base.toml");
+pub(crate) fn resolve_role_template(repo_root: &Path) -> Result<PathBuf> {
+    let template = repo_root.join("tools/ci/fixtures/system-scenarios-base");
     anyhow::ensure!(
-        settings.is_file(),
-        "missing cluster harness settings {}",
-        settings.display()
+        template.is_dir(),
+        "missing cluster harness role template directory {}",
+        template.display()
     );
-    Ok(settings)
+    Ok(template)
 }
 
 pub(crate) fn startup_timeout() -> Duration {

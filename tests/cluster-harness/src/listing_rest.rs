@@ -533,7 +533,11 @@ fn listing_page(
     token: &str,
     page_size: usize,
 ) -> Result<(Vec<String>, Option<String>)> {
-    if mode == ListingMode::Empty {
+    let views_only = matches!(
+        mode,
+        ListingMode::ExactEntries | ListingMode::PagedOverflow | ListingMode::NameOverflow
+    );
+    if mode == ListingMode::Empty || (views_only && kind == "tables") {
         return Ok((Vec::new(), None));
     }
     let prefix = match kind {
@@ -759,12 +763,22 @@ mod tests {
         }
         assert_eq!(entries, 65537);
         assert_eq!(pages, 257);
+        for mode in [
+            ListingMode::ExactEntries,
+            ListingMode::PagedOverflow,
+            ListingMode::NameOverflow,
+        ] {
+            assert_eq!(
+                listing_page(mode, "tables", "", PAGE_SIZE).unwrap(),
+                (Vec::new(), None)
+            );
+        }
         let (names, token) =
-            listing_page(ListingMode::NameOverflow, "tables", "", PAGE_SIZE).unwrap();
+            listing_page(ListingMode::NameOverflow, "views", "", PAGE_SIZE).unwrap();
         assert!(names.iter().all(|name| name.len() == 65536));
         let (last, _) = listing_page(
             ListingMode::NameOverflow,
-            "tables",
+            "views",
             &token.unwrap(),
             PAGE_SIZE,
         )

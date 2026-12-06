@@ -24,7 +24,7 @@
 -- each base scan binding at COSTS level. All three queries have one binding
 -- (ref=0); GENERATE_SERIES contributes none. INSERT supplies 1000 rows with
 -- no deletes, so manifest row-count evidence is Exact/IcebergManifest and
--- the label is the full ice_hadoop.case_db.cost_model_explain_t identity.
+-- the label is the full ice_rest.case_db.cost_model_explain_t identity.
 -- This adds one provenance row per query; preserve the old operators,
 -- 990/100/10 output estimates, broadcast sizing, and both TopN phases.
 SET SESSION novarocks_cbo_broadcast_backend_count = 3;

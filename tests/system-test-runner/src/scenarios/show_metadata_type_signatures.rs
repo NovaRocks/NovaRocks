@@ -7,6 +7,7 @@ use crate::{
     scenario::{Scenario, ScenarioContext, ScenarioDeclaration, ScenarioLaunchConfig},
 };
 use anyhow::{Context, Result, ensure};
+use novarocks_cluster_harness::RoleTarget;
 use novarocks_cluster_harness::TestClusterOwner;
 use novarocks_cluster_harness::preconfigured_catalog::{
     PreparedRoleCatalogDirectory, RoleCatalogFixture,
@@ -30,7 +31,7 @@ impl Scenario for ShowMetadataTypeSignatures {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        super::declarations::for_module("trino_protocol", self.name(), false)
+        super::declarations::for_member("trino_protocol", self.name(), false)
     }
 
     fn launch_config(&self, root: &Path) -> Result<ScenarioLaunchConfig> {
@@ -51,10 +52,8 @@ impl Scenario for ShowMetadataTypeSignatures {
         let fe = PreparedRoleCatalogDirectory::prepare(&root.join("show-fe"), &catalogs)?;
         let be = PreparedRoleCatalogDirectory::prepare(&root.join("show-be"), &[])?;
         let mut launch = ScenarioLaunchConfig::default();
-        launch.config_overlay.fe = Some(fe.overlay()?);
-        launch.config_overlay.fe_catalog_root = Some(fe.root().to_owned());
-        launch.config_overlay.be = Some(be.overlay()?);
-        launch.config_overlay.be_catalog_root = Some(be.root().to_owned());
+        fe.apply_to_overlay(&mut launch.config_overlay, RoleTarget::Fe);
+        be.apply_to_overlay(&mut launch.config_overlay, RoleTarget::AllBe);
         Ok(launch)
     }
 

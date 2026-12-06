@@ -370,29 +370,29 @@ impl RunNames {
 /// A READY publication contributes policy only; its benchmark warehouse stays read-only.
 pub(crate) fn admit(config: &RunnerConfig, root: &Path, seconds: u64) -> Result<RunBudget> {
     (|| -> Result<_> {
-        let machine = config
+        let manifest = config
             .values
             .get("fixture_env_file")
-            .map(|env| {
-                let manifest = Path::new(env)
-                    .parent()
-                    .context("fixture publication directory")?
-                    .join("manifest.json");
-                let value: serde_json::Value = serde_json::from_slice(&std::fs::read(manifest)?)?;
-                let machine = value["runtime"]["machine"].clone();
-                if machine.is_object() {
-                    ensure!(
-                        value["ready"] == true && machine["phase"] == "ready",
-                        "shared fixture publication is not ready"
-                    );
-                    Ok(Some(machine))
-                } else {
-                    Ok(None)
-                }
+            .map(|env| -> Result<serde_json::Value> {
+                let path = Path::new(env).with_file_name("manifest.json");
+                serde_json::from_slice(&std::fs::read(&path)?)
+                    .with_context(|| format!("read fixture publication {}", path.display()))
             })
-            .transpose()?
-            .flatten();
-        let policy = match &machine {
+            .transpose()?;
+        let machine = manifest
+            .as_ref()
+            .map(|value| &value["runtime"]["machine"])
+            .filter(|machine| machine.is_object());
+        if let Some(machine) = machine {
+            ensure!(
+                manifest
+                    .as_ref()
+                    .is_some_and(|value| value["ready"] == true)
+                    && machine["phase"] == "ready",
+                "shared fixture publication is not ready"
+            );
+        }
+        let policy = match machine {
             Some(value) => serde_json::from_value(value["policy"].clone())?,
             None => FixturePolicy::from_environment()?,
         };
@@ -407,23 +407,20 @@ pub(crate) fn admit(config: &RunnerConfig, root: &Path, seconds: u64) -> Result<
                     "s3://novarocks/sql-{:x}",
                     Sha256::digest(root.to_string_lossy().as_bytes())
                 );
-                let warehouse = std::env::var("CATALOG_WAREHOUSE_URI")
-                    .ok()
-                    .filter(|v| v.starts_with("s3://") && !v.contains("${"))
-                    .or_else(|| {
-                        config
-                            .values
-                            .get("iceberg_catalog_warehouse")
-                            .filter(|v| v.starts_with("s3://") && !v.contains("${"))
-                            .cloned()
+                let worktree = manifest
+                    .as_ref()
+                    .map(|value| {
+                        value["storage_domains"]["independent"]["worktree"]
+                            .as_str()
+                            .context("fixture publication omitted its worktree storage root")
                     })
-                    .unwrap_or(fallback);
-                ScratchIdentity::create(&warehouse)?
+                    .transpose()?;
+                ScratchIdentity::create(worktree.unwrap_or(&fallback))?
             }
         };
         let budget = RunBudget::admit(policy, identity, seconds, inherited)?;
         if let Some(machine) = machine {
-            budget.validate_machine(&machine)?;
+            budget.validate_machine(machine)?;
         }
         Ok(budget)
     })()
@@ -603,6 +600,7 @@ pub(crate) struct SelectedSources {
     pub files: BTreeMap<String, Vec<std::path::PathBuf>>,
     pub load_failures: BTreeMap<String, Vec<crate::CaseLoadFailure>>,
     pub available_case_ids: std::collections::HashSet<String>,
+    pub fault_suites: BTreeSet<String>,
 }
 
 pub(crate) fn external_selection_digest(
@@ -646,6 +644,7 @@ pub(crate) fn filter_selected_sources(
     let mut selected = BTreeMap::new();
     let mut load_failures = BTreeMap::new();
     let mut available = std::collections::HashSet::new();
+    let mut fault_suites = BTreeSet::new();
     for (suite, files) in sources {
         let cases = files
             .iter()
@@ -673,10 +672,10 @@ pub(crate) fn filter_selected_sources(
             let hms = suites[suite].manifest.case_input.is_some();
             let definition = if hms {
                 crate::hms_case_input::Definition::load(file, meta_re, marker_re)
-                    .map(|_| ())
+                    .map(|_| false)
                     .context("HMS input definition")
             } else {
-                let definition = || -> Result<()> {
+                let definition = || -> Result<bool> {
                     let source = std::fs::read_to_string(file)
                         .with_context(|| format!("read SQL case {}", file.display()))?;
                     let definition =
@@ -685,15 +684,25 @@ pub(crate) fn filter_selected_sources(
                         definition.steps.iter().any(|step| !step.sql.is_empty()),
                         "SQL case contains no executable steps"
                     );
-                    Ok(())
+                    Ok(definition
+                        .steps
+                        .iter()
+                        .filter(|step| !step.sql.is_empty())
+                        .any(|step| {
+                            crate::selected_meta_requires_lifecycle(&step.meta)
+                                || step.meta.cleanup_fault.is_some()
+                        }))
                 };
                 definition()
             };
             match definition {
-                Ok(()) if cli.limit.is_none_or(|limit| executable.len() < limit) => {
+                Ok(has_faults) if cli.limit.is_none_or(|limit| executable.len() < limit) => {
                     executable.push(file.clone());
+                    if has_faults {
+                        fault_suites.insert(suite.clone());
+                    }
                 }
-                Ok(()) => {}
+                Ok(_) => {}
                 Err(error) => failures.push(crate::CaseLoadFailure {
                     case_id: id.to_owned(),
                     source_file: file.clone(),
@@ -708,6 +717,7 @@ pub(crate) fn filter_selected_sources(
         files: selected,
         load_failures,
         available_case_ids: available,
+        fault_suites,
     })
 }
 

@@ -36,40 +36,21 @@ under the License.
 
 ---
 
-## ✅ 本地文件系统
+## 本地文件系统
 
-``` sql
-CREATE CATALOG ice USING iceberg WITH ("iceberg.catalog.type" = 'hadoop', "warehouse" = 'file:///var/iceberg/warehouse');
-```
+开发时可让 REST 服务与 NovaRocks 角色访问同一绝对路径，并在 REST 服务指定 `file://` warehouse。可直接运行的本机配置见 [快速上手](quickstart.md)。
 
-适合本地学习 / 开发 / 单测；生产请用对象存储或 HDFS。
+## HDFS
 
-## ✅ HDFS
+为使用 HDFS 的角色部署 `fs.hadoop.enabled` 与 HDFS 客户端配置，REST 表位置使用对应的 `hdfs://` 地址。
 
-``` sql
-CREATE CATALOG ice USING iceberg WITH ("iceberg.catalog.type" = 'hadoop', "warehouse" = 'hdfs://nameservice1/iceberg');
-```
+## S3 和 S3 兼容存储
 
-> TODO: 列出可识别的 HDFS / Kerberos 相关 properties。
+REST 服务使用可访问的 warehouse。NovaRocks 角色使用各自部署的 S3 端点、地域和认证材料。 [Catalog 部署配置](../deployment/catalogs.md)
 
-## ✅ S3 / S3-compatible（含 MinIO）
+## 阿里云 OSS
 
-``` sql
-CREATE CATALOG ice USING iceberg WITH ("iceberg.catalog.type" = 'hadoop', "warehouse" = 's3://my-bucket/wh', "s3.endpoint" = 'http://minio:9000', "s3.access-key" = '...', "s3.secret-key" = '...', "s3.region" = 'us-east-1');
-```
-
-> TODO: 列出完整的 `s3.*` / `aws.*` properties 与 NovaRocks 的对应关系；标注哪些会在未来切到 catalog credential vending。
-
-## ✅ 阿里云 OSS
-
-```sql
-"warehouse" = "oss://my-bucket/wh"
-"oss.endpoint" = "oss-cn-hangzhou.aliyuncs.com"
-"oss.access-key" = "..."
-"oss.secret-key" = "..."
-```
-
-> TODO: 列出完整 OSS properties。
+NovaRocks 角色可配置原生 OSS 协议。仓库路径可使用 `oss://` 或已有的 `s3://` 位置，实际协议由角色部署文件指定。 [原生阿里云 OSS](../deployment/catalogs.md#原生阿里云-oss)
 
 ## ❌ Azure Blob / ADLS Gen2
 
