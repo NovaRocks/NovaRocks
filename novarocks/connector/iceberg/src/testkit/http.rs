@@ -314,6 +314,10 @@ impl TestServer {
             shutdown: AtomicBool::new(false),
             connections: Mutex::new(Vec::new()),
         });
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "TestServer owns and joins the loopback listener service; see ADR-0218."
+        )]
         let acceptor = {
             let state = Arc::clone(&state);
             std::thread::spawn(move || accept_loop(listener, state))
@@ -413,6 +417,10 @@ fn accept_loop(listener: TcpListener, state: Arc<ServerState>) {
                 let Ok(handle) = stream.try_clone() else {
                     continue;
                 };
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "TestServer retains the connection shutdown and join handles; see ADR-0218."
+                )]
                 let thread = {
                     let state = Arc::clone(&state);
                     std::thread::spawn(move || serve_connection(stream, state))

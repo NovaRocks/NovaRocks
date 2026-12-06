@@ -89,6 +89,10 @@ fn native_oss_signs_lists_and_ordinary_writes_and_preserves_upstream_error_kinds
             Some(ErrorKind::RateLimited),
         ),
     ];
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "The conformance test owns and joins its loopback HTTP service; see ADR-0218."
+    )]
     let server = std::thread::spawn(move || {
         let listing = ("200 OK", "", None);
         for (index, (status, code, _)) in std::iter::once(listing).chain(cases).enumerate() {
