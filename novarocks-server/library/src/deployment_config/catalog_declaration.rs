@@ -441,7 +441,7 @@ mod tests {
             }
             for role in [ClusterRole::Fe, ClusterRole::Be] {
                 let role = declaration
-                    .resolve_role_inputs(&registry, role, None, |_| None)
+                    .resolve_role_inputs(registry, role, None, |_| None)
                     .unwrap();
                 assert_eq!(
                     role.prepare_storage().unwrap().unwrap().protocol(),
@@ -465,7 +465,7 @@ mod tests {
         .unwrap();
         assert!(
             disabled
-                .resolve_role_inputs(&registry, ClusterRole::Fe, None, |_| None)
+                .resolve_role_inputs(registry, ClusterRole::Fe, None, |_| None)
                 .is_err()
         );
     }
