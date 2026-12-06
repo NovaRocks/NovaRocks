@@ -450,6 +450,36 @@ pub trait ConnectorDocumentStorageObservation: Send + Sync {
         &self,
         request: super::KeyedDocumentObservationRequest,
     ) -> Result<super::KeyedDocumentView, super::KeyedDocumentReadError>;
+    /// Project one snapshot from the retained table metadata for this statement.
+    fn prepare_mv_partition_removal<'a>(
+        &'a self,
+        _table: &'a crate::connector::ConnectorTableMetadata,
+        _selection: &'a crate::connector::read_stack::ConnectorMvTargetPartitionSelection,
+        _context: crate::connector::ConnectorRequestContext,
+    ) -> futures::future::BoxFuture<'a, Result<super::ConnectorMvPartitionRemoval, ConnectorError>>
+    {
+        Box::pin(async {
+            Err(ConnectorError::new(
+                crate::connector::ConnectorErrorKind::Unsupported,
+                "document observation capability has no MV partition removal preparation",
+            ))
+        })
+    }
+
+    fn project_keyed_snapshot(
+        &self,
+        _table: &crate::connector::ConnectorTableMetadata,
+        _snapshot_id: i64,
+        _include_private_records: bool,
+        _context: &crate::connector::ConnectorRequestContext,
+    ) -> Result<Option<super::KeyedSnapshotObservation>, super::KeyedDocumentReadError> {
+        Err(ConnectorError::new(
+            crate::connector::ConnectorErrorKind::Unsupported,
+            "document projection for a retained snapshot is unsupported",
+        )
+        .into())
+    }
+
     fn observe_full_keyed_documents(
         &self,
         request: super::KeyedDocumentObservationRequest,
@@ -490,6 +520,25 @@ pub trait ConnectorDocumentStorageObservation: Send + Sync {
             .into())
         })
     }
+    /// Observe a managed result and the snapshot prefix needed to resolve
+    /// its current publication in a single table observation.
+    fn observe_mv_publication_async(
+        &self,
+        request: super::KeyedDocumentObservationRequest,
+    ) -> futures::future::BoxFuture<
+        '_,
+        Result<super::KeyedMvPublicationObservation, super::KeyedDocumentReadError>,
+    > {
+        Box::pin(async move {
+            self.observe_keyed_documents_async(request)
+                .await
+                .map(|view| super::KeyedMvPublicationObservation {
+                    view,
+                    snapshot_path: Vec::new(),
+                })
+        })
+    }
+
     /// Project management facts from the original table observation.
     fn project_keyed_documents_from_observed(
         &self,
@@ -499,6 +548,19 @@ pub trait ConnectorDocumentStorageObservation: Send + Sync {
         Err(ConnectorError::new(
             crate::connector::ConnectorErrorKind::Unsupported,
             "document projection from the original table observation is unsupported",
+        )
+        .into())
+    }
+
+    /// Rebuild captures only the independently verified current binding root.
+    fn project_keyed_rebuild_documents_from_observed(
+        &self,
+        _request: &super::KeyedDocumentDefinitionRequest,
+        _table: &crate::connector::ConnectorTableMetadata,
+    ) -> Result<super::KeyedDocumentView, super::KeyedDocumentReadError> {
+        Err(ConnectorError::new(
+            crate::connector::ConnectorErrorKind::Unsupported,
+            "document projection for an exact rebuild is unsupported",
         )
         .into())
     }

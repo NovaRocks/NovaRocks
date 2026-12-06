@@ -154,20 +154,21 @@ fn definition_interpretation_configuration_round_trip_with_exact_references() {
 
 #[test]
 fn wire_preflight_rejects_tag_order_nonminimal_varints_and_illegal_bool() {
-    // The staleness field follows the configuration format version.
-    let noncanonical_tags = [0x28, 0x01, 0x08, 0x02];
-    let error = decode_configuration(&noncanonical_tags)
+    // The definition's created_at_ms field appears before its lower-numbered
+    // format-version field, so both tags are known but out of order.
+    let noncanonical_tags = [0x30, 0x01, 0x08, 0x01];
+    let error = decode_definition(&noncanonical_tags)
         .expect_err("descending field tags must fail before prost decode");
     assert!(error.to_string().contains("canonical tag order"));
 
     // Field-one tag 8 is encoded with an unnecessary continuation byte.
-    let nonminimal_tag = [0x88, 0x00, 0x02];
+    let nonminimal_tag = [0x88, 0x00, 0x03];
     let error = decode_configuration(&nonminimal_tag)
         .expect_err("nonminimal field tag must fail before prost decode");
     assert!(error.to_string().contains("non-minimal varint"));
 
-    // Version 2 is encoded as 0x82 0x00 instead of its one-byte form.
-    let nonminimal_value = [0x08, 0x82, 0x00];
+    // Version 3 is encoded as 0x83 0x00 instead of its one-byte form.
+    let nonminimal_value = [0x08, 0x83, 0x00];
     let error = decode_configuration(&nonminimal_value)
         .expect_err("nonminimal scalar must fail before prost decode");
     assert!(error.to_string().contains("non-minimal varint"));
@@ -488,7 +489,6 @@ fn strict_wire_rejects_unknown_duplicate_missing_and_unknown_enum() {
 
     let unknown_version = super::proto::ConfigurationDocument {
         format_version: Some(99),
-        max_staleness_ms: None,
     }
     .encode_to_vec();
     assert!(matches!(

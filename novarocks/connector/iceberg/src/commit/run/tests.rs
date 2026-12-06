@@ -324,6 +324,8 @@ async fn verify_aggregate_layout_retention(fixture: &Fixture, empty: bool) {
             declaration: declaration.clone(),
             base_snapshot_id: declaration.aggregate_state_head().flatten(),
             intent: KeyedPublicationIntent {
+                refresh_state: None,
+                partition_removal: None,
                 declaration,
                 documents: KeyedPublication {
                     versions: vec![layout.clone()],
@@ -1295,6 +1297,8 @@ async fn prepare_keyed(fixture: &Fixture, payload: &'static [u8]) -> PreparedKey
     };
     PreparedKeyed {
         intent: KeyedPublicationIntent {
+            refresh_state: None,
+            partition_removal: None,
             declaration: declaration.clone(),
             documents,
             full_refresh_markers: None,

@@ -675,6 +675,20 @@ pub(crate) enum MemoizedQueryRelation {
     SelectionRefused(Arc<novarocks_sql::compiler::CatalogRelationFact>),
 }
 
+type MvHistoricalAccessKey = (
+    crate::mv::domain::view_read::MvHistoricalRead,
+    crate::query_execution::completion_facts::view_storage::authorization::MvReadAccess,
+);
+type MvStoragePinKey = (novarocks_types::naming::TableIdentity, [u8; 16], i32);
+type MvStoragePin = Arc<
+    tokio::sync::OnceCell<
+        Result<
+            Option<crate::mv::domain::view_read::MvObservedStorageForRead>,
+            novarocks_sql::compiler::SqlCompileError,
+        >,
+    >,
+>;
+
 /// Exact application authority paired with one compiler request.
 pub struct QueryTableBindingStore {
     allocator: Mutex<SqlTableBindingAllocator>,
@@ -686,6 +700,19 @@ pub struct QueryTableBindingStore {
         tokio::sync::Mutex<super::query_catalog::relation::StatementRelationObservations>,
     catalog_observations_sealed: AtomicBool,
     pub(crate) mv_view_reads: tokio::sync::Mutex<
+        HashMap<
+            novarocks_types::naming::TableIdentity,
+            Option<Arc<crate::mv::domain::view_read::QualifiedMvStorageRead>>,
+        >,
+    >,
+    pub(crate) mv_storage_pins: tokio::sync::Mutex<HashMap<MvStoragePinKey, MvStoragePin>>,
+    pub(crate) mv_historical_reads: tokio::sync::Mutex<
+        HashMap<
+            MvHistoricalAccessKey,
+            Option<Arc<crate::mv::domain::view_read::QualifiedMvStorageRead>>,
+        >,
+    >,
+    pub(crate) mv_rewrite_reads: tokio::sync::Mutex<
         HashMap<
             novarocks_types::naming::TableIdentity,
             Option<Arc<crate::mv::domain::view_read::QualifiedMvStorageRead>>,
@@ -767,6 +794,9 @@ impl QueryTableBindingStore {
             observed_relations: tokio::sync::Mutex::new(Default::default()),
             catalog_observations_sealed: AtomicBool::new(false),
             mv_view_reads: tokio::sync::Mutex::new(HashMap::new()),
+            mv_storage_pins: tokio::sync::Mutex::new(HashMap::new()),
+            mv_historical_reads: tokio::sync::Mutex::new(HashMap::new()),
+            mv_rewrite_reads: tokio::sync::Mutex::new(HashMap::new()),
             retained_mv_views: tokio::sync::Mutex::new(HashMap::new()),
             nested_mv_view_reads: Mutex::new(BTreeMap::new()),
             local_views: Mutex::new(None),

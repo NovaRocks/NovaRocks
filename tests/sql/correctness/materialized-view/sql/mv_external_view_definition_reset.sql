@@ -18,7 +18,7 @@
 -- @sequential=true
 -- @order_sensitive=true
 -- Only a REST commit changes V. Before refresh, SQL runs the new definition.
--- After refresh, S keeps its UUID and adds a documented reset and a new publication.
+-- Refresh rebinds the changed definition on the same storage layout and publishes one full result.
 
 -- query 1
 -- @skip_result_check=true
@@ -30,7 +30,9 @@ REFRESH MATERIALIZED VIEW external_definition_mv;
 -- query 2
 -- @result_contains=EXTERNAL_VIEW_VERSION_PUBLISHED
 shell: set -eu
-receipt="${TMPDIR:-/tmp}/novarocks-external-v-${uuid0}.json"
+out="${NOVAROCKS_WORKSPACE_ROOT:-.}/logs/sql-mv-external-definition/${uuid0}"
+mkdir -p "$out"
+receipt="$out/before.json"
 target="$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" '${iceberg_rest_uri}' '${case_db}' external_definition_mv)"
 python3 - '${iceberg_rest_uri}' '${case_db}' "$target" "$receipt" <<'PYTHON'
 import copy
@@ -83,48 +85,64 @@ SELECT id FROM external_definition_mv ORDER BY id;
 
 -- query 4
 -- @skip_result_check=true
+-- @expect_update_count=2
 REFRESH MATERIALIZED VIEW external_definition_mv;
 
 -- query 5
--- @result_contains=EXTERNAL_VIEW_STORAGE_RESET_AND_PUBLISHED
+-- @result_contains=EXTERNAL_VIEW_STORAGE_REPLACED_AND_PUBLISHED
 shell: set -eu
-receipt="${TMPDIR:-/tmp}/novarocks-external-v-${uuid0}.json"
+out="${NOVAROCKS_WORKSPACE_ROOT:-.}/logs/sql-mv-external-definition/${uuid0}"
+receipt="$out/before.json"
 target="$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" '${iceberg_rest_uri}' '${case_db}' external_definition_mv)"
-curl --silent --show-error --fail "$target" | python3 -c '
+curl --silent --show-error --fail "$target" > "$out/refreshed.json"
+python3 -c '
 import json
 import sys
 
 with open(sys.argv[1], encoding="utf-8") as receipt:
-    prior = json.load(receipt)["storage"]
+    original = json.load(receipt)
+prior = original["storage"]
 current = json.load(sys.stdin)["metadata"]
 assert current["table-uuid"] == prior["table-uuid"]
 assert current["location"] == prior["location"]
 root = "novarocks.doc.v2.root.novarocks.mv"
 reset = "novarocks.doc.v2.record.novarocks.mv~storage-reset"
 publication = "novarocks.doc.v2.record.novarocks.mv~publication"
-assert current["properties"][root] != prior["properties"][root]
+standard = "refresh-state"
+old_root, new_root = prior["properties"][root], current["properties"][root]
+assert old_root != new_root
+assert all(current[key] == prior[key] for key in ("current-schema-id", "default-spec-id", "default-sort-order-id"))
+assert current["schemas"] == prior["schemas"]
+for binding in (old_root, new_root):
+    envelope = json.loads(current["properties"]["novarocks.doc.v2.rev." + binding])
+    assert envelope["id"] == binding and envelope["name"] == "binding"
 history = {item["snapshot-id"]: item for item in current["snapshots"]}
-assert all(history[s["snapshot-id"]] == s for s in prior["snapshots"])
-added = [s for s in current["snapshots"] if s["snapshot-id"] not in {p["snapshot-id"] for p in prior["snapshots"]}]
-reset_snapshots = [s for s in added if reset in s["summary"]]
-assert len(reset_snapshots) == 1
-reset_snapshot = reset_snapshots[0]
-assert reset_snapshot["parent-snapshot-id"] == prior["current-snapshot-id"]
-assert publication not in reset_snapshot["summary"]
-assert int(reset_snapshot["summary"]["total-data-files"]) == 0
-assert publication in history[current["current-snapshot-id"]]["summary"]
-print("EXTERNAL_VIEW_STORAGE_RESET_AND_PUBLISHED")
-' "$receipt"
+retained = {item["snapshot-id"]: item for item in prior["snapshots"]}
+assert all(history[snapshot_id] == item for snapshot_id, item in retained.items())
+append = history[current["current-snapshot-id"]]
+delete = history[append["parent-snapshot-id"]]
+assert history.keys() - retained.keys() == {append["snapshot-id"], delete["snapshot-id"]}
+assert delete["parent-snapshot-id"] == prior["current-snapshot-id"]
+assert delete["summary"]["operation"] == "delete"
+assert append["summary"]["operation"] == "append"
+assert all(key not in delete["summary"] for key in (reset, publication, standard))
+assert reset not in append["summary"] and publication in append["summary"]
+original_summary = retained[prior["current-snapshot-id"]]["summary"]
+assert original_summary[publication].split(".")[1] == old_root
+assert append["summary"][publication].split(".")[1] == new_root
+old = json.loads(original_summary[standard])
+new = json.loads(append["summary"][standard])
+assert new["view-version-id"] == original["version"]["version-id"]
+assert old["view-version-id"] != new["view-version-id"]
+assert old["source-states"] == new["source-states"]
+assert int(append["summary"]["total-records"]) == 2
+print("EXTERNAL_VIEW_STORAGE_REPLACED_AND_PUBLISHED")
+' "$receipt" < "$out/refreshed.json"
 
 -- query 6
 SELECT id FROM external_definition_mv ORDER BY id;
 
 -- query 7
--- @cleanup=true
--- @skip_result_check=true
-shell: rm -f "${TMPDIR:-/tmp}/novarocks-external-v-${uuid0}.json"
-
--- query 8
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW IF EXISTS external_definition_mv;

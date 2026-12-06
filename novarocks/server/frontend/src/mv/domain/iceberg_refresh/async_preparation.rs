@@ -16,6 +16,7 @@
 // under the License.
 
 use super::*;
+use crate::mv::domain::refresh::recovery::StrictRecovery;
 use crate::query_execution::mv_assembly::refresh_preparation::async_facts::PreparationError as RefreshError;
 use crate::query_execution::mv_assembly::refresh_preparation::io_gate::MvRefreshPreparationIo;
 use novarocks_mv::persistence::identity::DocumentRevision;
@@ -60,6 +61,8 @@ pub(crate) struct PlannedRequestedRefresh {
     pub(crate) target_binding: ConnectorProviderBindingKey,
     pub(crate) storage_target: MvTargetBinding,
     pub(crate) full_overwrite: bool,
+    pub(crate) refresh_start_ms: u64,
+    pub(crate) view_sources: Vec<(novarocks_spi::connector::ConnectorMvSourceName, i32)>,
     pub(crate) explicit_recovery: Option<Vec<novarocks_mv::persistence::codec::RecoverySource>>,
 
     pub(crate) can_incrementally_refresh: bool,
@@ -154,6 +157,8 @@ pub(crate) struct RefreshRebuildBinding {
 
 pub(crate) struct RefreshBindingCandidate {
     query: Arc<ast::Query>,
+    pub(crate) public_view: novarocks_mv::persistence::keyed_documents::MvPublicViewObservation,
+    pub(crate) refresh_start_ms: u64,
     pub(crate) aggregate_sql_layout:
         Option<novarocks_sql::planning::mv_aggregate_layout::SqlMvAggregateStateTableLayout>,
     pub(crate) aggregate_union_branches:
@@ -271,7 +276,7 @@ async fn prepare_refresh_binding_candidate_with_replay(
     stored: &StoredKeyedMvProjection,
     target: &MvTargetBinding,
     schema: &MvSchemaValidationObservation,
-    replay: Option<&BTreeMap<u32, novarocks_spi::connector::ConnectorExactSemanticRevision>>,
+    replay: Option<&StrictRecovery>,
     context: &novarocks_spi::connector::ConnectorRequestContext,
 ) -> Result<RefreshBindingObservation, RefreshError> {
     use crate::mv::domain::persistence::source_bindings::{
@@ -296,6 +301,10 @@ async fn prepare_refresh_binding_candidate_with_replay(
         Some(&resolution.default_catalog),
         &resolution.default_namespace,
     );
+    let refresh_start_ms = match replay {
+        Some(recovery) => recovery.fence.refresh_start_ms(),
+        None => crate::mv::domain::staged_create::now_unix_millis()?,
+    };
     let (analysis, bindings) = capture_visible_refresh_analysis(
         io,
         source,
@@ -342,7 +351,6 @@ async fn prepare_refresh_binding_candidate_with_replay(
         context.clone(),
         MvViewBindingInput {
             target: MvViewBindingTarget {
-                definition_digest: public.definition_digest,
                 view_uuid: Some(public.version.uuid),
                 reset_operation_id: prior_view.reset_operation_id,
             },
@@ -436,12 +444,21 @@ async fn prepare_refresh_binding_candidate_with_replay(
         stored.facts.versions().aggregate_layout.clone(),
     )
     .map_err(|error| RefreshError::user(error.to_string()))?;
-    io.install_analyzed_refresh_sources(source, &sql, &bindings, &observed, replay, context)?;
+    io.install_analyzed_refresh_sources(
+        source,
+        &sql,
+        &bindings,
+        &observed,
+        replay.map(|recovery| &recovery.targets),
+        context,
+    )?;
     io.captured_sources()
         .capture_views(bindings.freeze_statement_views().await?)?;
     Ok(RefreshBindingObservation::Complete(Box::new(
         RefreshBindingCandidate {
             query: Arc::new(query),
+            public_view: public.clone(),
+            refresh_start_ms,
             aggregate_sql_layout,
             aggregate_union_branches: sql.union_branches().to_vec(),
             aggregate_partition_isolation,
@@ -472,7 +489,12 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
         .check_active()
         .map_err(RefreshError::from)?;
     let (mut target_binding, mut observed_current) = io
-        .named_mv_current(source, &iceberg_target, connector_context)
+        .named_mv_current(
+            source,
+            &iceberg_target,
+            stmt.is_explicit_rebuild(),
+            connector_context,
+        )
         .await?;
     let eligibility = observed_current.eligibility();
     let has_active_obligation =
@@ -502,6 +524,12 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
         connector_context.clone(),
     )?;
     if refresh_reset::requires_result_reset(&observed_current, &current_layout)? {
+        if observed_current.damaged_publication.is_some() {
+            return Err(RefreshError::user(
+                "MV explicit rebuild cannot prove the damaged publication's original storage layout",
+            ));
+        }
+
         if expected_replay.is_some() || (!stmt.is_explicit_rebuild() && has_active_obligation) {
             return Err(RefreshError::user(
                 "Materialized view definition or storage layout changed with an active publication obligation; explicitly rebuild the materialized view",
@@ -533,6 +561,8 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
     let unattributed_full = observed_current.requires_unattributed_full_refresh()
         && !(aggregate_state.is_some() && observed_current.is_before_first_view_publication());
     let explicit_rebuild = stmt.is_explicit_rebuild();
+    let current_version = target_binding.require_public_view()?.version.version_id;
+    let version_changed = refresh_view_version_changed(&observed_current, current_version);
     let mv_definition = io
         .install_named_current(
             source,
@@ -584,6 +614,7 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
                 message,
             ))
         })? || unattributed_full
+            || version_changed
     };
     let ordinary_refresh = !full_sources && !stmt.is_full();
     let full_statement = (full_sources || full_overwrite).then(|| {
@@ -648,7 +679,7 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
                 &mv_definition,
                 &target_binding,
                 &target_schema_observation,
-                Some(&proof.targets),
+                Some(&proof),
                 connector_context,
             )
             .await?
@@ -741,6 +772,8 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
                 ),
             ),
             canonical_query: Arc::clone(&candidate.query),
+            refresh_start_ms: candidate.refresh_start_ms,
+            view_sources: candidate.observed.view_sources.clone(),
             target_binding: target_binding_key,
             storage_target: target_binding.clone(),
             full_overwrite: false,
@@ -785,6 +818,9 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
             recovered_from.insert(RecoverySource::Invalid {
                 publication: retired.retired_publication.clone(),
             });
+        }
+        if let Some(damaged) = &observed_current.damaged_publication {
+            recovered_from.insert(damaged.clone());
         }
         if recovered_from.is_empty() {
             return Err(RefreshError::user(
@@ -850,6 +886,8 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
         return Ok(PlannedRequestedRefresh {
             plan,
             canonical_query: Arc::clone(&candidate.query),
+            refresh_start_ms: candidate.refresh_start_ms,
+            view_sources: candidate.observed.view_sources.clone(),
             target_binding: target_binding_key,
             storage_target: target_binding.clone(),
             full_overwrite: true,
@@ -907,7 +945,7 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
         ));
     }
     let can_incrementally_refresh =
-        eligibility.automatic_refresh && !eligibility.automatic_reuse_blocked;
+        eligibility.automatic_refresh && !eligibility.automatic_reuse_blocked && !version_changed;
     let mut clear = eligibility.inactive;
     let classified = classify_refresh_observation(
         RebuildEvidence::from(&observed_current.versions),
@@ -980,32 +1018,12 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
     let full_overwrite = full_overwrite || visibility_requires_full;
     let can_incrementally_refresh = can_incrementally_refresh && !visibility_requires_full;
     let no_change = !needs_rebuild
+        && !version_changed
         && !visibility_requires_full
         && ordinary_refresh
         && !observed_current.interpretation.is_aggregate()
         && eligibility.active.is_empty()
-        && observed_current
-            .servable_publication()
-            .is_some_and(|publication| {
-                publication.inputs.len() == candidate.observed.revisions.len()
-                    && publication.inputs.iter().all(|input| {
-                        use novarocks_mv::persistence::exact_revision::restore_exact_query_revision;
-                        let published = restore_exact_query_revision(
-                            &input.object_id,
-                            &input.native_data_version,
-                        );
-                        match (
-                            published,
-                            candidate
-                                .observed
-                                .revisions
-                                .get(&input.relation_occurrence_id),
-                        ) {
-                            (Ok(published), Some(current)) => &published == current,
-                            _ => false,
-                        }
-                    })
-            });
+        && refresh_sources_unchanged(&observed_current, &candidate.observed);
     if needs_rebuild {
         let writes_marker = rebuild_marker.is_some();
         if let Some(marker) = rebuild_marker {
@@ -1103,6 +1121,8 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
                 ),
             ),
             canonical_query: Arc::clone(&candidate.query),
+            refresh_start_ms: candidate.refresh_start_ms,
+            view_sources: candidate.observed.view_sources.clone(),
             target_binding: target_binding_key,
             storage_target: target_binding.clone(),
             full_overwrite: true,
@@ -1131,6 +1151,8 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
     let finish = |plan| PlannedRequestedRefresh {
         plan,
         canonical_query: Arc::clone(&canonical_select_query),
+        refresh_start_ms: candidate.refresh_start_ms,
+        view_sources: candidate.observed.view_sources.clone(),
         target_binding: target_binding_key.clone(),
         storage_target: target_binding.clone(),
         full_overwrite,
@@ -1535,7 +1557,34 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
     }))
 }
 
-pub(super) fn refresh_row_visibility_proven(
+pub(crate) fn refresh_view_version_changed(
+    current: &novarocks_mv::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
+    current_version: i32,
+) -> bool {
+    current
+        .publication
+        .as_ref()
+        .and_then(|publication| publication.refresh_state.as_ref())
+        .is_some_and(|state| state.view_version_id != current_version)
+}
+
+pub(crate) fn refresh_sources_unchanged(
+    current: &novarocks_mv::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
+    observed: &crate::mv::domain::persistence::source_bindings::MvObservedBinding,
+) -> bool {
+    use novarocks_mv::persistence::exact_revision::restore_exact_query_revision;
+
+    current.servable_publication().is_some_and(|publication| {
+        publication.inputs.len() == observed.revisions.len()
+            && publication.inputs.iter().all(|input| {
+                let current = observed.revisions.get(&input.relation_occurrence_id);
+                restore_exact_query_revision(&input.object_id, &input.native_data_version)
+                    .is_ok_and(|published| current == Some(&published))
+            })
+    })
+}
+
+pub(crate) fn refresh_row_visibility_proven(
     previous: &novarocks_mv::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
     observed: &crate::mv::domain::persistence::source_bindings::MvObservedBinding,
 ) -> bool {

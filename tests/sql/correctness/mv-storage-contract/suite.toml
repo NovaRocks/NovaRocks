@@ -15,6 +15,7 @@ mv_storage_contract_empty_and_avg = ["ice_rest"]
 mv_storage_contract_external_cleanup = ["ice_rest"]
 mv_storage_contract_frozen_external_main = ["ice_rest"]
 mv_storage_contract_full_refresh = ["ice_rest"]
+mv_storage_contract_half_publication = ["ice_rest"]
 mv_storage_contract_inline_documents = ["ice_rest"]
 mv_storage_contract_late_discovery = ["ice_rest"]
 mv_storage_contract_metadata_only_publication = ["ice_rest"]
@@ -41,6 +42,9 @@ primary = "mv.publication"
 
 [case_functions.mv_storage_contract_full_refresh]
 primary = "mv.refresh"
+
+[case_functions.mv_storage_contract_half_publication]
+primary = "mv.recovery"
 
 [case_functions.mv_storage_contract_late_discovery]
 primary = "mv.recovery"

@@ -191,34 +191,6 @@ async fn sealed_read_only_current_rebuilds_inventory_without_granting_management
 }
 
 #[tokio::test]
-async fn changed_c_only_is_installed_as_a_whole_new_source_revision() {
-    let (_, service) = service().await;
-    let first = sample_keyed_projection(target(), Some(1));
-    service
-        .seed_projection(Uuid::now_v7(), first.clone())
-        .await
-        .unwrap();
-    let mut fixture = KeyedProjectionFixture::new(target(), Some(1));
-    fixture.configuration.max_staleness_ms = Some(600);
-    let next = fixture.build_view_backed().unwrap();
-    assert_ne!(first.source_revision(), next.source_revision());
-    service
-        .seed_projection(Uuid::now_v7(), next.clone())
-        .await
-        .unwrap();
-    assert_eq!(
-        service
-            .load_ready(&target())
-            .await
-            .unwrap()
-            .unwrap()
-            .projection
-            .facts,
-        next
-    );
-}
-
-#[tokio::test]
 async fn shared_logical_target_orders_different_catalog_handles_and_late_failures() {
     for late_failure in [false, true] {
         let (_, service) = service().await;

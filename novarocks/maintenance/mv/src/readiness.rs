@@ -473,11 +473,9 @@ impl MvKeyedReadinessExecution {
                 observed,
             )
             .map_err(|e| MvProjectionError::new(MvProjectionErrorKind::CorruptDocument, e))?;
-        let unchanged = expected.as_ref().is_some_and(|old| {
-            old.projection.facts.source_revision() == facts.source_revision()
-                && old.projection.facts.never_published == facts.never_published
-                && old.projection.facts.data_eligibility() == facts.data_eligibility()
-        });
+        let unchanged = expected
+            .as_ref()
+            .is_some_and(|old| old.projection.facts.has_same_current_facts(&facts));
         if expected.is_none()
             && let Some(existing) = self
                 .repository
@@ -1067,11 +1065,9 @@ impl MvKeyedReadinessExecution {
                 "keyed read-only observation target changed",
             ));
         }
-        let unchanged = expected.as_ref().is_some_and(|old| {
-            old.projection.facts.source_revision() == facts.source_revision()
-                && old.projection.facts.never_published == facts.never_published
-                && old.projection.facts.data_eligibility() == facts.data_eligibility()
-        });
+        let unchanged = expected
+            .as_ref()
+            .is_some_and(|old| old.projection.facts.has_same_current_facts(&facts));
         if read_only_reason.is_some()
             && expected.is_none()
             && let Some(existing) = self
@@ -1205,6 +1201,41 @@ mod keyed_tests {
             Source(decoded),
         )
     }
+    #[tokio::test]
+    async fn named_current_installs_a_new_view_version_with_the_same_storage_publication() {
+        let service = service().await.legacy();
+        let (request, mut source) = input(true);
+        let MvKeyedProjectionInstallOutcome::Installed(before) = service
+            .observe_named_current_and_install(Uuid::now_v7(), request.clone(), &source)
+            .await
+            .unwrap()
+        else {
+            panic!("the original view was not installed");
+        };
+        let view = source.0.public_view.as_mut().unwrap();
+        view.version.version_id += 1;
+        let current_version = view.version;
+        let MvKeyedProjectionInstallOutcome::Installed(after) = service
+            .observe_named_current_and_install(Uuid::now_v7(), request, &source)
+            .await
+            .unwrap()
+        else {
+            panic!("the newly observed view version was not installed");
+        };
+        assert_eq!(
+            before.projection.facts.source_revision(),
+            after.projection.facts.source_revision(),
+        );
+        assert_eq!(
+            before.projection.facts.publication(),
+            after.projection.facts.publication(),
+        );
+        assert_eq!(
+            after.projection.facts.public_view().unwrap().version,
+            current_version,
+        );
+    }
+
     #[tokio::test]
     async fn keyed_ready_inventory_candidate_read_only_and_delete_share_one_root() {
         let service = service().await;

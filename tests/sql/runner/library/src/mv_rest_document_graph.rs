@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
+use novarocks_cluster_harness::mv_snapshot_oracle::{REFRESH_STATE, RefreshState, SourceState};
 use novarocks_fs::FileCancellation;
 use serde_json::Value;
 
@@ -391,6 +392,32 @@ fn rest_identifier(input: &str) -> Result<&str> {
     Ok(input)
 }
 
+fn publication_carrier<'a>(
+    snapshots: &BTreeMap<i64, &'a Value>,
+    start: Option<i64>,
+) -> Result<Option<&'a Value>> {
+    let mut current = start;
+    let mut visited = BTreeSet::new();
+    while let Some(id) = current {
+        ensure!(visited.insert(id), "S has a cyclic snapshot parent history");
+        let Some(snapshot) = snapshots.get(&id).copied() else {
+            return Ok(None);
+        };
+        let summary = &snapshot["summary"];
+        if summary[wire::PUBLICATION_KEY].is_string() {
+            return Ok(Some(snapshot));
+        }
+        if summary["operation"] != "replace"
+            || !summary[wire::RETIREMENT_KEY].is_null()
+            || !summary[wire::STORAGE_RESET_KEY].is_null()
+        {
+            break;
+        }
+        current = snapshot["parent-snapshot-id"].as_i64();
+    }
+    Ok(None)
+}
+
 fn verify_exact_source(
     metadata: &Value,
     namespace: &str,
@@ -400,12 +427,19 @@ fn verify_exact_source(
     let current = metadata["current-snapshot-id"]
         .as_i64()
         .context("MV has no Current P")?;
-    let snapshot = metadata["snapshots"]
+    let snapshots = metadata["snapshots"]
         .as_array()
         .context("MV lacks snapshot list")?
         .iter()
-        .find(|snapshot| snapshot["snapshot-id"].as_i64() == Some(current))
-        .context("Current snapshot missing from history")?;
+        .map(|snapshot| {
+            let id = snapshot["snapshot-id"]
+                .as_i64()
+                .context("snapshot lacks ID")?;
+            Ok((id, snapshot))
+        })
+        .collect::<Result<BTreeMap<_, _>>>()?;
+    let snapshot = publication_carrier(&snapshots, Some(current))?
+        .context("Current snapshot has no applicable publication carrier")?;
     let frame = snapshot["summary"][wire::PUBLICATION_KEY]
         .as_str()
         .context("Current lacks P")?;
@@ -436,21 +470,19 @@ fn verify_exact_source(
         wire::iceberg_object_identity(occurrence.object)? == uuid.as_bytes(),
         "P/B points at another Iceberg source object"
     );
-    let snapshot = source["current-snapshot-id"]
+    let source_snapshot = source["current-snapshot-id"]
         .as_i64()
         .filter(|id| *id != -1)
         .context("source REST table has no Current snapshot")?;
-    let mut expected = vec![1];
-    expected.extend_from_slice(&snapshot.to_be_bytes());
+    let refresh = RefreshState::from_summary(&snapshot["summary"])?
+        .context("Current lacks standard refresh-state")?;
     ensure!(
-        wire::publication(
-            &record.payload,
-            &captured.formats,
-            captured.publication_layout()
-        )?
-        .watermarks
-            == [expected],
-        "P does not hold the actual Current source snapshot"
+        refresh.table_snapshot(occurrence.catalog, uuid, Some("main"))? == Some(source_snapshot)
+            && refresh.source_states.iter().any(|item| matches!(item,
+                SourceState::Table { catalog, namespace: source_namespace, name: source_name, uuid: source_uuid, .. }
+                    if catalog == occurrence.catalog && source_namespace == &[namespace]
+                        && source_name == name && source_uuid == uuid)),
+        "refresh-state does not hold the actual Current source snapshot"
     );
     Ok(())
 }
@@ -529,11 +561,11 @@ fn binding_facts<'a>(
         properties,
         interpretation,
         "interpretation",
-        if is_view { 4 } else { 3 },
+        if is_view { 5 } else { 3 },
     )?;
-    let definition = if let Some(view) = &decoded.view {
-        ensure!(l.refs.is_empty(), "L4 has unexpected relationships");
-        wire::hex(&view.definition_digest)
+    let definition = if let Some(revision) = decoded.definition_revision {
+        ensure!(l.refs.is_empty(), "L5 has unexpected relationships");
+        wire::hex(&revision)
     } else {
         let definition = binding
             .refs
@@ -629,11 +661,10 @@ fn verify_graph_bound_to_view(
             .decoded
             .view
             .as_ref()
-            .context("V points at S without a B4 root")?;
+            .context("V points at S without a B5 root")?;
         ensure!(
-            facts.definition_digest == view.digest
-                && facts.view_uuid.is_none_or(|uuid| uuid == view.uuid),
-            "S's current B4 disagrees with the public V"
+            facts.view_uuid.is_none_or(|uuid| uuid == view.uuid),
+            "S's current B5 disagrees with the public V UUID"
         );
         ensure!(
             facts.reset_operation_id.is_none() || facts.view_uuid.is_some(),
@@ -656,7 +687,11 @@ fn verify_graph_bound_to_view(
             == wire::Format {
                 owner: "novarocks.mv".into(),
                 name: "configuration".into(),
-                version: 2
+                version: if current_binding.decoded.view.is_some() {
+                    3
+                } else {
+                    2
+                }
             },
         "wrong C format"
     );
@@ -702,6 +737,8 @@ fn verify_graph_bound_to_view(
             "current and main ref differ"
         );
     }
+    let active_carrier =
+        publication_carrier(&by_id, current)?.and_then(|carrier| carrier["snapshot-id"].as_i64());
     let (full_deletes, full_appends) =
         full_refresh_pairs(&by_sequence, metadata["table-uuid"].as_str())?;
     ensure!(
@@ -729,6 +766,11 @@ fn verify_graph_bound_to_view(
             .as_i64()
             .context("snapshot lacks ID")?;
         if full_deletes.contains(&id) {
+            ensure!(
+                snapshot["summary"][REFRESH_STATE].is_null()
+                    && snapshot["summary"][wire::PUBLICATION_KEY].is_null(),
+                "FULL delete carried result publication evidence"
+            );
             continue;
         }
         let records = wire::records(&snapshot["summary"])?;
@@ -761,6 +803,13 @@ fn verify_graph_bound_to_view(
             }
         }
         let frame = records.get(wire::PUBLICATION_KEY);
+        let standard = RefreshState::from_summary(&snapshot["summary"])?;
+        if view.is_some() {
+            ensure!(
+                frame.is_some() == standard.is_some(),
+                "native snapshot has only one of its publication records"
+            );
+        }
         if let Some(reset) = records.get(wire::STORAGE_RESET_KEY) {
             let view = view.context("storage reset has no independently observed V")?;
             ensure!(
@@ -782,7 +831,7 @@ fn verify_graph_bound_to_view(
             let reset = facts
                 .decoded
                 .view
-                .context("storage reset does not identify B4")?;
+                .context("storage reset does not identify B5")?;
             ensure!(
                 reset.view_uuid == Some(view.uuid),
                 "storage reset names another V UUID"
@@ -836,12 +885,7 @@ fn verify_graph_bound_to_view(
                     let previous_binding = previous.binding.context("retired P lacks B")?;
                     let facts = binding_facts(&properties, &previous_binding, storage_uuid)?;
                     ensure!(
-                        wire::publication(
-                            &previous.payload,
-                            &facts.decoded.formats,
-                            facts.decoded.publication_layout()
-                        )?
-                        .id == retirement.retired,
+                        facts.decoded.publication(&previous.payload)?.id == retirement.retired,
                         "retirement names a different P than its exact parent"
                     );
                     for key in ["total-data-files", "total-delete-files", "total-records"] {
@@ -860,13 +904,16 @@ fn verify_graph_bound_to_view(
             let record = wire::record(frame)?;
             let binding = record.binding.context("MV P is unbound")?;
             let facts = binding_facts(&properties, &binding, storage_uuid)?;
-            let p = wire::publication(
-                &record.payload,
-                &facts.decoded.formats,
-                facts.decoded.publication_layout(),
-            )?;
+            let p = facts.decoded.publication(&record.payload)?;
             if let Some(view) = view {
-                let historical = facts.decoded.view.as_ref().context("P lacks its B4")?;
+                let historical = facts.decoded.view.as_ref().context("P lacks its B5")?;
+                let standard = standard
+                    .as_ref()
+                    .context("P lacks its standard refresh-state")?;
+                ensure!(
+                    view.versions.contains(&i64::from(standard.view_version_id)),
+                    "P refresh-state names an unobserved V version"
+                );
                 ensure!(
                     historical.view_uuid == Some(view.uuid),
                     "publication does not name its actual V UUID"
@@ -917,7 +964,7 @@ fn verify_graph_bound_to_view(
                     );
                 }
             }
-            if Some(id) == current {
+            if Some(id) == active_carrier {
                 active_publication = Some(p.id);
                 active_state_snapshot = p.state_snapshot;
                 if let Some(minimum) = expectation.delete_files_min {
@@ -927,13 +974,6 @@ fn verify_graph_bound_to_view(
                     );
                 }
                 ensure!(binding == *root, "current P and root differ");
-                if let Some(view) = view {
-                    let current = facts.decoded.view.as_ref().context("current P lacks B4")?;
-                    ensure!(
-                        current.definition_digest == view.digest,
-                        "current P does not bind the observed V definition"
-                    );
-                }
                 if let Some(rows) = expectation.logical_rows {
                     ensure!(
                         p.rows == Some(rows),
@@ -966,8 +1006,7 @@ fn verify_graph_bound_to_view(
         {
             let parent = parent.context("external replace lacks its retained parent")?;
             ensure!(
-                Some(id) != current
-                    && parent["summary"][wire::PUBLICATION_KEY].is_string()
+                parent["summary"][wire::PUBLICATION_KEY].is_string()
                     && parent["manifest-list"] != snapshot["manifest-list"]
                     && summary_number(&parent["summary"], "total-records")?
                         == summary_number(&snapshot["summary"], "total-records")?
@@ -988,9 +1027,12 @@ fn verify_graph_bound_to_view(
             }
             if let Some(parent) = parent {
                 ensure!(operation == "replace", "slot with parent is not replace");
+                let carrier =
+                    publication_carrier(&by_id, parent["snapshot-id"].as_i64())?.unwrap_or(parent);
                 ensure!(
-                    records == wire::records(&parent["summary"])?,
-                    "slot did not carry all parent record bytes"
+                    records == wire::records(&carrier["summary"])?
+                        && carrier["summary"][REFRESH_STATE] == snapshot["summary"][REFRESH_STATE],
+                    "slot did not carry the applicable publication and original refresh-state"
                 );
                 for key in ["total-data-files", "total-delete-files", "total-records"] {
                     ensure!(
@@ -1104,9 +1146,15 @@ fn verify_graph_bound_to_view(
             let records = wire::records(&snapshot["summary"])?;
             let parent = snapshot["parent-snapshot-id"]
                 .as_i64()
-                .and_then(|id| by_id.get(&id));
+                .and_then(|id| by_id.get(&id).copied());
+            let carrier = publication_carrier(
+                &by_id,
+                parent.and_then(|parent| parent["snapshot-id"].as_i64()),
+            )?
+            .or(parent);
             ensure!(
-                parent.is_none_or(|p| wire::records(&p["summary"]).is_ok_and(|r| r == records)),
+                carrier.is_none_or(|p| wire::records(&p["summary"]).is_ok_and(|r| r == records)
+                    && p["summary"][REFRESH_STATE] == snapshot["summary"][REFRESH_STATE]),
                 "slot writer does not identify a carrying snapshot"
             );
         }

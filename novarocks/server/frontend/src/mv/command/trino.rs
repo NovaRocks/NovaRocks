@@ -41,6 +41,7 @@ impl TrinoMvPropertyPreparation<'_> {
     pub(crate) fn create(
         &mut self,
         statement: TrinoCreateMaterializedView,
+        policy: novarocks_query::sql::trino_admission::TrinoMvPolicy,
     ) -> Result<MvCreateStatement, QueryServiceError> {
         let (_, target, binding) = self.target(&statement.name)?;
         let (engine, storage) =
@@ -61,6 +62,7 @@ impl TrinoMvPropertyPreparation<'_> {
             if_not_exists: statement.not_exists,
             replace: statement.replace,
             comment: statement.comment,
+            policy,
             refresh: prepared.refresh,
             primary_key: prepared.primary_key,
             select_sql,

@@ -8,12 +8,12 @@ id	value
 entries
 2
 
--- query 11
+-- query 12
 -- types	bigint
 entries
 2
 
--- query 16
+-- query 17
 -- types	bigint	bigint
 id	value
 2	20

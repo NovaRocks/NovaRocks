@@ -1,3 +1,4 @@
+mod comment_carry;
 #[path = "mv_control_plan.rs"]
 pub(super) mod control_plan;
 pub(super) mod private_aggregate;
@@ -443,6 +444,20 @@ impl Scenario for MvExternallyTriggeredRefresh {
             let label = format!("{target}-published-upstream");
             let current = window_metadata(context, &rest, &storage.name, &label)?;
             require_window_metadata_watermark(&current, upstream_snapshot)?;
+            let summary = private_aggregate::summary(&current, window_snapshot(&current)?)?;
+            let refresh =
+                novarocks_cluster_harness::mv_snapshot_oracle::RefreshState::from_summary(summary)?
+                    .context("downstream has no public refresh-state")?;
+            ensure!(
+                refresh.table_snapshot(
+                    Self::CATALOG,
+                    upstream["table-uuid"]
+                        .as_str()
+                        .context("upstream S has no UUID")?,
+                    Some("main"),
+                )? == Some(upstream_snapshot),
+                "downstream did not record the actual named upstream scan"
+            );
             storage.assert_rows(
                 context,
                 &row_reader,
@@ -896,6 +911,7 @@ impl Scenario for MvConcurrentExternalRefresh {
             cluster_size,
             deadline,
             vec![
+                FeLaunchIntent::Ordinary,
                 FeLaunchIntent::MvActions(vec![grant]),
                 FeLaunchIntent::Ordinary,
                 FeLaunchIntent::Ordinary,
@@ -982,6 +998,13 @@ impl Scenario for MvConcurrentExternalRefresh {
         let result = (|| -> Result<()> {
             let deadline = context.deadline();
             let mut b = SqlSession::new(peer.sql_user(), peer.runtime().fe_trino_port, deadline)?;
+            verify_late_definition_publication(
+                context,
+                (&mut a, &mut b),
+                (&first_proxy, &peer_proxy.entry.control()?),
+                &rest_uri,
+                CATALOG,
+            )?;
             verify_hot_named_observations(context, &mut a, &mut b, &rest_uri, &first_proxy)?;
             execute(
                 context,
@@ -1407,6 +1430,320 @@ impl Scenario for MvConcurrentExternalRefresh {
             Ok(())
         }
     }
+}
+
+fn verify_late_definition_publication(
+    context: &mut ScenarioContext,
+    (a, b): (&mut SqlSession, &mut SqlSession),
+    (owner_proxy, old_refresh_proxy): (&FixtureControl, &FixtureControl),
+    rest: &str,
+    catalog: &str,
+) -> Result<()> {
+    use crate::actors::sql::{expect_update_count, single_integer};
+    use novarocks_cluster_harness::mv_snapshot_oracle::RefreshState;
+
+    let client = Client::builder()
+        .no_proxy()
+        .timeout(context.remaining("open version-race REST oracle")?)
+        .build()?;
+    let deadline = context.deadline();
+    for (suffix, grace, expected_read) in [
+        ("zero", "", 20),
+        ("grace", " GRACE PERIOD INTERVAL '1' DAY", 36),
+    ] {
+        let name = format!("definition_race_{suffix}");
+        let source = format!("{catalog}.ns.definition_source_{suffix}");
+        let target = format!("{catalog}.ns.{name}");
+        for sql in [
+            format!("CREATE TABLE {source} (amount BIGINT) WITH (format_version = 3)"),
+            format!("INSERT INTO {source} VALUES (10), (20), (6)"),
+            format!(
+                "CREATE MATERIALIZED VIEW {target} AS SELECT SUM(amount) AS total FROM {source} WHERE amount > 0"
+            ),
+            format!("REFRESH MATERIALIZED VIEW {target}"),
+        ] {
+            execute(context, a, "prepare an exact V1 publication", &sql)?;
+        }
+        let storage = current_mv_storage_name(context, rest, "ns", &name)?;
+        let before = load_metadata(context, rest, "ns", &storage)?;
+        let published_version = |metadata: &serde_json::Value| -> Result<i32> {
+            let current = window_snapshot(metadata)?;
+            let summary = private_aggregate::summary(metadata, current)?;
+            Ok(RefreshState::from_summary(summary)?
+                .context("S has no standard publication record")?
+                .view_version_id)
+        };
+        let read_v_version = || -> Result<i32> {
+            let url = format!(
+                "{}/v1/namespaces/ns/views/{name}",
+                rest.trim_end_matches('/')
+            );
+            let output: serde_json::Value = client.get(url).send()?.error_for_status()?.json()?;
+            Ok(i32::try_from(
+                output["metadata"]["current-version-id"]
+                    .as_i64()
+                    .context("V has no current version")?,
+            )?)
+        };
+        let v1 = published_version(&before)?;
+        ensure!(
+            v1 == read_v_version()?,
+            "first publication used a different V"
+        );
+
+        let hold = owner_proxy.arm_wire_target(
+            named_view_target(CatalogWireAction::ReplaceView, "ns", &name),
+            PublicationFault::BeforeDispatchHoldAcrossFrontendExit,
+        )?;
+        let replacement_sql = format!(
+            "CREATE OR REPLACE MATERIALIZED VIEW {target}{grace} AS SELECT SUM(amount) AS total FROM {source} WHERE amount > 10"
+        );
+        let mut replacing = a.clone();
+        let replacement = spawn_cancellable_sql_actor(move |cancel| {
+            run_original_mv_statement(&mut replacing, &replacement_sql, deadline, &cancel)
+        });
+        let replacement_hold = hold;
+        wait_for_retained_mv_commit(
+            context,
+            &replacement,
+            &replacement_hold,
+            "stop publication of V2 after resetting S",
+        )?;
+        let reset = load_metadata(context, rest, "ns", &storage)?;
+        let reset_head = window_snapshot(&reset)?;
+        ensure!(
+            read_v_version()? == v1
+                && reset["table-uuid"] == before["table-uuid"]
+                && reset_head != window_snapshot(&before)?
+                && private_aggregate::summary(&reset, reset_head)?
+                    [super::mv_uea7_documents::wire::RECORD]
+                    .is_null(),
+            "the V2 request was not captured between the S reset and public V2",
+        );
+
+        let hold =
+            old_refresh_proxy.retain_mv_commit("ns", &storage, RetainedMvCommit::Publication)?;
+        let mut refreshing = b.clone();
+        let old_refresh_sql = format!("REFRESH MATERIALIZED VIEW {target}");
+        let old_refresh = spawn_cancellable_sql_actor(move |cancel| {
+            run_original_mv_statement(&mut refreshing, &old_refresh_sql, deadline, &cancel)
+        });
+        let refresh_hold = hold;
+        wait_for_retained_mv_commit(
+            context,
+            &old_refresh,
+            &refresh_hold,
+            "hold a refresh that used V1 and the newly reset S",
+        )?;
+        replacement_hold.finish()?;
+        replacement.recv_timeout(context.remaining("join original V2 replacement")?)??;
+        let v2 = read_v_version()?;
+        ensure!(v2 != v1, "the replacement did not publish a new V version");
+        ensure!(
+            load_metadata(context, rest, "ns", &storage)? == reset,
+            "the old refresh changed S while its publication was still held",
+        );
+        refresh_hold.finish()?;
+        old_refresh.recv_timeout(context.remaining("join held V1 refresh")?)??;
+        let stale = load_metadata(context, rest, "ns", &storage)?;
+        ensure!(
+            published_version(&stale)? == v1,
+            "late refresh retroactively claimed V2"
+        );
+        ensure!(
+            single_integer(&a.execute(format!("SELECT total FROM {target}"))?)? == expected_read,
+            "named MV read did not honor the new V's grace policy for a late V1 publication",
+        );
+        let base_query = format!("SELECT SUM(amount) AS total FROM {source} WHERE amount > 10");
+        let plan = mv_text_lines(&a.execute(format!("EXPLAIN {base_query}"))?)?;
+        ensure!(
+            plan.iter()
+                .all(|(line,)| !line.contains(&format!("rewritten with mv: {name}"))),
+            "transparent rewrite used the late publication of an older V",
+        );
+        ensure!(single_integer(&a.execute(base_query)?)? == 20);
+
+        let settled = if suffix == "grace" {
+            replay_replaced_aggregate_after_state_commit(
+                context,
+                a,
+                owner_proxy,
+                rest,
+                (&name, &storage, &stale),
+                (catalog, v2),
+            )?
+        } else {
+            a.execute(format!("REFRESH MATERIALIZED VIEW {target}"))?
+        };
+        ensure!(
+            settled.update_type.as_deref() == Some("REFRESH MATERIALIZED VIEW"),
+            "expected the replacement V's REFRESH completion: {settled:?}"
+        );
+        expect_update_count(&settled, 1)?;
+        let final_s = load_metadata(context, rest, "ns", &storage)?;
+        ensure!(
+            published_version(&final_s)? == v2
+                && single_integer(&a.execute(format!("SELECT total FROM {target}"))?)? == 20,
+            "refresh did not publish the actual V2 result",
+        );
+        fs::write(
+            context
+                .scenario_root()
+                .join(format!("late-definition-{suffix}.json")),
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "template_version": v1,
+                "replacement_version": v2,
+                "reset_snapshot": reset_head,
+                "late_snapshot": window_snapshot(&stale)?,
+                "settled_snapshot": window_snapshot(&final_s)?,
+                "late_named_rows_total": expected_read,
+            }))?,
+        )?;
+        execute(
+            context,
+            a,
+            "remove the version race MV",
+            &format!("DROP MATERIALIZED VIEW {target}"),
+        )?;
+        execute(
+            context,
+            a,
+            "remove the independent version race source",
+            &format!("DROP TABLE {source}"),
+        )?;
+    }
+    Ok(())
+}
+
+fn replay_replaced_aggregate_after_state_commit(
+    context: &mut ScenarioContext,
+    conn: &mut SqlSession,
+    proxy: &FixtureControl,
+    rest: &str,
+    (name, storage, old_result): (&str, &str, &serde_json::Value),
+    (catalog, new_version): (&str, i32),
+) -> Result<StatementResult> {
+    use super::mv_uea7_documents::wire::{AGGREGATE_STATE_RECORD, aggregate_state_evidence};
+    use novarocks_cluster_harness::mv_snapshot_oracle::RefreshState;
+
+    let (state, state_uuid) = private_aggregate::state_binding(old_result)?;
+    let old_state = load_metadata(context, rest, "ns", &state)?;
+    let source = load_metadata(context, rest, "ns", "definition_source_grace")?;
+    let source_uuid = source["table-uuid"]
+        .as_str()
+        .context("source has no UUID")?;
+    let endpoint = window_snapshot(&source)?;
+    let original_t = window_snapshot(&old_state)?;
+    let before = private_aggregate::summary(old_result, window_snapshot(old_result)?)?;
+    let old_version = RefreshState::from_summary(before)?
+        .context("the old public S has no refresh-state")?
+        .view_version_id;
+    ensure!(old_version != new_version);
+    ensure!(private_aggregate::publication_points(before)? == (original_t, endpoint));
+
+    let held = proxy.fault_mv_commit(
+        "ns",
+        &state,
+        RetainedMvCommit::AggregateState,
+        PublicationFault::AfterCommitHoldForFrontendKill,
+    )?;
+    let original = spawn_refresh(
+        context.sql_user().to_owned(),
+        context.trino_port(),
+        catalog,
+        name,
+        context.deadline(),
+    );
+    let action = "hold V2 after the private state commit and before any public result write";
+    context.action(action);
+    while !original.observe_required_marker(|| {
+        Ok(held.trace().as_array().is_some_and(|events| {
+            events
+                .iter()
+                .any(|event| event["event"] == "response-held-after-downstream-success")
+        }))
+    })? {
+        context.remaining(action)?;
+        thread::sleep(POLL_INTERVAL);
+    }
+    let completed_t = load_metadata(context, rest, "ns", &state)?;
+    let new_state = window_snapshot(&completed_t)?;
+    let t_summary = private_aggregate::summary(&completed_t, new_state)?;
+    let computed = aggregate_state_evidence(
+        t_summary[AGGREGATE_STATE_RECORD]
+            .as_str()
+            .context("completed private T lacks its state record")?,
+        &[(0, source_uuid.as_bytes())],
+    )?;
+    ensure!(
+        new_state != original_t
+            && completed_t["table-uuid"].as_str() == Some(state_uuid.as_str())
+            && computed.update == 2
+            && computed.view_version_id == new_version
+            && computed.to == [endpoint]
+            && RefreshState::from_summary(t_summary)?.is_none(),
+        "the actual T commit did not complete a V2 full computation at the original source endpoint"
+    );
+    ensure!(load_metadata(context, rest, "ns", storage)? == *old_result);
+
+    let deadline = context.deadline();
+    let exit = context.handle().kill_fe_until(deadline)?;
+    ensure!(
+        exit.signal == Some(9)
+            && exit.group_exit_observed
+            && exit.cleanup_complete
+            && !exit.owner_lost
+            && !exit.lifetime_expired
+            && exit.errors.is_empty(),
+        "the FE that wrote V2 T did not have a confirmed SIGKILL exit: {exit:?}"
+    );
+    expect_refresh_failure_after_fe_exit(context, original, "reap the FE that wrote V2 T")?;
+    let held = held.finish()?;
+    ensure!(load_metadata(context, rest, "ns", storage)? == *old_result);
+    ensure!(load_metadata(context, rest, "ns", &state)? == completed_t);
+    let t_commits = proxy.mutation_counts("ns", &state).table_commit_forwarded;
+    restart_frontend(
+        context,
+        "start the successor after the V2 private state commit",
+    )?;
+    *conn = connect(context)?;
+    select_catalog_and_database(context, conn, catalog)?;
+    let terminal = conn.execute(format!("REFRESH MATERIALIZED VIEW {catalog}.ns.{name}"))?;
+    let published = load_metadata(context, rest, "ns", storage)?;
+    let new_summary = private_aggregate::summary(&published, window_snapshot(&published)?)?;
+    ensure!(private_aggregate::publication_points(new_summary)? == (new_state, endpoint));
+    ensure!(
+        RefreshState::from_summary(new_summary)?
+            .context("replay did not publish standard refresh-state")?
+            .view_version_id
+            == new_version
+            && load_metadata(context, rest, "ns", &state)? == completed_t
+            && proxy.mutation_counts("ns", &state).table_commit_forwarded == t_commits,
+        "the successor must publish V2 S from the completed T without attempting a T write"
+    );
+    fs::write(
+        context
+            .scenario_root()
+            .join("late-definition-v2-cold-replay.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "v1": old_version,
+            "v2": new_version,
+            "original_frontend_exit": {
+                "pid": exit.pid,
+                "status_raw": exit.status_raw,
+                "signal": exit.signal,
+                "group_exit_observed": exit.group_exit_observed,
+                "cleanup_complete": exit.cleanup_complete,
+            },
+            "source_snapshot": endpoint,
+            "s_at_fe_exit": old_result,
+            "t_at_fe_exit": completed_t,
+            "s_after_replay": published,
+            "t_commit_requests_before_and_after_replay": t_commits,
+            "original_t_commit_trace": held.trace(),
+        }))?,
+    )?;
+    Ok(terminal)
 }
 
 fn verify_hot_named_observations(
@@ -2354,7 +2691,9 @@ impl Scenario for MvNameGraceRestart {
             "the retained View DROP changed the successor's separately owned storage"
         );
 
-        Ok(())
+        comment_carry::verify_comment_carry_cold_exit(
+            context, &mut conn, &proxy, &rest_uri, CATALOG,
+        )
     }
 
     fn teardown(&self) -> Result<()> {
@@ -5957,7 +6296,7 @@ impl Scenario for MvBaseIdentityReplacement {
         ensure!(
             source["table-uuid"] != old_source["table-uuid"]
                 && target.record_iceberg_source_uuids(record)? == [source_uuid]
-                && target.definition == old_target.definition
+                && target.definition != old_target.definition
                 && target.binding != old_target.binding
                 && target.record_snapshot_watermarks(record)? == [Some(snapshot)],
             "replacement P does not retain the new binding and its exact source watermark"
@@ -6331,8 +6670,8 @@ fn assert_keyed_mv_layout(
         .get(&graph.binding)
         .context("keyed MV lacks its original binding")?;
     ensure!(
-        binding.format.version == 4 && interpretation.format.version == 4,
-        "keyed MV did not use B4/L4"
+        binding.format.version == 5 && interpretation.format.version == 5,
+        "keyed MV did not use B5/L5"
     );
     ensure!(
         optional_protobuf_bytes_field(&interpretation.bytes()?, 6)?.is_none(),

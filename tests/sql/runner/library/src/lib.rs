@@ -2851,7 +2851,7 @@ fn verify_update_count(
         UpdateCountExpectation::Counted(count) => Some(count),
         UpdateCountExpectation::NoCount => None,
     };
-    let actual = outcome
+    let statement = outcome
         .filter(|outcome| outcome.0)
         .and_then(|outcome| outcome.3.last())
         .and_then(|attempt| match attempt.statements.as_slice() {
@@ -2861,10 +2861,11 @@ fn verify_update_count(
                     && statement.completed
                     && statement.failures.is_empty() =>
             {
-                statement.result.as_ref()
+                Some(statement)
             }
             _ => None,
         });
+    let actual = statement.and_then(|statement| statement.result.as_ref());
     let update_type = actual.and_then(|actual| actual.update_type.as_deref());
     let observed = actual.and_then(|actual| actual.update_count);
     let display =
@@ -2879,6 +2880,13 @@ fn verify_update_count(
             display(expected),
             display(observed)
         ))
+    } else if let Some((statement, actual)) = statement.zip(actual)
+        && matches!(
+            novarocks_sql_parser::parser::parse_statement(&statement.sql),
+            Ok(novarocks_sql_parser::ast::TrinoStatement::RefreshMaterializedView(_))
+        )
+    {
+        verify_refresh_completion(actual, expected)
     } else {
         Ok(())
     };
@@ -2901,6 +2909,49 @@ fn verify_update_count(
         }));
     }
     result
+}
+
+fn verify_refresh_completion(
+    actual: &novarocks_test_trino_client::StatementResult,
+    expected: Option<u64>,
+) -> Result<(), String> {
+    use novarocks_test_trino_client::{TrinoValue, TypeSignature};
+
+    if actual.update_type.as_deref() != Some("REFRESH MATERIALIZED VIEW") {
+        return Err(
+            "@expect_update_count requires REFRESH MATERIALIZED VIEW updateType for REFRESH".into(),
+        );
+    }
+
+    // A command completion is absent from the generic rowset projection.
+    // Check the original typed Trino data paired with updateCount instead.
+    let ([column], [row]) = (actual.columns.as_slice(), actual.rows.as_slice()) else {
+        return Err(
+            "@expect_update_count requires exactly one REFRESH rows BIGINT data row".into(),
+        );
+    };
+    if column.name != "rows"
+        || column.type_name != "bigint"
+        || column.type_signature != TypeSignature::simple("bigint")
+        || row.len() != 1
+    {
+        return Err(
+            "@expect_update_count requires exactly one REFRESH rows BIGINT data row".into(),
+        );
+    }
+
+    let expected_value = expected
+        .map(i64::try_from)
+        .transpose()
+        .map_err(|_| "@expect_update_count expected REFRESH rows outside BIGINT".to_owned())?
+        .map_or(TrinoValue::Null, TrinoValue::Integer);
+    if row[0] != expected_value {
+        return Err(format!(
+            "@expect_update_count expected REFRESH rows {expected_value:?}, observed {:?}",
+            row[0]
+        ));
+    }
+    Ok(())
 }
 
 fn run_successful_step_domain_oracles(
@@ -6014,6 +6065,7 @@ fn cases_have_fault_directives(cases: &[SqlCase]) -> bool {
     cases.iter().flat_map(|case| case.steps.iter()).any(|step| {
         fault_injection::has_fault(&step.meta)
             || step.meta.restart_fe_after_step
+            || step.meta.kill_fe_after_step
             || step.meta.imv_accelerator_wipe_restart.is_some()
     })
 }
@@ -6121,6 +6173,7 @@ fn run_post_step_server_actions(
             restart_frontend_after_step(
                 step,
                 &ctx.cluster_owner,
+                step_deadline,
                 session,
                 Some(&mut after_exit),
                 log,
@@ -6138,7 +6191,7 @@ fn run_post_step_server_actions(
             "frontend restart did not invoke its required after-exit hook"
         );
     } else {
-        restart_frontend_after_step(step, &ctx.cluster_owner, session, None, log)?;
+        restart_frontend_after_step(step, &ctx.cluster_owner, step_deadline, session, None, log)?;
     }
     resume_mv_management_after_step(step, session, log)
 }
@@ -6218,30 +6271,51 @@ fn resume_mv_management_after_step(
 fn restart_frontend_after_step(
     step: &SqlStep,
     cluster_owner: &Arc<Mutex<Box<dyn TestClusterOwner>>>,
+    step_deadline: Instant,
     session: &mut TrinoCaseSession,
     after_exit: Option<&mut dyn FnMut() -> Result<()>>,
     log: &mut String,
 ) -> Result<()> {
     let Some(wipe) = step.meta.imv_accelerator_wipe_restart.as_ref() else {
-        if !step.meta.restart_fe_after_step {
+        let directive = if step.meta.kill_fe_after_step {
+            "@kill_fe_after_step"
+        } else if step.meta.restart_fe_after_step {
+            "@restart_fe_after_step"
+        } else {
             return Ok(());
-        }
+        };
         let mut server = cluster_owner
             .lock()
             .map_err(|_| anyhow::anyhow!("server handle mutex is poisoned"))?;
-        if server.be_count() == 0 {
-            bail!("@restart_fe_after_step requires a runner-owned cross-process frontend");
-        }
-        match after_exit {
-            Some(after_exit) => server.restart_fe_with_after_exit_hook(after_exit),
-            None => server.restart_fe(),
+        ensure!(
+            server.be_count() != 0,
+            "{directive} requires a runner-owned cross-process frontend"
+        );
+        if step.meta.kill_fe_after_step {
+            let receipt = server.kill_fe_until(step_deadline)?;
+            let _ = writeln!(log, "    {directive} original frontend exit: {receipt:?}");
+            ensure!(
+                receipt.signal == Some(9)
+                    && receipt.group_exit_observed
+                    && receipt.cleanup_complete
+                    && !receipt.owner_lost
+                    && !receipt.lifetime_expired
+                    && receipt.errors.is_empty(),
+                "the original frontend must have a clean, observed SIGKILL exit"
+            );
+            server.restart_fe_until(step_deadline)
+        } else {
+            match after_exit {
+                Some(after_exit) => server.restart_fe_with_after_exit_hook(after_exit),
+                None => server.restart_fe(),
+            }
         }
         .context("restart frontend after successful SQL step")?;
         drop(server);
         session
             .reconnect()
             .context("reconnect target SQL session after frontend restart")?;
-        let _ = writeln!(log, "    @restart_fe_after_step PASS");
+        let _ = writeln!(log, "    {directive} PASS");
         return Ok(());
     };
 
@@ -7868,6 +7942,17 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                                 );
                                 return Ok(1);
                             }
+                            if step.meta.kill_fe_after_step {
+                                ensure!(
+                                    selected_cluster_mode == ClusterMode::CrossProcess,
+                                    "@kill_fe_after_step requires --cluster-mode cross-process"
+                                );
+                                ensure!(
+                                    !step.meta.restart_fe_after_step
+                                        && step.meta.imv_accelerator_wipe_restart.is_none(),
+                                    "@kill_fe_after_step already restarts the frontend"
+                                );
+                            }
                         }
                     }
 
@@ -9039,6 +9124,93 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn refresh_update_count_requires_the_original_single_bigint_completion_row() {
+        use crate::types::{
+            SqlExecutionAttempt, SqlExecutionOutcome, SqlStatementOutcome, UpdateCountExpectation,
+        };
+        use novarocks_test_trino_client::{Column, StatementResult, TrinoValue, TypeSignature};
+
+        let check = |sql: &str, result: StatementResult| {
+            let step = SqlStep {
+                query_number: 1,
+                sql: sql.into(),
+                meta: QueryMeta {
+                    expect_update_count: Some(UpdateCountExpectation::Counted(3)),
+                    ..Default::default()
+                },
+            };
+            let outcome = SqlExecutionOutcome::from_attempt(SqlExecutionAttempt {
+                ordinal: 1,
+                statement_count: 1,
+                statements: vec![SqlStatementOutcome {
+                    ordinal: 1,
+                    sql: sql.into(),
+                    submission_started: true,
+                    query_id: Some(result.query_id.clone()),
+                    completed: true,
+                    result: Some(result),
+                    failures: Vec::new(),
+                }],
+                local_failures: Vec::new(),
+                execution: None,
+                message: String::new(),
+                succeeded: true,
+            });
+            crate::verify_update_count(
+                &step,
+                Some(&outcome),
+                &mut crate::results_record::CaseEvidence::default(),
+            )
+        };
+
+        let sql = "REFRESH MATERIALIZED VIEW mv";
+        let result = StatementResult {
+            columns: vec![Column {
+                name: "rows".into(),
+                type_name: "bigint".into(),
+                type_signature: TypeSignature::simple("bigint"),
+            }],
+            rows: vec![vec![TrinoValue::Integer(3)]],
+            query_id: "query".into(),
+            pages: 2,
+            update_type: Some("REFRESH MATERIALIZED VIEW".into()),
+            update_count: Some(3),
+        };
+        assert!(check(sql, result.clone()).is_ok());
+
+        let mut missing = result.clone();
+        missing.rows.clear();
+        assert!(check(sql, missing).unwrap_err().contains("rows BIGINT"));
+
+        let mut wrong_row = result.clone();
+        wrong_row.rows[0][0] = TrinoValue::Integer(2);
+        assert!(
+            check(sql, wrong_row)
+                .unwrap_err()
+                .contains("observed Integer(2)")
+        );
+
+        let mut wrong_wire_count = result.clone();
+        wrong_wire_count.update_count = Some(2);
+        assert!(
+            check(sql, wrong_wire_count)
+                .unwrap_err()
+                .contains("expected 3, observed 2")
+        );
+
+        let mut insert = result;
+        insert.update_type = Some("INSERT".into());
+        insert.columns.clear();
+        insert.rows.clear();
+        assert!(
+            check(sql, insert.clone())
+                .unwrap_err()
+                .contains("requires REFRESH MATERIALIZED VIEW updateType")
+        );
+        assert!(check("INSERT INTO t VALUES 1", insert).is_ok());
+    }
 
     #[test]
     fn publication_fault_after_exit_timing_rejects_orphan_and_wrong_restart_shapes() {

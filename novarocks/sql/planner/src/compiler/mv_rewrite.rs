@@ -88,6 +88,7 @@ pub struct SqlMvRewritePublicationInput {
     occurrence_id: SqlMvRelationOccurrenceId,
     relation: SqlMvRewritePublicationRelation,
     original_binding: Option<SqlTableBindingId>,
+    equivalent_observed_revision: Option<ConnectorExactSemanticRevision>,
 }
 
 impl SqlMvRewritePublicationInput {
@@ -99,6 +100,7 @@ impl SqlMvRewritePublicationInput {
             occurrence_id,
             relation,
             original_binding: None,
+            equivalent_observed_revision: None,
         })
     }
 
@@ -107,6 +109,25 @@ impl SqlMvRewritePublicationInput {
     pub fn with_original_binding(mut self, binding: SqlTableBindingId) -> Self {
         self.original_binding = Some(binding);
         self
+    }
+
+    /// Attach the statement's observation when the Provider proved that it
+    /// represents the same relation content as the publication input.
+    pub fn with_equivalent_observed_revision(
+        mut self,
+        revision: ConnectorExactSemanticRevision,
+    ) -> Result<Self, String> {
+        if revision.object_identity() != self.relation.revision().object_identity() {
+            return Err("MV rewrite source equivalence refers to another table object".into());
+        }
+        self.equivalent_observed_revision = Some(revision);
+        Ok(self)
+    }
+
+    pub(crate) const fn equivalent_observed_revision(
+        &self,
+    ) -> Option<&ConnectorExactSemanticRevision> {
+        self.equivalent_observed_revision.as_ref()
     }
 
     pub(crate) fn matches_original_binding(&self, binding: SqlTableBindingId) -> bool {
@@ -2932,6 +2953,9 @@ impl SqlMvRewriteDefinitionFacts {
             for input in &selection.publication_inputs {
                 bytes.add(input.relation.table_fqn.capacity());
                 bytes.add_revision(&input.relation.revision);
+                if let Some(revision) = &input.equivalent_observed_revision {
+                    bytes.add_revision(revision);
+                }
             }
             bytes.add(selection.publication_target.table_fqn.capacity());
             bytes.add_revision(&selection.publication_target.revision);
@@ -3987,10 +4011,6 @@ fn build_candidate(
     control: &crate::compiler::SqlCompileControl,
 ) -> Result<Option<AnalyzedMvRewriteCandidate>, crate::compiler::SqlCompileError> {
     use crate::compiler::SqlCompileError;
-    if !definition_is_fresh(definition).map_err(SqlCompileError::Compilation)? {
-        return Ok(None);
-    }
-
     let catalog = DefinitionResolutionCatalog {
         inner: analyzer_catalog,
         default_catalog: &definition.resolution.default_catalog,
@@ -4262,31 +4282,6 @@ impl crate::catalog::IcebergMetadataTableProvider for DefinitionResolutionCatalo
                 metadata_table_type,
             )
     }
-}
-
-fn definition_is_fresh(definition: &MvRewriteDefinition) -> Result<bool, String> {
-    for source in &definition.sources {
-        let Some(published_revision) = &source.published_revision else {
-            return Ok(false);
-        };
-        match &source.observed_state.state {
-            SqlMvRewriteBaseTableFactsState::Resolved(revision) => {
-                if revision != published_revision
-                    && source.observed_state.replace_only_from.as_ref() != Some(published_revision)
-                {
-                    return Ok(false);
-                }
-            }
-            SqlMvRewriteBaseTableFactsState::Unavailable(error) => {
-                return Err(format!(
-                    "read frozen source occurrence {} ({}): {error}",
-                    source.occurrence_id.get(),
-                    source.table.fqn()
-                ));
-            }
-        }
-    }
-    Ok(true)
 }
 
 fn collect_iceberg_fqns(plan: &LogicalPlanNode, output: &mut Vec<String>) {
@@ -4698,24 +4693,6 @@ mod tests {
         (logical, factory)
     }
 
-    fn frozen_definition(state: SqlMvRewriteBaseTableFacts) -> MvRewriteDefinition {
-        SqlMvRewriteDefinitionFacts::try_new(
-            1,
-            [11; 32],
-            test_query("select 1"),
-            test_resolution(),
-            "iceberg".to_string(),
-            Some(novarocks_types::naming::TableIdentity::new(
-                "iceberg",
-                "db",
-                "mv_target",
-            )),
-            vec![test_source(state)],
-        )
-        .expect("valid frozen definition facts")
-        .into_definition()
-    }
-
     fn test_resolution() -> SqlMvDefinitionResolutionContext {
         SqlMvDefinitionResolutionContext::try_new("iceberg".to_string(), "db".to_string()).unwrap()
     }
@@ -4804,11 +4781,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![7, 42]
         );
-        assert!(definition_is_fresh(&definition).unwrap());
-        let mut stale = definition.clone();
-        stale.sources[1].observed_state =
-            SqlMvRewriteBaseTableFacts::resolved(test_revision("changed", 101));
-        assert!(!definition_is_fresh(&stale).unwrap());
     }
 
     #[test]
@@ -5338,38 +5310,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![7, 3]
         );
-    }
-
-    #[test]
-    fn sqlx2_mv_frozen_snapshot_and_object_id_decide_candidate_freshness() {
-        let fresh = frozen_definition(SqlMvRewriteBaseTableFacts::resolved(test_revision(
-            "original-object",
-            42,
-        )));
-        let stale = frozen_definition(SqlMvRewriteBaseTableFacts::resolved(test_revision(
-            "original-object",
-            43,
-        )));
-        let recreated = frozen_definition(SqlMvRewriteBaseTableFacts::resolved(test_revision(
-            "replacement-object",
-            42,
-        )));
-
-        assert_eq!(definition_is_fresh(&fresh), Ok(true));
-        assert_eq!(definition_is_fresh(&stale), Ok(false));
-        assert_eq!(definition_is_fresh(&recreated), Ok(false));
-    }
-
-    #[test]
-    fn sqlx2_mv_frozen_read_failure_stays_a_warn_and_skip_input() {
-        let unavailable = frozen_definition(SqlMvRewriteBaseTableFacts::unavailable(
-            "catalog unavailable".to_string(),
-        ));
-
-        assert!(matches!(
-            definition_is_fresh(&unavailable),
-            Err(error) if error.contains("catalog unavailable")
-        ));
     }
 
     #[test]

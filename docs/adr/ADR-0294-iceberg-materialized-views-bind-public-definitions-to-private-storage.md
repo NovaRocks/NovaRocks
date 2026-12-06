@@ -11,6 +11,10 @@ partially-supersedes:
   - id: ADR-0118
     scope: "Whole-table REST purge for eligible MV backing objects using the original provider authority."
     link: "ADR-0118-iceberg-provider-private-catalog-owner.md"
+partially-superseded-by:
+  - id: ADR-0305
+    scope: "Definition digest and publication eligibility in rules 1–3."
+    link: "ADR-0305-iceberg-mv-publication-and-query-freshness.md"
 date: 2026-12-02
 provenance:
   - "UEA-7B5 design, revision 9"

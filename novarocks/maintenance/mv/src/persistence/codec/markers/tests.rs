@@ -22,6 +22,11 @@ fn pending(publication: PublicationIdentity, attempt: u8) -> Marker {
             }],
             storage_uuid: [5; 16],
             baseline_snapshot: 6,
+            record_carrier: 6,
+            binding_ref: DocumentIdentity::from_bytes([7; 32]),
+            view_uuid: [9; 16],
+            view_version_id: 1,
+            refresh_start_ms: 20,
             mapping_revision: DocumentRevision::from_canonical_bytes(b"mapping"),
             verification_requirement: PendingVerificationRequirement::content_locate(10, 20)
                 .unwrap(),

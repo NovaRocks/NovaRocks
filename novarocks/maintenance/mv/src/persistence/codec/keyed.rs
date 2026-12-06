@@ -6,12 +6,16 @@
 //! MV binding and compact publication codecs. Payloads never carry provider I/O.
 
 use super::*;
+use crate::persistence::documents::MvDocumentError;
 use crate::persistence::exact_revision::{decode_fact, encode_fact_parts};
 use crate::persistence::identity::{NativeDataVersion, PublicationIdentity};
-use novarocks_spi::connector::{ConnectorProviderId, ConnectorSemanticFact};
+use crate::persistence::publication_facts::MvPublicationInputs;
+use novarocks_spi::connector::{
+    ConnectorMvRefreshState, ConnectorProviderId, ConnectorSemanticFact,
+};
 
 pub const KEYED_INTERPRETATION_FORMAT_VERSION: u32 = 3;
-pub const VIEW_INTERPRETATION_FORMAT_VERSION: u32 = 4;
+pub const VIEW_INTERPRETATION_FORMAT_VERSION: u32 = 5;
 pub use super::binding_codec::{
     AGGREGATE_BINDING_FORMAT_VERSION, BINDING_FORMAT_VERSION, VIEW_BINDING_FORMAT_VERSION,
     decode_binding, encode_binding,
@@ -105,6 +109,9 @@ impl DataVersionFormat {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyedPublicationDocument {
+    /// Standard carrier facts, kept alongside the decoded private record.
+    /// Only test publications of a non-view binding have no standard state.
+    pub refresh_state: Option<ConnectorMvRefreshState>,
     pub publication_prepared_at_ms: u64,
     pub publication_id: PublicationIdentity,
     pub definition_revision: DocumentRevision,
@@ -139,9 +146,6 @@ pub fn decode_keyed_interpretation(
             version: required(dto.format_version, "interpretation.format_version")?,
         });
     }
-    if dto.view_definition_digest.is_some() {
-        return malformed("a retired interpretation cannot include a view definition digest");
-    }
     let definition = DocumentRevision::try_from_bytes(dto.definition_revision.as_deref().ok_or(
         PersistenceCodecError::MissingField("interpretation.definition_revision"),
     )?)?;
@@ -160,8 +164,6 @@ pub fn encode_view_interpretation(
     validate_interpretation(&canonical)?;
     let mut dto = interpretation_to_proto(&canonical);
     dto.format_version = Some(VIEW_INTERPRETATION_FORMAT_VERSION);
-    dto.definition_revision = None;
-    dto.view_definition_digest = Some(canonical.definition_revision.as_bytes().to_vec());
     encode_message(dto)
 }
 
@@ -177,13 +179,9 @@ pub fn decode_view_interpretation(
             version: required(dto.format_version, "interpretation.format_version")?,
         });
     }
-    if dto.definition_revision.is_some() {
-        return malformed("a view interpretation cannot reference a retired definition document");
-    }
-    let definition =
-        DocumentRevision::try_from_bytes(dto.view_definition_digest.as_deref().ok_or(
-            PersistenceCodecError::MissingField("interpretation.view_definition_digest"),
-        )?)?;
+    let definition = DocumentRevision::try_from_bytes(dto.definition_revision.as_deref().ok_or(
+        PersistenceCodecError::MissingField("interpretation.definition_revision"),
+    )?)?;
     let value = interpretation_from_proto(dto, definition)?;
     if encode_view_interpretation(&value)?.as_bytes() != bytes {
         return malformed("non-canonical view interpretation");
@@ -194,6 +192,16 @@ pub fn decode_view_interpretation(
 pub fn maximum_publication_payload_bytes(
     binding: &BindingDocument,
 ) -> Result<usize, PersistenceCodecError> {
+    if binding.view.is_some() {
+        return Ok(1
+            + 16
+            + 8
+            + if binding.aggregate_state.is_some() {
+                8
+            } else {
+                0
+            });
+    }
     let mut bytes = 1usize + 16 + 8 + 1 + 8 + 2;
     if binding.aggregate_state.is_some() {
         bytes += std::mem::size_of::<i64>();
@@ -223,6 +231,37 @@ pub fn encode_publication_payload(
         return malformed("publication identity or frozen timestamp is invalid");
     }
     let mut out = Vec::with_capacity(maximum_publication_payload_bytes(binding)?);
+    if binding.view.is_some() {
+        let state = value
+            .refresh_state
+            .as_ref()
+            .ok_or(PersistenceCodecError::MissingField(
+                "publication.refresh_state",
+            ))?;
+        let rows = value
+            .logical_result_rows
+            .ok_or(PersistenceCodecError::MissingField(
+                "publication.logical_result_rows",
+            ))?;
+        let exact = MvPublicationInputs::from_refresh_state(binding, state)
+            .map_err(|cause| PersistenceCodecError::MalformedWire(cause.to_string()))?;
+        if exact.inputs() != value.inputs
+            || state.refresh_start_timestamp_ms != value.publication_prepared_at_ms
+        {
+            return malformed("private and standard MV publication inputs disagree");
+        }
+        match (value.state_snapshot, binding.aggregate_state.is_some()) {
+            (None, false) => out.push(3),
+            (Some(snapshot), true) if snapshot > 0 => out.push(4),
+            _ => return malformed("publication state snapshot does not match its binding layout"),
+        }
+        out.extend_from_slice(value.publication_id.as_bytes());
+        if let Some(snapshot) = value.state_snapshot {
+            out.extend_from_slice(&snapshot.to_be_bytes());
+        }
+        out.extend_from_slice(&rows.to_be_bytes());
+        return Ok(out);
+    }
     match (value.state_snapshot, binding.aggregate_state.is_some()) {
         (None, false) => out.push(1),
         (Some(snapshot), true) => {
@@ -289,6 +328,9 @@ pub fn decode_publication_payload(
     interpretation_revision: DocumentRevision,
     binding: &BindingDocument,
 ) -> Result<KeyedPublicationDocument, PersistenceCodecError> {
+    if binding.view.is_some() {
+        return malformed("native MV publication requires its standard refresh-state");
+    }
     if bytes.len() > maximum_publication_payload_bytes(binding)? {
         return malformed("publication payload exceeds its declared binding size");
     }
@@ -341,12 +383,77 @@ pub fn decode_publication_payload(
         return malformed("trailing publication payload bytes");
     }
     Ok(KeyedPublicationDocument {
+        refresh_state: None,
         publication_prepared_at_ms: frozen as u64,
         publication_id,
         definition_revision,
         interpretation_revision,
         inputs,
         logical_result_rows,
+        state_snapshot,
+    })
+}
+
+pub fn decode_publication_payload_with_state(
+    bytes: &[u8],
+    definition_revision: DocumentRevision,
+    interpretation_revision: DocumentRevision,
+    binding: &BindingDocument,
+    state: &ConnectorMvRefreshState,
+) -> Result<KeyedPublicationDocument, MvDocumentError> {
+    if binding.view.is_none() {
+        return Err(MvDocumentError::Contract(
+            "standard MV publication requires a native view binding".into(),
+        ));
+    }
+    let mut cursor = Cursor { bytes, at: 0 };
+    let aggregate = match (cursor.take(1)?[0], binding.aggregate_state.is_some()) {
+        (3, false) => false,
+        (4, true) => true,
+        (3 | 4, _) => {
+            return Err(MvDocumentError::Contract(
+                "publication state snapshot does not match its binding layout".into(),
+            ));
+        }
+        (version, _) => {
+            return Err(PersistenceCodecError::UnknownFormatVersion {
+                document: "publication payload",
+                version: u32::from(version),
+            }
+            .into());
+        }
+    };
+    let publication_id = PublicationIdentity::try_new(cursor.take(16)?.to_vec())
+        .map_err(PersistenceCodecError::from)?;
+    let state_snapshot = aggregate
+        .then(|| {
+            cursor
+                .take(8)
+                .map(|bytes| i64::from_be_bytes(bytes.try_into().expect("fixed length")))
+        })
+        .transpose()?;
+    if state_snapshot.is_some_and(|snapshot| snapshot <= 0) {
+        return Err(PersistenceCodecError::MalformedWire(
+            "invalid private MV state snapshot".into(),
+        )
+        .into());
+    }
+    let logical_result_rows = u64::from_be_bytes(cursor.take(8)?.try_into().expect("fixed length"));
+    if cursor.at != bytes.len() {
+        return Err(PersistenceCodecError::MalformedWire(
+            "trailing publication payload bytes".into(),
+        )
+        .into());
+    }
+    let inputs = MvPublicationInputs::from_refresh_state(binding, state)?;
+    Ok(KeyedPublicationDocument {
+        refresh_state: Some(state.clone()),
+        publication_prepared_at_ms: state.refresh_start_timestamp_ms,
+        publication_id,
+        definition_revision,
+        interpretation_revision,
+        inputs: inputs.inputs().to_vec(),
+        logical_result_rows: Some(logical_result_rows),
         state_snapshot,
     })
 }
@@ -421,6 +528,7 @@ mod tests {
         (
             f.binding,
             KeyedPublicationDocument {
+                refresh_state: None,
                 publication_prepared_at_ms: 42,
                 publication_id: PublicationIdentity::try_new(vec![0x11; 16]).unwrap(),
                 definition_revision: DocumentRevision::try_from_bytes(&[1; 32]).unwrap(),

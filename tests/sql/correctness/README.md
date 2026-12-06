@@ -139,6 +139,11 @@ LNP-3A/LNP-3D、`mv-storage-contract` 及现有 system MV 场景保留原 SQL、
 
 RWM-10c 的非聚合用例保留 1FE+3BE。`iceberg-ivm` 用关闭改写的全量查询核对可见行袋，`iceberg-mv-apply` 通过原运行时过滤发布载体注入不可用结果，并验证同一源窗口上的行袋相同。`lnp-3a-mv-rebuild`、`lnp-3d-mv-accelerator` 与 `mv-storage-contract` 的非聚合重启路径直接验证重新规划和刷新。
 
+UEA-7B6 的独立 REST oracle 从 S 快照读取标准 `refresh-state` 与私有 P，
+按 P 的 B5 解释历史 L5，并区分扫描快照与纯整理之前的发布载体。System 另核私有 T 的计算版本，
+T 写入不带公开状态。既有 `mv_show_create`、`mv_public_view_read_receipts`、`mv_rewrite_freshness`
+和刷新计数用例分别保护公开策略、注释承接、宽限读取、整份计划的源版本一致和命令行数。
+
 Each changed suite container needs an explanation of which native members it
 affects. A changed case or its expected golden selects the surviving case
 directly. Keep the scope and result of selected heavy obligations in the

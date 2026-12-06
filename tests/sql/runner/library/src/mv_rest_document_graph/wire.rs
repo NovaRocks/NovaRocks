@@ -14,7 +14,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
-mod binding_v4;
+mod binding_v5;
 
 pub(super) const PREFIX: &str = "novarocks.doc.";
 const V2: &str = "novarocks.doc.v2.";
@@ -198,6 +198,32 @@ pub(super) fn decode_base64url(value: &str) -> Result<Vec<u8>> {
     ensure!(base64url(&out) == value, "noncanonical base64url");
     Ok(out)
 }
+#[cfg(test)]
+pub(super) fn configuration_v3_fixture(slot: &Slot) -> Result<String> {
+    let mut format = slot.format.clone();
+    format.version = 3;
+    let content = [8, 3];
+    let mut writer = vec![u8::from(slot.writer.is_some())];
+    if let Some(id) = slot.writer {
+        writer.extend_from_slice(&id.to_be_bytes());
+    }
+    let digest = content_hash(
+        b"novarocks-document-slot/v2\0",
+        &header("novarocks.mv", "configuration", &format)?,
+        &writer,
+        &content,
+    );
+    Ok(serde_json::to_string(&SlotEnvelope {
+        v: 2,
+        owner: "novarocks.mv".into(),
+        name: "configuration".into(),
+        format,
+        writer: slot.writer,
+        content: base64url(&content),
+        digest,
+    })?)
+}
+
 pub(super) fn legacy(key: &str) -> bool {
     matches!(
         key,
@@ -508,7 +534,8 @@ pub(super) enum PublicationLayout {
 
 pub(super) struct Binding<'a> {
     format_version: u32,
-    pub view: Option<binding_v4::ViewBinding<'a>>,
+    pub view: Option<binding_v5::ViewBinding<'a>>,
+    pub definition_revision: Option<[u8; 32]>,
     pub formats: Vec<DataVersionFormat>,
     pub occurrences: Vec<Occurrence<'a>>,
     pub outputs: Vec<BoundOutput<'a>>,
@@ -521,7 +548,7 @@ impl Binding<'_> {
     }
 
     pub fn view_sources(&self) -> Result<String> {
-        let view = self.view.as_ref().context("B format is not v4")?;
+        let view = self.view.as_ref().context("B format is not v5")?;
         let sources = self
             .occurrences
             .iter()
@@ -551,12 +578,32 @@ impl Binding<'_> {
             .collect::<Vec<_>>()
             .join("; ");
         Ok(format!(
-            "B4 definition={} reset={:?} sources=[{sources}] uses={:?} tree={:?}",
-            hex(&view.definition_digest),
+            "B5 definition={} reset={:?} sources=[{sources}] uses={:?} tree={:?}",
+            hex(&self
+                .definition_revision
+                .context("B5 lacks its definition revision")?),
             view.reset_operation_id.map(|value| hex(&value)),
             view.uses,
             view.source_nodes,
         ))
+    }
+
+    pub fn publication(&self, raw: &[u8]) -> Result<Publication> {
+        let layout = self.publication_layout();
+        if self.view.is_none() {
+            return publication(raw, &self.formats, layout);
+        }
+        let compact = novarocks_cluster_harness::mv_snapshot_oracle::compact_publication(
+            raw,
+            layout == PublicationLayout::AggregateState,
+        )?;
+        Ok(Publication {
+            id: compact.id,
+            state_snapshot: compact.state_snapshot,
+            rows: Some(compact.rows),
+            #[cfg(test)]
+            watermarks: Vec::new(),
+        })
     }
 
     pub fn publication_layout(&self) -> PublicationLayout {
@@ -576,9 +623,10 @@ pub(super) struct AggregateBinding {
 
 pub(super) struct Occurrence<'a> {
     id: u32,
-    read_paths: Vec<binding_v4::ReadPath<'a>>,
-    visibility: Option<binding_v4::UnprovenAtPublicationEndpoint>,
+    read_paths: Vec<binding_v5::ReadPath<'a>>,
+    visibility: Option<binding_v5::UnprovenAtPublicationEndpoint>,
     name_mapping: Option<&'a [u8]>,
+    pub catalog: &'a str,
     pub namespace: &'a str,
     pub table: &'a str,
     pub object: &'a [u8],
@@ -615,13 +663,13 @@ pub(super) fn binding(raw: &[u8]) -> Result<Binding<'_>> {
         &[3, 4, 5],
     )?;
     let format_version = match fields.first() {
-        Some((1, Field::Int(number @ 2..=4))) => *number as u32,
+        Some((1, Field::Int(number @ (2 | 3 | 5)))) => *number as u32,
         _ => bail!("unknown binding document format"),
     };
-    let is_v4 = format_version == 4;
-    let raw_view = binding_v4::optional_bytes(&fields, 8)?;
+    let is_v5 = format_version == 5;
+    let raw_view = binding_v5::optional_bytes(&fields, 8)?;
     ensure!(
-        raw_view.is_some() == is_v4,
+        raw_view.is_some() == is_v5,
         "binding has missing or incompatible view facts"
     );
     let aggregate_state = match format_version {
@@ -633,7 +681,7 @@ pub(super) fn binding(raw: &[u8]) -> Result<Binding<'_>> {
             None
         }
         3 => Some(aggregate_binding(required(&fields, 7)?)?),
-        _ => binding_v4::optional_bytes(&fields, 7)?
+        _ => binding_v5::optional_bytes(&fields, 7)?
             .map(aggregate_binding)
             .transpose()?,
     };
@@ -642,7 +690,7 @@ pub(super) fn binding(raw: &[u8]) -> Result<Binding<'_>> {
     let mut occurrences = Vec::new();
     let mut outputs = Vec::new();
     let mut resolution =
-        binding_v4::Resolution::new(fields.iter().filter(|(number, _)| *number == 3).count());
+        binding_v5::Resolution::new(fields.iter().filter(|(number, _)| *number == 3).count());
     for (number, value) in &fields[1..] {
         match number {
             3 => {
@@ -696,27 +744,27 @@ pub(super) fn binding(raw: &[u8]) -> Result<Binding<'_>> {
                         .any(|(n, value)| *n == 7 && value.int().ok() == Some(1)),
                     "binding occurrence must be a current read"
                 );
-                let name_mapping = binding_v4::optional_bytes(&occurrence, 15)?;
-                let visibility = binding_v4::optional_bytes(&occurrence, 16)?
-                    .map(binding_v4::visibility)
+                let name_mapping = binding_v5::optional_bytes(&occurrence, 15)?;
+                let visibility = binding_v5::optional_bytes(&occurrence, 16)?
+                    .map(binding_v5::visibility)
                     .transpose()?;
                 ensure!(
-                    visibility.is_some() == is_v4
-                        && name_mapping.is_none_or(|facts| is_v4 && !facts.is_empty()),
+                    visibility.is_some() == is_v5
+                        && name_mapping.is_none_or(|facts| is_v5 && !facts.is_empty()),
                     "binding has missing or incompatible Provider occurrence evidence"
                 );
                 let mut read_paths = Vec::new();
-                if is_v4 {
+                if is_v5 {
                     read_paths = occurrence
                         .iter()
                         .filter(|(tag, _)| *tag == 13)
-                        .map(|(_, field)| binding_v4::read_path(field.bytes()?))
+                        .map(|(_, field)| binding_v5::read_path(field.bytes()?))
                         .collect::<Result<Vec<_>>>()?;
                 }
-                if is_v4 {
+                if is_v5 {
                     ensure!(
                         read_paths.windows(2).all(|p| p[0].fields < p[1].fields),
-                        "B4 paths are repeated or not ordered by Provider field ID"
+                        "B5 paths are repeated or not ordered by Provider field ID"
                     );
                     let facts = [14, 9, 10, 11].map(|tag| required(&occurrence, tag));
                     let [occurrence_fact, object_fact, path_fact, type_fact] = facts;
@@ -731,6 +779,7 @@ pub(super) fn binding(raw: &[u8]) -> Result<Binding<'_>> {
                     read_paths,
                     name_mapping,
                     visibility,
+                    catalog: std::str::from_utf8(required(&occurrence, 2)?)?,
                     namespace: std::str::from_utf8(required(&occurrence, 3)?)?,
                     table: std::str::from_utf8(required(&occurrence, 4)?)?,
                     object: required(&occurrence, 6)?,
@@ -766,11 +815,25 @@ pub(super) fn binding(raw: &[u8]) -> Result<Binding<'_>> {
     );
     ensure!(!outputs.is_empty(), "binding lacks outputs");
     let view = raw_view
-        .map(|raw| binding_v4::view_binding(raw, &occurrences, resolution, required(&digests, 1)?))
+        .map(|raw| binding_v5::view_binding(raw, &occurrences, resolution, required(&digests, 1)?))
+        .transpose()?;
+    let definition_revision = view
+        .as_ref()
+        .map(|view| {
+            novarocks_cluster_harness::mv_snapshot_oracle::definition_revision(
+                [
+                    required(&digests, 1)?,
+                    required(&digests, 2)?,
+                    required(&digests, 3)?,
+                ],
+                view.reset_operation_id,
+            )
+        })
         .transpose()?;
     Ok(Binding {
         format_version,
         view,
+        definition_revision,
         formats,
         occurrences,
         outputs,
@@ -1012,16 +1075,15 @@ pub(super) fn interpretation_definition(
             (7, 2),
             (8, 2),
             (9, 2),
-            (10, 2),
         ],
         &[4, 5, 7, 8],
     )?;
-    let (expected, required_tag, forbidden_tag) = if is_view { (4, 10, 2) } else { (3, 2, 10) };
+    let expected = if is_view { 5 } else { 3 };
     version(&fields, expected, "interpretation")?;
-    let revision = required(&fields, required_tag)?;
+    let revision = required(&fields, 2)?;
     ensure!(
-        revision.len() == 32 && !fields.iter().any(|(tag, _)| *tag == forbidden_tag),
-        "interpretation has invalid or mixed definition identity"
+        revision.len() == 32,
+        "interpretation has invalid definition identity"
     );
     if let Some(state) = state {
         ensure!(
@@ -1146,7 +1208,6 @@ pub(super) fn markers(properties: &Properties) -> Result<Vec<Marker>> {
                 ],
                 &[],
             )?;
-            version(&fields, 1, "marker")?;
             ensure!(fields.len() == 3, "marker must carry a scope and one body");
             let identity = fields[1].1.bytes()?;
             let (scope, tag) = match fields[1].0 {
@@ -1154,6 +1215,8 @@ pub(super) fn markers(properties: &Properties) -> Result<Vec<Marker>> {
                 3 if identity.len() == 32 => (MarkerScope::Binding, 2u32),
                 _ => bail!("invalid MV marker scope"),
             };
+            let marker_version: u32 = if fields[2].0 == 4 { 2 } else { 1 };
+            version(&fields, u64::from(marker_version), "marker")?;
             let body = fields[2].1.bytes()?;
             let mut attempt = None;
             let mut retirement_revision = None;
@@ -1164,7 +1227,20 @@ pub(super) fn markers(properties: &Properties) -> Result<Vec<Marker>> {
                         "attempt marker must scope to P"
                     );
                     let shape = if fields[2].0 == 4 {
-                        &[(1, 2), (2, 2), (3, 2), (4, 2), (5, 0), (6, 2), (7, 2)][..]
+                        &[
+                            (1, 2),
+                            (2, 2),
+                            (3, 2),
+                            (4, 2),
+                            (5, 0),
+                            (6, 2),
+                            (7, 2),
+                            (8, 0),
+                            (9, 2),
+                            (10, 2),
+                            (11, 0),
+                            (12, 0),
+                        ][..]
                     } else {
                         &[(1, 2)]
                     };
@@ -1230,12 +1306,12 @@ pub(super) fn markers(properties: &Properties) -> Result<Vec<Marker>> {
                 item.name == name
                     && item.format.owner == item.owner
                     && item.format.name == name
-                    && item.format.version == 1,
+                    && item.format.version == marker_version,
                 "MV marker key does not match its typed body"
             );
             let mut binding = Vec::new();
             frame64(&mut binding, b"novarocks.mv.marker-binding");
-            binding.extend_from_slice(&1u32.to_be_bytes());
+            binding.extend_from_slice(&marker_version.to_be_bytes());
             binding.extend_from_slice(&tag.to_be_bytes());
             frame64(&mut binding, identity);
             if let Some(attempt) = attempt {
@@ -1342,6 +1418,7 @@ pub(super) struct Publication {
     pub id: [u8; 16],
     pub state_snapshot: Option<i64>,
     pub rows: Option<u64>,
+    #[cfg(test)]
     pub watermarks: Vec<Vec<u8>>,
 }
 pub(super) fn publication(
@@ -1372,6 +1449,7 @@ pub(super) fn publication(
         usize::from(c.u16()?) == formats.len(),
         "P occurrence count differs from B"
     );
+    #[cfg(test)]
     let mut watermarks = Vec::new();
     for format in formats {
         let n = c.u16()?;
@@ -1379,13 +1457,18 @@ pub(super) fn publication(
             n > 0 && n <= format.maximum && n <= 256,
             "publication value exceeds declared maximum"
         );
-        watermarks.push(c.take(usize::from(n))?.to_vec());
+        let value = c.take(usize::from(n))?;
+        #[cfg(test)]
+        watermarks.push(value.to_vec());
+        #[cfg(not(test))]
+        let _ = value;
     }
     c.done()?;
     Ok(Publication {
         id,
         state_snapshot,
         rows,
+        #[cfg(test)]
         watermarks,
     })
 }

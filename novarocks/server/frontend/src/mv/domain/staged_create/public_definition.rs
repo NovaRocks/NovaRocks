@@ -3,7 +3,11 @@
 // with this work for additional information regarding copyright ownership.
 // The ASF licenses this file to you under the Apache License, Version 2.0.
 
-use std::sync::Arc;
+use std::{fmt::Write, sync::Arc, time::Duration};
+
+use novarocks_mv::freshness::{MV_GRACE_PERIOD_PROPERTY, MV_WHEN_STALE_PROPERTY};
+use novarocks_query::sql::trino_admission::TrinoMvPolicy;
+use novarocks_sql_parser::ast::MaterializedViewWhenStale;
 
 use novarocks_spi::connector::{
     ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceipt,
@@ -19,7 +23,7 @@ use novarocks_spi::connector::{
 pub(crate) struct PreparedMvPublicDefinition {
     operation: ConnectorMaterializedViewMutation,
     storage: ConnectorStorageTableIdentifier,
-    digest: [u8; 32],
+    columns: Arc<[novarocks_spi::connector::ConnectorViewColumn]>,
 }
 
 impl PreparedMvPublicDefinition {
@@ -29,27 +33,25 @@ impl PreparedMvPublicDefinition {
         storage: ConnectorStorageTableIdentifier,
         definition: ConnectorViewDefinition,
         comment: Option<Arc<str>>,
+        policy: TrinoMvPolicy,
         context: &ConnectorRequestContext,
     ) -> Result<Self, ConnectorError> {
         let capability = planning
             .binding()
             .view_metadata()
             .ok_or_else(no_view_capability)?;
-        let digest =
+        let columns =
             capability.preview_materialized_view_definition(&definition, &storage, context)?;
         Ok(Self {
             operation: ConnectorMaterializedViewMutation::Create {
                 view,
                 definition,
                 storage_table: storage.clone(),
-                properties: comment
-                    .into_iter()
-                    .map(|value| ("comment".into(), value))
-                    .collect(),
+                properties: view_properties(comment, policy),
                 policy: CreatePolicy::FailIfExists,
             },
             storage,
-            digest,
+            columns,
         })
     }
 
@@ -58,6 +60,7 @@ impl PreparedMvPublicDefinition {
         original: &ConnectorCurrentView,
         definition: ConnectorViewDefinition,
         comment: Option<Arc<str>>,
+        policy: TrinoMvPolicy,
         context: ConnectorRequestContext,
         io: &crate::query_execution::mv_assembly::refresh_preparation::io_gate::MvRefreshPreparationIo,
     ) -> Result<Self, ConnectorError> {
@@ -72,23 +75,16 @@ impl PreparedMvPublicDefinition {
             expected_uuid: original.version.uuid,
             definition,
             storage_table: storage_table.clone(),
-            properties: comment
-                .into_iter()
-                .map(|value| ("comment".into(), value))
-                .collect(),
+            properties: view_properties(comment, policy),
         };
-        let digest = io
+        let columns = io
             .preflight_view_replacement(planning, operation.clone(), context)
             .await?;
         Ok(Self {
             operation,
             storage: storage_table.clone(),
-            digest,
+            columns,
         })
-    }
-
-    pub(crate) fn digest(&self) -> [u8; 32] {
-        self.digest
     }
 
     pub(crate) fn storage(&self) -> &ConnectorStorageTableIdentifier {
@@ -142,6 +138,23 @@ impl PreparedMvPublicDefinition {
         &self,
         observed: &ConnectorCurrentView,
     ) -> Result<(), ConnectorError> {
+        let (definition, properties) = match &self.operation {
+            ConnectorMaterializedViewMutation::Create {
+                definition,
+                properties,
+                ..
+            }
+            | ConnectorMaterializedViewMutation::Replace {
+                definition,
+                properties,
+                ..
+            } => (definition, properties),
+            _ => unreachable!("prepared public definition requires CREATE or REPLACE"),
+        };
+        let metadata = observed.metadata.as_ref().map_err(Clone::clone)?;
+        let expected_comment = properties
+            .iter()
+            .find_map(|(key, value)| (key.as_ref() == "comment").then_some(value));
         if &observed.identity != self.identity()
             || self
                 .operation
@@ -151,7 +164,17 @@ impl PreparedMvPublicDefinition {
                 != (ConnectorObjectKind::MaterializedView {
                     storage_table: self.storage.clone(),
                 })
-            || observed.definition_digest != Ok(self.digest)
+            || metadata.identity != observed.identity
+            || metadata.iceberg_version != Some(observed.version)
+            || metadata.definition.columns != self.columns
+            || metadata.definition.dialect != definition.dialect
+            || metadata.definition.raw_sql != definition.raw_sql
+            || metadata.definition.default_catalog != definition.default_catalog
+            || metadata.definition.default_namespace != definition.default_namespace
+            || metadata.comment.as_ref() != expected_comment
+            || !properties
+                .iter()
+                .all(|property| metadata.properties.contains(property))
         {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::CorruptData,
@@ -160,6 +183,47 @@ impl PreparedMvPublicDefinition {
         }
         Ok(())
     }
+}
+
+fn view_properties(comment: Option<Arc<str>>, policy: TrinoMvPolicy) -> Vec<(Arc<str>, Arc<str>)> {
+    let when_stale = match policy.when_stale {
+        MaterializedViewWhenStale::Inline => "INLINE",
+        MaterializedViewWhenStale::Fail => "FAIL",
+    };
+    let mut properties = vec![
+        (
+            MV_GRACE_PERIOD_PROPERTY.into(),
+            iso_duration(policy.grace_period).into(),
+        ),
+        (MV_WHEN_STALE_PROPERTY.into(), when_stale.into()),
+    ];
+    properties.extend(comment.map(|value| ("comment".into(), value)));
+    properties
+}
+
+fn iso_duration(grace: Duration) -> String {
+    if grace.is_zero() {
+        return "PT0S".into();
+    }
+
+    let mut out = String::from("PT");
+    let hours = grace.as_secs() / 3_600;
+    let minutes = grace.as_secs() % 3_600 / 60;
+    let seconds = grace.as_secs() % 60;
+    if hours != 0 {
+        write!(out, "{hours}H").expect("writing to a string is infallible");
+    }
+    if minutes != 0 {
+        write!(out, "{minutes}M").expect("writing to a string is infallible");
+    }
+    if grace.subsec_nanos() != 0 {
+        let fraction = format!("{:09}", grace.subsec_nanos());
+        write!(out, "{seconds}.{}S", fraction.trim_end_matches('0'))
+            .expect("writing to a string is infallible");
+    } else if seconds != 0 {
+        write!(out, "{seconds}S").expect("writing to a string is infallible");
+    }
+    out
 }
 
 fn no_view_capability() -> ConnectorError {

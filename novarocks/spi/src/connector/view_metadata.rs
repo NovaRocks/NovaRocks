@@ -44,6 +44,54 @@ pub struct ConnectorStorageTableIdentifier {
     pub catalog: Option<Arc<str>>,
 }
 
+/// The original template and the version written by a confirmed column comment.
+#[derive(Clone, Debug)]
+pub struct ConnectorMvViewVersionChange {
+    pub view_uuid: [u8; 16],
+    pub storage_table: ConnectorStorageTableIdentifier,
+    pub template_version_id: i32,
+    pub committed_version_id: i32,
+    pub view_operation_id: super::ConnectorMutationOperationId,
+    confirmation: Arc<super::ConnectorProcessLocalPayload>,
+}
+
+impl ConnectorMvViewVersionChange {
+    pub fn new(
+        view_uuid: [u8; 16],
+        storage_table: ConnectorStorageTableIdentifier,
+        template_version_id: i32,
+        committed_version_id: i32,
+        view_operation_id: super::ConnectorMutationOperationId,
+        confirmation: super::ConnectorProcessLocalPayload,
+    ) -> Self {
+        Self {
+            view_uuid,
+            storage_table,
+            template_version_id,
+            committed_version_id,
+            view_operation_id,
+            confirmation: Arc::new(confirmation),
+        }
+    }
+
+    pub fn confirmation(&self) -> &super::ConnectorProcessLocalPayload {
+        &self.confirmation
+    }
+}
+
+impl PartialEq for ConnectorMvViewVersionChange {
+    fn eq(&self, other: &Self) -> bool {
+        self.view_uuid == other.view_uuid
+            && self.storage_table == other.storage_table
+            && self.template_version_id == other.template_version_id
+            && self.committed_version_id == other.committed_version_id
+            && self.view_operation_id == other.view_operation_id
+            && Arc::ptr_eq(&self.confirmation, &other.confirmation)
+    }
+}
+
+impl Eq for ConnectorMvViewVersionChange {}
+
 /// Effective endpoints of the bound catalog session and the local declaration
 /// that its server persists a storage-table identifier on view versions.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -66,7 +114,6 @@ pub struct ConnectorCurrentView {
     pub version_timestamp_ms: Option<i64>,
     pub kind: ConnectorObjectKind,
     pub storage_catalog_present: bool,
-    pub definition_digest: Result<[u8; 32], ConnectorError>,
     pub metadata: Result<ConnectorViewMetadataValue, ConnectorError>,
 }
 
@@ -304,7 +351,7 @@ pub trait ConnectorViewMetadata: Send + Sync {
         _definition: &ConnectorViewDefinition,
         _storage_table: &ConnectorStorageTableIdentifier,
         _context: &ConnectorRequestContext,
-    ) -> Result<[u8; 32], ConnectorError> {
+    ) -> Result<Arc<[super::ConnectorViewColumn]>, ConnectorError> {
         Err(unsupported_view_observation())
     }
 
@@ -312,7 +359,8 @@ pub trait ConnectorViewMetadata: Send + Sync {
         &self,
         _operation: super::ConnectorMaterializedViewMutation,
         _context: ConnectorRequestContext,
-    ) -> futures::future::BoxFuture<'_, Result<[u8; 32], ConnectorError>> {
+    ) -> futures::future::BoxFuture<'_, Result<Arc<[super::ConnectorViewColumn]>, ConnectorError>>
+    {
         Box::pin(async { Err(unsupported_view_observation()) })
     }
 

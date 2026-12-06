@@ -285,7 +285,7 @@ fn each_pure_parsed_only_statement_witness_has_its_typed_gate() {
         exercised += 1;
     }
     assert_eq!(
-        exercised, 217,
+        exercised, 211,
         "reconcile the statement gate with the grammar ledger"
     );
 }
@@ -314,7 +314,32 @@ fn materialized_view_ddl_admission_preserves_the_supported_grammar_witnesses() {
                 assert_eq!(node.comment.as_deref(), expected, "{sql}");
                 comments += 1;
             }
-            ("31", Ok(Prepare(Prep::CreateMaterializedView(node)))) => {
+            (
+                "31",
+                Ok(Prepare(Prep::CreateMaterializedView {
+                    statement: node,
+                    policy,
+                })),
+            ) => {
+                use novarocks_sql_parser::ast::MaterializedViewWhenStale;
+                assert_eq!(
+                    policy.grace_period.as_secs(),
+                    if sql.contains(" GRACE PERIOD ") {
+                        86_400
+                    } else {
+                        0
+                    },
+                    "{sql}"
+                );
+                assert_eq!(
+                    policy.when_stale,
+                    if sql.contains(" WHEN STALE FAIL ") {
+                        MaterializedViewWhenStale::Fail
+                    } else {
+                        MaterializedViewWhenStale::Inline
+                    },
+                    "{sql}"
+                );
                 assert_eq!(node.replace, sql.starts_with("CREATE OR REPLACE "), "{sql}");
                 assert_eq!(node.not_exists, sql.contains(" IF NOT EXISTS "), "{sql}");
                 assert_eq!(
@@ -333,7 +358,7 @@ fn materialized_view_ddl_admission_preserves_the_supported_grammar_witnesses() {
             (_, actual) => panic!("{sql}: {actual:?}"),
         }
     }
-    assert_eq!((comments, creates, renames), (3, 9, 3));
+    assert_eq!((comments, creates, renames), (3, 15, 3));
 }
 
 #[test]

@@ -499,17 +499,20 @@ pub(super) fn resume_materialized_view(
         .collect::<Vec<_>>();
     let mv_definitions = MvRewriteDefinitionIndex::try_new(definitions)
         .map_err(|error| SqlCompileError::Compilation(format!("MV completion facts: {error}")))?;
+    // This continuation was issued only after collecting a relation of the
+    // same executable query. Complete those needs before the optional inputs.
     let catalog = CatalogCompletionState::try_new_with_qualifications_and_statement_relation(
         *state.query,
         &[],
-        &additional_relations,
+        &[],
         state.common.session.current_catalog.as_deref(),
         &state.common.session.current_database,
         TableLookupMode::SchemaOnly,
         1,
         state.common.catalog_qualifications.clone(),
         state.common.statement_relation.is_some(),
-    )?;
+    )?
+    .with_deferred_rewrite_relations(additional_relations);
     catalog_or_analyze_step(state.common, catalog, Some(mv_definitions), control)
 }
 
@@ -535,7 +538,7 @@ fn query_catalog_needs(
     catalog: &CatalogCompletionState,
 ) -> Box<[CatalogRelationNeed]> {
     let needs = catalog.needs().iter().cloned();
-    if common.consumer_has_default_computation_semantics {
+    if common.consumer_has_default_computation_semantics && catalog.is_query_catalog_round() {
         needs
             .map(CatalogRelationNeed::with_fresh_mv_storage)
             .collect()

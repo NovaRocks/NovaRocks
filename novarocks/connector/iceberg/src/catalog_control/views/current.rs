@@ -19,17 +19,13 @@
 
 use super::*;
 use crate::catalog::CatalogNamespaceName;
-use crate::iceberg::spec::{NestedField, Schema, Type};
 use crate::rest_protocol::http::RequestContext;
-use crate::rest_protocol::view_metadata::StorageTableIdentifier;
 use novarocks_spi::connector::{
     ConnectorClassifiedViewEntry, ConnectorClassifiedViewPage, ConnectorCurrentView,
     ConnectorIcebergViewVersion, ConnectorListingCollector, ConnectorRequestContext,
     ConnectorStorageTableIdentifier, ConnectorViewCapabilities, ConnectorViewListPage,
     ConnectorViewPageRequest,
 };
-use novarocks_type_contract::CanonicalFactWriter;
-use sha2::{Digest, Sha256};
 
 pub(super) async fn capabilities(
     provider: &IcebergMetadata,
@@ -92,7 +88,6 @@ pub(in crate::catalog_control) fn project_document(
                 version_timestamp_ms: None,
                 kind: connector_object_kind(identity.kind),
                 storage_catalog_present: identity.storage_catalog_present,
-                definition_digest: Err(error.clone()),
                 metadata: Err(error),
             })
         }
@@ -103,26 +98,11 @@ pub(in crate::catalog_control) fn project(
     request: ConnectorViewRequest,
     metadata: &ViewMetadata,
 ) -> Result<ConnectorCurrentView, ConnectorError> {
-    let ident = TableIdent::new(
-        NamespaceIdent::new(request.view.namespace.to_string()),
-        request.view.view.to_string(),
-    );
     let version = metadata.current_version();
     let kind = match version.storage_table() {
         Some(storage_table) => storage_table.materialized_view_kind(),
         None => ConnectorObjectKind::View,
     };
-    let definition_digest = trino_view_sql(version, &ident).map(|sql| {
-        digest(
-            &sql.sql,
-            metadata.current_schema(),
-            version.default_catalog().map(String::as_str),
-            version.default_namespace(),
-            version
-                .storage_table()
-                .map(|storage| (storage, version.storage_catalog_present())),
-        )
-    });
     let identity = request.view.clone();
     let definition =
         crate::metadata::with_pure_schema_creation(&request.context.clone(), |creation| {
@@ -138,7 +118,6 @@ pub(in crate::catalog_control) fn project(
         version_timestamp_ms: Some(version.timestamp_ms()),
         kind,
         storage_catalog_present: version.storage_catalog_present(),
-        definition_digest,
         metadata: definition,
     })
 }
@@ -147,93 +126,23 @@ pub(super) fn preview(
     definition: &ConnectorViewDefinition,
     storage_table: &ConnectorStorageTableIdentifier,
     context: &ConnectorRequestContext,
-) -> Result<[u8; 32], ConnectorError> {
+) -> Result<Arc<[novarocks_spi::connector::ConnectorViewColumn]>, ConnectorError> {
     let (definition, _) = prepare_definition(definition, None, &[], context)?;
-    let storage =
-        crate::catalog::view_request::owned_storage_table(storage_table).map_err(|error| {
-            ConnectorError::new(ConnectorErrorKind::InvalidRequest, error.message())
-        })?;
-    Ok(new_definition_digest(&definition, &storage))
+    crate::catalog::view_request::owned_storage_table(storage_table).map_err(|error| {
+        ConnectorError::new(ConnectorErrorKind::InvalidRequest, error.message())
+    })?;
+    declaration_columns(&definition.schema, context)
 }
 
-pub(in crate::catalog_control) fn new_definition_digest(
-    definition: &ViewDefinition,
-    storage: &StorageTableIdentifier,
-) -> [u8; 32] {
-    digest(
-        &definition.sql,
-        &definition.schema,
-        definition.default_catalog.as_deref(),
-        &definition.default_namespace,
-        Some((storage, false)),
-    )
-}
-
-fn digest(
-    sql: &str,
-    schema: &Schema,
-    catalog: Option<&str>,
-    namespace: &NamespaceIdent,
-    storage: Option<(&StorageTableIdentifier, bool)>,
-) -> [u8; 32] {
-    let mut writer = CanonicalFactWriter::new("novarocks.mv.view-definition/v1", 1);
-    writer.text(sql);
-    writer.sequence(schema.as_struct().fields().len());
-    for field in schema.as_struct().fields() {
-        field_fact(&mut writer, field);
-    }
-    writer.boolean(catalog.is_some());
-    if let Some(catalog) = catalog {
-        writer.text(catalog);
-    }
-    writer.sequence(namespace.as_ref().len());
-    for component in namespace.iter() {
-        writer.text(component);
-    }
-    writer.boolean(storage.is_some());
-    if let Some((storage, catalog_present)) = storage {
-        writer.sequence(storage.namespace.len());
-        for component in &storage.namespace {
-            writer.text(component);
-        }
-        writer.text(&storage.name);
-        writer.boolean(catalog_present);
-        if catalog_present {
-            writer.boolean(storage.catalog.is_some());
-            if let Some(catalog) = &storage.catalog {
-                writer.text(catalog);
-            }
-        }
-    }
-    Sha256::digest(writer.finish()).into()
-}
-
-fn field_fact(writer: &mut CanonicalFactWriter, field: &NestedField) {
-    writer.text(&field.name);
-    writer.boolean(field.required);
-    match field.field_type.as_ref() {
-        Type::Primitive(kind) => {
-            writer.text("primitive");
-            writer.text(&kind.to_string());
-        }
-        Type::Struct(fields) => {
-            writer.text("struct");
-            writer.sequence(fields.fields().len());
-            for child in fields.fields() {
-                field_fact(writer, child);
-            }
-        }
-        Type::List(list) => {
-            writer.text("list");
-            field_fact(writer, &list.element_field);
-        }
-        Type::Map(map) => {
-            writer.text("map");
-            field_fact(writer, &map.key_field);
-            field_fact(writer, &map.value_field);
-        }
-        Type::Variant(_) => writer.text("variant"),
-    }
+pub(in crate::catalog_control) fn declaration_columns(
+    schema: &crate::iceberg::spec::Schema,
+    context: &ConnectorRequestContext,
+) -> Result<Arc<[novarocks_spi::connector::ConnectorViewColumn]>, ConnectorError> {
+    crate::metadata::with_pure_schema_creation(context, |creation| {
+        declaration_projection::columns(schema, creation)
+            .map(Into::into)
+            .map_err(crate::metadata::metadata_creation_error)
+    })
 }
 
 pub(super) async fn list(

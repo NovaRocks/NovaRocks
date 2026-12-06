@@ -37,7 +37,10 @@ use std::{
 };
 
 pub(super) enum TrinoMvProperties {
-    Create(Box<TrinoCreateMaterializedView>),
+    Create {
+        statement: Box<TrinoCreateMaterializedView>,
+        policy: novarocks_query::sql::trino_admission::TrinoMvPolicy,
+    },
     Alter {
         name: ObjectName,
         properties: AstVec<StatementProperty>,
@@ -48,7 +51,7 @@ pub(super) enum TrinoMvProperties {
 impl TrinoMvProperties {
     fn name(&self) -> &ObjectName {
         match self {
-            Self::Create(statement) => &statement.name,
+            Self::Create { statement, .. } => &statement.name,
             Self::Alter { name, .. } => name,
         }
     }
@@ -79,8 +82,8 @@ impl MvPropertyCpuInput {
             control: &self.context.control,
         };
         match self.pending {
-            TrinoMvProperties::Create(statement) => preparation
-                .create(*statement)
+            TrinoMvProperties::Create { statement, policy } => preparation
+                .create(*statement, policy)
                 .map(|statement| PreparedMvProperties::Create(Box::new(statement))),
             TrinoMvProperties::Alter {
                 name,

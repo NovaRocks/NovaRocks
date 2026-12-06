@@ -81,7 +81,36 @@ fn field(id: u8, name: &str, signature: &str, nullable: bool) -> BoundSourcePath
 /// A source object identity as CREATE records it: the canonical exact-fact
 /// envelope around the provider's own object value, not the bare value.
 pub fn source_object_identity(object_value: u8) -> ObjectIdentity {
-    source_object_identity_bytes(&[object_value])
+    source_object_identity_bytes(
+        uuid::Uuid::from_bytes([object_value; 16])
+            .to_string()
+            .as_bytes(),
+    )
+}
+
+pub(crate) fn fixture_refresh_state(
+    binding: &BindingDocument,
+    inputs: &[PublicationInput],
+    view_version_id: i32,
+    refresh_started_at_ms: u64,
+) -> novarocks_spi::connector::ConnectorMvRefreshState {
+    let revisions = inputs
+        .iter()
+        .map(|input| {
+            (
+                input.relation_occurrence_id,
+                super::exact_revision::restore_exact_query_revision(
+                    &input.object_id,
+                    &input.native_data_version,
+                )
+                .expect("fixture published input"),
+            )
+        })
+        .collect();
+    super::publication_facts::MvPublicationInputs::freeze(binding, &revisions)
+        .expect("fixture publication input coverage")
+        .refresh_state(binding, view_version_id, refresh_started_at_ms)
+        .expect("fixture standard refresh state")
 }
 
 /// A persisted source object identity, encoded the way the documents encode
@@ -436,9 +465,7 @@ fn retraction_count_interpretation(definition: &DefinitionDocument) -> Interpret
 }
 
 fn sample_configuration() -> ConfigurationDocument {
-    ConfigurationDocument {
-        max_staleness_ms: Some(120_000),
-    }
+    ConfigurationDocument {}
 }
 
 /// Pure D/L/C shapes with exact provider object facts; no publication is made.
@@ -555,7 +582,10 @@ mod pure_document_fixture_tests {
         f.binding.occurrences.iter().for_each(|occurrence| {
             let raw = super::super::exact_revision::restore_persisted_object(&occurrence.object_id)
                 .unwrap();
-            assert_eq!(raw.as_bytes().as_ref(), &[11]);
+            assert_eq!(
+                raw.as_bytes().as_ref(),
+                b"0b0b0b0b-0b0b-0b0b-0b0b-0b0b0b0b0b0b",
+            );
             let exact = ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
                 ConnectorProviderId::parse("iceberg").unwrap(),
                 &raw,
@@ -645,8 +675,9 @@ pub fn union_all_keyed_projection_fixture(
     // These assertions describe this fixture's shape, not product capacities.
     assert!(branches >= 2);
     assert!(outputs >= 2);
-    let source_object = ConnectorTableObjectId::try_new(Bytes::from_static(b"capacity-fact"))
-        .expect("fixture source object");
+    let source_object =
+        ConnectorTableObjectId::try_new(Bytes::from(uuid::Uuid::from_bytes([91; 16]).to_string()))
+            .expect("fixture source object");
     let source = ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
         ConnectorProviderId::parse("iceberg").unwrap(),
         &source_object,
@@ -825,9 +856,7 @@ pub fn union_all_keyed_projection_fixture(
     fixture.definition = definition;
     fixture.mapping = fixture_mapping(&binding, &fixture.interpretation);
     fixture.binding = binding;
-    fixture.configuration = ConfigurationDocument {
-        max_staleness_ms: None,
-    };
+    fixture.configuration = ConfigurationDocument {};
     if let Some(publication) = fixture.publication.as_mut() {
         publication.inputs = occurrences
             .into_iter()

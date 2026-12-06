@@ -531,14 +531,18 @@ fn delete_file(path: &str, content: DataContentType) -> DataFile {
 }
 
 fn dv() -> DataFile {
+    partition_dv(DV, A, Struct::empty())
+}
+
+fn partition_dv(path: &str, target: &str, partition: Struct) -> DataFile {
     DataFileBuilder::default()
         .content(DataContentType::PositionDeletes)
-        .file_path(DV.to_owned())
+        .file_path(path.to_owned())
         .file_format(DataFileFormat::Puffin)
-        .partition(Struct::empty())
+        .partition(partition)
         .record_count(1)
         .file_size_in_bytes(1000)
-        .referenced_data_file(Some(A.to_owned()))
+        .referenced_data_file(Some(target.to_owned()))
         .content_offset(Some(4))
         .content_size_in_bytes(Some(16))
         .build()
@@ -735,7 +739,16 @@ fn partition_replace_intent(
             },
         },
         shape: RequestShape::SnapshotProducing,
-        summary: Default::default(),
+        summary: std::collections::BTreeMap::from([
+            (
+                "refresh-state".into(),
+                r#"{"view-version-id":1,"refresh-start-timestamp-ms":1,"source-states":[]}"#.into(),
+            ),
+            (
+                "novarocks.doc.v2.record.novarocks.mv~publication".into(),
+                "exact-publication-frame".into(),
+            ),
+        ]),
         token: fixture.operation.token(),
     })
     .unwrap()
@@ -790,9 +803,22 @@ async fn partition_replace_keeps_unselected_files_and_inherits_filtered_totals()
     assert_summary(
         engine.metadata(),
         &[("deleted-data-files", "2"), ("total-records", "2")],
-        &[],
+        &[
+            "refresh-state",
+            "novarocks.doc.v2.record.novarocks.mv~publication",
+        ],
     );
     engine.stage(&FullRefreshAppendFixture(None)).await.unwrap();
+    let summary = engine.metadata().current_snapshot().unwrap().summary();
+    assert_eq!(summary.operation, Operation::Append);
+    assert_eq!(
+        summary.additional_properties["refresh-state"],
+        r#"{"view-version-id":1,"refresh-start-timestamp-ms":1,"source-states":[]}"#,
+    );
+    assert_eq!(
+        summary.additional_properties["novarocks.doc.v2.record.novarocks.mv~publication"],
+        "exact-publication-frame",
+    );
     let metadata = engine.metadata().clone();
     assert_eq!(
         metadata
@@ -811,6 +837,108 @@ async fn partition_replace_keeps_unselected_files_and_inherits_filtered_totals()
         .map(|entry| entry.data_file().file_path())
         .collect();
     assert_eq!(remaining, [B, new_path].into_iter().collect());
+}
+
+#[tokio::test]
+async fn partition_removal_proof_counts_visible_rows_on_the_original_selection_and_main() {
+    use novarocks_failure_types::{
+        FailureProjection, connector_reason::ICEBERG_COMMIT_VALIDATION_CONFLICT,
+    };
+    use novarocks_spi::connector::MvExactPartitionTransform;
+    use novarocks_spi::connector::read_stack::{
+        ConnectorMvPartitionValue, ConnectorMvTargetPartitionSelection,
+    };
+
+    let fixture = Fixture::new();
+    let partition =
+        |value: i32| Struct::from_iter([Some(Literal::Primitive(PrimitiveLiteral::Int(value)))]);
+    let initial = conditional_metadata(PrimitiveType::Int, Some(Transform::Identity));
+    let spec_id = initial.default_partition_spec_id();
+    let base = seed(
+        &fixture,
+        initial,
+        vec![
+            data(A, 3, partition(10)),
+            data(B, 5, partition(20)),
+            partition_dv(DV, A, partition(10)),
+            partition_dv("file:///other.puffin", B, partition(20)),
+            partition_dv(
+                "file:///orphan.puffin",
+                "file:///retired.parquet",
+                partition(10),
+            ),
+        ],
+    )
+    .await;
+    let replacement = |path, value| {
+        AddedContent::new_logical_data(data(path, 4, partition(value)), spec_id).unwrap()
+    };
+    let first = partition_replace_intent(
+        &fixture,
+        &base,
+        MvExactPartitionTransform::Identity,
+        vec![replacement("file:///replacement-a.parquet", 10)],
+    );
+    let selection = first.partition_replace().unwrap();
+    let alternate_selection = ConnectorMvTargetPartitionSelection::try_new(
+        selection.object_id().clone(),
+        selection.partition_spec_version().clone(),
+        selection.partition_fields().to_vec(),
+        vec![vec![ConnectorMvPartitionValue::String("20".into())]],
+        selection.snapshot_id(),
+    )
+    .unwrap();
+    let second = partition_replace_intent(
+        &fixture,
+        &base,
+        MvExactPartitionTransform::Identity,
+        vec![replacement("file:///replacement-b.parquet", 20)],
+    )
+    .with_partition_replace(Arc::new(alternate_selection))
+    .unwrap();
+    let attempt = fixture.operation.begin_attempt().unwrap();
+    let context = fixture.operation.request_context();
+    let read = |selection| {
+        observe_partition_removal(
+            Arc::new(base.clone()),
+            selection,
+            attempt.file_io(),
+            context,
+        )
+    };
+    let first_proof = read(selection).await.unwrap();
+    let second_proof = read(second.partition_replace().unwrap()).await.unwrap();
+    assert_eq!(first_proof.visible_rows(), 2);
+    assert_eq!(second_proof.visible_rows(), 4);
+    assert_ne!(first_proof.facts.digest, second_proof.facts.digest);
+    assert!(
+        second
+            .with_partition_removal_proof(first_proof.clone())
+            .is_err()
+    );
+    let first = first.with_partition_removal_proof(first_proof).unwrap();
+    let (after, _) = execute(
+        &fixture,
+        base,
+        &first,
+        &FilterDeletePreparer::for_full_refresh(),
+    )
+    .await
+    .unwrap();
+    let error = observe_partition_removal(
+        Arc::new(after),
+        first.partition_replace().unwrap(),
+        attempt.file_io(),
+        context,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        crate::commit::attempt::before_dispatch_failure(&error)
+            .failure_fact()
+            .reason(),
+        ICEBERG_COMMIT_VALIDATION_CONFLICT
+    );
 }
 
 #[tokio::test]

@@ -607,6 +607,50 @@ impl ConnectorMetadata for IcebergMetadata {
         ))
     }
 
+    fn mv_source_window_relation(
+        &self,
+        original: &ConnectorTableMetadata,
+        from: &novarocks_spi::connector::ConnectorExactSemanticRevision,
+        to: &novarocks_spi::connector::ConnectorExactSemanticRevision,
+        context: &novarocks_spi::connector::ConnectorRequestContext,
+    ) -> Result<novarocks_spi::connector::ConnectorMvSourceWindow, ConnectorError> {
+        use crate::snapshot_history::{SnapshotDataEffect, SnapshotHistory};
+        use novarocks_spi::connector::{
+            ConnectorCanonicalReadPoint, ConnectorMvSourceWindow, ConnectorOperationControl,
+        };
+
+        self.validate_context(context)?;
+        if from.object_identity() != to.object_identity()
+            || &self.exact_semantic_revision(&original.table, ConnectorReadSelector::Current)? != to
+            || from.data_version().provider() != &self.descriptor.provider_id
+        {
+            return Ok(ConnectorMvSourceWindow::Unproven);
+        }
+        if from == to {
+            return Ok(ConnectorMvSourceWindow::Equivalent);
+        }
+        let (
+            Some(ConnectorCanonicalReadPoint::Snapshot(from)),
+            Some(ConnectorCanonicalReadPoint::Snapshot(Some(to))),
+        ) = (from.canonical_read_point(), to.canonical_read_point())
+        else {
+            return Ok(ConnectorMvSourceWindow::Unproven);
+        };
+        let observation = self.statement_observation(original, context)?;
+        let mut history = SnapshotHistory::new(observation.access.metadata(), to);
+        let mut relation = ConnectorMvSourceWindow::Equivalent;
+        while history.next_id() != from {
+            context.check_active()?;
+            let Some(step) = history.next() else {
+                return Ok(ConnectorMvSourceWindow::Unproven);
+            };
+            if step.data_effect != SnapshotDataEffect::Preserves {
+                relation = ConnectorMvSourceWindow::Advanced;
+            }
+        }
+        Ok(relation)
+    }
+
     fn read_selector_from_exact_revision(
         &self,
         table: &ConnectorTableHandle,

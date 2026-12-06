@@ -23,7 +23,8 @@ use crate::state_family::MV_ACCELERATOR_STATE_FAMILY;
 use apache_avro::{from_avro_datum, from_value, to_avro_datum, to_value};
 use bytes::Bytes;
 use novarocks_spi::connector::{
-    ConnectorCommittedVersion, ConnectorInstanceId, ConnectorTableIdentity, ConnectorTableObjectId,
+    ConnectorCommittedVersion, ConnectorInstanceId, ConnectorMvRefreshState, ConnectorMvSourceName,
+    ConnectorMvSourceState, ConnectorTableIdentity, ConnectorTableObjectId,
 };
 use novarocks_state_store::{Key, Value};
 use serde::Serialize;
@@ -135,6 +136,8 @@ struct StoredMvProjectionAvro {
     aggregate_layout: Option<serde_bytes::ByteBuf>,
     #[serde(default)]
     public_view: Option<PublicMvViewAvro>,
+    publication_carrier_snapshot: Option<i64>,
+    publication_refresh_state: Option<PublicationRefreshStateAvro>,
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -143,7 +146,6 @@ struct PublicMvViewAvro {
     view: String,
     uuid: serde_bytes::ByteBuf,
     version_id: i32,
-    definition_digest: serde_bytes::ByteBuf,
     root_binding: serde_bytes::ByteBuf,
 }
 
@@ -154,7 +156,6 @@ impl From<&crate::persistence::keyed_documents::MvPublicViewObservation> for Pub
             view: public.identity.view.to_string(),
             uuid: serde_bytes::ByteBuf::from(public.version.uuid),
             version_id: public.version.version_id,
-            definition_digest: serde_bytes::ByteBuf::from(public.definition_digest),
             root_binding: serde_bytes::ByteBuf::from(public.root_binding.to_bytes()),
         }
     }
@@ -186,11 +187,6 @@ impl PublicMvViewAvro {
                         .map_err(|_| "Invalid MV Accelerator public view UUID")?,
                     version_id: self.version_id,
                 },
-                definition_digest: self
-                    .definition_digest
-                    .as_ref()
-                    .try_into()
-                    .map_err(|_| "Invalid MV Accelerator public view definition digest")?,
                 root_binding: DocumentIdentity::from_bytes(
                     self.root_binding
                         .as_ref()
@@ -199,6 +195,118 @@ impl PublicMvViewAvro {
                 ),
             },
         )
+    }
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+struct PublicationRefreshStateAvro {
+    view_version_id: i32,
+    refresh_start_timestamp_ms: i64,
+    sources: Vec<PublicationSourceAvro>,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+struct PublicationSourceAvro {
+    catalog: String,
+    namespace: Vec<String>,
+    name: String,
+    uuid: serde_bytes::ByteBuf,
+    snapshot_id: Option<i64>,
+    reference: Option<String>,
+    view_version_id: Option<i32>,
+}
+
+impl TryFrom<&ConnectorMvRefreshState> for PublicationRefreshStateAvro {
+    type Error = String;
+
+    fn try_from(value: &ConnectorMvRefreshState) -> Result<Self, Self::Error> {
+        let sources = value
+            .source_states
+            .iter()
+            .map(|state| {
+                let (source, snapshot_id, reference, view_version_id) = match state {
+                    ConnectorMvSourceState::Table {
+                        source,
+                        snapshot_id,
+                        reference,
+                    } => (source, *snapshot_id, reference.clone(), None),
+                    ConnectorMvSourceState::View { source, version_id } => {
+                        (source, None, None, Some(*version_id))
+                    }
+                    ConnectorMvSourceState::Unrecognized { .. } => {
+                        return Err(
+                            "MV Accelerator publication contains an unrecognized source".into()
+                        );
+                    }
+                };
+                Ok(PublicationSourceAvro {
+                    catalog: source.catalog.clone(),
+                    namespace: source.namespace.clone(),
+                    name: source.name.clone(),
+                    uuid: serde_bytes::ByteBuf::from(source.uuid.as_bytes().to_vec()),
+                    snapshot_id,
+                    reference,
+                    view_version_id,
+                })
+            })
+            .collect::<Result<_, String>>()?;
+        Ok(Self {
+            view_version_id: value.view_version_id,
+            refresh_start_timestamp_ms: i64::try_from(value.refresh_start_timestamp_ms)
+                .map_err(|_| "MV Accelerator refresh timestamp exceeds i64")?,
+            sources,
+        })
+    }
+}
+
+impl TryFrom<PublicationRefreshStateAvro> for ConnectorMvRefreshState {
+    type Error = String;
+
+    fn try_from(value: PublicationRefreshStateAvro) -> Result<Self, Self::Error> {
+        if value.view_version_id <= 0 {
+            return Err("MV Accelerator publication has an invalid view version".into());
+        }
+        let source_states = value
+            .sources
+            .into_iter()
+            .map(|item| {
+                if item.catalog.is_empty()
+                    || item.namespace.is_empty()
+                    || item.namespace.iter().any(String::is_empty)
+                    || item.name.is_empty()
+                    || item.snapshot_id.is_some_and(|snapshot| snapshot <= 0)
+                    || item.reference.as_ref().is_some_and(String::is_empty)
+                {
+                    return Err("MV Accelerator publication has an invalid source identity".into());
+                }
+                let source = ConnectorMvSourceName {
+                    catalog: item.catalog,
+                    namespace: item.namespace,
+                    name: item.name,
+                    uuid: Uuid::from_slice(&item.uuid)
+                        .map_err(|_| "MV Accelerator publication has an invalid source UUID")?,
+                };
+                match (item.snapshot_id, item.reference, item.view_version_id) {
+                    (None, None, Some(version_id)) if version_id > 0 => {
+                        Ok(ConnectorMvSourceState::View { source, version_id })
+                    }
+                    (snapshot_id, reference, None) => Ok(ConnectorMvSourceState::Table {
+                        source,
+                        snapshot_id,
+                        reference,
+                    }),
+                    (_, _, Some(_)) => {
+                        Err("MV Accelerator publication source mixes table and view facts".into())
+                    }
+                }
+            })
+            .collect::<Result<_, String>>()?;
+        Ok(Self {
+            view_version_id: value.view_version_id,
+            refresh_start_timestamp_ms: u64::try_from(value.refresh_start_timestamp_ms)
+                .map_err(|_| "MV Accelerator publication has a negative refresh timestamp")?,
+            source_states,
+        })
     }
 }
 
@@ -583,6 +691,13 @@ pub fn encode_keyed_projection(
             .aggregate_layout
             .as_ref()
             .map(|layout| serde_bytes::ByteBuf::from(layout.content().to_vec())),
+        publication_carrier_snapshot: facts.publication_carrier_snapshot,
+        publication_refresh_state: facts
+            .publication
+            .as_ref()
+            .and_then(|publication| publication.refresh_state.as_ref())
+            .map(PublicationRefreshStateAvro::try_from)
+            .transpose()?,
     };
     encode_record(MvRecordKind::Projection, operation_id, &dto)
 }
@@ -637,27 +752,41 @@ pub fn decode_keyed_projection(
     let versions = build_view_keyed_versions(&interpretation, binding, mapping, layout)
         .map_err(|e| e.to_string())?;
     let configuration = decode_configuration(&d.configuration).map_err(|e| e.to_string())?;
-    let publication = d
-        .publication
-        .as_ref()
-        .map(|bytes| {
-            decode_publication_payload(
+    let refresh_state = d
+        .publication_refresh_state
+        .map(ConnectorMvRefreshState::try_from)
+        .transpose()?;
+    let publication = match (
+        &d.publication,
+        &refresh_state,
+        d.publication_carrier_snapshot,
+    ) {
+        (None, None, None) => None,
+        (Some(bytes), Some(state), Some(carrier)) if carrier > 0 => Some(
+            decode_publication_payload_with_state(
                 bytes,
                 versions.definition_revision(),
                 versions.interpretation_revision(),
                 &versions.binding_document,
+                state,
             )
-        })
-        .transpose()
-        .map_err(|e| e.to_string())?;
+            .map_err(|error| error.to_string())?,
+        ),
+        _ => {
+            return Err(
+                "MV Accelerator publication lacks its exact carrier or paired records".into(),
+            );
+        }
+    };
     let record_revision = d.publication.as_ref().map(|bytes| {
-        crate::persistence::identity::DocumentRevision::from_canonical_bytes(
-            &snapshot_record_frame(&ConnectorSnapshotRecord {
+        snapshot_publication_revision(
+            &ConnectorSnapshotRecord {
                 owner: MV_DOCUMENT_OWNER.into(),
                 name: "publication".into(),
                 binding: Some(versions.binding.identity()),
                 payload: Bytes::from(bytes.to_vec()),
-            }),
+            },
+            refresh_state.as_ref(),
         )
     });
     let output = d
@@ -707,6 +836,7 @@ pub fn decode_keyed_projection(
         configuration,
         versions,
         publication,
+        publication_carrier_snapshot: d.publication_carrier_snapshot,
         file_totals: SnapshotFileTotals {
             data_files: d.current_data_files.map(to_unsigned).transpose()?,
             delete_files: d.current_delete_files.map(to_unsigned).transpose()?,

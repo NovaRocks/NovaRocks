@@ -281,8 +281,12 @@ under the License.
 
 | 能力 | 状态 | 备注 |
 | --- | --- | --- |
-| Iceberg-backed MV 定义 | ✅ | |
-| MV 全量刷新 | ✅ | |
+| Iceberg 受管 MV 定义与存储 | ✅ | REST catalog 的公开 View 保存定义与策略，私有 Iceberg 表保存结果和发布记录 |
+| MV 全量刷新 | ✅ | 完整结果的快照同时发布数据、标准 `refresh-state` 和私有发布记录 |
+| `REFRESH MATERIALIZED VIEW` 成功计数 | ✅ | 返回一行 `rows BIGINT` 和相同的 `updateCount`。跳过返回 0，分区替换按实际移除和写入的可见行计数 |
+| 点名查询的 `GRACE PERIOD` 和 `WHEN STALE` | ✅ | 默认零宽限和 `INLINE`。已证明可服务的过时发布可在宽限内读取。无适用发布或宽限已过时，`FAIL` 返回 `VIEW_IS_STALE`。损坏记录返回原诊断 |
+| MV 自动查询改写 | ✅ | 候选须使用当前定义版本且满足新鲜度和绑定要求。全计划核对同一读取选择的内容一致性 |
+| 发布供外部读者使用的标准记录 | ✅ | 输出 Iceberg 标准 `refresh-state` 与公开 View 的策略属性，供理解相同记录约定的读者使用 |
 | IVM —— Insert | ✅ | |
 | IVM —— V2 position-delete | ✅ | |
 | IVM —— V3 deletion vector | ✅ | |
@@ -300,13 +304,15 @@ under the License.
 
 | 能力 | 状态 | 备注 |
 | --- | --- | --- |
-| **MV 自动 query rewrite**（用户 SQL 不引用 MV，optimizer 自动命中） | ❌ | NovaRocks 差异化最关键的单点 |
-| MV freshness contract / staleness budget | ❌ | |
+| NovaRocks 查询其他引擎创建的物化视图 | ❌ | 外来物化视图的查询接入由后续版本提供 |
+| 其他引擎修改 NovaRocks 创建的物化视图 | ❌ | NovaRocks 负责写入公开定义与私有存储 |
 | 多基表 JOIN 的 IVM | ❌ | |
 | Window 函数 MV | ❌ | |
 | 含 DISTINCT / 子查询的 MV | ❌ | |
 | 跨 catalog 的 MV | ❌ | |
 | MV 物化结果存到 Iceberg | ✅ | MV target 是 external Iceberg catalog 中的 Iceberg 表 |
+
+升级前使用旧版本删除此前创建的 MV，随后用新版重建与刷新。[物化视图操作指南](../materialized-views.md#互通与升级)
 
 ## 15. SQL 语言特性（与 Iceberg 协同的部分）
 

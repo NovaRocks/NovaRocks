@@ -177,6 +177,7 @@ enum Code {
     DuplicateProperty,
     TooManyArguments,
     ViewIsStale,
+    InvalidGracePeriod,
     ViewIsRecursive,
     DuplicateWindowName,
     MergeTargetRowMultipleMatches,
@@ -278,6 +279,7 @@ impl Code {
             InvalidParameterUsage => (80, "INVALID_PARAMETER_USAGE", "USER_ERROR"),
             TooManyArguments => (77, "TOO_MANY_ARGUMENTS", "USER_ERROR"),
             ViewIsStale => (81, "VIEW_IS_STALE", "USER_ERROR"),
+            InvalidGracePeriod => (138, "INVALID_GRACE_PERIOD", "USER_ERROR"),
             ViewIsRecursive => (82, "VIEW_IS_RECURSIVE", "USER_ERROR"),
             DuplicateWindowName => (92, "DUPLICATE_WINDOW_NAME", "USER_ERROR"),
             MergeTargetRowMultipleMatches => {
@@ -939,6 +941,7 @@ fn user_code(code: &str) -> Option<Code> {
         "sql.analyze.mismatched_column_aliases" => MismatchedColumnAliases,
         "sql.analyze.invalid_view" => InvalidView,
         "sql.analyze.view_is_stale" => ViewIsStale,
+        "sql.analyze.invalid_grace_period" => InvalidGracePeriod,
         "sql.analyze.view_is_recursive" => ViewIsRecursive,
         "sql.analyze.type_mismatch" => TypeMismatch,
         "sql.admit.prepared_statement_not_found" => NotFound,

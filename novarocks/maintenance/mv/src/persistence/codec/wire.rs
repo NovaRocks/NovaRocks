@@ -228,7 +228,6 @@ const INTERPRETATION: &[Field] = &[
     repeated_set_message(7, Schema::AggregateInterpretation, CanonicalKey::Bytes(1)),
     repeated_message(8, Schema::BranchInterpretation),
     message(9, Schema::TargetBinding),
-    bytes(10),
 ];
 const OUTPUT_BINDING: &[Field] = &[bytes(1), bytes(2), bytes(3), boolean(4)];
 const STATE_SLOT: &[Field] = &[
@@ -271,7 +270,7 @@ const TARGET: &[Field] = &[
 ];
 const TARGET_PARTITION_FIELD: &[Field] = &[bytes(1), bytes(2), scalar(3), scalar(4)];
 const PHYSICAL_FIELD: &[Field] = &[scalar(1), bytes(2), bytes(3), bytes(4), boolean(5)];
-const CONFIGURATION: &[Field] = &[scalar(1), scalar(5)];
+const CONFIGURATION: &[Field] = &[scalar(1)];
 
 const BINDING: &[Field] = &[
     scalar(1),
@@ -283,7 +282,6 @@ const BINDING: &[Field] = &[
     message(8, Schema::ViewBindingFacts),
 ];
 const VIEW_BINDING: &[Field] = &[
-    bytes(1),
     bytes(2),
     bytes(3),
     repeated_message(4, Schema::FieldUse),
@@ -351,6 +349,7 @@ const AGGREGATE_STATE_RECORD: &[Field] = &[
     message(7, Schema::AggregateStateEndpoints),
     message(8, Schema::AggregateStateEndpoints),
     bytes(9),
+    scalar(10),
 ];
 const AGGREGATE_STATE_ENDPOINTS: &[Field] = &[repeated_message(1, Schema::AggregateStateEndpoint)];
 const AGGREGATE_STATE_ENDPOINT: &[Field] = &[scalar(1), bytes(2), bytes(3)];
@@ -437,6 +436,11 @@ const PENDING_MARKER: &[Field] = &[
     scalar(5),
     bytes(6),
     bytes(7),
+    scalar(8),
+    bytes(9),
+    bytes(10),
+    scalar(11),
+    scalar(12),
 ];
 const SOURCE_VERSION_WINDOW: &[Field] = &[scalar(1), bytes(2), bytes(3)];
 const PENDING_RELEASED: &[Field] = &[bytes(1)];
@@ -450,7 +454,7 @@ const RECOVERY_RECORD: &[Field] = &[
     scalar(3),
     repeated_message(4, Schema::RecoverySource),
 ];
-const RECOVERY_SOURCE: &[Field] = &[bytes(1), bytes(2)];
+const RECOVERY_SOURCE: &[Field] = &[bytes(1), bytes(2), scalar(3), bytes(4)];
 const RETIREMENT_RECORD: &[Field] = &[
     scalar(1),
     bytes(2),

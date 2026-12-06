@@ -14,11 +14,42 @@ pub fn print_create_view_definition(
 /// Prints the saved materialized view header followed by the original query source.
 pub fn print_create_materialized_view_definition(
     name: &ObjectName,
+    grace_period: Option<std::time::Duration>,
+    when_stale: MaterializedViewWhenStale,
     comment: Option<&str>,
     properties: &[StatementProperty],
     source: &str,
 ) -> Result<String, PrintError> {
-    print_saved_definition("MATERIALIZED VIEW ", name, comment, properties, source)
+    let mut writer = Writer::default();
+    writer.create_view_head("MATERIALIZED VIEW ", false, false, name);
+    if let Some(grace_period) = grace_period {
+        let seconds = grace_period.as_secs();
+        let days = seconds / 86_400;
+        let hours = seconds % 86_400 / 3_600;
+        let minutes = seconds % 3_600 / 60;
+        let seconds = seconds % 60;
+        let fraction = format!("{:09}", grace_period.subsec_nanos());
+        let fraction = fraction.trim_end_matches('0');
+        writer.text("\nGRACE PERIOD INTERVAL '");
+        writer.text(&format!("{days} {hours}:{minutes:02}:{seconds:02}"));
+        if !fraction.is_empty() {
+            writer.character('.');
+            writer.text(fraction);
+        }
+        writer.text("' DAY TO SECOND");
+        if fraction.len() > 6 {
+            writer.text(&format!("({})", fraction.len()));
+        }
+    }
+    writer.text(match when_stale {
+        MaterializedViewWhenStale::Inline => "\nWHEN STALE INLINE",
+        MaterializedViewWhenStale::Fail => "\nWHEN STALE FAIL",
+    });
+    if let Some(comment) = comment {
+        writer.text("\nCOMMENT ");
+        writer.string(comment);
+    }
+    finish_saved_definition(writer, properties, source)
 }
 
 fn print_saved_definition(
@@ -31,6 +62,14 @@ fn print_saved_definition(
     let mut writer = Writer::default();
     writer.create_view_head(kind, false, false, name);
     writer.view_comment(comment);
+    finish_saved_definition(writer, properties, source)
+}
+
+fn finish_saved_definition(
+    mut writer: Writer,
+    properties: &[StatementProperty],
+    source: &str,
+) -> Result<String, PrintError> {
     writer.definition_properties(properties)?;
     writer.text(" AS\n");
     writer.text(source);

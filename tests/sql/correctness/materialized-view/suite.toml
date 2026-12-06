@@ -43,6 +43,9 @@ primary = "mv.storage"
 [case_functions.mv_public_view_read_receipts]
 primary = "mv.storage"
 
+[case_functions.mv_refresh_policy_rest]
+primary = "mv.refresh"
+
 [case_functions.mv_show_create]
 primary = "catalog.listing"
 

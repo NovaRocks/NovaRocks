@@ -30,6 +30,8 @@ use crate::connector::{
 use bytes::Bytes;
 
 pub const MV_RESULT_DOCUMENT_OWNER: &str = "novarocks.mv";
+/// Format of an MV Pending marker admitted by the ContentApply position base.
+pub const MV_PENDING_MARKER_FORMAT_VERSION: u32 = 2;
 pub const MV_STORAGE_RESET_RECORD_NAME: &str = "storage-reset";
 const TABLE_PREFIX: &str = "__novarocks_mv_storage_";
 

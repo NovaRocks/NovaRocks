@@ -17,6 +17,13 @@
 
 use super::*;
 use novarocks_failure_types::connector_reason::CatalogDdlFailure;
+use novarocks_spi::connector::{ConnectorCurrentView, ConnectorTableMetadata, KeyedDocumentView};
+
+pub(super) struct CommentStorageObservation {
+    view: ConnectorCurrentView,
+    table: Box<ConnectorTableMetadata>,
+    documents: Box<KeyedDocumentView>,
+}
 
 impl ControlSource {
     pub(super) async fn prepare_public_view_ddl(
@@ -261,6 +268,31 @@ impl ControlSource {
                 .map_err(|error| shared(SharedFailureCause::new(error)))?,
         );
         self.check_business_refusal()?;
+        if comment_column {
+            use crate::catalog_application::query_catalog::relation::{
+                NamedViewStorage, observe_public_view_storage,
+            };
+            match observe_public_view_storage(&planning, &current, context.clone(), None).await {
+                Ok(NamedViewStorage::Managed {
+                    original,
+                    documents,
+                }) => {
+                    body.comment_storage = Some(CommentStorageObservation {
+                        view: current.clone(),
+                        table: original,
+                        documents,
+                    });
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::warn!(
+                        view = ?current.identity,
+                        detail = %error,
+                        "Could not freeze MV storage for column-comment version carry",
+                    );
+                }
+            }
+        }
         let expected_uuid = current.version.uuid;
         let operation = match action {
             PublicMvDdl::Rename { .. } => {
@@ -388,6 +420,170 @@ impl ControlSource {
             operation,
         ));
         self.check_business_refusal()
+    }
+
+    pub(super) async fn carry_comment_publication(
+        &self,
+        body: &mut Body,
+    ) -> Result<(), MvProviderFailure> {
+        use novarocks_mv::persistence::keyed_documents::resolve_current_view_documents_with_history;
+        use novarocks_spi::connector::{
+            ConnectorDocumentManagementAdmissionRequest, ConnectorDocumentManagementOperation,
+            ConnectorMvVersionCarry, ConnectorObjectKind, ExternalMutationEffect, KeyedMutation,
+            KeyedMutationIntent,
+        };
+
+        let Some(storage) = body.comment_storage.take() else {
+            return Ok(());
+        };
+        // The journal's early Applied receipt proves the effect. The Provider
+        // attaches the confirmed view version to its necessary committed receipt.
+        let Some(written) = self
+            .call
+            .receiving
+            .observation()
+            .needed_committed()
+            .filter(|needed| needed.effect() == ExternalMutationEffect::Applied)
+            .and_then(|needed| needed.receipt().mv_view_version_change())
+            .cloned()
+        else {
+            return Ok(());
+        };
+        if storage.view.version.uuid != written.view_uuid
+            || storage.view.kind
+                != (ConnectorObjectKind::MaterializedView {
+                    storage_table: written.storage_table.clone(),
+                })
+            || written.view_operation_id
+                != ConnectorMutationOperationId::from_bytes(*self.operation.as_bytes())
+        {
+            return Ok(());
+        }
+
+        let planning = body
+            .planning
+            .as_ref()
+            .expect("original column-comment planning pin");
+        let documents = planning
+            .derive_document_storage_lease()
+            .map_err(connector)?;
+        let context = {
+            let observation = self.call.receiving.observation();
+            match observation.finalization_context() {
+                Some(Ok(context)) => context.clone(),
+                Some(Err(error)) => return Err(connector(error.clone())),
+                None => body.context.clone().after_external_effect(),
+            }
+        };
+        let current = resolve_current_view_documents_with_history(
+            *storage.documents,
+            documents.catalog_handle().clone(),
+            &storage.view,
+            |snapshot_id| {
+                documents.project_keyed_snapshot(&storage.table, snapshot_id, true, context.clone())
+            },
+        )
+        .map_err(invalid)?;
+        if !current.eligibility().rewrite_serving
+            || current
+                .versions
+                .binding_document
+                .view
+                .as_ref()
+                .and_then(|binding| binding.view_uuid)
+                != Some(written.view_uuid)
+        {
+            return Ok(());
+        }
+        let (Some(publication_snapshot), Some(publication), Some(refresh_state)) = (
+            current.publication_snapshot,
+            current.publication_record,
+            current
+                .publication
+                .and_then(|publication| publication.refresh_state),
+        ) else {
+            return Ok(());
+        };
+        if refresh_state.view_version_id != written.template_version_id {
+            return Ok(());
+        }
+
+        let operation = ConnectorMutationOperationId::new();
+        let admission = documents
+            .admit_management(
+                ConnectorDocumentManagementAdmissionRequest::try_new(
+                    documents.owner().clone(),
+                    documents.catalog_handle().clone(),
+                    operation,
+                    current.view.table,
+                    Some(current.view.object_id),
+                    ConnectorDocumentManagementOperation::CarryMvViewVersion,
+                    context.clone(),
+                )
+                .map_err(connector)?,
+            )
+            .map_err(connector)?;
+        let intent = KeyedMutationIntent {
+            admission,
+            expected_metadata: current.view.metadata_version,
+            expected_snapshot: current.view.current_snapshot,
+            mutation: KeyedMutation::CarryMvViewVersion(Box::new(ConnectorMvVersionCarry {
+                view: written,
+                publication_snapshot,
+                publication,
+                refresh_state,
+            })),
+        };
+        self.comment_carry.start(
+            planning.derive_mutation_lease().map_err(connector)?,
+            operation,
+            ConnectorCatalogMutationOperation::KeyedDocuments { intent },
+            context,
+        );
+        std::future::poll_fn(|cx| {
+            self.comment_carry.poll_progress(cx);
+            let state = self
+                .comment_carry
+                .state
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if !state.exited {
+                return Poll::Pending;
+            }
+            Poll::Ready(
+                state
+                    .result
+                    .as_ref()
+                    .expect("terminal version carry")
+                    .clone(),
+            )
+        })
+        .await
+        .map_err(connector)?;
+        match self
+            .comment_carry
+            .receiving
+            .observation()
+            .validated_outcome()
+        {
+            Some(Ok(ExternalMutationOutcome::KnownCommitted {
+                finalization: ExternalMutationFinalization::Complete,
+                ..
+            })) => Ok(()),
+            Some(Ok(ExternalMutationOutcome::CommitUnknown { failure, .. })) => Err(rekind(
+                mutation(failure.clone()),
+                MvProviderFailureKind::CommitUnknown,
+            )),
+            Some(Ok(
+                ExternalMutationOutcome::KnownUncommitted { failure, .. }
+                | ExternalMutationOutcome::KnownCommitted {
+                    finalization: ExternalMutationFinalization::Failed(failure),
+                    ..
+                },
+            )) => Err(mutation(failure.clone())),
+            Some(Err(error)) => Err(connector(error.clone())),
+            None => Err(invalid("MV version carry has no terminal receipt")),
+        }
     }
 
     pub(in crate::query::mv_action::control) fn public_noop(&self) -> bool {

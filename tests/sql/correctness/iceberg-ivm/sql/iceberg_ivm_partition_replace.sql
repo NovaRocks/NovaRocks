@@ -45,7 +45,9 @@ INSERT INTO partitioned_source VALUES ROW(1, 9, 'replacement');
 EXPLAIN REFRESH MATERIALIZED VIEW partitioned_mv;
 
 -- query 4
+-- Two visible rows leave the selected S partition and one row enters.
 -- @skip_result_check=true
+-- @expect_update_count=3
 REFRESH MATERIALIZED VIEW partitioned_mv;
 
 -- query 5

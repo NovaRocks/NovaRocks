@@ -28,6 +28,7 @@ use super::{
 use crate::document_storage::{
     keyed::keys::{DocumentKey, MARKER_PREFIX, RECORD_PREFIX, parse_key},
     observation::keyed_read_error,
+    refresh_state::SUMMARY_KEY as REFRESH_STATE_KEY,
 };
 use crate::iceberg::{
     Error, ErrorKind, Result, TableUpdate,
@@ -200,6 +201,7 @@ pub(crate) struct KeyedSnapshotSelection {
     pub(crate) snapshot: i64,
     pub(crate) delete: Option<KeyedDeleteSelection>,
     records: BTreeMap<String, [u8; 32]>,
+    refresh_state_digest: Option<[u8; 32]>,
     effect: Option<String>,
 }
 
@@ -215,6 +217,7 @@ pub(crate) enum KeyedSnapshotObservation {
         snapshot: i64,
         parent: Option<i64>,
         records: BTreeMap<String, [u8; 32]>,
+        refresh_state_digest: Option<[u8; 32]>,
         effect: Option<String>,
     },
 }
@@ -282,6 +285,9 @@ impl KeyedSnapshotSelection {
             snapshot,
             delete,
             records,
+            refresh_state_digest: summary
+                .get(REFRESH_STATE_KEY)
+                .map(|value| Sha256::digest(value).into()),
             effect: summary.get(MANAGED_REPARTITION_EFFECT_SUMMARY_KEY).cloned(),
         }))
     }
@@ -314,6 +320,14 @@ impl KeyedSnapshotSelection {
                 envelope: bytes::Bytes::copy_from_slice(frame.as_bytes()),
             });
         }
+        let refresh_state_digest: Option<[u8; 32]> = frames
+            .get(REFRESH_STATE_KEY)
+            .map(|value| Sha256::digest(value).into());
+        if refresh_state_digest != self.refresh_state_digest {
+            return Err(invalid(
+                "keyed dispatch refresh-state does not match the original frozen request",
+            ));
+        }
         Ok(UnknownCommitEvidence {
             asserted_parent: self.parent,
             preselected_snapshot: self.snapshot,
@@ -327,6 +341,7 @@ impl KeyedSnapshotSelection {
                     witness: stage.witness.clone(),
                 }),
                 records,
+                refresh_state_digest,
                 repartition_effect: self.effect.clone(),
             })),
         })
@@ -380,6 +395,9 @@ impl KeyedSnapshotSelection {
             snapshot: snapshot.snapshot_id(),
             parent: snapshot.parent_snapshot_id(),
             records,
+            refresh_state_digest: summary
+                .get(REFRESH_STATE_KEY)
+                .map(|value| Sha256::digest(value).into()),
             effect: summary.get(MANAGED_REPARTITION_EFFECT_SUMMARY_KEY).cloned(),
         };
         self.matches(&observed).then_some(observed)
@@ -398,6 +416,7 @@ impl KeyedSnapshotSelection {
                 snapshot,
                 parent,
                 records,
+                refresh_state_digest,
                 effect,
             } => {
                 let receipt_parent = self
@@ -406,6 +425,7 @@ impl KeyedSnapshotSelection {
                     .map(|delete| delete.snapshot)
                     .or(self.parent);
                 records == &self.records
+                    && *refresh_state_digest == self.refresh_state_digest
                     && if *snapshot == self.snapshot {
                         *parent == receipt_parent && effect == &self.effect
                     } else {

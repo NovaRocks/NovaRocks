@@ -15,6 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use novarocks_mv::freshness::{
+    MV_GRACE_PERIOD_PROPERTY, MV_WHEN_STALE_PROPERTY, MvRefreshPolicy, MvWhenStale,
+};
 use novarocks_query::{
     api::{CatalogTableReadBinding, QueryResult, build_string_query_result},
     session_error::QueryServiceError,
@@ -23,7 +26,9 @@ use novarocks_spi::connector::{
     ConnectorObjectKind, ConnectorRequestContext, ConnectorViewIdentity,
 };
 use novarocks_sql::analyze_error::AnalyzeError;
-use novarocks_sql_parser::{Span, build, printer::print_create_materialized_view_definition};
+use novarocks_sql_parser::{
+    Span, ast::MaterializedViewWhenStale, build, printer::print_create_materialized_view_definition,
+};
 
 use super::readiness::{
     application_error, connector_application_error, document_application_error,
@@ -104,6 +109,22 @@ pub(crate) async fn execute(
     let storage = observe_public_view_storage(&planning, &view, context.clone(), None)
         .await
         .map_err(document_application_error)?;
+    let property = |name: &str| {
+        definition
+            .properties
+            .iter()
+            .find_map(|(key, value)| (key.as_ref() == name).then_some(value.as_ref()))
+    };
+    let policy = MvRefreshPolicy::from_view_properties(
+        property(MV_GRACE_PERIOD_PROPERTY),
+        property(MV_WHEN_STALE_PROPERTY),
+        matches!(&storage, NamedViewStorage::Managed { .. }),
+    )
+    .map_err(document_application_error)?;
+    let when_stale = match policy.when_stale {
+        MvWhenStale::Inline => MaterializedViewWhenStale::Inline,
+        MvWhenStale::Fail => MaterializedViewWhenStale::Fail,
+    };
     let mut properties = match storage {
         NamedViewStorage::Managed { original, .. } | NamedViewStorage::Foreign(original) => {
             planning
@@ -132,6 +153,8 @@ pub(crate) async fn execute(
             .map_err(application_error)?;
     let sql = print_create_materialized_view_definition(
         &name,
+        policy.grace,
+        when_stale,
         definition.comment.as_deref(),
         &properties,
         &definition.definition.raw_sql,

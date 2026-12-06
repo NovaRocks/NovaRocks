@@ -270,6 +270,31 @@ async fn project_binding_statistics_for_metrics_async(
             ));
         }
     };
+    let observed_source = match &binding.admission {
+        QueryTableBindingAdmission::MvRewriteSnapshot(..) => {
+            // Statistics for an MV output use the same selected storage
+            // snapshot as the scan, even if a later catalog head is visible.
+            let source = binding
+                .source_metadata
+                .as_ref()
+                .filter(|metadata| {
+                    metadata.table == pin.table
+                        && metadata.statistics_data_version.as_ref() == Some(&pin.data_version)
+                })
+                .and_then(|metadata| metadata.source_read_facts());
+            let Some(source) = source else {
+                return Ok(fatal_statistics_evidence(
+                    binding_id,
+                    label,
+                    DmlStatisticsFailure::CorruptEvidence(
+                        "MV statistics lost their original storage observation".to_string(),
+                    ),
+                ));
+            };
+            Some(source.clone())
+        }
+        _ => None,
+    };
     let evidence = match resolver
         .resolve_async(
             &ResolvedStatisticsTable {
@@ -280,6 +305,7 @@ async fn project_binding_statistics_for_metrics_async(
                     }
                     _ => None,
                 },
+                observed_source,
                 data_version: pin.data_version.clone(),
                 incarnation: control_binding.incarnation(),
             },

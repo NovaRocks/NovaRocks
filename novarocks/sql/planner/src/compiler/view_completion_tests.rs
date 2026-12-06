@@ -84,6 +84,8 @@ fn real_completion_closes_eight_view_rounds_under_the_original_four_phase_limit(
         let need = one_need(&compilation);
         assert_eq!(need.relation().table, format!("v{ordinal}"));
         assert_eq!(need.allows_local_view_shadow(), ordinal == 0);
+        assert_eq!(need.is_definition_context(), ordinal != 0);
+        assert!(need.allows_fresh_mv_storage());
         assert_eq!(compilation.usage().rounds, ordinal + 1);
         let sql = if ordinal == 7 {
             "SELECT 1 AS x".into()
@@ -107,6 +109,59 @@ fn real_completion_closes_eight_view_rounds_under_the_original_four_phase_limit(
         compilation = next;
     }
     panic!("view closure did not complete");
+}
+
+#[test]
+fn rewrite_catalog_dependencies_follow_the_executable_view_closure() {
+    use crate::catalog::TableLookupMode;
+
+    let control = SqlCompileControl::unbounded();
+    let mut state = CatalogCompletionState::try_new(
+        query("SELECT x FROM v0"),
+        Some("ice"),
+        "test",
+        TableLookupMode::SchemaOnly,
+        0,
+    )
+    .unwrap()
+    .with_deferred_rewrite_relations(vec![novarocks_types::naming::TableIdentity::new(
+        "ice", "test", "optional",
+    )]);
+    let [root] = state.needs() else {
+        panic!("expected the executable query root");
+    };
+    assert_eq!(root.relation().table, "v0");
+    assert!(state.is_query_catalog_round());
+
+    let root = CatalogRelationFact::view(root, definition(root, "SELECT x FROM v1")).unwrap();
+    state
+        .accept_facts(vec![root].into_boxed_slice(), &control)
+        .unwrap();
+    let [child] = state.needs() else {
+        panic!("expected the executable view expansion");
+    };
+    assert_eq!(child.relation().table, "v1");
+    assert!(state.is_query_catalog_round());
+
+    let child = CatalogRelationFact::view(child, definition(child, "SELECT 1 AS x")).unwrap();
+    state
+        .accept_facts(vec![child].into_boxed_slice(), &control)
+        .unwrap();
+    let [optional] = state.needs() else {
+        panic!("expected the optional rewrite relation after completing the query");
+    };
+    assert_eq!(optional.relation().table, "optional");
+    assert!(!state.is_query_catalog_round());
+
+    let optional =
+        CatalogRelationFact::view(optional, definition(optional, "SELECT x FROM v1")).unwrap();
+    state
+        .accept_facts(vec![optional].into_boxed_slice(), &control)
+        .unwrap();
+    assert!(
+        state.needs().is_empty(),
+        "reuse the executable view's exact child key"
+    );
 }
 
 #[test]

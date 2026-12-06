@@ -874,6 +874,7 @@ pub struct ConnectorCatalogMutationReceipt {
     committed_version: Option<ConnectorCommittedVersion>,
     resulting_row_count: Option<u64>,
     committed_view: Option<Box<Result<super::ConnectorCurrentView, ConnectorError>>>,
+    mv_view_version_change: Option<super::ConnectorMvViewVersionChange>,
 }
 
 impl ConnectorCatalogMutationReceipt {
@@ -902,6 +903,7 @@ impl ConnectorCatalogMutationReceipt {
             committed_version: None,
             resulting_row_count: None,
             committed_view: None,
+            mv_view_version_change: None,
         })
     }
 
@@ -979,6 +981,19 @@ impl ConnectorCatalogMutationReceipt {
     ) -> Self {
         self.committed_view = Some(Box::new(view));
         self
+    }
+
+    pub fn with_mv_view_version_change(
+        mut self,
+        change: super::ConnectorMvViewVersionChange,
+    ) -> Self {
+        debug_assert_eq!(change.view_operation_id, self.operation_id);
+        self.mv_view_version_change = Some(change);
+        self
+    }
+
+    pub fn mv_view_version_change(&self) -> Option<&super::ConnectorMvViewVersionChange> {
+        self.mv_view_version_change.as_ref()
     }
 
     pub fn committed_view(&self) -> Option<&Result<super::ConnectorCurrentView, ConnectorError>> {

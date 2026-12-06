@@ -20,15 +20,17 @@ use super::{
     keys::{DocumentKey, corrupt, is_legacy_key, parse_key, version_key},
     record::decode_record,
 };
-use crate::iceberg::spec::TableMetadata;
+use crate::document_storage::refresh_state;
+use crate::iceberg::spec::{Operation, TableMetadata};
 use bytes::Bytes;
 use novarocks_spi::connector::{
     ConnectorCommittedVersion, ConnectorDocumentVersion, ConnectorError, ConnectorErrorKind,
     ConnectorMarkerKey, ConnectorMarkerValue, ConnectorObservedSlot, ConnectorSlotName,
-    ConnectorSnapshotRecord, DocumentIdentity, FullKeyedDocumentView, FullObservationToken,
-    KeyedDocumentObservationRequest, KeyedDocumentReadError, KeyedDocumentRoot, KeyedDocumentView,
-    KeyedSnapshotObservation, SnapshotFileTotals,
+    ConnectorSnapshotOperation, ConnectorSnapshotRecord, DocumentIdentity, FullKeyedDocumentView,
+    FullObservationToken, KeyedDocumentObservationRequest, KeyedDocumentReadError,
+    KeyedDocumentRoot, KeyedDocumentView, KeyedSnapshotObservation, SnapshotFileTotals,
 };
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub(crate) use novarocks_spi::connector::MV_RESULT_DOCUMENT_OWNER as MV_DOCUMENT_OWNER;
@@ -98,6 +100,13 @@ pub(crate) struct KeyedProperties {
 pub(crate) fn parse_properties(
     properties: &HashMap<String, String>,
 ) -> Result<KeyedProperties, KeyedDocumentReadError> {
+    parse_properties_scope(properties, false)
+}
+
+fn parse_properties_scope(
+    properties: &HashMap<String, String>,
+    defer_unreferenced_version_errors: bool,
+) -> Result<KeyedProperties, KeyedDocumentReadError> {
     if let Some(key) = properties.keys().filter(|key| is_legacy_key(key)).min() {
         return Err(KeyedDocumentReadError::LegacyFormat { key: key.clone() });
     }
@@ -109,9 +118,13 @@ pub(crate) fn parse_properties(
     entries.sort_by_key(|(key, _)| *key);
     for (key, value) in entries {
         match parse_key(key, false)? {
-            Some(DocumentKey::Version(id)) => {
-                versions.insert(id, decode_version(key, value)?);
-            }
+            Some(DocumentKey::Version(id)) => match decode_version(key, value) {
+                Ok(version) => {
+                    versions.insert(id, version);
+                }
+                Err(_error) if defer_unreferenced_version_errors => {}
+                Err(error) => return Err(error.into()),
+            },
             Some(DocumentKey::Slot(_)) => {
                 let (name, slot) = decode_slot(key, value)?;
                 slots.insert(name, slot);
@@ -150,16 +163,7 @@ pub(crate) fn parse_properties(
 pub(crate) fn mv_binding_root(
     metadata: &TableMetadata,
 ) -> Result<Option<DocumentIdentity>, KeyedDocumentReadError> {
-    let properties = parse_properties(metadata.properties())?;
-    let mut current_publication = None;
-    if let Some(snapshot) = metadata.current_snapshot() {
-        for record in parse_snapshot_records(&snapshot.summary().additional_properties, true)? {
-            reference_closure(&properties.versions, record.binding)?;
-            if record.owner == MV_DOCUMENT_OWNER && record.name == "publication" {
-                current_publication = record.binding;
-            }
-        }
-    }
+    let properties = parse_properties_scope(metadata.properties(), true)?;
     let Some(root) = properties.roots.get(MV_DOCUMENT_OWNER) else {
         return Ok(None);
     };
@@ -179,7 +183,16 @@ pub(crate) fn mv_binding_root(
     // A rollback can leave the table property pointing at an expired binding.
     // Only the current snapshot's own complete publication can identify it.
     let binding_identity = if root.dangling {
-        current_publication.ok_or_else(|| corrupt(&key, "MV binding root is dangling"))?
+        crate::commit::slot_change::result_publication_carrier(metadata, || Ok(()))
+            .map_err(|error| crate::catalog::error::map_read_error(&error))?
+            .and_then(|carrier| {
+                carrier
+                    .records
+                    .into_iter()
+                    .find(|record| record.name == "publication")
+            })
+            .and_then(|record| record.binding)
+            .ok_or_else(|| corrupt(&key, "MV binding root is dangling"))?
     } else {
         root.identity
     };
@@ -191,7 +204,7 @@ pub(crate) fn mv_binding_root(
             .copied()
             .ok_or_else(|| corrupt(&key, format!("missing MV {name} reference")))
     };
-    if binding.format().version() == 4 {
+    if binding.format().version() == 5 {
         let interpretation = document(reference("interpretation")?, "interpretation")?;
         let mapping = document(reference("mapping")?, "mapping")?;
         let has_aggregate_layout = binding.references().contains_key("aggregate-layout");
@@ -218,11 +231,32 @@ pub(crate) fn project_view(
     request: &KeyedDocumentObservationRequest,
     metadata_version: ConnectorCommittedVersion,
 ) -> Result<KeyedDocumentView, KeyedDocumentReadError> {
+    project_view_scope(metadata, request, metadata_version, false)
+}
+
+pub(crate) fn project_rebuild_view(
+    metadata: &TableMetadata,
+    request: &KeyedDocumentObservationRequest,
+    metadata_version: ConnectorCommittedVersion,
+) -> Result<KeyedDocumentView, KeyedDocumentReadError> {
+    project_view_scope(metadata, request, metadata_version, true)
+}
+
+fn project_view_scope(
+    metadata: &TableMetadata,
+    request: &KeyedDocumentObservationRequest,
+    metadata_version: ConnectorCommittedVersion,
+    rebuild_only: bool,
+) -> Result<KeyedDocumentView, KeyedDocumentReadError> {
     request.validate()?;
     metadata_version.validate()?;
-    let current_properties = metadata
-        .current_snapshot()
-        .map(|s| &s.summary().additional_properties);
+    let current_properties = if rebuild_only {
+        None
+    } else {
+        metadata
+            .current_snapshot()
+            .map(|s| &s.summary().additional_properties)
+    };
     if let Some(key) = metadata
         .properties()
         .keys()
@@ -251,15 +285,26 @@ pub(crate) fn project_view(
         markers,
         versions,
         roots,
-    } = parse_properties(metadata.properties())?;
-    let current_records = metadata
-        .current_snapshot()
-        .map(|s| parse_snapshot_records(&s.summary().additional_properties, true))
+    } = parse_properties_scope(metadata.properties(), true)?;
+    if rebuild_only
+        && roots
+            .get(MV_DOCUMENT_OWNER)
+            .is_none_or(|root| root.dangling)
+    {
+        return Err(corrupt(
+            &super::keys::root_key(MV_DOCUMENT_OWNER),
+            "MV rebuild requires an independent complete binding root",
+        )
+        .into());
+    }
+    let current_records = current_properties
+        .map(|summary| parse_snapshot_records(summary, true))
         .transpose()?
         .unwrap_or_default();
     for record in &current_records {
-        reference_closure(&versions, record.binding)
-            .map_err(|e| corrupt(&super::keys::record_key(&record.owner, &record.name), e))?;
+        if reference_closure(&versions, record.binding).is_err() {
+            validate_record_binding(metadata, record)?;
+        }
     }
     let totals = metadata
         .current_snapshot()
@@ -291,6 +336,10 @@ pub(crate) fn project_view(
         versions,
         roots,
         current_records,
+        current_refresh_state: current_properties
+            .and_then(|properties| properties.get(refresh_state::SUMMARY_KEY))
+            .map(|raw| refresh_state::decode(raw))
+            .transpose(),
     })
 }
 
@@ -323,11 +372,60 @@ pub(crate) fn project_snapshot(
     snapshot: &crate::iceberg::spec::Snapshot,
     current: bool,
 ) -> Result<KeyedSnapshotObservation, KeyedDocumentReadError> {
+    project_snapshot_scope(snapshot, current, true)
+}
+
+/// Check a visited publication against exactly the envelopes its frame references.
+pub(crate) fn validate_record_binding(
+    metadata: &TableMetadata,
+    record: &ConnectorSnapshotRecord,
+) -> Result<(), ConnectorError> {
+    let mut decoded = BTreeMap::new();
+    let mut pending = record.binding.into_iter().collect::<Vec<_>>();
+    while let Some(id) = pending.pop() {
+        if decoded.contains_key(&id) {
+            continue;
+        }
+        let key = version_key(id);
+        let raw = metadata
+            .properties()
+            .get(&key)
+            .ok_or_else(|| corrupt(&key, "missing referenced document version"))?;
+        let version = decode_version(&key, raw)?;
+        pending.extend(version.references().values().copied());
+        decoded.insert(id, version);
+    }
+    reference_closure(&decoded, record.binding)?;
+    Ok(())
+}
+
+pub(crate) fn project_snapshot_scope(
+    snapshot: &crate::iceberg::spec::Snapshot,
+    current: bool,
+    include_private_records: bool,
+) -> Result<KeyedSnapshotObservation, KeyedDocumentReadError> {
     let summary = &snapshot.summary().additional_properties;
+    let standard = summary.get(refresh_state::SUMMARY_KEY);
+    let operation = match snapshot.summary().operation {
+        Operation::Append => ConnectorSnapshotOperation::Append,
+        Operation::Delete => ConnectorSnapshotOperation::Delete,
+        Operation::Overwrite => ConnectorSnapshotOperation::Overwrite,
+        Operation::Replace => ConnectorSnapshotOperation::Replace,
+    };
+    let records = if include_private_records {
+        parse_snapshot_records(summary, current)?
+    } else {
+        Vec::new()
+    };
     Ok(KeyedSnapshotObservation {
         snapshot_id: snapshot.snapshot_id(),
         parent: snapshot.parent_snapshot_id(),
-        records: parse_snapshot_records(summary, current)?,
+        operation,
+        refresh_state: standard
+            .map(|value| refresh_state::decode(value))
+            .transpose(),
+        refresh_state_digest: standard.map(|value| Sha256::digest(value).into()),
+        records,
         slot_storage_effect_digest: summary
             .get(crate::commit::slot_change::SLOT_STORAGE_EFFECT_SUMMARY_KEY)
             .and_then(|value| DocumentIdentity::parse_hex(value).ok())

@@ -592,22 +592,47 @@ pub(crate) struct MvWritePreparePublicationInput {
 
 impl MvWritePreparePublicationInput {
     fn prepare(&self) -> Result<(), MvApplicationError> {
-        let previous = self.admitted.previous_logical_rows();
-        let rows = match self.kind {
-            MvWritePublicationInputKind::Data => self
-                .session
-                .logical_rows_after_received_write(previous, &self.context),
-            MvWritePublicationInputKind::MetadataOnly => self
-                .session
-                .logical_rows_after_empty_publication(previous, &self.context),
-        }
-        .map_err(provider_error)?;
+        use novarocks_spi::connector::write_stack::ConnectorWriteRowChange;
+
+        let metadata_only = matches!(self.kind, MvWritePublicationInputKind::MetadataOnly);
+        let change = self
+            .session
+            .received_mv_row_change(metadata_only, &self.context)
+            .map_err(provider_error)?
+            .ok_or_else(|| contract_error("MV writer omitted the exact logical row change"))?;
+        let change = match (self.admitted.partition_removal(), change) {
+            (Some(removal), ConnectorWriteRowChange::Replace(inserted)) => {
+                ConnectorWriteRowChange::Delta {
+                    inserted,
+                    deleted: removal.removed_rows(),
+                }
+            }
+            (Some(_), ConnectorWriteRowChange::Delta { .. }) => {
+                return Err(contract_error(
+                    "MV partition replacement did not produce a full slice",
+                ));
+            }
+            (None, change) => change,
+        };
+        let command_rows =
+            match change {
+                ConnectorWriteRowChange::Replace(inserted) => inserted,
+                ConnectorWriteRowChange::Delta { inserted, deleted } => inserted
+                    .checked_add(deleted)
+                    .ok_or_else(|| contract_error("MV command count overflow"))?,
+            };
+        let rows = change
+            .apply(self.admitted.previous_logical_rows())
+            .map_err(provider_error)?;
         crate::mv::bind_publication_documents(
             &self.intent,
             self.admitted.as_ref(),
             self.session.as_ref(),
             rows,
-        )
+        )?;
+        self.session
+            .freeze_mv_command_rows(command_rows)
+            .map_err(provider_error)
     }
 }
 

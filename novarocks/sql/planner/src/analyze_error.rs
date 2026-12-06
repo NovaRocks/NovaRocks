@@ -100,6 +100,11 @@ const TYPE_MISMATCH: ErrorCodeDescriptor = ErrorCodeDescriptor {
     phase: ErrorPhase::Analyze,
     status: ErrorCodeStatus::Active,
 };
+const INVALID_GRACE_PERIOD: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.invalid_grace_period"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
 const INVALID_LITERAL: ErrorCodeDescriptor = ErrorCodeDescriptor {
     code: ErrorCodeId::new("sql.analyze.invalid_literal"),
     phase: ErrorPhase::Analyze,
@@ -243,6 +248,7 @@ pub const ERROR_CODE_DESCRIPTORS: &[ErrorCodeDescriptor] = &[
     EXPRESSION_NOT_IN_DISTINCT,
     MISSING_ORDER_BY,
     INVALID_WINDOW_FRAME,
+    INVALID_GRACE_PERIOD,
     INVALID_LITERAL,
     NUMERIC_OUT_OF_RANGE,
     INVALID_ARGUMENT,
@@ -283,6 +289,7 @@ pub enum AnalyzeErrorKind {
     ExpressionNotInDistinct,
     MissingOrderBy,
     InvalidWindowFrame,
+    InvalidGracePeriod,
     InvalidLiteral,
     JsonPathSyntax,
     InvalidJsonPath,
@@ -331,6 +338,7 @@ impl AnalyzeErrorKind {
             Self::ExpressionNotInDistinct => EXPRESSION_NOT_IN_DISTINCT,
             Self::MissingOrderBy => MISSING_ORDER_BY,
             Self::InvalidWindowFrame => INVALID_WINDOW_FRAME,
+            Self::InvalidGracePeriod => INVALID_GRACE_PERIOD,
             Self::InvalidLiteral => INVALID_LITERAL,
             Self::JsonPathSyntax => JSON_PATH_SYNTAX,
             Self::InvalidJsonPath => INVALID_JSON_PATH,
@@ -1127,6 +1135,7 @@ mod tests {
                 "sql.analyze.expression_not_in_distinct",
                 "sql.analyze.missing_order_by",
                 "sql.analyze.invalid_window_frame",
+                "sql.analyze.invalid_grace_period",
                 "sql.analyze.invalid_literal",
                 "sql.analyze.numeric_out_of_range",
                 "sql.analyze.invalid_argument",

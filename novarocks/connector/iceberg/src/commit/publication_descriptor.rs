@@ -507,6 +507,7 @@ impl PublicationDescriptor {
                                     | "novarocks.connector.maintenance.v2"
                                     | "novarocks.mv.publication_id"
                                     | crate::commit::slot_change::SLOT_STORAGE_EFFECT_SUMMARY_KEY
+                                    | crate::commit::mv_view_version_carry::VERSION_CARRY_WITNESS
                             )
                         })
                     {

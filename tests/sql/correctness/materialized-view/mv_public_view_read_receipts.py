@@ -68,7 +68,13 @@ def capture(base, namespace, name):
     snapshot = table["current-snapshot-id"]
     assert isinstance(snapshot, int) and snapshot != -1, snapshot
     assert snapshot == table["refs"]["main"]["snapshot-id"], table["refs"]
-    record = member(table["snapshots"], "snapshot-id", snapshot)["summary"][PUBLICATION]
+    current = member(table["snapshots"], "snapshot-id", snapshot)
+    summary = current["summary"]
+    record = summary[PUBLICATION]
+    refresh_state = json.loads(summary["refresh-state"])
+    assert isinstance(refresh_state["view-version-id"], int), refresh_state
+    assert isinstance(refresh_state["refresh-start-timestamp-ms"], int), refresh_state
+    assert isinstance(refresh_state["source-states"], list), refresh_state
     assert isinstance(record, str) and record, record
     return {
         "view_uuid": str(UUID(view["view-uuid"])),
@@ -81,7 +87,21 @@ def capture(base, namespace, name):
         "storage_uuid": str(UUID(table["table-uuid"])),
         "storage_metadata_location": table_response["metadata-location"],
         "storage_snapshot": snapshot,
+        "storage_parent": current.get("parent-snapshot-id"),
+        "operation": summary["operation"],
+        "file_totals": {
+            name: summary.get(name)
+            for name in ("total-records", "total-data-files", "total-delete-files")
+        },
+        "view_strategy": {
+            name: view["properties"][name]
+            for name in (
+                "trino.materialized-view.grace-period",
+                "trino.materialized-view.when-stale-behavior",
+            )
+        },
         "publication_record": record,
+        "refresh_state": refresh_state,
     }
 
 
@@ -105,28 +125,51 @@ def verify_annotation(before, after):
     assert previous_column["name"] == "entries", previous_column
     assert previous_column.get("doc") is None, previous_column
     assert annotated_column == {**previous_column, "doc": "publication receipt"}
-    unchanged = before.keys() - {"version", "fields"}
+    assert after["storage_parent"] == before["storage_snapshot"], after
+    assert after["storage_snapshot"] != before["storage_snapshot"], after
+    assert after["storage_metadata_location"] != before["storage_metadata_location"], after
+    assert after["operation"] == "replace", after
+    assert before["refresh_state"]["view-version-id"] == before["version"], before
+    assert after["refresh_state"] == {
+        **before["refresh_state"], "view-version-id": after["version"]
+    }, after
+    unchanged = before.keys() - {
+        "version", "fields", "storage_parent", "storage_snapshot",
+        "storage_metadata_location", "operation", "refresh_state",
+    }
     for name in sorted(unchanged):
         assert before[name] == after[name], f"annotation changed {name}"
 
 
 def main():
-    stage, uri, namespace = sys.argv[1:]
+    stage, *args = sys.argv[1:]
+    if stage == "strategy":
+        uri, namespace, name, grace, when_stale = args
+        view, _ = current_view(uri, namespace, name)
+        assert view["properties"]["trino.materialized-view.grace-period"] == grace
+        assert view["properties"]["trino.materialized-view.when-stale-behavior"] == when_stale
+        print("MV_READ_RECEIPTS_STRATEGY")
+        return
+    uri, namespace = args
     evidence_dir = (
         Path(__file__).resolve().parents[4]
-        / "logs" / "experiments" / "uea-7b5" / "p7-read-receipts" / namespace
+        / "logs" / "experiments" / "uea-7b6" / "read-receipts" / namespace
     )
     receipts = {view: capture(uri, namespace, view) for view in VIEWS}
     assert receipts["receipt_rows"]["storage_uuid"] != receipts["receipt_count"]["storage_uuid"]
     receipts["input"] = capture_input(uri, namespace)
+    evidence_dir.mkdir(parents=True, exist_ok=True)
+    (evidence_dir / f"{stage}.json").write_text(json.dumps(receipts, indent=2) + "\n")
     if stage == "baseline":
         assert receipts["input"]["sql"].endswith("WHERE id = 1"), receipts["input"]
-        evidence_dir.mkdir(parents=True, exist_ok=True)
-    elif stage == "annotated":
+    elif stage in ("commented", "annotated"):
         baseline = json.loads((evidence_dir / "baseline.json").read_text())
         assert baseline["input"] == receipts["input"], "source changed during annotation"
         assert baseline["receipt_rows"] == receipts["receipt_rows"], "unrelated V/S changed"
         verify_annotation(baseline["receipt_count"], receipts["receipt_count"])
+        if stage == "annotated":
+            commented = json.loads((evidence_dir / "commented.json").read_text())
+            assert commented == receipts, "no-change refresh modified the annotation carry"
     elif stage == "stale":
         annotated = json.loads((evidence_dir / "annotated.json").read_text())
         for view in VIEWS:
@@ -138,7 +181,6 @@ def main():
         assert after["sql"].endswith("WHERE id = 2"), after
     else:
         raise ValueError(f"unknown receipt stage {stage}")
-    (evidence_dir / f"{stage}.json").write_text(json.dumps(receipts, indent=2) + "\n")
     print(f"MV_READ_RECEIPTS_{stage.upper()}")
 
 

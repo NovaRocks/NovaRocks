@@ -45,7 +45,8 @@ EXPLAIN REFRESH MATERIALIZED VIEW projected_rows;
 REFRESH MATERIALIZED VIEW projected_rows;
 
 -- query 4
--- @result_contains=MV refresh: MetadataOnly
+-- An unchanged source and definition produce a no-op refresh.
+-- @result_contains=MV refresh: NoChange
 EXPLAIN REFRESH MATERIALIZED VIEW projected_rows;
 
 -- query 5

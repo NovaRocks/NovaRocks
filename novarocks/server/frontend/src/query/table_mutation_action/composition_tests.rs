@@ -820,7 +820,7 @@ async fn mv_create_uses_the_staged_iceberg_format_version_default() {
                 port: &mut context.constant_port(),
                 control: &context.control,
             }
-            .create(statement)
+            .create(statement, Default::default())
             .unwrap();
             assert_eq!(prepared.storage.binding, fixture.key);
             assert_eq!(prepared.primary_key, None);

@@ -159,6 +159,7 @@ impl MvRefreshPreparationIo {
         &self,
         source: &IcebergMvCorePorts,
         target: &IcebergMvTarget,
+        explicit_rebuild: bool,
         context: &ConnectorRequestContext,
     ) -> Result<
         (
@@ -168,10 +169,12 @@ impl MvRefreshPreparationIo {
         PreparationError,
     > {
         use crate::catalog_application::query_catalog::relation::{
-            NamedViewStorage, observe_public_view_storage,
+            NamedViewStorage, observe_public_view_storage_for_operation,
         };
         use novarocks_mv::management::PublicMvMutationKey;
-        use novarocks_mv::persistence::keyed_documents::resolve_current_view_documents;
+        use novarocks_mv::persistence::keyed_documents::{
+            resolve_current_view_documents_with_history, resolve_rebuild_view_documents,
+        };
         use novarocks_spi::connector::{ConnectorViewIdentity, ConnectorViewRequest};
         let planning =
             crate::connector::metadata_binding_typed(source.connector_control(), &target.catalog)?;
@@ -210,10 +213,15 @@ impl MvRefreshPreparationIo {
             },
         )
         .await?;
-        let observation =
-            observe_public_view_storage(&planning, &public, context.clone(), Some(self))
-                .await
-                .map_err(super::io_gate::document_error)?;
+        let (observation, observed_damage) = observe_public_view_storage_for_operation(
+            &planning,
+            &public,
+            context.clone(),
+            Some(self),
+            explicit_rebuild,
+        )
+        .await
+        .map_err(super::io_gate::document_error)?;
         let (original, documents) = match observation {
             NamedViewStorage::Managed {
                 original,
@@ -235,8 +243,37 @@ impl MvRefreshPreparationIo {
                 .into());
             }
         };
-        let current = resolve_current_view_documents(documents, catalog, &public)
-            .map_err(super::io_gate::document_error)?;
+        let scoped = crate::connector::context_for_planning_pin_typed(&planning, context.clone())?;
+        let storage = planning.derive_document_storage_lease()?;
+        let strict = match observed_damage {
+            Some(error) => Err(error),
+            None => resolve_current_view_documents_with_history(
+                documents,
+                catalog.clone(),
+                &public,
+                |snapshot| {
+                    storage.project_keyed_snapshot(&original, snapshot, true, scoped.clone())
+                },
+            ),
+        };
+        let current = match strict {
+            Ok(current) => current,
+            Err(error) if explicit_rebuild && error.is_publication_damage() => {
+                let independent = match storage
+                    .project_keyed_rebuild_documents_from_observed(&original, scoped.clone())
+                {
+                    Ok(independent) => independent,
+                    Err(_) => return Err(super::io_gate::document_error(error).into()),
+                };
+                let repaired = match resolve_rebuild_view_documents(independent, catalog, &public) {
+                    Ok(repaired) => repaired,
+                    Err(_) => return Err(super::io_gate::document_error(error).into()),
+                };
+                tracing::debug!(%error, "Explicit MV rebuild proved its independent binding root");
+                repaired
+            }
+            Err(error) => return Err(super::io_gate::document_error(error).into()),
+        };
         let binding = crate::mv::domain::refresh::target_binding::complete_target_binding(
             source.storage_observation(),
             planning,
