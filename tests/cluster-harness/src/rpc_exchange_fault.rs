@@ -1694,6 +1694,20 @@ pub(super) async fn forward(
     let mut owner: Option<AttemptOwner> = None;
     let work = async {
         let (body, trailers) = match unary_body(&mut inbound, buffers.clone()).await {
+            Err(error)
+                if path == DELIVER
+                    && inbound.stream_id() == response.stream_id()
+                    && error.downcast_ref::<h2::Error>().is_some_and(|reset| {
+                        reset.is_reset()
+                            && reset.is_remote()
+                            && reset.reason() == Some(h2::Reason::CANCEL)
+                    }) =>
+            {
+                // Authentication has already checked the live BE caller and
+                // listener. This actual ingress reset abandons only the
+                // unforwarded request. No verified Unit or custody exists.
+                return Ok(());
+            }
             Err(error) if path == DELIVER => {
                 return Err(error).context("Exchange delivery stage=read-request scope=unverified");
             }
@@ -3317,6 +3331,124 @@ mod tests {
         }
         assert_eq!(core.bytes.load(Ordering::Acquire), 0);
         Ok(())
+    }
+
+    async fn delivery_ingress_reset_case(reason: h2::Reason) -> Result<()> {
+        let core = super::super::tests::core();
+        let control = RootReplyFaultControl { core: core.clone() };
+        let stream = stream();
+        control.bind_exchange_peers(peers(stream), Instant::now() + Duration::from_secs(5))?;
+        control.begin_exchange_capture(
+            ExchangeFaultAction::HoldDataBeforeForward,
+            Instant::now() + Duration::from_secs(4),
+        )?;
+
+        let mut drivers = JoinSet::new();
+        let result = tokio::time::timeout(Duration::from_secs(3), async {
+            let (up_client, up_server) = tokio::io::duplex(65_536);
+            drivers.spawn(async move {
+                let mut connection = server::handshake::<_>(up_server).await?;
+                let (request, mut response) = connection
+                    .accept().await.context("upstream proof request absent")??;
+                assert_eq!(request.uri().path(), "/upstream-proof");
+                assert_eq!(response.stream_id().as_u32(), 1);
+                response.send_response(Response::new(()), true)?;
+                assert!(connection.accept().await.is_none());
+                Ok::<_, anyhow::Error>(())
+            });
+            let (up_sender, up_driver) = client::handshake(up_client).await?;
+            drivers.spawn(async move { up_driver.await.context("delivery ingress upstream driver") });
+
+            let (down_client, down_server) = tokio::io::duplex(65_536);
+            let (downstream_ready, ready) = tokio::sync::oneshot::channel();
+            let (settle, settled) = tokio::sync::oneshot::channel();
+            let downstream_core = core.clone();
+            let forwarding_sender = up_sender.clone();
+            drivers.spawn(async move {
+                let mut connection = server::handshake::<_>(down_server).await?;
+                let (request, response) = connection
+                    .accept().await.context("delivery ingress request absent")??;
+                assert_eq!(request.uri().path(), DELIVER);
+                assert!(!request.body().is_end_stream());
+                assert!(downstream_ready.send(()).is_ok());
+                let outcome = tokio::select! {
+                    outcome = forward_stream(request, response, forwarding_sender, 1, downstream_core) => outcome,
+                    _ = connection.accept() => bail!("downstream ended before ingress settlement"),
+                };
+                assert!(settle.send(outcome).is_ok());
+                let (request, mut response) = connection
+                    .accept().await.context("downstream successor absent")??;
+                assert_eq!(request.uri().path(), "/downstream-proof");
+                response.send_response(Response::new(()), true)?;
+                assert!(connection.accept().await.is_none());
+                Ok::<_, anyhow::Error>(())
+            });
+
+            let (mut down_sender, down_driver) = client::handshake(down_client).await?;
+            drivers.spawn(async move { down_driver.await.context("delivery ingress downstream driver") });
+            down_sender = down_sender.ready().await?;
+            let request = signed_request(DELIVER, peers(stream)[0].1.clone(),
+                RpcProcessIdentity::Backend(stream.source().task().backend_process_id()))?;
+            let (reply, mut send) = down_sender.send_request(request, false)?;
+            // Suppress EOF so the actor cannot decode, select or dispatch a Unit.
+            send.send_data(data(stream).slice(..5), false)?;
+            ready.await?;
+            send.send_reset(reason);
+            let outcome = settled.await?;
+            if reason == h2::Reason::CANCEL {
+                outcome?;
+            } else {
+                let error = outcome.expect_err("non-CANCEL ingress reset was accepted");
+                let reset = error.downcast_ref::<h2::Error>().context("original ingress reset absent")?;
+                assert!(reset.is_reset() && reset.is_remote());
+                assert_eq!(reset.reason(), Some(reason));
+            }
+            drop(reply);
+            drop(send);
+            let observed = control.exchange_observation();
+            assert!(observed.candidate.is_none() && observed.attempts.is_empty());
+            assert_eq!(observed.requests_forwarded, 0);
+            assert_eq!(observed.peer_cancels, 0);
+
+            // This must be the first upstream application stream, independent
+            // of time or the downstream cancellation result.
+            let mut up_sender = up_sender.ready().await?;
+            let (up_reply, up_send) = up_sender.send_request(
+                Request::builder().uri("http://localhost/upstream-proof").body(())?, true,
+            )?;
+            assert_eq!(up_reply.await?.status(), http::StatusCode::OK);
+            down_sender = down_sender.ready().await?;
+            let (down_reply, down_send) = down_sender.send_request(
+                Request::builder().uri("http://localhost/downstream-proof").body(())?, true,
+            )?;
+            assert_eq!(down_reply.await?.status(), http::StatusCode::OK);
+            drop((up_send, up_sender, down_send, down_sender));
+            Ok::<_, anyhow::Error>(())
+        }).await;
+        drivers.abort_all();
+        let mut cleanup = Ok(());
+        while let Some(joined) = drivers.join_next().await {
+            let result = match joined {
+                Ok(result) => result,
+                Err(error) if error.is_cancelled() => Ok(()),
+                Err(error) => Err(error.into()),
+            };
+            cleanup = cleanup.and(result);
+        }
+        result.context("delivery ingress reset test deadline")??;
+        cleanup?;
+        assert_eq!(core.bytes.load(Ordering::Acquire), 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn remote_delivery_ingress_cancel_settles_before_any_upstream_send() -> Result<()> {
+        delivery_ingress_reset_case(h2::Reason::CANCEL).await
+    }
+
+    #[tokio::test]
+    async fn other_delivery_ingress_resets_retain_original_typed_error() -> Result<()> {
+        delivery_ingress_reset_case(h2::Reason::REFUSED_STREAM).await
     }
 
     fn retirement_proxy(

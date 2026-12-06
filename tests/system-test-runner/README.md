@@ -26,7 +26,7 @@ runner="$(ci_bound_binary novarocks-system-tests)"
 "$runner" --list
 "$runner" --list-default
 "$runner" --binary "$server" \
-  --config tools/ci/fixtures/system-scenarios-base.toml \
+  --role-template-dir tools/ci/fixtures/system-scenarios-base \
   --artifact-root "$(mktemp -d)" --cluster-size 3 --timeout-secs 300 \
   --only query-lifecycle/distributed-baseline
 ```
@@ -41,7 +41,7 @@ CLI package 为 `novarocks-system-test-cli`，原 package `novarocks-system-test
 用 `"$runner" --list-declarations --feature limit` 查看匹配场景与主次命中理由。
 运行时用 `--feature limit` 取代 `--only`，可重复指定功能以取并集。暂停场景只在选区中列出。
 
-开发 system 基础配置为 FE 选择 `catalog.management=dynamic` 与 `catalog.store=memory`，BE 只接收 management。需要部署预置输入的场景分别为 FE 和 BE 生成 catalog 目录。目录及角色环境覆盖同一集群的重启，直到各角色实际退出。旧凭据快照暂由仍需旧载体的过渡场景使用。
+开发角色模板为 FE 设置 `catalog.management=dynamic` 与 `catalog.store=memory`，BE 设置 `catalog.management=dynamic`。harness 复制 FE 和 BE 模板，再为每个进程绑定端口、数据目录和内部通信。需要静态 catalog 的场景按角色安装预置文件，并在文件中使用环境变量引用。角色目录和环境在同一集群重启时复用。
 
 借用 Iceberg 表驱动 SQL、执行或故障的场景按需启动运行独占的 REST 服务和仓库。需要静态目录的场景先启动 REST，再生成角色目录和启动角色。采用本地仓库的场景要求可用的 Docker 和准备好的 `image:iceberg-rest` fixture 输入。静态凭据和缓存隔离场景为两个有独立请求审计的 S3 域各启动一个 REST 服务。迁移后的 writer 场景查询 REST loadTable 返回的 `metadata-location`，从实际文件核对提交和统计。
 
@@ -59,7 +59,7 @@ Slot 指标中的 `in_use` 含已授予未送达的位置，不等于 payload �
 
 `--list-declarations` 不启动 fixture/cluster，输出 schema 1 的完整注册集合，包括 default、explicit、paused/paused_reason，以及原生 `declaration` 中的 `impact.paths`、`env_inputs`（value/file-content）、`initial_state`、`basis`、`heavy`。它是 `dev-verify.sh` 的场景影响来源；shell 不另存场景表。声明初始状态只接受已有隔离、复位或不可变事实，未证明的状态保留 null。暂停项仍拒绝执行；显式/重项不能当作暂停。
 
-每个场景在 cluster shutdown 和 fixture teardown 后另写 schema 1 `scenario-teardown.json`，无论断言通过还是失败；`scenario-evidence.json` schema 5 保持原合同。收束材料分别给出 fixture launch_config、teardown 状态/错误、外部 resources，cluster launch、shutdown、error 和 partial_cleanup。部分 cluster 启动失败会注明由 monitor 补证，不能由一次总退出码推断清理。缺记录或缺必需 monitor/资源终态一律未知。`tools/ci` 调用 owner 在执行前后写 invocation 和范围身份，关联这两份材料；直接 CLI 的本地输出仍需完整材料才能组合。
+每个场景在 cluster shutdown 和 fixture teardown 后另写 schema 1 `scenario-teardown.json`，无论断言通过还是失败；`scenario-evidence.json` schema 6 记录角色模板路径和摘要。`scenario-effective-launch-config.json` 保留完整有效配置附件，每个角色在启动前由 Server 的 `--print-config --format json` 生成脱敏的准备结果。收束材料分别给出 fixture launch_config、teardown 状态/错误、外部 resources，cluster launch、shutdown、error 和 partial_cleanup。部分 cluster 启动失败会注明由 monitor 补证，不能由一次总退出码推断清理。缺记录或缺必需 monitor/资源终态一律未知。`tools/ci` 调用 owner 在执行前后写 invocation 和范围身份，关联这两份材料；直接 CLI 的本地输出仍需完整材料才能组合。
 
 仅绑定现成外部端点的场景尚无 G5 的隔离/复位保证；其 `initial_state=null`，即使单次成功也不能借此沿用历史结果。不增加共享 fixture 的删除或清空权限来补这个缺口。当前尝试的真实断言、前置、退出事实继续保留。
 

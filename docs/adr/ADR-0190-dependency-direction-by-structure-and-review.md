@@ -25,7 +25,7 @@ code-anchors:
   - "Cargo.toml ([workspace.dependencies])"
   - "deny.toml (advisories, bans, licenses, sources)"
   - "tools/ci/lib/build_capabilities.sh (unused dependency integration)"
-  - "novarocks/native-trust/clippy.toml (disallowed-methods, disallowed-types)"
+  - "novarocks/rpc/trust/clippy.toml (disallowed-methods, disallowed-types)"
   - "novarocks/functions/build.rs (scalar Arrow request model)"
 ---
 

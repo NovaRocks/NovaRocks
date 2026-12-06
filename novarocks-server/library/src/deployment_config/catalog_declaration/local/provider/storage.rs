@@ -88,9 +88,9 @@ mod tests {
         .unwrap();
         fs::write(dir.join("metadata.json"), br#"["s3://warehouse/meta/"]"#).unwrap();
         fs::write(dir.join("data.json"), br#"["s3://warehouse/data/"]"#).unwrap();
-        let registry = DeclarationRegistry::trino_484(&[]).unwrap();
+        let registry = DeclarationRegistry::trino_484().unwrap();
         let declaration = prepare_iceberg_catalog_definition(
-            &registry,
+            registry,
             ConnectorInstanceId::try_from_canonical("lake").unwrap(),
             &CatalogFiles::Trino {
                 properties,
@@ -105,7 +105,7 @@ mod tests {
             (ClusterRole::Be, "s3://warehouse/data/"),
         ] {
             let local = declaration
-                .resolve_role_inputs(&registry, role, None, |_| {
+                .resolve_role_inputs(registry, role, None, |_| {
                     panic!("literal properties must not resolve environment")
                 })
                 .unwrap();

@@ -1463,16 +1463,13 @@ impl Default for RuntimeMemoryConfig {
 /// memory, so a quarter is a conservative but explicable starting point --
 /// and it is a default, not a constant of the design.
 const DEFAULT_HEADROOM_DIVISOR: u64 = 4;
-const DEFAULT_QUERY_WORK_SHARE_PPM: std::num::NonZeroU32 =
-    std::num::NonZeroU32::new(250_000).unwrap();
-
 impl RuntimeMemoryConfig {
     pub fn query_work_limit(&self, configured_capacity: u64) -> Result<std::num::NonZeroU64> {
         match self.explicit_query_work_limit(configured_capacity)? {
             Some(limit) => Ok(limit),
-            None => {
-                Self::derive_query_work_limit(configured_capacity, DEFAULT_QUERY_WORK_SHARE_PPM)
-            }
+            None => Ok(novarocks_memory::protection::default_node_query_limit(
+                configured_capacity,
+            )?),
         }
     }
 
@@ -1486,23 +1483,6 @@ impl RuntimeMemoryConfig {
                     "[runtime.memory].query_max_memory_per_node_bytes must be in 1..={configured_capacity}, got {value}"
                 ))
         }).transpose()
-    }
-
-    /// The calibrated share is applied to the original configured B rather
-    /// than the current pressure-adjusted target. Round down within that B.
-    pub fn derive_query_work_limit(
-        configured_capacity: u64,
-        share_ppm: std::num::NonZeroU32,
-    ) -> Result<std::num::NonZeroU64> {
-        const SCALE: u32 = 1_000_000;
-        anyhow::ensure!(
-            share_ppm.get() <= SCALE,
-            "query memory share exceeds the node capacity"
-        );
-        let product = u128::from(configured_capacity) * u128::from(share_ppm.get());
-        let bytes = u64::try_from(product / u128::from(SCALE))?;
-        std::num::NonZeroU64::new(bytes)
-            .ok_or_else(|| anyhow::anyhow!("query memory share rounds to zero bytes"))
     }
 
     /// Derives the authority configuration from this partition and `P`.
@@ -4572,7 +4552,6 @@ mod frontend_workload_runtime_config_tests {
 #[cfg(test)]
 mod query_work_limit_tests {
     use super::*;
-    use std::num::NonZeroU32;
 
     #[test]
     fn explicit_node_query_limit_obeys_fixed_capacity() {
@@ -4604,16 +4583,5 @@ mod query_work_limit_tests {
         assert!(config.query_work_limit(3).is_err());
         config.query_max_memory_per_node_bytes = Some(99);
         assert_eq!(config.query_work_limit(101).unwrap().get(), 99);
-    }
-
-    #[test]
-    fn calibrated_share_rounds_down_without_overflow() {
-        let derive = |capacity, ratio| {
-            RuntimeMemoryConfig::derive_query_work_limit(capacity, NonZeroU32::new(ratio).unwrap())
-        };
-        assert_eq!(derive(101, 500_000).unwrap().get(), 50);
-        assert_eq!(derive(u64::MAX, 1_000_000).unwrap().get(), u64::MAX);
-        assert!(derive(1, 500_000).is_err());
-        assert!(derive(101, 1_000_001).is_err());
     }
 }

@@ -40,6 +40,7 @@ pub use crate::catalog::publication::EVIDENCE_TIMEOUT as PUBLICATION_EVIDENCE_TI
 use crate::rest_protocol::binding::{is_authentication_header, is_protocol_header};
 
 mod credential_origins;
+pub mod declarations;
 mod definition;
 mod deployment_settings;
 mod oauth2;

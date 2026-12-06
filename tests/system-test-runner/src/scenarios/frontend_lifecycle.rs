@@ -6,6 +6,7 @@ use novarocks_cluster_harness::preconfigured_catalog::{
     PreparedRoleCatalogDirectory, RoleCatalogFixture,
 };
 use novarocks_cluster_harness::{CrossProcessConfigOverlay, TestClusterOwner};
+use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use std::fs;
 use std::path::Path;
 use std::sync::{
@@ -413,13 +414,21 @@ impl Scenario for ForcedDrain {
 
     fn launch_config(&self, _scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
         Ok(ScenarioLaunchConfig {
-            config_overlay: CrossProcessConfigOverlay {
-                fe: Some(
-                    "[server]\nfrontend_drain_timeout_ms = 500\nfrontend_cleanup_timeout_ms = 2000\n"
-                        .to_string(),
-                ),
-                be: None,
-                ..Default::default()
+            config_overlay: {
+                let mut overlay = CrossProcessConfigOverlay::default();
+                overlay.set(
+                    RoleTarget::Fe,
+                    RoleFile::Sidecar,
+                    "novarocks.server.frontend-drain-timeout-ms",
+                    "500",
+                );
+                overlay.set(
+                    RoleTarget::Fe,
+                    RoleFile::Sidecar,
+                    "novarocks.server.frontend-cleanup-timeout-ms",
+                    "2000",
+                );
+                overlay
             },
             ..Default::default()
         })
@@ -627,16 +636,10 @@ fn role_catalog_launch(
 ) -> Result<ScenarioLaunchConfig> {
     let fe = PreparedRoleCatalogDirectory::prepare(&root.join("role-catalog-fe"), fe_catalogs)?;
     let be = PreparedRoleCatalogDirectory::prepare(&root.join("role-catalog-be"), be_catalogs)?;
-    Ok(ScenarioLaunchConfig {
-        config_overlay: CrossProcessConfigOverlay {
-            fe: Some(fe.overlay()?),
-            be: Some(be.overlay()?),
-            fe_catalog_root: Some(fe.root().to_owned()),
-            be_catalog_root: Some(be.root().to_owned()),
-            ..Default::default()
-        },
-        ..Default::default()
-    })
+    let mut launch = ScenarioLaunchConfig::default();
+    fe.apply_to_overlay(&mut launch.config_overlay, RoleTarget::Fe);
+    be.apply_to_overlay(&mut launch.config_overlay, RoleTarget::AllBe);
+    Ok(launch)
 }
 
 fn rest_catalog_launch(root: &Path, name: &str) -> Result<ScenarioLaunchConfig> {

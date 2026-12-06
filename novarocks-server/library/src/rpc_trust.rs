@@ -33,9 +33,10 @@ use crate::deployment_config::{Diagnostic, DiagnosticKind};
 #[cfg(test)]
 use crate::network;
 
-pub(crate) const PEM_CERTIFICATE_CHAIN: &str = "novarocks.native.tls.certificate-chain-path";
-pub(crate) const PEM_PRIVATE_KEY: &str = "novarocks.native.tls.private-key-path";
-pub(crate) const PEM_TRUST_ROOTS: &str = "novarocks.native.tls.trust-roots-path";
+pub(crate) const PEM_CERTIFICATE_CHAIN: &str =
+    "novarocks.internal-communication.tls.certificate-chain-path";
+pub(crate) const PEM_PRIVATE_KEY: &str = "novarocks.internal-communication.tls.private-key-path";
+pub(crate) const PEM_TRUST_ROOTS: &str = "novarocks.internal-communication.tls.trust-roots-path";
 
 pub(crate) type PemSources = BTreeMap<&'static str, Diagnostic>;
 

@@ -35089,7 +35089,7 @@
       "id": "access-control",
       "impact": "security",
       "loader_key": "access-control.name",
-      "owner": "AUTH",
+      "owner": "novarocks-server-application",
       "path_key": "access-control.config-files",
       "path_selection": "replace-nonempty-list",
       "roles": [
@@ -35109,7 +35109,7 @@
       "id": "cache-manager",
       "impact": "performance",
       "loader_key": "cache-manager.name",
-      "owner": "CFG-3d",
+      "owner": "novarocks-server-application",
       "path_key": "cache-manager.config-files",
       "path_selection": "replace-list",
       "roles": [
@@ -35132,7 +35132,7 @@
       "id": "catalog-store",
       "impact": "persistence",
       "loader_key": null,
-      "owner": "CFG-3d",
+      "owner": "novarocks-server-application",
       "path_key": null,
       "path_selection": "fixed",
       "roles": [
@@ -35155,7 +35155,7 @@
       "id": "certificate-authenticator",
       "impact": "security",
       "loader_key": "certificate-authenticator.name",
-      "owner": "AUTH",
+      "owner": "novarocks-trino-http",
       "path_key": null,
       "path_selection": "fixed",
       "roles": [
@@ -35176,7 +35176,7 @@
       "id": "event-listener",
       "impact": "observability",
       "loader_key": "event-listener.name",
-      "owner": "CFG-3f",
+      "owner": "novarocks-server-application",
       "path_key": "event-listener.config-files",
       "path_selection": "replace-nonempty-list",
       "roles": [
@@ -35195,7 +35195,7 @@
       "id": "exchange-manager",
       "impact": "persistence",
       "loader_key": "exchange-manager.name",
-      "owner": "CFG-3d",
+      "owner": "novarocks-execution",
       "path_key": "exchange-manager.config-file",
       "path_selection": "replace-single",
       "roles": [
@@ -35216,7 +35216,7 @@
       "loader_options": [
         "group-provider.group-case"
       ],
-      "owner": "AUTH",
+      "owner": "novarocks-trino-http",
       "path_key": null,
       "path_selection": "fixed",
       "roles": [
@@ -35240,7 +35240,7 @@
       "id": "header-authenticator",
       "impact": "security",
       "loader_key": "header-authenticator.name",
-      "owner": "AUTH",
+      "owner": "novarocks-trino-http",
       "path_key": "header-authenticator.config-files",
       "path_selection": "replace-list",
       "roles": [
@@ -35269,7 +35269,7 @@
       "id": "password-authenticator",
       "impact": "security",
       "loader_key": "password-authenticator.name",
-      "owner": "AUTH",
+      "owner": "novarocks-trino-http",
       "path_key": "password-authenticator.config-files",
       "path_selection": "replace-list",
       "roles": [
@@ -35292,7 +35292,7 @@
       "id": "resource-groups",
       "impact": "resource-protection",
       "loader_key": "resource-groups.configuration-manager",
-      "owner": "MEM-1",
+      "owner": "novarocks-workload-control",
       "path_key": null,
       "path_selection": "fixed",
       "roles": [
@@ -35314,7 +35314,7 @@
       "id": "session-property-config",
       "impact": "result-semantics",
       "loader_key": "session-property-config.configuration-manager",
-      "owner": "CFG-3e",
+      "owner": "novarocks-query",
       "path_key": null,
       "path_selection": "fixed",
       "roles": [
@@ -35337,7 +35337,7 @@
       "id": "spooling-manager",
       "impact": "result-semantics",
       "loader_key": "spooling-manager.name",
-      "owner": "CFG-3d",
+      "owner": "novarocks-server-application",
       "path_key": null,
       "path_selection": "fixed",
       "roles": [

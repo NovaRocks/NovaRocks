@@ -32,8 +32,9 @@ use crate::{
     scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig},
 };
 use anyhow::{Context, Result, ensure};
+use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use novarocks_cluster_harness::{
-    CrossProcessConfigOverlay, TestClusterOwner, isolated_iceberg_rest::LocalWarehouseRestFixture,
+    TestClusterOwner, isolated_iceberg_rest::LocalWarehouseRestFixture,
 };
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -147,23 +148,28 @@ impl Scenario for TrinoProtocol {
         declaration
     }
     fn launch_config(&self, _: &Path) -> Result<ScenarioLaunchConfig> {
-        let fe = match self.case {
-            Case::Abandon => Some(format!(
-                "[standalone_server]\ntrino_client_timeout_ms = {ABANDON_MS}\n"
-            )),
-            Case::Session => Some(
-                "[standalone_server]\ntrino_query_max_run_time_ms = 45000\ntrino_max_recursion_depth = 3\ntrino_enable_dynamic_filtering = false\n".to_owned(),
+        let mut launch = ScenarioLaunchConfig::default();
+        let overlay = &mut launch.config_overlay;
+        match self.case {
+            Case::Abandon => overlay.set(
+                RoleTarget::Fe,
+                RoleFile::Config,
+                "query.client.timeout",
+                format!("{ABANDON_MS}ms"),
             ),
-            Case::QueryObservation => Some(query_observation::frontend_overlay()),
-            _ => None,
-        };
-        Ok(ScenarioLaunchConfig {
-            config_overlay: CrossProcessConfigOverlay {
-                fe,
-                ..Default::default()
-            },
-            ..Default::default()
-        })
+            Case::Session => {
+                for (key, value) in [
+                    ("query.max-run-time", "45000ms"),
+                    ("max-recursion-depth", "3"),
+                    ("enable-dynamic-filtering", "false"),
+                ] {
+                    overlay.set(RoleTarget::Fe, RoleFile::Config, key, value);
+                }
+            }
+            Case::QueryObservation => query_observation::apply_frontend_overrides(overlay),
+            _ => {}
+        }
+        Ok(launch)
     }
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(

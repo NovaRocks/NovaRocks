@@ -23,7 +23,7 @@ under the License.
 
 ## 原生运行与输入
 
-生产验收使用 cross-process 1FE+3BE。runner 通过唯一显式 `NOVAROCKS_BIN` 指定主 Server，原生 owner 为实际选中有限动作建立准确授权并拥有 spawn、READY、执行和实际 shutdown；`all-in-one` 只作 smoke。标准 dev 的能力由实际 cfg 编入，能力不授予控制权。
+生产验收使用 cross-process 1FE+3BE。runner 从仓库的 [FE 和 BE 角色模板](../../tools/ci/fixtures/system-scenarios-base/) 为本次运行生成角色目录，通过显式 `NOVAROCKS_BIN` 启动 Server。角色目录接收本次准入的 catalog 文件与各角色的运行参数。`--config` 指定 SQL runner 及其 fixture 输入。`all-in-one` 只作 smoke。原生 owner 为实际选中有限动作建立准确授权并拥有 spawn、READY、执行和实际 shutdown。标准 dev 的能力由实际 cfg 编入，能力不授予控制权。
 
 先用规范 [dev-test.sh](../../tools/ci/dev-test.sh) 同次准备 workspace tests/bins，真实 Cargo JSON 绑定路径、自报和 hash。CLI 保留原 `tests/sql/runner/Cargo.toml` 与包身份，库位于其子目录；裸 `cargo run --manifest-path tests/sql/runner/Cargo.toml -- ...` 仍明确运行 SQL CLI。日常/CI 使用已准备程序，退出次级构建。完整合同见 [构建选择](../../docs/guides/development/test-governance.md#构建选择与控制授权)。
 
@@ -40,16 +40,19 @@ export NOVAROCKS_BIN="$(ci_bound_binary novarocks)"
 sql_runner="$(ci_bound_binary novarocks-sql-test)"
 "$sql_runner" \
   --config "$NOVAROCKS_SQL_TEST_CONFIG" --suite filter --mode verify \
-  --cluster-mode cross-process --cluster-size 3 -j 1
+  --cluster-mode cross-process --cluster-size 3 -j 1 \
+  --results-file logs/sql-attempt/filter.results.jsonl
 ```
 
 共享 fixture 由机器 owner 显式启动或升级。普通 `up.sh` 附着同版本的 ready 机器。runner 在首次 scratch 或私有 fixture 写入前冻结选择并准入 `--fixture-budget-secs`（默认 3600）。一次调用继承原 run ID、suite/case ordinal 和完整期限，给实际清理留出原预算。角色重启、shell 和重试继承这份身份和期限。独立运行在角色及 producer 退出后按 catalog、IAM、文件的顺序清理，嵌套和外部启动由原 owner 给出实际清理结果。见 [ADR-0191](../../docs/adr/ADR-0191-machine-shared-fixture-and-bounded-scratch.md)。
+
+SQL 结果旁的 `*.effective-config.json` 记录角色模板目录摘要，以及 runner 配置与 SQL corpus 输入的摘要。
 
 普通 suite 在 `suite.toml` 声明 `fixture_catalogs`，用 `fixture_case_catalogs` 声明某个 case 的附加来源。runner 按实际选集把 alias、物理 endpoint、warehouse 和角色凭据引用写入 FE 启动快照。每个 case 用原 run 和 ordinal 分配 schema，清理入口先检查 catalog 与 schema 再枚举对象。目录故障带独占物理发现域。FE 重启复用本批快照。READY 基准套件在私有 REST 中登记既有数据集，沿用原 MinIO 和固定 schema。
 
 `fixture_case_local_views` 声明该 case 在内置 `default_catalog` 中实际需要的 schema、视图名与操作。runner 在绑定 case 变量后只允许对应视图操作。普通视图支持创建、替换和删除。明确声明的 `create-materialized-view` 让原负例到达 FE 做产品准入。这些声明只授予对象级操作，原 schema 清理仍受 catalog 和 schema 归属检查约束。
 
-依赖 HMS fixture 的功能测试只维护在 `iceberg-hms` suite，除非明确要求，否则不运行。列举准入资源上界由默认 connector 组件测试保护。
+依赖 HMS fixture 的功能测试只维护在 `iceberg-hms` suite，除非明确要求，否则不运行。runner 为该 suite 生成 `iceberg.catalog.type=hive_metastore` 和本次运行的 HMS warehouse 扩展。列举准入资源上界由默认 connector 组件测试保护。
 
 HMS 的 `iceberg-hms` suite 以封闭的 `hms-read-only-compatibility-v1` case 输入合同声明准备工作。runner 先做纯定义读取和 case 选择，由同一运行的 owner 在最终 SQL 绑定前准备真实表并冻结首个 append snapshot ID；只读发现入口不启动 producer，也不补造 snapshot ID。准备沿原 run 身份、namespace、storage 和截止时间执行，cloneable 的 SQL case 不携带清理权限。
 

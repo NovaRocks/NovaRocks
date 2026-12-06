@@ -1148,18 +1148,18 @@ fn publish_private_action_json(path: &Path, value: &Value) -> Result<()> {
         Err(error) => Err(error.error).context("publish complete Action end"),
     }
 }
-struct BuildInfoChild {
+struct CapturedChild {
     process: std::process::Child,
     exited: bool,
 }
-impl Drop for BuildInfoChild {
+impl Drop for CapturedChild {
     fn drop(&mut self) {
         if !self.exited {
             let killed = self.process.kill();
             let waited = self.process.wait();
             if waited.is_err() {
                 eprintln!(
-                    "build-info child cleanup failed: kill={killed:?}; actual_wait={waited:?}"
+                    "configuration probe child cleanup failed: kill={killed:?}; actual_wait={waited:?}"
                 );
             }
         }
@@ -1174,20 +1174,37 @@ pub fn check_binary(
     deadline: Instant,
     evidence: &Path,
 ) -> Result<Value> {
-    ensure!(deadline > Instant::now(), "build-info deadline expired");
     let directory = evidence
         .parent()
         .context("build-info evidence has no parent")?;
+    let mut command = Command::new(binary);
+    command.arg("--build-info");
+    let capture = capture_command(command, deadline, directory, 65536, "build-info")?;
+    publish_build_info_capture(binary, controlled, required, evidence, capture)
+}
+
+pub(crate) fn capture_command(
+    mut command: Command,
+    deadline: Instant,
+    directory: &Path,
+    max_bytes: u64,
+    description: &str,
+) -> Result<CommandCapture> {
+    ensure!(deadline > Instant::now(), "{description} deadline expired");
     fs::create_dir_all(directory)?;
     let stdout = tempfile::NamedTempFile::new_in(directory)?;
     let stderr = tempfile::NamedTempFile::new_in(directory)?;
-    let process = Command::new(binary)
-        .arg("--build-info")
+    let process = command
         .stdout(Stdio::from(stdout.reopen()?))
         .stderr(Stdio::from(stderr.reopen()?))
         .spawn()
-        .with_context(|| format!("read actual binary build-info {}", binary.display()))?;
-    let mut child = BuildInfoChild {
+        .with_context(|| {
+            format!(
+                "run {description} with {}",
+                command.get_program().to_string_lossy()
+            )
+        })?;
+    let mut child = CapturedChild {
         process,
         exited: false,
     };
@@ -1196,11 +1213,14 @@ pub fn check_binary(
             stderr
                 .as_file()
                 .metadata()
-                .map(|err| out.len() > 65536 || err.len() > 65536)
+                .map(|err| out.len() > max_bytes || err.len() > max_bytes)
         });
         let (too_large, output_error) = match output_state {
             Ok(large) => (large, None),
-            Err(error) => (false, Some(format!("observe build-info output: {error}"))),
+            Err(error) => (
+                false,
+                Some(format!("observe {description} output: {error}")),
+            ),
         };
         match child.process.try_wait() {
             Ok(Some(status)) => {
@@ -1208,7 +1228,7 @@ pub fn check_binary(
                 break (
                     Ok(status),
                     output_error.or_else(|| {
-                        too_large.then(|| "build-info exceeded its output bound".into())
+                        too_large.then(|| format!("{description} exceeded its output bound"))
                     }),
                 );
             }
@@ -1222,9 +1242,9 @@ pub fn check_binary(
             result => {
                 let primary = match result {
                     _ if output_error.is_some() => output_error.expect("checked output error"),
-                    Err(error) => format!("observe build-info child: {error}"),
-                    _ if too_large => "build-info exceeded its output bound".into(),
-                    _ => "build-info exceeded original deadline".into(),
+                    Err(error) => format!("observe {description} child: {error}"),
+                    _ if too_large => format!("{description} exceeded its output bound"),
+                    _ => format!("{description} exceeded original deadline"),
                 };
                 let kill = child.process.kill();
                 let actual_wait = child.process.wait();
@@ -1233,25 +1253,19 @@ pub fn check_binary(
             }
         }
     };
-    publish_build_info_capture(
-        binary,
-        controlled,
-        required,
-        evidence,
-        BuildInfoCapture {
-            stdout,
-            stderr,
-            status_result,
-            primary,
-        },
-    )
+    Ok(CommandCapture {
+        stdout,
+        stderr,
+        status_result,
+        primary,
+    })
 }
 
-struct BuildInfoCapture {
-    stdout: tempfile::NamedTempFile,
-    stderr: tempfile::NamedTempFile,
-    status_result: std::io::Result<std::process::ExitStatus>,
-    primary: Option<String>,
+pub(crate) struct CommandCapture {
+    pub stdout: tempfile::NamedTempFile,
+    pub stderr: tempfile::NamedTempFile,
+    pub status_result: std::io::Result<std::process::ExitStatus>,
+    pub primary: Option<String>,
 }
 
 // The caller retains the process owner and its original deadline. Publishing
@@ -1261,9 +1275,9 @@ fn publish_build_info_capture(
     controlled: bool,
     required: &[(String, String)],
     evidence: &Path,
-    capture: BuildInfoCapture,
+    capture: CommandCapture,
 ) -> Result<Value> {
-    let BuildInfoCapture {
+    let CommandCapture {
         stdout,
         stderr,
         status_result,
@@ -2136,7 +2150,7 @@ mod tests {
         let capture = || {
             let mut stdout = tempfile::NamedTempFile::new_in(directory.path()).unwrap();
             std::io::Write::write_all(stdout.as_file_mut(), native.as_bytes()).unwrap();
-            BuildInfoCapture {
+            CommandCapture {
                 stdout,
                 stderr: tempfile::NamedTempFile::new_in(directory.path()).unwrap(),
                 status_result: Ok(std::process::ExitStatus::from_raw(0)),

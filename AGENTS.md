@@ -860,7 +860,7 @@ and [role deployment](docs/guides/deployment/standalone.md).
 - `node.environment` and `internal-communication.shared-secret` are required in both
   roles. Derived deployment domains bind JWT, KDF and membership. The original environment
   and installation ID belong to public HTTP and process launch observations.
-  `novarocks.native.transport` defaults to authenticated h2c. `automatic` and `pem`
+  `novarocks.internal-communication.transport` defaults to authenticated h2c. `automatic` and `pem`
   add TLS 1.3/h2 to RPC. See
   [RPC trust](docs/guides/deployment/internal-communication.md) and ADR-0110.
 - `http-server.http.port` selects each role's primary listener. FE SQL binds
@@ -947,7 +947,7 @@ Important environment variables after sourcing `env.sh`:
 - `NOVAROCKS_ICEBERG_REST_URI`
 - `NOVAROCKS_ICEBERG_REST_WAREHOUSE`
 - `NOVAROCKS_ICEBERG_REST_MV_URI`, `NOVAROCKS_ICEBERG_REST_MV_WAREHOUSE`
-- `NOVAROCKS_FE_CONFIG`, `NOVAROCKS_BE_CONFIG`
+- `NOVAROCKS_FE_ETC_DIR`, `NOVAROCKS_BE_ETC_DIR`
 - `NOVAROCKS_SQL_TEST_CONFIG`
 - `NOVAROCKS_SPARK_DEFAULTS`
 - `NOVAROCKS_SPARK_REST_MV_URI`
@@ -967,7 +967,7 @@ Start standalone against the generated config:
 source docker/iceberg-rest/runtime/current/env.sh
 NO_PROXY=127.0.0.1,localhost \
 cargo run -p novarocks-server -- standalone --role all-in-one \
-  --fe-config "$NOVAROCKS_FE_CONFIG" --be-config "$NOVAROCKS_BE_CONFIG"
+  --fe-etc-dir "$NOVAROCKS_FE_ETC_DIR" --be-etc-dir "$NOVAROCKS_BE_ETC_DIR"
 ```
 
 When backgrounding the server (e.g. inside an automated test driver), wait
@@ -978,7 +978,7 @@ process that already owned the port:
 ```bash
 LOG=/tmp/novarocks-server.log
 NO_PROXY=127.0.0.1,localhost target/debug/novarocks standalone --role all-in-one \
-  --fe-config "$NOVAROCKS_FE_CONFIG" --be-config "$NOVAROCKS_BE_CONFIG" >"$LOG" 2>&1 &
+  --fe-etc-dir "$NOVAROCKS_FE_ETC_DIR" --be-etc-dir "$NOVAROCKS_BE_ETC_DIR" >"$LOG" 2>&1 &
 SRV_PID=$!
 # Wait up to 60 s for the server to bind. If bind fails the line never
 # appears, the process exits with code 1, and `wait` surfaces the failure.
@@ -1011,7 +1011,7 @@ fixture_publication="$(python3 -c 'from pathlib import Path; print(Path("docker/
 source "$fixture_publication/env.sh"
 cargo run --manifest-path tests/sql/runner/Cargo.toml -- \
   --config "$NOVAROCKS_SQL_TEST_CONFIG" \
-  --suite iceberg --mode verify
+  --suite iceberg --mode verify --cluster-mode cross-process --cluster-size 3 -j 1
 ```
 
 Run cross-engine Iceberg compatibility tests where Spark writes through REST
@@ -1131,17 +1131,24 @@ entry exists.
 
 **Start standalone (no external FE needed):**
 
-The two role configs are yours to create: copy `novarocks-fe.toml.example` and
-`novarocks-be.toml.example`, or use the generated pair described below.
+Use the generated FE and BE role directories or copy
+`novarocks-fe.example/` and `novarocks-be.example/`. Load the fixture environment
+for the examples' Iceberg REST catalog and check the pair before startup:
+
+```bash
+target/debug/novarocks standalone --role all-in-one \
+  --fe-etc-dir ./novarocks-fe.example --be-etc-dir ./novarocks-be.example \
+  --print-config --format json
+```
 
 ```bash
 # Debug: fast compile, slow query (for fix verification)
 NO_PROXY=127.0.0.1,localhost cargo run -p novarocks-server -- standalone --role all-in-one \
-  --fe-config ./novarocks-fe.toml --be-config ./novarocks-be.toml
+  --fe-etc-dir ./novarocks-fe.example --be-etc-dir ./novarocks-be.example
 
 # Release: check a release artifact; daily suite runs use dev
 NO_PROXY=127.0.0.1,localhost cargo run --release -p novarocks-server -- standalone --role all-in-one \
-  --fe-config ./novarocks-fe.toml --be-config ./novarocks-be.toml
+  --fe-etc-dir ./novarocks-fe.example --be-etc-dir ./novarocks-be.example
 ```
 
 When the local test environment is active:
@@ -1150,7 +1157,7 @@ When the local test environment is active:
 source docker/iceberg-rest/runtime/current/env.sh
 NO_PROXY=127.0.0.1,localhost \
 cargo run -p novarocks-server -- standalone --role all-in-one \
-  --fe-config "$NOVAROCKS_FE_CONFIG" --be-config "$NOVAROCKS_BE_CONFIG"
+  --fe-etc-dir "$NOVAROCKS_FE_ETC_DIR" --be-etc-dir "$NOVAROCKS_BE_ETC_DIR"
 ```
 
 When starting a server manually inside a Codex worktree, prefer the generated
@@ -1174,7 +1181,7 @@ With a generated runner config:
 source docker/iceberg-rest/runtime/current/env.sh
 cargo run --manifest-path tests/sql/runner/Cargo.toml -- \
   --config "$NOVAROCKS_SQL_TEST_CONFIG" \
-  --suite iceberg --mode verify
+  --suite iceberg --mode verify --cluster-mode cross-process --cluster-size 3 -j 1
 ```
 
 Suites are discovered from `tests/sql/correctness/`; ask the runner for the
@@ -1201,6 +1208,14 @@ source docker/iceberg-rest/runtime/current/env.sh
 cargo run --manifest-path tests/sql/runner/Cargo.toml -- \
   --config "$NOVAROCKS_SQL_TEST_CONFIG" \
   --suite join --only join_cross_join_small,join_array_type --mode verify
+```
+
+Run a system scenario from the shared role templates:
+
+```bash
+cargo run -p novarocks-system-test-cli --bin novarocks-system-tests -- \
+  --binary target/debug/novarocks --role-template-dir tools/ci/fixtures/system-scenarios-base \
+  --only connector/static-catalog-placement --artifact-root logs/system/static-placement
 ```
 
 ### 8.5 Test Scope Selection

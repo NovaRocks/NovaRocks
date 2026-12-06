@@ -1693,6 +1693,11 @@ async fn actor_identity_mismatch_retires_only_the_replying_channel_generation() 
     }
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn actor_send_wakes_when_its_first_warm_sdk_wait_is_retired() {
+    run_actor_send(ActorSendMode::RetireWarmPreparation, None).await;
+}
+
 #[tokio::test]
 async fn actor_send_failure_tracks_live_rpc_row_until_original_exit() {
     run_actor_send(
@@ -1745,6 +1750,7 @@ async fn late_terminal_abort_withdraws_the_original_paid_rpc_replay() {
 enum ActorSendMode {
     Send,
     IdentityMismatch { replace_pending_channel: bool },
+    RetireWarmPreparation,
     Replay,
     CreateReplay,
     LateOwnerFailed,
@@ -1824,7 +1830,9 @@ async fn run_actor_send(
     let withdraw_replay = mode == ActorSendMode::WithdrawReplay || late_verdict.is_some();
     let create_replay = mode == ActorSendMode::CreateReplay;
     let replay = mode == ActorSendMode::Replay || withdraw_replay || create_replay;
-    let history = replay.then(|| novarocks_control_runtime::history::HistoryCapture::new(4096));
+    let retire_warm_preparation = mode == ActorSendMode::RetireWarmPreparation;
+    let history = (replay || retire_warm_preparation)
+        .then(|| novarocks_control_runtime::history::HistoryCapture::new(4096));
     let roles = Roles::with_history(history.clone());
     let fail_core = failure_verdict.is_some();
     let identity_mismatch = match mode {
@@ -1838,7 +1846,10 @@ async fn run_actor_send(
     } else {
         OperationOutcome::Accepted
     };
-    let sends = mode == ActorSendMode::Send || replay || identity_mismatch.is_some();
+    let sends = mode == ActorSendMode::Send
+        || replay
+        || identity_mismatch.is_some()
+        || retire_warm_preparation;
     let withdraw = mode == ActorSendMode::Withdraw;
     let release = mode == ActorSendMode::Release;
     let mut peer = if sends {
@@ -1882,6 +1893,48 @@ async fn run_actor_send(
             .unwrap()
             .reject_identity_mismatch_after(release.clone());
         Some((replace_pending_channel, client, method, original, release))
+    } else {
+        None
+    };
+    let warm_preparation = if retire_warm_preparation {
+        let method = RpcMethod::ApplyTaskControlOperations;
+        let client = Client::for_endpoint(
+            peer_endpoint.as_ref().unwrap().rpc_endpoint().clone(),
+            method.contract().endpoint,
+            backend,
+            runtime.clone(),
+        );
+        let (_, original) = client.grpc_with_channel_identity(method).await.unwrap();
+        let configured = novarocks_execution_contract::result_support::ResultSupportGeometry::V1;
+        let sdk_positions =
+            usize::try_from(configured.transport_tonic_pending_per_connection).unwrap();
+        assert!(sdk_positions < original.channel().stream_limit());
+        let mut held = Vec::with_capacity(sdk_positions);
+        for _ in 0..sdk_positions {
+            let selected = original.channel().select_local_call();
+            held.push(
+                tokio::time::timeout(
+                    Duration::from_secs(2),
+                    poll_fn(|cx| selected.try_reserve(cx)),
+                )
+                .await
+                .expect("each original SDK position is available")
+                .unwrap(),
+            );
+        }
+        assert_eq!(
+            original.channel().available_streams(),
+            original.channel().stream_limit() - sdk_positions
+        );
+        let mut selected = original.channel().select_local_call();
+        assert!(
+            selected
+                .poll_sdk_ready(&mut Context::from_waker(Waker::noop()))
+                .is_pending(),
+            "the exact original Tonic Buffer is full"
+        );
+        drop(selected);
+        Some((client, method, original, held))
     } else {
         None
     };
@@ -2866,7 +2919,11 @@ async fn run_actor_send(
         let mut original_report = None;
         let observed = tokio::time::timeout(Duration::from_secs(3), async {
             loop {
-                drive(&mut wc.driver);
+                // The retired-generation wake, not another WC proposal pass,
+                // must first drive a send parked on its original SDK.
+                if !retire_warm_preparation {
+                    drive(&mut wc.driver);
+                }
                 advance_host();
                 if let Some((_, fact)) = inbox.try_commit_next() {
                     match fact {
@@ -2879,7 +2936,11 @@ async fn run_actor_send(
                             assert!(started.replace(fact).is_none());
                         }
                         ExecutorFact::Operation(ref observed) if !expect_withdrawn => {
-                            assert!(started.is_some());
+                            assert_eq!(
+                                started.is_some(),
+                                !retire_warm_preparation,
+                                "retirement before SDK readiness never starts the send"
+                            );
                             assert_eq!(observed.generation, send_generation);
                             assert_eq!(observed.reply.operation_id(), key.operation);
                             if expect_unknown {
@@ -2964,6 +3025,10 @@ async fn run_actor_send(
             novarocks_control_runtime::exit_work::Withdrawal::Withdrawn
         );
     }
+    if retire_warm_preparation {
+        let before_send = history.as_ref().unwrap().drain(4096);
+        assert!(before_send.complete && before_send.remaining == 0);
+    }
     let send_input =
         submit(send_command.unwrap_or_else(|| inbox.reserve_command(&parent.lock().unwrap())));
     let first_reports = if release {
@@ -3024,15 +3089,65 @@ async fn run_actor_send(
             } else {
                 None
             };
+        if let Some((client, method, original, held)) = &warm_preparation {
+            use novarocks_control_runtime_core::history::HistoryFact;
+
+            let scope = roles.scope.id();
+            let send_work = first_send_work.unwrap();
+            let history = history.as_ref().unwrap();
+            let mut encoding_attempts = std::collections::BTreeSet::new();
+            tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    drive(&mut wc.driver);
+                    advance_host();
+                    let observed = history.drain(4096);
+                    assert!(observed.complete && observed.remaining == 0);
+                    for entry in observed.entries {
+                        match entry.fact {
+                            HistoryFact::Admitted {
+                                scope: owner,
+                                reservation,
+                                parent: Some(parent),
+                                ..
+                            } if owner == scope
+                                && parent.scope == scope
+                                && parent.work == send_work =>
+                            {
+                                encoding_attempts.insert(reservation);
+                            }
+                            HistoryFact::UnboundReservationRolledBack {
+                                scope: owner,
+                                reservation,
+                                ..
+                            } if owner == scope && encoding_attempts.contains(&reservation) => {
+                                return;
+                            }
+                            _ => {}
+                        }
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("first warm SDK wait returned the same provisional encoding guard");
+            assert_eq!(
+                held.len(),
+                original.channel().stream_limit() - original.channel().available_streams()
+            );
+            assert!(peer.as_ref().unwrap().applied_requests().is_empty());
+            assert!(client.invalidate_channel_if_current(*method, original));
+            assert!(original.is_retired());
+        }
         let reports = observe_send(
             &mut wc,
             send_id,
             send_input,
             key.generation,
-            replay,
+            replay || retire_warm_preparation,
             withdraw,
         )
         .await;
+        drop(warm_preparation);
         if let Some((original, replacement)) = mismatch_channels {
             assert!(original.is_retired());
             let current = runtime.cached_channel(original.slot());
@@ -3048,12 +3163,19 @@ async fn run_actor_send(
         reports
     };
     // Create reports its exact Task send through the Original receipt path.
-    assert_eq!(starts.was_started(participation), sends && !create_replay);
+    assert_eq!(
+        starts.was_started(participation),
+        sends && !create_replay && !retire_warm_preparation
+    );
     drop(starts);
     if sends {
         let peer = peer.as_ref().unwrap();
-        assert_eq!(peer.applied_requests().len(), 1);
-        assert_eq!(peer.control_requests(), usize::from(control));
+        let expected_requests = usize::from(!retire_warm_preparation);
+        assert_eq!(peer.applied_requests().len(), expected_requests);
+        assert_eq!(
+            peer.control_requests(),
+            expected_requests * usize::from(control)
+        );
     }
     let assert_transport_usage = |expected| {
         assert_eq!(
@@ -3075,7 +3197,8 @@ async fn run_actor_send(
         );
         actor_runtime.retire_input(actor, send_input).unwrap();
     }
-    if let Some(history) = &history {
+    if replay {
+        let history = history.as_ref().expect("original replay history");
         let original_receipt = receipt
             .lock()
             .unwrap()
@@ -3421,7 +3544,15 @@ async fn run_actor_send(
             "the original Original row still has a reply alias"
         );
         let original = receipt.lock().unwrap().take().unwrap();
-        assert_eq!(original.worker_outcome(), Some(expected_receipt));
+        if retire_warm_preparation {
+            assert_eq!(
+                original.dispatch_result(),
+                crate::task_execution::operation::OperationDispatchResult::TransportUnknown
+            );
+            assert!(original.worker_outcome().is_none());
+        } else {
+            assert_eq!(original.worker_outcome(), Some(expected_receipt));
+        }
         drop(original);
     }
     if fail_core {

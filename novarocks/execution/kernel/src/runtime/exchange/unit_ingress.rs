@@ -668,23 +668,36 @@ impl Receiver {
                 let receipt = lease
                     .finish_publication(
                         || {
-                            qualification?;
-                            if let Some(account) = &owner.delivery {
-                                let publication = account.check_work_publication();
-                                #[cfg(novarocks_dev_controls)]
-                                if let Err(CapacityError::QueryLimit(refusal)) = &publication
-                                    && refusal.requested == 0
-                                {
-                                    work_refusal =
-                                        Some((account.id(), refusal.limit, refusal.committed));
+                            let account = owner.delivery.as_ref();
+                            #[cfg(novarocks_dev_controls)]
+                            let scope_qualified = qualification.is_ok();
+                            // The original decode scope and the final Work check
+                            // qualify the same publication.
+                            let publication = qualification.and_then(|()| {
+                                account.map_or(Ok(()), |account| {
+                                    account.check_work_publication().map_err(Into::into)
+                                })
+                            });
+                            #[cfg(novarocks_dev_controls)]
+                            if let (Some(account), Err(WorkPublicationError::Capacity(cause))) =
+                                (account, &publication)
+                            {
+                                match cause {
+                                    CapacityError::QueryLimit(refusal)
+                                        if scope_qualified && refusal.requested == 0 =>
+                                    {
+                                        work_refusal =
+                                            Some((account.id(), refusal.limit, refusal.committed));
+                                    }
+                                    CapacityError::NodeQueryLimit(refusal)
+                                        if refusal.account == account.id() =>
+                                    {
+                                        node_refusal = Some((account.id(), *refusal));
+                                    }
+                                    _ => {}
                                 }
-                                #[cfg(novarocks_dev_controls)]
-                                if let Err(CapacityError::NodeQueryLimit(refusal)) = &publication {
-                                    node_refusal = Some((account.id(), *refusal));
-                                }
-                                publication?;
                             }
-                            Ok(())
+                            publication
                         },
                         |result| {
                             if result.disposition != ExchangeDecodeCommit::Discarded {
@@ -953,7 +966,16 @@ mod tests {
             observation: Option<LaneShards>,
             work: Option<Account>,
         ) -> Self {
-            let task = Owner::new();
+            Self::with_task_and_work(registry, grantable, observation, Owner::new(), work)
+        }
+
+        fn with_task_and_work(
+            registry: Arc<ExecutionExchangeRegistry>,
+            grantable: u64,
+            observation: Option<LaneShards>,
+            task: Arc<Owner>,
+            work: Option<Account>,
+        ) -> Self {
             let destination = task.identity();
             let key = ExchangeKey {
                 task_key_hi: destination.query_execution_id().query_id().high(),
@@ -1478,6 +1500,16 @@ mod tests {
                 std::num::NonZeroU64::new(LIMIT).unwrap(),
             )
             .unwrap();
+        let f = Fixture::with_work(
+            governed_registry(),
+            64 * 1024 * 1024,
+            None,
+            Some(work.clone()),
+        );
+        (f, authority, work, LIMIT)
+    }
+
+    fn governed_registry() -> Arc<ExecutionExchangeRegistry> {
         let flow = ExchangeFlowLimits::try_new(
             3,
             3,
@@ -1490,13 +1522,7 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        let f = Fixture::with_work(
-            Arc::new(ExecutionExchangeRegistry::with_flow_limits(flow)),
-            64 * 1024 * 1024,
-            None,
-            Some(work.clone()),
-        );
-        (f, authority, work, LIMIT)
+        Arc::new(ExecutionExchangeRegistry::with_flow_limits(flow))
     }
 
     #[test]
@@ -1878,6 +1904,109 @@ mod tests {
         assert_eq!(slots.snapshot().in_use, 1);
         f.registry.cancel_exchange_key(f.key);
         assert_eq!(slots.snapshot().in_use, 0);
+    }
+
+    #[test]
+    fn unit_ingress_refuses_shared_node_query_growth_and_preserves_accepted_prefix() {
+        use novarocks_memory::attribution::{ATTRIBUTION_TOKEN_BYTES, AttributingAllocator};
+        use novarocks_memory::{ExternalRef, NodeQueryMemoryLimit, NodeQueryRefusal};
+        use std::alloc::{GlobalAlloc, Layout, System};
+        use std::num::NonZeroU64;
+
+        const NODE_LIMIT: u64 = 8 * 1024 * 1024;
+        let authority = crate::runtime::execution_runtime::test_memory_authority();
+        let task = Owner::new();
+        let query = task.identity().query_execution_id().query_id();
+        let query = ExternalRef::new(query.high() as u64, query.low() as u64);
+        let private_limit = NonZeroU64::new(2 * NODE_LIMIT).unwrap();
+        let node_limit = NodeQueryMemoryLimit::new(private_limit.get(), Some(NODE_LIMIT));
+        let work = authority
+            .create_node_query_work(query, private_limit, node_limit)
+            .unwrap();
+        let sibling = authority
+            .create_node_query_work(query, private_limit, node_limit)
+            .unwrap();
+        let f = Fixture::with_task_and_work(
+            governed_registry(),
+            64 * 1024 * 1024,
+            None,
+            task,
+            Some(work.clone()),
+        );
+
+        let first = f.frame(1, &[1], false);
+        let rejected = f.frame(2, &[2], false);
+        let next = f.frame(3, &[3], false);
+        f.register(&first);
+        assert_eq!(
+            f.registry
+                .receive_unit(f.key, first.clone())
+                .unwrap()
+                .facts
+                .custody_through,
+            1
+        );
+        f.register(&rejected);
+        let slots = f.registry.unit_slots.get(receiver_key(f.key)).unwrap();
+        assert_eq!(f.register(&next).facts.granted_through, 3);
+        let held = sibling
+            .reserve_already_funded(NODE_LIMIT - work.work_committed_bytes().unwrap())
+            .unwrap();
+        let receiver = f.receiver();
+
+        let allocator = AttributingAllocator::new(System);
+        let layout = Layout::from_size_align(1024, 8).unwrap();
+        let requested = (layout.size() + ATTRIBUTION_TOKEN_BYTES) as u64;
+        let mut scratch = std::ptr::null_mut();
+        let result = f
+            .registry
+            .receive_unit_with(f.key, rejected, |sender, payload| {
+                // SAFETY: the test frees the live allocation with this allocator and layout.
+                scratch = unsafe { allocator.alloc(layout) };
+                f.registry.decode_chunks_for_sender(f.key, sender, payload)
+            });
+        assert!(!scratch.is_null(), "the original Unit decoder allocated");
+        // SAFETY: the original allocation used this allocator and layout.
+        unsafe { allocator.dealloc(scratch, layout) };
+        let expected = CapacityError::NodeQueryLimit(NodeQueryRefusal {
+            query,
+            account: work.id(),
+            requested,
+            required_growth: requested,
+            committed: NODE_LIMIT,
+            limit: NODE_LIMIT,
+        });
+        assert_eq!(work.work_terminal_failure(), Some(expected.clone()));
+        let origin = result.unwrap_err().into_execution();
+        assert_eq!(
+            origin.failure_fact(),
+            publication_failure(expected).failure_fact()
+        );
+        assert!(
+            f.task
+                .accepted()
+                .unwrap()
+                .originating_failure()
+                .unwrap()
+                .same_occurrence(&origin)
+        );
+        assert!(sibling.work_terminal_failure().is_none());
+        assert_eq!(slots.snapshot().decoding, 0);
+        assert_eq!(slots.snapshot().in_use, 2);
+        let replay = f
+            .registry
+            .receive_unit_with(f.key, first, |_, _| panic!("accepted replay cannot decode"))
+            .unwrap();
+        assert_eq!(replay.verdict, ExchangeAdmissionVerdict::Idempotent);
+        assert_eq!(replay.facts.custody_through, 1);
+        assert_eq!(f.values(&receiver), [1]);
+        assert!(receiver.try_pop_next_with_stats(1).unwrap().is_none());
+        assert_eq!(slots.snapshot().in_use, 1);
+        f.registry.cancel_exchange_key(f.key);
+        assert_eq!(slots.snapshot().in_use, 0);
+        drop(held);
+        sibling.retire_after_owner_exit().unwrap();
+        work.retire_after_owner_exit().unwrap();
     }
 
     #[test]

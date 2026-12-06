@@ -57,6 +57,7 @@ use novarocks_cluster_harness::preconfigured_catalog::PreparedRoleCatalogDirecto
 use novarocks_cluster_harness::{
     QueryLifecycleFailureSite, QueryLifecycleStructuredSnapshot, TestClusterOwner,
 };
+use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use novarocks_execution_contract::{
     TaskFailurePhase,
     failure::{FailureClass, FailureFact, FailureReason, domain},
@@ -887,71 +888,52 @@ fn seed_delay_source_files(
 // Three normal DMLs share one real Blocking worker. Internal positions and
 // retained payload use the existing Result budget; transport values below are
 // the original defaults, not another admission model or a heap quote.
-const CONCURRENT_CAPACITY_OVERLAY: &str = r#"
-query_blocking_worker_threads = 1
-query_blocking_queue_capacity = 64
-task_dispatch_create_permits = 16
-task_dispatch_update_permits = 12
-task_dispatch_lifecycle_permits = 4
-task_dispatch_control_permits = 4
-task_operation_max_batch_items = 32
-task_operation_batch_target_encoded_bytes = 50331648
-task_query_backend_max_queued_operations = 4096
-task_query_backend_max_queued_bytes = 268435456
-task_backend_max_queued_operations = 16384
-task_backend_max_queued_bytes = 536870912
-[runtime.frontend_workload]
-concurrency_limit = 3
-internal_result_positions = 3
-internal_result_all_objects_bytes = 1073741824
-scope_records_limit = 8192
-"#;
-// Keep the original BE root/process byte budgets explicit in the actual launch
-// config. They retain Arrow input plus encoded output until their real exit.
-const CONCURRENT_BACKEND_RESULT_OVERLAY: &str = r#"
-result_retained_bytes_per_root = 16777216
-result_retained_bytes_per_process = 4294967296
-"#;
-const CONCURRENT_CAPACITY_EXPECTED: &[(&[&str], i64)] = &[
-    (&["runtime", "query_blocking_worker_threads"], 1),
-    (&["runtime", "query_blocking_queue_capacity"], 64),
-    (&["runtime", "task_dispatch_create_permits"], 16),
-    (&["runtime", "task_dispatch_update_permits"], 12),
-    (&["runtime", "task_dispatch_lifecycle_permits"], 4),
-    (&["runtime", "task_dispatch_control_permits"], 4),
-    (&["runtime", "task_operation_max_batch_items"], 32),
+
+const CONCURRENT_FE_PROPERTIES: &[(&str, u64)] = &[
+    ("novarocks.runtime.query-blocking-worker-threads", 1),
+    ("novarocks.runtime.query-blocking-queue-capacity", 64),
+    ("novarocks.runtime.task-dispatch-create-permits", 16),
+    ("novarocks.runtime.task-dispatch-update-permits", 12),
+    ("novarocks.runtime.task-dispatch-lifecycle-permits", 4),
+    ("novarocks.runtime.task-dispatch-control-permits", 4),
+    ("novarocks.runtime.task-operation-max-batch-items", 32),
     (
-        &["runtime", "task_operation_batch_target_encoded_bytes"],
+        "novarocks.runtime.task-operation-batch-target-encoded-bytes",
         50331648,
     ),
     (
-        &["runtime", "task_query_backend_max_queued_operations"],
+        "novarocks.runtime.task-query-backend-max-queued-operations",
         4096,
     ),
     (
-        &["runtime", "task_query_backend_max_queued_bytes"],
+        "novarocks.runtime.task-query-backend-max-queued-bytes",
         268435456,
     ),
-    (&["runtime", "task_backend_max_queued_operations"], 16384),
-    (&["runtime", "task_backend_max_queued_bytes"], 536870912),
-    (&["runtime", "frontend_workload", "concurrency_limit"], 3),
     (
-        &[
-            "runtime",
-            "frontend_workload",
-            "internal_result_all_objects_bytes",
-        ],
+        "novarocks.runtime.task-backend-max-queued-operations",
+        16384,
+    ),
+    ("novarocks.runtime.task-backend-max-queued-bytes", 536870912),
+    ("novarocks.runtime.frontend-workload.concurrency-limit", 3),
+    (
+        "novarocks.runtime.frontend-workload.internal-result-positions",
+        3,
+    ),
+    (
+        "novarocks.runtime.frontend-workload.internal-result-all-objects-bytes",
         1073741824,
     ),
     (
-        &["runtime", "frontend_workload", "scope_records_limit"],
+        "novarocks.runtime.frontend-workload.scope-records-limit",
         8192,
     ),
 ];
-const CONCURRENT_BACKEND_RESULT_EXPECTED: &[(&[&str], i64)] = &[
-    (&["runtime", "result_retained_bytes_per_root"], 16777216),
+// Preserve the Root and process budgets that retain Arrow input and encoded
+// output until their actual exit.
+const CONCURRENT_BE_PROPERTIES: &[(&str, u64)] = &[
+    ("novarocks.runtime.result-retained-bytes-per-root", 16777216),
     (
-        &["runtime", "result_retained_bytes_per_process"],
+        "novarocks.runtime.result-retained-bytes-per-process",
         4294967296,
     ),
 ];
@@ -998,28 +980,18 @@ fn require_concurrent_effective_config(context: &ScenarioContext) -> Result<usiz
         frontend.len() == 1,
         "concurrent writer scenario requires one effective FE config"
     );
-    let require_values = |role: &serde_json::Value, expected: &[(&[&str], i64)]| -> Result<()> {
-        for &(path, expected_value) in expected {
-            let mut value = &role["effective_config"];
-            for key in path {
-                anyhow::ensure!(
-                    value["type"] == "table",
-                    "effective {} config has no table before {}",
-                    role["role"],
-                    path.join(".")
-                );
-                value = &value["value"][*key];
-            }
+    let require_values = |role: &serde_json::Value, expected: &[(&str, u64)]| -> Result<()> {
+        for &(key, value) in expected {
+            let actual = crate::scenario::effective_unsigned(role, key)?;
             anyhow::ensure!(
-                value["type"] == "integer" && value["value"].as_i64() == Some(expected_value),
-                "concurrent writer effective {} {} must be exactly {expected_value}",
+                actual == value,
+                "concurrent writer effective {} {key} must be exactly {value}, got {actual}",
                 role["role"],
-                path.join(".")
             );
         }
         Ok(())
     };
-    require_values(frontend[0], CONCURRENT_CAPACITY_EXPECTED)?;
+    require_values(frontend[0], CONCURRENT_FE_PROPERTIES)?;
     let backends = roles
         .iter()
         .filter(|role| role["role"] == "be")
@@ -1029,30 +1001,8 @@ fn require_concurrent_effective_config(context: &ScenarioContext) -> Result<usiz
         "concurrent writer scenario requires three effective BE configs"
     );
     for backend in backends {
-        require_values(backend, CONCURRENT_BACKEND_RESULT_EXPECTED)?;
+        require_values(backend, CONCURRENT_BE_PROPERTIES)?;
     }
-    let config = &frontend[0]["effective_config"];
-    let integer = |path: &[&str]| -> Result<usize> {
-        let mut value = config;
-        for key in path {
-            value = &value["value"][*key];
-        }
-        usize::try_from(
-            value["value"]
-                .as_i64()
-                .with_context(|| format!("effective {} is not an integer", path.join(".")))?,
-        )
-        .with_context(|| format!("effective {} is not nonnegative", path.join(".")))
-    };
-    // The immutable prelaunch test-session plan nominates N=3 exact SQLs.
-    // Require enough real positions without deriving an execution limit from
-    // the Blocking worker count or changing the frozen three nominations.
-    let workers = integer(&["runtime", "query_blocking_worker_threads"])?;
-    let writers = integer(&["runtime", "frontend_workload", "internal_result_positions"])?;
-    anyhow::ensure!(
-        workers == 1 && writers >= CONCURRENT_WRITERS,
-        "concurrent progress requires one actual Blocking worker and at least {CONCURRENT_WRITERS} Internal positions: positions={writers}, workers={workers}"
-    );
     Ok(CONCURRENT_WRITERS)
 }
 
@@ -1119,29 +1069,17 @@ impl Scenario for DistributedWriterConcurrentProgress {
     }
 
     fn launch_config(&self, _root: &Path) -> Result<ScenarioLaunchConfig> {
-        let capacity = CONCURRENT_CAPACITY_OVERLAY;
         let mut launch = connector_launch_config();
-        launch.config_overlay.fe = Some(format!(
-            "{}\n[runtime]\n{capacity}\n",
-            launch.config_overlay.fe.take().unwrap_or_default()
-        ));
-        // connector_launch_config owns this existing runtime table and its
-        // reader-cache settings. Insert within it instead of repeating a TOML
-        // table or replacing the original backend configuration.
-        let backend = launch
-            .config_overlay
-            .be
-            .take()
-            .context("original connector BE overlay")?;
-        anyhow::ensure!(
-            backend.matches("[runtime]\n").count() == 1,
-            "original connector BE overlay must have one runtime table"
-        );
-        launch.config_overlay.be = Some(backend.replacen(
-            "[runtime]\n",
-            &format!("[runtime]\n{CONCURRENT_BACKEND_RESULT_OVERLAY}\n"),
-            1,
-        ));
+        for (target, properties) in [
+            (RoleTarget::Fe, CONCURRENT_FE_PROPERTIES),
+            (RoleTarget::AllBe, CONCURRENT_BE_PROPERTIES),
+        ] {
+            for &(key, value) in properties {
+                launch
+                    .config_overlay
+                    .set(target, RoleFile::Sidecar, key, value.to_string());
+            }
+        }
         Ok(launch)
     }
 
@@ -1397,21 +1335,13 @@ impl Scenario for DistributedWriterDataflow {
             &frontend_catalogs,
         )?;
         let mut launch = connector_launch_config();
-        launch.config_overlay.fe = Some(frontend.overlay()?);
-        launch.config_overlay.fe_catalog_root = Some(frontend.root().to_owned());
+        frontend.apply_to_overlay(&mut launch.config_overlay, RoleTarget::Fe);
         for (index, catalog) in warmup.into_iter().enumerate() {
             let backend = PreparedRoleCatalogDirectory::prepare(
                 &scenario_root.join(format!("writer-catalogs-be-{index}")),
                 &[shared.clone(), catalog],
             )?;
-            launch
-                .config_overlay
-                .be_by_index
-                .insert(index, backend.overlay()?);
-            launch
-                .config_overlay
-                .be_catalog_roots
-                .insert(index, backend.root().to_owned());
+            backend.apply_to_overlay(&mut launch.config_overlay, RoleTarget::Be(index));
         }
         Ok(launch)
     }
@@ -1593,13 +1523,11 @@ impl Scenario for DistributedStatisticsDataflow {
 
     fn launch_config(&self, _scenario_root: &std::path::Path) -> Result<ScenarioLaunchConfig> {
         let mut config = connector_launch_config();
-        let backend = config.config_overlay.be.get_or_insert_with(String::new);
-        let runtime_cache = backend.find("[runtime.cache]").ok_or_else(|| {
-            anyhow::anyhow!("connector backend overlay has no runtime cache table")
-        })?;
-        backend.insert_str(
-            runtime_cache,
-            &format!("exchange_max_transmit_batched_bytes = {STATISTICS_PACKET_BYTES}\n"),
+        config.config_overlay.set(
+            RoleTarget::AllBe,
+            RoleFile::Sidecar,
+            "novarocks.runtime.exchange-max-transmit-batched-bytes",
+            STATISTICS_PACKET_BYTES.to_string(),
         );
         Ok(config)
     }

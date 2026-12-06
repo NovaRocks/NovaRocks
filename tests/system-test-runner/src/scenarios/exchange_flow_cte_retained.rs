@@ -21,6 +21,7 @@
 use super::*;
 use crate::scenario::ScenarioFeatures;
 use novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan;
+use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use novarocks_failpoint::observation_marker::{
     EXCHANGE_CTE_RETAINED, EXCHANGE_MULTICAST_DRIVER_ENQUEUED, EXCHANGE_SNAPSHOT,
     ObservationAction, QUERY_WORK_RETIREMENT, TASK_PREPARED_DOP,
@@ -123,46 +124,53 @@ impl Scenario for RetainedCase {
 
     fn launch_config(&self, root: &Path) -> Result<ScenarioLaunchConfig> {
         let mut config = exchange_launch_config()?;
-        let backend = config
-            .config_overlay
-            .be
-            .as_mut()
-            .context("Exchange scenario has no backend overlay")?;
         // Dispatch narrow units before the producer reaches End. The signed
         // in-flight Unit must survive the actor's shorter five-second hold.
-        *backend = backend
-            .replace(
-                &format!("exchange_transport_timeout_ms = {TRANSPORT_MILLIS}\n"),
-                &format!("exchange_transport_timeout_ms = {TRANSPORT_TIMEOUT_MS}\n"),
-            )
-            .replace(
-                "exchange_max_transmit_batched_bytes = 8192\n",
-                &format!("exchange_max_transmit_batched_bytes = {TRANSMIT_BATCH_BYTES}\n"),
-            );
+        config.config_overlay.set(
+            RoleTarget::AllBe,
+            RoleFile::Sidecar,
+            "novarocks.runtime.exchange-transport-timeout-ms",
+            TRANSPORT_TIMEOUT_MS.to_string(),
+        );
+        config.config_overlay.set(
+            RoleTarget::AllBe,
+            RoleFile::Sidecar,
+            "novarocks.runtime.exchange-max-transmit-batched-bytes",
+            TRANSMIT_BATCH_BYTES.to_string(),
+        );
         if matches!(self.case, Case::QueryLimit) {
-            // Admit the unheld probe into receiver custody during the build.
-            // The small original per-stream window still bounds offers when
-            // the first Unit is held and its contiguous custody cannot move.
-            *backend = backend
-                .replace(
-                    "exchange_instance_max_slots = 2\n",
-                    &format!("exchange_instance_max_slots = {LIMIT_INSTANCE_SLOTS}\n"),
-                )
-                .replace(
-                    "exchange_floating_slots = 1\n",
-                    &format!("exchange_floating_slots = {LIMIT_FLOATING_SLOTS}\n"),
-                );
+            // The small original per-stream window bounds offers while the held Unit blocks contiguous custody.
+            config.config_overlay.set(
+                RoleTarget::AllBe,
+                RoleFile::Sidecar,
+                "novarocks.runtime.exchange-instance-max-slots",
+                LIMIT_INSTANCE_SLOTS.to_string(),
+            );
+            config.config_overlay.set(
+                RoleTarget::AllBe,
+                RoleFile::Sidecar,
+                "novarocks.runtime.exchange-floating-slots",
+                LIMIT_FLOATING_SLOTS.to_string(),
+            );
         }
         for index in 0..3 {
             let log_dir = work_log_dir(root, index);
             std::fs::create_dir_all(&log_dir)?;
             let path = log_dir.canonicalize()?.join("novarocks.log");
-            let overlay = config.config_overlay.be_by_index.entry(index).or_default();
-            // Log levels remain test-runner inputs to the generated role directory.
-            let previous = std::mem::take(overlay);
-            *overlay = format!(
-                "log_filter = \"info,novarocks::query_work=debug\"\n{previous}\n[log]\npath = {:?}\n",
-                path.to_string_lossy(),
+            config.config_overlay.set(
+                RoleTarget::Be(index),
+                RoleFile::Config,
+                "log.path",
+                path.to_string_lossy().into_owned(),
+            );
+            config
+                .config_overlay
+                .set(RoleTarget::Be(index), RoleFile::Log, "", "INFO");
+            config.config_overlay.set(
+                RoleTarget::Be(index),
+                RoleFile::Log,
+                "novarocks::query_work",
+                "DEBUG",
             );
         }
         Ok(config)
@@ -956,10 +964,10 @@ impl RetainedCase {
             "cte-retained-low-limit-held-backlog.json",
             &low_backlog,
         )?;
-        let backend = low.target.stream().source().task().backend_process_id();
+        let held_producer = low.target.stream().source().task();
         let failed = jobs[2].finish_with_rows(
             context,
-            Outcome::NodeQueryLimit(LOW_NODE_QUERY_LIMIT, backend),
+            Outcome::NodeQueryLimit(LOW_NODE_QUERY_LIMIT, held_producer),
             self.case.rows(),
         )?;
         retain(
@@ -995,11 +1003,30 @@ impl RetainedCase {
             low_backlog.backend,
             "cte-retained-low-limit-work-retired.json",
         )?;
-        verify_ingress_publication_refusal(
+        // Every Task in this attempt on this BE shares the one Work opened
+        // by its Participation. Retained backing can cause a refusal in a
+        // sibling driver, even when no ingress publication was refused.
+        let ingress_witness = retain_ingress_publication_refusal(
             context,
             &low,
             &failed["node_query_limit"],
             &retirement,
+        )?;
+        retain(
+            context,
+            "cte-retained-low-limit-work-ownership.json",
+            &json!({
+                "held_producer": {
+                    "query_id": held_producer.query_execution_id().query_id().to_string(),
+                    "attempt_id": held_producer.query_execution_id().attempt_id().get(),
+                    "backend_process_id": held_producer.backend_process_id().to_string(),
+                    "stage": held_producer.stage_id().get(),
+                    "task": held_producer.task_id().get(),
+                },
+                "original_failure": failed["node_query_limit"],
+                "retired_work": retirement,
+                "matched_ingress_publication": ingress_witness,
+            }),
         )?;
         short_query(context)?;
         Ok(())
@@ -1045,12 +1072,12 @@ fn unheld_commitment(context: &mut ScenarioContext, job: &QueryJob) -> Result<Un
     Ok(UnheldCommitment { max_queued, work })
 }
 
-fn verify_ingress_publication_refusal(
+fn retain_ingress_publication_refusal(
     context: &mut ScenarioContext,
     candidate: &ExchangeFaultCandidate,
     terminal: &Value,
     retirement: &WorkRetirement,
-) -> Result<()> {
+) -> Result<Option<String>> {
     let execution = execution_marker(candidate);
     let log = context.handle().be_log_contents(retirement.backend)?;
     let stage = terminal["stage"]
@@ -1076,24 +1103,23 @@ fn verify_ingress_publication_refusal(
             && line.contains("event=unit_node_query_publish_refused ")
             && line.split_whitespace().any(|field| field == execution)
     }) {
-        if scalar::<u64>(line, "destination_stage")? == stage
-            && scalar::<u64>(line, "destination_task")? == task
-            && scalar::<u64>(line, "work_account")? == retirement.account
-            && scalar::<u64>(line, "node_query_limit")? == limit
-            && scalar::<u64>(line, "node_query_committed")? == committed
-            && scalar::<u64>(line, "requested")? == requested
-            && scalar::<u64>(line, "required_growth")? == growth
+        if scalar::<u64>(line, "destination_stage").ok() == Some(stage)
+            && scalar::<u64>(line, "destination_task").ok() == Some(task)
+            && scalar::<u64>(line, "work_account").ok() == Some(retirement.account)
+            && scalar::<u64>(line, "node_query_limit").ok() == Some(limit)
+            && scalar::<u64>(line, "node_query_committed").ok() == Some(committed)
+            && scalar::<u64>(line, "requested").ok() == Some(requested)
+            && scalar::<u64>(line, "required_growth").ok() == Some(growth)
         {
-            return retain(
+            retain(
                 context,
                 "cte-retained-low-limit-publication-boundary.json",
                 &line,
-            );
+            )?;
+            return Ok(Some(line.to_owned()));
         }
     }
-    bail!(
-        "no original ingress node query refusal matched the Task failure and retired Work account"
-    )
+    Ok(None)
 }
 
 #[derive(Serialize)]
@@ -1112,13 +1138,12 @@ fn verify_work_retired(
     backend: usize,
     artifact: &str,
 ) -> Result<WorkRetirement> {
-    let execution = candidate
-        .target
-        .stream()
-        .source()
-        .task()
-        .query_execution_id();
-    let retirement = read_work_retirement(context, execution, backend)?;
+    let producer = candidate.target.stream().source().task();
+    ensure!(
+        context.handle().backend_process_id(backend)? == producer.backend_process_id(),
+        "retirement probe does not address the held producer's original BE"
+    );
+    let retirement = read_work_retirement(context, producer.query_execution_id(), backend)?;
     retain(context, artifact, &retirement)?;
     Ok(retirement)
 }
@@ -1145,16 +1170,17 @@ fn read_work_retirement(
                 .iter()
                 .all(|field| fields.clone().any(|actual| actual == field.as_str()));
             if actual {
+                let account: u64 = scalar(line, "account")?;
                 let committed: u64 = scalar(line, "committed_bytes")?;
                 let peak: u64 = scalar(line, "peak_committed_bytes")?;
                 let limit: u64 = scalar(line, "limit_bytes")?;
                 ensure!(
-                    limit > 0 && committed <= peak,
+                    account > 0 && limit > 0 && committed <= peak,
                     "original Work retirement has inconsistent commitment: {line}"
                 );
                 return Ok(WorkRetirement {
                     backend,
-                    account: scalar(line, "account")?,
+                    account,
                     committed,
                     peak,
                     limit,

@@ -9,6 +9,7 @@ use novarocks_cluster_harness::{
     QueryLifecycleFailureSite, QueryLifecycleStructuredSnapshot,
     preconfigured_catalog::PreparedRoleCatalogDirectory,
 };
+use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use novarocks_execution_contract::TaskFailurePhase;
 use novarocks_failpoint::{
     QueryLifecycleFaultKind,
@@ -109,29 +110,33 @@ impl Scenario for ReplacementMemory {
             &[fixed.clone(), peer.clone()],
         )?;
         let mut config = ScenarioLaunchConfig::default();
-        config.config_overlay.fe = Some(fe.overlay()?);
-        config.config_overlay.fe_catalog_root = Some(fe.root().to_owned());
+        fe.apply_to_overlay(&mut config.config_overlay, RoleTarget::Fe);
         for (index, catalog) in [fixed, peer.clone(), peer].into_iter().enumerate() {
             let be = PreparedRoleCatalogDirectory::prepare(
                 &root.join(format!("catalogs-be-{index}")),
                 &[catalog],
             )?;
-            let mut overlay =
-                String::from("[runtime.memory]\ntrino_query_max_memory_per_node = '100MB'\n");
+            let target = RoleTarget::Be(index);
+            config.config_overlay.set(
+                target,
+                RoleFile::Config,
+                "query.max-memory-per-node",
+                "100MB",
+            );
             if index == 0 {
-                overlay = format!(
-                    "log_filter = \"info,novarocks::query_work=debug\"\n{overlay}[log]\npath = {:?}\n",
-                    root.canonicalize()?.join(WORK_LOG).to_string_lossy(),
+                let path = root.canonicalize()?.join(WORK_LOG);
+                config.config_overlay.set(
+                    target,
+                    RoleFile::Config,
+                    "log.path",
+                    path.to_string_lossy().into_owned(),
                 );
+                config.config_overlay.set(target, RoleFile::Log, "", "INFO");
+                config
+                    .config_overlay
+                    .set(target, RoleFile::Log, "novarocks::query_work", "DEBUG");
             }
-            config
-                .config_overlay
-                .be_by_index
-                .insert(index, be.apply_to_config(&overlay)?);
-            config
-                .config_overlay
-                .be_catalog_roots
-                .insert(index, be.root().to_owned());
+            be.apply_to_overlay(&mut config.config_overlay, RoleTarget::Be(index));
         }
         Ok(config)
     }

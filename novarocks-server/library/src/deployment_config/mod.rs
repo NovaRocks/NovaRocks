@@ -26,12 +26,12 @@ mod catalog_declaration;
 mod catalog_files;
 mod catalog_scope_files;
 mod declarations;
-mod iceberg;
+pub(crate) mod effective;
 mod impact;
 mod plugins;
-mod prepare;
 mod report;
 mod resource;
+pub(crate) use resource::protection_request;
 mod role_directory;
 mod value;
 
@@ -52,21 +52,16 @@ pub use declarations::{
     DeclarationRegistry, DefaultPolicy, Policy, PropertyDeclaration, RegistryError, Roles,
     ValueSyntax,
 };
-pub use prepare::{
-    DeploymentInput, FileInput, FileObservation, PluginObservation, PreparationResult,
-    PreparedDeployment,
-};
+pub(crate) use declarations::{declared, public_declaration, roles_include};
 pub use report::{
     DefaultSource, Diagnostic, DiagnosticKind, EffectiveReport, FilePurpose, Impact, PluginReport,
     PluginState, PropertiesFailure, PropertyDefault, PropertyReport, PropertyStatus, ReferenceUse,
     RuntimeState, Source,
 };
 pub use resource::{
-    CapacityBasis, ConstraintKind, OwnerProtection, ProtectionConstraint, ProtectionKey,
-    ProtectionMetric, ProtectionMode, ProtectionReport, ProtectionRequest, ProtectionScope,
-    ProtectionStatus, ResourceProtectionOwner,
+    CapacityBasis, ConstraintKind, ProtectionConstraint, ProtectionKey, ProtectionMetric,
+    ProtectionMode, ProtectionReport, ProtectionRequest, ProtectionScope, ProtectionStatus,
 };
-pub use value::{OwnerValue, PreparedProperty};
 
 pub use references::WholeReferenceIdentity;
 pub(crate) use role_directory::{RoleDirectory, RoleValue};

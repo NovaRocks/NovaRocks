@@ -367,7 +367,9 @@ fn run_one_inner(
 
     let cluster_options = CrossProcessClusterOptions {
         binary: config.binary.clone(),
-        base_config_path: config.base_config_path.clone(),
+        role_template_dir: launch_config
+            .role_template_dir
+            .unwrap_or_else(|| config.role_template_dir.clone()),
         // Reports and the retained scenario evidence live at `scenario_root`.
         // The harness may remove only this disposable child directory after a
         // successful scenario, while a failure keeps it for log inspection.
@@ -455,7 +457,8 @@ fn run_one_inner(
         original_deadline,
         fixture_budget: scenario_budget.with_work_deadline_limit(original_deadline),
         binary: config.binary.clone(),
-        base_config_path: config.base_config_path.clone(),
+        role_template_dir: config.role_template_dir.clone(),
+        role_template_sha256: config.role_template_sha256.clone(),
         cluster_size: config.cluster_size,
         launch_profile: config.launch_profile,
         build: config.build,
@@ -489,10 +492,10 @@ fn run_one_inner(
             novarocks_cluster_harness::LaunchProfile::Performance => "performance",
         };
         eprintln!(
-            "rerun: novarocks-system-tests --only {} --binary {} --config {} --artifact-root {} --cluster-size {} --timeout-secs {} --launch-profile {}",
+            "rerun: novarocks-system-tests --only {} --binary {} --role-template-dir {} --artifact-root {} --cluster-size {} --timeout-secs {} --launch-profile {}",
             context.name(),
             config.binary.display(),
-            config.base_config_path.display(),
+            config.role_template_dir.display(),
             config.artifact_root.display(),
             config.cluster_size,
             config.timeout.as_secs(),
@@ -884,13 +887,14 @@ mod tests {
         let binary = root.path().join("binary");
         let config = root.path().join("config");
         fs::write(&binary, "not an executable").unwrap();
-        fs::write(&config, "not a server config").unwrap();
+        fs::create_dir_all(config.join("fe")).unwrap();
+        fs::create_dir_all(config.join("be")).unwrap();
         let arguments = vec![
             "--only".to_owned(),
             "trino-interop/encoding-conformance".to_owned(),
             "--binary".to_owned(),
             binary.display().to_string(),
-            "--config".to_owned(),
+            "--role-template-dir".to_owned(),
             config.display().to_string(),
             "--artifact-root".to_owned(),
             root.path().display().to_string(),
@@ -1243,7 +1247,8 @@ mod neutral_root_prelaunch_tests {
             reference: Default::default(),
             build: crate::build_information::BuildInformation::fixture(),
             binary: root.join("no-binary"),
-            base_config_path: root.join("no-config"),
+            role_template_dir: root.join("no-config"),
+            role_template_sha256: String::new(),
             artifact_root: root.into(),
             cluster_size: 3,
             timeout: Duration::from_secs(20),
@@ -1442,7 +1447,8 @@ mod settlement_integration_tests {
             reference: Default::default(),
             build: crate::build_information::BuildInformation::fixture(),
             binary: root.join("deliberately-missing-binary"),
-            base_config_path: root.join("deliberately-missing-config"),
+            role_template_dir: root.join("deliberately-missing-config"),
+            role_template_sha256: String::new(),
             artifact_root: root.to_owned(),
             cluster_size: 3,
             timeout: Duration::from_millis(100),

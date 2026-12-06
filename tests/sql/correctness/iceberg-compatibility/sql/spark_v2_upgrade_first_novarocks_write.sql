@@ -63,8 +63,9 @@ INSERT INTO ice_rest_add_files.${case_db}.up_unpartitioned_${uuid0} VALUES ROW(5
 shell: set -eu
 interop_dir="${NOVAROCKS_WORKSPACE_ROOT:-.}/logs/iru-5/interop-${uuid0}"
 mkdir -p "$interop_dir"
-tmp_scala="$(mktemp "${TMPDIR:-/tmp}/novarocks-iru5-interop-XXXXXX.scala")"
-trap 'rm -f "$tmp_scala"' EXIT
+tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/novarocks-iru5-interop-XXXXXX")"
+tmp_scala="$tmp_dir/query.scala"
+trap 'rm -f "$tmp_scala"; rmdir "$tmp_dir"' EXIT
 cat "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iru5-commit-interop/SparkCommitInterop.scala" > "$tmp_scala"
 cat >> "$tmp_scala" <<'SPARK_SCALA'
 Iru5SparkCommitInterop.checked("SPARK_HISTORICAL_ALLOCATION_OK") {

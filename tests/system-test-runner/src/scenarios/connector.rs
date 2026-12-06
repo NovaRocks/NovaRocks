@@ -8,6 +8,7 @@ pub(super) use connector_control_plan::with_cleanup;
 
 use super::mv_uea7::{install_role_local_catalogs, require_preconfigured_catalog};
 use super::static_catalog_placement::StaticRestCatalogs;
+use novarocks_cluster_harness::{RoleFile, RoleTarget};
 
 use crate::actors::sql::{self, SqlSession, StatementFailure, StatementResult, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
@@ -111,18 +112,21 @@ const TYPED_PAGE_SOURCE_CLOSE: &str =
     novarocks_failpoint::observation_marker::CONNECTOR_PAGE_SOURCE_CLOSE;
 const CONNECTOR_READER_CLOSE: &str =
     novarocks_failpoint::observation_marker::CONNECTOR_UNIT_READER_CLOSE;
-const READER_CACHE_OVERLAY: &str = r#"
-[runtime.cache]
-page_cache_enable = true
-# This fixture writes several real Parquet files. Capacity is bytes at the
-# filesystem boundary, so retain enough ranges to make a repeated typed read
-# a meaningful same-process cache hit check.
-page_cache_capacity = 67108864
-page_cache_evict_probability = 100
-parquet_meta_cache_enable = true
-parquet_meta_cache_ttl_seconds = 3600
-parquet_page_cache_enable = true
-"#;
+// Keep sufficient filesystem capacity for repeated typed Parquet reads.
+const READER_CACHE_PROPERTIES: &[(&str, &str)] = &[
+    ("novarocks.runtime.cache.page-cache-enable", "true"),
+    ("novarocks.runtime.cache.page-cache-capacity", "67108864"),
+    (
+        "novarocks.runtime.cache.page-cache-evict-probability",
+        "100",
+    ),
+    ("novarocks.runtime.cache.parquet-meta-cache-enable", "true"),
+    (
+        "novarocks.runtime.cache.parquet-meta-cache-ttl-seconds",
+        "3600",
+    ),
+    ("novarocks.runtime.cache.parquet-page-cache-enable", "true"),
+];
 
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
@@ -4253,27 +4257,14 @@ impl Scenario for StaticPageIndexDefaults {
             PreparedRoleCatalogDirectory::prepare(&root.join("shared-page-index"), &[catalog])?;
         let empty = PreparedRoleCatalogDirectory::prepare(&root.join("empty-be-catalogs"), &[])?;
         let mut launch = connector_control_plan::launch_config();
-        launch.config_overlay.fe = Some(shared.overlay()?);
-        launch.config_overlay.fe_catalog_root = Some(shared.root().to_owned());
-        launch
-            .config_overlay
-            .be
-            .get_or_insert_with(String::new)
-            .push_str(&empty.overlay()?);
-        launch.config_overlay.be_catalog_root = Some(empty.root().to_owned());
+        shared.apply_to_overlay(&mut launch.config_overlay, RoleTarget::Fe);
+        empty.apply_to_overlay(&mut launch.config_overlay, RoleTarget::AllBe);
         launch
             .child_environment
             .fe
             .insert(PAGE_INDEX_ENV.into(), "false".into());
         for (index, enabled) in ["true", "false"].into_iter().enumerate() {
-            launch
-                .config_overlay
-                .be_by_index
-                .insert(index, shared.overlay()?);
-            launch
-                .config_overlay
-                .be_catalog_roots
-                .insert(index, shared.root().to_owned());
+            shared.apply_to_overlay(&mut launch.config_overlay, RoleTarget::Be(index));
             launch
                 .child_environment
                 .be_by_index
@@ -4588,16 +4579,13 @@ impl Scenario for CatalogVersionDrain {
         // The old reader's scan-side filter holds its pipeline driver in SLEEP.
         // Reserve a second driver worker so the replacement query can run before
         // cancellation; this scenario verifies concurrent catalog versions.
-        let overlay = launch
-            .config_overlay
-            .be
-            .as_mut()
-            .expect("connector BE overlay");
-        *overlay = overlay.replacen(
-            "[runtime]",
-            "[runtime]\npipeline_exec_thread_pool_thread_num = 2",
-            1,
+        launch.config_overlay.set(
+            RoleTarget::AllBe,
+            RoleFile::Sidecar,
+            "novarocks.runtime.pipeline-exec-thread-pool-thread-num",
+            "2",
         );
+
         Ok(launch)
     }
 
@@ -4869,19 +4857,20 @@ pub(super) fn connector_reader_environment() -> CrossProcessChildEnvironment {
 }
 
 pub(super) fn connector_launch_config() -> ScenarioLaunchConfig {
-    ScenarioLaunchConfig {
-        child_environment: CrossProcessChildEnvironment::default(),
-        config_overlay: CrossProcessConfigOverlay {
-            be: Some(format!(
-                r#"
-[runtime]
-operator_buffer_chunks = 1
-{READER_CACHE_OVERLAY}
-"#
-            )),
-            ..Default::default()
-        },
-        ..Default::default()
+    let mut launch = ScenarioLaunchConfig::default();
+    apply_reader_cache(&mut launch.config_overlay);
+    launch.config_overlay.set(
+        RoleTarget::AllBe,
+        RoleFile::Sidecar,
+        "novarocks.runtime.operator-buffer-chunks",
+        "1",
+    );
+    launch
+}
+
+fn apply_reader_cache(overlay: &mut CrossProcessConfigOverlay) {
+    for &(key, value) in READER_CACHE_PROPERTIES {
+        overlay.set(RoleTarget::AllBe, RoleFile::Sidecar, key, value);
     }
 }
 
@@ -4986,13 +4975,8 @@ fn static_credential_role_config(
     root: &Path,
     definitions: [(&str, &LocalWarehouseRestFixture, &str); 2],
 ) -> Result<ScenarioLaunchConfig> {
-    let mut launch = ScenarioLaunchConfig {
-        config_overlay: CrossProcessConfigOverlay {
-            be: Some(READER_CACHE_OVERLAY.to_owned()),
-            ..Default::default()
-        },
-        ..Default::default()
-    };
+    let mut launch = ScenarioLaunchConfig::default();
+    apply_reader_cache(&mut launch.config_overlay);
     let credentials = [
         (
             "NOVAROCKS_STATIC_BLUE_KEY",

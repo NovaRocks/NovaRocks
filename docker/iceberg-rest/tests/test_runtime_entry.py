@@ -226,7 +226,7 @@ class RendererTests(RendererCase):
                 bind_ports.add(int(sidecar["novarocks.local-client.port"]))
             else:
                 self.assertNotIn("node-scheduler.include-coordinator", settings)
-                bind_ports.add(int(sidecar["novarocks.native.control-port"]))
+                bind_ports.add(int(sidecar["novarocks.internal-communication.control-port"]))
             self.assertEqual(node["node.environment"], manifest["novarocks"]["node_environment"])
             self.assertEqual(node["node.id"], manifest["novarocks"]["role_endpoints"][instance]["installation_id"])
             self.assertEqual(node["node.data-dir"], manifest["novarocks"]["role_data_dirs"][instance])
@@ -234,7 +234,7 @@ class RendererTests(RendererCase):
             ids.add(node["node.id"])
             data_roots.add(node["node.data-dir"])
             bind_ports.add(int(settings["http-server.http.port"]))
-            bind_ports.add(int(sidecar["novarocks.native.port"]))
+            bind_ports.add(int(sidecar["novarocks.internal-communication.port"]))
             properties = (role_root / "catalog/ice_rest.properties").read_text()
             self.assertIn("iceberg.rest-catalog.uri=${ENV:NOVAROCKS_ICEBERG_REST_URI}", properties)
             self.assertIn("s3.endpoint=${ENV:AWS_S3_ENDPOINT}", properties)
@@ -337,8 +337,9 @@ class RendererTests(RendererCase):
 
     def test_attach_operation_can_exceed_lock_wait_without_shortening_outer_budget(self):
         now = [100.0]
-        def pending(base):
-            self.assertEqual(self.backend.operation_deadline, 190.0)
+        def pending(base, *, deadline):
+            self.assertEqual(deadline, 190.0)
+            self.assertEqual(self.backend.operation_deadline, deadline)
             now[0] += 3.0
             return []
         with mock.patch.object(entry.time, 'monotonic', side_effect=lambda: now[0]), \
@@ -371,8 +372,9 @@ class RendererTests(RendererCase):
                 self.bind()
                 self.assertTrue(publication.read(self.entry)['ready'])
                 self.backend.operation_deadline = outer
-                def healthy(snapshot):
-                    self.assertEqual(self.backend.operation_deadline, 190.0 if outer is None else outer)
+                def healthy(snapshot, *, deadline):
+                    self.assertEqual(deadline, 190.0 if outer is None else outer)
+                    self.assertEqual(self.backend.operation_deadline, deadline)
                     now[0] = health_end
                     return []
                 with mock.patch.object(entry.time, 'monotonic', side_effect=lambda: now[0]), \
@@ -638,9 +640,10 @@ class InheritedAttachBudgetTests(RendererCase):
         def verified(config):
             config['fixture_inputs'].update(lock_sha256=bom()['lock_sha256'], verified=True)
             return bom()
-        def healthy(snapshot):
+        def healthy(snapshot, *, deadline):
             if expected_deadline is not None:
-                self.assertEqual(self.backend.operation_deadline, expected_deadline)
+                self.assertEqual(deadline, expected_deadline)
+            self.assertEqual(self.backend.operation_deadline, deadline)
             now[0] += health_seconds
             return []
         stdout, stderr = io.StringIO(), io.StringIO()

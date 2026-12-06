@@ -3310,9 +3310,12 @@ dependencies = [
  "time",
  "tokio",
  "tokio-stream",
- "toml",
  "tower 0.5.2",
 ]
+
+[[package]]
+name = "novarocks-config-declaration"
+version = "0.1.0"
 
 [[package]]
 name = "novarocks-config-value"
@@ -3694,6 +3697,7 @@ dependencies = [
  "iceberg-catalog-hms",
  "iceberg-catalog-rest",
  "novarocks-cluster-harness",
+ "novarocks-config-declaration",
  "novarocks-config-value",
  "novarocks-connector-contract",
  "novarocks-failpoint",
@@ -3919,6 +3923,7 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "futures",
+ "novarocks-config-declaration",
  "novarocks-connector-contract",
  "novarocks-spi",
  "novarocks-type-contract",
@@ -4107,6 +4112,7 @@ dependencies = [
  "novarocks-failpoint",
  "novarocks-server-application",
  "novarocks-test-support",
+ "serde_json",
  "tempfile",
 ]
 
@@ -4124,6 +4130,7 @@ dependencies = [
  "libc",
  "novarocks-attempt",
  "novarocks-catalog",
+ "novarocks-config-declaration",
  "novarocks-config-value",
  "novarocks-connector-contract",
  "novarocks-execution",

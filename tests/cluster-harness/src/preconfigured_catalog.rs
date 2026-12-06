@@ -21,10 +21,10 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+use crate::{CrossProcessConfigOverlay, RoleTarget};
 use anyhow::{Context, Result};
 use novarocks_spi::connector::ConnectorInstanceId;
 use novarocks_types::ClusterRole;
-use toml::Value;
 
 use crate::effective_launch_config::sha256_bytes;
 
@@ -312,30 +312,8 @@ impl PreparedRoleCatalogDirectory {
         Ok(sha256_bytes(&canonical))
     }
 
-    pub fn overlay(&self) -> Result<String> {
-        self.apply_to_config("")
-    }
-
-    pub fn apply_to_config(&self, config: &str) -> Result<String> {
-        let mut root = if config.trim().is_empty() {
-            toml::Table::new()
-        } else {
-            toml::from_str(config)?
-        };
-        root.remove("catalog_source");
-        if let Some(connector) = root.get_mut("connector").and_then(Value::as_table_mut) {
-            connector.remove("credentials");
-        }
-        let directory = self.root.join("catalog");
-        let directory = directory
-            .to_str()
-            .context("role fixture catalog directory must be UTF-8")?;
-        let source = toml::Table::from_iter([
-            ("management".into(), Value::String("static".into())),
-            ("config_dir".into(), Value::String(directory.into())),
-        ]);
-        root.insert("catalog".into(), Value::Table(source));
-        Ok(toml::to_string(&root)?)
+    pub fn apply_to_overlay(&self, overlay: &mut CrossProcessConfigOverlay, target: RoleTarget) {
+        overlay.install_catalogs(target, self.root.clone());
     }
 }
 

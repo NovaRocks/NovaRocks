@@ -8,6 +8,7 @@ mod connector;
 mod declarations;
 mod direct_execution_controls;
 mod distributed_writer;
+mod example_role_directories;
 mod exchange_flow;
 mod exchange_normal_close;
 mod execution_failure;
@@ -141,6 +142,7 @@ pub fn all() -> Vec<Box<dyn Scenario>> {
     scenarios.extend(trino_interop::scenarios());
     #[cfg(unix)]
     scenarios.push(Box::<role_directories::RoleDirectories>::default());
+    scenarios.push(Box::new(example_role_directories::ExampleRoleDirectories));
     scenarios.push(Box::<role_directories::RoleHealthTrino484>::default());
     scenarios.push(Box::<role_startup::RoleStartupSigterm>::default());
     scenarios.extend(trino_protocol::scenarios());

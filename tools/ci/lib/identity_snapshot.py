@@ -21,6 +21,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import uuid
 
@@ -30,6 +31,34 @@ def digest(path):
     with Path(path).open('rb') as stream:
         for block in iter(lambda: stream.read(1024 * 1024), b''):
             value.update(block)
+    return value.hexdigest()
+
+
+def role_template_digest(directory):
+    """Hash the same relative tree accepted by the native role-template loader."""
+    root = Path(directory)
+    if not stat.S_ISDIR(root.lstat().st_mode):
+        raise ValueError('role template is not a directory: ' + str(root))
+    entries, pending = [], [root]
+    while pending:
+        for child in pending.pop().iterdir():
+            name = child.relative_to(root).as_posix().encode('utf-8')
+            mode = child.lstat().st_mode
+            if stat.S_ISDIR(mode):
+                kind = b'd'
+                pending.append(child)
+            elif stat.S_ISREG(mode):
+                kind = b'f'
+            else:
+                raise ValueError('unsupported role-template entry: ' + str(child))
+            entries.append((name, kind, child))
+    value = hashlib.sha256(b'novarocks-role-template-v1\0')
+    for name, kind, child in sorted(entries):
+        value.update(kind)
+        value.update(len(name).to_bytes(8, 'big'))
+        value.update(name)
+        if kind == b'f':
+            value.update(bytes.fromhex(digest(child)))
     return value.hexdigest()
 
 
