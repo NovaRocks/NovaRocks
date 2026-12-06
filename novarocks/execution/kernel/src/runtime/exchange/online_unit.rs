@@ -305,6 +305,64 @@ impl UnitConstruction<'_> {
         }
         Ok(())
     }
+
+    fn copy_body_with_prefix(
+        &mut self,
+        body: &[u8],
+        prefix: usize,
+    ) -> Result<arrow::buffer::Buffer, ExchangeFailure> {
+        use novarocks_type_contract::owned_resources::layout::LayoutResourceError;
+        let length = body
+            .len()
+            .checked_add(prefix)
+            .ok_or(LayoutResourceError::Arithmetic)?;
+        let rounded = length
+            .checked_next_multiple_of(64)
+            .ok_or(LayoutResourceError::Arithmetic)?;
+        if rounded != 0 {
+            self.retained
+                .request(Layout::from_size_align(rounded, arrow::alloc::ALIGNMENT).map_err(
+                    |_| {
+                        novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic
+                    },
+                )?)?;
+        }
+        self.retained.observe_opaque_upper_bound(
+            novarocks_arrow_batch_codec::construction::original_reader_buffer_header_upper_bound()?,
+        )?;
+        // This is the same aligned payload allocation as from_slice_ref,
+        // with the allocation refusal kept on the original Resource path.
+        let mut output =
+            arrow::buffer::MutableBuffer::try_with_capacity(length).map_err(|cause| {
+                failure::arrow(
+                    failure::ArrowOperation::Decode,
+                    arrow::error::ArrowError::MemoryError(cause.to_string()),
+                )
+            })?;
+        output.resize(prefix, 0);
+        output.extend_from_slice(body);
+        #[cfg(novarocks_dev_controls)]
+        {
+            self.body_copied_bytes += body.len();
+        }
+        let output: arrow::buffer::Buffer = match self
+            .body_retirement
+            .and_then(|custody| custody.for_capacity(rounded))
+        {
+            Some(custody) => {
+                self.retained
+                    .request(ipc_body_retirement::retirement_header_layout()?)?;
+                self.retained.observe_opaque_upper_bound(
+                    novarocks_arrow_batch_codec::construction::original_reader_buffer_header_upper_bound()?,
+                )?;
+                custody.retain(output)
+            }
+            None => output.into(),
+        };
+        self.checkpoint()?;
+        self.check_actual_backing()?;
+        Ok(output.slice(prefix))
+    }
 }
 impl UnitObserver for UnitConstruction<'_> {
     type Error = ExchangeFailure;
@@ -337,51 +395,19 @@ impl UnitObserver for UnitConstruction<'_> {
         self.check_actual_backing()
     }
     fn copy_body(&mut self, body: &[u8]) -> Result<arrow::buffer::Buffer, Self::Error> {
-        let rounded = body.len().checked_next_multiple_of(64).ok_or(
-            novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic,
+        self.copy_body_with_prefix(body, 0)
+    }
+    fn copy_verified_body(
+        &mut self,
+        body: &[u8],
+        schema: &Schema,
+        batch: arrow::ipc::RecordBatch<'_>,
+        kind: DecodeKind,
+    ) -> Result<arrow::buffer::Buffer, Self::Error> {
+        let prefix = novarocks_arrow_batch_codec::construction::flat_int64_utf8_body_prefix(
+            schema, batch, kind,
         )?;
-        if rounded != 0 {
-            self.retained
-                .request(Layout::from_size_align(rounded, arrow::alloc::ALIGNMENT).map_err(
-                    |_| {
-                        novarocks_type_contract::owned_resources::layout::LayoutResourceError::Arithmetic
-                    },
-                )?)?;
-        }
-        self.retained.observe_opaque_upper_bound(
-            novarocks_arrow_batch_codec::construction::original_reader_buffer_header_upper_bound()?,
-        )?;
-        // This is the same aligned payload allocation as from_slice_ref,
-        // with the allocation refusal kept on the original Resource path.
-        let mut output =
-            arrow::buffer::MutableBuffer::try_with_capacity(body.len()).map_err(|cause| {
-                failure::arrow(
-                    failure::ArrowOperation::Decode,
-                    arrow::error::ArrowError::MemoryError(cause.to_string()),
-                )
-            })?;
-        output.extend_from_slice(body);
-        #[cfg(novarocks_dev_controls)]
-        {
-            self.body_copied_bytes += body.len();
-        }
-        let output = match self
-            .body_retirement
-            .and_then(|custody| custody.for_capacity(rounded))
-        {
-            Some(custody) => {
-                self.retained
-                    .request(ipc_body_retirement::retirement_header_layout()?)?;
-                self.retained.observe_opaque_upper_bound(
-                    novarocks_arrow_batch_codec::construction::original_reader_buffer_header_upper_bound()?,
-                )?;
-                custody.retain(output)
-            }
-            None => output.into(),
-        };
-        self.checkpoint()?;
-        self.check_actual_backing()?;
-        Ok(output)
+        self.copy_body_with_prefix(body, prefix)
     }
     fn before_recipe(&mut self, fields: &[RecipeField<'_>]) -> Result<(), Self::Error> {
         self.constructing_schema = true;

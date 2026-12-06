@@ -110,9 +110,20 @@ pub trait UnitObserver {
     fn before_allocation(&mut self, layout: Layout) -> Result<(), Self::Error>;
     fn before_metadata_verification(&mut self, metadata: &[u8]) -> Result<(), Self::Error>;
     /// The original role creates the body and attaches retained capacity to its
-    /// actual aliases. Implementations must use the pinned Arrow alignment and
-    /// preserve the custody until the last returned-buffer alias really exits.
+    /// actual aliases. The backing uses the pinned Arrow allocation alignment
+    /// and stays in custody until the last returned-buffer alias exits.
     fn copy_body(&mut self, body: &[u8]) -> Result<Buffer, Self::Error>;
+    /// The actual body owner may align a verified descriptor by adding prefix
+    /// padding. The returned slice must still represent the exact input body.
+    fn copy_verified_body(
+        &mut self,
+        body: &[u8],
+        _schema: &Schema,
+        _batch: arrow::ipc::RecordBatch<'_>,
+        _kind: DecodeKind,
+    ) -> Result<Buffer, Self::Error> {
+        self.copy_body(body)
+    }
     fn before_arrow_decode(
         &mut self,
         schema: &Schema,
@@ -364,25 +375,21 @@ pub fn decode_unit<O: UnitObserver>(
     for _ in &unit.dictionaries {
         observer.checkpoint().map_err(CodecError::Observer)?;
         let parsed = read_message(bytes, offset, observer)?;
-        let buffer = observer
-            .copy_body(parsed.body)
-            .map_err(CodecError::Observer)?;
         let dictionary = parsed
             .message
             .header_as_dictionary_batch()
             .ok_or(CodecError::Invalid("Arrow unit dictionary header changed"))?;
+        let batch = dictionary
+            .data()
+            .ok_or(CodecError::Invalid("unit dictionary batch changed"))?;
+        let kind = DecodeKind::Dictionary {
+            id: dictionary.id(),
+        };
+        let buffer = observer
+            .copy_verified_body(parsed.body, &unit.schema, batch, kind)
+            .map_err(CodecError::Observer)?;
         observer
-            .before_arrow_decode(
-                &unit.schema,
-                dictionary
-                    .data()
-                    .ok_or(CodecError::Invalid("unit dictionary batch changed"))?,
-                &buffer,
-                &dictionaries,
-                DecodeKind::Dictionary {
-                    id: dictionary.id(),
-                },
-            )
+            .before_arrow_decode(&unit.schema, batch, &buffer, &dictionaries, kind)
             .map_err(CodecError::Observer)?;
         read_dictionary(
             &buffer,
@@ -396,13 +403,13 @@ pub fn decode_unit<O: UnitObserver>(
         offset = parsed.next;
     }
     let parsed = read_message(bytes, offset, observer)?;
-    let buffer = observer
-        .copy_body(parsed.body)
-        .map_err(CodecError::Observer)?;
     let batch = parsed
         .message
         .header_as_record_batch()
         .ok_or(CodecError::Invalid("Arrow unit batch header changed"))?;
+    let buffer = observer
+        .copy_verified_body(parsed.body, &unit.schema, batch, DecodeKind::RecordBatch)
+        .map_err(CodecError::Observer)?;
     observer
         .before_arrow_decode(
             &unit.schema,

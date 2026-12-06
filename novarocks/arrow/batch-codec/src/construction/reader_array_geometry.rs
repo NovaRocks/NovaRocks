@@ -34,6 +34,9 @@ use std::alloc::Layout;
 const INT64_UTF8_VALUE_REPAIRS: &[usize] = &[1, 3];
 const UTF8_DICTIONARY_OFFSET_REPAIR: &[usize] = &[1];
 
+pub const INT64_UTF8_RECORD_BODY_ALIGNMENT: usize = std::mem::align_of::<i64>();
+pub const INT64_UTF8_DICTIONARY_BODY_ALIGNMENT: usize = std::mem::align_of::<i32>();
+
 #[derive(Clone, Copy)]
 enum BufferRepair {
     HeadersOnly,
@@ -72,6 +75,37 @@ fn is_int64_utf8_dictionary(schema: &Schema) -> bool {
         matches!(tail.data_type(), DataType::Dictionary(key, value)
             if key.as_ref() == &DataType::Int32 && value.as_ref() == &DataType::Utf8)
     })
+}
+
+/// The leading padding that aligns the original Int64 values or dictionary
+/// offsets when the owner copies the body to an aligned buffer. Online
+/// preflight has already checked all descriptor offsets against the body.
+pub fn flat_int64_utf8_body_prefix(
+    schema: &Schema,
+    batch: arrow_ipc::RecordBatch<'_>,
+    kind: crate::DecodeKind,
+) -> Result<usize, LayoutResourceError> {
+    let alignment = match kind {
+        crate::DecodeKind::RecordBatch
+            if int64_pair_tail(schema)
+                .is_some_and(|field| field.data_type() == &DataType::Utf8View)
+                || is_int64_utf8_dictionary(schema) =>
+        {
+            INT64_UTF8_RECORD_BODY_ALIGNMENT
+        }
+        crate::DecodeKind::Dictionary { .. } if is_int64_utf8_dictionary(schema) => {
+            INT64_UTF8_DICTIONARY_BODY_ALIGNMENT
+        }
+        _ => return Ok(0),
+    };
+    let descriptors = batch
+        .buffers()
+        .filter(|descriptors| descriptors.len() > 1)
+        .ok_or(LayoutResourceError::Arithmetic)?;
+    // In these layouts the first data buffer follows the validity bitmap.
+    let offset = usize::try_from(descriptors.get(1).offset())
+        .map_err(|_| LayoutResourceError::Arithmetic)?;
+    Ok((alignment - offset % alignment) % alignment)
 }
 
 /// Wire-only upper bounds used alongside the canonical view header quote.
@@ -1775,7 +1809,7 @@ mod tests {
             Field::new("value", DataType::Utf8View, false),
         ]));
         let mut body = vec![b'a'; 128 + VALUE_LEN];
-        body[..8].copy_from_slice(&7_i64.to_le_bytes());
+        body[1..9].copy_from_slice(&7_i64.to_le_bytes());
         let view = arrow_data::ByteView::new(VALUE_LEN as u32, b"aaaa")
             .with_buffer_index(VARIADIC as u32 - 1);
         body[64..80].copy_from_slice(&view.as_u128().to_le_bytes());
@@ -1783,7 +1817,7 @@ mod tests {
         let nodes = builder.create_vector(&[arrow_ipc::FieldNode::new(1, 0); 2]);
         let mut descriptors = vec![
             arrow_ipc::Buffer::new(0, 0),
-            arrow_ipc::Buffer::new(0, 8),
+            arrow_ipc::Buffer::new(1, 8),
             arrow_ipc::Buffer::new(0, 0),
             arrow_ipc::Buffer::new(64, 16),
         ];
@@ -1850,8 +1884,18 @@ mod tests {
             preflight_headers + structures.get()
         );
         assert_eq!(opaque.get() - repair_headers, 2 * 64);
+        let prefix =
+            flat_int64_utf8_body_prefix(&schema, metadata, crate::DecodeKind::RecordBatch).unwrap();
+        assert_eq!(prefix, INT64_UTF8_RECORD_BODY_ALIGNMENT - 1);
+        let mut padded = arrow_buffer::MutableBuffer::with_capacity(body.len() + prefix);
+        padded.resize(prefix, 0);
+        padded.extend_from_slice(&body);
+        let aligned_body = Buffer::from(padded).slice(prefix);
+        assert_eq!(aligned_body.as_slice(), body.as_slice());
+        let original_key = aligned_body.slice(1).as_ptr();
+        let original_view = aligned_body.slice(64).as_ptr();
         let decoded = arrow_ipc::reader::read_record_batch(
-            &Buffer::from(body),
+            &aligned_body,
             metadata,
             schema,
             &std::collections::HashMap::new(),
@@ -1859,6 +1903,14 @@ mod tests {
             &arrow_ipc::MetadataVersion::V5,
         )
         .unwrap();
+        assert_eq!(
+            decoded.column(0).to_data().buffers()[0].as_ptr(),
+            original_key
+        );
+        assert_ne!(
+            decoded.column(1).to_data().buffers()[0].as_ptr(),
+            original_view
+        );
         let value = decoded
             .column(1)
             .as_any()

@@ -30,7 +30,8 @@ use arrow::{
 use novarocks_arrow_batch_codec::{
     BatchRecipe,
     construction::{
-        FlatFixedRecordBounds, ReaderArrayStructureObserver,
+        FlatFixedRecordBounds, INT64_UTF8_DICTIONARY_BODY_ALIGNMENT,
+        INT64_UTF8_RECORD_BODY_ALIGNMENT, ReaderArrayStructureObserver,
         original_reader_buffer_header_upper_bound,
     },
 };
@@ -169,13 +170,15 @@ impl ReadAheadBound {
                 ..
             } => {
                 let view_peak = view_decode_peak(schema, wire_bytes)?;
-                // The record and dictionary bodies are disjoint in the Unit.
-                // Their copies and repairs charge at most three times the
-                // record body and twice the dictionary body, plus the tail
-                // alignment and a footer for each actual allocation.
-                let dictionary_payload = wire_bytes
-                    .checked_mul(3)?
-                    .checked_add(5 * (64 + ATTRIBUTION_TOKEN_BYTES))?;
+                // Separate record and dictionary bodies get one aligned
+                // copy each. The dictionary values' offsets and the record's
+                // Int64 values are aligned by the copy; the record keys may
+                // still need a whole-descriptor repair. Allow the leading
+                // prefix, capacity rounding and footer on each actual block.
+                let framing = 3 * (64 + ATTRIBUTION_TOKEN_BYTES)
+                    + (INT64_UTF8_RECORD_BODY_ALIGNMENT - 1)
+                    + (INT64_UTF8_DICTIONARY_BODY_ALIGNMENT - 1);
+                let dictionary_payload = wire_bytes.checked_mul(2)?.checked_add(framing)?;
                 let dictionary_peak = dictionary_structures.checked_add(dictionary_payload)?;
                 (
                     view_peak.max(dictionary_peak),
@@ -255,10 +258,11 @@ fn view_decode_peak(schema: &Schema, wire_bytes: usize) -> Option<usize> {
         // largest possible body. The observed structures grow monotonically,
         // including the pinned Vec capacity steps.
         let metadata = (first.checked_add(4)?).checked_mul(descriptor_bytes)?;
-        let body = wire_bytes
-            .saturating_sub(metadata)
-            .max(8)
+        let body = wire_bytes.saturating_sub(metadata).max(8);
+        let padded_body = body
+            .checked_add(INT64_UTF8_RECORD_BODY_ALIGNMENT - 1)?
             .checked_next_multiple_of(64)?;
+        let remaining_repair = body.checked_next_multiple_of(64)?;
         let tables = last.checked_add(4)?.checked_mul(descriptor_bytes)?;
         let headers = Cell::new(0);
         let add = |bytes| add_structure(&headers, bytes);
@@ -272,8 +276,10 @@ fn view_decode_peak(schema: &Schema, wire_bytes: usize) -> Option<usize> {
         add_string_custody(&DataType::Utf8View, view.variadic_buffers, &mut |bytes| {
             add(bytes).ok()
         })?;
-        let payload = allocated_work_bytes(body)?
-            .checked_mul(view.repair_buffer_descriptors.checked_add(1)?)?;
+        // The copy aligns the Int64 buffer even when the two original
+        // descriptors overlap. Arrow can still repair the Utf8View records.
+        let payload = allocated_work_bytes(padded_body)?
+            .checked_add(allocated_work_bytes(remaining_repair)?)?;
         peak = peak.max(headers.get().checked_add(payload)?);
         first = last.checked_add(1)?;
     }
