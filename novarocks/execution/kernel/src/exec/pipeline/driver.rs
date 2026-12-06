@@ -49,7 +49,7 @@ use super::{
     driver_retirement::{
         DriverExitCustody, EdgeRetirement, ProcessPanicCustody, RetainedDriverOwners,
     },
-    driver_step::{DEFAULT_TURN_WORK_UNITS, DriverStep, TurnWork},
+    driver_step::{DEFAULT_TURN_WORK_UNITS, DriverStep, TurnWork, WorkPages},
     input::RawInput,
     instance::OperatorInstance,
     shape::StepOperator,
@@ -292,6 +292,7 @@ pub struct PipelineDriver {
 /// positional argument for every service that must be installed before an
 /// asynchronous operator can start.
 pub(crate) struct PipelineDriverBindings {
+    work_pages: WorkPages,
     query_memory: Option<crate::runtime::query_memory::QueryMemoryBinding>,
     event_sink: Arc<dyn TaskEventSink>,
 }
@@ -300,9 +301,16 @@ impl PipelineDriverBindings {
     pub(crate) fn new(event_sink: Arc<dyn TaskEventSink>) -> Self {
         Self {
             event_sink,
+            work_pages: WorkPages::ENGINE,
             query_memory: None,
         }
     }
+
+    pub(crate) fn with_work_pages(mut self, pages: WorkPages) -> Self {
+        self.work_pages = pages;
+        self
+    }
+
     pub(crate) fn with_query_memory(
         mut self,
         binding: Option<crate::runtime::query_memory::QueryMemoryBinding>,
@@ -396,6 +404,7 @@ impl PipelineDriver {
         bindings: PipelineDriverBindings,
     ) -> Self {
         let PipelineDriverBindings {
+            work_pages,
             query_memory,
             event_sink,
         } = bindings;
@@ -491,7 +500,7 @@ impl PipelineDriver {
             vec![None; edge_count]
         };
         let progress = ProgressEndpoint::new(runtime_state.error_state());
-        let turn_work = TurnWork::new(NonZeroU64::MIN, DEFAULT_TURN_WORK_UNITS);
+        let turn_work = TurnWork::with_pages(NonZeroU64::MIN, DEFAULT_TURN_WORK_UNITS, work_pages);
         for op in &mut operators {
             op.bind_poll_budget(turn_work.poll_budget());
         }
@@ -868,7 +877,9 @@ impl PipelineDriver {
 
     fn process_in_scope(&mut self, time_slice: Duration) -> DriverState {
         let driver_start = Instant::now();
-        if let Err(failure) = self.turn_work.begin_turn(DEFAULT_TURN_WORK_UNITS) {
+        if let Err(failure) =
+            self.turn_work.begin_turn_at(DEFAULT_TURN_WORK_UNITS, driver_start, time_slice)
+        {
             return self.finish_with_state(DriverState::Failed(failure));
         }
         if self.state == DriverState::Ready {

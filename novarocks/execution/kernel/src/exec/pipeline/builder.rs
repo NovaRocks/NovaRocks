@@ -80,6 +80,7 @@ use crate::exec::operators::{
 use crate::exec::pipeline::binding::{ExchangeBindings, ScanBindings};
 use crate::exec::pipeline::dependency::DependencyManager;
 use crate::exec::pipeline::distribution::{Distribution, StreamDesc};
+use crate::exec::pipeline::driver_step::WorkPages;
 use crate::runtime::function_set::SealedExecutionFunctionSet;
 
 /// Pipeline-level plan metadata produced by pipeline graph construction.
@@ -101,6 +102,7 @@ pub(crate) struct IndependentSinkPipeline {
 pub struct PipelineGraph {
     pub pipelines: Vec<PipelinePlan>,
     pub root_id: i32,
+    pub(crate) work_pages: WorkPages,
 }
 
 impl PipelineGraph {
@@ -169,7 +171,7 @@ struct PipelineBuildContext {
     operator_buffer_chunks: usize,
     local_exchange_buffer_mem_limit_per_driver: usize,
     local_exchange_max_buffered_rows: i64,
-    output_batch_rows: std::num::NonZeroU32,
+    work_pages: WorkPages,
 }
 
 struct PipelineRuntimeFilterExecution {

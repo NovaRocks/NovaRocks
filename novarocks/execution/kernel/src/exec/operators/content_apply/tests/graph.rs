@@ -582,7 +582,10 @@ fn prepare(state: RuntimeState) -> (PreparedPipelineExecution, Outputs) {
         None,
         None,
         TAIL_DOP as i32,
-        std::num::NonZeroU32::new(1).unwrap(),
+        novarocks_spi::connector::ScanOutputPolicy {
+            max_rows: std::num::NonZeroU32::MIN,
+            ..novarocks_spi::connector::ENGINE_OUTPUT_POLICY
+        },
         state.clone(),
         Arc::new(NoopTaskEventSink),
         None,

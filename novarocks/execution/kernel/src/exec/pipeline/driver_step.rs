@@ -23,27 +23,102 @@ use crate::runtime::{
     task::{ExecutionFailure, ExecutionResult, OperatorFailureSite, PipelineOperation},
 };
 use novarocks_functions::KernelFailure;
-use novarocks_spi::connector::read_stack::ConnectorPollBudget;
+use novarocks_spi::connector::{
+    ENGINE_OUTPUT_POLICY, ScanOutputPolicy, read_stack::ConnectorPollBudget,
+};
 use novarocks_value_arrays::decode::ValueConversionContext;
-use std::num::NonZeroU64;
+use std::num::{NonZeroU32, NonZeroU64};
+use std::time::{Duration, Instant};
 
 pub(crate) const DEFAULT_TURN_WORK_UNITS: u32 = 64;
 
-/// One driver turn's shared work allowance. Nested calls cannot refill it.
+/// Work page sizes derived from the output policy frozen by Task preparation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct WorkPages(ScanOutputPolicy);
+
+impl WorkPages {
+    pub(crate) const ENGINE: Self = Self(ENGINE_OUTPUT_POLICY);
+
+    pub(crate) const fn new(policy: ScanOutputPolicy) -> Self {
+        Self(policy)
+    }
+
+    pub(crate) const fn output_rows(self) -> NonZeroU32 {
+        self.0.max_rows
+    }
+
+    pub(crate) fn rows(self) -> usize {
+        self.output_rows().get() as usize
+    }
+
+    pub(crate) fn words<T>(self) -> usize {
+        let element_bytes = size_of::<T>().max(1) as u64;
+        usize::try_from((self.0.soft_target_new_column_bytes / element_bytes).max(1))
+            .unwrap_or(usize::MAX)
+    }
+}
+
+/// Visits in the current call, shared by every nested continuation.
+#[derive(Default)]
+pub(crate) struct StepWork {
+    visited: usize,
+}
+
+impl StepWork {
+    pub(crate) fn remaining(&self, limit: usize) -> usize {
+        limit.saturating_sub(self.visited)
+    }
+
+    pub(crate) fn take(&mut self, limit: usize, requested: usize) -> usize {
+        let taken = self.remaining(limit).min(requested);
+        self.visited += taken;
+        taken
+    }
+}
+
+/// One driver turn. The legacy allowance remains during operator migration.
 pub struct TurnWork {
     generation: NonZeroU64,
     budget: ConnectorPollBudget,
+    pages: WorkPages,
+    step_work: StepWork,
+    started_at: Instant,
+    slice: Duration,
+    steps: usize,
 }
 impl TurnWork {
+    #[cfg(test)]
     pub(crate) fn new(generation: NonZeroU64, units: u32) -> Self {
+        Self::with_pages(generation, units, WorkPages::ENGINE)
+    }
+
+    pub(crate) fn with_pages(generation: NonZeroU64, units: u32, pages: WorkPages) -> Self {
         let budget = ConnectorPollBudget::new();
         budget.refill(u64::from(units));
-        Self { generation, budget }
+        Self {
+            generation,
+            budget,
+            pages,
+            step_work: StepWork::default(),
+            started_at: Instant::now(),
+            slice: Duration::ZERO,
+            steps: 0,
+        }
     }
     pub(crate) fn poll_budget(&self) -> ConnectorPollBudget {
         self.budget.clone()
     }
+    #[cfg(test)]
     pub(crate) fn begin_turn(&mut self, units: u32) -> ExecutionResult<()> {
+        self.begin_turn_at(units, Instant::now(), Duration::ZERO)
+    }
+
+    pub(crate) fn begin_turn_at(
+        &mut self,
+        units: u32,
+        started_at: Instant,
+        slice: Duration,
+    ) -> ExecutionResult<()> {
         self.generation = self
             .generation
             .get()
@@ -55,7 +130,14 @@ impl TurnWork {
                 ))
             })?;
         self.budget.refill(u64::from(units));
+        self.started_at = started_at;
+        self.slice = slice;
+        self.steps = 0;
         Ok(())
+    }
+
+    pub(crate) fn pages(&self) -> WorkPages {
+        self.pages
     }
 
     pub fn generation(&self) -> NonZeroU64 {
@@ -157,6 +239,8 @@ impl<'a> DriverStep<'a> {
         work: &'a mut TurnWork,
         value_conversions: &'a mut ValueConversionContext,
     ) -> Self {
+        work.step_work = StepWork::default();
+        work.steps += 1;
         Self {
             control,
             work,
@@ -182,7 +266,7 @@ impl<'a> DriverStep<'a> {
     }
 
     /// Current-call metadata is a short reborrow, never an indexed capability
-    /// table or a second allowance. Nested work keeps this exact turn's budget.
+    /// table or a second allowance. Nested work shares this call's page and the same turn.
     pub(crate) fn operator_step(
         &mut self,
         operator_ordinal: usize,
@@ -249,6 +333,18 @@ impl<'a> DriverStep<'a> {
     ) -> (&RuntimeErrorState, &mut ValueConversionContext) {
         (self.control, self.value_conversions)
     }
+    pub(crate) fn pages(&self) -> WorkPages {
+        self.work.pages()
+    }
+
+    pub(crate) fn step_work(&mut self) -> &mut StepWork {
+        &mut self.work.step_work
+    }
+
+    pub(crate) fn turn_generation(&self) -> NonZeroU64 {
+        self.work.generation()
+    }
+
     pub fn work(&mut self) -> &mut TurnWork {
         self.work
     }

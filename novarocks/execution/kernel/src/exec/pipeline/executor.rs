@@ -365,7 +365,7 @@ pub(crate) fn prepare_compiled_program_pipeline_execution_with_profiler_and_sche
         exchange_finst_id,
         profiler,
         pipeline_dop,
-        novarocks_spi::connector::ENGINE_OUTPUT_POLICY.max_rows,
+        novarocks_spi::connector::ENGINE_OUTPUT_POLICY,
         runtime_state,
         event_sink,
         schema_preparation,
@@ -394,7 +394,7 @@ pub(crate) fn prepare_compiled_program_with_sink_materializer(
     exchange_finst_id: Option<(i64, i64)>,
     profiler: Option<Profiler>,
     pipeline_dop: i32,
-    output_batch_rows: std::num::NonZeroU32,
+    output_policy: novarocks_spi::connector::ScanOutputPolicy,
     runtime_state: Arc<RuntimeState>,
     event_sink: Arc<dyn TaskEventSink>,
     schema_preparation: Option<
@@ -471,7 +471,7 @@ pub(crate) fn prepare_compiled_program_with_sink_materializer(
         runtime_state.mem_tracker(),
         execution_runtime.config().local_exchange_buffer_mem_limit_per_driver,
         execution_runtime.config().local_exchange_max_buffered_rows,
-        output_batch_rows,
+        super::driver_step::WorkPages::new(output_policy),
     )?;
         Ok(graph)
     })().map_err(compiled_pipeline_launch_error)?;
@@ -625,7 +625,8 @@ fn prepare_pipeline_execution_from_graph(
             ));
         }
 
-        let pipeline = Pipeline::new(pipeline_plan.id, factories, pipeline_plan.dop);
+        let pipeline = Pipeline::new(pipeline_plan.id, factories, pipeline_plan.dop)
+            .with_work_pages(graph.work_pages);
         let drivers = match schema_preparation.as_mut() {
             Some(observer) => {
                 pipeline.instantiate_drivers_with_schema_preparation(&ctx, Some(*observer))?
@@ -823,7 +824,7 @@ fn run_compiled_component_with_writers(
         None,
         None,
         dop,
-        novarocks_spi::connector::ENGINE_OUTPUT_POLICY.max_rows,
+        novarocks_spi::connector::ENGINE_OUTPUT_POLICY,
         state,
         Arc::new(crate::runtime::task::io::NoopTaskEventSink),
         None,
@@ -1825,6 +1826,7 @@ mod tests {
             let output = ResultSinkBuffer::new();
             let graph = super::PipelineGraph {
                 root_id: 0,
+                work_pages: crate::exec::pipeline::driver_step::WorkPages::ENGINE,
                 pipelines: vec![crate::exec::pipeline::builder::PipelinePlan {
                     id: 0,
                     factories,
