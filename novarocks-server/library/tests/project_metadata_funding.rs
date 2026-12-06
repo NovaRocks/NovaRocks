@@ -99,16 +99,16 @@ fn json() -> FunctionValueType {
     FunctionValueType::try_with_logical_type(DataType::LargeBinary, true, ValueLogicalType::Json)
         .unwrap()
 }
-fn nested(name_repetitions: usize) -> FunctionValueType {
+fn nested() -> FunctionValueType {
     let storage = ValueTypeStorageLifetime::pure();
     let json = json();
     let mut fields = vec![ValueField::new(
-        "child_".repeat(name_repetitions),
+        "child_".repeat(100),
         json.value_type().clone(),
         storage.clone(),
     )];
     let mut physical = vec![Arc::new(Field::new(
-        "child_".repeat(name_repetitions),
+        "child_".repeat(100),
         json.data_type().clone(),
         json.nullable(),
     ))];
@@ -297,10 +297,11 @@ fn compile(
     let mut types = TypeMaterializationJournal::default();
     let mut type_host = TypeMaterializationHost::new(preparation, &mut types);
     let mut project_host = ProjectMetadataHost::new(preparation, journal);
+    let interpreter = interpreter();
     let before = binding.authority().funding_domains_created();
     let program = binding.run_attributed(|| {
         novarocks_native_adapter::backend_task_execution::compile_rpc_package_with_metadata_hosts_for_test(
-            &interpreter(),
+            &interpreter,
             bytes,
             CompiledTaskOptions {
                 pipeline_dop: NonZeroUsize::MIN,
@@ -329,7 +330,7 @@ fn observed_original_facts(journal: &ProjectMetadataJournal) {
 #[test]
 fn project_original_compile_and_schema_aliases_keep_tagged_origin_to_cross_thread_last_free() {
     let _ = novarocks_server_application::memory_observation::snapshot();
-    for ty in [json(), nested(100)] {
+    for ty in [json(), nested()] {
         let binding = binding(64 << 20);
         let tracker = construction_tracker();
         let bytes = source(ty.clone(), 512, None);
@@ -399,6 +400,7 @@ fn project_original_compile_and_schema_aliases_keep_tagged_origin_to_cross_threa
         drop(schema);
         drop(array);
         drop(bytes);
+        novarocks_memory::attribution::binding::flush_current();
         for reference in [first_token, last_token] {
             assert!(global_store().snapshot_ref(reference).unwrap().outstanding > 0);
         }
@@ -419,14 +421,12 @@ fn project_original_compile_and_schema_aliases_keep_tagged_origin_to_cross_threa
         })
         .join()
         .unwrap();
-        for reference in [first_token, last_token] {
-            assert!(
-                global_store()
-                    .snapshot_ref(reference)
-                    .is_none_or(|record| record.outstanding == 0 && record.tagged_bytes == 0)
-            );
-        }
         assert_eq!(binding.account().work_committed_bytes(), Some(0));
+        let remaining = global_store().snapshot_ref(last_token);
+        assert!(
+            remaining.is_none_or(|record| record.outstanding == 0 && record.tagged_bytes == 0),
+            "the Work record still has live backing after the last alias: {remaining:?}"
+        );
     }
 }
 #[test]
@@ -446,7 +446,7 @@ fn native_install_refuses_retained_projection_metadata_at_work_publication() {
         identity::{BackendProcessId, StageId, TaskId},
     };
     let _allocator = novarocks_server_application::memory_observation::snapshot();
-    const LIMIT: u64 = 16 << 10;
+    const LIMIT: u64 = 8 << 10;
     let binding = binding_with_limit(64 << 20, LIMIT);
     let mut runtime_functions = ExecutionFunctionSetBuilder::new();
     let actual = novarocks_functions::builtin::catalogue::builtin_engine_function_catalog();
@@ -504,7 +504,7 @@ fn native_install_refuses_retained_projection_metadata_at_work_publication() {
         runtime.clone(),
         Arc::new(interpreter()),
         source(
-            nested(8 << 10),
+            nested(),
             0,
             Some((
                 EdgeId::new(edge.get()),

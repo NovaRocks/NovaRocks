@@ -709,19 +709,25 @@ impl novarocks_type_contract::PureCompileControl for PlanControl {
     }
 }
 
-fn closed_path_package(sql: &str) -> Vec<u8> {
-    use novarocks_physical_plan::{FragmentSink, NodeKind};
+fn static_path_package(
+    sql: &str,
+    execution: novarocks_types::identity::QueryExecutionId,
+) -> (Vec<u8>, novarocks_execution_contract::ExchangeTopology) {
+    use novarocks_execution_contract::task_execution::descriptor::{
+        DataStreamPartitionType, ExchangeDestination, ExchangeEdge, ExchangeTopology,
+        RuntimeEndpoint,
+    };
+    use novarocks_execution_contract::{ExchangeEdgeId, FragmentNodeId, TaskIdentity};
+    use novarocks_physical_plan::{Distribution, FragmentSink, NodeKind};
     use novarocks_plan_codec::physical_package_v2::encode_fragment_package;
-    use novarocks_result_types::{FrozenRootOutput, RootOutputContract, RootProfileId};
     use novarocks_test_compile_to_execute::compiler_results::source_packages;
+    use novarocks_types::{
+        UniqueId,
+        identity::{BackendProcessId, StageId, TaskId},
+    };
     use prost::Message;
 
-    let source = novarocks_sql_testkit::sql_source(sql, DataType::Utf8)
-        .with_root_output(RootOutputContract::new(
-            RootProfileId::V1,
-            FrozenRootOutput::CountOnly,
-        ))
-        .unwrap();
+    let source = novarocks_sql_testkit::sql_source(sql, DataType::Utf8);
     let candidate = source_packages(&source)
         .into_values()
         .find(|package| {
@@ -734,7 +740,7 @@ fn closed_path_package(sql: &str) -> Vec<u8> {
                 })
             });
             expression
-                && matches!(fragment.sink(), FragmentSink::RootResult(_))
+                && matches!(fragment.sink(), FragmentSink::Stream { .. })
                 && fragment.nodes().values().all(|node| {
                     !matches!(
                         node.kind,
@@ -743,14 +749,42 @@ fn closed_path_package(sql: &str) -> Vec<u8> {
                 })
         })
         .expect("a locally computable original SQL fragment");
-    encode_fragment_package(&candidate, &PlanControl)
+    let [cut] = candidate.cuts().outbound.as_ref() else {
+        panic!("the original SQL fragment must have one output cut");
+    };
+    assert_eq!(cut.partitioning.source, Distribution::Singleton);
+    let destination_node = FragmentNodeId::new(i32::try_from(cut.destination_node.get()).unwrap());
+    let destination = ExchangeDestination::new(
+        TaskIdentity::new(
+            execution,
+            StageId::new(2).unwrap(),
+            TaskId::new(2).unwrap(),
+            BackendProcessId::new_v7(),
+        ),
+        UniqueId::new(1, 3),
+        RuntimeEndpoint::new("127.0.0.1", 1).unwrap(),
+        destination_node,
+    );
+    let edge = ExchangeEdge::try_new(
+        ExchangeEdgeId::new(1).unwrap(),
+        destination_node,
+        DataStreamPartitionType::Unpartitioned,
+        vec![destination],
+        0,
+        std::num::NonZeroU32::MIN,
+    )
+    .unwrap();
+    let topology = ExchangeTopology::try_new(vec![edge], vec![]).unwrap();
+    let bytes = encode_fragment_package(&candidate, &PlanControl)
         .unwrap()
-        .encode_to_vec()
+        .encode_to_vec();
+    (bytes, topology)
 }
 
 fn observe_preparation(
     binding: &QueryMemoryBinding,
     package: Vec<u8>,
+    topology: novarocks_execution_contract::ExchangeTopology,
     functions: &[&str],
 ) -> novarocks_native_adapter::backend_task_execution::NativePreparationMemoryObservation {
     use novarocks_native_adapter::backend_task_execution::{
@@ -773,13 +807,8 @@ fn observe_preparation(
     ));
     let runtime = runtime_for_names(binding, functions);
     let minted = binding.authority().funding_domains_created();
-    let observation = observe_original_native_preparation(
-        binding,
-        runtime.clone(),
-        compiler,
-        package,
-        novarocks_execution_contract::ExchangeTopology::default(),
-    );
+    let observation =
+        observe_original_native_preparation(binding, runtime.clone(), compiler, package, topology);
     assert_eq!(binding.authority().funding_domains_created(), minted);
     runtime.shutdown_driver_execution().unwrap();
     observation
@@ -797,8 +826,8 @@ fn static_json_regex_is_installed_under_work_and_released_by_last_program_alias(
         r#"SELECT JSON_EXISTS(doc, 'strict $.x ? (@ like_regex "^{pattern}$")' ERROR ON ERROR)
         FROM (VALUES ('{{"x":"a"}}'), ('{{"x":"b"}}')) AS t(doc)"#
     );
-    let package = closed_path_package(&sql);
-    let result = observe_preparation(&binding, package, &["__json_path_exists"]);
+    let (package, topology) = static_path_package(&sql, binding.execution());
+    let result = observe_preparation(&binding, package, topology, &["__json_path_exists"]);
     assert!(result.installed);
     assert!(result.refusal.is_none());
     let program = result
@@ -820,20 +849,8 @@ fn static_json_regex_is_installed_under_work_and_released_by_last_program_alias(
                 .then_some(site)
         })
         .expect("the actual installed path expression");
-    let path_kernel = {
-        use novarocks_expression::evaluator_view::{UnitStateTemplate, state_template};
-        let unit = program.unit(site.unit).unwrap();
-        let root = unit.root(site.root).unwrap();
-        let Some(UnitStateTemplate::ScalarInvocation { kernel, .. }) =
-            state_template(unit, root.use_id)
-        else {
-            panic!("the installed path must own its compiled invocation kernel");
-        };
-        Arc::clone(kernel)
-    };
-    let schema = program.unit(site.unit).unwrap().scopes()[0]
-        .schema()
-        .clone();
+    let path_unit = Arc::clone(program.unit(site.unit).unwrap());
+    let schema = path_unit.scopes()[0].schema().clone();
     let matches = format!(r#"{{"x":"{pattern}"}}"#);
     let input = arrow::record_batch::RecordBatch::try_new(
         schema.clone(),
@@ -872,11 +889,9 @@ fn static_json_regex_is_installed_under_work_and_released_by_last_program_alias(
     binding.account().retire_after_owner_exit().unwrap();
     assert!(work.work_committed_bytes().unwrap() >= (pattern.len() * size_of::<char>()) as u64);
     std::thread::spawn(move || drop(alias)).join().unwrap();
-    // The invocation alone retains the compiled regex backing after the
+    // The expression unit retains the compiled path and regex after the
     // entire program and all other compiled operators have been destroyed.
     assert!(work.work_committed_bytes().unwrap() >= (pattern.len() * size_of::<char>()) as u64);
-    std::thread::spawn(move || drop(path_kernel))
-        .join()
-        .unwrap();
+    std::thread::spawn(move || drop(path_unit)).join().unwrap();
     assert_eq!(work.work_committed_bytes(), Some(0));
 }
