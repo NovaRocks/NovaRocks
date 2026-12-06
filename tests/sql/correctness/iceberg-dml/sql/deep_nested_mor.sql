@@ -27,7 +27,7 @@ INSERT INTO ${case_db}.deep_mor VALUES
   ROW(3, [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[CAST(NULL AS BIGINT)]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]);
 CREATE TABLE ${case_db}.deep_mor_source (id BIGINT, leaf BIGINT) WITH (format_version = 3);
 INSERT INTO ${case_db}.deep_mor_source VALUES ROW(2, 23), ROW(4, 31);
-ALTER TABLE ice_hadoop.${case_db}.deep_mor EXECUTE create_tag(name => 'before_mutation', replace => false, if_not_exists => false);
+ALTER TABLE ice_rest.${case_db}.deep_mor EXECUTE create_tag(name => 'before_mutation', replace => false, if_not_exists => false);
 
 -- query 2
 -- @order_sensitive=true
@@ -85,6 +85,6 @@ FROM ${case_db}."deep_mor$files";
 
 -- query 11
 -- @skip_result_check=true
-ALTER TABLE ice_hadoop.${case_db}.deep_mor EXECUTE drop_tag(name => 'before_mutation', if_exists => false);
+ALTER TABLE ice_rest.${case_db}.deep_mor EXECUTE drop_tag(name => 'before_mutation', if_exists => false);
 DROP TABLE ${case_db}.deep_mor;
 DROP TABLE ${case_db}.deep_mor_source;

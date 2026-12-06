@@ -319,7 +319,60 @@ fn registration_publishes_real_footer_metrics_and_preserves_external_data() {
 }
 
 #[test]
-fn registration_mapping_and_empty_append_publish_through_hadoop() {
+fn registration_rejects_missing_parquet_field_ids_before_rest_commit() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = external_file(
+        &directory.path().join("without-id.parquet"),
+        vec![Some(7)],
+        None,
+        None,
+    );
+    let original = std::fs::read(&source).unwrap();
+    for mapping in [None, Some(r#"[{"field-id":1,"names":["value"]}]"#)] {
+        let properties = mapping
+            .into_iter()
+            .map(|mapping| {
+                (
+                    TableProperties::PROPERTY_DEFAULT_NAME_MAPPING.into(),
+                    mapping.into(),
+                )
+            })
+            .collect();
+        let (_runtime, warehouse, provider) = exact_provider_with_table(
+            FormatVersion::V2,
+            NestedField::optional(1, "value", Type::Primitive(PrimitiveType::Long)),
+            properties,
+            None,
+        );
+        let before = read_table(&provider);
+        let budget = Budget::new(8 * 1024 * 1024);
+        let result = execute(&provider, format!("file://{}", source.display()), &budget);
+        let ExternalMutationOutcome::KnownUncommitted {
+            failure,
+            cleanup: ExternalMutationFinalization::Complete,
+        } = result
+        else {
+            panic!("ADD FILES missing field ID must reject during preparation: {result:?}");
+        };
+        assert_eq!(failure.kind(), ConnectorMutationFailureKind::Unsupported);
+        assert!(failure.connector_source().unwrap().message().contains(
+            "ADD FILES without Parquet field IDs requires an Iceberg catalog with atomic metadata version comparison and installation"
+        ));
+        assert!(
+            warehouse
+                .requests_to("POST", "/v1/namespaces/db/tables/t")
+                .is_empty()
+        );
+        let after = read_table(&provider);
+        assert_eq!(after.metadata_location(), before.metadata_location());
+        assert_eq!(after.metadata(), before.metadata());
+        assert_eq!(std::fs::read(&source).unwrap(), original);
+        assert_eq!(budget.held.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[test]
+fn registration_accepts_an_empty_source_through_rest() {
     let (runtime, _warehouse, provider) = exact_provider_with_table(
         FormatVersion::V2,
         NestedField::optional(1, "value", Type::Primitive(PrimitiveType::Long)),
@@ -343,38 +396,6 @@ fn registration_mapping_and_empty_append_publish_through_hadoop() {
     let property = TableProperties::PROPERTY_DEFAULT_NAME_MAPPING;
     assert!(!empty.metadata().properties().contains_key(property));
 
-    let file = external_file(
-        &dir.path().join("without-id.parquet"),
-        vec![Some(7)],
-        None,
-        None,
-    );
-    assert_committed(
-        execute(&provider, format!("file://{}", file.display()), &budget),
-        1,
-        1,
-        std::fs::metadata(&file).unwrap().len(),
-    );
-    let bound = read_table(&provider);
-    assert_eq!(
-        bound
-            .metadata()
-            .current_snapshot()
-            .unwrap()
-            .parent_snapshot_id(),
-        empty.metadata().current_snapshot_id()
-    );
-    let mapping =
-        crate::schema_mapping::parse_name_mapping(&bound.metadata().properties()[property])
-            .unwrap();
-    assert_eq!(
-        crate::schema_mapping::mapped_path_segments(&mapping, ["value"].into_iter()).unwrap(),
-        Some(1)
-    );
-    assert_eq!(
-        live_files(&runtime, &bound)[0].lower_bounds()[&1],
-        crate::iceberg::spec::Datum::long(7)
-    );
     assert_eq!(budget.held.load(Ordering::SeqCst), 0);
 }
 
@@ -545,7 +566,7 @@ fn cancellation_during_source_stat_keeps_the_original_until_actual_exit() {
 
 #[test]
 fn registration_uses_the_planned_version_gate_during_a_concurrent_upgrade() {
-    let (runtime, _warehouse, provider) = exact_provider_with_empty_table();
+    let (runtime, warehouse, provider) = exact_provider_with_empty_table();
     let dir = tempfile::tempdir().unwrap();
     let input = write_external_parquet(dir.path(), vec![1, 3]);
     let adapter = IcebergDataMutationAdapter::try_new(Arc::clone(&provider)).unwrap();
@@ -559,16 +580,37 @@ fn registration_uses_the_planned_version_gate_during_a_concurrent_upgrade() {
         &budget,
     );
     let table = read_table(&provider);
-    let version = table
-        .metadata()
-        .clone()
-        .into_builder(table.metadata_location().map(str::to_owned))
-        .upgrade_format_version(FormatVersion::V3)
-        .unwrap()
-        .build()
-        .unwrap()
-        .metadata;
-    install_competing_metadata(&table, &version);
+    runtime.block_on(async {
+        let endpoint = format!("{}/v1/namespaces/db/tables/t", warehouse.uri());
+        let request = crate::rest_protocol::wire::CommitTableRequest {
+            identifier: Some(table.identifier().clone()),
+            requirements: vec![crate::iceberg::TableRequirement::UuidMatch {
+                uuid: table.metadata().uuid(),
+            }],
+            updates: vec![crate::iceberg::TableUpdate::UpgradeFormatVersion {
+                format_version: FormatVersion::V3,
+            }],
+        };
+        let response = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .post(endpoint)
+            .body(serde_json::to_vec(&request).unwrap())
+            .header("content-type", "application/json")
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let response: crate::rest_protocol::wire::LoadTableResult =
+            serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+        assert_eq!(response.metadata.format_version(), FormatVersion::V3);
+        assert_ne!(
+            response.metadata_location.as_deref(),
+            table.metadata_location()
+        );
+    });
     assert_committed(
         adapter.execute(req).unwrap(),
         1,
@@ -579,25 +621,6 @@ fn registration_uses_the_planned_version_gate_during_a_concurrent_upgrade() {
     assert_eq!(updated.metadata().format_version(), FormatVersion::V3);
     assert_eq!(live_files(&runtime, &updated)[0].record_count(), 2);
     assert_eq!(budget.held.load(Ordering::SeqCst), 0);
-}
-
-fn install_competing_metadata(table: &crate::iceberg::table::Table, metadata: &TableMetadata) {
-    use std::io::Write as _;
-    let path = table
-        .metadata_location()
-        .expect("competing Hadoop metadata predecessor");
-    let path = Path::new(path.strip_prefix("file://").unwrap_or(path));
-    assert_eq!(path.file_name().unwrap(), "v1.metadata.json");
-    let directory = path.parent().unwrap();
-    let mut next = std::fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(directory.join("v2.metadata.json"))
-        .unwrap();
-    next.write_all(&serde_json::to_vec(metadata).unwrap())
-        .unwrap();
-    next.sync_all().unwrap();
-    std::fs::write(directory.join("version-hint.text"), "2\n").unwrap();
 }
 
 struct FooterDrainGate {
@@ -716,362 +739,6 @@ fn run_footer_stop(use_deadline: bool) {
             .current_snapshot()
             .is_none()
     );
-}
-
-struct PropertyCompetition {
-    inner: Arc<CatalogPublisher>,
-    first_install: Mutex<Option<(crate::iceberg::table::Table, TableMetadata)>>,
-    checked_rounds: Mutex<Vec<crate::commit::model::BaseIdentity>>,
-}
-
-#[async_trait]
-impl PublicationPreparer for PropertyCompetition {
-    async fn load_target(
-        &self,
-        attempt: &IcebergCommitAttempt,
-    ) -> crate::iceberg::Result<StagingBase> {
-        self.inner.load_target(attempt).await
-    }
-
-    fn preflight_recovery(
-        &self,
-        request: &FrozenRequest,
-        operation: &IcebergCommitOperation,
-    ) -> crate::iceberg::Result<()> {
-        self.inner.preflight_recovery(request, operation)
-    }
-
-    fn evidence_policy(&self) -> CatalogEvidencePolicy {
-        self.inner.evidence_policy()
-    }
-
-    async fn prepare_dispatch(
-        self: Arc<Self>,
-        request: FrozenRequest,
-        descriptor: PublicationDescriptor,
-        generation: ProviderBindingEpoch,
-        context: ConnectorRequestContext,
-    ) -> PreparationResult<PreparedPublication> {
-        self.checked_rounds
-            .lock()
-            .unwrap()
-            .push(request.base().clone());
-        let prepared = Arc::clone(&self.inner)
-            .prepare_dispatch(request, descriptor, generation, context)
-            .await?;
-        let race = self.first_install.lock().unwrap().take();
-        if let Some((table, metadata)) = race {
-            // The original Hadoop adapter has checked B and frozen v2, but
-            // its conditional install has yet to run. The competing engine
-            // wins that version with a property-only metadata document.
-            install_competing_metadata(&table, &metadata);
-        }
-        Ok(prepared)
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-enum MappingRace {
-    Remove,
-    Change,
-    IncompatibleFirstMapping,
-    CompatibleFirstMapping,
-    PreviouslyUnbound,
-    MissingSpec,
-    NoMapping,
-    Exhausted,
-}
-
-#[test]
-fn registration_checks_mapping_after_a_hadoop_property_only_install_wins() {
-    let property = TableProperties::PROPERTY_DEFAULT_NAME_MAPPING;
-    let original_mapping = r#"[{"field-id":1,"names":["value"]}]"#;
-    let incompatible = r#"[{"field-id":2,"names":["value"]}]"#;
-    let compatible = r#"[{"field-id":1,"names":["value","parallel_alias"]}]"#;
-    for race in [
-        MappingRace::Remove,
-        MappingRace::Change,
-        MappingRace::IncompatibleFirstMapping,
-        MappingRace::CompatibleFirstMapping,
-        MappingRace::PreviouslyUnbound,
-        MappingRace::MissingSpec,
-        MappingRace::NoMapping,
-        MappingRace::Exhausted,
-    ] {
-        let mut properties = vec![
-            ("commit.retry.min-wait-ms".into(), "0".into()),
-            ("commit.retry.max-wait-ms".into(), "0".into()),
-            (
-                "commit.retry.num-retries".into(),
-                if matches!(race, MappingRace::Exhausted) {
-                    "0"
-                } else {
-                    "2"
-                }
-                .into(),
-            ),
-        ];
-        match race {
-            MappingRace::Remove | MappingRace::Change => {
-                properties.push((property.into(), original_mapping.into()));
-            }
-            MappingRace::PreviouslyUnbound => {
-                properties.push((
-                    property.into(),
-                    r#"[{"field-id":1,"names":["legacy_alias"]}]"#.into(),
-                ));
-            }
-            _ => {}
-        }
-        let (runtime, _warehouse, provider) = exact_provider_with_table(
-            FormatVersion::V2,
-            NestedField::optional(1, "value", Type::Primitive(PrimitiveType::Long)),
-            properties,
-            None,
-        );
-        let dir = tempfile::tempdir().unwrap();
-        let file = external_file(
-            &dir.path().join("legacy.parquet"),
-            vec![Some(11)],
-            None,
-            None,
-        );
-        let original = std::fs::read(&file).unwrap();
-        let location = format!("file://{}", file.display());
-        let budget = Budget::new(8 * 1024 * 1024);
-        let adapter = IcebergDataMutationAdapter::try_new(Arc::clone(&provider)).unwrap();
-        let context = context(&ConnectorStopOwner::new());
-        let request = request(
-            &adapter,
-            &provider,
-            location.clone(),
-            context.clone(),
-            &budget,
-        );
-        let table = read_table(&provider);
-        let source = table.metadata();
-        let connector = provider.runtime();
-        let resources = connector.resources();
-        let binding = resources.planning_binding().for_request(context.clone());
-        let (files, mapping) = runtime
-            .block_on(
-                RegistrationPreparation {
-                    table: &table,
-                    location: &location,
-                    recursion: ConnectorAddFilesRecursion::Fail,
-                    catalog: connector.novarocks_catalog().as_ref(),
-                    binding: &binding,
-                    context: &context,
-                    byte_author: request.registration_byte_author().unwrap(),
-                }
-                .collect(),
-            )
-            .unwrap();
-        let operation = IcebergCommitOperation::new(
-            OperationToken::from_mutation(request.plan.operation_id()),
-            source.location(),
-            resources.planning_binding().clone(),
-            context.clone(),
-            resources.catalog_runtime().clone(),
-            OperationLimits::default(),
-        )
-        .unwrap();
-        let paths = operation.install_registered_new_files(1, files).unwrap();
-        let mut recovery = MutationRecoveryTemplate::new(
-            adapter.descriptor.clone(),
-            adapter.key.clone(),
-            request.plan.clone(),
-            MutationRecoverySource {
-                target: DataFinalizationFacts {
-                    namespace: "db".into(),
-                    table: "t".into(),
-                    table_uuid: source.uuid().to_string(),
-                },
-                target_ref: "main".into(),
-                base_snapshot_id: None,
-                base_sequence_number: None,
-            },
-        );
-        recovery.summary = ConnectorDataMutationPlanSummary::new(1, 1, original.len() as u64);
-        let intent =
-            freeze_registration_intent(&table, &operation, None, &recovery.marker()).unwrap();
-        let policy = RetryPolicy::from_properties(source.properties()).unwrap();
-        let journal = PublicationJournal::<DataPublication>::for_runtime(
-            operation.token(),
-            resources.catalog_runtime(),
-        );
-        let backend = RegisteredIcebergDataMutationBackend::new(Arc::clone(&provider));
-        let direct = backend.catalog_publisher(
-            &journal,
-            &recovery,
-            &intent,
-            &operation,
-            CatalogOperation::RegisterFiles,
-        );
-        let mut next = source
-            .clone()
-            .into_builder(table.metadata_location().map(str::to_owned));
-        next = next
-            .set_properties(HashMap::from([("concurrent".into(), "kept".into())]))
-            .unwrap();
-        let expected_mapping = match race {
-            MappingRace::Change | MappingRace::IncompatibleFirstMapping => Some(incompatible),
-            MappingRace::CompatibleFirstMapping => Some(compatible),
-            MappingRace::PreviouslyUnbound => Some(original_mapping),
-            MappingRace::Remove
-            | MappingRace::MissingSpec
-            | MappingRace::NoMapping
-            | MappingRace::Exhausted => None,
-        };
-        next = if let Some(raw) = expected_mapping {
-            next.set_properties(HashMap::from([(property.into(), raw.into())]))
-                .unwrap()
-        } else {
-            next.remove_properties(&[property.into()]).unwrap()
-        };
-        if matches!(race, MappingRace::NoMapping) {
-            let schema = crate::iceberg::spec::Schema::builder()
-                .with_fields(vec![
-                    NestedField::optional(1, "value", Type::Primitive(PrimitiveType::Long)).into(),
-                    NestedField::optional(2, "added", Type::Primitive(PrimitiveType::Int)).into(),
-                ])
-                .build()
-                .unwrap();
-            next = next.add_current_schema(schema).unwrap();
-        }
-        if matches!(race, MappingRace::MissingSpec) {
-            use crate::iceberg::spec::{Transform, UnboundPartitionSpec};
-            let spec = UnboundPartitionSpec::builder()
-                .add_partition_field(1, "value_partition", Transform::Identity)
-                .unwrap()
-                .build();
-            next = next
-                .add_default_partition_spec(spec)
-                .unwrap()
-                .remove_partition_specs(&[source.default_partition_spec_id()])
-                .unwrap();
-        }
-        let external = next.build().unwrap().metadata;
-        assert_eq!(external.current_snapshot_id(), source.current_snapshot_id());
-        let race_publisher = Arc::new(PropertyCompetition {
-            inner: direct,
-            checked_rounds: Mutex::default(),
-            first_install: Mutex::new(Some((table.clone(), external))),
-        });
-        let publisher = journal.observe_prepared(race_publisher.clone());
-        let checks = RegistrationChecks {
-            table_uuid: source.uuid(),
-            partition_spec_id: source.default_partition_spec_id(),
-            paths: &paths,
-            mapping: mapping.as_ref(),
-            last_verified_main: Mutex::new(None),
-        };
-        let append = CompactFastAppendPreparer(operation.clone());
-        let report = runtime.block_on(attempt::run(
-            &operation,
-            &intent,
-            &PreparedChange::default(),
-            &[&checks, &append],
-            &publisher,
-            policy,
-        ));
-        drop(paths);
-        drop(mapping);
-        operation.release_registered_paths();
-        let outcome = project_for_operation(journal.project(report), REGISTER_EXISTING_FILES_KIND);
-        let current = read_table(&provider);
-        assert_eq!(
-            &current.metadata().properties()["concurrent"],
-            "kept",
-            "{race:?}"
-        );
-        let checked = race_publisher.checked_rounds.lock().unwrap();
-        assert!(matches!(
-            &checked[0],
-            crate::commit::model::BaseIdentity::Existing { parent: None, .. }
-        ));
-        let actual_mapping = current
-            .metadata()
-            .properties()
-            .get(property)
-            .map(String::as_str);
-        match race {
-            MappingRace::CompatibleFirstMapping | MappingRace::NoMapping => {
-                assert_eq!(checked.len(), 2, "{race:?}");
-                assert!(matches!(
-                    &checked[1],
-                    crate::commit::model::BaseIdentity::Existing { parent: None, .. }
-                ));
-                assert_committed(outcome, 1, 1, original.len() as u64);
-                let files = live_files(&runtime, &current);
-                assert_eq!(files.len(), 1);
-                assert_eq!(
-                    files[0].lower_bounds()[&1],
-                    crate::iceberg::spec::Datum::long(11)
-                );
-                if let Some(expected) = expected_mapping {
-                    assert_eq!(actual_mapping, Some(expected));
-                } else {
-                    let mapping =
-                        crate::schema_mapping::parse_name_mapping(actual_mapping.unwrap()).unwrap();
-                    assert_eq!(
-                        crate::schema_mapping::mapped_path_segments(
-                            &mapping,
-                            ["added"].into_iter()
-                        )
-                        .unwrap(),
-                        Some(2)
-                    );
-                }
-            }
-            MappingRace::Exhausted => {
-                assert_eq!(checked.len(), 1);
-                let ExternalMutationOutcome::KnownUncommitted { failure, .. } = outcome else {
-                    panic!("expected genuine Hadoop competition exhaustion, got {outcome:?}");
-                };
-                assert_eq!(
-                    failure.failure_fact().reason(),
-                    connector_reason::COMMIT_TRANSACTION_CONFLICT
-                );
-                assert!(current.metadata().current_snapshot().is_none());
-                assert_eq!(actual_mapping, expected_mapping);
-            }
-            MappingRace::Remove => {
-                assert_eq!(checked.len(), 1);
-                assert_failure(
-                    outcome,
-                    connector_reason::ICEBERG_COMMIT_ERROR,
-                    "Failed to add files: schema.name-mapping.default was removed after file binding",
-                );
-                assert!(current.metadata().current_snapshot().is_none());
-                assert_eq!(actual_mapping, expected_mapping);
-            }
-            MappingRace::MissingSpec => {
-                assert_eq!(checked.len(), 1);
-                assert_failure(
-                    outcome,
-                    connector_reason::ICEBERG_COMMIT_ERROR,
-                    "Failed to add files: Registered partition spec disappeared",
-                );
-                assert!(current.metadata().current_snapshot().is_none());
-                assert_eq!(actual_mapping, expected_mapping);
-            }
-            MappingRace::Change
-            | MappingRace::IncompatibleFirstMapping
-            | MappingRace::PreviouslyUnbound => {
-                assert_eq!(checked.len(), 1);
-                assert_failure(
-                    outcome,
-                    connector_reason::ICEBERG_COMMIT_ERROR,
-                    "Failed to add files: schema.name-mapping.default changed a registered field binding",
-                );
-                assert!(current.metadata().current_snapshot().is_none());
-                assert_eq!(actual_mapping, expected_mapping);
-            }
-        }
-        assert_eq!(budget.held.load(Ordering::SeqCst), 0, "{race:?}");
-        assert_eq!(std::fs::read(&file).unwrap(), original);
-    }
 }
 
 #[test]

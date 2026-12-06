@@ -61,6 +61,7 @@ pub enum MarkerFamily {
     Process,
     MaterializedView,
     Fixture,
+    Storage,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -109,6 +110,7 @@ pub const EXCHANGE_SOURCE_HANDOFF: &str = "source_data_handoff";
 pub const EXCHANGE_SOURCE_BATCH: &str = "source_batch_published";
 
 marker_registry! {
+    NATIVE_OSS_RESPONSE => ("NOVAROCKS_NATIVE_OSS_RESPONSE", Storage, Unconditional, ["host", "method", "signing", "status", "request_id"]),
     BACKEND_FIRST_RUNNING_ANNOUNCE => ("NOVAROCKS_BACKEND_FIRST_RUNNING_ANNOUNCE", Process, FaultInjection, ["pid"]),
     MANAGEMENT_HTTP_WRITE_EXPIRED => ("NOVAROCKS_MANAGEMENT_HTTP_WRITE_EXPIRED", Process, Unconditional, ["peer_port", "pid"]),
     ROLE_LIFECYCLE_HELD => ("NOVAROCKS_ROLE_LIFECYCLE_HELD", Process, FaultInjection, ["pid", "point"]),

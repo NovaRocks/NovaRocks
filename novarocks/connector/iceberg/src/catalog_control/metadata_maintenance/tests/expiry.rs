@@ -640,7 +640,7 @@ fn gc_disabled_real_lease_refuses_before_dispatch_and_preserves_shared_source_ro
 #[test]
 fn expire_conflict_reloads_policy_without_accumulating_old_candidates_or_changing_fixed_intent() {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    let (executor, _warehouse, base, key) = adapter();
+    let ((executor, _warehouse, base, key), conflict) = adapter_with_commit_conflicts();
     let table = create_local_table(&executor, &base);
     append_local_file(&executor, &base, table.identifier(), "first");
     append_local_file(&executor, &base, table.identifier(), "second");
@@ -674,6 +674,7 @@ fn expire_conflict_reloads_policy_without_accumulating_old_candidates_or_changin
                 ident.clone(),
                 HashMap::from([("history.expire.min-snapshots-to-keep".into(), "3".into())]),
             );
+            conflict.store(true, Ordering::SeqCst);
         }),
     );
     let lease = real_maintenance_lease(adapter);
@@ -1096,7 +1097,7 @@ fn explicit_expiry_with_an_admitted_retention_still_respects_disabled_gc() {
 #[test]
 fn explicit_expiry_freezes_default_keep_count_when_retry_observes_a_new_table_property() {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    let (executor, _warehouse, base, key) = adapter();
+    let ((executor, _warehouse, base, key), conflict) = adapter_with_commit_conflicts();
     let table = create_local_table(&executor, &base);
     for name in ["old", "head"] {
         append_local_file(&executor, &base, table.identifier(), name);
@@ -1119,6 +1120,7 @@ fn explicit_expiry_freezes_default_keep_count_when_retry_observes_a_new_table_pr
                     ident.clone(),
                     HashMap::from([("history.expire.min-snapshots-to-keep".into(), "3".into())]),
                 );
+                conflict.store(true, Ordering::SeqCst);
             }
         }),
     );

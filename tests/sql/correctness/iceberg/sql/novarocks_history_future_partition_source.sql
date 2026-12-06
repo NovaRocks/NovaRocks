@@ -32,7 +32,6 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA ice_rest.${case_db};
 USE ice_rest.${case_db};
 SET SESSION novarocks_enable_materialized_view_rewrite = false;
 

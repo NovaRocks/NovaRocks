@@ -31,10 +31,8 @@ CREATE TABLE ${case_db}."nt0" (
 INSERT INTO ${case_db}.nt0 SELECT generate_series %4096, 4096 - generate_series, generate_series %4096 FROM TABLE(sequence(1, 8192)) AS generate_series(generate_series);
 INSERT INTO ${case_db}.nt0 SELECT * FROM ${case_db}.nt0;
 
--- This analytic case runs on the suite's Hadoop Iceberg catalog, which does
--- not advertise atomic staged publication for CTAS. Keep CTAS coverage in the
--- dedicated Iceberg DML suite and build these fixtures through supported DDL
--- and INSERT paths.
+-- Build the window and join inputs through DDL and INSERT. The Iceberg DML
+-- suite owns CTAS coverage.
 CREATE TABLE ${case_db}."nt1" (
   "c0" bigint DEFAULT NULL,
   "c1" bigint DEFAULT NULL,

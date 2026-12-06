@@ -7,13 +7,16 @@ pub(super) mod connector_control_plan;
 pub(super) use connector_control_plan::with_cleanup;
 
 use super::mv_uea7::{install_role_local_catalogs, require_preconfigured_catalog};
+use super::static_catalog_placement::StaticRestCatalogs;
 use novarocks_cluster_harness::{RoleFile, RoleTarget};
 
 use crate::actors::sql::{self, SqlSession, StatementFailure, StatementResult, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use anyhow::{Context, Result, bail, ensure};
+use novarocks_cluster_harness::fixture_run::RunBudget;
 use novarocks_cluster_harness::isolated_iceberg_rest::{
-    IsolatedIcebergRestEndpoints, IsolatedIcebergRestFixture,
+    IsolatedIcebergRestEndpoints, IsolatedIcebergRestFixture, LocalWarehouseRestFixture,
+    LoopbackS3RestStorage,
 };
 use novarocks_cluster_harness::loopback_s3::{
     LoopbackS3Config, LoopbackS3Fixture, LoopbackS3Object, LoopbackS3Request,
@@ -564,7 +567,7 @@ impl Scenario for DistributedReaderCancel {
         let mut control = SqlSession::new(&user, port, context.deadline())?;
         (|| -> Result<()> {
             let warehouse = create_warehouse(context, "distributed-reader-cancel")?;
-            context.action("create Hadoop Iceberg catalog and three independent data files");
+            context.action("create private REST Iceberg catalog and three independent data files");
             create_catalog_table_and_data(
                 &mut control,
                 "connector_cancel_catalog",
@@ -701,7 +704,7 @@ impl Scenario for DistributedReaderKillConnection {
         let mut control = SqlSession::new(&user, port, context.deadline())?;
         (|| -> Result<()> {
             let warehouse = create_warehouse(context, "distributed-reader-kill-connection")?;
-            context.action("create Hadoop Iceberg catalog and three independent data files");
+            context.action("create private REST Iceberg catalog and three independent data files");
             create_catalog_table_and_data(
                 &mut control,
                 "connector_kill_connection_catalog",
@@ -1423,7 +1426,7 @@ impl Scenario for VendedRestReadWritePem {
     fn launch_config_with_fixture_run(
         &self,
         scenario_root: &std::path::Path,
-        budget: &novarocks_cluster_harness::fixture_run::RunBudget,
+        budget: &RunBudget,
     ) -> Result<ScenarioLaunchConfig> {
         let mut rest = IsolatedIcebergRestFixture::start_with_shared_minio(scenario_root, budget)
             .context("start isolated REST and MinIO fixture for vended credentials")?;
@@ -1660,7 +1663,7 @@ impl Scenario for VendedRestWriteOutcomePem {
     fn launch_config_with_fixture_run(
         &self,
         scenario_root: &std::path::Path,
-        budget: &novarocks_cluster_harness::fixture_run::RunBudget,
+        budget: &RunBudget,
     ) -> Result<ScenarioLaunchConfig> {
         let mut rest = IsolatedIcebergRestFixture::start_with_shared_minio(scenario_root, budget)
             .context("start isolated REST fixture for vended write outcome")?;
@@ -1961,7 +1964,7 @@ impl Scenario for VendedRestPostPublishAnswerPem {
     fn launch_config_with_fixture_run(
         &self,
         scenario_root: &std::path::Path,
-        budget: &novarocks_cluster_harness::fixture_run::RunBudget,
+        budget: &RunBudget,
     ) -> Result<ScenarioLaunchConfig> {
         let mut rest = IsolatedIcebergRestFixture::start_with_shared_minio(scenario_root, budget)
             .context("start isolated REST fixture for a post-publish answer")?;
@@ -2289,7 +2292,7 @@ impl Scenario for VendedRestRefreshPem {
     fn launch_config_with_fixture_run(
         &self,
         scenario_root: &std::path::Path,
-        budget: &novarocks_cluster_harness::fixture_run::RunBudget,
+        budget: &RunBudget,
     ) -> Result<ScenarioLaunchConfig> {
         let mut rest =
             IsolatedIcebergRestFixture::start_with_shared_minio(scenario_root, budget)
@@ -2778,7 +2781,7 @@ impl Scenario for VendedCredentialFaultPem {
     fn launch_config_with_fixture_run(
         &self,
         scenario_root: &Path,
-        budget: &novarocks_cluster_harness::fixture_run::RunBudget,
+        budget: &RunBudget,
     ) -> Result<ScenarioLaunchConfig> {
         const DATABASE: &str = "cad2_vended_db";
         const TABLE: &str = "cad2_vended_data";
@@ -3328,6 +3331,7 @@ fn debug_close_counter(record: &BTreeMap<String, String>, field: &str) -> Result
 /// without invalidating catalog runtimes retained by the live Backends.
 #[derive(Default)]
 struct CatalogFeRestartCache {
+    rest_catalogs: StaticRestCatalogs,
     controls: connector_control_plan::Owner,
 }
 
@@ -3356,9 +3360,14 @@ impl Scenario for CatalogFeRestartCache {
         CrossProcessChildEnvironment::default()
     }
 
-    fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        let catalog = super::static_catalog_placement::new_catalog(
+    fn launch_config_with_fixture_run(
+        &self,
+        scenario_root: &Path,
+        budget: &RunBudget,
+    ) -> Result<ScenarioLaunchConfig> {
+        let catalog = self.rest_catalogs.catalog(
             scenario_root,
+            budget,
             Self::CATALOG,
             "catalog-fe-restart-warehouse",
         )?;
@@ -3384,6 +3393,10 @@ impl Scenario for CatalogFeRestartCache {
                 original_deadline,
             )
             .map(Some)
+    }
+
+    fn teardown(&self) -> Result<()> {
+        self.rest_catalogs.shutdown()
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
@@ -3537,6 +3550,7 @@ struct AccessDomainCacheIsolation {
 }
 
 struct StaticCredentialFixtures {
+    rest: [LocalWarehouseRestFixture; 2],
     blue: LoopbackS3Fixture,
     green: LoopbackS3Fixture,
 }
@@ -3574,8 +3588,16 @@ impl Scenario for StaticCredentialGeneration {
         CrossProcessChildEnvironment::default()
     }
 
-    fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        static_credential_launch_config(&self.fixtures, scenario_root)
+    fn launch_config_with_fixture_run(
+        &self,
+        root: &Path,
+        budget: &RunBudget,
+    ) -> Result<ScenarioLaunchConfig> {
+        static_credential_launch_config(&self.fixtures, root, budget, false)
+    }
+
+    fn teardown(&self) -> Result<()> {
+        shutdown_static_credentials(&self.fixtures)
     }
 
     fn test_session_plan(
@@ -3636,8 +3658,16 @@ impl Scenario for AccessDomainCacheIsolation {
         CrossProcessChildEnvironment::default()
     }
 
-    fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        access_domain_collision_launch_config(&self.fixtures, scenario_root)
+    fn launch_config_with_fixture_run(
+        &self,
+        root: &Path,
+        budget: &RunBudget,
+    ) -> Result<ScenarioLaunchConfig> {
+        static_credential_launch_config(&self.fixtures, root, budget, true)
+    }
+
+    fn teardown(&self) -> Result<()> {
+        shutdown_static_credentials(&self.fixtures)
     }
 
     fn test_session_plan(
@@ -3689,57 +3719,85 @@ impl Scenario for AccessDomainCacheIsolation {
     }
 }
 
+fn shutdown_static_credentials(fixtures: &Mutex<Option<StaticCredentialFixtures>>) -> Result<()> {
+    let fixtures = fixtures
+        .lock()
+        .map_err(|_| anyhow::anyhow!("static credential fixture lock poisoned"))?
+        .take();
+    if let Some(mut fixtures) = fixtures {
+        let [blue, green] = &mut fixtures.rest;
+        with_cleanup(blue.shutdown(), green.shutdown())?;
+    }
+    Ok(())
+}
+
 fn static_credential_launch_config(
     fixtures: &Mutex<Option<StaticCredentialFixtures>>,
-    scenario_root: &Path,
+    root: &Path,
+    budget: &RunBudget,
+    colliding: bool,
 ) -> Result<ScenarioLaunchConfig> {
-    let blue = LoopbackS3Fixture::start(LoopbackS3Config::for_access_key(STATIC_BLUE_KEY_ID))
-        .context("start blue loopback S3 fixture")?;
-    let green = LoopbackS3Fixture::start(LoopbackS3Config::for_access_key(STATIC_GREEN_KEY_ID))
-        .context("start green loopback S3 fixture")?;
-    let launch = static_credential_role_config(
-        scenario_root,
-        [
-            (STATIC_BLUE_CATALOG, "s3://cca-static-blue/warehouse"),
-            (STATIC_GREEN_CATALOG, "s3://cca-static-green/warehouse"),
-        ],
-        [blue.endpoint(), green.endpoint()],
-    )?;
     let mut fixtures = fixtures
         .lock()
         .map_err(|_| anyhow::anyhow!("static credential fixture lock poisoned"))?;
-    if fixtures.is_some() {
-        bail!("static credential fixtures were initialized more than once");
-    }
-    *fixtures = Some(StaticCredentialFixtures { blue, green });
-
-    Ok(launch)
-}
-
-fn access_domain_collision_launch_config(
-    fixtures: &Mutex<Option<StaticCredentialFixtures>>,
-    scenario_root: &Path,
-) -> Result<ScenarioLaunchConfig> {
-    let blue = LoopbackS3Fixture::start(collision_loopback_s3_config(STATIC_BLUE_KEY_ID))
-        .context("start blue collision loopback S3 fixture")?;
-    let green = LoopbackS3Fixture::start(collision_loopback_s3_config(STATIC_GREEN_KEY_ID))
-        .context("start green collision loopback S3 fixture")?;
-    let launch = static_credential_role_config(
-        scenario_root,
+    ensure!(
+        fixtures.is_none(),
+        "static credential fixtures were already initialized"
+    );
+    let definitions = if colliding {
         [
             (COLLISION_BLUE_CATALOG, COLLISION_WAREHOUSE),
             (COLLISION_GREEN_CATALOG, COLLISION_WAREHOUSE),
+        ]
+    } else {
+        [
+            (STATIC_BLUE_CATALOG, "s3://cca-static-blue/warehouse"),
+            (STATIC_GREEN_CATALOG, "s3://cca-static-green/warehouse"),
+        ]
+    };
+    let start_s3 = |key: &str| {
+        let config = if colliding {
+            collision_loopback_s3_config(key)
+        } else {
+            LoopbackS3Config::for_access_key(key)
+        };
+        LoopbackS3Fixture::start(config)
+    };
+    let blue = start_s3(STATIC_BLUE_KEY_ID).context("start blue loopback S3 fixture")?;
+    let green = start_s3(STATIC_GREEN_KEY_ID).context("start green loopback S3 fixture")?;
+    let [blue_definition, green_definition] = definitions;
+    let rest = [
+        LocalWarehouseRestFixture::start_loopback_s3(
+            root,
+            "static-blue",
+            budget,
+            LoopbackS3RestStorage {
+                warehouse_uri: blue_definition.1,
+                endpoint: blue.endpoint(),
+                access_key_id: STATIC_BLUE_KEY_ID,
+                secret_access_key: STATIC_BLUE_KEY_SECRET,
+            },
+        )?,
+        LocalWarehouseRestFixture::start_loopback_s3(
+            root,
+            "static-green",
+            budget,
+            LoopbackS3RestStorage {
+                warehouse_uri: green_definition.1,
+                endpoint: green.endpoint(),
+                access_key_id: STATIC_GREEN_KEY_ID,
+                secret_access_key: STATIC_GREEN_KEY_SECRET,
+            },
+        )?,
+    ];
+    let launch = static_credential_role_config(
+        root,
+        [
+            (blue_definition.0, &rest[0], blue.endpoint()),
+            (green_definition.0, &rest[1], green.endpoint()),
         ],
-        [blue.endpoint(), green.endpoint()],
     )?;
-    let mut fixtures = fixtures
-        .lock()
-        .map_err(|_| anyhow::anyhow!("access-domain collision fixture lock poisoned"))?;
-    if fixtures.is_some() {
-        bail!("access-domain collision fixtures were initialized more than once");
-    }
-    *fixtures = Some(StaticCredentialFixtures { blue, green });
-
+    *fixtures = Some(StaticCredentialFixtures { blue, green, rest });
     Ok(launch)
 }
 
@@ -4141,6 +4199,7 @@ struct PredicatePageIndexPruning;
 
 #[derive(Default)]
 struct StaticPageIndexDefaults {
+    rest_catalogs: StaticRestCatalogs,
     controls: connector_control_plan::Owner,
 }
 
@@ -4180,11 +4239,16 @@ impl Scenario for StaticPageIndexDefaults {
         crate::scenarios::declarations::for_module("connector", self.name(), true)
     }
 
-    fn launch_config(&self, root: &Path) -> Result<ScenarioLaunchConfig> {
+    fn launch_config_with_fixture_run(
+        &self,
+        root: &Path,
+        budget: &RunBudget,
+    ) -> Result<ScenarioLaunchConfig> {
         use novarocks_cluster_harness::preconfigured_catalog::PreparedRoleCatalogDirectory;
 
         let mut catalog =
-            super::static_catalog_placement::new_catalog(root, PAGE_INDEX_CATALOG, "warehouse")?;
+            self.rest_catalogs
+                .catalog(root, budget, PAGE_INDEX_CATALOG, "warehouse")?;
         catalog.properties.insert(
             "parquet.use-column-index".into(),
             format!("${{ENV:{PAGE_INDEX_ENV}}}"),
@@ -4234,6 +4298,10 @@ impl Scenario for StaticPageIndexDefaults {
             cluster_size,
             deadline,
         )?))
+    }
+
+    fn teardown(&self) -> Result<()> {
+        self.rest_catalogs.shutdown()
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
@@ -4905,8 +4973,7 @@ fn vended_execution_bearer(backend_index: usize) -> String {
 
 fn static_credential_role_config(
     root: &Path,
-    definitions: [(&str, &str); 2],
-    endpoints: [&str; 2],
+    definitions: [(&str, &LocalWarehouseRestFixture, &str); 2],
 ) -> Result<ScenarioLaunchConfig> {
     let mut launch = ScenarioLaunchConfig::default();
     apply_reader_cache(&mut launch.config_overlay);
@@ -4925,8 +4992,8 @@ fn static_credential_role_config(
         ),
     ];
     let mut catalogs = Vec::with_capacity(definitions.len());
-    for (((name, warehouse), endpoint), (key_environment, secret_environment, key, secret)) in
-        definitions.into_iter().zip(endpoints).zip(credentials)
+    for ((name, rest, endpoint), (key_environment, secret_environment, key, secret)) in
+        definitions.into_iter().zip(credentials)
     {
         for role in [
             &mut launch.child_environment.fe,
@@ -4939,8 +5006,12 @@ fn static_credential_role_config(
             name: name.into(),
             properties: BTreeMap::from([
                 ("connector.name".into(), "iceberg".into()),
-                ("iceberg.catalog.type".into(), "hadoop".into()),
-                ("iceberg.catalog.warehouse".into(), warehouse.into()),
+                ("iceberg.catalog.type".into(), "rest".into()),
+                ("iceberg.rest-catalog.uri".into(), rest.uri().into()),
+                (
+                    "iceberg.rest-catalog.warehouse".into(),
+                    rest.warehouse_uri().into(),
+                ),
                 ("fs.s3.enabled".into(), "true".into()),
                 ("s3.endpoint".into(), endpoint.into()),
                 ("s3.path-style-access".into(), "true".into()),
@@ -4954,7 +5025,7 @@ fn static_credential_role_config(
                 ),
             ]),
             extension: None,
-            trino_compatible: false,
+            trino_compatible: true,
         });
     }
     install_role_local_catalogs(root, &mut launch, &catalogs)?;
@@ -5003,11 +5074,8 @@ pub(super) fn await_resource_convergence(
 pub(super) fn create_warehouse(
     context: &ScenarioContext,
     name: &str,
-) -> Result<std::path::PathBuf> {
-    let warehouse = context.runtime_dir().join("warehouses").join(name);
-    std::fs::create_dir_all(&warehouse)
-        .with_context(|| format!("create Iceberg warehouse {}", warehouse.display()))?;
-    Ok(warehouse)
+) -> Result<LocalWarehouseRestFixture> {
+    LocalWarehouseRestFixture::start(context.scenario_root(), name, context.fixture_budget())
 }
 
 fn create_catalog_table_and_data(
@@ -5015,7 +5083,7 @@ fn create_catalog_table_and_data(
     catalog: &str,
     database: &str,
     table: &str,
-    warehouse: &std::path::Path,
+    warehouse: &LocalWarehouseRestFixture,
 ) -> Result<()> {
     create_catalog(control, catalog, warehouse)?;
     control
@@ -5114,10 +5182,12 @@ fn assert_fixture_used_only_expected_key(
 ) -> Result<()> {
     let reads = requests
         .iter()
-        .filter(|request| request.method == "GET" && request.status < 400)
+        .filter(|request| {
+            request.method == "GET" && request.status < 400 && request.path.ends_with(".parquet")
+        })
         .collect::<Vec<_>>();
     if reads.is_empty() {
-        bail!("{fixture} loopback S3 fixture recorded no successful GET request");
+        bail!("{fixture} loopback S3 fixture recorded no successful Parquet GET request");
     }
     for request in reads {
         if request.credential_key_id.as_deref() != Some(expected_key_id) {
@@ -5136,7 +5206,7 @@ fn create_catalog_table_and_dense_data(
     catalog: &str,
     database: &str,
     table: &str,
-    warehouse: &std::path::Path,
+    warehouse: &LocalWarehouseRestFixture,
 ) -> Result<()> {
     create_catalog(control, catalog, warehouse)?;
     control
@@ -5167,17 +5237,23 @@ fn catalog_sql_text(value: &str) -> String {
     value.replace('\'', "''")
 }
 
+pub(super) fn local_rest_catalog_sql(catalog: &str, rest: &LocalWarehouseRestFixture) -> String {
+    let uri = catalog_sql_text(rest.uri());
+    let warehouse = catalog_sql_text(rest.warehouse_uri());
+    format!(
+        "CREATE CATALOG {catalog} USING iceberg WITH (\"iceberg.catalog.type\" = 'rest', \"iceberg.rest-catalog.uri\" = '{uri}', \"iceberg.rest-catalog.warehouse\" = '{warehouse}')"
+    )
+}
+
 pub(super) fn create_catalog(
     control: &mut SqlSession,
     catalog: &str,
-    warehouse: &std::path::Path,
+    rest: &LocalWarehouseRestFixture,
 ) -> Result<()> {
-    let warehouse = catalog_sql_text(&warehouse.to_string_lossy());
     control
-        .execute(format!(
-            "CREATE CATALOG {catalog} USING iceberg WITH (\"iceberg.catalog.type\" = 'hadoop',\"iceberg.catalog.warehouse\" = '{warehouse}')"
-        )).map(|_| ())
-        .with_context(|| format!("create Hadoop Iceberg catalog {catalog}"))
+        .execute(local_rest_catalog_sql(catalog, rest))
+        .map(|_| ())
+        .with_context(|| format!("create private REST Iceberg catalog {catalog}"))
 }
 
 fn assert_positive_profile_counter(profile: &str, name: &str) -> Result<()> {

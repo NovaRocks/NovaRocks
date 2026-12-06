@@ -163,14 +163,22 @@ pub(crate) fn publication_storage_target(
         .timeout(remaining.min(Duration::from_secs(10)))
         .build()?;
     let response = read_relation(&client, rest_uri, &[namespace], "views", view_name)?;
-    let current = view::read(&response)
+    Ok(materialized_view_storage_table(&response, namespace, view_name)?.to_owned())
+}
+
+pub(crate) fn materialized_view_storage_table<'a>(
+    response: &'a Value,
+    namespace: &str,
+    view_name: &str,
+) -> Result<&'a str> {
+    let current = view::read(response)
         .with_context(|| format!("resolve the publication storage for {namespace}.{view_name}"))?;
     let storage = rest_identifier(current.storage_table)?;
     ensure!(
         current.storage_namespace == [namespace] && storage.starts_with("__novarocks_mv_storage_"),
         "{namespace}.{view_name} does not name its fixture's private result table"
     );
-    Ok(storage.to_owned())
+    Ok(storage)
 }
 
 pub(crate) fn parse_expectation(directive: &str) -> Result<GraphExpectation<'_>> {

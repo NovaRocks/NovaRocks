@@ -20,8 +20,8 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA ice_hadoop.p14_reject_${uuid0};
-USE ice_hadoop.p14_reject_${uuid0};
+CREATE SCHEMA ice_rest.p14_reject_${uuid0};
+USE ice_rest.p14_reject_${uuid0};
 CREATE TABLE p14_source (id BIGINT NOT NULL) WITH (format_version = 3);
 
 -- query 2
@@ -50,7 +50,7 @@ CREATE TABLE p14_bad_table (LIKE p14_source, id bigint);
 
 -- query 8
 -- @expect_trino_error=INVALID_SCHEMA_PROPERTY,USER_ERROR
-CREATE SCHEMA ice_hadoop.p14_bad_schema_${uuid0} WITH (no_such_property = 1);
+CREATE SCHEMA ice_rest.p14_bad_schema_${uuid0} WITH (no_such_property = 1);
 
 -- query 9
 -- @expect_trino_error=INVALID_TABLE_PROPERTY,USER_ERROR
@@ -94,13 +94,13 @@ ALTER TABLE p14_source EXECUTE optimize_manifests WHERE id > 0;
 
 -- query 19
 -- @expect_trino_error=INVALID_SESSION_PROPERTY,USER_ERROR
-SET SESSION ice_hadoop.no_such = 1;
+SET SESSION ice_rest.no_such = 1;
 
 -- query 20
 -- @skip_result_check=true
 -- @cleanup=true
-DROP MATERIALIZED VIEW IF EXISTS ice_hadoop.p14_reject_${uuid0}.p14_bad_mv;
-DROP TABLE IF EXISTS ice_hadoop.p14_reject_${uuid0}.p14_bad_table;
-DROP TABLE IF EXISTS ice_hadoop.p14_reject_${uuid0}.p14_source;
-DROP SCHEMA IF EXISTS ice_hadoop.p14_reject_${uuid0};
-DROP SCHEMA IF EXISTS ice_hadoop.p14_bad_schema_${uuid0};
+DROP MATERIALIZED VIEW IF EXISTS ice_rest.p14_reject_${uuid0}.p14_bad_mv;
+DROP TABLE IF EXISTS ice_rest.p14_reject_${uuid0}.p14_bad_table;
+DROP TABLE IF EXISTS ice_rest.p14_reject_${uuid0}.p14_source;
+DROP SCHEMA IF EXISTS ice_rest.p14_reject_${uuid0};
+DROP SCHEMA IF EXISTS ice_rest.p14_bad_schema_${uuid0};

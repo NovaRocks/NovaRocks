@@ -48,7 +48,7 @@ class GuestTest(unittest.TestCase):
             dev_privileged.execute('start', self.root)
         self.assertIn('--property=LimitNOFILE=65536', launch.call_args.args[0])
 
-    def test_fixture_accepts_only_the_regional_internal_s3_endpoint(self):
+    def test_fixture_checks_the_regional_native_and_compatible_bindings_for_each_role(self):
         run = self.root / 'rounds' / '2'
         run.mkdir(parents=True)
         store = dict(kind='aliyun-oss', region='cn-beijing', bucket='test-bucket',
@@ -59,13 +59,38 @@ class GuestTest(unittest.TestCase):
         publication = job.checkout / 'docker/iceberg-rest/runtime/current/published'
         publication.mkdir(parents=True)
         config = publication / 'sql-test.toml'
-        config.write_text('[env]\nfixture_object_store_kind = "aliyun-oss"\n')
+        sdk_host = 'oss-cn-beijing-internal.aliyuncs.com'
+        s3_host = 's3.' + sdk_host
+        native, compatible = 'https://' + sdk_host, 'https://' + s3_host
+        runner = {'fixture_object_store_kind': 'aliyun-oss', 'oss_endpoint': compatible,
+                  'oss_native_endpoint': native, 'oss_region': store['region'],
+                  'oss_path_style': 'false'}
+        config.write_text('[env]\n' + ''.join(f'{key} = {json.dumps(value)}\n' for key, value in runner.items()))
+        (publication / 'manifest.json').write_text(json.dumps(dict(object_store=dict(
+            config=store, native_endpoint=native, endpoint=compatible))))
+        compose_env = publication / 'compose.env'
+        compose_env.write_text(f"NOVA_OSS_S3_ENDPOINT='{compatible}'\nNOVA_OSS_REGION='{store['region']}'\n")
+        (publication / 'spark-defaults.conf').write_text(
+            f'spark.sql.catalog.ice_rest.s3.endpoint {compatible}\n'
+            f'spark.sql.catalog.ice_rest.client.region {store["region"]}\n'
+            f'spark.hadoop.fs.s3a.endpoint {compatible}\n'
+            f'spark.hadoop.fs.s3a.endpoint.region {store["region"]}\n')
         env = dict(NOVA_ENV_OBJECT_STORE_CONFIG=str(run / 'object-store.json'), NOVA_ENV_READY='true',
                    NOVA_ENV_OBJECT_STORE_KIND='aliyun-oss', NOVA_OSS_ROLE_NAME='test-role',
                    NOVAROCKS_SQL_TEST_CONFIG=str(config), NOVA_FIXTURE_MACHINE_ID='test-machine',
-                   NOVA_OSS_OPS_PYTHON='/test/python', CARGO_BUILD_JOBS='6')
-        sdk_host = 'oss-cn-beijing-internal.aliyuncs.com'
-        s3_host = 's3.' + sdk_host
+                   NOVA_OSS_OPS_PYTHON='/test/python', CARGO_BUILD_JOBS='6',
+                   NOVAROCKS_SPARK_S3_ENDPOINT=compatible, NOVA_ENV_COMPOSE_ENV=str(compose_env))
+        properties = (f's3.endpoint={native}\ns3.region={store["region"]}\n'
+                      's3.path-style-access=false\nfs.s3.enabled=true\niceberg.catalog.type=rest\n')
+        for role, env_key in workload.ROLE_ETC.items():
+            root = publication / 'roles' / role
+            env[env_key] = str(root)
+            role_catalog = root / 'catalog/ice_rest.properties'
+            role_extension = root / 'novarocks/catalog-extensions/ice_rest.properties'
+            for path in (role_catalog, role_extension):
+                path.parent.mkdir(parents=True, exist_ok=True)
+            role_catalog.write_text(properties + 's3.aws-secret-key=private-test-marker\n')
+            role_extension.write_text('s3.storage-protocol=oss\n')
         with patch.object(job, 'command') as command, \
                 patch.object(workload.grp, 'getgrnam', return_value=SimpleNamespace(gr_gid=1000)):
             for endpoint in ('https://' + sdk_host, 'https://s3.oss-cn-shanghai-internal.aliyuncs.com',
@@ -77,11 +102,42 @@ class GuestTest(unittest.TestCase):
                                            SimpleNamespace(stdout=b'\0'.join(f'{k}={v}'.encode() for k,v in env.items()))]
                     if endpoint == 'https://' + s3_host:
                         job.prepare_fixture()
-                        self.assertEqual(workload.read_json(run / 'fixture.json')['endpoint'], s3_host)
+                        receipt = workload.read_json(run / 'fixture.json')
+                        self.assertEqual((receipt['endpoint'], receipt['native_endpoint']), (s3_host, sdk_host))
+                        self.assertEqual(receipt['candidate_sha'], self.req['sha'])
+                        self.assertEqual(receipt['preparation_sha'], self.req['sha'])
+                        self.assertEqual(set(receipt['role_storage']), set(workload.ROLE_ETC))
+                        for storage in receipt['role_storage'].values():
+                            self.assertEqual(set(storage), {'ice_rest'})
+                            self.assertEqual(storage['ice_rest'][workload.STORAGE_PROTOCOL], 'oss')
+                            self.assertEqual(storage['ice_rest']['s3.endpoint'], native)
+                        self.assertNotIn('private-test-marker', (run / 'fixture.json').read_text())
                         self.assertTrue({sdk_host, s3_host} <= set(job.env['NO_PROXY'].split(',')))
                     else:
                         with self.assertRaisesRegex(ValueError, 'fixture S3 endpoint'):
                             job.prepare_fixture()
+
+            foreign_config = publication.parent / 'sql-test.toml'
+            foreign_config.write_bytes(config.read_bytes())
+            env['NOVAROCKS_SQL_TEST_CONFIG'] = str(foreign_config)
+            command.side_effect = [SimpleNamespace(stdout=json.dumps({'host': {'swap': swap}}).encode()),
+                                   SimpleNamespace(stdout=b'\0'.join(f'{k}={v}'.encode() for k, v in env.items()))]
+            with self.assertRaisesRegex(ValueError, 'outside the current fixture publication'):
+                job.prepare_fixture()
+
+        root = publication / 'roles/be2'
+        for relative, original, altered, message in (
+                ('catalog/ice_rest.properties', properties, properties.replace(native, compatible), 'be2 ice_rest'),
+                ('novarocks/catalog-extensions/ice_rest.properties', 's3.storage-protocol=oss\n',
+                 's3.storage-protocol=s3\n', 'be2 ice_rest'),
+                ('catalog/ice_rest.properties', properties, properties.replace('type=rest', 'type=hive_metastore'),
+                 'be2 ice_rest')):
+            path = root / relative
+            with self.subTest(relative=relative):
+                path.write_text(altered)
+                with self.assertRaisesRegex(ValueError, message):
+                    workload.fixture_transport_facts(publication, env, store, runner)
+                path.write_text(original)
 
     def test_golden_and_actual_role_and_cleanup_witnesses(self):
         procs = [{'role': role, 'pid': n+11, 'process_start_token': 's'+str(n)}

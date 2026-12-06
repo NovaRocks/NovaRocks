@@ -127,7 +127,7 @@ impl Scenario for JsonMembership {
             .map(str::to_owned),
         );
         declaration.basis = Some(
-            "Fresh FE+3BE and private managed-runtime Hadoop Iceberg files. Fixed integer-key/object-order oracle; exact statement/Task build hold and scheduler WaitFact observations; original joined SQL actor, same-session error reentry and resource convergence. Explicit relevant-change coverage; no external shared fixture.",
+            "Fresh FE+3BE and private REST Iceberg files. Fixed integer-key/object-order oracle; exact statement/Task build hold and scheduler WaitFact observations; original joined SQL actor, same-session error reentry and resource convergence. Explicit relevant-change coverage; no external shared fixture.",
         );
         declaration
     }

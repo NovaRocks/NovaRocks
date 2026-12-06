@@ -17,8 +17,7 @@
 
 use anyhow::Result;
 use novarocks_iceberg::catalog_config::{
-    IcebergCatalogConfiguration, IcebergCatalogKind, IcebergS3Deployment, IcebergS3DeploymentInput,
-    prepare_hadoop_deployment_configuration, prepare_s3_deployment,
+    IcebergS3Deployment, IcebergS3DeploymentInput, prepare_s3_deployment,
 };
 
 use super::IcebergRoleInputs;
@@ -36,6 +35,7 @@ impl IcebergRoleInputs {
             vended: self.vended,
             endpoint: self.value("s3.endpoint"),
             region: self.value("s3.region"),
+            protocol: self.value("s3.storage-protocol"),
             path_style_access: self.optional_boolean("s3.path-style-access")?,
             access_key: self.value("s3.aws-access-key"),
             secret_key: self.value("s3.aws-secret-key"),
@@ -45,24 +45,6 @@ impl IcebergRoleInputs {
             ecs_scopes: self.ecs_scopes.as_ref(),
         })
         .map_err(|error| self.provider_error(error.property_key(), error))
-    }
-
-    /// Keep the validated warehouse and its local authority together before
-    /// any directory creation or Provider startup.
-    pub fn prepare_hadoop(
-        &self,
-    ) -> Result<Option<(IcebergCatalogConfiguration, Option<IcebergS3Deployment>)>> {
-        if self.kind != IcebergCatalogKind::Hadoop {
-            return Ok(None);
-        }
-        let storage = self.prepare_storage()?;
-        let mut configuration = prepare_hadoop_deployment_configuration(
-            self.for_provider("iceberg.catalog.warehouse"),
-            storage.as_ref(),
-        )
-        .map_err(|error| self.provider_error(error.property_key(), error))?;
-        self.apply_settings(&mut configuration)?;
-        Ok(Some((configuration, storage)))
     }
 }
 
@@ -133,35 +115,5 @@ mod tests {
             };
             assert_eq!(role.scope_prefixes()[0].as_str(), prefix);
         }
-    }
-
-    #[test]
-    fn prepares_the_proprietary_hadoop_directory_without_creating_it() {
-        let root = tempfile::tempdir().unwrap();
-        let warehouse = root.path().join("warehouse");
-        let properties = root.path().join("lake.properties");
-        fs::write(
-            &properties,
-            format!(
-                "connector.name=iceberg\niceberg.catalog.type=hadoop\niceberg.catalog.warehouse={}\n",
-                warehouse.display()
-            ),
-        ).unwrap();
-        let registry = DeclarationRegistry::trino_484().unwrap();
-        let declaration = prepare_iceberg_catalog_definition(
-            registry,
-            ConnectorInstanceId::try_from_canonical("lake").unwrap(),
-            &CatalogFiles::NovaRocks { properties },
-        )
-        .unwrap();
-        let local = declaration
-            .resolve_role_inputs(registry, ClusterRole::Fe, None, |_| {
-                panic!("literal properties must not resolve environment")
-            })
-            .unwrap();
-        let (prepared, storage) = local.prepare_hadoop().unwrap().unwrap();
-        assert!(storage.is_none());
-        assert_eq!(prepared.warehouse_path, warehouse);
-        assert!(!warehouse.exists());
     }
 }

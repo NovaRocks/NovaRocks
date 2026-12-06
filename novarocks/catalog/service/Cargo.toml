@@ -46,7 +46,7 @@ tracing.workspace = true
 uuid = { workspace = true, features = ["v7", "serde"] }
 
 [dev-dependencies]
-novarocks-iceberg.workspace = true
+novarocks-iceberg = { workspace = true, features = ["rest-test-catalog"] }
 novarocks-fs.workspace = true
 arrow.workspace = true
 bytes.workspace = true

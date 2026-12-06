@@ -24,8 +24,8 @@
 -- table is populated with non-NULL rows before SET NOT NULL is applied.
 
 -- query 1
-CREATE SCHEMA ice_hadoop.schema_nullable_${uuid0};
-USE ice_hadoop.schema_nullable_${uuid0};
+CREATE SCHEMA ice_rest.schema_nullable_${uuid0};
+USE ice_rest.schema_nullable_${uuid0};
 DROP TABLE IF EXISTS members;
 CREATE TABLE members (
   id INT,
@@ -60,4 +60,4 @@ SELECT id, email FROM members ORDER BY id;
 
 -- query 9
 DROP TABLE members;
-DROP SCHEMA ice_hadoop.schema_nullable_${uuid0};
+DROP SCHEMA ice_rest.schema_nullable_${uuid0};

@@ -21,36 +21,36 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA ice_hadoop.stats_rewrite_${uuid0};
-CREATE TABLE ice_hadoop.stats_rewrite_${uuid0}.stats_rows (id BIGINT, value BIGINT)
+CREATE SCHEMA ice_rest.stats_rewrite_${uuid0};
+CREATE TABLE ice_rest.stats_rewrite_${uuid0}.stats_rows (id BIGINT, value BIGINT)
 WITH (format_version = 2, statistics_collect_on_write = false);
-INSERT INTO ice_hadoop.stats_rewrite_${uuid0}.stats_rows VALUES (1, 10), (2, 20);
-INSERT INTO ice_hadoop.stats_rewrite_${uuid0}.stats_rows VALUES (3, 30), (4, 40);
-ANALYZE ice_hadoop.stats_rewrite_${uuid0}.stats_rows;
+INSERT INTO ice_rest.stats_rewrite_${uuid0}.stats_rows VALUES (1, 10), (2, 20);
+INSERT INTO ice_rest.stats_rewrite_${uuid0}.stats_rows VALUES (3, 30), (4, 40);
+ANALYZE ice_rest.stats_rewrite_${uuid0}.stats_rows;
 
 -- query 2
-SHOW STATS FOR ice_hadoop.stats_rewrite_${uuid0}.stats_rows;
+SHOW STATS FOR ice_rest.stats_rewrite_${uuid0}.stats_rows;
 
 -- query 3
-ALTER TABLE ice_hadoop.stats_rewrite_${uuid0}.stats_rows EXECUTE optimize;
+ALTER TABLE ice_rest.stats_rewrite_${uuid0}.stats_rows EXECUTE optimize;
 
 -- query 4
 -- @skip_result_check=true
-SET SESSION ice_hadoop.expire_snapshots_min_retention = '0s';
-ALTER TABLE ice_hadoop.stats_rewrite_${uuid0}.stats_rows EXECUTE expire_snapshots(retention_threshold => '0s', retain_last => 1);
-RESET SESSION ice_hadoop.expire_snapshots_min_retention;
+SET SESSION ice_rest.expire_snapshots_min_retention = '0s';
+ALTER TABLE ice_rest.stats_rewrite_${uuid0}.stats_rows EXECUTE expire_snapshots(retention_threshold => '0s', retain_last => 1);
+RESET SESSION ice_rest.expire_snapshots_min_retention;
 
 -- query 5
-SELECT operation FROM ice_hadoop.stats_rewrite_${uuid0}."stats_rows$snapshots" ORDER BY committed_at;
+SELECT operation FROM ice_rest.stats_rewrite_${uuid0}."stats_rows$snapshots" ORDER BY committed_at;
 
 -- query 6
-SHOW STATS FOR ice_hadoop.stats_rewrite_${uuid0}.stats_rows;
+SHOW STATS FOR ice_rest.stats_rewrite_${uuid0}.stats_rows;
 
 -- query 7
-SELECT id, value FROM ice_hadoop.stats_rewrite_${uuid0}.stats_rows ORDER BY id;
+SELECT id, value FROM ice_rest.stats_rewrite_${uuid0}.stats_rows ORDER BY id;
 
 -- query 8
 -- @cleanup=true
 -- @skip_result_check=true
-DROP TABLE IF EXISTS ice_hadoop.stats_rewrite_${uuid0}.stats_rows;
-DROP SCHEMA IF EXISTS ice_hadoop.stats_rewrite_${uuid0};
+DROP TABLE IF EXISTS ice_rest.stats_rewrite_${uuid0}.stats_rows;
+DROP SCHEMA IF EXISTS ice_rest.stats_rewrite_${uuid0};

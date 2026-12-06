@@ -223,6 +223,7 @@ impl crate::opendal::raw::Service for DeleteAccess {
     type Lister = ();
     type Deleter = crate::opendal::raw::oio::Deleter;
     type Copier = ();
+    type Composer = ();
     fn info(&self) -> crate::opendal::raw::ServiceInfo {
         crate::opendal::raw::Service::info(&self.inner)
     }
@@ -288,9 +289,8 @@ impl crate::opendal::raw::Service for DeleteAccess {
         from: &str,
         to: &str,
         args: crate::opendal::raw::OpCopy,
-        opts: crate::opendal::raw::OpCopier,
     ) -> crate::opendal::Result<Self::Copier> {
-        crate::opendal::raw::Service::copy(&(), ctx, from, to, args, opts)
+        crate::opendal::raw::Service::copy(&(), ctx, from, to, args)
     }
     async fn rename(
         &self,

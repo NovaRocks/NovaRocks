@@ -33,7 +33,7 @@ ALTER TABLE ${case_db}.t ADD COLUMN meta ARRAY(JSON) DEFAULT 'not-an-array';
 
 -- query 4
 SELECT count(*) AS rejected_columns
-FROM ice_hadoop.information_schema.columns
+FROM ice_rest.information_schema.columns
 WHERE table_schema = '${case_db}' AND table_name = 't' AND column_name = 'meta';
 
 -- query 5

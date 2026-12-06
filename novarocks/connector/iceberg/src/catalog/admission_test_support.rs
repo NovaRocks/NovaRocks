@@ -23,10 +23,7 @@ use novarocks_spi::connector::{ConnectorError, ConnectorListingPageSize};
 
 use super::admission::{CatalogAdmissionTarget, CatalogOperation};
 use super::error::{CatalogOutcome, CatalogUnsupported};
-use super::{
-    CatalogNamespaceName, CatalogTableName, ConditionalCreateEvidence, ConditionalCreateVerdict,
-    NovaRocksCatalog,
-};
+use super::{CatalogNamespaceName, CatalogTableName, NovaRocksCatalog};
 
 type FrozenRecorder =
     Arc<dyn Fn(&[crate::iceberg::TableRequirement], &[crate::iceberg::TableUpdate]) + Send + Sync>;
@@ -482,16 +479,6 @@ impl NovaRocksCatalog for AdmittedCatalog {
     ) -> CatalogOutcome<CatalogTableName> {
         self.inner
             .anchor_written_metadata(_table, _metadata_location)
-            .await
-    }
-
-    async fn adjudicate_conditional_create_for_read(
-        &self,
-        evidence: ConditionalCreateEvidence,
-        binding: crate::access_binding::IcebergReadBinding,
-    ) -> Result<ConditionalCreateVerdict, ConnectorError> {
-        self.inner
-            .adjudicate_conditional_create_for_read(evidence, binding)
             .await
     }
 }

@@ -22,5 +22,5 @@
 -- @result_contains=${case_db_3}
 -- @skip_result_check=true
 SELECT catalog_name, schema_name
-FROM ice_hadoop.information_schema.schemata
+FROM ice_rest.information_schema.schemata
 ORDER BY schema_name;

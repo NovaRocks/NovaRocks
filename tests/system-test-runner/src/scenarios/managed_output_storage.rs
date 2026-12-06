@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Conditional creation against the live shared MinIO. The fixture owns a
+//! Managed object writes against the live shared MinIO. The fixture owns a
 //! private scratch range and the proxy records real HTTP outcomes before
 //! independently checking publication, object content and ownership.
 
@@ -25,19 +25,20 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
-use novarocks_cluster_harness::TestClusterOwner;
 use novarocks_cluster_harness::fixture_run::RunBudget;
 use novarocks_cluster_harness::isolated_iceberg_rest::IsolatedIcebergRestFixture;
 use novarocks_cluster_harness::s3_write_fault::{
-    AckTarget, PauseAfter, S3Operation, S3WriteEvent, S3WriteFault,
+    AckTarget, ReadbackPause, S3Operation, S3WriteEvent, S3WriteFault,
 };
+use novarocks_cluster_harness::{QueryExecutionResourceSnapshot, TestClusterOwner};
 use novarocks_fs::{
     FsAccessHandle, FsAccessResolver, ObjectStoreAccessContext, ObjectStoreConfig,
     ObjectStoreProviderPool, ObjectStoreProviderPoolOptions, SecretValue,
 };
 use novarocks_spi::connector::{StaticCredentialReference, StorageAccessDomainId};
+use serde::Serialize;
 use serde_json::json;
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha512};
 
 use crate::actors::sql::{self, SqlSession, StatementFailure};
 use crate::scenario::{
@@ -56,43 +57,43 @@ const RETRY_MIN_MS: u64 = 20;
 const RETRY_MAX_MS: u64 = 100;
 const REQUEST_TIMEOUT_MS: u64 = 20_000;
 const IO_TIMEOUT_MS: u64 = 10_000;
-const PART: usize = 5 * 1024 * 1024;
 const SOURCE: &str = "managed_objects.managed_input";
 const FAILED_CTAS: &str = "managed_objects.failed_ctas";
 const CANCELED_CTAS: &str = "managed_objects.canceled_ctas";
 const CTAS_FAULT: &str = "connector-write-root-read-after-prefix-failure";
 const CTAS_HOLD: &str = "connector-write-append-hold";
-const MARKER_ID: &str = "novarocks-create-id";
-const MARKER_IDENTITY: &str = "novarocks-create-identity";
-const OWN: &str = "d56eff61-8e8c-41bc-9abe-1a1ce7000001";
-const FOREIGN: &str = "d56eff61-8e8c-41bc-9abe-1a1ce7000002";
-const READBACK_FAULTS: [ReadbackFault; 3] = [
-    ReadbackFault::ForeignSameBytes,
-    ReadbackFault::OwnedWrongDigest,
-    ReadbackFault::OwnedReadRejected,
+const WRITER_EGRESS_FAULT: &str = "connector-write-writer-failure";
+const READBACK_FAULTS: [ReadbackFault; 4] = [
+    ReadbackFault::WrongDigest,
+    ReadbackFault::MissingObject,
+    ReadbackFault::ReadRejected,
+    ReadbackFault::MissingEtag,
 ];
 
 #[derive(Clone, Copy, Debug)]
 enum ReadbackFault {
-    ForeignSameBytes,
-    OwnedWrongDigest,
-    OwnedReadRejected,
+    WrongDigest,
+    MissingObject,
+    ReadRejected,
+    MissingEtag,
 }
 
 impl ReadbackFault {
     fn sql(self) -> String {
         let id = match self {
-            Self::ForeignSameBytes => 101,
-            Self::OwnedWrongDigest => 102,
-            Self::OwnedReadRejected => 103,
+            Self::WrongDigest => 101,
+            Self::MissingObject => 102,
+            Self::ReadRejected => 103,
+            Self::MissingEtag => 104,
         };
         format!("INSERT INTO {CATALOG}.{SOURCE} VALUES ROW({id})")
     }
 
-    fn pause(self) -> PauseAfter {
+    fn pause(self) -> Option<ReadbackPause> {
         match self {
-            Self::OwnedReadRejected => PauseAfter::ReadbackHead,
-            _ => PauseAfter::SuccessfulCreate,
+            Self::WrongDigest | Self::MissingObject => Some(ReadbackPause::BeforeHead),
+            Self::ReadRejected => Some(ReadbackPause::AfterHead),
+            Self::MissingEtag => None,
         }
     }
 }
@@ -203,6 +204,13 @@ impl Scenario for ManagedOutputStorage {
                 faults: Vec::new(),
                 observations: observed(),
             }))
+            .chain([StatementSpec {
+                sql: shared_input_insert(),
+                faults: (0..cluster_size)
+                    .map(|index| (index, WRITER_EGRESS_FAULT))
+                    .collect(),
+                observations: observed(),
+            }])
             .collect();
         Ok(Some(self.observations.freeze(
             specs,
@@ -219,8 +227,6 @@ impl Scenario for ManagedOutputStorage {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
-        context.action("probe conditional single and multipart creation on real MinIO");
-        runtime.block_on(probe_storage(fixture))?;
         context.action("exercise INSERT, CTAS and DV materialization on the same store");
         writes(fixture, context, &self.observations, &runtime)
     }
@@ -294,315 +300,169 @@ fn sha256(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-fn marker(id: &str, object_uri: &str) -> [(String, String); 2] {
-    [
-        (MARKER_ID.into(), id.into()),
-        (MARKER_IDENTITY.into(), sha256(object_uri.as_bytes())),
-    ]
+fn successful(event: &S3WriteEvent) -> bool {
+    event.upstream_response_complete
+        && event
+            .status
+            .is_some_and(|status| (200..300).contains(&status))
 }
 
-async fn verify_readback(
-    oracle: &FsAccessHandle,
-    expected: &[(String, String); 2],
-    payload: &[u8],
-) -> Result<()> {
-    let op = oracle.operator();
-    let relative = oracle.paths()[0].operator_relative_path();
-    let metadata = op.stat(relative).await?;
-    ensure!(
-        metadata.content_length() == payload.len() as u64,
-        "independent storage readback length differs"
-    );
-    let actual = metadata
-        .user_metadata()
-        .context("independent object marker is absent")?;
-    ensure!(
-        expected
-            .iter()
-            .all(|(name, value)| actual.get(name) == Some(value)),
-        "independent storage readback marker differs"
-    );
-    let bytes = op.read(relative).await?.to_bytes();
-    ensure!(
-        bytes.as_ref() == payload && sha256(&bytes) == sha256(payload),
-        "independent storage readback content differs"
-    );
-    Ok(())
-}
-
-fn upload_exit(event: &S3WriteEvent, upload: &str) -> bool {
-    event.upload_id_sha256.as_deref() == Some(upload)
-        && event.upstream_response_complete
-        && !event.downstream_response_dropped
-        && matches!(
-            (event.operation, event.status, event.xml_code.as_deref()),
-            (S3Operation::Abort, Some(204), None)
-                | (
-                    S3Operation::Abort | S3Operation::Complete,
-                    Some(404),
-                    Some("NoSuchUpload")
-                )
-        )
-}
-
-fn verify_multipart(
-    events: &[S3WriteEvent],
-    condition_status: Option<u16>,
-    lost_ack: bool,
-) -> Result<()> {
-    let uploads = events
-        .iter()
-        .filter(|event| event.operation == S3Operation::Initiate)
-        .collect::<Vec<_>>();
-    ensure!(
-        uploads.len() == 1
-            && uploads[0].upstream_response_complete
-            && uploads[0]
-                .status
-                .is_some_and(|status| (200..300).contains(&status)),
-        "expected one real successful MPU initiation: {events:?}"
-    );
-    let upload = uploads[0]
-        .upload_id_sha256
-        .as_ref()
-        .context("real MPU initiation omitted upload identity")?;
-    for number in [1, 2] {
-        ensure!(
-            events
-                .iter()
-                .any(|event| event.operation == S3Operation::Part
-                    && event.part_number == Some(number)
-                    && event.upload_id_sha256.as_ref() == Some(upload)
-                    && event
-                        .status
-                        .is_some_and(|status| (200..300).contains(&status))
-                    && event.upstream_response_complete),
-            "missing successful MPU part {number}: {events:?}"
-        );
-    }
-    let completes = events
-        .iter()
-        .enumerate()
-        .filter(|(_, event)| event.operation == S3Operation::Complete)
-        .collect::<Vec<_>>();
-    ensure!(
-        !completes.is_empty()
-            && completes
-                .iter()
-                .all(|(_, event)| event.upload_id_sha256.as_ref() == Some(upload)
-                    && event.condition_if_none_match_star
-                    && event.upstream_response_complete),
-        "conditional Complete must address the actual upload: {events:?}"
-    );
-    if let Some(status) = condition_status {
-        ensure!(
-            completes.len() == 1
-                && completes[0].1.status == Some(status)
-                && completes[0].1.xml_code.as_deref() == Some("PreconditionFailed")
-                && !completes[0].1.downstream_response_dropped,
-            "foreign MPU completion did not receive actual 412: {events:?}"
-        );
-        ensure!(
-            events
-                .iter()
-                .any(|event| event.operation == S3Operation::Abort
-                    && event.upload_id_sha256.as_ref() == Some(upload)
-                    && event.upstream_response_complete
-                    && event.status == Some(204)),
-            "the original failed MPU did not settle its abort: {events:?}"
-        );
-    }
-    if lost_ack {
-        let [(_, original), (retry_index, retry), ..] = completes.as_slice() else {
-            anyhow::bail!(
-                "production RetryLayer did not repeat the actual completed MPU: {events:?}"
-            );
-        };
-        ensure!(
-            original
-                .status
-                .is_some_and(|status| (200..300).contains(&status))
-                && original.downstream_response_dropped
-                && retry.attempt == original.attempt + 1
-                && !retry.downstream_response_dropped,
-            "production RetryLayer did not repeat the actual completed MPU: {events:?}"
-        );
-        ensure!(
-            events[*retry_index..]
-                .iter()
-                .any(|event| upload_exit(event, upload)),
-            "lost Complete ACK left no confirmed exit for the same upload: {events:?}"
-        );
-    }
-    Ok(())
-}
-
-fn verify_single(events: &[S3WriteEvent], lost_ack: bool) -> Result<()> {
+fn verify_put_retries(events: &[S3WriteEvent], repeated_loss: bool) -> Result<&S3WriteEvent> {
     ensure!(
         !events.iter().any(|event| matches!(
             event.operation,
             S3Operation::Initiate | S3Operation::Part | S3Operation::Complete
         )),
-        "single conditional PUT unexpectedly used multipart"
+        "single PUT unexpectedly used multipart"
     );
     let puts = events
         .iter()
-        .filter(|event| event.operation == S3Operation::Put && event.condition_if_none_match_star)
+        .filter(|event| event.operation == S3Operation::Put)
         .collect::<Vec<_>>();
-    if lost_ack {
+    let [first, _, ..] = puts.as_slice() else {
+        anyhow::bail!("the original PUT did not retry: {events:?}");
+    };
+    ensure!(
+        first.downstream_response_dropped
+            && first.write_length.is_some_and(|len| len > 0)
+            && first.write_sha256.is_some()
+            && puts.iter().all(|put| successful(put)
+                && !put.condition_if_none_match_star
+                && put.write_length == first.write_length
+                && put.write_sha256 == first.write_sha256),
+        "ordinary same-key PUT retries did not preserve actual write bytes: {events:?}"
+    );
+    if repeated_loss {
         ensure!(
-            puts.len() == 2
-                && puts[0]
-                    .status
-                    .is_some_and(|status| (200..300).contains(&status))
-                && puts[0].upstream_response_complete
-                && puts[0].downstream_response_dropped
-                && puts[1].attempt == puts[0].attempt + 1,
-            "production RetryLayer did not repeat the actual completed PUT: {events:?}"
+            puts.iter().all(|put| put.downstream_response_dropped),
+            "an armed repeated PUT unexpectedly acknowledged success: {events:?}"
         );
     } else {
         ensure!(
-            puts.len() == 1,
-            "expected one colliding conditional PUT: {events:?}"
+            puts[1..].iter().all(|put| !put.downstream_response_dropped)
+                && events.iter().all(|event| !event.readback_matches_head_etag),
+            "the PUT did not complete through its acknowledged retry: {events:?}"
         );
     }
-    let refused = puts.last().context("conditional PUT absent")?;
+    Ok(first)
+}
+
+fn verify_precise_readback(events: &[S3WriteEvent], length: u64, digest: &str) -> Result<()> {
+    let head = events
+        .iter()
+        .position(|event| {
+            event.operation == S3Operation::Head
+                && successful(event)
+                && event.readback_head_etag.is_some()
+        })
+        .context("managed recovery did not observe a successful HEAD with an ETag")?;
+    let etag = events[head].readback_head_etag.as_deref();
     ensure!(
-        refused.status == Some(412)
-            && refused.xml_code.as_deref() == Some("PreconditionFailed")
-            && refused.upstream_response_complete
-            && !refused.downstream_response_dropped,
-        "conditional PUT did not observe actual MinIO 412: {events:?}"
+        events[head + 1..].iter().any(|event| {
+            event.operation == S3Operation::Get
+                && successful(event)
+                && event.readback_matches_head_etag
+                && event.readback_if_match.as_deref() == etag
+                && event.readback_length == Some(length)
+                && event.readback_sha256.as_deref() == Some(digest)
+        }),
+        "managed recovery did not read the complete expected object under the observed ETag: {events:?}"
     );
     Ok(())
 }
 
-async fn probe_storage(fixture: &Fixture) -> Result<()> {
-    let endpoints = fixture.rest.endpoints();
-    let through_proxy = config(fixture, fixture.proxy.endpoint());
-    let direct = config(fixture, &endpoints.minio_endpoint);
-    let pool = ObjectStoreProviderPool::new(ObjectStoreProviderPoolOptions::default())?;
-    let scratch = format!(
-        "{}/managed-output-probes",
-        endpoints.rest_warehouse.trim_end_matches('/')
+fn verify_multipart<'a>(events: &'a [S3WriteEvent], bytes: &[u8]) -> Result<&'a str> {
+    let mut initiations = events
+        .iter()
+        .filter(|event| event.operation == S3Operation::Initiate);
+    let initiation = initiations
+        .next()
+        .context("actual multipart initiation absent")?;
+    ensure!(
+        successful(initiation) && initiations.next().is_none(),
+        "expected one successful MPU initiation"
     );
-    let first = Bytes::from(vec![0x71; PART]);
-    let second = Bytes::from(vec![0x9e; PART]);
-    let mut outcomes = Vec::new();
-    for (name, multipart, lost_ack) in [
-        ("foreign-single", false, false),
-        ("foreign-multipart", true, false),
-        ("lost-single", false, true),
-        ("lost-multipart", true, true),
-    ] {
-        let uri = format!("{scratch}/{name}");
-        let object_path = uri.replacen("s3://", "/", 1);
-        let signed = access(&through_proxy, &pool, &uri)?;
-        let oracle = access(&direct, &pool, &uri)?;
-        let (op, upload_witness) = signed.conditional_object_writer_operator()?;
-        let path = signed.paths()[0].operator_relative_path();
-        let mut payload = b"same fixture payload".to_vec();
-        if multipart {
-            payload = [first.as_ref(), second.as_ref()].concat();
-        }
-        let own = marker(OWN, &uri);
-        let foreign = marker(FOREIGN, &uri);
-        let start = fixture.proxy.events().len();
-        if lost_ack {
-            fixture.proxy.arm_ack_loss(
-                if multipart {
-                    S3Operation::Complete
-                } else {
-                    S3Operation::Put
-                },
-                AckTarget::Object(object_path.clone()),
-            )?;
-        } else {
-            oracle
-                .operator()
-                .write_with(
-                    oracle.paths()[0].operator_relative_path(),
-                    Bytes::copy_from_slice(&payload),
-                )
-                .user_metadata(foreign.clone())
-                .await?;
-        }
-        let (close_kind, abort_kind) = if multipart {
-            let mut writer = op
-                .writer_with(path)
-                .if_not_exists(true)
-                .chunk(PART)
-                .concurrent(1)
-                .user_metadata(own.clone())
-                .await?;
-            let close = async {
-                writer.write(first.clone()).await?;
-                writer.write(second.clone()).await?;
-                writer.close().await
-            }
-            .await;
-            let abort = if close.is_err() {
-                writer
-                    .abort()
-                    .await
-                    .err()
-                    .map(|error| format!("{:?}", error.kind()))
-            } else {
-                None
-            };
-            (
-                close.err().map(|error| format!("{:?}", error.kind())),
-                abort,
-            )
-        } else {
-            let close = op
-                .write_with(path, Bytes::copy_from_slice(&payload))
-                .if_not_exists(true)
-                .user_metadata(own.clone())
-                .await
-                .err()
-                .map(|error| format!("{:?}", error.kind()));
-            (close, None)
-        };
-        let events = fixture.proxy.events()[start..]
-            .iter()
-            .filter(|event| event.object_path == object_path)
-            .cloned()
-            .collect::<Vec<_>>();
-        if multipart {
-            verify_multipart(&events, (!lost_ack).then_some(412), lost_ack)?;
-        } else {
-            verify_single(&events, lost_ack)?;
-        }
-        if !lost_ack || !multipart {
-            ensure!(
-                close_kind.is_some(),
-                "raw conditional writer accepted a real MinIO 412"
-            );
-        }
-        if !lost_ack {
-            ensure!(
-                events
-                    .iter()
-                    .all(|event| event.operation != S3Operation::Delete),
-                "a foreign conditional-create collision acquired object cleanup authority"
-            );
-        }
-        upload_witness
-            .check_exit()
-            .context("production FS upload witness did not settle")?;
-        verify_readback(&oracle, if lost_ack { &own } else { &foreign }, &payload).await?;
-        outcomes.push(
-            json!({"case":name,"sha256":sha256(&payload),"length":payload.len(),
-            "sdk_close_error_kind":close_kind,"sdk_abort_error_kind":abort_kind,
-            "fs_upload_exit_confirmed":true,"object_marker_owned":lost_ack,"http":events}),
+    let upload = initiation
+        .upload_id_sha256
+        .as_deref()
+        .context("MPU initiation omitted upload identity")?;
+    let mut parts = std::collections::BTreeMap::new();
+    for part in events
+        .iter()
+        .filter(|event| event.operation == S3Operation::Part)
+    {
+        ensure!(
+            successful(part) && part.upload_id_sha256.as_deref() == Some(upload),
+            "part did not belong to the original upload"
         );
-        std::fs::write(
-            fixture.root.join("managed-output-fs-probes.json"),
-            serde_json::to_vec_pretty(&outcomes)?,
-        )?;
+        let number = part.part_number.context("MPU part lacks its number")?;
+        let length = part
+            .write_length
+            .context("MPU part lacks its request length")?;
+        let digest = part
+            .write_sha256
+            .as_deref()
+            .context("MPU part lacks its request digest")?;
+        if let Some(previous) = parts.insert(number, (length, digest)) {
+            ensure!(
+                previous == (length, digest),
+                "MPU retransmission changed a part"
+            );
+        }
     }
-    Ok(())
+    ensure!(parts.len() >= 2, "expected more than one uploaded part");
+    let mut remaining = bytes;
+    for (length, digest) in parts.into_values() {
+        let (part, rest) = remaining
+            .split_at_checked(usize::try_from(length)?)
+            .context("MPU part extends beyond the observed object")?;
+        ensure!(
+            sha256(part) == digest,
+            "actual MPU part differs from the readback bytes"
+        );
+        remaining = rest;
+    }
+    ensure!(
+        remaining.is_empty(),
+        "MPU did not transfer all observed artifact bytes"
+    );
+    let mut completes = events
+        .iter()
+        .enumerate()
+        .filter(|(_, event)| event.operation == S3Operation::Complete);
+    let (original_index, original) = completes
+        .next()
+        .context("actual multipart Complete absent")?;
+    ensure!(
+        successful(original)
+            && original.downstream_response_dropped
+            && !original.condition_if_none_match_star
+            && original.upload_id_sha256.as_deref() == Some(upload),
+        "fault did not drop the original successful ordinary Complete"
+    );
+    let (retry_index, retry) = completes
+        .next()
+        .context("actual multipart Complete was not retried")?;
+    ensure!(
+        retry_index > original_index
+            && retry.upload_id_sha256.as_deref() == Some(upload)
+            && retry.status == Some(404)
+            && retry.xml_code.as_deref() == Some("NoSuchUpload")
+            && retry.upstream_response_complete
+            && !retry.downstream_response_dropped,
+        "retry did not witness the original upload's NoSuchUpload exit: {events:?}"
+    );
+    let head = events
+        .iter()
+        .position(|event| {
+            event.operation == S3Operation::Head && event.readback_head_etag.is_some()
+        })
+        .context("managed multipart recovery HEAD absent")?;
+    ensure!(
+        head > retry_index,
+        "multipart readback preceded the upload exit"
+    );
+    Ok(upload)
 }
 
 fn ctas_sql(table: &str) -> String {
@@ -632,7 +492,7 @@ fn ctas_parquet_puts(fixture: &Fixture, start: usize) -> Vec<String> {
         .iter()
         .filter(|event| {
             event.operation == S3Operation::Put
-                && event.condition_if_none_match_star
+                && !event.condition_if_none_match_star
                 && event
                     .status
                     .is_some_and(|status| (200..300).contains(&status))
@@ -713,65 +573,37 @@ fn object_uri(path: &str) -> String {
     format!("s3://{}", path.trim_start_matches('/'))
 }
 
-fn object_digest(
-    fixture: &Fixture,
-    runtime: &tokio::runtime::Runtime,
-    uri: &str,
-) -> Result<String> {
+fn object_bytes(fixture: &Fixture, runtime: &tokio::runtime::Runtime, uri: &str) -> Result<Bytes> {
     runtime.block_on(async {
         let cfg = config(fixture, &fixture.rest.endpoints().minio_endpoint);
         let pool = ObjectStoreProviderPool::new(ObjectStoreProviderPoolOptions::default())?;
         let access = access(&cfg, &pool, uri)?;
-        let bytes = access
+        Ok(access
             .operator()
             .read(access.paths()[0].operator_relative_path())
             .await?
-            .to_bytes();
-        Ok(sha256(&bytes))
+            .to_bytes())
     })
 }
 
-async fn alter_fixture_object(
-    fixture: &Fixture,
-    path: &str,
-    fault: ReadbackFault,
-) -> Result<Option<String>> {
+async fn alter_fixture_object(fixture: &Fixture, path: &str, fault: ReadbackFault) -> Result<()> {
     let cfg = config(fixture, &fixture.rest.endpoints().minio_endpoint);
     let pool = ObjectStoreProviderPool::new(ObjectStoreProviderPoolOptions::default())?;
     let access = access(&cfg, &pool, &object_uri(path))?;
     let op = access.operator();
     let relative = access.paths()[0].operator_relative_path();
-    let metadata = op.stat(relative).await?;
-    let original_marker = metadata.user_metadata().context("create marker absent")?;
-    ensure!(
-        original_marker.contains_key(MARKER_ID) && original_marker.contains_key(MARKER_IDENTITY),
-        "write did not use an exact create marker"
-    );
     match fault {
-        ReadbackFault::ForeignSameBytes => {
-            let data = op.read(relative).await?.to_bytes();
-            op.write(relative, data.clone()).await?;
-            ensure!(
-                op.read(relative).await?.to_bytes() == data,
-                "fixture did not preserve the foreign object's bytes"
-            );
-            return Ok(Some(sha256(&data)));
+        ReadbackFault::MissingObject => op.delete(relative).await?,
+        ReadbackFault::WrongDigest | ReadbackFault::ReadRejected => {
+            // Violate the exclusive-key contract on purpose, after PUT retries
+            // finish, to test that an unproven object stays outside cleanup.
+            let mut bytes = op.read(relative).await?.to_vec();
+            *bytes.first_mut().context("staged parquet is empty")? ^= 1;
+            op.write(relative, bytes).await?;
         }
-        ReadbackFault::OwnedWrongDigest | ReadbackFault::OwnedReadRejected => {
-            if matches!(fault, ReadbackFault::OwnedReadRejected) {
-                ensure!(
-                    metadata.version().is_none() && metadata.etag().is_some(),
-                    "readback refusal requires an unversioned MinIO object with an ETag"
-                );
-            }
-            let mut data = op.read(relative).await?.to_vec();
-            *data.first_mut().context("staged parquet is empty")? ^= 1;
-            op.write_with(relative, data)
-                .user_metadata(original_marker.clone())
-                .await?;
-        }
+        ReadbackFault::MissingEtag => {}
     }
-    Ok(None)
+    Ok(())
 }
 
 fn run_readback_fault(
@@ -782,30 +614,32 @@ fn run_readback_fault(
     prefix: &str,
     index: usize,
     fault: ReadbackFault,
-) -> Result<(String, Option<String>)> {
-    let pause = fixture.proxy.arm_ack_loss_with_pause(
-        S3Operation::Put,
+) -> Result<(usize, String)> {
+    let start = fixture.proxy.events().len();
+    let pause = fixture.proxy.arm_repeated_put_ack_loss(
         AckTarget::NextObjectUnder(prefix.to_owned()),
         fault.pause(),
+        matches!(fault, ReadbackFault::MissingEtag),
     )?;
     let actor = WriterActor::start(context, &fault.sql(), observations.take(index + 2)?, None)?;
-    let operation = (|| -> Result<_> {
-        let path = pause.wait_for_object(
-            context
-                .remaining("await the exact MinIO write pause")?
-                .min(Duration::from_millis(IO_TIMEOUT_MS)),
-        )?;
+    let paused_path = (|| -> Result<Option<String>> {
+        let Some(pause) = &pause else {
+            return Ok(None);
+        };
+        let path =
+            pause.wait_for_object(context.remaining("await the exact MinIO readback pause")?)?;
         ensure!(
             path.starts_with(prefix),
             "managed output fault escaped the private target"
         );
-        let original_hash = runtime.block_on(alter_fixture_object(fixture, &path, fault))?;
-        Ok((path, original_hash))
+        runtime.block_on(alter_fixture_object(fixture, &path, fault))?;
+        Ok(Some(path))
     })();
     drop(pause);
-    let (path, terminal) = match operation {
+
+    let (path, terminal) = match paused_path {
         Ok(path) => (
-            Some(path),
+            path,
             context
                 .remaining("observe readback refusal")
                 .and_then(|remaining| {
@@ -820,108 +654,357 @@ fn run_readback_fault(
     let outcome = actor.settle(context, terminal)?;
     ensure!(
         matches!(outcome, Err(StatementFailure::Trino(_))),
-        "managed create with {fault:?} did not fail through the SQL owner"
+        "managed output with {fault:?} did not fail through the SQL owner"
     );
-    path.context("readback fault did not observe the exact object path")
+    let all_events = fixture.proxy.events();
+    let events = &all_events[start..];
+    let observed = events
+        .iter()
+        .find(|event| event.operation == S3Operation::Put && event.downstream_response_dropped)
+        .context("readback fault did not observe the original PUT")?;
+    ensure!(
+        path.as_ref()
+            .is_none_or(|path| *path == observed.object_path),
+        "readback pause selected a different object"
+    );
+    Ok((start, observed.object_path.clone()))
 }
 
 fn check_readback_exit(
     fixture: &Fixture,
     runtime: &tokio::runtime::Runtime,
-    start: usize,
+    events: &[S3WriteEvent],
     path: &str,
-    original_hash: Option<&str>,
     fault: ReadbackFault,
 ) -> Result<serde_json::Value> {
-    let events = fixture.proxy.events()[start..]
+    let events = events
         .iter()
         .filter(|event| event.object_path == path)
         .cloned()
         .collect::<Vec<_>>();
-    verify_single(&events, true)?;
+    let write = verify_put_retries(&events, true)?;
+    let head = events
+        .iter()
+        .position(|event| event.operation == S3Operation::Head && event.upstream_response_complete)
+        .context("readback fault did not observe the actual HEAD")?;
+    let uri = object_uri(path);
+    let exists = fixture.rest.object_exists(&uri)?;
     ensure!(
         events
             .iter()
-            .any(|event| event.operation == S3Operation::Head
-                && event.status == Some(200)
-                && event.upstream_response_complete),
-        "write did not observe the actual readback status for {fault:?}: {events:?}"
+            .all(|event| event.operation != S3Operation::Delete),
+        "an unproven object was included in product cleanup: {events:?}"
     );
-    let cleanup = events
-        .iter()
-        .filter(|event| event.operation == S3Operation::Delete)
-        .collect::<Vec<_>>();
-    let uri = object_uri(path);
+    let retained = exists
+        .then(|| object_bytes(fixture, runtime, &uri))
+        .transpose()?;
+    let retained_digest = retained.as_ref().map(|bytes| sha256(bytes));
     match fault {
-        ReadbackFault::ForeignSameBytes => {
+        ReadbackFault::WrongDigest => {
+            let changed = retained
+                .as_ref()
+                .context("mismatching object was not retained")?;
+            let digest = retained_digest
+                .as_deref()
+                .context("mismatching digest absent")?;
             ensure!(
-                cleanup.is_empty() && fixture.rest.object_exists(&uri)?,
-                "cleanup deleted or tried to own the foreign object"
+                write.write_length == Some(changed.len() as u64)
+                    && write.write_sha256.as_deref() != Some(digest),
+                "fixture did not preserve the externally injected size-matched corruption"
             );
-            runtime.block_on(async {
-                let cfg = config(fixture, &fixture.rest.endpoints().minio_endpoint);
-                let pool = ObjectStoreProviderPool::new(ObjectStoreProviderPoolOptions::default())?;
-                let access = access(&cfg, &pool, &uri)?;
-                let op = access.operator();
-                let path = access.paths()[0].operator_relative_path();
-                let metadata = op.stat(path).await?;
-                ensure!(
-                    metadata
-                        .user_metadata()
-                        .is_none_or(|map| !map.contains_key(MARKER_ID)),
-                    "foreign replacement unexpectedly regained the ownership marker"
-                );
-                let actual = op.read(path).await?.to_bytes();
-                ensure!(
-                    original_hash == Some(sha256(&actual).as_str()),
-                    "failure path changed the foreign object's bytes"
-                );
-                Ok::<_, anyhow::Error>(())
-            })?;
+            verify_precise_readback(&events, changed.len() as u64, digest)?;
         }
-        ReadbackFault::OwnedWrongDigest => ensure!(
-            events
-                .iter()
-                .any(|event| event.operation == S3Operation::Get
-                    && event.upstream_response_complete
-                    && event.readback_sha256.is_some())
-                && cleanup
+        ReadbackFault::MissingObject => ensure!(
+            events[head].status == Some(404)
+                && !exists
+                && events[head + 1..]
                     .iter()
-                    .any(|event| event.status == Some(204) && event.upstream_response_complete)
-                && !fixture.rest.object_exists(&uri)?,
-            "owner failed to read back and retire its known-owned mismatching output",
+                    .all(|event| event.operation != S3Operation::Get),
+            "missing observation was not a definitive HEAD absence"
         ),
-        ReadbackFault::OwnedReadRejected => {
-            let head = events
-                .iter()
-                .position(|event| {
-                    event.operation == S3Operation::Head
-                        && event.response_pause == Some(PauseAfter::ReadbackHead)
-                        && event.upstream_response_complete
-                        && event.status == Some(200)
-                })
-                .context("readback refusal did not pause the original successful HEAD")?;
-            let rejected = events[head + 1..]
-                .iter()
-                .position(|event| {
+        ReadbackFault::ReadRejected => ensure!(
+            exists
+                && events[head].response_pause == Some(ReadbackPause::AfterHead)
+                && events[head + 1..].iter().any(|event| {
                     event.operation == S3Operation::Get
                         && event.readback_matches_head_etag
                         && event.status == Some(412)
                         && event.xml_code.as_deref() == Some("PreconditionFailed")
                         && event.upstream_response_complete
-                })
-                .context("MinIO did not refuse the GET pinned to the original HEAD ETag")?;
-            ensure!(
-                events[head + rejected + 2..].iter().any(|event| {
-                    event.operation == S3Operation::Delete
-                        && event.status == Some(204)
-                        && event.upstream_response_complete
-                }) && !fixture.rest.object_exists(&uri)?,
-                "owner did not retire its known-owned output after GET refusal"
-            );
-        }
+                }),
+            "MinIO did not refuse the GET pinned to the original HEAD ETag"
+        ),
+        ReadbackFault::MissingEtag => ensure!(
+            exists
+                && successful(&events[head])
+                && events[head].readback_head_etag.is_none()
+                && events[head + 1..]
+                    .iter()
+                    .all(|event| event.operation != S3Operation::Get)
+                && retained_digest == write.write_sha256,
+            "missing ETag observation should stop recovery before GET and preserve the original object"
+        ),
     }
-    Ok(json!({"fault":format!("{fault:?}"),"http":events}))
+    Ok(json!({"fault":format!("{fault:?}"),"retained_sha256":retained_digest,"http":events}))
+}
+
+#[derive(Serialize)]
+struct PutEvidence {
+    path: String,
+    length: u64,
+    sha256: String,
+    http: Vec<S3WriteEvent>,
+}
+
+fn put_insert(
+    fixture: &Fixture,
+    sql: &mut SqlSession,
+    runtime: &tokio::runtime::Runtime,
+    statement: String,
+    expected_count: u64,
+    prefix: &str,
+    repeated_loss: bool,
+) -> Result<PutEvidence> {
+    let start = fixture.proxy.events().len();
+    let target = AckTarget::NextObjectUnder(prefix.to_owned());
+    if repeated_loss {
+        fixture
+            .proxy
+            .arm_repeated_put_ack_loss(target, None, false)?;
+    } else {
+        fixture.proxy.arm_ack_loss(S3Operation::Put, target)?;
+    }
+    sql::expect_update_count(&sql.execute(statement)?, expected_count)?;
+    let trace = fixture.proxy.events();
+    let dropped = trace[start..]
+        .iter()
+        .find(|event| event.operation == S3Operation::Put && event.downstream_response_dropped)
+        .context("the INSERT did not exercise the armed lost-ACK path")?;
+    let location = object_uri(&dropped.object_path);
+    let events = trace[start..]
+        .iter()
+        .filter(|event| event.object_path == dropped.object_path)
+        .cloned()
+        .collect::<Vec<_>>();
+    let write = verify_put_retries(&events, repeated_loss)?;
+    let bytes = object_bytes(fixture, runtime, &location)?;
+    let digest = sha256(&bytes);
+    ensure!(
+        write.write_length == Some(bytes.len() as u64)
+            && write.write_sha256.as_deref() == Some(digest.as_str()),
+        "independent MinIO read differs from the original request body"
+    );
+    if repeated_loss {
+        verify_precise_readback(&events, bytes.len() as u64, &digest)?;
+    }
+    let table = format!("{CATALOG}.{SOURCE}");
+    ensure!(
+        live_paths(sql, &table)?
+            .iter()
+            .filter(|path| *path == &location)
+            .count()
+            == 1,
+        "lost-ACK INSERT did not publish exactly one copy of its original physical file"
+    );
+    Ok(PutEvidence {
+        path: location,
+        length: bytes.len() as u64,
+        sha256: digest,
+        http: events,
+    })
+}
+
+fn multipart_insert(
+    fixture: &Fixture,
+    sql: &mut SqlSession,
+    runtime: &tokio::runtime::Runtime,
+) -> Result<serde_json::Value> {
+    use parquet::file::reader::{FileReader, SerializedFileReader};
+    use parquet::record::RowAccessor;
+
+    // Incompressible rows exceed the S3 part size even when spread across
+    // three BEs. Small row groups make Parquet flush multiple buffers so the
+    // SDK exercises multipart instead of closing after one large write.
+    const ROWS: i64 = 196_608;
+    let table = format!("{CATALOG}.managed_objects.multipart");
+    sql.execute(format!(
+        "CREATE TABLE {table} (id BIGINT, first_payload VARBINARY, second_payload VARBINARY) \
+         WITH (parquet_writer_row_group_size = '1MB')"
+    ))?;
+    sql::expect_update_count(
+        &sql.execute(format!(
+            "INSERT INTO {table} VALUES (0, sha512(to_utf8('0')), sha512(to_utf8('second-0')))"
+        ))?,
+        1,
+    )?;
+    let seed = live_paths(sql, &table)?;
+    let [seed] = seed.as_slice() else {
+        anyhow::bail!("multipart seed file missing");
+    };
+    let (directory, _) = seed
+        .rsplit_once('/')
+        .context("multipart seed file lacks a directory")?;
+    let prefix = format!("{}/", directory.replacen("s3://", "/", 1));
+    let start = fixture.proxy.events().len();
+    fixture
+        .proxy
+        .arm_ack_loss(S3Operation::Complete, AckTarget::NextObjectUnder(prefix))?;
+    sql::expect_update_count(&sql.execute(format!(
+        "INSERT INTO {table} SELECT n, sha512(to_utf8(CAST(n AS VARCHAR))), \
+         sha512(to_utf8('second-' || CAST(n AS VARCHAR))) FROM TABLE(sequence(1, {ROWS})) AS input(n)"
+    ))?, ROWS as u64)?;
+    let trace = fixture.proxy.events();
+    let writes = &trace[start..];
+    let original = writes
+        .iter()
+        .find(|event| event.operation == S3Operation::Complete && event.downstream_response_dropped)
+        .with_context(|| {
+            format!("managed INSERT did not trigger the armed multipart Complete fault: {writes:?}")
+        })?;
+    let location = object_uri(&original.object_path);
+    let events = trace[start..]
+        .iter()
+        .filter(|event| event.object_path == original.object_path)
+        .cloned()
+        .collect::<Vec<_>>();
+
+    let bytes = object_bytes(fixture, runtime, &location)?;
+    let length = bytes.len() as u64;
+    let digest = sha256(&bytes);
+    let upload = verify_multipart(&events, &bytes)?;
+    verify_precise_readback(&events, length, &digest)?;
+
+    let reader = SerializedFileReader::new(bytes)?;
+    let mut verified_rows = 0;
+    for row in reader.get_row_iter(None)? {
+        let row = row?;
+        let id = row.get_long(0)?;
+        let first = Sha512::digest(id.to_string().as_bytes());
+        let second = Sha512::digest(format!("second-{id}").as_bytes());
+        ensure!(
+            (1..=ROWS).contains(&id)
+                && row.get_bytes(1)?.data() == &first[..]
+                && row.get_bytes(2)?.data() == &second[..],
+            "independent Parquet decoder found different multipart row bytes"
+        );
+        verified_rows += 1;
+    }
+    ensure!(
+        verified_rows > 0,
+        "multipart file contained no independently verified rows"
+    );
+    ensure!(
+        live_paths(sql, &table)?
+            .iter()
+            .filter(|path| *path == &location)
+            .count()
+            == 1,
+        "managed multipart INSERT did not publish exactly one copy of the original physical file"
+    );
+    let rows = sql::integer_column(&sql.execute(format!(
+        "SELECT count(*) FROM {table} WHERE id BETWEEN 1 AND {ROWS}"
+    ))?)?;
+    ensure!(
+        rows == [ROWS],
+        "multipart recovery changed visible row count: {rows:?}"
+    );
+    Ok(
+        json!({"path":location,"length":length,"sha256":digest,"upload_id_sha256":upload,
+              "verified_parquet_rows":verified_rows,"visible_inserted_rows":rows,"http":events}),
+    )
+}
+
+fn shared_input_insert() -> String {
+    format!("INSERT INTO {CATALOG}.{SOURCE} VALUES ROW(5)")
+}
+
+fn fail_same_input_before_seal(
+    fixture: &Fixture,
+    context: &mut ScenarioContext,
+    observations: &SqlIntentOwner,
+    baseline: &QueryExecutionResourceSnapshot,
+    successful_write: &PutEvidence,
+) -> Result<serde_json::Value> {
+    let successful_path = successful_write.path.as_str();
+    let successful_digest = successful_write.sha256.as_str();
+    let successful_length = successful_write.length;
+    let start = fixture.proxy.events().len();
+    let selected = observations.take(2 + READBACK_FAULTS.len())?;
+    let actor = WriterActor::start(context, &shared_input_insert(), selected.clone(), None)?;
+    let terminal = context
+        .remaining("observe the rejected writer egress")
+        .and_then(|remaining| {
+            actor
+                .done
+                .recv_timeout(remaining)
+                .context("rejected writer has no actual SQL terminal")
+        });
+    let outcome = actor.settle(context, terminal)?;
+    ensure!(
+        matches!(outcome, Err(StatementFailure::Trino(_))),
+        "writer egress did not reach a failed SQL terminal"
+    );
+    let mut hit = false;
+    for index in 0..context.handle().be_count() {
+        hit |= context.handle().selected_query_lifecycle_fault_hit(
+            index,
+            WRITER_EGRESS_FAULT,
+            &selected.token,
+        )?;
+    }
+    ensure!(
+        hit,
+        "failed writer did not reach the exact pre-seal egress fault"
+    );
+    await_resource_convergence(context, baseline, "rejected managed writer egress")?;
+
+    let trace = fixture.proxy.events();
+    let events = &trace[start..];
+    let puts = events
+        .iter()
+        .filter(|event| {
+            event.operation == S3Operation::Put && event.object_path.ends_with(".parquet")
+        })
+        .collect::<Vec<_>>();
+    let [write] = puts.as_slice() else {
+        anyhow::bail!("expected one actual failed-writer PUT: {events:?}");
+    };
+    let failed_path = object_uri(&write.object_path);
+    ensure!(
+        failed_path != successful_path
+            && successful(write)
+            && !write.condition_if_none_match_star
+            && write.write_sha256.as_deref() == Some(successful_digest)
+            && write.write_length == Some(successful_length),
+        "the two managed writers did not put identical bytes at independent keys"
+    );
+    let deletes = events
+        .iter()
+        .filter(|event| {
+            event.operation == S3Operation::Delete && event.object_path.ends_with(".parquet")
+        })
+        .collect::<Vec<_>>();
+    let [retired] = deletes.as_slice() else {
+        anyhow::bail!("expected one actual failed-writer delete: {events:?}");
+    };
+    ensure!(
+        retired.object_path == write.object_path
+            && successful(retired)
+            && !fixture.rest.object_exists(&failed_path)?,
+        "pre-seal cleanup did not delete just the failed writer's file"
+    );
+    let surviving = fixture
+        .rest
+        .read_object_digest(successful_path)?
+        .context("the successful writer's object was removed")?;
+    ensure!(
+        surviving.sha256 == successful_digest && surviving.bytes == successful_length,
+        "pre-seal cleanup changed the successful writer's bytes"
+    );
+    Ok(
+        json!({"failed_path":failed_path,"surviving_path":successful_path,
+              "length":successful_length,"sha256":successful_digest,"http":events}),
+    )
 }
 
 fn writes(
@@ -949,92 +1032,43 @@ fn writes(
         .rsplit_once('/')
         .context("seed file has no directory")?;
     let prefix = format!("{}/", dir.replacen("s3://", "/", 1));
-    let start = fixture.proxy.events().len();
-    fixture
-        .proxy
-        .arm_ack_loss(S3Operation::Put, AckTarget::NextObjectUnder(prefix.clone()))?;
-    sql::expect_update_count(
-        &sql.execute(format!("INSERT INTO {table} VALUES ROW(2),ROW(3),ROW(4)"))?,
+    let retried_insert = put_insert(
+        fixture,
+        &mut sql,
+        runtime,
+        format!("INSERT INTO {table} VALUES ROW(2),ROW(3),ROW(4)"),
         3,
+        &prefix,
+        false,
     )?;
-    let events = fixture.proxy.events();
-    let dropped = events[start..]
-        .iter()
-        .filter(|event| event.downstream_response_dropped)
-        .collect::<Vec<_>>();
-    let [dropped] = dropped.as_slice() else {
-        anyhow::bail!("expected one actual lost INSERT ACK")
-    };
-    let path = &dropped.object_path;
-    let insert_events = events[start..]
-        .iter()
-        .filter(|event| &event.object_path == path)
-        .cloned()
-        .collect::<Vec<_>>();
-    verify_single(&insert_events, true)?;
-    let location = object_uri(path);
-    let marker = dropped
-        .create_marker
-        .as_ref()
-        .context("PUT omitted its creation marker")?;
-    let digest = runtime.block_on(async {
-        let cfg = config(fixture, &fixture.rest.endpoints().minio_endpoint);
-        let pool = ObjectStoreProviderPool::new(ObjectStoreProviderPoolOptions::default())?;
-        let access = access(&cfg, &pool, &location)?;
-        let op = access.operator();
-        let relative = access.paths()[0].operator_relative_path();
-        let metadata = op.stat(relative).await?;
-        let observed = metadata.user_metadata().context("object marker absent")?;
-        ensure!(
-            observed.get(MARKER_ID) == Some(&marker.id)
-                && observed.get(MARKER_IDENTITY) == Some(&marker.identity),
-            "independent MinIO marker differs from the original PUT"
-        );
-        let bytes = op.read(relative).await?.to_bytes();
-        ensure!(
-            bytes.len() as u64 == metadata.content_length(),
-            "independent content length differs"
-        );
-        Ok::<_, anyhow::Error>(sha256(&bytes))
-    })?;
-    let head = insert_events
-        .iter()
-        .position(|event| {
-            event.operation == S3Operation::Head
-                && event.status == Some(200)
-                && event.upstream_response_complete
-        })
-        .context("lost-ACK INSERT has no successful ownership HEAD")?;
-    ensure!(
-        insert_events[head + 1..].iter().any(|event| {
-            event.operation == S3Operation::Get
-                && event.upstream_response_complete
-                && event.readback_sha256.as_deref() == Some(digest.as_str())
-        }),
-        "lost-ACK INSERT did not read back its independently verified content"
-    );
-    ensure!(
-        live_paths(&mut sql, &table)?.contains(&location)
-            && fixture.rest.object_exists(&location)?,
-        "lost-ACK INSERT object is absent from publication or storage"
-    );
+    let recovered_insert = put_insert(
+        fixture,
+        &mut sql,
+        runtime,
+        shared_input_insert(),
+        1,
+        &prefix,
+        true,
+    )?;
     ensure!(
         sql::integer_column(&sql.execute(format!("SELECT id FROM {table} ORDER BY id"))?)?
-            == [1, 2, 3, 4],
-        "lost-ACK INSERT changed the committed row bag"
+            == [1, 2, 3, 4, 5],
+        "lost-ACK INSERTs changed the committed row bag"
     );
     let landed = sql.execute(format!(
         "SELECT _file FROM {table} WHERE id BETWEEN 2 AND 4 GROUP BY _file"
     ))?;
     ensure!(
-        landed.rows == [vec![sql::TrinoValue::Text(location)]],
-        "the selected INSERT rows must share the one original lost-ACK file"
+        landed.rows == [vec![sql::TrinoValue::Text(retried_insert.path.clone())]],
+        "the selected INSERT rows must share the original lost-ACK file"
     );
+    let isolated_writer_cleanup =
+        fail_same_input_before_seal(fixture, context, observations, &baseline, &recovered_insert)?;
+    let recovered_multipart = multipart_insert(fixture, &mut sql, runtime)?;
 
     let mut readback_faults = Vec::new();
     for (index, fault) in READBACK_FAULTS.into_iter().enumerate() {
-        let start = fixture.proxy.events().len();
-        let (path, original_hash) = run_readback_fault(
+        let (start, path) = run_readback_fault(
             fixture,
             context,
             observations,
@@ -1047,15 +1081,14 @@ fn writes(
         readback_faults.push(check_readback_exit(
             fixture,
             runtime,
-            start,
+            &fixture.proxy.events()[start..],
             &path,
-            original_hash.as_deref(),
             fault,
         )?);
         ensure!(
             sql::integer_column(&sql.execute(format!("SELECT id FROM {table} ORDER BY id"))?)?
-                == [1, 2, 3, 4],
-            "a refused managed creation changed the committed row bag"
+                == [1, 2, 3, 4, 5],
+            "a refused managed write changed the committed row bag"
         );
         std::fs::write(
             fixture.root.join("managed-output-readback-faults.json"),
@@ -1096,8 +1129,10 @@ fn writes(
         .into_iter()
         .map(|path| -> Result<_> {
             let uri = object_uri(&path);
-            let digest = object_digest(fixture, runtime, &uri)
-                .context("an unconfirmed Root prefix must retain the writer-sealed CTAS object")?;
+            let digest =
+                sha256(&object_bytes(fixture, runtime, &uri).context(
+                    "an unconfirmed Root prefix must retain the writer-sealed CTAS object",
+                )?);
             Ok((uri, digest))
         })
         .collect::<Result<Vec<_>>>()?;
@@ -1124,7 +1159,7 @@ fn writes(
     sql::expect_update_count(&sql.execute(format!("DELETE FROM {table} WHERE id=3"))?, 1)?;
     ensure!(
         sql::integer_column(&sql.execute(format!("SELECT id FROM {table} ORDER BY id"))?)?
-            == [1, 4],
+            == [1, 4, 5],
         "DV replacement changed the committed row bag"
     );
     let vectors = sql::integer_column(&sql.execute(format!(
@@ -1140,7 +1175,7 @@ fn writes(
         .iter()
         .filter(|event| {
             event.operation == S3Operation::Put
-                && event.condition_if_none_match_star
+                && !event.condition_if_none_match_star
                 && event.object_path.ends_with(".puffin")
                 && event
                     .status
@@ -1150,30 +1185,33 @@ fn writes(
         .collect::<Vec<_>>();
     ensure!(
         dv_puts.len() == 2,
-        "each materialization must create its own real conditional Puffin object"
+        "each materialization must write its own Puffin object"
     );
     sql::expect_update_count(
-        &sql.execute(format!("INSERT INTO {table} VALUES ROW(5)"))?,
+        &sql.execute(format!("INSERT INTO {table} VALUES ROW(6)"))?,
         1,
     )?;
     ensure!(
         sql::integer_column(&sql.execute(format!("SELECT id FROM {table} ORDER BY id"))?)?
-            == [1, 4, 5],
+            == [1, 4, 5, 6],
         "follow-up INSERT did not preserve prior committed rows"
     );
     await_resource_convergence(context, &baseline, "managed output writes")?;
     for (uri, expected) in &unconfirmed_writer_output {
         ensure!(
-            object_digest(fixture, runtime, uri)? == *expected,
+            sha256(&object_bytes(fixture, runtime, uri)?) == *expected,
             "writer output from the unconfirmed CTAS prefix changed before fixture cleanup"
         );
     }
 
     std::fs::write(
         fixture.root.join("managed-output.json"),
-        serde_json::to_vec_pretty(
-            &json!({"insert_lost_ack":{"sha256":digest,"http":insert_events},"ctas_sealed_objects":unconfirmed_writer_output,"canceled_ctas_cleaned_objects":canceled_staged,"dv_conditional_puts":dv_puts,"final_rows":[1,4,5]}),
-        )?,
+        serde_json::to_vec_pretty(&json!({
+            "insert_retry":retried_insert,"insert_recovery":recovered_insert,
+            "multipart_recovery":recovered_multipart,"isolated_writer_cleanup":isolated_writer_cleanup,
+            "ctas_sealed_objects":unconfirmed_writer_output,
+            "canceled_ctas_cleaned_objects":canceled_staged,"puffin_puts":dv_puts,"final_rows":[1,4,5,6]
+        }))?,
     )?;
     Ok(())
 }

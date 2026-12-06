@@ -46,15 +46,6 @@ impl NovaRocksCatalogFactory {
         let evidence_policy =
             super::publication::CatalogEvidencePolicy::from_properties(&configuration.properties)?;
         match configuration.kind {
-            IcebergCatalogKind::Hadoop => {
-                let hadoop = client.hadoop().cloned().ok_or_else(|| {
-                    "Hadoop Iceberg configuration produced no Hadoop client".to_string()
-                })?;
-                Ok(Arc::new(
-                    super::hadoop::NovaRocksHadoopCatalog::new(hadoop)
-                        .with_evidence_policy(evidence_policy),
-                ))
-            }
             IcebergCatalogKind::Rest => {
                 let endpoints = client.rest_endpoints().cloned().ok_or_else(|| {
                     "REST Iceberg configuration produced no REST endpoints".to_string()
@@ -101,13 +92,6 @@ impl NovaRocksCatalogFactory {
             crate::catalog_runtime::RestAccessDelegationMode::Vended,
         ))
     }
-
-    #[cfg(test)]
-    pub(crate) fn adopt_hadoop_for_test(
-        client: Arc<crate::hadoop_catalog::HadoopFileSystemCatalog>,
-    ) -> Arc<dyn NovaRocksCatalog> {
-        Arc::new(super::hadoop::NovaRocksHadoopCatalog::new(client))
-    }
 }
 
 #[cfg(test)]
@@ -147,17 +131,6 @@ mod tests {
         )
         .await?;
         NovaRocksCatalogFactory::adopt(configuration, &client)
-    }
-
-    fn hadoop_configuration(warehouse: &std::path::Path) -> IcebergCatalogConfiguration {
-        crate::catalog_config::parse_catalog_configuration(
-            "ice",
-            &[(
-                "iceberg.catalog.warehouse".to_string(),
-                warehouse.display().to_string(),
-            )],
-        )
-        .expect("hadoop catalog configuration")
     }
 
     fn creation(name: &str) -> TableCreation {
@@ -242,47 +215,18 @@ mod tests {
 
     #[tokio::test]
     async fn factory_builds_one_catalog_and_hides_the_concrete_kind() {
-        let warehouse = tempfile::tempdir().expect("warehouse");
-        let configuration = hadoop_configuration(warehouse.path());
+        let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
+        let configuration = crate::catalog_config::parse_catalog_configuration(
+            "ice",
+            &warehouse.catalog_properties(),
+        )
+        .unwrap();
         let catalog = adopted(&configuration).await.expect("catalog");
-        assert_eq!(catalog.implementation_name(), "hadoop");
+        assert_eq!(catalog.implementation_name(), "rest");
     }
 
     /// The behavior change this owner exists for.
     ///
-    /// A Hadoop catalog cannot store views, and it used to answer view
-    /// enumeration with `false` / an empty list — turning "cannot answer" into
-    /// "authoritatively none". Callers could not tell the difference, and
-    /// `DROP DATABASE ... FORCE` silently relied on the fiction.
-    #[tokio::test]
-    async fn view_enumeration_reports_unsupported_instead_of_faking_absence() {
-        let warehouse = tempfile::tempdir().expect("warehouse");
-        let catalog = adopted(&hadoop_configuration(warehouse.path()))
-            .await
-            .expect("catalog");
-
-        let exists = catalog
-            .view_exists(CatalogTableName::new("db", "v"))
-            .await
-            .expect_err("view_exists must not answer false");
-        assert_eq!(exists.kind(), ConnectorErrorKind::Unsupported);
-
-        let listed = catalog
-            .list_views(
-                CatalogNamespaceName::new("db"),
-                novarocks_spi::connector::ConnectorListingPageSize::DEFAULT,
-            )
-            .await
-            .expect_err("list_views must not answer with an empty list");
-        assert_eq!(listed.kind(), ConnectorErrorKind::Unsupported);
-
-        let loaded = catalog
-            .load_view_document(CatalogTableName::new("db", "v"))
-            .await
-            .expect_err("load_view must not answer not-found");
-        assert_eq!(loaded.kind(), ConnectorErrorKind::Unsupported);
-    }
-
     /// Absence must be readable from the error's kind alone.
     ///
     /// The owner classifies reads purely by `iceberg::ErrorKind`; the
@@ -296,10 +240,16 @@ mod tests {
     /// checks use `table_exists`, which the upstream catalog maps precisely.
     #[tokio::test]
     async fn absence_is_reported_as_not_found_rather_than_unavailable() {
-        let warehouse = tempfile::tempdir().expect("warehouse");
-        let catalog = adopted(&hadoop_configuration(warehouse.path()))
-            .await
-            .expect("catalog");
+        let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
+        let catalog = adopted(
+            &crate::catalog_config::parse_catalog_configuration(
+                "ice",
+                &warehouse.catalog_properties(),
+            )
+            .unwrap(),
+        )
+        .await
+        .expect("catalog");
         assert!(matches!(
             namespace_fixture(Arc::clone(&catalog)).await,
             CatalogOutcome::KnownCommitted { .. }
@@ -326,49 +276,17 @@ mod tests {
     /// Admission is a per-request question, not a per-catalog flag: the same
     /// catalog accepts one create intent and refuses the other.
     #[tokio::test]
-    async fn hadoop_admits_empty_create_and_refuses_ctas_before_any_side_effect() {
-        let warehouse = tempfile::tempdir().expect("warehouse");
-        let catalog = adopted(&hadoop_configuration(warehouse.path()))
-            .await
-            .expect("catalog");
-        assert!(matches!(
-            namespace_fixture(Arc::clone(&catalog)).await,
-            CatalogOutcome::KnownCommitted { .. }
-        ));
-
-        let empty = create_fixture(Arc::clone(&catalog), "db", "t_empty").await;
-        assert!(
-            matches!(empty, CatalogOutcome::KnownCommitted { .. }),
-            "atomic empty create: {empty:?}"
-        );
-
-        let before = std::fs::read_dir(warehouse.path())
-            .expect("warehouse readable")
-            .count();
-        let reason = catalog
-            .admit_operation(
-                &super::super::admission::CatalogOperation::CreateTable(
-                    CatalogCreateIntent::CreateTableAsSelect,
-                ),
-                &CatalogTableName::new("db", "t_ctas").into(),
+    async fn frozen_create_cannot_replace_an_existing_rest_incarnation() {
+        let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
+        let catalog = adopted(
+            &crate::catalog_config::parse_catalog_configuration(
+                "ice",
+                &warehouse.catalog_properties(),
             )
-            .expect_err("CTAS must be refused before source execution");
-        assert!(reason.message().contains("staged-create"));
-        assert_eq!(
-            std::fs::read_dir(warehouse.path())
-                .expect("warehouse readable")
-                .count(),
-            before,
-            "a refused CTAS must not create anything in the warehouse"
-        );
-    }
-
-    #[tokio::test]
-    async fn frozen_create_cannot_replace_an_existing_hadoop_incarnation() {
-        let warehouse = tempfile::tempdir().unwrap();
-        let catalog = adopted(&hadoop_configuration(warehouse.path()))
-            .await
-            .unwrap();
+            .unwrap(),
+        )
+        .await
+        .unwrap();
         assert!(matches!(
             namespace_fixture(Arc::clone(&catalog)).await,
             CatalogOutcome::KnownCommitted { .. }
@@ -408,6 +326,7 @@ mod tests {
             .into_static_table()
             .unwrap();
         assert_eq!(after.metadata(), before.metadata());
+        assert_eq!(after.metadata_location(), Some(location));
         assert_eq!(
             after
                 .file_io()
@@ -422,18 +341,24 @@ mod tests {
 
     #[tokio::test]
     async fn existing_table_admission_does_not_read_a_target_before_preparation() {
-        let warehouse = tempfile::tempdir().unwrap();
-        let catalog = adopted(&hadoop_configuration(warehouse.path()))
-            .await
-            .unwrap();
-        let before = std::fs::read_dir(warehouse.path()).unwrap().count();
+        let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
+        let catalog = adopted(
+            &crate::catalog_config::parse_catalog_configuration(
+                "ice",
+                &warehouse.catalog_properties(),
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+        let before = warehouse.requests().len();
         catalog
             .admit_operation(
                 &super::super::admission::CatalogOperation::Append,
                 &CatalogTableName::new("db", "absent").into(),
             )
             .expect("pure operation admission");
-        assert_eq!(std::fs::read_dir(warehouse.path()).unwrap().count(), before);
+        assert_eq!(warehouse.requests().len(), before);
     }
 
     #[tokio::test]
@@ -474,7 +399,7 @@ mod tests {
         ];
         let endpoint = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         endpoint.set_nonblocking(true).unwrap();
-        for kind in ["hive", "hadoop", "rest"] {
+        for kind in ["hive", "rest"] {
             let warehouse = tempfile::tempdir().unwrap();
             let properties = vec![
                 ("iceberg.catalog.type".into(), kind.into()),
@@ -500,35 +425,13 @@ mod tests {
                 } else {
                     CatalogTableName::new("db", "t").into()
                 };
-                for initiation in [CatalogInitiation::Statement, CatalogInitiation::Background] {
-                    let result = catalog.admit(&CatalogAdmissionRequest::new(
-                        operation,
-                        target.clone(),
-                        initiation,
-                    ));
-                    let unsupported_hadoop = matches!(
-                        operation,
-                        CreateTable(CatalogCreateIntent::CreateTableAsSelect)
-                            | CreateView
-                            | ReplaceView
-                            | DropView
-                            | CreateDocuments
-                            | UpdateDocuments
-                            | PublishDocuments
-                            | DropDocuments
-                    );
-                    if kind == "hive"
-                        || kind == "hadoop"
-                            && (unsupported_hadoop || initiation == CatalogInitiation::Background)
-                    {
-                        let refused = result.unwrap_err();
-                        if kind == "hive" {
-                            assert!(refused.message().contains("read-only compatibility entry"));
-                            assert!(refused.message().contains(operation.name()));
-                        }
-                    } else {
-                        assert_eq!(result.unwrap(), CatalogAdmission::Admitted);
-                    }
+                let result = catalog.admit(&CatalogAdmissionRequest::new(operation, target));
+                if kind == "hive" {
+                    let refused = result.unwrap_err();
+                    assert!(refused.message().contains("read-only compatibility entry"));
+                    assert!(refused.message().contains(operation.name()));
+                } else {
+                    assert_eq!(result.unwrap(), CatalogAdmission::Admitted);
                 }
             }
         }
@@ -539,104 +442,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn hadoop_create_freezer_retains_one_exact_document_without_io() {
-        use crate::catalog::catalog_request::CatalogCreatePublicationRequest;
-        use crate::commit::publication_descriptor::{AttributionPlan, PublicationDescriptor};
-        use sha2::Digest;
-        let warehouse = tempfile::tempdir().unwrap();
-        let owner = adopted(&hadoop_configuration(warehouse.path()))
-            .await
-            .unwrap();
-        let operation_id = [23; 16];
-        let frozen = owner
-            .freeze_create_publication(CatalogCreatePublicationRequest {
-                operation_id,
-                namespace: CatalogNamespaceName::new("db"),
-                creation: creation("t"),
-                no_op_if_exists: true,
-            })
-            .unwrap();
-        let facts = frozen
-            .conditional_create_facts()
-            .expect("Hadoop exact identity");
-        let metadata: serde_json::Value = serde_json::from_slice(frozen.request_bytes()).unwrap();
-        assert_eq!(metadata["table-uuid"], facts.table_uuid.as_ref());
-        assert_eq!(
-            facts.operation_id.as_ref(),
-            uuid::Uuid::from_bytes(operation_id).simple().to_string()
-        );
-        let digest: String = sha2::Sha256::digest(frozen.request_bytes())
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
-        assert_eq!(facts.metadata_digest.as_ref(), digest);
-        assert!(
-            matches!(frozen.attribution(), AttributionPlan::ExactMetadata { table_uuid, location, digest }
-            if table_uuid.to_string() == facts.table_uuid.as_ref() && location == facts.metadata_location.as_ref() && digest == facts.metadata_digest.as_ref())
-        );
-        let scope: serde_json::Value = serde_json::from_str(&frozen.targets()[0]).unwrap();
-        assert_eq!(scope["table-create-no-op"], true);
-        let descriptor = PublicationDescriptor::catalog(
-            operation_id,
-            frozen.targets(),
-            frozen.request_bytes().to_vec(),
-            frozen.attribution().clone(),
-        )
-        .unwrap();
-        frozen.validate_descriptor(&descriptor).unwrap();
-        assert_eq!(std::fs::read_dir(warehouse.path()).unwrap().count(), 0);
-        let (attempt, no_op) = frozen.into_hadoop_create().unwrap();
-        assert!(no_op);
-        attempt.validate_frozen_identity(operation_id).unwrap();
-        let mut foreign_operation = operation_id;
-        foreign_operation[0] ^= 1;
-        assert!(attempt.validate_frozen_identity(foreign_operation).is_err());
-        assert_eq!(
-            attempt.facts().metadata_location,
-            facts.metadata_location.as_ref()
-        );
-        assert_eq!(attempt.metadata_bytes(), descriptor.request.as_slice());
-        assert_eq!(std::fs::read_dir(warehouse.path()).unwrap().count(), 0);
-    }
-
-    #[tokio::test]
-    async fn hadoop_create_freezer_preserves_trailing_slash_protocol_location() {
-        use crate::catalog::catalog_request::CatalogCreatePublicationRequest;
-        let warehouse = tempfile::tempdir().unwrap();
-        let configuration = hadoop_configuration(warehouse.path());
-        let owner = adopted(&configuration).await.unwrap();
-        let mut request = creation("t");
-        // An explicit location may retain a trailing slash, but it must name
-        // this identifier's configured root, including local canonicalization.
-        let location = format!(
-            "{}/db/t/",
-            configuration.warehouse_uri.trim_end_matches('/')
-        );
-        request.location = Some(location.clone());
-        let frozen = owner
-            .freeze_create_publication(CatalogCreatePublicationRequest {
-                operation_id: [25; 16],
-                namespace: CatalogNamespaceName::new("db"),
-                creation: request,
-                no_op_if_exists: false,
-            })
-            .unwrap();
-        let metadata: serde_json::Value = serde_json::from_slice(frozen.request_bytes()).unwrap();
-        assert_eq!(metadata["location"], location.trim_end_matches('/'));
-        let (attempt, _) = frozen.into_hadoop_create().unwrap();
-        attempt.validate_frozen_identity([25; 16]).unwrap();
-        assert_eq!(
-            attempt.facts().metadata_location,
-            format!(
-                "{}/metadata/v1.metadata.json",
-                location.trim_end_matches('/')
-            )
-        );
-        assert_eq!(std::fs::read_dir(warehouse.path()).unwrap().count(), 0);
-    }
-
-    #[tokio::test]
-    async fn rest_create_freezer_binds_policy_without_session_io_or_hadoop_facts() {
+    async fn rest_create_freezer_binds_policy_without_session_io() {
         use crate::catalog::catalog_request::CatalogCreatePublicationRequest;
         use crate::commit::publication_descriptor::PublicationDescriptor;
         let endpoint = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -666,7 +472,6 @@ mod tests {
         };
         let strict = freeze(false);
         let conditional = freeze(true);
-        assert!(strict.conditional_create_facts().is_none());
         assert_eq!(strict.request_bytes(), conditional.request_bytes());
         let descriptor = PublicationDescriptor::catalog(
             [24; 16],
@@ -690,7 +495,7 @@ mod tests {
     async fn anchor_is_pure_admitted_no_op_without_namespace_or_pointer_registration() {
         let endpoint = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         endpoint.set_nonblocking(true).unwrap();
-        for kind in ["hadoop", "rest", "hive"] {
+        for kind in ["rest", "hive"] {
             let warehouse = tempfile::tempdir().unwrap();
             let configuration = crate::catalog_config::parse_catalog_configuration(
                 "ice",
@@ -719,7 +524,7 @@ mod tests {
             match (kind, outcome) {
                 ("hive", CatalogOutcome::Unsupported(_)) => (),
                 (
-                    "hadoop" | "rest",
+                    "rest",
                     CatalogOutcome::KnownCommitted {
                         effect: novarocks_spi::connector::ExternalMutationEffect::NoOp,
                         receipt,

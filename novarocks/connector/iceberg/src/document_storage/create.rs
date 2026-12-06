@@ -102,7 +102,6 @@ impl ConnectorDocumentStorageManagement for IcebergDocumentStorage {
                     Arc::clone(&request.target().namespace),
                     Arc::clone(&request.target().table),
                 ),
-                request.context().initiation(),
             ))
             .map_err(connector_unsupported)?;
         let operation = match request.operation() {
@@ -192,16 +191,7 @@ mod tests {
     use crate::resources::IcebergMetadataResources;
 
     #[test]
-    fn hadoop_rejects_every_document_management_operation_before_catalog_io() {
-        assert_management_refused_before_io("hadoop");
-    }
-
-    #[test]
     fn hive_rejects_every_document_management_operation_before_catalog_io() {
-        assert_management_refused_before_io("hive");
-    }
-
-    fn assert_management_refused_before_io(catalog_kind: &str) {
         let tokio = tokio::runtime::Runtime::new().unwrap();
         let handle = tokio.handle().clone();
         let warehouse = tempfile::tempdir().unwrap();
@@ -209,19 +199,17 @@ mod tests {
         // management without contacting this reserved loopback endpoint.
         let metastore = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         metastore.set_nonblocking(true).unwrap();
-        let mut properties = vec![
-            ("iceberg.catalog.type".to_string(), catalog_kind.to_string()),
+        let properties = [
+            ("iceberg.catalog.type".to_string(), "hive".to_string()),
             (
                 "iceberg.catalog.warehouse".to_string(),
                 warehouse.path().display().to_string(),
             ),
-        ];
-        if catalog_kind == "hive" {
-            properties.push((
+            (
                 "hive.metastore.uris".to_string(),
                 format!("thrift://{}", metastore.local_addr().unwrap()),
-            ));
-        }
+            ),
+        ];
         let configuration =
             crate::catalog_config::parse_catalog_configuration("ice", &properties).unwrap();
         let file_io = Arc::new(AdmissionFileIoSpy::default());
@@ -247,7 +235,7 @@ mod tests {
                 crate::catalog::CatalogTableName::new("db", "t"),
             ),
         );
-        assert_eq!(empty_admission.is_ok(), catalog_kind == "hadoop");
+        assert!(empty_admission.is_err());
         assert!(
             backend_runtime
                 .novarocks_catalog()

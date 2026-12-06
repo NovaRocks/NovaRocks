@@ -530,7 +530,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   实际交付和退休由同一实例核对。roster 与原 Task failure owner 在 Installed 前冻结，
   slot 只数单元，领取时归还。按原 Work 保护已授权前缀的必要消费，严格 EOF 等待最后实际交付。
   接收路由的失败封闭由 Worker 保留准确 roster 到原请求期限。RPC 适配器投影原停止事实，发送流等待原 Task 控制链。见
-  [ADR-0301](docs/adr/ADR-0301-exchange-consumers-publish-ordered-input-prefixes.md)。
+  [ADR-0304](docs/adr/ADR-0304-exchange-consumers-publish-ordered-input-prefixes.md)。
 
 - `novarocks/execution/kernel/src/runtime/task/io/**`
   `exchange_edge.rs` 拥有 Installed/正常撤回门；`exchange_sender_group.rs` 将同一 factory 的
@@ -1450,7 +1450,7 @@ the guide differ.
   读 [ADR-0171](docs/adr/ADR-0171-commit-operation-model.md)、[ADR-0179](docs/adr/ADR-0179-iceberg-publication-lifecycle-and-evidence.md) 与 [ADR-0198](docs/adr/ADR-0198-one-logical-execution-owner-for-every-distributed-intent.md) 后再改身份、字段继承、派发或清理授权。
   BE seal 先不可回退撤销 writer 删除权；FE 收齐后做本地交接。缺产物清单不能报 cleanup Complete。
   精确 operation-owned cleanup 与扫描 GC 各自使用原授权。显式 `EXECUTE remove_orphan_files`
-  由原 Iceberg Provider 核对准确表对象、固定截止时间、完整有效文件名与 Hadoop 发现根后逐批删除，
+  由原 Iceberg Provider 核对准确表对象、固定截止时间、完整有效文件名后逐批删除，
   保留已确认的部分回执直至实际退出。自有 ref 成熟回收、首次观察状态族与无表锚 CTAS 根扫描均已退役。
   CTAS 确定失败时由原写会话或建表 operation 按准确所有权处理对象。Unknown 和崩溃遗留对象保留。
   写语句沿原查询或会话期限，Connector 请求及清理仍各按原有期限和预算运行。

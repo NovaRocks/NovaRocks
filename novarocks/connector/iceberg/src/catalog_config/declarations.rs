@@ -36,8 +36,11 @@ use super::{
 
 pub const CONNECTOR_NAME: &str = "connector.name";
 pub const CATALOG_TYPE: &str = "iceberg.catalog.type";
+pub const CATALOG_TYPE_GUIDANCE: &str =
+    "requires REST or HIVE_METASTORE; see docs/guides/deployment/catalogs.md";
 pub const S3_ENABLED: &str = "fs.s3.enabled";
 pub const S3_PATH_STYLE: &str = "s3.path-style-access";
+pub const STORAGE_PROTOCOL: &str = "s3.storage-protocol";
 pub const ICEBERG_METADATA_SCOPE_FILE: &str = "s3.metadata.scope-prefixes-file";
 pub const ICEBERG_DATA_SCOPE_FILE: &str = "s3.data.scope-prefixes-file";
 pub const REST_URI: &str = "iceberg.rest-catalog.uri";
@@ -53,15 +56,13 @@ const OWNER: Component = Component {
     issue: None,
 };
 const HMS: &[&str] = &["HIVE_METASTORE"];
-const HADOOP: &[&str] = &["HADOOP"];
 const REST: &[&str] = &["REST"];
-const ALL: &[&str] = &["HIVE_METASTORE", "HADOOP", "REST"];
+const ALL: &[&str] = &["HIVE_METASTORE", "REST"];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CatalogPropertySource {
     Trino,
     Extension,
-    Proprietary,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -102,6 +103,7 @@ enum Binding {
 enum Check {
     ProviderPreflight,
     CatalogType,
+    StorageProtocol,
     Boolean,
     DisabledCapability,
     AllowAll,
@@ -114,6 +116,7 @@ enum Check {
 enum Canonicalization {
     Unchanged,
     CatalogType,
+    StorageProtocol,
     Boolean,
     StrictBoolean,
     RestSecurity,
@@ -247,7 +250,7 @@ impl Rule {
     }
 }
 
-use CatalogPropertySource::{Extension, Proprietary};
+use CatalogPropertySource::Extension;
 use Consumption::{Frozen, RestIdentity, Role};
 use DefaultPolicy::{Fixed, Required, Trino, Unavailable};
 use Policy::{Mapped, Supported};
@@ -256,8 +259,7 @@ use ValueSyntax::{Boolean, Duration, Enum, List, NonEmptyText, Text};
 
 const REST_SECURITY_VALUES: &[&str] = &["NONE", "OAUTH2"];
 const REST_SESSION_VALUES: &[&str] = &["NONE"];
-const TRINO_CATALOG_KINDS: &[&str] = &["HIVE_METASTORE", "REST"];
-const HADOOP_CATALOG_KINDS: &[&str] = &["HADOOP"];
+const STORAGE_PROTOCOL_VALUES: &[&str] = &["s3", "oss"];
 
 macro_rules! rules {
     ($(
@@ -274,10 +276,9 @@ macro_rules! rules {
 const RULES: &[Rule] = rules! {
     CONNECTOR_NAME, ALL, Policy::Required, Required, Role(Both),
         "Literal Iceberg provider name";
-    CATALOG_TYPE, ALL, Supported(Enum(ALL)), Trino("HIVE_METASTORE"), Role(Both),
-        "Iceberg catalog type selected by the deployment format"
-        => check(Check::CatalogType, Canonicalization::CatalogType)
-        => digest(DigestDefault::Always);
+    CATALOG_TYPE, ALL, Supported(Enum(ALL)), Required, Role(Both),
+        "Explicit writable REST or read-only Hive Metastore catalog"
+        => check(Check::CatalogType, Canonicalization::CatalogType);
     S3_ENABLED, ALL, Supported(Boolean), Trino("false"), Role(Both),
         "Enable the S3 filesystem"
         => check(Check::Boolean, Canonicalization::Boolean)
@@ -356,9 +357,6 @@ const RULES: &[Rule] = rules! {
     "hms.warehouse", HMS, Supported(NonEmptyText), Required, Role(Fe),
         "Hive warehouse"
         => private_source(Extension, Some(CATALOG_TYPE));
-    "iceberg.catalog.warehouse", HADOOP, Supported(NonEmptyText), Required, Role(Both),
-        "Hadoop warehouse"
-        => private_source(Proprietary, None);
     REST_SERVER_ROUTING_HEADERS_PROPERTY, REST, Supported(List), Unavailable, Role(Fe),
         "Permitted server-supplied REST routing header names"
         => private_source(Extension, Some(CATALOG_TYPE));
@@ -385,6 +383,11 @@ const RULES: &[Rule] = rules! {
         "ECS RAM role name"
         => private_source(Extension, Some(S3_ENABLED))
         => binding(Binding::S3);
+    STORAGE_PROTOCOL, ALL, Supported(Enum(STORAGE_PROTOCOL_VALUES)), Fixed("s3"), Role(Both),
+        "Literal S3 or native OSS storage protocol shared by all roles"
+        => private_source(Extension, Some(S3_ENABLED))
+        => binding(Binding::S3)
+        => check(Check::StorageProtocol, Canonicalization::StorageProtocol);
     ICEBERG_METADATA_SCOPE_FILE, ALL, Supported(NonEmptyText), Unavailable, Frozen,
         "Literal scope file for Iceberg metadata access"
         => private_source(Extension, Some(S3_ENABLED))
@@ -476,8 +479,7 @@ pub enum Rejection {
     InactiveProfile,
     RequiresHive,
     RequiresTrinoCatalogType,
-    InvalidTrinoCatalogType,
-    InvalidHadoopCatalogType,
+    InvalidStorageProtocol,
     InvalidBoolean,
     UnsupportedCapability,
     UnsupportedIcebergSecurity,
@@ -492,9 +494,8 @@ impl fmt::Display for Rejection {
             Self::Undeclared => "is not declared by the Iceberg provider",
             Self::InactiveProfile => "is not applicable to the selected Iceberg profile",
             Self::RequiresHive => "requires HIVE_METASTORE",
-            Self::RequiresTrinoCatalogType => "requires REST or HIVE_METASTORE",
-            Self::InvalidTrinoCatalogType => "unsupported Trino Iceberg catalog type",
-            Self::InvalidHadoopCatalogType => "expected Hadoop catalog type",
+            Self::RequiresTrinoCatalogType => CATALOG_TYPE_GUIDANCE,
+            Self::InvalidStorageProtocol => "requires s3 or oss",
             Self::InvalidBoolean => "requires true or false",
             Self::UnsupportedCapability => "enables an unsupported capability",
             Self::UnsupportedIcebergSecurity => "only supports ALLOW_ALL",
@@ -510,40 +511,27 @@ impl std::error::Error for Rejection {}
 fn catalog_kind_label(kind: IcebergCatalogKind) -> &'static str {
     match kind {
         IcebergCatalogKind::Hive => "HIVE_METASTORE",
-        IcebergCatalogKind::Hadoop => "HADOOP",
         IcebergCatalogKind::Rest => "REST",
     }
 }
 
-fn canonical_catalog_type(value: &str, proprietary: bool) -> Result<&'static str, Rejection> {
-    if proprietary {
-        parse_enum(value, HADOOP_CATALOG_KINDS).map_err(|_| Rejection::InvalidHadoopCatalogType)
-    } else {
-        parse_enum(value, TRINO_CATALOG_KINDS).map_err(|_| Rejection::InvalidTrinoCatalogType)
-    }
+fn canonical_catalog_type(value: &str) -> Result<&'static str, Rejection> {
+    parse_enum(value, ALL).map_err(|_| Rejection::RequiresTrinoCatalogType)
 }
 
 /// Interpret the catalog type before choosing the role's active Trino profile.
-pub fn catalog_kind(
-    value: Option<&str>,
-    proprietary: bool,
-) -> Result<IcebergCatalogKind, Rejection> {
-    match (value, proprietary) {
-        (None, true) => Err(Rejection::InvalidHadoopCatalogType),
-        (None, false) => Ok(IcebergCatalogKind::Hive),
-        (Some(value), true) => {
-            canonical_catalog_type(value, true)?;
-            Ok(IcebergCatalogKind::Hadoop)
-        }
-        (Some(value), false) => {
-            match canonical_catalog_type(value, false)
-                .map_err(|_| Rejection::RequiresTrinoCatalogType)?
-            {
-                "REST" => Ok(IcebergCatalogKind::Rest),
-                "HIVE_METASTORE" => Ok(IcebergCatalogKind::Hive),
-                _ => Err(Rejection::RequiresTrinoCatalogType),
-            }
-        }
+pub fn catalog_kind(value: Option<&str>) -> Result<IcebergCatalogKind, Rejection> {
+    match canonical_catalog_type(value.ok_or(Rejection::RequiresTrinoCatalogType)?)? {
+        "REST" => Ok(IcebergCatalogKind::Rest),
+        "HIVE_METASTORE" => Ok(IcebergCatalogKind::Hive),
+        _ => Err(Rejection::RequiresTrinoCatalogType),
+    }
+}
+
+fn storage_protocol(value: &str) -> Result<&str, Rejection> {
+    match value {
+        "s3" | "oss" => Ok(value),
+        _ => Err(Rejection::InvalidStorageProtocol),
     }
 }
 
@@ -566,9 +554,8 @@ pub fn validate(key: &str, value: &str, profile: Profile) -> Result<(), Rejectio
     }
     match row.check {
         Check::ProviderPreflight => Ok(()),
-        Check::CatalogType => {
-            catalog_kind(Some(value), profile.kind == IcebergCatalogKind::Hadoop).map(|_| ())
-        }
+        Check::CatalogType => catalog_kind(Some(value)).map(|_| ()),
+        Check::StorageProtocol => storage_protocol(value).map(|_| ()),
         Check::Boolean => boolean(value).map(|_| ()),
         Check::DisabledCapability if boolean(value)? => Err(Rejection::UnsupportedCapability),
         Check::DisabledCapability => Ok(()),
@@ -589,15 +576,12 @@ pub fn validate(key: &str, value: &str, profile: Profile) -> Result<(), Rejectio
 /// Canonicalize a public literal before hashing, using the original
 /// configuration rules. Invalid literals without an early check are kept for
 /// validation after role binding, and unlisted inputs remain byte-exact.
-pub fn normalize_definition_literal<'a>(
-    key: &str,
-    value: &'a str,
-    proprietary: bool,
-) -> Result<&'a str, Rejection> {
+pub fn normalize_definition_literal<'a>(key: &str, value: &'a str) -> Result<&'a str, Rejection> {
     let normalization = rule(key).map_or(Canonicalization::Unchanged, |row| row.canonicalization);
     Ok(match normalization {
         Canonicalization::Unchanged => value,
-        Canonicalization::CatalogType => canonical_catalog_type(value, proprietary)?,
+        Canonicalization::CatalogType => canonical_catalog_type(value)?,
+        Canonicalization::StorageProtocol => storage_protocol(value)?,
         Canonicalization::Boolean => match parse_boolean(value) {
             Ok(true) => "true",
             Ok(false) => "false",

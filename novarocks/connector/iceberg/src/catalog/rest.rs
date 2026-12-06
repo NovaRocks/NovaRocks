@@ -302,7 +302,7 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
         preparation.check_active()?;
         self.endpoints.publication_generation.require(generation)?;
         request.validate_descriptor(&descriptor)?;
-        let (route, expectation) = request.rest_protocol()?;
+        let (route, expectation) = request.rest_protocol();
         self.admit_operation(&request.operation, &request.target)
             .map_err(|reason| {
                 super::publication_dispatch::PreparationFailure(

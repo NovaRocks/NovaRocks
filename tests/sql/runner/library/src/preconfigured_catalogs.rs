@@ -39,10 +39,6 @@ const HMS_METASTORE_CATALOG_TYPE: &str = "hive_metastore";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 pub enum CatalogPurpose {
-    #[serde(rename = "ice_hadoop")]
-    Hadoop,
-    #[serde(rename = "ice_hadoop_add_files")]
-    HadoopAddFiles,
     #[serde(rename = "ice_rest")]
     Rest,
     #[serde(rename = "ice_rest_mv")]
@@ -72,8 +68,6 @@ pub enum CatalogPurpose {
 impl CatalogPurpose {
     pub(crate) fn name(self) -> &'static str {
         match self {
-            Self::Hadoop => "ice_hadoop",
-            Self::HadoopAddFiles => "ice_hadoop_add_files",
             Self::Rest => "ice_rest",
             Self::RestMv => "ice_rest_mv",
             Self::RestStock => "ice_rest_stock",
@@ -89,6 +83,10 @@ impl CatalogPurpose {
         }
     }
 
+    pub(crate) fn uses_rest(self) -> bool {
+        self != Self::Hms
+    }
+
     fn dataset_suite(self) -> Option<&'static str> {
         match self {
             Self::Ssb => Some("ssb"),
@@ -100,9 +98,7 @@ impl CatalogPurpose {
 
     fn special_properties(self) -> &'static [(&'static str, &'static str)] {
         match self {
-            Self::HadoopAddFiles | Self::RestAddFiles => {
-                &[("iceberg.add-files-procedure.enabled", "true")]
-            }
+            Self::RestAddFiles => &[("iceberg.add-files-procedure.enabled", "true")],
             Self::RestLargeWriter => &[("iceberg.max-partitions-per-writer", "16385")],
             Self::RestParquetSession => &[
                 ("parquet.max-read-block-row-count", "128"),
@@ -158,9 +154,6 @@ impl FixtureCatalogs {
         let mut bindings = serde_json::Map::new();
         for purpose in &purposes {
             let (kind, warehouse, origin) = match purpose {
-                CatalogPurpose::Hadoop | CatalogPurpose::HadoopAddFiles => {
-                    ("hadoop", Some(format!("{scratch_root}/hadoop")), None)
-                }
                 CatalogPurpose::Hms => (
                     HMS_METASTORE_CATALOG_TYPE,
                     Some(format!("{scratch_root}/hms")),
@@ -168,13 +161,16 @@ impl FixtureCatalogs {
                 ),
                 CatalogPurpose::Ssb | CatalogPurpose::TpcH | CatalogPurpose::TpcDs => {
                     let suite = purpose.dataset_suite().expect("READY dataset purpose");
-                    let dataset = datasets.get(suite).with_context(|| {
-                        format!(
-                            "fixture catalog {} requires an admitted READY input",
-                            purpose.name()
-                        )
-                    })?;
-                    ("hadoop", Some(dataset.exact_warehouse.clone()), None)
+                    ensure!(
+                        datasets.contains_key(suite),
+                        "fixture catalog {} requires an admitted READY input",
+                        purpose.name()
+                    );
+                    (
+                        "rest",
+                        Some(field("iceberg_rest_stock_warehouse")?),
+                        Some(field("iceberg_rest_stock_uri")?),
+                    )
                 }
                 CatalogPurpose::RestMv => (
                     "rest",
@@ -210,9 +206,6 @@ impl FixtureCatalogs {
                 ("connector.name".into(), "iceberg".into()),
                 ("iceberg.catalog.type".into(), kind.into()),
                 ("fs.s3.enabled".into(), "true".into()),
-                ("s3.endpoint".into(), field("oss_endpoint")?),
-                ("s3.region".into(), field("oss_region")?),
-                ("s3.path-style-access".into(), field("oss_path_style")?),
             ]);
             let access = access
                 .as_ref()
@@ -232,9 +225,6 @@ impl FixtureCatalogs {
                     "rest" => {
                         properties
                             .insert("iceberg.rest-catalog.warehouse".into(), warehouse.clone());
-                    }
-                    "hadoop" => {
-                        properties.insert("iceberg.catalog.warehouse".into(), warehouse.clone());
                     }
                     HMS_METASTORE_CATALOG_TYPE => {
                         extension.insert("hms.warehouse".into(), warehouse.clone());
@@ -261,31 +251,20 @@ impl FixtureCatalogs {
             );
             let physical = if let Some(origin) = &origin {
                 properties.insert("iceberg.rest-catalog.uri".into(), origin.clone());
-                Catalog::Rest(origin.trim_end_matches('/').to_owned())
-            } else if purpose.dataset_suite().is_some() {
-                Catalog::ReadyDataset
-            } else if kind == "hadoop" {
-                Catalog::Hadoop(
-                    warehouse
-                        .clone()
-                        .context("Hadoop fixture omitted warehouse")?,
-                )
+                if purpose.dataset_suite().is_some() {
+                    Catalog::ReadyDataset
+                } else {
+                    Catalog::Rest(origin.trim_end_matches('/').to_owned())
+                }
             } else {
                 Catalog::Other
             };
             let name = purpose.name();
-            let trino_compatible = kind != "hadoop";
-            let extension = if trino_compatible {
-                (!extension.is_empty()).then_some(extension)
-            } else {
-                properties.extend(extension);
-                None
-            };
             entries.push(RoleCatalogFixture {
                 name: name.to_owned(),
                 properties,
-                extension,
-                trino_compatible,
+                extension: (!extension.is_empty()).then_some(extension),
+                trino_compatible: true,
             });
             facts.bind_preconfigured(name, physical)?;
             bindings.insert(
@@ -333,12 +312,6 @@ impl FixtureCatalogs {
         self.backend
             .apply_to_overlay(&mut overlay, RoleTarget::AllBe);
         (overlay, self.environment.clone())
-    }
-
-    pub fn hadoop_warehouse(&self) -> Option<&str> {
-        [CatalogPurpose::Hadoop, CatalogPurpose::HadoopAddFiles]
-            .iter()
-            .find_map(|purpose| self.bindings[purpose.name()]["warehouse"].as_str())
     }
 
     pub fn require_serving(&self, conn: &ConnectionConfig, deadline: Instant) -> Result<()> {

@@ -51,6 +51,8 @@ use crate::actors::sql::{
 };
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use anyhow::{Context, Result, anyhow, bail};
+use novarocks_cluster_harness::fixture_run::RunBudget;
+use novarocks_cluster_harness::isolated_iceberg_rest::LocalWarehouseRestFixture;
 use novarocks_cluster_harness::preconfigured_catalog::PreparedRoleCatalogDirectory;
 use novarocks_cluster_harness::{
     QueryLifecycleFailureSite, QueryLifecycleStructuredSnapshot, TestClusterOwner,
@@ -64,12 +66,11 @@ use novarocks_iceberg::iceberg::puffin::APACHE_DATASKETCHES_THETA_V1;
 use novarocks_iceberg::iceberg::spec::TableMetadata;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use super::sql_execution_controls::{SelectedStatement, SqlIntentOwner, StatementSpec};
-use super::static_catalog_placement::new_catalog;
+use super::static_catalog_placement::StaticRestCatalogs;
 use super::writer_statement_actor;
 use writer_statement_actor::{WriterActor, retain_write_result};
 #[path = "distributed_writer/metrics.rs"]
@@ -814,10 +815,11 @@ fn seed_source_files(
     database: &str,
     source: &str,
     warehouse_name: &str,
-) -> Result<()> {
+) -> Result<LocalWarehouseRestFixture> {
     let warehouse = create_warehouse(context, warehouse_name)?;
     create_catalog(control, catalog, &warehouse)?;
-    seed_bound_source_files(control, catalog, database, source)
+    seed_bound_source_files(control, catalog, database, source)?;
+    Ok(warehouse)
 }
 
 /// Seed six independently committed files in the already installed catalog.
@@ -1117,7 +1119,7 @@ impl Scenario for DistributedWriterConcurrentProgress {
         let user = context.sql_user().to_owned();
         let port = context.trino_port();
         let mut control = SqlSession::new(&user, port, context.deadline())?;
-        seed_source_files(
+        let _warehouse = seed_source_files(
             context,
             &mut control,
             CONCURRENT_CATALOG,
@@ -1285,7 +1287,7 @@ fn await_concurrent_append_holds(
 /// single snapshot from a frontend that is the only thing that can commit.
 #[derive(Default)]
 struct DistributedWriterDataflow {
-    warehouses: Mutex<Option<tempfile::TempDir>>,
+    rest_catalogs: StaticRestCatalogs,
 }
 
 impl Scenario for DistributedWriterDataflow {
@@ -1310,20 +1312,20 @@ impl Scenario for DistributedWriterDataflow {
         "connector/distributed-writer-dataflow"
     }
 
-    fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        let mut owner = self
-            .warehouses
-            .lock()
-            .map_err(|_| anyhow!("warehouse lock poisoned"))?;
-        anyhow::ensure!(owner.is_none(), "writer warehouses already prepared");
-        let warehouses = tempfile::Builder::new()
-            .prefix("writer-warehouses-")
-            .tempdir_in(std::path::absolute(scenario_root)?)
-            .context("allocate the distributed writer's isolated warehouses")?;
-        let shared = new_catalog(warehouses.path(), DATAFLOW_CATALOG, "shared")?;
+    fn launch_config_with_fixture_run(
+        &self,
+        scenario_root: &Path,
+        budget: &RunBudget,
+    ) -> Result<ScenarioLaunchConfig> {
+        let shared =
+            self.rest_catalogs
+                .catalog(scenario_root, budget, DATAFLOW_CATALOG, "shared")?;
         let warmup = WARMUP_CATALOGS
             .iter()
-            .map(|name| new_catalog(warehouses.path(), name, name))
+            .map(|name| {
+                self.rest_catalogs
+                    .catalog(scenario_root, budget, name, name)
+            })
             .collect::<Result<Vec<_>>>()?;
         let frontend_catalogs = std::iter::once(shared.clone())
             .chain(warmup.iter().cloned())
@@ -1341,22 +1343,11 @@ impl Scenario for DistributedWriterDataflow {
             )?;
             backend.apply_to_overlay(&mut launch.config_overlay, RoleTarget::Be(index));
         }
-        *owner = Some(warehouses);
         Ok(launch)
     }
 
     fn teardown(&self) -> Result<()> {
-        let warehouses = self
-            .warehouses
-            .lock()
-            .map_err(|_| anyhow!("warehouse lock poisoned"))?
-            .take();
-        if let Some(warehouses) = warehouses {
-            warehouses
-                .close()
-                .context("remove the distributed writer's isolated warehouses")?;
-        }
-        Ok(())
+        self.rest_catalogs.shutdown()
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
@@ -1507,8 +1498,8 @@ impl Scenario for DistributedWriterDataflow {
 /// while exactly one root aggregates the prepared set and the frontend records
 /// exactly one provider publication.
 ///
-/// The Hadoop catalog's version hint is part of the external catalog format.
-/// Requiring it to advance by one is the process-independent assertion that
+/// Require the REST catalog's new metadata to name the original pointer as
+/// its immediate predecessor. This independently checks that
 /// data and SetStatistics were committed by one catalog transaction rather
 /// than by a data commit followed by a statistics commit.
 struct DistributedStatisticsDataflow;
@@ -1578,8 +1569,7 @@ impl Scenario for DistributedStatisticsDataflow {
                 .with_context(|| format!("seed statistics rows {low}..{high}"))?;
         }
 
-        let source_root = hadoop_table_root(&warehouse, DATABASE, SOURCE);
-        let source_metadata_before = hadoop_metadata_version(&source_root)?;
+        let source_metadata_before = warehouse.table_metadata_location(DATABASE, SOURCE)?;
         let source_snapshots_before = snapshot_count(&mut control, &source)?;
         let analyze_tasks_before = task_admission_counts(context)?;
 
@@ -1594,14 +1584,9 @@ impl Scenario for DistributedStatisticsDataflow {
             &analyze_tasks_after,
             "distributed ANALYZE",
         )?;
-        let source_metadata_after = hadoop_metadata_version(&source_root)?;
-        if source_metadata_after != source_metadata_before + 1 {
-            bail!(
-                "ANALYZE advanced Hadoop metadata from v{source_metadata_before} to \
-                 v{source_metadata_after}; one statistics publication must create exactly one \
-                 metadata version"
-            );
-        }
+        let source_metadata_after = load_rest_metadata(&warehouse, DATABASE, SOURCE)?;
+        source_metadata_after
+            .assert_single_commit(&source_metadata_before, "distributed ANALYZE")?;
         let source_snapshots_after = snapshot_count(&mut control, &source)?;
         if source_snapshots_after != source_snapshots_before {
             bail!(
@@ -1610,8 +1595,11 @@ impl Scenario for DistributedStatisticsDataflow {
                  snapshot"
             );
         }
-        let analyze_ndv =
-            assert_current_theta_metadata(&source_root, SEED_ROWS as f64, "distributed ANALYZE")?;
+        let analyze_ndv = assert_current_theta_metadata(
+            &source_metadata_after.table,
+            SEED_ROWS as f64,
+            "distributed ANALYZE",
+        )?;
         assert_show_theta_statistics(
             &mut control,
             &source,
@@ -1625,8 +1613,7 @@ impl Scenario for DistributedStatisticsDataflow {
                 "CREATE TABLE {target} (v BIGINT) WITH (statistics_collect_on_write = true)"
             ))
             .context("create collect-on-write target")?;
-        let target_root = hadoop_table_root(&warehouse, DATABASE, TABLE);
-        let metadata_before = hadoop_metadata_version(&target_root)?;
+        let metadata_before = warehouse.table_metadata_location(DATABASE, TABLE)?;
         let snapshots_before = snapshot_count(&mut control, &target)?;
         let before = all_write_counters(context)?;
         let ceiling = peak_ceiling(&before);
@@ -1682,15 +1669,13 @@ impl Scenario for DistributedStatisticsDataflow {
                  snapshots; data and statistics must publish as one snapshot"
             );
         }
-        let metadata_after = hadoop_metadata_version(&target_root)?;
-        if metadata_after != metadata_before + 1 {
-            bail!(
-                "collect-on-write advanced Hadoop metadata from v{metadata_before} to \
-                 v{metadata_after}; data and SetStatistics must share one catalog commit"
-            );
-        }
-        let write_ndv =
-            assert_current_theta_metadata(&target_root, SEED_ROWS as f64, "collect-on-write")?;
+        let metadata_after = load_rest_metadata(&warehouse, DATABASE, TABLE)?;
+        metadata_after.assert_single_commit(&metadata_before, "collect-on-write")?;
+        let write_ndv = assert_current_theta_metadata(
+            &metadata_after.table,
+            SEED_ROWS as f64,
+            "collect-on-write",
+        )?;
         assert_show_theta_statistics(
             &mut control,
             &target,
@@ -1742,8 +1727,7 @@ impl Scenario for DistributedStatisticsDataflow {
             ))
             .context("create wide collect-on-write target")?;
 
-        let wide_target_root = hadoop_table_root(&warehouse, DATABASE, WIDE_TARGET);
-        let wide_metadata_before = hadoop_metadata_version(&wide_target_root)?;
+        let wide_metadata_before = warehouse.table_metadata_location(DATABASE, WIDE_TARGET)?;
         let wide_snapshots_before = snapshot_count(&mut control, &wide_target)?;
         let wide_write_before = all_write_counters(context)?;
         let wide_peak_ceiling = peak_ceiling(&wide_write_before);
@@ -1797,15 +1781,10 @@ impl Scenario for DistributedStatisticsDataflow {
                  {wide_snapshots_after} snapshots; expected one"
             );
         }
-        let wide_metadata_after = hadoop_metadata_version(&wide_target_root)?;
-        if wide_metadata_after != wide_metadata_before + 1 {
-            bail!(
-                "wide collect-on-write advanced Hadoop metadata from v{wide_metadata_before} to \
-                 v{wide_metadata_after}; data and 1024 statistics artifacts must share one commit"
-            );
-        }
+        let wide_metadata_after = load_rest_metadata(&warehouse, DATABASE, WIDE_TARGET)?;
+        wide_metadata_after.assert_single_commit(&wide_metadata_before, "wide collect-on-write")?;
         assert_current_theta_metadata_count(
-            &wide_target_root,
+            &wide_metadata_after.table,
             WIDE_ROWS as f64,
             WIDE_STATISTICS_CHANNELS,
             "wide collect-on-write",
@@ -1819,14 +1798,14 @@ impl Scenario for DistributedStatisticsDataflow {
             "statistics-dataflow topology=1FE+3BE \
              analyze_task_delta={analyze_task_delta:?} analyze_ndv={analyze_ndv} \
              write_task_delta={write_task_delta:?} writing_backends={:?} root_be={} \
-             commit_fragments={} write_ndv={} metadata_versions={}=>{} \
+             commit_fragments={} write_ndv={} metadata_locations={}=>{} \
              wide_channels={} wide_root_be={} wide_partial_delta={wide_partial_delta:?}",
             delta.writing_backends,
             root,
             delta.commit_fragments,
             write_ndv,
             metadata_before,
-            metadata_after,
+            metadata_after.location,
             WIDE_STATISTICS_CHANNELS,
             wide_root,
         );
@@ -1943,38 +1922,72 @@ fn assert_wide_writer_partials(
     Ok(())
 }
 
-fn hadoop_table_root(warehouse: &Path, database: &str, table: &str) -> std::path::PathBuf {
-    warehouse.join(database).join(table)
+struct RestTableMetadata {
+    location: String,
+    table: TableMetadata,
 }
 
-fn hadoop_metadata_version(table_root: &Path) -> Result<u32> {
-    let hint = table_root.join("metadata/version-hint.text");
-    std::fs::read_to_string(&hint)
-        .with_context(|| format!("read Hadoop version hint {}", hint.display()))?
-        .trim()
-        .parse::<u32>()
-        .with_context(|| format!("parse Hadoop version hint {}", hint.display()))
+impl RestTableMetadata {
+    fn assert_single_commit(&self, previous: &str, label: &str) -> Result<()> {
+        anyhow::ensure!(
+            self.location != previous
+                && self
+                    .table
+                    .metadata_log()
+                    .last()
+                    .is_some_and(|entry| entry.metadata_file == previous),
+            "{label}: REST metadata {} must directly succeed {previous}",
+            self.location,
+        );
+        Ok(())
+    }
 }
 
-fn assert_current_theta_metadata(table_root: &Path, expected_ndv: f64, label: &str) -> Result<f64> {
-    let values = assert_current_theta_metadata_count(table_root, expected_ndv, 1, label)?;
+fn local_file_path(location: &str) -> Result<std::path::PathBuf> {
+    if location.starts_with("file:") {
+        return reqwest::Url::parse(location)?
+            .to_file_path()
+            .map_err(|()| anyhow!("invalid local file location: {location}"));
+    }
+    let path = Path::new(location);
+    anyhow::ensure!(
+        path.is_absolute(),
+        "expected local file location: {location}"
+    );
+    Ok(path.to_owned())
+}
+
+fn load_rest_metadata(
+    rest: &LocalWarehouseRestFixture,
+    database: &str,
+    name: &str,
+) -> Result<RestTableMetadata> {
+    let location = rest.table_metadata_location(database, name)?;
+    let path = local_file_path(&location)?.canonicalize()?;
+    anyhow::ensure!(
+        path.starts_with(rest.warehouse_path()),
+        "REST metadata points outside the private warehouse"
+    );
+    let table = serde_json::from_slice(&std::fs::read(&path)?)
+        .with_context(|| format!("decode REST Iceberg metadata {}", path.display()))?;
+    Ok(RestTableMetadata { location, table })
+}
+
+fn assert_current_theta_metadata(
+    metadata: &TableMetadata,
+    expected_ndv: f64,
+    label: &str,
+) -> Result<f64> {
+    let values = assert_current_theta_metadata_count(metadata, expected_ndv, 1, label)?;
     Ok(values[0])
 }
 
 fn assert_current_theta_metadata_count(
-    table_root: &Path,
+    metadata: &TableMetadata,
     expected_ndv: f64,
     expected_blobs: usize,
     label: &str,
 ) -> Result<Vec<f64>> {
-    let version = hadoop_metadata_version(table_root)?;
-    let path = table_root
-        .join("metadata")
-        .join(format!("v{version}.metadata.json"));
-    let bytes = std::fs::read(&path)
-        .with_context(|| format!("read {label} metadata {}", path.display()))?;
-    let metadata: TableMetadata = serde_json::from_slice(&bytes)
-        .with_context(|| format!("decode {label} Iceberg metadata {}", path.display()))?;
     let current = metadata
         .current_snapshot()
         .with_context(|| format!("{label} table has no current snapshot"))?;
@@ -2949,7 +2962,7 @@ impl Scenario for DistributedWriterFaults {
         let target = format!("{CATALOG}.{DATABASE}.{TABLE}");
 
         context.action("seed one committed source file per backend");
-        seed_source_files(
+        let warehouse = seed_source_files(
             context,
             &mut control,
             CATALOG,
@@ -2997,15 +3010,9 @@ impl Scenario for DistributedWriterFaults {
                         "CREATE TABLE {case_target} (v BIGINT) WITH (statistics_collect_on_write = true)"
                     ))
                     .context("create the original isolated sealed-object target")?;
-                let table_root = hadoop_table_root(
-                    &context
-                        .runtime_dir()
-                        .join("warehouses/distributed-writer-faults"),
-                    DATABASE,
-                    fault.target_table(),
-                );
+                let metadata = load_rest_metadata(&warehouse, DATABASE, fault.target_table())?;
                 anyhow::ensure!(
-                    owned_root_parquet_paths(context, &table_root)?.is_empty(),
+                    owned_root_parquet_paths(context, &warehouse, &metadata.table)?.is_empty(),
                     "fresh sealed-object target already contains data files"
                 );
                 snapshot_count(&mut control, &case_target)?
@@ -3072,17 +3079,15 @@ impl Scenario for DistributedWriterFaults {
                     accepted.as_ref(),
                     &selected,
                 )?;
-                let table_root = hadoop_table_root(
-                    &context
-                        .runtime_dir()
-                        .join("warehouses/distributed-writer-faults"),
-                    DATABASE,
-                    fault.target_table(),
-                );
+                let metadata = load_rest_metadata(&warehouse, DATABASE, fault.target_table())?;
                 // The original statement's binding has drained and its worker
                 // contexts exited. Only its fresh owned target's actual data
                 // location is observed; other cases cannot contribute files.
-                retained_objects.push(capture_sealed_root_objects(context, &table_root)?);
+                retained_objects.push(capture_sealed_root_objects(
+                    context,
+                    &warehouse,
+                    &metadata.table,
+                )?);
             }
             let Err(error) = outcome else {
                 bail!("{case} did not fail the write");
@@ -4004,18 +4009,14 @@ fn sealed_object_digest(path: &Path) -> Result<(u64, [u8; 32])> {
 
 fn owned_root_parquet_paths(
     context: &mut ScenarioContext,
-    table_root: &Path,
+    rest: &LocalWarehouseRestFixture,
+    metadata: &TableMetadata,
 ) -> Result<Vec<std::path::PathBuf>> {
-    // Hadoop publishes a canonical absolute location even when the runner's
-    // artifact root is relative or uses a filesystem alias.
-    let owned = table_root.canonicalize()?;
-    let table_root = owned.as_path();
-    let version = hadoop_metadata_version(table_root)?;
-    let metadata: TableMetadata = serde_json::from_slice(&std::fs::read(
-        table_root
-            .join("metadata")
-            .join(format!("v{version}.metadata.json")),
-    )?)?;
+    let owned = local_file_path(metadata.location())?.canonicalize()?;
+    anyhow::ensure!(
+        owned.starts_with(rest.warehouse_path()),
+        "object oracle refuses a table outside the private REST warehouse"
+    );
     // Follow the actual table metadata, not a guessed SDK filename or a
     // deletion-writer staging path. Each new target belongs to this one run.
     let data = metadata
@@ -4023,13 +4024,13 @@ fn owned_root_parquet_paths(
         .get("write.data.path")
         .cloned()
         .unwrap_or_else(|| format!("{}/data", metadata.location().trim_end_matches('/')));
-    let data = Path::new(data.strip_prefix("file://").unwrap_or(&data));
+    let data = local_file_path(&data)?;
     anyhow::ensure!(
-        data.is_absolute() && data.starts_with(table_root),
+        data.starts_with(&owned),
         "object oracle refuses data outside its original local table"
     );
     // Fresh CREATE need not create a data directory before any append.
-    match std::fs::symlink_metadata(data) {
+    match std::fs::symlink_metadata(&data) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error.into()),
         Ok(metadata) => anyhow::ensure!(
@@ -4071,9 +4072,10 @@ fn owned_root_parquet_paths(
 
 fn capture_sealed_root_objects(
     context: &mut ScenarioContext,
-    table_root: &Path,
+    rest: &LocalWarehouseRestFixture,
+    metadata: &TableMetadata,
 ) -> Result<Vec<SealedRootObject>> {
-    let paths = owned_root_parquet_paths(context, table_root)?;
+    let paths = owned_root_parquet_paths(context, rest, metadata)?;
     anyhow::ensure!(
         !paths.is_empty(),
         "real sealed writer collection has no surviving objects"

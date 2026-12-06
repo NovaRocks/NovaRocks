@@ -1,5 +1,5 @@
 explicit_only = false
-fixture_catalogs = ["ice_hadoop"]
+fixture_catalogs = ["ice_rest"]
 
 [impact]
 paths = [

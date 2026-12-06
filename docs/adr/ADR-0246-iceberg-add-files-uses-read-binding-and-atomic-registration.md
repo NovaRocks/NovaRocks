@@ -5,6 +5,10 @@ domain: [provider-spi, frontend-dml]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0303
+    scope: "Registration of Parquet files without field IDs through conditional installation of a name mapping."
+    link: "ADR-0303-iceberg-writes-through-rest-catalogs.md"
 partially-supersedes:
   - id: ADR-0024
     scope: "ADD FILES source manifest, field identity, fixed limits and re-planning per attempt"

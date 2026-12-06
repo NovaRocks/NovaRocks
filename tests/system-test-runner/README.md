@@ -43,11 +43,13 @@ CLI package 为 `novarocks-system-test-cli`，原 package `novarocks-system-test
 
 开发角色模板为 FE 设置 `catalog.management=dynamic` 与 `catalog.store=memory`，BE 设置 `catalog.management=dynamic`。harness 复制 FE 和 BE 模板，再为每个进程绑定端口、数据目录和内部通信。需要静态 catalog 的场景按角色安装预置文件，并在文件中使用环境变量引用。角色目录和环境在同一集群重启时复用。
 
+借用 Iceberg 表驱动 SQL、执行或故障的场景按需启动运行独占的 REST 服务和仓库。需要静态目录的场景先启动 REST，再生成角色目录和启动角色。采用本地仓库的场景要求可用的 Docker 和准备好的 `image:iceberg-rest` fixture 输入。静态凭据和缓存隔离场景为两个有独立请求审计的 S3 域各启动一个 REST 服务。迁移后的 writer 场景查询 REST loadTable 返回的 `metadata-location`，从实际文件核对提交和统计。
+
 `frontend-lifecycle/static-file-disposable-carrier` 验证预置绑定、FE 重启和数据读回。`catalog-state/catalog-attachment-restart` 验证普通 FE 重启后开发目录消失，同名重建使用新 reader version 且读回原数据。`membership/catalog-manifest-pages` 检查实际控制端点的清单分页、旧 BE 身份请求的拒绝及 FE 重启后的清单重建。`connector/static-catalog-placement` 检查按角色目录放置、分区写入及无匹配时零派发。`connector/role-local-rest-identity` 记录公开的角色请求计数，覆盖 1FE+3BE 中不同本机身份和真实 STS 写入与读回。
 
 `catalog/mem-1-m07-real-rest-listing` 沿旧动态入口验证注册零枚举、零元数据加载、后续 SQL 的精确计数、独立余量核对和清理。`catalog/static-real-rest-listing` 使用独立 READY 数据，从角色启动前观察同一组断言。两者按原声明在 Linux arm64 运行。在同一候选取得完整对照和 `catalog-state/drop-blocked-by-mv` 的真实退出与清理证据之后才切换正式入口。
 
-UEA-5F 的六个 `exchange/` 场景在真实 1FE+3BE 上覆盖 gather/broadcast/shuffle 的有序背压、多查询 probe/build 进展、接纳后丢 Unit 应答与准确重放、grant 订阅新 generation、超传输期限的真实 Source 停泊、以及压力下短查询和 KILL QUERY。它们使用原受管 runtime 的私有 Hadoop Iceberg warehouse 和普通 SQL 写入种子数据，不调用共享 fixture 维护或 benchmark producer。
+UEA-5F 的六个 `exchange/` 场景在真实 1FE+3BE 上覆盖 gather/broadcast/shuffle 的有序背压、多查询 probe/build 进展、接纳后丢 Unit 应答与准确重放、grant 订阅新 generation、超传输期限的真实 Source 停泊、以及压力下短查询和 KILL QUERY。它们使用本次运行独占的 REST Iceberg warehouse 和普通 SQL 写入种子数据，不调用共享 fixture 维护或 benchmark producer。
 
 这六场景显式使用 floor1/max2/floating1/window2、单次传输 1000ms、既有 256KiB 共享发送预算及 8KiB batch target（不是新的消息拒绝边界）；没有修改生产默认值。种子保留六个各 4096 行的独立 Parquet 文件，并检查原文件大小的最小 split weight 前提；实际等权放置和单文件 page 边界共同保证 shuffle 流有第二个 Data Unit。`connector/distributed-writer-row-level-small-slots` 单独保留原 row-level 数据、oracle、DOP 和期限，仅使用 floor1/max2/floating0/window1 与原 authenticated writer append hold；原 `connector/distributed-writer-row-level` 继续使用默认配置。发现与影响声明是原 Scenario 集合的事实，注册存在不代表运行通过。
 
@@ -339,8 +341,8 @@ The explicit `query-lifecycle/json-membership-full-eos`, `json-membership-cancel
 and `json-membership-capacity` scenarios protect the null-aware mark join's real
 build/probe lifecycle. Run them on the main dev artifact with 1FE+3BE when
 changing SQL mark planning, signed JSON IN equality, join build/probe or the
-JSON normalization or Variant rendering. Each invocation creates private Hadoop Iceberg tables under
-its managed runtime; it needs no shared external fixture.
+JSON normalization or Variant rendering. Each invocation creates private REST Iceberg tables in its own
+local warehouse; it needs no shared external fixture.
 
 The first two scenarios nominate an actual mark Task with an actual remote output
 destination from the frozen graph. An authenticated exact statement/Task action

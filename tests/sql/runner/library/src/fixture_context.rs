@@ -370,29 +370,29 @@ impl RunNames {
 /// A READY publication contributes policy only; its benchmark warehouse stays read-only.
 pub(crate) fn admit(config: &RunnerConfig, root: &Path, seconds: u64) -> Result<RunBudget> {
     (|| -> Result<_> {
-        let machine = config
+        let manifest = config
             .values
             .get("fixture_env_file")
-            .map(|env| {
-                let manifest = Path::new(env)
-                    .parent()
-                    .context("fixture publication directory")?
-                    .join("manifest.json");
-                let value: serde_json::Value = serde_json::from_slice(&std::fs::read(manifest)?)?;
-                let machine = value["runtime"]["machine"].clone();
-                if machine.is_object() {
-                    ensure!(
-                        value["ready"] == true && machine["phase"] == "ready",
-                        "shared fixture publication is not ready"
-                    );
-                    Ok(Some(machine))
-                } else {
-                    Ok(None)
-                }
+            .map(|env| -> Result<serde_json::Value> {
+                let path = Path::new(env).with_file_name("manifest.json");
+                serde_json::from_slice(&std::fs::read(&path)?)
+                    .with_context(|| format!("read fixture publication {}", path.display()))
             })
-            .transpose()?
-            .flatten();
-        let policy = match &machine {
+            .transpose()?;
+        let machine = manifest
+            .as_ref()
+            .map(|value| &value["runtime"]["machine"])
+            .filter(|machine| machine.is_object());
+        if let Some(machine) = machine {
+            ensure!(
+                manifest
+                    .as_ref()
+                    .is_some_and(|value| value["ready"] == true)
+                    && machine["phase"] == "ready",
+                "shared fixture publication is not ready"
+            );
+        }
+        let policy = match machine {
             Some(value) => serde_json::from_value(value["policy"].clone())?,
             None => FixturePolicy::from_environment()?,
         };
@@ -407,23 +407,20 @@ pub(crate) fn admit(config: &RunnerConfig, root: &Path, seconds: u64) -> Result<
                     "s3://novarocks/sql-{:x}",
                     Sha256::digest(root.to_string_lossy().as_bytes())
                 );
-                let warehouse = std::env::var("CATALOG_WAREHOUSE_URI")
-                    .ok()
-                    .filter(|v| v.starts_with("s3://") && !v.contains("${"))
-                    .or_else(|| {
-                        config
-                            .values
-                            .get("iceberg_catalog_warehouse")
-                            .filter(|v| v.starts_with("s3://") && !v.contains("${"))
-                            .cloned()
+                let worktree = manifest
+                    .as_ref()
+                    .map(|value| {
+                        value["storage_domains"]["independent"]["worktree"]
+                            .as_str()
+                            .context("fixture publication omitted its worktree storage root")
                     })
-                    .unwrap_or(fallback);
-                ScratchIdentity::create(&warehouse)?
+                    .transpose()?;
+                ScratchIdentity::create(worktree.unwrap_or(&fallback))?
             }
         };
         let budget = RunBudget::admit(policy, identity, seconds, inherited)?;
         if let Some(machine) = machine {
-            budget.validate_machine(&machine)?;
+            budget.validate_machine(machine)?;
         }
         Ok(budget)
     })()

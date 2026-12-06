@@ -165,7 +165,7 @@ impl Scenario for JsonRelationalKeys {
             .map(str::to_owned),
         );
         declaration.basis = Some(
-            "Fresh FE+3BE and private Hadoop Iceberg splits. Independently differing raw key routes and actual nonempty exchange handoffs tie each result to the original Tasks and backend processes.",
+            "Fresh FE+3BE and private REST Iceberg splits. Independently differing raw key routes and actual nonempty exchange handoffs tie each result to the original Tasks and backend processes.",
         );
         declaration
     }

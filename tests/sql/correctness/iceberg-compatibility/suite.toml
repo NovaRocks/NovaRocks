@@ -99,7 +99,6 @@ scope = "suite"
 
 [fixture_case_catalogs]
 connector_data_mutation_add_files = ["ice_rest"]
-connector_data_mutation_add_files_hadoop = ["ice_hadoop_add_files"]
 iceberg_read_block_output_policy = ["ice_rest_parquet_session", "ice_rest_parquet_output"]
 novarocks_mv_recursive_schema = ["ice_rest_mv"]
 novarocks_mv_visible_content_encodings = ["ice_rest_mv"]
@@ -116,9 +115,6 @@ connector_data_mutation_add_files = [{ catalog = "ice_rest", table = "rwm17c_mai
 primary = "iceberg.interop"
 
 [case_functions.connector_data_mutation_add_files]
-primary = "iceberg.dml"
-
-[case_functions.connector_data_mutation_add_files_hadoop]
 primary = "iceberg.dml"
 
 [case_functions.connector_data_mutation_add_files_nested]

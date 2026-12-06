@@ -11040,19 +11040,6 @@
       "new": "backend_guard"
     },
     {
-      "kind": "rust-identifier",
-      "old": "native_hadoop_rejects_every_document_management_operation_before_catalog_io",
-      "category": "deployment",
-      "reason": "CPA-12 §2.2 ⑤: deployment wording",
-      "definitions": [
-        {
-          "path": "novarocks/connector/iceberg/src/document_storage/create.rs",
-          "line": 195
-        }
-      ],
-      "new": "hadoop_rejects_every_document_management_operation_before_catalog_io"
-    },
-    {
       "kind": "identifier",
       "old": "native_handler",
       "category": "deployment",
@@ -15706,32 +15693,6 @@
         }
       ],
       "new": "sums_named_profile_counters_from_trees"
-    },
-    {
-      "kind": "rust-identifier",
-      "old": "supports_native_install",
-      "category": "deployment",
-      "reason": "CPA-12 §2.2 ⑤: deployment wording",
-      "definitions": [
-        {
-          "path": "novarocks/connector/iceberg/src/hadoop_catalog/publication.rs",
-          "line": 418
-        }
-      ],
-      "new": "supports_install"
-    },
-    {
-      "kind": "rust-identifier",
-      "old": "supports_native_update_install",
-      "category": "deployment",
-      "reason": "CPA-12 §2.2 ⑤: deployment wording",
-      "definitions": [
-        {
-          "path": "novarocks/connector/iceberg/src/hadoop_catalog/publication.rs",
-          "line": 427
-        }
-      ],
-      "new": "supports_update_install"
     },
     {
       "kind": "identifier",
@@ -24066,20 +24027,6 @@
     },
     {
       "kind": "wording",
-      "path": "novarocks/connector/iceberg/src/hadoop_catalog/create_publication.rs",
-      "lines": [
-        85
-      ]
-    },
-    {
-      "kind": "wording",
-      "path": "novarocks/connector/iceberg/src/hadoop_catalog/publication.rs",
-      "lines": [
-        536
-      ]
-    },
-    {
-      "kind": "wording",
       "path": "novarocks/connector/iceberg/src/loaded_table.rs",
       "lines": [
         459
@@ -24161,13 +24108,6 @@
       "path": "novarocks/connector/iceberg/src/wire/mod.rs",
       "lines": [
         18
-      ]
-    },
-    {
-      "kind": "wording",
-      "path": "novarocks/connector/iceberg/tests/hadoop_catalog_fencing.rs",
-      "lines": [
-        317
       ]
     },
     {

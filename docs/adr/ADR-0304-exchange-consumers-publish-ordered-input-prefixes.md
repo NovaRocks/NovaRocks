@@ -1,5 +1,5 @@
 ---
-id: ADR-0301
+id: ADR-0304
 title: "Exchange consumers decode retained units and publish ordered input prefixes"
 domain: [pipeline-execution]
 status: active

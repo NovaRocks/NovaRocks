@@ -31,19 +31,12 @@ use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 
 use novarocks_fs::{FsAccessHandle, FsAccessResolver, FsScheme};
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorListingPageSize, ConnectorOperationControl,
-};
+use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind, ConnectorOperationControl};
 
 use crate::access_binding::IcebergReadBinding;
 
 mod managed_create;
 use managed_create::{ManagedWriteObjects, supports_managed_create};
-
-#[cfg(test)]
-tokio::task_local! {
-    pub(crate) static HADOOP_TEST_LIST_CALLS: std::cell::Cell<usize>;
-}
 
 /// Unit-test observation of original storage requests; no product control route is installed.
 #[cfg(test)]
@@ -65,11 +58,6 @@ pub(crate) fn note_test_storage_request(operation: &'static str, path: &str) {
             path: path.to_owned(),
         });
     });
-}
-
-#[cfg(test)]
-fn note_hadoop_test_list() {
-    let _ = HADOOP_TEST_LIST_CALLS.try_with(|calls| calls.set(calls.get() + 1));
 }
 
 /// The output capability belongs to one logical commit operation, never to the process.
@@ -177,24 +165,6 @@ async fn optional_io_permit(
     }
 }
 
-struct DirectoryListing {
-    directories: std::collections::BTreeSet<String>,
-}
-impl DirectoryListing {
-    fn new() -> Self {
-        Self {
-            directories: std::collections::BTreeSet::new(),
-        }
-    }
-    fn push(&mut self, name: &str) -> Result<()> {
-        self.directories.insert(name.to_owned());
-        Ok(())
-    }
-    fn finish(self) -> Vec<String> {
-        self.directories.into_iter().collect()
-    }
-}
-
 #[derive(Clone, Debug)]
 pub struct IcebergFsAccess {
     handle: FsAccessHandle,
@@ -222,17 +192,6 @@ impl IcebergFsAccess {
                 paths.len()
             )),
         }
-    }
-
-    pub fn supports_conditional_create(&self) -> bool {
-        self.operator().info().capability().write_with_if_not_exists
-    }
-
-    pub async fn ensure_parent_directory(&self) -> std::result::Result<(), String> {
-        let relative_path = self.single_relative_path()?.to_string();
-        IcebergFsStorage::ensure_parent_dir(&self.operator(), &relative_path)
-            .await
-            .map_err(|error| error.to_string())
     }
 }
 
@@ -270,7 +229,6 @@ impl StorageFactory for IcebergFileSystemFactory {
         })?;
         Ok(Arc::new(IcebergFsStorage {
             binding: Some(binding),
-            listing: None,
             admission: self.admission.clone(),
             creation: self.creation.clone(),
             staged_paths: self.staged_paths.clone(),
@@ -283,8 +241,6 @@ pub struct IcebergFsStorage {
     #[serde(skip, default)]
     binding: Option<IcebergReadBinding>,
     #[serde(skip, default)]
-    listing: Option<ConnectorListingPageSize>,
-    #[serde(skip, default)]
     admission: Option<Arc<dyn IcebergWriteAdmission>>,
     #[serde(skip, default)]
     creation: Option<ManagedWriteObjects>,
@@ -296,7 +252,6 @@ impl IcebergFsStorage {
     pub fn new(binding: IcebergReadBinding) -> Self {
         Self {
             binding: Some(binding),
-            listing: None,
             admission: None,
             creation: None,
             staged_paths: None,
@@ -387,62 +342,6 @@ impl IcebergFsStorage {
                 )
             }
         })
-    }
-
-    pub(crate) async fn list_directories(&self, path: &str) -> Result<Vec<String>> {
-        self.check_read_active("list_directories")?;
-        let _io = optional_io_permit(self.admission.as_ref()).await?;
-        let bound = self.listing.unwrap_or(ConnectorListingPageSize::DEFAULT);
-        let mut directories = DirectoryListing::new();
-        let _phase = self.non_http_phase(path).await?;
-        let (access, mut relative_path) = self.resolve_path("list_directories", path).await?;
-        if !relative_path.ends_with('/') {
-            relative_path.push('/');
-        }
-        // The public page limit bounds the requested page size; it does not
-        // prove a hard bound on the remote response body or SDK decoding.
-        #[cfg(test)]
-        note_hadoop_test_list();
-        let result = access
-            .operator()
-            .lister_with(&relative_path)
-            .limit(bound.get())
-            .await;
-        self.check_read_active("list_directories")?;
-        let mut entries = result.map_err(|error| {
-            // Preserve typed List overflow through the Iceberg error source
-            // without retaining or rendering opaque SDK diagnostics.
-            Error::new(
-                ErrorKind::Unexpected,
-                "fs directory traversal could not start",
-            )
-            .with_source(novarocks_spi::connector::ConnectorError::from(
-                novarocks_fs::map_object_store_listing_error(error),
-            ))
-        })?;
-        let prefix = relative_path.trim_start_matches('/');
-        while let Some(entry) = entries.next().await {
-            self.check_read_active("list_directories")?;
-            let entry = entry.map_err(|error| {
-                Error::new(ErrorKind::Unexpected, "fs directory traversal failed").with_source(
-                    novarocks_spi::connector::ConnectorError::from(
-                        novarocks_fs::map_object_store_listing_error(error),
-                    ),
-                )
-            })?;
-            let listed = entry.path().trim_start_matches('/');
-            if let Some(relative) = listed.strip_prefix(prefix) {
-                let relative = relative.trim_start_matches('/');
-                if let Some(directory) = relative.strip_suffix('/')
-                    && !directory.is_empty()
-                    && !directory.contains('/')
-                {
-                    directories.push(directory)?;
-                }
-            }
-        }
-        self.check_read_active("list_directories")?;
-        Ok(directories.finish())
     }
 
     fn storage_arc(&self) -> Arc<dyn Storage> {
@@ -1227,7 +1126,7 @@ pub(crate) fn build_managed_file_io(
     if !supports_managed_create(&access) {
         return Err(ConnectorError::new(
             ConnectorErrorKind::Unsupported,
-            "storage lacks conditional streaming creation and exact observation",
+            "storage lacks managed streaming writes and exact observation",
         ));
     }
     if !journal.requires_creation() || binding.request_context().is_none() {
@@ -1267,105 +1166,6 @@ pub fn build_file_io_for_location(location: &str, binding: IcebergReadBinding) -
     // leaves location validation to the per-operation FsAccessResolver call.
     let _ = location;
     FileIOBuilder::new(Arc::new(IcebergFileSystemFactory::new(binding))).build()
-}
-
-/// Enumerate child directories directly through the provider-owned capability.
-pub(crate) async fn list_directories(
-    location: &str,
-    binding: IcebergReadBinding,
-    bound: ConnectorListingPageSize,
-) -> Result<Vec<String>> {
-    let storage = IcebergFsStorage {
-        binding: Some(binding),
-        listing: Some(bound),
-        admission: None,
-        creation: None,
-        staged_paths: None,
-    };
-    storage.list_directories(location).await
-}
-
-/// Reads may stop at the original request's absolute deadline without leaving
-/// writes or cleanup work in flight. Preserve the request's typed stop fact.
-pub(crate) async fn catalog_read<T>(
-    binding: &IcebergReadBinding,
-    future: impl std::future::Future<Output = T>,
-) -> Result<T> {
-    let cancellation = binding
-        .request_context()
-        .map(novarocks_fs::FileCancellation::from_connector_request)
-        .unwrap_or_default();
-    cancellation.check().map_err(|error| {
-        Error::new(ErrorKind::Unexpected, "Hadoop catalog read stopped")
-            .with_source(ConnectorError::from(error))
-    })?;
-    match futures::future::select(Box::pin(future), Box::pin(cancellation.ended())).await {
-        futures::future::Either::Left((value, _)) => Ok(value),
-        futures::future::Either::Right((error, _)) => Err(Error::new(
-            ErrorKind::Unexpected,
-            "Hadoop catalog read stopped",
-        )
-        .with_source(ConnectorError::from(error))),
-    }
-}
-
-/// Visit one bounded, nonrecursive stream. Every raw entry spends an entry,
-/// including directories and unrelated files; an early stop is not an inventory.
-pub(crate) async fn visit_direct_files<F>(
-    location: &str,
-    binding: IcebergReadBinding,
-    bound: ConnectorListingPageSize,
-    mut visit: F,
-) -> Result<bool>
-where
-    F: FnMut(&str) -> Result<bool>,
-{
-    let storage = IcebergFsStorage::new(binding.clone());
-    storage.check_read_active("list version files")?;
-
-    let _phase = storage.non_http_phase(location).await?;
-    let (access, mut relative) = storage.resolve_path("list version files", location).await?;
-    if !relative.ends_with('/') {
-        relative.push('/');
-    }
-    let operator = access.operator();
-    #[cfg(test)]
-    note_hadoop_test_list();
-    let result = catalog_read(&binding, async {
-        operator.lister_with(&relative).limit(bound.get()).await
-    })
-    .await?;
-    storage.check_read_active("list version files")?;
-    let mut entries = result.map_err(listing_storage_error)?;
-    let prefix = relative.trim_start_matches('/');
-    while let Some(entry) = catalog_read(&binding, entries.next()).await? {
-        storage.check_read_active("list version files")?;
-        let entry = entry.map_err(listing_storage_error)?;
-        let path = entry.path().trim_start_matches('/');
-
-        let name = path.strip_prefix(prefix).ok_or_else(|| {
-            Error::new(
-                ErrorKind::DataInvalid,
-                "Hadoop listing escaped its metadata root",
-            )
-        })?;
-        // OpenDAL's local lister emits the requested directory itself before
-        // its children. It is not a raw child entry and cannot spend their bound.
-        if name.is_empty() {
-            continue;
-        }
-        if entry.metadata().is_file() && !name.contains('/') && !visit(name)? {
-            return Ok(false);
-        }
-    }
-    storage.check_read_active("list version files")?;
-    Ok(true)
-}
-
-fn listing_storage_error(error: crate::opendal::Error) -> Error {
-    Error::new(ErrorKind::Unexpected, "Hadoop filesystem traversal failed").with_source(
-        ConnectorError::from(novarocks_fs::map_object_store_listing_error(error)),
-    )
 }
 
 pub fn build_storage_factory_for_location(
@@ -1480,8 +1280,8 @@ mod tests {
     };
 
     use super::{
-        DirectoryListing, IcebergFsStorage, build_file_io_for_location, format_resolved_location,
-        resolve_access_for_location, resolve_access_for_locations,
+        build_file_io_for_location, format_resolved_location, resolve_access_for_location,
+        resolve_access_for_locations,
     };
 
     #[derive(Debug)]
@@ -1562,6 +1362,7 @@ mod tests {
         type Lister = ();
         type Deleter = ();
         type Copier = ();
+        type Composer = ();
         fn info(&self) -> crate::opendal::raw::ServiceInfo {
             crate::opendal::raw::ServiceInfo::with_scheme("mock")
         }
@@ -1625,9 +1426,8 @@ mod tests {
             from: &str,
             to: &str,
             args: crate::opendal::raw::OpCopy,
-            opts: crate::opendal::raw::OpCopier,
         ) -> crate::opendal::Result<Self::Copier> {
-            crate::opendal::raw::Service::copy(&(), ctx, from, to, args, opts)
+            crate::opendal::raw::Service::copy(&(), ctx, from, to, args)
         }
         async fn rename(
             &self,
@@ -1672,14 +1472,12 @@ mod tests {
                 self.0.events.resume.notified().await;
             }
             self.0.events.log.lock().unwrap().push("close-exit");
-            Ok(
-                crate::opendal::Metadata::new(crate::opendal::EntryMode::FILE).with_content_length(
-                    self.0
-                        .events
-                        .reported_size
-                        .load(std::sync::atomic::Ordering::SeqCst),
-                ),
-            )
+            let size = self
+                .0
+                .events
+                .reported_size
+                .load(std::sync::atomic::Ordering::SeqCst);
+            Ok(crate::opendal::MetadataBuilder::file(size).build())
         }
         async fn abort(&mut self) -> crate::opendal::Result<()> {
             self.0.events.log.lock().unwrap().push("abort-exit");
@@ -2034,88 +1832,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn directory_listing_accepts_more_than_former_entries_and_workspace() {
-        let mut listing = DirectoryListing::new();
-        for index in 0..65_537 {
-            listing
-                .push(&format!("{index:08}-{}", "n".repeat(513)))
-                .unwrap();
-        }
-        listing.push(&"x".repeat(65_537)).unwrap();
-        listing.push(&"x".repeat(65_537)).unwrap();
-        let names = listing.finish();
-        assert_eq!(names.len(), 65_538);
-        assert!(names.iter().map(String::len).sum::<usize>() > 32 * 1024 * 1024);
-        assert!(names.windows(2).all(|names| names[0] < names[1]));
-    }
-
-    #[tokio::test]
-    async fn directory_stream_keeps_filtering_and_accepts_any_complete_page() {
-        let directory = tempfile::tempdir().unwrap();
-        for name in ["z", "a", ".hidden"] {
-            std::fs::create_dir(directory.path().join(name)).unwrap();
-        }
-        std::fs::write(directory.path().join("ordinary-file"), b"file").unwrap();
-        std::fs::create_dir(directory.path().join("a/nested")).unwrap();
-        let location = format!("file://{}/", directory.path().display());
-        let complete = IcebergFsStorage {
-            binding: Some(local_test_binding(None, tokio::runtime::Handle::current())),
-            listing: Some(novarocks_spi::connector::ConnectorListingPageSize::new(1).unwrap()),
-            admission: None,
-            creation: None,
-            staged_paths: None,
-        };
-        assert_eq!(
-            complete.list_directories(&location).await.unwrap(),
-            [".hidden", "a", "z"]
-        );
-    }
-
-    #[tokio::test]
-    async fn direct_version_stream_refuses_partial_inventory_and_preserves_stop_fact() {
-        use novarocks_failure_types::FailureProjection;
-        let directory = tempfile::tempdir().expect("directory");
-        for name in ["v1.metadata.json", "v2.metadata.json"] {
-            std::fs::write(
-                directory.path().join(name),
-                b"JSON is not needed for listing",
-            )
-            .expect("file");
-        }
-        let stop = Arc::new(novarocks_spi::connector::ConnectorStopOwner::new());
-        let request = request(Instant::now() + Duration::from_secs(30), stop.clone());
-        let binding = local_test_binding(None, tokio::runtime::Handle::current())
-            .for_request(request.clone());
-        let mut visited = 0;
-        let error = super::visit_direct_files(
-            directory.path().to_str().expect("directory path"),
-            binding,
-            novarocks_spi::connector::ConnectorListingPageSize::DEFAULT,
-            |_| {
-                visited += 1;
-                stop.request_stop();
-                Ok(true)
-            },
-        )
-        .await
-        .expect_err("partial stream must fail");
-        assert_eq!(visited, 1);
-        let actual = std::error::Error::source(&error)
-            .and_then(|source| source.downcast_ref::<ConnectorError>())
-            .expect("typed connector stop");
-        assert_eq!(actual.kind(), ConnectorErrorKind::Cancelled);
-        assert_eq!(
-            actual.failure_fact(),
-            ConnectorError::from(
-                novarocks_fs::FileCancellation::from_connector_request(&request)
-                    .check()
-                    .expect_err("same file stop")
-            )
-            .failure_fact()
-        );
-    }
-
     fn local_test_binding(
         object_store_config: Option<novarocks_fs::ObjectStoreConfig>,
         runtime: tokio::runtime::Handle,
@@ -2155,7 +1871,6 @@ mod tests {
         let file = directory.path().join("metadata.json");
         std::fs::write(&file, b"manifest").expect("file");
         let location = format!("file://{}", file.display());
-        let folder = format!("file://{}/", directory.path().display());
         let binding = local_test_binding(None, tokio::runtime::Handle::current());
         let cancelled = Arc::new(novarocks_spi::connector::ConnectorStopOwner::new());
         let first = build_file_io_for_location(
@@ -2177,12 +1892,6 @@ mod tests {
             reader.read(0..4).await.expect("range read"),
             Bytes::from_static(b"mani")
         );
-        let first_storage = IcebergFsStorage::new(binding.for_request(request(
-            Instant::now() + Duration::from_secs(30),
-            cancelled.clone(),
-        )));
-        first_storage.list_directories(&folder).await.expect("list");
-
         cancelled.request_stop();
         assert_eq!(
             stopped_kind(&input.exists().await.expect_err("cancelled exists")),
@@ -2200,16 +1909,6 @@ mod tests {
             stopped_kind(&reader.read(0..4).await.expect_err("cancelled range")),
             ConnectorErrorKind::Cancelled
         );
-        assert_eq!(
-            stopped_kind(
-                &first_storage
-                    .list_directories(&folder)
-                    .await
-                    .expect_err("cancelled list")
-            ),
-            ConnectorErrorKind::Cancelled
-        );
-
         let second = build_file_io_for_location(
             &location,
             binding.for_request(request(

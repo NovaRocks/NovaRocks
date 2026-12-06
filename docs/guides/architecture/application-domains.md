@@ -204,7 +204,7 @@ FE 在启动写出前登记有限的未接收产物责任。BE seal 前建立稳
 
 原 custody 位于可丢弃 future 之外；panic 后接管原始责任，不能只剩 ID/JoinHandle 再猜造新
 session。进程崩溃可能丢失清单，不承诺确定回收。扫描 GC（包括 SQL 手动、自动和旧 CTAS
-根扫尾）另需 Provider 证明无未来引用；当前 REST/Hadoop 为 UNPROVEN，不能用年龄、
+根扫尾）另需 Provider 证明无未来引用；当前 REST 为 UNPROVEN，不能用年龄、
 进程内 Unknown 记录或持久 first-observation 替代保护。精确 operation-owned cleanup
 与扫描能力分开，具体支持限制见 [维护指南](../iceberg-v3/maintenance.md)。
 

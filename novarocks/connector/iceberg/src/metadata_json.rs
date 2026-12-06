@@ -80,14 +80,6 @@ impl Error {
             Self::Scan(_) | Self::Json(_) => invalid,
         }
     }
-
-    pub(crate) fn iceberg_kind(&self) -> crate::iceberg::ErrorKind {
-        if self.is_unsupported() {
-            crate::iceberg::ErrorKind::FeatureUnsupported
-        } else {
-            crate::iceberg::ErrorKind::DataInvalid
-        }
-    }
 }
 
 impl std::fmt::Display for Error {
@@ -364,10 +356,6 @@ mod tests {
             assert_eq!(
                 error.connector_kind(novarocks_spi::connector::ConnectorErrorKind::CorruptData),
                 novarocks_spi::connector::ConnectorErrorKind::Unsupported
-            );
-            assert_eq!(
-                error.iceberg_kind(),
-                crate::iceberg::ErrorKind::FeatureUnsupported
             );
         }
     }

@@ -499,7 +499,7 @@ mod tests {
     use std::time::Duration;
 
     struct Fixture {
-        directory: tempfile::TempDir,
+        directory: crate::testkit::rest_catalog::RestTestCatalog,
         adapter: IcebergStagedCreateAdapter,
         prepared: PreparedOperation,
         context: ConnectorRequestContext,
@@ -531,7 +531,7 @@ mod tests {
             metadata_path: Option<StagedMetadataPath>,
             rest_url: Option<String>,
         ) -> Self {
-            let directory = tempfile::tempdir().unwrap();
+            let directory = crate::testkit::rest_catalog::RestTestCatalog::start();
             let publication_id = LakePublicationId::new_v7();
             let table_directory = directory.path().join("table");
             let location = format!("file://{}", table_directory.display());
@@ -544,15 +544,13 @@ mod tests {
                 novarocks_fs::TokioRefreshExecutor::shared(handle.clone()),
                 Arc::new(novarocks_fs::TokioFileIoSpawner::new(handle.clone())),
             );
-            let mut properties = vec![(
-                "iceberg.catalog.warehouse".to_string(),
-                directory.path().display().to_string(),
-            )];
+            let mut properties = directory.catalog_properties();
             if let Some(rest_url) = rest_url {
-                properties.extend([
-                    ("iceberg.catalog.type".into(), "rest".into()),
-                    ("uri".into(), rest_url),
-                ]);
+                let uri = properties
+                    .iter_mut()
+                    .find(|(name, _)| name == "uri")
+                    .expect("REST test catalog declares its endpoint");
+                uri.1 = rest_url;
             }
             let configuration =
                 crate::catalog_config::parse_catalog_configuration("ice", &properties).unwrap();
@@ -973,7 +971,7 @@ mod tests {
         }
     }
     fn original_publication_fixture() -> (
-        tempfile::TempDir,
+        crate::testkit::rest_catalog::RestTestCatalog,
         std::path::PathBuf,
         Arc<OriginalFixtureCapability>,
         novarocks_spi::connector::ConnectorStagedCreateSession,
@@ -986,7 +984,7 @@ mod tests {
         mut fixture: Fixture,
         policy: CreatePolicy,
     ) -> (
-        tempfile::TempDir,
+        crate::testkit::rest_catalog::RestTestCatalog,
         std::path::PathBuf,
         Arc<OriginalFixtureCapability>,
         novarocks_spi::connector::ConnectorStagedCreateSession,

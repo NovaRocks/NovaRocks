@@ -78,22 +78,8 @@ impl Scenario for CatalogAttachmentRestart {
         context.remaining("connect catalog attachment client")?;
         let mut connection =
             sql::SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
-        let warehouse = context
-            .runtime_dir()
-            .join("warehouses")
-            .join("catalog-attachment");
-        std::fs::create_dir_all(&warehouse).with_context(|| {
-            format!(
-                "create catalog attachment warehouse {}",
-                warehouse.display()
-            )
-        })?;
-        let warehouse = warehouse.to_string_lossy().replace('\'', "''");
-        let create_catalog = format!(
-            "CREATE CATALOG tst3_attachment USING iceberg WITH (\"iceberg.catalog.type\" = 'hadoop', \"iceberg.catalog.warehouse\" = '{warehouse}')"
-        );
-        connection
-            .execute(&create_catalog)
+        let warehouse = super::connector::create_warehouse(context, "catalog-attachment")?;
+        super::connector::create_catalog(&mut connection, "tst3_attachment", &warehouse)
             .context("create development catalog")?;
         connection
             .execute("CREATE SCHEMA tst3_attachment.ns")
@@ -139,8 +125,7 @@ impl Scenario for CatalogAttachmentRestart {
         context.remaining("reconnect after catalog attachment restart")?;
         let mut connection =
             sql::SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
-        connection
-            .execute(&create_catalog)
+        super::connector::create_catalog(&mut connection, "tst3_attachment", &warehouse)
             .context("recreate development catalog with the same definition")?;
         let restored = attachment_rows(
             &connector_control_plan::query(

@@ -142,7 +142,6 @@ fn prepare_storage_prefix(
         .admit(&crate::catalog::admission::CatalogAdmissionRequest::new(
             CatalogOperation::AlterProperties,
             CatalogTableName::new(target.namespace.clone(), target.table.clone()),
-            request.context.initiation(),
         ))
         .map_err(connector_unsupported)?;
     let prefix = prepare_set_table_properties(metadata, properties, &request.context)?;

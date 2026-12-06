@@ -89,6 +89,10 @@ Trino 的 SQL 方言、时间语义、元数据查询、预编译语句和多语
 
 `query.max-length` 默认 `1000000`，接受 `0..=1000000000` UTF-16 code units；BMP 字符占一单位，补充平面字符占两单位。超过限制返回 `QUERY_TEXT_TOO_LARGE`，不启动语句工作。`novarocks.local-client.port=0` 由 OS 分配端口，以本次 ready marker 为准；旧 `mysql_port` 与 MySQL 载体配置在启动时明确拒绝。
 
+## 本地 Iceberg
+
+按 [Iceberg 快速上手](../iceberg-v3/quickstart.md) 启动本机 REST fixture，并使用同一份发布中的 FE、BE 角色目录。自行部署时在两份角色目录的 `catalog/` 中安装同名 Trino 定义，`iceberg.catalog.type` 显式选择 `rest` 或 `hive_metastore`。写入使用 REST。
+
 ## RPC 与主 HTTP 监听
 
 | Role | RPC listener | 主 HTTP |

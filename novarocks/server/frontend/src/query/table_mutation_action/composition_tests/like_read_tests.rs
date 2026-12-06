@@ -292,7 +292,7 @@ async fn like_columns_and_create_publish_with_one_original_metadata_admission() 
     .expect("the original planning CPU must actually exit")
     .unwrap()
     .unwrap();
-    let (mut action, operation_id) = fixture
+    let (mut action, _) = fixture
         .action_for(
             "CREATE TABLE ice.atomic.events (LIKE ice.atomic.like_source)",
             Some(columns),
@@ -310,7 +310,8 @@ async fn like_columns_and_create_publish_with_one_original_metadata_admission() 
         let target = action.source.as_ref().unwrap().io.as_ref().unwrap();
         assert!(Arc::ptr_eq(&original, target));
     }
-    let metadata = committed_metadata(&action, operation_id);
+    let (location, metadata) = fixture.catalog.load_table("atomic", "events").await;
+    assert_published_metadata_file(&location, &metadata);
     let schema = metadata.current_schema();
     let fields = schema.as_struct().fields();
     assert_eq!(

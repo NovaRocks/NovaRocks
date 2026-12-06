@@ -40,7 +40,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use tokio::sync::{Notify, oneshot, watch};
 use tokio::task::JoinSet;
-use tokio_stream::Stream;
+use tokio_stream::{Stream, StreamExt};
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -68,15 +68,17 @@ struct AckLoss {
     operation: S3Operation,
     target: AckTarget,
     dropped: bool,
+    every_put: bool,
+    omit_readback_etag: bool,
     readback_etag: Option<HeaderValue>,
-    pause: Option<(PauseAfter, Arc<PausedResponse>)>,
+    pause: Option<(ReadbackPause, Arc<PausedResponse>)>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum PauseAfter {
-    SuccessfulCreate,
-    ReadbackHead,
+pub enum ReadbackPause {
+    BeforeHead,
+    AfterHead,
 }
 
 #[derive(Default)]
@@ -115,15 +117,19 @@ pub struct S3WriteEvent {
     pub upload_id_sha256: Option<String>,
     pub part_number: Option<u32>,
     pub condition_if_none_match_star: bool,
-    pub create_marker: Option<CreateMarker>,
+    pub write_length: Option<u64>,
+    pub write_sha256: Option<String>,
+    pub readback_length: Option<u64>,
     pub readback_sha256: Option<String>,
+    pub readback_if_match: Option<String>,
+    pub readback_head_etag: Option<String>,
     pub readback_matches_head_etag: bool,
     pub attempt: u64,
     pub status: Option<u16>,
     pub xml_code: Option<String>,
     pub upstream_response_complete: bool,
     pub downstream_response_dropped: bool,
-    pub response_pause: Option<PauseAfter>,
+    pub response_pause: Option<ReadbackPause>,
 }
 
 impl S3WriteEvent {
@@ -148,12 +154,6 @@ impl S3WriteEvent {
                 .status
                 .is_some_and(|status| (200..300).contains(&status))
     }
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub struct CreateMarker {
-    pub id: String,
-    pub identity: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -197,6 +197,7 @@ impl ObservedReadBody {
     fn record_complete(&mut self) {
         if let Some(event) = self.recorded.event.as_mut() {
             event.upstream_response_complete = true;
+            event.readback_length = Some(self.size);
             event.readback_sha256 = Some(format!("{:x}", self.digest.clone().finalize()));
         }
     }
@@ -221,6 +222,7 @@ impl Stream for ObservedReadBody {
             Poll::Ready(Some(Err(_))) => {
                 if let Some(event) = self.recorded.event.as_mut() {
                     event.upstream_response_complete = false;
+                    event.readback_length = None;
                     event.readback_sha256 = None;
                 }
             }
@@ -311,25 +313,33 @@ impl S3WriteFault {
     }
 
     pub fn arm_ack_loss(&self, operation: S3Operation, target: AckTarget) -> Result<()> {
-        self.arm(operation, target, None)
+        self.arm(operation, target, false, false, None)
     }
 
-    pub fn arm_ack_loss_with_pause(
+    pub fn arm_repeated_put_ack_loss(
         &self,
-        operation: S3Operation,
         target: AckTarget,
-        phase: PauseAfter,
-    ) -> Result<S3WritePause> {
-        let pause = Arc::new(PausedResponse::default());
-        self.arm(operation, target, Some((phase, pause.clone())))?;
-        Ok(S3WritePause(pause))
+        pause: Option<ReadbackPause>,
+        omit_readback_etag: bool,
+    ) -> Result<Option<S3WritePause>> {
+        let pause = pause.map(|phase| (phase, Arc::new(PausedResponse::default())));
+        self.arm(
+            S3Operation::Put,
+            target,
+            true,
+            omit_readback_etag,
+            pause.clone(),
+        )?;
+        Ok(pause.map(|(_, handle)| S3WritePause(handle)))
     }
 
     fn arm(
         &self,
         operation: S3Operation,
         target: AckTarget,
-        pause: Option<(PauseAfter, Arc<PausedResponse>)>,
+        every_put: bool,
+        omit_readback_etag: bool,
+        pause: Option<(ReadbackPause, Arc<PausedResponse>)>,
     ) -> Result<()> {
         ensure!(
             matches!(operation, S3Operation::Put | S3Operation::Complete),
@@ -348,6 +358,8 @@ impl S3WriteFault {
             operation,
             target,
             dropped: false,
+            every_put,
+            omit_readback_etag,
             readback_etag: None,
             pause,
         });
@@ -497,28 +509,15 @@ fn transport_error() -> io::Error {
     )
 }
 
-fn create_marker(headers: &HeaderMap) -> Option<CreateMarker> {
-    let id = headers
-        .get("x-amz-meta-novarocks-create-id")?
-        .to_str()
-        .ok()?;
-    let identity = headers
-        .get("x-amz-meta-novarocks-create-identity")?
-        .to_str()
-        .ok()?;
-    if id.len() != 36
-        || !id
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
-        || identity.len() != 64
-        || !identity.bytes().all(|byte| byte.is_ascii_hexdigit())
-    {
-        return None;
-    }
-    Some(CreateMarker {
-        id: id.to_owned(),
-        identity: identity.to_owned(),
-    })
+async fn pause_response(
+    event: &mut S3WriteEvent,
+    phase: ReadbackPause,
+    pause: Arc<PausedResponse>,
+) {
+    event.response_pause = Some(phase);
+    *pause.reached.lock().expect("S3 response pause lock") = Some(event.object_path.clone());
+    pause.observed.notify_all();
+    pause.resumed.notified().await;
 }
 
 async fn forward(shared: Arc<Shared>, request: Request<Incoming>) -> io::Result<Response<Body>> {
@@ -535,14 +534,13 @@ async fn forward(shared: Arc<Shared>, request: Request<Incoming>) -> io::Result<
         .headers
         .get(header::IF_NONE_MATCH)
         .is_some_and(|value| value == "*");
-    let (attempt, readback_matches_head_etag) = {
+    let (attempt, readback_matches_head_etag, pause_before_head) = {
         let mut observed = shared
             .observations
             .lock()
             .expect("S3 write observation lock");
         if let Some(fault) = &mut observed.ack_loss
             && fault.operation == operation
-            && conditional
             && matches!(&fault.target, AckTarget::NextObjectUnder(prefix) if path.starts_with(prefix))
         {
             fault.target = AckTarget::Object(path.clone());
@@ -555,14 +553,25 @@ async fn forward(shared: Arc<Shared>, request: Request<Incoming>) -> io::Result<
                         .as_ref()
                         .is_some_and(|etag| parts.headers.get(header::IF_MATCH) == Some(etag))
             });
+        let pause = observed.ack_loss.as_mut().and_then(|fault| {
+            if operation == S3Operation::Head
+                && fault.dropped
+                && matches!(&fault.target, AckTarget::Object(target) if *target == path)
+                && matches!(&fault.pause, Some((ReadbackPause::BeforeHead, _)))
+            {
+                fault.pause.take()
+            } else {
+                None
+            }
+        });
         let attempt = observed
             .attempts
             .entry((operation, path.clone(), upload.clone(), part))
             .or_default();
         *attempt += 1;
-        (*attempt, readback_matches_head_etag)
+        (*attempt, readback_matches_head_etag, pause)
     };
-    let recorded = RecordedRequest {
+    let mut recorded = RecordedRequest {
         shared: Arc::clone(&shared),
         event: Some(S3WriteEvent {
             object_path: path,
@@ -570,8 +579,16 @@ async fn forward(shared: Arc<Shared>, request: Request<Incoming>) -> io::Result<
             upload_id_sha256: upload,
             part_number: part,
             condition_if_none_match_star: conditional,
-            create_marker: conditional.then(|| create_marker(&parts.headers)).flatten(),
+            write_length: None,
+            write_sha256: None,
+            readback_length: None,
             readback_sha256: None,
+            readback_if_match: parts
+                .headers
+                .get(header::IF_MATCH)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned),
+            readback_head_etag: None,
             readback_matches_head_etag,
             attempt,
             status: None,
@@ -581,6 +598,14 @@ async fn forward(shared: Arc<Shared>, request: Request<Incoming>) -> io::Result<
             response_pause: None,
         }),
     };
+    if let Some((phase, pause)) = pause_before_head {
+        pause_response(
+            recorded.event.as_mut().expect("S3 request event is owned"),
+            phase,
+            pause,
+        )
+        .await;
+    }
     let has_body = parts.headers.contains_key(header::TRANSFER_ENCODING)
         || parts
             .headers
@@ -591,14 +616,34 @@ async fn forward(shared: Arc<Shared>, request: Request<Incoming>) -> io::Result<
         .client
         .request(parts.method, url)
         .headers(parts.headers);
+    let payload = Arc::new(Mutex::new((0_u64, Sha256::new())));
     if has_body {
+        let observe_payload = matches!(operation, S3Operation::Put | S3Operation::Part);
+        let observed = Arc::clone(&payload);
         upstream = upstream.body(reqwest::Body::wrap_stream(
-            Body::new(incoming).into_data_stream(),
+            Body::new(incoming).into_data_stream().map(move |chunk| {
+                if observe_payload && let Ok(chunk) = &chunk {
+                    let mut observed = observed.lock().expect("S3 request body observation lock");
+                    observed.0 += chunk.len() as u64;
+                    observed.1.update(chunk);
+                }
+                chunk
+            }),
         ));
     }
     let sent = upstream.send().await;
     match sent {
-        Ok(response) => finish_upstream(recorded, response).await,
+        Ok(response) => {
+            if response.status().is_success()
+                && matches!(operation, S3Operation::Put | S3Operation::Part)
+            {
+                let payload = payload.lock().expect("S3 request body observation lock");
+                let event = recorded.event.as_mut().expect("S3 request event is owned");
+                event.write_length = Some(payload.0);
+                event.write_sha256 = Some(format!("{:x}", payload.1.clone().finalize()));
+            }
+            finish_upstream(recorded, response).await
+        }
         Err(_) => Err(transport_error()),
     }
 }
@@ -632,8 +677,7 @@ async fn finish_upstream(
         if status.is_success() && event.operation == S3Operation::Initiate {
             event.upload_id_sha256 = xml_value(&bytes, "UploadId").map(hash_upload);
         }
-        let successful_create = event.condition_if_none_match_star
-            && status.is_success()
+        let successful_write = status.is_success()
             && match event.operation {
                 S3Operation::Put => true,
                 S3Operation::Complete => {
@@ -655,38 +699,42 @@ async fn finish_upstream(
             if let Some(fault) = &mut observed.ack_loss
                 && matches!(&fault.target, AckTarget::Object(path) if *path == event.object_path)
             {
-                let phase =
-                    if event.operation == fault.operation && successful_create && !fault.dropped {
-                        drop_response = true;
-                        fault.dropped = true;
-                        Some(PauseAfter::SuccessfulCreate)
-                    } else if event.operation == S3Operation::Head
-                        && fault.dropped
-                        && status.is_success()
-                    {
-                        Some(PauseAfter::ReadbackHead)
-                    } else {
-                        None
-                    };
+                let phase = if event.operation == fault.operation
+                    && successful_write
+                    && (!fault.dropped || fault.every_put)
+                {
+                    drop_response = true;
+                    fault.dropped = true;
+                    None
+                } else if event.operation == S3Operation::Head
+                    && fault.dropped
+                    && status.is_success()
+                {
+                    if fault.omit_readback_etag {
+                        headers.remove(header::ETAG);
+                    }
+                    fault.readback_etag = headers.get(header::ETAG).cloned();
+                    event.readback_head_etag = fault
+                        .readback_etag
+                        .as_ref()
+                        .and_then(|value| value.to_str().ok())
+                        .map(str::to_owned);
+                    Some(ReadbackPause::AfterHead)
+                } else {
+                    None
+                };
                 if fault
                     .pause
                     .as_ref()
                     .is_some_and(|(configured, _)| Some(*configured) == phase)
                 {
-                    if phase == Some(PauseAfter::ReadbackHead) {
-                        fault.readback_etag = headers.get(header::ETAG).cloned();
-                    }
                     pause = fault.pause.take();
                 }
             }
             (drop_response, pause)
         };
         if let Some((phase, pause)) = pause {
-            event.response_pause = Some(phase);
-            *pause.reached.lock().expect("S3 response pause lock") =
-                Some(event.object_path.clone());
-            pause.observed.notify_all();
-            pause.resumed.notified().await;
+            pause_response(event, phase, pause).await;
         }
         if drop_response {
             event.downstream_response_dropped = true;
@@ -717,8 +765,12 @@ mod tests {
             upload_id_sha256: None,
             part_number: None,
             condition_if_none_match_star: false,
-            create_marker: None,
+            write_length: None,
+            write_sha256: None,
+            readback_length: None,
             readback_sha256: None,
+            readback_if_match: None,
+            readback_head_etag: None,
             readback_matches_head_etag: false,
             attempt: 1,
             status: Some(404),
@@ -812,6 +864,11 @@ mod tests {
         assert_eq!(exit.accepted_connections, exit.exited_connections);
         assert_eq!(exit.events.len(), 2);
         assert_eq!(exit.events[0].status, Some(200));
+        assert_eq!(exit.events[0].write_length, Some(7));
+        assert_eq!(
+            exit.events[0].write_sha256,
+            Some(format!("{:x}", Sha256::digest(b"content")))
+        );
         assert!(exit.events[0].upstream_response_complete);
         assert!(exit.events[0].downstream_response_dropped);
         assert_eq!(exit.events[1].status, Some(412));
@@ -821,5 +878,98 @@ mod tests {
         );
         assert_eq!(exit.events[1].attempt, 2);
         assert!(!exit.events[1].downstream_response_dropped);
+    }
+
+    #[test]
+    fn persistent_loss_drops_only_the_selected_put_and_preserves_exact_reads() {
+        let upstream = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let upstream_thread = thread::spawn(move || {
+            for (verb, path, body) in [
+                ("PUT", "/bucket/target", ""),
+                ("PUT", "/bucket/untouched", ""),
+                ("PUT", "/bucket/target", ""),
+                ("HEAD", "/bucket/target", ""),
+                ("GET", "/bucket/target", "original"),
+            ] {
+                let (stream, _) = upstream.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut stream = BufReader::new(stream);
+                let mut line = String::new();
+                assert_ne!(stream.read_line(&mut line).unwrap(), 0);
+                assert_eq!(line, format!("{verb} {path} HTTP/1.1\r\n"));
+                let mut condition = None;
+                loop {
+                    line.clear();
+                    assert_ne!(stream.read_line(&mut line).unwrap(), 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some((name, value)) = line.split_once(':')
+                        && name.eq_ignore_ascii_case("if-match")
+                    {
+                        condition = Some(value.trim().to_owned());
+                    }
+                }
+                if verb == "PUT" {
+                    let mut payload = [0; 8];
+                    stream.read_exact(&mut payload).unwrap();
+                    assert_eq!(&payload, b"original");
+                }
+                if verb == "GET" {
+                    assert_eq!(condition.as_deref(), Some("\"stored-etag\""));
+                }
+                write!(stream.get_mut(), "HTTP/1.1 200 OK\r\nConnection: close\r\nETag: \"stored-etag\"\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+            }
+        });
+        let mut proxy = S3WriteFault::start(&origin, Duration::from_secs(5)).unwrap();
+        proxy
+            .arm_repeated_put_ack_loss(AckTarget::NextObjectUnder("/bucket/".into()), None, false)
+            .unwrap();
+        let client = reqwest::blocking::Client::builder()
+            .retry(reqwest::retry::never())
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let target = format!("{}/bucket/target", proxy.endpoint());
+        assert!(client.put(&target).body("original").send().is_err());
+        assert_eq!(
+            client
+                .put(format!("{}/bucket/untouched", proxy.endpoint()))
+                .body("original")
+                .send()
+                .unwrap()
+                .status(),
+            200
+        );
+        assert!(client.put(&target).body("original").send().is_err());
+        let head = client.head(&target).send().unwrap();
+        let etag = &head.headers()[header::ETAG];
+        let body = client
+            .get(&target)
+            .header(header::IF_MATCH, etag)
+            .send()
+            .unwrap()
+            .bytes()
+            .unwrap();
+        assert_eq!(&body[..], b"original");
+        upstream_thread.join().unwrap();
+
+        let exit = proxy.shutdown().unwrap();
+        assert_eq!(exit.events.len(), 5);
+        assert_eq!(exit.accepted_connections, exit.exited_connections);
+        let [write, untouched, retry, head, read] = exit.events.as_slice() else {
+            unreachable!()
+        };
+        assert!(write.downstream_response_dropped && retry.downstream_response_dropped);
+        assert!(!untouched.downstream_response_dropped);
+        assert!(!write.condition_if_none_match_star && !retry.condition_if_none_match_star);
+        assert_eq!(write.write_sha256, retry.write_sha256);
+        assert_eq!(head.readback_head_etag, read.readback_if_match);
+        assert!(read.readback_matches_head_etag && read.upstream_response_complete);
+        assert_eq!(read.readback_length, write.write_length);
+        assert_eq!(read.readback_sha256, write.write_sha256);
     }
 }

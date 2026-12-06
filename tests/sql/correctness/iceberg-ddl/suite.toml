@@ -16,7 +16,7 @@
 # under the License.
 
 explicit_only = false
-fixture_catalogs = ["ice_hadoop"]
+fixture_catalogs = ["ice_rest"]
 
 [fixture_case_local_views]
 trino_definition_column_names = [
@@ -102,9 +102,6 @@ primary = "catalog.view"
 
 [case_functions.drop_last_field]
 primary = "iceberg.schema"
-
-[case_functions.hadoop_atomic_create_fencing]
-primary = "iceberg.publication"
 
 [case_functions.partition_evolution_basic]
 primary = "iceberg.partitioning"

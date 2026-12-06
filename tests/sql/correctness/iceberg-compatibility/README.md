@@ -70,9 +70,8 @@ The exhaustive independent footer and Spark type matrices are waived for this
 IRU-9 execution; these cases do not claim that validation.
 
 The same fixture's `empty-int`, `empty-bigint`, and `empty-region` modes supply
-the three `iceberg-dml/variant_*` cases. Those cases bind an explicit REST
-catalog locally and keep Hadoop as the ordinary suite backend. Empty tables
-keep the original field nullability and have no data files or snapshot,
+the three `iceberg-dml/variant_*` cases. Spark and NovaRocks bind these
+tables to the suite's REST catalog. Empty tables keep the original field nullability and have no data files or snapshot,
 including for the row-lineage and region-partition targets. NovaRocks subscript
 and CAST cases exercise row selection, value conversion and write refusal.
 The `trino-interop/encoding-conformance` scenario exercises the two populated

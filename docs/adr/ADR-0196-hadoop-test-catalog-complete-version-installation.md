@@ -2,9 +2,9 @@
 id: ADR-0196
 title: "Hadoop test catalogs use complete non-replacing version installation and read-only discovery"
 domain: [provider-spi, table-maintenance]
-status: active
+status: superseded
 supersedes: []
-superseded-by: null
+superseded-by: ADR-0303
 partially-superseded-by:
   - id: ADR-0227
     scope: "Ruling 3 fixed 65,536-entry inventory limit; complete discovery, hint, installation and lifecycle rules remain active"

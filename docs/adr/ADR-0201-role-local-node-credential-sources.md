@@ -6,6 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0302
+    scope: "S3-only OSS object I/O; role-local credential ownership and scope checks remain active."
+    link: "ADR-0302-declare-oss-protocol-and-sign-actual-requests.md"
   - id: ADR-0292
     scope: "Role-local deployment replaces the credential registry as the ECS configuration source, while IMDSv2 and immutable scoped signing remain active"
     link: "ADR-0292-install-catalogs-and-credentials-per-native-role.md"

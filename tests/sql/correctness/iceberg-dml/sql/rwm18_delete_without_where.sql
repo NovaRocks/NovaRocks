@@ -30,7 +30,7 @@ INSERT INTO ${case_db}.rwm18_delete_all VALUES
 
 -- query 3
 -- @skip_result_check=true
-CREATE BRANCH dev IN TABLE ice_hadoop.${case_db}.rwm18_delete_all;
+CREATE BRANCH dev IN TABLE ice_rest.${case_db}.rwm18_delete_all;
 
 -- query 4
 -- @skip_result_check=true
@@ -51,7 +51,7 @@ SELECT id FROM ${case_db}.rwm18_delete_all FOR VERSION AS OF 'main' ORDER BY id;
 
 -- query 9
 -- @skip_result_check=true
-DROP BRANCH IF EXISTS dev IN TABLE ice_hadoop.${case_db}.rwm18_delete_all;
+DROP BRANCH IF EXISTS dev IN TABLE ice_rest.${case_db}.rwm18_delete_all;
 
 -- query 10
 -- @skip_result_check=true

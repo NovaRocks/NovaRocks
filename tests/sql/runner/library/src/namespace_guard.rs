@@ -18,7 +18,7 @@
 //! Runner-owned shared REST namespace and fixed run-storage checks.
 use crate::types::{ConnectionConfig, IcebergViewFixtureTarget};
 use anyhow::{Context, Result, ensure};
-use novarocks_cluster_harness::fixture_run::{RunStorageScope, ScratchIdentity, canonical_s3};
+use novarocks_cluster_harness::fixture_run::{RunStorageScope, ScratchIdentity};
 use novarocks_cluster_harness::isolated_iceberg_rest::{RestObjectStoreOwner, RestStorageBinding};
 use novarocks_sql_parser::ast::{
     Expr, LiteralKind, ObjectName, Relation, TrinoCreateCatalog, TrinoStatement,
@@ -31,10 +31,17 @@ use std::time::Instant;
 #[derive(Clone, Debug)]
 pub(crate) enum Catalog {
     Rest(String),
-    Hadoop(String),
     ReadyDataset,
     Other,
 }
+
+#[derive(Debug)]
+pub(crate) enum RestObjectKind {
+    Table,
+    View,
+    MaterializedView,
+}
+
 #[derive(Debug)]
 pub(crate) enum PreparedTrinoNamespace {
     None,
@@ -45,7 +52,7 @@ pub(crate) enum PreparedTrinoNamespace {
         base: String,
         namespace: String,
         object: String,
-        collection: &'static str,
+        kind: RestObjectKind,
     },
 }
 
@@ -58,11 +65,7 @@ fn fixture_catalog(value: &TrinoCreateCatalog) -> Result<Catalog> {
         let key = property.name.value.to_ascii_lowercase();
         if !matches!(
             key.as_str(),
-            "iceberg.catalog.type"
-                | "uri"
-                | "iceberg.catalog.uri"
-                | "warehouse"
-                | "iceberg.catalog.warehouse"
+            "iceberg.catalog.type" | "uri" | "iceberg.catalog.uri"
         ) {
             continue;
         }
@@ -90,13 +93,6 @@ fn fixture_catalog(value: &TrinoCreateCatalog) -> Result<Catalog> {
                 .context("REST catalog omitted exact URI")?
                 .trim_end_matches('/')
                 .to_owned(),
-        )),
-        None | Some("hadoop") => Ok(Catalog::Hadoop(
-            (*properties
-                .get("iceberg.catalog.warehouse")
-                .or_else(|| properties.get("warehouse"))
-                .context("Hadoop catalog omitted exact warehouse")?)
-            .clone(),
         )),
         _ => Ok(Catalog::Other),
     }
@@ -336,11 +332,6 @@ impl NamespaceGuard {
                         .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
             })
     }
-    fn within(&self, uri: &str) -> Result<bool> {
-        let value = canonical_s3(uri)?;
-        Ok(value == self.identity.scope_root
-            || value.starts_with(&format!("{}/", self.identity.scope_root)))
-    }
     fn ensure_write(&self, name: &ObjectName, database: bool) -> Result<()> {
         let Some((catalog, namespace, _)) = self.target(name, database)? else {
             ensure!(
@@ -355,19 +346,11 @@ impl NamespaceGuard {
 
     fn require_writable_catalog(&self, catalog: &str, namespace: &str) -> Result<()> {
         match self.catalog_fact(catalog)? {
-            Some(Catalog::ReadyDataset) => anyhow::bail!("prepared Hadoop warehouse is read-only"),
-            Some(Catalog::Rest(base)) => {
-                if !self.facts.private_rest(&base)? {
-                    ensure!(
-                        self.owned(namespace),
-                        "shared REST write requires an exact namespace of the admitted run"
-                    );
-                }
-            }
-            Some(Catalog::Hadoop(root)) if root.starts_with("s3://") => {
+            Some(Catalog::ReadyDataset) => anyhow::bail!("prepared benchmark catalog is read-only"),
+            Some(Catalog::Rest(base)) if !self.facts.private_rest(&base)? => {
                 ensure!(
-                    self.within(&root)?,
-                    "prepared Hadoop warehouse is read-only"
+                    self.owned(namespace),
+                    "shared REST write requires an exact namespace of the admitted run"
                 );
             }
             _ => {}
@@ -424,19 +407,23 @@ impl NamespaceGuard {
                 }
                 (&value.source, true)
             }
-            CreateTable(value) => return self.prepare_verify(&value.name, "tables"),
-            CreateTableAsSelect(value) => return self.prepare_verify(&value.name, "tables"),
+            CreateTable(value) => return self.prepare_verify(&value.name, RestObjectKind::Table),
+            CreateTableAsSelect(value) => {
+                return self.prepare_verify(&value.name, RestObjectKind::Table);
+            }
             CreateView(value) if self.owns_local_view(&value.name, LocalViewOperation::View)? => {
                 return Ok(PreparedTrinoNamespace::None);
             }
-            CreateView(value) => return self.prepare_verify(&value.name, "views"),
+            CreateView(value) => return self.prepare_verify(&value.name, RestObjectKind::View),
             CreateMaterializedView(value)
                 if self
                     .owns_local_view(&value.name, LocalViewOperation::CreateMaterializedView)? =>
             {
                 return Ok(PreparedTrinoNamespace::None);
             }
-            CreateMaterializedView(value) => return self.prepare_verify(&value.name, "tables"),
+            CreateMaterializedView(value) => {
+                return self.prepare_verify(&value.name, RestObjectKind::MaterializedView);
+            }
             DropTable(value) => (&value.table_name, false),
             DropView(value) if self.owns_local_view(&value.name, LocalViewOperation::View)? => {
                 return Ok(PreparedTrinoNamespace::None);
@@ -508,7 +495,7 @@ impl NamespaceGuard {
     fn prepare_verify(
         &self,
         name: &ObjectName,
-        collection: &'static str,
+        kind: RestObjectKind,
     ) -> Result<PreparedTrinoNamespace> {
         self.ensure_write(name, false)?;
         if let Some((catalog, namespace, Some(object))) = self.target(name, false)?
@@ -519,7 +506,7 @@ impl NamespaceGuard {
                 base,
                 namespace,
                 object,
-                collection,
+                kind,
             });
         }
         Ok(PreparedTrinoNamespace::None)
@@ -549,9 +536,20 @@ impl NamespaceGuard {
                 base,
                 namespace,
                 object,
-                collection,
+                kind,
             } => {
-                self.verify_object(&base, &namespace, &object, collection)?;
+                let collection = match kind {
+                    RestObjectKind::Table => "tables",
+                    RestObjectKind::View | RestObjectKind::MaterializedView => "views",
+                };
+                let response = self.verify_object(&base, &namespace, &object, collection)?;
+                if matches!(kind, RestObjectKind::MaterializedView) {
+                    // The public view and its result table have separate REST identities.
+                    let storage = crate::mv_rest_document_graph::materialized_view_storage_table(
+                        &response, &namespace, &object,
+                    )?;
+                    self.verify_object(&base, &namespace, storage, "tables")?;
+                }
             }
         }
         Ok(())
@@ -664,10 +662,10 @@ impl NamespaceGuard {
         namespace: &str,
         object: &str,
         collection: &str,
-    ) -> Result<()> {
+    ) -> Result<serde_json::Value> {
         ensure!(
             self.owned(namespace),
-            "REST table validation refused a foreign namespace"
+            "REST object validation refused a foreign namespace"
         );
         let mut url = Self::namespace_url(base, namespace)?;
         url.path_segments_mut()
@@ -682,7 +680,7 @@ impl NamespaceGuard {
             .json()?;
         let location = response["metadata"]["location"]
             .as_str()
-            .context("REST table metadata omitted actual location")?;
+            .context("REST object metadata omitted actual location")?;
         ensure!(
             self.storage
                 .as_ref()
@@ -690,7 +688,7 @@ impl NamespaceGuard {
                 .belongs(location)?,
             "REST object actual location lies outside its admitted run storage scope"
         );
-        Ok(())
+        Ok(response)
     }
 }
 
@@ -731,7 +729,9 @@ mod tests {
         let namespace = format!("{}_case", guard.identity.run_id);
         guard.set_session_context(Some("catalog".into()), Some(namespace.clone()));
         let endpoint = "http://127.0.0.1:1";
-        guard.after("CREATE CATALOG catalog USING iceberg WITH (\"iceberg.catalog.warehouse\" = 's3://novarocks/guard-tests')").unwrap();
+        guard
+            .after(r#"CREATE CATALOG catalog USING iceberg WITH ("iceberg.catalog.type" = 'hive', "hive.metastore.uris" = 'thrift://127.0.0.1:1')"#)
+            .unwrap();
         assert!(
             guard
                 .orphan_fixture_table_url(None, &namespace, "test", endpoint)
@@ -884,7 +884,7 @@ mod tests {
     fn declared_local_view_does_not_grant_other_objects_or_schema_cleanup() {
         use crate::suite_manifest::LocalViewOperation;
         let guard = guard()
-            .with_case_scope(BTreeSet::from([("ice_hadoop".into(), "case_a".into())]))
+            .with_case_scope(BTreeSet::from([("ice_rest".into(), "case_a".into())]))
             .with_local_views(BTreeSet::from([
                 ("case_a".into(), "view_a".into(), LocalViewOperation::View),
                 (
@@ -1085,38 +1085,13 @@ mod tests {
         assert!(guard.after(r#"CREATE CATALOG catalog USING iceberg WITH ("iceberg.catalog.type" = 'rest');"#).is_err());
     }
     #[test]
-    fn non_iceberg_catalog_does_not_acquire_a_hadoop_write_guard() {
+    fn non_iceberg_catalog_does_not_acquire_a_rest_write_guard() {
         let mut guard = guard();
         guard.after(r#"CREATE CATALOG catalog USING paimon WITH ("warehouse" = 's3://novarocks/ready');"#).unwrap();
         assert!(matches!(
             guard.catalog_fact("catalog").unwrap(),
             Some(Catalog::Other)
         ));
-    }
-    #[test]
-    fn hadoop_catalog_aliases_follow_provider_default_and_warehouse_precedence() {
-        for (properties, expected) in [
-            (r#""warehouse" = 's3://novarocks/a'"#, "s3://novarocks/a"),
-            (
-                r#""iceberg.catalog.warehouse" = 's3://novarocks/b'"#,
-                "s3://novarocks/b",
-            ),
-            (
-                r#""iceberg.catalog.type" = 'HADOOP', "warehouse" = 's3://novarocks/c', "iceberg.catalog.warehouse" = 's3://novarocks/d'"#,
-                "s3://novarocks/d",
-            ),
-        ] {
-            let mut guard = guard();
-            guard
-                .after(&format!(
-                    r#"CREATE CATALOG catalog USING iceberg WITH ({properties});"#
-                ))
-                .unwrap();
-            assert!(
-                matches!(guard.catalog_fact("catalog").unwrap(), Some(Catalog::Hadoop(root)) if root == expected)
-            );
-            assert!(guard.before("CREATE SCHEMA catalog.foreign").is_err());
-        }
     }
     #[test]
     fn create_database_keeps_jdbc_layout_without_rest_property_requests() {
@@ -1147,14 +1122,14 @@ mod tests {
 
     #[test]
     fn ordinary_rename_explicit_and_ctas_locations_share_one_run_predicate() {
-        for category in ["ordinary", "renamed", "explicit", "ctas", "view", "mv"] {
+        for category in ["ordinary", "renamed", "explicit", "ctas", "view"] {
             let mut guard = guard();
             let namespace = guard.identity.resource_name("now").unwrap();
             let old = guard.identity.resource_name("old").unwrap();
             let location = match category {
                 "ordinary" => format!("s3://warehouse/service/{namespace}/table"),
                 "renamed" => format!("s3a://warehouse/service/{old}/table"),
-                "view" | "mv" => format!("s3://warehouse/service-mv/{old}/view"),
+                "view" => format!("s3://warehouse/service-mv/{old}/view"),
                 _ => format!("{}/{category}/staged/table", guard.identity.scope_root),
             };
             let (base, thread) =
@@ -1167,9 +1142,6 @@ mod tests {
                 .insert("catalog".into(), Catalog::Rest(base));
             let sql = match category {
                 "view" => format!("CREATE VIEW {namespace}.t AS SELECT 1"),
-                "mv" => format!(
-                    "CREATE MATERIALIZED VIEW {namespace}.t WITH (refresh_policy = 'MANUAL') AS SELECT 1 AS id"
-                ),
                 "ctas" => format!("CREATE TABLE {namespace}.t AS SELECT 1"),
                 _ => format!("CREATE TABLE {namespace}.t (id INT)"),
             };
@@ -1190,6 +1162,57 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn materialized_view_verifies_the_public_view_and_its_storage_location() {
+        let storage = "__novarocks_mv_storage_fixture";
+        for in_scope in [true, false] {
+            let mut guard = guard();
+            let namespace = guard.identity.resource_name("now").unwrap();
+            let old = guard.identity.resource_name("old").unwrap();
+            let view = serde_json::json!({"metadata":{
+                "view-uuid":"b2a12651-3038-4a72-8a31-5027ab84da35",
+                "location":format!("s3://warehouse/service-mv/{old}/view"),
+                "current-version-id":1,
+                "versions":[{
+                    "version-id":1,
+                    "schema-id":1,
+                    "default-namespace":[namespace],
+                    "representations":[{"type":"sql","dialect":"trino","sql":"SELECT 1 AS id"}],
+                    "storage-table":{"namespace":[namespace],"name":storage}
+                }],
+                "schemas":[{"schema-id":1,"fields":[{"name":"id","type":"int","required":true}]}]
+            }});
+            let storage_namespace = if in_scope { &old } else { "foreign" };
+            let table = serde_json::json!({"metadata":{
+                "location":format!("s3://warehouse/service-mv/{storage_namespace}/result")
+            }});
+            let (base, thread) = server(vec![view, table]);
+            guard
+                .facts
+                .0
+                .lock()
+                .unwrap()
+                .insert("catalog".into(), Catalog::Rest(base));
+
+            let result = guard.after(&format!(
+                "CREATE MATERIALIZED VIEW {namespace}.t WITH (refresh_policy = 'MANUAL') AS SELECT 1 AS id"
+            ));
+            if in_scope {
+                result.unwrap();
+            } else {
+                assert!(result.unwrap_err().to_string().contains("outside"));
+            }
+            let requests = thread.join().unwrap();
+            assert_eq!(requests.len(), 2);
+            assert!(requests[0].starts_with(&format!("GET /v1/namespaces/{namespace}/views/t ")));
+            assert!(
+                requests[1]
+                    .starts_with(&format!("GET /v1/namespaces/{namespace}/tables/{storage} "))
+            );
+        }
+    }
+
     #[test]
     fn actual_table_location_outside_original_scope_is_a_failure() {
         let guard = guard();
@@ -1216,10 +1239,12 @@ mod tests {
     #[test]
     fn readonly_warehouses_and_foreign_rest_namespaces_reject_mutation() {
         let guard = guard();
-        guard.facts.0.lock().unwrap().insert(
-            "catalog".into(),
-            Catalog::Hadoop("s3://novarocks/benchmark".into()),
-        );
+        guard
+            .facts
+            .0
+            .lock()
+            .unwrap()
+            .insert("catalog".into(), Catalog::ReadyDataset);
         for sql in [
             "CREATE TABLE ns.t (id INT)",
             "INSERT INTO ns.t SELECT 1",

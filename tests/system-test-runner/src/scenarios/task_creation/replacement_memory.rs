@@ -4,7 +4,7 @@ use super::*;
 use crate::scenarios::execution_failure::{
     assert_node_query_memory_error, assert_node_query_memory_fact, terminal_json,
 };
-use crate::scenarios::static_catalog_placement::new_catalog;
+use crate::scenarios::static_catalog_placement::StaticRestCatalogs;
 use novarocks_cluster_harness::{
     QueryLifecycleFailureSite, QueryLifecycleStructuredSnapshot,
     preconfigured_catalog::PreparedRoleCatalogDirectory,
@@ -27,6 +27,7 @@ const READ: &str = "WITH SESSION query_max_memory_per_node = '100MB' \
 const WORK_LOG: &str = "backing-owner-work.log";
 
 struct ReplacementMemory {
+    rest_catalogs: StaticRestCatalogs,
     retained: u64,
     requested: u64,
     release_first: bool,
@@ -40,6 +41,7 @@ pub(super) fn scenarios() -> impl Iterator<Item = Box<dyn Scenario>> {
             [false, true].map(move |release_first| {
                 Box::new(ReplacementMemory {
                     retained,
+                    rest_catalogs: StaticRestCatalogs::default(),
                     requested,
                     release_first,
                     intent: SqlIntentOwner::default(),
@@ -92,9 +94,17 @@ impl Scenario for ReplacementMemory {
         declaration
     }
 
-    fn launch_config(&self, root: &Path) -> Result<ScenarioLaunchConfig> {
-        let fixed = new_catalog(root, "memory_fixed", "memory-fixed")?;
-        let peer = new_catalog(root, "memory_peer", "memory-peer")?;
+    fn launch_config_with_fixture_run(
+        &self,
+        root: &Path,
+        budget: &novarocks_cluster_harness::fixture_run::RunBudget,
+    ) -> Result<ScenarioLaunchConfig> {
+        let fixed = self
+            .rest_catalogs
+            .catalog(root, budget, "memory_fixed", "memory-fixed")?;
+        let peer = self
+            .rest_catalogs
+            .catalog(root, budget, "memory_peer", "memory-peer")?;
         let fe = PreparedRoleCatalogDirectory::prepare(
             &root.join("catalogs-fe"),
             &[fixed.clone(), peer.clone()],
@@ -146,6 +156,10 @@ impl Scenario for ReplacementMemory {
             cluster_size,
             deadline,
         )?))
+    }
+
+    fn teardown(&self) -> Result<()> {
+        self.rest_catalogs.shutdown()
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {

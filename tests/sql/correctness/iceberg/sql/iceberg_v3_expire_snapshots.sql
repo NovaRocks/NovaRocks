@@ -42,12 +42,12 @@ SELECT COUNT(*) AS n FROM ${case_db}.t1;
 -- query 6
 -- Retain the current snapshot and expire earlier snapshots. Data in the
 -- current snapshot remains visible after their metadata history is removed.
-SET SESSION ice_hadoop.expire_snapshots_min_retention = '0s';
+SET SESSION ice_rest.expire_snapshots_min_retention = '0s';
 ALTER TABLE ${case_db}.t1 EXECUTE expire_snapshots(retention_threshold => '0s', retain_last => 1);
 
 -- query 7
 SELECT count(*) AS snapshots
-FROM ice_hadoop.${case_db}."t1$snapshots";
+FROM ice_rest.${case_db}."t1$snapshots";
 
 -- query 8
 -- All 3 rows must remain visible after the snapshot expiration.
@@ -120,7 +120,7 @@ INSERT INTO ${case_db}.t4 VALUES ROW(1, 'alpha');
 -- query 24
 -- Pin the first snapshot before appending more data.
 -- @skip_result_check=true
-ALTER TABLE ice_hadoop.${case_db}.t4 EXECUTE create_tag(name => 'release_v1', replace => false, if_not_exists => false);
+ALTER TABLE ice_rest.${case_db}.t4 EXECUTE create_tag(name => 'release_v1', replace => false, if_not_exists => false);
 
 -- query 25
 -- @skip_result_check=true
@@ -133,7 +133,7 @@ INSERT INTO ${case_db}.t4 VALUES ROW(3, 'gamma');
 -- query 27
 -- @skip_result_check=true
 -- Create a branch pointing at current snapshot (3-part name required for ref DDL).
-CREATE BRANCH dev IN TABLE ice_hadoop.${case_db}.t4;
+CREATE BRANCH dev IN TABLE ice_rest.${case_db}.t4;
 
 -- query 28
 -- 3 rows visible through main branch.
@@ -145,7 +145,7 @@ ALTER TABLE ${case_db}.t4 EXECUTE expire_snapshots(retention_threshold => '0s', 
 
 -- query 30
 SELECT count(*) AS snapshots
-FROM ice_hadoop.${case_db}."t4$snapshots";
+FROM ice_rest.${case_db}."t4$snapshots";
 
 -- query 31
 SELECT id, v FROM ${case_db}.t4 FOR VERSION AS OF 'release_v1' ORDER BY id;
@@ -263,7 +263,7 @@ SELECT COUNT(*) AS n FROM ${case_db}.t11;
 
 -- query 60
 -- @skip_result_check=true
-RESET SESSION ice_hadoop.expire_snapshots_min_retention;
+RESET SESSION ice_rest.expire_snapshots_min_retention;
 
 -- query 61
 -- @expect_error=Retention specified (1.00d) is shorter than the minimum retention configured in the system (7.00d). Minimum retention can be changed with iceberg.expire-snapshots.min-retention configuration property or iceberg.expire_snapshots_min_retention session property

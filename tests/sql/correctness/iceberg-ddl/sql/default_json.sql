@@ -67,7 +67,7 @@ SELECT id, name, meta FROM ${case_db}.t ORDER BY id;
 
 -- query 12
 SELECT count(*) AS rejected_targets
-FROM ice_hadoop.information_schema.tables
+FROM ice_rest.information_schema.tables
 WHERE table_schema = '${case_db}' AND table_name = 'json_create_rejected';
 
 -- query 13

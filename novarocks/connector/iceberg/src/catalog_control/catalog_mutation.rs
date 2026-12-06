@@ -401,7 +401,7 @@ fn catalog_admission_request(request: &ConnectorCatalogMutationRequest) -> Catal
             table_target(table),
         ),
     };
-    CatalogAdmissionRequest::new(operation, target, request.context.initiation())
+    CatalogAdmissionRequest::new(operation, target)
 }
 
 fn validate_request(
@@ -1136,37 +1136,21 @@ fn freeze_ordinary_create(
             creation,
             no_op_if_exists: policy == CreatePolicy::NoOpIfExists,
         })?;
-    let (evidence, applied) = match frozen.conditional_create_facts() {
-        Some(facts) => (
-            hadoop_create_evidence(provider, request, table, &facts)?,
-            hadoop_create_receipt(
-                provider,
-                request.operation_id,
-                request.operation.kind(),
-                Some(&facts.metadata_location),
-                &facts.table_uuid,
-                &facts.metadata_digest,
-            )?,
-        ),
-        None => (
-            evidence(
-                provider,
-                request.operation_id,
-                request.operation.kind(),
-                IcebergMutationEvidenceTarget::Table {
-                    namespace,
-                    table: name,
-                    should_exist: true,
-                    before_uuid: None,
-                },
-            )?,
-            seed.clone(),
-        ),
-    };
+    let evidence = evidence(
+        provider,
+        request.operation_id,
+        request.operation.kind(),
+        IcebergMutationEvidenceTarget::Table {
+            namespace,
+            table: name,
+            should_exist: true,
+            before_uuid: None,
+        },
+    )?;
     Ok(PreparedCreate::Mutation(Box::new((
         frozen,
         evidence,
-        PublicationReceipts::for_effects(applied, seed),
+        PublicationReceipts::for_effects(seed.clone(), seed),
     ))))
 }
 
@@ -3512,29 +3496,6 @@ fn evidence(
     )
 }
 
-fn hadoop_create_evidence(
-    provider: &IcebergMetadata,
-    request: &ConnectorCatalogMutationRequest,
-    table: &ConnectorTableIdentity,
-    facts: &crate::catalog::ConditionalCreateFacts,
-) -> Result<ExternalMutationEvidence, ConnectorError> {
-    let namespace = normalize_identifier(&table.namespace).map_err(invalid)?;
-    let table_name = normalize_identifier(&table.table).map_err(invalid)?;
-    evidence(
-        provider,
-        request.operation_id,
-        request.operation.kind(),
-        IcebergMutationEvidenceTarget::HadoopCreate {
-            namespace,
-            table: table_name,
-            expected_uuid: facts.table_uuid.to_string(),
-            metadata_location: facts.metadata_location.to_string(),
-            metadata_digest: facts.metadata_digest.to_string(),
-            operation_id: facts.operation_id.to_string(),
-        },
-    )
-}
-
 /// Observe an ordinary ALTER's exact table without producing attribution facts.
 /// Neither a matching schema nor a failed read decides the original publication.
 fn observe_only_alter_table_version(
@@ -3659,67 +3620,6 @@ fn recover_reconciliation(
     })
 }
 
-/// Construct only the exact read-only probe admitted by the frozen descriptor.
-fn hadoop_create_observation_plan(
-    target: &IcebergMutationEvidenceTarget,
-    attribution: &crate::commit::publication_descriptor::AttributionPlan,
-    evidence: &ExternalMutationEvidence,
-) -> Result<Option<crate::catalog::ConditionalCreateEvidence>, ConnectorError> {
-    use crate::commit::publication_descriptor::AttributionPlan;
-    let (
-        IcebergMutationEvidenceTarget::HadoopCreate {
-            namespace,
-            table,
-            expected_uuid,
-            metadata_location,
-            metadata_digest,
-            operation_id,
-        },
-        AttributionPlan::ExactMetadata { .. },
-    ) = (target, attribution)
-    else {
-        return Ok(None);
-    };
-    if operation_id != &hex_encode(&evidence.operation_id().to_bytes()) {
-        return Err(invalid(
-            "Hadoop create operation identity does not match its evidence",
-        ));
-    }
-    Ok(Some(crate::catalog::ConditionalCreateEvidence {
-        namespace: Arc::from(namespace.as_str()),
-        table: Arc::from(table.as_str()),
-        expected_table_uuid: Arc::from(expected_uuid.as_str()),
-        metadata_location: Arc::from(metadata_location.as_str()),
-        metadata_digest: Arc::from(metadata_digest.as_str()),
-    }))
-}
-
-type ReconciliationObservation = (
-    crate::commit::publication_descriptor::PositiveAttributionObservation,
-    Option<Arc<str>>,
-);
-
-fn hadoop_create_positive_observation(
-    plan: &crate::catalog::ConditionalCreateEvidence,
-    verdict: crate::catalog::ConditionalCreateVerdict,
-) -> Result<Option<ReconciliationObservation>, ConnectorError> {
-    use crate::commit::publication_descriptor::PositiveAttributionObservation as Observation;
-    match verdict {
-        crate::catalog::ConditionalCreateVerdict::Committed {
-            finalization_failure,
-        } => Ok(Some((
-            Observation::ExactMetadata {
-                table_uuid: uuid::Uuid::parse_str(&plan.expected_table_uuid)
-                    .map_err(|error| invalid(error.to_string()))?,
-                location: plan.metadata_location.to_string(),
-                digest: plan.metadata_digest.to_string(),
-            },
-            finalization_failure,
-        ))),
-        _ => Ok(None),
-    }
-}
-
 /// A positive observation can refine Unknown; absence and failures cannot.
 fn finish_reconciliation_observation(
     provider: &IcebergMetadata,
@@ -3729,9 +3629,12 @@ fn finish_reconciliation_observation(
     entry: crate::commit::attempt::observation::JournalEntryRef,
     descriptor: &crate::commit::publication_descriptor::PublicationDescriptor,
     evidence: &ExternalMutationEvidence,
-    observed: Result<Option<ReconciliationObservation>, ConnectorError>,
+    observed: Result<
+        Option<crate::commit::publication_descriptor::PositiveAttributionObservation>,
+        ConnectorError,
+    >,
 ) -> ReconciliationOutcome {
-    let (observation, observed_finalization_failure) = match observed {
+    let observation = match observed {
         Ok(Some(value)) => value,
         Ok(None) => {
             return unresolved_reconciliation(
@@ -3746,20 +3649,13 @@ fn finish_reconciliation_observation(
             );
         }
     };
-    let attribution_finalization = match observed_finalization_failure {
-        Some(message) => ExternalMutationFinalization::Failed(ConnectorMutationFailure::new(
-            ConnectorMutationFailureKind::Internal,
-            message,
-        )),
-        None => provider
-            .runtime()
-            .novarocks_catalog()
-            .positive_attribution_finalization(),
-    };
     if let Err(error) = journal.append_positive_proof_with_finalization(
         descriptor.key,
         observation,
-        attribution_finalization,
+        provider
+            .runtime()
+            .novarocks_catalog()
+            .positive_attribution_finalization(),
     ) {
         if let committed @ ExternalMutationOutcome::KnownCommitted { .. } =
             journal.catalog_entry_outcome(entry)
@@ -3883,43 +3779,8 @@ fn reconcile_evidence(
         return Ok(journal.catalog_entry_outcome(entry));
     }
     let fresh = context.clone().after_external_effect();
-    let mut observed_finalization_failure = None;
-    let mut probe = || -> Result<Option<Observation>, ConnectorError> {
+    let probe = || -> Result<Option<Observation>, ConnectorError> {
         match (&target, &descriptor.attribution) {
-            (
-                IcebergMutationEvidenceTarget::HadoopCreate { .. },
-                AttributionPlan::ExactMetadata { .. },
-            ) => {
-                let plan =
-                    hadoop_create_observation_plan(&target, &descriptor.attribution, &evidence)?
-                        .expect("matching Hadoop create attribution has an observation plan");
-                let owner = Arc::clone(provider.runtime().novarocks_catalog());
-                let adjudication = plan.clone();
-                let binding = provider
-                    .runtime()
-                    .resources()
-                    .planning_binding()
-                    .for_request(context.clone());
-                // The synchronous adapter preserves its original read-only bridge.
-                let result = provider
-                    .runtime()
-                    .resources()
-                    .catalog_runtime()
-                    .block_on(async move {
-                        owner
-                            .adjudicate_conditional_create_for_read(adjudication, binding)
-                            .await
-                    })
-                    .map_err(unavailable)?
-                    .map_err(|error| unavailable(error.to_string()))?;
-                match hadoop_create_positive_observation(&plan, result)? {
-                    Some((observation, finalization)) => {
-                        observed_finalization_failure = finalization;
-                        Ok(Some(observation))
-                    }
-                    None => Ok(None),
-                }
-            }
             (
                 IcebergMutationEvidenceTarget::ViewOperation {
                     namespace,
@@ -3959,7 +3820,7 @@ fn reconcile_evidence(
         entry,
         &descriptor,
         &evidence,
-        observed.map(|value| value.map(|observation| (observation, observed_finalization_failure))),
+        observed,
     ))
 }
 
@@ -4067,48 +3928,6 @@ fn guarded_publication_receipt(
     )
 }
 
-#[derive(serde::Serialize)]
-struct HadoopCreateProviderVersion<'a> {
-    metadata_location: &'a str,
-    table_uuid: &'a str,
-    metadata_digest: &'a str,
-}
-
-fn hadoop_create_receipt(
-    provider: &IcebergMetadata,
-    operation_id: ConnectorMutationOperationId,
-    operation_kind: &str,
-    metadata_location: Option<&str>,
-    table_uuid: &str,
-    metadata_digest: &str,
-) -> Result<ConnectorCatalogMutationReceipt, ConnectorError> {
-    let metadata_location = metadata_location
-        .ok_or_else(|| internal("committed Hadoop create is missing metadata location"))?;
-    let version = serde_json::to_vec(&HadoopCreateProviderVersion {
-        metadata_location,
-        table_uuid,
-        metadata_digest,
-    })
-    .map_err(|error| internal(format!("encode Hadoop create receipt: {error}")))?;
-    ConnectorCatalogMutationReceipt::try_new(
-        provider.descriptor().clone(),
-        provider.incarnation(),
-        operation_id,
-        operation_kind,
-        Some(Bytes::from(version)),
-    )
-}
-
-fn hex_encode(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut encoded = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        encoded.push(DIGITS[(byte >> 4) as usize] as char);
-        encoded.push(DIGITS[(byte & 0x0f) as usize] as char);
-    }
-    encoded
-}
-
 fn known_uncommitted(
     error: ConnectorError,
 ) -> ExternalMutationOutcome<ConnectorCatalogMutationReceipt> {
@@ -4209,16 +4028,15 @@ mod tests {
     use crate::catalog_control::IcebergCatalogControlState;
     use crate::resources::IcebergMetadataResources;
 
-    /// Hadoop deliberately rejects document-management admission. These tests
-    /// use an explicitly admitted owner and replace the document admission
+    /// These tests use an explicitly admitted owner and replace the document admission
     /// token issuer; preparation, observation, mutation, transaction, and
     /// reconcile all remain the production Iceberg implementations.
     #[derive(Clone)]
-    struct HadoopDocumentTestCapability {
+    struct DocumentFixtureCapability {
         storage: Arc<crate::document_storage::IcebergDocumentStorage>,
     }
 
-    impl ConnectorDocumentStorageManagement for HadoopDocumentTestCapability {
+    impl ConnectorDocumentStorageManagement for DocumentFixtureCapability {
         fn descriptor(&self) -> &ConnectorInstanceDescriptor {
             self.storage.descriptor()
         }
@@ -4252,108 +4070,6 @@ mod tests {
         }
     }
 
-    struct LostPositiveResponse(
-        Box<dyn crate::catalog::publication_dispatch::PreparedCatalogDispatch>,
-    );
-    #[async_trait::async_trait]
-    impl crate::catalog::publication_dispatch::PreparedCatalogDispatch for LostPositiveResponse {
-        async fn dispatch_once(
-            self: Box<Self>,
-            context: crate::catalog::publication::EvidenceContext,
-        ) -> crate::catalog::publication_dispatch::DispatchCompletion {
-            let completed = self.0.dispatch_once(context).await;
-            assert!(
-                matches!(
-                    completed.evidence,
-                    crate::commit::attempt::observation::DispatchEvidence::Applied { .. }
-                ),
-                "the real catalog must apply before response loss"
-            );
-            crate::catalog::publication_dispatch::DispatchCompletion::evidence(
-                crate::commit::attempt::observation::DispatchEvidence::Unknown {
-                    failure: ConnectorMutationFailure::new(
-                        ConnectorMutationFailureKind::Unavailable,
-                        "injected loss after the real catalog applied",
-                    ),
-                    observation: Default::default(),
-                },
-            )
-        }
-    }
-    fn lose_positive_response(
-        prepared: crate::catalog::publication_dispatch::PreparedPublication,
-    ) -> crate::catalog::publication_dispatch::PreparedPublication {
-        use crate::catalog::publication_dispatch::PreparedPublication;
-        match prepared {
-            PreparedPublication::Mutation { binding, dispatch } => PreparedPublication::Mutation {
-                binding,
-                dispatch: Box::new(LostPositiveResponse(dispatch)),
-            },
-            PreparedPublication::NoOp => panic!("response-loss oracle requires a real mutation"),
-        }
-    }
-
-    fn lose_catalog_response(
-        provider: &IcebergMetadata,
-        request: &ConnectorCatalogMutationRequest,
-        frozen: crate::catalog::catalog_request::FrozenCatalogPublication,
-        external_evidence: ExternalMutationEvidence,
-        seed: ConnectorCatalogMutationReceipt,
-    ) -> ExternalMutationEvidence {
-        let journal = crate::commit::attempt::observation::PublicationJournal::for_runtime(
-            crate::commit::model::OperationToken::from_mutation(request.operation_id),
-            provider.runtime().resources().catalog_runtime(),
-        );
-        journal
-            .prepare_catalog(
-                external_evidence,
-                seed,
-                frozen.targets(),
-                frozen.request_bytes().to_vec(),
-                frozen.attribution().clone(),
-                request.context.clone(),
-            )
-            .unwrap();
-        let catalog = Arc::clone(provider.runtime().novarocks_catalog());
-        let binding = provider.runtime().resources().planning_binding().clone();
-        let policy = catalog.evidence_policy();
-        let publication = journal.clone();
-        let context = request.context.clone();
-        let entry = provider
-            .runtime()
-            .resources()
-            .catalog_runtime()
-            .block_on(async move {
-                publication
-                    .publish_once(
-                        context,
-                        policy,
-                        move |descriptor, generation, original| async move {
-                            catalog
-                                .prepare_catalog_publication(
-                                    frozen,
-                                    descriptor,
-                                    generation,
-                                    original,
-                                    Default::default(),
-                                    binding,
-                                )
-                                .await
-                                .map(lose_positive_response)
-                        },
-                    )
-                    .await
-            })
-            .unwrap()
-            .unwrap();
-        let ExternalMutationOutcome::CommitUnknown { evidence, .. } =
-            journal.catalog_entry_outcome(entry)
-        else {
-            panic!("lost response must be recorded Unknown");
-        };
-        evidence
-    }
-
     fn context() -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(30),
@@ -4364,17 +4080,22 @@ mod tests {
         .expect("context")
     }
 
-    fn provider() -> (tokio::runtime::Runtime, tempfile::TempDir, IcebergMetadata) {
+    fn provider() -> (
+        tokio::runtime::Runtime,
+        crate::testkit::rest_catalog::RestTestCatalog,
+        IcebergMetadata,
+    ) {
+        let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
+        let (executor, provider) = provider_with_properties(&warehouse.catalog_properties());
+        (executor, warehouse, provider)
+    }
+
+    fn provider_with_properties(
+        properties: &[(String, String)],
+    ) -> (tokio::runtime::Runtime, IcebergMetadata) {
         let executor = tokio::runtime::Runtime::new().expect("runtime");
-        let warehouse = tempfile::tempdir().expect("warehouse");
-        let configuration = crate::catalog_config::parse_catalog_configuration(
-            "ice",
-            &[(
-                "iceberg.catalog.warehouse".to_string(),
-                warehouse.path().display().to_string(),
-            )],
-        )
-        .expect("configuration");
+        let configuration = crate::catalog_config::parse_catalog_configuration("ice", properties)
+            .expect("configuration");
         let binding = IcebergReadBinding::new(
             None,
             novarocks_fs::FsAccessResolver::new(),
@@ -4401,12 +4122,16 @@ mod tests {
             ProviderBindingEpoch::from_bytes([6; 16]),
             runtime,
         );
-        (executor, warehouse, provider)
+        (executor, provider)
     }
 
     /// Only document publication tests replace the owner's admission rule.
-    /// The Hadoop client and all publication/reconciliation behavior stay real.
-    fn document_provider() -> (tokio::runtime::Runtime, tempfile::TempDir, IcebergMetadata) {
+    /// The REST client and all publication/reconciliation behavior stay real.
+    fn document_provider() -> (
+        tokio::runtime::Runtime,
+        crate::testkit::rest_catalog::RestTestCatalog,
+        IcebergMetadata,
+    ) {
         let (executor, warehouse, provider) = provider();
         let runtime = IcebergMetadataContext::with_catalog_for_test(
             provider.runtime().control_state().clone(),
@@ -4686,7 +4411,6 @@ mod tests {
                 };
                 let admission = catalog_admission_request(&request);
                 assert_eq!(admission.operation, expected);
-                assert_eq!(admission.initiation, initiation.into());
                 let error = ConnectorCatalogMutation::admit(&provider, &request)
                     .expect_err("preflight must use the same read-only owner");
                 assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
@@ -4729,46 +4453,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn hadoop_background_mutation_is_refused_before_an_existing_object_no_op() {
-        use novarocks_spi::connector::{ConnectorNamespaceIdentity, ConnectorRequestInitiation};
-        let (_executor, warehouse, provider) = provider();
-        let request = ConnectorCatalogMutationRequest {
-            operation_id: ConnectorMutationOperationId::new(),
-            target: ConnectorProviderBindingKey {
-                instance_id: provider.descriptor().instance_id.clone(),
-                incarnation: provider.incarnation(),
-            },
-            operation: ConnectorCatalogMutationOperation::CreateNamespace {
-                properties: Vec::new(),
-                namespace: ConnectorNamespaceIdentity {
-                    instance_id: provider.descriptor().instance_id.clone(),
-                    namespace: "admission".into(),
-                },
-                policy: CreatePolicy::NoOpIfExists,
-            },
-            context: context(),
-        };
-        assert!(matches!(
-            provider.execute(request.clone()).unwrap(),
-            ExternalMutationOutcome::KnownCommitted {
-                effect: ExternalMutationEffect::Applied,
-                ..
-            }
-        ));
-        let before = std::fs::read_dir(warehouse.path()).unwrap().count();
-        let background = ConnectorCatalogMutationRequest {
-            context: context().with_initiation(ConnectorRequestInitiation::Background),
-            ..request
-        };
-        assert!(matches!(
-            provider.execute(background).unwrap(),
-            ExternalMutationOutcome::KnownUncommitted { failure, .. }
-                if failure.kind() == ConnectorMutationFailureKind::Unsupported
-        ));
-        assert_eq!(std::fs::read_dir(warehouse.path()).unwrap().count(), before);
-    }
-
     fn namespace_request(
         provider: &IcebergMetadata,
         create: bool,
@@ -4806,106 +4490,6 @@ mod tests {
             },
             context: context(),
         }
-    }
-
-    #[test]
-    fn namespace_hadoop_journal_preserves_applied_no_op_and_typed_refusals() {
-        let (_executor, warehouse, provider) = provider();
-        let marker = warehouse.path().join("db/.novarocks_namespace");
-        for (create, conditional, expected) in [
-            (true, false, "applied"),
-            (true, true, "noop"),
-            (true, false, "exists"),
-            (false, false, "applied"),
-            (false, true, "noop"),
-            (false, false, "missing"),
-        ] {
-            let before = marker.exists();
-            let outcome = provider
-                .execute(namespace_request(&provider, create, conditional))
-                .unwrap();
-            match (expected, outcome) {
-                (
-                    "applied",
-                    ExternalMutationOutcome::KnownCommitted {
-                        effect: ExternalMutationEffect::Applied,
-                        ..
-                    },
-                ) => assert_eq!(marker.exists(), create),
-                (
-                    "noop",
-                    ExternalMutationOutcome::KnownCommitted {
-                        effect: ExternalMutationEffect::NoOp,
-                        ..
-                    },
-                ) => assert_eq!(marker.exists(), before),
-                ("exists", ExternalMutationOutcome::KnownUncommitted { failure, .. }) => {
-                    assert_eq!(failure.kind(), ConnectorMutationFailureKind::AlreadyExists)
-                }
-                ("missing", ExternalMutationOutcome::KnownUncommitted { failure, .. }) => {
-                    assert_eq!(failure.kind(), ConnectorMutationFailureKind::NotFound)
-                }
-                (_, other) => panic!("Unexpected {expected} namespace outcome: {other:?}"),
-            }
-        }
-        let mut request = namespace_request(&provider, true, false);
-        let stop = novarocks_spi::connector::ConnectorStopOwner::new();
-        stop.request_stop();
-        request.context = ConnectorRequestContext::try_new(
-            Instant::now() + Duration::from_secs(10),
-            stop.view(),
-            65536,
-            262144,
-        )
-        .unwrap();
-        assert!(
-            matches!(provider.execute(request).unwrap(), ExternalMutationOutcome::KnownUncommitted { failure, .. } if failure.kind() == ConnectorMutationFailureKind::Cancelled)
-        );
-        assert!(!marker.exists());
-    }
-
-    #[test]
-    fn namespace_hadoop_properties_are_refused_before_filesystem_discovery() {
-        use crate::catalog::catalog_request::{CatalogPublicationRequest, CatalogResponseDocument};
-        let (_executor, warehouse, provider) = provider();
-        let frozen = CatalogPublicationRequest::CreateNamespace {
-            namespace: CatalogNamespaceName::new("db"),
-            properties: HashMap::from([("owner".into(), "user".into())]),
-            no_op_if_exists: false,
-        }
-        .freeze([8; 16])
-        .unwrap();
-        let descriptor = crate::commit::publication_descriptor::PublicationDescriptor::catalog(
-            [8; 16],
-            frozen.targets(),
-            frozen.request_bytes().to_vec(),
-            frozen.attribution().clone(),
-        )
-        .unwrap();
-        let catalog = Arc::clone(provider.runtime().novarocks_catalog());
-        let generation = provider.incarnation();
-        let read_binding = provider.runtime().resources().planning_binding().clone();
-        let result = provider
-            .runtime()
-            .resources()
-            .catalog_runtime()
-            .block_on(async move {
-                catalog
-                    .prepare_catalog_publication(
-                        frozen,
-                        descriptor,
-                        generation,
-                        context(),
-                        CatalogResponseDocument::default(),
-                        read_binding,
-                    )
-                    .await
-            })
-            .unwrap();
-        assert!(
-            matches!(result, Err(crate::catalog::publication_dispatch::PreparationFailure(failure)) if failure.kind() == ConnectorMutationFailureKind::Unsupported)
-        );
-        assert_eq!(std::fs::read_dir(warehouse.path()).unwrap().count(), 0);
     }
 
     #[test]
@@ -6325,7 +5909,7 @@ mod tests {
                 {
                     storage as Arc<dyn ConnectorDocumentStorageManagement>
                 } else {
-                    Arc::new(HadoopDocumentTestCapability { storage })
+                    Arc::new(DocumentFixtureCapability { storage })
                 },
             ),
         )
@@ -6546,6 +6130,36 @@ mod tests {
             },
             context: context(),
         }
+    }
+
+    fn assert_one_rest_metadata_publication(
+        fixture: &crate::testkit::rest_catalog::RestTestCatalog,
+        before: &crate::iceberg::table::Table,
+        after: &crate::iceberg::table::Table,
+        before_count: usize,
+    ) {
+        let previous = before.metadata_location().unwrap();
+        let published = after.metadata_location().unwrap();
+        assert_ne!(published, previous);
+        assert_eq!(
+            after
+                .metadata()
+                .metadata_log()
+                .last()
+                .unwrap()
+                .metadata_file,
+            previous
+        );
+        assert_eq!(
+            metadata_file_count(after.metadata().location()),
+            before_count + 1
+        );
+        let namespace = after.identifier().namespace().join("%1F");
+        let path = format!(
+            "/v1/namespaces/{namespace}/tables/{}",
+            after.identifier().name()
+        );
+        assert_eq!(fixture.requests_to("POST", &path).len(), 1);
     }
 
     fn metadata_file_count(table_location: &str) -> usize {
@@ -6920,61 +6534,6 @@ mod tests {
             assert!(
                 matches!(provider.reconcile(ConnectorCatalogMutationReconcileRequest {evidence:make(mismatch),context:context()}).unwrap(),ExternalMutationOutcome::CommitUnknown {evidence,..} if evidence.operation_id()==request.operation_id)
             );
-        }
-    }
-
-    #[test]
-    fn hadoop_create_policy_maps_one_owner_and_existing_table() {
-        let (_executor, _warehouse, provider) = provider();
-        create_namespace(&provider, "atomic");
-
-        let first = provider
-            .execute(create_request(
-                &provider,
-                ConnectorMutationOperationId::new(),
-                CreatePolicy::FailIfExists,
-            ))
-            .expect("first create");
-        assert!(matches!(
-            first,
-            ExternalMutationOutcome::KnownCommitted {
-                effect: ExternalMutationEffect::Applied,
-                finalization: ExternalMutationFinalization::Complete,
-                ..
-            }
-        ));
-
-        let strict = provider
-            .execute(create_request(
-                &provider,
-                ConnectorMutationOperationId::new(),
-                CreatePolicy::FailIfExists,
-            ))
-            .expect("strict existing create");
-        assert!(matches!(
-            strict,
-            ExternalMutationOutcome::KnownUncommitted { failure, .. }
-                if failure.kind() == ConnectorMutationFailureKind::AlreadyExists
-        ));
-
-        let no_op = provider
-            .execute(create_request(
-                &provider,
-                ConnectorMutationOperationId::new(),
-                CreatePolicy::NoOpIfExists,
-            ))
-            .expect("no-op existing create");
-        match no_op {
-            ExternalMutationOutcome::KnownCommitted {
-                cleanup: _,
-                effect: ExternalMutationEffect::NoOp,
-                receipt,
-                finalization: ExternalMutationFinalization::Complete,
-            } => {
-                assert!(receipt.provider_version().is_none());
-                assert!(receipt.committed_version().is_none());
-            }
-            other => panic!("existing NoOp must carry no attempted identity: {other:?}"),
         }
     }
 
@@ -7768,104 +7327,6 @@ mod tests {
     }
 
     #[test]
-    fn hadoop_create_reconcile_attributes_only_the_frozen_v1() {
-        let (_executor, _warehouse, provider) = provider();
-        create_namespace(&provider, "atomic");
-        let operation_id = ConnectorMutationOperationId::new();
-        let request = create_request(&provider, operation_id, CreatePolicy::FailIfExists);
-        let ConnectorCatalogMutationOperation::CreateTable {
-            table,
-            columns,
-            comment,
-            properties,
-            ..
-        } = &request.operation
-        else {
-            panic!("create request");
-        };
-        let prepared = crate::table_properties::prepare_create_table_properties(
-            properties,
-            comment.as_deref(),
-            &request.context,
-        )
-        .expect("prepare typed properties");
-        let (namespace, creation) =
-            prepare_table_creation(table, columns, &prepared, &request.context)
-                .expect("prepare table creation");
-        let frozen = provider
-            .runtime()
-            .novarocks_catalog()
-            .freeze_create_publication(
-                crate::catalog::catalog_request::CatalogCreatePublicationRequest {
-                    operation_id: operation_id.to_bytes(),
-                    namespace: CatalogNamespaceName::new(namespace.to_url_string()),
-                    creation,
-                    no_op_if_exists: false,
-                },
-            )
-            .unwrap();
-        let facts = frozen.conditional_create_facts().unwrap();
-        let external_evidence = hadoop_create_evidence(&provider, &request, table, &facts).unwrap();
-        let seed = hadoop_create_receipt(
-            &provider,
-            operation_id,
-            request.operation.kind(),
-            Some(&facts.metadata_location),
-            &facts.table_uuid,
-            &facts.metadata_digest,
-        )
-        .unwrap();
-        let evidence = lose_catalog_response(&provider, &request, frozen, external_evidence, seed);
-        let metadata_path = std::path::Path::new(
-            facts
-                .metadata_location
-                .strip_prefix("file://")
-                .unwrap_or(&facts.metadata_location),
-        );
-        let metadata_directory = metadata_path.parent().unwrap();
-        let hint_path = metadata_directory.join("version-hint.text");
-        assert!(
-            !hint_path.exists(),
-            "the discarded finalizer did not write a hint"
-        );
-        let metadata_before = std::fs::read(metadata_path).unwrap();
-        let publication_objects = || {
-            let mut paths = std::fs::read_dir(metadata_directory)
-                .unwrap()
-                .map(|entry| entry.unwrap().file_name())
-                .collect::<Vec<_>>();
-            paths.sort();
-            paths
-        };
-        let objects_before = publication_objects();
-
-        let reconciled = provider
-            .reconcile(ConnectorCatalogMutationReconcileRequest {
-                evidence,
-                context: context(),
-            })
-            .expect("reconcile response loss");
-        assert!(matches!(
-            reconciled,
-            ExternalMutationOutcome::KnownCommitted {
-                effect: ExternalMutationEffect::Applied,
-                finalization: ExternalMutationFinalization::Failed(failure),
-                ..
-            } if failure.message().contains("hint or cache finalization")
-        ));
-        assert!(
-            !hint_path.exists(),
-            "read-only attribution must not repair the hint"
-        );
-        assert_eq!(std::fs::read(metadata_path).unwrap(), metadata_before);
-        assert_eq!(
-            publication_objects(),
-            objects_before,
-            "reconciliation must not publish another object"
-        );
-    }
-
-    #[test]
     fn ref_unknown_cannot_be_reconciled_from_absence_or_a_coincidentally_matching_ref() {
         use crate::rest_protocol::test_server::{Reply, Script, TestServer};
         for present_after in [false, true] {
@@ -7994,6 +7455,7 @@ mod tests {
             .observe_table_for_request(&table.namespace, &table.table, &context())
             .unwrap();
         let property = "read.split.target-size";
+        let before_count = metadata_file_count(before.table.metadata().location());
         assert_ne!(
             before
                 .table
@@ -8053,16 +7515,7 @@ mod tests {
             Some("16777216")
         );
         let committed_location = after.table.metadata_location().unwrap();
-        assert!(committed_location.ends_with("/v2.metadata.json"));
-        assert!(
-            !warehouse
-                .path()
-                .join(format!(
-                    "{}/{}/metadata/v3.metadata.json",
-                    table.namespace, table.table
-                ))
-                .exists()
-        );
+        assert_one_rest_metadata_publication(&warehouse, &before.table, &after.table, before_count);
 
         let rejected = ConnectorCatalogMutationReceiving::new();
         executor
@@ -8129,6 +7582,7 @@ mod tests {
             .observe_table_for_request("typed", "events", &context())
             .unwrap();
         let original = initial.table.metadata();
+        let before_count = metadata_file_count(initial.table.metadata().location());
         assert_eq!(original.format_version(), FormatVersion::V1);
         assert_eq!(original.default_partition_spec().fields()[0].name, "id");
         let request = ConnectorCatalogMutationRequest {
@@ -8184,17 +7638,11 @@ mod tests {
         };
         assert_eq!(field.transform, Transform::Bucket(8));
         assert_eq!(field.field_id, original.last_partition_id() + 1);
-        assert!(
-            warehouse
-                .path()
-                .join("typed/events/metadata/v2.metadata.json")
-                .is_file()
-        );
-        assert!(
-            !warehouse
-                .path()
-                .join("typed/events/metadata/v3.metadata.json")
-                .exists()
+        assert_one_rest_metadata_publication(
+            &warehouse,
+            &initial.table,
+            &committed.table,
+            before_count,
         );
     }
 
@@ -8436,7 +7884,7 @@ mod tests {
     }
 
     #[test]
-    fn object_binding_rebind_rejects_replaced_and_missing_hadoop_tables() {
+    fn object_binding_rebind_rejects_replaced_and_missing_rest_tables() {
         let (_executor, _warehouse, provider) = provider();
         let table = guarded_table(&provider);
         let captured = provider
@@ -10623,6 +10071,7 @@ mod tests {
             .load_table(&table.namespace, &table.table)
             .unwrap();
 
+        let before_count = metadata_file_count(before.table.metadata().location());
         let rejected = ConnectorCatalogMutationReceiving::new();
         executor
             .block_on(lease.execute_async_in(
@@ -10693,21 +10142,11 @@ mod tests {
         let witness = &selected.summary().additional_properties
             [crate::commit::slot_change::SLOT_STORAGE_EFFECT_SUMMARY_KEY];
         assert!(DocumentIdentity::parse_hex(witness).is_ok());
-        assert!(
-            loaded
-                .table
-                .metadata_location()
-                .unwrap()
-                .ends_with("/v2.metadata.json")
-        );
-        assert!(
-            !warehouse
-                .path()
-                .join(format!(
-                    "{}/{}/metadata/v3.metadata.json",
-                    table.namespace, table.table
-                ))
-                .exists()
+        assert_one_rest_metadata_publication(
+            &warehouse,
+            &before.table,
+            &loaded.table,
+            before_count,
         );
 
         let stale_outcome = ConnectorCatalogMutationReceiving::new();
@@ -13659,101 +13098,6 @@ mod tests {
     }
 
     #[test]
-    fn async_ordinary_create_keeps_real_hadoop_receipts_and_existing_table_policies() {
-        use novarocks_spi::connector::ConnectorCatalogMutationReceiving;
-        let (executor, _warehouse, provider) = provider();
-        create_namespace(&provider, "atomic");
-        let planning = document_control_planning_pin(&provider);
-        let lease = planning.derive_mutation_lease().unwrap();
-        let operation_id = ConnectorMutationOperationId::new();
-        let request = create_request(&provider, operation_id, CreatePolicy::FailIfExists);
-        let (request, cpu) = with_actual_create_cpu(&provider, request);
-        let operation_kind = request.operation.kind();
-        let receiving = ConnectorCatalogMutationReceiving::new();
-        executor
-            .block_on(lease.execute_async_in(request, &receiving))
-            .unwrap();
-        let receipt = {
-            let observed = receiving.observation();
-            assert!(observed.provider_exited());
-            assert!(!receiving.foreign_exit_unproven());
-            assert_eq!(observed.validation(), Some(&Ok(())));
-            let Some(Ok(ExternalMutationOutcome::KnownCommitted {
-                effect: ExternalMutationEffect::Applied,
-                receipt,
-                finalization: ExternalMutationFinalization::Complete,
-                cleanup: ExternalMutationFinalization::Complete,
-            })) = observed.validated_outcome()
-            else {
-                panic!("the real conditional create must be committed");
-            };
-            assert_eq!(receipt.operation_id(), operation_id);
-            assert_eq!(receipt.operation_kind(), operation_kind);
-            assert_eq!(receipt.descriptor(), provider.descriptor());
-            assert_eq!(receipt.incarnation(), provider.incarnation());
-            assert_eq!(observed.applied_receipt(), Some(receipt));
-            assert_eq!(observed.needed_committed().unwrap().receipt(), receipt);
-            assert!(observed.original_owner().is_some());
-            receipt.clone()
-        };
-        assert!(cpu.runs.load(std::sync::atomic::Ordering::SeqCst) >= 2);
-        let loaded = provider.runtime().load_table("atomic", "events").unwrap();
-        let metadata = loaded.table.metadata();
-        assert_eq!(metadata.format_version(), FormatVersion::V2);
-        let original_uuid = metadata.uuid();
-        let metadata_location = loaded.table.metadata_location().unwrap().to_owned();
-        let version: serde_json::Value =
-            serde_json::from_slice(receipt.provider_version().unwrap()).unwrap();
-        assert_eq!(version["metadata_location"], metadata_location);
-        assert_eq!(version["table_uuid"], original_uuid.to_string());
-        assert_eq!(metadata_file_count(metadata.location()), 1);
-        for (policy, expected_noop) in [
-            (CreatePolicy::FailIfExists, false),
-            (CreatePolicy::NoOpIfExists, true),
-        ] {
-            let request = create_request(&provider, ConnectorMutationOperationId::new(), policy);
-            let (request, cpu) = with_actual_create_cpu(&provider, request);
-            let receiving = ConnectorCatalogMutationReceiving::new();
-            executor
-                .block_on(lease.execute_async_in(request, &receiving))
-                .unwrap();
-            assert!(cpu.runs.load(std::sync::atomic::Ordering::SeqCst) > 0);
-            let observed = receiving.observation();
-            assert!(observed.provider_exited());
-            assert!(!receiving.foreign_exit_unproven());
-            assert!(observed.applied_receipt().is_none());
-            if expected_noop {
-                let Some(Ok(ExternalMutationOutcome::KnownCommitted {
-                    effect: ExternalMutationEffect::NoOp,
-                    receipt,
-                    finalization: ExternalMutationFinalization::Complete,
-                    cleanup: ExternalMutationFinalization::Complete,
-                })) = observed.validated_outcome()
-                else {
-                    panic!("IF NOT EXISTS preserves the actual NoOp");
-                };
-                assert!(receipt.provider_version().is_none());
-                assert!(receipt.committed_version().is_none());
-            } else {
-                assert!(matches!(observed.validated_outcome(),
-                    Some(Ok(ExternalMutationOutcome::KnownUncommitted { failure, .. }))
-                        if failure.kind() == ConnectorMutationFailureKind::AlreadyExists));
-            }
-            drop(observed);
-            let unchanged = provider.runtime().load_table("atomic", "events").unwrap();
-            assert_eq!(unchanged.table.metadata().uuid(), original_uuid);
-            assert_eq!(
-                unchanged.table.metadata_location(),
-                Some(metadata_location.as_str())
-            );
-            assert_eq!(
-                metadata_file_count(unchanged.table.metadata().location()),
-                1
-            );
-        }
-    }
-
-    #[test]
     fn async_ordinary_create_keeps_original_receiving_after_a_borrowed_wait_is_cancelled() {
         use crate::rest_protocol::test_server::{Reply, Script, TestServer, wait_until_requests};
         use novarocks_spi::connector::ConnectorCatalogMutationReceiving;
@@ -13881,148 +13225,6 @@ mod tests {
                 .len(),
             1
         );
-    }
-
-    #[test]
-    fn async_hadoop_create_reconciliation_keeps_exact_proof_and_does_not_repair_or_republish() {
-        use novarocks_spi::connector::ConnectorCatalogMutationReceiving;
-        let (executor, _warehouse, provider) = provider();
-        create_namespace(&provider, "atomic");
-        let request = create_request(
-            &provider,
-            ConnectorMutationOperationId::new(),
-            CreatePolicy::FailIfExists,
-        );
-        let (request, _cpu) = with_actual_create_cpu(&provider, request);
-        let ConnectorCatalogMutationOperation::CreateTable {
-            table,
-            columns,
-            comment,
-            properties,
-            ..
-        } = &request.operation
-        else {
-            panic!("original create request");
-        };
-        let prepared = crate::table_properties::prepare_create_table_properties(
-            properties,
-            comment.as_deref(),
-            &request.context,
-        )
-        .unwrap();
-        let (namespace, creation) =
-            prepare_table_creation(table, columns, &prepared, &request.context).unwrap();
-        let frozen = provider
-            .runtime()
-            .novarocks_catalog()
-            .freeze_create_publication(
-                crate::catalog::catalog_request::CatalogCreatePublicationRequest {
-                    operation_id: request.operation_id.to_bytes(),
-                    namespace: CatalogNamespaceName::new(namespace.to_url_string()),
-                    creation,
-                    no_op_if_exists: false,
-                },
-            )
-            .unwrap();
-        let facts = frozen.conditional_create_facts().unwrap();
-        let external = hadoop_create_evidence(&provider, &request, table, &facts).unwrap();
-        let seed = hadoop_create_receipt(
-            &provider,
-            request.operation_id,
-            request.operation.kind(),
-            Some(&facts.metadata_location),
-            &facts.table_uuid,
-            &facts.metadata_digest,
-        )
-        .unwrap();
-        let evidence = lose_catalog_response(&provider, &request, frozen, external, seed);
-        let metadata_path = std::path::Path::new(
-            facts
-                .metadata_location
-                .strip_prefix("file://")
-                .unwrap_or(&facts.metadata_location),
-        );
-        let directory = metadata_path.parent().unwrap();
-        let hint = directory.join("version-hint.text");
-        assert!(!hint.exists());
-        let metadata_before = std::fs::read(metadata_path).unwrap();
-        let objects = || {
-            let mut paths = std::fs::read_dir(directory)
-                .unwrap()
-                .map(|entry| entry.unwrap().file_name())
-                .collect::<Vec<_>>();
-            paths.sort();
-            paths
-        };
-        let objects_before = objects();
-        let lease = document_control_planning_pin(&provider)
-            .derive_mutation_lease()
-            .unwrap();
-        // Serializable identity alone is insufficient to recover an original journal.
-        let missing_owner = ConnectorCatalogMutationReceiving::new();
-        executor
-            .block_on(lease.reconcile_async_in(
-                &request,
-                ConnectorCatalogMutationReconcileRequest {
-                    evidence: evidence.clone().without_process_local_payload(),
-                    context: context(),
-                },
-                &missing_owner,
-            ))
-            .unwrap();
-        assert!(matches!(
-            missing_owner.observation().validated_outcome(),
-            Some(Ok(ExternalMutationOutcome::CommitUnknown { .. }))
-        ));
-        let receiving = ConnectorCatalogMutationReceiving::new();
-        executor
-            .block_on(lease.reconcile_async_in(
-                &request,
-                ConnectorCatalogMutationReconcileRequest {
-                    evidence: evidence.clone(),
-                    context: context(),
-                },
-                &receiving,
-            ))
-            .unwrap();
-        {
-            let observed = receiving.observation();
-            assert!(observed.provider_exited());
-            assert!(!receiving.foreign_exit_unproven());
-            assert_eq!(observed.validation(), Some(&Ok(())));
-            assert!(observed.original_owner().is_some());
-            let Some(Ok(ExternalMutationOutcome::KnownCommitted {
-                effect: ExternalMutationEffect::Applied,
-                receipt,
-                finalization: ExternalMutationFinalization::Failed(failure),
-                ..
-            })) = observed.validated_outcome()
-            else {
-                panic!("exact positive proof retains unrun finalization");
-            };
-            assert_eq!(receipt.operation_id(), request.operation_id);
-            assert_eq!(receipt.incarnation(), provider.incarnation());
-            assert!(failure.message().contains("hint or cache finalization"));
-        }
-        // The synchronous observer consumes the same refined journal, not another
-        // recovery algorithm or a second publication.
-        let repeated = lease
-            .reconcile(ConnectorCatalogMutationReconcileRequest {
-                evidence,
-                context: context(),
-            })
-            .unwrap();
-        assert!(matches!(
-            repeated,
-            ExternalMutationOutcome::KnownCommitted {
-                effect: ExternalMutationEffect::Applied,
-                finalization: ExternalMutationFinalization::Failed(_),
-                ..
-            }
-        ));
-        assert!(!hint.exists());
-        assert_eq!(std::fs::read(metadata_path).unwrap(), metadata_before);
-        assert_eq!(objects(), objects_before);
     }
 
     #[test]

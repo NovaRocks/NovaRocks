@@ -29,7 +29,7 @@ INSERT INTO ${case_db}.opt_size VALUES ROW(2);
 -- Pin the file geometry needed for both positive thresholds.
 SELECT count(*) AS files, max(file_size_in_bytes) <= 1024 AS fits_1024_bytes,
        min(file_size_in_bytes) > 1 AS exceeds_1_byte
-FROM ice_hadoop.${case_db}."opt_size$files"
+FROM ice_rest.${case_db}."opt_size$files"
 WHERE content = 0;
 
 -- query 3
@@ -56,8 +56,8 @@ ALTER TABLE ${case_db}.opt_size EXECUTE optimize(file_size_threshold => '1B');
 -- query 8
 -- Both no-ops and both rejected requests keep the exact saved snapshot.
 SELECT count(*) AS unchanged_snapshot
-FROM ice_hadoop.${case_db}."opt_size$refs" AS head
-JOIN ice_hadoop.${case_db}."opt_size$refs" AS saved
+FROM ice_rest.${case_db}."opt_size$refs" AS head
+JOIN ice_rest.${case_db}."opt_size$refs" AS saved
   ON head.snapshot_id = saved.snapshot_id
 WHERE head.name = 'main' AND saved.name = 'before_parameters';
 

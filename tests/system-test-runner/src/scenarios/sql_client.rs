@@ -26,25 +26,18 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::{
-    TestClusterOwner,
-    resource_registration::{self, Registration},
+    TestClusterOwner, isolated_iceberg_rest::LocalWarehouseRestFixture,
     test_sessions::ClusterTestSessionPlan,
 };
 use novarocks_test_trino_client::{CancelHandle, StatementFailure, StatementResult};
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    sync::Mutex,
-    thread::JoinHandle,
-    time::Instant,
-};
+use std::{path::Path, sync::Mutex, thread::JoinHandle, time::Instant};
 
 const HELD_SQL: &str = "SELECT SLEEP(10)";
 
 #[derive(Default)]
 pub(super) struct SharedSqlClient {
     intent: SqlIntentOwner,
-    warehouse: Mutex<Option<(PathBuf, Registration)>>,
+    warehouse: Mutex<Option<LocalWarehouseRestFixture>>,
 }
 
 impl Scenario for SharedSqlClient {
@@ -91,19 +84,12 @@ impl Scenario for SharedSqlClient {
             context.handle().be_count() == 3,
             "shared SQL client requires 1FE+3BE"
         );
-        let path = context.scenario_root().join("shared-client-warehouse");
-        let registration = resource_registration::register(
-            context.scenario_root(),
-            "shared-sql-client",
-            "warehouse",
-            &format!("shared SQL client owned warehouse {}", path.display()),
-        )?;
+        let warehouse = super::connector::create_warehouse(context, "shared-client")?;
+        let create_catalog = super::connector::local_rest_catalog_sql("trc3_client", &warehouse);
         *self
             .warehouse
             .lock()
-            .map_err(|_| anyhow::anyhow!("warehouse owner poisoned"))? =
-            Some((path.clone(), registration));
-        fs::create_dir_all(&path)?;
+            .map_err(|_| anyhow::anyhow!("warehouse owner poisoned"))? = Some(warehouse);
         let mut client =
             sql::SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
         let phase = (|| -> Result<()> {
@@ -111,8 +97,7 @@ impl Scenario for SharedSqlClient {
                 sql::single_integer(&client.execute("SELECT 1")?)? == 1,
                 "initial query changed"
             );
-            let warehouse = path.to_string_lossy().replace('\'', "''");
-            let created = client.execute(format!("CREATE CATALOG trc3_client USING iceberg WITH (\"iceberg.catalog.type\" = 'hadoop', \"iceberg.catalog.warehouse\" = '{warehouse}')"))?;
+            let created = client.execute(&create_catalog)?;
             ensure!(
                 created.columns.is_empty() && created.update_count.is_none(),
                 "CREATE CATALOG has no count or columns"
@@ -168,19 +153,13 @@ impl Scenario for SharedSqlClient {
     }
 
     fn teardown(&self) -> Result<()> {
-        if let Some((path, mut registration)) = self
+        if let Some(mut warehouse) = self
             .warehouse
             .lock()
             .map_err(|_| anyhow::anyhow!("warehouse owner poisoned"))?
             .take()
         {
-            let removed = match fs::remove_dir_all(path) {
-                Ok(()) => Ok(()),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(error) => Err(error.into()),
-            };
-            let recorded = registration.settle(&removed);
-            combine(removed, recorded)?;
+            warehouse.shutdown()?;
         }
         Ok(())
     }

@@ -38,8 +38,6 @@ use crate::deployment_config::value::ResolvedText;
 
 mod provider;
 
-const REST_URI: &str = "iceberg.rest-catalog.uri";
-
 /// Role-local inputs for Provider preflight. Property values remain private
 /// and retain the source of each substituted span.
 pub struct IcebergRoleInputs {
@@ -221,12 +219,8 @@ impl PreparedIcebergDeclaration {
             lookup,
             local: BTreeMap::new(),
         };
-        let kind = if self.proprietary {
-            iceberg::catalog_kind(Some("HADOOP"), true)
-        } else {
-            iceberg::catalog_kind(resolver.value(CATALOG_TYPE)?, false)
-        }
-        .map_err(|error| self.error(CATALOG_TYPE, &error.to_string()))?;
+        let kind = iceberg::catalog_kind(resolver.value(CATALOG_TYPE)?)
+            .map_err(|error| self.error(CATALOG_TYPE, &error.to_string()))?;
         let s3_enabled = resolver.boolean(S3_ENABLED, false)?;
         let mut profile = IcebergProfile {
             kind,
@@ -275,9 +269,7 @@ impl PreparedIcebergDeclaration {
             if rule == Some(RoleUse::Frozen) {
                 continue;
             }
-            let binding = if source == Some(CatalogPropertySource::Extension)
-                || (self.proprietary && source == Some(CatalogPropertySource::Proprietary))
-            {
+            let binding = if source == Some(CatalogPropertySource::Extension) {
                 None
             } else {
                 let binding = registry
@@ -354,9 +346,6 @@ impl PreparedIcebergDeclaration {
         kind: IcebergCatalogKind,
         s3_enabled: bool,
     ) -> Vec<String> {
-        if self.proprietary {
-            return Vec::new();
-        }
         let rest_auth = self.properties.get(REST_SECURITY);
         let oauth2_literal =
             rest_auth.is_some_and(|entry| iceberg::rest_oauth2(&entry.text) == Ok(true));
@@ -414,7 +403,7 @@ fn profile_id(
     let connector = match kind {
         IcebergCatalogKind::Rest if oauth2 => "rest-oauth2",
         IcebergCatalogKind::Rest => "rest",
-        IcebergCatalogKind::Hive | IcebergCatalogKind::Hadoop => "hms",
+        IcebergCatalogKind::Hive => "hms",
     };
     let s3 = if s3_enabled { "-s3" } else { "" };
     let role = match role {
