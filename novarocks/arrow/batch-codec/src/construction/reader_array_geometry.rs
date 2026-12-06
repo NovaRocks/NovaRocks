@@ -1829,6 +1829,10 @@ mod tests {
         let header_upper = structures.replace(0);
         let repair_headers = opaque.replace(0);
         observer
+            .flat_preflight_tables(schema.fields().len())
+            .unwrap();
+        let preflight_headers = structures.replace(0);
+        observer
             .record_batch_with_repair_payload(
                 &schema,
                 metadata,
@@ -1841,7 +1845,10 @@ mod tests {
         // 16. Its superseded capacities are only counted as requests by
         // the full reader observer, never live alongside the last backing.
         let superseded = Layout::array::<Buffer>(4 + 8).unwrap().size();
-        assert_eq!(header_upper + superseded, structures.get());
+        assert_eq!(
+            header_upper + superseded,
+            preflight_headers + structures.get()
+        );
         assert_eq!(opaque.get() - repair_headers, 2 * 64);
         let decoded = arrow_ipc::reader::read_record_batch(
             &Buffer::from(body),
