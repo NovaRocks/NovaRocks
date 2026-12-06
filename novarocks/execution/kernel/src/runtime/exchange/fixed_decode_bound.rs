@@ -58,6 +58,11 @@ pub(super) struct ReadAheadBound {
     shape: ReadAheadShape,
 }
 
+pub(super) struct DecodePeaks {
+    pub(super) maximum: usize,
+    pub(super) dictionary: Option<usize>,
+}
+
 #[derive(Clone, Copy)]
 enum ReadAheadShape {
     Flat(FlatFixedRecordBounds),
@@ -145,7 +150,7 @@ impl ReadAheadBound {
         })
     }
 
-    pub(super) fn for_wire_bytes(self, schema: &Schema, wire_bytes: u64) -> Option<usize> {
+    pub(super) fn decode_peaks(self, schema: &Schema, wire_bytes: u64) -> Option<DecodePeaks> {
         // Online IPC permits overlapping descriptors, so the repair author
         // may allocate each described extent independently. Its maximum
         // is the aligned whole Unit extent for each original descriptor,
@@ -154,29 +159,16 @@ impl ReadAheadBound {
         let wire_bytes = usize::try_from(wire_bytes).ok()?;
         let rounded = wire_bytes.max(8).checked_next_multiple_of(64)?;
         let each = with_attribution(rounded)?;
-        let extra = match self.shape {
-            ReadAheadShape::Flat(geometry) => {
-                each.checked_mul(geometry.buffer_descriptors.checked_add(1)?)?
-            }
+        let (maximum, dictionary) = match self.shape {
+            ReadAheadShape::Flat(geometry) => (
+                each.checked_mul(geometry.buffer_descriptors.checked_add(1)?)?,
+                None,
+            ),
             ReadAheadShape::Int64Utf8View {
                 dictionary_structures,
                 ..
             } => {
-                let headers = Cell::new(0);
-                let add = |bytes| add_structure(&headers, bytes);
-                let view = ReaderArrayStructureObserver {
-                    request: &mut |layout, _| add(layout.size()),
-                    opaque: &mut |bytes, _| add(bytes),
-                    work: &mut || Ok(()),
-                }
-                .flat_int64_utf8_view_record_batch_headers(schema, wire_bytes)
-                .ok()?;
-                add_string_custody(&DataType::Utf8View, view.variadic_buffers, &mut |bytes| {
-                    add(bytes).ok()
-                })?;
-                let view_peak = headers.get().checked_add(
-                    each.checked_mul(view.repair_buffer_descriptors.checked_add(1)?)?,
-                )?;
+                let view_peak = view_decode_peak(schema, wire_bytes)?;
                 // The record and dictionary bodies are disjoint in the Unit.
                 // Their copies and repairs charge at most three times the
                 // record body and twice the dictionary body, plus the tail
@@ -185,10 +177,16 @@ impl ReadAheadBound {
                     .checked_mul(3)?
                     .checked_add(5 * (64 + ATTRIBUTION_TOKEN_BYTES))?;
                 let dictionary_peak = dictionary_structures.checked_add(dictionary_payload)?;
-                view_peak.max(dictionary_peak)
+                (
+                    view_peak.max(dictionary_peak),
+                    Some(self.structures.checked_add(dictionary_peak)?),
+                )
             }
         };
-        self.structures.checked_add(extra)
+        Some(DecodePeaks {
+            maximum: self.structures.checked_add(maximum)?,
+            dictionary,
+        })
     }
 
     pub(super) fn split_budget(
@@ -233,9 +231,53 @@ impl ReadAheadBound {
         Some(ExchangeSplitBudget {
             peak_bytes: self.structures,
             windows: usize::try_from(rows.div_ceil(rows_per_window)).ok()?,
-            sizing_bytes: 0,
+            ..ExchangeSplitBudget::default()
         })
     }
+}
+
+fn view_decode_peak(schema: &Schema, wire_bytes: usize) -> Option<usize> {
+    let descriptor_bytes = std::mem::size_of::<arrow::ipc::Buffer>();
+    let descriptors = (wire_bytes / descriptor_bytes).saturating_sub(4);
+    let mut peak = 0;
+    let mut first = 0;
+    for last in [
+        descriptors / 4,
+        descriptors / 2,
+        descriptors - descriptors / 4,
+        descriptors,
+    ] {
+        if last < first {
+            continue;
+        }
+        // Each descriptor occupies a disjoint slot in the FlatBuffer vector.
+        // Within this interval, price the largest tables together with the
+        // largest possible body. The observed structures grow monotonically,
+        // including the pinned Vec capacity steps.
+        let metadata = (first.checked_add(4)?).checked_mul(descriptor_bytes)?;
+        let body = wire_bytes
+            .saturating_sub(metadata)
+            .max(8)
+            .checked_next_multiple_of(64)?;
+        let tables = last.checked_add(4)?.checked_mul(descriptor_bytes)?;
+        let headers = Cell::new(0);
+        let add = |bytes| add_structure(&headers, bytes);
+        let view = ReaderArrayStructureObserver {
+            request: &mut |layout, _| add(layout.size()),
+            opaque: &mut |bytes, _| add(bytes),
+            work: &mut || Ok(()),
+        }
+        .flat_int64_utf8_view_record_batch_headers(schema, tables)
+        .ok()?;
+        add_string_custody(&DataType::Utf8View, view.variadic_buffers, &mut |bytes| {
+            add(bytes).ok()
+        })?;
+        let payload =
+            with_attribution(body)?.checked_mul(view.repair_buffer_descriptors.checked_add(1)?)?;
+        peak = peak.max(headers.get().checked_add(payload)?);
+        first = last.checked_add(1)?;
+    }
+    Some(peak)
 }
 
 fn add_structure(total: &Cell<usize>, bytes: usize) -> Result<(), ()> {
@@ -402,6 +444,7 @@ fn string_split_budget(
         peak_bytes: slice_peak,
         windows: usize::try_from(windows.max(1)).ok()?,
         sizing_bytes,
+        dictionary_sizing_overlap: None,
     })
 }
 

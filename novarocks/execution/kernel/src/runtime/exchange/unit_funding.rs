@@ -304,15 +304,19 @@ pub(crate) struct ExchangeSplitBudget {
     pub(super) windows: usize,
     /// One reusable allowance for the original row-sizing scratch.
     pub(super) sizing_bytes: usize,
+    /// The alternate dictionary carrier alone uses sizing scratch. The
+    /// decoder's larger canonical envelope can prepay part of that scratch.
+    pub(super) dictionary_sizing_overlap: Option<usize>,
 }
 
 impl ExchangeSplitBudget {
     pub(in crate::runtime::exchange) fn stock_bytes(
         self,
     ) -> Result<usize, ExchangeFundingUnavailable> {
+        let sizing = self.sizing_bytes - self.dictionary_sizing_overlap.unwrap_or(0);
         self.peak_bytes
             .checked_mul(self.windows)
-            .and_then(|retained| retained.checked_add(self.sizing_bytes))
+            .and_then(|retained| retained.checked_add(sizing))
             .ok_or_else(invalid_wire_size)
     }
 }
@@ -362,7 +366,7 @@ impl ExchangeConstructionFunding {
     ) -> Result<(T, Option<ExchangeSplitFunding>), ExchangeFailure> {
         let backing = self.ready.backing_storage();
         let split = self.split.windows != 0;
-        let (value, _) = run(
+        let (value, live) = run(
             &self.ready,
             self.decode_peak,
             split.then_some(self.decode_live_upper),
@@ -372,7 +376,8 @@ impl ExchangeConstructionFunding {
             ready: self.ready,
             retained_per_window: self.split.peak_bytes as u64,
             sizing_bytes: self.split.sizing_bytes as u64,
-            live_upper: self.decode_live_upper,
+            dictionary_sizing: self.split.dictionary_sizing_overlap.is_some(),
+            live_upper: live,
             remaining: self.split.windows,
         });
         Ok((value, continuation))
@@ -386,11 +391,22 @@ pub(crate) struct ExchangeSplitFunding {
     ready: Arc<ReadyKernelMemory>,
     retained_per_window: u64,
     sizing_bytes: u64,
+    dictionary_sizing: bool,
     live_upper: u64,
     remaining: usize,
 }
 
 impl ExchangeSplitFunding {
+    pub(super) fn for_decoded_carrier(
+        mut self,
+        has_dictionary: impl FnOnce() -> bool,
+    ) -> Option<Self> {
+        if self.dictionary_sizing && !has_dictionary() {
+            self.sizing_bytes = 0;
+        }
+        (self.retained_per_window != 0 || self.sizing_bytes != 0).then_some(self)
+    }
+
     pub(crate) fn run<T>(
         &mut self,
         body: impl FnOnce() -> Result<T, ExecutionFailure>,

@@ -66,8 +66,11 @@ impl ExchangeRecipe {
     /// wire contents. Unknown layouts keep the ordinary first-unit path.
     #[cfg(test)]
     pub(crate) fn decode_bound_for_test(&self, wire_bytes: u64) -> Option<usize> {
-        self.read_ahead?
-            .for_wire_bytes(self.value.schema(), wire_bytes)
+        Some(
+            self.read_ahead?
+                .decode_peaks(self.value.schema(), wire_bytes)?
+                .maximum,
+        )
     }
 
     pub(crate) fn read_ahead(
@@ -76,10 +79,12 @@ impl ExchangeRecipe {
         policy: novarocks_spi::connector::ScanOutputPolicy,
     ) -> Option<(usize, ExchangeSplitBudget)> {
         let bound = self.read_ahead?;
-        Some((
-            bound.for_wire_bytes(self.value.schema(), wire_bytes)?,
-            bound.split_budget(wire_bytes, policy)?,
-        ))
+        let peaks = bound.decode_peaks(self.value.schema(), wire_bytes)?;
+        let mut split = bound.split_budget(wire_bytes, policy)?;
+        split.dictionary_sizing_overlap = peaks
+            .dictionary
+            .map(|dictionary| (peaks.maximum - dictionary).min(split.sizing_bytes));
+        Some((peaks.maximum, split))
     }
 
     #[cfg(test)]
@@ -769,7 +774,16 @@ pub(super) fn decode_retained(
                     },
                 )
             })?;
-            decoded.split = split;
+            decoded.split = split.and_then(|funding| {
+                funding.for_decoded_carrier(|| {
+                    decoded.chunk.columns().iter().any(|column| {
+                        matches!(
+                            column.data_type(),
+                            arrow::datatypes::DataType::Dictionary(..)
+                        )
+                    })
+                })
+            });
             Ok(decoded)
         }
         None => decode_chunk(

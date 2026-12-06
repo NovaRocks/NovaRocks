@@ -327,6 +327,10 @@ fn int64_string_read_ahead_funds_both_representations_and_reuses_sizing_stock() 
         // The contiguous slices retain the original payload. Only the sizing
         // table needs separate physical Work on these small flat wrappers.
         assert_eq!(split.peak_bytes, 0);
+        assert_ne!(split.sizing_bytes, 0);
+        // The larger canonical decode envelope already covers the original
+        // dictionary decode and its following sizing phase for these Units.
+        assert_eq!(split.stock_bytes().unwrap(), 0);
         let (wire, construction) =
             ExchangeWireFunding::request_with_decode(&binding, bytes.len() as u64, decode, split)
                 .unwrap();
@@ -342,22 +346,27 @@ fn int64_string_read_ahead_funds_both_representations_and_reuses_sizing_stock() 
         )
         .unwrap();
         assert_eq!(decoded.chunk.record_batch(), original.record_batch());
+        let dictionary = matches!(original.columns()[1].data_type(), DataType::Dictionary(..));
+        assert_eq!(decoded.split.is_some(), dictionary);
         let mut input = Some(decoded.chunk);
-        let mut continuation = decoded.split.unwrap();
+        let mut continuation = decoded.split;
         let mut acknowledged = 0;
         let mut builder = OutputBatchBuilder::new(policy);
         let mut windows = Vec::new();
         while acknowledged < rows {
-            let accepted = continuation
-                .run(|| {
-                    builder.append(
-                        &mut input,
-                        OutputBatchRows::ContiguousOrFlush(acknowledged..rows),
-                        factory.as_ref(),
-                        &control,
-                    )
-                })
-                .unwrap();
+            let mut append = || {
+                builder.append(
+                    &mut input,
+                    OutputBatchRows::ContiguousOrFlush(acknowledged..rows),
+                    factory.as_ref(),
+                    &control,
+                )
+            };
+            let accepted = match &mut continuation {
+                Some(funding) => funding.run(append),
+                None => append(),
+            }
+            .unwrap();
             assert_eq!(accepted, 64);
             windows.push(
                 builder
