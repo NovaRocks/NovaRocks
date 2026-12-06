@@ -1082,6 +1082,19 @@ fn client_stage_window_manifest_retains_bytes_without_pinning_or_reminting_compu
         std::num::NonZeroU64::MIN,
         std::num::NonZeroU64::MIN,
     );
+    let mut rpc = authority
+        .action_source(JointLane::Foreground, quote)
+        .unwrap()
+        .begin()
+        .unwrap();
+    drive(&mut driver);
+    let mut offer = match rpc
+        .poll_local_offer(&mut Context::from_waker(Waker::noop()), &mut |_, _| {
+            Poll::Pending
+        }) {
+        Poll::Ready(Ok(offer)) => offer,
+        _ => panic!("expected original foreground RPC offer"),
+    };
     drop(client);
     assert_eq!(capacity(&control, JointResource::Computations), 1);
     drop(compute);
@@ -1090,6 +1103,17 @@ fn client_stage_window_manifest_retains_bytes_without_pinning_or_reminting_compu
         0,
         "the sole actual compute owner exits independently of backend/window tails"
     );
+    let mut physical = Some(());
+    let mut received = None;
+    assert_eq!(
+        offer.accept_in(&mut physical, &mut received).err(),
+        Some(WorkError::Released)
+    );
+    assert!(physical.is_some() && received.is_none());
+    offer.reobserve_after_drop(&mut physical).unwrap().notify();
+    assert!(physical.is_none());
+    drop(offer);
+    drop(rpc);
     assert!(
         binding.try_begin().is_err(),
         "an old manifest cannot remint P"

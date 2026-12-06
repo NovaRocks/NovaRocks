@@ -107,7 +107,9 @@ impl JoinFacts {
     }
 }
 mod canonical_reply;
-pub(crate) use canonical_reply::{CanonicalAcknowledgement, OriginalReplyPublisher};
+pub(crate) use canonical_reply::{
+    CanonicalAcknowledgement, OriginalReplyPublisher, RpcOfferRefusal,
+};
 use canonical_reply::{OriginalRpcAcceptance, ReservationBacking};
 type OriginalFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
 

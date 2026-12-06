@@ -17,6 +17,7 @@ mod execution_failure_prepared;
 mod execution_failure_representation;
 mod execution_failure_streaming;
 mod frontend_lifecycle;
+mod iceberg_complex_defaults;
 mod iceberg_delete_applicability;
 mod iceberg_delete_oracle;
 mod iceberg_delete_warm;
@@ -105,6 +106,7 @@ pub fn all() -> Vec<Box<dyn Scenario>> {
     scenarios.extend(runtime_filter::scenarios());
     scenarios.extend(runtime_filter::rpc_trust_directional_scenarios());
     scenarios.extend(connector::scenarios());
+    scenarios.push(Box::<iceberg_complex_defaults::IcebergComplexDefaults>::default());
     scenarios.extend(iceberg_delete_warm::scenarios());
     scenarios.push(Box::new(
         iceberg_delete_applicability::IcebergDeleteApplicability::default(),

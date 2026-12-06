@@ -506,7 +506,6 @@ Iceberg column defaults and their application to existing and new rows
 **SQL primary**
 
 - `sql-case:iceberg-ddl/default_boolean`
-- `sql-case:iceberg-ddl/default_complex`
 - `sql-case:iceberg-ddl/default_date`
 - `sql-case:iceberg-ddl/default_decimal`
 - `sql-case:iceberg-ddl/default_json`
@@ -526,6 +525,10 @@ Iceberg column defaults and their application to existing and new rows
 - `sql-case:iceberg-ddl/v3_default_primitive_types`
 - `sql-case:iceberg-ddl/v3_default_v2_rejected`
 - `sql-case:iceberg-rest/iceberg_rest_v3_default_columns`
+
+**System primary**
+
+- `system-scenario:connector/iceberg-complex-defaults`
 
 ### `iceberg.delete`
 

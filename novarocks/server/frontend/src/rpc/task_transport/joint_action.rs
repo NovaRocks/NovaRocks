@@ -498,7 +498,10 @@ impl RpcTaskOperationSink {
         };
         let accepted = match slot.accept_rpc_in(&mut offer, &mut physical) {
             Ok(notification) => notification,
-            Err(error) => {
+            Err(
+                super::super::apply_send_owner::RpcOfferRefusal::ApplyRow(error)
+                | super::super::apply_send_owner::RpcOfferRefusal::Workload(error),
+            ) => {
                 let notification = offer.reobserve_after_drop(&mut physical)?;
                 drop(offer);
                 drop(slot);
