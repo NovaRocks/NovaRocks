@@ -136,7 +136,7 @@ pub struct PreparedRoleIcebergCatalog {
 #[derive(Clone)]
 pub enum RoleIcebergCatalog {
     Rest(Box<PreparedIcebergRestDeployment>),
-    Hive(Option<IcebergCatalogConfiguration>),
+    Hive(Option<Box<IcebergCatalogConfiguration>>),
 }
 
 /// Read the selected role's catalog deployment without starting a Provider.
@@ -397,7 +397,7 @@ fn prepare_role_iceberg(
             )
         }
         IcebergCatalogKind::Hive => (
-            RoleIcebergCatalog::Hive(inputs.prepare_hms_control()?),
+            RoleIcebergCatalog::Hive(inputs.prepare_hms_control()?.map(Box::new)),
             inputs.prepare_storage()?,
         ),
     };
