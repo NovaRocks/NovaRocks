@@ -343,31 +343,23 @@ async fn original_stop_prohibits_io_and_original_deadline_bounds_streamed_body()
 }
 
 #[tokio::test]
-async fn default_hadoop_path_uses_real_request_bound_metadata_without_a_validator() {
-    use crate::iceberg::{NamespaceIdent, TableCreation};
-    let directory = tempfile::tempdir().unwrap();
-    let location = directory.path().to_str().unwrap();
+async fn rest_path_uses_real_request_bound_metadata_without_an_etag() {
+    use crate::iceberg::TableCreation;
+    let fixture = crate::testkit::rest_catalog::RestTestCatalog::start();
     let stop = ConnectorStopOwner::new();
     let read = binding(request_context(Duration::from_secs(5), &stop));
-    let client = Arc::new(
-        crate::hadoop_catalog::HadoopFileSystemCatalog::new_with_binding(
-            crate::fs_io::build_file_io_for_location(location, read.clone()),
-            location.to_owned(),
-            read.clone(),
-            crate::iceberg::Runtime::try_current().unwrap(),
-        ),
-    );
-    let created = client
-        .create_fixture_table(
-            &NamespaceIdent::new("db".into()),
-            TableCreation::builder()
-                .name("t".to_string())
-                .schema(metadata().current_schema().as_ref().clone())
-                .build(),
-        )
-        .await
-        .unwrap();
-    let catalog = super::hadoop::NovaRocksHadoopCatalog::new(client);
+    let catalog = fixture.production_owner(read.clone()).await;
+    let created = crate::catalog::admission_test_support::create_static_fixture_table_with_owner(
+        Arc::clone(&catalog),
+        read.clone(),
+        novarocks_spi::connector::ProviderBindingEpoch::from_bytes([3; 16]),
+        crate::catalog::CatalogNamespaceName::new("db"),
+        TableCreation::builder()
+            .name("t".to_string())
+            .schema(metadata().current_schema().as_ref().clone())
+            .build(),
+    )
+    .await;
     let CatalogMetadataLoad::Complete {
         base,
         validator: None,
@@ -376,7 +368,7 @@ async fn default_hadoop_path_uses_real_request_bound_metadata_without_a_validato
         .await
         .unwrap()
     else {
-        panic!("Hadoop returns authoritative full metadata, never a synthetic validator");
+        panic!("REST without an ETag returns authoritative full metadata");
     };
     assert_eq!(base.metadata.uuid(), created.metadata().uuid());
     assert_eq!(

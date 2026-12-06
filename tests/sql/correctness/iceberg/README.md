@@ -19,26 +19,19 @@ under the License.
 
 Iceberg SQL tests for NovaRocks.
 
-This suite targets the locally supported Iceberg scope:
-- Hadoop catalog
-- Parquet read/write path
-- Configurable S3-compatible object storage
-
-Recommended invocation:
+The suite exercises Iceberg metadata and Parquet reads and writes through its
+preconfigured `ice_rest` catalog. Start the fixture and use its published SQL
+configuration.
 
 ```bash
+docker/iceberg-rest/up.sh
+fixture_publication="$(python3 -c 'from pathlib import Path; print(Path("docker/iceberg-rest/runtime/current/published").resolve(strict=True))')"
+source "$fixture_publication/env.sh"
 cargo run --manifest-path tests/sql/runner/Cargo.toml -- \
   --suite iceberg \
-  --config tests/sql/runner/conf/default.toml \
+  --config "$NOVAROCKS_SQL_TEST_CONFIG" \
   --mode verify
 ```
-
-Required config variables follow the local `tests/sql/runner/conf/default.toml` style:
-- `iceberg_catalog_type`
-- `iceberg_catalog_warehouse`
-- `oss_ak`
-- `oss_sk`
-- `oss_endpoint`
 
 The runner also supports `${uuid0}` style placeholders and will auto-expand them
 per test run to avoid catalog/database/table name collisions.

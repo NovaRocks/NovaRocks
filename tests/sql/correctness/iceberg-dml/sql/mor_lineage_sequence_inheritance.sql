@@ -26,7 +26,7 @@ DROP TABLE IF EXISTS ${case_db}.t_mor_lineage_sequence ;
 DROP TABLE IF EXISTS ${case_db}.s_mor_lineage_sequence ;
 CREATE TABLE ${case_db}.t_mor_lineage_sequence (id BIGINT, v VARCHAR) WITH (format_version = 3, extra_properties = MAP(ARRAY['novarocks.update.mode'], ARRAY['merge-on-read']));
 INSERT INTO ${case_db}.t_mor_lineage_sequence VALUES ROW(1, 'a'), ROW(2, 'b'), ROW(3, 'c');
-ALTER TABLE ice_hadoop.${case_db}.t_mor_lineage_sequence EXECUTE create_tag(name => 'before_mutation', replace => false, if_not_exists => false);
+ALTER TABLE ice_rest.${case_db}.t_mor_lineage_sequence EXECUTE create_tag(name => 'before_mutation', replace => false, if_not_exists => false);
 
 -- query 2
 SELECT id, v, _last_updated_sequence_number AS sequence_number
@@ -75,6 +75,6 @@ FROM ${case_db}.t_mor_lineage_sequence;
 
 -- query 9
 -- @skip_result_check=true
-ALTER TABLE ice_hadoop.${case_db}.t_mor_lineage_sequence EXECUTE drop_tag(name => 'before_mutation', if_exists => false);
+ALTER TABLE ice_rest.${case_db}.t_mor_lineage_sequence EXECUTE drop_tag(name => 'before_mutation', if_exists => false);
 DROP TABLE ${case_db}.t_mor_lineage_sequence ;
 DROP TABLE ${case_db}.s_mor_lineage_sequence ;

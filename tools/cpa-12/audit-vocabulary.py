@@ -26,7 +26,6 @@ from pathlib import Path, PurePosixPath
 import re
 
 from migrate import (
-    DEPLOYMENT_SPELLINGS,
     MAPPING_DIR,
     SQL_PARTITION_ALGORITHM_DIRECTIVE,
     VocabularyMigration,
@@ -38,8 +37,6 @@ CANDIDATE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)*")
 NATIVE = re.compile(r"(?<![A-Za-z])native", re.IGNORECASE)
 EMBEDDED_NATIVE = re.compile(r"(?<=[a-z0-9])Native(?=[A-Z0-9]|$)")
 UPSTREAM_NATIVE = re.compile(r"(?:\b[A-Z][A-Za-z0-9_]*|>)::Native\b|ArrowPrimitiveType<Native\b|\$native\b")
-CONFIGURATION_TOKENS = {"native_trust", "native_ingress", "NOVAROCKS_NATIVE_SHARED_SECRET"}
-DEPLOYMENT = re.compile(DEPLOYMENT_SPELLINGS)
 ADAPTER_IDENTITIES = {"native-adapter", "novarocks-native-adapter", "novarocks_native_adapter"}
 GENERIC_CONTEXTS = (
     (
@@ -77,7 +74,7 @@ def remaining(file, table, historical, generic, retained, reviewed):
             if not (NATIVE.search(word) or EMBEDDED_NATIVE.search(word)):
                 continue
             category, reason = classify(
-                word, line, match, file, fixture, protected, generic_file, retained[name])
+                word, line, file, fixture, protected, generic_file, retained[name])
             if category == "review":
                 for row in reviewed[name].get(word, ()):
                     if row["context"] in line:
@@ -86,7 +83,7 @@ def remaining(file, table, historical, generic, retained, reviewed):
             yield {"path": name, "line": number, "token": word, "category": category, "reason": reason}
 
 
-def classify(word, line, match, file, fixture, protected, generic_file, retained):
+def classify(word, line, file, fixture, protected, generic_file, retained):
     if fixture:
         if file.suffix == ".sql" and SQL_PARTITION_ALGORITHM_DIRECTIVE.fullmatch(line):
             return "review", "The SQL assertion must use the mapped partition algorithm name."
@@ -95,10 +92,6 @@ def classify(word, line, match, file, fixture, protected, generic_file, retained
         return row["category"], row["reason"]
     if word in ADAPTER_IDENTITIES:
         return "exception", "CPA-10 owns the remaining adapter package and crate identity."
-    if file.name.endswith(".toml.example") and word in CONFIGURATION_TOKENS:
-        return "exception", "Deployment examples retain the existing runtime configuration schema."
-    if any(item.start() <= match.start() < item.end() for item in DEPLOYMENT.finditer(line)):
-        return "exception", "The role deployment contract owns these keys and the deployment ID domain."
     for key, reason in protected.items():
         if word in key and re.search(r'["\'@]' + re.escape(key) + r"\b", line):
             return "evidence", reason

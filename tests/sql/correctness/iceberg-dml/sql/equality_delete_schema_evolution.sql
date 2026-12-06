@@ -19,8 +19,8 @@
 -- Validate equality-delete read semantics across Iceberg schema evolution.
 
 -- query 1
-CREATE SCHEMA ice_hadoop.eq_delete_schema_evolution_${uuid0};
-USE ice_hadoop.eq_delete_schema_evolution_${uuid0};
+CREATE SCHEMA ice_rest.eq_delete_schema_evolution_${uuid0};
+USE ice_rest.eq_delete_schema_evolution_${uuid0};
 DROP TABLE IF EXISTS orders_eq_evo;
 CREATE TABLE orders_eq_evo (
   id INT,
@@ -33,14 +33,14 @@ INSERT INTO orders_eq_evo VALUES
 
 -- query 2
 SELECT count(*) AS snapshot_count_before_equality_delete
-  FROM ice_hadoop.eq_delete_schema_evolution_${uuid0}."orders_eq_evo$snapshots";
+  FROM ice_rest.eq_delete_schema_evolution_${uuid0}."orders_eq_evo$snapshots";
 
 -- query 3
 ALTER TABLE orders_eq_evo EXECUTE add_equality_delete(columns => ARRAY['amount'], rows => ARRAY[ROW(20.25)]);
 
 -- query 4
 SELECT count(*) AS snapshot_count_after_equality_delete
-  FROM ice_hadoop.eq_delete_schema_evolution_${uuid0}."orders_eq_evo$snapshots";
+  FROM ice_rest.eq_delete_schema_evolution_${uuid0}."orders_eq_evo$snapshots";
 
 -- query 5
 ALTER TABLE orders_eq_evo RENAME COLUMN amount TO total_amount;
@@ -50,5 +50,5 @@ ALTER TABLE orders_eq_evo ALTER COLUMN total_amount SET DATA TYPE DOUBLE;
 SELECT id, total_amount FROM orders_eq_evo ORDER BY id;
 
 -- query 7
-DROP TABLE ice_hadoop.eq_delete_schema_evolution_${uuid0}.orders_eq_evo ;
-DROP SCHEMA ice_hadoop.eq_delete_schema_evolution_${uuid0};
+DROP TABLE ice_rest.eq_delete_schema_evolution_${uuid0}.orders_eq_evo ;
+DROP SCHEMA ice_rest.eq_delete_schema_evolution_${uuid0};

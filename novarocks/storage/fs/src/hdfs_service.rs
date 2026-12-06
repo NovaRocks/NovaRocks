@@ -22,7 +22,7 @@ use std::{fmt, sync::Arc};
 use hdfs_native::{Client, ClientBuilder, HdfsError, WriteOptions};
 use opendal::raw::{self, Timestamp, oio};
 use opendal::{
-    Buffer, Capability, EntryMode, Error, ErrorKind, Metadata, OperationContext, Result,
+    Buffer, Capability, Error, ErrorKind, Metadata, MetadataBuilder, OperationContext, Result,
 };
 use serde::{Deserialize, Serialize};
 
@@ -112,6 +112,7 @@ impl raw::Service for HdfsService {
     type Lister = HdfsList;
     type Deleter = oio::OneShotDeleter<HdfsDelete>;
     type Copier = ();
+    type Composer = ();
 
     fn info(&self) -> raw::ServiceInfo {
         raw::ServiceInfo::new("hdfs-native", "/", "")
@@ -188,14 +189,7 @@ impl raw::Service for HdfsService {
         })
     }
 
-    fn copy(
-        &self,
-        _: &OperationContext,
-        _: &str,
-        _: &str,
-        _: raw::OpCopy,
-        _: raw::OpCopier,
-    ) -> Result<Self::Copier> {
+    fn copy(&self, _: &OperationContext, _: &str, _: &str, _: raw::OpCopy) -> Result<Self::Copier> {
         Err(unsupported("HDFS copy is not supported"))
     }
 
@@ -253,24 +247,22 @@ fn unsupported(message: &'static str) -> Error {
 }
 
 fn metadata(status: &hdfs_native::client::FileStatus) -> Result<Metadata> {
-    let mode = if status.isdir {
-        EntryMode::DIR
-    } else {
-        EntryMode::FILE
-    };
-    let mut result = Metadata::new(mode);
-    result.set_content_length(
-        u64::try_from(status.length)
-            .map_err(|_| Error::new(ErrorKind::Unexpected, "HDFS file length is out of range"))?,
-    );
+    let mut result =
+        if status.isdir {
+            MetadataBuilder::dir()
+        } else {
+            MetadataBuilder::file(u64::try_from(status.length).map_err(|_| {
+                Error::new(ErrorKind::Unexpected, "HDFS file length is out of range")
+            })?)
+        };
     let millis = i64::try_from(status.modification_time).map_err(|_| {
         Error::new(
             ErrorKind::Unexpected,
             "HDFS modification time is out of range",
         )
     })?;
-    result.set_last_modified(Timestamp::from_millisecond(millis)?);
-    Ok(result)
+    result.last_modified(Timestamp::from_millisecond(millis)?);
+    Ok(result.build())
 }
 
 fn map_error(error: HdfsError) -> Error {
@@ -364,7 +356,7 @@ impl oio::Write for HdfsWrite {
 
     async fn close(&mut self) -> Result<Metadata> {
         self.file().await?.close().await.map_err(map_error)?;
-        Ok(Metadata::new(EntryMode::FILE).with_content_length(self.written))
+        Ok(MetadataBuilder::file(self.written).build())
     }
 
     async fn abort(&mut self) -> Result<()> {

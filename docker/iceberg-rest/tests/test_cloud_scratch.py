@@ -52,19 +52,21 @@ class Store:
     def run_oss(self, _record, args, *, deadline):
         self.calls.append((list(args), deadline))
         operation, _, uri = args[:3]
-        if operation == "list":
-            return json.dumps(dict(ok=True, objects=[dict(uri=value) for value in sorted(self.objects)
-                                                     if value.startswith(uri)]))
-        if operation == "list-multipart":
-            return json.dumps(dict(ok=True, uploads=[dict(uri=value, upload_id=identity)
-                             for value, identity in sorted(self.uploads) if value.startswith(uri)]))
-        if operation == "delete":
-            self.objects.discard(uri)
-        elif operation == "abort-multipart":
-            self.uploads.discard((uri, args[4]))
-        else:
-            raise AssertionError(operation)
-        return json.dumps(dict(ok=True, status=204))
+        if operation in {"list-prefix", "list-multipart-prefix"}:
+            values = self.objects if operation == "list-prefix" else [value for value, _ in self.uploads]
+            prefixes = {uri + value[len(uri):].split("/", 1)[0] + "/"
+                        for value in values if value.startswith(uri) and "/" in value[len(uri):]}
+            return json.dumps(dict(ok=True, prefixes=sorted(prefixes)))
+        if operation == "cleanup-directories":
+            receipts = []
+            for directory in json.loads(args[4]):
+                objects = {value for value in self.objects if value.startswith(directory)}
+                uploads = {(value, upload_id) for value, upload_id in self.uploads if value.startswith(directory)}
+                self.objects.difference_update(objects)
+                self.uploads.difference_update(uploads)
+                receipts.append(dict(directory=directory, objects=len(objects), uploads=len(uploads)))
+            return json.dumps(dict(ok=True, removed=receipts))
+        raise AssertionError(operation)
 
 
 class CloudScopeTests(unittest.TestCase):
@@ -110,15 +112,16 @@ class CloudCleanupTests(unittest.TestCase):
             wall_clock=self.clock.wall, monotonic=self.clock.mono)
 
     def barrier(self, run, _inventory, _deadline, report):
-        self.assertFalse(any(args[0] in {"delete", "abort-multipart"} for args, _ in self.store.calls))
+        self.assertFalse(any(args[0] == "cleanup-directories" for args, _ in self.store.calls))
         report["catalog_barrier"][run] = dict(complete=True)
 
     def test_exact_cleanup_retains_other_runs_and_protected_data(self):
-        own = self.record["server_warehouses"]["rest"] + "/" + self.identity.resource_name("sql") + "/table/metadata"
+        warehouse = self.record["server_warehouses"]["rest"] + "/"
+        own = warehouse + self.identity.resource_name("sql") + "/table/event=23%3A59/data.parquet"
         other = self.record["server_warehouses"]["rest"] + "/foreign/metadata"
         protected = self.record["config"]["benchmark_root"] + "/READY"
         self.store.objects.update([self.identity.scope_root + "/data", own, other, protected])
-        multipart = self.record["server_warehouses"]["rest-mv"] + "/" + self.identity.resource_name("mv") + "/part"
+        multipart = self.record["server_warehouses"]["rest-mv"] + "/" + self.identity.resource_name("mv") + "/part%2Fdata"
         self.store.uploads.add((multipart, "upload-1"))
         with patch.object(self.sweeper, "_catalog_inventory", return_value={}), \
              patch.object(self.sweeper, "_catalog_run", side_effect=self.barrier):
@@ -127,6 +130,12 @@ class CloudCleanupTests(unittest.TestCase):
         self.assertEqual(self.store.objects, {other, protected})
         self.assertEqual(self.store.uploads, set())
         self.assertTrue(all(deadline == 120 for _, deadline in self.store.calls))
+        self.assertIn((["list-prefix", "--uri", warehouse + self.identity.run_id + "_"], 120), self.store.calls)
+        directories = sorted([self.identity.scope_root + "/", own.split("/table/")[0] + "/",
+                              multipart.removesuffix("part%2Fdata")])
+        cleanup = [args for args, _ in self.store.calls if args[0] == "cleanup-directories"]
+        self.assertEqual(cleanup, [["cleanup-directories", "--uri", "s3://novarocks-ci/dev/",
+                                    "--directories", json.dumps(directories)]])
 
     def test_missing_catalog_barrier_and_iam_pairs_cannot_reach_object_deletion(self):
         for users in [[], [{"user": "foreign", "policy": "foreign"}]]:

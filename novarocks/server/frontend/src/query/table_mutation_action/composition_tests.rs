@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Real local Hadoop + planning CPU + governed metadata CPU/I/O composition.
+//! Real REST catalog, planning CPU, and governed metadata CPU/I/O composition.
 
 use super::*;
 use crate::query::{
@@ -37,6 +37,7 @@ use novarocks_iceberg::{
     iceberg::spec::{FormatVersion, Literal, PrimitiveType, TableMetadata, Transform, Type},
     novarocks_fs,
     resources::IcebergMetadataResources,
+    testkit::rest_catalog::RestTestCatalog,
 };
 use novarocks_query::{
     api::CommandContext,
@@ -76,7 +77,7 @@ impl SqlCancellationObservation for CpuWitness {
 }
 
 struct Fixture {
-    warehouse: tempfile::TempDir,
+    catalog: RestTestCatalog,
     host: ConnectorControlHost,
     key: ConnectorProviderBindingKey,
     binding_weak: Weak<ConnectorControlBinding>,
@@ -111,7 +112,7 @@ impl Fixture {
         seed_source: impl FnOnce(&ConnectorCatalogMutationSession, &ConnectorInstanceId),
     ) -> Self {
         let runtime = tokio::runtime::Handle::current();
-        let warehouse = tempfile::tempdir().unwrap();
+        let catalog = RestTestCatalog::start();
         let resources = IcebergMetadataResources::new(
             IcebergReadBinding::new(
                 None,
@@ -124,10 +125,7 @@ impl Fixture {
         );
         let provider_id = ConnectorProviderId::parse("iceberg").unwrap();
         let instance = ConnectorInstanceId::parse("ice").unwrap();
-        let properties = vec![(
-            "iceberg.catalog.warehouse".to_owned(),
-            warehouse.path().display().to_string(),
-        )];
+        let properties = catalog.catalog_properties().to_vec();
         let catalog_properties = CatalogProperties::new(
             CatalogHandle::new(instance.clone(), CatalogVersion::from_bytes([0x39; 32])),
             provider_id.clone(),
@@ -250,7 +248,7 @@ impl Fixture {
             .unwrap();
         let planning = FrontendPlanningCpuSource::new(supervisor);
         Self {
-            warehouse,
+            catalog,
             host,
             key,
             binding_weak,
@@ -624,7 +622,7 @@ fn applied_receipt(
         cleanup: ExternalMutationFinalization::Complete,
     })) = observed.validated_outcome()
     else {
-        panic!("real Hadoop mutation must supply an Applied committed outcome");
+        panic!("real REST mutation must supply an Applied committed outcome");
     };
     assert_eq!(receipt.operation_id(), operation_id);
     assert_eq!(receipt.operation_kind(), operation_kind);
@@ -633,29 +631,14 @@ fn applied_receipt(
     receipt.clone()
 }
 
-fn committed_metadata(
-    action: &Action,
-    operation_id: ConnectorMutationOperationId,
-) -> TableMetadata {
-    let receipt = applied_receipt(action, operation_id, "create-table");
-    let version: serde_json::Value =
-        serde_json::from_slice(receipt.provider_version().unwrap()).unwrap();
-    let location = version["metadata_location"].as_str().unwrap();
-    let file = if location.starts_with("file:") {
-        url::Url::parse(location).unwrap().to_file_path().unwrap()
-    } else {
-        std::path::PathBuf::from(location)
-    };
-    let metadata: TableMetadata = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
-    assert_eq!(
-        version["table_uuid"].as_str().unwrap(),
-        metadata.uuid().to_string()
-    );
-    metadata
+fn assert_published_metadata_file(location: &str, metadata: &TableMetadata) {
+    let file = url::Url::parse(location).unwrap().to_file_path().unwrap();
+    let persisted: TableMetadata = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    assert_eq!(persisted, *metadata);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn real_hadoop_create_keeps_same_source_after_borrowed_wait_drop_and_releases_owners() {
+async fn real_rest_create_keeps_same_source_after_borrowed_wait_drop_and_releases_owners() {
     let mut fixture = Fixture::new();
     let (mut action, operation_id) = fixture.action().await;
     // Drive existing facts only before each poll, so a new Provider/CPU/IO
@@ -713,7 +696,15 @@ async fn real_hadoop_create_keeps_same_source_after_borrowed_wait_drop_and_relea
         Some(Effect::KnownCommitted)
     );
     assert_actual_closed(&action);
-    let metadata = committed_metadata(&action, operation_id);
+    applied_receipt(&action, operation_id, "create-table");
+    let (location, metadata) = fixture.catalog.load_table("atomic", "events").await;
+    assert_published_metadata_file(&location, &metadata);
+    let published = fixture
+        .catalog
+        .requests_to("POST", "/v1/namespaces/atomic/tables");
+    assert_eq!(published.len(), 1);
+    let published: serde_json::Value = serde_json::from_slice(&published[0].body).unwrap();
+    assert_eq!(published["name"], "events");
     assert_eq!(metadata.format_version(), FormatVersion::V3);
     assert_eq!(
         metadata.properties().get("comment").map(String::as_str),
@@ -886,6 +877,7 @@ async fn guarded_set_properties_uses_the_original_retained_generation_and_metada
             }
         ));
     });
+    let (previous, original_metadata) = fixture.catalog.load_table("atomic", "events").await;
     let (mut action, operation_id) = fixture.set_properties_action().await;
     fixture.retire_current();
     assert!(matches!(
@@ -901,13 +893,18 @@ async fn guarded_set_properties_uses_the_original_retained_generation_and_metada
         StatementActionValue::Ok(StatementCommandCompletion::Empty),
     ));
     applied_receipt(&action, operation_id, "set-table-properties");
-    // Existing-table Hadoop receipts do not carry the CREATE receipt's
-    // metadata location. Verify the actual second version through its hint.
-    let directory = fixture.warehouse.path().join("atomic/events/metadata");
-    let version = std::fs::read_to_string(directory.join("version-hint.text")).unwrap();
-    assert_eq!(version.trim(), "2");
-    let metadata = std::fs::read(directory.join("v2.metadata.json")).unwrap();
-    let m: TableMetadata = serde_json::from_slice(&metadata).unwrap();
+    let (location, m) = fixture.catalog.load_table("atomic", "events").await;
+    assert_ne!(location, previous);
+    assert_eq!(m.uuid(), original_metadata.uuid());
+    assert_eq!(m.metadata_log().last().unwrap().metadata_file, previous);
+    assert_published_metadata_file(&location, &m);
+    assert_eq!(
+        fixture
+            .catalog
+            .requests_to("POST", "/v1/namespaces/atomic/tables/events")
+            .len(),
+        1
+    );
     assert_eq!(
         m.properties().get("gc.enabled").map(String::as_str),
         Some("false")
@@ -961,7 +958,13 @@ async fn real_uninstalled_bootstrap_withdraws_without_provider_entry() {
         Err(WorkError::Released)
     ));
     assert_actual_closed(&action);
-    assert!(!fixture.warehouse.path().join("atomic/events").exists());
+    assert!(!fixture.catalog.path().join("atomic/events").exists());
+    assert!(
+        fixture
+            .catalog
+            .requests_to("POST", "/v1/namespaces/atomic/tables")
+            .is_empty()
+    );
     fixture.close(action, true).await;
 }
 
@@ -1023,6 +1026,12 @@ async fn real_installed_bootstrap_requires_actual_quiescence_after_cancel() {
     );
     assert_actual_closed(&action);
     assert!(!action.source.as_ref().unwrap().execute.started);
-    assert!(!fixture.warehouse.path().join("atomic/events").exists());
+    assert!(!fixture.catalog.path().join("atomic/events").exists());
+    assert!(
+        fixture
+            .catalog
+            .requests_to("POST", "/v1/namespaces/atomic/tables")
+            .is_empty()
+    );
     fixture.close(action, true).await;
 }

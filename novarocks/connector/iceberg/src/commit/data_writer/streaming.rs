@@ -458,6 +458,88 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn independent_managed_writers_roll_identical_contents_into_distinct_keys() {
+        use crate::commit::write_stack::domain::{IcebergCreationScope, IcebergWriteSessionId};
+        use crate::delete_file::IcebergFileFormat;
+        use novarocks_spi::connector::write_stack::ConnectorWriterPhysicalContext;
+        use novarocks_spi::connector::{ConnectorRequestContext, ConnectorStopOwner};
+        use sha2::{Digest, Sha256};
+
+        let table = build_local_fs_test_table("managed_roll", false).await;
+        let scope =
+            IcebergCreationScope::try_new(IcebergWriteSessionId::new(), [1; 16], [2; 32]).unwrap();
+        let physical = ConnectorWriterPhysicalContext::new([3; 16], 1, [4; 16], 0, 0);
+        let stop = ConnectorStopOwner::new();
+        let request = ConnectorRequestContext::try_new(
+            std::time::Instant::now() + std::time::Duration::from_secs(60),
+            stop.view(),
+            1024,
+            2048,
+        )
+        .unwrap();
+        let mut path_receipts = Vec::new();
+        for _ in 0..2 {
+            let journal = StagedPathJournal::managed();
+            let mut context = StagedWriteContext::from_table(&table)
+                .unwrap()
+                .with_frozen_file_shaping(1, 100)
+                .unwrap();
+            context.file_io = crate::fs_io::build_managed_file_io(
+                table.metadata().location(),
+                local_test_binding().for_request(request.clone()),
+                scope,
+                physical,
+                IcebergFileFormat::Parquet,
+                journal.clone(),
+            )
+            .unwrap();
+            let io = context.file_io().clone();
+            let mut writer = StreamingStagedDataFileWriter::new(context, &journal).unwrap();
+            for row in [1, 2] {
+                writer.append(test_batch(&[row])).await.unwrap();
+            }
+            let files = writer.finish().await.unwrap();
+            assert_eq!(files.len(), 2);
+            for file in files {
+                let path = file.data_file.file_path();
+                let bytes = io.new_input(path).unwrap().read().await.unwrap();
+                let receipt = journal.receipt(path).unwrap().unwrap();
+                assert_eq!(receipt.size(), bytes.len() as u64);
+                assert_eq!(
+                    receipt.content_sha256(),
+                    <[u8; 32]>::from(Sha256::digest(&bytes))
+                );
+                assert_eq!(
+                    receipt.identity(),
+                    scope
+                        .identity(physical, path, IcebergFileFormat::Parquet)
+                        .unwrap()
+                );
+                path_receipts.push((path.to_owned(), receipt));
+            }
+        }
+        assert_eq!(
+            path_receipts
+                .iter()
+                .map(|(path, _)| path)
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            4
+        );
+        let digests = |files: &[(
+            String,
+            crate::commit::write_stack::domain::IcebergCreationReceipt,
+        )]| {
+            files
+                .iter()
+                .map(|(_, receipt)| receipt.content_sha256())
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        assert_eq!(digests(&path_receipts[..2]), digests(&path_receipts[2..]));
+    }
+
     #[tokio::test]
     async fn idle_check_closes_only_an_untouched_file_above_minimum_and_can_reopen_it() {
         let table = build_local_fs_test_table("stream_idle", true).await;

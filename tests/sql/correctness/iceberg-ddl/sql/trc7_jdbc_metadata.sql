@@ -111,5 +111,5 @@ SELECT count(*) AS udts_rows FROM system.jdbc.udts;
 -- @skip_result_check=true
 DROP VIEW IF EXISTS ice_rest.metadata_${uuid0}.metadata_view;
 DROP TABLE IF EXISTS ice_rest.metadata_${uuid0}.metadata_base;
-USE ice_hadoop.${case_db};
+USE ice_rest.${case_db};
 DROP SCHEMA IF EXISTS ice_rest.metadata_${uuid0};

@@ -147,14 +147,12 @@ impl ConnectorWriteControl for IcebergWriteControl {
                         table.namespace.as_str(),
                         table.table.as_str(),
                     ),
-                    request.context().initiation(),
                 ))
                 .map_err(connector_unsupported)?;
             super::write_stack::repartition::admit_storage_alter(
                 catalog,
                 &table.namespace,
                 &table.table,
-                request.context(),
             )?;
         }
         let table_info = table.table_info.ok_or_else(|| {
@@ -285,15 +283,16 @@ mod tests {
         .expect("request context")
     }
 
-    fn control() -> (tokio::runtime::Runtime, IcebergWriteControl) {
+    fn control() -> (
+        tokio::runtime::Runtime,
+        crate::testkit::rest_catalog::RestTestCatalog,
+        IcebergWriteControl,
+    ) {
         let executor = tokio::runtime::Runtime::new().expect("runtime");
-        let warehouse = tempfile::tempdir().expect("warehouse");
+        let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
         let configuration = crate::catalog_config::parse_catalog_configuration(
             "ice",
-            &[(
-                "iceberg.catalog.warehouse".to_string(),
-                warehouse.path().display().to_string(),
-            )],
+            &warehouse.catalog_properties(),
         )
         .expect("configuration");
         let binding = IcebergReadBinding::new(
@@ -320,7 +319,7 @@ mod tests {
             ProviderBindingEpoch::from_bytes([7; 16]),
             runtime,
         );
-        (executor, control)
+        (executor, warehouse, control)
     }
 
     fn pre_ready_request(
@@ -355,7 +354,7 @@ mod tests {
 
     #[test]
     fn pre_ready_planning_proof_binds_the_exact_iceberg_activation() {
-        let (_executor, control) = control();
+        let (_executor, _warehouse, control) = control();
         let owner = control.binding_key().clone();
         let request = pre_ready_request(&owner);
 
@@ -373,7 +372,7 @@ mod tests {
             ConnectorPartitionTransform, ConnectorWrite, InvalidTableProperty,
         };
 
-        let (_executor, control) = control();
+        let (_executor, _warehouse, control) = control();
         let owner = control.binding_key().clone();
         let lease = ConnectorWrite::new(owner.clone(), Arc::new(control), || {}).expect("lease");
         let table =
@@ -456,7 +455,7 @@ mod tests {
         .expect("prepared repartition");
         let (spec_version, fields) = exact_preview_partition_binding(&prepared, &request_context())
             .expect("exact preview binding");
-        let (_executor, control) = control();
+        let (_executor, _warehouse, control) = control();
         let preview = ConnectorManagedPartitionSpecPreview::try_new(
             control.binding_key().clone(),
             operation_id,

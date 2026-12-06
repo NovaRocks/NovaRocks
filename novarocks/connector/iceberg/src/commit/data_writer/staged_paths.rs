@@ -29,7 +29,6 @@ use crate::commit::write_stack::domain::IcebergCreationReceipt;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct CreateClaim {
-    pub(crate) id: [u8; 16],
     pub(crate) identity: [u8; 32],
 }
 
@@ -200,10 +199,7 @@ impl StagedPathJournal {
         if !self.managed || entry.claim.is_some() || found.next().is_some() {
             return Err("conditional writer cannot reuse a staged path".into());
         }
-        let claim = CreateClaim {
-            id: *uuid::Uuid::new_v4().as_bytes(),
-            identity,
-        };
+        let claim = CreateClaim { identity };
         entry.claim = Some(claim);
         Ok(claim)
     }
@@ -231,7 +227,7 @@ impl StagedPathJournal {
         if !valid_transition
             || (owner != ObjectOwner::Ours && matches!(content, ObjectContent::VerifiedComplete(_)))
             || matches!(content, ObjectContent::VerifiedComplete(receipt)
-                if receipt.create_id() != claim.id || receipt.identity() != claim.identity)
+                if receipt.identity() != claim.identity)
         {
             return Err(
                 "conditional writer reported an inconsistent ownership or content outcome".into(),
@@ -394,7 +390,6 @@ mod tests {
     fn receipt(claim: CreateClaim) -> IcebergCreationReceipt {
         IcebergCreationReceipt::try_new(
             ConnectorWriterPhysicalContext::new([1; 16], 2, [3; 16], 4, 5),
-            claim.id,
             claim.identity,
             6,
             [7; 32],

@@ -123,7 +123,11 @@ def selection(repo, base, native, declaration):
     return chosen
 
 
-def freeze_selection(repo, inputs, base, declaration, *, sql_config=None, system_config=None,
+FROZEN_SELECTION_SCHEMA = 4
+DEFAULT_SYSTEM_ROLE_TEMPLATE_DIR = 'tools/ci/fixtures/system-scenarios-base'
+
+
+def freeze_selection(repo, inputs, base, declaration, *, sql_config=None, system_role_template_dir=None,
                      profile=None, fixture_budget_secs=3600):
     native = inventory(repo, inputs)
     chosen = selection(repo, base, native, declaration)
@@ -137,12 +141,14 @@ def freeze_selection(repo, inputs, base, declaration, *, sql_config=None, system
     def config(value):
         return str((Path(repo) / value).resolve()) if value else None
 
+    role_template = config(system_role_template_dir or DEFAULT_SYSTEM_ROLE_TEMPLATE_DIR)
     native['settings'] = {
         'nextest_profile': prepared['profile'],
         'sql_config': config(sql_config or os.environ.get('NOVAROCKS_SQL_TEST_CONFIG')),
         'sql_arguments': ['--mode', 'verify', '--cluster-mode', 'cross-process',
                           '--cluster-size', '3', '-j', '1'],
-        'system_config': config(system_config or 'tools/ci/fixtures/system-scenarios-base.toml'),
+        'system_role_template_dir': role_template,
+        'system_role_template_sha256': identity_snapshot.role_template_digest(role_template),
         'system_arguments': ['--cluster-size', '3', '--timeout-secs', '900'],
         'fixture_budget_secs': fixture_budget_secs,
         'fixture_parent_environment': {key: os.environ.get(key) for key in FIXTURE_PARENT_INPUTS},
@@ -152,7 +158,7 @@ def freeze_selection(repo, inputs, base, declaration, *, sql_config=None, system
         for item in chosen['stages'] if native_stage_mode(item) == 'default'
     }
     return {
-        'schema': 2, 'selection': chosen, 'scopes': [scope_dict(scope) for scope in scope_values],
+        'schema': FROZEN_SELECTION_SCHEMA, 'selection': chosen, 'scopes': [scope_dict(scope) for scope in scope_values],
         'formal_scopes': [scope_dict(scope) for scope in formal_scopes],
         'native': {key: native[key] for key in ('receipt', 'settings', 'metadata', 'stage_specs',
                                                'regular_inventory', 'ignored_units', 'repo', 'inputs')},
@@ -300,12 +306,15 @@ def stage_argv(repo,native,item,output):
 
 def functional_argv(native, chosen, side, *, output=None):
     settings = native['settings']
-    config = settings[side + '_config']
-    if not config:
-        raise ValueError('NOVAROCKS_SQL_TEST_CONFIG or --sql-config is required')
-    argv = [native['receipt'][RUNNERS[side]]['path'], '--config', config]
+    argv = [native['receipt'][RUNNERS[side]]['path']]
     if side == 'system':
-        argv += ['--binary', native['receipt']['novarocks']['path']]
+        argv += ['--binary', native['receipt']['novarocks']['path'],
+                 '--role-template-dir', settings['system_role_template_dir']]
+    else:
+        config = settings['sql_config']
+        if not config:
+            raise ValueError('NOVAROCKS_SQL_TEST_CONFIG or --sql-config is required')
+        argv += ['--config', config]
     argv += settings[side + '_arguments']
     argv += ['--fixture-budget-secs', str(settings['fixture_budget_secs'])]
     argv += chosen['functional_verification'][side]['arguments']
@@ -315,7 +324,7 @@ def functional_argv(native, chosen, side, *, output=None):
                    else ['--artifact-root', str(output)])
 
 
-def functional_spec(chosen, side):
+def functional_spec(native, chosen, side):
     if side == 'sql':
         declared = {suite['name']: suite.get('env_inputs') for suite in chosen['sql_suites']}
     else:
@@ -327,8 +336,13 @@ def functional_spec(chosen, side):
             previous = environment.setdefault(entry['name'], entry)
             if previous != entry:
                 raise ValueError(f"conflicting {side} environment declarations for {entry['name']}")
-    return {'env_inputs': list(environment.values()), 'env_inputs_by_owner': declared,
+    spec = {'env_inputs': list(environment.values()), 'env_inputs_by_owner': declared,
             'batch_requirements': chosen['functional_verification'][side]['batch_requirements']}
+    if side == 'system':
+        settings = native['settings']
+        spec['role_template'] = {'path': settings['system_role_template_dir'],
+                                 'sha256': settings['system_role_template_sha256']}
+    return spec
 
 
 def functional_preflight(repo, attempt, native, chosen, selected, environment):
@@ -338,7 +352,11 @@ def functional_preflight(repo, attempt, native, chosen, selected, environment):
             continue
         try:
             argv = functional_argv(native, chosen, side)
-            functional_spec(chosen, side)
+            spec = functional_spec(native, chosen, side)
+            if side == 'system':
+                role_template = spec['role_template']
+                if identity_snapshot.role_template_digest(role_template['path']) != role_template['sha256']:
+                    raise ValueError('role template differs from the frozen verification selection')
             result = subprocess.run(argv, cwd=repo, env=environment, text=True, capture_output=True)
             checks[side] = {'exit': result.returncode, 'stderr': result.stderr,
                             'stdout': result.stdout, 'argv': argv}
@@ -560,7 +578,7 @@ def compose_root(root, scope_values, target, layer='dev', current=None, independ
     value['delivery'] = independent_delivery(value, target, independent_results)
     if layer == 'dev':
         saved_path = root / 'selection.json'
-        saved = read_json(saved_path, 2)['selection'] if saved_path.is_file() else {}
+        saved = read_json(saved_path, FROZEN_SELECTION_SCHEMA)['selection'] if saved_path.is_file() else {}
         side_reports = saved.get('functional_verification', {})
         active = {row['key']: row for row in value['scopes']}
         preflights = {side: [] for side in side_reports}
@@ -1060,6 +1078,7 @@ def execute(repo, root, native, chosen, scope_values, target, pending=None, prio
     attempt = exclusive(root / 'attempts')
     env.update(NOVA_VERIFY_RUN_ID=target['run_id'], NOVA_VERIFY_ATTEMPT_ID=attempt.name,
                NOVA_VERIFY_PREPARED=native['inputs'],
+               NOVA_CI_ARTIFACT_RECEIPT=str(Path(native['inputs']) / 'artifacts.json'),
                NEXTEST_PROFILE=native['settings']['nextest_profile'])
     if exception:
         exception['batch_output']=str(attempt/'rust')
@@ -1172,7 +1191,7 @@ def execute(repo, root, native, chosen, scope_values, target, pending=None, prio
                     materials = {'system_invocation': str(output / 'system-invocation.json')}
                 argv = functional_argv(native, chosen, side, output=output)
                 code = invoke(attempt, repo, kind, side, scope.units, argv,
-                              functional_spec(chosen, side), materials, side_env)
+                              functional_spec(native, chosen, side), materials, side_env)
                 if code != 0:
                     record_error(kind, side, code=code)
             except (OSError, ValueError, subprocess.SubprocessError) as error:

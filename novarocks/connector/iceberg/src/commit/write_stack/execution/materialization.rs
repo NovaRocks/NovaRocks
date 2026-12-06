@@ -39,9 +39,7 @@ use roaring::{RoaringBitmap, RoaringTreemap};
 use crate::access_binding::IcebergReadBinding;
 use crate::commit::data_writer::StagedPathJournal;
 use crate::commit::model::EntryIdentity;
-use crate::commit::position_delete_writer::{
-    PositionDeleteGroup, write_position_delete_files_journaled,
-};
+use crate::commit::position_delete_writer::{PositionDeleteGroup, write_position_delete_file};
 use crate::commit::puffin_dv::{DeletionVector, StagedPuffinBlob, StreamingPuffinDv};
 use crate::commit::report::partition_path_from_struct;
 use crate::commit::write_stack::domain::{
@@ -120,6 +118,7 @@ pub(super) struct MaterializedDeleteWriter {
     adapter: IcebergWriteAdapter,
     handle: IcebergWriterHandle,
     physical: ConnectorWriterPhysicalContext,
+    writer_instance: uuid::Uuid,
     context: ConnectorRequestContext,
     input_schema: SchemaRef,
     resources: ConnectorExecutionResources,
@@ -179,6 +178,7 @@ impl MaterializedDeleteWriter {
             adapter: execution.adapter.clone(),
             handle,
             physical: request.physical,
+            writer_instance: uuid::Uuid::new_v4(),
             context: request.context,
             input_schema: request.expected_schema,
             old_positions: ScopedOldPositions::new(resources.clone()),
@@ -545,7 +545,14 @@ impl MaterializedDeleteWriter {
             self.next_puffin = sequence
                 .checked_add(1)
                 .ok_or_else(|| corrupt("Puffin sequence overflow"))?;
-            let path = staged_path(&self.handle, &self.physical, "", sequence, "puffin");
+            let path = staged_path(
+                &self.handle,
+                &self.physical,
+                self.writer_instance,
+                "",
+                sequence,
+                "puffin",
+            );
             self.journal.record(&path);
             let writer = StreamingPuffinDv::open(&self.file_io, &path)
                 .await
@@ -646,13 +653,11 @@ impl MaterializedDeleteWriter {
             let path = staged_path(
                 &self.handle,
                 &self.physical,
+                self.writer_instance,
                 partition.partition_path(),
                 u64::try_from(ordinal).map_err(|_| corrupt("Iceberg file ordinal overflow"))?,
-                "d",
+                "parquet",
             );
-            let directory = path
-                .rsplit_once('/')
-                .map_or(path.as_str(), |(parent, _)| parent);
             let positions = state
                 .positions
                 .into_iter()
@@ -661,20 +666,20 @@ impl MaterializedDeleteWriter {
                         .map_err(|_| corrupt("Position-delete position exceeds i64"))
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            let files = write_position_delete_files_journaled(
+            let written = write_position_delete_file(
                 &self.file_io,
-                directory,
-                vec![PositionDeleteGroup {
+                path,
+                PositionDeleteGroup {
                     referenced_data_file: file.clone(),
                     partition_spec_id: spec_id,
                     partition_values: state.values,
                     positions,
-                }],
-                &self.journal,
+                },
+                Some(&self.journal),
             )
             .await
             .map_err(stage_position_error)?;
-            let [written] = files.as_slice() else {
+            let Some(written) = written else {
                 return Err(corrupt(
                     "Iceberg position writer staged an unexpected file count",
                 ));

@@ -43,16 +43,28 @@ fn context() -> ConnectorRequestContext {
 /// `OnceCell` filled on first use — so a REST control generation is
 /// constructible offline without a configured warehouse.
 fn rest_runtime() -> IcebergMetadataContext {
+    runtime_for_catalog(&[
+        ("iceberg.catalog.type".into(), "rest".into()),
+        ("uri".into(), "http://127.0.0.1:1".into()),
+    ])
+}
+
+fn hive_runtime() -> IcebergMetadataContext {
+    runtime_for_catalog(&[
+        ("iceberg.catalog.type".into(), "hive".into()),
+        ("hive.metastore.uris".into(), "thrift://127.0.0.1:1".into()),
+        (
+            "iceberg.catalog.warehouse".into(),
+            "file:///test-warehouse".into(),
+        ),
+    ])
+}
+
+fn runtime_for_catalog(properties: &[(String, String)]) -> IcebergMetadataContext {
     let executor = tokio::runtime::Runtime::new().expect("runtime");
     let handle = executor.handle().clone();
-    let configuration = crate::catalog_config::parse_catalog_configuration(
-        "ice",
-        &[
-            ("iceberg.catalog.type".to_string(), "rest".to_string()),
-            ("uri".to_string(), "http://127.0.0.1:1".to_string()),
-        ],
-    )
-    .expect("configuration");
+    let configuration = crate::catalog_config::parse_catalog_configuration("ice", properties)
+        .expect("configuration");
     let binding = IcebergReadBinding::new(
         None,
         novarocks_fs::FsAccessResolver::new(),
@@ -84,7 +96,7 @@ fn unsupported_staged_adapter() -> (
     IcebergStagedCreateAdapter,
     ConnectorStagedCreatePrepareRequest,
 ) {
-    let adapter = adapter_for(Arc::new(hadoop_runtime()));
+    let adapter = adapter_for(Arc::new(hive_runtime()));
     let request = stage_http_request(&adapter, context());
     (adapter, request)
 }
@@ -193,7 +205,7 @@ fn prepared_operation_at(runtime: &IcebergMetadataContext, location: &str) -> Pr
 
 #[test]
 fn document_managed_create_freezes_actual_iceberg_field_ids_in_request_order() {
-    let runtime = hadoop_runtime();
+    let runtime = rest_runtime();
     let prepared = prepared_operation(&runtime);
     let fields =
         prepared_document_field_bindings(prepared.staged.table.metadata(), &context()).unwrap();
@@ -229,7 +241,7 @@ fn publication_table_with_properties(
 
 #[test]
 fn applied_publication_requires_every_exact_keyed_property_and_management_slot() {
-    let runtime = hadoop_runtime();
+    let runtime = rest_runtime();
     let mut prepared = prepared_operation(&runtime);
     let document_properties = HashMap::from([
         (
@@ -313,7 +325,7 @@ fn applied_publication_requires_every_exact_keyed_property_and_management_slot()
 
 #[test]
 fn document_managed_target_cannot_publish_without_application_documents() {
-    let runtime = hadoop_runtime();
+    let runtime = rest_runtime();
     let prepared = prepared_operation(&runtime);
     let owner = ConnectorProviderBindingKey {
         instance_id: ConnectorInstanceId::parse("ice").unwrap(),
@@ -370,32 +382,6 @@ fn document_managed_target_cannot_publish_without_application_documents() {
         .kind(),
         ConnectorErrorKind::InvalidRequest
     );
-}
-
-fn hadoop_runtime() -> IcebergMetadataContext {
-    let executor = tokio::runtime::Runtime::new().expect("runtime");
-    let handle = executor.handle().clone();
-    let warehouse = tempfile::tempdir().expect("warehouse");
-    let configuration = crate::catalog_config::parse_catalog_configuration(
-        "ice",
-        &[(
-            "iceberg.catalog.warehouse".to_string(),
-            warehouse.path().display().to_string(),
-        )],
-    )
-    .expect("configuration");
-    let binding = IcebergReadBinding::new(
-        None,
-        novarocks_fs::FsAccessResolver::new(),
-        Arc::new(novarocks_fs::TokioFileIoRuntime::new(handle.clone())),
-        novarocks_fs::TokioRefreshExecutor::shared(handle.clone()),
-        Arc::new(novarocks_fs::TokioFileIoSpawner::new(handle.clone())),
-    );
-    IcebergMetadataContext::try_new(
-        IcebergCatalogControlState::new(configuration),
-        IcebergMetadataResources::new(binding, handle),
-    )
-    .expect("control runtime")
 }
 
 /// Inspects the staging schema before serialization for exact nested required fields.
@@ -1099,40 +1085,6 @@ fn an_undeclared_routing_header_refuses_a_vended_ctas_before_staging() {
     );
 }
 
-#[test]
-fn hadoop_generation_fails_closed_without_constructing_a_rest_client() {
-    let runtime = Arc::new(hadoop_runtime());
-    // The catalog owner answers this now; there is no concrete-client slot
-    // left to inspect.
-    assert_eq!(runtime.novarocks_catalog().implementation_name(), "hadoop");
-    let adapter = adapter_for(Arc::clone(&runtime));
-    let request = stage_http_request(&adapter, context());
-    let table = prepare_typed_staged_table(&request, "s3://warehouse").unwrap();
-    let failure = match prepare_rest_staged_table(
-        &runtime,
-        Some(&context()),
-        None,
-        ConnectorMutationOperationId::new(),
-        novarocks_spi::connector::LakePublicationId::new_v7(),
-        "db",
-        "t",
-        table,
-    ) {
-        Ok(_) => panic!("Hadoop must not expose a REST staged-create surface"),
-        Err(failure) => failure,
-    };
-    // `Unsupported`, not `KnownUncommitted`: the two arms differ in what
-    // they promise. Both say nothing was published, but only this one says
-    // nothing was attempted, and a caller may act on that.
-    // The catalog owner explains itself now, so the refusal names the
-    // missing protocol rather than only repeating the word "unsupported".
-    assert!(matches!(
-        failure,
-        RestStagedPrepareFailure::Unsupported(message)
-            if message.contains("staged-create protocol")
-    ));
-}
-
 fn ordinary_ctas_lease(
     adapter: &IcebergStagedCreateAdapter,
 ) -> novarocks_spi::connector::ConnectorStagedCreateSession {
@@ -1598,55 +1550,14 @@ fn an_unsupported_ctas_reaches_the_spi_as_uncommitted_with_an_unsupported_kind()
     );
 }
 
-/// The adapter attaches everywhere; the refusal moved to admission.
-///
-/// This used to assert the opposite — that constructing the adapter on a
-/// Hadoop generation failed — which made an absent slot stand in for an
-/// unsupported request. Those are different facts, and conflating them is
-/// what let a CTAS discover it was impossible only after work had started.
+/// The adapter attaches for either supported catalog configuration, so
+/// admission can return a typed refusal for an unsupported operation.
 #[test]
 fn staged_adapter_attaches_on_every_generation() {
-    let runtime = Arc::new(hadoop_runtime());
-    let descriptor = ConnectorInstanceDescriptor {
-        provider_id: ConnectorProviderId::parse("iceberg").expect("provider"),
-        instance_id: ConnectorInstanceId::parse("ice").expect("instance"),
-    };
-    let provider = Arc::new(IcebergMetadata::new(
-        descriptor.clone(),
-        ProviderBindingEpoch::new(),
-        Arc::clone(&runtime),
-    ));
-    IcebergStagedCreateAdapter::try_new(provider)
-        .expect("the staged-create adapter attaches on a Hadoop generation");
-}
-
-/// A Hadoop catalog refuses CTAS before the statement can do anything.
-#[test]
-fn hadoop_refuses_ctas_at_admission_with_a_typed_unsupported() {
-    let runtime = Arc::new(hadoop_runtime());
-    let unsupported = runtime
-        .novarocks_catalog()
-        .admit(
-            &crate::catalog::admission::CatalogAdmissionRequest::statement(
-                crate::catalog::admission::CatalogOperation::CreateTable(
-                    crate::catalog::CatalogCreateIntent::CreateTableAsSelect,
-                ),
-                crate::catalog::CatalogTableName::new("db", "t"),
-            ),
-        )
-        .expect_err("Hadoop cannot publish a CTAS target atomically");
-    assert!(unsupported.message().contains("staged-create"));
-    runtime
-        .novarocks_catalog()
-        .admit(
-            &crate::catalog::admission::CatalogAdmissionRequest::statement(
-                crate::catalog::admission::CatalogOperation::CreateTable(
-                    crate::catalog::CatalogCreateIntent::EmptyTable,
-                ),
-                crate::catalog::CatalogTableName::new("db", "t"),
-            ),
-        )
-        .expect("an empty-table create is atomic on this catalog");
+    for runtime in [rest_runtime(), hive_runtime()] {
+        let adapter = adapter_for(Arc::new(runtime));
+        let _ = adapter;
+    }
 }
 
 #[test]

@@ -110,7 +110,8 @@ fn run_nested_runner(program: &Path) -> io::Result<()> {
 已有受管消费者包括 cluster-harness 的 FE/BE、Server smoke、SQL 的有原期限 shell，以及 System/Provider 已有受管调用。这次共享能力不接管所有 raw spawn：
 
 - Server 的低 FD/rlimit 拒绝测试保留原 owner 的 raw `pre_exec`，避免限制唯一 monitor。
-- FDB/MySQL stdin 协议 helper、Hadoop 两进程 fencing helper 保留原 owner 的真实 Child 与 wait。
+- FDB/MySQL stdin 协议 helper 保留原 owner 的真实 Child 与 wait。
+- System 的私有 Iceberg REST fixture 复用原调用的工作期限和清理预留，按实际资源登记 REST 容器及网络的清理结果。静态角色目录引用的 REST 端点在角色启动前解析。
 - cluster build-info probe 保留自身 64 KiB 输出界限和有界回收；listing observer、Docker/fixture owner、普通无原期限 SQL shell 不自动变为受管 payload。
 - 容器、外部 MySQL 实例、远端 fixture、主动逃离进程组的后代及作业级 containment 不由本库保证。Linux monitor 死亡保护只覆盖其直接 child，不证明完整树已清理。
 

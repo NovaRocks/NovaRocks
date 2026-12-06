@@ -428,11 +428,19 @@ fn read_request(stream: &mut TcpStream, max_object_bytes: usize) -> Result<Parse
         headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_string());
     }
     let mut request_bytes = bytes[(header_end + 4)..].to_vec();
-    let body = if headers
+    let aws_chunked = headers
+        .get("content-encoding")
+        .is_some_and(|value| has_coding(value, "aws-chunked"));
+    let wire_body_limit = if aws_chunked {
+        max_object_bytes.saturating_add(MAX_CHUNKED_FRAMING_OVERHEAD_BYTES)
+    } else {
+        max_object_bytes
+    };
+    let mut body = if headers
         .get("transfer-encoding")
-        .is_some_and(|value| transfer_encoding_is_chunked(value))
+        .is_some_and(|value| has_coding(value, "chunked"))
     {
-        read_chunked_body(stream, &mut request_bytes, max_object_bytes)?
+        read_chunked_body(stream, &mut request_bytes, wire_body_limit)?
     } else {
         let content_length = headers
             .get("content-length")
@@ -444,11 +452,29 @@ fn read_request(stream: &mut TcpStream, max_object_bytes: usize) -> Result<Parse
             .transpose()?
             .unwrap_or(0);
         ensure!(
-            content_length <= max_object_bytes,
+            content_length <= wire_body_limit,
             "loopback S3 request body exceeds configured object limit"
         );
         read_content_length_body(stream, &mut request_bytes, content_length)?
     };
+    if aws_chunked {
+        // S3 SDKs can send an encoded object inside a fixed-length HTTP body.
+        // Store the decoded object, including when HTTP also has a transfer coding.
+        let decoded_length: usize = headers
+            .get("x-amz-decoded-content-length")
+            .context("loopback S3 aws-chunked body requires a decoded content length")?
+            .parse()
+            .context("loopback S3 invalid decoded content length")?;
+        ensure!(
+            decoded_length <= max_object_bytes,
+            "loopback S3 request body exceeds configured object limit"
+        );
+        body = read_chunked_body(&mut std::io::empty(), &mut body, decoded_length)?;
+        ensure!(
+            body.len() == decoded_length,
+            "loopback S3 aws-chunked body differs from decoded content length"
+        );
+    }
     Ok(ParsedRequest {
         method,
         path,
@@ -458,11 +484,11 @@ fn read_request(stream: &mut TcpStream, max_object_bytes: usize) -> Result<Parse
     })
 }
 
-fn transfer_encoding_is_chunked(value: &str) -> bool {
+fn has_coding(value: &str, coding: &str) -> bool {
     value
         .split(',')
         .map(str::trim)
-        .any(|encoding| encoding.eq_ignore_ascii_case("chunked"))
+        .any(|encoding| encoding.eq_ignore_ascii_case(coding))
 }
 
 fn read_content_length_body(
@@ -482,7 +508,7 @@ fn read_content_length_body(
 }
 
 fn read_chunked_body(
-    stream: &mut TcpStream,
+    stream: &mut impl Read,
     request_bytes: &mut Vec<u8>,
     max_object_bytes: usize,
 ) -> Result<Vec<u8>> {
@@ -540,7 +566,7 @@ fn read_chunked_body(
 }
 
 fn read_crlf_line<'a>(
-    stream: &mut TcpStream,
+    stream: &mut impl Read,
     request_bytes: &'a mut Vec<u8>,
     offset: &mut usize,
     max_framed_bytes: usize,
@@ -565,7 +591,7 @@ fn read_crlf_line<'a>(
 }
 
 fn read_request_bytes(
-    stream: &mut TcpStream,
+    stream: &mut impl Read,
     request_bytes: &mut Vec<u8>,
     remaining: usize,
 ) -> Result<()> {
@@ -1064,6 +1090,25 @@ mod tests {
         let (status, _, body) = request(&fixture, &signed("GET", "/bucket/data/chunked", ""));
         assert_eq!(status, 200);
         assert_eq!(body, b"abcdef");
+    }
+
+    #[test]
+    fn stores_decoded_aws_chunked_content_under_a_fixed_http_length() {
+        let fixture = fixture();
+        let chunks = "3;chunk-signature=fixture\r\nabc\r\n0;chunk-signature=fixture\r\n\r\n";
+        let fixed = signed("PUT", "/bucket/data/aws-chunked", chunks);
+        let encoded_request = |decoded_length| {
+            fixed.replacen(
+                "\r\n\r\n",
+                &format!("\r\nContent-Encoding: aws-chunked\r\nx-amz-decoded-content-length: {decoded_length}\r\n\r\n"),
+                1,
+            )
+        };
+        assert_eq!(request(&fixture, &encoded_request(4)).0, 400);
+        assert_eq!(request(&fixture, &encoded_request(3)).0, 200);
+        let (status, _, body) = request(&fixture, &signed("GET", "/bucket/data/aws-chunked", ""));
+        assert_eq!(status, 200);
+        assert_eq!(body, b"abc");
     }
 
     #[test]

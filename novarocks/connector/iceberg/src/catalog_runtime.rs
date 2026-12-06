@@ -29,13 +29,11 @@ use crate::catalog_config::{
     IcebergCatalogConfiguration, IcebergCatalogKind, IcebergRestDeploymentAccess,
 };
 
-/// One generation's catalog facts. Hadoop and HMS retain their exact SDK read
+/// One generation's catalog facts. HMS retains its exact SDK read
 /// client; REST retains only the provider-owned endpoints and their session.
 /// Production has no generic REST SDK facade or second configuration owner.
 pub struct IcebergCatalogClient {
     hms: Option<Arc<crate::iceberg_catalog_hms::HmsCatalog>>,
-    generic: Option<Arc<dyn crate::iceberg::Catalog>>,
-    hadoop: Option<Arc<crate::hadoop_catalog::HadoopFileSystemCatalog>>,
     rest_endpoints: Option<Arc<crate::rest_protocol::endpoints::RestEndpoints>>,
     rest_access_delegation: RestAccessDelegationMode,
 }
@@ -53,14 +51,6 @@ impl IcebergCatalogClient {
         self.hms.as_ref()
     }
 
-    pub fn generic(&self) -> Option<&Arc<dyn crate::iceberg::Catalog>> {
-        self.generic.as_ref()
-    }
-
-    pub fn hadoop(&self) -> Option<&Arc<crate::hadoop_catalog::HadoopFileSystemCatalog>> {
-        self.hadoop.as_ref()
-    }
-
     pub(crate) fn rest_endpoints(
         &self,
     ) -> Option<&Arc<crate::rest_protocol::endpoints::RestEndpoints>> {
@@ -70,29 +60,6 @@ impl IcebergCatalogClient {
     pub(crate) const fn rest_access_delegation(&self) -> RestAccessDelegationMode {
         self.rest_access_delegation
     }
-}
-
-pub fn build_hadoop_catalog(
-    configuration: &IcebergCatalogConfiguration,
-    binding: IcebergReadBinding,
-    runtime: crate::iceberg::Runtime,
-) -> Result<crate::hadoop_catalog::HadoopFileSystemCatalog, String> {
-    if configuration.kind != IcebergCatalogKind::Hadoop {
-        return Err(format!(
-            "build Hadoop Iceberg catalog called for {:?} configuration",
-            configuration.kind
-        ));
-    }
-    let file_io =
-        crate::fs_io::build_file_io_for_location(&configuration.warehouse_uri, binding.clone());
-    Ok(
-        crate::hadoop_catalog::HadoopFileSystemCatalog::new_with_binding(
-            file_io,
-            configuration.warehouse_uri.clone(),
-            binding,
-            runtime,
-        ),
-    )
 }
 
 pub(crate) const REST_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
@@ -340,17 +307,6 @@ pub(crate) async fn build_catalog_client_with_rest_access_delegation(
 ) -> Result<IcebergCatalogClient, String> {
     crate::catalog::publication::CatalogEvidencePolicy::from_properties(&configuration.properties)?;
     match configuration.kind {
-        IcebergCatalogKind::Hadoop => {
-            let hadoop = Arc::new(build_hadoop_catalog(configuration, binding, runtime)?);
-            let generic: Arc<dyn crate::iceberg::Catalog> = hadoop.clone();
-            Ok(IcebergCatalogClient {
-                hms: None,
-                generic: Some(generic),
-                hadoop: Some(hadoop),
-                rest_endpoints: None,
-                rest_access_delegation: RestAccessDelegationMode::Static,
-            })
-        }
         IcebergCatalogKind::Rest => {
             let RestGeneration { endpoints } = build_rest_catalog_with_access_delegation(
                 configuration,
@@ -363,8 +319,6 @@ pub(crate) async fn build_catalog_client_with_rest_access_delegation(
             .await?;
             Ok(IcebergCatalogClient {
                 hms: None,
-                generic: None,
-                hadoop: None,
                 rest_endpoints: Some(endpoints),
                 rest_access_delegation,
             })
@@ -372,9 +326,7 @@ pub(crate) async fn build_catalog_client_with_rest_access_delegation(
         IcebergCatalogKind::Hive => {
             let hms = Arc::new(build_hms_catalog(configuration, binding, runtime).await?);
             Ok(IcebergCatalogClient {
-                generic: Some(hms.clone() as Arc<dyn crate::iceberg::Catalog>),
                 hms: Some(hms),
-                hadoop: None,
                 rest_endpoints: None,
                 rest_access_delegation: RestAccessDelegationMode::Static,
             })
@@ -387,48 +339,4 @@ fn storage_factory(
     binding: IcebergReadBinding,
 ) -> Arc<dyn crate::iceberg::io::StorageFactory> {
     crate::fs_io::build_storage_factory_for_location(warehouse_uri, binding)
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
-
-    use super::*;
-
-    fn local_binding() -> IcebergReadBinding {
-        let runtime = tokio::runtime::Handle::current();
-        IcebergReadBinding::new(
-            None,
-            FsAccessResolver::new(),
-            Arc::new(TokioFileIoRuntime::new(runtime.clone())),
-            novarocks_fs::TokioRefreshExecutor::shared(runtime.clone()),
-            Arc::new(TokioFileIoSpawner::new(runtime)),
-        )
-    }
-
-    #[tokio::test]
-    async fn dispatches_hadoop_catalog_from_provider_configuration() {
-        let warehouse = tempfile::tempdir().expect("warehouse");
-        let configuration = crate::catalog_config::parse_catalog_configuration(
-            "ice",
-            &[(
-                "iceberg.catalog.warehouse".to_string(),
-                warehouse.path().display().to_string(),
-            )],
-        )
-        .expect("configuration");
-
-        let client = build_catalog_client(
-            &configuration,
-            local_binding(),
-            crate::iceberg::Runtime::try_current().expect("test runtime"),
-        )
-        .await
-        .expect("provider catalog");
-        assert!(client.rest_endpoints().is_none());
-        assert!(client.hadoop().is_some());
-        assert!(Arc::strong_count(client.generic().expect("Hadoop read client")) >= 1);
-    }
 }

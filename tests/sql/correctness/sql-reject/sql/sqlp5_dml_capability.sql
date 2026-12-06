@@ -39,7 +39,7 @@ CREATE TABLE sqlp5_reject_target (id INT) ORDER BY (id);
 
 -- query 8
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-CREATE OR REPLACE TABLE ice_hadoop.reject_ns.t AS SELECT CAST(1 AS bigint) AS id;
+CREATE OR REPLACE TABLE ice_rest.reject_ns.t AS SELECT CAST(1 AS bigint) AS id;
 
 -- query 9
 -- @expect_trino_error=SYNTAX_ERROR,USER_ERROR
@@ -55,16 +55,16 @@ CREATE TABLE reject_table LIKE stable_source;
 
 -- query 12
 -- @skip_result_check=true
-CREATE SCHEMA "ice_hadoop".reject_ns;
-CREATE TABLE "ice_hadoop".reject_ns.target (id INT);
+CREATE SCHEMA "ice_rest".reject_ns;
+CREATE TABLE "ice_rest".reject_ns.target (id INT);
 
 -- query 13
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-DELETE FROM "ice_hadoop".reject_ns.target
-WHERE id IN (SELECT id FROM "ice_hadoop".reject_ns.target);
+DELETE FROM "ice_rest".reject_ns.target
+WHERE id IN (SELECT id FROM "ice_rest".reject_ns.target);
 
 -- query 14
 -- @cleanup=true
 -- @skip_result_check=true
-DROP TABLE IF EXISTS "ice_hadoop".reject_ns.target;
-DROP SCHEMA IF EXISTS "ice_hadoop".reject_ns;
+DROP TABLE IF EXISTS "ice_rest".reject_ns.target;
+DROP SCHEMA IF EXISTS "ice_rest".reject_ns;

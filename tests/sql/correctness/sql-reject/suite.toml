@@ -18,7 +18,7 @@
 explicit_only = false
 
 [fixture_case_catalogs]
-sqlp5_dml_capability = ["ice_hadoop"]
+sqlp5_dml_capability = ["ice_rest"]
 
 [functional]
 primary = "sql.syntax"

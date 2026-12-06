@@ -18,23 +18,23 @@
 -- @order_sensitive=true
 -- Validate Iceberg TIME round-trip through the Parquet write/read path.
 -- query 1
-CREATE SCHEMA ice_hadoop.iceberg_time_db_${uuid0};
+CREATE SCHEMA ice_rest.iceberg_time_db_${uuid0};
 -- query 2
-CREATE TABLE ice_hadoop.iceberg_time_db_${uuid0}.iceberg_time_tbl_${uuid0} (
+CREATE TABLE ice_rest.iceberg_time_db_${uuid0}.iceberg_time_tbl_${uuid0} (
   col_id INT,
   col_time TIME
 );
 -- query 3
-INSERT INTO ice_hadoop.iceberg_time_db_${uuid0}.iceberg_time_tbl_${uuid0} VALUES
+INSERT INTO ice_rest.iceberg_time_db_${uuid0}.iceberg_time_tbl_${uuid0} VALUES
   ROW(1, TIME '01:02:03'),
   ROW(2, TIME '20:20:20'),
   ROW(3, NULL);
 -- query 4
 SELECT col_id, col_time
-FROM ice_hadoop.iceberg_time_db_${uuid0}.iceberg_time_tbl_${uuid0}
+FROM ice_rest.iceberg_time_db_${uuid0}.iceberg_time_tbl_${uuid0}
 ORDER BY col_id;
 -- query 5
 -- query 6
-DROP TABLE ice_hadoop.iceberg_time_db_${uuid0}.iceberg_time_tbl_${uuid0} ;
+DROP TABLE ice_rest.iceberg_time_db_${uuid0}.iceberg_time_tbl_${uuid0} ;
 -- query 7
-DROP SCHEMA ice_hadoop.iceberg_time_db_${uuid0};
+DROP SCHEMA ice_rest.iceberg_time_db_${uuid0};

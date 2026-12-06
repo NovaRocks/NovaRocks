@@ -60,7 +60,7 @@ NOVA_ENV_COMPOSE_FILE NOVA_ENV_COMPOSE_ENV NOVA_ENV_MINIO_PORT NOVA_ENV_MINIO_CO
 NOVA_ENV_REST_PORT NOVA_ENV_SPARK_UI_PORT NOVA_ENV_TRINO_PORT NOVA_ENV_MYSQL_PORT NOVA_ENV_FE_GRPC_PORT
 NOVA_ENV_REST_MV_PORT NOVA_ENV_REST_MV_SERVER_WAREHOUSE_URI NOVAROCKS_SPARK_REST_MV_URI
 NOVAROCKS_ICEBERG_REST_MV_URI NOVAROCKS_ICEBERG_REST_MV_WAREHOUSE
-NOVA_ENV_FE_HTTP_PORT NOVA_ENV_BE_GRPC_PORT NOVA_ENV_BE_CONTROL_GRPC_PORT NOVA_ENV_BE_HTTP_PORT NOVAROCKS_NATIVE_SHARED_SECRET
+NOVA_ENV_FE_HTTP_PORT NOVA_ENV_BE_GRPC_PORT NOVA_ENV_BE_CONTROL_GRPC_PORT NOVA_ENV_BE_HTTP_PORT NOVAROCKS_INTERNAL_COMMUNICATION_SHARED_SECRET
 AWS_S3_ENDPOINT AWS_S3_ACCESS_KEY_ID AWS_S3_SECRET_ACCESS_KEY MINIO_ROOT_USER MINIO_ROOT_PASSWORD
 AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_SECURITY_TOKEN
 AWS_REQUEST_CHECKSUM_CALCULATION AWS_RESPONSE_CHECKSUM_VALIDATION
@@ -218,6 +218,7 @@ def render_entry(context: dict[str, Any], staging_dir: Path) -> list[str]:
         domains = storage_domains(config, record, shared=shared)
         ak, sk = (None, None) if cloud else (credentials["access_key"], credentials["secret_key"])
         store_endpoint = endpoint["object_store_endpoint"] if cloud else endpoint["minio_endpoint"]
+        native_endpoint = f"https://oss-{cloud['region']}-internal.aliyuncs.com" if cloud else None
         container_endpoint = store_endpoint if cloud else endpoint["container_minio_endpoint"]
         region, path_style = (cloud["region"], "false") if cloud else ("us-east-1", "true")
         mode = "node-local" if cloud else "static"
@@ -236,6 +237,7 @@ def render_entry(context: dict[str, Any], staging_dir: Path) -> list[str]:
             manifest["runtime"]["machine"] = copy.deepcopy(external)
         if cloud:
             manifest["object_store"] = {"config": cloud, "endpoint": store_endpoint,
+                "native_endpoint": native_endpoint,
                 "config_file": record["object_store_config_file"], "ops_python": record["oss_ops_python"]}
         else:
             manifest["minio"] = {"endpoint": endpoint["minio_endpoint"], "console": endpoint["minio_console"],
@@ -258,18 +260,18 @@ def render_entry(context: dict[str, Any], staging_dir: Path) -> list[str]:
             "role_endpoints": fixture_role_endpoints(env_id, ports),
             "state_store_path": str(stable / "frontend-state.sqlite"),
             "sql_test_config": str(publication_dir / "sql-test.toml"),
-            "iceberg_catalog_warehouse": warehouse["catalog"], "iceberg_test_warehouse": warehouse["test"]}
+            "iceberg_test_warehouse": warehouse["test"]}
         exports.update({
             "NOVA_ENV_COMPOSE_PROJECT": record["project"], "NOVA_ENV_COMPOSE_FILE": record["compose_file"], "NOVA_ENV_COMPOSE_ENV": record["compose_env"],
             "NOVA_ENV_REST_PORT": record["ports"]["rest"], "NOVA_ENV_SPARK_UI_PORT": record["ports"]["spark"],
             "NOVA_ENV_OBJECT_STORE_RUNTIME": (machine_record or record)["id"], "NOVA_ENV_CATALOG_RUNTIME": record["id"],
             "NOVA_ENV_OBJECT_STORE_CONTAINER": (machine_record or record).get("containers", {}).get("minio", ""),
-            "NOVAROCKS_NATIVE_SHARED_SECRET": trust["shared_secret"],
+            "NOVAROCKS_INTERNAL_COMMUNICATION_SHARED_SECRET": trust["shared_secret"],
             "AWS_S3_ENDPOINT": store_endpoint,
             "iceberg_object_store_credential_name": data_name, "iceberg_object_store_credential_generation": generation,
             "iceberg_object_store_metadata_credential_name": metadata_name, "iceberg_object_store_data_credential_name": data_name,
             "iceberg_object_store_credential_mode": mode, "oss_region": region, "oss_path_style": path_style,
-            "CATALOG_WAREHOUSE_URI": warehouse["catalog"], "NOVAROCKS_ICEBERG_TEST_WAREHOUSE": warehouse["test"],
+            "NOVAROCKS_ICEBERG_TEST_WAREHOUSE": warehouse["test"],
             "NOVAROCKS_ICEBERG_REST_URI": endpoint["rest_uri"], "NOVA_ENV_REST_SERVER_WAREHOUSE_URI": server_warehouses["rest"],
             "NOVA_ENV_REST_WAREHOUSE_URI": rest, "NOVAROCKS_ICEBERG_REST_WAREHOUSE": rest,
             **{variable: str(role_paths[instance]) for instance, variable in ROLE_ETC_VARIABLES.items()},
@@ -311,17 +313,19 @@ def render_entry(context: dict[str, Any], staging_dir: Path) -> list[str]:
             exports["NOVA_ENV_PUBLICATION_HOOK_CONTROL_URI"] = context["control_uri"]
         render_role_configs(staging, stable, env_id, ports,
                             rest=manifest["iceberg_rest"], rest_mv=manifest.get("iceberg_rest_mv"),
-                            hadoop_warehouse=warehouse["catalog"],
-                            region=region, path_style=path_style, object_store=cloud)
+                            region=region, path_style=path_style, object_store=cloud,
+                            native_endpoint=native_endpoint)
         values = {"url": "http://127.0.0.1:8030", "oss_endpoint": store_endpoint,
-                  "iceberg_catalog_type": "hadoop", "iceberg_catalog_warehouse": warehouse["catalog"], "iceberg_test_warehouse": warehouse["test"],
+                  "iceberg_test_warehouse": warehouse["test"],
                   "iceberg_rest_uri": endpoint["rest_uri"], "iceberg_rest_warehouse": rest, "iceberg_object_store_credential_name": "iceberg-test-data",
                   "iceberg_object_store_credential_generation": generation, "benchmark_shared_root": config["benchmark"]["shared_root"], "fixture_env_file": str(publication_dir / "env.sh"),
                   "fixture_object_store_kind": "aliyun-oss" if cloud else "minio", "oss_region": region, "oss_path_style": path_style,
                   "iceberg_object_store_credential_mode": mode, "iceberg_object_store_metadata_credential_name": metadata_name,
                   "iceberg_object_store_data_credential_name": data_name}
         values["iceberg_object_store_credential_name"] = data_name
-        if not cloud:
+        if cloud:
+            values["oss_native_endpoint"] = native_endpoint
+        else:
             values.update(oss_ak=ak, oss_sk=sk)
         if "rest-mv" in record["images"]:
             values.update(iceberg_rest_mv_uri=endpoint["rest_mv_uri"], iceberg_rest_mv_warehouse=warehouse["rest_mv_client"])
@@ -418,14 +422,15 @@ def fixture_role_endpoints(env_id, ports):
 
 
 def render_role_configs(staging: Path, stable: Path, env_id: str, ports: dict, *,
-                        rest, rest_mv, hadoop_warehouse, region, path_style, object_store=None) -> None:
+                        rest, rest_mv, region, path_style, object_store=None, native_endpoint=None) -> None:
     storage = {"fs.s3.enabled": "true", "s3.endpoint": "${ENV:AWS_S3_ENDPOINT}",
                "s3.region": region, "s3.path-style-access": path_style}
     extension = {}
     scopes = []
     if object_store:
         scopes = [cloud_base(object_store)]
-        extension.update({"s3.credential-source": "aliyun-ecs-ram-role", "s3.role-name": object_store["role_name"],
+        storage["s3.endpoint"] = native_endpoint
+        extension.update({"s3.storage-protocol": "oss", "s3.credential-source": "aliyun-ecs-ram-role", "s3.role-name": object_store["role_name"],
                           "s3.metadata.scope-prefixes-file": "storage-scope.json",
                           "s3.data.scope-prefixes-file": "storage-scope.json"})
     else:
@@ -440,7 +445,7 @@ def render_role_configs(staging: Path, stable: Path, env_id: str, ports: dict, *
             "coordinator": str(front).lower(),
             "http-server.http.port": endpoint["http_port"],
             "discovery.uri": "${ENV:NOVA_TRINO_DISCOVERY_URI}",
-            "internal-communication.shared-secret": "${ENV:NOVAROCKS_NATIVE_SHARED_SECRET}",
+            "internal-communication.shared-secret": "${ENV:NOVAROCKS_INTERNAL_COMMUNICATION_SHARED_SECRET}",
             "catalog.management": "static",
         }
         if front:
@@ -456,7 +461,7 @@ def render_role_configs(staging: Path, stable: Path, env_id: str, ports: dict, *
             "node.bind-ip": "0.0.0.0",
         }, launcher=True)
         sidecar = {
-            "novarocks.native.port": endpoint["native_port"],
+            "novarocks.internal-communication.port": endpoint["native_port"],
             "novarocks.public-source.node.internal-address": "env:NOVA_TRINO_NODE_ADDRESS",
         }
         if front:
@@ -473,8 +478,8 @@ def render_role_configs(staging: Path, stable: Path, env_id: str, ports: dict, *
             })
         else:
             sidecar.update({
-                "novarocks.native.control-port": endpoint["control_port"],
-                "novarocks.native.frontend-endpoint": f"127.0.0.1:{ports['fe_grpc']}",
+                "novarocks.internal-communication.control-port": endpoint["control_port"],
+                "novarocks.internal-communication.frontend-endpoint": f"127.0.0.1:{ports['fe_grpc']}",
             })
         write_properties(root, "novarocks.properties", sidecar)
         text_file(root, "jvm.config",
@@ -492,12 +497,6 @@ def render_role_configs(staging: Path, stable: Path, env_id: str, ports: dict, *
                 })
                 write_properties(root, f"novarocks/catalog-extensions/{name}.properties", extension)
         text_file(root, "novarocks/catalog-extensions/storage-scope.json", json.dumps(scopes) + "\n")
-        hadoop_extension = {key: "../catalog-extensions/" + value if key.endswith(".scope-prefixes-file") else value
-                            for key, value in extension.items()}
-        write_properties(root, "novarocks/catalog/ice_hadoop.properties", {
-            "connector.name": "iceberg", "iceberg.catalog.type": "hadoop",
-            "iceberg.catalog.warehouse": hadoop_warehouse, **storage, **hadoop_extension,
-        })
         # The stock image uses its own UID. Role inputs expose references, so
         # only the separately published environment needs owner-only access.
         root.chmod(0o755)
@@ -750,15 +749,14 @@ def request_config(workspace: Path, settings: dict, config_file: Path, entry: Pa
             'benchmark': {'shared_root': benchmark_root, 'build_timeout_seconds': timeout},
             'versions': machine.recommended_versions(),
             'fixture_inputs': {'recommendations': str(workspace / 'docker/fixture-inputs/versions.json')},
-            'warehouses': {'catalog': f's3://novarocks/{env_id}/iceberg-catalog', 'test': f's3://novarocks/{env_id}/novarocks-sql-test-iceberg-extra',
+            'warehouses': {'test': f's3://novarocks/{env_id}/novarocks-sql-test-iceberg-extra',
                            'rest_client': f's3://warehouse/{env_id}/rest', 'rest_mv_client': f's3://warehouse/{env_id}/rest-mv'}}
     if cloud:
         result.pop('credentials')
         result['object_store'] = cloud
         result['buckets'] = [cloud['bucket']]
         base = cloud_base(cloud)
-        result['warehouses'] = {'catalog': base + f'worktrees/{env_id}/iceberg-catalog',
-            'test': base + f'worktrees/{env_id}/novarocks-sql-test-iceberg-extra',
+        result['warehouses'] = {'test': base + f'worktrees/{env_id}/novarocks-sql-test-iceberg-extra',
             'rest_client': base + f'catalogs/{env_id}/rest', 'rest_mv_client': base + f'catalogs/{env_id}/rest-mv'}
     return result
 
@@ -802,7 +800,7 @@ def isolated_start(config: dict, project: str, entry: Path, profile: str, hook_i
                 config["shared_minio"] = snapshot
                 config["credentials"] = snapshot["credentials"]
                 config["run_context"] = budget.as_dict()
-                config["warehouses"] = {"catalog": identity.scope_root + "/catalog", "test": identity.scope_root + "/test",
+                config["warehouses"] = {"test": identity.scope_root + "/test",
                     "rest_client": identity.scope_root + "/rest", "rest_mv_client": identity.scope_root + "/rest-mv"}
                 return start_private_stack(config, project, entry, profile, hook_image, bom, budget=budget)
         finally:
@@ -1035,8 +1033,9 @@ def attach_entry(owner, env_id, entry, config):
                         scope.validate_against(identity, snapshot)
                         RunBudget.admit(snapshot, identity, inherited=inherited,
                                         wall_clock=time.time, monotonic=time.monotonic).check(work=True)
-                    return publication.publish(entry, {'worktree': env_id, 'ready': True,
-                        'machine': snapshot, 'config': config, 'producer_receipt': snapshot['producer_receipt']}, render_entry)
+                    metadata = {'worktree': env_id, 'ready': True, 'machine': snapshot,
+                                'config': config, 'producer_receipt': snapshot['producer_receipt']}
+                    return publication.publish(entry, metadata, render_entry)
             finally:
                 owner.backend.operation_deadline = previous
         except runtime.RuntimeFailure:

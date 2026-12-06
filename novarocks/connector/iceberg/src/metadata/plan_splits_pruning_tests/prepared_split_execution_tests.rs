@@ -102,8 +102,7 @@ impl NovaRocksCatalog for ObservationCatalog {
             return Ok(loaded);
         };
         let (materialization, delegation) = loaded.into_parts();
-        // The formal provider() fixture is static Hadoop. Do not invent a
-        // credential fallback for a REST-deferred response.
+        // The fixture uses static REST access and keeps the original materialized FileIO.
         let original = materialization.into_static_table()?;
         let mut builder = crate::iceberg::table::Table::builder()
             .identifier(original.identifier().clone())

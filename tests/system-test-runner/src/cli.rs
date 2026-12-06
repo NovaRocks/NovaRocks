@@ -12,7 +12,7 @@ pub struct Cli {
     pub features: Vec<String>,
     pub members: Vec<String>,
     pub binary: Option<PathBuf>,
-    pub config: Option<PathBuf>,
+    pub role_template_dir: Option<PathBuf>,
     pub artifact_root: Option<PathBuf>,
     pub cluster_size: usize,
     pub timeout_secs: u64,
@@ -34,7 +34,7 @@ impl Cli {
             features: Vec::new(),
             members: Vec::new(),
             binary: None,
-            config: None,
+            role_template_dir: None,
             artifact_root: None,
             cluster_size: 3,
             timeout_secs: 300,
@@ -57,7 +57,9 @@ impl Cli {
                 "--feature" => cli.features.push(value("--feature")?),
                 "--member" => cli.members.push(value("--member")?),
                 "--binary" => cli.binary = Some(PathBuf::from(value("--binary")?)),
-                "--config" => cli.config = Some(PathBuf::from(value("--config")?)),
+                "--role-template-dir" => {
+                    cli.role_template_dir = Some(PathBuf::from(value("--role-template-dir")?))
+                }
                 "--artifact-root" => {
                     cli.artifact_root = Some(PathBuf::from(value("--artifact-root")?));
                 }
@@ -120,7 +122,7 @@ impl Cli {
         concat!(
             "usage: novarocks-system-tests [--list | --list-default | --list-declarations | --check-run-inputs] ",
             "[[--only <exact-name>]... | [--feature <id>]... [--member <exact-id>]...] ",
-            "[--binary <path> --config <path> ",
+            "[--binary <path> [--role-template-dir <path>] ",
             "--artifact-root <path>] [--cluster-size <N>] [--timeout-secs <N>] [--fixture-budget-secs <N>] ",
             "[--launch-profile <fault-scenario|performance>]"
         )
@@ -146,6 +148,14 @@ mod tests {
         let defaults = Cli::parse(vec!["--list-default".to_string()]).expect("list defaults");
         assert!(!defaults.list && defaults.list_default);
         assert!(Cli::parse(vec!["--list".to_string(), "--list-default".to_string()]).is_err());
+    }
+
+    #[test]
+    fn role_template_directory_is_an_explicit_launch_input() {
+        let cli = Cli::parse(["--role-template-dir", "local-template"].map(str::to_owned)).unwrap();
+        assert_eq!(cli.role_template_dir, Some(PathBuf::from("local-template")));
+        assert!(Cli::parse(["--role-template-dir".into()]).is_err());
+        assert!(Cli::parse(["--config".into(), "old.toml".into()]).is_err());
     }
 
     #[test]

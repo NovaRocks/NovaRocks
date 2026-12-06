@@ -119,13 +119,6 @@ impl NovaRocksCatalog for AdmissionCatalogSpy {
     ) -> Result<(), CatalogUnsupported> {
         self.inner.admit_operation(operation, target)
     }
-    fn admit_initiation(
-        &self,
-        request: &crate::catalog::admission::CatalogAdmissionRequest,
-    ) -> Result<crate::catalog::admission::CatalogAdmission, CatalogUnsupported> {
-        self.inner.admit_initiation(request)
-    }
-
     async fn list_namespaces(
         &self,
         _bound: novarocks_spi::connector::ConnectorListingPageSize,

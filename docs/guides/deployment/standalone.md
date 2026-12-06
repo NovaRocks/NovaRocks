@@ -39,9 +39,9 @@ cargo build -p novarocks-server
 
 FE 在 `novarocks.properties` 指定本机 SQL 端口 `novarocks.local-client.port`，
 `novarocks.local-client.user` 缺省为 `root`。FE 与 BE 各使用
-`http-server.http.port` 声明主监听，RPC 的 `novarocks.native.port` 独立配置。
-BE 还须提供 `novarocks.native.control-port` 与
-`novarocks.native.frontend-endpoint`。Data 和 Control 对外共用通告主机，
+`http-server.http.port` 声明主监听，RPC 的 `novarocks.internal-communication.port` 独立配置。
+BE 还须提供 `novarocks.internal-communication.control-port` 与
+`novarocks.internal-communication.frontend-endpoint`。Data 和 Control 对外共用通告主机，
 各有自己的端口。
 
 两份角色目录均预检成功后才初始化共享日志、内存与执行服务。共享设置需要一致。
@@ -52,7 +52,8 @@ BE 还须提供 `novarocks.native.control-port` 与
 ## 启动
 
 ```bash
-export NOVAROCKS_NATIVE_SHARED_SECRET="$(openssl rand -hex 32)"
+source docker/iceberg-rest/runtime/current/env.sh
+export NOVAROCKS_INTERNAL_COMMUNICATION_SHARED_SECRET="$(openssl rand -hex 32)"
 NO_PROXY=127.0.0.1,localhost \
 ./target/debug/novarocks standalone --role all-in-one \
   --fe-etc-dir ./novarocks-fe.example \
@@ -88,12 +89,16 @@ Trino 的 SQL 方言、时间语义、元数据查询、预编译语句和多语
 
 `query.max-length` 默认 `1000000`，接受 `0..=1000000000` UTF-16 code units；BMP 字符占一单位，补充平面字符占两单位。超过限制返回 `QUERY_TEXT_TOO_LARGE`，不启动语句工作。`novarocks.local-client.port=0` 由 OS 分配端口，以本次 ready marker 为准；旧 `mysql_port` 与 MySQL 载体配置在启动时明确拒绝。
 
+## 本地 Iceberg
+
+按 [Iceberg 快速上手](../iceberg-v3/quickstart.md) 启动本机 REST fixture，并使用同一份发布中的 FE、BE 角色目录。自行部署时在两份角色目录的 `catalog/` 中安装同名 Trino 定义，`iceberg.catalog.type` 显式选择 `rest` 或 `hive_metastore`。写入使用 REST。
+
 ## RPC 与主 HTTP 监听
 
 | Role | RPC listener | 主 HTTP |
 | --- | --- | --- |
-| FE | `novarocks.native.port` 接收 report 与 announce | `http-server.http.port` 提供健康探针及管理读取 |
-| BE | `novarocks.native.port` 为 Data，`novarocks.native.control-port` 为 Control | `http-server.http.port` 提供健康探针及管理读取 |
+| FE | `novarocks.internal-communication.port` 接收 report 与 announce | `http-server.http.port` 提供健康探针及管理读取 |
+| BE | `novarocks.internal-communication.port` 为 Data，`novarocks.internal-communication.control-port` 为 Control | `http-server.http.port` 提供健康探针及管理读取 |
 
 两个角色的主监听均开放匿名 `GET/HEAD /v1/info`。`nodeId` 取本角色的安装标识。
 `starting` 在本次角色完成启动后保持 `false`，排空与最终清理阶段的 `state` 为
@@ -170,9 +175,9 @@ paimon-rust 及其依赖支持 Arrow 60 与 zstd 0.14，并重新满足 ADR-0138
 | FE 报旧 catalog 配置 | 将 v3 快照或 StateStore 目录声明转换成各角色的属性文件。 |
 | 查询返回 NO_NODES_AVAILABLE | 检查所需 catalog 定义摘要及当前合格 BE 的清单。 |
 | 内部通信配置校验失败 | 使 FE/BE 的 `deployment_id`、resolved shared secret 与 transport mode 完全相同；完整 secret rotation 只能 homogeneous restart。 |
-| 缺少 BE Control 配置或 BE 不 Eligible | 显式填写 `[server].control_grpc_port`，核对两条 advertised endpoint 可达；FE Heartbeat 使用 Control，完整 descriptor 必须一致。 |
+| 缺少 BE Control 配置或 BE 不 Eligible | 显式填写 `novarocks.internal-communication.control-port`，核对两条 advertised endpoint 可达；FE Heartbeat 使用 Control，完整 descriptor 必须一致。 |
 | 启动时内部通信文件描述符不足 | 在进程启动环境使 soft FD limit 至少 2048；Server 不会自动修改限制。 |
 | RPC `Unauthenticated` 或 TLS handshake failure | 检查 secret/env、token clock 和双方 TLS profile；不要降级或删除 JWT 来绕过失败。 |
 | 访问 `/metrics` 得到 gRPC 协议错误或 404 | 改访问对应 role 的 management HTTP port，而不是 gRPC port。 |
-| 连接 Trino 失败或返回 403/401 | 等待 marker 中的实际 `trino_port`；使用本机名称，核对 CLI 的 `--user` 与 `[standalone_server].user`。 |
+| 连接 Trino 失败或返回 403/401 | 等待 marker 中的实际 `trino_port`；使用本机名称，核对 CLI 的 `--user` 与 `novarocks.local-client.user`。 |
 | Trino 查询返回 `ABANDONED_QUERY` | 客户端超过 `trino_client_timeout_ms` 没有请求该查询；检查分页消费或查询心跳，区别于原查询执行期限。 |

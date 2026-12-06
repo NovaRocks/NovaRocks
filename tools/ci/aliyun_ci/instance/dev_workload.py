@@ -38,6 +38,9 @@ from aliyun_ci import source_bundle
 SUITE = 'iceberg-rest-object-store'
 CASE = 'object_store_read_write_delete'
 PROFILE = 'tools/dev/profiles/aliyun-ubuntu24-amd64.json'
+ROLE_ETC = {'fe': 'NOVAROCKS_FE_ETC_DIR', 'be0': 'NOVAROCKS_BE_ETC_DIR',
+            'be1': 'NOVAROCKS_BE1_ETC_DIR', 'be2': 'NOVAROCKS_BE2_ETC_DIR'}
+STORAGE_PROTOCOL = 's3.storage-protocol'
 
 
 def write_json(path, value):
@@ -52,6 +55,62 @@ def write_json(path, value):
 
 def read_json(path):
     return json.loads(path.read_bytes())
+
+
+def selected_properties(path, keys, *, separator='='):
+    selected = {}
+    for line in path.read_text().splitlines():
+        key, _, value = line.partition(separator)
+        if key in keys:
+            if key in selected:
+                raise ValueError(f'duplicate fixture property {key} in {path}')
+            selected[key] = value
+    return selected
+
+
+def fixture_transport_facts(publication, environment, desired, runner):
+    region = desired['region']
+    oss_host = f'oss-{region}-internal.aliyuncs.com'
+    s3_host = f's3.{oss_host}'
+    native, compatible = f'https://{oss_host}', f'https://{s3_host}'
+    if environment.get('AWS_S3_ENDPOINT') != compatible:
+        raise ValueError(f'fixture S3 endpoint must be {compatible}')
+
+    manifest = read_json(publication / 'manifest.json')
+    store = manifest['object_store']
+    if (store['config'] != desired or store['native_endpoint'] != native or store['endpoint'] != compatible
+            or environment.get('NOVAROCKS_SPARK_S3_ENDPOINT') != compatible):
+        raise ValueError('published native OSS and compatible endpoints differ from the task')
+    expected_runner = {'oss_endpoint': compatible, 'oss_native_endpoint': native,
+                       'oss_region': region, 'oss_path_style': 'false'}
+    if any(runner.get(key) != value for key, value in expected_runner.items()):
+        raise ValueError('SQL runner storage configuration differs from the fixture deployment')
+
+    endpoints = {'s3.endpoint': native, 's3.region': region, 's3.path-style-access': 'false', 'fs.s3.enabled': 'true',
+                 'iceberg.catalog.type': 'rest'}
+    transport_keys = set(endpoints) | {STORAGE_PROTOCOL}
+    catalogs = ['ice_rest', 'ice_rest_mv'] if 'iceberg_rest_mv' in manifest else ['ice_rest']
+    role_facts = {}
+    for role, variable in ROLE_ETC.items():
+        root = publication / 'roles' / role
+        if Path(environment[variable]).resolve(strict=True) != root:
+            raise ValueError(f'{role} is not bound to the current role publication')
+        role_facts[role] = {}
+        for catalog in catalogs:
+            properties = selected_properties(root / 'catalog' / f'{catalog}.properties', transport_keys)
+            extension = selected_properties(root / 'novarocks/catalog-extensions' / f'{catalog}.properties', transport_keys)
+            if properties != endpoints or extension != {STORAGE_PROTOCOL: 'oss'}:
+                raise ValueError(f'{role} {catalog} does not have the published native OSS binding')
+            role_facts[role][catalog] = {**properties, **extension}
+
+    spark = {'spark.sql.catalog.ice_rest.s3.endpoint': compatible, 'spark.sql.catalog.ice_rest.client.region': region,
+             'spark.hadoop.fs.s3a.endpoint': compatible, 'spark.hadoop.fs.s3a.endpoint.region': region}
+    if selected_properties(publication / 'spark-defaults.conf', set(spark), separator=' ') != spark:
+        raise ValueError('effective Spark storage configuration differs from the compatible endpoint')
+    rest = selected_properties(Path(environment['NOVA_ENV_COMPOSE_ENV']), {'NOVA_OSS_S3_ENDPOINT', 'NOVA_OSS_REGION'})
+    if rest != {'NOVA_OSS_S3_ENDPOINT': f"'{compatible}'", 'NOVA_OSS_REGION': f"'{region}'"}:
+        raise ValueError('effective REST storage configuration differs from the compatible endpoint')
+    return {'endpoint': s3_host, 'native_endpoint': oss_host, 'role_storage': role_facts}
 
 
 def sql_verdict(path, sha):
@@ -152,21 +211,24 @@ class Workload:
         desired = dict(self.request['object_store'])
         desired['root_prefix'] = desired['root_prefix'].rstrip('/') + '/'
         actual = read_json(Path(self.env['NOVA_ENV_OBJECT_STORE_CONFIG']))
-        config = Path(self.env['NOVAROCKS_SQL_TEST_CONFIG'])
+        config = Path(self.env['NOVAROCKS_SQL_TEST_CONFIG']).resolve(strict=True)
+        if config != pub / 'sql-test.toml':
+            raise ValueError('SQL runner configuration is outside the current fixture publication')
         with config.open('rb') as stream:
-            runner_kind = tomllib.load(stream)['env']['fixture_object_store_kind']
+            runner = tomllib.load(stream)['env']
         sdk_host = f"oss-{desired['region']}-internal.aliyuncs.com"
         s3_host = f's3.{sdk_host}'
-        if self.env.get('AWS_S3_ENDPOINT') != f'https://{s3_host}':
-            raise ValueError(f'fixture S3 endpoint must be https://{s3_host}')
-        if (actual != desired or self.env.get('NOVA_ENV_READY') != 'true' or runner_kind != 'aliyun-oss'
+        if (actual != desired or self.env.get('NOVA_ENV_READY') != 'true' or runner['fixture_object_store_kind'] != 'aliyun-oss'
                 or self.env.get('NOVA_ENV_OBJECT_STORE_KIND') != 'aliyun-oss'
                 or self.env.get('NOVA_OSS_ROLE_NAME') != desired['role_name']):
             raise ValueError('fixture publication differs from the task OSS configuration')
+        transport = fixture_transport_facts(pub, self.env, desired, runner)
         self.env['NO_PROXY'] = self.env['no_proxy'] = ','.join(filter(None, [
-            self.env.get('NO_PROXY', ''), 'localhost', '127.0.0.1', '::1', sdk_host, s3_host]))
+            self.env.get('NO_PROXY', ''), 'localhost', '127.0.0.1', '::1', sdk_host, s3_host,
+            f"{desired['bucket']}.{sdk_host}", f"{desired['bucket']}.{s3_host}"]))
         facts = {'publication': str(pub), 'machine_id': self.env['NOVA_FIXTURE_MACHINE_ID'],
-                 'object_store': actual, 'endpoint': s3_host, 'runner_config': str(config),
+                 'object_store': actual, 'runner_config': str(config), **transport,
+                 'preparation_sha': self.request['preparation_sha'], 'candidate_sha': self.request['sha'],
                  'sdk_python': self.env['NOVA_OSS_OPS_PYTHON'], 'cargo_build_jobs': self.env['CARGO_BUILD_JOBS'],
                  'worker_swap': host['swap']}
         write_json(self.directory / 'fixture.json', facts)

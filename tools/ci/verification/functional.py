@@ -177,7 +177,7 @@ def selector_arguments(features, exact):
             for value in values for argument in (option, value)]
 
 
-# Design: ADR-0301 (docs/adr/ADR-0301-verify-declared-features-in-development.md)
+# Design: ADR-0304 (docs/adr/ADR-0304-verify-declared-features-in-development.md)
 def resolve(paths, declaration, sql, system, filtered_listing):
     owners = owned_inputs(sql, system)
     exact = exact_members(paths, owners, declaration['inputs'])

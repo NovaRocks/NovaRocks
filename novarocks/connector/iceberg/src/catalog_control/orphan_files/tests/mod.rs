@@ -31,7 +31,6 @@ use novarocks_spi::connector::{
 };
 
 use super::*;
-use crate::catalog::SnapshotLoading;
 use crate::catalog_config::parse_catalog_configuration;
 use crate::catalog_control::IcebergCatalogControlState;
 use crate::iceberg::spec::{
@@ -87,7 +86,7 @@ impl ProviderMetadataCpuPort for Cpu {
 }
 
 struct Fixture {
-    _warehouse: tempfile::TempDir,
+    _warehouse: crate::testkit::rest_catalog::RestTestCatalog,
     runtime: IcebergMetadataContext,
     binding: IcebergReadBinding,
     descriptor: ConnectorInstanceDescriptor,
@@ -102,19 +101,20 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let warehouse = tempfile::tempdir().unwrap();
+        let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
+        let properties = warehouse.catalog_properties();
+        Self::with_catalog(warehouse, &properties)
+    }
+
+    fn with_catalog(
+        warehouse: crate::testkit::rest_catalog::RestTestCatalog,
+        properties: &[(String, String)],
+    ) -> Self {
         let table_root = warehouse.path().join("n/t");
         std::fs::create_dir_all(table_root.join("metadata")).unwrap();
         let table_root = std::fs::canonicalize(table_root).unwrap();
         let handle = tokio::runtime::Handle::current();
-        let config = parse_catalog_configuration(
-            "ice",
-            &[(
-                "iceberg.catalog.warehouse".into(),
-                warehouse.path().display().to_string(),
-            )],
-        )
-        .unwrap();
+        let config = parse_catalog_configuration("ice", properties).unwrap();
         let template = IcebergReadBinding::new(
             None,
             novarocks_fs::FsAccessResolver::new(),
@@ -407,7 +407,6 @@ async fn rest_style_metadata_protects_all_snapshot_facts_and_uses_strict_mtime()
         "data/historical.parquet",
         "extra/historical.parquet",
         "data/equality-delete.parquet",
-        "metadata/version-hint.text",
     ];
     for name in protected {
         fixture.write(name, b"x", EARLY);
@@ -416,7 +415,8 @@ async fn rest_style_metadata_protects_all_snapshot_facts_and_uses_strict_mtime()
         ("metadata/00000-b15a.metadata.json", b"abc".as_slice()),
         ("data/deleted-entry.parquet", b"xx".as_slice()),
         ("data/early.parquet", b"".as_slice()),
-        ("data/v42.metadata.json", b"x".as_slice()),
+        ("metadata/v42.metadata.json", b"x".as_slice()),
+        ("metadata/version-hint.text", b"x".as_slice()),
     ];
     for (name, bytes) in orphans {
         fixture.write(name, bytes, EARLY);
@@ -437,8 +437,8 @@ async fn rest_style_metadata_protects_all_snapshot_facts_and_uses_strict_mtime()
             processed_manifests: 2,
             active_files: 10,
             scanned_files: 18,
-            deleted_files: 4,
-            deleted_bytes: 6,
+            deleted_files: 5,
+            deleted_bytes: 7,
         }
     );
     assert!(
@@ -463,68 +463,6 @@ async fn rest_style_metadata_protects_all_snapshot_facts_and_uses_strict_mtime()
     for (name, _) in orphans {
         assert!(!fixture.exists(name), "{name} must be deleted");
     }
-}
-
-#[tokio::test]
-async fn hadoop_stale_hint_can_still_discover_latest_after_cleanup() {
-    let fixture = Fixture::new();
-    let list = "metadata/snap-1.avro";
-    fixture.manifest_list(list, 1, Vec::new()).await;
-    // The current document has no log entry for v1. Its discovery hint still
-    // points to v1, which must remain probing-visible even when older than cutoff.
-    let old = fixture.base(true);
-    let current = old
-        .clone()
-        .into_builder(None)
-        .add_snapshot(snapshot(1, fixture.path(list)))
-        .unwrap()
-        .set_ref("main", reference(1))
-        .unwrap()
-        .build()
-        .unwrap()
-        .metadata;
-    fixture.write(
-        "metadata/v1.metadata.json",
-        &serde_json::to_vec(&old).unwrap(),
-        EARLY,
-    );
-    fixture.write(
-        "metadata/v2.metadata.json",
-        &serde_json::to_vec(&current).unwrap(),
-        EARLY,
-    );
-    fixture.write("metadata/version-hint.text", b"1\n", EARLY);
-    fixture.write("metadata/not-in-log.metadata.json", b"x", EARLY);
-    let load = || {
-        fixture
-            .runtime
-            .observe_table_original_for_request_with_snapshots_async(
-                "n",
-                "t",
-                &fixture.context,
-                SnapshotLoading::All,
-            )
-    };
-    let before = load().await.unwrap();
-    assert!(before.table.metadata().metadata_log().is_empty());
-    let metrics = fixture
-        .scan()
-        .execute(&before.table, &object_id(&before.table), CUTOFF)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(metrics.deleted_files, 1);
-    assert!(fixture.exists("metadata/v1.metadata.json"));
-    assert!(!fixture.exists("metadata/not-in-log.metadata.json"));
-    let after = load().await.unwrap();
-    assert_eq!(after.table.metadata().current_snapshot_id(), Some(1));
-    assert!(
-        after
-            .table
-            .metadata_location()
-            .unwrap()
-            .ends_with("v2.metadata.json")
-    );
 }
 
 #[tokio::test]
@@ -753,8 +691,7 @@ async fn denied_child_directory_is_a_filesystem_failure() {
 
 #[test]
 fn listed_file_without_modification_time_is_rejected() {
-    let incomplete =
-        crate::opendal::Metadata::new(crate::opendal::EntryMode::FILE).with_content_length(1);
+    let incomplete = crate::opendal::MetadataBuilder::file(1).build();
     let error = required_file_facts(&incomplete, "n.t").unwrap_err();
     assert_eq!(error.failure_fact().reason(), ICEBERG_FILESYSTEM_ERROR);
 }

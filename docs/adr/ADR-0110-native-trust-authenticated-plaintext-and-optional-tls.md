@@ -47,7 +47,7 @@ ADR-0107 已裁决 Server 在 typed config 前解析 exact environment reference
 
 一套 FE/BE 角色目录使用同一个 `node.environment` 和部署独享的 `internal-communication.shared-secret`。
 Server 按 Trino 的完整环境名语法验证原值，再计算 `env1.` 加小写无填充 Base32 的 SHA-256。摘要输入依次为
-`novarocks/native-environment/v1`、一个零字节和完整环境名字节。同一派生域绑定 JWT audience、KDF 和成员描述符。
+`novarocks/rpc-environment/v1`、一个零字节和完整环境名字节。同一派生域绑定 JWT audience、KDF 和成员描述符。
 原始环境名用于公开部署观测。原生诊断 JWT subject 使用固定 `fe` 或 `be`。共享秘密至少为 32 个 UTF-8 字节，
 原样交给 KDF，公开出口不记录材料或指纹。Server 在监听及拨号前为每个角色构造不可变 `Arc<NativeTrust>`。
 all-in-one 运行两份角色实例，共用进程而保留各自的 Native 能力。

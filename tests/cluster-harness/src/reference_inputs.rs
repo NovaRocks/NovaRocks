@@ -30,6 +30,7 @@ use std::path::{Path, PathBuf};
 pub enum ReferenceInput {
     TrinoImage,
     TrinoJdbcDriver,
+    TrinoHelmDirectories,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,12 +47,26 @@ pub struct ArtifactRef {
     pub sha256: String,
 }
 
+/// Published default chart directories. Copy a role directory before editing it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrinoHelmDirectoriesRef {
+    pub frontend: PathBuf,
+    pub backend: PathBuf,
+    pub chart: String,
+    pub chart_sha256: String,
+    pub helm_image_id: String,
+    pub helm_version: String,
+    pub rendered_sha256: String,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResolvedReference {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trino_image: Option<TrinoImageRef>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trino_jdbc_driver: Option<ArtifactRef>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trino_helm_directories: Option<TrinoHelmDirectoriesRef>,
 }
 
 impl ResolvedReference {
@@ -64,6 +79,10 @@ impl ResolvedReference {
             trino_jdbc_driver: inputs
                 .contains(&ReferenceInput::TrinoJdbcDriver)
                 .then(|| self.trino_jdbc_driver.clone())
+                .flatten(),
+            trino_helm_directories: inputs
+                .contains(&ReferenceInput::TrinoHelmDirectories)
+                .then(|| self.trino_helm_directories.clone())
                 .flatten(),
         }
     }
@@ -178,6 +197,34 @@ fn required_string<'a>(value: &'a serde_json::Value, name: &str) -> Result<&'a s
         .with_context(|| format!("fixture builder result omitted {name}"))
 }
 
+const TRINO_HELM_DIRECTORIES: &str = "trino-helm-directories";
+
+fn trino_helm_directories(result: &serde_json::Value) -> Result<TrinoHelmDirectoriesRef> {
+    let directories = &result["derived_directories"][TRINO_HELM_DIRECTORIES];
+    let frontend = PathBuf::from(required_string(directories, "frontend")?);
+    let backend = PathBuf::from(required_string(directories, "backend")?);
+    for path in [&frontend, &backend] {
+        ensure!(
+            path.is_absolute() && path.is_dir(),
+            "fixture builder role path is not an existing absolute directory: {}",
+            path.display()
+        );
+    }
+    ensure!(
+        frontend != backend,
+        "fixture builder returned one directory for both roles"
+    );
+    Ok(TrinoHelmDirectoriesRef {
+        frontend,
+        backend,
+        chart: required_string(directories, "chart")?.to_owned(),
+        chart_sha256: required_string(directories, "chart_sha256")?.to_owned(),
+        helm_image_id: required_string(directories, "helm_image_id")?.to_owned(),
+        helm_version: required_string(directories, "helm_version")?.to_owned(),
+        rendered_sha256: required_string(directories, "rendered_sha256")?.to_owned(),
+    })
+}
+
 pub(crate) fn resolve_with_builder(
     repo_root: &Path,
     inputs: &BTreeSet<ReferenceInput>,
@@ -202,6 +249,7 @@ pub(crate) fn resolve_with_builder(
             ReferenceInput::TrinoJdbcDriver => {
                 format!("artifact:{}", artifact_name.expect("driver declaration"))
             }
+            ReferenceInput::TrinoHelmDirectories => format!("directory:{TRINO_HELM_DIRECTORIES}"),
         };
         // Keep both channels and the original invocation even if spawn or JSON decoding fails.
         let evidence_root = repo_root.join("logs/reference-inputs");
@@ -262,6 +310,9 @@ pub(crate) fn resolve_with_builder(
                         image_id: required_string(image, "image_id")?.to_owned(),
                         version: required_string(image, "version")?.to_owned(),
                     });
+                }
+                ReferenceInput::TrinoHelmDirectories => {
+                    resolved.trino_helm_directories = Some(trino_helm_directories(&value)?);
                 }
                 ReferenceInput::TrinoJdbcDriver => {
                     let name = artifact_name.expect("driver declaration");

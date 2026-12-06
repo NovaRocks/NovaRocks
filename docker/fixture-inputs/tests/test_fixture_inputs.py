@@ -236,6 +236,103 @@ else: sys.exit(13)
         with self.assertRaisesRegex(inputs.FixtureInputError, 'unsupported fixture input platform'):
             inputs.load_inputs(ROOT / 'versions.json', platform='linux/arm64', consumer='iceberg-rest-oss')
 
+    def test_helm_directory_closure_is_limited_to_the_locked_chart_and_image(self):
+        definitions = inputs.read_recommendations(ROOT / 'versions.json')
+        name = 'trino-helm-directories'
+        recipe = definitions['derived_directories'][name]
+        for platform in ('linux/arm64', 'linux/amd64'):
+            selected = inputs.resolve_inputs(definitions, platform, consumer=f'directory:{name}')
+            self.assertEqual(selected['derived_directories'], {name: recipe})
+            self.assertEqual(set(selected['images']), {recipe['helm_image']})
+            self.assertEqual(set(selected['artifacts']), {recipe['chart_artifact']})
+            self.assertFalse(selected['derived_images'])
+            self.assertFalse(selected['python_environments'])
+            self.assertEqual(selected['images'][recipe['helm_image']]['platform'], platform)
+            self.assertRegex(selected['images'][recipe['helm_image']]['digest'], r'^sha256:[0-9a-f]{64}$')
+        ordinary = inputs.resolve_inputs(definitions, 'linux/arm64', consumer='iceberg-rest')
+        self.assertNotIn(recipe['helm_image'], ordinary['images'])
+        self.assertFalse(ordinary['derived_directories'])
+
+    def helm_maps(self):
+        def resource(component, data):
+            return {'kind': 'ConfigMap', 'metadata': {'labels': {
+                'app.kubernetes.io/component': component}}, 'data': data}
+
+        common = {
+            'node.properties': 'node.environment=values-test\n',
+            'jvm.config': '-server\n-Xmx8G\n',
+            'log.properties': 'io.trino=INFO\n',
+        }
+        return [
+            resource('coordinator', {**common, 'config.properties': 'coordinator=true\n\n'}),
+            resource('coordinator', None),
+            resource('worker', {**common, 'config.properties': 'coordinator=false\n'}),
+            resource('catalogs', {'tpch.properties': 'connector.name=tpch\ntpch.splits-per-node=1\n'}),
+        ]
+
+    def test_helm_role_files_keep_literal_configmap_bytes_and_entry_names(self):
+        configmaps = self.helm_maps()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            inputs.write_trino_helm_directories(configmaps, root)
+            for role, source in (('fe', configmaps[0]), ('be', configmaps[2])):
+                base = root / role
+                self.assertEqual({file.name for file in base.iterdir()}, {*source['data'], 'catalog'})
+                for name, contents in source['data'].items():
+                    self.assertEqual((base / name).read_bytes(), contents.encode())
+                self.assertEqual(
+                    (base / 'catalog/tpch.properties').read_bytes(),
+                    configmaps[3]['data']['tpch.properties'].encode(),
+                )
+
+    def test_duplicate_or_traversing_helm_configmaps_are_rejected_before_writes(self):
+        for change in ('duplicate', 'invalid-name', 'missing-node'):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                configmaps = self.helm_maps()
+                if change == 'duplicate':
+                    configmaps.append(configmaps[0])
+                elif change == 'invalid-name':
+                    configmaps[3]['data']['../outside.properties'] = 'unexpected'
+                else:
+                    del configmaps[2]['data']['node.properties']
+                with self.assertRaises(inputs.FixtureInputError):
+                    inputs.write_trino_helm_directories(configmaps, root)
+                self.assertFalse(list(root.iterdir()))
+
+    def test_helm_directory_reuses_the_exact_published_receipt_without_dependencies(self):
+        name = 'trino-helm-directories'
+        recipe = inputs.load_inputs(ROOT / 'versions.json', platform='linux/arm64', consumer=f'directory:{name}')
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            builder = self.builder(root, recipe)
+            chart_path = root / 'verified-chart'
+            runtime = {'platform': 'linux/arm64', 'image_id': 'sha256:actual'}
+            literal = b'rendered Helm source bytes\n'
+
+            def render(_image, _chart, work, **_options):
+                (work / 'decoder').mkdir()
+                (work / 'decoder/rendered.yaml').write_bytes(literal)
+                return self.helm_maps()
+
+            with mock.patch.object(builder, 'artifact', return_value=chart_path) as artifact, \
+                 mock.patch.object(builder, 'image', return_value=runtime) as image, \
+                 mock.patch.object(provision, 'helm_configmaps', side_effect=render) as helm:
+                first = builder.prepare(f'directory:{name}')['derived_directories'][name]
+                artifact.assert_called_once_with(recipe['derived_directories'][name]['chart_artifact'])
+                image.assert_called_once_with('images', 'helm')
+                self.assertEqual(helm.call_args.args[:2], (runtime, chart_path))
+            self.assertEqual(Path(first['frontend']).name, 'fe')
+            self.assertEqual(Path(first['backend']).name, 'be')
+            self.assertEqual(first['rendered_sha256'], inputs.sha256_bytes(literal))
+            self.assertEqual(first['helm_image_id'], runtime['image_id'])
+            with mock.patch.object(provision.InputBuilder, 'artifact', side_effect=AssertionError('artifact read')), \
+                 mock.patch.object(provision.InputBuilder, 'image', side_effect=AssertionError('image check')), \
+                 mock.patch.object(provision, 'helm_configmaps', side_effect=AssertionError('renderer launched')):
+                another = provision.InputBuilder(root, ROOT, recipe)
+                second = another.prepare(f'directory:{name}')['derived_directories'][name]
+            self.assertEqual(second, first)
+
     def test_oss_python_abis_select_distinct_complete_closures_at_the_same_platform(self):
         def select(version):
             return inputs.load_inputs(ROOT / 'versions.json', platform='linux/amd64', consumer='python:oss-sdk',

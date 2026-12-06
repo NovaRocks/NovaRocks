@@ -49,13 +49,12 @@ mod temporal_projection;
 #[test]
 fn fixed_and_uuid_keep_distinct_public_read_types_and_source_identity() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let warehouse = tempfile::tempdir().unwrap();
     let configuration = parse_catalog_configuration(
         "ice",
-        &[(
-            "iceberg.catalog.warehouse".into(),
-            warehouse.path().display().to_string(),
-        )],
+        &[
+            ("iceberg.catalog.type".into(), "rest".into()),
+            ("uri".into(), "http://127.0.0.1:1".into()),
+        ],
     )
     .unwrap();
     let io = runtime.handle().clone();

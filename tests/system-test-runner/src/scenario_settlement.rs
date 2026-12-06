@@ -223,6 +223,7 @@ mod tests {
             ArtifactRef, ReferenceInput, ResolvedReference, TrinoImageRef,
         };
         let reference = ResolvedReference {
+            trino_helm_directories: None,
             trino_image: Some(TrinoImageRef {
                 alias: "declared-alias".into(),
                 image_id: "exact-image".into(),

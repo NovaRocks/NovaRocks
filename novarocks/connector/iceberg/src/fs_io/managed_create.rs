@@ -34,9 +34,6 @@ use crate::delete_file::IcebergFileFormat;
 use crate::iceberg::io::{FileMetadata, FileWrite};
 use crate::iceberg::{Error, ErrorKind, Result};
 
-const CREATE_ID: &str = "novarocks-create-id";
-const CREATE_IDENTITY: &str = "novarocks-create-identity";
-
 #[derive(Clone, Debug)]
 pub(super) struct ManagedWriteObjects {
     pub(super) scope: IcebergCreationScope,
@@ -51,11 +48,7 @@ pub(super) fn supports_managed_create(access: &FsAccessHandle) -> bool {
         FsScheme::ObjectStore => {
             let op = access.operator();
             let cap = op.info().capability();
-            cap.write_with_if_not_exists
-                && cap.write_with_user_metadata
-                && cap.stat
-                && cap.read
-                && (cap.read_with_version || cap.read_with_if_match)
+            cap.write && cap.stat && cap.read && cap.read_with_if_match
         }
         FsScheme::Hdfs => false,
     }
@@ -85,7 +78,7 @@ impl ManagedWriteObjects {
         if !supports_managed_create(&access) {
             return Err(Error::new(
                 ErrorKind::FeatureUnsupported,
-                "storage lacks conditional streaming creation and exact observation",
+                "storage lacks managed streaming writes and exact observation",
             ));
         }
         let access = match &phase {
@@ -108,7 +101,7 @@ impl ManagedWriteObjects {
             .map(ConnectorIoPermit::begin_stream)
             .transpose()
             .map_err(iceberg_error)?;
-        let opened = WriteStream::open(&access, claim, &cancellation).await;
+        let opened = WriteStream::open(&access, &cancellation).await;
         let writer = match opened {
             Ok(writer) => writer,
             Err(error) => {
@@ -139,18 +132,14 @@ impl ManagedWriteObjects {
 enum WriteStream {
     Object {
         writer: crate::opendal::Writer,
-        uploads: novarocks_fs::S3UploadWitness,
+        uploads: novarocks_fs::ObjectUploadWitness,
     },
     #[cfg(unix)]
     Local(novarocks_fs::ConditionalLocalFile),
 }
 
 impl WriteStream {
-    async fn open(
-        access: &FsAccessHandle,
-        claim: CreateClaim,
-        cancellation: &FileCancellation,
-    ) -> Result<Self> {
+    async fn open(access: &FsAccessHandle, cancellation: &FileCancellation) -> Result<Self> {
         #[cfg(unix)]
         if access.scheme() == FsScheme::Local {
             return access
@@ -161,17 +150,15 @@ impl WriteStream {
         }
         cancellation
             .check()
-            .map_err(|error| storage_error("open conditional object", error))?;
+            .map_err(|error| storage_error("open managed object", error))?;
         let path = relative_path(access)?;
         let (operator, uploads) = access
-            .conditional_object_writer_operator()
-            .map_err(|error| storage_error("bind conditional object upload", error))?;
+            .object_writer_operator()
+            .map_err(|error| storage_error("bind managed object upload", error))?;
         let writer = operator
             .writer_with(path)
-            .if_not_exists(true)
-            .user_metadata(claim_metadata(claim))
             .await
-            .map_err(|error| storage_error("open conditional object", error))?;
+            .map_err(|error| storage_error("open managed object", error))?;
         Ok(Self::Object { writer, uploads })
     }
 
@@ -180,7 +167,7 @@ impl WriteStream {
             Self::Object { writer, .. } => writer
                 .write(bytes)
                 .await
-                .map_err(|error| storage_error("write conditional object", error)),
+                .map_err(|error| storage_error("write managed object", error)),
             #[cfg(unix)]
             Self::Local(writer) => writer
                 .write(&bytes, cancellation)
@@ -200,7 +187,7 @@ impl WriteStream {
                 match uploads.check_exit() {
                     Ok(()) => Ok(()),
                     Err(unproven) => Err(storage_error(
-                        "abort conditional object upload",
+                        "abort managed object upload",
                         outcome.err().unwrap_or(unproven),
                     )),
                 }
@@ -214,6 +201,7 @@ impl WriteStream {
     }
 }
 
+// Design: ADR-0301 (docs/adr/ADR-0301-iceberg-managed-files-own-exclusive-object-keys.md)
 struct ManagedFileWrite {
     writer: Option<WriteStream>,
     binding: IcebergReadBinding,
@@ -339,37 +327,35 @@ impl ManagedFileWrite {
     }
 
     async fn recover_object(&self, receipt: IcebergCreationReceipt, primary: Error) -> Result<()> {
+        if let Err(stopped) = self.original.check_active() {
+            self.record(ObjectOwner::Unproven, ObjectContent::Unproven)?;
+            return Err(primary.with_context("creation_observation", stopped.to_string()));
+        }
         let cleanup = self.journal.cleanup_request(&self.original);
         let binding = self.binding.for_request(cleanup.clone());
         let access = binding.resolve_access_for_request_async(&self.path).await;
-        let (op, path, stat) = match observe_marker(access, &cleanup).await {
+        let (op, path, stat) = match observe_object(access, &cleanup).await {
             Ok(value) => value,
             Err(error) => {
                 self.record(ObjectOwner::Unproven, ObjectContent::Unproven)?;
                 return Err(primary.with_context("creation_observation", error.to_string()));
             }
         };
-        if !matches_marker(&stat, self.claim) {
-            self.record(ObjectOwner::Foreign, ObjectContent::Unproven)?;
-            return Err(primary.with_context("creation_observation", "different creation marker"));
-        }
-        self.record(ObjectOwner::Ours, ObjectContent::Open)?;
-        let content = match verify_object(&op, &path, &stat, &cleanup, receipt).await {
-            Ok(true) => ObjectContent::VerifiedComplete(receipt),
-            Ok(false) => ObjectContent::Invalid,
-            Err(error) => {
-                self.record(ObjectOwner::Ours, ObjectContent::Unproven)?;
-                return Err(primary.with_context("creation_content", error.to_string()));
+        match verify_object(&op, &path, &stat, &self.original, receipt).await {
+            Ok(true) => self.record(ObjectOwner::Ours, ObjectContent::VerifiedComplete(receipt)),
+            Ok(false) => {
+                self.record(ObjectOwner::Unproven, ObjectContent::Invalid)?;
+                Err(Error::new(
+                    ErrorKind::DataInvalid,
+                    "stored bytes differ from the closed writer",
+                )
+                .with_source(primary))
             }
-        };
-        self.record(ObjectOwner::Ours, content)?;
-        if content != ObjectContent::VerifiedComplete(receipt) {
-            return Err(primary.with_context(
-                "creation_content",
-                "stored bytes differ from the closed writer",
-            ));
+            Err(error) => {
+                self.record(ObjectOwner::Unproven, ObjectContent::Unproven)?;
+                Err(primary.with_context("creation_content", error.to_string()))
+            }
         }
-        Ok(())
     }
 }
 
@@ -401,7 +387,6 @@ impl FileWrite for ManagedFileWrite {
         self.original.check_active().map_err(iceberg_error)?;
         let receipt = IcebergCreationReceipt::try_new(
             self.physical,
-            self.claim.id,
             self.claim.identity,
             self.size,
             self.digest.clone().finalize().into(),
@@ -418,29 +403,26 @@ impl FileWrite for ManagedFileWrite {
             } => match writer.close().await {
                 Ok(metadata) => {
                     drop(writer);
-                    let exit = uploads.check_exit().map_err(|error| {
+                    uploads.check_exit().map_err(|error| {
                         self.record_stream_exit_failure(storage_error(
-                            "close conditional object upload",
+                            "close managed object upload",
                             error,
                         ))
-                    });
+                    })?;
                     self.complete_stream();
                     self.confirm_content(receipt, metadata.content_length())?;
-                    exit?;
                 }
                 Err(error) => {
-                    let primary = storage_error("close conditional object", error);
-                    let abort = WriteStream::Object { writer, uploads }
+                    let primary = storage_error("close managed object", error);
+                    if let Err(cause) = (WriteStream::Object { writer, uploads })
                         .abort(self.journal.cleanup_request(&self.original))
                         .await
-                        .map_err(|cause| self.record_stream_exit_failure(cause));
-                    if abort.is_ok() {
-                        self.complete_stream();
+                    {
+                        let unproven = self.record_stream_exit_failure(cause);
+                        return Err(primary.with_context("upload_exit", unproven.to_string()));
                     }
-                    let recovered = self.recover_object(receipt, primary).await;
-                    // Readback cannot certify the exit of a failed abort.
-                    abort?;
-                    recovered?;
+                    self.complete_stream();
+                    self.recover_object(receipt, primary).await?;
                 }
             },
             #[cfg(unix)]
@@ -516,28 +498,7 @@ fn relative_path(access: &FsAccessHandle) -> Result<&str> {
     }
 }
 
-fn claim_metadata(claim: CreateClaim) -> [(String, String); 2] {
-    [
-        (
-            CREATE_ID.into(),
-            uuid::Uuid::from_bytes(claim.id).to_string(),
-        ),
-        (
-            CREATE_IDENTITY.into(),
-            format!("{:x}", sha2::digest::Output::<Sha256>::from(claim.identity)),
-        ),
-    ]
-}
-
-fn matches_marker(metadata: &crate::opendal::Metadata, claim: CreateClaim) -> bool {
-    metadata.user_metadata().is_some_and(|actual| {
-        claim_metadata(claim)
-            .iter()
-            .all(|(key, value)| actual.get(key) == Some(value))
-    })
-}
-
-async fn observe_marker(
+async fn observe_object(
     access: std::result::Result<FsAccessHandle, ConnectorError>,
     context: &ConnectorRequestContext,
 ) -> Result<(crate::opendal::Operator, String, crate::opendal::Metadata)> {
@@ -548,7 +509,7 @@ async fn observe_marker(
     let stat = op
         .stat(&path)
         .await
-        .map_err(|error| storage_error("observe conditional object", error))?;
+        .map_err(|error| storage_error("observe managed object", error))?;
     Ok((op, path, stat))
 }
 
@@ -559,33 +520,32 @@ async fn verify_object(
     context: &ConnectorRequestContext,
     receipt: IcebergCreationReceipt,
 ) -> Result<bool> {
+    context.check_active().map_err(iceberg_error)?;
+    let etag = metadata
+        .etag()
+        .filter(|etag| !etag.is_empty())
+        .ok_or_else(|| {
+            Error::new(
+                ErrorKind::DataInvalid,
+                "managed object observation lacks an ETag",
+            )
+        })?;
     if metadata.content_length() != receipt.size() {
         return Ok(false);
     }
-    context.check_active().map_err(iceberg_error)?;
-    let mut reader = op.reader_with(path);
-    let cap = op.info().capability();
-    if let Some(version) = metadata.version().filter(|_| cap.read_with_version) {
-        reader = reader.version(version);
-    } else if let Some(etag) = metadata.etag().filter(|_| cap.read_with_if_match) {
-        reader = reader.if_match(etag);
-    } else {
-        return Err(Error::new(
-            ErrorKind::DataInvalid,
-            "conditional object observation cannot pin its content",
-        ));
-    }
-    let reader = reader
+    let reader = op
+        .reader_with(path)
+        .if_match(etag)
         .await
-        .map_err(|error| storage_error("open exact conditional object", error))?;
+        .map_err(|error| storage_error("open exact managed object", error))?;
     let mut stream = reader
-        .into_bytes_stream(..)
+        .into_bytes_stream(0..receipt.size())
         .await
-        .map_err(|error| storage_error("read exact conditional object", error))?;
+        .map_err(|error| storage_error("read exact managed object", error))?;
     let mut observed = Sha256::new();
     let mut size = 0u64;
     while let Some(bytes) = stream.next().await {
-        let bytes = bytes.map_err(|error| storage_error("read exact conditional object", error))?;
+        let bytes = bytes.map_err(|error| storage_error("read exact managed object", error))?;
         let Some(next) = size
             .checked_add(bytes.len() as u64)
             .filter(|n| *n <= receipt.size())
@@ -596,6 +556,7 @@ async fn verify_object(
         observed.update(bytes);
         context.check_active().map_err(iceberg_error)?;
     }
+    context.check_active().map_err(iceberg_error)?;
     Ok(size == receipt.size() && <[u8; 32]>::from(observed.finalize()) == receipt.content_sha256())
 }
 

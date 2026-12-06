@@ -27,13 +27,13 @@ struct PreparedKeyed {
     expected_properties: HashMap<String, String>,
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn aggregate_state_layout_transition_commits_one_snapshot_with_both_specs_and_schemas() {
     let fixture = row_lineage_fixture().await;
     verify_aggregate_layout_retention(&fixture, false).await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn aggregate_state_first_full_publication_installs_changed_empty_layout() {
     let fixture = row_lineage_fixture().await;
     verify_aggregate_layout_retention(&fixture, true).await;
@@ -179,7 +179,7 @@ async fn rest_aggregate_fixture(manifest: FixtureManifest) -> Fixture {
         table,
         provider: crate::metadata::IcebergMetadata::new(descriptor, incarnation, runtime),
         catalog_handle,
-        _warehouse: tempfile::tempdir().unwrap(),
+        _warehouse: None,
         load_modes: Arc::new(Mutex::new(Vec::new())),
     }
 }
@@ -1390,7 +1390,7 @@ fn actual_snapshot_updates(fixture: &Fixture) -> Vec<crate::iceberg::spec::Snaps
         .collect()
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_keyed_empty_full_begin_finish_reasserts_closure_with_v4_evidence() {
     let fixture = keyed_fixture().await;
     // The full replacement has both stages even with no parent and no rows.
@@ -1515,7 +1515,7 @@ async fn real_keyed_empty_full_begin_finish_reasserts_closure_with_v4_evidence()
     }
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn keyed_full_zero_output_deletes_then_appends_an_empty_snapshot() {
     let fixture = keyed_fixture().await;
     append_snapshot_for_test(
@@ -1563,7 +1563,7 @@ async fn keyed_full_zero_output_deletes_then_appends_an_empty_snapshot() {
     assert_eq!(fixture.catalog.commits().len(), 1);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn full_refresh_lost_reply_recognizes_delete_stage_and_recovers_the_original_append() {
     let fixture = publication_fixture(FormatVersion::V2, false, true, None).await;
     let prepared = prepare_keyed(&fixture, b"result").await;
@@ -1797,7 +1797,7 @@ async fn receive_writer_row(
     (path, live)
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn compact_row_delta_publishes_equality_files_with_inherited_sequence() {
     use crate::iceberg::spec::{DataContentType, ManifestContentType, Operation};
     use crate::write_codec::{IcebergWrittenOutputFacts, decode_write_receipt_output_facts};
@@ -1906,7 +1906,7 @@ async fn compact_row_delta_publishes_equality_files_with_inherited_sequence() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn keyed_unknown_retains_session_data_and_manifest_without_redispatch() {
     let fixture = keyed_fixture().await;
     let prepared = prepare_keyed(&fixture, b"result").await;
@@ -2030,7 +2030,7 @@ async fn assert_keyed_unknown_retains_artifacts(fixture: Fixture, prepared: Prep
     }
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn keyed_full_refresh_conflict_with_zero_retries_cleans_owned_files() {
     use novarocks_failure_types::{
         FailureProjection, connector_reason::COMMIT_TRANSACTION_CONFLICT,
@@ -2290,7 +2290,7 @@ async fn assert_keyed_branch_publication(
     table
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_keyed_incremental_row_mutation_prepares_begins_and_finishes_one_exact_publication() {
     use crate::commit::write_stack::domain::IcebergWriteBranch;
     let fixture = row_lineage_fixture().await;
@@ -2405,7 +2405,7 @@ async fn real_keyed_incremental_row_mutation_prepares_begins_and_finishes_one_ex
     assert_keyed_evidence(&fixture, &plan, &prepared);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_keyed_eager_repartition_prepares_begins_and_finishes_one_exact_publication() {
     use crate::commit::write_stack::domain::IcebergWriteBranch;
     let fixture = keyed_fixture().await;

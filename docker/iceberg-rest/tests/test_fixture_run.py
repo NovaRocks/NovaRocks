@@ -305,9 +305,10 @@ class RunTests(unittest.TestCase):
                     thread.join(2)
                     self.assertFalse(thread.is_alive())
             observed_deadlines = []
-            def unsettled(base):
+            def unsettled(base, *, deadline):
                 self.assertIsNotNone(ready_backend.maintenance_fd)
-                observed_deadlines.append(ready_backend.operation_deadline)
+                self.assertEqual(deadline, ready_backend.operation_deadline)
+                observed_deadlines.append(deadline)
                 return []
             ready_backend.unsettled_operations.side_effect = unsettled
             try:
@@ -366,7 +367,7 @@ class RunTests(unittest.TestCase):
                     backend.unsettled_operations.return_value = [("owned", {"phase":"create-unknown" if condition=="unknown" else "command-unknown"})]
                 backend.healthy.side_effect = AssertionError("operation scope must not inspect health")
                 if condition=="io": backend.unsettled_operations.side_effect = OSError("private diagnostics")
-                if condition=="expired": backend.unsettled_operations.side_effect = lambda _: clock.__setitem__(0, 110.0) or []
+                if condition=="expired": backend.unsettled_operations.side_effect = lambda _, *, deadline: clock.__setitem__(0, deadline) or []
                 saved = (readiness.base / "state.json").read_bytes()
                 sweep = Mock()
                 def lock_timeout(**kwargs):
@@ -417,8 +418,9 @@ class RunTests(unittest.TestCase):
             clock = [100.0]
             budget = replace(admitted, deadline=410.0, monotonic=lambda: clock[0])
             readiness, backend = self.ready_owner()
-            def unsettled(base):
-                self.assertEqual(backend.operation_deadline, 110.0)
+            def unsettled(base, *, deadline):
+                self.assertEqual(deadline, 110.0)
+                self.assertEqual(backend.operation_deadline, deadline)
                 return []
             backend.unsettled_operations.side_effect = unsettled
             sweep = Mock()
@@ -987,7 +989,7 @@ class RunTests(unittest.TestCase):
                     sys.executable, "-c", script], timeout=4)
                 self.assertEqual(result.returncode, expected)
                 self.assertEqual(json.loads((folder / "result.json").read_text()),
-                                 {"returncode": expected, "child_waited": True})
+                                 {"returncode": expected, "child_waited": True, "cleanup_failed": False})
 
     def test_expired_settlement_retains_owner_until_observed_group_exit(self):
         folder=self.root/"late-settlement"

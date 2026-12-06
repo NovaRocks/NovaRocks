@@ -116,9 +116,14 @@ class Run(unittest.TestCase):
             'cwd':str(self.repo),'list_argv':['native-nextest','nextest','list','--message-format','json']})
         (self.inputs/'nextest.toml').write_text('[profile.default]\n')
         self.chosen={'rust_filterset':None,'doctest':False,'sql_suites':[],'system_scenarios':[],'stages':[], 'functional_verification':{}}
+        template = self.repo / run.DEFAULT_SYSTEM_ROLE_TEMPLATE_DIR
+        (template / 'fe').mkdir(parents=True)
+        (template / 'be').mkdir()
         self.native['settings'] = {'nextest_profile': 'default', 'sql_config': 'fixture.toml',
             'sql_arguments': ['--mode', 'verify', '--cluster-mode', 'cross-process', '--cluster-size', '3'],
-            'system_config': 'fixture.toml', 'system_arguments': ['--cluster-size', '3', '--timeout-secs', '900'],
+            'system_role_template_dir': str(template),
+            'system_role_template_sha256': run.identity_snapshot.role_template_digest(template),
+            'system_arguments': ['--cluster-size', '3', '--timeout-secs', '900'],
             'fixture_budget_secs': 120,
             'fixture_parent_environment': {key: None for key in run.FIXTURE_PARENT_INPUTS}}
         self.native['stage_specs'] = {}
@@ -567,9 +572,8 @@ class Run(unittest.TestCase):
         resources=[{'owner':'isolated-iceberg-rest','id':'unique','label':'compose-fixture','registration':ref,'state':'unsettled'} for ref in refs]
         teardown=put(attempt/'scenario-teardown.json',{'schema':1,'fixture':{'launch_config':'failed','teardown':{'status':'ok'},'resources':resources},
             'cluster':{'launch':'not_attempted','shutdown':'not_applicable','partial_cleanup':None}})
-        evidence=put(attempt/'scenario-evidence.json',{'schema_version':5,'scenario':'scene','outcome':'failed'})
         invocation(attempt, '0001-scene', 'system-scenario', units=['system-scenario:scene'],
-            exit={'code':1}, ended_at='now', materials={'evidence':str(evidence),'teardown':str(teardown)},
+            exit={'code':1}, ended_at='now', materials={'teardown':str(teardown)},
             cleanup={'source':'producer','summary':'unknown','refs':[str(teardown)]+refs})
         return attempt
 
@@ -686,8 +690,12 @@ class Run(unittest.TestCase):
 
     def test_system_execution_and_resume_keep_all_original_members_and_server(self):
         server = self.base / 'same-server'
+        server.write_text('original Server')
+        server.chmod(0o700)
         self.native['receipt']['novarocks']['path'] = str(server)
         self.native['receipt']['novarocks-system-tests'] = {'path': sys.executable}
+        receipt = put(self.inputs / 'artifacts.json', {'schema': 1, 'programs': self.native['receipt']})
+        before = receipt.read_bytes()
         members = ('system-scenario:fixture/one', 'system-scenario:fixture/two')
         scope = Scope('functional:system', members)
         self.native['settings']['fixture_parent_environment']['NOVA_FIXTURE_RUN_CONTEXT'] = 'original deadline'
@@ -701,6 +709,7 @@ class Run(unittest.TestCase):
             self.assertEqual(argv[argv.index('--binary') + 1], str(server))
             self.assertEqual(argv.count('--binary'), 1)
             self.assertEqual(environment['NOVAROCKS_BIN'], str(server))
+            self.assertEqual(environment['NOVA_CI_ARTIFACT_RECEIPT'], str(receipt))
             self.assertEqual(environment['NOVA_FIXTURE_RUN_CONTEXT'], 'original deadline')
             self.assertNotIn('NOVA_FIXTURE_RUN_STORAGE', environment)
             self.assertEqual(argv.count('--member'), 2)
@@ -711,10 +720,13 @@ class Run(unittest.TestCase):
         with (mock.patch.object(run, 'invoke', side_effect=invoke),
               mock.patch.object(run, 'functional_preflight', return_value={}),
               mock.patch.dict(os.environ, {'NOVA_FIXTURE_RUN_CONTEXT': 'different deadline',
-                                          'NOVA_FIXTURE_RUN_STORAGE': 'different storage'})):
+                                          'NOVA_FIXTURE_RUN_STORAGE': 'different storage',
+                                          'NOVA_CI_ARTIFACT_RECEIPT': 'different receipt'})):
             _, _, first = self.execute(self.base / 'system', self.native, chosen, [scope])
             _, _, resumed = self.execute(self.base / 'system', self.native, chosen, [scope], {scope.key})
         self.assertEqual(calls, [members, members])
+        self.assertEqual(receipt.read_bytes(), before)
+        self.assertEqual(self.native['receipt'], json.loads(before)['programs'])
         for attempt in (first, resumed):
             errors = json.loads((attempt / 'execution.json').read_text())['errors']
             self.assertEqual(errors, [{'kind': 'functional-system', 'name': 'system', 'exit': 23}])
@@ -758,7 +770,7 @@ class RunEntry(unittest.TestCase):
         run_store.finish_preparation(self.inputs, registration, 0)
 
     def freeze(self, scopes):
-        return {'schema': 2, 'native': self.native,
+        return {'schema': run.FROZEN_SELECTION_SCHEMA, 'native': self.native,
                 'scopes': [run.scope_dict(scope) for scope in scopes],
                 'selection': dict(self.chosen, declaration=self.declaration, base={
                     'argument': 'moving', 'commit': self.target['source_start']['source']['commit'],

@@ -16,7 +16,7 @@
 # under the License.
 
 explicit_only = false
-fixture_catalogs = ["ice_hadoop"]
+fixture_catalogs = ["ice_rest"]
 
 # EXPLAIN snapshots declare their driver domain independently of host CPU count.
 [session]

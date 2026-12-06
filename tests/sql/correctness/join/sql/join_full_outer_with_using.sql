@@ -919,4 +919,4 @@ ORDER BY k1;
 
 -- query 94
 -- @skip_result_check=true
-DROP SCHEMA IF EXISTS ${case_db};
+DROP SCHEMA IF EXISTS ${case_db} CASCADE;

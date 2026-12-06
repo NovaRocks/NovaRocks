@@ -24,7 +24,7 @@ use novarocks_spi::connector::ConnectorError;
 use crate::file_reader::field_identity::{
     FieldIdentityError, ResolvedParquetFields, resolve_parquet_fields,
 };
-use crate::iceberg::spec::{NameMapping, Schema};
+use crate::iceberg::spec::Schema;
 use crate::schema_mapping::field_id_for_arrow_field;
 
 use super::super::column_handle::corrupt;
@@ -33,7 +33,6 @@ use super::{AdaptationError, FieldAdaptation, PhysicalIndex, annotated_read_sche
 #[derive(Debug)]
 pub(crate) enum RegistrationPreviewError {
     Identity(FieldIdentityError),
-    Caller(ConnectorError),
     Corrupt(ConnectorError),
     TypeMismatch {
         field: String,
@@ -50,22 +49,11 @@ pub(crate) enum RegistrationPreviewError {
 pub(crate) fn preview_registration(
     footer: &ParquetMetadataInspection,
     table_schema: &Schema,
-    mapping: Option<&NameMapping>,
     bound_leaf_ids: &mut Vec<i32>,
-    mut observe: impl FnMut(&[&str], Option<i32>) -> Result<(), ConnectorError>,
 ) -> Result<ResolvedParquetFields, RegistrationPreviewError> {
     use RegistrationPreviewError as Error;
 
-    let mut observation_failure = None;
-    let fields = resolve_parquet_fields(footer, mapping, |path, id| {
-        if observation_failure.is_none() {
-            observation_failure = observe(path, id).err();
-        }
-    });
-    if let Some(error) = observation_failure {
-        return Err(Error::Caller(error));
-    }
-    let mut fields = fields.map_err(Error::Identity)?;
+    let mut fields = resolve_parquet_fields(footer, None, |_, _| {}).map_err(Error::Identity)?;
     let physical = PhysicalIndex::build(&fields.schema).map_err(Error::Corrupt)?;
     let target_schema = annotated_read_schema(table_schema).map_err(Error::Corrupt)?;
     for target in target_schema.fields() {

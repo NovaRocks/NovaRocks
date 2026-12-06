@@ -28,7 +28,7 @@ import shutil
 import subprocess
 import sys
 
-from identity_snapshot import atomic_json, env_inputs
+from identity_snapshot import atomic_json, env_inputs, role_template_digest
 
 
 VERIFICATION_ENV = {
@@ -74,6 +74,12 @@ def start(root, repo, kind, name, units, argv, spec=None, environment=None, *, r
     attempt_id = attempt_id or environment.get(VERIFICATION_ENV['attempt_id']) or root.resolve().name
     run_id = run_id or environment.get(VERIFICATION_ENV['run_id']) or attempt_id
     files = command_inputs(native_argv, environment)
+    role_template = None
+    if kind in {'system-scenario', 'functional-system'} and '--role-template-dir' in files:
+        template = (repo / files['--role-template-dir']).resolve()
+        role_template = {'path': str(template), 'sha256': role_template_digest(template)}
+        if 'role_template' in spec and spec['role_template'] != role_template:
+            raise ValueError('role template differs from the frozen verification selection')
     # The bound server is a program path even if an old declaration called it
     # a file input. Its contents are never an invocation input.
     declarations = [item for item in spec.get('env_inputs', []) if item['name'] != 'NOVAROCKS_BIN']
@@ -107,6 +113,8 @@ def start(root, repo, kind, name, units, argv, spec=None, environment=None, *, r
     if 'batch_requirements' in spec:
         record['batch_requirements'] = spec['batch_requirements']
         record['env_inputs_by_owner'] = spec['env_inputs_by_owner']
+    if role_template is not None:
+        record['role_template'] = role_template
     atomic_json(path, record)
     return path
 
@@ -302,7 +310,7 @@ def command_inputs(argv, environment=None):
     executor = shutil.which(command[0], path=effective.get('PATH', os.defpath))
     if executor:
         files['executor'] = executor
-    path_options = {'--binary', '--config', '--external-fixture-proof'}
+    path_options = {'--binary', '--config', '--external-fixture-proof', '--role-template-dir'}
     for index, arg in enumerate(command[1:], 1):
         option, separator, value = arg.partition('=')
         if option in path_options:

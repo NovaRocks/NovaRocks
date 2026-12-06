@@ -398,6 +398,9 @@ impl PagedJoinGather {
             .any(|column| matches!(column, Column::Probe(_)));
         let mut addresses = funded_vec(owner, pairs.len())?;
         let mut keys = funded_vec(owner, if needs_build { pairs.len() } else { 0 })?;
+        let mut has_probe = false;
+        let mut needs_probe_null = false;
+        let mut needs_build_null = false;
         for pair in pairs {
             control.checkpoint(1).map_err(JoinGatherError::Kernel)?;
             if pair.probe.is_none() && pair.build.is_none() {
@@ -410,9 +413,15 @@ impl PagedJoinGather {
                     gather_contract("join probe selection is outside its original batch").into(),
                 );
             }
+            has_probe |= pair.probe.is_some();
+            needs_probe_null |= pair.probe.is_none();
+            needs_build_null |= pair.build.is_none();
             let address = pair.build.map(|row| build.locate(row)).transpose()?;
             if needs_build && let Some(address) = address {
-                keys.push((address.run().index(), address.page()));
+                let key = (address.run().index(), address.page());
+                if keys.last() != Some(&key) {
+                    keys.push(key);
+                }
             }
             addresses.push(address);
         }
@@ -426,7 +435,7 @@ impl PagedJoinGather {
             .retaining_observed(&self.schema.storage_lifetime(), |layout| {
                 owner.request(layout)
             })?;
-        if needs_probe && pairs.iter().any(|pair| pair.probe.is_some()) {
+        if needs_probe && has_probe {
             storage = probe
                 .expect("validated probe selection")
                 .source_storage_lifetime_observed(storage, |layout| owner.request(layout))?;
@@ -454,6 +463,7 @@ impl PagedJoinGather {
         .map_err(JoinGatherError::Kernel)?;
         source_work.finish().map_err(JoinGatherError::Kernel)?;
         let mut output = funded_vec(owner, self.columns.len())?;
+        let mut choices = Vec::new();
         for (column, target) in self.columns.iter().zip(self.schema.slots()) {
             let mut sources = funded_vec(
                 owner,
@@ -523,15 +533,17 @@ impl PagedJoinGather {
                 }
             }
             let nulls = match column {
-                Column::Probe(_) => pairs.iter().any(|pair| pair.probe.is_none()),
+                Column::Probe(_) => needs_probe_null,
                 Column::Mark => false,
-                Column::Build(_) => pairs.iter().any(|pair| pair.build.is_none()),
+                Column::Build(_) => needs_build_null,
             };
             let null_index = sources.len();
             if nulls {
                 sources.push(null_source(target, owner, control)?);
             }
-            let mut choices = funded_vec(owner, pairs.len())?;
+            if choices.capacity() == 0 {
+                choices = funded_vec(owner, pairs.len())?;
+            }
             for (ordinal, (pair, address)) in pairs.iter().zip(&addresses).enumerate() {
                 control.checkpoint(1).map_err(JoinGatherError::Kernel)?;
                 let choice = match column {
@@ -554,6 +566,7 @@ impl PagedJoinGather {
                 choices.push(choice.unwrap_or((null_index, 0)));
             }
             let array = copy_column(&sources, &choices, target, owner, control)?;
+            choices.clear();
             output.push(
                 novarocks_functions::retain_source_backing(array, &creator, control)
                     .map_err(JoinGatherError::Kernel)?,

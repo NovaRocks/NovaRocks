@@ -55,12 +55,6 @@ impl Scenario for LimitZeroUnknownSender {
         true
     }
 
-    fn managed_runtime_only(&self) -> bool {
-        // This scenario creates only in-process client actors and an
-        // invocation-local Hadoop warehouse under its managed FE/BE cluster.
-        true
-    }
-
     fn required_launch_profile(&self) -> Option<LaunchProfile> {
         Some(LaunchProfile::FaultScenario)
     }

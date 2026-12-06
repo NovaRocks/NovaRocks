@@ -21,7 +21,7 @@
 --   Iceberg v3 ALTER TABLE OPTIMIZE compacts visible rows from data + DV files
 --   into a fresh data file set and returns after publication.
 -- Method:
---   Create a v3 row-lineage Iceberg table in a Hadoop catalog, INSERT rows in
+--   Create a v3 row-lineage Iceberg table in the REST catalog, INSERT rows in
 --   two snapshots, DELETE rows to create deletion-vector state, run
 --   ALTER TABLE OPTIMIZE, consume its synchronous metrics, and verify
 --   visible rows are preserved before and after the rewrite.
@@ -30,19 +30,19 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA ice_hadoop.ns_${uuid0};
-CREATE TABLE ice_hadoop.ns_${uuid0}.orders (
+CREATE SCHEMA ice_rest.ns_${uuid0};
+CREATE TABLE ice_rest.ns_${uuid0}.orders (
   id INT,
   user_id INT,
   amount INT
 ) WITH (format_version = 3);
-INSERT INTO ice_hadoop.ns_${uuid0}.orders VALUES ROW(1, 10, 100), ROW(2, 20, 200);
-INSERT INTO ice_hadoop.ns_${uuid0}.orders VALUES ROW(3, 30, 300), ROW(4, 40, 400);
-DELETE FROM ice_hadoop.ns_${uuid0}.orders WHERE id = 2;
-DELETE FROM ice_hadoop.ns_${uuid0}.orders WHERE id = 4;
+INSERT INTO ice_rest.ns_${uuid0}.orders VALUES ROW(1, 10, 100), ROW(2, 20, 200);
+INSERT INTO ice_rest.ns_${uuid0}.orders VALUES ROW(3, 30, 300), ROW(4, 40, 400);
+DELETE FROM ice_rest.ns_${uuid0}.orders WHERE id = 2;
+DELETE FROM ice_rest.ns_${uuid0}.orders WHERE id = 4;
 
 -- query 2
--- @db=ice_hadoop.ns_${uuid0}
+-- @db=ice_rest.ns_${uuid0}
 SELECT id, user_id, amount FROM orders ORDER BY id;
 
 -- query 3
@@ -55,5 +55,5 @@ SELECT id, user_id, amount FROM orders ORDER BY id;
 
 -- query 5
 -- @skip_result_check=true
-DROP TABLE ice_hadoop.ns_${uuid0}.orders ;
-DROP SCHEMA ice_hadoop.ns_${uuid0};
+DROP TABLE ice_rest.ns_${uuid0}.orders ;
+DROP SCHEMA ice_rest.ns_${uuid0};

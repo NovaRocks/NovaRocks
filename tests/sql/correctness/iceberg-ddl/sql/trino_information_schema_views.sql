@@ -19,7 +19,7 @@
 -- @order_sensitive=true
 -- Correctness owner: iceberg-ddl. Trino C03/E04/E06/E07 provide
 -- independent row types, session binding and table_type filtering rules.
--- Use an explicit REST catalog because Hadoop does not provide view listing.
+-- The REST catalog supplies the view listing.
 -- This case drops its view before the source table and restores suite context.
 
 -- query 1
@@ -107,5 +107,5 @@ WHERE table_schema = 'metadata_${uuid0}' AND table_name LIKE 'metadata\_view' ES
 DROP VIEW IF EXISTS ice_rest.metadata_${uuid0}.metadata_view;
 DROP TABLE IF EXISTS ice_rest.metadata_${uuid0}.metadata_capture;
 DROP TABLE IF EXISTS ice_rest.metadata_${uuid0}.metadata_base;
-USE ice_hadoop.${case_db};
+USE ice_rest.${case_db};
 DROP SCHEMA IF EXISTS ice_rest.metadata_${uuid0};

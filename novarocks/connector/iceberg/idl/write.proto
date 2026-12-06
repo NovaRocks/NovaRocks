@@ -248,7 +248,8 @@ message IcebergCreationWriter {
   uint32 writer_ordinal = 5;
 }
 message IcebergCreationReceipt {
-  bytes create_id = 1;
+  reserved 1;
+  reserved "create_id";
   bytes identity = 2;
   uint64 size = 3;
   bytes content_sha256 = 4;

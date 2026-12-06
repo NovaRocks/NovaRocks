@@ -228,7 +228,7 @@ pub struct ImvStatelessDirective {
     pub level: ImvStatelessLevel,
     /// Catalog that hosts the `system.novarocks_imv_stateless_rebuild`
     /// procedure and the target MV. Defaults to `ice` when unset, so
-    /// REST-catalog cases can omit it; per-case hadoop catalogs (e.g.
+    /// Cases that use their fixture's default catalog can omit it (e.g.
     /// `mv_ice_${uuid0}`) must set it explicitly.
     pub catalog: Option<String>,
 }

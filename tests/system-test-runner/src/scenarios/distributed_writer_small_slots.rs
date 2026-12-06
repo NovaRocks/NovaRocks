@@ -19,6 +19,7 @@
 //! A selected append scope holds real writer Work. Ending only that scope
 //! resumes the original append; it neither cancels the Task nor replaces SQL.
 use super::*;
+use novarocks_cluster_harness::{RoleFile, RoleTarget};
 
 const APPEND_HOLD: &str = "connector-write-append-hold";
 pub(super) const PARTITION_OBSERVATION_INDEX: usize = super::row_level_contract::OBSERVATION_COUNT;
@@ -53,30 +54,20 @@ pub(super) fn partition_observation(cluster_size: usize) -> StatementSpec {
             .collect(),
     }
 }
-const LIMITS: &[(&str, i64)] = &[
-    ("exchange_instance_floor_slots", 1),
-    ("exchange_instance_max_slots", 2),
-    ("exchange_floating_slots", 0),
-    ("exchange_stream_window", 1),
+const LIMITS: &[(&str, u64)] = &[
+    ("novarocks.runtime.exchange-instance-floor-slots", 1),
+    ("novarocks.runtime.exchange-instance-max-slots", 2),
+    ("novarocks.runtime.exchange-floating-slots", 0),
+    ("novarocks.runtime.exchange-stream-window", 1),
 ];
 
 pub(super) fn launch_config() -> Result<ScenarioLaunchConfig> {
     let mut launch = connector_launch_config();
-    let backend = launch
-        .config_overlay
-        .be
-        .take()
-        .context("original row-level connector BE overlay")?;
-    anyhow::ensure!(
-        backend.matches("[runtime]\n").count() == 1,
-        "original row-level BE overlay must contain one runtime table"
-    );
-    let settings = LIMITS
-        .iter()
-        .map(|(name, value)| format!("{name} = {value}\n"))
-        .collect::<String>();
-    launch.config_overlay.be =
-        Some(backend.replacen("[runtime]\n", &format!("[runtime]\n{settings}"), 1));
+    for &(key, value) in LIMITS {
+        launch
+            .config_overlay
+            .set(RoleTarget::AllBe, RoleFile::Sidecar, key, value.to_string());
+    }
     Ok(launch)
 }
 
@@ -95,16 +86,11 @@ pub(super) fn require_effective_config(context: &mut ScenarioContext) -> Result<
         "small-slots effective BE inventory differs from the actual server"
     );
     for backend in backends {
-        let config = &backend["effective_config"];
-        anyhow::ensure!(
-            config["type"] == "table" && config["value"]["runtime"]["type"] == "table",
-            "small-slots writer effective BE config has no runtime table"
-        );
-        for &(name, expected) in LIMITS {
-            let actual = &config["value"]["runtime"]["value"][name];
+        for &(key, expected) in LIMITS {
+            let actual = crate::scenario::effective_unsigned(backend, key)?;
             anyhow::ensure!(
-                actual["type"] == "integer" && actual["value"].as_i64() == Some(expected),
-                "small-slots writer effective BE {name} must be exactly {expected}, got {actual}"
+                actual == expected,
+                "small-slots writer effective BE {key} must be exactly {expected}, got {actual}"
             );
         }
     }
@@ -394,25 +380,30 @@ mod tests {
     fn small_slots_preserves_every_original_launch_setting_except_its_four_limits() {
         let original = connector_launch_config();
         let small = launch_config().unwrap();
-        assert_eq!(small.config_overlay.fe, original.config_overlay.fe);
-        assert_eq!(
-            small.config_overlay.be_by_index,
-            original.config_overlay.be_by_index
+        let original = crate::scenario::override_values(
+            &original.config_overlay,
+            RoleTarget::AllBe,
+            RoleFile::Sidecar,
         );
-        let original_be = original.config_overlay.be.unwrap();
-        let mut small_be = small.config_overlay.be.unwrap();
-        for (name, expected) in [
-            ("exchange_instance_floor_slots", 1),
-            ("exchange_instance_max_slots", 2),
-            ("exchange_floating_slots", 0),
-            ("exchange_stream_window", 1),
+        let mut small_be = crate::scenario::override_values(
+            &small.config_overlay,
+            RoleTarget::AllBe,
+            RoleFile::Sidecar,
+        );
+        for (key, expected) in [
+            ("novarocks.runtime.exchange-instance-floor-slots", "1"),
+            ("novarocks.runtime.exchange-instance-max-slots", "2"),
+            ("novarocks.runtime.exchange-floating-slots", "0"),
+            ("novarocks.runtime.exchange-stream-window", "1"),
         ] {
-            let setting = format!("{name} = {expected}\n");
-            assert_eq!(small_be.matches(setting.as_str()).count(), 1);
-            assert!(!original_be.contains(name));
-            small_be = small_be.replacen(setting.as_str(), "", 1);
+            assert_eq!(small_be.remove(key), Some(Some(expected)));
+            assert!(!original.contains_key(key));
         }
-        assert_eq!(small_be, original_be);
+        assert_eq!(small_be, original);
+        assert_eq!(
+            small.config_overlay.role_overrides.len(),
+            original.len() + 4
+        );
         assert_eq!(
             DistributedWriterRowLevel::default().name(),
             "connector/distributed-writer-row-level"

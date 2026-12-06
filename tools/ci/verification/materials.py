@@ -23,6 +23,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import xml.etree.ElementTree as ET
 
 from .identity import store_only_tool_config
@@ -626,9 +627,10 @@ def read_functional_system(path, invocation, declarations):
             material["monitors"] = [str(_owned_material(artifact.parent, ref, artifact.parent))
                                     for ref in row.get("monitors", [])]
             try:
-                evidence = read_json(material["evidence"], 5, "schema_version")
-                if evidence.get("scenario") != unit.id:
-                    raise MaterialError("System material identifies a different scenario")
+                evidence_path = Path(material["evidence"])
+                config_path = _owned_material(evidence_path.parent, "scenario-effective-launch-config.json",
+                                              artifact.parent)
+                evidence = _read_system_evidence(evidence_path, config_path, invocation, [unit])
                 result = {"passed": "pass", "failed": "fail"}.get(evidence.get("outcome"), "unknown")
             except MaterialError as error:
                 if state == "finished":
@@ -667,6 +669,72 @@ def read_functional_system(path, invocation, declarations):
             "canonical" if evidence and platform_recorded(invocation.get("platform")) else "diagnostic",
             None, material.get("evidence", str(artifact)), details))
     return observations, errors
+
+
+def _read_system_evidence(evidence_path, config_path, invocation, units):
+    evidence = read_json(evidence_path, 6, "schema_version")
+    if any(unit.kind == "system-scenario" and unit.id != evidence.get("scenario") for unit in units):
+        raise MaterialError("scenario evidence belongs to a different native unit")
+
+    template = invocation.get("role_template")
+    template_path = evidence.get("role_template_dir")
+    template_sha256 = evidence.get("role_template_sha256")
+    if (not isinstance(template, dict) or not isinstance(template_path, str)
+            or not isinstance(template_sha256, str)
+            or re.fullmatch(r"[0-9a-f]{64}", template_sha256) is None
+            or not isinstance(invocation.get("cwd"), str)
+            or template.get("path") != os.path.normpath(Path(invocation["cwd"]) / template_path)
+            or template.get("sha256") != template_sha256):
+        raise MaterialError("scenario evidence does not match the invoked role template")
+
+    if config_path != evidence_path.with_name("scenario-effective-launch-config.json"):
+        raise MaterialError("effective launch config belongs to a different scenario evidence directory")
+    try:
+        raw = config_path.read_bytes()
+    except OSError as error:
+        raise MaterialError("cannot read effective launch config: " + str(config_path)) from error
+    digest = hashlib.sha256(raw).hexdigest()
+    if (evidence.get("effective_launch_config_sha256") != digest
+            or evidence.get("effective_launch_config_semantics_sha256") != digest):
+        raise MaterialError("effective launch config digest differs: " + str(config_path))
+    try:
+        config = json.loads(raw)
+    except (UnicodeError, ValueError) as error:
+        raise MaterialError("cannot read effective launch config: " + str(config_path)) from error
+    if not isinstance(config, dict) or config.get("schema_version") != 3:
+        raise MaterialError("unsupported effective launch config schema")
+    if json.dumps(config, sort_keys=True) != json.dumps(evidence.get("effective_launch_config"), sort_keys=True):
+        raise MaterialError("effective launch config differs from embedded scenario evidence")
+
+    semantics = config.get("semantics")
+    cluster_size = evidence.get("cluster_size")
+    if (not isinstance(semantics, dict) or type(cluster_size) is not int or cluster_size < 1
+            or semantics.get("cluster_size") != cluster_size
+            or not isinstance(evidence.get("launch_profile"), str)
+            or semantics.get("launch_profile") != evidence.get("launch_profile")):
+        raise MaterialError("effective launch config has different scenario topology or launch profile")
+    roles = semantics.get("roles")
+    if not isinstance(roles, list) or len(roles) != cluster_size + 1:
+        raise MaterialError("effective launch config is missing a role")
+    identities = set()
+    for role in roles:
+        if not isinstance(role, dict):
+            raise MaterialError("invalid effective launch config role")
+        name, index = role.get("role"), role.get("backend_index")
+        if not ((name == "fe" and "backend_index" in role and index is None)
+                or (name == "be" and type(index) is int and 0 <= index < cluster_size)):
+            raise MaterialError("invalid effective launch config role identity")
+        identities.add((name, index))
+        report = role.get("effective_config")
+        report_roles = report.get("roles") if isinstance(report, dict) else None
+        if (not isinstance(report, dict) or report.get("schema_version") != 1
+                or report.get("outcome") != "prepared" or not isinstance(report_roles, list)
+                or len(report_roles) != 1 or not isinstance(report_roles[0], dict)
+                or report_roles[0].get("role") != name):
+            raise MaterialError("invalid product effective configuration report for " + name)
+    if len(identities) != len(roles):
+        raise MaterialError("effective launch config contains duplicate role identities")
+    return evidence
 
 
 def read_invocation(path, attempt_id, declarations=(), *, run_id=None, preparation=None):
@@ -708,11 +776,11 @@ def read_invocation(path, attempt_id, declarations=(), *, run_id=None, preparati
     cleanup = invocation.get("cleanup", {}).get("summary", "unknown")
     evidence = None
     if kind == "system-scenario":
+        materials = invocation.get("materials", {})
         try:
-            evidence = read_json(_owned_material(path.parent, invocation.get("materials", {}).get("evidence"),
-                                                 path.parent.parent), 5, "schema_version")
-            if any(unit.kind == "system-scenario" and unit.id != evidence.get("scenario") for unit in units):
-                raise MaterialError("scenario evidence belongs to a different native unit")
+            evidence_path = _owned_material(path.parent, materials.get("evidence"), path.parent.parent)
+            config_path = _owned_material(path.parent, materials.get("effective_launch_config"), path.parent.parent)
+            evidence = _read_system_evidence(evidence_path, config_path, invocation, units)
         except (MaterialError, OSError) as error:
             errors.append(str(error))
             evidence = None

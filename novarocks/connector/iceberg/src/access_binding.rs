@@ -1677,6 +1677,7 @@ fn deployment_s3_endpoint(
     Ok(ObjectStoreEndpointConfig {
         endpoint,
         enable_path_style_access: Some(storage.path_style_access()),
+        protocol: storage.protocol(),
         region: storage.region().map(str::to_owned),
         retry_max_times: None,
         retry_min_delay_ms: None,
@@ -3078,14 +3079,17 @@ mod deployment_tests {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let resources = template(&runtime).resources;
         let public = definition(1);
+        let fixture = crate::testkit::rest_catalog::RestTestCatalog::start();
+        let file = format!("{}/t", fixture.warehouse());
         let dynamic = CatalogProperties::new(
             public.handle().clone(),
             public.provider_id().clone(),
             1,
-            vec![
-                CatalogProperty::new("iceberg.catalog.type", "hadoop").unwrap(),
-                CatalogProperty::new("iceberg.catalog.warehouse", "file:///tmp/warehouse").unwrap(),
-            ],
+            fixture
+                .catalog_properties()
+                .iter()
+                .map(|(key, value)| CatalogProperty::new(key, value).unwrap())
+                .collect(),
             vec![],
         )
         .unwrap();
@@ -3097,7 +3101,7 @@ mod deployment_tests {
             assert!(binding.bind_catalog(&definition(2)).is_err());
             assert!(
                 binding
-                    .access_resolution(["file:///tmp/warehouse/t"])
+                    .access_resolution([file.as_str()])
                     .unwrap()
                     .2
                     .is_none()
@@ -3123,6 +3127,7 @@ mod deployment_tests {
             endpoint: Some(endpoint),
             region: Some("local-signing-region"),
             path_style_access: Some(true),
+            protocol: None,
             access_key: None,
             secret_key: None,
             session_token: None,

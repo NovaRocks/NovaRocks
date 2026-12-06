@@ -91,11 +91,7 @@ pub(super) fn reconcile_async<'a>(
                 }
             );
         let table = evidence.operation_kind() == "create-table"
-            && matches!(
-                &target,
-                IcebergMutationEvidenceTarget::Table { .. }
-                    | IcebergMutationEvidenceTarget::HadoopCreate { .. }
-            );
+            && matches!(&target, IcebergMutationEvidenceTarget::Table { .. });
         if !namespace && !table {
             return Err(unsupported(
                 "asynchronous reconciliation requires ordinary CREATE TABLE, CREATE SCHEMA or exact keyed mutation evidence",
@@ -118,37 +114,8 @@ pub(super) fn reconcile_async<'a>(
             // this publication. Keep the original journal verdict.
             return Ok(journal.catalog_entry_outcome(entry));
         }
-        if namespace {
-            return Err(internal(
-                "namespace publication has unexpected exact metadata attribution",
-            ));
-        }
-        let observed = async {
-            let Some(plan) =
-                hadoop_create_observation_plan(&target, &descriptor.attribution, evidence)?
-            else {
-                return Ok(None);
-            };
-            let owner = Arc::clone(provider.runtime().novarocks_catalog());
-            let binding = provider
-                .runtime()
-                .resources()
-                .planning_binding()
-                .for_request(request.context.clone());
-            let verdict = owner
-                .adjudicate_conditional_create_for_read(plan.clone(), binding)
-                .await
-                .map_err(|error| unavailable(error.to_string()))?;
-            hadoop_create_positive_observation(&plan, verdict)
-        }
-        .await;
-        Ok(finish_reconciliation_observation(
-            provider,
-            &journal,
-            entry,
-            &descriptor,
-            evidence,
-            observed,
+        Err(internal(
+            "Ordinary catalog creation requires observe-only attribution",
         ))
     })
 }

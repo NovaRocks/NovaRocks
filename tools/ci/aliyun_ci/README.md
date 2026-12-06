@@ -48,6 +48,14 @@ python3 -m aliyun_ci --config "$dev_config" dev-run \
 
 需要 200 GiB 时，在新任务的第一次 `dev-run` 传入 `--data-disk-size-gib 200`。两个容量共用同一镜像和数字模板的资格。控制端将容量写入任务尝试记录，之后各轮可省略该参数。活动尝试若收到不同容量，请使用新的任务名，或先用 `dev-close --task "$task"` 释放原实例后再申请。旧版双盘镜像继续按原数据快照恢复。
 
+### 开发机 OSS 端点和权限
+
+FE 和各 BE 的 REST catalog 使用原生内网端点 `https://oss-<region>-internal.aliyuncs.com`、显式地域、`s3.path-style-access=false` 和 `s3.storage-protocol=oss`。REST 服务、Spark/S3A 和兼容客户端使用同地域的 `AWS_S3_ENDPOINT=https://s3.oss-<region>-internal.aliyuncs.com`。G19 读取已发布的角色配置与 REST、Spark 的有效配置，核对两套端点，并把两类主机名加入代理例外。
+
+开发机部署的 `instance_ram_role` 为 `novarocks-ecs`。FE/BE 产品身份分别需要角色前缀范围内的 `oss:GetObject`、`oss:PutObject`、`oss:DeleteObject`、`oss:AbortMultipartUpload`，以及桶资源上按 `oss:Prefix` 限定的 `oss:ListObjects`。开发机 fixture 清理由同一实例角色按任务前缀保留所需权限，包括列举未结束的分段上传。G16 的 `foundation.ros.json` 管理其自身的角色。[产品角色策略示例](../../../docs/guides/deployment/catalogs.md#原生阿里云-oss)
+
+`fixture.json` 记录可信 `preparation_sha`、候选提交、实际发布目录、两个端点和各角色的存储配置。安装器从可信准备包启动机器服务，随后以开发账号运行候选 checkout 的 `docker/iceberg-rest/up.sh`，由候选发布角色文件。若预制镜像和可信准备包仍使用旧版检查程序，选择含新版检查的准备提交通过冷启动路径验证。预制镜像资格仍取自原来的合格回执。
+
 ## GitHub 手动 Rust CI（后续接入）
 
 首版入口仅接受完整 SHA，执行原生 `test-run.py batch`；不增加过滤、重试或跳过表。它不授予正式准入、完整 E1 e2e 或 E2 服务资格。维护 owner 为 CI 维护者。

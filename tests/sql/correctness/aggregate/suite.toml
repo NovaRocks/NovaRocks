@@ -16,7 +16,7 @@
 # under the License.
 
 explicit_only = false
-fixture_catalogs = ["ice_hadoop"]
+fixture_catalogs = ["ice_rest"]
 
 [fixture_case_local_views]
 group_concat_persisted_semantics = [

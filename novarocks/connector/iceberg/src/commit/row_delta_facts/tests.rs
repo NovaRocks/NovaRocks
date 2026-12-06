@@ -80,8 +80,7 @@ fn keeps_new_delete_references_separate_and_accounts_for_owned_facts() {
             crate::delete_file::IcebergFileFormat::Puffin,
         )
         .unwrap();
-    let receipt =
-        IcebergCreationReceipt::try_new(writer, [7; 16], identity, 1024, [6; 32]).unwrap();
+    let receipt = IcebergCreationReceipt::try_new(writer, identity, 1024, [6; 32]).unwrap();
     let replacement = replacement.try_with_creation(receipt).unwrap();
     let (fragments, author, live) = paid_fragments_counted(
         &adapter,

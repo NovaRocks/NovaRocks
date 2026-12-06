@@ -16,6 +16,7 @@ use novarocks_cluster_harness::preconfigured_catalog::{
 };
 use novarocks_cluster_harness::reference_inputs::{ReferenceInput, ResolvedReference};
 use novarocks_cluster_harness::resource_registration::{Registration, register};
+use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use novarocks_test_support::ManagedCommand;
 use novarocks_types::ClusterRole;
 use serde_json::{Value, json};
@@ -167,10 +168,8 @@ fn fixture_launch_config(publication: &Path, root: &Path) -> Result<ScenarioLaun
         &catalogs,
         &scopes,
     )?;
-    launch.config_overlay.fe = Some(fe.overlay()?);
-    launch.config_overlay.be = Some(be.overlay()?);
-    launch.config_overlay.fe_catalog_root = Some(fe.root().to_owned());
-    launch.config_overlay.be_catalog_root = Some(be.root().to_owned());
+    fe.apply_to_overlay(&mut launch.config_overlay, RoleTarget::Fe);
+    be.apply_to_overlay(&mut launch.config_overlay, RoleTarget::AllBe);
     Ok(launch)
 }
 
@@ -260,16 +259,15 @@ impl Scenario for TrinoInterop {
         if matches!(self.mode, Mode::Cli) {
             launch
                 .config_overlay
-                .fe
-                .get_or_insert_with(String::new)
-                .push_str("\n[standalone_server]\ntrino_max_recursion_depth = 3\n");
+                .set(RoleTarget::Fe, RoleFile::Config, "max-recursion-depth", "3");
         }
         if matches!(self.mode, Mode::Jdbc) {
-            launch
-                .config_overlay
-                .fe
-                .get_or_insert_with(String::new)
-                .push_str("\n[runtime.frontend_workload]\nconcurrency_limit = 1\n");
+            launch.config_overlay.set(
+                RoleTarget::Fe,
+                RoleFile::Sidecar,
+                "novarocks.runtime.frontend-workload.concurrency-limit",
+                "1",
+            );
         }
         *self
             .prepared

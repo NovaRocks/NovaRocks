@@ -16,11 +16,11 @@
 -- under the License.
 
 -- @order_sensitive=true
--- Validate top-level Iceberg schema evolution over the local Hadoop-style catalog.
+-- Validate top-level Iceberg schema evolution over the suite's REST catalog.
 
 -- query 1
-CREATE SCHEMA ice_hadoop.schema_evolution_local_${uuid0};
-USE ice_hadoop.schema_evolution_local_${uuid0};
+CREATE SCHEMA ice_rest.schema_evolution_local_${uuid0};
+USE ice_rest.schema_evolution_local_${uuid0};
 DROP TABLE IF EXISTS orders_local;
 CREATE TABLE orders_local (
   id INT,
@@ -85,5 +85,5 @@ ALTER TABLE orders_local EXECUTE add_equality_delete(columns => ARRAY['id'], row
 ALTER TABLE orders_local DROP COLUMN id;
 
 -- query 19
-DROP TABLE ice_hadoop.schema_evolution_local_${uuid0}.orders_local ;
-DROP SCHEMA ice_hadoop.schema_evolution_local_${uuid0};
+DROP TABLE ice_rest.schema_evolution_local_${uuid0}.orders_local ;
+DROP SCHEMA ice_rest.schema_evolution_local_${uuid0};

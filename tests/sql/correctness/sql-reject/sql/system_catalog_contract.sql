@@ -59,8 +59,8 @@ DROP CATALOG system;
 -- @expect_trino_error=ALREADY_EXISTS,USER_ERROR
 CREATE CATALOG system USING iceberg
 WITH (
-    "iceberg.catalog.type" = 'hadoop',
-    "iceberg.catalog.warehouse" = 'file:///trc_reserved_system'
+    "iceberg.catalog.type" = 'rest',
+    uri = 'http://127.0.0.1:1'
 );
 
 -- query 10

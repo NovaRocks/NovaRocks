@@ -19,70 +19,30 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::OnceLock;
 
+pub use novarocks_config_declaration::{
+    CatalogDeclarationSet, CatalogPropertyDeclaration, Component, DeclarationSet, DefaultPolicy,
+    FilePurpose, Impact, Policy, PropertyDeclaration, Recovery, Role, Roles, ValueSyntax,
+};
 use novarocks_types::ClusterRole;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
-use super::report::{FilePurpose, Impact};
+use super::report::DiagnosticKind;
 use super::resource::ProtectionKey;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Roles {
-    Fe,
-    Be,
-    Both,
-}
+pub(crate) const SERVER: Component = Component {
+    name: "novarocks-server-application",
+    issue: None,
+};
 
-impl Roles {
-    pub(super) fn includes(self, role: ClusterRole) -> bool {
-        matches!(
-            (self, role),
-            (Self::Both, _) | (Self::Fe, ClusterRole::Fe) | (Self::Be, ClusterRole::Be)
-        )
+pub(crate) const fn role_of(role: ClusterRole) -> Role {
+    match role {
+        ClusterRole::Fe => Role::Fe,
+        ClusterRole::Be => Role::Be,
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ValueSyntax {
-    Text,
-    NonEmptyText,
-    Boolean,
-    Port,
-    Enum(&'static [&'static str]),
-    List,
-    DataSize,
-    Duration,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Policy {
-    Supported(ValueSyntax),
-    Mapped {
-        syntax: ValueSyntax,
-        setting: &'static str,
-    },
-    AcceptedNoEffect(Impact),
-    Unsupported(Impact),
-    Resource(ProtectionKey),
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum DefaultPolicy {
-    Trino(&'static str),
-    Fixed(&'static str),
-    Required,
-    Unavailable,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct PropertyDeclaration {
-    pub purpose: FilePurpose,
-    pub key: &'static str,
-    pub roles: Roles,
-    pub policy: Policy,
-    pub default: DefaultPolicy,
-    pub sensitive: bool,
-    pub session_property: Option<&'static str>,
-    pub description: &'static str,
+pub(crate) const fn roles_include(roles: Roles, role: ClusterRole) -> bool {
+    roles.includes(role_of(role))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -172,10 +132,25 @@ pub(super) struct PluginFile {
     pub(super) path_selection: PathSelection,
     pub(super) roles: Vec<TrinoRole>,
     pub(super) activation: PluginActivation,
+    #[serde(deserialize_with = "deserialize_impact")]
     pub(super) impact: Impact,
     pub(super) owner: String,
     pub(super) selector: Option<PluginSelector>,
     pub(super) source: String,
+}
+
+fn deserialize_impact<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Impact, D::Error> {
+    let text = String::deserialize(deserializer)?;
+    match text.as_str() {
+        "performance" => Ok(Impact::Performance),
+        "observability" => Ok(Impact::Observability),
+        "security" => Ok(Impact::Security),
+        "result-semantics" => Ok(Impact::Result),
+        "persistence" => Ok(Impact::Persistence),
+        "resource-protection" => Ok(Impact::ResourceProtection),
+        "unclassified" => Ok(Impact::Unclassified),
+        _ => Err(serde::de::Error::custom("Unknown deployment impact")),
+    }
 }
 
 #[derive(Clone, Copy, Deserialize, Eq, PartialEq)]
@@ -275,53 +250,108 @@ impl Inventory {
 
 pub struct DeclarationRegistry {
     pub(super) upstream: &'static Inventory,
-    pub(super) declarations: BTreeMap<(FilePurpose, &'static str), PropertyDeclaration>,
+    declarations: BTreeMap<FilePurpose, BTreeMap<&'static str, &'static PropertyDeclaration>>,
+    catalog_sets: BTreeMap<&'static str, CatalogDeclarationSet>,
 }
 
 impl DeclarationRegistry {
-    /// Combine Trino 484 facts with the capability owners' declarations.
-    pub fn trino_484(additional: &[PropertyDeclaration]) -> Result<Self, RegistryError> {
+    pub(crate) fn trino_484() -> Result<&'static Self, RegistryError> {
         static INVENTORY: OnceLock<Result<Inventory, RegistryError>> = OnceLock::new();
-        let upstream = INVENTORY
-            .get_or_init(Inventory::load)
+        static REGISTRY: OnceLock<Result<DeclarationRegistry, RegistryError>> = OnceLock::new();
+        REGISTRY
+            .get_or_init(|| {
+                let upstream = INVENTORY
+                    .get_or_init(Inventory::load)
+                    .as_ref()
+                    .map_err(|error| *error)?;
+                Self::compose(
+                    upstream,
+                    &[DECLARATIONS],
+                    &[
+                        novarocks_iceberg::catalog_config::declarations::DECLARATIONS,
+                        novarocks_paimon::role_binding::DECLARATIONS,
+                    ],
+                )
+            })
             .as_ref()
-            .map_err(|error| *error)?;
-        let mut declarations = BTreeMap::new();
-        for declaration in super::impact::DECLARATIONS.iter().chain(additional) {
-            let recognized = match Domain::of(declaration.purpose) {
+            .map_err(|error| *error)
+    }
+
+    fn compose(
+        upstream: &'static Inventory,
+        sets: &[DeclarationSet],
+        catalogs: &[CatalogDeclarationSet],
+    ) -> Result<Self, RegistryError> {
+        let mut declarations = BTreeMap::<_, BTreeMap<_, _>>::new();
+        for declaration in sets.iter().flat_map(|set| set.properties) {
+            let known = match Domain::of(declaration.purpose) {
                 Some(domain) if domain != Domain::Log => upstream
                     .keys_for(domain, declaration.key)
-                    .any(|key| key.kind == KeyKind::Canonical),
-                None => declaration.purpose == FilePurpose::Sidecar,
-                _ => false,
+                    .find(|key| key.kind == KeyKind::Canonical),
+                _ => None,
             };
-            let valid_no_effect = !matches!(
-                declaration.policy,
-                Policy::AcceptedNoEffect(impact)
-                    if !matches!(impact, Impact::Performance | Impact::Observability)
-            );
-            if !recognized || declaration.key.is_empty() || !valid_no_effect {
+            let recognized = known.is_some() || declaration.purpose == FilePurpose::Sidecar;
+            let valid_owner = !declaration.owner.name.is_empty()
+                && (!declaration.policy.needs_recovery()
+                    || declaration
+                        .recovery
+                        .is_some_and(|recovery| !recovery.0.is_empty()));
+            if !recognized
+                || !valid_owner
+                || declaration.key.is_empty()
+                || !declaration.policy.is_valid()
+                || known.is_some_and(|key| key.sensitive && !declaration.sensitive)
+            {
                 return Err(RegistryError::InvalidDeclaration(declaration.key));
             }
             if declarations
-                .insert((declaration.purpose, declaration.key), *declaration)
+                .entry(declaration.purpose)
+                .or_default()
+                .insert(declaration.key, declaration)
                 .is_some()
             {
                 return Err(RegistryError::DuplicateDeclaration(declaration.key));
             }
         }
+        let mut catalog_sets = BTreeMap::new();
+        for catalog in catalogs {
+            let mut keys = std::collections::BTreeSet::new();
+            if catalog.connector.is_empty() || catalog.owner.name.is_empty() {
+                return Err(RegistryError::InvalidDeclaration(catalog.connector));
+            }
+            for entry in catalog.properties {
+                if !keys.insert(entry.key) {
+                    return Err(RegistryError::DuplicateDeclaration(entry.key));
+                }
+                let sensitive_upstream = upstream.keys_for(Domain::Catalog, entry.key).any(|key| {
+                    key.kind == KeyKind::Canonical
+                        && key.sensitive
+                        && (key.profiles.is_empty()
+                            || key.profiles.iter().any(|profile| {
+                                profile
+                                    .strip_prefix(catalog.connector)
+                                    .is_some_and(|suffix| suffix.starts_with('-'))
+                            }))
+                });
+                if entry.key.is_empty()
+                    || entry.owner.name.is_empty()
+                    || !entry.policy.is_valid()
+                    || (entry.policy.needs_recovery()
+                        && entry.recovery.is_none_or(|recovery| recovery.0.is_empty()))
+                    || (sensitive_upstream && !entry.sensitive)
+                {
+                    return Err(RegistryError::InvalidDeclaration(entry.key));
+                }
+            }
+            if catalog_sets.insert(catalog.connector, *catalog).is_some() {
+                return Err(RegistryError::DuplicateDeclaration(catalog.connector));
+            }
+        }
         Ok(Self {
             upstream,
             declarations,
+            catalog_sets,
         })
-    }
-
-    /// Logical defaults for which callers can supply resolved path observations.
-    pub fn default_plugin_paths(&self) -> impl Iterator<Item = &str> {
-        self.upstream
-            .plugin_files
-            .iter()
-            .filter_map(|file| file.default_path.as_deref())
     }
 
     pub(super) fn declaration(
@@ -330,32 +360,71 @@ impl DeclarationRegistry {
         key: &str,
     ) -> Option<PropertyDeclaration> {
         self.declarations
-            .values()
-            .find(|entry| entry.purpose == purpose && entry.key == key)
-            .copied()
+            .get(&purpose)?
+            .get(key)
+            .map(|declaration| **declaration)
+    }
+
+    pub(super) fn catalog_owner(&self, connector: &str) -> Option<Component> {
+        self.catalog_sets
+            .get(connector)
+            .map(|catalog| catalog.owner)
+    }
+
+    pub(super) fn catalog_declarations(&self) -> impl Iterator<Item = &CatalogDeclarationSet> {
+        self.catalog_sets.values()
+    }
+
+    pub(super) fn catalog_declaration(
+        &self,
+        connector: &str,
+        key: &str,
+    ) -> Option<&'static CatalogPropertyDeclaration> {
+        self.catalog_sets
+            .get(connector)?
+            .properties
+            .iter()
+            .find(|entry| entry.key == key)
+    }
+
+    pub(super) fn public_declaration(&self, key: &str) -> Option<PropertyDeclaration> {
+        self.declaration(FilePurpose::Node, key)
+            .or_else(|| self.declaration(FilePurpose::Server, key))
     }
 }
 
-/// Directory launch binds node and server Properties as one layered input.
-/// The legacy single-file preparation API still describes its own capabilities.
-pub(super) fn role_public_declaration(key: &str) -> Option<PropertyDeclaration> {
-    ROLE_PUBLIC_INPUTS
+/// Get the exact declaration for an owner-authored key.
+pub(crate) fn declared(purpose: FilePurpose, key: &str) -> &'static PropertyDeclaration {
+    DECLARATIONS
+        .properties
         .iter()
-        .find(|entry| entry.key == key)
-        .copied()
+        .find(|row| row.purpose == purpose && row.key == key)
+        .unwrap_or_else(|| panic!("Missing Server declaration for {purpose:?} property {key}"))
 }
 
-use DefaultPolicy::{Fixed, Required, Trino, Unavailable};
-use FilePurpose::{Node, Server};
+pub(crate) fn public_declaration(key: &str) -> &'static PropertyDeclaration {
+    DECLARATIONS
+        .properties
+        .iter()
+        .find(|row| {
+            matches!(row.purpose, FilePurpose::Node | FilePurpose::Server) && row.key == key
+        })
+        .unwrap_or_else(|| panic!("Missing Server declaration for public property {key}"))
+}
+
+use DefaultPolicy::{DerivedByOwner, Fixed, Required, Trino, Unavailable};
+use FilePurpose::{Node, Server, Sidecar};
 use Policy::{AcceptedNoEffect, Resource, Supported};
-use Roles::{Both, Fe};
+use Roles::{Be, Both, Fe};
 use ValueSyntax::{Boolean, DataSize, Duration, Enum, List, NonEmptyText, Text};
 
 macro_rules! role_inputs {
     (@sensitive) => { false };
     (@sensitive $sensitive:expr) => { $sensitive };
+    (@recovery) => { None };
+    (@recovery $recovery:expr) => { Some(Recovery($recovery)) };
     ($( $purpose:ident, $key:literal, $roles:ident, $policy:expr, $default:expr,
-        $description:literal $(, $sensitive:expr)? ;)*) => {
+        $description:literal $(, $sensitive:expr)? $(=> $recovery:literal)? ;)*) => {
         &[$(PropertyDeclaration {
             purpose: $purpose,
             key: $key,
@@ -365,11 +434,15 @@ macro_rules! role_inputs {
             sensitive: role_inputs!(@sensitive $($sensitive)?),
             session_property: None,
             description: $description,
+            owner: SERVER,
+            recovery: role_inputs!(@recovery $($recovery)?),
         }),*]
     };
 }
 
-const ROLE_PUBLIC_INPUTS: &[PropertyDeclaration] = role_inputs! {
+pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
+    owner: SERVER,
+    properties: role_inputs! {
     Node, "node.data-dir", Both, Supported(NonEmptyText), Unavailable,
         "Launcher data directory";
     Node, "node.environment", Both, Supported(NonEmptyText), Required,
@@ -401,9 +474,9 @@ const ROLE_PUBLIC_INPUTS: &[PropertyDeclaration] = role_inputs! {
     Server, "http-server.authentication.allow-insecure-over-http", Both, Supported(Boolean), Unavailable,
         "Whether HTTP self-identification is permitted";
     Server, "management.user", Both, Policy::Unsupported(Impact::Security), Unavailable,
-        "Management impersonation requires a supported authentication policy";
+        "Management impersonation requires a supported authentication policy" => "Support authenticated management impersonation";
     Server, "management.user.https-enabled", Both, Policy::Unsupported(Impact::Security), Unavailable,
-        "Management impersonation requires a supported authentication policy";
+        "Management impersonation requires a supported authentication policy" => "Support authenticated management impersonation";
     Server, "discovery.uri", Both, Supported(NonEmptyText), Unavailable,
         "Trino discovery endpoint declared by the deployment";
     Server, "internal-communication.shared-secret", Both, Supported(NonEmptyText), Required,
@@ -411,13 +484,13 @@ const ROLE_PUBLIC_INPUTS: &[PropertyDeclaration] = role_inputs! {
     Server, "internal-communication.https.required", Both, Supported(Boolean), Trino("false"),
         "Whether public HTTPS is required for internal communication";
     Server, "internal-communication.https.keystore.path", Both, Policy::Unsupported(Impact::Security), Unavailable,
-        "A public HTTPS keystore requires HTTPS support";
+        "A public HTTPS keystore requires HTTPS support" => "Support TLS on the public HTTP endpoint";
     Server, "internal-communication.https.keystore.key", Both, Policy::Unsupported(Impact::Security), Unavailable,
-        "A public HTTPS keystore password requires HTTPS support", true;
+        "A public HTTPS keystore password requires HTTPS support", true => "Support TLS on the public HTTP endpoint";
     Server, "internal-communication.https.truststore.path", Both, Policy::Unsupported(Impact::Security), Unavailable,
-        "A public HTTPS truststore requires HTTPS support";
+        "A public HTTPS truststore requires HTTPS support" => "Support TLS on the public HTTP endpoint";
     Server, "internal-communication.https.truststore.key", Both, Policy::Unsupported(Impact::Security), Unavailable,
-        "A public HTTPS truststore password requires HTTPS support", true;
+        "A public HTTPS truststore password requires HTTPS support", true => "Support TLS on the public HTTP endpoint";
     Server, "catalog.management", Both, Supported(Enum(&["static", "dynamic"])), Trino("static"),
         "Role catalog management source";
     Server, "catalog.store", Fe, Supported(Enum(&["memory"])), Unavailable,
@@ -436,14 +509,16 @@ const ROLE_PUBLIC_INPUTS: &[PropertyDeclaration] = role_inputs! {
         "Allow placement of dynamic filters in eligible queries";
     Server, "query.max-length", Fe, Supported(Text), Trino("1000000"),
         "Maximum SQL text length in UTF-16 code units";
-    Server, "query.max-memory-per-node", Both, Resource(ProtectionKey::NodeQueryMemory), Unavailable,
-        "Logical-query memory protection per backend";
-    Server, "query.max-memory", Fe, Resource(ProtectionKey::QueryUserMemory), Unavailable,
-        "Whole-query user memory";
-    Server, "query.max-total-memory", Fe, Resource(ProtectionKey::QueryTotalMemory), Unavailable,
-        "Whole-query user and revocable memory";
-    Server, "memory.heap-headroom-per-node", Both, Resource(ProtectionKey::HeapHeadroom), Unavailable,
-        "Reserve for untracked allocations";
+    Server, "query.max-memory-per-node", Both, Resource(ProtectionKey::NodeQueryMemory.request()), Unavailable,
+        "Logical-query memory protection per backend" => "Provide a process-local query memory ledger for this role";
+    Server, "query.max-memory", Fe, Resource(ProtectionKey::QueryUserMemory.request()), Unavailable,
+        "Whole-query user memory" => "Enforce query memory across execution processes";
+    Server, "query.max-total-memory", Fe, Resource(ProtectionKey::QueryTotalMemory.request()), Unavailable,
+        "Whole-query user and revocable memory" => "Enforce combined query and revocable memory across execution processes";
+    Server, "memory.heap-headroom-per-node", Both, Resource(ProtectionKey::HeapHeadroom.request()), Unavailable,
+        "Reserve for untracked allocations" => "Reserve process headroom outside governed capacity";
+    Server, "log.enable-console", Both, Supported(Boolean), Fixed("true"),
+        "Console log output";
     Server, "log.path", Both, Supported(Text), Fixed("console"),
         "Console or rolling log destination";
     Server, "log.levels-file", Both, Supported(NonEmptyText), Unavailable,
@@ -452,4 +527,488 @@ const ROLE_PUBLIC_INPUTS: &[PropertyDeclaration] = role_inputs! {
         "Maximum active log file size";
     Server, "log.max-total-size", Both, Supported(DataSize), Trino("1GB"),
         "Total log size including retained files";
+    Server, "access-control.config-files", Both, Supported(List), Trino(""),
+        "Selects access control files";
+    Server, "cache-manager.config-files", Both, Supported(List), Trino(""),
+        "Selects cache-manager files";
+    Server, "event-listener.config-files", Fe, Supported(List), Trino(""),
+        "Selects event listener files";
+    Server, "exchange-manager.config-file", Both, Supported(NonEmptyText), Unavailable,
+        "Selects the exchange manager file";
+    Server, "password-authenticator.config-files", Both, Policy::Unsupported(Impact::Security), Trino("etc/password-authenticator.properties"),
+        "Selects password authenticator files" => "Support Trino-compatible password authentication";
+    Server, "plugin.dir", Both, Policy::Unsupported(Impact::Security), Trino("plugin"),
+        "Selects directories from which Trino loads plugin code" => "Use the providers registered by NovaRocks";
+    Sidecar, "novarocks.application.state-store-policy.max-attempts", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Attempts";
+    Sidecar, "novarocks.application.state-store-policy.operation-timeout-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Milliseconds";
+    Sidecar, "novarocks.catalog.skip-catalogs", Both, Supported(Text), Fixed("[]"),
+        "Literal catalog names skipped by NovaRocks";
+    Sidecar, "novarocks.cluster.backend-announce-initial-backoff-ms", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Milliseconds";
+    Sidecar, "novarocks.cluster.backend-announce-interval-ms", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Milliseconds";
+    Sidecar, "novarocks.cluster.backend-announce-lease-ttl-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Milliseconds";
+    Sidecar, "novarocks.cluster.backend-announce-max-backoff-ms", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Milliseconds";
+    Sidecar, "novarocks.cluster.heartbeat-interval-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Milliseconds";
+    Sidecar, "novarocks.cluster.heartbeat-timeout-retries", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.internal-communication.advertise-control-port", Be, Supported(Text), Unavailable,
+        "Advertised BE RPC control port";
+    Sidecar, "novarocks.internal-communication.advertise-port", Both, Supported(Text), Unavailable,
+        "Advertised RPC port";
+    Sidecar, "novarocks.internal-communication.bind-ip", Both, Supported(Text), Unavailable,
+        "RPC bind address";
+    Sidecar, "novarocks.internal-communication.control-port", Be, Supported(Text), Required,
+        "BE RPC control port";
+    Sidecar, "novarocks.internal-communication.frontend-endpoint", Be, Supported(Text), Required,
+        "FE endpoint for BE membership and control";
+    Sidecar, "novarocks.internal-communication.port", Both, Supported(Text), Unavailable,
+        "RPC listen port";
+    Sidecar, "novarocks.internal-communication.tls.certificate-chain-path", Both, Supported(Text), Unavailable,
+        "RPC TLS certificate chain path";
+    Sidecar, "novarocks.internal-communication.tls.private-key-path", Both, Supported(Text), Unavailable,
+        "RPC TLS private key path", true;
+    Sidecar, "novarocks.internal-communication.tls.trust-roots-path", Both, Supported(Text), Unavailable,
+        "RPC TLS trust roots path";
+    Sidecar, "novarocks.internal-communication.transport", Both, Supported(Text), Fixed("h2c"),
+        "RPC transport";
+    Sidecar, "novarocks.local-client.default-time-zone", Fe, Supported(Text), Unavailable,
+        "Default SQL time zone";
+    Sidecar, "novarocks.local-client.port", Fe, Supported(Text), Required,
+        "Loopback SQL port";
+    Sidecar, "novarocks.local-client.user", Fe, Supported(Text), Fixed("root"),
+        "Loopback SQL user";
+    Sidecar, "novarocks.public-source.http-server.http.port", Both, Supported(Text), Unavailable,
+        "Authorize an exact whole-value reference for a published field";
+    Sidecar, "novarocks.public-source.node.bind-ip", Both, Supported(Text), Unavailable,
+        "Authorize an exact whole-value reference for a published field";
+    Sidecar, "novarocks.public-source.node.environment", Both, Supported(Text), Unavailable,
+        "Authorize an exact whole-value reference for a published field";
+    Sidecar, "novarocks.public-source.node.id", Both, Supported(Text), Unavailable,
+        "Authorize an exact whole-value reference for a published field";
+    Sidecar, "novarocks.public-source.node.internal-address", Both, Supported(Text), Unavailable,
+        "Authorize an exact whole-value reference for a published field";
+    Sidecar, "novarocks.public-source.novarocks.internal-communication.bind-ip", Both, Supported(Text), Unavailable,
+        "Authorize an exact whole-value reference for a published field";
+    Sidecar, "novarocks.public-source.novarocks.internal-communication.control-port", Be, Supported(Text), Unavailable,
+        "Authorize an exact whole-value reference for a published field";
+    Sidecar, "novarocks.public-source.novarocks.internal-communication.port", Both, Supported(Text), Unavailable,
+        "Authorize an exact whole-value reference for a published field";
+    Sidecar, "novarocks.public-source.novarocks.local-client.port", Fe, Supported(Text), Unavailable,
+        "Authorize an exact whole-value reference for a published field";
+    Sidecar, "novarocks.runtime.cache.page-cache-capacity", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.cache.page-cache-enable", Be, Supported(Boolean), DerivedByOwner("Configured by the role runtime"),
+        "Boolean";
+    Sidecar, "novarocks.runtime.cache.page-cache-evict-probability", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Percentage";
+    Sidecar, "novarocks.runtime.cache.parquet-meta-cache-enable", Be, Supported(Boolean), DerivedByOwner("Configured by the role runtime"),
+        "Boolean";
+    Sidecar, "novarocks.runtime.cache.parquet-meta-cache-ttl-seconds", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Seconds";
+    Sidecar, "novarocks.runtime.cache.parquet-page-cache-enable", Be, Supported(Boolean), DerivedByOwner("Configured by the role runtime"),
+        "Boolean";
+    Sidecar, "novarocks.runtime.catalog-bind-failed-retention-ms", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Milliseconds";
+    Sidecar, "novarocks.runtime.catalog-bind-max-failed", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.catalog-bind-provider-max-concurrent", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.catalog-bind-provider-min-interval-ms", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Milliseconds";
+    Sidecar, "novarocks.runtime.catalog-bind-transient-retry-cooldown-ms", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Milliseconds";
+    Sidecar, "novarocks.runtime.catalog-materialization-attempt-timeout-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Milliseconds";
+    Sidecar, "novarocks.runtime.catalog-materialization-max-inflight", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.catalog-materialization-retry-initial-backoff-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Milliseconds";
+    Sidecar, "novarocks.runtime.catalog-materialization-retry-max-backoff-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Milliseconds";
+    Sidecar, "novarocks.runtime.catalog-prune-interval-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Milliseconds";
+    Sidecar, "novarocks.runtime.catalog-prune-max-inflight", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.catalog-prune-rpc-timeout-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Milliseconds";
+    Sidecar, "novarocks.runtime.connector-split-initial-dynamic-filter-wait-cap-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Milliseconds";
+    Sidecar, "novarocks.runtime.data-runtime-max-blocking-threads", Both, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.data-runtime-worker-threads", Both, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.exchange-floating-slots", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.exchange-instance-floor-slots", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.exchange-instance-max-slots", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.exchange-io-max-inflight-bytes", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Bytes";
+    Sidecar, "novarocks.runtime.exchange-max-transmit-batched-bytes", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Bytes";
+    Sidecar, "novarocks.runtime.exchange-stream-window", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.exchange-transport-timeout-ms", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Milliseconds";
+    Sidecar, "novarocks.runtime.execution-services.sink-io-max-blocking-threads", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.execution-services.sink-io-worker-threads", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.frontend-workload.capacity-wait-timeout-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Milliseconds";
+    Sidecar, "novarocks.runtime.frontend-workload.client-result-all-objects-bytes", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Bytes";
+    Sidecar, "novarocks.runtime.frontend-workload.concurrency-limit", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.frontend-workload.control-inflight-limit", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.frontend-workload.control-ready-limit", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.frontend-workload.internal-result-all-objects-bytes", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Bytes";
+    Sidecar, "novarocks.runtime.frontend-workload.internal-result-positions", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.frontend-workload.joint-progress-turn-budget", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.frontend-workload.logical-participation-admission-issue-capacity", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.frontend-workload.logical-participation-establish-capacity", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.frontend-workload.logical-remote-cleanup-timeout-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Milliseconds";
+    Sidecar, "novarocks.runtime.frontend-workload.logical-replacement-reservation-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Milliseconds";
+    Sidecar, "novarocks.runtime.frontend-workload.logical-rows-delivery-capacity", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.frontend-workload.obligation-records-limit", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.frontend-workload.old-attempts-limit", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.frontend-workload.old-attempts-per-work", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.frontend-workload.planning-idle-keepalive-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Milliseconds";
+    Sidecar, "novarocks.runtime.frontend-workload.query-history.max-age-ms", Fe, Supported(Text), Unavailable,
+        "Milliseconds of client query history";
+    Sidecar, "novarocks.runtime.frontend-workload.query-history.max-bytes", Fe, Supported(Text), Unavailable,
+        "Bytes of client query history";
+    Sidecar, "novarocks.runtime.frontend-workload.restarts-per-work", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.frontend-workload.retired-backing-recheck-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Milliseconds";
+    Sidecar, "novarocks.runtime.frontend-workload.scope-records-limit", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.frontend-workload.unknown-creates-limit", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.frontend-workload.waiting-limit", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.internal-communication-ingress.control-request-max-bytes", Both, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Bytes";
+    Sidecar, "novarocks.runtime.internal-communication-ingress.control-response-max-bytes", Both, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Bytes";
+    Sidecar, "novarocks.runtime.internal-communication-ingress.control-running", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.internal-communication-ingress.control-waiting", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.internal-communication-ingress.control-worker-threads", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.internal-communication-ingress.max-blocking-threads", Both, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.internal-communication-ingress.ordinary-request-max-bytes", Both, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Bytes";
+    Sidecar, "novarocks.runtime.internal-communication-ingress.ordinary-response-max-bytes", Both, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Bytes";
+    Sidecar, "novarocks.runtime.internal-communication-ingress.ordinary-running", Both, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.internal-communication-ingress.ordinary-waiting", Both, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.internal-communication-ingress.worker-threads", Both, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.io-coalesce-read-enable", Both, Supported(Boolean), DerivedByOwner("Configured by the role runtime"),
+        "Boolean";
+    Sidecar, "novarocks.runtime.io-coalesce-read-max-buffer-size", Both, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Bytes";
+    Sidecar, "novarocks.runtime.io-coalesce-read-max-distance-size", Both, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Bytes";
+    Sidecar, "novarocks.runtime.local-exchange-buffer-mem-limit-per-driver", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.local-exchange-max-buffered-rows", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.mem-limit", Both, Supported(Text), Unavailable,
+        "Process memory bound";
+    Sidecar, "novarocks.runtime.memory.capacity-bytes", Both, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Bytes";
+    Sidecar, "novarocks.runtime.memory.control-bytes", Both, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Bytes";
+    Sidecar, "novarocks.runtime.operator-buffer-chunks", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.optimizer-query-mem-limit-bytes", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Bytes";
+    Sidecar, "novarocks.runtime.participation-lease-max-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Milliseconds";
+    Sidecar, "novarocks.runtime.participation-lease-min-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Milliseconds";
+    Sidecar, "novarocks.runtime.pipeline-exec-thread-pool-thread-num", Both, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.prefetch-input-bytes-per-stream", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Bytes";
+    Sidecar, "novarocks.runtime.prefetch-max-candidates", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.prefetch-pause-release-ms", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Milliseconds";
+    Sidecar, "novarocks.runtime.prefetch-progress-bucket-ms", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Milliseconds";
+    Sidecar, "novarocks.runtime.prefetch-rearm-ms", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Milliseconds";
+    Sidecar, "novarocks.runtime.query-blocking-queue-capacity", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.query-blocking-worker-threads", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.query-control-pre-start-timeout-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Milliseconds";
+    Sidecar, "novarocks.runtime.query-control-task-update-retry-error-duration-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Milliseconds";
+    Sidecar, "novarocks.runtime.query-control-task-update-retry-initial-backoff-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Milliseconds";
+    Sidecar, "novarocks.runtime.query-control-task-update-retry-max-backoff-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Milliseconds";
+    Sidecar, "novarocks.runtime.query-control-task-update-rpc-timeout-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Milliseconds";
+    Sidecar, "novarocks.runtime.result-retained-bytes-per-process", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Bytes";
+    Sidecar, "novarocks.runtime.result-retained-bytes-per-root", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Bytes";
+    Sidecar, "novarocks.runtime.root-result-producer-positions", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.root-result-producer-stack-bytes", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Bytes";
+    Sidecar, "novarocks.runtime.root-result-producer-threads", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.runtime-filter-scan-wait-time-ms-override", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Milliseconds";
+    Sidecar, "novarocks.runtime.runtime-filter-wait-timeout-ms-override", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Milliseconds";
+    Sidecar, "novarocks.runtime.scan-io-max-blocking-threads", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.scan-io-worker-threads", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.scan-range-process-window", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.scan-range-queue-capacity", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.scan-range-source-window", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.task-backend-max-queued-bytes", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Bytes";
+    Sidecar, "novarocks.runtime.task-backend-max-queued-operations", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.task-dispatch-control-permits", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.task-dispatch-create-permits", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.task-dispatch-lifecycle-permits", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.task-dispatch-update-permits", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.task-max-active-tasks-per-backend", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.task-max-tasks-per-participation", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.task-operation-batch-target-encoded-bytes", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Bytes";
+    Sidecar, "novarocks.runtime.task-operation-create-wait-cap-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Milliseconds";
+    Sidecar, "novarocks.runtime.task-operation-max-batch-items", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.task-operation-queue-residence-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Milliseconds";
+    Sidecar, "novarocks.runtime.task-operation-update-wait-cap-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Milliseconds";
+    Sidecar, "novarocks.runtime.task-preparation-max-bytes", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Bytes";
+    Sidecar, "novarocks.runtime.task-preparation-max-tasks", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.task-preparation-max-tasks-per-participation", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.task-preparation-max-workers", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.task-query-backend-max-queued-bytes", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Bytes";
+    Sidecar, "novarocks.runtime.task-query-backend-max-queued-operations", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.runtime.task-status-subscription-error-budget", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Count";
+    Sidecar, "novarocks.server.frontend-cleanup-timeout-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Milliseconds";
+    Sidecar, "novarocks.server.frontend-drain-timeout-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Milliseconds";
+    Sidecar, "novarocks.state-store.cluster-id", Fe, Supported(Text), Fixed("default"),
+        "SQLite cluster ID";
+    Sidecar, "novarocks.state-store.limits.max-key-bytes", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Bytes";
+    Sidecar, "novarocks.state-store.limits.max-page-size", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Items";
+    Sidecar, "novarocks.state-store.limits.max-transaction-bytes", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Bytes";
+    Sidecar, "novarocks.state-store.limits.max-transaction-operations", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Operations";
+    Sidecar, "novarocks.state-store.limits.max-value-bytes", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Bytes";
+    Sidecar, "novarocks.state-store.limits.transaction-timeout-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Milliseconds";
+    Sidecar, "novarocks.state-store.path", Fe, Supported(Text), Unavailable,
+        "SQLite database file";
+    },
 };
+
+impl DeclarationRegistry {
+    pub(super) fn bind_key(
+        &self,
+        purpose: FilePurpose,
+        profile: &str,
+        exact_binding: bool,
+        spelling: &str,
+    ) -> Result<Option<&'static InventoryKey>, DiagnosticKind> {
+        let Some(domain) = Domain::of(purpose) else {
+            return self
+                .declaration(purpose, spelling)
+                .map(|_| None)
+                .ok_or(DiagnosticKind::UnknownKey);
+        };
+        let mut known = false;
+        let mut active = Vec::new();
+        for key in self
+            .upstream
+            .keys
+            .iter()
+            .filter(|entry| entry.domain == domain && entry.spelling == spelling)
+        {
+            known = true;
+            if key.applies_to(profile) {
+                active.push(key);
+            }
+        }
+        if let Some(key) = active
+            .iter()
+            .copied()
+            .find(|key| key.kind == KeyKind::Canonical)
+        {
+            return Ok(Some(key));
+        }
+        let mut legacy = active
+            .iter()
+            .copied()
+            .filter(|key| key.kind == KeyKind::Legacy);
+        if let Some(key) = legacy.next() {
+            if legacy.any(|other| other.canonical != key.canonical) {
+                return Err(DiagnosticKind::AliasConflict);
+            }
+            return Ok(Some(key));
+        }
+        if !active.is_empty() {
+            return Err(DiagnosticKind::DefunctKey);
+        }
+        if !exact_binding || !self.upstream.complete(profile) {
+            return Err(DiagnosticKind::UnverifiedCoverage);
+        }
+        Err(if known {
+            DiagnosticKind::WrongBinding
+        } else {
+            DiagnosticKind::UnknownKey
+        })
+    }
+}
+
+#[cfg(test)]
+mod binding_tests {
+    use super::*;
+
+    #[test]
+    fn verifies_every_server_declaration_and_rejects_duplicate_and_invalid_contributions() {
+        let upstream = DeclarationRegistry::trino_484().unwrap().upstream;
+        let duplicate = DeclarationRegistry::compose(upstream, &[DECLARATIONS, DECLARATIONS], &[]);
+        assert!(matches!(
+            duplicate,
+            Err(RegistryError::DuplicateDeclaration(_))
+        ));
+
+        const WRONG_DOMAIN: DeclarationSet = DeclarationSet {
+            owner: SERVER,
+            properties: &[PropertyDeclaration {
+                purpose: Server,
+                ..DECLARATIONS.properties[0]
+            }],
+        };
+        assert!(matches!(
+            DeclarationRegistry::compose(upstream, &[WRONG_DOMAIN], &[]),
+            Err(RegistryError::InvalidDeclaration("node.data-dir"))
+        ));
+
+        const MISSING_RECOVERY: DeclarationSet = DeclarationSet {
+            owner: SERVER,
+            properties: &[PropertyDeclaration {
+                policy: Policy::Unsupported(Impact::Security),
+                recovery: None,
+                ..DECLARATIONS.properties[0]
+            }],
+        };
+        assert!(matches!(
+            DeclarationRegistry::compose(upstream, &[MISSING_RECOVERY], &[]),
+            Err(RegistryError::InvalidDeclaration("node.data-dir"))
+        ));
+    }
+
+    #[test]
+    fn a_provider_cannot_make_upstream_sensitive_material_public() {
+        const INSECURE: CatalogDeclarationSet = CatalogDeclarationSet {
+            connector: "iceberg",
+            owner: SERVER,
+            properties: &[CatalogPropertyDeclaration {
+                key: "s3.aws-secret-key",
+                catalog_kinds: &[],
+                policy: Policy::Supported(Text),
+                default: DefaultPolicy::Unavailable,
+                sensitive: false,
+                owner: SERVER,
+                recovery: None,
+                description: "Test the upstream sensitivity floor",
+            }],
+        };
+        let upstream = DeclarationRegistry::trino_484().unwrap().upstream;
+        assert!(matches!(
+            DeclarationRegistry::compose(upstream, &[DECLARATIONS], &[INSECURE]),
+            Err(RegistryError::InvalidDeclaration("s3.aws-secret-key"))
+        ));
+    }
+
+    #[test]
+    fn hms_legacy_timeout_cannot_select_only_one_of_its_two_bindings() {
+        let registry = DeclarationRegistry::trino_484().unwrap();
+        let profile = "iceberg-hms-coordinator";
+        assert!(matches!(
+            registry.bind_key(
+                FilePurpose::Catalog,
+                profile,
+                true,
+                "hive.metastore-timeout"
+            ),
+            Err(DiagnosticKind::AliasConflict)
+        ));
+        for key in [
+            "hive.metastore.thrift.client.connect-timeout",
+            "hive.metastore.thrift.client.read-timeout",
+        ] {
+            assert!(matches!(
+                registry.bind_key(FilePurpose::Catalog, profile, true, key),
+                Ok(Some(binding)) if binding.kind == KeyKind::Canonical
+            ));
+        }
+    }
+}

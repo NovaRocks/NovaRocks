@@ -258,6 +258,12 @@ formal admission receipt. A wrapper's formal process-registration context does
 not establish a trusted formal source. Full-layer composition and registration
 are library interfaces for G17; this entry does not schedule full runs.
 
+System invocations use `--role-template-dir` with the repository's
+`tools/ci/fixtures/system-scenarios-base` FE/BE template by default. Development
+verification can select another template with `--system-role-template-dir`.
+The frozen selection records the resolved directory and tree SHA-256. A
+subsequent invocation checks its actual template against those inputs.
+
 ### G15 retained materials
 
 | Material | Owner facts and consumer boundary |
@@ -266,7 +272,8 @@ are library interfaces for G17; this entry does not schedule full runs.
 | `execution-index.json` | Native batch checkpoints preserve execution, exits and cleanup. A closed domain can contribute even if a later domain is interrupted. |
 | `invocations/*.started.json`, final `*.json` | Run and attempt ownership, frozen selected members, argv/cwd, declared environment facts and program paths. Development-side starts also retain planned batches and native material paths. The final record adds the observed exit and cleanup references. |
 | System `system-invocation.json` | One development-side journal with ordered batches, effective budget, and native members marked not started, started or finished. Scenario evidence, teardown and the monitored process exit provide separate facts. |
-| System `scenario-teardown.json` | Schema 1 fixture/cluster cleanup facts, partial startup monitor responsibility and external resources, separate from schema 5 scenario evidence. Total process exit is not cleanup proof. |
+| System `scenario-evidence.json`, `scenario-effective-launch-config.json` | Schema 6 binds the role-template directory and tree digest to the invocation. The exact schema 3 effective launch artifact supplies both recorded digests and contains the product report for every role. |
+| System `scenario-teardown.json` | Schema 1 fixture/cluster cleanup facts, partial startup monitor responsibility and external resources, separate from scenario evidence. Total process exit is not cleanup proof. |
 | External resource registration | Atomic pre-side-effect owner/id/label/PID fact and released/cleanup_failed settlement; recursive collection preserves unsettled or corrupt records. Registration is no deletion authority. See [System owner rule](../../tests/system-test-runner/README.md#声明与收束材料). |
 | SQL `--results-file` | Schema 2 JSONL run, selected members and per-batch profiles, terminal case, suite lifecycle and one common end. Case identity, actual oracles, verification policy, failure fingerprints and snapshots remain native producer facts. Missing end or cleanup leaves the side incomplete. |
 | `selection.json`, `compositions/*/composition.json` | Native units and scopes selected before execution; derived source/result/completeness/applicability/disposition, retained counterexamples, deferrals and cleanup obligations. They never modify JUnit, SQL records, scenario evidence or the G6a index. |

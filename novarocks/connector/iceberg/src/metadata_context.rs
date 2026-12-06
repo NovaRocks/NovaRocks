@@ -487,13 +487,6 @@ impl IcebergMetadataContext {
                 );
                 dependencies.push(fact);
             }
-            crate::catalog_config::IcebergCatalogKind::Hadoop => {
-                dependencies.push(
-                    self.resources
-                        .planning_binding()
-                        .selected_io_dependency(&config.warehouse_uri)?,
-                );
-            }
             crate::catalog_config::IcebergCatalogKind::Hive => {
                 // The existing catalog author permanently refuses these two
                 // mutations. This does not remove any HMS read capability.
@@ -1758,7 +1751,7 @@ impl IcebergMetadataContext {
         }
         let loaded_table = materialization.into_static_table()?;
         let physical = IcebergPhysicalTable::new(loaded_table);
-        // The Hadoop read may have built this table with a request-bound
+        // The catalog read may have built this table with a request-bound
         // FileIO. Only its resource-free facts may enter the request cache;
         // the complete table may enter the generation cache only without a
         // request binding.
@@ -2369,13 +2362,10 @@ mod tests {
     #[test]
     fn generation_runtime_keeps_one_explicit_catalog_client() {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
-        let warehouse = tempfile::tempdir().expect("warehouse");
+        let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
         let configuration = crate::catalog_config::parse_catalog_configuration(
             "ice",
-            &[(
-                "iceberg.catalog.warehouse".to_string(),
-                warehouse.path().display().to_string(),
-            )],
+            &warehouse.catalog_properties(),
         )
         .expect("configuration");
         let binding = crate::access_binding::IcebergReadBinding::new(
@@ -2392,7 +2382,14 @@ mod tests {
         )
         .expect("generation runtime");
 
-        assert_eq!(generation.control_state().properties().len(), 2);
+        assert_eq!(
+            generation
+                .control_state()
+                .configuration()
+                .rest_uri
+                .as_deref(),
+            Some(warehouse.uri().as_str())
+        );
 
         // Every operation reaches this generation's one semantic owner. The
         // following real UUID/cache test independently checks its reads.
@@ -2403,7 +2400,7 @@ mod tests {
             "a generation must hold exactly one catalog owner"
         );
     }
-    // The oracle is a UUID returned by the real Hadoop create, independent of
+    // The oracle is a UUID returned by the real REST create, independent of
     // both cache implementations. The local warehouse/runtime belong to this
     // test; every guard is dropped before the runtime and warehouse exit.
     #[test]
@@ -2412,13 +2409,10 @@ mod tests {
         use std::time::{Duration, Instant};
 
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
-        let warehouse = tempfile::tempdir().expect("warehouse");
+        let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
         let configuration = crate::catalog_config::parse_catalog_configuration(
             "ice",
-            &[(
-                "iceberg.catalog.warehouse".to_string(),
-                warehouse.path().display().to_string(),
-            )],
+            &warehouse.catalog_properties(),
         )
         .expect("configuration");
         let binding = crate::access_binding::IcebergReadBinding::new(

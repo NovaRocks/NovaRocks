@@ -66,7 +66,7 @@ def preparation(repo, root, options, target=None, record_path=None):
 
 def freeze(repo, options, inputs, declaration):
     return run.freeze_selection(repo, inputs, options.base or 'origin/main',
-        declaration, sql_config=options.sql_config, system_config=options.system_config,
+        declaration, sql_config=options.sql_config, system_role_template_dir=options.system_role_template_dir,
         profile=options.profile, fixture_budget_secs=options.fixture_budget_secs)
 
 
@@ -92,7 +92,8 @@ def require_same_options(repo, options, saved, target):
     if options.prepared and options.prepared.expanduser().resolve() != Path(target['inputs']):
         raise ValueError('explicit preparation differs from the saved selection')
     settings = saved['native']['settings']
-    for value, key in ((options.sql_config, 'sql_config'), (options.system_config, 'system_config')):
+    for value, key in ((options.sql_config, 'sql_config'),
+                       (options.system_role_template_dir, 'system_role_template_dir')):
         if value and str((repo / value).resolve()) != settings[key]:
             raise ValueError('explicit ' + key + ' differs from the saved selection')
     if options.profile is not None and options.profile != settings['nextest_profile']:
@@ -132,7 +133,7 @@ def main(argv=None):
         command.add_argument('--prepared', type=Path, help='Use the latest successful worktree preparation')
         command.add_argument('--profile')
         command.add_argument('--sql-config', type=Path)
-        command.add_argument('--system-config', type=Path)
+        command.add_argument('--system-role-template-dir', type=Path)
         if name in ('plan', 'run'):
             command.add_argument('--declaration', type=Path, required=True)
             command.add_argument('--fixture-budget-secs', type=positive_seconds, default=3600)
@@ -209,7 +210,7 @@ def main(argv=None):
         source = source_snapshot(repo)
         entry = run_store.exclusive(directory / 'resumes', 'resume')
         write_record(entry / 'source-start.json', source)
-    saved = read_json(directory / 'selection.json', 2)
+    saved = read_json(directory / 'selection.json', run.FROZEN_SELECTION_SCHEMA)
     if saved.get('run_id') != target['run_id'] or saved['native']['inputs'] != target['inputs']:
         raise ValueError('saved selection belongs to another run or preparation')
     if functional.read_declaration(directory / 'declaration.json') != saved['selection']['declaration']:

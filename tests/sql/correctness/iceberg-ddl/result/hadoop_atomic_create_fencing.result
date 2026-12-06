@@ -1,4 +1,0 @@
--- query 4
--- types	bigint	varchar
-id	payload
-1	winner

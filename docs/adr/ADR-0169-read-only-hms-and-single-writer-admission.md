@@ -6,6 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0303
+    scope: "Single-writer Hadoop catalog admission."
+    link: "ADR-0303-iceberg-writes-through-rest-catalogs.md"
   - id: ADR-0232
     scope: "StatementJob/JobAttempt and catalog-dependent job completion/cancellation in decisions 4-6; owner admission, HMS read-only and publication separation remain"
 date: 2026-10-09

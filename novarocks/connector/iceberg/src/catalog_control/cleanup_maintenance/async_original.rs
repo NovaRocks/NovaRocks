@@ -181,7 +181,6 @@ pub(super) fn install_in(
             .admit(&CatalogAdmissionRequest::new(
                 CatalogOperation::RemoveOrphanFiles,
                 CatalogTableName::new(namespace.to_string(), table.to_string()),
-                input.context.initiation(),
             ))
             .map_err(connector_unsupported)?;
         let physical = adapter

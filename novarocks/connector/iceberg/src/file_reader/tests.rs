@@ -165,6 +165,7 @@ impl opendal::raw::Service for RangeReceiptAccessor {
     type Lister = opendal::raw::oio::Lister;
     type Deleter = opendal::raw::oio::Deleter;
     type Copier = opendal::raw::oio::Copier;
+    type Composer = opendal::raw::oio::Composer;
     fn info(&self) -> opendal::raw::ServiceInfo {
         opendal::raw::Service::info(&self.inner)
     }
@@ -224,10 +225,18 @@ impl opendal::raw::Service for RangeReceiptAccessor {
         from: &str,
         to: &str,
         args: opendal::raw::OpCopy,
-        opts: opendal::raw::OpCopier,
     ) -> opendal::Result<Self::Copier> {
-        opendal::raw::Service::copy(&self.inner, ctx, from, to, args, opts)
+        opendal::raw::Service::copy(&self.inner, ctx, from, to, args)
     }
+    fn compose(
+        &self,
+        ctx: &opendal::OperationContext,
+        to: &str,
+        args: opendal::raw::OpCompose,
+    ) -> opendal::Result<Self::Composer> {
+        opendal::raw::Service::compose(&self.inner, ctx, to, args)
+    }
+
     async fn rename(
         &self,
         ctx: &opendal::OperationContext,

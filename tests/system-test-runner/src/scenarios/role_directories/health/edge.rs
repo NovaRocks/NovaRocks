@@ -87,13 +87,16 @@ pub(super) fn verify(prepared: &Prepared, binary: &Path, image: &str, version: &
             (
                 "novarocks.properties",
                 &[
-                    ("novarocks.native.port", Some(&data_port.port().to_string())),
                     (
-                        "novarocks.native.control-port",
+                        "novarocks.internal-communication.port",
+                        Some(&data_port.port().to_string()),
+                    ),
+                    (
+                        "novarocks.internal-communication.control-port",
                         Some(&control_port.port().to_string()),
                     ),
                     (
-                        "novarocks.native.frontend-endpoint",
+                        "novarocks.internal-communication.frontend-endpoint",
                         Some(&format!("127.0.0.1:{}", inactive_frontend.port())),
                     ),
                 ],

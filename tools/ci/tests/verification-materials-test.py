@@ -354,8 +354,34 @@ class Materials(unittest.TestCase):
         verdicts, _ = self.rust_verdicts()
         self.assertEqual(verdicts['rust-doctest:workspace'], 'satisfied')
 
+    def system_evidence(self, name, directory='', outcome='passed'):
+        template = str(self.root.resolve() / 'template')
+        envelope = {
+            'schema_version': 3,
+            'semantics': {
+                'launch_profile': 'fault-scenario', 'cluster_size': 1,
+                'roles': [
+                    {'role': role, 'backend_index': index,
+                     'effective_config': {'schema_version': 1, 'outcome': 'prepared',
+                                          'roles': [{'role': role, 'properties': []}]}}
+                    for role, index in [('fe', None), ('be', 0)]
+                ],
+            },
+        }
+        configuration = self.put(str(Path(directory) / 'scenario-effective-launch-config.json'), envelope)
+        digest = hashlib.sha256(configuration.read_bytes()).hexdigest()
+        evidence = self.put(str(Path(directory) / 'scenario-evidence.json'), {
+            'schema_version': 6, 'scenario': name, 'outcome': outcome, 'exit_code': 0,
+            'role_template_dir': template, 'role_template_sha256': '1' * 64,
+            'launch_profile': 'fault-scenario', 'cluster_size': 1,
+            'effective_launch_config_sha256': digest,
+            'effective_launch_config_semantics_sha256': digest,
+            'effective_launch_config': envelope,
+        })
+        return evidence, configuration, template
+
     def system(self, code=0, outcome='passed', teardown=None):
-        evidence = self.put('scenario-evidence.json', {'schema_version': 5, 'scenario': 'test', 'outcome': outcome, 'exit_code': 0})
+        evidence, configuration, template = self.system_evidence('test', outcome=outcome)
         teardown = teardown or {'schema': 1, 'fixture': {'teardown': {'status': 'ok'}, 'resources': []},
                                  'cluster': {'launch': 'ok', 'shutdown': 'ok', 'partial_cleanup': None}}
         shutdown = self.put('scenario-teardown.json', teardown)
@@ -363,7 +389,10 @@ class Materials(unittest.TestCase):
                       'invocation_id': '0001-test', 'seq': 1, 'kind': 'system-scenario', 'name': 'test',
                       'units': ['system-scenario:test'], 'ended_at': 'now', 'exit': {'code': code},
                       'platform': {'system':'Linux','machine':'x86_64'},
-                      'materials': {'evidence': str(evidence), 'teardown': str(shutdown)},
+                      'cwd': str(self.root.resolve()),
+                      'role_template': {'path': template, 'sha256': '1' * 64},
+                      'materials': {'evidence': str(evidence), 'teardown': str(shutdown),
+                                    'effective_launch_config': str(configuration)},
                       'cleanup': {'source': 'producer', 'summary': 'ok'}}
         path = self.put('invocations/0001-test.json', invocation)
         return path
@@ -379,7 +408,8 @@ class Materials(unittest.TestCase):
                           process_closed=False, code=-9):
         run = dict(run_id='now', attempt_id='now', invocation_id='0001-system')
         root = self.root / 'system'
-        native_argv = ['/programs/runner', '--binary', '/programs/server']
+        template = str(self.root.resolve() / 'template')
+        native_argv = ['/programs/runner', '--binary', '/programs/server', '--role-template-dir', template]
         process_exit = self.put('owner/executor.json', {
             'argv': native_argv, 'returncode': code, 'wait_status': 9 if code < 0 else code << 8,
             'finished_at': 'now'})
@@ -393,7 +423,7 @@ class Materials(unittest.TestCase):
             folder = name.replace('/', '-')
             evidence, teardown = folder + '/scenario-evidence.json', folder + '/scenario-teardown.json'
             if state == 'finished':
-                self.put('system/' + evidence, {'schema_version': 5, 'scenario': name, 'outcome': 'passed'})
+                self.system_evidence(name, 'system/' + folder)
                 self.put('system/' + teardown, {
                     'schema': 1, 'cluster': {'shutdown': 'ok'},
                     'fixture': {'resources': [], 'teardown': {'status': 'ok'}}})
@@ -409,7 +439,8 @@ class Materials(unittest.TestCase):
             'process_exit': str(process_exit), 'process_cleanup': str(process_cleanup)})
         path = self.put('invocations/0001-system.json', {
             'schema': 2, **run, 'kind': 'functional-system', 'units': [row['id'] for row in rows],
-            'batch_requirements': batches,
+            'batch_requirements': batches, 'cwd': str(self.root.resolve()),
+            'role_template': {'path': template, 'sha256': '1' * 64},
             'exit': {'code': code}, 'ended_at': 'now', 'native_argv': native_argv,
             'platform': {'system': 'Linux', 'machine': 'x86_64'},
             'materials': {'system_invocation': str(journal), 'process_exit': str(process_exit),
@@ -448,6 +479,17 @@ class Materials(unittest.TestCase):
         self.assertTrue(all(obs.detail['side_passed'] for obs in observations))
         result = compose({'run_id': 'now'}, 'dev', [Attempt('now', 'now', observations)], [scope])
         self.assertTrue(result['layer_ok'])
+
+    def test_functional_system_rejects_a_different_role_template(self):
+        path, scope = self.functional_system(second_state='finished', process_closed=True, code=0)
+        evidence_path = self.root / 'system/fixture-two/scenario-evidence.json'
+        evidence = json.loads(evidence_path.read_text())
+        self.put('system/fixture-two/scenario-evidence.json', dict(evidence, role_template_sha256='2' * 64))
+        observations, errors = read_invocation(path, 'now', [scope])
+        self.assertEqual([observation.result for observation in observations], ['pass', 'unknown'])
+        self.assertTrue(any('does not match the invoked role template' in error for error in errors))
+        result = compose({'run_id': 'now'}, 'dev', [Attempt('now', 'now', observations)], [scope])
+        self.assertFalse(result['layer_ok'])
 
     def test_native_lowercase_system_outcome_is_required_for_positive_coverage(self):
         observations, errors = read_invocation(self.system(), 'now')
@@ -507,9 +549,48 @@ class Materials(unittest.TestCase):
 
     def test_system_evidence_must_belong_to_the_exact_native_scenario(self):
         path = self.system()
-        self.put('scenario-evidence.json', {'schema_version': 5, 'scenario': 'another', 'outcome': 'Passed'})
+        evidence = json.loads((self.root / 'scenario-evidence.json').read_text())
+        self.put('scenario-evidence.json', dict(evidence, scenario='another'))
         observations, errors = read_invocation(path, 'now')
-        self.assertTrue(errors)
+        self.assertIn('different native unit', errors[0])
+        self.assertEqual(observations[0].result, 'unknown')
+
+    def test_old_system_schema_is_historical_only(self):
+        path = self.system()
+        evidence = json.loads((self.root / 'scenario-evidence.json').read_text())
+        self.put('scenario-evidence.json', dict(evidence, schema_version=5))
+        observations, errors = read_invocation(path, 'now')
+        self.assertIn('unsupported schema', errors[0])
+        self.assertEqual(observations[0].result, 'unknown')
+
+    def test_system_material_proves_exact_template_and_both_envelope_hashes(self):
+        for field, changed, expected in (
+            ('role_template_dir', '/outside-template', 'does not match the invoked role template'),
+            ('role_template_sha256', '2' * 64, 'does not match the invoked role template'),
+            ('effective_launch_config_sha256', '2' * 64, 'digest differs'),
+            ('effective_launch_config_semantics_sha256', '2' * 64, 'digest differs'),
+            ('effective_launch_config', {}, 'differs from embedded scenario evidence'),
+        ):
+            with self.subTest(field=field):
+                path = self.system()
+                evidence = json.loads((self.root / 'scenario-evidence.json').read_text())
+                self.put('scenario-evidence.json', dict(evidence, **{field: changed}))
+                observations, errors = read_invocation(path, 'now')
+                self.assertIn(expected, errors[0])
+                self.assertEqual(observations[0].result, 'unknown')
+                self.assertFalse(observations[0].record_complete)
+
+    def test_system_envelope_must_include_the_native_role_reports(self):
+        path = self.system()
+        evidence = json.loads((self.root / 'scenario-evidence.json').read_text())
+        semantics = evidence['effective_launch_config']['semantics']
+        semantics['roles'][1]['effective_config']['roles'][0]['role'] = 'fe'
+        config = self.put('scenario-effective-launch-config.json', evidence['effective_launch_config'])
+        digest = hashlib.sha256(config.read_bytes()).hexdigest()
+        self.put('scenario-evidence.json', dict(evidence,
+            effective_launch_config_sha256=digest, effective_launch_config_semantics_sha256=digest))
+        observations, errors = read_invocation(path, 'now')
+        self.assertIn('invalid product effective configuration report for be', errors[0])
         self.assertEqual(observations[0].result, 'unknown')
 
     def test_raw_materials_unchanged_and_derived_output_exclusive(self):

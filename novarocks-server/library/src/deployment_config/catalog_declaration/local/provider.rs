@@ -21,8 +21,8 @@ use novarocks_iceberg::catalog_config::{
     IcebergCatalogConfiguration, IcebergCatalogDeploymentSettings, IcebergCatalogKind,
     IcebergOAuth2DeploymentInput, IcebergRestDeploymentAuthentication,
     IcebergRestDeploymentHeaders, IcebergRestDeploymentInput, PreparedIcebergRestDeployment,
-    REST_SERVER_ROUTING_HEADERS_PROPERTY, prepare_hms_deployment_configuration,
-    prepare_role_rest_deployment_configuration,
+    REST_SERVER_ROUTING_HEADERS_PROPERTY, REST_VIEW_ENDPOINTS_ENABLED_PROPERTY,
+    prepare_hms_deployment_configuration, prepare_role_rest_deployment_configuration,
 };
 use novarocks_types::ClusterRole;
 
@@ -134,8 +134,7 @@ impl IcebergRoleInputs {
                     .for_provider("iceberg.incremental-refresh-enabled"),
                 private_session_defaults: &private_session_defaults,
                 publication_evidence_timeout: self.value(PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY),
-                rest_view_endpoints_enabled: self
-                    .value(super::REST_VIEW_ENDPOINTS_ENABLED_PROPERTY),
+                rest_view_endpoints_enabled: self.value(REST_VIEW_ENDPOINTS_ENABLED_PROPERTY),
                 rest_view_storage_table_enabled: self
                     .value(super::REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY),
             })

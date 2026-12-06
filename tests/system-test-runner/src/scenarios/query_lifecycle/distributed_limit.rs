@@ -68,12 +68,6 @@ impl Scenario for DistributedLimitStages {
         true
     }
 
-    fn managed_runtime_only(&self) -> bool {
-        // The catalog uses an invocation-local Hadoop warehouse. The client
-        // actor is a thread; only the managed FE/BE roles are external processes.
-        true
-    }
-
     fn required_launch_profile(&self) -> Option<LaunchProfile> {
         Some(LaunchProfile::FaultScenario)
     }

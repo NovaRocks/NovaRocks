@@ -36,9 +36,10 @@ class SystemIdentity(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
         self.repo = self.root / 'repo'
-        config = self.repo / 'tools/ci/fixtures/system-scenarios-base.toml'
-        config.parent.mkdir(parents=True)
-        config.write_text('fixture = true\n')
+        self.template = self.repo / run.DEFAULT_SYSTEM_ROLE_TEMPLATE_DIR
+        (self.template / 'fe').mkdir(parents=True)
+        (self.template / 'be').mkdir()
+        (self.template / 'fe/config.properties').write_text('coordinator=true\n')
         self.server = self.root / 'novarocks'
         self.server.write_text('primary Server')
         self.server.chmod(0o700)
@@ -52,7 +53,8 @@ class SystemIdentity(unittest.TestCase):
         self.native = {'repo': str(self.repo), 'receipt': {
             'novarocks': {'path': str(self.server)},
             'novarocks-system-tests': {'path': str(self.runner)}},
-            'settings': {'system_config': str(config), 'fixture_budget_secs': 3600,
+            'settings': {'system_role_template_dir': str(self.template), 'fixture_budget_secs': 3600,
+                         'system_role_template_sha256': run.identity_snapshot.role_template_digest(self.template),
                          'system_arguments': ['--cluster-size', '3', '--timeout-secs', '900']}}
         self.item = {'name': 'fixture/one', 'declaration': self.declaration}
         self.chosen = {'system_scenarios': [self.item], 'functional_verification': {
@@ -77,12 +79,12 @@ ci_bound_binary() { case "$1" in novarocks) echo "$PRIMARY" ;; novarocks-system-
 ci_run_logged() { : >"$1"; }
 ci_record_system_scenario() { :; }
 ci_render_summary() { :; }
-ci_run_system_scenarios "$RUNNER" "$PRIMARY" "$CONFIG" "$OUTPUT/artifacts" 3 900 "$SELECTION"
+ci_run_system_scenarios "$RUNNER" "$PRIMARY" "$ROLE_TEMPLATE" "$OUTPUT/artifacts" 3 900 "$SELECTION"
 '''
         env = dict(os.environ, OWNER=str(OWNER), PYTHON=sys.executable,
             CAPTURE_SCRIPT=str(self.capture), CAPTURE=str(capture), CI_RUN_DIR=str(output),
             REPO_ROOT=str(self.repo), RUNNER=str(self.runner), PRIMARY=str(self.server),
-            CONFIG=str(self.repo / 'tools/ci/fixtures/system-scenarios-base.toml'),
+            ROLE_TEMPLATE=str(self.template),
             OUTPUT=str(output), SELECTION=str(self.selection))
         subprocess.run(['bash', '-c', script], env=env, check=True, capture_output=True, text=True)
         return json.loads(capture.read_text())
@@ -91,26 +93,47 @@ ci_run_system_scenarios "$RUNNER" "$PRIMARY" "$CONFIG" "$OUTPUT/artifacts" 3 900
         native = self.shell_facts()
         target_argv = run.functional_argv(self.native, self.chosen, 'system',
                                          output=self.root / 'different-output')
-        target_spec = run.functional_spec(self.chosen, 'system')
+        target_spec = run.functional_spec(self.native, self.chosen, 'system')
         self.assertEqual(target_spec['env_inputs'], native['spec']['env_inputs'])
         for argv in (native['argv'], target_argv):
             self.assertEqual(argv[0], str(self.runner))
             self.assertEqual(argv.count('--binary'), 1)
             self.assertEqual(argv[argv.index('--binary') + 1], str(self.server))
-        for option in ('--config', '--cluster-size', '--timeout-secs'):
+        for option in ('--role-template-dir', '--cluster-size', '--timeout-secs'):
             self.assertEqual(target_argv[target_argv.index(option) + 1],
                              native['argv'][native['argv'].index(option) + 1])
         self.assertEqual(target_argv[target_argv.index('--member') + 1], 'system-scenario:fixture/one')
         started = run.invocation_record.start(self.root / 'records', self.repo,
             'system-scenario', self.item['name'], ['system-scenario:fixture/one'],
             native['argv'], native['spec'], {})
-        self.assertEqual(json.loads(started.read_text())['argv'], native['argv'])
+        receipt = json.loads(started.read_text())
+        self.assertEqual(receipt['argv'], native['argv'])
+        self.assertEqual(receipt['role_template'], {
+            'path': str(self.template.resolve()),
+            'sha256': 'd1c31bf0e1fe83e4d60b08866a9f1acd39e70940e0f6199616c489f81ffcfab3',
+        })
+
+    def test_template_override_is_bound_to_frozen_directory_content(self):
+        custom = self.root / 'custom template'
+        custom.mkdir()
+        path = custom / 'fe.properties'
+        path.write_text('initial')
+        self.native['settings'].update(
+            system_role_template_dir=str(custom),
+            system_role_template_sha256=run.identity_snapshot.role_template_digest(custom))
+        argv = run.functional_argv(self.native, self.chosen, 'system', output=self.root / 'output')
+        self.assertEqual(argv[3:5], ['--role-template-dir', str(custom)])
+        spec = run.functional_spec(self.native, self.chosen, 'system')
+        path.write_text('changed')
+        with self.assertRaisesRegex(ValueError, 'role template differs'):
+            run.invocation_record.start(self.root / 'records', self.repo, 'functional-system',
+                                        self.item['name'], [], argv, spec)
 
     def test_missing_and_empty_owner_environment_declarations_stay_distinct(self):
         item = dict(self.item, declaration=dict(self.declaration, env_inputs=None))
         chosen = dict(self.chosen, system_scenarios=[item])
-        self.assertEqual(run.functional_spec(chosen, 'system')['env_inputs_by_owner'], {'fixture/one': None})
-        self.assertEqual(run.functional_spec(self.chosen, 'system')['env_inputs_by_owner'], {'fixture/one': []})
+        self.assertEqual(run.functional_spec(self.native, chosen, 'system')['env_inputs_by_owner'], {'fixture/one': None})
+        self.assertEqual(run.functional_spec(self.native, self.chosen, 'system')['env_inputs_by_owner'], {'fixture/one': []})
 
 
 if __name__ == '__main__':

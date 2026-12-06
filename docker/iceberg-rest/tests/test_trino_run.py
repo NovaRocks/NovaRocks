@@ -5,12 +5,13 @@
 import json
 import hashlib
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import fixture_run
 import fixture_runtime
@@ -114,16 +115,19 @@ class TrinoTests(unittest.TestCase):
                 "export NOVAROCKS_SPARK_REST_URI=http://rest:8181\n"
                 "export NOVAROCKS_SPARK_REST_MV_URI=http://rest-mv:8181\n"
                 "export NOVAROCKS_SPARK_S3_ENDPOINT=http://minio:9000\n"
-                "export NOVAROCKS_NATIVE_SHARED_SECRET=private-native-secret\n"
+                "export NOVAROCKS_INTERNAL_COMMUNICATION_SHARED_SECRET=private-native-secret\n"
                 "export NOVA_ENV_FE_HTTP_PORT=18888\n"
             )
         for instance in ("fe", "be0", "be1", "be2"):
             place = root / "roles" / instance
             place.mkdir(parents=True)
-            path = place / "config.properties"
-            body = f"node.id={instance}\n".encode()
-            path.write_bytes(body)
-            hashes[str(path.relative_to(root))] = hashlib.sha256(body).hexdigest()
+            files = {"config.properties": f"coordinator={str(instance == 'fe').lower()}\n",
+                     "node.properties": f"node.id={instance}\nnode.data-dir={root / 'data' / instance}\n"}
+            for name, content in files.items():
+                path = place / name
+                body = content.encode()
+                path.write_bytes(body)
+                hashes[str(path.relative_to(root))] = hashlib.sha256(body).hexdigest()
             etc[instance] = str(place)
             data[instance] = str(root / "data" / instance)
             endpoints[instance] = {"installation_id": instance}
@@ -134,8 +138,30 @@ class TrinoTests(unittest.TestCase):
         (root / "manifest.json").write_text(json.dumps(self.manifest))
         return etc, data
 
-    def stock_backend(self, *, unavailable_mount_at=None):
+    def migrated_inputs(self, etc):
+        root = self.root.resolve() / "scenario"
+        roles = {}
+        for instance, original in etc.items():
+            directory = root / "edited" / instance
+            shutil.copytree(original, directory)
+            # The stock launch must use this distinct content, not the immutable source.
+            path = directory / "config.properties"
+            path.write_text(path.read_text() + "query.max-length=32000\n")
+            roles[instance] = {
+                "etc_dir": str(directory),
+                "files": {path.relative_to(directory).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+                          for path in directory.rglob("*") if path.is_file()},
+            }
+        manifest = {"schema_version": 1, "roles": roles}
+        path = root / "migrated.json"
+        path.write_text(json.dumps(manifest))
+        return path, manifest
+
+    def stock_backend(self, *, unavailable_mount_at=None, migrated=False, on_launch=None):
         etc, data = self.publish_cluster_inputs()
+        migrated_path, migrated_manifest = self.migrated_inputs(etc) if migrated else (None, None)
+        if migrated_manifest:
+            etc = {instance: row["etc_dir"] for instance, row in migrated_manifest["roles"].items()}
         events, live, evidence = [], {}, {}
         test = self
 
@@ -183,12 +209,14 @@ class TrinoTests(unittest.TestCase):
                         {"Type": "tmpfs", "Destination": data[instance], "RW": True},
                     ],
                 }
+                if on_launch:
+                    on_launch(instance, Path(etc[instance]))
                 return identity
 
-        return Backend(), events, live, evidence
+        return Backend(), events, live, evidence, migrated_path, migrated_manifest
 
     def test_stock_cluster_reuses_four_readonly_directories_and_private_network(self):
-        backend, events, live, private_files = self.stock_backend()
+        backend, events, live, private_files, _, _ = self.stock_backend()
         path = self.root / "cluster.json"
         with patch.dict(os.environ, {}, clear=True):
             receipt = trino_run.start_cluster(self.env, "pin", "cluster", path, backend)
@@ -196,6 +224,7 @@ class TrinoTests(unittest.TestCase):
         self.assertEqual(receipt["coordinator_host_port"], 49154)
         self.assertEqual(receipt["coordinator_port"], 18888)
         self.assertTrue(receipt["started"])
+        self.assertNotIn("migrated_role_manifest", receipt)
         self.assertTrue(all(row["etc_read_only"] for row in receipt["instances"].values()))
         self.assertFalse(any(path.exists() for path in private_files.values()))
         self.assertNotIn("private-secret", path.read_text())
@@ -205,7 +234,7 @@ class TrinoTests(unittest.TestCase):
                          [identity for event, identity in reversed(events) if event == "launch"])
 
     def test_stock_cluster_refuses_wrong_mount_and_waits_for_each_created_container(self):
-        backend, events, live, _ = self.stock_backend(unavailable_mount_at="be1")
+        backend, events, live, _, _, _ = self.stock_backend(unavailable_mount_at="be1")
         path = self.root / "cluster.json"
         with patch.dict(os.environ, {}, clear=True), self.assertRaisesRegex(
                 fixture_runtime.RuntimeFailure, "unexpected role mount"):
@@ -217,6 +246,135 @@ class TrinoTests(unittest.TestCase):
         self.assertFalse(receipt["started"])
         self.assertTrue(receipt["instances"]["be1"]["exited"])
         self.assertNotIn("container_id", receipt["instances"]["be2"])
+
+    def test_stock_cluster_uses_migrated_inputs_and_stops_by_exact_ids(self):
+        backend, events, live, _, manifest_path, manifest = self.stock_backend(migrated=True)
+        path = manifest_path.with_name("cluster.json")
+        with (patch.dict(os.environ, {}, clear=True),
+              patch.object(trino_run.runtime, "Docker", return_value=backend), patch("builtins.print")):
+            self.assertEqual(trino_run.main(["start-cluster", "--env-file", str(self.env), "--image", "pin",
+                "--name", "cluster", "--receipt", str(path), "--migrated-role-manifest", str(manifest_path)]), 0)
+            receipt = json.loads(path.read_bytes())
+            self.assertTrue(receipt["started"])
+            self.assertEqual(receipt["migrated_role_manifest"], {
+                "path": str(manifest_path), "sha256": hashlib.sha256(manifest_path.read_bytes()).hexdigest(),
+            })
+            for instance, row in receipt["instances"].items():
+                expected = manifest["roles"][instance]
+                self.assertEqual(row["etc_dir"], expected["etc_dir"])
+                self.assertEqual(row["sha256"], fixture_runtime.digest(expected["files"]))
+                self.assertEqual(row["data_dir"], self.manifest["novarocks"]["role_data_dirs"][instance])
+                self.assertEqual(row["installation_id"], instance)
+                self.assertTrue(row["etc_read_only"])
+            manifest_path.unlink()
+            self.assertEqual(trino_run.main(["stop-cluster", "--env-file", str(self.env), "--receipt", str(path)]), 0)
+        self.assertFalse(live)
+        self.assertCountEqual([i for event, i in events if event == "exit"],
+                              [i for event, i in events if event == "launch"])
+
+    def test_migrated_cluster_rejects_changed_publication_before_alternate_inputs(self):
+        etc, _ = self.publish_cluster_inputs()
+        alternate, _ = self.migrated_inputs(etc)
+        (Path(etc["be2"]) / "config.properties").write_text("changed")
+        backend = Mock()
+        path = alternate.with_name("cluster.json")
+        with patch.dict(os.environ, {}, clear=True), self.assertRaisesRegex(
+                fixture_runtime.RuntimeFailure, "IncompletePublication"):
+            trino_run.start_cluster(self.env, "pin", "cluster", path, backend, migrated_role_manifest=alternate)
+        self.assertFalse(path.exists())
+        self.sweep.assert_not_called()
+        self.assertEqual(backend.mock_calls, [])
+
+    def test_migrated_cluster_rejects_invalid_paths_and_manifests_before_docker(self):
+        etc, _ = self.publish_cluster_inputs()
+        alternate, valid = self.migrated_inputs(etc)
+        original_json = alternate.read_text()
+        path = alternate.with_name("cluster.json")
+        fe = Path(valid["roles"]["fe"]["etc_dir"])
+        fe_file = fe / "config.properties"
+        old_content = fe_file.read_bytes()
+        backend = Mock()
+
+        def rejects(pattern, manifest_path=alternate):
+            with patch.dict(os.environ, {}, clear=True), self.assertRaisesRegex(
+                    fixture_runtime.RuntimeFailure, pattern):
+                trino_run.start_cluster(self.env, "pin", "cluster", path, backend,
+                                        migrated_role_manifest=manifest_path)
+            self.assertFalse(path.exists())
+            self.sweep.assert_not_called()
+            self.assertEqual(backend.mock_calls, [])
+
+        fe_file.write_bytes(b"wrong")
+        rejects("inventory or hashes")
+        fe_file.write_bytes(old_content)
+        extra = fe / "extra.properties"
+        extra.touch()
+        rejects("file inventory")
+        extra.unlink()
+        extra.symlink_to(fe_file)
+        rejects("non-regular input")
+        extra.unlink()
+        extra.mkdir()
+        scandir = os.scandir
+
+        def refuse_subdirectory(directory):
+            if Path(directory) == extra:
+                raise PermissionError("fixture rejected directory read")
+            return scandir(directory)
+
+        with patch.object(os, "scandir", side_effect=refuse_subdirectory):
+            rejects("input became unreadable")
+        extra.rmdir()
+        alias = alternate.with_name("manifest-link.json")
+        alias.symlink_to(alternate)
+        rejects("canonical under", alias)
+        rejects("canonical under", self.root.resolve() / "files.json")
+        rejects("canonical under", str(alternate.parent) + "/./migrated.json")
+        alternate.write_text(original_json.replace('"schema_version": 1', '"schema_version": 1, "schema_version": 1'))
+        rejects("unreadable migrated")
+        row = valid["roles"]["fe"]
+        node = fe / "node.properties"
+        node.write_text("node.id=wrong\n")
+        row["files"]["node.properties"] = hashlib.sha256(node.read_bytes()).hexdigest()
+        alternate.write_text(json.dumps(valid))
+        rejects("node.properties differs")
+        valid = json.loads(original_json)
+        node.write_bytes((Path(etc["fe"]) / "node.properties").read_bytes())
+        valid["roles"]["be0"]["etc_dir"] = str(fe)
+        alternate.write_text(json.dumps(valid))
+        rejects("disjoint bind sources")
+        valid = json.loads(original_json)
+        del valid["roles"]["be2"]
+        alternate.write_text(json.dumps(valid))
+        rejects("four exact roles")
+
+    def test_migrated_cluster_requires_original_admitted_deadline(self):
+        etc, _ = self.publish_cluster_inputs()
+        alternate, _ = self.migrated_inputs(etc)
+        self.manifest["runtime"]["catalog"] = self.manifest["runtime"].pop("machine")
+        (self.root / "manifest.json").write_text(json.dumps(self.manifest))
+        backend = Mock()
+        with patch.dict(os.environ, {}, clear=True), self.assertRaisesRegex(
+                fixture_runtime.RuntimeFailure, "bounded fixture run"):
+            trino_run.start_cluster(self.env, "pin", "cluster", alternate.with_name("cluster.json"), backend,
+                                    migrated_role_manifest=alternate)
+        self.sweep.assert_not_called()
+        self.assertEqual(backend.mock_calls, [])
+
+    def test_migrated_cluster_settles_owned_ids_when_inputs_change_during_start(self):
+        def mutate(instance, etc):
+            if instance == "be0":
+                (etc / "config.properties").write_text("changed during start")
+        backend, events, live, _, manifest_path, _ = self.stock_backend(migrated=True, on_launch=mutate)
+        path = manifest_path.with_name("cluster.json")
+        with patch.dict(os.environ, {}, clear=True), self.assertRaisesRegex(
+                fixture_runtime.RuntimeFailure, "inventory or hashes"):
+            trino_run.start_cluster(self.env, "pin", "cluster", path, backend, migrated_role_manifest=manifest_path)
+        self.assertFalse(live)
+        self.assertEqual(events, [("launch", "1" * 64), ("launch", "2" * 64),
+                                  ("exit", "2" * 64), ("exit", "1" * 64)])
+        self.assertFalse(json.loads(path.read_bytes())["started"])
+
 
 def envfile_exists(args):
     return Path(args[args.index("--env-file")+1]).exists()

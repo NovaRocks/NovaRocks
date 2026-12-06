@@ -116,6 +116,8 @@ def main(argv=None):
                 if not isinstance(arguments, list) or len(arguments) < 3 or not scope.belongs(arguments[2]):
                     raise runtime.RuntimeFailure('InvalidScratchScope', 'OSS request leaves the original run')
                 arguments = list(arguments)
+                if arguments[0] in ('list-prefix', 'list-multipart-prefix', 'cleanup-directories'):
+                    raise runtime.RuntimeFailure('InvalidScratchScope', 'OSS namespace discovery and batch deletion belong to cleanup')
                 if arguments[2].startswith('s3a://'):
                     arguments[2] = 's3://' + arguments[2][6:]
                 output = owner.backend.run_oss(snapshot, validate_sdk_arguments(arguments), deadline=deadline)

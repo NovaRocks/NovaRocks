@@ -14,9 +14,10 @@ import urllib.request
 from urllib.parse import urlsplit
 
 from fixture_inputs import (
-    FixtureInputError, CONSUMER_INPUT_ROOTS, fixture_store, fixture_store_lock,
-    inspect_image, load_inputs, read_recommendations, resolve_inputs,
-    require_relative, run, run_owned_check, validate_artifact,
+    FixtureInputError, CONSUMER_INPUT_ROOTS, canonical_bytes, fixture_store, fixture_store_lock,
+    helm_configmaps, inspect_image, load_inputs, read_json, read_recommendations, resolve_inputs,
+    require_relative, run, run_owned_check, sha256_bytes, sha256_file, validate_artifact,
+    write_trino_helm_directories,
 )
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -176,7 +177,9 @@ class InputBuilder:
         self.image_sources = image_sources or {}
         self.url_prefixes = url_prefixes or {}
         self.timeout = timeout
-        self.outputs = {kind: {} for kind in ("images", "derived_images", "python_environments")}
+        self.outputs = {kind: {} for kind in (
+            "images", "derived_images", "python_environments", "derived_directories",
+        )}
 
     def image(self, kind, name):
         if name in self.outputs[kind]:
@@ -187,7 +190,7 @@ class InputBuilder:
         if info is None:
             if kind == "images":
                 source = self.image_sources.get(name, item["source"])
-                reference = f"{source}:{item['version']}"
+                reference = f"{source}@{item['digest']}" if "digest" in item else f"{source}:{item['version']}"
                 info = inspect_image(reference)
                 if info is None:
                     report_input_action("image_pull", name)
@@ -294,19 +297,63 @@ class InputBuilder:
         self.outputs["python_environments"][name] = value
         return value
 
+    def directory(self, name):
+        outputs = self.outputs["derived_directories"]
+        if name in outputs:
+            return outputs[name]
+        item = self.inputs["derived_directories"][name]
+        chart_name, helm_name = item["chart_artifact"], item["helm_image"]
+        chart = self.inputs["artifacts"][chart_name]
+        helm = self.inputs["images"][helm_name]
+        identity = {
+            "schema": 1, "recipe": item["recipe"], "chart": chart_name,
+            "chart_sha256": chart["sha256"], "helm_version": helm["version"],
+            "helm_digest": helm.get("digest"), "platform": helm["platform"],
+        }
+        destination = (self.store / "derived-directories" / require_relative(name)
+                       / sha256_bytes(canonical_bytes(identity)))
+        receipt_name = "receipt.json"
+        try:
+            destination.stat()
+        except FileNotFoundError:
+            chart_path = self.artifact(chart_name)
+            image = self.image("images", helm_name)
+            report_input_action("directory_build", name)
+            work = Path(tempfile.mkdtemp(prefix=f"{destination.parent.name}-", dir=self.store / "builds"))
+            configmaps = helm_configmaps(image, chart_path, work, timeout_seconds=self.timeout)
+            staged = work / "directories"
+            write_trino_helm_directories(configmaps, staged)
+            rendered = staged / "rendered.yaml"
+            shutil.copyfile(work / "decoder" / "rendered.yaml", rendered)
+            write_result(staged / receipt_name, {
+                **identity, "helm_image_id": image["image_id"], "rendered_sha256": sha256_file(rendered),
+            })
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            staged.rename(destination)
+        except OSError as error:
+            raise FixtureInputError(f"cannot read fixture directory: {destination}") from error
+        receipt = read_json(destination / receipt_name)
+        if receipt.get("schema") != 1:
+            raise FixtureInputError(f"unknown fixture directory receipt schema: {destination}")
+        # Reuse a published directory without reading its role files or recreating dependencies.
+        outputs[name] = {**receipt, "frontend": str(destination / "fe"), "backend": str(destination / "be")}
+        return outputs[name]
+
     def prepare(self, consumer):
         roots = CONSUMER_INPUT_ROOTS.get(consumer)
         for prefix, kind in (("derived:", "derived_images"), ("image:", "images"),
-                             ("artifact:", "artifacts"), ("python:", "python_environments")):
+                             ("artifact:", "artifacts"), ("python:", "python_environments"),
+                             ("directory:", "derived_directories")):
             if consumer.startswith(prefix):
                 roots = ((kind, consumer.removeprefix(prefix)),)
                 break
         if consumer == "all":
-            roots = [(kind, name) for kind in self.outputs for name in self.inputs[kind]]
+            roots = [(kind, name) for kind in self.outputs for name in self.inputs.get(kind, {})]
         if roots is None:
             raise FixtureInputError(f"unknown fixture consumer: {consumer}")
         for kind, name in roots:
             if kind == "python_environments": self.python(name)
+            elif kind == "derived_directories": self.directory(name)
             elif kind == "artifacts": self.artifact(name)
             else: self.image(kind, name)
         return {"platform": self.inputs["platform"], "artifact_dir": str(self.store / "artifacts"),

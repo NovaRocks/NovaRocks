@@ -6,6 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0303
+    scope: "Hadoop version and hint discovery roots."
+    link: "ADR-0303-iceberg-writes-through-rest-catalogs.md"
   - id: ADR-0262
     scope: "Continued independent admission of the built-in unanchored CTAS scan."
     link: "ADR-0262-iceberg-write-classes-and-exact-create-cleanup.md"

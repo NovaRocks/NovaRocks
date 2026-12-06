@@ -6,7 +6,7 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0301
+  - id: ADR-0304
     scope: "Decisions 2 and 4 for development SQL and System selection and evidence"
   - id: ADR-0296
     scope: "Decision 4, cross-run reuse of development evidence"

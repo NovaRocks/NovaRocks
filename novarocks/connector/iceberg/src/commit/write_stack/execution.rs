@@ -175,6 +175,7 @@ impl ConnectorWriteExecutionFactory for IcebergWriteStackExecutionFactory {
 fn staged_path(
     handle: &IcebergWriterHandle,
     physical: &ConnectorWriterPhysicalContext,
+    writer_instance: uuid::Uuid,
     partition_path: &str,
     sequence: u64,
     extension: &str,
@@ -185,7 +186,7 @@ fn staged_path(
         uuid::Uuid::from_bytes(physical.execution_query_id())
     );
     let name = format!(
-        "{}-{}-{:08x}-{:08x}-{:016x}.{extension}",
+        "{}-{}-{:08x}-{:08x}-{writer_instance}-{:016x}.{extension}",
         handle.branch().as_str(),
         uuid::Uuid::from_bytes(physical.task_key()),
         physical.driver_id(),
@@ -567,6 +568,8 @@ struct IcebergEqualityDeleteStackWriter {
     request_context: ConnectorRequestContext,
     file_io: crate::iceberg::io::FileIO,
     staging_dir: String,
+    writer_instance: uuid::Uuid,
+    next_file: u64,
     target: super::equality_schema::EqualityDeleteFileTarget,
     resources: Option<ConnectorExecutionResources>,
     equality_field_ids: Vec<i32>,
@@ -621,6 +624,8 @@ impl IcebergEqualityDeleteStackWriter {
             request_context: request.context,
             file_io,
             staging_dir,
+            writer_instance: uuid::Uuid::new_v4(),
+            next_file: 0,
             target,
             resources: request.resources,
             equality_field_ids,
@@ -644,9 +649,20 @@ impl ConnectorBatchWriter for IcebergEqualityDeleteStackWriter {
         if batch.num_rows() == 0 {
             return Ok(());
         }
+        let ordinal = self.next_file;
+        self.next_file = ordinal.checked_add(1).ok_or_else(|| {
+            error(
+                ConnectorErrorKind::Internal,
+                "Iceberg equality-delete file ordinal overflow",
+            )
+        })?;
+        let path = format!(
+            "{}/equality-delete-{}-{ordinal:016x}.parquet",
+            self.staging_dir, self.writer_instance,
+        );
         let written = crate::commit::equality_delete_writer::write_equality_delete_file_journaled(
             &self.file_io,
-            &self.staging_dir,
+            &path,
             self.handle.table().default_partition_spec_id(),
             self.target.clone(),
             batch,

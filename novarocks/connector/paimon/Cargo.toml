@@ -31,6 +31,7 @@ test = true
 doctest = false
 
 [dependencies]
+novarocks-config-declaration.workspace = true
 bytes.workspace = true
 futures.workspace = true
 prost.workspace = true

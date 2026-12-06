@@ -20,39 +20,39 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA ice_hadoop.iceberg_meta_db_${uuid0};
+CREATE SCHEMA ice_rest.iceberg_meta_db_${uuid0};
 
 -- query 2
 -- @skip_result_check=true
-CREATE TABLE ice_hadoop.iceberg_meta_db_${uuid0}.metapart_${uuid0} (id INT, region VARCHAR) WITH (partitioning = ARRAY['region'], format_version = 3);
+CREATE TABLE ice_rest.iceberg_meta_db_${uuid0}.metapart_${uuid0} (id INT, region VARCHAR) WITH (partitioning = ARRAY['region'], format_version = 3);
 
 -- query 3
 -- @skip_result_check=true
-INSERT INTO ice_hadoop.iceberg_meta_db_${uuid0}.metapart_${uuid0} VALUES
+INSERT INTO ice_rest.iceberg_meta_db_${uuid0}.metapart_${uuid0} VALUES
   ROW(1, 'us'), ROW(2, 'us'), ROW(3, 'eu');
 
 -- query 4
 -- 2 partitions: 'us' and 'eu'.
 SELECT count(*) AS n_partitions
-  FROM ice_hadoop.iceberg_meta_db_${uuid0}."metapart_${uuid0}$partitions";
+  FROM ice_rest.iceberg_meta_db_${uuid0}."metapart_${uuid0}$partitions";
 
 -- query 5
 -- Total rows across all partitions = 3.
 SELECT sum(record_count) AS total_records
-  FROM ice_hadoop.iceberg_meta_db_${uuid0}."metapart_${uuid0}$partitions";
+  FROM ice_rest.iceberg_meta_db_${uuid0}."metapart_${uuid0}$partitions";
 
 -- query 6
 SELECT p."partition".region AS region, p.data.id.min AS min_id, p.data.id.max AS max_id
-  FROM ice_hadoop.iceberg_meta_db_${uuid0}."metapart_${uuid0}$partitions" p
+  FROM ice_rest.iceberg_meta_db_${uuid0}."metapart_${uuid0}$partitions" p
  ORDER BY region;
 
 -- query 7
-SELECT * FROM ice_hadoop.iceberg_meta_db_${uuid0}."metapart_${uuid0}$partitions" LIMIT 0;
+SELECT * FROM ice_rest.iceberg_meta_db_${uuid0}."metapart_${uuid0}$partitions" LIMIT 0;
 
 -- query 8
 -- @skip_result_check=true
-DROP TABLE ice_hadoop.iceberg_meta_db_${uuid0}.metapart_${uuid0};
+DROP TABLE ice_rest.iceberg_meta_db_${uuid0}.metapart_${uuid0};
 
 -- query 9
 -- @skip_result_check=true
-DROP SCHEMA ice_hadoop.iceberg_meta_db_${uuid0};
+DROP SCHEMA ice_rest.iceberg_meta_db_${uuid0};
