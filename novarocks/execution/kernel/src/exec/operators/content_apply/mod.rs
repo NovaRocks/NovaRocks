@@ -48,7 +48,7 @@ use crate::{
                 ExportedKeys, IndexView, KeyEquality, KeyInput, KeySpec, PreparedKeyBatch,
             },
         },
-        pipeline::driver_step::TurnWork,
+        pipeline::driver_step::WorkPages,
         shared_stage::arithmetic,
     },
     runtime::task::{ExecutionFailure, ExecutionResult},
@@ -285,13 +285,15 @@ impl WeightFinalizer {
     /// Returns true at the end of the original assignment directory.
     pub(crate) fn advance(
         &mut self,
-        turn: &mut TurnWork,
+        pages: WorkPages,
         work: &BulkWork<'_>,
     ) -> ExecutionResult<bool> {
+        let mut remaining = pages.rows();
         while self.keys.values.len() != self.keys.len() {
-            if !turn.try_consume(1) {
+            if remaining == 0 {
                 return Ok(false);
             }
+            remaining -= 1;
             work.control.checkpoint(0)?;
             self.keys.values.push(ContentWeight {
                 net: 0,
@@ -301,9 +303,10 @@ impl WeightFinalizer {
         while self.range != self.assignments.range_count() {
             let assignment = self.assignments.range(self.range)?;
             while let Some(found) = assignment.matches().get(self.offset) {
-                if !turn.try_consume(1) {
+                if remaining == 0 {
                     return Ok(false);
                 }
+                remaining -= 1;
                 work.control.checkpoint(0)?;
                 let BulkMatch::Found(key) = found else {
                     return Err(contract("content equality failed to admit a captured row"));
@@ -592,7 +595,7 @@ impl ContentApplyTail {
         &mut self,
         index: &ContentApplyIndex,
         page_rows: NonZeroUsize,
-        turn: &mut TurnWork,
+        pages: WorkPages,
         conversions: &mut ValueConversionContext,
         work: &BulkWork<'_>,
         drop_insert: impl FnOnce() -> ExecutionResult<bool>,
@@ -601,7 +604,10 @@ impl ContentApplyTail {
         let mut copies = self.copies;
         let mut counts = self.counts;
         let mut keys = AggregateVec::new_in(work.allocator.clone());
-        while next < self.end && keys.len() < page_rows.get() && turn.try_consume(1) {
+        for _ in 0..pages.rows() {
+            if next == self.end || keys.len() == page_rows.get() {
+                break;
+            }
             work.control.checkpoint(0)?;
             let key = index.key_at(next)?;
             if copies == 0 {
@@ -646,11 +652,12 @@ impl ContentApplyTail {
     pub(crate) fn verify_next(
         &mut self,
         index: &ContentApplyIndex,
-        turn: &mut TurnWork,
+        pages: WorkPages,
         conversions: &mut ValueConversionContext,
         work: &BulkWork<'_>,
     ) -> ExecutionResult<()> {
-        while self.next < self.end && turn.try_consume(1) {
+        let visits = (self.end - self.next).min(pages.rows());
+        for _ in 0..visits {
             let key = index.key_at(self.next)?;
             let verified = index.verify_key(key, conversions, work)?;
             self.counts = self

@@ -4092,11 +4092,8 @@ impl SinkKernel for DataStreamSinkOperator {
         self.flush_pending(false)?;
         Ok(SinkStep::new(self.next_work(generation), rows))
     }
-    fn poll(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<SinkStep> {
+    fn poll(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<SinkStep> {
         let generation = self.send_observable.generation();
-        if !ctx.work().try_consume(1) {
-            return Ok(SinkStep::new(NextStep::Yield, 0));
-        }
         if let Some(error) = self.current_error() {
             return Err(error);
         }

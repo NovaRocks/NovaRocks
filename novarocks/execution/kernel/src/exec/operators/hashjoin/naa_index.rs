@@ -31,7 +31,7 @@ use crate::{
             BulkMatch, BulkPresenceBatch, BulkProbeBatch, BulkWork, IndexPurpose, KeyInput,
             NullPolicy, PreparedKeyBatch,
         },
-        pipeline::driver_step::TurnWork,
+        pipeline::driver_step::StepWork,
     },
     runtime::task::ExecutionResult,
 };
@@ -83,7 +83,7 @@ enum RowDomain {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum NaaCandidateStep {
     Row(BuildRowId),
-    Yielded,
+    PagePending,
     Finished,
 }
 impl NaaCandidateStore {
@@ -445,13 +445,14 @@ impl NaaCandidates {
     pub(crate) fn next(
         &mut self,
         store: &NaaCandidateStore,
-        turn: &mut TurnWork,
+        visits: &mut StepWork,
+        limit: usize,
         work: &BulkWork<'_>,
     ) -> ExecutionResult<NaaCandidateStep> {
         work.control.checkpoint(0)?;
         if self.exact.start < self.exact.end {
-            if !turn.try_consume(1) {
-                return Ok(NaaCandidateStep::Yielded);
+            if visits.take(limit, 1) == 0 {
+                return Ok(NaaCandidateStep::PagePending);
             }
             let position = self.exact.start;
             self.exact.start += 1;
@@ -465,11 +466,16 @@ impl NaaCandidates {
         }
         loop {
             work.control.checkpoint(0)?;
-            if matches!(self.remainder, RowDomain::Empty) {
+            let finished = match &self.remainder {
+                RowDomain::Empty => true,
+                RowDomain::Physical(range) | RowDomain::Group { range, .. } => range.is_empty(),
+                RowDomain::GlobalNulls { run, .. } => *run == store.rows.run_count(),
+            };
+            if finished {
                 return Ok(NaaCandidateStep::Finished);
             }
-            if !turn.try_consume(1) {
-                return Ok(NaaCandidateStep::Yielded);
+            if visits.take(limit, 1) == 0 {
+                return Ok(NaaCandidateStep::PagePending);
             }
             let row = match &mut self.remainder {
                 RowDomain::Empty => unreachable!(),
@@ -485,10 +491,6 @@ impl NaaCandidates {
                     range.next().map(|position| csr.row(position)).transpose()?
                 }
                 RowDomain::GlobalNulls { run, page, row } => {
-                    if *run == store.rows.run_count() {
-                        self.remainder = RowDomain::Empty;
-                        continue;
-                    }
                     let run_id = B3RunId::from_input_slot(*run, store.rows.run_count())?;
                     let pages = store.rows.run(run_id)?.ordinary_null_pages()?;
                     if *page == pages.len() {

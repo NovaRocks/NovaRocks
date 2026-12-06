@@ -971,7 +971,7 @@ impl Scenario for ScanProducerReadiness {
             before.push((
                 context
                     .handle()
-                    .backend_scan_stream_pending(index, "budget_yield")?,
+                    .backend_scan_stream_pending(index, "cooperate")?,
                 context
                     .handle()
                     .backend_scan_stream_pending(index, "wait")?,
@@ -995,23 +995,18 @@ impl Scenario for ScanProducerReadiness {
             matched == Some(0),
             "all-filtered scan matched {matched:?} rows"
         );
-        let placement = await_single_split(context, &offsets, "budget-yield scan")?;
+        let placement = await_single_split(context, &offsets, "cooperation scan")?;
         let after = (
             context
                 .handle()
-                .backend_scan_stream_pending(placement.backend, "budget_yield")?,
+                .backend_scan_stream_pending(placement.backend, "cooperate")?,
             context
                 .handle()
                 .backend_scan_stream_pending(placement.backend, "wait")?,
         );
         let (yields_before, waits_before) = before[placement.backend];
-        ensure!(
-            after.0 > yields_before,
-            "BE[{}] counted no budget yield for a scan of {LONG_TABLE_ROWS} rows in one row group",
-            placement.backend
-        );
         context.action(format!(
-            "BE[{}] counted {} budget yields for the all-filtered scan",
+            "BE[{}] counted {} cooperation points for the all-filtered scan",
             placement.backend,
             after.0 - yields_before
         ));

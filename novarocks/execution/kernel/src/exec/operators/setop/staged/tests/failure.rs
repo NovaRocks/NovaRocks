@@ -15,7 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::{super::contract, fixtures::Fixture};
+use super::{
+    super::contract,
+    fixtures::{Fixture, TEST_TAIL_ROWS},
+};
 use arrow::datatypes::DataType;
 use novarocks_local_program::SetOpKind;
 use novarocks_type_contract::FunctionValueType;
@@ -44,7 +47,7 @@ fn first_failure_prevents_any_publication_or_tail_read() {
     assert_eq!(
         fixture
             .frame
-            .claim_tail(&fixture.work())
+            .claim_tail(TEST_TAIL_ROWS, &fixture.work())
             .err()
             .unwrap()
             .to_string(),

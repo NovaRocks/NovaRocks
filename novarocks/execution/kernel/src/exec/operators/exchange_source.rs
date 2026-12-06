@@ -328,9 +328,6 @@ impl SourceKernel for ExchangeSourceOperator {
                     .ensure_mem_tracker(receiver_key(self.binding.key), root)?;
             }
         }
-        if !ctx.work().try_consume(1) {
-            return Ok(StepResult::new(None, NextStep::Yield, 0));
-        }
         let observed_generation = self.source_observable.generation();
         if !self.logged_first_pull {
             self.logged_first_pull = true;

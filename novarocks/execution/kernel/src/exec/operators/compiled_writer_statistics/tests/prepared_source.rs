@@ -162,10 +162,7 @@ fn plan_tree_prepared_partial_and_last_independent_schema_keep_actual_creation()
     let step = operator.as_mut();
     assert!(matches!(step.initial_step(), NextStep::NeedInput));
     step.finish(&mut ctx).unwrap();
-    let paused = step.drive(&mut ctx).unwrap();
-    assert!(paused.output.is_none());
-    assert!(matches!(paused.next, NextStep::Yield));
-    ctx.work().begin_turn(8).unwrap();
+    assert!(matches!(step.initial_step(), NextStep::Runnable));
     let completed = step.drive(&mut ctx).unwrap();
     assert!(matches!(completed.next, NextStep::Finished));
     let output = completed

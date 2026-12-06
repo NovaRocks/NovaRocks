@@ -189,11 +189,12 @@ impl ExitObservation {
 pub trait OperatorLifecycle: Send {
     fn name(&self) -> &str;
 
-    /// Install the owned provider handle before activation. Only the driver
-    /// replenishes the shared allowance; synchronous work borrows DriverStep.
-    fn bind_poll_budget(
+    /// Install the provider's cooperation handle and the host's observation
+    /// before activation. Only the driver can begin a new turn.
+    fn bind_connector_turn(
         &mut self,
-        _budget: novarocks_spi::connector::read_stack::ConnectorPollBudget,
+        _turn: novarocks_spi::connector::read_stack::ConnectorTurn,
+        _observation: novarocks_spi::connector::read_stack::ConnectorTurnObservation,
     ) {
     }
 

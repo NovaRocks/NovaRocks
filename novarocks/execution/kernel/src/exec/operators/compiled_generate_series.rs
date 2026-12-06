@@ -501,14 +501,11 @@ impl TransformKernel for CompiledGenerateSeriesProcessor {
         }
     }
 
-    fn drive(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
+    fn drive(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
         self.alive()?;
         let Some(cursor) = self.cursor else {
             return Ok(StepResult::new(None, NextStep::Finished, 0));
         };
-        if !ctx.work().try_consume(1) {
-            return Ok(StepResult::new(None, NextStep::Yield, 0));
-        }
         let result = (|| {
             let mut work = EvaluationCheckpoints::new(self.control.as_ref());
             work.flush()?;

@@ -593,7 +593,7 @@ impl ChildStep {
                     std::time::Instant::now()
                         .checked_add(duration)
                         .ok_or_else(|| fault(ChildContractFailure::InvalidExitWatch))?,
-                    ctx.work().generation().get(),
+                    ctx.turn_generation().get(),
                 ),
             )),
         };

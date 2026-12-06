@@ -1449,7 +1449,7 @@ mod tests {
     impl crate::exec::node::scan::ScanStreamSource for ScanHolderStreamSource {
         fn claim(
             &self,
-            _: novarocks_spi::connector::read_stack::ConnectorPollBudget,
+            _: novarocks_spi::connector::read_stack::ConnectorTurn,
             _: Option<crate::runtime::profile::RuntimeProfile>,
             _: Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>,
         ) -> ExecutionResult<crate::exec::node::scan::ScanOutputStream> {

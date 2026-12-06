@@ -415,12 +415,13 @@ impl SourceKernel for JoinFinalizeSource {
                 .ok_or(ConstructionFailure::MissingOwner)?,
             control: &self.control,
         };
+        let pages = ctx.pages();
         let account = ctx.delivery_account();
         let result = self
             .worker
             .as_mut()
             .ok_or_else(|| build_contract("join finalizer polled after its real exit"))?
-            .step_with_delivery(&frame, ctx.work(), &work, account);
+            .step_with_delivery(&frame, pages, ctx.work(), &work, account);
         self.record_key_work();
         let step = match result {
             Ok(step) => step,
@@ -433,7 +434,6 @@ impl SourceKernel for JoinFinalizeSource {
         let next = match step {
             FinalizeStep::Finished | FinalizeStep::Retired => NextStep::Finished,
             FinalizeStep::Progressed => NextStep::Runnable,
-            FinalizeStep::Yielded => NextStep::Yield,
             FinalizeStep::Blocked if observable.generation() != observed_generation => {
                 NextStep::Runnable
             }

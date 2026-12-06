@@ -35,7 +35,7 @@ use crate::{
     exec::{
         hash_table::key_index::{BulkWork, IndexPurpose},
         operators::local_exchanger::LocalExchanger,
-        pipeline::driver_step::{TurnWork, run_work},
+        pipeline::driver_step::{TurnWork, WorkPages, run_work},
         shared_stage::key_bitmap::{
             BitmapFreeze, BitmapInitClaim, InitObligation, InitProgress, KeyBitmap, KeyBitmapInit,
         },
@@ -197,7 +197,6 @@ pub(crate) enum FinalizeStep {
     Finished,
     Progressed,
     Blocked,
-    Yielded,
     Retired,
 }
 pub(crate) struct FinalizeWorker {
@@ -642,23 +641,25 @@ impl FinalizeWorker {
         turn: &mut TurnWork,
         work: &BulkWork<'_>,
     ) -> ExecutionResult<FinalizeStep> {
-        self.step_with_delivery(frame, turn, work, None)
+        self.step_with_delivery(frame, turn.pages(), turn, work, None)
     }
 
     pub(crate) fn step_with_delivery(
         &mut self,
         frame: &JoinBuildFrame,
+        pages: WorkPages,
         turn: &mut TurnWork,
         work: &BulkWork<'_>,
         account: Option<&Account>,
     ) -> ExecutionResult<FinalizeStep> {
-        self.step_inner(frame, turn, work, account)
+        self.step_inner(frame, pages, turn, work, account)
             .map_err(|cause| frame.fail(cause))
     }
 
     fn step_inner(
         &mut self,
         frame: &JoinBuildFrame,
+        pages: WorkPages,
         turn: &mut TurnWork,
         work: &BulkWork<'_>,
         account: Option<&Account>,
@@ -688,15 +689,9 @@ impl FinalizeWorker {
         if frame.completion.remaining_demand()? == RemainingDemand::Released {
             return self.retired(frame);
         }
-        if turn.remaining() == 0 {
-            return Ok(FinalizeStep::Yielded);
-        }
         let Some(active) = active else {
             let collecting = matches!(&*frame.state()?, State::Collecting);
             if collecting {
-                if !turn.try_consume(1) {
-                    return Ok(FinalizeStep::Yielded);
-                }
                 return frame.begin(work, account);
             }
             return Ok(FinalizeStep::Blocked);
@@ -714,7 +709,7 @@ impl FinalizeWorker {
                 let worker =
                     self.projections[lane].get_or_insert_with(|| ProjectionWorker::new(work));
                 let before = worker.key_work_facts();
-                let result = worker.step_with_delivery(&slot.build, turn, work, account);
+                let result = worker.step_with_delivery(&slot.build, pages, turn, work, account);
                 let after = worker.key_work_facts();
                 self.key_calls = self
                     .key_calls
@@ -734,7 +729,6 @@ impl FinalizeWorker {
                     }
                     ProjectionStep::Progressed => return Ok(FinalizeStep::Progressed),
                     ProjectionStep::Blocked => continue,
-                    ProjectionStep::Yielded => return Ok(FinalizeStep::Yielded),
                     ProjectionStep::Retired => return self.retired(frame),
                 }
             }
@@ -743,9 +737,6 @@ impl FinalizeWorker {
                     continue;
                 }
                 if self.bitmap.is_none() {
-                    if !turn.try_consume(1) {
-                        return Ok(FinalizeStep::Yielded);
-                    }
                     match init.claim(work.owner, work.control)? {
                         BitmapInitClaim::Range(lease) => self.bitmap = Some(lease),
                         BitmapInitClaim::Pending => continue,
@@ -764,17 +755,8 @@ impl FinalizeWorker {
                         },
                     }
                 }
-                let quota = turn.remaining();
-                if quota == 0 {
-                    return Ok(FinalizeStep::Yielded);
-                }
-                if !turn.try_consume(quota) {
-                    return Err(build_contract(
-                        "join bitmap lost its original turn allowance",
-                    ));
-                }
                 let lease = self.bitmap.as_mut().expect("original bitmap lease");
-                let progress = lease.initialize(quota as usize, work.control)?;
+                let progress = lease.initialize(pages.words::<u64>(), work.control)?;
                 self.next = 0;
                 return match progress {
                     InitProgress::Initialized => {
@@ -787,7 +769,7 @@ impl FinalizeWorker {
                         }
                     }
                     InitProgress::Progressed => Ok(FinalizeStep::Progressed),
-                    InitProgress::Yielded => Ok(FinalizeStep::Yielded),
+                    InitProgress::Yielded => Ok(FinalizeStep::Progressed),
                     InitProgress::Retired => {
                         lease.retire()?;
                         self.bitmap = None;
@@ -796,13 +778,9 @@ impl FinalizeWorker {
                 };
             }
         }
-        if !turn.try_consume(1) {
-            return Ok(FinalizeStep::Yielded);
-        }
         frame.publish(&active, work, account)
     }
 }
 
 #[cfg(test)]
-#[path = "build_finalize_tests.rs"]
 mod tests;

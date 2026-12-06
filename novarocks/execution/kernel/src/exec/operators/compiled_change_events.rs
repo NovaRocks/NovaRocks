@@ -547,14 +547,11 @@ impl TransformKernel for CompiledChangeEventProcessor {
         };
         Ok(StepResult::new(None, next, rows))
     }
-    fn drive(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
+    fn drive(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
         self.alive()?;
         let Some(input) = self.input.as_ref() else {
             return Ok(StepResult::new(None, NextStep::NeedInput, 0));
         };
-        if !ctx.work().try_consume(1) {
-            return Ok(StepResult::new(None, NextStep::Yield, 0));
-        }
         let input = input.clone().into_chunk();
         let output = match self.expand_event(&input, self.next_event) {
             Ok(output) => output,

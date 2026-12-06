@@ -653,9 +653,6 @@ impl SinkKernel for JoinInputSink {
         if self.normal {
             return Ok(SinkStep::new(NextStep::Finished, 0));
         }
-        if !ctx.work().try_consume(1) {
-            return Ok(SinkStep::new(NextStep::Yield, 0));
-        }
         let result: ExecutionResult<()> = (|| {
             let frame = Arc::clone(self.frame()?);
             let schema = self

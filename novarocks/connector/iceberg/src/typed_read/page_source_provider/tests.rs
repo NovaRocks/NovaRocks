@@ -37,7 +37,7 @@ use crate::typed_read::split::{IcebergFileFormat, IcebergSplit, IcebergSplitPara
 use crate::typed_read::table_handle::{IcebergTableHandle, IcebergTableHandleParams};
 
 use super::*;
-use crate::typed_read::test_streams::DrivenStream;
+use crate::typed_read::test_streams::{DrivenStream, begin_test_turn, connector_test_turn};
 
 #[test]
 fn the_provider_shares_one_footer_cache_and_one_delete_manager() {
@@ -287,12 +287,12 @@ fn staged_small_file_preparation_parses_on_advance_and_promotes() {
     let (runtime, _directory, prepared, _) = staged_small_file();
     let filter: Arc<dyn DynamicFilter<IcebergColumnHandle>> =
         Arc::new(CompleteAllDynamicFilter::new(Default::default()));
-    let budget = ConnectorPollBudget::new();
+    let (host, turn) = connector_test_turn();
     let stream = <IcebergPreparedPageSource as ProviderPreparedPageSource<
         IcebergExecutionReadRuntime,
-    >>::promote(Box::new(prepared), &filter, &budget)
+    >>::promote(Box::new(prepared), &filter, &turn)
     .expect("promote prepared split");
-    let mut source = DrivenStream::new(&runtime, stream, budget);
+    let mut source = DrivenStream::new(&runtime, stream, host);
     let mut values = Vec::new();
     while let Some(page) = source.next_page().expect("page") {
         values.extend(ids_of(page));
@@ -309,10 +309,10 @@ fn a_stream_promoted_from_a_prepared_split_counts_its_input_from_creation() {
     let split_bytes = prepared.split.retained_size_in_bytes();
     let filter: Arc<dyn DynamicFilter<IcebergColumnHandle>> =
         Arc::new(CompleteAllDynamicFilter::new(Default::default()));
-    let budget = ConnectorPollBudget::new();
+    let (mut host, turn) = connector_test_turn();
     let mut stream = <IcebergPreparedPageSource as ProviderPreparedPageSource<
         IcebergExecutionReadRuntime,
-    >>::promote(Box::new(prepared), &filter, &budget)
+    >>::promote(Box::new(prepared), &filter, &turn)
     .expect("promote prepared stream");
     // The input left the preparation with the promotion; the stream holds
     // it, and reports it, before its first poll.
@@ -324,7 +324,7 @@ fn a_stream_promoted_from_a_prepared_split_counts_its_input_from_creation() {
     let values = runtime.block_on(async {
         let mut values = Vec::new();
         loop {
-            budget.refill(1024);
+            begin_test_turn(&mut host);
             match stream.next().await {
                 Some(page) => values.extend(ids_of(page.expect("page"))),
                 None => break values,
@@ -368,8 +368,8 @@ fn a_frozen_byte_target_sizes_cold_and_prepared_reads_identically() {
     drop(fixture);
     let filter: Arc<dyn DynamicFilter<IcebergColumnHandle>> =
         Arc::new(CompleteAllDynamicFilter::new(Default::default()));
-    let assert_output = |stream, budget| {
-        let mut source = DrivenStream::new(&runtime, stream, budget);
+    let assert_output = |stream, host| {
+        let mut source = DrivenStream::new(&runtime, stream, host);
         for expected_id in 1..=3 {
             let page = source.next_page().expect("read page").expect("one row");
             assert_eq!(ids_of(page), vec![expected_id]);
@@ -378,7 +378,7 @@ fn a_frozen_byte_target_sizes_cold_and_prepared_reads_identically() {
         source.close().expect("close stream");
     };
 
-    let budget = ConnectorPollBudget::new();
+    let (host, turn) = connector_test_turn();
     let stream = provider
         .create_page_stream(
             &session,
@@ -388,10 +388,10 @@ fn a_frozen_byte_target_sizes_cold_and_prepared_reads_identically() {
             0,
             &columns,
             &filter,
-            &budget,
+            &turn,
         )
         .expect("cold stream");
-    assert_output(stream, budget);
+    assert_output(stream, host);
 
     let ProviderPreparationStart::Prepared(mut prepared) = provider
         .prepare_page_source(
@@ -415,9 +415,9 @@ fn a_frozen_byte_target_sizes_cold_and_prepared_reads_identically() {
         std::thread::yield_now();
     }
     assert_eq!(prepared.retained_input_bytes(), file_size);
-    let budget = ConnectorPollBudget::new();
-    let stream = prepared.promote(&filter, &budget).expect("prepared stream");
-    assert_output(stream, budget);
+    let (host, turn) = connector_test_turn();
+    let stream = prepared.promote(&filter, &turn).expect("prepared stream");
+    assert_output(stream, host);
 }
 
 #[test]
@@ -450,7 +450,7 @@ fn the_provider_streams_a_data_split_and_refuses_a_pair_it_cannot_read() {
     ];
     let filter: Arc<dyn DynamicFilter<IcebergColumnHandle>> =
         Arc::new(CompleteAllDynamicFilter::new(Default::default()));
-    let budget = ConnectorPollBudget::new();
+    let (mut host, turn) = connector_test_turn();
     let open = |table: &IcebergRuntimeRelation, split: &IcebergReadSplit| {
         <IcebergPageSourceProvider as ProviderReadPageSourceProvider<
             IcebergExecutionReadRuntime,
@@ -463,7 +463,7 @@ fn the_provider_streams_a_data_split_and_refuses_a_pair_it_cannot_read() {
             0,
             &columns,
             &filter,
-            &budget,
+            &turn,
         )
     };
 
@@ -476,7 +476,7 @@ fn the_provider_streams_a_data_split_and_refuses_a_pair_it_cannot_read() {
     let values = runtime.block_on(async {
         let mut values = Vec::new();
         loop {
-            budget.refill(1024);
+            begin_test_turn(&mut host);
             match stream.next().await {
                 Some(page) => values.extend(ids_of(page.expect("page"))),
                 None => break values,

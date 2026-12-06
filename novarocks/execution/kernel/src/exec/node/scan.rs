@@ -22,7 +22,7 @@ use futures::future::BoxFuture;
 
 use crate::exec::chunk::Chunk;
 use crate::runtime::profile::RuntimeProfile;
-use novarocks_spi::connector::read_stack::ConnectorPollBudget;
+use novarocks_spi::connector::read_stack::ConnectorTurn;
 
 /// Which work the independently held exit observation actually covers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,12 +85,12 @@ pub type ScanOutputStream = Pin<Box<dyn ScanChunkStream>>;
 
 /// Hands a scan's single output stream to the driver that runs it.
 pub trait ScanStreamSource: Send + Sync {
-    /// Hands the stream over, polled with `budget` in every driver turn and
+    /// Hands the stream over, polled with `turn` in every driver turn and
     /// reporting into the scan operator's own `profile`. A scan has one
     /// stream: a second claim is refused, never a second reader.
     fn claim(
         &self,
-        budget: ConnectorPollBudget,
+        turn: ConnectorTurn,
         profile: Option<RuntimeProfile>,
         construction: Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>,
     ) -> crate::runtime::task::ExecutionResult<ScanOutputStream>;
@@ -173,7 +173,7 @@ pub(crate) struct UnusedScanStream;
 impl ScanStreamSource for UnusedScanStream {
     fn claim(
         &self,
-        _budget: ConnectorPollBudget,
+        _turn: ConnectorTurn,
         _profile: Option<RuntimeProfile>,
         _construction: Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>,
     ) -> crate::runtime::task::ExecutionResult<ScanOutputStream> {

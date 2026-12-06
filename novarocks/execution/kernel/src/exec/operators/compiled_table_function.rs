@@ -663,14 +663,11 @@ impl TransformKernel for CompiledTableFunctionProcessor {
             }
         }
     }
-    fn drive(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
+    fn drive(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
         self.alive()?;
         let Some(cursor) = self.cursor.as_ref() else {
             return Ok(StepResult::new(None, NextStep::NeedInput, 0));
         };
-        if !ctx.work().try_consume(1) {
-            return Ok(StepResult::new(None, NextStep::Yield, 0));
-        }
         let rows = (self.batch_rows.get() as usize).min(cursor.parent_rows.len() - cursor.offset);
         let output = match self.output_page(cursor, rows) {
             Ok(output) => output,

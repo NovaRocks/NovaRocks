@@ -157,7 +157,11 @@ pub(super) struct SetOpFrame {
 }
 
 impl SetOpFrame {
-    pub(super) fn claim_tail(&self, work: &BulkWork<'_>) -> ExecutionResult<TailClaim<Artifact>> {
+    pub(super) fn claim_tail(
+        &self,
+        range_rows: NonZeroUsize,
+        work: &BulkWork<'_>,
+    ) -> ExecutionResult<TailClaim<Artifact>> {
         match self.completion.tail_status()? {
             TailStatus::Pending => return Ok(TailClaim::Pending),
             TailStatus::Unavailable => return Ok(TailClaim::Unavailable),
@@ -169,7 +173,7 @@ impl SetOpFrame {
             .get_or_init(|| {
                 TailRanges::new(
                     self.completion.clone(),
-                    super::tail::TAIL_WORK_ROWS,
+                    range_rows,
                     work.owner,
                     work.control,
                 )

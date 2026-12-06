@@ -45,7 +45,7 @@ use bytes::Bytes;
 use novarocks_connector_contract::PureProviderCompileError;
 use novarocks_fs::{FileReadContext, FileReadRange};
 use novarocks_spi::connector::read_stack::{
-    ConnectorPollBudget, ConnectorReadSchemaCreation, OwnedConnectorPageStream, PageSourceMetrics,
+    ConnectorReadSchemaCreation, ConnectorTurn, OwnedConnectorPageStream, PageSourceMetrics,
     SourcePage,
 };
 use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
@@ -1854,11 +1854,11 @@ impl IcebergSystemTableProvider {
         scan: &SystemTableScan,
         split: &super::IcebergReadSplit,
         columns: &[IcebergColumnHandle],
-        budget: &ConnectorPollBudget,
+        turn: &ConnectorTurn,
     ) -> Result<OwnedConnectorPageStream, ConnectorError> {
         match split {
             super::IcebergReadSplit::SystemManifest(split) => {
-                self.create_manifest_page_stream(scan, split, columns, budget)
+                self.create_manifest_page_stream(scan, split, columns, turn)
             }
             super::IcebergReadSplit::SystemRelation(split)
                 if split.reference() == scan.reference() =>
@@ -1871,7 +1871,7 @@ impl IcebergSystemTableProvider {
                         "iceberg manifests scan requires format version 2 or 3",
                     ));
                 }
-                self.create_relation_page_stream(scan, selected, budget)
+                self.create_relation_page_stream(scan, selected, turn)
             }
             _ => Err(invalid(
                 "iceberg system work unit differs from its frozen scan reference or relation kind",
@@ -1880,7 +1880,7 @@ impl IcebergSystemTableProvider {
     }
 
     /// The `$files` page stream for one manifest of the pinned snapshot,
-    /// polled with `budget`. Creating it reads nothing; its first poll reads
+    /// polled with `turn`. Creating it reads nothing; its first poll reads
     /// the manifest through the stream's own operations.
     ///
     /// Files and entries share this manifest-unit read. Their frozen relation
@@ -1890,7 +1890,7 @@ impl IcebergSystemTableProvider {
         scan: &SystemTableScan,
         split: &SystemManifestSplit,
         columns: &[IcebergColumnHandle],
-        budget: &ConnectorPollBudget,
+        turn: &ConnectorTurn,
     ) -> Result<OwnedConnectorPageStream, ConnectorError> {
         let relation = FilesSplitRelation::of(scan, split, columns)?;
         let StreamRead {
@@ -1899,7 +1899,7 @@ impl IcebergSystemTableProvider {
             operations,
         } = self.stream_read()?;
         let max_page_rows = self.max_page_rows;
-        let entry_budget = budget.clone();
+        let entry_turn = turn.clone();
         let resources = self.resources.clone();
         let load = async move {
             let mut reader = FrozenMetadataReader::new(&binding, &context);
@@ -1921,7 +1921,7 @@ impl IcebergSystemTableProvider {
                 relation,
                 manifest,
                 context,
-                entry_budget,
+                entry_turn,
                 max_page_rows,
                 bytes_read,
                 resources,
@@ -1930,19 +1930,19 @@ impl IcebergSystemTableProvider {
         Ok(Box::pin(MaterializedPageStream::new(
             Box::pin(load),
             operations,
-            budget,
+            turn,
         )))
     }
 
     /// One of the five single-backend relations, read straight from the
-    /// frozen metadata file, as a page stream polled with `budget`. Creating
+    /// frozen metadata file, as a page stream polled with `turn`. Creating
     /// it reads nothing; its first poll reads the relation through the
     /// stream's own operations.
     fn create_relation_page_stream(
         &self,
         scan: &SystemTableScan,
         selected: Vec<usize>,
-        budget: &ConnectorPollBudget,
+        turn: &ConnectorTurn,
     ) -> Result<OwnedConnectorPageStream, ConnectorError> {
         let StreamRead {
             binding,
@@ -1959,7 +1959,7 @@ impl IcebergSystemTableProvider {
         Ok(Box::pin(MaterializedPageStream::new(
             Box::pin(load),
             operations,
-            budget,
+            turn,
         )))
     }
 

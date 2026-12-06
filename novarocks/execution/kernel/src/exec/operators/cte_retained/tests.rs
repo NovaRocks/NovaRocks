@@ -81,6 +81,8 @@ fn append(lane: &RetainedLane, input: &Chunk, ordinals: &[usize], work: &Account
     lane.append(input, ordinals, &mut step).unwrap()
 }
 
+const TEST_CLEANUP_ROWS: std::num::NonZeroUsize = std::num::NonZeroUsize::new(16).unwrap();
+
 fn borrow(lane: &RetainedLane, reader: usize) -> (RetainedPosition, Chunk) {
     let RetainedRead::Batch { position, chunk } = lane.read(reader).unwrap() else {
         panic!("expected a retained batch")
@@ -91,8 +93,8 @@ fn borrow(lane: &RetainedLane, reader: usize) -> (RetainedPosition, Chunk) {
 #[test]
 fn independent_lane_cursors_need_acknowledgement_and_preserve_zero_column_rows() {
     let (_authority, work) = work(16 * 1024);
-    let lane = RetainedLane::new(2).unwrap();
-    let empty_lane = RetainedLane::new(2).unwrap();
+    let lane = RetainedLane::new(2, TEST_CLEANUP_ROWS).unwrap();
+    let empty_lane = RetainedLane::new(2, TEST_CLEANUP_ROWS).unwrap();
     let input = fixture();
     let RetainedRead::Pending { generation } = lane.read(0).unwrap() else {
         panic!("new producer lane must have no batch")
@@ -144,9 +146,51 @@ fn independent_lane_cursors_need_acknowledgement_and_preserve_zero_column_rows()
 }
 
 #[test]
+fn one_item_cleanup_pages_separate_zero_byte_batches_directory_and_cursors() {
+    let (_authority, work) = work(16 * 1024);
+    let lane = RetainedLane::new(1, std::num::NonZeroUsize::MIN).unwrap();
+    let input = fixture();
+    for _ in 0..SEGMENT_BATCHES {
+        assert!(append(&lane, &input, &[], &work));
+    }
+    let (_, chunk) = borrow(&lane, 0);
+    assert!(chunk.columns().is_empty());
+    assert_eq!(chunk.logical_bytes(), 0);
+    drop(chunk);
+    lane.withdraw(0).unwrap();
+
+    let wake = lane.cleanup_events().generation();
+    for queued in (0..SEGMENT_BATCHES).rev() {
+        let cleanup = lane.cleanup_turn();
+        assert_eq!(cleanup.removed_batches, 1);
+        assert_eq!(cleanup.queued_batches, queued);
+        assert!(!cleanup.released_metadata);
+        assert_eq!(cleanup.progress, CleanupProgress::Runnable);
+    }
+    let before_directory = lane.snapshot(None).unwrap();
+    assert_eq!(before_directory.segment_slots, 0);
+    assert!(before_directory.directory_capacity > 0);
+    assert!(before_directory.cursor_capacity > 0);
+
+    let directory = lane.cleanup_turn();
+    assert_eq!(directory.removed_batches, 0);
+    assert!(directory.released_metadata);
+    assert_eq!(directory.directory_capacity, 0);
+    assert!(directory.cursor_capacity > 0);
+    assert_eq!(directory.progress, CleanupProgress::Runnable);
+
+    let cursors = lane.cleanup_turn();
+    assert_eq!(cursors.removed_batches, 0);
+    assert!(cursors.released_metadata);
+    assert_eq!(cursors.cursor_capacity, 0);
+    assert_eq!(cursors.progress, CleanupProgress::Idle);
+    assert_ne!(lane.cleanup_events().generation(), wake);
+}
+
+#[test]
 fn withdrawing_a_slow_reader_reclaims_in_bounded_turns_with_live_sibling() {
     let (_authority, work) = work(16 * 1024);
-    let lane = RetainedLane::new(5).unwrap();
+    let lane = RetainedLane::new(5, TEST_CLEANUP_ROWS).unwrap();
     let input = fixture();
     for unused in 2..5 {
         lane.withdraw(unused).unwrap();
@@ -167,13 +211,13 @@ fn withdrawing_a_slow_reader_reclaims_in_bounded_turns_with_live_sibling() {
     lane.withdraw(1).unwrap();
     let mut turn = lane.cleanup_turn();
     assert_eq!(turn.progress, CleanupProgress::Runnable);
-    assert_eq!(turn.removed_batches, CLEANUP_TURN_UNITS);
-    assert_eq!(turn.queued_batches, batches - CLEANUP_TURN_UNITS);
+    assert_eq!(turn.removed_batches, TEST_CLEANUP_ROWS.get());
+    assert_eq!(turn.queued_batches, batches - TEST_CLEANUP_ROWS.get());
     let mut removed = turn.removed_batches;
     while turn.progress == CleanupProgress::Runnable {
         assert!(lane.has_demand());
         turn = lane.cleanup_turn();
-        assert!(turn.removed_batches <= CLEANUP_TURN_UNITS);
+        assert!(turn.removed_batches <= TEST_CLEANUP_ROWS.get());
         removed += turn.removed_batches;
     }
     assert_eq!(turn.progress, CleanupProgress::Idle);
@@ -233,7 +277,7 @@ fn prepared_chunk(work: &Account, make_columns: impl FnOnce() -> Vec<ArrayRef>) 
 #[test]
 fn last_withdrawal_wins_a_prepared_append_without_a_publication() {
     let (_authority, work) = work(NARROW_CHARGE);
-    let lane = RetainedLane::new(1).unwrap();
+    let lane = RetainedLane::new(1, TEST_CLEANUP_ROWS).unwrap();
     let allocator = Arc::new(AttributingAllocator::new(System));
     let chunk = prepared_chunk(&work, || vec![column(buffer(&allocator, WIDE_BYTES))]);
     assert_eq!(allocator.snapshot().live_bytes, WIDE_CHARGE);
@@ -252,12 +296,12 @@ fn last_withdrawal_wins_a_prepared_append_without_a_publication() {
 fn rejected_publication_keeps_the_old_prefix_and_cleanup_releases_actual_aliases() {
     let limit = NARROW_CHARGE;
     let (_authority, work) = work(limit);
-    let lane = RetainedLane::new(2).unwrap();
+    let lane = RetainedLane::new(2, TEST_CLEANUP_ROWS).unwrap();
     let allocator = Arc::new(AttributingAllocator::new(System));
 
     let old = prepared_chunk(&work, || vec![column(buffer(&allocator, NARROW_BYTES))]);
     assert!(lane.append_prepared(old.clone(), Some(&work)).unwrap());
-    for _ in 0..CLEANUP_TURN_UNITS {
+    for _ in 0..TEST_CLEANUP_ROWS.get() {
         assert!(append(&lane, &old, &[0], &work));
     }
     drop(old);
@@ -297,7 +341,7 @@ fn rejected_publication_keeps_the_old_prefix_and_cleanup_releases_actual_aliases
             first_cleanup.removed_batches,
             first_cleanup.queued_batches
         ),
-        (CleanupProgress::Runnable, CLEANUP_TURN_UNITS, 1),
+        (CleanupProgress::Runnable, TEST_CLEANUP_ROWS.get(), 1),
     );
     assert_eq!(lane.cleanup_turn().progress, CleanupProgress::Idle);
     assert_eq!(lane.snapshot(None).unwrap().directory_capacity, 0);
@@ -313,7 +357,7 @@ fn rejected_publication_keeps_the_old_prefix_and_cleanup_releases_actual_aliases
 fn compact_projection_releases_excluded_backing_but_preserves_real_shared_backing() {
     for shares_backing in [false, true] {
         let (_authority, work) = work(32 * 1024);
-        let lane = RetainedLane::new(1).unwrap();
+        let lane = RetainedLane::new(1, TEST_CLEANUP_ROWS).unwrap();
         let allocator = Arc::new(AttributingAllocator::new(System));
         let source = prepared_chunk(&work, || {
             let narrow = buffer(&allocator, NARROW_BYTES);

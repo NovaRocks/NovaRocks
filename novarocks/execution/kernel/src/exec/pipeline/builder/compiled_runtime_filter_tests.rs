@@ -2660,11 +2660,10 @@ fn runtime_scalar_memory_actual_scan_driver_bind_funds_original_shift_key() {
             tracker,
             state.error_state(),
         ));
-        let budget = novarocks_spi::connector::read_stack::ConnectorPollBudget::new();
-        budget.refill(u64::from(
-            crate::exec::pipeline::driver_step::DEFAULT_TURN_WORK_UNITS,
-        ));
-        operator.bind_poll_budget(budget);
+        let (mut host, connector) =
+            novarocks_spi::connector::read_stack::ConnectorTurnControl::new();
+        host.begin(std::time::Instant::now() + std::time::Duration::from_secs(3600));
+        operator.bind_connector_turn(connector, host.observation());
         operator.prepare().unwrap();
         operator.bind_runtime_state(&state).unwrap();
         let result = operator.drive_for_test(&state).map(|step| step.output);

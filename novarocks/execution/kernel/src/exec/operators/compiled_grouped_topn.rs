@@ -686,9 +686,6 @@ impl TransformKernel for CompiledGroupedTopNProcessor {
         let Some(index) = self.emission else {
             return Ok(StepResult::new(None, NextStep::NeedInput, 0));
         };
-        if !ctx.work().try_consume(1) {
-            return Ok(StepResult::new(None, NextStep::Yield, 0));
-        }
         let result = ctx.perform(crate::runtime::task::PipelineOperation::Finishing, |_| {
             self.emit_candidate(index)
         });

@@ -27,7 +27,7 @@ use crate::exec::{
         },
     },
     pipeline::{
-        driver_step::{DriverStep, TurnWork},
+        driver_step::{DriverStep, TurnWork, WorkPages},
         input::RawInput,
         operator::{ConstructionFailure, InputConstructionFactory, Operator},
         operator_factory::OperatorFactory,
@@ -36,7 +36,8 @@ use crate::exec::{
     },
 };
 use crate::runtime::{mem_tracker::MemTracker, runtime_state::RuntimeState};
-use std::num::NonZeroU64;
+use novarocks_spi::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
+use std::num::{NonZeroU32, NonZeroU64};
 
 fn input(
     program: &LocalProgram,
@@ -102,7 +103,11 @@ fn finalize(sources: &mut [Box<dyn Operator>], runtime: &RuntimeState) {
             if done[i] {
                 continue;
             }
-            let mut turn = TurnWork::new(NonZeroU64::MIN, 13);
+            let pages = WorkPages::new(ScanOutputPolicy {
+                max_rows: NonZeroU32::new(13).unwrap(),
+                soft_target_new_column_bytes: 13 * size_of::<u64>() as u64,
+            });
+            let mut turn = TurnWork::with_pages(NonZeroU64::MIN, 13, pages);
             let step = source
                 .drive(&mut DriverStep::new(&error, &mut turn, &mut conversions))
                 .unwrap();
@@ -329,7 +334,11 @@ fn nested_loop_mark_cancel_releases_an_open_probe_and_its_build_pages() {
         NextStep::Finished
     ));
     finalize(std::slice::from_mut(&mut finalize_build), &runtime);
-    let mut turn = TurnWork::new(NonZeroU64::MIN, 64);
+    let pages = WorkPages::new(ScanOutputPolicy {
+        max_rows: NonZeroU32::new(4).unwrap(),
+        ..ENGINE_OUTPUT_POLICY
+    });
+    let mut turn = TurnWork::with_pages(NonZeroU64::MIN, 0, pages);
     let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
     let mut step = DriverStep::new(&error, &mut turn, &mut conversions);
     let InputResult::Accepted(admission) = probe.try_push(
@@ -340,6 +349,11 @@ fn nested_loop_mark_cancel_releases_an_open_probe_and_its_build_pages() {
     };
     assert!(admission.unwrap().output.is_none());
     assert!(probe.drive(&mut step).unwrap().output.is_none());
+    let page = probe
+        .drive(&mut DriverStep::new(&error, &mut turn, &mut conversions))
+        .unwrap();
+    assert!(page.output.is_none());
+    assert!(matches!(page.next, NextStep::Runnable));
     assert!(tracker.current() > 0);
     probe.cancel();
     for mut operator in [probe, build, finalize_build] {
@@ -743,6 +757,16 @@ fn b3_independent_t_sources_wait_for_q_and_last_page_handoff_with_partial_consum
         let mut sink = TestDriver::new(sinks[3].as_mut(), &runtime);
         sink.signal_eos().unwrap();
         sink.advance_to_boundary().unwrap();
+        // The retained interval is small even when the R3 page is large.
+        // A scratch reservation for a full page cannot fit in the remaining Work.
+        let headroom = 16 * 1024;
+        assert!(
+            WorkPages::ENGINE.rows() * size_of::<crate::exec::operators::hashjoin::JoinPairRow>()
+                > headroom as usize
+        );
+        tracker
+            .install_limit_once(tracker.current() + headroom)
+            .unwrap();
         let mut done = [false; 2];
         let mut last_page_checked = false;
         for _ in 0..10_000 {

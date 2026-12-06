@@ -386,14 +386,14 @@ pub trait ConnectorPreparedPageSource: Send {
     fn control(&self) -> Arc<dyn ConnectorPreparationControl>;
 
     /// Transfer prepared input to a page stream the host polls with
-    /// `budget`, using the latest dynamic filter. The provider constructs the
+    /// `turn`, using the latest dynamic filter. The provider constructs the
     /// decoder only after this call starts. The preparation control must
     /// cease owning transferred demand input, so a timer holding an old
     /// control cannot stop the promoted stream.
     fn promote(
         self: Box<Self>,
         dynamic_filter: &Arc<super::runtime::ConnectorReadDynamicFilter>,
-        budget: &super::ConnectorPollBudget,
+        turn: &super::ConnectorTurn,
     ) -> Result<super::OwnedConnectorPageStream, ConnectorError>;
 }
 

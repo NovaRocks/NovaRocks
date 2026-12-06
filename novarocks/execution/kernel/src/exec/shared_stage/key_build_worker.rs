@@ -31,16 +31,13 @@ use crate::{
 use novarocks_memory::Account;
 use novarocks_type_contract::ValueTypeStorageLifetime;
 
-struct Retained {
-    task: BulkBuildStep,
-    blocked: bool,
-}
 /// The original K graph bounds actual retained routes/workspaces and merge
 /// positions. This container adds no count, byte, queue or scheduling quota.
 pub(crate) struct KeyBuildWorker {
-    retained: Vec<Retained>,
+    retained: Vec<BulkBuildStep>,
     next: usize,
     observed: u64,
+    checked_blocked: usize,
     advance_calls: u64,
     progress_steps: u64,
     contract: ContractFailure,
@@ -61,6 +58,7 @@ impl KeyBuildWorker {
             retained: Vec::new(),
             next: 0,
             observed: 0,
+            checked_blocked: 0,
             advance_calls: 0,
             progress_steps: 0,
             contract,
@@ -79,6 +77,8 @@ impl KeyBuildWorker {
     /// Only the enclosing retired projection may use this normal cleanup port.
     pub(crate) fn release_retired(&mut self) {
         self.retained.clear();
+        self.next = 0;
+        self.checked_blocked = 0;
     }
     #[cfg(test)]
     pub(crate) fn retained(&self) -> usize {
@@ -119,15 +119,10 @@ impl KeyBuildWorker {
         account: Option<&Account>,
     ) -> ExecutionResult<KeyWorkerStep> {
         work.control.checkpoint(0)?;
-        if !turn.try_consume(1) {
-            return Ok(KeyWorkerStep::Yielded);
-        }
         let generation = changed.generation();
         if generation != self.observed {
-            for retained in &mut self.retained {
-                retained.blocked = false;
-            }
             self.observed = generation;
+            self.checked_blocked = 0;
         }
         // Even when every worker retains a route, K may issue an eager merge
         // using the same actual position. Never gate claim on retained.len().
@@ -139,10 +134,9 @@ impl KeyBuildWorker {
                 // any reservation failure. Dropping it first records abandonment.
                 reserve_push_owned(&mut self.retained, &mut self._storage, work)
                     .map_err(|cause| graph.fail(cause))?;
-                self.retained.push(Retained {
-                    task,
-                    blocked: false,
-                });
+                self.retained.push(task);
+                // Appending can insert work behind the current rotation index.
+                self.checked_blocked = 0;
                 false
             }
             BulkClaim::Pending => true,
@@ -155,48 +149,51 @@ impl KeyBuildWorker {
                 return Ok(KeyWorkerStep::Finished);
             }
         };
-        let mut progressed = !pending;
-        while !self.retained.is_empty() && turn.try_consume(1) {
-            let index = self.next % self.retained.len();
-            self.next = (index + 1) % self.retained.len();
+        let mut remaining = turn.pages().rows();
+        while remaining != 0 && self.checked_blocked < self.retained.len() {
+            let index = self.next;
             self.advance_calls = self.advance_calls.saturating_add(1);
-            let advanced = self.retained[index].task.advance(1, work)?;
-            if matches!(advanced, StepAdvance::Done | StepAdvance::Progressed) {
-                self.progress_steps = self.progress_steps.saturating_add(1);
-            }
-            match advanced {
-                StepAdvance::Done => {
-                    let retained = self.retained.swap_remove(index);
-                    let mut completion = retained.task.finish()?;
-                    graph.complete_with_work(&mut completion, work, account)?;
-                    for task in &mut self.retained {
-                        task.blocked = false;
-                    }
-                    changed.notify_observers();
-                    self.observed = changed.generation();
-                    progressed = true;
+            // A blocked task has visited no data. A runnable task owns the
+            // rest of this step's page, so do not visit another after it.
+            match self.retained[index].advance(remaining, work)? {
+                StepAdvance::Blocked => {
+                    remaining -= 1;
+                    self.checked_blocked += 1;
+                    self.next = (index + 1) % self.retained.len();
                 }
                 StepAdvance::Progressed => {
-                    self.retained[index].blocked = false;
-                    progressed = true;
+                    self.progress_steps = self.progress_steps.saturating_add(1);
+                    self.checked_blocked = 0;
+                    self.next = (index + 1) % self.retained.len();
+                    return Ok(KeyWorkerStep::Progressed);
                 }
-                StepAdvance::Blocked => {
-                    self.retained[index].blocked = true;
-                    if pending && self.retained.iter().all(|task| task.blocked) {
-                        break;
-                    }
+                StepAdvance::Done => {
+                    self.progress_steps = self.progress_steps.saturating_add(1);
+                    let retained = self.retained.swap_remove(index);
+                    // If a task moved into the completed position, visit it
+                    // next. Otherwise wrap to the front of the retained list.
+                    self.next = if index < self.retained.len() {
+                        index
+                    } else {
+                        0
+                    };
+                    self.checked_blocked = 0;
+                    let mut completion = retained.finish()?;
+                    graph.complete_with_work(&mut completion, work, account)?;
+                    changed.notify_observers();
+                    return Ok(KeyWorkerStep::Progressed);
                 }
             }
         }
-        if progressed {
-            return Ok(KeyWorkerStep::Progressed);
-        }
-        // This is a predicate, not permission to sleep. Source registers its
-        // original wakeup and rechecks graph/demand plus this generation.
-        if pending && self.retained.iter().all(|task| task.blocked) {
+        // An exact same-generation predicate. The source still registers its
+        // original wakeup and rechecks the generation and demand.
+        if pending
+            && self.checked_blocked == self.retained.len()
+            && changed.generation() == generation
+        {
             Ok(KeyWorkerStep::Blocked)
         } else {
-            Ok(KeyWorkerStep::Yielded)
+            Ok(KeyWorkerStep::Progressed)
         }
     }
 }

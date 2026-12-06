@@ -39,8 +39,8 @@ use novarocks_spi::connector::read_stack::adapter::{
     ProviderPreparationStart, ProviderPreparedPageSource,
 };
 use novarocks_spi::connector::read_stack::{
-    ConnectorPollBudget, ConnectorPreparationControl, ConnectorPreparationProgress,
-    ConnectorSession, DynamicFilter, OwnedConnectorPageStream,
+    ConnectorPreparationControl, ConnectorPreparationProgress, ConnectorSession, ConnectorTurn,
+    DynamicFilter, OwnedConnectorPageStream,
 };
 
 use crate::access_binding::IcebergReadBinding;
@@ -423,7 +423,7 @@ where
     fn promote(
         mut self: Box<Self>,
         dynamic_filter: &Arc<dyn DynamicFilter<IcebergColumnHandle>>,
-        budget: &ConnectorPollBudget,
+        turn: &ConnectorTurn,
     ) -> Result<OwnedConnectorPageStream, ConnectorError> {
         let Promotion {
             relation,
@@ -432,7 +432,7 @@ where
         } = self.promotion()?;
         create_iceberg_page_stream(
             self.promoted_request(&relation, dynamic_filter, input, control),
-            budget,
+            turn,
         )
     }
 }
@@ -629,7 +629,7 @@ where
         scheduled_split_sequence_id: u64,
         columns: &[novarocks_spi::connector::read_stack::Assignment<IcebergColumnHandle>],
         dynamic_filter: &Arc<dyn DynamicFilter<IcebergColumnHandle>>,
-        budget: &ConnectorPollBudget,
+        turn: &ConnectorTurn,
     ) -> Result<OwnedConnectorPageStream, ConnectorError> {
         let execution =
             execution.ok_or_else(|| invalid("Iceberg read has no frozen execution settings"))?;
@@ -644,7 +644,7 @@ where
                 IcebergReadSplit::SystemManifest(_) | IcebergReadSplit::SystemRelation(_),
             ) => self
                 .system_tables
-                .create_page_stream(scan, split, &columns, budget),
+                .create_page_stream(scan, split, &columns, turn),
             (
                 IcebergRuntimeRelation::ChangeWindow(handle),
                 IcebergReadSplit::ChangeWindow(split),
@@ -657,7 +657,7 @@ where
                     dynamic_filter,
                     settings,
                 ),
-                budget,
+                turn,
             ),
             (IcebergRuntimeRelation::Table(table), IcebergReadSplit::Data(split)) => {
                 let relation = IcebergReadRelation::of_table(table, split.partition_spec_id())?;
@@ -670,7 +670,7 @@ where
                         dynamic_filter,
                         settings,
                     ),
-                    budget,
+                    turn,
                 )
             }
             _ => Err(invalid(

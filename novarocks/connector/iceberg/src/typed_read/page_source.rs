@@ -50,9 +50,9 @@ use novarocks_fs::{
 };
 use novarocks_spi::connector::read_stack::DynamicFilter;
 use novarocks_spi::connector::read_stack::{
-    Bound, BoundsMatch, ColumnValueBounds, ConnectorPollBudget, ConnectorPreparationControl,
-    ConnectorPreparationProgress, ConnectorSplit, ConnectorValue, ConnectorValueType, Domain,
-    PageSourceFileMetrics, PageSourceMetrics, SourcePage, TupleDomain,
+    Bound, BoundsMatch, ColumnValueBounds, ConnectorPreparationControl,
+    ConnectorPreparationProgress, ConnectorSplit, ConnectorTurn, ConnectorValue,
+    ConnectorValueType, Domain, PageSourceFileMetrics, PageSourceMetrics, SourcePage, TupleDomain,
 };
 use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind, StorageAccessDomainId};
 
@@ -2234,19 +2234,18 @@ impl IcebergParquetPageSource {
 
 impl IcebergParquetPageSource {
     /// The split's next page: a decoded batch judged by deletes and the
-    /// remaining predicate. Each decoded batch spends one unit of the host's
-    /// turn budget, so a run of batches that all filter to nothing still ends
-    /// the turn.
+    /// remaining predicate. A run of fully filtered batches still has
+    /// cooperation points at its original decode and filter boundaries.
     async fn produce_page_async(
         &mut self,
-        budget: &ConnectorPollBudget,
+        turn: &ConnectorTurn,
     ) -> Result<Option<SourcePage>, ConnectorError> {
         if matches!(self.state, ReaderState::NotOpened) {
             self.open().await?;
         }
         loop {
             if let Some(cursor) = &mut self.pending_output {
-                budget.consume(1).await;
+                turn.cooperate().await;
                 if let Some(page) = cursor.next_page(&self.context)? {
                     if cursor.is_exhausted() {
                         self.pending_output = None;
@@ -2258,12 +2257,12 @@ impl IcebergParquetPageSource {
                 }
                 self.pending_output = None;
             }
-            let Some(file_batch) = self.next_file_batch(budget).await? else {
+            let Some(file_batch) = self.next_file_batch(turn).await? else {
                 return Ok(None);
             };
             self.plan_output(file_batch)?;
             if self.pending_output.is_none() {
-                budget.consume(1).await;
+                turn.cooperate().await;
             }
         }
     }
@@ -2272,7 +2271,7 @@ impl IcebergParquetPageSource {
     /// groups whenever the current one is drained. `None` once the split is.
     async fn next_file_batch(
         &mut self,
-        budget: &ConnectorPollBudget,
+        turn: &ConnectorTurn,
     ) -> Result<Option<novarocks_fs::FileBatch>, ConnectorError> {
         loop {
             // A run ends at a row-group boundary, which is exactly where a
@@ -2310,7 +2309,7 @@ impl IcebergParquetPageSource {
             if self.retire_run()? {
                 return Ok(self.finish());
             }
-            budget.consume(1).await;
+            turn.cooperate().await;
         }
     }
 

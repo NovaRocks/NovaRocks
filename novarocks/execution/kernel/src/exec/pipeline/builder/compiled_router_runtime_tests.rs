@@ -710,8 +710,8 @@ mod router_runtime_tests {
                     None,
                     Some(gates),
                     actual,
-                    state.mem_tracker(),
-                    state.query_delivery_account(),
+                    &state,
+                    crate::exec::pipeline::driver_step::WorkPages::ENGINE,
                     authors,
                 )
             },

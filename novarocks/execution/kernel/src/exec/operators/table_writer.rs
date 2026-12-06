@@ -940,9 +940,6 @@ impl TableWriterOperator {
         if let Some(error) = self.writer.error() {
             return Err(error);
         }
-        if !ctx.work().try_consume(1) {
-            return Ok(StepResult::new(None, NextStep::Yield, 0));
-        }
         if let Some(mut chunk) = self.input.take()
             && !chunk.is_empty()
         {

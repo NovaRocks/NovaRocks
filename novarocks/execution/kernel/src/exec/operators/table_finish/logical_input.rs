@@ -360,20 +360,12 @@ impl SourceKernel for LogicalFinish {
             if !ready {
                 continue;
             }
-            // Do not spend a parent coordination unit before giving a child
-            // its quantum. A one-unit turn can execute one actual child.
-            if ctx.work().remaining() == 0 {
-                return Ok(StepResult::new(None, NextStep::Yield, 0));
-            }
             self.cursor = (service + 1) % services;
             #[cfg(novarocks_dev_controls)]
             self.emit_diagnostic("logical_finish_service_enter", Some(service));
             if service == 0 {
                 self.service_writer(ctx)?;
             } else if let Some(kind) = kind {
-                if !ctx.work().try_consume(1) {
-                    return Ok(StepResult::new(None, NextStep::Yield, 0));
-                }
                 self.service_summary(kind, ctx)?;
             } else {
                 output = self.service_core(ctx)?;
@@ -383,15 +375,7 @@ impl SourceKernel for LogicalFinish {
             break;
         }
         let next = self.next(generation);
-        Ok(StepResult::new(
-            output,
-            if ctx.work().remaining() == 0 && matches!(next, NextStep::Runnable) {
-                NextStep::Yield
-            } else {
-                next
-            },
-            0,
-        ))
+        Ok(StepResult::new(output, next, 0))
     }
 }
 impl OperatorLifecycle for LogicalFinish {

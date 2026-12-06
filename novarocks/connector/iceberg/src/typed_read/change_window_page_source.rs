@@ -39,7 +39,7 @@ use std::sync::Arc;
 use arrow::array::{ArrayRef, Int32Array};
 use novarocks_fs::{FileReadContext, FileReaderOptions, ReaderSizing};
 use novarocks_spi::connector::ConnectorError;
-use novarocks_spi::connector::read_stack::{ConnectorPollBudget, OwnedConnectorPageStream};
+use novarocks_spi::connector::read_stack::{ConnectorTurn, OwnedConnectorPageStream};
 
 use crate::access_binding::IcebergReadBinding;
 
@@ -74,11 +74,11 @@ pub struct IcebergChangeWindowPageSourceRequest<'a> {
     pub dynamic_filter: Arc<IcebergDynamicFilter>,
 }
 
-/// Build the page stream for one change-window split, polled with `budget`:
+/// Build the page stream for one change-window split, polled with `turn`:
 /// the stream of its data split, with the derived sign put back in order.
 pub fn create_iceberg_change_window_page_stream(
     request: IcebergChangeWindowPageSourceRequest<'_>,
-    budget: &ConnectorPollBudget,
+    turn: &ConnectorTurn,
 ) -> Result<OwnedConnectorPageStream, ConnectorError> {
     let ChangeWindowRead {
         relation,
@@ -88,7 +88,7 @@ pub fn create_iceberg_change_window_page_stream(
     } = ChangeWindowRead::of(&request)?;
     create_iceberg_page_stream(
         data_request(request, &relation, &base_columns, delete_mode, output),
-        budget,
+        turn,
     )
 }
 

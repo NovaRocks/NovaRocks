@@ -718,6 +718,7 @@ fn withdrawing_after_a_target_page_cannot_publish_delete_verification() {
             logical_change_summary::{SummaryFailure, TaskSummaryState, summary_failure},
         },
         pipeline::{
+            driver_step::{DriverStep, TurnWork, WorkPages},
             input::RawInput,
             operator::Operator,
             operator_factory::OperatorFactory,
@@ -828,10 +829,18 @@ fn withdrawing_after_a_target_page_cannot_publish_delete_verification() {
         capture.drive_for_test(&state).unwrap().next,
         NextStep::Finished
     ));
-    assert!((0..4096).any(|_| matches!(
-        finalize.drive_for_test(&state).unwrap().next,
-        NextStep::Finished
-    )));
+    let pages = WorkPages::new(novarocks_spi::connector::ScanOutputPolicy {
+        max_rows: std::num::NonZeroU32::MIN,
+        ..novarocks_spi::connector::ENGINE_OUTPUT_POLICY
+    });
+    let mut turn = TurnWork::with_pages(std::num::NonZeroU64::MIN, 0, pages);
+    let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
+    let failure = state.error_state();
+    let mut step = |operator: &mut dyn Operator| {
+        let mut ctx = DriverStep::new(&failure, &mut turn, &mut conversions);
+        operator.drive(&mut ctx)
+    };
+    assert!((0..4096).any(|_| matches!(step(finalize.as_mut()).unwrap().next, NextStep::Finished)));
     assert_eq!(
         report_demand(),
         ([10, 20].into_iter().collect(), false, Some((0, 2)))
@@ -842,7 +851,7 @@ fn withdrawing_after_a_target_page_cannot_publish_delete_verification() {
         InputResult::Accepted(Ok(_))
     ));
     let delete: Chunk = (0..16)
-        .find_map(|_| probe.drive_for_test(&state).unwrap().output)
+        .find_map(|_| step(probe.as_mut()).unwrap().output)
         .unwrap();
     assert_eq!(delete.columns().len(), 6);
     assert_eq!(

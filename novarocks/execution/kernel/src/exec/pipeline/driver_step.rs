@@ -24,7 +24,10 @@ use crate::runtime::{
 };
 use novarocks_functions::KernelFailure;
 use novarocks_spi::connector::{
-    ENGINE_OUTPUT_POLICY, ScanOutputPolicy, read_stack::ConnectorPollBudget,
+    ENGINE_OUTPUT_POLICY, ScanOutputPolicy,
+    read_stack::{
+        ConnectorPollBudget, ConnectorTurn, ConnectorTurnControl, ConnectorTurnObservation,
+    },
 };
 use novarocks_value_arrays::decode::ValueConversionContext;
 use std::num::{NonZeroU32, NonZeroU64};
@@ -80,6 +83,8 @@ impl StepWork {
 pub struct TurnWork {
     generation: NonZeroU64,
     budget: ConnectorPollBudget,
+    connector_control: ConnectorTurnControl,
+    connector_turn: ConnectorTurn,
     pages: WorkPages,
     step_work: StepWork,
     started_at: Instant,
@@ -95,9 +100,12 @@ impl TurnWork {
     pub(crate) fn with_pages(generation: NonZeroU64, units: u32, pages: WorkPages) -> Self {
         let budget = ConnectorPollBudget::new();
         budget.refill(u64::from(units));
+        let (connector_control, connector_turn) = ConnectorTurnControl::new();
         Self {
             generation,
             budget,
+            connector_control,
+            connector_turn,
             pages,
             step_work: StepWork::default(),
             started_at: Instant::now(),
@@ -105,6 +113,14 @@ impl TurnWork {
             steps: 0,
         }
     }
+    pub(crate) fn connector_binding(&self) -> (ConnectorTurn, ConnectorTurnObservation) {
+        (
+            self.connector_turn.clone(),
+            self.connector_control.observation(),
+        )
+    }
+
+    #[cfg(test)]
     pub(crate) fn poll_budget(&self) -> ConnectorPollBudget {
         self.budget.clone()
     }
@@ -130,6 +146,7 @@ impl TurnWork {
                 ))
             })?;
         self.budget.refill(u64::from(units));
+        self.connector_control.begin(started_at + slice);
         self.started_at = started_at;
         self.slice = slice;
         self.steps = 0;

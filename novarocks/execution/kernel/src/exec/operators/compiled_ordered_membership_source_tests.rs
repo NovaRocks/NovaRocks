@@ -246,7 +246,8 @@ fn compiled_ordered_source_checked_component_membership_keeps_full_ordinal_gate_
     );
     let mut operator = factory.create(1, 0);
     let turn = TurnWork::new(std::num::NonZeroU64::MIN, DEFAULT_TURN_WORK_UNITS);
-    operator.bind_poll_budget(turn.poll_budget());
+    let (connector, observation) = turn.connector_binding();
+    operator.bind_connector_turn(connector, observation);
     operator.set_mem_tracker(consumer.tracker.clone());
     operator.set_construction_factory(consumer._creation.clone());
     operator.set_task_event_sink(consumer.effects.clone());

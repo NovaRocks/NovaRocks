@@ -269,3 +269,6 @@ pub(crate) fn validate_join_scope(
 }
 
 pub(crate) use tail::CompiledJoinTailSourceFactory;
+
+#[cfg(test)]
+mod tests;

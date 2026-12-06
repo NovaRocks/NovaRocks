@@ -950,9 +950,6 @@ impl TransformKernel for CompiledWriterPartialProcessor {
         self.drive(ctx)
     }
     fn drive(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
-        if !ctx.work().try_consume(1) {
-            return Ok(StepResult::new(None, NextStep::Yield, 0));
-        }
         if let Some(chunk) = self.input.take() {
             let rows = u64::try_from(chunk.len()).expect("supported row count fits u64");
             if !chunk.is_empty() {
@@ -2239,9 +2236,6 @@ impl SourceKernel for CompiledGroupedUnpivot {
         if self.next == self.targets.len() {
             return Ok(StepResult::new(None, NextStep::Finished, 0));
         }
-        if !ctx.work().try_consume(1) {
-            return Ok(StepResult::new(None, NextStep::Yield, 0));
-        }
         let Some(target) = self.targets.get_mut(self.next) else {
             return Ok(StepResult::new(None, NextStep::Finished, 0));
         };
@@ -2320,7 +2314,7 @@ impl OperatorLifecycle for CompiledGroupedUnpivot {
 }
 
 #[cfg(test)]
-#[path = "compiled_writer_statistics/prepared_source_tests.rs"]
+#[path = "compiled_writer_statistics/tests/prepared_source.rs"]
 mod prepared_source_tests;
 
 #[cfg(test)]

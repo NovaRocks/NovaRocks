@@ -347,17 +347,12 @@ impl FinalizeWorker {
                 Ok((self.retire(frame)?.then_some(NextStep::Finished), None))
             }
             Phase::Failed(cause) => Err(cause),
-            Phase::Collecting => {
-                if !turn.try_consume(1) {
-                    return Ok((Some(NextStep::Yield), None));
-                }
-                Ok((
-                    frame
-                        .begin_keys(work, account)?
-                        .then_some(NextStep::Runnable),
-                    None,
-                ))
-            }
+            Phase::Collecting => Ok((
+                frame
+                    .begin_keys(work, account)?
+                    .then_some(NextStep::Runnable),
+                None,
+            )),
             Phase::WaitingForKeyWorkers => Ok((None, None)),
             Phase::Keys { graph, .. } => {
                 let next = match self
@@ -378,9 +373,6 @@ impl FinalizeWorker {
                 Ok((next, None))
             }
             Phase::Bitmap(bitmap) => {
-                if !turn.try_consume(1) {
-                    return Ok((Some(NextStep::Yield), None));
-                }
                 if self.bitmap.is_none() {
                     match bitmap.init.claim(work.owner, work.control)? {
                         BitmapInitClaim::Range(lease) => self.bitmap = Some(lease),
@@ -398,20 +390,11 @@ impl FinalizeWorker {
                         }
                     }
                 }
-                let allowance = turn.remaining();
-                if allowance == 0 {
-                    return Ok((Some(NextStep::Yield), None));
-                }
-                if !turn.try_consume(allowance) {
-                    return Err(contract(
-                        "set operation bitmap lost its installed turn work",
-                    ));
-                }
                 let lease = self
                     .bitmap
                     .as_mut()
                     .expect("original bitmap init obligation");
-                let next = match lease.initialize(allowance as usize, work.control)? {
+                let next = match lease.initialize(turn.pages().words::<u64>(), work.control)? {
                     InitProgress::Initialized => {
                         lease.settle()?;
                         self.bitmap = None;

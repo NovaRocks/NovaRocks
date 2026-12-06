@@ -34,9 +34,20 @@ use arrow::{
     array::{ArrayRef, Int32Array, StringArray},
     datatypes::DataType,
 };
+use novarocks_spi::connector::ScanOutputPolicy;
 use novarocks_type_contract::FunctionValueType;
 use novarocks_value_arrays::decode::ValueConversionContext;
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    num::NonZeroU32,
+};
+
+fn work_pages(count: u32) -> WorkPages {
+    WorkPages::new(ScanOutputPolicy {
+        max_rows: NonZeroU32::new(count).unwrap(),
+        soft_target_new_column_bytes: u64::from(count) * size_of::<AtomicUsize>() as u64,
+    })
+}
 
 pub(crate) fn captured_graph_for(
     pages: &[Vec<Option<i32>>],
@@ -214,28 +225,39 @@ fn drive(
                 }
             }
             if let Some(lease) = &mut init[worker] {
-                assert_eq!(
-                    lease.initialize(0, work.control).unwrap(),
-                    SlotsProgress::Yielded
-                );
-                match lease.initialize(7, work.control).unwrap() {
+                match lease.initialize(work_pages(7), work.control).unwrap() {
                     SlotsProgress::Initialized => {
                         lease.complete().unwrap();
                         init[worker] = None;
                     }
                     SlotsProgress::Progressed => {}
-                    _ => panic!("positive original turn budget"),
+                    _ => panic!("a positive work page"),
                 }
             }
             if let Some(lease) = &mut active[worker] {
-                assert_eq!(lease.advance(0, work).unwrap(), CsrProgress::Yielded);
-                match lease.advance(5, work).unwrap() {
+                let pages = WorkPages::new(ScanOutputPolicy {
+                    max_rows: NonZeroU32::new(5).unwrap(),
+                    soft_target_new_column_bytes: 3 * size_of::<AtomicUsize>() as u64,
+                });
+                let before = lease.cursor;
+                let progress = lease.advance(pages, work).unwrap();
+                let visited = lease.cursor - before;
+                let limit = if lease.stage() == CsrStage::Prefix {
+                    3
+                } else {
+                    5
+                };
+                assert!(visited <= limit);
+                if progress == CsrProgress::Progressed {
+                    assert_eq!(visited, limit);
+                }
+                match progress {
                     CsrProgress::Done => {
                         lease.complete().unwrap();
                         active[worker] = None;
                     }
                     CsrProgress::Progressed => {}
-                    _ => panic!("positive original turn budget"),
+                    _ => panic!("a positive work page"),
                 }
             }
         }
@@ -331,9 +353,9 @@ fn unfinished_assignment_range_cannot_publish_and_withdrawal_is_distinct() {
         let mut range = loop {
             match builder.claim(&work).unwrap() {
                 CsrClaim::Initialize(mut lease) => {
-                    while lease.initialize(11, work.control).unwrap() != SlotsProgress::Initialized
-                    {
-                    }
+                    while lease.initialize(work_pages(11), work.control).unwrap()
+                        != SlotsProgress::Initialized
+                    {}
                     lease.complete().unwrap();
                 }
                 CsrClaim::Work(lease) => break lease,
@@ -349,7 +371,7 @@ fn unfinished_assignment_range_cannot_publish_and_withdrawal_is_distinct() {
             let mut range = loop {
                 match builder.claim(&work).unwrap() {
                     CsrClaim::Initialize(mut lease) => {
-                        while lease.initialize(11, work.control).unwrap()
+                        while lease.initialize(work_pages(11), work.control).unwrap()
                             != SlotsProgress::Initialized
                         {}
                         lease.complete().unwrap();
@@ -360,7 +382,10 @@ fn unfinished_assignment_range_cannot_publish_and_withdrawal_is_distinct() {
                 }
             };
             builder.retire().unwrap();
-            assert_eq!(range.advance(9, &work).unwrap(), CsrProgress::Retired);
+            assert_eq!(
+                range.advance(work_pages(9), &work).unwrap(),
+                CsrProgress::Retired
+            );
             range.retire().unwrap();
             drop(range);
             assert!(matches!(builder.claim(&work).unwrap(), CsrClaim::Retired));
@@ -385,7 +410,7 @@ fn concurrent_scatter_of_one_large_duplicate_class_has_exact_unique_physical_row
                 for _ in 0..1_000_000 {
                     match builder.claim(&work).unwrap() {
                         CsrClaim::Initialize(mut lease) => {
-                            while lease.initialize(17, work.control).unwrap()
+                            while lease.initialize(work_pages(17), work.control).unwrap()
                                 != SlotsProgress::Initialized
                             {
                                 std::thread::yield_now();
@@ -393,7 +418,8 @@ fn concurrent_scatter_of_one_large_duplicate_class_has_exact_unique_physical_row
                             lease.complete().unwrap();
                         }
                         CsrClaim::Work(mut lease) => {
-                            while lease.advance(7, &work).unwrap() != CsrProgress::Done {
+                            while lease.advance(work_pages(7), &work).unwrap() != CsrProgress::Done
+                            {
                                 std::thread::yield_now();
                             }
                             lease.complete().unwrap();
@@ -424,7 +450,7 @@ fn withdrawal_racing_the_last_init_or_assignment_step_settles_without_false_fail
     let CsrClaim::Initialize(mut init) = build.claim(&work).unwrap() else {
         panic!("original initialization lease");
     };
-    while init.initialize(7, work.control).unwrap() != SlotsProgress::Initialized {}
+    while init.initialize(work_pages(7), work.control).unwrap() != SlotsProgress::Initialized {}
     build.retire().unwrap();
     assert_eq!(init.settle().unwrap(), SlotsProgress::Retired);
     drop(init);
@@ -434,12 +460,13 @@ fn withdrawal_racing_the_last_init_or_assignment_step_settles_without_false_fail
         let mut lease = loop {
             match build.claim(&work).unwrap() {
                 CsrClaim::Initialize(mut lease) => {
-                    while lease.initialize(7, work.control).unwrap() != SlotsProgress::Initialized {
-                    }
+                    while lease.initialize(work_pages(7), work.control).unwrap()
+                        != SlotsProgress::Initialized
+                    {}
                     assert_eq!(lease.settle().unwrap(), SlotsProgress::Initialized);
                 }
                 CsrClaim::Work(mut lease) => {
-                    while lease.advance(13, &work).unwrap() != CsrProgress::Done {}
+                    while lease.advance(work_pages(13), &work).unwrap() != CsrProgress::Done {}
                     if lease.stage() == target {
                         break lease;
                     }

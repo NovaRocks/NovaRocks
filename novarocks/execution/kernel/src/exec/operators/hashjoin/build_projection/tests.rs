@@ -21,7 +21,19 @@ use super::super::{
     join_completion::tests::{Control, fixture},
 };
 use super::*;
-use std::{collections::BTreeSet, num::NonZeroU64};
+use novarocks_spi::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
+use std::{
+    collections::BTreeSet,
+    num::{NonZeroU32, NonZeroU64},
+};
+
+fn test_turn(rows: u32) -> TurnWork {
+    let pages = crate::exec::pipeline::driver_step::WorkPages::new(ScanOutputPolicy {
+        max_rows: NonZeroU32::new(rows).unwrap(),
+        ..ENGINE_OUTPUT_POLICY
+    });
+    TurnWork::with_pages(NonZeroU64::MIN, rows, pages)
+}
 
 #[test]
 fn one_projection_composes_real_k_ready_with_csr_before_unique_publication() {
@@ -51,7 +63,7 @@ fn one_projection_composes_real_k_ready_with_csr_before_unique_publication() {
         for _ in 0..1_000_000 {
             let mut finished = 0;
             for worker in &mut workers {
-                let mut turn = TurnWork::new(NonZeroU64::MIN, 11);
+                let mut turn = test_turn(11);
                 let step = worker.step(&build, &mut turn, &work).unwrap();
                 seen_csr |= matches!(&*build.phase().unwrap(), Phase::Csr { .. });
                 if step == ProjectionStep::Finished {
@@ -112,7 +124,7 @@ fn presence_only_uses_k_presence_ready_without_fabricated_csr() {
         let mut finished = false;
         for _ in 0..1_000_000 {
             for worker in &mut workers {
-                let mut turn = TurnWork::new(NonZeroU64::MIN, 11);
+                let mut turn = test_turn(11);
                 if worker.step(&build, &mut turn, &work).unwrap() == ProjectionStep::Finished {
                     finished = true;
                     break;
@@ -148,7 +160,7 @@ fn normal_global_withdrawal_retires_real_csr_cursors_without_ready_or_failure() 
     let mut pending = false;
     for _ in 0..1_000_000 {
         for worker in &mut workers {
-            let mut turn = TurnWork::new(NonZeroU64::MIN, 3);
+            let mut turn = test_turn(3);
             worker.step(&build, &mut turn, &work).unwrap();
             pending |= worker.csr.is_some();
         }
@@ -159,7 +171,7 @@ fn normal_global_withdrawal_retires_real_csr_cursors_without_ready_or_failure() 
     assert!(pending);
     build.retire().unwrap();
     for worker in &mut workers {
-        let mut turn = TurnWork::new(NonZeroU64::MIN, 3);
+        let mut turn = test_turn(3);
         assert_eq!(
             worker.step(&build, &mut turn, &work).unwrap(),
             ProjectionStep::Retired
@@ -214,7 +226,7 @@ fn normal_withdrawal_between_projection_snapshot_and_k_claim_is_not_failure() {
             checkpoints: AtomicUsize::new(0),
         };
         let withdrawing_work = work(owner.as_ref(), &tracker, &control);
-        let mut turn = TurnWork::new(NonZeroU64::MIN, 11);
+        let mut turn = test_turn(11);
         assert_eq!(
             worker.step(&build, &mut turn, &withdrawing_work).unwrap(),
             ProjectionStep::Retired
@@ -248,7 +260,7 @@ fn withdrawing_retained_k_work_preserves_control_and_any_earlier_failure() {
             _ => panic!("the original K graph is installed"),
         };
         let mut worker = ProjectionWorker::new(&work);
-        let mut turn = TurnWork::new(NonZeroU64::MIN, 2);
+        let mut turn = test_turn(2);
         worker.step(&build, &mut turn, &work).unwrap();
         assert!(worker.keys.retained() > 0);
         let original: ExecutionFailure = KernelFailure::DeadlineExceeded.into();

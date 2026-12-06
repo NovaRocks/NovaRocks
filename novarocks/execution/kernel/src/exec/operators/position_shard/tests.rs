@@ -232,7 +232,7 @@ fn conflicting_file_metadata_fails_without_emitting_and_releases_state() {
 }
 
 #[test]
-fn cancelled_input_continuation_releases_actual_state_without_eos() {
+fn cancellation_between_input_blocks_releases_actual_state_without_eos() {
     let runtime = RuntimeState::default();
     let tracker = MemTracker::new_root("position shard cancelled input");
     let mut operator = prepared(&runtime, &tracker, 1, 0);
@@ -240,22 +240,20 @@ fn cancelled_input_continuation_releases_actual_state_without_eos() {
     let input = (0..128)
         .map(|position| ("a", position, 0, None))
         .collect::<Vec<_>>();
+    let (first, second) = input.split_at(64);
     driver
-        .accept_without_output(contribution(&input, 0))
+        .accept_without_output(contribution(first, 0))
         .unwrap();
-    let mut committed = 0;
-    for _ in 0..input.len() {
-        let step = driver.drive().unwrap();
-        committed += step.committed_rows;
-        assert!(step.output.is_none());
-        assert!(matches!(step.next, NextStep::Runnable | NextStep::Yield));
-        if committed > 0 && matches!(step.next, NextStep::Yield) {
-            break;
-        }
-    }
-    assert!(matches!(driver.next(), NextStep::Yield));
-    assert!((1..input.len() as u64).contains(&committed));
+    let committed = driver.drive().unwrap();
+    assert_eq!(committed.committed_rows, first.len() as u64);
+    assert!(committed.output.is_none());
+    assert!(matches!(committed.next, NextStep::NeedInput));
     assert!(tracker.current() >= WINDOW_BYTES as i64);
+
+    driver
+        .accept_without_output(contribution(second, 4))
+        .unwrap();
+    assert!(matches!(driver.next(), NextStep::Runnable));
     drop(driver);
     operator.cancel();
     operator.close().unwrap();

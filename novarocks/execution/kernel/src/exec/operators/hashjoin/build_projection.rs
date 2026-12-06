@@ -28,7 +28,7 @@ use super::{
 use crate::{
     exec::{
         hash_table::key_index::{BulkBuildGraph, BulkDomain, BulkWork, IndexPurpose, IndexView},
-        pipeline::driver_step::TurnWork,
+        pipeline::driver_step::{TurnWork, WorkPages},
         shared_stage::key_build_worker::{KeyBuildWorker, KeyWorkerStep},
     },
     runtime::{
@@ -88,7 +88,6 @@ pub(crate) enum ProjectionStep {
     Finished,
     Progressed,
     Blocked,
-    Yielded,
     Retired,
 }
 pub(crate) struct ProjectionWorker {
@@ -387,17 +386,18 @@ impl ProjectionWorker {
         turn: &mut TurnWork,
         work: &BulkWork<'_>,
     ) -> ExecutionResult<ProjectionStep> {
-        self.step_with_delivery(build, turn, work, None)
+        self.step_with_delivery(build, turn.pages(), turn, work, None)
     }
 
     pub(crate) fn step_with_delivery(
         &mut self,
         build: &ProjectionBuild,
+        pages: WorkPages,
         turn: &mut TurnWork,
         work: &BulkWork<'_>,
         account: Option<&Account>,
     ) -> ExecutionResult<ProjectionStep> {
-        let result = self.step_inner(build, turn, work, account);
+        let result = self.step_inner(build, pages, turn, work, account);
         if let Err(cause) = &result
             && matches!(
                 cause.cause(),
@@ -423,6 +423,7 @@ impl ProjectionWorker {
     fn step_inner(
         &mut self,
         build: &ProjectionBuild,
+        pages: WorkPages,
         turn: &mut TurnWork,
         work: &BulkWork<'_>,
         account: Option<&Account>,
@@ -435,11 +436,7 @@ impl ProjectionWorker {
                 Phase::Csr { build, .. } => (None, Some(Arc::clone(build))),
                 Phase::Ready(_) => return Ok(ProjectionStep::Finished),
                 Phase::Transition | Phase::Retiring => {
-                    return Ok(if turn.remaining() == 0 {
-                        ProjectionStep::Yielded
-                    } else {
-                        ProjectionStep::Blocked
-                    });
+                    return Ok(ProjectionStep::Blocked);
                 }
                 Phase::Failed(cause) => return Err(cause.clone()),
                 Phase::Retired => {
@@ -465,14 +462,11 @@ impl ProjectionWorker {
                 KeyWorkerStep::Finished => build.keys_ready(&graph, work),
                 KeyWorkerStep::Progressed => Ok(ProjectionStep::Progressed),
                 KeyWorkerStep::Blocked => Ok(ProjectionStep::Blocked),
-                KeyWorkerStep::Yielded => Ok(ProjectionStep::Yielded),
+                KeyWorkerStep::Yielded => Ok(ProjectionStep::Progressed),
             };
         }
         let csr = csr.expect("original phase has K or CSR work");
         if self.csr.is_none() {
-            if !turn.try_consume(1) {
-                return Ok(ProjectionStep::Yielded);
-            }
             match csr.claim(work)? {
                 CsrClaim::Initialize(lease) => self.csr = Some(CsrWork::Initialize(lease)),
                 CsrClaim::Work(lease) => self.csr = Some(CsrWork::Range(lease)),
@@ -482,17 +476,8 @@ impl ProjectionWorker {
                 CsrClaim::Retired => return Ok(ProjectionStep::Retired),
             }
         }
-        let quota = turn.remaining();
-        if quota == 0 {
-            return Ok(ProjectionStep::Yielded);
-        }
-        if !turn.try_consume(quota) {
-            return Err(build_contract(
-                "join projection lost its original turn allowance",
-            ));
-        }
         match self.csr.as_mut().expect("retained original CSR lease") {
-            CsrWork::Initialize(lease) => match lease.initialize(quota as usize, work.control)? {
+            CsrWork::Initialize(lease) => match lease.initialize(pages, work.control)? {
                 SlotsProgress::Initialized => {
                     let settled = lease.settle()?;
                     self.csr = None;
@@ -503,14 +488,13 @@ impl ProjectionWorker {
                     })
                 }
                 SlotsProgress::Progressed => Ok(ProjectionStep::Progressed),
-                SlotsProgress::Yielded => Ok(ProjectionStep::Yielded),
                 SlotsProgress::Retired => {
                     lease.retire()?;
                     self.csr = None;
                     Ok(ProjectionStep::Retired)
                 }
             },
-            CsrWork::Range(lease) => match lease.advance(quota as usize, work)? {
+            CsrWork::Range(lease) => match lease.advance(pages, work)? {
                 CsrProgress::Done => {
                     let settled = lease.settle()?;
                     self.csr = None;
@@ -521,7 +505,6 @@ impl ProjectionWorker {
                     })
                 }
                 CsrProgress::Progressed => Ok(ProjectionStep::Progressed),
-                CsrProgress::Yielded => Ok(ProjectionStep::Yielded),
                 CsrProgress::Retired => {
                     lease.retire()?;
                     self.csr = None;
@@ -533,5 +516,4 @@ impl ProjectionWorker {
 }
 
 #[cfg(test)]
-#[path = "build_projection_tests.rs"]
 mod tests;

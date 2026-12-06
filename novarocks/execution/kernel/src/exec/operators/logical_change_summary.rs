@@ -611,9 +611,6 @@ impl SourceKernel for SummarySource {
                 0,
             ));
         };
-        if !ctx.work().try_consume(1) {
-            return Ok(StepResult::new(None, NextStep::Yield, 0));
-        }
         let output = summary_chunk(
             counts,
             self.schema

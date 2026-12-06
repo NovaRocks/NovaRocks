@@ -47,9 +47,6 @@ use crate::{
 };
 use std::{num::NonZeroUsize, sync::Arc};
 
-// Cooperative selection/export granularity shared with the join tail's batches.
-pub(super) const TAIL_WORK_ROWS: NonZeroUsize = NonZeroUsize::new(512).unwrap();
-
 pub(crate) struct SetOpTailFactory {
     name: String,
     declaration: Arc<SetOpDeclaration>,
@@ -236,8 +233,10 @@ impl TailSource {
         }
         let owner = self.ports.control.construction_owner(&prepared.schema)?;
         let work = self.ports.work(owner.as_ref())?;
+        let page_rows = ctx.pages().rows();
         if self.range.is_none() {
-            match prepared.frame.claim_tail(&work)? {
+            let range_rows = NonZeroUsize::new(page_rows).expect("nonzero working range");
+            match prepared.frame.claim_tail(range_rows, &work)? {
                 TailClaim::Pending => {
                     return Ok(StepResult::new(None, wait(observable, generation), 0));
                 }
@@ -261,23 +260,12 @@ impl TailSource {
             .as_ref()
             .expect("original set operation tail obligation");
         let data = range.artifact();
-        let allowance = ctx.work().remaining().min(
-            novarocks_spi::connector::ENGINE_OUTPUT_POLICY
-                .max_rows
-                .get(),
-        ) as usize;
-        if allowance == 0 {
-            return Ok(StepResult::new(None, NextStep::Yield, 0));
-        }
         let end = self
             .position
-            .saturating_add(allowance)
+            .saturating_add(page_rows)
             .min(range.rows().end);
         let (partition, base, ids) = data.keys.partition_prefix(self.position..end)?;
         let count = ids.len();
-        if !ctx.work().try_consume(count as u32) {
-            return Err(contract("set operation tail lost its installed turn work"));
-        }
         let columns = data.keys.view.export_partition_range(
             partition,
             ids,

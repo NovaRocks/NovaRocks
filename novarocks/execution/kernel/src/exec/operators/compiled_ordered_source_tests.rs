@@ -29,9 +29,7 @@ use crate::exec::pipeline::shape::StepOperator;
 use crate::runtime::task::ExecutionResult;
 use futures::{Stream, future::BoxFuture};
 use novarocks_expression_types::{RootOrdinal, RootScope};
-use novarocks_spi::connector::read_stack::{
-    BudgetConsume, ConnectorPollBudget, ConnectorSourceOperations,
-};
+use novarocks_spi::connector::read_stack::{ConnectorSourceOperations, ConnectorTurn, Cooperate};
 use novarocks_type_contract::EvaluationDemand;
 use std::future::Future;
 use std::{
@@ -79,8 +77,8 @@ impl Pages {
 }
 struct PageStream {
     pages: Arc<Pages>,
-    budget: ConnectorPollBudget,
-    spending: Option<BudgetConsume>,
+    turn: ConnectorTurn,
+    cooperation: Option<Cooperate>,
 }
 impl Stream for PageStream {
     type Item = ExecutionResult<Chunk>;
@@ -94,11 +92,13 @@ impl Stream for PageStream {
             *this.pages.waker.lock().unwrap() = Some(cx.waker().clone());
             return Poll::Pending;
         }
-        let spending = this.spending.get_or_insert_with(|| this.budget.consume(1));
-        if Pin::new(spending).poll(cx).is_pending() {
+        let cooperation = this
+            .cooperation
+            .get_or_insert_with(|| this.turn.cooperate());
+        if Pin::new(cooperation).poll(cx).is_pending() {
             return Poll::Pending;
         }
-        this.spending = None;
+        this.cooperation = None;
         Poll::Ready(Some(Ok(this
             .pages
             .chunks
@@ -147,7 +147,7 @@ struct Source {
 impl ScanStreamSource for Source {
     fn claim(
         &self,
-        budget: ConnectorPollBudget,
+        turn: ConnectorTurn,
         _: Option<crate::runtime::profile::RuntimeProfile>,
         construction: Arc<dyn InputConstructionFactory>,
     ) -> ExecutionResult<ScanOutputStream> {
@@ -162,8 +162,8 @@ impl ScanStreamSource for Source {
         );
         Ok(Box::pin(PageStream {
             pages: self.pages.clone(),
-            budget,
-            spending: None,
+            turn,
+            cooperation: None,
         }))
     }
 }
@@ -235,7 +235,8 @@ impl SourceCase {
         );
         let mut operator = factory.create(1, 0);
         let turn = TurnWork::new(std::num::NonZeroU64::MIN, DEFAULT_TURN_WORK_UNITS);
-        operator.bind_poll_budget(turn.poll_budget());
+        let (connector, observation) = turn.connector_binding();
+        operator.bind_connector_turn(connector, observation);
         operator.set_mem_tracker(consumer.tracker.clone());
         operator.set_construction_factory(consumer._creation.clone());
         operator.set_task_event_sink(consumer.effects.clone());
@@ -270,7 +271,11 @@ impl SourceCase {
         );
     }
     fn pull(&mut self) -> ExecutionResult<Option<Chunk>> {
-        self.turn.begin_turn(DEFAULT_TURN_WORK_UNITS)?;
+        self.turn.begin_turn_at(
+            DEFAULT_TURN_WORK_UNITS,
+            std::time::Instant::now(),
+            std::time::Duration::from_secs(3600),
+        )?;
         let control = self.consumer.state.error_state();
         let step = self.operator.drive(&mut DriverStep::new(
             &control,
@@ -375,6 +380,9 @@ fn compiled_ordered_source_empty_survivors_continue_to_the_next_actual_page() {
         ));
     }
     source.bind();
+    assert!(source.pull().unwrap().is_none());
+    assert!(!source.operator.is_finished());
+    assert_eq!(source.source.pages.polls.load(Ordering::SeqCst), 1);
     let output = source.pull().unwrap().unwrap();
     assert_eq!(output.len(), 1);
     assert_eq!(
@@ -774,6 +782,9 @@ fn compiled_ordered_source_empty_actual_residual_never_polls_an_invalid_live_sna
     source.push_original();
     source.source.pages.end();
     source.bind();
+    assert!(source.pull().unwrap().is_none());
+    assert!(!source.operator.is_finished());
+    assert_eq!(source.source.pages.polls.load(Ordering::SeqCst), 1);
     assert!(source.pull().unwrap().is_none());
     assert!(source.operator.is_finished());
     assert_eq!(query.calls.load(Ordering::SeqCst), 0);

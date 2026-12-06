@@ -2285,8 +2285,16 @@ fn compiled_nested_loop_step_waits_before_preparation_and_drains_after_eos() {
     assert_eq!(tracker.current(), 0);
 }
 
-#[test]
-fn compiled_hash_probe_steps_page_duplicate_matches_and_keep_eos_behind_the_cursor() {
+pub(crate) fn with_hash_probe(
+    probe_rows: &[(Option<i64>, Option<i64>)],
+    build_rows: &[(Option<i64>, Option<i64>)],
+    inspect: impl FnOnce(
+        &mut dyn crate::exec::pipeline::operator::Operator,
+        &RuntimeState,
+        &Arc<crate::runtime::mem_tracker::MemTracker>,
+        Vec<Vec<Option<i64>>>,
+    ) -> Vec<crate::exec::chunk::Chunk>,
+) {
     use crate::exec::chunk::{Chunk, ChunkSchema};
     use crate::exec::pipeline::{
         driver_step::{DriverStep, TurnWork},
@@ -2295,12 +2303,9 @@ fn compiled_hash_probe_steps_page_duplicate_matches_and_keep_eos_behind_the_curs
     };
     use crate::runtime::mem_tracker::MemTracker;
     use std::num::NonZeroU64;
-    let rows = (0..129)
-        .map(|value| (Some(1), Some(value)))
-        .collect::<Vec<Row>>();
     let spec = Spec::hash(JoinKind::Inner, false);
     let (program, mut probe, mut build, mut finalize, input, error) =
-        step_join_operators(spec, &rows, &rows);
+        step_join_operators(spec, probe_rows, build_rows);
     let right = program
         .graph()
         .nodes()
@@ -2329,7 +2334,6 @@ fn compiled_hash_probe_steps_page_duplicate_matches_and_keep_eos_behind_the_curs
         None,
         Arc::clone(&error),
     );
-    tracker.install_limit_once(64 * 1024 * 1024).unwrap();
     let factory =
         super::aggregate_fixture::runtime_construction_factory(tracker.clone(), error.clone());
     for operator in [&mut probe, &mut build, &mut finalize] {
@@ -2380,32 +2384,21 @@ fn compiled_hash_probe_steps_page_duplicate_matches_and_keep_eos_behind_the_curs
         ));
         let applied = step.drive(&mut ctx).unwrap();
         assert!(applied.output.is_none());
-        assert!(matches!(applied.next, NextStep::Runnable | NextStep::Yield));
-        step.finish(&mut ctx).unwrap();
-        let allocated = tracker.allocated();
-        assert!(matches!(
-            step.drive(&mut ctx).unwrap().next,
-            NextStep::Yield
-        ));
-        assert_eq!(tracker.allocated(), allocated);
+        assert!(matches!(applied.next, NextStep::Runnable));
     }
-    let mut calls = TestDriver::new(step, &runtime);
-    let output = calls.collect_until_finished().unwrap();
-    assert!(
-        output.len() > 1,
-        "duplicate occurrences must survive multiple transferred pages"
+    let output = inspect(
+        step,
+        &runtime,
+        &tracker,
+        sorted(oracle(spec, probe_rows, build_rows)),
     );
-    assert_eq!(
-        sorted(int64_rows(&output)),
-        sorted(oracle(spec, &rows, &rows))
-    );
-    assert!(calls.advance_to_boundary().unwrap().output.is_none());
-    drop(calls);
     drop(probe);
     drop(build);
     drop(finalize);
     drop(program);
-    assert!(tracker.current() > 0);
+    if !output.is_empty() {
+        assert!(tracker.current() > 0);
+    }
     drop(output);
     assert_eq!(tracker.current(), 0);
 }
@@ -2515,13 +2508,12 @@ fn b3_finalize_sources_wait_for_exact_e_and_poll_real_k_csr_to_data_only_complet
     // is a component fixture; this does not qualify the original Values plan.
     frame_fixture_inputs(&frame, &program, &construction, &tracker, &error).unwrap();
     assert_ne!(frame.completion.observable().generation(), observed);
-    let mut empty = TurnWork::new(NonZeroU64::MIN, 0);
     assert!(matches!(
         operators[0]
-            .drive(&mut DriverStep::new(&error, &mut empty, &mut conversions))
+            .drive(&mut DriverStep::new(&error, &mut turn, &mut conversions))
             .unwrap()
             .next,
-        NextStep::Yield
+        NextStep::Runnable
     ));
     assert!(frame.completion.published().unwrap().is_none());
     let mut finished = [false; 3];

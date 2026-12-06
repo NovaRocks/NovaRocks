@@ -502,7 +502,8 @@ impl PipelineDriver {
         let progress = ProgressEndpoint::new(runtime_state.error_state());
         let turn_work = TurnWork::with_pages(NonZeroU64::MIN, DEFAULT_TURN_WORK_UNITS, work_pages);
         for op in &mut operators {
-            op.bind_poll_budget(turn_work.poll_budget());
+            let (turn, observation) = turn_work.connector_binding();
+            op.bind_connector_turn(turn, observation);
         }
         Self {
             driver_id,
@@ -878,7 +879,8 @@ impl PipelineDriver {
     fn process_in_scope(&mut self, time_slice: Duration) -> DriverState {
         let driver_start = Instant::now();
         if let Err(failure) =
-            self.turn_work.begin_turn_at(DEFAULT_TURN_WORK_UNITS, driver_start, time_slice)
+            self.turn_work
+                .begin_turn_at(DEFAULT_TURN_WORK_UNITS, driver_start, time_slice)
         {
             return self.finish_with_state(DriverState::Failed(failure));
         }
@@ -2843,7 +2845,7 @@ mod tests {
         use novarocks_iceberg::typed_read::reader_test_fixture::{
             FIRST_VALUE, SECOND_VALUE, open_view_scan,
         };
-        use novarocks_spi::connector::read_stack::ConnectorPollBudget;
+        use novarocks_spi::connector::read_stack::ConnectorTurnControl;
         use novarocks_type_contract::{FunctionValueType, ValueTypeStorageLifetime};
         use novarocks_types::SlotId;
 
@@ -2870,8 +2872,8 @@ mod tests {
         }
         let file = RemoveFile(file);
         let io = tokio::runtime::Runtime::new().unwrap();
-        let budget = ConnectorPollBudget::new();
-        let mut stream = open_view_scan(&file.0, io.handle(), &budget, true);
+        let (mut host, turn) = ConnectorTurnControl::new();
+        let mut stream = open_view_scan(&file.0, io.handle(), &turn, true);
         let runtime = Arc::new(RuntimeState::default());
         let factory = try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
@@ -2899,7 +2901,7 @@ mod tests {
             .into_iter()
             .enumerate()
         {
-            budget.refill(64);
+            host.begin(std::time::Instant::now() + std::time::Duration::from_secs(3600));
             let page = io.block_on(stream.next()).unwrap().unwrap();
             let chunk = converter
                 .convert_with_factory(page, factory.as_ref())
@@ -2940,7 +2942,7 @@ mod tests {
         }
         assert_eq!(driver.value_conversions.stats().converted_values, 2);
         assert_eq!(driver.value_conversions.stats().cache_hits, 2);
-        budget.refill(64);
+        host.begin(std::time::Instant::now() + std::time::Duration::from_secs(3600));
         assert!(io.block_on(stream.next()).is_none());
         io.block_on(stream.close()).unwrap();
     }

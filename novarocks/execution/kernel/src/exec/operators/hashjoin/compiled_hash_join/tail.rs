@@ -22,16 +22,14 @@ use super::super::{
     CanonicalJoinOutput, JoinPairRow, PagedJoinGather,
     build_finalize::{FinalizedBuild, JoinBuildFrame},
     build_state::build_contract,
-    join_completion::{RemainingDemand, funded_vec},
+    join_completion::RemainingDemand,
     tail_ranges::{TailClaim, TailObligation},
 };
-use super::frame::CompiledJoinFrame;
 use super::*;
+use super::{frame::CompiledJoinFrame, phased_probe::PairPage};
 use crate::exec::pipeline::shape::{ControlStep, Source, SourceKernel};
 use novarocks_functions::KernelEvaluationControl;
 
-// Local scan/gather work segmentation, not a row or output capacity limit.
-const RANGE_ROWS: usize = 512;
 pub(crate) struct CompiledJoinTailSourceFactory {
     declaration: Arc<CompiledJoinFrame>,
     error: Arc<RuntimeErrorState>,
@@ -372,10 +370,9 @@ impl SourceKernel for JoinTail {
                     .ok_or(ConstructionFailure::MissingOwner)?,
                 control: &self.control,
             };
-            let ranges = frame.tails(
-                NonZeroUsize::new(RANGE_ROWS).expect("nonzero working range"),
-                &work,
-            )?;
+            let pages = ctx.pages();
+            let page_rows = NonZeroUsize::new(pages.rows()).expect("nonzero working range");
+            let ranges = frame.tails(page_rows, &work)?;
             if self.obligation.is_none() {
                 match ranges.claim()? {
                     TailClaim::Pending => return Ok(self.wait(observable, generation)),
@@ -403,24 +400,21 @@ impl SourceKernel for JoinTail {
             let bits = data.matches.as_ref().ok_or_else(|| {
                 build_contract("tail publication has no original fixed match bitmap")
             })?;
-            let mut pairs = funded_vec(
-                owner.as_ref(),
-                RANGE_ROWS.min(ctx.work().remaining() as usize),
-            )?;
-            while self.position < lease.rows().end {
+            let remaining = lease.rows().end - self.position;
+            let visits = remaining.min(page_rows.get());
+            let mut pair_page = PairPage::new(work.owner);
+            for _ in 0..visits {
                 self.control.checkpoint(0)?;
-                if !ctx.work().try_consume(1) {
-                    break;
-                }
                 let row = self.position;
                 self.position += 1;
                 if bits.is_marked(row)? == prep.matched {
-                    pairs.push(JoinPairRow {
+                    pair_page.push(JoinPairRow {
                         probe: None,
                         build: Some(data.rows.row(row)?),
-                    });
+                    })?;
                 }
             }
+            let pairs = pair_page.rows();
             let output = if pairs.is_empty() {
                 None
             } else {
@@ -429,7 +423,7 @@ impl SourceKernel for JoinTail {
                         .gather(
                             None,
                             &data.rows,
-                            &pairs,
+                            pairs,
                             owner.as_ref(),
                             &work.host,
                             &self.control,
@@ -439,15 +433,7 @@ impl SourceKernel for JoinTail {
                         .map_err(JoinGatherError::into_execution)?,
                 )
             };
-            let next = if ctx.work().remaining() == 0
-                && output.is_none()
-                && self.position < lease.rows().end
-            {
-                NextStep::Yield
-            } else {
-                NextStep::Runnable
-            };
-            Ok(StepResult::new(output, next, 0))
+            Ok(StepResult::new(output, NextStep::Runnable, 0))
         })();
         result.map_err(|cause| {
             let cause = self.fail(cause);

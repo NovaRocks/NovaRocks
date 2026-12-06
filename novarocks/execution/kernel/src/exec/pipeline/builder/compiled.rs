@@ -2011,7 +2011,7 @@ mod aggregate_tests;
 
 #[cfg(test)]
 #[path = "compiled_join_tests.rs"]
-mod join_tests;
+pub(super) mod join_tests;
 
 #[cfg(test)]
 #[path = "compiled_runtime_filter_tests.rs"]

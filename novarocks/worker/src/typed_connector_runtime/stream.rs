@@ -21,9 +21,9 @@
 //! split's page stream are advanced from the driver's polls: a split is
 //! claimed from the queue, its provider page stream is polled until it ends,
 //! and its close is observed before the next split opens. Nothing here
-//! blocks. An empty queue, a page stream waiting for I/O and a spent turn
-//! budget all return `Pending` with the driver's waker registered, and every
-//! poll and close runs inside the scan I/O runtime's context.
+//! blocks. An empty queue, a page stream waiting for I/O, or cooperation at
+//! the turn boundary returns `Pending` with the driver's waker registered.
+//! Every poll and close runs inside the scan I/O runtime's context.
 //!
 //! Closing the stream stops the successor window, closes the queue, and
 //! seals the scan's task source, so no operation of the scan starts after
@@ -53,8 +53,8 @@ use novarocks_execution::runtime::task::connector_failure::{
 };
 use novarocks_spi::connector::ConnectorError;
 use novarocks_spi::connector::read_stack::{
-    BudgetConsume, ConnectorPollBudget, ConnectorPreparationStart, ConnectorPreparedPageSource,
-    ConnectorReadPageSourceProvider, ConnectorSourceOperations, OwnedConnectorPageStream,
+    ConnectorPreparationStart, ConnectorPreparedPageSource, ConnectorReadPageSourceProvider,
+    ConnectorSourceOperations, ConnectorTurn, Cooperate, OwnedConnectorPageStream,
     PageSourceFileMetrics, SourcePage,
 };
 
@@ -135,7 +135,7 @@ impl TypedScanStreamSource {
 impl ScanStreamSource for TypedScanStreamSource {
     fn claim(
         &self,
-        budget: ConnectorPollBudget,
+        turn: ConnectorTurn,
         profile: Option<RuntimeProfile>,
         construction: std::sync::Arc<
             dyn novarocks_execution::exec::pipeline::operator::InputConstructionFactory,
@@ -170,7 +170,7 @@ impl ScanStreamSource for TypedScanStreamSource {
                 queue: Arc::clone(&self.queue),
                 split_wake: Arc::clone(&self.split_wake),
                 flow: Arc::clone(&self.flow),
-                budget,
+                turn,
                 profile,
                 step: SplitStep::Idle,
                 claims: VecDeque::new(),
@@ -190,7 +190,7 @@ struct TypedConnectorScanStream {
     queue: Arc<SplitQueue<ReceivedReadSplit>>,
     split_wake: Arc<AtomicWaker>,
     flow: Arc<StreamPreparationFlow>,
-    budget: ConnectorPollBudget,
+    turn: ConnectorTurn,
     profile: Option<RuntimeProfile>,
     converter: SourcePageConverter,
     construction:
@@ -217,9 +217,9 @@ enum SplitStep {
     Reading(Box<OpenSplit>),
     /// A finished split whose exit is observed before the next one opens.
     Closing(ClosingSplit),
-    /// Charges the turn for moving to the next split, so a run of splits
-    /// that end at once still yields the driver's turn.
-    Switching(BudgetConsume),
+    /// Checks the turn before moving to the next split, even when
+    /// consecutive splits finish without producing pages.
+    Switching(Cooperate),
 }
 
 struct OpenSplit {
@@ -318,7 +318,7 @@ impl TypedConnectorScanStream {
                 split.sequence_id(),
                 self.shared.descriptor.assignments(),
                 &self.shared.dynamic_filter,
-                &self.budget,
+                &self.turn,
             )
             .map_err(|error| {
                 ConnectorCallFailure::new(ConnectorOperation::OpenReader, error)
@@ -348,7 +348,7 @@ impl TypedConnectorScanStream {
                 self.shared
                     .check_liveness(ConnectorOperation::PromoteReader)?;
                 let stream = prepared
-                    .promote(&self.shared.dynamic_filter, &self.budget)
+                    .promote(&self.shared.dynamic_filter, &self.turn)
                     .map_err(|error| {
                         ConnectorCallFailure::new(ConnectorOperation::PromoteReader, error)
                             .at_sequence(split.sequence_id())
@@ -533,7 +533,7 @@ impl Stream for TypedConnectorScanStream {
                         if let Some(profile) = this.profile.as_ref() {
                             profile.counter_add("TypedConnectorSplitsRead", ProfileUnit::Unit, 1);
                         }
-                        this.step = SplitStep::Switching(this.budget.consume(1));
+                        this.step = SplitStep::Switching(this.turn.cooperate());
                     }
                 },
                 SplitStep::Switching(mut switching) => {

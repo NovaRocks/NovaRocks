@@ -68,8 +68,8 @@ pub use page_stream::{
     BudgetConsume, ConnectorOperationExit, ConnectorOperationTicket, ConnectorPageStream,
     ConnectorPollBudget, ConnectorSourceExit, ConnectorSourceExitProof, ConnectorSourceFailure,
     ConnectorSourceFailureEvent, ConnectorSourceFailureReceiver, ConnectorSourceOperations,
-    ConnectorWorkDelivery, ConnectorWorkObservation, FileReaderFirstBatch,
-    OwnedConnectorPageStream,
+    ConnectorTurn, ConnectorTurnControl, ConnectorTurnObservation, ConnectorWorkDelivery,
+    ConnectorWorkObservation, Cooperate, FileReaderFirstBatch, OwnedConnectorPageStream,
 };
 pub use predicate::{
     Bound, ConnectorExpression, ConnectorFunctionName, Constraint, Domain,

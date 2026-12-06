@@ -198,11 +198,12 @@ impl<K: SourceKernel + OperatorLifecycle> OperatorLifecycle for Source<K> {
     fn on_downstream_backpressure(&mut self, paused: bool) {
         SourceKernel::on_downstream_backpressure(&mut self.kernel, paused);
     }
-    fn bind_poll_budget(
+    fn bind_connector_turn(
         &mut self,
-        budget: novarocks_spi::connector::read_stack::ConnectorPollBudget,
+        turn: novarocks_spi::connector::read_stack::ConnectorTurn,
+        observation: novarocks_spi::connector::read_stack::ConnectorTurnObservation,
     ) {
-        self.kernel.bind_poll_budget(budget);
+        self.kernel.bind_connector_turn(turn, observation);
     }
     fn set_mem_tracker(&mut self, tracker: Arc<MemTracker>) {
         self.kernel.set_mem_tracker(tracker);

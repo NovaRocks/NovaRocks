@@ -44,7 +44,7 @@ use novarocks_local_compiler::{
 };
 use novarocks_local_program::{KernelAbiVersion, LocalProgram};
 use novarocks_physical_plan::*;
-use novarocks_spi::connector::read_stack::ConnectorPollBudget;
+use novarocks_spi::connector::read_stack::ConnectorTurn;
 use novarocks_type_contract::{
     CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, PureCompileControl,
 };
@@ -728,7 +728,7 @@ struct FixtureStreamSource {
 impl ScanStreamSource for FixtureStreamSource {
     fn claim(
         &self,
-        _budget: ConnectorPollBudget,
+        _turn: ConnectorTurn,
         _profile: Option<RuntimeProfile>,
         _construction: Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>,
     ) -> crate::runtime::task::ExecutionResult<ScanOutputStream> {

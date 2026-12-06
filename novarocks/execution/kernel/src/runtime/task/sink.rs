@@ -19,7 +19,10 @@ use super::{ExecutionFailure, sink_failure};
 use crate::exec::fragment::sink::DataStreamSinkFactoryInput;
 use crate::exec::operators::compiled_multicast::{CompiledMulticastFactory, RetainedMulticast};
 use crate::exec::operators::{CompiledPartitionKeys, DataStreamSinkFactory, NoopSinkFactory};
-use crate::exec::pipeline::{builder::IndependentSinkPipeline, operator_factory::OperatorFactory};
+use crate::exec::pipeline::{
+    builder::IndependentSinkPipeline, driver_step::WorkPages, operator_factory::OperatorFactory,
+};
+use crate::runtime::runtime_state::RuntimeState;
 use crate::runtime::task::error::{
     LocalTaskLaunchError, LocalTaskLaunchErrorKind, LocalTaskLaunchStage,
 };
@@ -200,6 +203,7 @@ impl AssignedStreams<'_> {
 struct MulticastRetention<'a> {
     output: &'a StaticRetainedOutput,
     dop: NonZeroUsize,
+    pages: WorkPages,
     account: Option<&'a novarocks_memory::Account>,
 }
 
@@ -211,8 +215,8 @@ pub fn prepare_retained_multicast_for_test(
     readers: usize,
     account: &novarocks_memory::Account,
 ) -> Result<Box<dyn OperatorFactory>, LocalTaskLaunchError> {
-    let state =
-        RetainedMulticast::prepare(dop, readers, Some(account)).map_err(materialization_error)?;
+    let state = RetainedMulticast::prepare(dop, readers, WorkPages::ENGINE, Some(account))
+        .map_err(materialization_error)?;
     Ok(state.append_factory(Arc::from([])))
 }
 
@@ -242,7 +246,12 @@ fn materialize_multicast(
     let state = retention
         .as_ref()
         .map(|retention| {
-            RetainedMulticast::prepare(retention.dop, retained_reader_count, retention.account)
+            RetainedMulticast::prepare(
+                retention.dop,
+                retained_reader_count,
+                retention.pages,
+                retention.account,
+            )
         })
         .transpose()
         .map_err(materialization_error)?;
@@ -315,8 +324,8 @@ pub(crate) fn materialize_compiled_sink_for_pipeline(
     result_sink: Option<Box<dyn OperatorFactory>>,
     edge_gates: Option<std::sync::Arc<ExchangeEdgeGates>>,
     actual_root_dop: NonZeroUsize,
-    tracker: Option<std::sync::Arc<crate::runtime::mem_tracker::MemTracker>>,
-    account: Option<&novarocks_memory::Account>,
+    runtime_state: &RuntimeState,
+    work_pages: WorkPages,
     mut authors: crate::exec::operators::logical_change_summary::SummaryAuthorAssemblyObligation,
 ) -> Result<MaterializedCompiledSink, LocalTaskLaunchError> {
     use crate::exec::operators::{
@@ -395,7 +404,7 @@ pub(crate) fn materialize_compiled_sink_for_pipeline(
         } => {
             let state =
                 if authors.declares(SummaryKind::WriteCounts, StaticSummaryAuthor::RouterSink) {
-                    let tracker = tracker.ok_or_else(|| {
+                    let tracker = runtime_state.mem_tracker().ok_or_else(|| {
                         materialization_contract("summary author has no original Task tracker")
                     })?;
                     Some(
@@ -456,7 +465,8 @@ pub(crate) fn materialize_compiled_sink_for_pipeline(
                 retained.as_ref().map(|output| MulticastRetention {
                     output,
                     dop: actual_root_dop,
-                    account,
+                    pages: work_pages,
+                    account: runtime_state.query_delivery_account(),
                 }),
             )?;
             independent = multicast.independent;
