@@ -5902,20 +5902,7 @@ impl IcebergWriteSessionControl {
         match (handle.document_publication(), publication) {
             (Some(frozen), ConnectorWriteFinishPublication::KeyedDocuments(intent)) => {
                 intent.validate_for(frozen.declaration())?;
-                let records = intent
-                    .documents
-                    .records
-                    .iter()
-                    .map(|record| {
-                        Ok((
-                            crate::document_storage::keyed::keys::record_key(
-                                &record.owner,
-                                &record.name,
-                            ),
-                            crate::document_storage::keyed::record::encode_record(record)?,
-                        ))
-                    })
-                    .collect::<Result<BTreeMap<_, _>, ConnectorError>>()?;
+                let records = crate::document_storage::keyed::record::publication_summary(intent)?;
                 handle.bind_document_records(records)?;
                 Ok(Some(intent))
             }

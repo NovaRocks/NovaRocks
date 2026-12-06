@@ -49,7 +49,7 @@ impl Scenario for CatalogPartialReadiness {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "frontend_lifecycle",
             self.name(),
             self.is_explicit_stage(),
@@ -165,7 +165,7 @@ impl Scenario for StaticFileDisposableCarrier {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "frontend_lifecycle",
             self.name(),
             self.is_explicit_stage(),
@@ -354,7 +354,7 @@ impl Scenario for BlueGreenSessionCutover {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "frontend_lifecycle",
             self.name(),
             self.is_explicit_stage(),
@@ -367,6 +367,27 @@ impl Scenario for BlueGreenSessionCutover {
 
     fn is_explicit_stage(&self) -> bool {
         true
+    }
+
+    fn check_static_run_inputs(
+        &self,
+        cluster_size: usize,
+        _: &novarocks_cluster_harness::fixture_run::RunBudget,
+    ) -> Result<()> {
+        ensure!(
+            cluster_size == REQUIRED_BACKENDS,
+            "blue/green requires 1FE+3BE"
+        );
+        for key in [
+            "NOVAROCKS_ICEBERG_REST_URI",
+            "NOVAROCKS_ICEBERG_REST_WAREHOUSE",
+            "AWS_S3_ENDPOINT",
+            "AWS_S3_ACCESS_KEY_ID",
+            "AWS_S3_SECRET_ACCESS_KEY",
+        ] {
+            rest_fixture_input(key)?;
+        }
+        Ok(())
     }
 
     fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
@@ -401,7 +422,7 @@ impl Scenario for ForcedDrain {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "frontend_lifecycle",
             self.name(),
             self.is_explicit_stage(),
@@ -476,7 +497,7 @@ impl Scenario for GracefulDrain {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "frontend_lifecycle",
             self.name(),
             self.is_explicit_stage(),
@@ -642,10 +663,11 @@ fn role_catalog_launch(
     Ok(launch)
 }
 
+fn rest_fixture_input(key: &str) -> Result<String> {
+    std::env::var(key).with_context(|| format!("blue/green REST fixture omitted {key}"))
+}
+
 fn rest_catalog_launch(root: &Path, name: &str) -> Result<ScenarioLaunchConfig> {
-    let env = |key: &str| {
-        std::env::var(key).with_context(|| format!("blue/green REST fixture omitted {key}"))
-    };
     let catalogs = [RoleCatalogFixture {
         name: name.into(),
         properties: [
@@ -653,14 +675,14 @@ fn rest_catalog_launch(root: &Path, name: &str) -> Result<ScenarioLaunchConfig> 
             ("iceberg.catalog.type".into(), "rest".into()),
             (
                 "iceberg.rest-catalog.uri".into(),
-                env("NOVAROCKS_ICEBERG_REST_URI")?,
+                rest_fixture_input("NOVAROCKS_ICEBERG_REST_URI")?,
             ),
             (
                 "iceberg.rest-catalog.warehouse".into(),
-                env("NOVAROCKS_ICEBERG_REST_WAREHOUSE")?,
+                rest_fixture_input("NOVAROCKS_ICEBERG_REST_WAREHOUSE")?,
             ),
             ("fs.s3.enabled".into(), "true".into()),
-            ("s3.endpoint".into(), env("AWS_S3_ENDPOINT")?),
+            ("s3.endpoint".into(), rest_fixture_input("AWS_S3_ENDPOINT")?),
             ("s3.path-style-access".into(), "true".into()),
             (
                 "s3.aws-access-key".into(),
@@ -677,7 +699,7 @@ fn rest_catalog_launch(root: &Path, name: &str) -> Result<ScenarioLaunchConfig> 
     }];
     let mut launch = role_catalog_launch(root, &catalogs, &catalogs)?;
     for key in ["AWS_S3_ACCESS_KEY_ID", "AWS_S3_SECRET_ACCESS_KEY"] {
-        let value = env(key)?;
+        let value = rest_fixture_input(key)?;
         launch
             .child_environment
             .fe

@@ -325,6 +325,14 @@ impl PreparedAggregateStateWrite {
             .ok_or_else(|| invalid("aggregate state write has no bound layout version"))?;
         let incremental = technique == ConnectorManagedPublicationTechnique::Incremental;
         let record = AggregateStateRecord {
+            view_version_id: Some(
+                private
+                    .result_target
+                    .require_public_view()
+                    .map_err(|error| invalid(error.to_string()))?
+                    .version
+                    .version_id,
+            ),
             generation:
                 novarocks_mv::persistence::aggregate_state::AggregateStateGeneration::from_binding(
                     &versions.binding_document,
@@ -651,8 +659,10 @@ impl PreparedAggregateStateWrite {
         session.bind_keyed_document_publication(KeyedPublicationIntent {
             declaration,
             documents: self.documents.clone(),
+            refresh_state: None,
             full_refresh_markers: None,
             partition_replace: None,
+            partition_removal: None,
         })
     }
 }

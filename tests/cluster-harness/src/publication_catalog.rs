@@ -22,6 +22,9 @@
 //! consume one runner-owned fault token. The real REST Catalog remains the
 //! only authority for every create, commit, ref, object, and package outcome.
 
+use crate::mv_snapshot_oracle::{
+    REFRESH_STATE, RefreshState, compact_publication, ordered_source_states_sha256,
+};
 use anyhow::{Context, Result};
 use axum::body::{Body, Bytes};
 use axum::extract::{Path as AxumPath, Request, State};
@@ -276,7 +279,8 @@ pub struct AggregatePublicationObservation {
     pub binding: String,
     pub state_snapshot: i64,
     pub publication_id: [u8; 16],
-    pub prepared_at_ms: i64,
+    pub view_version_id: i32,
+    pub refresh_start_timestamp_ms: u64,
     pub ordered_inputs_sha256: String,
 }
 
@@ -468,6 +472,8 @@ pub enum PublicationFault {
     /// Forward after release and withhold the real catalog's conflict response.
     BeforeRequirementCheckHoldAndLoseConflictResponse,
     BeforeDispatchHoldAcrossFrontendExit,
+    /// Retain the intercepted write through client exit, then discard it before dispatch.
+    BeforeDispatchHoldThenReject,
     AfterCommitBeforeResponse,
     /// Lose the successful response and withhold exact readback until release.
     AfterCommitBeforeResponseHideTableLoad,
@@ -494,6 +500,7 @@ impl PublicationFault {
             Self::BeforeDispatchHoldAcrossFrontendExit => {
                 "before-dispatch-hold-across-frontend-exit"
             }
+            Self::BeforeDispatchHoldThenReject => "before-dispatch-hold-then-reject",
             Self::AfterCommitBeforeResponse => "after-commit-before-response",
             Self::AfterCommitBeforeResponseHideTableLoad => {
                 "after-commit-before-response-hide-table-load"
@@ -986,6 +993,7 @@ fn parse_fault(value: &str) -> Result<PublicationFault> {
         "before-dispatch-hold-across-frontend-exit" => {
             Ok(PublicationFault::BeforeDispatchHoldAcrossFrontendExit)
         }
+        "before-dispatch-hold-then-reject" => Ok(PublicationFault::BeforeDispatchHoldThenReject),
         "after-commit-before-response" => Ok(PublicationFault::AfterCommitBeforeResponse),
         "after-commit-before-response-hide-table-load" => {
             Ok(PublicationFault::AfterCommitBeforeResponseHideTableLoad)
@@ -1063,7 +1071,8 @@ impl FixtureFaultGuard {
             PublicationFault::BeforeRequirementCheckHoldAndLoseConflictResponse => {
                 "conflict-response-dropped"
             }
-            PublicationFault::BeforeDispatchHoldAcrossFrontendExit => "retained-request-exited",
+            PublicationFault::BeforeDispatchHoldAcrossFrontendExit
+            | PublicationFault::BeforeDispatchHoldThenReject => "retained-request-exited",
             PublicationFault::AfterCommitBeforeResponse
             | PublicationFault::AfterCommitBeforeResponseHideTableLoad => {
                 "response-dropped-after-downstream-success"
@@ -1084,6 +1093,12 @@ impl FixtureFaultGuard {
             Instant::now() + Duration::from_secs(5),
         )?;
         let events = self.control.trace_events(&self.arm_id);
+        if self.fault == PublicationFault::BeforeDispatchHoldThenReject
+            && (!events.iter().any(|event| event == "known-not-dispatched")
+                || events.iter().any(|event| event == "request-forwarded"))
+        {
+            anyhow::bail!("the held request was not discarded before dispatch: {events:?}");
+        }
         if self.fault == PublicationFault::AfterCommitBeforeResponseHideTableLoad {
             let forwarded = events
                 .iter()
@@ -1169,8 +1184,11 @@ async fn arm_next_fault(
     Json(request): Json<ArmNextFaultRequest>,
 ) -> Response {
     let lost_response = request.fault == PublicationFault::AfterCommitBeforeResponseHideTableLoad;
-    let retain_through_exit =
-        request.fault == PublicationFault::BeforeDispatchHoldAcrossFrontendExit;
+    let retain_through_exit = matches!(
+        request.fault,
+        PublicationFault::BeforeDispatchHoldAcrossFrontendExit
+            | PublicationFault::BeforeDispatchHoldThenReject
+    );
     let exact_effect = request.retained_mv_commit.is_some();
     let table_commit = request.action == PublicationAction::TableCommit;
     let drop_conflict =
@@ -1180,6 +1198,7 @@ async fn arm_next_fault(
             request.fault,
             PublicationFault::BeforeDispatchForbidden
                 | PublicationFault::BeforeDispatchHoldAcrossFrontendExit
+                | PublicationFault::BeforeDispatchHoldThenReject
                 | PublicationFault::BeforeRequirementCheckHoldForConcurrentShell
                 | PublicationFault::BeforeRequirementCheckHoldAndLoseConflictResponse
                 | PublicationFault::AfterCommitBeforeResponse
@@ -1273,6 +1292,7 @@ fn fault_supported_for_wire(action: CatalogWireAction, fault: PublicationFault) 
         | PublicationFault::BeforeDispatchForbidden
         | PublicationFault::BeforeDispatchHoldForConcurrentShell => true,
         PublicationFault::BeforeDispatchHoldAcrossFrontendExit
+        | PublicationFault::BeforeDispatchHoldThenReject
         | PublicationFault::AfterCommitBeforeResponse
         | PublicationFault::AfterCommitHoldForFrontendKill => !read_only,
         PublicationFault::IncompleteDiscovery => matches!(
@@ -1461,7 +1481,11 @@ async fn dispatch_catalog_request(
         record_fault_event(&state, armed, "before-requirement-check-release");
     }
     if let Some(armed) = fault.as_ref()
-        && armed.fault == PublicationFault::BeforeDispatchHoldAcrossFrontendExit
+        && matches!(
+            armed.fault,
+            PublicationFault::BeforeDispatchHoldAcrossFrontendExit
+                | PublicationFault::BeforeDispatchHoldThenReject
+        )
     {
         let armed = armed.clone();
         let retained = state
@@ -1476,8 +1500,12 @@ async fn dispatch_catalog_request(
                 _ = armed.release.notified() => {},
                 _ = stopped.changed() => {},
             }
-            let response =
-                forward_request(&state, parts, bytes, mutation_target, fault, request_id).await;
+            let response = if armed.fault == PublicationFault::BeforeDispatchHoldThenReject {
+                record_fault_event(&state, &armed, "known-not-dispatched");
+                known_not_dispatched("held publication REST request discarded before dispatch")
+            } else {
+                forward_request(&state, parts, bytes, mutation_target, fault, request_id).await
+            };
             record_fault_event(&state, &armed, "retained-request-exited");
             let _ = result.send(response);
         });
@@ -1644,7 +1672,9 @@ async fn forward_request(
             PublicationFault::StreamResponse => {
                 return stream_response(state.clone(), armed, response).await;
             }
-            PublicationFault::BeforeDispatch | PublicationFault::BeforeDispatchForbidden => {
+            PublicationFault::BeforeDispatch
+            | PublicationFault::BeforeDispatchForbidden
+            | PublicationFault::BeforeDispatchHoldThenReject => {
                 unreachable!("returned before dispatch")
             }
             PublicationFault::BeforeDispatchHoldForConcurrentShell
@@ -2176,10 +2206,13 @@ fn observe_mv_commit(body: &[u8]) -> Option<MvCommitObservation> {
         .and_then(|summary| summary.get(snapshot_record_key(RetainedMvCommit::AggregateState)?))
         .and_then(Value::as_str)
         .and_then(aggregate_state_update);
-    let aggregate_publication = snapshot_summary
-        .and_then(|summary| summary.get(snapshot_record_key(RetainedMvCommit::Publication)?))
-        .and_then(Value::as_str)
-        .and_then(aggregate_publication_observation);
+    let aggregate_publication = snapshot_summary.and_then(|summary| {
+        let frame = summary
+            .get(snapshot_record_key(RetainedMvCommit::Publication)?)?
+            .as_str()?;
+        let refresh_state = summary.get(REFRESH_STATE)?.as_str()?;
+        aggregate_publication_observation(frame, refresh_state)
+    });
     Some(MvCommitObservation {
         kinds,
         expected_table_uuid,
@@ -2195,16 +2228,20 @@ fn observe_mv_commit(body: &[u8]) -> Option<MvCommitObservation> {
 }
 
 fn aggregate_state_update(frame: &str) -> Option<AggregateStateUpdate> {
-    // Project the update discriminator from the canonical v2 payload
-    // prefix. The envelope, operation UUID, and remainder are never recorded.
+    // Project only the update discriminator from the v3 payload prefix.
+    // The complete state and its computation version are inspected on the lake.
     let (_, payload) = bound_record_payload(frame)?;
     let mut prefix = [0_u8; 22];
     let mut written = 0;
-    visit_base64url(payload.get(..30)?, |byte| {
-        prefix[written] = byte;
+    if !visit_base64url(payload, |byte| {
+        if written < prefix.len() {
+            prefix[written] = byte;
+        }
         written += 1;
-    })?;
-    if written != prefix.len() || prefix[..4] != [0x08, 0x02, 0x12, 0x10] || prefix[20] != 0x20 {
+    })? || written < prefix.len()
+        || prefix[..4] != [0x08, 0x03, 0x12, 0x10]
+        || prefix[20] != 0x20
+    {
         return None;
     }
     match prefix[21] {
@@ -2214,32 +2251,32 @@ fn aggregate_state_update(frame: &str) -> Option<AggregateStateUpdate> {
     }
 }
 
-fn aggregate_publication_observation(frame: &str) -> Option<AggregatePublicationObservation> {
+fn aggregate_publication_observation(
+    frame: &str,
+    refresh_state: &str,
+) -> Option<AggregatePublicationObservation> {
     let (binding, payload) = bound_record_payload(frame)?;
-    let mut header = [0_u8; 34];
-    let mut input_at = 34;
-    let mut bytes = 0;
-    let mut digest = Sha256::new();
-    let canonical_tail = visit_base64url(payload, |byte| {
-        if bytes < header.len() {
-            header[bytes] = byte;
-            if bytes == 33 && byte == 1 {
-                input_at += 8;
-            }
-        } else if bytes >= input_at {
-            digest.update([byte]);
-        }
-        bytes += 1;
-    })?;
-    if !canonical_tail || header[0] != 2 || header[33] > 1 || bytes < input_at + 2 {
+    let mut bytes = [0_u8; 33];
+    if payload.len() != 44 {
         return None;
     }
+    let mut written = 0;
+    if !visit_base64url(payload, |byte| {
+        bytes[written] = byte;
+        written += 1;
+    })? || written != bytes.len()
+    {
+        return None;
+    }
+    let publication = compact_publication(&bytes, true).ok()?;
+    let refresh = RefreshState::from_summary_text(refresh_state).ok()?;
     Some(AggregatePublicationObservation {
         binding: binding.to_owned(),
-        state_snapshot: i64::from_be_bytes(header[1..9].try_into().ok()?),
-        publication_id: header[9..25].try_into().ok()?,
-        prepared_at_ms: i64::from_be_bytes(header[25..33].try_into().ok()?),
-        ordered_inputs_sha256: format!("{:x}", digest.finalize()),
+        state_snapshot: publication.state_snapshot?,
+        publication_id: publication.id,
+        view_version_id: refresh.view_version_id,
+        refresh_start_timestamp_ms: refresh.refresh_start_timestamp_ms,
+        ordered_inputs_sha256: ordered_source_states_sha256(&refresh.source_states).ok()?,
     })
 }
 
@@ -2807,21 +2844,45 @@ mod tests {
     }
 
     #[test]
-    fn aggregate_publication_trace_projects_only_the_fixed_identity_and_ordered_endpoint_digest() {
+    fn aggregate_publication_trace_projects_the_compact_record_and_ordered_standard_sources() {
         let binding = "0".repeat(64);
-        let frame = format!(
-            "2.{binding}.AgAAAAAAAAAGAwMDAwMDAwMDAwMDAwMDAwAAAAAAAAB7AQAAAAAAAAACAAEACQEAAAAAAAAACQ"
-        );
-        let observed = aggregate_publication_observation(&frame).unwrap();
+        let frame = format!("2.{binding}.BAMDAwMDAwMDAwMDAwMDAwMAAAAAAAAABgAAAAAAAAAC");
+        let refresh = r#"{"view-version-id":7,"refresh-start-timestamp-ms":123,"source-states":[{"type":"table","catalog":"ice","namespace":["ns"],"name":"left","uuid":"00000001-0000-4000-8000-000000000000","snapshot-id":9,"ref":"main"},{"type":"table","catalog":"ice","namespace":["ns"],"name":"right","uuid":"00000002-0000-4000-8000-000000000000","snapshot-id":10,"ref":"main"}]}"#;
+        let observed = aggregate_publication_observation(&frame, refresh).unwrap();
         assert_eq!(observed.binding, binding);
         assert_eq!(observed.state_snapshot, 6);
         assert_eq!(observed.publication_id, [3; 16]);
-        assert_eq!(observed.prepared_at_ms, 123);
+        assert_eq!(observed.view_version_id, 7);
+        assert_eq!(observed.refresh_start_timestamp_ms, 123);
         assert_eq!(
             observed.ordered_inputs_sha256,
-            "98dc0e334e66438b9726b2dcc287be98d108a3d4afc8bc8caf33bb1d35693fbc"
+            "d4bacf5be0a4ccf9d8f7ffe97571f9ac516fb942af93c168692b02c90a906578",
         );
-        assert!(aggregate_publication_observation(&format!("{frame}=")).is_none());
+        let mut reversed: Value = serde_json::from_str(refresh).unwrap();
+        reversed["source-states"].as_array_mut().unwrap().reverse();
+        let reversed = aggregate_publication_observation(&frame, &reversed.to_string()).unwrap();
+        assert_ne!(
+            observed.ordered_inputs_sha256,
+            reversed.ordered_inputs_sha256
+        );
+
+        let nonaggregate = format!("2.{binding}.AwMDAwMDAwMDAwMDAwMDAwMAAAAAAAAAAg");
+        assert!(aggregate_publication_observation(&nonaggregate, refresh).is_none());
+        assert!(aggregate_publication_observation(&format!("{frame}="), refresh).is_none());
+        assert!(aggregate_publication_observation(&frame, "{}").is_none());
+    }
+
+    #[test]
+    fn aggregate_state_trace_recognizes_the_v3_update_prefix_only() {
+        let binding = "0".repeat(64);
+        let current = format!("2.{binding}.CAMSEAAAAAAAAAAAAAAAAAAAAAAgAQ");
+        assert_eq!(
+            aggregate_state_update(&current),
+            Some(AggregateStateUpdate::Incremental)
+        );
+        let old = format!("2.{binding}.CAISEAAAAAAAAAAAAAAAAAAAAAAgAQ");
+        assert!(aggregate_state_update(&old).is_none());
+        assert!(aggregate_state_update(&format!("{current}=")).is_none());
     }
 
     #[test]
@@ -3380,7 +3441,7 @@ mod tests {
                 .build()
                 .unwrap();
             let key = snapshot_record_key(RetainedMvCommit::AggregateState).unwrap();
-            let record = format!("2.{}.CAISEAAAAAAAAAAAAAAAAAAAAAAgAQ", "0".repeat(64));
+            let record = format!("2.{}.CAMSEAAAAAAAAAAAAAAAAAAAAAAgAQ", "0".repeat(64));
             let status = client
                 .post(&uri)
                 .json(&json!({

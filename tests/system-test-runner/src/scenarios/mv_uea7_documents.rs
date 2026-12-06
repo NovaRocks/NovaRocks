@@ -70,7 +70,7 @@ impl Scenario for Documents {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "mv_uea7_documents",
             self.name(),
             self.is_explicit_stage(),
@@ -479,12 +479,29 @@ fn reintroduce_closure(graph: &Graph) -> BTreeMap<String, String> {
         .chain([(ROOT.into(), graph.binding.clone())])
         .collect()
 }
+fn current_refresh_state(metadata: &Value) -> Result<&str> {
+    let head = metadata["current-snapshot-id"]
+        .as_i64()
+        .context("S has no main")?;
+    metadata["snapshots"]
+        .as_array()
+        .context("S has no snapshots")?
+        .iter()
+        .find(|snapshot| snapshot["snapshot-id"].as_i64() == Some(head))
+        .and_then(|snapshot| snapshot["summary"]["refresh-state"].as_str())
+        .context("current P has no standard refresh-state")
+}
+enum FixturePublication<'a> {
+    Paired { record: &'a str, standard: &'a str },
+    StandardOnly(&'a str),
+}
+
 fn append_zero(
     context: &ScenarioContext,
     rest: &str,
     table: &str,
     base: &Value,
-    record: Option<&str>,
+    publication: Option<FixturePublication<'_>>,
     properties: BTreeMap<String, String>,
     extra: Vec<Value>,
 ) -> Result<Value> {
@@ -534,9 +551,16 @@ fn append_zero(
             summary.insert(key.clone(), value.clone());
         }
     }
-    if let Some(frame) = record {
-        wire::record(frame)?;
-        summary.insert(RECORD.into(), json!(frame));
+    match publication {
+        Some(FixturePublication::Paired { record, standard }) => {
+            wire::record(record)?;
+            summary.insert(RECORD.into(), json!(record));
+            summary.insert("refresh-state".into(), json!(standard));
+        }
+        Some(FixturePublication::StandardOnly(standard)) => {
+            summary.insert("refresh-state".into(), json!(standard));
+        }
+        None => {}
     }
     let sequence = base["last-sequence-number"]
         .as_i64()
@@ -677,7 +701,10 @@ fn publish_reordered_schema(
         rest,
         table,
         base,
-        Some(&frame),
+        Some(FixturePublication::Paired {
+            record: &frame,
+            standard: current_refresh_state(base)?,
+        }),
         properties,
         vec![
             json!({"action":"add-schema","schema":schema.clone(),"last-column-id":last_column_id}),
@@ -735,7 +762,10 @@ fn simulate_old_layout(
         rest,
         table,
         current,
-        Some(&frame),
+        Some(FixturePublication::Paired {
+            record: &frame,
+            standard: current_refresh_state(old)?,
+        }),
         reintroduce_closure(&graph),
         extra,
     )
@@ -1122,7 +1152,10 @@ fn run_expiry(
             rest,
             &storage,
             &middle,
-            Some(&current_record(&middle)?.frame),
+            Some(FixturePublication::Paired {
+                record: &current_record(&middle)?.frame,
+                standard: current_refresh_state(&middle)?,
+            }),
             BTreeMap::new(),
             vec![],
         )?;
@@ -1175,7 +1208,10 @@ fn run_expiry(
                 rest,
                 &storage,
                 &before,
-                Some(&current_record(&before)?.frame),
+                Some(FixturePublication::Paired {
+                    record: &current_record(&before)?.frame,
+                    standard: current_refresh_state(&before)?,
+                }),
                 BTreeMap::new(),
                 vec![],
             )?,
@@ -1573,6 +1609,94 @@ impl Documents {
                 "corruption rejection committed a snapshot"
             );
         }
+        create_mv(context, conn, "half_pair")?;
+        refresh(context, conn, "half_pair")?;
+        let half_storage = current_mv_storage_name(context, rest, NS, "half_pair")?;
+        let intact = load_metadata(context, rest, NS, &half_storage)?;
+        let frozen = append_zero(
+            context,
+            rest,
+            &half_storage,
+            &intact,
+            Some(FixturePublication::StandardOnly(current_refresh_state(
+                &intact,
+            )?)),
+            BTreeMap::new(),
+            Vec::new(),
+        )?;
+        ensure!(
+            frozen["properties"][ROOT] == intact["properties"][ROOT],
+            "fixture changed the independently trusted B root",
+        );
+        for sql in [
+            "SELECT k1, v2 FROM half_pair",
+            "REFRESH MATERIALIZED VIEW half_pair",
+        ] {
+            let failure = conn
+                .execute(sql)
+                .expect_err("native MV must refuse a partial publication");
+            let public = mv_public_error(&failure)?;
+            ensure!(
+                public.message.contains("matching private publication"),
+                "partial publication lost its original diagnostic: {public:?}",
+            );
+        }
+        assert_rows(
+            context,
+            conn,
+            "SELECT k1, v2 FROM orders ORDER BY k1",
+            &[(1, 10), (2, 20)],
+            "an ordinary query can skip a malformed MV candidate",
+        )?;
+        ensure!(
+            load_metadata(context, rest, NS, &half_storage)? == frozen,
+            "read or automatic refresh modified the partially published native table",
+        );
+        execute(
+            context,
+            conn,
+            "rebuild a partial publication using the independent V/S/B fence",
+            "ALTER MATERIALIZED VIEW half_pair EXECUTE rebuild",
+        )?;
+        assert_rows(
+            context,
+            conn,
+            "SELECT k1, v2 FROM half_pair ORDER BY k1",
+            &[(1, 10), (2, 20)],
+            "read exact rows after explicit half-pair recovery",
+        )?;
+        let repaired = load_metadata(context, rest, NS, &half_storage)?;
+        let head = repaired["current-snapshot-id"]
+            .as_i64()
+            .context("rebuild lacks S.main")?;
+        ensure!(
+            repaired["table-uuid"] == frozen["table-uuid"]
+                && repaired["current-snapshot-id"] != frozen["current-snapshot-id"],
+            "explicit rebuild did not advance the original S",
+        );
+        let summary = repaired["snapshots"]
+            .as_array()
+            .context("rebuilt S has no history")?
+            .iter()
+            .find(|snapshot| snapshot["snapshot-id"].as_i64() == Some(head))
+            .context("rebuilt S.main is not retained")?["summary"]
+            .clone();
+        let rebuilt = wire::record(
+            summary[RECORD]
+                .as_str()
+                .context("rebuild did not write P")?,
+        )?;
+        let counts = novarocks_cluster_harness::mv_snapshot_oracle::compact_publication(
+            &rebuilt.payload,
+            false,
+        )?;
+        ensure!(
+            novarocks_cluster_harness::mv_snapshot_oracle::RefreshState::from_summary(&summary)?
+                .is_some()
+                && counts.rows == 2,
+            "explicit rebuild did not publish the expected complete result",
+        );
+
         create_mv(context, conn, "history")?;
         let history_storage = current_mv_storage_name(context, rest, NS, "history")?;
         refresh(context, conn, "history")?;
@@ -1644,7 +1768,9 @@ impl Documents {
         }
         let stable = load_metadata(context, rest, NS, &stable_storage)?;
         let graph = save_graph(context, "continuous-refresh-300", &stable)?;
+        let start = self.audit()?.len();
         let counted = conn.execute("SELECT COUNT(*) FROM stable")?;
+        self.assert_refs_since(start, &stable_storage)?;
         ensure!(
             counted.columns.len() == 1
                 && counted.columns[0].type_signature.raw_type == "bigint"

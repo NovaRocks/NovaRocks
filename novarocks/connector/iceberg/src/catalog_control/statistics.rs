@@ -45,11 +45,13 @@ use novarocks_spi::connector::{
 };
 use sha2::{Digest, Sha256};
 
+use crate::catalog::{CatalogTableName, SnapshotLoading};
+use crate::document_storage::observation::committed_version_from_metadata;
 use crate::iceberg::puffin::APACHE_DATASKETCHES_THETA_V1;
 use crate::iceberg::spec::Type;
 use crate::manifest::{DataFileWithStats, extract_data_files_with_requested_average_sizes_at};
 use crate::metadata::{IcebergMetadata, IcebergTablePayload};
-use crate::statistics_ancestry::AncestorNdv;
+use crate::statistics_ancestry::{AncestorNdvObservation, observe_ancestor_ndv_from_metadata};
 use crate::statistics_basis::basis_relation;
 use crate::statistics_codec::{statistics_data_version, statistics_metric_column};
 #[path = "statistics/async_publication.rs"]
@@ -310,14 +312,88 @@ impl StatisticsReader for IcebergMetadata {
             .await;
             self.validate_context(&request.context)?;
             let files = files_result?;
-            project_statistics_evidence(
+            let field_ids = schema
+                .as_struct()
+                .fields()
+                .iter()
+                .map(|field| (field.name.to_ascii_lowercase(), field.id))
+                .collect::<HashMap<_, _>>();
+            let wanted_ndv = request
+                .metrics
+                .metrics()
+                .iter()
+                .filter(|metric| matches!(metric, StatisticsMetric::ThetaNdv { .. }))
+                .filter_map(|metric| {
+                    let column = statistics_metric_column(metric)?;
+                    field_ids.get(&column.to_ascii_lowercase()).copied()
+                })
+                .collect::<BTreeSet<_>>();
+            let mut ndv = observe_ancestor_ndv_from_metadata(
                 metadata,
-                &schema,
-                table_info,
                 snapshot_id,
-                &expected,
+                &wanted_ndv,
+                observed.is_none_or(|source| source.snapshots == SnapshotLoading::All),
+            );
+            let mut history = None;
+            if !ndv.incomplete.is_empty()
+                && let Some(location) = physical
+                    .table
+                    .metadata_location()
+                    .filter(|loc| !loc.is_empty())
+            {
+                let committed = committed_version_from_metadata(metadata, Some(location))?;
+                let runtime = self.runtime();
+                let binding = runtime
+                    .resources()
+                    .planning_binding()
+                    .for_request(request.context.clone());
+                let supplemented = runtime
+                    .novarocks_catalog()
+                    .load_table_for_read_with_snapshots(
+                        CatalogTableName::new(table.namespace.as_str(), table.table.as_str()),
+                        binding,
+                        SnapshotLoading::All,
+                    )
+                    .await;
+                self.validate_context(&request.context)?;
+                match supplemented {
+                    Ok(table)
+                        if table.metadata().uuid() == metadata.uuid()
+                            && table.metadata_location() == Some(location)
+                            && committed_version_from_metadata(
+                                table.metadata(),
+                                Some(location),
+                            )? == committed =>
+                    {
+                        ndv = observe_ancestor_ndv_from_metadata(
+                            table.metadata(),
+                            snapshot_id,
+                            &wanted_ndv,
+                            true,
+                        );
+                        history = Some(table);
+                    }
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            ConnectorErrorKind::Cancelled
+                                | ConnectorErrorKind::DeadlineExceeded
+                                | ConnectorErrorKind::ResourceExhausted
+                        ) =>
+                    {
+                        return Err(error);
+                    }
+                    _ => {}
+                }
+            }
+            project_statistics_evidence(
+                history.as_ref().map_or(metadata, |table| table.metadata()),
+                &schema,
+                snapshot_id,
                 &request,
                 &files,
+                &field_ids,
+                &ndv,
             )
         })
     }
@@ -408,12 +484,14 @@ impl StatisticsFileFacts for crate::read_model::IcebergReadFile {
 fn project_statistics_evidence<F: StatisticsFileFacts>(
     metadata: &crate::iceberg::spec::TableMetadata,
     schema: &crate::iceberg::spec::Schema,
-    table_info: &crate::scan_model::IcebergTableInfo,
     snapshot_id: i64,
-    expected: &StatisticsDataVersion,
     request: &StatisticsReadRequest,
     files: &[F],
+    field_ids: &HashMap<String, i32>,
+    ndv: &AncestorNdvObservation,
 ) -> Result<StatisticsEvidence, ConnectorError> {
+    let expected = &request.data_version;
+    let table_uuid = metadata.uuid().to_string();
     let arrow_schema = crate::scalar_integer_domain::metadata_sql_schema(metadata, schema)?;
     for file in files {
         for field in arrow_schema.fields() {
@@ -439,12 +517,6 @@ fn project_statistics_evidence<F: StatisticsFileFacts>(
             }
         }
     }
-    let field_ids = schema
-        .as_struct()
-        .fields()
-        .iter()
-        .map(|field| (field.name.to_ascii_lowercase(), field.id))
-        .collect::<HashMap<_, _>>();
     let data_types = arrow_schema
         .fields()
         .iter()
@@ -472,7 +544,7 @@ fn project_statistics_evidence<F: StatisticsFileFacts>(
                 &metric,
                 files,
                 &data_types,
-                &field_ids,
+                field_ids,
                 has_deletes,
                 expected,
             );
@@ -480,47 +552,17 @@ fn project_statistics_evidence<F: StatisticsFileFacts>(
         })
         .collect();
 
-    // NDV lives only in Puffin, and Puffin is published against the snapshot
-    // that was measured — so each column searches its own ancestry.
-    let wanted_ndv: BTreeMap<i32, StatisticsMetric> = request
-        .metrics
-        .metrics()
-        .iter()
-        .filter(|metric| matches!(metric, StatisticsMetric::ThetaNdv { .. }))
-        .filter_map(|metric| {
-            let column = statistics_metric_column(metric)?;
-            let field_id = field_ids.get(&column.to_ascii_lowercase())?;
-            Some((*field_id, metric.clone()))
-        })
-        .collect();
-    let resolved_ndv = if wanted_ndv.is_empty() {
-        HashMap::new()
-    } else {
-        let field_set = wanted_ndv.keys().copied().collect::<BTreeSet<_>>();
-        crate::statistics_ancestry::resolve_ancestor_ndv_from_metadata(
-            metadata,
-            snapshot_id,
-            &field_set,
-        )
-    };
     let row_count_ceiling = row_count_ceiling(&metrics);
     for metric in request.metrics.metrics() {
         if !matches!(metric, StatisticsMetric::ThetaNdv { .. }) {
             continue;
         }
-        let resolved = wanted_ndv
-            .iter()
-            .find(|(_, wanted)| *wanted == metric)
-            .and_then(|(field_id, _)| resolved_ndv.get(field_id));
-        let state = match resolved {
+        let field = statistics_metric_column(metric)
+            .and_then(|column| field_ids.get(&column.to_ascii_lowercase()));
+        let state = match field.and_then(|field| ndv.resolved.get(field)) {
             Some(resolved) => {
-                let basis_version = statistics_data_version(
-                    table_info
-                        .table_uuid
-                        .as_deref()
-                        .expect("pinned data version requires a table UUID"),
-                    Some(resolved.basis_snapshot_id),
-                )?;
+                let basis_version =
+                    statistics_data_version(&table_uuid, Some(resolved.basis_snapshot_id))?;
                 StatisticsMetricState::Available(StatisticsMetricObservation::new(
                     StatisticsMetricValue::F64(cap_ndv(resolved.ndv, row_count_ceiling)),
                     basis_version,
@@ -531,6 +573,9 @@ fn project_statistics_evidence<F: StatisticsFileFacts>(
                     basis_relation(metadata, resolved.basis_snapshot_id, snapshot_id),
                 ))
             }
+            None if field.is_some_and(|field| ndv.incomplete.contains(field)) => incomplete(
+                "Iceberg NDV ancestry could not be completed at its original metadata revision",
+            ),
             None => StatisticsMetricState::Missing(StatisticsMissing {
                 kind: StatisticsMissingKind::NotCollected,
                 message: Arc::from("no ancestor snapshot published a sketch for this column"),
@@ -542,14 +587,7 @@ fn project_statistics_evidence<F: StatisticsFileFacts>(
     // The revision identifies the exact set of artifacts behind this answer.
     // Ancestors matter: a statistics file may be replaced on any snapshot in
     // the chain, and the cache must not keep serving the previous one.
-    let revision = evidence_revision(
-        table_info
-            .table_uuid
-            .as_deref()
-            .expect("pinned data version requires a table UUID"),
-        snapshot_id,
-        &resolved_ndv,
-    )?;
+    let revision = evidence_revision(&table_uuid, snapshot_id, ndv)?;
     StatisticsEvidence::try_new(expected.clone(), revision, row_coverage, metrics)
 }
 
@@ -620,9 +658,10 @@ fn manifest_numeric_nature(
 fn evidence_revision(
     table_uuid: &str,
     snapshot_id: i64,
-    resolved_ndv: &HashMap<i32, AncestorNdv>,
+    ndv: &AncestorNdvObservation,
 ) -> Result<StatisticsEvidenceRevision, ConnectorError> {
-    let mut bases = resolved_ndv
+    let mut bases = ndv
+        .resolved
         .iter()
         .map(|(field_id, resolved)| (*field_id, resolved.basis_snapshot_id))
         .collect::<Vec<_>>();
@@ -631,6 +670,12 @@ fn evidence_revision(
     for (field_id, basis) in bases {
         digest.update(field_id.to_be_bytes());
         digest.update(basis.to_be_bytes());
+    }
+    if !ndv.incomplete.is_empty() {
+        digest.update(b"incomplete");
+        for field in &ndv.incomplete {
+            digest.update(field.to_be_bytes());
+        }
     }
     let digest = digest.finalize();
     let mut rendered = String::with_capacity(32);

@@ -315,8 +315,9 @@ impl SystemTableProvider for FrontendSystemTableProvider {
                     let published = projection.publication();
                     let last_time = published
                         .filter(|_| request.requires(3))
-                        .map(|p| {
-                            signed_fact(p.publication_prepared_at_ms, "publication prepared time")
+                        .and_then(|p| p.refresh_state.as_ref())
+                        .map(|state| {
+                            signed_fact(state.refresh_start_timestamp_ms, "refresh start time")
                         })
                         .transpose()?;
                     let last_rows = published

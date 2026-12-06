@@ -19,12 +19,14 @@
 //! Source; only the original async driver services request access and FileIO.
 // Design: ADR-0207 (docs/adr/ADR-0207-single-prepared-change-window-and-frozen-source-endpoints.md)
 use super::*;
+use crate::catalog::SnapshotLoading;
 use crate::change_planning::ChangeWindowPlan;
 use crate::iceberg::spec::SchemaRef;
 use crate::loaded_table::{IcebergAttemptTableAccess, IcebergPhysicalTable};
 use novarocks_spi::connector::read_stack::{
-    ConnectorExactPartitionSliceOutcome, ConnectorReadSourcePreparationRequest,
-    ConnectorReadSourceSelection, adapter::ProviderPreparedSourceRead,
+    ConnectorExactPartitionSliceOutcome, ConnectorReadChangeWindow,
+    ConnectorReadSourcePreparationRequest, ConnectorReadSourceSelection,
+    adapter::ProviderPreparedSourceRead,
 };
 use novarocks_spi::connector::{
     CatalogHandle, ConnectorChangeWindowFacts, ConnectorExactSemanticRevision,
@@ -145,8 +147,8 @@ enum Phase {
     Bind,
     Finish,
 }
-type AccessLoader =
-    Pin<Box<dyn Future<Output = Result<IcebergPhysicalTable, ConnectorError>> + Send>>;
+type ReacquiredSource = (Arc<IcebergAttemptTableAccess>, IcebergPhysicalTable);
+type AccessLoader = Pin<Box<dyn Future<Output = Result<ReacquiredSource, ConnectorError>> + Send>>;
 
 pub(crate) struct Work {
     descriptor: novarocks_spi::connector::ConnectorInstanceDescriptor,
@@ -161,8 +163,9 @@ pub(crate) struct Work {
     physical: Option<IcebergPhysicalTable>,
     schema: Option<SchemaRef>,
     pin_schema_id: Option<i32>,
+    complete_window_history: bool,
     loader: Option<AccessLoader>,
-    loaded: Option<Result<IcebergPhysicalTable, ConnectorError>>,
+    loaded: Option<Result<ReacquiredSource, ConnectorError>>,
     loader_foreign: bool,
     loader_exited: bool,
     snapshot: Option<Arc<IcebergMetadataCpuOriginal>>,
@@ -179,17 +182,7 @@ impl Work {
         self.context.check_active()?;
         match self.phase {
             Phase::Prepare => self.prepare(),
-            Phase::Bind => {
-                // The actual original access result wins over a later check.
-                let physical = self
-                    .loaded
-                    .as_ref()
-                    .expect("original access result")
-                    .as_ref()
-                    .map_err(Clone::clone)?;
-                self.physical = Some(physical.clone());
-                Ok(())
-            }
+            Phase::Bind => self.bind(),
             Phase::Finish if self.request.exact_partition_slice().is_some() => self.finish(None),
             Phase::Finish => {
                 let physical = self.physical.as_ref().expect("frozen source physical view");
@@ -251,15 +244,6 @@ impl Work {
             .request
             .observed_source_facts()
             .value::<IcebergObservedSourceReadFacts>(self.descriptor.instance_id.as_str())?;
-        if matches!(
-            self.request.selection(),
-            ConnectorReadSourceSelection::ChangeWindow(_)
-        ) && observed.snapshots != crate::catalog::SnapshotLoading::All
-        {
-            return Err(invalid(
-                "change-window source observation does not cover all historical snapshots",
-            ));
-        }
         let access = Arc::clone(&observed.access);
         if crate::delete_semantics::canonical_metadata_json(&metadata)
             .map_err(|e| invalid(e.to_string()))?
@@ -310,6 +294,21 @@ impl Work {
         }
         let to = selection.to_snapshot_id();
         check_revision(&self.descriptor, &object, to, self.request.to_revision())?;
+        self.complete_window_history = observed.snapshots != SnapshotLoading::All
+            && matches!(
+                selection,
+                ConnectorReadSourceSelection::ChangeWindow(window)
+                    if window.from_snapshot_id() != to || metadata.snapshot_by_id(to).is_none()
+            );
+        if self.complete_window_history {
+            // Keep the original request and any To schema already available.
+            // Missing Refs entries say nothing about the historical window.
+            if metadata.snapshot_by_id(to).is_some() {
+                self.schema = Some(frozen_snapshot_schema(&metadata, to, info.schema_id)?);
+            }
+            self.access = Some(access);
+            return Ok(());
+        }
         let schema = if matches!(
             selection,
             ConnectorReadSourceSelection::CurrentAtSnapshot(_)
@@ -350,23 +349,59 @@ impl Work {
             }
             ConnectorReadSourceSelection::Snapshot(_)
             | ConnectorReadSourceSelection::CurrentAtSnapshot(_) => self.finish(None),
-            ConnectorReadSourceSelection::ChangeWindow(window) => {
-                match crate::change_planning::prepare_change_window(
-                    &metadata,
-                    window.from_snapshot_id(),
-                    window.to_snapshot_id(),
-                    &self.context,
-                )? {
-                    ChangeWindowPlan::Resolved(window_facts) => self.finish(Some(window_facts)),
-                    ChangeWindowPlan::Endpoints { schema } => {
-                        if self.schema.as_ref() != Some(&schema) {
-                            return Err(corrupt(
-                                "change-window lineage schema differs from its original To pin",
-                            ));
-                        }
-                        Ok(())
-                    }
+            ConnectorReadSourceSelection::ChangeWindow(window) => self.prepare_window(window),
+        }
+    }
+    fn bind(&mut self) -> Result<(), ConnectorError> {
+        // The actual original access result wins over a later check.
+        let (access, physical) = self
+            .loaded
+            .as_ref()
+            .expect("original access result")
+            .as_ref()
+            .map_err(Clone::clone)?;
+        self.access = Some(Arc::clone(access));
+        self.physical = Some(physical.clone());
+        if !self.complete_window_history {
+            return Ok(());
+        }
+
+        let ConnectorReadSourceSelection::ChangeWindow(window) = self.request.selection() else {
+            return Err(invalid("non-window source completed snapshot history"));
+        };
+        let schema = frozen_snapshot_schema(
+            physical.table.metadata(),
+            window.to_snapshot_id(),
+            self.pin_schema_id.expect("original schema fallback"),
+        )?;
+        if self
+            .schema
+            .as_ref()
+            .is_some_and(|original| original != &schema)
+        {
+            return Err(corrupt(
+                "completed change-window schema differs from its original To pin",
+            ));
+        }
+        self.schema = Some(schema);
+        self.prepare_window(window)
+    }
+    fn prepare_window(&mut self, window: ConnectorReadChangeWindow) -> Result<(), ConnectorError> {
+        let physical = self.physical.as_ref().expect("frozen source physical view");
+        match crate::change_planning::prepare_change_window(
+            physical.table.metadata(),
+            window.from_snapshot_id(),
+            window.to_snapshot_id(),
+            &self.context,
+        )? {
+            ChangeWindowPlan::Resolved(window_facts) => self.finish(Some(window_facts)),
+            ChangeWindowPlan::Endpoints { schema } => {
+                if self.schema.as_ref() != Some(&schema) {
+                    return Err(corrupt(
+                        "change-window lineage schema differs from its original To pin",
+                    ));
                 }
+                Ok(())
             }
         }
     }
@@ -401,13 +436,16 @@ impl Work {
                     loaded: physical.clone(),
                     table_name: self.request.name().table_name().to_string(),
                     metadata_table_type: None,
-                    snapshots: self
-                        .request
-                        .observed_source_facts()
-                        .value::<IcebergObservedSourceReadFacts>(
-                            self.descriptor.instance_id.as_str(),
-                        )?
-                        .snapshots,
+                    snapshots: if self.complete_window_history {
+                        SnapshotLoading::All
+                    } else {
+                        self.request
+                            .observed_source_facts()
+                            .value::<IcebergObservedSourceReadFacts>(
+                                self.descriptor.instance_id.as_str(),
+                            )?
+                            .snapshots
+                    },
                     projection,
                 },
                 creation,
@@ -522,6 +560,7 @@ impl IcebergMetadataCpuOriginal {
                 physical: None,
                 schema: None,
                 pin_schema_id: None,
+                complete_window_history: false,
                 loader: None,
                 loaded: None,
                 loader_foreign: false,
@@ -595,10 +634,20 @@ impl IcebergMetadataCpuOriginal {
             let access = Arc::clone(body.access.as_ref().expect("prepared frozen frame"));
             let context = body.context.clone();
             let name = body.request.name().clone();
-            // Reacquisition may obtain the original vended access path. The
-            // returned interpretation remains frozen; this is NOT fresh proof.
+            let complete_window_history = body.complete_window_history;
+            // Complete lineage under the retained location before reacquiring
+            // its original access path.
             body.loader = Some(Box::pin(async move {
-                runtime
+                let access = if complete_window_history {
+                    Arc::new(
+                        runtime
+                            .complete_frozen_table_access(&access, &context)
+                            .await?,
+                    )
+                } else {
+                    access
+                };
+                let physical = runtime
                     .reacquire_table_access_for_request_async(
                         name.schema_name(),
                         name.table_name(),
@@ -606,7 +655,8 @@ impl IcebergMetadataCpuOriginal {
                         &context,
                     )
                     .await
-                    .map_err(|(kind, message)| ConnectorError::new(kind, message))
+                    .map_err(|(kind, message)| ConnectorError::new(kind, message))?;
+                Ok((access, physical))
             }));
         }
         std::future::poll_fn(|cx| self.poll_prepared_access(cx)).await?;
@@ -631,6 +681,9 @@ impl IcebergMetadataCpuOriginal {
             return Ok(());
         }
         finished?;
+        if self.prepared_result_exists() {
+            return Ok(());
+        }
         let first_endpoint = {
             let loan = BodyLoan::take(self);
             let CpuBody::PreparedSource(body) = &loan.body.as_ref().unwrap().body else {
@@ -1037,12 +1090,34 @@ mod tests {
         };
         let name =
             novarocks_spi::connector::read_stack::SchemaTableName::try_new("db", "t").unwrap();
-        for from in [None, Some(42), Some(999)] {
+        let original_facts = observed
+            .source_read_facts()
+            .unwrap()
+            .value::<IcebergObservedSourceReadFacts>(descriptor.instance_id.as_str())
+            .unwrap();
+        let refs = novarocks_spi::connector::ConnectorProcessLocalPayload::new(
+            ConnectorProviderBindingKey {
+                instance_id: descriptor.instance_id.clone(),
+                incarnation,
+            },
+            Arc::new(IcebergObservedSourceReadFacts {
+                access: Arc::clone(&original_facts.access),
+                snapshots: crate::catalog::SnapshotLoading::Refs,
+                projection: original_facts.projection,
+            }),
+        );
+        let complete = observed.source_read_facts().unwrap();
+        for (from, facts) in [
+            (None, complete),
+            (Some(42), complete),
+            (Some(999), complete),
+            (Some(42), &refs),
+        ] {
             let request = match from {
                 None => ConnectorReadSourcePreparationRequest::snapshot(
                     name.clone(),
                     observed.table.clone(),
-                    observed.source_read_facts().unwrap().clone(),
+                    facts.clone(),
                     object.clone(),
                     42,
                     revision(42),
@@ -1050,7 +1125,7 @@ mod tests {
                 Some(from) => ConnectorReadSourcePreparationRequest::change_window(
                     name.clone(),
                     observed.table.clone(),
-                    observed.source_read_facts().unwrap().clone(),
+                    facts.clone(),
                     object.clone(),
                     novarocks_spi::connector::read_stack::ConnectorReadChangeWindow::new(from, 42),
                     revision(from),
@@ -1102,22 +1177,6 @@ mod tests {
                 "one pure preparation; no access loader or endpoint CPU"
             );
         }
-        let original_facts = observed
-            .source_read_facts()
-            .unwrap()
-            .value::<IcebergObservedSourceReadFacts>(descriptor.instance_id.as_str())
-            .unwrap();
-        let refs = novarocks_spi::connector::ConnectorProcessLocalPayload::new(
-            ConnectorProviderBindingKey {
-                instance_id: descriptor.instance_id.clone(),
-                incarnation,
-            },
-            Arc::new(IcebergObservedSourceReadFacts {
-                access: Arc::clone(&original_facts.access),
-                snapshots: crate::catalog::SnapshotLoading::Refs,
-                projection: original_facts.projection,
-            }),
-        );
         let request = ConnectorReadSourcePreparationRequest::change_window(
             name,
             observed.table.clone(),
@@ -1151,8 +1210,13 @@ mod tests {
         let error = body.result.as_ref().unwrap().as_ref().unwrap_err();
         assert_eq!(
             error.kind(),
-            ConnectorErrorKind::InvalidRequest,
+            ConnectorErrorKind::Unavailable,
             "Refs absence cannot become an expired From/full rebuild fact"
+        );
+        assert!(
+            error
+                .to_string()
+                .contains("the held metadata location is missing")
         );
     }
 }

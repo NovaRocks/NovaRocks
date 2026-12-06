@@ -107,7 +107,7 @@ impl Scenario for PublicationScenario {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "catalog_publication",
             self.name(),
             self.is_explicit_stage(),

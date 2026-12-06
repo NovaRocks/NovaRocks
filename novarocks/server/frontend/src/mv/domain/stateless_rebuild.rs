@@ -282,10 +282,10 @@ fn observe_current_documents(
     identity: ConnectorViewIdentity,
     context: ConnectorRequestContext,
 ) -> Result<novarocks_mv::persistence::keyed_documents::MvKeyedObservedCurrentDocuments, String> {
+    use super::lake_rebuild::current_from_storage_documents;
     use crate::catalog_application::query_catalog::relation::{
         NamedViewStorage, observe_public_view, observe_public_view_storage,
     };
-    use novarocks_mv::persistence::keyed_documents::resolve_current_view_documents;
 
     readiness
         .block_on_test_observation(async {
@@ -294,8 +294,10 @@ fn observe_current_documents(
                 .ok_or_else(|| {
                     ConnectorError::new(ConnectorErrorKind::NotFound, "public view does not exist")
                 })?;
-            let NamedViewStorage::Managed { documents, .. } =
-                observe_public_view_storage(planning, &view, context, None).await?
+            let NamedViewStorage::Managed {
+                original,
+                documents,
+            } = observe_public_view_storage(planning, &view, context.clone(), None).await?
             else {
                 return Err(ConnectorError::new(
                     ConnectorErrorKind::InvalidRequest,
@@ -303,8 +305,7 @@ fn observe_current_documents(
                 )
                 .into());
             };
-            let catalog = planning.binding().catalog_handle()?.clone();
-            resolve_current_view_documents(*documents, catalog, &view)
+            current_from_storage_documents(planning, &original, *documents, &view, context)
         })
         .map_err(|error| format!("observe stateless rebuild lake documents: {error}"))
 }

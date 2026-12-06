@@ -25,6 +25,7 @@ use novarocks_spi::connector::ConnectorTableObjectId;
 use novarocks_state_store::{CommitOutcome, Key, Precondition, StateStore, Value};
 use novarocks_state_store_runtime::StateStoreRunPolicy;
 use novarocks_state_store_testkit::testing::InMemoryStateStore;
+use sha2::{Digest, Sha256};
 use std::sync::Arc;
 pub(crate) async fn repository() -> (Arc<InMemoryStateStore>, Arc<StateStoreMvRepository>) {
     let store = Arc::new(InMemoryStateStore::new(format!(
@@ -40,8 +41,12 @@ pub(crate) async fn repository() -> (Arc<InMemoryStateStore>, Arc<StateStoreMvRe
     (store, repository)
 }
 
-pub(crate) fn object_id(bytes: &[u8]) -> ConnectorTableObjectId {
-    ConnectorTableObjectId::try_new(Bytes::copy_from_slice(bytes)).expect("bounded object ID")
+fn object_id(label: &[u8]) -> ConnectorTableObjectId {
+    // Use the same deterministic UUID for a table and every fixture that
+    // names it as a dependency, even when the table is subsequently renamed.
+    let digest = Sha256::digest(label);
+    let uuid = uuid::Uuid::from_bytes(digest[..16].try_into().expect("UUID width"));
+    ConnectorTableObjectId::try_new(Bytes::from(uuid.to_string())).expect("fixture table UUID")
 }
 
 pub(crate) fn target(table: &str) -> MvTarget {
@@ -56,14 +61,13 @@ pub(crate) fn projection_facts(
 ) -> MvKeyedDocumentProjection {
     let mut fixture = KeyedProjectionFixture::new(target(table), Some(snapshot_id));
     fixture.object_id = object_id(object);
-    // Encoded the way the documents encode one, so a fixture dependency and a
-    // fixture projection disagree in exactly the ways production ones do.
-    let upstream = crate::persistence::test_support::source_object_identity_bytes(
-        format!("base-{dependency}").as_bytes(),
-    );
+    let upstream = object_id(format!("base-{dependency}").as_bytes());
+    let upstream =
+        crate::persistence::test_support::source_object_identity_bytes(upstream.as_bytes());
     for relation in &mut fixture.binding.occurrences {
         relation.relation_at_binding = dependency.into();
         relation.object_id = upstream.clone();
+        relation.facts.object = Bytes::copy_from_slice(upstream.as_bytes());
     }
     for source in &mut fixture.publication.as_mut().unwrap().inputs {
         source.object_id = upstream.clone();
@@ -337,7 +341,7 @@ async fn whole_family_wipe_allows_internal_id_reallocation() {
 async fn whole_family_wipe_removes_an_unknown_current_record_without_decoding_it() {
     let (store, repository) = repository().await;
     let key = Key::try_from(Bytes::from_static(
-        b"novarocks/frontend/mv/accelerator/v3/unknown/future-record",
+        b"novarocks/frontend/mv/accelerator/v4/unknown/future-record",
     ))
     .unwrap();
     let value = Value::try_from(Bytes::from_static(b"opaque-corrupt-record")).unwrap();

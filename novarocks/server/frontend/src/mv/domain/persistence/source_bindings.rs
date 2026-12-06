@@ -24,7 +24,9 @@
 
 pub(crate) use super::source_proof::MvViewBindingTarget;
 use super::source_proof::{ObservedFieldPaths, bind_field_uses};
-use crate::catalog_application::query_bindings::QueryTableBindingStore;
+use crate::catalog_application::query_bindings::{
+    QueryTableBindingAdmission, QueryTableBindingStore,
+};
 use crate::mv::domain::application::{MvApplicationError, MvApplicationErrorKind};
 use crate::mv::domain::storage_observation as storage;
 use bytes::Bytes;
@@ -41,7 +43,7 @@ use novarocks_mv::persistence::{
 };
 use novarocks_spi::connector::{
     ConnectorCanonicalReadPoint, ConnectorExactSemanticRevision, ConnectorIcebergViewVersion,
-    ConnectorReadSelector, ConnectorRequestContext, ConnectorTableObjectId,
+    ConnectorMvSourceName, ConnectorReadSelector, ConnectorRequestContext, ConnectorTableObjectId,
     MvSourceEndpointVisibility, MvSourceFieldCoordinate, MvSourceFieldKind, MvSourceFieldPath,
     MvSourceObjectKind, MvSourceSchemaObservation, MvStorageObservationPort,
 };
@@ -61,6 +63,7 @@ pub(crate) struct MvObservedBinding {
     pub(crate) relations: Vec<MvCreateRelationObservation>,
     pub(crate) document: BindingDocument,
     pub(crate) revisions: BTreeMap<u32, ConnectorExactSemanticRevision>,
+    pub(crate) view_sources: Vec<(ConnectorMvSourceName, i32)>,
     pub(crate) direct_output_sources: MvDirectOutputSources,
     pub(crate) replacement_output_sources: Option<BTreeMap<u32, MvDirectOutputSources>>,
     pub(crate) schemas: BTreeMap<String, storage::MvSourceSchemaObservation>,
@@ -97,6 +100,8 @@ pub(crate) struct MvNestedViewObservation {
     pub(crate) storage_object: ConnectorTableObjectId,
     pub(crate) snapshot: Option<i64>,
     pub(crate) publication_snapshot: Option<i64>,
+    pub(crate) publication_version: Option<i32>,
+    pub(crate) sources_exact: bool,
     pub(crate) original_metadata: novarocks_spi::connector::ConnectorTableMetadata,
 }
 
@@ -107,6 +112,8 @@ impl MvNestedViewObservation {
             && self.storage_object == other.storage_object
             && self.snapshot == other.snapshot
             && self.publication_snapshot == other.publication_snapshot
+            && self.publication_version == other.publication_version
+            && self.sources_exact == other.sources_exact
             && self.original_metadata.identity == other.original_metadata.identity
             && self.original_metadata.table == other.original_metadata.table
     }
@@ -129,6 +136,14 @@ pub(crate) fn observe_mv_view_binding(
         .view_dependencies()
         .iter()
         .map(view_binding_dependency)
+        .collect::<Vec<_>>();
+    let mut view_sources = sql_facts
+        .view_dependencies()
+        .iter()
+        .filter_map(|view| {
+            let (uuid, version) = view.iceberg_version()?;
+            Some((view_source_name(view.identity(), uuid), version))
+        })
         .collect::<Vec<_>>();
     let mut relations = Vec::new();
     let mut occurrences = Vec::new();
@@ -179,11 +194,16 @@ pub(crate) fn observe_mv_view_binding(
             .observe_source_schema(&lease, metadata, context.clone())
             .map_err(|error| provider(error, "observe exact MV source schema"))?;
         validate_same_generation(metadata, &schema).map_err(invalid)?;
-        let revision = lease
-            .binding()
-            .metadata()
-            .exact_semantic_revision(&metadata.table, ConnectorReadSelector::Current)
-            .map_err(|error| provider(error, "freeze MV source data version"))?;
+        let revision = match &binding.admission {
+            // A Current reference in the view definition can resolve to a
+            // historical publication while proving a parent's saved inputs.
+            QueryTableBindingAdmission::MvRewriteSnapshot(_, revision) => revision.clone(),
+            _ => lease
+                .binding()
+                .metadata()
+                .exact_semantic_revision(&metadata.table, ConnectorReadSelector::Current)
+                .map_err(|error| provider(error, "freeze MV source data version"))?,
+        };
         if fact.catalog_instance != metadata.identity.instance_id
             || fact.object_id != *schema.object_id()
             || revision.object_identity().value() != fact.object_id.as_bytes()
@@ -231,11 +251,15 @@ pub(crate) fn observe_mv_view_binding(
                 || upstream.snapshot != schema.selected_snapshot_id()
                 || (require_current_nested_publication
                     && (upstream.publication_snapshot.is_none()
-                        || upstream.publication_snapshot != upstream.snapshot))
+                        || upstream.publication_version != Some(upstream.version.version_id)))
             {
                 return Err(upstream_unavailable(&qualified));
             }
             dependencies.push(nested_view_dependency(&fact, &object_id, upstream.version));
+            view_sources.push((
+                view_source_name(&upstream.public_identity, upstream.version.uuid),
+                upstream.version.version_id,
+            ));
         }
         let mut paths = fact
             .paths
@@ -381,10 +405,23 @@ pub(crate) fn observe_mv_view_binding(
             view: Some(view),
         },
         revisions,
+        view_sources,
         direct_output_sources,
         replacement_output_sources,
         schemas,
     })
+}
+
+fn view_source_name(
+    identity: &novarocks_types::naming::TableIdentity,
+    uuid: [u8; 16],
+) -> ConnectorMvSourceName {
+    ConnectorMvSourceName {
+        catalog: identity.catalog.clone(),
+        namespace: vec![identity.namespace.clone()],
+        name: identity.table.clone(),
+        uuid: uuid::Uuid::from_bytes(uuid),
+    }
 }
 
 pub(crate) fn validate_saved_nested_sources(

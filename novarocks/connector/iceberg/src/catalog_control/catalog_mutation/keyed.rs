@@ -44,7 +44,9 @@ use sha2::{Digest, Sha256};
 pub(super) fn catalog_operation(documents: &KeyedMutationIntent) -> CatalogOperation {
     if matches!(
         documents.mutation,
-        KeyedMutation::Retirement(_) | KeyedMutation::StorageReset(_)
+        KeyedMutation::Retirement(_)
+            | KeyedMutation::StorageReset(_)
+            | KeyedMutation::CarryMvViewVersion(_)
     ) {
         CatalogOperation::PublishDocuments
     } else {
@@ -87,7 +89,10 @@ fn validate_fenced_marker_base(
     frozen: &FrozenRequest,
     documents: &KeyedMutationIntent,
 ) -> crate::iceberg::Result<()> {
-    if !matches!(&documents.mutation, KeyedMutation::FencedMarkers(_)) {
+    if !matches!(
+        &documents.mutation,
+        KeyedMutation::FencedMarkers(_) | KeyedMutation::CarryMvViewVersion(_)
+    ) {
         return Ok(());
     }
     let expected_location =
@@ -333,20 +338,23 @@ fn retirement_evidence_target(
     })
 }
 
+fn mutation_snapshot_loading(documents: &KeyedMutationIntent) -> SnapshotLoading {
+    match &documents.mutation {
+        KeyedMutation::Retirement(_)
+        | KeyedMutation::CarryMvViewVersion(_)
+        | KeyedMutation::SlotChange(_)
+        | KeyedMutation::SlotChangeWithTableProperties { .. } => SnapshotLoading::All,
+        _ => SnapshotLoading::Refs,
+    }
+}
+
 fn mutation_intent(
     metadata: &crate::iceberg::spec::TableMetadata,
     documents: &KeyedMutationIntent,
     token: OperationToken,
     summary: std::collections::BTreeMap<String, String>,
 ) -> Result<OperationIntent, ConnectorError> {
-    let snapshot_loading = match &documents.mutation {
-        KeyedMutation::Retirement(retirement)
-            if Some(retirement.baseline_snapshot_id) != documents.expected_snapshot =>
-        {
-            SnapshotLoading::All
-        }
-        _ => SnapshotLoading::Refs,
-    };
+    let snapshot_loading = mutation_snapshot_loading(documents);
     let (shape, dependencies, protocol) = match &documents.mutation {
         KeyedMutation::Markers(_) => (
             RequestShape::MetadataOnly,
@@ -379,6 +387,13 @@ fn mutation_intent(
                 CommitProtocol::MvAlterProperties { slots },
             )
         }
+        KeyedMutation::CarryMvViewVersion(_) => (
+            RequestShape::SnapshotProducing,
+            Vec::new(),
+            CommitProtocol::MvAlterProperties {
+                slots: Default::default(),
+            },
+        ),
         KeyedMutation::Retirement(retirement) => (
             RequestShape::SnapshotProducing,
             Vec::new(),
@@ -443,6 +458,9 @@ pub(super) fn execute(
     };
     documents.validate_for(&owner, request.operation_id)?;
     crate::document_storage::validate_management_admission(&documents.admission)?;
+    if let KeyedMutation::CarryMvViewVersion(carry) = &documents.mutation {
+        crate::commit::mv_view_version_carry::ViewVersionConfirmation::check(&carry.view, &owner)?;
+    }
     let target = documents.admission.target();
     let object_id = documents
         .admission
@@ -468,7 +486,7 @@ pub(super) fn execute(
                     &target.namespace,
                     &target.table,
                     &request.context,
-                    SnapshotLoading::Refs,
+                    mutation_snapshot_loading(documents),
                 )
                 .map_err(|(kind, message)| ConnectorError::new(kind, message))?;
             let table = physical.into_table();
@@ -582,6 +600,29 @@ pub(super) fn execute(
                 KeyedMutation::StorageReset(reset) => {
                     storage_reset_evidence_target(frozen, reset, *uuid, *parent)?
                 }
+                KeyedMutation::CarryMvViewVersion(_) => {
+                    validate_fenced_marker_base(frozen, &preflight_documents)?;
+                    let selected = frozen.ref_snapshot_after("main").ok_or_else(|| {
+                        document_error(internal("MV version carry lost its selected snapshot"))
+                    })?;
+                    if !frozen.updates().iter().any(|update| {
+                        matches!(update, TableUpdate::AddSnapshot { snapshot }
+                        if snapshot.snapshot_id() == selected
+                            && snapshot.parent_snapshot_id() == *parent
+                            && snapshot.summary().additional_properties.contains_key(
+                                crate::commit::mv_view_version_carry::VERSION_CARRY_WITNESS
+                            ))
+                    }) {
+                        return Err(document_error(internal(
+                            "MV version carry lost its exact operation witness",
+                        )));
+                    }
+                    IcebergMutationEvidenceTarget::Unattributable {
+                        namespace: target.namespace.to_string(),
+                        name: target.table.to_string(),
+                        expected_uuid: Some(*uuid),
+                    }
+                }
                 KeyedMutation::Expiry(_) => IcebergMutationEvidenceTarget::KeyedExpiry {
                     namespace: target.namespace.to_string(),
                     table: target.table.to_string(),
@@ -649,6 +690,12 @@ pub(super) fn execute(
         }
         KeyedMutation::StorageReset(reset) => Some(Box::new(
             crate::commit::storage_reset::StorageResetPreparer(reset.as_ref().clone()),
+        )),
+        KeyedMutation::CarryMvViewVersion(carry) => Some(Box::new(
+            crate::commit::mv_view_version_carry::VersionCarryPreparer {
+                expected_metadata: documents.expected_metadata.clone(),
+                carry: carry.as_ref().clone(),
+            },
         )),
         KeyedMutation::Expiry(_) => None,
     };
@@ -812,6 +859,9 @@ pub(super) async fn execute_async(
     };
     documents.validate_for(&owner, request.operation_id)?;
     crate::document_storage::validate_management_admission(&documents.admission)?;
+    if let KeyedMutation::CarryMvViewVersion(carry) = &documents.mutation {
+        crate::commit::mv_view_version_carry::ViewVersionConfirmation::check(&carry.view, &owner)?;
+    }
     let target = documents.admission.target();
     let object_id = documents
         .admission
@@ -837,7 +887,7 @@ pub(super) async fn execute_async(
                     &target.namespace,
                     &target.table,
                     &request.context,
-                    SnapshotLoading::Refs,
+                    mutation_snapshot_loading(documents),
                 )
                 .await
                 .map_err(|(kind, message)| ConnectorError::new(kind, message))?;
@@ -952,6 +1002,29 @@ pub(super) async fn execute_async(
                 KeyedMutation::StorageReset(reset) => {
                     storage_reset_evidence_target(frozen, reset, *uuid, *parent)?
                 }
+                KeyedMutation::CarryMvViewVersion(_) => {
+                    validate_fenced_marker_base(frozen, &preflight_documents)?;
+                    let selected = frozen.ref_snapshot_after("main").ok_or_else(|| {
+                        document_error(internal("MV version carry lost its selected snapshot"))
+                    })?;
+                    if !frozen.updates().iter().any(|update| {
+                        matches!(update, TableUpdate::AddSnapshot { snapshot }
+                        if snapshot.snapshot_id() == selected
+                            && snapshot.parent_snapshot_id() == *parent
+                            && snapshot.summary().additional_properties.contains_key(
+                                crate::commit::mv_view_version_carry::VERSION_CARRY_WITNESS
+                            ))
+                    }) {
+                        return Err(document_error(internal(
+                            "MV version carry lost its exact operation witness",
+                        )));
+                    }
+                    IcebergMutationEvidenceTarget::Unattributable {
+                        namespace: target.namespace.to_string(),
+                        name: target.table.to_string(),
+                        expected_uuid: Some(*uuid),
+                    }
+                }
                 KeyedMutation::Expiry(_) => IcebergMutationEvidenceTarget::KeyedExpiry {
                     namespace: target.namespace.to_string(),
                     table: target.table.to_string(),
@@ -1018,6 +1091,12 @@ pub(super) async fn execute_async(
         }
         KeyedMutation::StorageReset(reset) => Some(Box::new(
             crate::commit::storage_reset::StorageResetPreparer(reset.as_ref().clone()),
+        )),
+        KeyedMutation::CarryMvViewVersion(carry) => Some(Box::new(
+            crate::commit::mv_view_version_carry::VersionCarryPreparer {
+                expected_metadata: documents.expected_metadata.clone(),
+                carry: carry.as_ref().clone(),
+            },
         )),
         KeyedMutation::Expiry(_) => None,
     };

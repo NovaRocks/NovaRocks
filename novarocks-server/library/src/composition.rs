@@ -177,6 +177,23 @@ impl MvStorageObservationPort for IcebergMvStorageObservationAdapter {
             .observe_current_storage_mapping(exact_lease, metadata, columns, context)
     }
 
+    fn observe_snapshot_storage_mapping(
+        &self,
+        exact_lease: &ConnectorControlPlanningPin,
+        metadata: &ConnectorTableMetadata,
+        snapshot: i64,
+        columns: &[MvStorageColumnRequest],
+        context: ConnectorRequestContext,
+    ) -> Result<MvCurrentStorageMapping, ConnectorError> {
+        self.inspector.observe_snapshot_storage_mapping(
+            exact_lease,
+            metadata,
+            snapshot,
+            columns,
+            context,
+        )
+    }
+
     fn observe_source_binding(
         &self,
         exact_lease: &ConnectorControlPlanningPin,

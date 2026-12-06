@@ -31,7 +31,7 @@ impl Scenario for ShowMetadataTypeSignatures {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        super::declarations::for_module("trino_protocol", self.name(), false)
+        super::declarations::for_member("trino_protocol", self.name(), false)
     }
 
     fn launch_config(&self, root: &Path) -> Result<ScenarioLaunchConfig> {

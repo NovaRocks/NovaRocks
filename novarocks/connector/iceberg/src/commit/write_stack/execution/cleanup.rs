@@ -118,12 +118,8 @@ impl UnsealedWriterCleanup {
                 format!("Iceberg staged object {path} has unproven stream exit: {original}"),
             ));
         }
-        if journal.has_unproven() {
-            return Err(error(
-                ConnectorErrorKind::Internal,
-                "Iceberg staged object ownership remains unproven",
-            ));
-        }
+        // Preserve unproven objects. Writer retirement follows the observed
+        // stream exit and cleanup of owned objects.
         Ok(())
     }
 }

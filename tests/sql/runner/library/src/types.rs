@@ -356,6 +356,9 @@ pub struct QueryMeta {
     /// This is intentionally a post-statement control-plane failure, not a
     /// query-lifecycle injection, so durable background work can be recovered.
     pub restart_fe_after_step: bool,
+    /// Kill the original runner-owned frontend after this statement completes,
+    /// observe its exit, and launch its successor.
+    pub kill_fe_after_step: bool,
     /// One runner-owned, frontend-only connector-cleanup fault token.
     pub cleanup_fault: Option<String>,
     /// One bounded runner-owned fault for the next matching standard Iceberg

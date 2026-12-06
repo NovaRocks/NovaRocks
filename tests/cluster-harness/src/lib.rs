@@ -31,6 +31,7 @@ pub mod fixture_run;
 pub mod isolated_iceberg_rest;
 pub mod listing_rest;
 pub mod loopback_s3;
+pub mod mv_snapshot_oracle;
 pub mod preconfigured_catalog;
 pub mod process_resources;
 pub mod publication;
@@ -2994,6 +2995,12 @@ pub trait TestClusterOwner: Send {
     }
     fn kill_fe(&mut self) -> Result<()> {
         bail!("FE kill is unsupported by this server mode")
+    }
+    fn kill_fe_until(
+        &mut self,
+        _deadline: Instant,
+    ) -> Result<novarocks_test_support::ManagedKillReceipt> {
+        bail!("an observed FE kill requires the original cross-process owner")
     }
     fn restart_fe(&mut self) -> Result<()> {
         bail!("FE restart is unsupported by this server mode")
@@ -6189,6 +6196,16 @@ impl TestClusterOwner for CrossProcessCluster {
         combine_role_cleanup(stopped, cleanup.map(|_| ()))?;
         println!("killed cross-process FE");
         Ok(())
+    }
+
+    fn kill_fe_until(
+        &mut self,
+        deadline: Instant,
+    ) -> Result<novarocks_test_support::ManagedKillReceipt> {
+        let original = self.fe_launch_identity.clone();
+        let (receipt, role_exit) = self.kill_original_frontend_until(&original, deadline)?;
+        role_exit?;
+        Ok(receipt)
     }
 
     fn restart_fe(&mut self) -> Result<()> {

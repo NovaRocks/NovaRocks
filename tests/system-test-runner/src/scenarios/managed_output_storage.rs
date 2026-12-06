@@ -124,10 +124,8 @@ impl Scenario for ManagedOutputStorage {
 
     fn declaration(&self) -> ScenarioDeclaration {
         let mut declaration =
-            super::declarations::for_module("managed_output_storage", self.name(), true);
-        declaration.basis = Some(
-            "Fresh 1FE+3BE, a private REST catalog and an exclusive scratch range on the ready shared MinIO publication. Input and cleanup belong to this invocation.",
-        );
+            super::declarations::for_member("managed_output_storage", self.name(), true);
+
         declaration.heavy = Some(ScenarioHeavyReason {
             reason: "fixture",
             detail: "requires a ready shared MinIO publication, isolated REST scratch, and 1FE+3BE",

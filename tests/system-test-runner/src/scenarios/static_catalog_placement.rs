@@ -35,15 +35,7 @@ impl Scenario for StaticCatalogPlacement {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        let mut declaration = super::declarations::for_module("connector", self.name(), true);
-        declaration.impact.paths.extend([
-            "novarocks/query/statements/src/coordination/schedule*".into(),
-            "novarocks/worker/src/catalog*".into(),
-            "novarocks-server/library/src/deployment_config/catalog*".into(),
-            "tests/system-test-runner/src/scenarios/static_catalog_placement.rs".into(),
-        ]);
-        declaration.basis = Some("Fresh role catalogs and isolated local REST warehouses");
-        declaration
+        super::declarations::for_container("connector", self.name(), true)
     }
 
     fn launch_config_with_fixture_run(

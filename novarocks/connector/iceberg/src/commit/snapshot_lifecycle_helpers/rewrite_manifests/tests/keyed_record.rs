@@ -177,14 +177,21 @@ impl crate::commit::model::ArtifactWriter for RewriteArtifacts {
 #[tokio::test]
 async fn staged_rewrite_carries_record_closure_with_base_cas_and_reuses_operation_manifests() {
     use crate::commit::model::*;
+    use crate::commit::mv_view_version_carry::{
+        VERSION_CARRY_WITNESS, VersionCarryPreparer, ViewVersionConfirmation,
+    };
+    use crate::commit::publication_descriptor::{AttributionPlan, PublicationDescriptor};
     use crate::commit::staging::{StagingBase, StagingEngine};
     use crate::document_storage::keyed::{envelope, keys, record};
+    use crate::document_storage::{observation, refresh_state};
     use crate::iceberg::spec::*;
     use crate::iceberg::{NamespaceIdent, TableIdent};
     use bytes::Bytes;
     use novarocks_spi::connector::{
-        ConnectorDocumentFormat, ConnectorDocumentVersion, ConnectorSnapshotRecord,
-        DocumentIdentity,
+        ConnectorDocumentFormat, ConnectorDocumentVersion, ConnectorInstanceId,
+        ConnectorMutationOperationId, ConnectorMvVersionCarry, ConnectorProviderBindingKey,
+        ConnectorSnapshotRecord, ConnectorStorageTableIdentifier, DocumentIdentity,
+        ProviderBindingEpoch,
     };
 
     let artifacts = RewriteArtifacts::new();
@@ -233,7 +240,7 @@ async fn staged_rewrite_carries_record_closure_with_base_cas_and_reuses_operatio
     let mut setup = expected_closure.clone();
     setup.insert(root.clone(), DocumentIdentity::from_bytes([9; 32]).to_hex());
     expected_closure.insert(root.clone(), b.identity().to_hex());
-    let expected_records = [
+    let mut expected_records = [
         ConnectorSnapshotRecord {
             owner: "novarocks.mv".into(),
             name: "publication".into(),
@@ -255,6 +262,10 @@ async fn staged_rewrite_carries_record_closure_with_base_cas_and_reuses_operatio
         )
     })
     .collect::<HashMap<_, _>>();
+    expected_records.insert(
+        crate::document_storage::refresh_state::SUMMARY_KEY.into(),
+        r#"{"view-version-id":7,"refresh-start-timestamp-ms":123,"source-states":[]}"#.into(),
+    );
     let base = TableMetadataBuilder::new(
         schema,
         PartitionSpec::unpartition_spec(),
@@ -316,9 +327,10 @@ async fn staged_rewrite_carries_record_closure_with_base_cas_and_reuses_operatio
             .unwrap();
         sources.push(writer.write_manifest_file().await.unwrap());
     }
+    let base_location = "memory://rewrite/table/metadata/base.metadata.json";
     let existing = |metadata| StagingBase::Existing {
         metadata,
-        metadata_location: "memory://rewrite/table/metadata/base.metadata.json".into(),
+        metadata_location: base_location.into(),
     };
     let mut seed = StagingEngine::begin(existing(base), &seed_intent, &artifacts).unwrap();
     let mut seed_summary = expected_records.clone();
@@ -336,13 +348,35 @@ async fn staged_rewrite_carries_record_closure_with_base_cas_and_reuses_operatio
     .await
     .unwrap();
     seed.stage_change(change).unwrap();
+    let pre_replace_version =
+        observation::committed_version_from_metadata(seed.metadata(), Some(base_location)).unwrap();
+    let committed_manifests = crate::manifest::load_manifest_list(
+        seed.metadata().current_snapshot().unwrap(),
+        &artifacts.io,
+        seed.metadata(),
+    )
+    .await
+    .unwrap();
+    let annotation = keys::record_key("novarocks.test", "annotation");
+    let external_replacement = crate::commit::overwrite::prepare_snapshot_change(
+        &seed.view(),
+        &seed_intent,
+        78,
+        Operation::Replace,
+        committed_manifests.entries().to_vec(),
+        HashMap::from([(annotation.clone(), expected_records[&annotation].clone())]),
+        false,
+    )
+    .await
+    .unwrap();
+    seed.stage_change(external_replacement).unwrap();
     let parent = seed.metadata().clone();
     let intent = OperationIntent::new(OperationIntentParts {
         target,
         target_ref: "main".into(),
-        start: Some(StartSnapshot {
-            snapshot_id: 77,
-            sequence_number: 1,
+        start: parent.current_snapshot().map(|snapshot| StartSnapshot {
+            snapshot_id: snapshot.snapshot_id(),
+            sequence_number: snapshot.sequence_number(),
         }),
         changes: FileChanges::default(),
         dependencies: vec![Dependency::RefUnchanged],
@@ -363,6 +397,7 @@ async fn staged_rewrite_carries_record_closure_with_base_cas_and_reuses_operatio
         let after = engine.metadata().clone();
         let snapshot = after.current_snapshot().unwrap();
         assert_eq!(snapshot.summary().operation, Operation::Replace);
+        assert_eq!(snapshot.parent_snapshot_id(), Some(78));
         for (key, value) in &expected_records {
             assert_eq!(
                 snapshot.summary().additional_properties.get(key),
@@ -400,7 +435,7 @@ async fn staged_rewrite_carries_record_closure_with_base_cas_and_reuses_operatio
         );
         let cas = TableRequirement::RefSnapshotIdMatch {
             r#ref: "main".into(),
-            snapshot_id: Some(77),
+            snapshot_id: Some(78),
         };
         assert_eq!(request.requirements().iter().filter(|requirement|
             matches!(requirement, TableRequirement::RefSnapshotIdMatch { r#ref, .. } if r#ref == "main")
@@ -415,12 +450,116 @@ async fn staged_rewrite_carries_record_closure_with_base_cas_and_reuses_operatio
         "The operation reuses its merged manifest"
     );
     assert_ne!(lists[0], lists[1], "Each attempt owns a new manifest-list");
-    let ledger = artifacts.ledger.lock().unwrap();
     assert_eq!(
-        ledger
+        artifacts
+            .ledger
+            .lock()
+            .unwrap()
             .records()
             .filter(|entry| entry.object.path() == paths[0])
             .count(),
         1
     );
+
+    let owner = ConnectorProviderBindingKey {
+        instance_id: ConnectorInstanceId::parse("rewrite-test").unwrap(),
+        incarnation: ProviderBindingEpoch::from_bytes([3; 16]),
+    };
+    let view = ViewVersionConfirmation::capture(
+        owner.clone(),
+        [5; 16],
+        ConnectorStorageTableIdentifier {
+            namespace: vec![Arc::from("db")].into(),
+            name: "t".into(),
+            catalog: None,
+        },
+        7,
+        8,
+        ConnectorMutationOperationId::from_bytes([23; 16]),
+    );
+    let mut forged_view = view.clone();
+    forged_view.template_version_id = 6;
+    assert!(ViewVersionConfirmation::check(&forged_view, &owner).is_err());
+    ViewVersionConfirmation::check(&view, &owner).unwrap();
+    let publication_key = keys::record_key("novarocks.mv", "publication");
+    let original_state =
+        refresh_state::decode(&expected_records[refresh_state::SUMMARY_KEY]).unwrap();
+    let carry = ConnectorMvVersionCarry {
+        view,
+        publication_snapshot: 77,
+        publication: record::decode_record(&publication_key, &expected_records[&publication_key])
+            .unwrap(),
+        refresh_state: original_state.clone(),
+    };
+    let carry_intent = OperationIntent::new(OperationIntentParts {
+        target: intent.target().clone(),
+        target_ref: "main".into(),
+        start: intent.start(),
+        changes: FileChanges::default(),
+        dependencies: Vec::new(),
+        protocol: CommitProtocol::MvAlterProperties {
+            slots: Default::default(),
+        },
+        shape: RequestShape::SnapshotProducing,
+        summary: BTreeMap::new(),
+        token: artifacts.token,
+    })
+    .unwrap();
+    let mut engine =
+        StagingEngine::begin(existing(parent.clone()), &carry_intent, &artifacts).unwrap();
+    let error = engine
+        .stage(&VersionCarryPreparer {
+            expected_metadata: pre_replace_version,
+            carry: carry.clone(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.kind(),
+        crate::iceberg::ErrorKind::CatalogCommitConflicts
+    );
+    assert_eq!(engine.metadata().current_snapshot_id(), Some(78));
+
+    *artifacts.attempt.lock().unwrap() = AttemptToken::new(artifacts.token, 3);
+    let mut engine =
+        StagingEngine::begin(existing(parent.clone()), &carry_intent, &artifacts).unwrap();
+    engine
+        .stage(&VersionCarryPreparer {
+            expected_metadata: observation::committed_version_from_metadata(
+                &parent,
+                Some(base_location),
+            )
+            .unwrap(),
+            carry,
+        })
+        .await
+        .unwrap();
+    let after = engine.metadata().clone();
+    let snapshot = after.current_snapshot().unwrap();
+    assert_eq!(snapshot.parent_snapshot_id(), Some(78));
+    assert_eq!(snapshot.summary().operation, Operation::Replace);
+    assert_eq!(
+        snapshot
+            .summary()
+            .additional_properties
+            .get(&publication_key),
+        expected_records.get(&publication_key)
+    );
+    let mut updated_state = original_state;
+    updated_state.view_version_id = 8;
+    assert_eq!(
+        refresh_state::decode(
+            &snapshot.summary().additional_properties[refresh_state::SUMMARY_KEY]
+        )
+        .unwrap(),
+        updated_state
+    );
+    let request = engine.freeze().unwrap();
+    let attribution = PublicationDescriptor::frozen(&request).unwrap().attribution;
+    assert!(
+        matches!(&attribution, AttributionPlan::Snapshot { marker_key, .. } if marker_key == VERSION_CARRY_WITNESS)
+    );
+    assert!(attribution.observe_table_metadata(&parent).is_none());
+    let observed = attribution.observe_table_metadata(&after).unwrap();
+    assert!(attribution.matches_observation(&observed));
 }

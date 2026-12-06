@@ -84,6 +84,7 @@ async fn explain_original_inner(
     };
     use crate::mv::domain::iceberg_refresh::async_preparation::{
         RefreshBindingObservation, definition_analysis_failure, prepare_refresh_binding_candidate,
+        refresh_row_visibility_proven, refresh_sources_unchanged, refresh_view_version_changed,
     };
     use crate::mv::domain::refresh::rewrite_context::RefreshRewriteInputs;
     use novarocks_mv::persistence::{
@@ -99,7 +100,7 @@ async fn explain_original_inner(
         &input.current_database,
         &input.statement.name_parts,
     )?;
-    let (binding, current) = io.named_mv_current(ports, &target, context).await?;
+    let (binding, current) = io.named_mv_current(ports, &target, false, context).await?;
     let schema = crate::mv::domain::storage_observation::observe_schema_validation(
         ports.storage_observation(),
         binding.planning_pin(),
@@ -147,11 +148,14 @@ async fn explain_original_inner(
         };
         return Ok(lines);
     }
+    let current_version = binding.require_public_view()?.version.version_id;
+    let version_changed = refresh_view_version_changed(&current, current_version);
     let full = novarocks_mv::session_properties::new_refresh_prefers_full(
         input.session_properties.as_deref(),
         binding.planning_pin().binding(),
         input.statement.is_full(),
-    )? || unattributed_full;
+    )? || unattributed_full
+        || version_changed;
     // The local index may be empty or stale after a restart. Rebuild the
     // Accelerator from the exact Current without opening a mutation.
     let projection = io
@@ -295,6 +299,16 @@ async fn explain_original_inner(
     let RefreshBindingObservation::Complete(candidate) = analyzed? else {
         return Err("EXPLAIN REFRESH has no admitted current binding".into());
     };
+    let visibility_proven = refresh_row_visibility_proven(&current, &candidate.observed);
+    if !version_changed
+        && visibility_proven
+        && !input.statement.is_full()
+        && eligibility.active.is_empty()
+        && refresh_sources_unchanged(&current, &candidate.observed)
+    {
+        return Ok(vec!["MV refresh: NoChange".into()]);
+    }
+    let full = full || !visibility_proven;
     let runtime_bindings = crate::mv::domain::refresh::schema_contract::validate_projection_target(
         &projection,
         &schema,

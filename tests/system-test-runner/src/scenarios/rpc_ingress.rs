@@ -121,7 +121,7 @@ impl Scenario for OuterPreflightRejection {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "rpc_ingress",
             self.name(),
             self.is_explicit_stage(),
@@ -236,7 +236,7 @@ impl Scenario for QueryMessageBounds {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "rpc_ingress",
             self.name(),
             self.is_explicit_stage(),
@@ -410,7 +410,7 @@ impl Scenario for CurrentGateObservation {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "rpc_ingress",
             self.name(),
             self.is_explicit_stage(),
@@ -423,6 +423,10 @@ impl Scenario for CurrentGateObservation {
 
     fn is_explicit_stage(&self) -> bool {
         true
+    }
+
+    fn required_launch_profile(&self) -> Option<LaunchProfile> {
+        Some(LaunchProfile::FaultScenario)
     }
 
     fn validate_runner_inputs(&self, launch_profile: LaunchProfile) -> Result<()> {
@@ -568,7 +572,7 @@ impl Scenario for BlockingSaturationControl {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "rpc_ingress",
             self.name(),
             self.is_explicit_stage(),
@@ -581,6 +585,10 @@ impl Scenario for BlockingSaturationControl {
 
     fn is_explicit_stage(&self) -> bool {
         true
+    }
+
+    fn required_launch_profile(&self) -> Option<LaunchProfile> {
+        Some(LaunchProfile::FaultScenario)
     }
 
     fn validate_runner_inputs(&self, launch_profile: LaunchProfile) -> Result<()> {
@@ -953,7 +961,7 @@ impl Scenario for AsyncSchedulingPressure {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "rpc_ingress",
             self.name(),
             self.is_explicit_stage(),
@@ -1091,7 +1099,7 @@ impl Scenario for PartialBodyDeadline {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "rpc_ingress",
             self.name(),
             self.is_explicit_stage(),
@@ -1160,7 +1168,7 @@ impl Scenario for RegistryContentionControl {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "rpc_ingress",
             self.name(),
             self.is_explicit_stage(),
@@ -1173,6 +1181,10 @@ impl Scenario for RegistryContentionControl {
 
     fn is_explicit_stage(&self) -> bool {
         true
+    }
+
+    fn required_launch_profile(&self) -> Option<LaunchProfile> {
+        Some(LaunchProfile::FaultScenario)
     }
 
     fn validate_runner_inputs(&self, launch_profile: LaunchProfile) -> Result<()> {

@@ -106,6 +106,7 @@ impl ConnectorDocumentStorageObservation for Observation {
             versions: Default::default(),
             roots: Default::default(),
             current_records: vec![],
+            current_refresh_state: Ok(None),
         })
     }
     fn observe_full_keyed_documents(

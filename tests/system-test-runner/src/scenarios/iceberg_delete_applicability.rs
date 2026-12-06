@@ -288,7 +288,7 @@ impl Scenario for IcebergDeleteApplicability {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_member(
             "iceberg_delete_applicability",
             self.name(),
             self.is_explicit_stage(),

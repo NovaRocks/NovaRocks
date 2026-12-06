@@ -59,6 +59,8 @@ pub(super) struct SourceFixture {
     current: MvKeyedObservedCurrentDocuments,
     target_names: BTreeMap<FieldIdentity, String>,
     initial_observations: AtomicUsize,
+    target_observations: AtomicUsize,
+    publication_history: BTreeMap<i64, KeyedSnapshotObservation>,
     preparations: AtomicUsize,
     requests: Mutex<Vec<ConnectorReadSourcePreparationRequest>>,
     historical_requests: Mutex<Vec<ConnectorReadSourcePreparationRequest>>,
@@ -141,6 +143,8 @@ impl SourceFixture {
             current,
             target_names,
             initial_observations: AtomicUsize::new(0),
+            target_observations: AtomicUsize::new(0),
+            publication_history: BTreeMap::new(),
             preparations: AtomicUsize::new(0),
             requests: Mutex::new(Vec::new()),
             historical_requests: Mutex::new(Vec::new()),
@@ -257,7 +261,6 @@ impl SourceFixture {
             context.clone(),
             MvViewBindingInput {
                 target: MvViewBindingTarget {
-                    definition_digest: public.definition_digest,
                     view_uuid: Some(public.version.uuid),
                     reset_operation_id: None,
                 },
@@ -333,9 +336,44 @@ impl SourceFixture {
         &self,
         requested: &ConnectorViewIdentity,
     ) -> Option<ConnectorCurrentView> {
-        let public =
-            fixture_public_view(&self.current.view.table, self.projection.facts.definition());
-        (&public.identity == requested).then_some(public)
+        use crate::mv::domain::rewrite::context::arrow_type_from_provider_type;
+        use novarocks_type_contract::FunctionValueType;
+
+        let facts = &self.projection.facts;
+        let mut public = fixture_public_view(&self.current.view.table, facts.definition());
+        if &public.identity != requested {
+            return None;
+        }
+        let target_fields = self.target_fields();
+        let columns = facts
+            .binding()
+            .outputs
+            .iter()
+            .map(|output| {
+                let mapping = facts
+                    .versions()
+                    .mapping_document
+                    .columns
+                    .iter()
+                    .find(|mapping| mapping.output_ordinal == output.ordinal)
+                    .expect("fixture output has a storage mapping");
+                let (_, field) = target_fields
+                    .iter()
+                    .find(|(_, field)| {
+                        field.provider_field_id().as_ref() == mapping.storage_field_id.as_bytes()
+                    })
+                    .expect("fixture mapping names a declared storage field");
+                ConnectorViewColumn {
+                    name: output.name.clone().into(),
+                    value_type: FunctionValueType::new(
+                        arrow_type_from_provider_type(field.source_type()).unwrap(),
+                        field.nullable(),
+                    ),
+                }
+            })
+            .collect::<Vec<_>>();
+        public.metadata.as_mut().unwrap().definition.columns = columns.into();
+        Some(public)
     }
 
     fn object(&self) -> ConnectorTableObjectId {
@@ -740,6 +778,7 @@ impl ConnectorMetadata for SourceFixture {
                 self.projection.facts.source_revision().target,
                 "source must never late-reload Current through generic metadata"
             );
+            self.target_observations.fetch_add(1, Ordering::SeqCst);
             Ok(ConnectorTablePreparation::new(
                 self.descriptor.instance_id.clone(),
                 false,
@@ -762,6 +801,31 @@ impl ConnectorMetadata for SourceFixture {
         _: &mut ConnectorReadSchemaCreation<'_>,
     ) -> CompileResult<ConnectorTableMetadata> {
         panic!("no synchronous catalog fallback")
+    }
+    fn observed_read_references(
+        &self,
+        original: &ConnectorTableMetadata,
+        context: &ConnectorRequestContext,
+    ) -> Result<(ConnectorReadReferenceFacts, bool), ConnectorError> {
+        assert_eq!(original.identity, self.current.view.table);
+        assert_eq!(original.table.payload().as_ref(), b"original-target-11");
+        let snapshot = self.current.view.current_snapshot.unwrap();
+        let facts = ConnectorReadReferenceFacts::try_new(
+            self.publication_history
+                .keys()
+                .copied()
+                .chain([snapshot])
+                .collect(),
+            vec![],
+            vec![ConnectorReadNamedReference {
+                name: "main".into(),
+                kind: ConnectorReadReferenceKind::Branch,
+                snapshot_id: snapshot,
+            }],
+            Some(snapshot),
+            context,
+        )?;
+        Ok((facts, true))
     }
     fn exact_semantic_revision(
         &self,
@@ -1468,6 +1532,27 @@ impl ConnectorDocumentStorageObservation for SourceFixture {
         assert_eq!(table.table.payload().as_ref(), b"original-target-11");
         Ok(self.current.view.clone())
     }
+    fn project_keyed_snapshot(
+        &self,
+        table: &ConnectorTableMetadata,
+        snapshot_id: i64,
+        include_private_records: bool,
+        _: &ConnectorRequestContext,
+    ) -> Result<Option<KeyedSnapshotObservation>, KeyedDocumentReadError> {
+        assert_eq!(table.identity, self.current.view.table);
+        assert_eq!(table.table.payload().as_ref(), b"original-target-11");
+        assert!(include_private_records);
+        Ok(self
+            .publication_history
+            .get(&snapshot_id)
+            .cloned()
+            .or_else(|| {
+                crate::mv::domain::test_admission::fixture_head_snapshot(
+                    &self.current.view,
+                    snapshot_id,
+                )
+            }))
+    }
     fn observe_full_keyed_documents(
         &self,
         _: KeyedDocumentObservationRequest,
@@ -1494,6 +1579,145 @@ impl ConnectorDocumentStorageObservation for SourceFixture {
     ) -> Result<ConnectorDocumentDiscoveryPage, ConnectorError> {
         panic!("no discovery")
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn historical_child_reads_keep_distinct_scan_endpoints_on_one_original_storage_pin() {
+    use crate::catalog_application::{
+        query_bindings::QueryTableBindingStore, query_catalog::relation::load_statement_public_view,
+    };
+    use crate::mv::domain::test_admission::fixture_head_snapshot;
+    use crate::mv::domain::view_read::{MvHistoricalRead, observe_mv_storage_candidate_in_query};
+    use novarocks_mv::persistence::{
+        identity::PublicationIdentity,
+        keyed_documents::{build_view_keyed_versions, keyed_publication_document_set},
+    };
+    use novarocks_sql::compiler::SqlCompileError;
+
+    let mut source = SourceFixture::new(false);
+    let fixture = Arc::get_mut(&mut source).unwrap();
+    let current = &mut fixture.current;
+    let mut prior_binding = current.versions.binding_document.clone();
+    prior_binding.view.as_mut().unwrap().reset_operation_id = Some([7; 16]);
+    let prior_versions = build_view_keyed_versions(
+        &current.interpretation,
+        prior_binding,
+        current.versions.mapping_document.clone(),
+        None,
+    )
+    .unwrap();
+    assert_ne!(
+        current.versions.binding.identity(),
+        prior_versions.binding.identity()
+    );
+    let mut prior_publication = current.publication.clone().unwrap();
+    prior_publication.publication_id = PublicationIdentity::try_new(vec![7; 16]).unwrap();
+    prior_publication.definition_revision = prior_versions.definition_revision();
+    prior_publication.interpretation_revision = prior_versions.interpretation_revision();
+    let carrier = KeyedSnapshotObservation {
+        snapshot_id: 7,
+        records: keyed_publication_document_set(&prior_versions, &prior_publication)
+            .unwrap()
+            .records,
+        ..fixture_head_snapshot(&current.view, 11).unwrap()
+    };
+    let replace = |snapshot_id, parent| KeyedSnapshotObservation {
+        snapshot_id,
+        parent: Some(parent),
+        operation: ConnectorSnapshotOperation::Replace,
+        refresh_state: Ok(None),
+        records: Vec::new(),
+        ..carrier.clone()
+    };
+    let malformed = KeyedSnapshotObservation {
+        snapshot_id: 10,
+        refresh_state: Err(ConnectorError::new(
+            ConnectorErrorKind::CorruptData,
+            "fixture historical refresh-state damage",
+        )),
+        ..carrier.clone()
+    };
+    fixture.publication_history = BTreeMap::from([
+        (7, carrier.clone()),
+        (8, replace(8, 7)),
+        (9, replace(9, 8)),
+        (10, malformed),
+    ]);
+    current.view.versions.extend(
+        prior_versions
+            .versions()
+            .into_iter()
+            .map(|version| (version.identity(), version)),
+    );
+    let public_identity = current.public_view.as_ref().unwrap().identity.clone();
+    let head_publication = current.publication.as_ref().unwrap().publication_id.clone();
+
+    let context = crate::connector::test_request_context();
+    let host = source.control_host();
+    let planning = crate::connector::metadata_binding_typed(host.as_ref(), "ice").unwrap();
+    let bindings = QueryTableBindingStore::try_new().unwrap();
+    let view = load_statement_public_view(&bindings, &planning, &public_identity, context.clone())
+        .await
+        .unwrap()
+        .unwrap();
+    let [column] = view.definition.columns.as_ref() else {
+        panic!("the fixture's public view must retain the single mapped output");
+    };
+    assert_eq!(column.name.as_ref(), "amount");
+    assert_eq!(column.value_type.data_type(), &DataType::Float64);
+    let public = view.current.as_ref().unwrap();
+    let head = observe_mv_storage_candidate_in_query(&view, None, &bindings, context.clone())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(head.current.scan_snapshot, Some(11));
+    assert_eq!(
+        head.current.servable_publication().unwrap().publication_id,
+        head_publication
+    );
+    assert_ne!(head_publication, prior_publication.publication_id);
+
+    let edge = |scan_snapshot| MvHistoricalRead {
+        identity: view.definition.identity.clone(),
+        view_uuid: public.version.uuid,
+        view_version_id: public.version.version_id,
+        storage_object: head.current.view.object_id.clone(),
+        scan_snapshot,
+    };
+    for (snapshot, path) in [(8, vec![8, 7]), (9, vec![9, 8, 7]), (8, vec![8, 7])] {
+        let child = observe_mv_storage_candidate_in_query(
+            &view,
+            Some(&edge(snapshot)),
+            &bindings,
+            context.clone(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(child.current.scan_snapshot, Some(snapshot));
+        assert_eq!(child.current.publication_snapshot, Some(7));
+        assert_eq!(child.current.publication_snapshot_path, path);
+        assert_eq!(
+            child.current.versions.binding.identity(),
+            prior_versions.binding.identity()
+        );
+        assert_eq!(
+            child.current.servable_publication().unwrap().publication_id,
+            prior_publication.publication_id
+        );
+    }
+    let Err(SqlCompileError::CompilationSource(cause)) =
+        observe_mv_storage_candidate_in_query(&view, Some(&edge(10)), &bindings, context).await
+    else {
+        panic!("the requested damaged historical carrier must retain its Provider cause");
+    };
+    assert_eq!(
+        cause
+            .downcast_ref::<ConnectorError>()
+            .map(ConnectorError::kind),
+        Some(ConnectorErrorKind::CorruptData),
+    );
+    assert_eq!(source.target_observations.load(Ordering::SeqCst), 1);
 }
 
 async fn seed(fixture: &mut Fixture, source: &SourceFixture) {

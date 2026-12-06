@@ -19,10 +19,8 @@ syntax = "proto3";
 
 package novarocks.mv.persistence.v1;
 
-// Mutable product policy is intentionally independent of computation identity
-// and immutable D/L revisions.
+// Reserved configuration slot for product policy independent of computation identity.
 message ConfigurationDocument {
   optional uint32 format_version = 1;
-  reserved 2, 3, 4;
-  optional uint64 max_staleness_ms = 5;
+  reserved 2, 3, 4, 5;
 }

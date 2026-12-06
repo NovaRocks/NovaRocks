@@ -23,9 +23,12 @@ use super::private_aggregate::{publication_points, state_binding, summary};
 use super::*;
 use crate::scenarios::mv_uea7_documents::{
     commit_updates,
-    wire::{RECORD, proto_fields, record},
+    wire::{RECORD, aggregate_state_evidence, proto_fields, record},
 };
 use novarocks_cluster_harness::{
+    mv_snapshot_oracle::{
+        RefreshState, SourceState, compact_publication, ordered_source_states_sha256,
+    },
     publication_catalog::{
         AggregateStateUpdate, CatalogRequestEvent, CatalogRequestObservation, FullRefreshStages,
         MvCommitObservation,
@@ -109,6 +112,7 @@ struct Trace {
 
 struct Race {
     source: String,
+    source_uuid: String,
     target: String,
     storage: String,
     state: String,
@@ -164,6 +168,10 @@ impl Race {
             ),
         )?;
         let cold_metadata = load_metadata(context, rest, "ns", &source)?;
+        let source_uuid = cold_metadata["table-uuid"]
+            .as_str()
+            .context("source has no UUID")?
+            .to_owned();
         let cold_files = data_writes(&actor.trace(offset)?.objects, &cold_metadata)?;
         ensure!(
             !cold_files.is_empty(),
@@ -192,6 +200,7 @@ impl Race {
         ensure!(published_t == original_t);
         Ok(Self {
             source,
+            source_uuid,
             target,
             storage,
             state,
@@ -1442,6 +1451,7 @@ fn verify_orphan_result_race(
             && a_s.expected_table_uuid == b_s.expected_table_uuid
             && a_p.binding == b_p.binding
             && a_p.state_snapshot == b_p.state_snapshot
+            && a_p.view_version_id == b_p.view_version_id
             && a_p.ordered_inputs_sha256 == b_p.ordered_inputs_sha256
             && a_p.publication_id != b_p.publication_id
     );
@@ -1474,7 +1484,8 @@ struct Publication {
     s_uuid: String,
     binding: String,
     publication_uuid: String,
-    prepared_ms: i64,
+    view_version_id: i32,
+    refresh_start_timestamp_ms: u64,
     record_sha256: String,
     t_record_sha256: String,
     ordered_inputs_sha256: String,
@@ -1608,7 +1619,30 @@ fn prove_expected_publication(
             bag
         }
     };
-    let payload = &published.payload;
+    let compact = compact_publication(&published.payload, true)?;
+    let refresh =
+        RefreshState::from_summary(s_summary)?.context("S has no standard refresh-state")?;
+    ensure!(
+        refresh.source_states
+            == [SourceState::Table {
+                catalog: CATALOG.into(),
+                namespace: vec!["ns".into()],
+                name: race.source.clone(),
+                uuid: race.source_uuid.clone(),
+                snapshot_id: Some(source),
+                reference: Some("main".into()),
+            }],
+        "standard S publication changed the exact source selection"
+    );
+    let state_record = aggregate_state_evidence(t_frame, &[(0, race.source_uuid.as_bytes())])?;
+    ensure!(
+        state_record.view_version_id == refresh.view_version_id,
+        "S and its original T computation disagree about V's version"
+    );
+    ensure!(
+        RefreshState::from_summary(t_summary)?.is_none(),
+        "private T contains a public refresh-state"
+    );
     Ok(Publication {
         s,
         t,
@@ -1618,14 +1652,12 @@ fn prove_expected_publication(
             .context("S has no UUID")?
             .to_owned(),
         binding: published.binding.context("S P does not bind B")?,
-        publication_uuid: format_uuid(&payload[9..25]),
-        prepared_ms: i64::from_be_bytes(payload[25..33].try_into()?),
+        publication_uuid: format_uuid(&compact.id),
+        view_version_id: refresh.view_version_id,
+        refresh_start_timestamp_ms: refresh.refresh_start_timestamp_ms,
         record_sha256: hex_digest(p_frame),
         t_record_sha256: hex_digest(t_frame),
-        ordered_inputs_sha256: format!(
-            "{:x}",
-            Sha256::digest(&payload[if payload[33] == 1 { 42 } else { 34 }..])
-        ),
+        ordered_inputs_sha256: ordered_source_states_sha256(&refresh.source_states)?,
         full_refresh_stages,
         bag,
     })
@@ -1916,7 +1948,8 @@ fn assert_publication_request(
             && request.full_refresh_stages == published.full_refresh_stages
             && observed.binding == published.binding
             && observed.state_snapshot == published.t
-            && observed.prepared_at_ms == published.prepared_ms
+            && observed.view_version_id == published.view_version_id
+            && observed.refresh_start_timestamp_ms == published.refresh_start_timestamp_ms
             && format_uuid(&observed.publication_id) == published.publication_uuid
             && observed.ordered_inputs_sha256 == published.ordered_inputs_sha256
             && request.snapshot_record_sha256.get(RECORD) == Some(&published.record_sha256),

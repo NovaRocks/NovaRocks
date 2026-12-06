@@ -106,7 +106,7 @@ impl Scenario for ExecutionFailureScene {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        super::declarations::for_module(
+        super::declarations::for_container(
             "execution_failure_streaming",
             self.name(),
             self.is_explicit_stage(),
@@ -118,6 +118,10 @@ impl Scenario for ExecutionFailureScene {
     fn is_explicit_stage(&self) -> bool {
         true
     }
+    fn required_launch_profile(&self) -> Option<LaunchProfile> {
+        Some(LaunchProfile::FaultScenario)
+    }
+
     fn validate_runner_inputs(&self, profile: LaunchProfile) -> Result<()> {
         ensure!(
             profile == LaunchProfile::FaultScenario,

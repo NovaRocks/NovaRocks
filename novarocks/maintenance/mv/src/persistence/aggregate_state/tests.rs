@@ -17,8 +17,8 @@ use crate::persistence::{
     codec::{
         PersistenceCodecError, PhysicalFieldLogicalIdentity,
         keyed::{
-            KeyedPublicationDocument, decode_binding, decode_publication_payload, encode_binding,
-            encode_publication_payload, maximum_publication_payload_bytes,
+            KeyedPublicationDocument, decode_binding, decode_publication_payload_with_state,
+            encode_binding, encode_publication_payload, maximum_publication_payload_bytes,
         },
     },
     exact_revision::{
@@ -30,8 +30,8 @@ use crate::persistence::{
         keyed_view_fixture, resolve_current_view_documents, resolve_historical_keyed_publication,
     },
     test_support::{
-        MvDocumentFixture, aggregate_contract, fixture_public_view, fixture_type,
-        prepare_fixture_view_binding,
+        MvDocumentFixture, aggregate_contract, fixture_public_view, fixture_refresh_state,
+        fixture_type, prepare_fixture_view_binding,
     },
 };
 
@@ -247,6 +247,7 @@ fn latest_and_history_keep_their_exact_layouts_and_endpoint_vectors() {
     binding.aggregate_state = Some(state_binding(&latest_layout, 2, Uuid::from_bytes([3; 16])));
     let record = AggregateStateRecord {
         generation: AggregateStateGeneration::DefinitionDocument,
+        view_version_id: None,
         operation: ConnectorMutationOperationId::from_bytes([5; 16]),
         update: AggregateStateUpdate::Complete,
         binding: DocumentIdentity::from_bytes([6; 32]),
@@ -320,18 +321,19 @@ fn latest_and_history_keep_their_exact_layouts_and_endpoint_vectors() {
         assert!(decode_aggregate_state_payload(&original[..end]).is_err());
     }
     let mut unknown = original.to_vec();
-    unknown[1] = 3;
+    unknown[1] = 4;
     assert!(matches!(
         decode_aggregate_state_payload(&unknown),
-        Err(PersistenceCodecError::UnknownFormatVersion { version: 3, .. })
+        Err(PersistenceCodecError::UnknownFormatVersion { version: 4, .. })
     ));
     for reset_operation_id in [None, Some([12; 16])] {
         let view_record = AggregateStateRecord {
             generation: AggregateStateGeneration::PublicView { reset_operation_id },
+            view_version_id: Some(5),
             ..latest_record.clone()
         };
         let encoded = encode_aggregate_state_payload(&view_record).unwrap();
-        assert_eq!(&encoded.as_bytes()[..2], &[0x08, 2]);
+        assert_eq!(&encoded.as_bytes()[..2], &[0x08, 3]);
         assert_eq!(
             decode_aggregate_state_payload(encoded.as_bytes()).unwrap(),
             view_record
@@ -459,20 +461,31 @@ fn cold_result_reads_root_history_and_accelerator_with_own_state_identity_and_la
 
     let make_publication = |versions: &crate::persistence::keyed_documents::MvKeyedVersions,
                             state_snapshot| {
+        let inputs = endpoints(&versions.binding_document, None);
+        let state = fixture_refresh_state(
+            &versions.binding_document,
+            &inputs,
+            public.version.version_id,
+            42,
+        );
         let publication = KeyedPublicationDocument {
+            refresh_state: Some(state.clone()),
             publication_prepared_at_ms: 42,
             publication_id: PublicationIdentity::try_new(vec![0x11; 16]).unwrap(),
             definition_revision: versions.definition_revision(),
             interpretation_revision: versions.interpretation_revision(),
-            inputs: endpoints(&versions.binding_document, None),
+            inputs,
             logical_result_rows: Some(0),
             state_snapshot: Some(state_snapshot),
         };
-        keyed_publication_document_set(versions, &publication)
-            .unwrap()
-            .records
+        (
+            keyed_publication_document_set(versions, &publication)
+                .unwrap()
+                .records,
+            state,
+        )
     };
-    let old_records = make_publication(&old_versions, 25);
+    let (old_records, old_refresh_state) = make_publication(&old_versions, 25);
     let mut repartitioned = fixture.interpretation.clone();
     repartitioned.target.partition_spec_version =
         crate::persistence::identity::PartitionSpecVersion::try_new(vec![99]).unwrap();
@@ -496,12 +509,14 @@ fn cold_result_reads_root_history_and_accelerator_with_own_state_identity_and_la
         old_versions.aggregate_layout
     );
     let state_snapshot = 26;
-    let repartitioned_records = make_publication(&repartitioned_versions, state_snapshot);
-    let repartitioned_publication = decode_publication_payload(
+    let (repartitioned_records, repartitioned_refresh_state) =
+        make_publication(&repartitioned_versions, state_snapshot);
+    let repartitioned_publication = decode_publication_payload_with_state(
         &repartitioned_records[0].payload,
         repartitioned_versions.definition_revision(),
         repartitioned_versions.interpretation_revision(),
         &repartitioned_versions.binding_document,
+        &repartitioned_refresh_state,
     )
     .unwrap();
     assert_eq!(
@@ -511,21 +526,21 @@ fn cold_result_reads_root_history_and_accelerator_with_own_state_identity_and_la
 
     assert_eq!(
         hex::encode(&old_records[0].payload),
-        "02000000000000001911111111111111111111111111111111000000000000002a0100000000000000000002000100000100"
+        "041111111111111111111111111111111100000000000000190000000000000000"
     );
     let binding_bytes = encode_binding(&old_versions.binding_document)
         .unwrap()
         .into_bytes();
-    assert_eq!(&binding_bytes[..2], &[8, 4]);
+    assert_eq!(&binding_bytes[..2], &[8, 5]);
     assert_eq!(
         decode_binding(&binding_bytes).unwrap(),
         old_versions.binding_document
     );
     let mut unknown = binding_bytes;
-    unknown[1] = 5;
+    unknown[1] = 6;
     assert!(matches!(
         decode_binding(&unknown),
-        Err(PersistenceCodecError::UnknownFormatVersion { version: 5, .. })
+        Err(PersistenceCodecError::UnknownFormatVersion { version: 6, .. })
     ));
 
     view.roots = mv_root(new_versions.binding.identity());
@@ -536,7 +551,9 @@ fn cold_result_reads_root_history_and_accelerator_with_own_state_identity_and_la
             .map(|v| (v.identity(), v)),
     );
     view.current_snapshot = Some(18);
-    view.current_records = make_publication(&new_versions, 26);
+    let (new_records, new_refresh_state) = make_publication(&new_versions, 26);
+    view.current_records = new_records;
+    view.current_refresh_state = Ok(Some(new_refresh_state));
     view.before_first_data_publication = false;
     view.current_snapshot_file_totals = SnapshotFileTotals {
         data_files: Some(0),
@@ -583,6 +600,9 @@ fn cold_result_reads_root_history_and_accelerator_with_own_state_identity_and_la
             snapshots: vec![KeyedSnapshotObservation {
                 snapshot_id: 17,
                 parent: None,
+                operation: novarocks_spi::connector::ConnectorSnapshotOperation::Append,
+                refresh_state: Ok(Some(old_refresh_state)),
+                refresh_state_digest: None,
                 records: old_records,
                 slot_storage_effect_digest: None,
                 full_refresh_stage_witness: None,
@@ -613,11 +633,12 @@ fn cold_result_reads_root_history_and_accelerator_with_own_state_identity_and_la
     );
     for end in 0..bytes.len() {
         assert!(
-            decode_publication_payload(
+            decode_publication_payload_with_state(
                 &bytes[..end],
                 historic.publication.definition_revision,
                 historic.publication.interpretation_revision,
-                &historic.versions.binding_document
+                &historic.versions.binding_document,
+                historic.publication.refresh_state.as_ref().unwrap(),
             )
             .is_err()
         );

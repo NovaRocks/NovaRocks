@@ -79,7 +79,12 @@ fn execute_rewrite_skips_empty_table_and_one_small_data_manifest() {
 
 #[test]
 fn rewrite_plan_and_commit_use_refs_while_expiry_uses_all() {
-    for expire in [false, true] {
+    use crate::document_storage::keyed::{envelope, keys};
+    use novarocks_spi::connector::{
+        ConnectorDocumentFormat, ConnectorDocumentVersion, MV_RESULT_DOCUMENT_OWNER,
+    };
+
+    for (expire, managed_mv) in [(false, false), (true, false), (false, true)] {
         let (executor, _warehouse, original, key) = adapter();
         let loads = Arc::new(Mutex::new(Vec::new()));
         let owner = crate::catalog::admission_test_support::all_admitted_with_snapshot_trace(
@@ -96,6 +101,43 @@ fn rewrite_plan_and_commit_use_refs_while_expiry_uses_all() {
         let table = create_local_table(&executor, &adapter);
         append_local_file(&executor, &adapter, table.identifier(), "first");
         append_local_file(&executor, &adapter, table.identifier(), "second");
+        if managed_mv {
+            let owner = MV_RESULT_DOCUMENT_OWNER;
+            let document = |name, version, references| {
+                ConnectorDocumentVersion::try_new(
+                    owner,
+                    name,
+                    ConnectorDocumentFormat::try_new(owner, name, version).unwrap(),
+                    references,
+                    Bytes::from_static(b"maintenance fixture"),
+                )
+                .unwrap()
+            };
+            let layout = document("interpretation", 1, vec![]);
+            let mapping = document("mapping", 1, vec![]);
+            let binding = document(
+                "binding",
+                5,
+                vec![
+                    ("interpretation".into(), layout.identity()),
+                    ("mapping".into(), mapping.identity()),
+                ],
+            );
+            let mut properties =
+                HashMap::from([(keys::root_key(owner), binding.identity().to_hex())]);
+            for document in [&layout, &mapping, &binding] {
+                properties.insert(
+                    keys::version_key(document.identity()),
+                    envelope::encode_version(document).unwrap(),
+                );
+            }
+            foreign_properties(
+                adapter.runtime.resources().catalog_runtime().clone(),
+                competing_adapter(&adapter),
+                table.identifier().clone(),
+                properties,
+            );
+        }
         // A preceding read in this same request scope may have frozen the
         // old metadata. Generation-cache invalidation does not clear that
         // attempt cache; every maintenance effect observation must bypass it.
@@ -139,10 +181,25 @@ fn rewrite_plan_and_commit_use_refs_while_expiry_uses_all() {
             observed.len() >= 3,
             "plan, execution and actual publication must load metadata: {observed:?}"
         );
-        assert!(
-            observed.iter().all(|mode| *mode == expected),
-            "rewrite must never request full history; expiry must never request only refs: {observed:?}"
-        );
+        if managed_mv {
+            assert!(
+                observed.starts_with(&[
+                    SnapshotLoading::Refs,
+                    SnapshotLoading::Refs,
+                    SnapshotLoading::All
+                ]),
+                "managed ownership is detected from refs before loading its exact history: {observed:?}"
+            );
+            assert!(
+                observed[3..].contains(&SnapshotLoading::All),
+                "the managed publication round must retain full history: {observed:?}"
+            );
+        } else {
+            assert!(
+                observed.iter().all(|mode| *mode == expected),
+                "ordinary rewrite uses refs and expiry uses full history: {observed:?}"
+            );
+        }
         let committed = executor.block_on(
             crate::catalog::admission_test_support::load_static_fixture_table(
                 &adapter.runtime,

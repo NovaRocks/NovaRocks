@@ -134,7 +134,7 @@ class Records(unittest.TestCase):
     def test_sql_selection_uses_native_cases_and_actual_environment(self):
         runner=self.root/'runner'
         declaration={'schema':1,'suites':[{'name':'fixture','cases':[{'case':'a'},{'case':'b'}],
-            'reuse':{'env_inputs':[{'name':'FLAG','kind':'value'}]}}]}
+            'env_inputs':[{'name':'FLAG','kind':'value'}]}]}
         runner.write_text('#!/usr/bin/env python3\nimport json\nprint('+repr(json.dumps(declaration))+')\n')
         runner.chmod(0o755)
         argv=['env','FLAG=actual',str(runner),'--skip','b','--suite','fixture']

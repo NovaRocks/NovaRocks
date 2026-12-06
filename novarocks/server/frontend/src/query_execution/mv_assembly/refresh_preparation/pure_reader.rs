@@ -62,6 +62,7 @@ pub(crate) struct MvRefreshPrepared {
 }
 #[derive(Default)]
 struct CapturedPreparation {
+    refresh_start_ms: Option<u64>,
     target: Option<MvTargetBinding>,
     rewrite: Option<Arc<IcebergMvRewriteContext>>,
     strategy: Option<RefreshStrategyDecision>,
@@ -106,6 +107,7 @@ async fn prepare_refresh_inner(
             input.replay.as_deref(),
             connector_context,
         ).await?;
+    captured.refresh_start_ms = Some(refresh.refresh_start_ms);
     let mut plan = refresh.plan;
     captured.target = Some(refresh.storage_target.clone());
     let retained_repartition_target = if repartition_fields.is_some() {
@@ -375,6 +377,12 @@ async fn prepare_refresh_inner(
             },
         }
     };
+    if !private_aggregate
+        && let PreparedMvRefreshWork::DataProducing { admitted, .. }
+        | PreparedMvRefreshWork::MetadataOnly { admitted, .. } = &mut work
+    {
+        admitted.bind_refresh_record_inputs(refresh.refresh_start_ms, refresh.view_sources)?;
+    }
     if let PreparedMvRefreshWork::DataProducing { write, admitted } = &mut work
         && write.publication_intent().technique() == MvRefreshPublicationTechnique::Full
         && !refresh.original_current.interpretation.is_aggregate()
@@ -949,6 +957,7 @@ async fn prepare_frontend_first_refresh_write(
         .await?;
     if let Some(rebuild) = rebuild {
         admitted_publication.replace_refresh_layout(
+            &rebuild.candidate.public_view,
             rebuild.candidate.versions.clone(),
             rebuild.candidate.interpretation.clone(),
             rebuild.markers_remove.clone(),
@@ -1538,9 +1547,8 @@ async fn prepare_aggregate_result_admission(
     repartition: Option<&PreparedManagedRepartitionTransition>,
     context: &ConnectorRequestContext,
 ) -> Result<(MvRefreshPublicationIntent, AdmittedMvDataPublication), PreparationError> {
-    use crate::mv::domain::staged_create::{AggregatePublicationSnapshot, now_unix_millis};
+    use crate::mv::domain::staged_create::AggregatePublicationSnapshot;
     use crate::query_execution::mv_assembly::aggregate_state_write::aggregate_publication_bases;
-    let prepared_at_ms = now_unix_millis()?;
     let mut admission = io
         .admit(
             source,
@@ -1580,6 +1588,7 @@ async fn prepare_aggregate_result_admission(
         || !private.definition_markers_remove.is_empty()
     {
         admission.replace_refresh_layout(
+            &private.candidate.public_view,
             private.candidate.versions.clone(),
             private.candidate.interpretation.clone(),
             private.definition_markers_remove.clone(),
@@ -1598,8 +1607,11 @@ async fn prepare_aggregate_result_admission(
         AdmittedMvDataPublication::try_new(admission, &private.candidate.observed.revisions)?;
     admitted.bind_aggregate_snapshot(AggregatePublicationSnapshot {
         snapshot_id: state_snapshot,
-        prepared_at_ms,
     })?;
+    admitted.bind_refresh_record_inputs(
+        private.candidate.refresh_start_ms,
+        private.candidate.observed.view_sources.clone(),
+    )?;
     Ok((intent, admitted))
 }
 
@@ -2330,7 +2342,43 @@ async fn prepare_frontend_incremental_write(
             strategy,
             RefreshStrategy::FullReplace | RefreshStrategy::PartitionReplace
         ) {
-            let overlays = replacement.as_ref().map(|proof| proof.reads.clone());
+            let removal = if let Some(proof) = replacement.as_ref() {
+                let planning = target_binding.planning_pin();
+                let context = crate::connector::context_for_planning_pin_typed(
+                    planning,
+                    connector_context.clone(),
+                )?;
+                match io
+                    .prepare_partition_removal(
+                        planning.derive_document_storage_lease()?,
+                        target_binding.metadata(),
+                        &proof.target,
+                        context,
+                    )
+                    .await
+                {
+                    Ok(removal) => Some((removal, proof.reads.clone())),
+                    Err(error)
+                        if error.kind()
+                            == novarocks_spi::connector::ConnectorErrorKind::Unsupported =>
+                    {
+                        captured
+                            .strategy
+                            .as_mut()
+                            .expect("selected refresh strategy")
+                            .strategy = RefreshStrategy::FullReplace;
+                        None
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            } else {
+                if strategy == RefreshStrategy::PartitionReplace {
+                    return Err(
+                        "MV partition replacement has no admitted source and target scope".into(),
+                    );
+                }
+                None
+            };
             let (rebuild, mut admitted) = prepare_frontend_first_refresh_write(
                 io,
                 captured,
@@ -2351,20 +2399,13 @@ async fn prepare_frontend_incremental_write(
                 connector_context,
             )
             .await?;
-            if let (RefreshStrategy::PartitionReplace, Some(proof), Some(overlays)) =
-                (&strategy, replacement, overlays)
-            {
-                admitted.bind_partition_replace(proof.target)?;
+            if let Some((removal, overlays)) = removal {
+                admitted.bind_partition_replace(removal)?;
                 return Ok(PreparedIncrementalRefreshWork::PartitionReplace {
                     write: rebuild.into_full_overwrite(),
                     admitted,
                     overlays,
                 });
-            }
-            if strategy == RefreshStrategy::PartitionReplace {
-                return Err(
-                    "MV partition replacement lost its admitted source or target scope".into(),
-                );
             }
             return Ok(PreparedIncrementalRefreshWork::FullRebuild(
                 rebuild.into_full_overwrite(),
@@ -2393,6 +2434,9 @@ async fn prepare_frontend_incremental_write(
                     &rewrite,
                     attempt,
                     requirement,
+                    captured
+                        .refresh_start_ms
+                        .ok_or("Pending has no original refresh start")?,
                 )?);
                 let planning = target_binding.planning_pin();
                 io.retain_pending_fence(

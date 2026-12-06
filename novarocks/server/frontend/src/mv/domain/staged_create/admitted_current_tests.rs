@@ -326,6 +326,23 @@ impl ConnectorDocumentStorageObservation for TargetCaps {
         Ok(view.clone())
     }
 
+    fn project_keyed_snapshot(
+        &self,
+        table: &ConnectorTableMetadata,
+        snapshot_id: i64,
+        include_private_records: bool,
+        _: &ConnectorRequestContext,
+    ) -> Result<Option<KeyedSnapshotObservation>, KeyedDocumentReadError> {
+        self.events.lock().unwrap().push("project-snapshot");
+        let view = self.current.lock().unwrap();
+        assert_eq!(table.identity, view.table);
+        assert!(include_private_records);
+        Ok(crate::mv::domain::test_admission::fixture_head_snapshot(
+            &view,
+            snapshot_id,
+        ))
+    }
+
     fn observe_full_keyed_documents(
         &self,
         _: KeyedDocumentObservationRequest,
@@ -697,7 +714,12 @@ async fn original_current_source_borrows_the_same_pending_capture_and_exact_admi
     assert_eq!(observed.view.current_snapshot, Some(17));
     assert_eq!(
         *fixture.caps.events.lock().unwrap(),
-        vec!["async-capture", "capture", "project-current"]
+        vec![
+            "async-capture",
+            "capture",
+            "project-current",
+            "project-snapshot"
+        ]
     );
     fixture.assert_manageable();
     // A new F cannot reinterpret this original receiving as a fresh attempt.
@@ -707,7 +729,7 @@ async fn original_current_source_borrows_the_same_pending_capture_and_exact_admi
         .err()
         .unwrap();
     assert!(refused.to_string().contains("already claimed"));
-    assert_eq!(fixture.caps.events.lock().unwrap().len(), 3);
+    assert_eq!(fixture.caps.events.lock().unwrap().len(), 4);
     drop(original);
     drop(source);
     drop(registration);

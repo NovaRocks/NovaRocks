@@ -32,10 +32,11 @@ use std::task::{Context, Poll};
 
 use crate::mv::domain::application::{MvApplicationError, MvApplicationErrorKind};
 use novarocks_spi::connector::{
-    ConnectorControlPlanningPin, ConnectorError, ConnectorOriginalResultScope,
-    ConnectorRequestContext, ConnectorTableIdentity, ConnectorTableMetadata,
-    ConnectorTablePreparation, ConnectorTableRequest, ConnectorTableResolution,
-    ProviderMetadataCpuPort, StatisticsEvidence, StatisticsMetricRequest, StatisticsReadRequest,
+    ConnectorControlPlanningPin, ConnectorError, ConnectorMvPartitionRemoval,
+    ConnectorOriginalResultScope, ConnectorRequestContext, ConnectorTableIdentity,
+    ConnectorTableMetadata, ConnectorTablePreparation, ConnectorTableRequest,
+    ConnectorTableResolution, ProviderMetadataCpuPort, StatisticsEvidence, StatisticsMetricRequest,
+    StatisticsReadRequest,
 };
 
 use super::captured_sources::CapturedRefreshSources;
@@ -56,7 +57,8 @@ use novarocks_spi::connector::document_storage::{
     ConnectorDocumentStorage, KeyedDocumentObservationRequest,
 };
 use novarocks_spi::connector::read_stack::{
-    ConnectorPreparedSourceRead, ConnectorReadSourcePreparationRequest,
+    ConnectorMvTargetPartitionSelection, ConnectorPreparedSourceRead,
+    ConnectorReadSourcePreparationRequest,
 };
 
 #[expect(
@@ -82,6 +84,12 @@ enum Request {
     ObserveFull {
         documents: ConnectorDocumentStorage,
         request: KeyedDocumentObservationRequest,
+    },
+    PreparePartitionRemoval {
+        documents: ConnectorDocumentStorage,
+        table: ConnectorTableMetadata,
+        selection: ConnectorMvTargetPartitionSelection,
+        context: ConnectorRequestContext,
     },
     ObserveAggregateState {
         documents: ConnectorDocumentStorage,
@@ -172,6 +180,7 @@ enum Response {
     AcquirePublicMvMutation(Result<PublicMvMutationObligation, MvApplicationError>),
     InstallNamedCurrent(Box<Result<StoredKeyedMvProjection, MvApplicationError>>),
     ObserveCurrent(Box<Result<MvKeyedObservedCurrentDocuments, MvApplicationError>>),
+    PreparePartitionRemoval(Result<ConnectorMvPartitionRemoval, ConnectorError>),
     ObserveFull(
         Box<
             Result<
@@ -200,7 +209,9 @@ enum Response {
     MetadataReady,
     ViewMetadataReady,
     ViewCapabilities(Result<novarocks_spi::connector::ConnectorViewCapabilities, ConnectorError>),
-    ViewReplacePreflight(Result<[u8; 32], ConnectorError>),
+    ViewReplacePreflight(
+        Result<Arc<[novarocks_spi::connector::ConnectorViewColumn]>, ConnectorError>,
+    ),
     CurrentView(
         Box<Result<Option<novarocks_spi::connector::ConnectorCurrentView>, ConnectorError>>,
     ),
@@ -735,6 +746,22 @@ impl MvRefreshPreparationIo {
                     Request::ObserveFull { documents, request } => Response::ObserveFull(Box::new(
                         documents.observe_full_keyed_documents_async(request).await,
                     )),
+                    Request::PreparePartitionRemoval {
+                        documents,
+                        table,
+                        selection,
+                        context,
+                    } => {
+                        let mut prepare = std::pin::pin!(
+                            documents.prepare_mv_partition_removal(&table, &selection, context)
+                        );
+                        let result = std::future::poll_fn(|cx| {
+                            let _runtime = services.runtime.enter();
+                            prepare.as_mut().poll(cx)
+                        })
+                        .await;
+                        Response::PreparePartitionRemoval(result)
+                    }
                     Request::ObserveAggregateState {
                         documents,
                         request,
@@ -1299,6 +1326,27 @@ impl MvRefreshPreparationIo {
             .map_err(novarocks_mv::persistence::documents::MvDocumentError::KeyedStorage)
             .map_err(document_error)
     }
+    pub(crate) async fn prepare_partition_removal(
+        &self,
+        documents: ConnectorDocumentStorage,
+        table: &ConnectorTableMetadata,
+        selection: &ConnectorMvTargetPartitionSelection,
+        context: ConnectorRequestContext,
+    ) -> Result<ConnectorMvPartitionRemoval, ConnectorError> {
+        let Response::PreparePartitionRemoval(result) = self
+            .exchange(Request::PreparePartitionRemoval {
+                documents,
+                table: table.clone(),
+                selection: selection.clone(),
+                context,
+            })
+            .await
+        else {
+            panic!("MV partition removal response changed kind");
+        };
+        result
+    }
+
     pub(crate) async fn observe_aggregate_state(
         &self,
         documents: &ConnectorDocumentStorage,
@@ -1517,7 +1565,7 @@ impl MvRefreshPreparationIo {
         planning_pin: &ConnectorControlPlanningPin,
         operation: novarocks_spi::connector::ConnectorMaterializedViewMutation,
         context: ConnectorRequestContext,
-    ) -> Result<[u8; 32], ConnectorError> {
+    ) -> Result<Arc<[novarocks_spi::connector::ConnectorViewColumn]>, ConnectorError> {
         let context = crate::connector::context_for_planning_pin_typed(planning_pin, context)?;
         context.original_operation_control().check_active()?;
         planning_pin.binding().view_metadata().ok_or_else(|| {

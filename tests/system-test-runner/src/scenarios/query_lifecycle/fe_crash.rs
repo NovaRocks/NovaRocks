@@ -311,7 +311,7 @@ impl Scenario for FrontendCrash {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        super::super::declarations::for_module(
+        super::super::declarations::for_container(
             "query_lifecycle",
             self.name(),
             self.is_explicit_stage(),

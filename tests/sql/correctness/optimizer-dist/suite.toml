@@ -18,13 +18,6 @@
 explicit_only = false
 fixture_catalogs = ["ice_rest"]
 
-[impact]
-paths = ["novarocks/sql/planner/src/optimizer/**"]
-
-[reuse]
-scope = "suite"
-# Initial state and environment inputs remain undeclared; historical results are not reusable.
-
 [functional]
 primary = "optimizer.distribution"
 

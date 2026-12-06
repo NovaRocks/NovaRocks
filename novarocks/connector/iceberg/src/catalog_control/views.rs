@@ -18,7 +18,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use novarocks_spi::connector::ConnectorViewDefinition;
+use novarocks_spi::connector::{ConnectorViewColumn, ConnectorViewDefinition};
 use novarocks_types::naming::{normalize_catalog_name, normalize_identifier};
 
 #[cfg(test)]
@@ -579,7 +579,7 @@ impl ConnectorViewMetadata for IcebergMetadata {
         definition: &ConnectorViewDefinition,
         storage_table: &novarocks_spi::connector::ConnectorStorageTableIdentifier,
         context: &novarocks_spi::connector::ConnectorRequestContext,
-    ) -> Result<[u8; 32], ConnectorError> {
+    ) -> Result<Arc<[ConnectorViewColumn]>, ConnectorError> {
         current::preview(definition, storage_table, context)
     }
 
@@ -587,7 +587,7 @@ impl ConnectorViewMetadata for IcebergMetadata {
         &self,
         operation: novarocks_spi::connector::ConnectorMaterializedViewMutation,
         context: novarocks_spi::connector::ConnectorRequestContext,
-    ) -> futures::future::BoxFuture<'_, Result<[u8; 32], ConnectorError>> {
+    ) -> futures::future::BoxFuture<'_, Result<Arc<[ConnectorViewColumn]>, ConnectorError>> {
         Box::pin(
             super::catalog_mutation::materialized_views::preflight_replace(
                 self, operation, context,
@@ -2085,78 +2085,6 @@ mod declaration_tests {
                 load(&decode_test_metadata(changed)).unwrap().version
             );
         }
-    }
-
-    #[test]
-    fn materialized_view_definition_digest_has_a_fixed_interop_sample() {
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../rest_protocol/tests/fixtures/views/trino-mv.create-view.json"
-        ))
-        .unwrap();
-        let base = serde_json::json!({
-            "format-version":1, "view-uuid":"b2a12651-3038-4a72-8a31-5027ab84da35",
-            "location":"s3://v", "current-version-id":1, "properties":{"comment":"old"},
-            "versions":[fixture["view-version"]], "schemas":[fixture["schema"]],
-            "version-log":[{"timestamp-ms":1700000000000i64,"version-id":1}],
-        });
-        let hash = |document: serde_json::Value| {
-            let metadata = decode_test_metadata(document);
-            current::project(request(), &metadata)
-                .unwrap()
-                .definition_digest
-                .unwrap()
-        };
-        let original = hash(base.clone());
-        let fingerprint: String = original.iter().map(|byte| format!("{byte:02x}")).collect();
-        assert_eq!(
-            fingerprint,
-            "69b62019bbfb3666abefc4f54467cf0a294ebd6cfd738fb3bae3bf23bbfc20d6"
-        );
-        let mut unchanged = base.clone();
-        unchanged["properties"]["comment"] = "another".into();
-        unchanged["schemas"][0]["fields"][0]["doc"] = "docs".into();
-        let version = &mut unchanged["versions"][0];
-        version["timestamp-ms"] = 1700000000001i64.into();
-        version["summary"]["engine-name"] = "other".into();
-        version["summary"]["novarocks.operation-id"] = "new-write-marker".into();
-        version["version-id"] = 2.into();
-        version["representations"]
-            .as_array_mut()
-            .unwrap()
-            .push(serde_json::json!({"type":"sql","dialect":"spark","sql":"different"}));
-        unchanged["current-version-id"] = 2.into();
-        assert_eq!(original, hash(unchanged));
-        for (pointer, replacement) in [
-            (
-                "/versions/0/representations/0/sql",
-                serde_json::json!("SELECT changed"),
-            ),
-            (
-                "/versions/0/default-namespace/0",
-                serde_json::json!("other"),
-            ),
-            ("/versions/0/storage-table/name", serde_json::json!("other")),
-            (
-                "/versions/0/storage-table/namespace/0",
-                serde_json::json!("other"),
-            ),
-            ("/schemas/0/fields/0/required", serde_json::json!(true)),
-            ("/schemas/0/fields/0/name", serde_json::json!("other")),
-            ("/schemas/0/fields/0/type", serde_json::json!("long")),
-        ] {
-            let mut changed = base.clone();
-            *changed.pointer_mut(pointer).unwrap() = replacement;
-            assert_ne!(original, hash(changed), "{pointer}");
-        }
-        let mut explicit_null = base.clone();
-        explicit_null["versions"][0]["storage-table"]["catalog"] = serde_json::Value::Null;
-        let mut nonlocal = explicit_null.clone();
-        nonlocal["versions"][0]["storage-table"]["catalog"] = "other".into();
-        assert_ne!(original, hash(explicit_null.clone()));
-        assert_ne!(hash(explicit_null), hash(nonlocal));
-        let mut default_catalog = base;
-        default_catalog["versions"][0]["default-catalog"] = "other".into();
-        assert_ne!(original, hash(default_catalog));
     }
 
     #[test]

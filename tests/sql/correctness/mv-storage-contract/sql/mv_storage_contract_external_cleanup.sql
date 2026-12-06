@@ -126,7 +126,9 @@ val report = spark.sql("CALL ice_rest.system.rewrite_data_files(table => 'ns_${u
 require(report.nonEmpty && report.head.getAs[java.lang.Number]("rewritten_data_files_count").longValue() > 0, "external rewrite did not rewrite files")
 table.refresh()
 require(table.currentSnapshot().snapshotId() != before, "external rewrite did not advance main")
-require(!table.currentSnapshot().summary().containsKey("novarocks.doc.v2.record.novarocks.mv~publication"), "external rewrite unexpectedly preserved a NovaRocks publication")
+require(!table.currentSnapshot().summary().containsKey("novarocks.doc.v2.record.novarocks.mv~publication") &&
+  !table.currentSnapshot().summary().containsKey("refresh-state"),
+  "external rewrite unexpectedly wrote a managed publication record")
 println("MV_EXTERNAL_REWRITE_NO_RECORD")
 } catch { case t: Throwable => t.printStackTrace(); System.exit(1) }
 SPARK_SCALA
@@ -137,12 +139,13 @@ test "$spark_status" -eq 0
 printf '%s\n' "$spark_out" | grep -F MV_EXTERNAL_REWRITE_NO_RECORD
 
 -- query 12
--- @result_contains=MV refresh: FullReplace
+-- @result_contains=MV refresh: NoChange
 EXPLAIN REFRESH MATERIALIZED VIEW rewrite_mv;
 
 -- query 13
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.rewrite_mv,publications=3,view=true,slot-changes=0,external-replaces=1,full-refreshes=3,full-refresh-last=true,logical-rows=3,total-records=3,source=fact
+-- @expect_update_count=0
+-- @mv_rest_document_graph=ns_${uuid0}.rewrite_mv,publications=2,view=true,slot-changes=0,external-replaces=1,full-refreshes=2,full-refresh-last=true,logical-rows=3,total-records=3,source=fact
 REFRESH MATERIALIZED VIEW rewrite_mv;
 
 -- query 14

@@ -556,6 +556,7 @@ pub(crate) fn mv_content_position_base(
     use crate::document_storage::keyed::{
         envelope::decode_marker, keys::MARKER_PREFIX, view::MV_DOCUMENT_OWNER,
     };
+    use novarocks_spi::connector::MV_PENDING_MARKER_FORMAT_VERSION;
     use serde_json::Value;
     use sha2::{Digest, Sha256};
 
@@ -579,7 +580,7 @@ pub(crate) fn mv_content_position_base(
                     decode_marker(key, value).is_ok_and(|(_, marker)| {
                         marker.format.owner() == MV_DOCUMENT_OWNER
                             && marker.format.name() == "pending"
-                            && marker.format.version() == 1
+                            && marker.format.version() == MV_PENDING_MARKER_FORMAT_VERSION
                     })
                 });
             !pending
@@ -841,6 +842,7 @@ mod tests {
         use crate::document_storage::keyed::{envelope::encode_marker, keys::marker_key};
         use novarocks_spi::connector::{
             ConnectorDocumentFormat, ConnectorMarkerKey, ConnectorMarkerValue,
+            MV_PENDING_MARKER_FORMAT_VERSION,
         };
 
         let before = metadata(HashMap::from([("mv-fixture".into(), "current".into())]));
@@ -850,7 +852,12 @@ mod tests {
             binding: "peer".into(),
         };
         let marker = ConnectorMarkerValue {
-            format: ConnectorDocumentFormat::try_new("novarocks.mv", "pending", 1).unwrap(),
+            format: ConnectorDocumentFormat::try_new(
+                "novarocks.mv",
+                "pending",
+                MV_PENDING_MARKER_FORMAT_VERSION,
+            )
+            .unwrap(),
             content: bytes::Bytes::from_static(b"opaque application marker"),
         };
         let with_properties = |base: &TableMetadata, key: String, value: String| {
@@ -878,6 +885,19 @@ mod tests {
         assert_ne!(
             base,
             mv_content_position_base(&changed, "main", None).unwrap()
+        );
+        let legacy_marker = ConnectorMarkerValue {
+            format: ConnectorDocumentFormat::try_new("novarocks.mv", "pending", 1).unwrap(),
+            content: marker.content,
+        };
+        let legacy = with_properties(
+            &before,
+            marker_key(&key),
+            encode_marker(&key, &legacy_marker).unwrap(),
+        );
+        assert_ne!(
+            base,
+            mv_content_position_base(&legacy, "main", None).unwrap()
         );
         let malformed = with_properties(&before, marker_key(&key), "malformed".into());
         assert_ne!(

@@ -43,7 +43,7 @@ impl Scenario for AggregateResetColdRecovery {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module("mv_recovery", self.name(), true)
+        crate::scenarios::declarations::for_member("mv_recovery", self.name(), true)
     }
 
     fn launch_config(&self, root: &Path) -> Result<ScenarioLaunchConfig> {
@@ -244,7 +244,7 @@ fn binding(s: &Value, id: &str) -> Result<(Version, ViewBindingAnchor)> {
             && b.identity()? == id
             && b.owner == "novarocks.mv"
             && b.name == "binding"
-            && b.format.version == 4
+            && b.format.version == 5
     );
     let anchor = binding_view_anchor(&b.bytes()?)?;
     Ok((b, anchor))
@@ -339,7 +339,16 @@ fn require_complete_t(
         &[(0, uuid_of(source)?.as_bytes())],
     )?;
     ensure!(state.update == 2 && state.from.is_none() && state.to == [window_snapshot(source)?]);
-    ensure!(state.reset_operation_id == new_anchor.reset_operation_id);
+    ensure!(
+        state.reset_operation_id == new_anchor.reset_operation_id
+            && Some(i64::from(state.view_version_id))
+                == checkpoint.view["current-version-id"].as_i64(),
+        "T does not belong to the new binding generation and current V"
+    );
+    ensure!(
+        summary(&checkpoint.t, t)?.get("refresh-state").is_none(),
+        "private T must not carry a public refresh-state"
+    );
     let wire = record(state_record_frame(&checkpoint.t, t)?)?;
     ensure!(wire.binding.as_deref() == Some(layout(b)?));
     ensure!(
@@ -382,7 +391,11 @@ fn run_arm(
         &[(0, uuid_of(source)?.as_bytes())],
     )?;
     ensure!(prior_t.update == 2 && prior_t.to == [source_snapshot]);
-    ensure!(prior_t.reset_operation_id == prior_anchor.reset_operation_id);
+    ensure!(
+        prior_t.reset_operation_id == prior_anchor.reset_operation_id
+            && Some(i64::from(prior_t.view_version_id))
+                == before.view["current-version-id"].as_i64()
+    );
     let before_t_commits = proxy.mutation_counts("ns", &t_name);
     execute(
         context,
@@ -400,8 +413,8 @@ fn run_arm(
         uuid_of(&reset.s)? == uuid_of(&before.s)? && reset.s["location"] == before.s["location"]
     );
     ensure!(
-        anchor.definition_digest == prior_anchor.definition_digest
-            && layout(&reset_b)? == layout(&prior_b)?
+        layout(&reset_b)? == layout(&prior_b)?,
+        "same-definition reset changed the aggregate state layout"
     );
     ensure!(
         anchor.reset_operation_id.is_some()

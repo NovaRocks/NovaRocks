@@ -60,7 +60,7 @@ HMS 的 `iceberg-hms` suite 以封闭的 `hms-read-only-compatibility-v1` case �
 
 该 owner 在公共收尾中保管失败、取消和未使用的准备结果；清理首次派发前持久登记，同一次失败或 Unknown 不自动重派。远端 Spark settlement、原 host 进程组及 Server 的真实退出分别取证，未知状态保留原 intent，截止时间不续期。具体 fixture 操作见 [HMS fixture](fixtures/iceberg-hms/README.md)。
 
-`--list-suites` 列出所有注册套件，包括 explicit-only；`--list-declarations` 输出 schema 1 的 suite impact、环境输入、reuse 初始状态/范围、重项依据与 case 清单，不启动集群。`--suite all` 按 suite manifest 排除 explicit-only 和 DISABLED，构成常规 SQL 集合的原生来源。`--list-extensions` 只列出 runner 指令，无需启动集群。SQL 文法扩展见 [ADR-0241](../../docs/adr/ADR-0241-sole-trino-sql-dialect-and-closed-syntax-extensions.md)。默认配置不提供完整 fixture 端点，不能用旧环境补造缺项。隔离 REST 套件由 runner 启停私有 fixture，准备和测试分离，见 [fixture 操作](../../docker/iceberg-rest/README.md)。
+`--list-suites` 列出注册套件，包括 explicit-only。`--list-declarations` 输出 schema 1，包含成员及其功能、自有输入、环境输入、重项依据和暂停原因。列举不启动集群。`--suite all` 按原生 manifest 排除 explicit-only 和 DISABLED，构成常规 SQL 集合。`--list-extensions` 列出 runner 指令。执行前提供选中套件所需配置与 fixture，隔离 REST 套件仍由 runner 启停私有 fixture。 [SQL 文法扩展](../../docs/adr/ADR-0241-sole-trino-sql-dialect-and-closed-syntax-extensions.md) · [fixture 操作](../../docker/iceberg-rest/README.md)
 
 MinIO 模式下，runner 按选中用例的 `fixture_catalogs` 和 `fixture_case_catalogs` 声明编排批次。使用 REST 的批次启动私有 REST fixture，普通写入批次同时使用该 fixture 的私有 MinIO。READY 基准批次在各自的私有 REST 服务中登记已检查的表元数据地址，继续从原共享 MinIO 读取数据。需要 MV 元数据的批次选择 `rest-mv`；`lake-publication` 通过原 publication proxy 请求物理 downstream。OSS 任务机的普通 REST 批次使用机器级 REST 服务，基准登记和要求私有 MV fixture 的套件在准备阶段拒绝。一次调用可以选择多个批次，runner 确认上一批角色、代理及 fixture 退出后启动下一批。角色配置、Spark、Trino 和 runner 分别使用本批实际 publication 的端点与凭据。
 
@@ -205,13 +205,15 @@ U 只在迁移账中标 `NOT_EXECUTED`，保留 authoring 的完整实际结果�
 
 ## 开发选择与逐 case 证据
 
-开发阶段用 `tools/ci/dev-verify.sh plan|run|resume|compose` 消费原生声明和已准备产物，见 [层规则与入口](../../docs/guides/development/test-governance.md#三层验证与证据组合)。本地完整入口的 SQL 集合来自原生默认发现，已知失败和不稳定在 [dispositions.json](../../tools/ci/baselines/dispositions.json) 中显式处置。`explicit_only` 表示重项；它与暂停、不稳定及已知失败是不同状态。相关重项仍是作者义务。正式准入与合入后全量由 G17 运行，本地结果不能自行成为正式来源。
+开发入口按功能与自有输入选择。多个 `--feature <id>` 与 `--member sql-case:<suite>/<stem>` 可取并集，列举和执行使用同一选择。源文件与规范 golden 是成员输入，suite 配置和钩子是容器输入。删除仍由存活成员使用的 golden 会留下验证义务。显式重项、暂停、不稳定和已知失败各有独立语义。 [开发声明格式与入口](../../docs/guides/development/test-governance.md#功能声明发现与开发入口) · [处置登记](../../tools/ci/baselines/dispositions.json)
 
-加 `--results-file /absolute/local/new-attempt/sql.results.jsonl` 写出独占 schema 1 JSONL。先写 run。每批在启动角色前写 selection，包含加载失败项及本批配置。逐个 case 完成后追加 case。suite 保留 init、cleanup 和输入确认。一次调用的 end 汇总各批 Server 和 fixture 收束结果。原 SQL golden、断言、原始日志和退出码保持权威；case 记录包含声明与实际执行的 oracle、断言策略、有效 verify 开关、输入摘要、失败特征与快照引用。缺 end、坏记录、缺 case 终态和未验证不能补成通过。
+`--check-run-inputs` 使用执行选择和配置，只读校验可在启动前确认的 profile、拓扑、fixture、数据集和参考输入。实际运行只有一次原生调用，按所选成员的 profile 和 fixture 条件分批，整侧共享 `--fixture-budget-secs`。旧的 `--suite/--only` 仍用于具名执行或直接诊断。
+
+加 `--results-file /absolute/local/new-attempt/sql.results.jsonl` 写出独占 schema 2 JSONL。run 先记录调用和选择，各批在启动角色前记录本批成员和配置，逐个追加 case。suite 保留 init、cleanup 和输入确认，一次调用的 end 汇总各批的收束结果。原 SQL golden、断言、日志和退出码保持权威。case 记录声明与实际执行的 oracle、有效 verify 开关、输入摘要、失败特征和快照引用。
 
 case的`diagnostics`独立保存publication故障中原查询的错误、部分执行和保留状态，不进入`oracle.required/executed`。保留诊断不授予正确性断言或完整`R_old`输入资格；真实保留失败仍使原case失败，不能靠诊断字段伪造PASS。
 
-共享生命周期默认以整个 suite 为复用范围，只有原生 owner 声明 case 范围及 `isolated/reset/immutable` 初始状态后开发工具才可拆 case；当前 corpus 仍以 suite 为范围。直接 `--only` 可用于定位，它不能自动得到可复用的独立范围。`--no-verify`、record/update、自定义 epsilon、关闭 oracle 或改变断言策略的结果保留为诊断，不满足默认验证义务。结束确认输入改变、旧失败、新失败、取消和清理违约分别保留；一次定向通过不能覆盖旧反例。
+开发结论要求固定选择中的全部活动成员在同一次完整侧调用中通过 verify 并实际收束。正式准入与全量按 suite 归组。`--no-verify`、record/update、自定义 epsilon、关闭 oracle 或改变断言策略的结果保留为诊断。结束确认输入改变、失败、取消和清理违约分别保留。
 
 ## 受管进程与原始双流
 
@@ -257,7 +259,7 @@ tests/sql/fixtures/benchmarks/bootstrap_benchmark_data.sh \
   --cluster-mode cross-process --cluster-size 3 -j 1 --cluster-launch-profile performance
 ```
 
-`performance` 是 clean harness 启动配置，支持 release binary、拒绝 fault 注入；本命令不测吞吐或延迟分位数。三套高成本 suite 是 explicit-only，不扩默认 CI。runner/输入绑定变更必跑三套；领域 SQL 变更按相关性选择；维护者每周手工完整轮次，自动调度尚未交付。邻近说明见 [SSB](correctness/ssb/README.md)、[TPC-H](correctness/tpc-h/README.md)、[TPC-DS](correctness/tpc-ds/README.md)。
+`performance` 是 clean harness 启动配置，支持 release binary、拒绝 fault 注入。三套数据正确性 suite 是 explicit-only，维护者每周执行完整轮次。只改选择、相容批次或证据时，用 TPC-H `q2` 验证混合批次。改动触及 READY 解析、publication/ETag、物理 warehouse/fixture 或原输入绑定作者时，使用对应 READY 配置完整执行三套，保存各套的原生结果和清理。 [SSB](correctness/ssb/README.md) · [TPC-H](correctness/tpc-h/README.md) · [TPC-DS](correctness/tpc-ds/README.md)
 
 ## 失败、材料与退出
 

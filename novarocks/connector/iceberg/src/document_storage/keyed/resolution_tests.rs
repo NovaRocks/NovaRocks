@@ -385,6 +385,7 @@ fn grouped(
                 witness: "exact original stage".into(),
             }),
             repartition_effect: None,
+            refresh_state_digest: None,
         })),
     }
 }

@@ -31,6 +31,11 @@ message PendingMarker {
   optional sint64 baseline_snapshot = 5;
   optional bytes mapping_revision = 6;
   optional bytes verification_requirement = 7;
+  optional sint64 record_carrier = 8;
+  optional bytes binding_ref = 9;
+  optional bytes view_uuid = 10;
+  optional sint32 view_version_id = 11;
+  optional uint64 refresh_start_ms = 12;
 }
 
 message SourceVersionWindow {
@@ -100,4 +105,6 @@ message RecoverySource {
   optional bytes publication = 1;
   // Absent for Invalid, present for Pending.
   optional bytes pending_attempt = 2;
+  optional sint64 damaged_snapshot = 3;
+  optional bytes damaged_root_binding = 4;
 }

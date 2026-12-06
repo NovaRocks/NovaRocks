@@ -18,18 +18,6 @@
 explicit_only = false
 fixture_catalogs = ["ice_rest"]
 
-[impact]
-paths = [
-    "novarocks/execution/kernel/src/exec/operators/sort/**",
-    "novarocks/execution/kernel/src/exec/operators/compiled_sort.rs",
-    "novarocks/execution/local-compiler/src/sort.rs",
-    "novarocks/execution/local-compiler/src/topn.rs",
-]
-
-[reuse]
-scope = "suite"
-# Initial state and environment inputs remain undeclared; historical results are not reusable.
-
 [functional]
 primary = "sort"
 

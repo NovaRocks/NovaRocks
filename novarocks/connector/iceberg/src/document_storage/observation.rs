@@ -251,50 +251,242 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
         })
     }
 
+    fn observe_mv_publication_async(
+        &self,
+        request: novarocks_spi::connector::KeyedDocumentObservationRequest,
+    ) -> futures::future::BoxFuture<
+        '_,
+        Result<
+            novarocks_spi::connector::KeyedMvPublicationObservation,
+            novarocks_spi::connector::KeyedDocumentReadError,
+        >,
+    > {
+        use novarocks_spi::connector::{
+            ConnectorSnapshotOperation, KeyedMvPublicationObservation, MV_RESULT_DOCUMENT_OWNER,
+            MV_STORAGE_RESET_RECORD_NAME,
+        };
+        Box::pin(async move {
+            use crate::catalog::SnapshotLoading;
+
+            let mut table = load_keyed_table_async(self, &request, SnapshotLoading::Refs).await?;
+            let version = committed_version(&table)?;
+            let mut view = super::keyed::project_view(table.metadata(), &request, version.clone())?;
+            let mut snapshot_path = Vec::new();
+            let mut seen = std::collections::BTreeSet::new();
+            let mut next = view.current_snapshot;
+            let mut complete = false;
+            while let Some(id) = next {
+                super::context::check_context(&request.context)?;
+                if !seen.insert(id) {
+                    return Err(ConnectorError::new(
+                        ConnectorErrorKind::CorruptData,
+                        "cyclic MV snapshot history",
+                    )
+                    .into());
+                }
+                // Refs retains main. A missing snapshot after a visited Replace
+                // needs history from the same committed metadata revision.
+                if !complete
+                    && !snapshot_path.is_empty()
+                    && table.metadata().snapshot_by_id(id).is_none()
+                {
+                    let unavailable = |reason| {
+                        ConnectorError::new(
+                            ConnectorErrorKind::Unavailable,
+                            format!("Frozen Iceberg MV publication history cannot be completed: {reason}"),
+                        )
+                        .with_retryable_before_progress()
+                    };
+                    if table.metadata_location().is_none_or(str::is_empty) {
+                        return Err(unavailable("the held metadata location is missing").into());
+                    }
+                    let history =
+                        load_keyed_table_async(self, &request, SnapshotLoading::All).await?;
+                    if committed_version(&history)? != version {
+                        return Err(unavailable("the committed metadata revision changed").into());
+                    }
+                    table = history;
+                    complete = true;
+                    view = super::keyed::project_view(table.metadata(), &request, version.clone())?;
+                }
+                let metadata = table.metadata();
+                let Some(snapshot) = metadata.snapshot_by_id(id) else {
+                    break;
+                };
+                let projected = super::keyed::view::project_snapshot_scope(snapshot, true, true)?;
+                let stop = projected.operation != ConnectorSnapshotOperation::Replace
+                    || projected
+                        .refresh_state
+                        .as_ref()
+                        .map_or(true, Option::is_some)
+                    || projected.records.iter().any(|record| {
+                        record.owner == MV_RESULT_DOCUMENT_OWNER
+                            && matches!(
+                                record.name.as_str(),
+                                "publication"
+                                    | "retirement"
+                                    | "recovery"
+                                    | MV_STORAGE_RESET_RECORD_NAME
+                            )
+                    });
+                if stop {
+                    for record in &projected.records {
+                        super::keyed::view::validate_record_binding(metadata, record)?;
+                    }
+                }
+                next = if stop { None } else { projected.parent };
+                snapshot_path.push(projected);
+            }
+            Ok(KeyedMvPublicationObservation {
+                view,
+                snapshot_path,
+            })
+        })
+    }
+
+    fn prepare_mv_partition_removal<'a>(
+        &'a self,
+        table: &'a novarocks_spi::connector::ConnectorTableMetadata,
+        selection: &'a novarocks_spi::connector::read_stack::ConnectorMvTargetPartitionSelection,
+        context: novarocks_spi::connector::ConnectorRequestContext,
+    ) -> futures::future::BoxFuture<
+        'a,
+        Result<novarocks_spi::connector::ConnectorMvPartitionRemoval, ConnectorError>,
+    > {
+        use crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::IcebergObservedSourceReadFacts;
+        use novarocks_spi::connector::{
+            ConnectorMvPartitionRemoval, ConnectorProcessLocalPayload, ConnectorProviderBindingKey,
+        };
+
+        Box::pin(async move {
+            super::context::check_context(&context)?;
+            let owner = ConnectorProviderBindingKey {
+                instance_id: self.descriptor().instance_id.clone(),
+                incarnation: self.incarnation(),
+            };
+            let source = table.source_read_facts().ok_or_else(|| {
+                ConnectorError::new(
+                    ConnectorErrorKind::InvalidRequest,
+                    "Iceberg partition removal requires the original table observation",
+                )
+            })?;
+            let observed = IcebergObservedSourceReadFacts::current(
+                source,
+                &owner,
+                &table.identity.namespace,
+                &table.identity.table,
+            )?;
+            validate_expected_object(selection.object_id(), observed.access.metadata())?;
+            let resources = self.runtime().resources();
+            let physical = observed.access.reacquired_request_scoped(
+                resources.planning_binding().for_request(context.clone()),
+                resources.catalog_runtime().iceberg_runtime().clone(),
+            )?;
+            let proof = crate::commit::filter_delete::observe_partition_removal(
+                physical.table.metadata_ref(),
+                selection,
+                physical.table.file_io(),
+                &context,
+            )
+            .await
+            .map_err(|error| {
+                use std::error::Error as _;
+                error
+                    .source()
+                    .and_then(|source| source.downcast_ref::<ConnectorError>())
+                    .cloned()
+                    .unwrap_or_else(|| crate::catalog::error::map_read_error(&error))
+            })?;
+            Ok(ConnectorMvPartitionRemoval::new(
+                selection.clone(),
+                proof.visible_rows(),
+                ConnectorProcessLocalPayload::new(owner, std::sync::Arc::new(proof)),
+            ))
+        })
+    }
+
+    fn project_keyed_snapshot(
+        &self,
+        table: &novarocks_spi::connector::ConnectorTableMetadata,
+        snapshot_id: i64,
+        include_private_records: bool,
+        context: &novarocks_spi::connector::ConnectorRequestContext,
+    ) -> Result<Option<novarocks_spi::connector::KeyedSnapshotObservation>, KeyedDocumentReadError>
+    {
+        use crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::IcebergObservedSourceReadFacts;
+        use novarocks_spi::connector::ConnectorProviderBindingKey;
+
+        super::context::check_context(context)?;
+        let owner = ConnectorProviderBindingKey {
+            instance_id: self.descriptor().instance_id.clone(),
+            incarnation: self.incarnation(),
+        };
+        if table.identity.instance_id != owner.instance_id
+            || table.table.owner() != &owner.instance_id
+        {
+            return Err(ConnectorError::new(
+                ConnectorErrorKind::InvalidRequest,
+                "Iceberg snapshot projection belongs to another connector instance",
+            )
+            .into());
+        }
+        let source = table.source_read_facts().ok_or_else(|| {
+            ConnectorError::new(
+                ConnectorErrorKind::InvalidRequest,
+                "Iceberg snapshot projection requires the original table observation",
+            )
+        })?;
+        source.validate_owner(&owner)?;
+        let observed =
+            source.value::<IcebergObservedSourceReadFacts>(owner.instance_id.as_str())?;
+        let identifier = observed.access.identifier();
+        if identifier.namespace().to_url_string() != table.identity.namespace.as_ref()
+            || identifier.name() != table.identity.table.as_ref()
+        {
+            return Err(ConnectorError::new(
+                ConnectorErrorKind::InvalidRequest,
+                "Iceberg snapshot projection differs from its original table",
+            )
+            .into());
+        }
+        let metadata = observed.access.metadata();
+        let Some(snapshot) = metadata.snapshot_by_id(snapshot_id) else {
+            if observed.snapshots != crate::catalog::SnapshotLoading::All {
+                return Err(ConnectorError::new(
+                    ConnectorErrorKind::InvalidRequest,
+                    "Iceberg snapshot ancestry requires a complete original observation",
+                )
+                .into());
+            }
+            return Ok(None);
+        };
+        let snapshot = super::keyed::view::project_snapshot_scope(
+            snapshot,
+            metadata.current_snapshot_id() == Some(snapshot_id),
+            include_private_records,
+        )?;
+        for record in &snapshot.records {
+            super::context::check_context(context)?;
+            super::keyed::view::validate_record_binding(metadata, record)?;
+        }
+        super::context::check_context(context)?;
+        Ok(Some(snapshot))
+    }
+
     fn project_keyed_documents_from_observed(
         &self,
         request: &KeyedDocumentDefinitionRequest,
         table: &novarocks_spi::connector::ConnectorTableMetadata,
     ) -> Result<novarocks_spi::connector::KeyedDocumentView, KeyedDocumentReadError> {
-        use crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::IcebergObservedSourceReadFacts;
+        project_keyed_original(self, request, table, false)
+    }
 
-        request.validate()?;
-        if request.owner.instance_id != self.descriptor().instance_id
-            || request.owner.incarnation != self.incarnation()
-            || request.target != table.identity
-            || table.table.owner() != &request.owner.instance_id
-        {
-            return Err(ConnectorError::new(
-                ConnectorErrorKind::InvalidRequest,
-                "keyed document projection differs from its admitted table or generation",
-            )
-            .into());
-        }
-        super::context::check_context(&request.context)?;
-        let source = table.source_read_facts().ok_or_else(|| {
-            ConnectorError::new(
-                ConnectorErrorKind::InvalidRequest,
-                "keyed document projection requires the original table observation",
-            )
-        })?;
-        let observed = IcebergObservedSourceReadFacts::current(
-            source,
-            &request.owner,
-            &request.target.namespace,
-            &request.target.table,
-        )?;
-        let metadata = observed.access.metadata();
-        super::keyed::project_view(
-            metadata,
-            &KeyedDocumentObservationRequest {
-                owner: request.owner.clone(),
-                catalog_handle: request.catalog_handle.clone(),
-                target: request.target.clone(),
-                object_id: table_object_id(metadata)?,
-                context: request.context.clone(),
-            },
-            committed_version_from_metadata(metadata, observed.access.metadata_location())?,
-        )
+    fn project_keyed_rebuild_documents_from_observed(
+        &self,
+        request: &KeyedDocumentDefinitionRequest,
+        table: &novarocks_spi::connector::ConnectorTableMetadata,
+    ) -> Result<novarocks_spi::connector::KeyedDocumentView, KeyedDocumentReadError> {
+        project_keyed_original(self, request, table, true)
     }
 
     fn observe_keyed_document_definition<'a>(
@@ -492,6 +684,7 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
                     envelope: Bytes::from(record_envelope),
                 }],
                 repartition_effect: None,
+                refresh_state_digest: None,
             })),
         })
     }
@@ -566,6 +759,7 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
                     envelope: Bytes::from(record_envelope),
                 }],
                 repartition_effect: None,
+                refresh_state_digest: None,
             })),
         })
     }
@@ -647,6 +841,58 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
     ) -> Result<ConnectorDocumentDiscoveryPage, ConnectorError> {
         super::discovery::discover(self, &request)
     }
+}
+
+fn project_keyed_original(
+    storage: &super::create::IcebergDocumentStorage,
+    request: &KeyedDocumentDefinitionRequest,
+    table: &novarocks_spi::connector::ConnectorTableMetadata,
+    rebuild_only: bool,
+) -> Result<novarocks_spi::connector::KeyedDocumentView, KeyedDocumentReadError> {
+    use crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::IcebergObservedSourceReadFacts;
+
+    request.validate()?;
+    if request.owner.instance_id != storage.descriptor().instance_id
+        || request.owner.incarnation != storage.incarnation()
+        || request.target != table.identity
+        || table.table.owner() != &request.owner.instance_id
+    {
+        return Err(ConnectorError::new(
+            ConnectorErrorKind::InvalidRequest,
+            "keyed document projection differs from its admitted table or generation",
+        )
+        .into());
+    }
+    super::context::check_context(&request.context)?;
+    let source = table.source_read_facts().ok_or_else(|| {
+        ConnectorError::new(
+            ConnectorErrorKind::InvalidRequest,
+            "keyed document projection requires the original table observation",
+        )
+    })?;
+    let observed = IcebergObservedSourceReadFacts::current(
+        source,
+        &request.owner,
+        &request.target.namespace,
+        &request.target.table,
+    )?;
+    let metadata = observed.access.metadata();
+    let project = if rebuild_only {
+        super::keyed::view::project_rebuild_view
+    } else {
+        super::keyed::project_view
+    };
+    project(
+        metadata,
+        &KeyedDocumentObservationRequest {
+            owner: request.owner.clone(),
+            catalog_handle: request.catalog_handle.clone(),
+            target: request.target.clone(),
+            object_id: table_object_id(metadata)?,
+            context: request.context.clone(),
+        },
+        committed_version_from_metadata(metadata, observed.access.metadata_location())?,
+    )
 }
 
 fn original_layout_observation<'a>(

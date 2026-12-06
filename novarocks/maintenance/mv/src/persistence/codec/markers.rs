@@ -11,6 +11,7 @@ use crate::persistence::keyed_documents::MV_DOCUMENT_OWNER;
 use bytes::Bytes;
 use novarocks_spi::connector::{
     ConnectorDocumentFormat, ConnectorMarkerKey, ConnectorMarkerValue, DocumentIdentity,
+    MV_PENDING_MARKER_FORMAT_VERSION,
 };
 use novarocks_type_contract::CanonicalFactWriter;
 use prost::Message;
@@ -98,6 +99,11 @@ pub struct PendingEvidence {
     pub source_windows: Vec<SourceVersionWindow>,
     pub storage_uuid: [u8; 16],
     pub baseline_snapshot: i64,
+    pub record_carrier: i64,
+    pub binding_ref: DocumentIdentity,
+    pub view_uuid: [u8; 16],
+    pub view_version_id: i32,
+    pub refresh_start_ms: u64,
     pub mapping_revision: DocumentRevision,
     pub verification_requirement: PendingVerificationRequirement,
 }
@@ -151,6 +157,10 @@ impl Marker {
                 if evidence.refresh_identity.get_version() != Some(Version::SortRand)
                     || evidence.refresh_identity.get_variant() != Variant::RFC4122
                     || evidence.source_windows.is_empty()
+                    || evidence.baseline_snapshot <= 0
+                    || evidence.record_carrier <= 0
+                    || evidence.view_version_id <= 0
+                    || evidence.refresh_start_ms > i64::MAX as u64
                     || !evidence
                         .source_windows
                         .windows(2)
@@ -160,7 +170,7 @@ impl Marker {
                 }
                 (
                     "pending",
-                    Body::Pending(proto::PendingMarker {
+                    Body::Pending(Box::new(proto::PendingMarker {
                         attempt: Some(evidence.attempt.to_vec()),
                         refresh_identity: Some(evidence.refresh_identity.as_bytes().to_vec()),
                         source_windows: evidence
@@ -174,11 +184,16 @@ impl Marker {
                             .collect(),
                         storage_object_id: Some(evidence.storage_uuid.to_vec()),
                         baseline_snapshot: Some(evidence.baseline_snapshot),
+                        record_carrier: Some(evidence.record_carrier),
+                        binding_ref: Some(evidence.binding_ref.to_bytes().to_vec()),
+                        view_uuid: Some(evidence.view_uuid.to_vec()),
+                        view_version_id: Some(evidence.view_version_id),
+                        refresh_start_ms: Some(evidence.refresh_start_ms),
                         mapping_revision: Some(evidence.mapping_revision.as_bytes().to_vec()),
                         verification_requirement: Some(
                             evidence.verification_requirement.encode().to_vec(),
                         ),
-                    }),
+                    })),
                     Some(evidence.attempt),
                 )
             }
@@ -245,7 +260,12 @@ impl Marker {
                 None,
             ),
         };
-        let mut binding = CanonicalFactWriter::new("novarocks.mv.marker-binding", VERSION);
+        let version = if matches!(self, Self::Pending { .. }) {
+            MV_PENDING_MARKER_FORMAT_VERSION
+        } else {
+            VERSION
+        };
+        let mut binding = CanonicalFactWriter::new("novarocks.mv.marker-binding", version);
         let scope = match self.scope() {
             MarkerScope::Publication(id) if id.as_bytes().len() == 16 => {
                 binding.u32(1);
@@ -273,10 +293,10 @@ impl Marker {
             .to_hex(),
         };
         key.validate().map_err(|error| invalid(error.to_string()))?;
-        let format = ConnectorDocumentFormat::try_new(MV_DOCUMENT_OWNER, name, VERSION)
+        let format = ConnectorDocumentFormat::try_new(MV_DOCUMENT_OWNER, name, version)
             .map_err(|error| invalid(error.to_string()))?;
         let content = encode_message(proto::MarkerDocument {
-            format_version: Some(VERSION),
+            format_version: Some(version),
             scope: Some(scope),
             body: Some(body),
         })?;
@@ -297,7 +317,13 @@ impl Marker {
         let document = proto::MarkerDocument::decode(value.content.as_ref())
             .map_err(PersistenceCodecError::ProtobufDecode)?;
         let version = required(document.format_version, "marker.format_version")?;
-        if version != VERSION {
+        let body = required(document.body, "marker.body")?;
+        let expected_version = if matches!(&body, Body::Pending(_)) {
+            MV_PENDING_MARKER_FORMAT_VERSION
+        } else {
+            VERSION
+        };
+        if version != expected_version {
             return Err(PersistenceCodecError::UnknownFormatVersion {
                 document: "marker",
                 version,
@@ -315,7 +341,7 @@ impl Marker {
                 Err(invalid("MV marker requires a publication scope"))
             }
         };
-        let marker = match required(document.body, "marker.body")? {
+        let marker = match body {
             Body::Pending(item) => Self::Pending {
                 publication: publication()?,
                 evidence: PendingEvidence {
@@ -348,6 +374,19 @@ impl Marker {
                     baseline_snapshot: required(
                         item.baseline_snapshot,
                         "marker.pending.baseline_snapshot",
+                    )?,
+                    record_carrier: required(item.record_carrier, "marker.pending.record_carrier")?,
+                    binding_ref: DocumentIdentity::from_bytes(
+                        *revision(item.binding_ref, "marker.pending.binding_ref")?.as_bytes(),
+                    ),
+                    view_uuid: exact_16(item.view_uuid, "marker.pending.view_uuid")?,
+                    view_version_id: required(
+                        item.view_version_id,
+                        "marker.pending.view_version_id",
+                    )?,
+                    refresh_start_ms: required(
+                        item.refresh_start_ms,
+                        "marker.pending.refresh_start_ms",
                     )?,
                     mapping_revision: revision(
                         item.mapping_revision,

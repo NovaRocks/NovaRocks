@@ -81,17 +81,7 @@ impl Scenario for NodeQueryLimits {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        let mut declaration =
-            super::super::declarations::for_module("execution_failure", self.name(), true);
-        declaration.impact.paths.extend([
-            "novarocks/resource/memory/src/node_query.rs".into(),
-            "novarocks/worker/src/control_runtime/participation_host/*".into(),
-            "novarocks-server/library/src/app_config*".into(),
-            "tests/cluster-harness/src/role_directory.rs".into(),
-            "tests/system-test-runner/src/scenarios/execution_failure/heterogeneous.rs".into(),
-        ]);
-        declaration.basis = Some("Disjoint role catalogs pin the original scan to each BE");
-        declaration
+        super::super::declarations::for_member("execution_failure", self.name(), true)
     }
 
     fn launch_config_with_fixture_run(

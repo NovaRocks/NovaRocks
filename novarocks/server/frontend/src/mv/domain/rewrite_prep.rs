@@ -137,6 +137,8 @@ fn check_rewrite_request(
 #[derive(Debug)]
 enum MvRewriteDefinitionError {
     Unavailable(String),
+    CatalogRead(SqlCompileError),
+    PublicationRecord(MvDocumentError),
     StoredDefinition(novarocks_sql::analyze_error::AnalyzeError),
     Statement(SqlCompileError),
 }
@@ -146,7 +148,7 @@ impl From<SqlCompileError> for MvRewriteDefinitionError {
         if is_statement_control_failure(&error) {
             Self::Statement(error)
         } else {
-            Self::Unavailable(error.to_string())
+            Self::CatalogRead(error)
         }
     }
 }
@@ -186,7 +188,7 @@ impl From<MvDocumentError> for MvRewriteDefinitionError {
             | MvDocumentError::KeyedStorage(
                 novarocks_spi::connector::KeyedDocumentReadError::Invalid(error),
             ) => error.into(),
-            other => Self::Unavailable(other.to_string()),
+            other => Self::PublicationRecord(other),
         }
     }
 }
@@ -214,6 +216,14 @@ fn accept_mv_rewrite_candidate(
                 mv = ?error.stored_definition().map(|definition| definition.name()),
                 error_code = public.code().as_str(), error = public.message(),
                 "skip invalid stored MV rewrite definition");
+            Ok(None)
+        }
+        Err(MvRewriteDefinitionError::CatalogRead(error)) => {
+            tracing::debug!(candidate = identity, %error, "skip unavailable MV rewrite read");
+            Ok(None)
+        }
+        Err(MvRewriteDefinitionError::PublicationRecord(error)) => {
+            tracing::debug!(candidate = identity, %error, "skip invalid MV rewrite publication");
             Ok(None)
         }
         Err(MvRewriteDefinitionError::Unavailable(error)) => {
@@ -280,7 +290,6 @@ async fn freeze_mv_rewrite_definition_async(
         .ok_or("MV candidate has no current public observation")?;
     if frozen.view.object_id != projection.facts.source_revision().target_object_id
         || public.version.uuid != indexed.version.uuid
-        || public.definition_digest != indexed.definition_digest
     {
         return Err("MV rewrite inventory and current public object differ".into());
     }
@@ -301,7 +310,7 @@ async fn freeze_mv_rewrite_definition_async(
                     .clone()
                     .unwrap_or_else(|| physical.clone()),
             );
-            let state = if revision.current == revision.from {
+            let state = if revision.current == revision.from || !revision.same_content {
                 SqlMvRewriteBaseTableFacts::resolved(revision.current.clone())
             } else {
                 SqlMvRewriteBaseTableFacts::resolved_replace_only(
@@ -397,12 +406,10 @@ pub(crate) fn bind_publication_snapshot(
         || projected.source_read_facts().is_none()
         || selector != ConnectorReadSelector::SnapshotId(snapshot)
         || &provider
-            .exact_semantic_revision(&original.table, ConnectorReadSelector::Current)
+            .exact_semantic_revision(&original.table, ConnectorReadSelector::SnapshotId(snapshot))
             .map_err(provider_error)?
             != revision
         || projected.version != original.version
-        || projected.schema() != original.schema()
-        || projected.execution_schema().bindings() != original.execution_schema().bindings()
     {
         return Err(SqlCompileError::Compilation(
             "MV snapshot projection changed the exact original read".into(),
@@ -481,6 +488,10 @@ fn freeze_mv_rewrite_selection(
                     .get(&occurrence.occurrence_id)
                     .ok_or("MV rewrite publication input has no original read binding")?;
                 selected = selected.with_original_binding(source.binding);
+                if source.same_content {
+                    selected =
+                        selected.with_equivalent_observed_revision(source.current.clone())?;
+                }
             }
             Ok(selected)
         })
@@ -580,7 +591,6 @@ mod tests {
         let mut published = frozen.versions.binding_document.clone();
         published.view = Some(ViewBindingFacts {
             view_uuid: Some([1; 16]),
-            definition_digest: [2; 32],
             reset_operation_id: None,
             uses: Vec::new(),
             source_nodes: Vec::new(),

@@ -62,7 +62,9 @@ impl MvStepOriginal {
     pub(super) fn refresh_proved_no_change(&self) -> bool {
         matches!(
             self,
-            Self::Refresh(step) if step.prepared_kind == Some(StepPreparedKind::NoChange)
+            Self::Refresh(step) if matches!(
+                step.prepared_kind, Some(StepPreparedKind::NoOp | StepPreparedKind::NoChange),
+            )
         )
     }
 
@@ -107,6 +109,13 @@ impl MvStepOriginal {
             Self::Create(step) => step.physical_exit_observed(),
         }
     }
+    pub(super) fn refresh_rows(&self) -> Option<u64> {
+        match self {
+            Self::Refresh(step) => step.execution.committed_rows,
+            Self::Create(_) | Self::Control(_) => None,
+        }
+    }
+
     pub(super) fn performed_publication(&self) -> bool {
         match self {
             Self::Refresh(step) => step.performed_publication(),
@@ -198,6 +207,7 @@ struct StepExecution {
     publication: Option<StatementPublication>,
     call_context: Option<ConnectorRequestContext>,
     published: Option<Result<MvRefreshPublicationFinalizationFacts, MvProviderFailure>>,
+    committed_rows: Option<u64>,
     projected: Option<Result<(), MvProviderFailure>>,
     failure: Option<MvPhaseFailure>,
     phase: Phase,
@@ -293,6 +303,7 @@ impl MvRefreshStepOriginal {
                 publication: None,
                 call_context: None,
                 published: None,
+                committed_rows: None,
                 projected: None,
                 failure: None,
                 phase: Phase::Activate,
@@ -1093,6 +1104,7 @@ impl MvRefreshProgressPort for StepPort<'_, '_> {
                         self.execution.reject_execution(error);
                         return Poll::Ready(());
                     }
+                    self.execution.committed_rows = session.mv_command_rows();
                     match source.published_facts() {
                         Ok(Some(facts)) => self.execution.published = Some(Ok(facts)),
                         Ok(None) => self.execution.reject_execution(service(

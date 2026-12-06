@@ -29,7 +29,8 @@ use bytes::Bytes;
 use novarocks_spi::connector::document_storage::{
     ConnectorDocumentManagementAdmission, ConnectorDocumentManagementAdmissionRequest,
     ConnectorDocumentManagementOperation, ConnectorDocumentStorageBinding,
-    ConnectorDocumentStorageManagement,
+    ConnectorDocumentStorageManagement, ConnectorSnapshotOperation, KeyedDocumentView,
+    KeyedSnapshotObservation,
 };
 use novarocks_spi::connector::{
     ConnectorControlPlanningPin, ConnectorError, ConnectorInstanceDescriptor, ConnectorInstanceId,
@@ -137,6 +138,24 @@ pub(crate) fn publication_admission(
 pub(crate) use novarocks_mv::persistence::test_support::{
     KeyedProjectionFixture, sample_keyed_projection,
 };
+
+/// Project the paired publication of a fixture with one appended snapshot.
+pub(crate) fn fixture_head_snapshot(
+    view: &KeyedDocumentView,
+    snapshot_id: i64,
+) -> Option<KeyedSnapshotObservation> {
+    (view.current_snapshot == Some(snapshot_id)).then(|| KeyedSnapshotObservation {
+        snapshot_id,
+        parent: None,
+        operation: ConnectorSnapshotOperation::Append,
+        refresh_state: view.current_refresh_state.clone(),
+        refresh_state_digest: None,
+        records: view.current_records.clone(),
+        slot_storage_effect_digest: None,
+        full_refresh_stage_witness: None,
+        managed_repartition_effect: None,
+    })
+}
 
 pub(crate) async fn keyed_repository()
 -> Arc<novarocks_mv::state_store_repository::StateStoreMvRepository> {

@@ -138,7 +138,11 @@ impl Scenario for Witness {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        declarations::for_module("task_creation", self.name(), self.is_explicit_stage())
+        declarations::for_container("task_creation", self.name(), self.is_explicit_stage())
+    }
+
+    fn required_launch_profile(&self) -> Option<LaunchProfile> {
+        Some(LaunchProfile::FaultScenario)
     }
 
     fn validate_runner_inputs(&self, profile: LaunchProfile) -> Result<()> {

@@ -78,7 +78,7 @@ impl Scenario for AcceptedPreparedFailureDelayedExit {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        super::declarations::for_module(
+        super::declarations::for_container(
             "execution_failure_prepared",
             self.name(),
             self.is_explicit_stage(),
@@ -834,7 +834,7 @@ mod participation_owner_panic {
         }
 
         fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-            super::super::declarations::for_module(
+            super::super::declarations::for_container(
                 "execution_failure_prepared",
                 self.name(),
                 self.is_explicit_stage(),
@@ -1143,7 +1143,7 @@ mod participation_owner_panic {
         }
 
         fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-            super::super::declarations::for_module(
+            super::super::declarations::for_container(
                 "execution_failure_prepared",
                 self.name(),
                 self.is_explicit_stage(),

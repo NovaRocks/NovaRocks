@@ -83,15 +83,7 @@ impl Scenario for ReplacementMemory {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        let mut declaration =
-            super::super::declarations::for_module("task_creation", self.name(), true);
-        declaration.impact.paths.extend([
-            "novarocks/resource/memory/src/node_query.rs".into(),
-            "novarocks/worker/src/control_runtime/participation_host/**".into(),
-            "tests/system-test-runner/src/scenarios/task_creation/replacement_memory.rs".into(),
-        ]);
-        declaration.basis = Some("Real backing and fixed-plan recovery in the original BE process");
-        declaration
+        super::super::declarations::for_container("task_creation", self.name(), true)
     }
 
     fn launch_config_with_fixture_run(

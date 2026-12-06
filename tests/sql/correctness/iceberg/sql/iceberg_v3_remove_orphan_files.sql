@@ -22,15 +22,18 @@
 
 -- query 1
 -- @skip_result_check=true
--- The orphan fixture reads the table and its object prefix through the
--- case's bound REST catalog.
-CREATE SCHEMA ice_rest.${case_db}
-WITH (location = '${iceberg_rest_warehouse}/${case_db}');
+-- The runner creates this namespace in the bound REST catalog.
+USE ice_rest.${case_db};
 
 -- query 2
 -- @skip_result_check=true
 CREATE TABLE ice_rest.${case_db}.orphan_gc_disabled (id INT, v VARCHAR)
-WITH (format_version = 3, gc_enabled = false, statistics_collect_on_write = true);
+WITH (
+    format_version = 3,
+    location = '${iceberg_rest_warehouse}/${case_db}/orphan_gc_disabled',
+    gc_enabled = false,
+    statistics_collect_on_write = true
+);
 
 -- query 3
 -- @skip_result_check=true

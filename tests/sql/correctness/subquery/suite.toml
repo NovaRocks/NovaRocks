@@ -18,28 +18,5 @@
 explicit_only = false
 fixture_catalogs = ["ice_rest"]
 
-[impact]
-paths = [
-    "novarocks/sql/planner/src/optimizer/**",
-    "novarocks/sql/planner/src/analyzer/**",
-    "novarocks/sql/planner/src/planner/**",
-    "novarocks/execution/kernel/src/exec/expr/**",
-    "novarocks/scalar/expression-types/**",
-    "novarocks/scalar/expression/**",
-    "novarocks/execution/kernel/src/exec/operators/hashjoin/**",
-    "novarocks/types/src/value/variant*.rs",
-    "novarocks/scalar/functions/src/inlist.rs",
-    "novarocks/scalar/functions/src/inlist/**",
-    "novarocks/scalar/functions/src/json_canonical*.rs",
-    "novarocks/scalar/functions/src/builtin/json_canonical*.rs",
-    "novarocks/sql/parser/src/parser/expression.rs",
-    "novarocks/execution/kernel/src/exec/hash_table/**",
-    "novarocks/execution/kernel/src/exec/operators/assert_num_rows_processor.rs",
-]
-
-[reuse]
-scope = "suite"
-# Initial state and environment inputs remain undeclared; historical results are not reusable.
-
 [functional]
 primary = "subquery"

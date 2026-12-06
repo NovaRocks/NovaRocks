@@ -51,6 +51,7 @@ impl PendingFence {
         rewrite: &IcebergMvRewriteContext,
         attempt: &MvRefreshAttemptIdentity,
         requirement: PendingVerificationRequirement,
+        refresh_start_ms: u64,
     ) -> Result<Self, String> {
         let ApplicablePublication::Bound(publication) = original.applicable_publication() else {
             return Err("MV content location has no applicable original publication".into());
@@ -110,12 +111,23 @@ impl PendingFence {
             })
             .collect::<Result<Vec<_>, String>>()?;
         source_windows.sort_by_key(|window| window.occurrence);
+        let view = original
+            .public_view
+            .as_ref()
+            .ok_or("Pending has no original public view")?;
         let evidence = PendingEvidence {
             attempt: attempt.publication_id.to_bytes(),
             refresh_identity: uuid::Uuid::now_v7(),
             source_windows,
             storage_uuid: *storage.as_bytes(),
             baseline_snapshot,
+            record_carrier: original
+                .publication_snapshot
+                .ok_or("Pending has no record carrier")?,
+            binding_ref: original.versions.binding.identity(),
+            view_uuid: view.version.uuid,
+            view_version_id: view.version.version_id,
+            refresh_start_ms,
             mapping_revision: DocumentRevision::try_from_bytes(
                 &original.versions.mapping.identity().to_bytes(),
             )
@@ -132,14 +144,9 @@ impl PendingFence {
             return Err("MV content attempt already has an original marker".into());
         }
         let baseline_record = original
-            .view
-            .current_records
-            .iter()
-            .find(|record| {
-                record.owner == novarocks_mv::persistence::keyed_documents::MV_DOCUMENT_OWNER
-                    && record.name == "publication"
-            })
-            .ok_or("MV content fence has no exact current publication record")?
+            .publication_record
+            .as_ref()
+            .ok_or("MV content fence has no exact applicable publication record")?
             .clone();
         Ok(Self {
             publication: publication.clone(),
@@ -154,6 +161,10 @@ impl PendingFence {
             key,
             value,
         })
+    }
+
+    pub(crate) const fn refresh_start_ms(&self) -> u64 {
+        self.evidence.refresh_start_ms
     }
 
     pub(crate) fn recover(

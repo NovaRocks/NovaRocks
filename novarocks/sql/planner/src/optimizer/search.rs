@@ -177,6 +177,7 @@ pub(crate) struct SearchContext<'a> {
     // Borrow the admitted request only while search is running. Winners and
     // memo facts retain no control, clock, cancellation or runtime authority.
     control: &'a dyn PureCompileControl,
+    scan_restrictions: Option<&'a super::mv_read_consistency::ScanRestrictions>,
     /// (GroupId, PhysicalPropertySet) -> Winner
     pub(crate) winners: HashMap<(GroupId, PhysicalPropertySet), Winner>,
     pub(crate) stats_input: OptimizerStatsInput,
@@ -196,11 +197,20 @@ impl<'a> SearchContext<'a> {
     ) -> Self {
         Self {
             control,
+            scan_restrictions: None,
             winners: HashMap::new(),
             stats_input,
             cost_options,
             in_progress: HashSet::new(),
         }
+    }
+
+    pub(super) fn with_mv_scan_restrictions(
+        mut self,
+        restrictions: &'a super::mv_read_consistency::ScanRestrictions,
+    ) -> Self {
+        self.scan_restrictions = Some(restrictions);
+        self
     }
 
     #[cfg(test)]
@@ -311,6 +321,12 @@ impl<'a> SearchContext<'a> {
         for expr_idx in 0..num_physical {
             work.step()?;
             let expr = &memo.groups[group_id].physical_exprs[expr_idx];
+            if let Some(restrictions) = self.scan_restrictions
+                && let super::operator::Operator::PhysicalScan(scan) = &expr.op
+                && restrictions.excludes(scan)
+            {
+                continue;
+            }
 
             let alternatives = super::derive::derive_required_alternatives(
                 &expr.op,

@@ -31,7 +31,7 @@ use crate::persistence::{
 };
 
 const STATE_RECORD_FORMAT_VERSION: u32 = 1;
-const VIEW_STATE_RECORD_FORMAT_VERSION: u32 = 2;
+const VIEW_STATE_RECORD_FORMAT_VERSION: u32 = 3;
 
 pub(super) fn encode_binding(value: &AggregateStateBinding) -> proto::AggregateStateBinding {
     proto::AggregateStateBinding {
@@ -440,6 +440,7 @@ pub fn encode_aggregate_state_payload(
         from: value.from.as_deref().map(encode_endpoints),
         to: Some(encode_endpoints(&value.to)),
         reset_operation_id,
+        view_version_id: value.view_version_id,
     })
 }
 
@@ -474,6 +475,7 @@ pub fn decode_aggregate_state_payload(
     };
     let record = AggregateStateRecord {
         generation,
+        view_version_id: dto.view_version_id,
         operation: ConnectorMutationOperationId::from_bytes(fixed(
             dto.operation,
             "aggregate_state.operation",
@@ -531,6 +533,11 @@ fn decode_endpoints(
 fn validate_record(value: &AggregateStateRecord) -> Result<(), PersistenceCodecError> {
     if value.operation.to_bytes() == [0; 16] || value.binding.to_bytes() == [0; 32] {
         return malformed("aggregate state record lacks its operation or binding identity");
+    }
+    match (value.generation, value.view_version_id) {
+        (AggregateStateGeneration::DefinitionDocument, None) => {}
+        (AggregateStateGeneration::PublicView { .. }, Some(version)) if version > 0 => {}
+        _ => return malformed("aggregate state record lacks its exact view calculation version"),
     }
     validate_reference(value.layout)?;
     validate_endpoints(&value.to)?;

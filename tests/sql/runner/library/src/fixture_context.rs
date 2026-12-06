@@ -600,6 +600,7 @@ pub(crate) struct SelectedSources {
     pub files: BTreeMap<String, Vec<std::path::PathBuf>>,
     pub load_failures: BTreeMap<String, Vec<crate::CaseLoadFailure>>,
     pub available_case_ids: std::collections::HashSet<String>,
+    pub fault_suites: BTreeSet<String>,
 }
 
 pub(crate) fn external_selection_digest(
@@ -643,6 +644,7 @@ pub(crate) fn filter_selected_sources(
     let mut selected = BTreeMap::new();
     let mut load_failures = BTreeMap::new();
     let mut available = std::collections::HashSet::new();
+    let mut fault_suites = BTreeSet::new();
     for (suite, files) in sources {
         let cases = files
             .iter()
@@ -670,10 +672,10 @@ pub(crate) fn filter_selected_sources(
             let hms = suites[suite].manifest.case_input.is_some();
             let definition = if hms {
                 crate::hms_case_input::Definition::load(file, meta_re, marker_re)
-                    .map(|_| ())
+                    .map(|_| false)
                     .context("HMS input definition")
             } else {
-                let definition = || -> Result<()> {
+                let definition = || -> Result<bool> {
                     let source = std::fs::read_to_string(file)
                         .with_context(|| format!("read SQL case {}", file.display()))?;
                     let definition =
@@ -682,15 +684,25 @@ pub(crate) fn filter_selected_sources(
                         definition.steps.iter().any(|step| !step.sql.is_empty()),
                         "SQL case contains no executable steps"
                     );
-                    Ok(())
+                    Ok(definition
+                        .steps
+                        .iter()
+                        .filter(|step| !step.sql.is_empty())
+                        .any(|step| {
+                            crate::selected_meta_requires_lifecycle(&step.meta)
+                                || step.meta.cleanup_fault.is_some()
+                        }))
                 };
                 definition()
             };
             match definition {
-                Ok(()) if cli.limit.is_none_or(|limit| executable.len() < limit) => {
+                Ok(has_faults) if cli.limit.is_none_or(|limit| executable.len() < limit) => {
                     executable.push(file.clone());
+                    if has_faults {
+                        fault_suites.insert(suite.clone());
+                    }
                 }
-                Ok(()) => {}
+                Ok(_) => {}
                 Err(error) => failures.push(crate::CaseLoadFailure {
                     case_id: id.to_owned(),
                     source_file: file.clone(),
@@ -705,6 +717,7 @@ pub(crate) fn filter_selected_sources(
         files: selected,
         load_failures,
         available_case_ids: available,
+        fault_suites,
     })
 }
 

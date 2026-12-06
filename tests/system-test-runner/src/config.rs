@@ -43,10 +43,11 @@ impl RunnerConfig {
             novarocks_cluster_harness::role_template_digest(&role_template_dir)
                 .with_context(|| format!("digest role template {}", role_template_dir.display()))?;
         let role_template_dir = role_template_dir.canonicalize()?;
-        let artifact_root = cli
-            .artifact_root
-            .clone()
-            .context("--artifact-root is required when running scenarios")?;
+        let artifact_root = match &cli.artifact_root {
+            Some(path) => path.clone(),
+            None if cli.check_run_inputs => PathBuf::new(),
+            None => bail!("--artifact-root is required when running scenarios"),
+        };
         Ok(Self {
             reference: Default::default(),
             build,

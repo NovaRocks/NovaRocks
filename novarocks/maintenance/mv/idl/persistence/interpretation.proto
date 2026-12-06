@@ -34,7 +34,7 @@ message InterpretationDocument {
   repeated AggregateInterpretation aggregates = 7;
   repeated BranchInterpretation branches = 8;
   optional TargetBinding target = 9;
-  optional bytes view_definition_digest = 10;
+  reserved 10;
 }
 
 message OutputBinding {

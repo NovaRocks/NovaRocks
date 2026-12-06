@@ -17,13 +17,6 @@
 
 explicit_only = false
 
-[impact]
-paths = ["novarocks/sql/parser/**", "novarocks/query/statements/src/sql/**", "novarocks/sql/planner/src/admission.rs", "novarocks/failure/user-error/**", "novarocks/sql/planner/src/system_table.rs", "novarocks/query/statements/src/system_tables/**", "novarocks/server/frontend/src/system_tables/**"]
-
-[reuse]
-scope = "suite"
-# Initial state and environment inputs remain undeclared; historical results are not reusable.
-
 [fixture_case_catalogs]
 sqlp5_dml_capability = ["ice_rest"]
 

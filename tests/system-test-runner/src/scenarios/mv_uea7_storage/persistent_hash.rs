@@ -286,8 +286,11 @@ fn publish_cases(
                         .context("global P is absent")?,
                 )?;
                 ensure!(
-                    p.payload.first() == Some(&2)
-                        && p.payload.get(1..9) == Some(head.to_be_bytes().as_slice())
+                    novarocks_cluster_harness::mv_snapshot_oracle::compact_publication(
+                        &p.payload, true,
+                    )?
+                    .state_snapshot
+                        == Some(head)
                 );
             } else {
                 ensure!(publication_points(p_summary)? == (head, source_snapshot));

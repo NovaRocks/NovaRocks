@@ -52,16 +52,36 @@ pub(super) fn projection(payload: &[u8]) -> Result<(), String> {
         value.string()?;
         let uuid = value.bytes()?;
         let version = value.long()?;
-        let digest = value.bytes()?;
         let root = value.bytes()?;
-        if uuid.len() != 16
-            || i32::try_from(version).is_err()
-            || digest.len() != 32
-            || root.len() != 32
-        {
+        if uuid.len() != 16 || i32::try_from(version).is_err() || root.len() != 32 {
             return Err("Invalid durable public MV view pointer".into());
         }
         Ok(())
+    })?;
+    input.optional(Datum::long)?;
+    input.optional(|state| {
+        let version = state.long()?;
+        let timestamp = state.long()?;
+        if i32::try_from(version).is_err() || timestamp < 0 {
+            return Err("MV Accelerator publication refresh state is invalid".into());
+        }
+        state.array(|source| {
+            source.string()?;
+            source.array(|namespace| namespace.string().map(drop))?;
+            source.string()?;
+            if source.bytes()?.len() != 16 {
+                return Err("MV Accelerator publication source UUID is invalid".into());
+            }
+            source.optional(Datum::long)?;
+            source.optional(Datum::string)?;
+            if source
+                .optional(Datum::long)?
+                .is_some_and(|version| i32::try_from(version).is_err())
+            {
+                return Err("MV Accelerator publication source version exceeds i32".into());
+            }
+            Ok(())
+        })
     })?;
     if !input.remaining.is_empty() {
         return Err("MV Accelerator Avro payload has trailing bytes".into());
@@ -163,6 +183,33 @@ impl<'a> Datum<'a> {
             0 => Ok(None),
             1 => read(self).map(Some),
             _ => Err("MV Accelerator Avro optional union index is invalid".into()),
+        }
+    }
+
+    fn array(
+        &mut self,
+        mut read: impl FnMut(&mut Self) -> Result<(), String>,
+    ) -> Result<(), String> {
+        loop {
+            let count = self.long()?;
+            if count == 0 {
+                return Ok(());
+            }
+            if count < 0 {
+                let mut block = Datum {
+                    remaining: self.bytes()?,
+                };
+                for _ in 0..count.unsigned_abs() {
+                    read(&mut block)?;
+                }
+                if !block.remaining.is_empty() {
+                    return Err("MV Accelerator Avro array block has trailing bytes".into());
+                }
+            } else {
+                for _ in 0..count {
+                    read(self)?;
+                }
+            }
         }
     }
 

@@ -267,6 +267,7 @@ struct MvCommandOriginal {
     health: Option<StatementBackendHealthFailure>,
     completion: MvCommandCompletionReceiving,
     performed_publication: bool,
+    refresh_rows: Option<u64>,
     refresh_proved_no_change: bool,
     #[cfg(novarocks_dev_controls)]
     exit_observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
@@ -389,6 +390,7 @@ pub(crate) fn prepare_in(
             health: None,
             completion,
             performed_publication: false,
+            refresh_rows: None,
             refresh_proved_no_change: false,
             #[cfg(novarocks_dev_controls)]
             exit_observation,
@@ -443,12 +445,17 @@ impl MvCommandOriginal {
                                 .map_err(service)?;
                             return Ok(StatementActionValue::Local(local));
                         }
-                        MvCommandRequest::Refresh { .. }
-                            if self.refresh_proved_no_change && !self.performed_publication =>
-                        {
-                            StatementCommandCompletion::new(0)
-                        }
-                        MvCommandRequest::Refresh { .. } => StatementCommandCompletion::no_count(),
+                        MvCommandRequest::Refresh { .. } => match self.refresh_rows {
+                            Some(rows) => StatementCommandCompletion::new(rows),
+                            None if self.refresh_proved_no_change
+                                && !self.performed_publication =>
+                            {
+                                StatementCommandCompletion::new(0)
+                            }
+                            None => {
+                                return Err(service("MV refresh has no confirmed row count").into());
+                            }
+                        },
                         _ => StatementCommandCompletion::empty(),
                     };
                     Ok(StatementActionValue::Ok(completion))
@@ -669,10 +676,24 @@ impl MvCommandOriginal {
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(result) => {
                     let active = self.active.take().unwrap();
-                    if result.is_ok() {
+                    let result = result.and_then(|()| {
                         self.performed_publication |= active.performed_publication();
                         self.refresh_proved_no_change = active.refresh_proved_no_change();
-                    }
+                        if let Some(rows) = active.refresh_rows() {
+                            let total = self
+                                .refresh_rows
+                                .unwrap_or(0)
+                                .checked_add(rows)
+                                .filter(|total| i64::try_from(*total).is_ok())
+                                .ok_or_else(|| {
+                                    MvPhaseFailure::from(service(
+                                        "MV command count exceeds signed bigint",
+                                    ))
+                                })?;
+                            self.refresh_rows = Some(total);
+                        }
+                        Ok(())
+                    });
                     let request = result.as_ref().err().and_then(|failure| {
                         use novarocks_mv::refresh_failure::MvRefreshFailureClass as Class;
                         (classify_refresh_execution_failure(&failure.service)

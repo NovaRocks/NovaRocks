@@ -54,6 +54,7 @@ const TRINO_ERROR_CODES: &[(&str, i32, &str)] = &[
     ("INVALID_ANALYZE_PROPERTY", 42, "USER_ERROR"),
     ("INVALID_CATALOG_PROPERTY", 124, "USER_ERROR"),
     ("INVALID_DEFAULT_COLUMN_VALUE", 137, "USER_ERROR"),
+    ("INVALID_GRACE_PERIOD", 138, "USER_ERROR"),
     ("INVALID_SCHEMA_PROPERTY", 33, "USER_ERROR"),
     ("INVALID_TABLE_PROPERTY", 18, "USER_ERROR"),
     ("NOT_IN_TRANSACTION", 21, "USER_ERROR"),
@@ -219,6 +220,7 @@ fn expected_descriptor_name(code: &str) -> &'static str {
         "sql.analyze.mismatched_column_aliases" => "MISMATCHED_COLUMN_ALIASES",
         "sql.analyze.invalid_view" => "INVALID_VIEW",
         "sql.analyze.view_is_stale" => "VIEW_IS_STALE",
+        "sql.analyze.invalid_grace_period" => "INVALID_GRACE_PERIOD",
         "sql.analyze.view_is_recursive" => "VIEW_IS_RECURSIVE",
         "sql.analyze.type_mismatch" => "TYPE_MISMATCH",
         "sql.admit.prepared_statement_not_found" => "NOT_FOUND",
@@ -361,6 +363,22 @@ fn column_and_view_analysis_errors_preserve_their_trino_wire_identity() {
             format!("[{}] {detail} at line 1 column 1", analysis.code())
         );
     }
+}
+
+#[test]
+fn negative_materialized_view_grace_period_keeps_the_trino_wire_identity() {
+    use novarocks_query::sql::{parse_single_statement, trino_admission::admit_trino_statement};
+
+    let sql = "CREATE MATERIALIZED VIEW mv GRACE PERIOD INTERVAL -'1' SECOND AS SELECT 1 AS a";
+    let error = admit_trino_statement(sql, parse_single_statement(sql).unwrap()).unwrap_err();
+    let wire = query_error(TrinoErrorSource::Service { error: &error, sql });
+
+    assert_wire(&wire, "INVALID_GRACE_PERIOD");
+    assert!(wire.message.contains("Grace period cannot be negative"));
+    let json = serde_json::to_value(&wire).unwrap();
+    assert_eq!(json["errorName"], "INVALID_GRACE_PERIOD");
+    assert_eq!(json["errorCode"], 138);
+    assert_eq!(json["errorType"], "USER_ERROR");
 }
 
 #[test]

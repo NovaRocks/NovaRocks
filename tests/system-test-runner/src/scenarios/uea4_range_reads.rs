@@ -229,7 +229,7 @@ impl Scenario for RangeFunctional {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "uea4_range_reads",
             self.name(),
             self.is_explicit_stage(),

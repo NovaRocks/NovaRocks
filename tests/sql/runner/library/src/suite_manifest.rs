@@ -47,8 +47,8 @@ pub struct SuiteManifest {
     pub disabled_reason: Option<String>,
     pub prepared_dataset: Option<PreparedDatasetRequirement>,
     pub heavy: Option<HeavyDeclaration>,
-    pub impact: ImpactDeclaration,
-    pub reuse: ReuseDeclaration,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub env_inputs: Option<Vec<EnvInput>>,
     #[serde(skip_serializing_if = "SuiteSessionDefaults::is_empty")]
     pub session: SuiteSessionDefaults,
 }
@@ -150,11 +150,13 @@ pub(crate) struct FeatureSelection {
 
 pub(crate) fn select_features(
     requested: &[String],
+    requested_members: &[String],
     members: &FunctionalMembers<'_>,
     suites: &BTreeMap<String, SuiteConfig>,
 ) -> Result<FeatureSelection> {
     let report = Selection::expand(
         requested,
+        requested_members,
         members.iter().flat_map(|(&suite, cases)| {
             cases.iter().map(move |(case, features)| Member {
                 id: format!("sql-case:{suite}/{case}"),
@@ -248,38 +250,6 @@ pub enum HeavyReason {
     Dataset,
     Toolchain,
     Cost,
-}
-
-#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(default, deny_unknown_fields)]
-pub struct ImpactDeclaration {
-    pub paths: Vec<String>,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-#[derive(Default)]
-pub enum ReuseScope {
-    #[default]
-    Suite,
-    Case,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum InitialState {
-    Isolated,
-    Reset,
-    Immutable,
-}
-
-#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(default, deny_unknown_fields)]
-pub struct ReuseDeclaration {
-    pub scope: ReuseScope,
-    pub initial_state: Option<InitialState>,
-    pub basis: Option<String>,
-    pub env_inputs: Option<Vec<EnvInput>>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -397,20 +367,6 @@ impl SuiteManifest {
             anyhow::ensure!(
                 !heavy.detail.trim().is_empty(),
                 "heavy declaration requires detail"
-            );
-        }
-        if manifest.reuse.initial_state.is_some() {
-            anyhow::ensure!(
-                manifest
-                    .reuse
-                    .basis
-                    .as_ref()
-                    .is_some_and(|v| !v.trim().is_empty()),
-                "initial state requires a basis"
-            );
-            anyhow::ensure!(
-                manifest.reuse.env_inputs.is_some(),
-                "initial state requires env_inputs"
             );
         }
         anyhow::ensure!(
@@ -615,7 +571,7 @@ heavy = { reason = "cost", detail = "" }
     }
 
     #[test]
-    fn corpus_manifests_declare_impact_and_heavy_requirements() {
+    fn corpus_manifests_declare_functional_and_heavy_requirements() {
         let repository = Path::new(env!("CARGO_MANIFEST_DIR"))
             .ancestors()
             .nth(4)
@@ -635,13 +591,27 @@ heavy = { reason = "cost", detail = "" }
                 manifest_path.display()
             );
             let manifest = SuiteManifest::load(&manifest_path).unwrap();
-            assert!(
-                !manifest.impact.paths.is_empty(),
-                "missing impact paths in {}",
-                manifest_path.display()
-            );
+            assert!(manifest.functional.primary.is_some() || !manifest.case_functions.is_empty());
+            if manifest.explicit_only {
+                assert!(
+                    manifest.heavy.is_some(),
+                    "missing heavy declaration in {}",
+                    manifest_path.display()
+                );
+            }
         }
         assert!(found, "the SQL correctness corpus must be discoverable");
+    }
+
+    #[test]
+    fn accepts_optional_environment_inputs_and_rejects_retired_declarations() {
+        assert!(SuiteManifest::parse("").unwrap().env_inputs.is_none());
+        assert_eq!(
+            SuiteManifest::parse("env_inputs = []").unwrap().env_inputs,
+            Some(Vec::new())
+        );
+        assert!(SuiteManifest::parse("[impact]\npaths = []").is_err());
+        assert!(SuiteManifest::parse("[reuse]\nscope = 'suite'").is_err());
     }
 
     #[test]

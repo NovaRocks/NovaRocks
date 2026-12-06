@@ -35,7 +35,7 @@ impl Scenario for ExampleRoleDirectories {
 
     fn declaration(&self) -> ScenarioDeclaration {
         let mut declaration =
-            super::declarations::for_module("example_role_directories", self.name(), true);
+            super::declarations::for_member("example_role_directories", self.name(), true);
         declaration.env_inputs = CATALOG_ENVIRONMENT
             .iter()
             .map(|name| ScenarioEnvironmentInput {

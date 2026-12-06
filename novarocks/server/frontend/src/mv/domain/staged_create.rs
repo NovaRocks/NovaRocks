@@ -103,7 +103,7 @@ pub(crate) fn metadata_only_current_matches(
     observed.view.table == source.target
         && observed.view.object_id == source.target_object_id
         && observed.view.current_snapshot == expected.metadata_version().snapshot_id()
-        && observed.publication_snapshot == expected.publication_snapshot()
+        && observed.publication_snapshot == expected.publication_carrier_snapshot()
         && observed.configuration_revision == source.configuration_revision
         && observed.publication_revision == source.publication_revision
         && &observed.definition == expected.definition()
@@ -366,6 +366,34 @@ fn validate_current_capture_target(
     Ok(())
 }
 
+/// Compare object evidence before asking the Provider for any ancestors.
+fn current_for_captured_view(
+    lease: &ConnectorControlPlanningPin,
+    binding: &novarocks_spi::connector::ConnectorTableObjectBinding,
+    public: &novarocks_spi::connector::ConnectorCurrentView,
+    context: ConnectorRequestContext,
+) -> Result<
+    Option<novarocks_mv::persistence::keyed_documents::MvKeyedObservedCurrentDocuments>,
+    novarocks_mv::readiness::MvProjectionError,
+> {
+    use crate::mv::domain::lake_rebuild::{current_from_storage_documents, named_document_view};
+    let Some(view) = named_document_view(lease, &binding.metadata, context.clone())? else {
+        return Ok(None);
+    };
+    if view.object_id != binding.object_id {
+        return Err(current_projection_conflict(
+            "MV Current differs from its captured object",
+        ));
+    }
+    Ok(Some(current_from_storage_documents(
+        lease,
+        &binding.metadata,
+        view,
+        public,
+        context,
+    )?))
+}
+
 fn validate_current_publication_carrier(
     published: Option<PublishedOutput>,
     observed: &novarocks_mv::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
@@ -506,19 +534,8 @@ impl novarocks_mv::readiness::MvKeyedCurrentProjectionSource
             .map_err(current_metadata_cpu::CaptureFailure::into_projection)?;
         validate_current_capture_target(&table, &binding).map_err(conflict)?;
         let observed = if let Some(public) = self.public {
-            let view = crate::mv::domain::lake_rebuild::named_document_view(
-                &lease,
-                &binding.metadata,
-                request.context().clone(),
-            )
-            .map_err(MvProjectionError::from)?
-            .ok_or_else(|| conflict("CREATE storage has no managed MV root".into()))?;
-            novarocks_mv::persistence::keyed_documents::resolve_current_view_documents(
-                view,
-                request.catalog().clone(),
-                public,
-            )
-            .map_err(MvProjectionError::from)?
+            current_for_captured_view(&lease, &binding, public, request.context().clone())?
+                .ok_or_else(|| conflict("CREATE storage has no managed MV root".into()))?
         } else {
             #[cfg(test)]
             let observed = crate::mv::domain::lake_rebuild::current_from_named_table(
@@ -530,13 +547,15 @@ impl novarocks_mv::readiness::MvKeyedCurrentProjectionSource
             #[cfg(not(test))]
             return Err(conflict("MV Current lacks its observed public view".into()));
             #[cfg(test)]
-            observed
+            {
+                if observed.view.object_id != binding.object_id {
+                    return Err(conflict(
+                        "MV Current differs from its captured object".into(),
+                    ));
+                }
+                observed
+            }
         };
-        if observed.view.object_id != binding.object_id {
-            return Err(conflict(
-                "MV Current differs from its captured object".into(),
-            ));
-        }
         validate_current_publication_carrier(self.published, &observed).map_err(conflict)?;
         self.convergence
             .verify_marker(&observed)
@@ -601,18 +620,15 @@ impl novarocks_mv::readiness::MvKeyedCurrentProjectionSource for ManagedTargetCu
             )
             .map_err(|e| conflict(e.to_string()))?;
         validate_current_capture_target(&table, &binding).map_err(conflict)?;
-        let observed = super::lake_rebuild::current_for_observed_storage(
-            &lease,
-            &binding.metadata,
-            self.public,
-            request.context().clone(),
-        )
-        .map_err(MvProjectionError::from)?;
-        if observed.view.object_id != binding.object_id {
-            return Err(conflict(
-                "MV Current differs from its captured object".into(),
-            ));
-        }
+        let observed =
+            current_for_captured_view(&lease, &binding, self.public, request.context().clone())?
+                .ok_or_else(|| {
+                    MvProjectionError::from(
+                        novarocks_mv::persistence::documents::MvDocumentError::Contract(
+                            "Materialized view storage has no managed binding".into(),
+                        ),
+                    )
+                })?;
         validate_current_publication_carrier(self.published, &observed).map_err(conflict)?;
         self.convergence
             .verify_marker(&observed)
@@ -719,6 +735,9 @@ impl AdmittedMvPublication {
         registration: &CurrentProjectionCapture,
     ) -> Result<(), super::application::MvApplicationError> {
         use super::application::{MvApplicationError, MvApplicationErrorKind};
+        use novarocks_mv::persistence::{
+            codec::RecoverySource, keyed_documents::resolve_rebuild_view_documents,
+        };
         use novarocks_spi::connector::{
             ConnectorTableObjectCaptureRequest, ConnectorTableObjectSelector,
             ConnectorTableResolution,
@@ -747,25 +766,50 @@ impl AdmittedMvPublication {
         let document_lease = planning_pin
             .derive_document_storage_lease()
             .map_err(connector)?;
-        let request = keyed_request(
-            &document_lease,
-            self.source_revision.target.clone(),
-            binding.object_id,
-            context,
-        );
-        let documents =
+        let document_error = |error| {
+            // The producer owns every Connector/Keyed failure fact. Pure
+            // document validation remains a domain refusal without a source.
+            let projection = novarocks_mv::readiness::MvProjectionError::from(error);
+            let failure = domain(projection.to_string());
+            match projection.original_failure() {
+                Some(original) => failure.with_original_failure(original.clone()),
+                None => failure,
+            }
+        };
+        let damage = self.explicit_recovery.as_ref().and_then(|recovery| {
+            recovery
+                .recovered_from
+                .iter()
+                .find(|source| matches!(source, RecoverySource::DamagedPublication { .. }))
+        });
+        let documents = if let Some(damage) = damage {
+            // Recheck the original damaged snapshot and its independently proven root.
+            let context = crate::connector::context_for_planning_pin_typed(planning_pin, context)
+                .map_err(connector)?;
+            let independent = document_lease
+                .project_keyed_rebuild_documents_from_observed(&binding.metadata, context)
+                .map_err(|error| document_error(error.into()))?;
+            let documents = resolve_rebuild_view_documents(
+                independent,
+                document_lease.catalog_handle().clone(),
+                public,
+            )
+            .map_err(document_error)?;
+            if documents.damaged_publication.as_ref() != Some(damage) {
+                return Err(domain("MV rebuild target changed after computation".into()));
+            }
+            documents
+        } else {
+            let request = keyed_request(
+                &document_lease,
+                self.source_revision.target.clone(),
+                binding.object_id,
+                context,
+            );
             crate::mv::domain::lake_rebuild::reread_view_storage(&document_lease, request, public)
                 .await
-                .map_err(|error| {
-                    // The producer owns every Connector/Keyed failure fact. Pure
-                    // document validation remains a domain refusal without a source.
-                    let projection = novarocks_mv::readiness::MvProjectionError::from(error);
-                    let failure = domain(projection.to_string());
-                    match projection.original_failure() {
-                        Some(original) => failure.with_original_failure(original.clone()),
-                        None => failure,
-                    }
-                })?;
+                .map_err(document_error)?
+        };
         self.validate_current_dependency_documents(&documents)
             .map_err(domain)?;
         let released =
@@ -876,12 +920,27 @@ impl AdmittedMvPublication {
 
     pub(crate) fn replace_refresh_layout(
         &mut self,
+        public_view: &novarocks_mv::persistence::keyed_documents::MvPublicViewObservation,
         replacement: novarocks_mv::persistence::keyed_documents::MvKeyedVersions,
         interpretation: InterpretationDocument,
         markers_remove: std::collections::BTreeSet<novarocks_spi::connector::ConnectorMarkerKey>,
     ) -> Result<(), String> {
+        let admitted_binding = &self.versions.binding_document;
+        let replacement_binding = &replacement.binding_document;
+        let same_storage_generation = admitted_binding
+            .view
+            .as_ref()
+            .zip(replacement_binding.view.as_ref())
+            .is_some_and(|(admitted, replacement)| {
+                admitted.reset_operation_id == replacement.reset_operation_id
+                    && replacement.view_uuid == Some(public_view.version.uuid)
+            });
+        // Rebinding sources changes B's private definition revision. The
+        // original public view observation instead proves which SQL was rebound.
         if self.replacement.is_some()
-            || replacement.definition_revision() != self.source_revision.definition_revision
+            || self.public_view.as_ref() != Some(public_view)
+            || !same_storage_generation
+            || replacement_binding.digests().outputs != admitted_binding.digests().outputs
             || interpretation.target.object_id != self.interpretation.target.object_id
         {
             return Err(
@@ -906,7 +965,14 @@ impl AdmittedMvPublication {
         inputs: &MvPublicationInputs,
         logical_result_rows: Option<u64>,
         aggregate_state: Option<AggregatePublicationSnapshot>,
-    ) -> Result<novarocks_spi::connector::KeyedPublication, String> {
+        refresh_start_ms: u64,
+    ) -> Result<
+        (
+            novarocks_spi::connector::KeyedPublication,
+            novarocks_spi::connector::ConnectorMvRefreshState,
+        ),
+        String,
+    > {
         let base_versions = self.replacement.as_ref().unwrap_or(&self.versions);
         let versions = if self.repartitioned {
             base_versions
@@ -929,11 +995,20 @@ impl AdmittedMvPublication {
         {
             return Err("MV publication D/L identities changed after admission".into());
         }
+        let public = self
+            .public_view
+            .as_ref()
+            .ok_or("MV publication has no original view version")?;
+        let refresh_state = inputs
+            .refresh_state(
+                &versions.binding_document,
+                public.version.version_id,
+                refresh_start_ms,
+            )
+            .map_err(|error| error.to_string())?;
         let publication = novarocks_mv::persistence::codec::keyed::KeyedPublicationDocument {
-            publication_prepared_at_ms: match aggregate_state {
-                Some(state) => state.prepared_at_ms,
-                None => now_unix_millis()?,
-            },
+            publication_prepared_at_ms: refresh_start_ms,
+            refresh_state: Some(refresh_state.clone()),
             publication_id: novarocks_mv::persistence::identity::PublicationIdentity::try_new(
                 publication_id.to_bytes().to_vec(),
             )
@@ -960,7 +1035,7 @@ impl AdmittedMvPublication {
         if let Some(released) = self.released_pending.get() {
             documents.markers_remove.extend(released.iter().cloned());
         }
-        Ok(documents)
+        Ok((documents, refresh_state))
     }
 
     /// Close either the local admission or the dispatched publication with
@@ -994,19 +1069,20 @@ impl AdmittedMvPublication {
 pub(crate) struct AdmittedMvDataPublication {
     publication: AdmittedMvPublication,
     inputs: MvPublicationInputs,
+    refresh_start_ms: Option<u64>,
     aggregate_state: Option<AggregatePublicationSnapshot>,
+    partition_removal: Option<novarocks_spi::connector::ConnectorMvPartitionRemoval>,
 }
 
 #[derive(Clone, Copy)]
 pub(crate) struct AggregatePublicationSnapshot {
     pub(crate) snapshot_id: i64,
-    pub(crate) prepared_at_ms: u64,
 }
 
 impl AdmittedMvDataPublication {
     pub(crate) fn bind_partition_replace(
         &mut self,
-        selection: novarocks_spi::connector::read_stack::ConnectorMvTargetPartitionSelection,
+        removal: novarocks_spi::connector::ConnectorMvPartitionRemoval,
     ) -> Result<(), String> {
         if self.publication.interpretation.is_aggregate()
             || self.publication.content_pending.is_some()
@@ -1014,7 +1090,8 @@ impl AdmittedMvDataPublication {
         {
             return Err("MV publication cannot bind this partition replacement scope".into());
         }
-        self.publication.partition_replace = Some(selection);
+        self.publication.partition_replace = Some(removal.selection().clone());
+        self.partition_removal = Some(removal);
         Ok(())
     }
 
@@ -1022,6 +1099,12 @@ impl AdmittedMvDataPublication {
         &self,
     ) -> Option<&novarocks_spi::connector::read_stack::ConnectorMvTargetPartitionSelection> {
         self.publication.partition_replace.as_ref()
+    }
+
+    pub(crate) fn partition_removal(
+        &self,
+    ) -> Option<&novarocks_spi::connector::ConnectorMvPartitionRemoval> {
+        self.partition_removal.as_ref()
     }
 
     pub(crate) fn bind_full_refresh_markers(
@@ -1067,8 +1150,22 @@ impl AdmittedMvDataPublication {
         Ok(Self {
             publication,
             inputs,
+            refresh_start_ms: None,
             aggregate_state: None,
+            partition_removal: None,
         })
+    }
+
+    pub(crate) fn bind_refresh_record_inputs(
+        &mut self,
+        start_ms: u64,
+        view_sources: Vec<(novarocks_spi::connector::ConnectorMvSourceName, i32)>,
+    ) -> Result<(), String> {
+        if self.refresh_start_ms.replace(start_ms).is_some() {
+            return Err("MV write already carries its original refresh start".into());
+        }
+        self.inputs.set_view_sources(view_sources);
+        Ok(())
     }
 
     pub(crate) fn bind_aggregate_snapshot(
@@ -1122,12 +1219,20 @@ impl AdmittedMvDataPublication {
         &self,
         publication_id: LakePublicationId,
         logical_result_rows: Option<u64>,
-    ) -> Result<novarocks_spi::connector::KeyedPublication, String> {
+    ) -> Result<
+        (
+            novarocks_spi::connector::KeyedPublication,
+            novarocks_spi::connector::ConnectorMvRefreshState,
+        ),
+        String,
+    > {
         self.publication.publication_document_set(
             publication_id,
             &self.inputs,
             logical_result_rows,
             self.aggregate_state,
+            self.refresh_start_ms
+                .ok_or("MV write has no original refresh start")?,
         )
     }
 

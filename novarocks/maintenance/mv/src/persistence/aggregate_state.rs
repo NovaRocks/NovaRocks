@@ -222,6 +222,7 @@ impl AggregateStateGeneration {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AggregateStateRecord {
     pub generation: AggregateStateGeneration,
+    pub view_version_id: Option<i32>,
     pub operation: ConnectorMutationOperationId,
     pub update: AggregateStateUpdate,
     pub binding: DocumentIdentity,

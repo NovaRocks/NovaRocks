@@ -241,6 +241,10 @@ impl FunctionalPlanningSetup {
         }
     }
 
+    fn required_launch_profile(&self) -> Option<LaunchProfile> {
+        Some(LaunchProfile::Performance)
+    }
+
     fn validate_runner_inputs(&self, profile: LaunchProfile) -> Result<()> {
         ensure!(
             profile == LaunchProfile::Performance,
@@ -399,7 +403,7 @@ impl Scenario for CatalogPlanningResponsibility {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "uea4_catalog_planning",
             self.name(),
             self.is_explicit_stage(),
@@ -412,6 +416,10 @@ impl Scenario for CatalogPlanningResponsibility {
 
     fn is_explicit_stage(&self) -> bool {
         true
+    }
+
+    fn required_launch_profile(&self) -> Option<LaunchProfile> {
+        self.setup.required_launch_profile()
     }
 
     fn validate_runner_inputs(&self, launch_profile: LaunchProfile) -> Result<()> {
@@ -570,7 +578,7 @@ impl Scenario for CatalogPlanningNoFeQuota {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "uea4_catalog_planning",
             self.name(),
             self.is_explicit_stage(),
@@ -583,6 +591,10 @@ impl Scenario for CatalogPlanningNoFeQuota {
 
     fn is_explicit_stage(&self) -> bool {
         true
+    }
+
+    fn required_launch_profile(&self) -> Option<LaunchProfile> {
+        self.setup.required_launch_profile()
     }
 
     fn validate_runner_inputs(&self, launch_profile: LaunchProfile) -> Result<()> {
@@ -689,7 +701,7 @@ impl Scenario for IcebergHeldReadCancellation {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "uea4_catalog_planning",
             self.name(),
             self.is_explicit_stage(),
@@ -702,6 +714,10 @@ impl Scenario for IcebergHeldReadCancellation {
 
     fn is_explicit_stage(&self) -> bool {
         true
+    }
+
+    fn required_launch_profile(&self) -> Option<LaunchProfile> {
+        self.setup.required_launch_profile()
     }
 
     fn validate_runner_inputs(&self, launch_profile: LaunchProfile) -> Result<()> {
@@ -1216,7 +1232,7 @@ impl Scenario for CatalogPlanningSmoke {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "uea4_catalog_planning",
             self.name(),
             self.is_explicit_stage(),
@@ -1229,6 +1245,10 @@ impl Scenario for CatalogPlanningSmoke {
     fn is_explicit_stage(&self) -> bool {
         true
     }
+    fn required_launch_profile(&self) -> Option<LaunchProfile> {
+        self.setup.required_launch_profile()
+    }
+
     fn validate_runner_inputs(&self, profile: LaunchProfile) -> Result<()> {
         self.setup.validate_runner_inputs(profile)
     }
@@ -1303,7 +1323,7 @@ impl Scenario for ProviderReadQueuedProgress {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "uea4_catalog_planning",
             self.name(),
             self.is_explicit_stage(),
@@ -1316,6 +1336,10 @@ impl Scenario for ProviderReadQueuedProgress {
     fn is_explicit_stage(&self) -> bool {
         true
     }
+    fn required_launch_profile(&self) -> Option<LaunchProfile> {
+        self.setup.required_launch_profile()
+    }
+
     fn validate_runner_inputs(&self, profile: LaunchProfile) -> Result<()> {
         self.setup.validate_runner_inputs(profile)
     }

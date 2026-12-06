@@ -18,42 +18,5 @@
 explicit_only = false
 fixture_catalogs = ["ice_rest"]
 
-[impact]
-paths = [
-    "novarocks/sql/planner/src/analyzer/resolve_from.rs",
-    "novarocks/sql/planner/src/analyzer/scope.rs",
-    "novarocks/sql/planner/src/analyzer/subquery_rewrite.rs",
-    "novarocks/sql/planner/src/planner/optimizer_bridge/id_binding.rs",
-    "novarocks/execution/kernel/src/exec/hash_table/**",
-    "novarocks/execution/kernel/src/exec/operators/hashjoin/**",
-    "novarocks/execution/local-compiler/src/join.rs",
-    "novarocks/execution/kernel/src/exec/phased_work.rs",
-    "novarocks/execution/kernel/src/exec/pipeline/builder/compiled_join.rs",
-    "novarocks/execution/kernel/src/exec/pipeline/shape.rs",
-    "novarocks/execution/physical-plan/src/**",
-    "novarocks/execution/plan-codec/src/**",
-    "novarocks/execution/local-program/src/**",
-    "idl/novarocks/physical_package_v2.proto",
-    "idl/novarocks/physical_control_v2.proto",
-    "idl/novarocks/physical_semantics_v2.proto",
-    "novarocks/sql/planner/src/optimizer/**",
-    "novarocks/scalar/functions/src/evaluation.rs",
-    "novarocks/scalar/functions/src/kernel_input.rs",
-    "novarocks/scalar/expression-types/**",
-    "novarocks/scalar/expression/**",
-    "novarocks/scalar/functions/src/arithmetic.rs",
-    "novarocks/scalar/functions/src/comparison.rs",
-    "novarocks/scalar/functions/src/array_projection.rs",
-    "novarocks/scalar/functions/src/selected_copy.rs",
-    "novarocks/scalar/functions/src/selected_copy/guarded_nested.rs",
-    "novarocks/scalar/functions/src/arrow_result_custody.rs",
-    "novarocks/scalar/functions/src/array_backing_geometry.rs",
-    "novarocks/scalar/functions/src/source_custody_resources.rs",
-]
-
-[reuse]
-scope = "suite"
-# Initial state and environment inputs remain undeclared; historical results are not reusable.
-
 [functional]
 primary = "join"

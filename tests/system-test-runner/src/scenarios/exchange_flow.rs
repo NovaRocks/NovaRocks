@@ -880,14 +880,11 @@ impl Scenario for ExchangeFlow {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        let mut declaration = super::declarations::for_module("exchange_flow", self.name(), false);
-        if matches!(self.case, Case::Replay) {
-            declaration
-                .impact
-                .paths
-                .push("tests/system-test-runner/src/scenarios/rpc.rs".into());
-        }
-        declaration
+        super::declarations::for_container("exchange_flow", self.name(), false)
+    }
+
+    fn required_launch_profile(&self) -> Option<LaunchProfile> {
+        Some(LaunchProfile::FaultScenario)
     }
 
     fn validate_runner_inputs(&self, profile: LaunchProfile) -> Result<()> {

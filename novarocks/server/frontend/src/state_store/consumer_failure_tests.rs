@@ -379,8 +379,7 @@ fn attachment() -> CatalogAttachment {
 }
 
 fn projection_facts() -> MvKeyedDocumentProjection {
-    let mut fixture = KeyedProjectionFixture::new(mv_target(), Some(9));
-    fixture.configuration.max_staleness_ms = None;
+    let fixture = KeyedProjectionFixture::new(mv_target(), Some(9));
     fixture
         .build_view_backed()
         .expect("validated keyed MV document projection")

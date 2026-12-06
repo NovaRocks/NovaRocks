@@ -1272,6 +1272,14 @@ fn application_document_publication_for(
     ConnectorDocumentPublicationDeclaration,
     KeyedPublicationIntent,
 ) {
+    use novarocks_mv::{
+        persistence::{
+            keyed_documents::keyed_publication_document_set, test_support::KeyedProjectionFixture,
+        },
+        product::MvTarget,
+    };
+    use novarocks_spi::connector::{ConnectorMutationOperationId, mv_storage_table_name};
+
     let instance_id = catalog_handle().catalog_name().clone();
     let incarnation = novarocks_spi::connector::ProviderBindingEpoch::from_bytes([8; 16]);
     let descriptor = ConnectorInstanceDescriptor {
@@ -1295,23 +1303,23 @@ fn application_document_publication_for(
             .expect("document storage lease");
 
     let publication_id = novarocks_spi::connector::LakePublicationId::new_v7();
+    let table = mv_storage_table_name(ConnectorMutationOperationId::from_bytes([17; 16]));
+    let fixture = KeyedProjectionFixture::new(
+        MvTarget::from_parts(Some(instance_id.as_str()), "db", &table),
+        Some(17),
+    );
+    let object_id = fixture.object_id.clone();
     let target = novarocks_spi::connector::ConnectorTableIdentity {
         instance_id,
         namespace: Arc::from("db"),
-        table: Arc::from("t"),
+        table: Arc::from(table),
     };
-    let object_id = novarocks_spi::connector::ConnectorTableObjectId::try_new(
-        bytes::Bytes::from_static(b"table-object"),
-    )
-    .expect("object id");
     let admission = documents
         .admit_management(
             ConnectorDocumentManagementAdmissionRequest::try_new(
                 documents.owner().clone(),
                 documents.catalog_handle().clone(),
-                novarocks_spi::connector::ConnectorMutationOperationId::from_bytes(
-                    publication_id.to_bytes(),
-                ),
+                ConnectorMutationOperationId::from_bytes(publication_id.to_bytes()),
                 target,
                 Some(object_id.clone()),
                 ConnectorDocumentManagementOperation::Publication,
@@ -1335,26 +1343,22 @@ fn application_document_publication_for(
         None,
     )
     .expect("publication declaration");
-    let (catalog, view) =
-        novarocks_mv::persistence::keyed_documents::keyed_view_fixture(Some(17), true);
-    let observed =
-        novarocks_mv::persistence::keyed_documents::decode_current_keyed_documents(view, catalog)
-            .unwrap();
-    let mut p = observed.publication.unwrap();
+    let facts = fixture
+        .build_view_backed()
+        .expect("view-backed result storage");
+    let mut p = facts.publication().expect("fixture publication").clone();
     p.publication_id = novarocks_mv::persistence::identity::PublicationIdentity::try_new(
         publication_id.to_bytes().to_vec(),
     )
     .unwrap();
-    let keyed = novarocks_mv::persistence::keyed_documents::keyed_publication_document_set(
-        &observed.versions,
-        &p,
-    )
-    .unwrap();
+    let keyed = keyed_publication_document_set(facts.versions(), &p).unwrap();
     let publication = KeyedPublicationIntent {
         declaration: declaration.clone(),
         documents: keyed,
+        refresh_state: Some(p.refresh_state.expect("fixture standard refresh record")),
         full_refresh_markers: None,
         partition_replace: None,
+        partition_removal: None,
     };
     (declaration, publication)
 }
@@ -1362,9 +1366,10 @@ fn application_document_publication_for(
 fn application_document_begin_request(
     declaration: ConnectorDocumentPublicationDeclaration,
 ) -> ConnectorWriteBeginRequest {
+    let table = declaration.admission().target();
     ConnectorWriteBeginRequest {
         catalog_session: Default::default(),
-        table: Arc::from("db.t"),
+        table: Arc::from(format!("{}.{}", table.namespace, table.table)),
         target_ref: novarocks_spi::connector::ConnectorWriteTargetRef::main(),
         intent: novarocks_spi::connector::ConnectorWriteIntent::Append,
         purpose: novarocks_spi::connector::ConnectorWriteAdmissionPurpose::MaterializedViewRefresh,

@@ -2235,6 +2235,7 @@ mod original_stage_tests {
             if_not_exists: false,
             replace: false,
             comment: None,
+            policy: Default::default(),
             refresh: novarocks_mv::repository::InitialMvRefreshConfiguration::default(),
             select_sql: sql.into(),
             select_query: query,
@@ -2489,6 +2490,7 @@ mod original_stage_tests {
             if_not_exists: false,
             replace: false,
             comment: None,
+            policy: Default::default(),
             refresh: Default::default(),
             select_sql: sql.into(),
             select_query: query,
@@ -2613,6 +2615,7 @@ mod original_stage_tests {
             if_not_exists: false,
             replace: false,
             comment: None,
+            policy: Default::default(),
             refresh: Default::default(),
             select_sql: sql.into(),
             select_query: novarocks_sql_parser::parser::parse_query(sql).unwrap(),
@@ -2733,6 +2736,7 @@ mod original_stage_tests {
             if_not_exists: create.not_exists,
             replace: create.replace,
             comment: create.comment,
+            policy: Default::default(),
             refresh: Default::default(),
             select_sql: select_sql.into(),
             select_query: create.query,
@@ -2773,9 +2777,7 @@ mod original_stage_tests {
             documents.definition.query.effective_sql.as_bytes(),
             expected_source.as_bytes()
         );
-        let expected_configuration = ConfigurationDocument {
-            max_staleness_ms: None,
-        };
+        let expected_configuration = ConfigurationDocument::default();
         assert_eq!(documents.configuration, expected_configuration);
         let configuration = encode_configuration(&documents.configuration).unwrap();
         assert_eq!(

@@ -25,7 +25,7 @@ use apache_avro::schema_compatibility::SchemaCompatibility;
 static CATALOG: LazyLock<Result<MvSchemaCatalog, String>> =
     LazyLock::new(|| MvSchemaCatalog::from_sources(schema_sources()));
 
-pub(super) const PUBLIC_VIEW_PROJECTION_SCHEMA: i32 = 10;
+pub(super) const PUBLIC_VIEW_PROJECTION_SCHEMA: i32 = 11;
 
 #[derive(Debug)]
 pub struct MvSchemaEntry {
@@ -167,7 +167,7 @@ fn schema_sources() -> &'static [SchemaSource] {
         SchemaSource {
             subject: "mv.accelerator_projection",
             id: PUBLIC_VIEW_PROJECTION_SCHEMA,
-            raw_schema: include_str!("schemas/mv.accelerator_projection/0010.avsc"),
+            raw_schema: include_str!("schemas/mv.accelerator_projection/0011.avsc"),
         },
         SchemaSource {
             subject: "mv.accelerator_target_lookup",
