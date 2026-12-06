@@ -38,8 +38,6 @@ use crate::deployment_config::value::ResolvedText;
 
 mod provider;
 
-const REST_URI: &str = "iceberg.rest-catalog.uri";
-
 /// Role-local inputs for Provider preflight. Property values remain private
 /// and retain the source of each substituted span.
 pub struct IcebergRoleInputs {

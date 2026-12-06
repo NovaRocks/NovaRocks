@@ -3709,7 +3709,6 @@ dependencies = [
  "novarocks-proto-codec",
  "novarocks-spi",
  "novarocks-sql-parser",
- "novarocks-test-support",
  "novarocks-type-contract",
  "novarocks-types",
  "novarocks-value-arrays",
