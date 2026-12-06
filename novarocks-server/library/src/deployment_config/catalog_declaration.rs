@@ -376,10 +376,8 @@ mod tests {
     use super::*;
     use novarocks_config_value::parse_boolean;
     use novarocks_iceberg::catalog_config::{
-        PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY, REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY,
-    };
-    use novarocks_iceberg::catalog_config::{
-        IcebergCatalogKind, REST_VIEW_ENDPOINTS_ENABLED_PROPERTY,
+        IcebergCatalogKind, PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY,
+        REST_VIEW_ENDPOINTS_ENABLED_PROPERTY, REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY,
     };
     use novarocks_types::ClusterRole;
 
@@ -421,7 +419,7 @@ mod tests {
             "s3.region=cn-beijing\n",
         );
         let root = tempfile::tempdir().unwrap();
-        let registry = DeclarationRegistry::trino_484(&[]).unwrap();
+        let registry = DeclarationRegistry::trino_484().unwrap();
         let public = format!("{REST}fs.s3.enabled=true\n");
         let mut versions = std::collections::BTreeSet::new();
         for (name, ext, expected) in [
@@ -443,7 +441,7 @@ mod tests {
             }
             for role in [ClusterRole::Fe, ClusterRole::Be] {
                 let role = declaration
-                    .resolve_role_inputs(&registry, role, None, |_| None)
+                    .resolve_role_inputs(registry, role, None, |_| None)
                     .unwrap();
                 assert_eq!(
                     role.prepare_storage().unwrap().unwrap().protocol(),
@@ -467,7 +465,7 @@ mod tests {
         .unwrap();
         assert!(
             disabled
-                .resolve_role_inputs(&registry, ClusterRole::Fe, None, |_| None)
+                .resolve_role_inputs(registry, ClusterRole::Fe, None, |_| None)
                 .is_err()
         );
     }

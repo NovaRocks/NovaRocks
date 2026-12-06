@@ -548,8 +548,8 @@ mod tests {
             if let Some(rest_url) = rest_url {
                 let uri = properties
                     .iter_mut()
-                    .find(|(name, _)| name == "iceberg.catalog.uri")
-                    .unwrap();
+                    .find(|(name, _)| name == "uri")
+                    .expect("REST test catalog declares its endpoint");
                 uri.1 = rest_url;
             }
             let configuration =
