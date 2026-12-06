@@ -23,7 +23,6 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
 
 use arrow::array::ListArray;
 use arrow::datatypes::{DataType, Field, Int64Type};
@@ -769,7 +768,6 @@ fn try_run_single(
     let sink = Box::new(ResultSinkFactory::new(output.clone()));
     let prepared = prepare_compiled_program_with_sink_materializer(
         Arc::clone(program),
-        Duration::from_millis(10),
         |_, authors| {
             authors
                 .seal()
@@ -1276,7 +1274,7 @@ fn compiled_table_schema_prepare_and_output_last_reference_use_real_owner() {
     drop(program);
     assert!(weak.upgrade().is_none());
     use crate::exec::pipeline::{
-        driver_step::{DriverStep, TurnWork},
+        driver_step::{DriverStep, DriverTurn},
         input::RawInput,
         step::{InputResult, NextStep},
     };
@@ -1285,7 +1283,7 @@ fn compiled_table_schema_prepare_and_output_last_reference_use_real_owner() {
     operator.bind_runtime_state(&state).unwrap();
     let duplicate = input.clone();
     let original = duplicate.columns()[0].clone();
-    let mut work = TurnWork::new(std::num::NonZeroU64::MIN, 64);
+    let mut work = DriverTurn::new(std::num::NonZeroU64::MIN);
     let mut value_conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
     let mut ctx = DriverStep::new(&control, &mut work, &mut value_conversions);
     let step = operator.as_mut();

@@ -165,13 +165,13 @@ mod tests {
 
     #[test]
     fn last_producer_publication_is_delivered_before_source_eos() {
-        use crate::exec::pipeline::driver_step::{DriverStep, TurnWork};
+        use crate::exec::pipeline::driver_step::{DriverStep, DriverTurn};
         use std::num::NonZeroU64;
         let state = RuntimeState::default();
         let shared = UnionAllSharedState::new_with_limits(2, 7, 1024, 1024);
         let mut source = UnionAllSourceFactory::new(shared.clone(), 7).create(1, 0);
         let control = state.error_state();
-        let mut work = TurnWork::new(NonZeroU64::new(1).unwrap(), 8);
+        let mut work = DriverTurn::new(NonZeroU64::new(1).unwrap());
         let mut value_conversions =
             novarocks_value_arrays::decode::ValueConversionContext::default();
         let mut context = DriverStep::new(&control, &mut work, &mut value_conversions);

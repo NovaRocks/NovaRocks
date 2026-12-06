@@ -600,7 +600,6 @@ fn run(
 ) {
     prepare_compiled_program_pipeline_execution(
         Arc::clone(program),
-        Duration::from_millis(10),
         sink,
         bindings,
         task_key(instance),
@@ -622,7 +621,6 @@ fn prepare_error(
 ) -> String {
     match prepare_compiled_program_pipeline_execution(
         Arc::clone(program),
-        Duration::from_millis(10),
         sink,
         bindings,
         task_key(instance),

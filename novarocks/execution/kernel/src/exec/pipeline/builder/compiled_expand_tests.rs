@@ -185,7 +185,7 @@ fn compiled_repeat_expands_each_row_per_grouping_set_with_exact_grouping_values(
 #[test]
 fn compiled_repeat_steps_drain_one_accepted_input_before_eos_without_replaying_sets() {
     use crate::exec::pipeline::{
-        driver_step::{DriverStep, TurnWork},
+        driver_step::{DriverStep, DriverTurn},
         input::RawInput,
         operator_factory::OperatorFactory,
         step::{InputResult, NextStep},
@@ -227,7 +227,7 @@ fn compiled_repeat_steps_drain_one_accepted_input_before_eos_without_replaying_s
     .unwrap();
     let second = input.clone();
     let original = second.columns()[0].clone();
-    let mut turn = TurnWork::new(std::num::NonZeroU64::MIN, 64);
+    let mut turn = DriverTurn::new(std::num::NonZeroU64::MIN);
     let mut value_conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
     let mut ctx = DriverStep::new(&control, &mut turn, &mut value_conversions);
     let step = operator.as_mut();
@@ -652,7 +652,7 @@ fn compiled_unpivot_retains_original_column_metadata_through_actual_input_exit()
         assert_eq!(tracker.current(), charged);
         let mut output = Vec::new();
         if drain {
-            while matches!(processor.next(), NextStep::Runnable | NextStep::Yield) {
+            while matches!(processor.next(), NextStep::Runnable) {
                 output.push(
                     processor
                         .advance_to_boundary()
@@ -875,7 +875,7 @@ fn compiled_change_events_emit_selected_rows_per_event_with_exact_effects() {
 #[test]
 fn compiled_change_event_steps_keep_one_input_until_each_event_is_delivered() {
     use crate::exec::pipeline::{
-        driver_step::{DriverStep, TurnWork},
+        driver_step::{DriverStep, DriverTurn},
         input::RawInput,
         operator_factory::OperatorFactory,
         step::{InputResult, NextStep},
@@ -902,7 +902,7 @@ fn compiled_change_event_steps_keep_one_input_until_each_event_is_delivered() {
     ));
     operator.prepare().unwrap();
     operator.bind_runtime_state(&runtime).unwrap();
-    let mut turn = TurnWork::new(std::num::NonZeroU64::MIN, 64);
+    let mut turn = DriverTurn::new(std::num::NonZeroU64::MIN);
     let mut value_conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
     let mut ctx = DriverStep::new(&control, &mut turn, &mut value_conversions);
     let step = operator.as_mut();
@@ -1086,7 +1086,7 @@ fn nested_change_program(
 // real compiled processor here to keep the original Data fact inspectable.
 fn run_nested_change(program: Arc<LocalProgram>) -> crate::runtime::task::ExecutionResult<Chunk> {
     use crate::exec::pipeline::{
-        driver_step::{DriverStep, TurnWork},
+        driver_step::{DriverStep, DriverTurn},
         input::RawInput,
         operator_factory::OperatorFactory,
         step::InputResult,
@@ -1109,7 +1109,7 @@ fn run_nested_change(program: Arc<LocalProgram>) -> crate::runtime::task::Execut
     ));
     operator.prepare()?;
     operator.bind_runtime_state(&runtime)?;
-    let mut turn = TurnWork::new(std::num::NonZeroU64::MIN, 64);
+    let mut turn = DriverTurn::new(std::num::NonZeroU64::MIN);
     let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
     let mut ctx = DriverStep::new(&control, &mut turn, &mut conversions);
     let step = operator.as_mut();

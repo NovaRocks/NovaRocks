@@ -481,6 +481,7 @@ fn state() -> RuntimeState {
             ExecutionRuntime::new(
                 ExecutionRuntimeConfig {
                     driver_threads: 2,
+                    driver_time_slice: crate::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
                     exchange_io_max_inflight_bytes: 1024,
                     exchange_max_transmit_batched_bytes: 1024,
                     operator_buffer_chunks: 1,
@@ -521,7 +522,6 @@ fn prepare(state: RuntimeState) -> (PreparedPipelineExecution, Outputs) {
     };
     let prepared = prepare_compiled_program_with_sink_materializer(
         program.clone(),
-        Duration::from_millis(10),
         |actual_root_dop, mut authors| {
             let change_counts = authors
                 .claim(SummaryKind::WriteCounts, StaticSummaryAuthor::RouterSink)
@@ -718,7 +718,7 @@ fn withdrawing_after_a_target_page_cannot_publish_delete_verification() {
             logical_change_summary::{SummaryFailure, TaskSummaryState, summary_failure},
         },
         pipeline::{
-            driver_step::{DriverStep, TurnWork, WorkPages},
+            driver_step::{DriverStep, DriverTurn, WorkPages},
             input::RawInput,
             operator::Operator,
             operator_factory::OperatorFactory,
@@ -833,7 +833,7 @@ fn withdrawing_after_a_target_page_cannot_publish_delete_verification() {
         max_rows: std::num::NonZeroU32::MIN,
         ..novarocks_spi::connector::ENGINE_OUTPUT_POLICY
     });
-    let mut turn = TurnWork::with_pages(std::num::NonZeroU64::MIN, 0, pages);
+    let mut turn = DriverTurn::with_pages(std::num::NonZeroU64::MIN, pages);
     let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
     let failure = state.error_state();
     let mut step = |operator: &mut dyn Operator| {

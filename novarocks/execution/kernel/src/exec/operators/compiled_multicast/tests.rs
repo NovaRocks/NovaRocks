@@ -42,6 +42,7 @@ struct BranchFacts {
     may_exit: AtomicBool,
     exit_started: AtomicBool,
     controls: AtomicUsize,
+    measure_data_visit: bool,
     closes: AtomicUsize,
     ends: AtomicUsize,
     activation_failure: Option<ExecutionFailure>,
@@ -111,9 +112,13 @@ impl SinkKernel for Branch {
 
     fn consume(
         &mut self,
-        _: &mut DriverStep<'_>,
+        ctx: &mut DriverStep<'_>,
         input: PreparedInput,
     ) -> ExecutionResult<SinkStep> {
+        if self.0.measure_data_visit {
+            let rows = ctx.pages().rows();
+            assert_eq!(ctx.step_work().take(rows, 1), 1);
+        }
         let chunk = input.into_uncovered_chunk()?;
         let values = chunk.columns()[0]
             .as_any()
@@ -206,16 +211,20 @@ fn withdrawn_branch_exits_while_sibling_keeps_its_input_and_end() {
 }
 
 fn control_page<T>(action: impl FnOnce(&mut DriverStep<'_>) -> T) -> T {
-    use crate::exec::pipeline::driver_step::TurnWork;
+    control_page_with_rows(64, action)
+}
+
+fn control_page_with_rows<T>(rows: u32, action: impl FnOnce(&mut DriverStep<'_>) -> T) -> T {
+    use crate::exec::pipeline::driver_step::DriverTurn;
     use novarocks_spi::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
     use std::num::{NonZeroU32, NonZeroU64};
 
     let control = crate::runtime::runtime_state::RuntimeErrorState::default();
     let pages = WorkPages::new(ScanOutputPolicy {
-        max_rows: NonZeroU32::new(64).unwrap(),
+        max_rows: NonZeroU32::new(rows).unwrap(),
         ..ENGINE_OUTPUT_POLICY
     });
-    let mut turn = TurnWork::with_pages(NonZeroU64::MIN, 64, pages);
+    let mut turn = DriverTurn::with_pages(NonZeroU64::MIN, pages);
     action(&mut DriverStep::new(
         &control,
         &mut turn,
@@ -230,7 +239,7 @@ fn wide_fanout_keeps_control_progress_and_withdraws_before_delivery() {
     let mut fanout = fanout(&branches);
     assert!(matches!(
         control_page(|ctx| fanout.poll_control(ctx)).unwrap(),
-        ControlStep::Runnable,
+        ControlStep::PagePending,
     ));
     let (withdrawn, checked) = branches.split_last().unwrap();
     assert!(
@@ -390,7 +399,7 @@ fn cte_retained_lanes_allow_coupled_end_before_the_reader_pulls() {
 fn cte_retained_exit_yields_to_a_sibling_on_the_same_worker() {
     use crate::exec::pipeline::{
         driver::PipelineDriver,
-        driver_step::TurnWork,
+        driver_step::DriverTurn,
         global_driver_executor::{
             DriverGroupCompletion, DriverGroupStoppedFact, DriverRunner, GlobalDriverExecutor,
             completion_custody::Callback,
@@ -469,7 +478,7 @@ fn cte_retained_exit_yields_to_a_sibling_on_the_same_worker() {
         let lane = state.lane(0);
         {
             let input = typed_i32(vec![5, 8]);
-            let mut turn = TurnWork::new(NonZeroU64::MIN, 64);
+            let mut turn = DriverTurn::new(NonZeroU64::MIN);
             let mut conversions = Default::default();
             let mut step = DriverStep::new(&control, &mut turn, &mut conversions)
                 .with_delivery_account(Some(work));
@@ -587,4 +596,75 @@ fn all_destinations_withdrawing_retires_upstream_without_end() {
     fanout.visit_exits(&mut |_| {});
     assert_eq!(first.closes.load(Ordering::Acquire), 1);
     assert_eq!(second.closes.load(Ordering::Acquire), 1);
+}
+
+#[test]
+fn a_single_visit_page_resumes_nested_control_without_recharging_the_outer_branch() {
+    let leaf = Arc::new(BranchFacts::default());
+    let inner = Fanout::new(
+        NAME.into(),
+        vec![Box::new(Transform::hydrating(Branch(leaf.clone())))],
+        MulticastRouter { branch_count: 1 },
+        None,
+    );
+    let mut outer = Fanout::new(
+        NAME.into(),
+        vec![Box::new(inner)],
+        MulticastRouter { branch_count: 1 },
+        None,
+    );
+    prepare(&mut outer);
+
+    let first = control_page_with_rows(1, |ctx| outer.poll_control(ctx)).unwrap();
+    assert_eq!(first, ControlStep::PagePending);
+    assert_eq!(leaf.controls.load(Ordering::Acquire), 0);
+    let second = control_page_with_rows(1, |ctx| outer.poll_control(ctx)).unwrap();
+    assert_eq!(second, ControlStep::PagePending);
+    assert_eq!(leaf.controls.load(Ordering::Acquire), 1);
+    let third = control_page_with_rows(1, |ctx| outer.poll_control(ctx)).unwrap();
+    assert_eq!(third, ControlStep::PagePending);
+    let fourth = control_page_with_rows(1, |ctx| outer.poll_control(ctx)).unwrap();
+    assert_eq!(fourth, ControlStep::Active);
+    assert_eq!(leaf.controls.load(Ordering::Acquire), 1);
+}
+
+#[test]
+fn a_single_visit_page_can_offer_a_route_and_run_its_nested_leaf() {
+    let leaf = Arc::new(BranchFacts {
+        measure_data_visit: true,
+        ..BranchFacts::default()
+    });
+    let inner = Fanout::new(
+        NAME.into(),
+        vec![Box::new(Transform::hydrating(Branch(leaf.clone())))],
+        MulticastRouter { branch_count: 1 },
+        None,
+    );
+    let mut outer = Fanout::new(
+        NAME.into(),
+        vec![Box::new(inner)],
+        MulticastRouter { branch_count: 1 },
+        None,
+    );
+    prepare(&mut outer);
+    assert!(matches!(
+        until_wait_or_input(&mut outer),
+        NextStep::NeedInput
+    ));
+    assert!(matches!(
+        control_page_with_rows(1, |ctx| outer
+            .try_push(ctx, RawInput::for_test(typed_i32(vec![7, 3])))),
+        InputResult::Accepted(Ok(_))
+    ));
+    let mut next = NextStep::Runnable;
+    for _ in 0..64 {
+        next = control_page_with_rows(1, |ctx| outer.drive(ctx))
+            .unwrap()
+            .next;
+        if matches!(next, NextStep::NeedInput) {
+            break;
+        }
+    }
+    assert!(matches!(next, NextStep::NeedInput));
+    assert_eq!(*leaf.rows.lock().unwrap(), [7, 3]);
 }

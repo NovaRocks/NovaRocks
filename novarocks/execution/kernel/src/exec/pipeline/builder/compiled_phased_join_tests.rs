@@ -27,7 +27,7 @@ use crate::exec::{
         },
     },
     pipeline::{
-        driver_step::{DriverStep, TurnWork, WorkPages},
+        driver_step::{DriverStep, DriverTurn, WorkPages},
         input::RawInput,
         operator::{ConstructionFailure, InputConstructionFactory, Operator},
         operator_factory::OperatorFactory,
@@ -107,7 +107,7 @@ fn finalize(sources: &mut [Box<dyn Operator>], runtime: &RuntimeState) {
                 max_rows: NonZeroU32::new(13).unwrap(),
                 soft_target_new_column_bytes: 13 * size_of::<u64>() as u64,
             });
-            let mut turn = TurnWork::with_pages(NonZeroU64::MIN, 13, pages);
+            let mut turn = DriverTurn::with_pages(NonZeroU64::MIN, pages);
             let step = source
                 .drive(&mut DriverStep::new(&error, &mut turn, &mut conversions))
                 .unwrap();
@@ -308,7 +308,7 @@ fn nested_loop_mark_cancel_releases_an_open_probe_and_its_build_pages() {
             tails: 0,
         },
     );
-    let runtime = RuntimeState::default();
+    let runtime = RuntimeState::default().with_test_query_memory();
     let error = runtime.error_state();
     let tracker = MemTracker::new_root("left mark cancelled probe");
     let construction = super::super::aggregate_fixture::runtime_construction_factory(
@@ -338,7 +338,7 @@ fn nested_loop_mark_cancel_releases_an_open_probe_and_its_build_pages() {
         max_rows: NonZeroU32::new(4).unwrap(),
         ..ENGINE_OUTPUT_POLICY
     });
-    let mut turn = TurnWork::with_pages(NonZeroU64::MIN, 0, pages);
+    let mut turn = DriverTurn::with_pages(NonZeroU64::MIN, pages);
     let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
     let mut step = DriverStep::new(&error, &mut turn, &mut conversions);
     let InputResult::Accepted(admission) = probe.try_push(
@@ -376,7 +376,7 @@ fn b3_b0_control_finishes_without_unadmitted_probe_input_or_upstream_eos() {
     let program = compile(packages.remove(&SINGLE).unwrap(), 1, true);
     let (mut q, declaration, runtime, _) = empty_build_probe(&program);
     let error = runtime.error_state();
-    let mut turn = TurnWork::new(NonZeroU64::MIN, 0);
+    let mut turn = DriverTurn::new(NonZeroU64::MIN);
     let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
     let mut ctx = DriverStep::new(&error, &mut turn, &mut conversions);
     assert!(matches!(
@@ -412,7 +412,7 @@ fn empty_build_in_drain_fragment_waits_for_probe_eos() {
         );
         let (mut probe, _, runtime, construction) = empty_build_probe(&program);
         let error = runtime.error_state();
-        let mut turn = TurnWork::new(NonZeroU64::MIN, 64);
+        let mut turn = DriverTurn::new(NonZeroU64::MIN);
         let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
         let mut step = DriverStep::new(&error, &mut turn, &mut conversions);
         assert!(matches!(
@@ -548,7 +548,7 @@ fn empty_probe_in_drain_fragment_keeps_the_build_exchange_live() {
             panic!("strict empty probe must retain demand while build is still open");
         };
         assert!(!wait.is_ready());
-        let mut turn = TurnWork::new(NonZeroU64::MIN, 64);
+        let mut turn = DriverTurn::new(NonZeroU64::MIN);
         let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
         let mut step = DriverStep::new(&error, &mut turn, &mut conversions);
         assert!(matches!(
@@ -589,7 +589,7 @@ fn b3_b0_retains_receiver_owned_throwing_probe_key_and_original_required_error()
     let program = compile(packages.remove(&SINGLE).unwrap(), 1, true);
     let (mut q, declaration, runtime, construction) = empty_build_probe(&program);
     let error = runtime.error_state();
-    let mut turn = TurnWork::new(NonZeroU64::MIN, 30);
+    let mut turn = DriverTurn::new(NonZeroU64::MIN);
     let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
     let mut ctx = DriverStep::new(&error, &mut turn, &mut conversions);
     assert!(matches!(
@@ -741,7 +741,7 @@ fn b3_independent_t_sources_wait_for_q_and_last_page_handoff_with_partial_consum
                 sink.advance_to_boundary().unwrap();
             }
         }
-        let mut turn = TurnWork::new(NonZeroU64::MIN, 64);
+        let mut turn = DriverTurn::new(NonZeroU64::MIN);
         let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
         let pending = tails[0]
             .drive(&mut DriverStep::new(&error, &mut turn, &mut conversions))
@@ -757,13 +757,11 @@ fn b3_independent_t_sources_wait_for_q_and_last_page_handoff_with_partial_consum
         let mut sink = TestDriver::new(sinks[3].as_mut(), &runtime);
         sink.signal_eos().unwrap();
         sink.advance_to_boundary().unwrap();
-        // The retained interval is small even when the R3 page is large.
-        // A scratch reservation for a full page cannot fit in the remaining Work.
-        let headroom = 16 * 1024;
-        assert!(
-            WorkPages::ENGINE.rows() * size_of::<crate::exec::operators::hashjoin::JoinPairRow>()
-                > headroom as usize
-        );
+        // Allow the retained interval and its result construction to coexist.
+        // The fixture still refuses scratch for a full R3 pair page.
+        let full_page_bytes =
+            WorkPages::ENGINE.rows() * size_of::<crate::exec::operators::hashjoin::JoinPairRow>();
+        let headroom = i64::try_from(full_page_bytes / 4).unwrap();
         tracker
             .install_limit_once(tracker.current() + headroom)
             .unwrap();
@@ -774,7 +772,7 @@ fn b3_independent_t_sources_wait_for_q_and_last_page_handoff_with_partial_consum
                 if done[i] {
                     continue;
                 }
-                let mut turn = TurnWork::new(NonZeroU64::MIN, 64);
+                let mut turn = DriverTurn::new(NonZeroU64::MIN);
                 let step = tails[i]
                     .drive(&mut DriverStep::new(&error, &mut turn, &mut conversions))
                     .unwrap();
@@ -785,7 +783,7 @@ fn b3_independent_t_sources_wait_for_q_and_last_page_handoff_with_partial_consum
                     );
                     if !last_page_checked {
                         let other = 1 - i;
-                        let mut turn = TurnWork::new(NonZeroU64::MIN, 64);
+                        let mut turn = DriverTurn::new(NonZeroU64::MIN);
                         let before_transfer = tails[other]
                             .drive(&mut DriverStep::new(&error, &mut turn, &mut conversions))
                             .unwrap();

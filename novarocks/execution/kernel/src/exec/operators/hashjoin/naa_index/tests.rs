@@ -27,21 +27,28 @@ use super::super::{
     },
 };
 use super::*;
-use crate::exec::pipeline::driver_step::TurnWork;
+use crate::exec::pipeline::driver_step::{DriverTurn, WorkPages};
 use arrow::{
     array::{ArrayRef, Int32Array},
     datatypes::DataType,
 };
+use novarocks_spi::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
 use novarocks_type_contract::FunctionValueType;
 use novarocks_value_arrays::{decode::ValueConversionContext, reachability::ReachableRows};
 use std::{
     collections::BTreeSet,
-    num::{NonZeroU64, NonZeroUsize},
+    num::{NonZeroU32, NonZeroU64, NonZeroUsize},
 };
 
 type Row = Vec<Option<i32>>;
-fn turn(units: u32) -> TurnWork {
-    TurnWork::new(NonZeroU64::MIN, units)
+fn turn(rows: u32) -> DriverTurn {
+    DriverTurn::with_pages(
+        NonZeroU64::MIN,
+        WorkPages::new(ScanOutputPolicy {
+            max_rows: NonZeroU32::new(rows).unwrap(),
+            ..ENGINE_OUTPUT_POLICY
+        }),
+    )
 }
 fn arrays(rows: &[Row], width: usize) -> Vec<ArrayRef> {
     (0..width)

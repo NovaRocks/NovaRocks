@@ -137,7 +137,7 @@ struct LogicalFinish {
 }
 fn runnable(next: &NextStep) -> bool {
     match next {
-        NextStep::Runnable | NextStep::Yield => true,
+        NextStep::Runnable => true,
         NextStep::Wait(wait) => wait.is_ready(),
         _ => false,
     }
@@ -183,20 +183,21 @@ impl LogicalFinish {
             || runnable(&self.core_next)
             || self.can_finalize()
     }
-    fn poll_children(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<()> {
+    fn poll_children(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<ControlStep> {
         ctx.checkpoint()?;
-        if matches!(self.writer.poll_control(ctx)?, ControlStep::Withdrawn)
-            && !self.writer_state.normal_input_exhausted()
-        {
-            return Err(summary_failure(SummaryFailure::WithdrawnWriter));
+        match self.writer.poll_control(ctx)? {
+            ControlStep::Withdrawn if !self.writer_state.normal_input_exhausted() => {
+                return Err(summary_failure(SummaryFailure::WithdrawnWriter));
+            }
+            ControlStep::PagePending => return Ok(ControlStep::PagePending),
+            _ => {}
         }
-        if matches!(
-            TransformKernel::poll_control(&mut self.core, ctx)?,
-            ControlStep::Runnable
-        ) {
-            self.core_next = NextStep::Runnable;
+        match TransformKernel::poll_control(&mut self.core, ctx)? {
+            ControlStep::Runnable => self.core_next = NextStep::Runnable,
+            ControlStep::PagePending => return Ok(ControlStep::PagePending),
+            _ => {}
         }
-        Ok(())
+        Ok(ControlStep::Active)
     }
     fn service_writer(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<()> {
         if self.writer_pending.is_none() && !self.writer.is_complete() {
@@ -325,7 +326,9 @@ impl SourceKernel for LogicalFinish {
         Some(self.observable.clone())
     }
     fn poll_control(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<ControlStep> {
-        self.poll_children(ctx)?;
+        if matches!(self.poll_children(ctx)?, ControlStep::PagePending) {
+            return Ok(ControlStep::PagePending);
+        }
         Ok(
             if self.writer_ready() || self.summary_ready() || self.core_ready() {
                 ControlStep::Runnable
@@ -340,7 +343,9 @@ impl SourceKernel for LogicalFinish {
         }
         ctx.checkpoint()?;
         let generation = self.observable.generation();
-        self.poll_children(ctx)?;
+        if matches!(self.poll_children(ctx)?, ControlStep::PagePending) {
+            return Ok(StepResult::new(None, NextStep::Runnable, 0));
+        }
         let mut output = None;
         let services = self.summaries.iter().count() + 2;
         for offset in 0..services {

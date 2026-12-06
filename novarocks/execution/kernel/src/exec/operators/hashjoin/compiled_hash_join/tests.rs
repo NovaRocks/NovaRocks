@@ -21,7 +21,7 @@ use crate::exec::{
     operators::{family_fixture::int64_rows, hashjoin::join_completion::tests::fixture},
     pipeline::{
         builder::with_hash_probe,
-        driver_step::{DriverStep, TurnWork, WorkPages},
+        driver_step::{DriverStep, DriverTurn, WorkPages},
         operator::Operator,
         step::NextStep,
     },
@@ -38,7 +38,7 @@ fn drain_after_eos(
     pages: WorkPages,
 ) -> Vec<Chunk> {
     let error = runtime.error_state();
-    let mut turn = TurnWork::with_pages(NonZeroU64::MIN, 0, pages);
+    let mut turn = DriverTurn::with_pages(NonZeroU64::MIN, pages);
     let mut conversions = ValueConversionContext::default();
     probe
         .finish(&mut DriverStep::new(&error, &mut turn, &mut conversions))

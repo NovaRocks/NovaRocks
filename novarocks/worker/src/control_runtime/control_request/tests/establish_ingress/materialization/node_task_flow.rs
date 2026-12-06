@@ -256,6 +256,8 @@ fn execution_runtime() -> Arc<ExecutionRuntime> {
         ExecutionRuntime::new(
             ExecutionRuntimeConfig {
                 driver_threads: 1,
+                driver_time_slice:
+                    novarocks_execution::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
                 exchange_io_max_inflight_bytes: 1024,
                 exchange_max_transmit_batched_bytes: 1024,
                 operator_buffer_chunks: 1,

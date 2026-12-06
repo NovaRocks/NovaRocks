@@ -413,7 +413,7 @@ fn compiled_aggregate_k_groups_permuted_maps_and_emits_the_first_actual_key() {
 
 fn with_context<T>(state: &RuntimeState, action: impl FnOnce(&mut DriverStep<'_>) -> T) -> T {
     let error = state.error_state();
-    let mut work = crate::exec::pipeline::driver_step::TurnWork::new(std::num::NonZeroU64::MIN, 64);
+    let mut work = crate::exec::pipeline::driver_step::DriverTurn::new(std::num::NonZeroU64::MIN);
     action(&mut DriverStep::new(
         &error,
         &mut work,
@@ -716,7 +716,7 @@ fn actual_compiled_aggregate_output_outlives_operator_without_retaining_control(
 }
 #[test]
 fn compiled_aggregate_output_steps_emit_each_group_once_at_fixed_boundaries() {
-    use crate::exec::pipeline::driver_step::TurnWork;
+    use crate::exec::pipeline::driver_step::DriverTurn;
     let (mut processor, original, error, tracker) = processor();
     let groups = OUTPUT_CHUNK_ROWS + 17;
     let input = Chunk::try_new_with_chunk_schema(
@@ -741,7 +741,7 @@ fn compiled_aggregate_output_steps_emit_each_group_once_at_fixed_boundaries() {
     assert!(matches!(finalized.next, NextStep::Runnable));
     assert!(processor.states.is_none());
     assert!(processor.key_table.is_none());
-    let mut work = TurnWork::new(std::num::NonZeroU64::new(41).unwrap(), 0);
+    let mut work = DriverTurn::new(std::num::NonZeroU64::new(41).unwrap());
     let first = processor
         .drive(&mut DriverStep::new(
             &error,

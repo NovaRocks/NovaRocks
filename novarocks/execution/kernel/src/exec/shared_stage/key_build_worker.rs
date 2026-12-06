@@ -20,11 +20,13 @@
 
 use super::{ContractFailure, reserve_push_owned};
 #[cfg(test)]
+use crate::exec::pipeline::driver_step::DriverTurn;
+#[cfg(test)]
 use crate::runtime::task::ExecutionFailure;
 use crate::{
     exec::{
         hash_table::key_index::{BulkBuildGraph, BulkBuildStep, BulkClaim, BulkWork, StepAdvance},
-        pipeline::driver_step::TurnWork,
+        pipeline::driver_step::{StepWork, WorkPages},
     },
     runtime::{observable::Observable, task::ExecutionResult},
 };
@@ -50,7 +52,6 @@ pub(crate) enum KeyWorkerStep {
     Finished,
     Progressed,
     Blocked,
-    Yielded,
 }
 impl KeyBuildWorker {
     pub(crate) fn new(work: &BulkWork<'_>, contract: ContractFailure) -> Self {
@@ -89,21 +90,29 @@ impl KeyBuildWorker {
         &mut self,
         graph: &BulkBuildGraph,
         changed: &Observable,
-        turn: &mut TurnWork,
+        turn: &mut DriverTurn,
         work: &BulkWork<'_>,
     ) -> ExecutionResult<KeyWorkerStep> {
-        self.step_with_delivery(graph, changed, turn, work, None)
+        self.step_with_delivery(
+            graph,
+            changed,
+            turn.pages(),
+            &mut StepWork::default(),
+            work,
+            None,
+        )
     }
 
     pub(crate) fn step_with_delivery(
         &mut self,
         graph: &BulkBuildGraph,
         changed: &Observable,
-        turn: &mut TurnWork,
+        pages: WorkPages,
+        step: &mut StepWork,
         work: &BulkWork<'_>,
         account: Option<&Account>,
     ) -> ExecutionResult<KeyWorkerStep> {
-        self.step_inner(graph, changed, turn, work, account)
+        self.step_inner(graph, changed, pages, step, work, account)
             .map_err(|cause| {
                 let cause = graph.fail(cause);
                 changed.notify_observers();
@@ -114,7 +123,8 @@ impl KeyBuildWorker {
         &mut self,
         graph: &BulkBuildGraph,
         changed: &Observable,
-        turn: &mut TurnWork,
+        pages: WorkPages,
+        step: &mut StepWork,
         work: &BulkWork<'_>,
         account: Option<&Account>,
     ) -> ExecutionResult<KeyWorkerStep> {
@@ -123,6 +133,10 @@ impl KeyBuildWorker {
         if generation != self.observed {
             self.observed = generation;
             self.checked_blocked = 0;
+        }
+        let limit = pages.rows();
+        if step.remaining(limit) == 0 {
+            return Ok(KeyWorkerStep::Progressed);
         }
         // Even when every worker retains a route, K may issue an eager merge
         // using the same actual position. Never gate claim on retained.len().
@@ -149,25 +163,27 @@ impl KeyBuildWorker {
                 return Ok(KeyWorkerStep::Finished);
             }
         };
-        let mut remaining = turn.pages().rows();
-        while remaining != 0 && self.checked_blocked < self.retained.len() {
+        while self.checked_blocked < self.retained.len() && step.remaining(limit) != 0 {
+            let remaining = step.remaining(limit);
             let index = self.next;
             self.advance_calls = self.advance_calls.saturating_add(1);
             // A blocked task has visited no data. A runnable task owns the
             // rest of this step's page, so do not visit another after it.
             match self.retained[index].advance(remaining, work)? {
                 StepAdvance::Blocked => {
-                    remaining -= 1;
+                    step.take(limit, 1);
                     self.checked_blocked += 1;
                     self.next = (index + 1) % self.retained.len();
                 }
                 StepAdvance::Progressed => {
+                    step.take(limit, remaining);
                     self.progress_steps = self.progress_steps.saturating_add(1);
                     self.checked_blocked = 0;
                     self.next = (index + 1) % self.retained.len();
                     return Ok(KeyWorkerStep::Progressed);
                 }
                 StepAdvance::Done => {
+                    step.take(limit, remaining);
                     self.progress_steps = self.progress_steps.saturating_add(1);
                     let retained = self.retained.swap_remove(index);
                     // If a task moved into the completed position, visit it

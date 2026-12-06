@@ -17,7 +17,7 @@
 
 use super::*;
 use crate::{
-    exec::{chunk::typed_fixture, pipeline::driver_step::TurnWork},
+    exec::{chunk::typed_fixture, pipeline::driver_step::DriverTurn},
     runtime::runtime_state::RuntimeErrorState,
 };
 use arrow::{
@@ -74,7 +74,7 @@ fn fixture() -> Chunk {
 
 fn append(lane: &RetainedLane, input: &Chunk, ordinals: &[usize], work: &Account) -> bool {
     let control = RuntimeErrorState::default();
-    let mut turn = TurnWork::new(NonZeroU64::MIN, 64);
+    let mut turn = DriverTurn::new(NonZeroU64::MIN);
     let mut conversions = Default::default();
     let mut step =
         DriverStep::new(&control, &mut turn, &mut conversions).with_delivery_account(Some(work));

@@ -695,7 +695,6 @@ mod router_runtime_tests {
         let gates = fixture.gates(&program, &assignment).unwrap();
         let prepared = prepare_compiled_program_with_sink_materializer(
             Arc::clone(&program),
-            Duration::from_millis(10),
             |actual, authors| {
                 assert_eq!(
                     observed_width.replace(Some(actual.get())),

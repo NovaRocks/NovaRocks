@@ -22,7 +22,7 @@ use super::*;
 use crate::exec::node::scan::{ScanChunkStream, ScanOp, ScanOutputStream, ScanStreamSource};
 use crate::exec::operators::scan::StreamScanSourceFactory;
 use crate::exec::pipeline::OperatorInstance;
-use crate::exec::pipeline::driver_step::{DEFAULT_TURN_WORK_UNITS, DriverStep, TurnWork};
+use crate::exec::pipeline::driver_step::{DriverStep, DriverTurn};
 use crate::exec::pipeline::operator::FinishWatch;
 use crate::exec::pipeline::operator_factory::OperatorFactory;
 use crate::exec::pipeline::shape::StepOperator;
@@ -188,7 +188,7 @@ struct SourceCase {
     source: Arc<Source>,
     _factory: StreamScanSourceFactory,
     operator: OperatorInstance,
-    turn: TurnWork,
+    turn: DriverTurn,
 }
 impl SourceCase {
     fn new(consumer: Consumer, limit: Option<usize>) -> Self {
@@ -234,7 +234,7 @@ impl SourceCase {
             consumer._control.clone(),
         );
         let mut operator = factory.create(1, 0);
-        let turn = TurnWork::new(std::num::NonZeroU64::MIN, DEFAULT_TURN_WORK_UNITS);
+        let turn = DriverTurn::new(std::num::NonZeroU64::MIN);
         let (connector, observation) = turn.connector_binding();
         operator.bind_connector_turn(connector, observation);
         operator.set_mem_tracker(consumer.tracker.clone());
@@ -272,7 +272,6 @@ impl SourceCase {
     }
     fn pull(&mut self) -> ExecutionResult<Option<Chunk>> {
         self.turn.begin_turn_at(
-            DEFAULT_TURN_WORK_UNITS,
             std::time::Instant::now(),
             std::time::Duration::from_secs(3600),
         )?;

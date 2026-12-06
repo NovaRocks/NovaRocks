@@ -1072,7 +1072,7 @@ impl SummaryCoverage {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::exec::pipeline::driver_step::TurnWork;
+    use crate::exec::pipeline::driver_step::DriverTurn;
     use crate::runtime::{
         exchange::{ExchangeKey, ExecutionExchangeRegistry, online_unit},
         runtime_state::RuntimeState,
@@ -1627,10 +1627,10 @@ pub(crate) mod tests {
                 assert!(source.drive_for_test(&runtime).unwrap().output.is_none());
             }
             let errors = runtime.error_state();
-            let mut work = TurnWork::new(std::num::NonZeroU64::new(128).unwrap(), 128);
+            let mut work = DriverTurn::new(std::num::NonZeroU64::new(128).unwrap());
             let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
             for _ in 0..2 {
-                work.begin_turn(128).unwrap();
+                work.begin_turn().unwrap();
                 let SummaryRead::Summary(value) = input
                     .poll(&mut DriverStep::new(&errors, &mut work, &mut conversions))
                     .unwrap()
@@ -1639,7 +1639,7 @@ pub(crate) mod tests {
                 };
                 coverage.accept(value).unwrap();
             }
-            work.begin_turn(128).unwrap();
+            work.begin_turn().unwrap();
             assert!(matches!(
                 input
                     .poll(&mut DriverStep::new(&errors, &mut work, &mut conversions))
@@ -1787,7 +1787,7 @@ pub(crate) mod tests {
         )
         .unwrap();
         let errors = runtime.error_state();
-        let mut work = TurnWork::new(std::num::NonZeroU64::MIN, 64);
+        let mut work = DriverTurn::new(std::num::NonZeroU64::MIN);
         let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
         let mut ctx = DriverStep::new(&errors, &mut work, &mut conversions);
         let SummaryRead::Pending(before) = input.poll(&mut ctx).unwrap() else {
@@ -1872,7 +1872,7 @@ pub(crate) mod tests {
             )
             .unwrap();
         let errors = runtime.error_state();
-        let mut work = TurnWork::new(std::num::NonZeroU64::MIN, 64);
+        let mut work = DriverTurn::new(std::num::NonZeroU64::MIN);
         let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
         let mut ctx = DriverStep::new(&errors, &mut work, &mut conversions);
         let SummaryRead::Pending(wait) = input.poll(&mut ctx).unwrap() else {
@@ -1910,7 +1910,7 @@ pub(crate) mod tests {
         )
         .unwrap();
         let errors = runtime.error_state();
-        let mut work = TurnWork::new(std::num::NonZeroU64::MIN, 64);
+        let mut work = DriverTurn::new(std::num::NonZeroU64::MIN);
         let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
         let mut ctx = DriverStep::new(&errors, &mut work, &mut conversions);
         fixture.send(
@@ -2084,7 +2084,7 @@ pub(crate) mod tests {
 mod source_failure_tests {
     use super::{tests::*, *};
     use crate::{
-        exec::pipeline::driver_step::TurnWork,
+        exec::pipeline::driver_step::DriverTurn,
         runtime::{runtime_state::RuntimeState, task::ExecutionFailureCause},
     };
     use novarocks_failure_types::FailureProjection;
@@ -2358,7 +2358,7 @@ mod source_failure_tests {
                 .collect();
             let mut coverage = coverage(&fixture, &sources);
             let errors = runtime.error_state();
-            let mut work = TurnWork::new(std::num::NonZeroU64::MIN, 64);
+            let mut work = DriverTurn::new(std::num::NonZeroU64::MIN);
             let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
             let mut ctx = DriverStep::new(&errors, &mut work, &mut conversions);
             fixture.send_value(0, 1, Some(SummaryValue::zero(kind)), true);

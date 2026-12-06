@@ -11,6 +11,9 @@ use crate::runtime::mem_tracker::{MemTracker, process_mem_tracker};
 use crate::runtime::task::io::exchange_stream_sender::ExchangeUnitSendScheduler;
 use novarocks_memory::MemoryAuthority;
 
+/// Production driver turn duration, shared by every execution worker.
+pub const DEFAULT_DRIVER_TIME_SLICE: Duration = Duration::from_millis(10);
+
 /// Frozen process-local settings used to construct one execution runtime.
 ///
 /// Application composition resolves configuration defaults before creating this
@@ -18,6 +21,7 @@ use novarocks_memory::MemoryAuthority;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExecutionRuntimeConfig {
     pub driver_threads: usize,
+    pub driver_time_slice: Duration,
     pub exchange_io_max_inflight_bytes: usize,
     pub exchange_max_transmit_batched_bytes: usize,
     pub operator_buffer_chunks: usize,
@@ -359,6 +363,7 @@ pub(crate) fn test_execution_runtime_with_functions(
         ExecutionRuntime::new(
             ExecutionRuntimeConfig {
                 driver_threads: 1,
+                driver_time_slice: crate::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
                 exchange_io_max_inflight_bytes: 1024,
                 exchange_max_transmit_batched_bytes: 1024,
                 operator_buffer_chunks: 1,
@@ -446,6 +451,7 @@ mod tests {
     fn config() -> ExecutionRuntimeConfig {
         ExecutionRuntimeConfig {
             driver_threads: 1,
+            driver_time_slice: crate::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
             exchange_io_max_inflight_bytes: 1,
             exchange_max_transmit_batched_bytes: 1,
             operator_buffer_chunks: 1,

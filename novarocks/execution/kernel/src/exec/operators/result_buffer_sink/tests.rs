@@ -246,7 +246,7 @@ fn prepare_test_sink(operator: &mut dyn Operator) {
 
 fn with_context<T>(action: impl FnOnce(&mut DriverStep<'_>) -> T) -> T {
     let control = crate::runtime::runtime_state::RuntimeErrorState::default();
-    let mut turn = crate::exec::pipeline::driver_step::TurnWork::new(std::num::NonZeroU64::MIN, 64);
+    let mut turn = crate::exec::pipeline::driver_step::DriverTurn::new(std::num::NonZeroU64::MIN);
     action(&mut DriverStep::new(
         &control,
         &mut turn,
@@ -378,7 +378,7 @@ fn accepted_result_input_and_credit_survive_eos_until_ordered_cancel() {
     assert!(tracker.current() > 0);
     let allocated = tracker.allocated();
     let control = crate::runtime::runtime_state::RuntimeErrorState::default();
-    let mut turn = crate::exec::pipeline::driver_step::TurnWork::new(std::num::NonZeroU64::MIN, 0);
+    let mut turn = crate::exec::pipeline::driver_step::DriverTurn::new(std::num::NonZeroU64::MIN);
     let mut value_conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
     let mut ctx = DriverStep::new(&control, &mut turn, &mut value_conversions);
     assert!(matches!(operator.initial_step(), NextStep::Runnable));

@@ -138,7 +138,7 @@ fn control(fail_at: Option<usize>, cause: KernelFailure) -> Arc<Control> {
 }
 fn with_context<T>(state: &RuntimeState, action: impl FnOnce(&mut DriverStep<'_>) -> T) -> T {
     let error = state.error_state();
-    let mut work = crate::exec::pipeline::driver_step::TurnWork::new(std::num::NonZeroU64::MIN, 64);
+    let mut work = crate::exec::pipeline::driver_step::DriverTurn::new(std::num::NonZeroU64::MIN);
     action(&mut DriverStep::new(
         &error,
         &mut work,
@@ -238,14 +238,14 @@ fn compiled_generate_series_control_original_whole_data_has_no_late_footer_or_ro
 #[test]
 fn compiled_generate_series_control_finishing_owes_exact_output_then_latches_finished() {
     use crate::exec::pipeline::{
-        driver_step::TurnWork, input::RawInput, shape::StepOperator, step::InputResult,
+        driver_step::DriverTurn, input::RawInput, shape::StepOperator, step::InputResult,
     };
     let state = RuntimeState::default();
     let error = state.error_state();
     let control = control(None, KernelFailure::Cancelled);
     let (kernel, chunk) = instance([1, 9, 2], control);
     let mut processor = Transform::hydrating(kernel);
-    let mut work = TurnWork::new(std::num::NonZeroU64::MIN, 64);
+    let mut work = DriverTurn::new(std::num::NonZeroU64::MIN);
     let mut value_conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
     let mut ctx = DriverStep::new(&error, &mut work, &mut value_conversions);
     assert!(matches!(processor.initial_step(), NextStep::NeedInput));

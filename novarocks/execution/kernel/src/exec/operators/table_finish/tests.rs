@@ -296,14 +296,9 @@ impl TableWriteAggregateFaultHook for RejectAggregateBoundary {
     }
 }
 
-fn with_step<T>(
-    state: &RuntimeState,
-    units: u32,
-    action: impl FnOnce(&mut DriverStep<'_>) -> T,
-) -> T {
+fn with_step<T>(state: &RuntimeState, action: impl FnOnce(&mut DriverStep<'_>) -> T) -> T {
     let error = state.error_state();
-    let mut work =
-        crate::exec::pipeline::driver_step::TurnWork::new(std::num::NonZeroU64::MIN, units);
+    let mut work = crate::exec::pipeline::driver_step::DriverTurn::new(std::num::NonZeroU64::MIN);
     action(&mut DriverStep::new(
         &error,
         &mut work,
@@ -321,7 +316,7 @@ fn finish_failure(
     operator: &mut dyn crate::exec::pipeline::shape::StepOperator,
     state: &RuntimeState,
 ) -> ExecutionFailure {
-    with_step(state, 64, |ctx| {
+    with_step(state, |ctx| {
         if let Err(error) = operator.finish(ctx) {
             return error;
         }
@@ -345,7 +340,7 @@ fn await_final_wait(
     state: &RuntimeState,
 ) -> WaitFact {
     for _ in 0..16 {
-        let result = with_step(state, 64, |ctx| operator.drive(ctx)).unwrap();
+        let result = with_step(state, |ctx| operator.drive(ctx)).unwrap();
         if let NextStep::Wait(wait) = result.next {
             return wait;
         }
@@ -659,6 +654,7 @@ fn composite_runtime_state(
         ExecutionRuntime::new(
             ExecutionRuntimeConfig {
                 driver_threads: 1,
+                driver_time_slice: crate::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
                 exchange_io_max_inflight_bytes: 1024,
                 exchange_max_transmit_batched_bytes: 1024,
                 operator_buffer_chunks: 1,
@@ -1314,7 +1310,7 @@ fn table_finish_emits_nothing_before_eos_and_releases_its_buffer_on_abort() {
 
 #[test]
 fn native_finish_applies_accepted_rows_before_eos_and_signals_once() {
-    use crate::exec::pipeline::{driver_step::TurnWork, shape::StepOperator, step::InputResult};
+    use crate::exec::pipeline::{driver_step::DriverTurn, shape::StepOperator, step::InputResult};
     let tracker = MemTracker::new_root("native finish quantum custody");
     let factory = factory(1);
     let mut operator = factory.create_operator(1, 0);
@@ -1324,7 +1320,7 @@ fn native_finish_applies_accepted_rows_before_eos_and_signals_once() {
     let state = RuntimeState::default();
     operator.bind_runtime_state(&state).unwrap();
     let error = state.error_state();
-    let mut work = TurnWork::new(std::num::NonZeroU64::MIN, 0);
+    let mut work = DriverTurn::new(std::num::NonZeroU64::MIN);
     let mut value_conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
     let mut ctx = DriverStep::new(&error, &mut work, &mut value_conversions);
     assert!(matches!(
@@ -1447,7 +1443,7 @@ fn table_finish_rejects_a_writer_row_that_arrives_after_eos() {
     install_protocol_creator(operator.as_mut());
     operator.prepare().unwrap();
     let state = RuntimeState::default();
-    with_step(&state, 64, |ctx| {
+    with_step(&state, |ctx| {
         let step = operator.as_mut();
         step.finish(ctx).unwrap();
         let raw = RawInput::for_test(writer_rows(vec![row_count_row(0, 1)]));
@@ -1831,7 +1827,7 @@ fn composite_finish_forwards_child_readiness_before_and_after_gather_eos() {
         &source_identity,
         &operator.control_observable().unwrap()
     ));
-    with_step(&state, 64, |ctx| {
+    with_step(&state, |ctx| {
         let input = composite_rows(
             &writer_schema,
             vec![
@@ -1889,7 +1885,7 @@ fn composite_finish_forwards_child_readiness_before_and_after_gather_eos() {
     let mut summaries = 0;
     let mut parked = None;
     for _ in 0..12 {
-        let result = with_step(&state, 64, |ctx| operator.drive(ctx)).unwrap();
+        let result = with_step(&state, |ctx| operator.drive(ctx)).unwrap();
         if let Some(output) = result.output {
             summaries += output.len();
         }
@@ -1911,7 +1907,7 @@ fn composite_finish_forwards_child_readiness_before_and_after_gather_eos() {
     assert!(wait.is_ready());
     let mut artifacts = 0;
     for _ in 0..32 {
-        let result = with_step(&state, 64, |ctx| operator.drive(ctx)).unwrap();
+        let result = with_step(&state, |ctx| operator.drive(ctx)).unwrap();
         if let Some(output) = result.output {
             artifacts += output.len();
         }
@@ -2007,13 +2003,11 @@ fn composite_finish_counts_final_aggregate_work_wait_as_one_interval() {
     )
     .expect("partial input");
 
-    with_step(&state, 64, |ctx| operator.finish(ctx)).unwrap();
+    with_step(&state, |ctx| operator.finish(ctx)).unwrap();
     let wait = await_final_wait(&mut operator, &state);
     for _ in 0..3 {
         assert!(matches!(
-            with_step(&state, 64, |ctx| operator.drive(ctx))
-                .unwrap()
-                .next,
+            with_step(&state, |ctx| operator.drive(ctx)).unwrap().next,
             NextStep::Wait(_)
         ));
     }
@@ -2076,7 +2070,7 @@ fn composite_finish_closes_final_aggregate_work_wait_on_failure() {
         ),
     )
     .expect("partial input");
-    with_step(&state, 64, |ctx| operator.finish(ctx)).unwrap();
+    with_step(&state, |ctx| operator.finish(ctx)).unwrap();
     let wait = await_final_wait(&mut operator, &state);
     assert!(!wait.is_ready());
     std::thread::sleep(Duration::from_millis(1));
@@ -3993,7 +3987,7 @@ fn typed_finish_waits_for_every_kind_end_and_emits_exact_verification_after_row_
     use crate::exec::operators::{
         logical_change_summary::tests::IngressFixture, setop::union_all_shared::UnionAllSharedState,
     };
-    use crate::exec::pipeline::driver_step::TurnWork;
+    use crate::exec::pipeline::driver_step::DriverTurn;
     use novarocks_result_types::{
         DeleteVerificationCounts, LogicalChangeCounts, PerKind, SummaryKind, SummaryValue,
     };
@@ -4031,7 +4025,7 @@ fn typed_finish_waits_for_every_kind_end_and_emits_exact_verification_after_row_
             false,
         );
         let errors = state.error_state();
-        let mut work = TurnWork::new(std::num::NonZeroU64::MIN, 0);
+        let mut work = DriverTurn::new(std::num::NonZeroU64::MIN);
         let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
         for _ in 0..120 {
             let step = source
@@ -4118,7 +4112,7 @@ fn logical_change_summary_finish_drains_writers_before_summary_end() {
     use crate::exec::operators::{
         logical_change_summary::tests::IngressFixture, setop::union_all_shared::UnionAllSharedState,
     };
-    use crate::exec::pipeline::driver_step::TurnWork;
+    use crate::exec::pipeline::driver_step::DriverTurn;
     for summary_first in [true, false] {
         let state = RuntimeState::default();
         let shared = UnionAllSharedState::new_with_limits(1, 901, 1, 1);
@@ -4141,7 +4135,7 @@ fn logical_change_summary_finish_drains_writers_before_summary_end() {
         let mut source = factory.create(1, 0);
         prepare_logical_finish(source.as_mut(), &state);
         let errors = state.error_state();
-        let mut work = TurnWork::new(std::num::NonZeroU64::MIN, 0);
+        let mut work = DriverTurn::new(std::num::NonZeroU64::MIN);
         let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
         let mut outputs = Vec::new();
         for _ in 0..20 {
@@ -4415,7 +4409,7 @@ fn logical_change_summary_finish_steps_include_real_statistics_and_grouped_unpiv
     use crate::exec::operators::{
         logical_change_summary::tests::IngressFixture, setop::union_all_shared::UnionAllSharedState,
     };
-    use crate::exec::pipeline::driver_step::TurnWork;
+    use crate::exec::pipeline::driver_step::DriverTurn;
     let (fixture, state, schema) = composite_fixture(2, 1, 1);
     let shared = UnionAllSharedState::new_with_limits(1, 905, 1, 1);
     let state = IngressFixture::task_state(&state);
@@ -4477,7 +4471,7 @@ fn logical_change_summary_finish_steps_include_real_statistics_and_grouped_unpiv
         .create(1, 0);
     prepare_logical_finish(source.as_mut(), &state);
     let errors = state.error_state();
-    let mut work = TurnWork::new(std::num::NonZeroU64::MIN, 0);
+    let mut work = DriverTurn::new(std::num::NonZeroU64::MIN);
     let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
     let mut chunks = Vec::new();
     let mut done = false;
@@ -4515,7 +4509,7 @@ fn logical_change_summary_finish_preloaded_separate_end_requires_no_future_produ
     use crate::exec::operators::{
         logical_change_summary::tests::IngressFixture, setop::union_all_shared::UnionAllSharedState,
     };
-    use crate::exec::pipeline::driver_step::TurnWork;
+    use crate::exec::pipeline::driver_step::DriverTurn;
     let (fixture, state, schema) = composite_fixture(2, 1, 1);
     let shared = UnionAllSharedState::new_with_limits(1, 905, 1, 1);
     let state = IngressFixture::task_state(&state);
@@ -4580,7 +4574,7 @@ fn logical_change_summary_finish_preloaded_separate_end_requires_no_future_produ
         .create(1, 0);
     prepare_logical_finish(source.as_mut(), &state);
     let errors = state.error_state();
-    let mut work = TurnWork::new(std::num::NonZeroU64::MIN, 0);
+    let mut work = DriverTurn::new(std::num::NonZeroU64::MIN);
     let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
     let mut chunks = Vec::new();
     let mut done = false;

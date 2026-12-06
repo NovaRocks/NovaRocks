@@ -32,7 +32,7 @@ use test_support::*;
 
 #[test]
 fn variant_instance_shuffle_spreads_only_complete_grouping_occurrences() {
-    use crate::exec::pipeline::driver_step::TurnWork;
+    use crate::exec::pipeline::driver_step::DriverTurn;
     use novarocks_type_contract::PartitionHashAlgorithm;
     use novarocks_value_arrays::decode::ValueConversionContext;
     let (array, ty) = crate::exec::hash_table::partition_keys::variant_partition_fixture();
@@ -50,7 +50,7 @@ fn variant_instance_shuffle_spreads_only_complete_grouping_occurrences() {
         MemTracker::new_root("Variant instance partition fixture"),
         control.clone(),
     ).unwrap();
-    let mut budget = TurnWork::new(std::num::NonZeroU64::MIN, 64);
+    let mut budget = DriverTurn::new(std::num::NonZeroU64::MIN);
     let mut conversions = ValueConversionContext::default();
     let mut step = DriverStep::new(&control, &mut budget, &mut conversions);
     let mut cursor = 0;
@@ -2708,7 +2708,7 @@ mod conditional_compiled_selection {
     ) -> ExecutionResult<CompiledPartitionBatch> {
         let control = RuntimeErrorState::default();
         let mut work =
-            crate::exec::pipeline::driver_step::TurnWork::new(std::num::NonZeroU64::MIN, 64);
+            crate::exec::pipeline::driver_step::DriverTurn::new(std::num::NonZeroU64::MIN);
         let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
         let mut ctx = DriverStep::new(&control, &mut work, &mut conversions);
         sink.compiled_partition_keys(&mut ctx, chunk)
@@ -2874,7 +2874,7 @@ fn conditional_network_routes_true_keys_and_round_robins_false_or_null_rows() {
     let source = typed_int64_chunk(6);
     let state = fixture.state();
     let control = state.error_state();
-    let mut work = crate::exec::pipeline::driver_step::TurnWork::new(std::num::NonZeroU64::MIN, 64);
+    let mut work = crate::exec::pipeline::driver_step::DriverTurn::new(std::num::NonZeroU64::MIN);
     let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
     let mut ctx = DriverStep::new(&control, &mut work, &mut conversions);
     let mask = BooleanArray::from(vec![
@@ -2929,7 +2929,7 @@ fn all_bypass_needs_no_key_column_or_key_decode_and_wraps_its_cursor() {
     );
     let state = fixture.state();
     let control = state.error_state();
-    let mut work = crate::exec::pipeline::driver_step::TurnWork::new(std::num::NonZeroU64::MIN, 64);
+    let mut work = crate::exec::pipeline::driver_step::DriverTurn::new(std::num::NonZeroU64::MIN);
     let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
     let mut ctx = DriverStep::new(&control, &mut work, &mut conversions);
     let mut cursor = 2;
@@ -2954,7 +2954,7 @@ fn selected_network_target_key_cannot_acquire_the_null_identity() {
     );
     let state = fixture.state();
     let control = state.error_state();
-    let mut work = crate::exec::pipeline::driver_step::TurnWork::new(std::num::NonZeroU64::MIN, 64);
+    let mut work = crate::exec::pipeline::driver_step::DriverTurn::new(std::num::NonZeroU64::MIN);
     let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
     let mut ctx = DriverStep::new(&control, &mut work, &mut conversions);
     let failure = instance_partition_rows(&batch, &source, 3, 4, &mut 0, &mut ctx).unwrap_err();
@@ -2977,7 +2977,7 @@ fn hierarchical_network_uses_frozen_instance_domain_and_keeps_ordinary_mapping()
     );
     let state = fixture.state();
     let control = state.error_state();
-    let mut work = crate::exec::pipeline::driver_step::TurnWork::new(std::num::NonZeroU64::MIN, 64);
+    let mut work = crate::exec::pipeline::driver_step::DriverTurn::new(std::num::NonZeroU64::MIN);
     let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
     let mut ctx = DriverStep::new(&control, &mut work, &mut conversions);
     assert_eq!(
@@ -3027,7 +3027,7 @@ fn ordinary_v2_network_colocates_reordered_maps_without_changing_v1() {
     };
     let state = fixture.state();
     let control = state.error_state();
-    let mut work = crate::exec::pipeline::driver_step::TurnWork::new(std::num::NonZeroU64::MIN, 64);
+    let mut work = crate::exec::pipeline::driver_step::DriverTurn::new(std::num::NonZeroU64::MIN);
     let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
     let mut ctx = DriverStep::new(&control, &mut work, &mut conversions);
     let mut bypass = 0;
@@ -3064,7 +3064,7 @@ fn network_partition_scope_preserves_the_exact_originating_stop() {
     ));
     let control = state.error_state();
     control.set_error(original.clone());
-    let mut work = crate::exec::pipeline::driver_step::TurnWork::new(std::num::NonZeroU64::MIN, 64);
+    let mut work = crate::exec::pipeline::driver_step::DriverTurn::new(std::num::NonZeroU64::MIN);
     let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
     let mut ctx = DriverStep::new(&control, &mut work, &mut conversions);
     assert_eq!(

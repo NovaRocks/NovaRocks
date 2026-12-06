@@ -149,7 +149,7 @@ fn graph(
         ),
     );
     crate::exec::pipeline::executor::prepare_compiled_program_pipeline_execution_with_profiler_and_schema_preparation(
-        Arc::clone(program), std::time::Duration::from_millis(10),
+        Arc::clone(program),
         Box::new(crate::exec::operators::ResultSinkFactory::new(crate::exec::operators::ResultSinkBuffer::new())),
         ExchangeBindings::default(), ScanBindings::default(),
         crate::runtime::task::CompiledWriterBindings::default(), None, None, 1, state,

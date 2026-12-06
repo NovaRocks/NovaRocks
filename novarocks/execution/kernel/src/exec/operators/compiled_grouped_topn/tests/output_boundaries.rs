@@ -20,7 +20,7 @@ use super::*;
 #[test]
 fn compiled_grouped_topn_steps_publish_one_candidate_at_a_time() {
     use crate::exec::pipeline::{
-        driver_step::{DriverStep, TurnWork},
+        driver_step::{DriverStep, DriverTurn},
         input::RawInput,
         shape::StepOperator,
         step::{InputResult, NextStep},
@@ -29,7 +29,7 @@ fn compiled_grouped_topn_steps_publish_one_candidate_at_a_time() {
     let tracker = MemTracker::new_root("grouped-step-candidate-output");
     let mut processor = populated(&f, tracker.clone());
     let control = RuntimeErrorState::default();
-    let mut work = TurnWork::new(std::num::NonZeroU64::MIN, 0);
+    let mut work = DriverTurn::new(std::num::NonZeroU64::MIN);
     processor
         .finish(&mut DriverStep::new(
             &control,

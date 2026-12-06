@@ -20,11 +20,13 @@ use super::{
     frame::{Phase, SetOpFrame, is_cancellation},
     installed_dop, installed_slot, wait,
 };
+#[cfg(test)]
+use crate::exec::pipeline::driver_step::DriverTurn;
 use crate::{
     exec::{
         hash_table::key_index::BulkWork,
         pipeline::{
-            driver_step::{DriverStep, TurnWork},
+            driver_step::{DriverStep, StepWork, WorkPages},
             operator::{
                 ExitFailure, ExitObservation, FinishWatch, InputConstructionFactory, Operator,
                 OperatorLifecycle,
@@ -48,7 +50,7 @@ use crate::{
     },
 };
 use novarocks_memory::Account;
-use std::sync::Arc;
+use std::{num::NonZeroUsize, sync::Arc};
 
 pub(crate) struct SetOpFinalizeFactory {
     name: String,
@@ -239,8 +241,13 @@ impl SourceKernel for FinalizeSource {
                 .as_mut()
                 .ok_or_else(|| contract("set operation finalizer has no original worker"))?;
             let account = ctx.delivery_account();
-            let (next, keys) =
-                worker.step_with_delivery(&prepared.frame, ctx.work(), &work, account)?;
+            let (next, keys) = worker.step_with_delivery(
+                &prepared.frame,
+                ctx.pages(),
+                ctx.step_work(),
+                &work,
+                account,
+            )?;
             if let (Some(count), Some(counter)) = (keys, &self.key_count) {
                 counter.set(i64::try_from(count).unwrap_or(i64::MAX));
             }
@@ -293,22 +300,23 @@ impl FinalizeWorker {
     pub(super) fn step(
         &mut self,
         frame: &SetOpFrame,
-        turn: &mut TurnWork,
+        turn: &mut DriverTurn,
         work: &BulkWork<'_>,
     ) -> ExecutionResult<(NextStep, Option<usize>)> {
-        self.step_with_delivery(frame, turn, work, None)
+        self.step_with_delivery(frame, turn.pages(), &mut StepWork::default(), work, None)
     }
 
     fn step_with_delivery(
         &mut self,
         frame: &SetOpFrame,
-        turn: &mut TurnWork,
+        pages: WorkPages,
+        step: &mut StepWork,
         work: &BulkWork<'_>,
         account: Option<&Account>,
     ) -> ExecutionResult<(NextStep, Option<usize>)> {
         let observable = frame.completion.observable();
         let generation = observable.generation();
-        let result = self.step_active(frame, turn, work, account);
+        let result = self.step_active(frame, pages, step, work, account);
         match result {
             Err(cause)
                 if is_cancellation(&cause)
@@ -333,7 +341,8 @@ impl FinalizeWorker {
     fn step_active(
         &mut self,
         frame: &SetOpFrame,
-        turn: &mut TurnWork,
+        pages: WorkPages,
+        step: &mut StepWork,
         work: &BulkWork<'_>,
         account: Option<&Account>,
     ) -> ExecutionResult<(Option<NextStep>, Option<usize>)> {
@@ -357,7 +366,7 @@ impl FinalizeWorker {
             Phase::Keys { graph, .. } => {
                 let next = match self
                     .keys
-                    .step_with_delivery(&graph, &changed, turn, work, account)?
+                    .step_with_delivery(&graph, &changed, pages, step, work, account)?
                 {
                     KeyWorkerStep::Finished => {
                         drop(graph);
@@ -368,7 +377,6 @@ impl FinalizeWorker {
                     }
                     KeyWorkerStep::Progressed => Some(NextStep::Runnable),
                     KeyWorkerStep::Blocked => None,
-                    KeyWorkerStep::Yielded => Some(NextStep::Yield),
                 };
                 Ok((next, None))
             }
@@ -394,7 +402,13 @@ impl FinalizeWorker {
                     .bitmap
                     .as_mut()
                     .expect("original bitmap init obligation");
-                let next = match lease.initialize(turn.pages().words::<u64>(), work.control)? {
+                let limit = pages.words::<u64>().get();
+                let Some(words) = NonZeroUsize::new(step.remaining(limit)) else {
+                    return Ok((Some(NextStep::Runnable), None));
+                };
+                let progress = lease.initialize(words, work.control)?;
+                step.take(limit, words.get());
+                let next = match progress {
                     InitProgress::Initialized => {
                         lease.settle()?;
                         self.bitmap = None;
@@ -406,7 +420,6 @@ impl FinalizeWorker {
                         NextStep::Runnable
                     }
                     InitProgress::Progressed => NextStep::Runnable,
-                    InitProgress::Yielded => NextStep::Yield,
                 };
                 Ok((Some(next), None))
             }

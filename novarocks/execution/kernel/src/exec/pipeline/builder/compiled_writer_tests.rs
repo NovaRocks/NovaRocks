@@ -830,7 +830,6 @@ fn run(
 ) -> crate::runtime::task::ExecutionResult<()> {
     prepare_compiled_program_pipeline_execution_with_profiler(
         Arc::clone(program),
-        Duration::from_millis(10),
         sink,
         exchange,
         crate::exec::pipeline::binding::ScanBindings::default(),
@@ -1536,6 +1535,7 @@ mod statistics {
             ExecutionRuntime::new(
                 ExecutionRuntimeConfig {
                     driver_threads: 1,
+                    driver_time_slice: crate::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
                     exchange_io_max_inflight_bytes: 1024,
                     exchange_max_transmit_batched_bytes: 16 * 1024 * 1024,
                     operator_buffer_chunks: 1,
@@ -2370,7 +2370,7 @@ mod statistics {
             match step.next {
                 NextStep::Finished => return Ok(output),
                 NextStep::Wait(_) => std::thread::sleep(Duration::from_millis(2)),
-                NextStep::Runnable | NextStep::Yield => {}
+                NextStep::Runnable => {}
                 NextStep::NeedInput => panic!("fixture signaled EOS before finalization"),
             }
         }
@@ -2402,7 +2402,6 @@ mod statistics {
                     input = returned;
                     match next {
                         AdmissionNext::Wait(_) => std::thread::sleep(Duration::from_millis(2)),
-                        AdmissionNext::Yield => {}
                         AdmissionNext::ResumeExisting => {
                             assert!(calls.drive()?.output.is_none(), "no prefix before EOS");
                         }

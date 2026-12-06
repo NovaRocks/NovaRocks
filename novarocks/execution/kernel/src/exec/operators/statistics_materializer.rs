@@ -789,7 +789,6 @@ impl StepOperator for StatisticsMaterializer {
                 self.next = next.clone();
                 return Ok(RootStep::Pending(match next {
                     NextStep::Wait(wait) => RootPending::Wait(wait),
-                    NextStep::Yield => RootPending::Yield,
                     _ => RootPending::Runnable,
                 }));
             }

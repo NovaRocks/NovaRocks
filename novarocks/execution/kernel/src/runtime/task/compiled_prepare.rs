@@ -25,7 +25,6 @@
 use crate::runtime::task::io::ResultPresentation;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::time::Duration;
 
 use novarocks_local_program::{LocalProgram, ProgramNodeId, ProgramNodeKind, StaticSinkProgram};
 
@@ -685,7 +684,6 @@ fn prepare_compiled_task_in(
         let work_pages = crate::exec::pipeline::driver_step::WorkPages::new(output_policy);
         prepare_compiled_program_with_sink_materializer(
             Arc::clone(program),
-            Duration::from_millis(50),
             |actual_root_dop, authors| {
                 materialize_compiled_sink_for_pipeline(
                     program,

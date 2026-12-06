@@ -24,7 +24,6 @@ use crate::exec::operators::{ResultSinkBuffer, ResultSinkFactory};
 use crate::exec::pipeline::binding::{ExchangeBindings, ScanBindings};
 use crate::exec::pipeline::executor::prepare_compiled_program_pipeline_execution_with_profiler;
 use crate::runtime::task::CompiledWriterBindings;
-use std::time::Duration;
 
 struct BothPorts {
     producer: Arc<super::super::super::Session>,
@@ -105,7 +104,6 @@ fn compiled_ordered_pipeline_direct_checked_scan_runs_the_actual_two_partition_c
     let output = ResultSinkBuffer::new();
     let prepared = prepare_compiled_program_pipeline_execution_with_profiler(
         program.clone(),
-        Duration::from_millis(10),
         Box::new(ResultSinkFactory::new(output.clone())),
         ExchangeBindings::default(),
         scans,

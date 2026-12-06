@@ -294,7 +294,7 @@ fn real_bitmap_allocator_refusal_exits_without_a_second_budget() {
 fn shared_exchange_keeps_one_file_author_across_routes_and_waits_for_every_producer() {
     use crate::exec::hash_table::partition_keys::exchange_v1_hashes_observed;
     use crate::exec::operators::local_exchanger::{LocalExchangePartitionSpec, LocalExchanger};
-    use crate::exec::pipeline::driver_step::TurnWork;
+    use crate::exec::pipeline::driver_step::DriverTurn;
     use novarocks_type_contract::PartitionHashDomain;
     use novarocks_value_arrays::{decode::ValueConversionContext, reachability::ReachableRows};
     use std::num::NonZeroU64;
@@ -354,7 +354,7 @@ fn shared_exchange_keeps_one_file_author_across_routes_and_waits_for_every_produ
                 })
                 .collect::<Vec<_>>();
             let push = |chunk| {
-                let mut turn = TurnWork::new(NonZeroU64::MIN, 64);
+                let mut turn = DriverTurn::new(NonZeroU64::MIN);
                 routes
                     .accept_created(
                         None,

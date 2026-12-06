@@ -949,7 +949,7 @@ impl TransformKernel for CompiledWriterPartialProcessor {
         self.input = Some(input.into_uncovered_chunk()?);
         self.drive(ctx)
     }
-    fn drive(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
+    fn drive(&mut self, _ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
         if let Some(chunk) = self.input.take() {
             let rows = u64::try_from(chunk.len()).expect("supported row count fits u64");
             if !chunk.is_empty() {
@@ -2232,7 +2232,7 @@ impl GroupedUnpivotKernel for CompiledGroupedUnpivot {
     }
 }
 impl SourceKernel for CompiledGroupedUnpivot {
-    fn poll_output(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
+    fn poll_output(&mut self, _ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
         if self.next == self.targets.len() {
             return Ok(StepResult::new(None, NextStep::Finished, 0));
         }

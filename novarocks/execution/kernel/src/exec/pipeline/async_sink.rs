@@ -1713,7 +1713,7 @@ mod tests {
         fn consume_for_test(&mut self, state: &RuntimeState, chunk: Chunk) -> ExecutionResult<()> {
             let control = state.error_state();
             let mut work =
-                crate::exec::pipeline::driver_step::TurnWork::new(std::num::NonZeroU64::MIN, 64);
+                crate::exec::pipeline::driver_step::DriverTurn::new(std::num::NonZeroU64::MIN);
             let mut value_conversions =
                 novarocks_value_arrays::decode::ValueConversionContext::default();
             let mut ctx = DriverStep::new(&control, &mut work, &mut value_conversions);
@@ -1731,7 +1731,7 @@ mod tests {
         fn finish_for_test(&mut self, state: &RuntimeState) -> ExecutionResult<()> {
             let control = state.error_state();
             let mut work =
-                crate::exec::pipeline::driver_step::TurnWork::new(std::num::NonZeroU64::MIN, 64);
+                crate::exec::pipeline::driver_step::DriverTurn::new(std::num::NonZeroU64::MIN);
             let mut value_conversions =
                 novarocks_value_arrays::decode::ValueConversionContext::default();
             let mut ctx = DriverStep::new(&control, &mut work, &mut value_conversions);
@@ -2015,7 +2015,7 @@ mod tests {
         let receiver_bytes = receiver.current();
         let control = state.error_state();
         let mut work =
-            crate::exec::pipeline::driver_step::TurnWork::new(std::num::NonZeroU64::MIN, 64);
+            crate::exec::pipeline::driver_step::DriverTurn::new(std::num::NonZeroU64::MIN);
         let mut value_conversions =
             novarocks_value_arrays::decode::ValueConversionContext::default();
         let mut ctx = DriverStep::new(&control, &mut work, &mut value_conversions);
@@ -2261,6 +2261,7 @@ mod tests {
             crate::runtime::ExecutionRuntime::new(
                 crate::runtime::ExecutionRuntimeConfig {
                     driver_threads: 1,
+                    driver_time_slice: crate::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
                     exchange_io_max_inflight_bytes: 1024,
                     exchange_max_transmit_batched_bytes: 1024,
                     operator_buffer_chunks: 1,
@@ -3237,7 +3238,7 @@ mod tests {
         let channel = op.sender.as_ref().unwrap().clone();
         let control = state.error_state();
         let mut work =
-            crate::exec::pipeline::driver_step::TurnWork::new(std::num::NonZeroU64::MIN, 64);
+            crate::exec::pipeline::driver_step::DriverTurn::new(std::num::NonZeroU64::MIN);
         let mut value_conversions =
             novarocks_value_arrays::decode::ValueConversionContext::default();
         let mut ctx = DriverStep::new(&control, &mut work, &mut value_conversions);
@@ -3435,7 +3436,7 @@ mod tests {
         drop(hold);
         let control = state.error_state();
         let mut work =
-            crate::exec::pipeline::driver_step::TurnWork::new(std::num::NonZeroU64::MIN, 64);
+            crate::exec::pipeline::driver_step::DriverTurn::new(std::num::NonZeroU64::MIN);
         let mut value_conversions =
             novarocks_value_arrays::decode::ValueConversionContext::default();
         let mut ctx = DriverStep::new(&control, &mut work, &mut value_conversions);

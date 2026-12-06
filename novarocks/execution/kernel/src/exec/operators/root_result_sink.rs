@@ -1069,7 +1069,7 @@ mod tests {
     ) -> ExecutionResult<T> {
         let control = crate::runtime::runtime_state::RuntimeErrorState::default();
         let mut work =
-            crate::exec::pipeline::driver_step::TurnWork::new(std::num::NonZeroU64::MIN, 64);
+            crate::exec::pipeline::driver_step::DriverTurn::new(std::num::NonZeroU64::MIN);
         action(&mut DriverStep::new(
             &control,
             &mut work,
@@ -1963,8 +1963,8 @@ mod tests {
                     self.workspace = Some(array);
                 }
                 assert_eq!(input.generation(), self.generation.load(Ordering::SeqCst));
-                assert_ne!(self.last_turn, Some(ctx.work().generation().get()));
-                self.last_turn = Some(ctx.work().generation().get());
+                assert_ne!(self.last_turn, Some(ctx.turn_generation().get()));
+                self.last_turn = Some(ctx.turn_generation().get());
                 if turn == 1
                     && let Some(observable) = self.pause.take()
                 {
@@ -1979,7 +1979,7 @@ mod tests {
                     )));
                 }
                 if turn < 2 {
-                    return Ok(RootStep::Pending(RootPending::Yield));
+                    return Ok(RootStep::Pending(RootPending::Runnable));
                 }
                 match self.exit {
                     QuantumExit::Empty => Ok(RootStep::Complete(StepResult::new(
@@ -2090,14 +2090,11 @@ mod tests {
         assert_eq!(session.held_bytes.load(Ordering::SeqCst), 0);
     }
     #[test]
-    fn yielded_root_pull_keeps_the_same_original_grant_until_host_input_exit() {
+    fn runnable_root_pull_keeps_the_same_original_grant_until_host_input_exit() {
         let session = Session::new();
         let (mut driver, pulls, generation) = quantum_driver(&session, QuantumExit::Chunk);
         for turn in 1..=2 {
-            assert_eq!(
-                driver.process(Duration::from_millis(100)),
-                DriverState::Ready
-            );
+            assert_eq!(driver.process(Duration::ZERO), DriverState::Ready);
             assert_eq!(pulls.load(Ordering::SeqCst), turn);
             assert_eq!(
                 session.held_bytes.load(Ordering::SeqCst),
@@ -2115,6 +2112,9 @@ mod tests {
             );
             assert!(session.input.lock().unwrap().is_none());
         }
+        assert_eq!(driver.process(Duration::ZERO), DriverState::Ready);
+        assert_eq!(pulls.load(Ordering::SeqCst), 3);
+        assert!(session.input.lock().unwrap().is_none());
         assert_eq!(
             driver.process(Duration::from_millis(100)),
             DriverState::Blocked(crate::exec::pipeline::operator::BlockedReason::OutputFull)
@@ -2145,14 +2145,11 @@ mod tests {
         let event = Arc::new(Observable::new());
         let (mut driver, pulls, generation) =
             quantum_driver_with_pause(&session, QuantumExit::Chunk, Some(event.clone()));
-        assert_eq!(
-            driver.process(Duration::from_millis(100)),
-            DriverState::Ready
-        );
+        assert_eq!(driver.process(Duration::ZERO), DriverState::Ready);
         let original_generation = generation.load(Ordering::SeqCst);
         for _ in 0..2 {
             assert_eq!(
-                driver.process(Duration::from_millis(100)),
+                driver.process(Duration::ZERO),
                 DriverState::Blocked(crate::exec::pipeline::operator::BlockedReason::InputEmpty)
             );
             let (wait, observed, _) = driver.blocked_observable_snapshot().unwrap();
@@ -2172,6 +2169,9 @@ mod tests {
         event.notify_observers();
         assert_ne!(endpoint.generation(), observed);
         driver.set_ready();
+        assert_eq!(driver.process(Duration::ZERO), DriverState::Ready);
+        assert_eq!(pulls.load(Ordering::SeqCst), 3);
+        assert!(session.input.lock().unwrap().is_none());
         assert_eq!(
             driver.process(Duration::from_millis(100)),
             DriverState::Blocked(crate::exec::pipeline::operator::BlockedReason::OutputFull)
@@ -2202,15 +2202,9 @@ mod tests {
         for exit in [QuantumExit::Empty, QuantumExit::Error] {
             let session = Session::new();
             let (mut driver, pulls, _) = quantum_driver(&session, exit);
-            assert_eq!(
-                driver.process(Duration::from_millis(100)),
-                DriverState::Ready
-            );
-            assert_eq!(
-                driver.process(Duration::from_millis(100)),
-                DriverState::Ready
-            );
-            let mut state = driver.process(Duration::from_millis(100));
+            assert_eq!(driver.process(Duration::ZERO), DriverState::Ready);
+            assert_eq!(driver.process(Duration::ZERO), DriverState::Ready);
+            let mut state = driver.process(Duration::ZERO);
             if state == DriverState::Ready {
                 state = driver.process(Duration::from_millis(100));
             }
@@ -2237,14 +2231,11 @@ mod tests {
         }
     }
     #[test]
-    fn cancelled_and_dropped_driver_clear_yielded_workspace_before_original_grant() {
+    fn cancelled_and_dropped_driver_clear_runnable_workspace_before_original_grant() {
         for cancel in [true, false] {
             let session = Session::new();
             let (mut driver, _, _) = quantum_driver(&session, QuantumExit::Chunk);
-            assert_eq!(
-                driver.process(Duration::from_millis(100)),
-                DriverState::Ready
-            );
+            assert_eq!(driver.process(Duration::ZERO), DriverState::Ready);
             if cancel {
                 assert_eq!(driver.cancel_for_task_abort(), DriverState::PendingFinish);
                 assert_workspace_exited_before_credit(&session);
@@ -2322,16 +2313,10 @@ mod tests {
         let failures = state.error_state();
         let (mut driver, _, _) =
             quantum_driver_with_state(&session, QuantumExit::Panic, None, state);
-        assert_eq!(
-            driver.process(Duration::from_millis(100)),
-            DriverState::Ready
-        );
-        assert_eq!(
-            driver.process(Duration::from_millis(100)),
-            DriverState::Ready
-        );
+        assert_eq!(driver.process(Duration::ZERO), DriverState::Ready);
+        assert_eq!(driver.process(Duration::ZERO), DriverState::Ready);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            driver.process(Duration::from_millis(100))
+            driver.process(Duration::ZERO)
         }));
         let payload = result.expect_err("the actual upstream materializer panicked");
         assert_eq!(
@@ -2491,7 +2476,7 @@ mod tests {
     ) -> T {
         let control = state.error_state();
         let mut work =
-            crate::exec::pipeline::driver_step::TurnWork::new(std::num::NonZeroU64::MIN, 64);
+            crate::exec::pipeline::driver_step::DriverTurn::new(std::num::NonZeroU64::MIN);
         action(&mut DriverStep::new(
             &control,
             &mut work,

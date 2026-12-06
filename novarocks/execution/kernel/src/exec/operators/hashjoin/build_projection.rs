@@ -25,10 +25,12 @@ use super::{
     csr_slots::{SlotsObligation, SlotsProgress},
     join_completion::funded_shared,
 };
+#[cfg(test)]
+use crate::exec::pipeline::driver_step::DriverTurn;
 use crate::{
     exec::{
         hash_table::key_index::{BulkBuildGraph, BulkDomain, BulkWork, IndexPurpose, IndexView},
-        pipeline::driver_step::{TurnWork, WorkPages},
+        pipeline::driver_step::{StepWork, WorkPages},
         shared_stage::key_build_worker::{KeyBuildWorker, KeyWorkerStep},
     },
     runtime::{
@@ -383,21 +385,21 @@ impl ProjectionWorker {
     pub(crate) fn step(
         &mut self,
         build: &ProjectionBuild,
-        turn: &mut TurnWork,
+        turn: &mut DriverTurn,
         work: &BulkWork<'_>,
     ) -> ExecutionResult<ProjectionStep> {
-        self.step_with_delivery(build, turn.pages(), turn, work, None)
+        self.step_with_delivery(build, turn.pages(), &mut StepWork::default(), work, None)
     }
 
     pub(crate) fn step_with_delivery(
         &mut self,
         build: &ProjectionBuild,
         pages: WorkPages,
-        turn: &mut TurnWork,
+        step: &mut StepWork,
         work: &BulkWork<'_>,
         account: Option<&Account>,
     ) -> ExecutionResult<ProjectionStep> {
-        let result = self.step_inner(build, pages, turn, work, account);
+        let result = self.step_inner(build, pages, step, work, account);
         if let Err(cause) = &result
             && matches!(
                 cause.cause(),
@@ -424,7 +426,7 @@ impl ProjectionWorker {
         &mut self,
         build: &ProjectionBuild,
         pages: WorkPages,
-        turn: &mut TurnWork,
+        step: &mut StepWork,
         work: &BulkWork<'_>,
         account: Option<&Account>,
     ) -> ExecutionResult<ProjectionStep> {
@@ -455,14 +457,14 @@ impl ProjectionWorker {
             return match self.keys.step_with_delivery(
                 &graph,
                 &build.changed,
-                turn,
+                pages,
+                step,
                 work,
                 account,
             )? {
                 KeyWorkerStep::Finished => build.keys_ready(&graph, work),
                 KeyWorkerStep::Progressed => Ok(ProjectionStep::Progressed),
                 KeyWorkerStep::Blocked => Ok(ProjectionStep::Blocked),
-                KeyWorkerStep::Yielded => Ok(ProjectionStep::Progressed),
             };
         }
         let csr = csr.expect("original phase has K or CSR work");

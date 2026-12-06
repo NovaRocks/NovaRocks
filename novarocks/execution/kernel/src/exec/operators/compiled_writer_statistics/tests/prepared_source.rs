@@ -156,7 +156,7 @@ fn plan_tree_prepared_partial_and_last_independent_schema_keep_actual_creation()
     operator.prepare().unwrap();
     operator.bind_runtime_state(&source.state).unwrap();
     let error = source.state.error_state();
-    let mut work = crate::exec::pipeline::driver_step::TurnWork::new(std::num::NonZeroU64::MIN, 0);
+    let mut work = crate::exec::pipeline::driver_step::DriverTurn::new(std::num::NonZeroU64::MIN);
     let mut value_conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
     let mut ctx = DriverStep::new(&error, &mut work, &mut value_conversions);
     let step = operator.as_mut();

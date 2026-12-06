@@ -58,6 +58,8 @@ pub(crate) enum DriverFailure {
     UnrequestedCancellation,
     DeadlineExceeded(BoundedDetail),
     MissingObservable { driver_id: i32 },
+    NoProgressObligation { driver_id: i32 },
+    ControlPageWithoutProgress { ordinal: usize },
     DependencyScheduleRefused { driver_id: i32 },
 }
 impl DriverFailure {
@@ -95,6 +97,18 @@ impl fmt::Display for DriverFailure {
             Self::MissingObservable { driver_id } => {
                 write!(f, "missing observable for blocked driver {driver_id}")
             }
+            Self::ControlPageWithoutProgress { ordinal } => {
+                write!(
+                    f,
+                    "operator {ordinal} reported a control page without progress"
+                )
+            }
+            Self::NoProgressObligation { driver_id } => {
+                write!(
+                    f,
+                    "driver {driver_id} has no runnable or waiting obligation"
+                )
+            }
             Self::DependencyScheduleRefused { driver_id } => write!(
                 f,
                 "event scheduler refused dependency-blocked driver {driver_id}"
@@ -121,6 +135,14 @@ impl FailureProjection for DriverFailure {
             Self::MissingObservable { .. } => (
                 FailureClass::Invariant,
                 ExecutionReason::DriverMissingObservable,
+            ),
+            Self::ControlPageWithoutProgress { .. } => (
+                FailureClass::Invariant,
+                ExecutionReason::DriverControlPageWithoutProgress,
+            ),
+            Self::NoProgressObligation { .. } => (
+                FailureClass::Invariant,
+                ExecutionReason::DriverNoProgressObligation,
             ),
             Self::DependencyScheduleRefused { .. } => (
                 FailureClass::Invariant,

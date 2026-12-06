@@ -25,7 +25,10 @@ use super::{
     operator::{ExitObservation, Operator},
     operator_exit::{ExitAction, OperatorExitScope, OwnedOperator},
     shape::StepOperator,
-    step::{AdmissionNext, InputResult, NextStep, RootPending, RootStep, StepResult, UpstreamPull},
+    step::{
+        AdmissionNext, InputResult, NextStep, RootPending, RootStep, StepResult, UpstreamPull,
+        WaitFact,
+    },
 };
 use crate::runtime::{
     mem_tracker::MemTracker,
@@ -79,9 +82,12 @@ impl OperatorInstance {
     pub(crate) fn tracker(&self) -> Option<&Arc<MemTracker>> {
         self.tracker.as_ref()
     }
-    pub(crate) fn poll_control(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<()> {
+    pub(crate) fn poll_control(
+        &mut self,
+        ctx: &mut DriverStep<'_>,
+    ) -> ExecutionResult<super::shape::ControlStep> {
         if !self.inner.is_live() {
-            return Ok(());
+            return Ok(super::shape::ControlStep::Active);
         }
         let mut ctx = ctx.operator_step(self.ordinal, PipelineOperation::Control);
         let control = self
@@ -92,14 +98,14 @@ impl OperatorInstance {
         // An exiting owner can still report a failure, but stale readiness
         // cannot restore the data responsibility already retired by demand.
         if self.exit_started {
-            return Ok(());
+            return Ok(super::shape::ControlStep::Active);
         }
         match control {
-            super::shape::ControlStep::Active => {}
+            super::shape::ControlStep::Active | super::shape::ControlStep::PagePending => {}
             super::shape::ControlStep::Runnable => self.next = NextStep::Runnable,
             super::shape::ControlStep::Withdrawn => self.next = NextStep::Finished,
         }
-        Ok(())
+        Ok(control)
     }
     pub(crate) fn begin_exit(&mut self) -> ExecutionResult<()> {
         self.exit_started = true;
@@ -244,6 +250,20 @@ impl OperatorInstance {
     pub(crate) fn need_input(&self) -> bool {
         !self.finishing && matches!(self.next, NextStep::NeedInput)
     }
+    /// Exact readiness of the raw value already buffered on the input edge.
+    pub(crate) fn can_offer_buffered_input(&self) -> bool {
+        self.need_input()
+            && self.waiting_admission().is_none()
+            && !matches!(self.admission_next, Some(AdmissionNext::ResumeExisting))
+    }
+
+    pub(crate) fn waiting_admission(&self) -> Option<&WaitFact> {
+        match self.admission_next.as_ref() {
+            Some(AdmissionNext::Wait(wait)) if !wait.is_ready() => Some(wait),
+            _ => None,
+        }
+    }
+
     pub(crate) fn reserve_upstream(
         &mut self,
         ctx: &mut DriverStep<'_>,
@@ -251,16 +271,20 @@ impl OperatorInstance {
         if !self.need_input() {
             return Ok(UpstreamPull::Busy);
         }
-        if let Some(AdmissionNext::Wait(wait)) = &self.admission_next
-            && !wait.is_ready()
-        {
+        if let Some(wait) = self.waiting_admission() {
             return Ok(UpstreamPull::Wait(wait.clone()));
         }
         let mut ctx = ctx.operator_step(self.ordinal, PipelineOperation::Admission);
         let result = self.inner.reserve_upstream(&mut ctx)?;
         self.admission_next = match &result {
             UpstreamPull::Wait(wait) => Some(AdmissionNext::Wait(wait.clone())),
-            _ => None,
+            UpstreamPull::Busy => {
+                // The original receiver has work to advance before another
+                // producer can reserve capacity. Resume that work first.
+                self.next = NextStep::Runnable;
+                Some(AdmissionNext::ResumeExisting)
+            }
+            UpstreamPull::Uncovered | UpstreamPull::Root(_) => None,
         };
         Ok(result)
     }
@@ -272,7 +296,7 @@ impl OperatorInstance {
     }
     pub(crate) fn has_continuation(&self) -> bool {
         match &self.next {
-            NextStep::Runnable | NextStep::Yield => true,
+            NextStep::Runnable => true,
             NextStep::Wait(wait) => wait.is_ready(),
             _ => false,
         }
@@ -289,11 +313,13 @@ impl OperatorInstance {
     ) -> ExecutionResult<RootStep> {
         let mut ctx = ctx.operator_step(self.ordinal, PipelineOperation::Pull);
         ctx.checkpoint()?;
-        self.admission_next = None;
         if let NextStep::Wait(wait) = &self.next
             && !wait.is_ready()
         {
             return Ok(RootStep::Pending(RootPending::Wait(wait.clone())));
+        }
+        if self.waiting_admission().is_none() {
+            self.admission_next = None;
         }
         let result = self
             .inner
@@ -348,7 +374,16 @@ impl StepOperator for OperatorInstance {
                 self.next = step.next.clone();
                 self.admission_next = None;
             }
-            InputResult::Deferred { next, .. } => self.admission_next = Some(next.clone()),
+            InputResult::Deferred { next, .. } => {
+                if matches!(next, AdmissionNext::ResumeExisting)
+                    && matches!(self.next, NextStep::NeedInput)
+                {
+                    // The receiver just reported data already in its custody.
+                    // Drive that continuation before retrying the same raw edge.
+                    self.next = NextStep::Runnable;
+                }
+                self.admission_next = Some(next.clone());
+            }
             _ => {}
         }
         result
@@ -356,7 +391,9 @@ impl StepOperator for OperatorInstance {
     fn drive(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
         let mut ctx = ctx.operator_step(self.ordinal, PipelineOperation::Pull);
         ctx.checkpoint()?;
-        self.admission_next = None;
+        if self.waiting_admission().is_none() {
+            self.admission_next = None;
+        }
         let step = self
             .inner
             .drive(&mut ctx)

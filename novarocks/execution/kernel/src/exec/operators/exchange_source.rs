@@ -313,7 +313,7 @@ impl OperatorLifecycle for ExchangeSourceOperator {
 impl SourceKernel for ExchangeSourceOperator {
     fn poll_output(
         &mut self,
-        ctx: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
+        _ctx: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
     ) -> ExecutionResult<StepResult> {
         if self.receiver.is_none() {
             return Err(crate::runtime::task::ExecutionFailure::from_domain(

@@ -31,11 +31,13 @@ use super::{
         new_join_completion,
     },
 };
+#[cfg(test)]
+use crate::exec::pipeline::driver_step::DriverTurn;
 use crate::{
     exec::{
         hash_table::key_index::{BulkWork, IndexPurpose},
         operators::local_exchanger::LocalExchanger,
-        pipeline::driver_step::{TurnWork, WorkPages, run_work},
+        pipeline::driver_step::{StepWork, WorkPages, run_work},
         shared_stage::key_bitmap::{
             BitmapFreeze, BitmapInitClaim, InitObligation, InitProgress, KeyBitmap, KeyBitmapInit,
         },
@@ -638,21 +640,21 @@ impl FinalizeWorker {
     pub(crate) fn step(
         &mut self,
         frame: &JoinBuildFrame,
-        turn: &mut TurnWork,
+        turn: &mut DriverTurn,
         work: &BulkWork<'_>,
     ) -> ExecutionResult<FinalizeStep> {
-        self.step_with_delivery(frame, turn.pages(), turn, work, None)
+        self.step_with_delivery(frame, turn.pages(), &mut StepWork::default(), work, None)
     }
 
     pub(crate) fn step_with_delivery(
         &mut self,
         frame: &JoinBuildFrame,
         pages: WorkPages,
-        turn: &mut TurnWork,
+        step: &mut StepWork,
         work: &BulkWork<'_>,
         account: Option<&Account>,
     ) -> ExecutionResult<FinalizeStep> {
-        self.step_inner(frame, pages, turn, work, account)
+        self.step_inner(frame, pages, step, work, account)
             .map_err(|cause| frame.fail(cause))
     }
 
@@ -660,7 +662,7 @@ impl FinalizeWorker {
         &mut self,
         frame: &JoinBuildFrame,
         pages: WorkPages,
-        turn: &mut TurnWork,
+        step: &mut StepWork,
         work: &BulkWork<'_>,
         account: Option<&Account>,
     ) -> ExecutionResult<FinalizeStep> {
@@ -709,7 +711,8 @@ impl FinalizeWorker {
                 let worker =
                     self.projections[lane].get_or_insert_with(|| ProjectionWorker::new(work));
                 let before = worker.key_work_facts();
-                let result = worker.step_with_delivery(&slot.build, pages, turn, work, account);
+                let before_visits = step.visits();
+                let result = worker.step_with_delivery(&slot.build, pages, step, work, account);
                 let after = worker.key_work_facts();
                 self.key_calls = self
                     .key_calls
@@ -717,9 +720,9 @@ impl FinalizeWorker {
                 self.key_progress = self
                     .key_progress
                     .saturating_add(after.1.saturating_sub(before.1));
-                let step = result?;
+                let outcome = result?;
                 self.next = (lane + 1) % 3;
-                match step {
+                match outcome {
                     ProjectionStep::Finished => {
                         if slot.seal(work)? {
                             frame.completion.finalized_step();
@@ -728,6 +731,11 @@ impl FinalizeWorker {
                         continue;
                     }
                     ProjectionStep::Progressed => return Ok(FinalizeStep::Progressed),
+                    ProjectionStep::Blocked if step.visits() != before_visits => {
+                        // This lane visited its blocked tasks under this call's
+                        // page. Try other lanes on a following call.
+                        return Ok(FinalizeStep::Progressed);
+                    }
                     ProjectionStep::Blocked => continue,
                     ProjectionStep::Retired => return self.retired(frame),
                 }
@@ -756,7 +764,12 @@ impl FinalizeWorker {
                     }
                 }
                 let lease = self.bitmap.as_mut().expect("original bitmap lease");
-                let progress = lease.initialize(pages.words::<u64>(), work.control)?;
+                let limit = pages.words::<u64>().get();
+                let Some(words) = NonZeroUsize::new(step.remaining(limit)) else {
+                    return Ok(FinalizeStep::Progressed);
+                };
+                let progress = lease.initialize(words, work.control)?;
+                step.take(limit, words.get());
                 self.next = 0;
                 return match progress {
                     InitProgress::Initialized => {
@@ -769,7 +782,6 @@ impl FinalizeWorker {
                         }
                     }
                     InitProgress::Progressed => Ok(FinalizeStep::Progressed),
-                    InitProgress::Yielded => Ok(FinalizeStep::Progressed),
                     InitProgress::Retired => {
                         lease.retire()?;
                         self.bitmap = None;

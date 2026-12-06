@@ -1209,7 +1209,7 @@ mod hierarchical_tests {
     use super::*;
     use crate::exec::{
         hash_table::partition_keys::exchange_v1_hashes_observed,
-        pipeline::driver_step::{DriverStep, TurnWork},
+        pipeline::driver_step::{DriverStep, DriverTurn},
     };
     use arrow::{
         array::{ArrayRef, Int32Array},
@@ -1221,7 +1221,7 @@ mod hierarchical_tests {
 
     fn with_test_step<T>(rt: &RuntimeState, action: impl FnOnce(&mut DriverStep<'_>) -> T) -> T {
         let control = rt.error_state();
-        let mut work = TurnWork::new(std::num::NonZeroU64::MIN, 64);
+        let mut work = DriverTurn::new(std::num::NonZeroU64::MIN);
         action(&mut DriverStep::new(
             &control,
             &mut work,

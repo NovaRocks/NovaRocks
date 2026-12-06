@@ -20,7 +20,7 @@ use super::*;
 #[test]
 fn by_window_output_keeps_the_original_arrival_boundaries() {
     use crate::exec::pipeline::{
-        driver_step::{DriverStep, TurnWork},
+        driver_step::{DriverStep, DriverTurn},
         input::RawInput,
         step::{InputResult, NextStep},
     };
@@ -39,7 +39,7 @@ fn by_window_output_keeps_the_original_arrival_boundaries() {
     operator.prepare().unwrap();
     let state = RuntimeState::default();
     let error = state.error_state();
-    let mut turn = TurnWork::new(NonZeroU64::new(1).unwrap(), 0);
+    let mut turn = DriverTurn::new(NonZeroU64::new(1).unwrap());
     let step = operator.as_mut();
     {
         let mut value_conversions =

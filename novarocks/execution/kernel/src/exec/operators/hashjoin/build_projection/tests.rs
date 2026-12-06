@@ -27,12 +27,12 @@ use std::{
     num::{NonZeroU32, NonZeroU64},
 };
 
-fn test_turn(rows: u32) -> TurnWork {
-    let pages = crate::exec::pipeline::driver_step::WorkPages::new(ScanOutputPolicy {
+fn test_turn(rows: u32) -> DriverTurn {
+    let pages = WorkPages::new(ScanOutputPolicy {
         max_rows: NonZeroU32::new(rows).unwrap(),
         ..ENGINE_OUTPUT_POLICY
     });
-    TurnWork::with_pages(NonZeroU64::MIN, rows, pages)
+    DriverTurn::with_pages(NonZeroU64::MIN, pages)
 }
 
 #[test]

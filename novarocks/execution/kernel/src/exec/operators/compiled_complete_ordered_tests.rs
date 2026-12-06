@@ -385,7 +385,6 @@ fn run_complete_typed(
     let effects = Arc::new(Effects::default());
     let prepared = prepare_compiled_program_pipeline_execution_with_profiler(
         f.program.clone(),
-        Duration::from_millis(10),
         Box::new(ResultSinkFactory::new(output.clone())),
         ExchangeBindings::default(),
         scans,

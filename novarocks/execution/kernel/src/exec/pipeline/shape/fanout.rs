@@ -116,7 +116,7 @@ struct Branch {
 impl Branch {
     fn runnable(&self) -> bool {
         match &self.next {
-            NextStep::Runnable | NextStep::Yield => true,
+            NextStep::Runnable => true,
             NextStep::Wait(wait) => wait.is_ready(),
             NextStep::NeedInput => {
                 self.pending.is_some()
@@ -383,12 +383,14 @@ struct ClosePass {
 struct CloseSweep {
     pass: ClosePass,
     next_branch: usize,
+    changed: bool,
 }
 
 /// A control pass keeps its original notification and next unchecked branch.
 struct ControlSweep {
     generation: u64,
     next_branch: usize,
+    nested_pending: bool,
     changed: bool,
 }
 
@@ -416,6 +418,7 @@ pub(crate) struct Fanout<R: FanoutRouter> {
     outstanding_demand: usize,
     round_robin: usize,
     child_scan: Option<ChildSweep>,
+    ready_child: Option<usize>,
     admission_generation: Option<u64>,
     pending_routes: usize,
     routed_child: Option<usize>,
@@ -477,6 +480,7 @@ impl<R: FanoutRouter> Fanout<R> {
             outstanding_demand,
             round_robin: 0,
             child_scan: None,
+            ready_child: None,
             admission_generation: None,
             pending_routes: 0,
             routed_child: None,
@@ -591,6 +595,11 @@ impl<R: FanoutRouter> Fanout<R> {
         Ok(())
     }
     fn child_work(&mut self, ctx: &mut DriverStep<'_>, generation: u64) -> ChildWork {
+        if let Some(index) = self.ready_child.take()
+            && self.branches[index].runnable()
+        {
+            return ChildWork::Ready(index);
+        }
         let limit = ctx.pages().rows();
         if self.cursor.is_some() || self.receiver.is_occupied() {
             // A routed branch gets the next visit before routing to a sibling.
@@ -625,27 +634,26 @@ impl<R: FanoutRouter> Fanout<R> {
         ChildWork::Idle(sweep)
     }
 
-    fn close_disabled_inputs(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<bool> {
+    fn close_disabled_inputs(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<ControlStep> {
         // A shared zero cannot overtake the last prefix claimed by this driver.
         if self.receiver.is_occupied() || self.cursor.is_some() || self.pending_routes != 0 {
-            return Ok(false);
+            return Ok(ControlStep::Active);
         }
-        let limit = ctx.pages().rows();
         if self.finishing && !self.exhausted_signalled {
-            if ctx.step_work().take(limit, 1) == 0 {
-                return Ok(true);
+            if !ctx.take_control_visit() {
+                return Ok(ControlStep::PagePending);
             }
             self.router.input_exhausted(ctx)?;
             self.exhausted_signalled = true;
             self.close_scan = None;
-            return Ok(true);
+            return Ok(ControlStep::Runnable);
         }
         let pass = ClosePass {
             generation: self.observable.generation(),
             finishing: self.finishing,
         };
         if self.closed_pass == Some(pass) {
-            return Ok(false);
+            return Ok(ControlStep::Active);
         }
         let mut sweep = self
             .close_scan
@@ -654,12 +662,12 @@ impl<R: FanoutRouter> Fanout<R> {
             .unwrap_or(CloseSweep {
                 pass,
                 next_branch: 0,
+                changed: false,
             });
-        let mut changed = false;
         while sweep.next_branch < self.branches.len() {
-            if ctx.step_work().take(limit, 1) == 0 {
+            if !ctx.take_control_visit() {
                 self.close_scan = Some(sweep);
-                return Ok(true);
+                return Ok(ControlStep::PagePending);
             }
             let index = sweep.next_branch;
             sweep.next_branch += 1;
@@ -671,12 +679,16 @@ impl<R: FanoutRouter> Fanout<R> {
                         branch.operator.as_mut().finish(ctx)
                     })?;
                     branch.next = NextStep::Runnable;
-                    changed = true;
+                    sweep.changed = true;
                 }
             }
         }
         self.closed_pass = Some(sweep.pass);
-        Ok(changed)
+        Ok(if sweep.changed {
+            ControlStep::Runnable
+        } else {
+            ControlStep::Active
+        })
     }
 
     fn result(&mut self, next: NextStep) -> StepResult {
@@ -722,12 +734,21 @@ impl<R: FanoutRouter> Fanout<R> {
         ctx: &mut DriverStep<'_>,
         generation: u64,
     ) -> ExecutionResult<StepResult> {
-        if self.close_disabled_inputs(ctx)? {
+        if !matches!(self.close_disabled_inputs(ctx)?, ControlStep::Active) {
             self.child_scan = None;
             return Ok(self.result(NextStep::Runnable));
         }
         match self.child_work(ctx, generation) {
-            ChildWork::Ready(index) => self.drive_child(index, ctx),
+            ChildWork::Ready(index) => {
+                let limit = ctx.pages().rows();
+                if ctx.step_work().remaining(limit) == 0 {
+                    // The outer visit already chose this branch. Resume that
+                    // branch on the next page without another charged visit.
+                    self.ready_child = Some(index);
+                    return Ok(self.result(NextStep::Runnable));
+                }
+                self.drive_child(index, ctx)
+            }
             ChildWork::Idle(sweep) => Ok(self.idle_result(sweep)),
             ChildWork::PagePending => Ok(self.result(NextStep::Runnable)),
             ChildWork::Route => {
@@ -778,11 +799,6 @@ impl<R: FanoutRouter> Fanout<R> {
                     match next {
                         AdmissionNext::ResumeExisting => {
                             branch.next = NextStep::Runnable;
-                            branch.admission = Some(AdmissionNext::ResumeExisting);
-                        }
-                        AdmissionNext::Yield => {
-                            // Transitional child result. Keep the original raw
-                            // route and retry admission as ordinary runnable work.
                             branch.admission = Some(AdmissionNext::ResumeExisting);
                         }
                         AdmissionNext::Wait(wait) => {
@@ -904,57 +920,70 @@ impl<R: FanoutRouter> StepOperator for Fanout<R> {
             return Ok(ControlStep::Active);
         }
         let result = (|| {
-            let mut changed = false;
             let generation = self.observable.generation();
-            if self.control_scan.is_some()
-                || self.observed_controls != Some(generation)
-                || self.poll_unobserved_controls
-            {
-                let mut sweep = self.control_scan.take().unwrap_or(ControlSweep {
-                    generation,
-                    next_branch: 0,
-                    changed: false,
-                });
-                let limit = ctx.pages().rows();
-                let control = self
-                    .control
-                    .as_ref()
-                    .ok_or_else(|| fault(FanoutFailure::MissingFailurePort))?;
-                while sweep.next_branch < self.branches.len() {
-                    if ctx.step_work().take(limit, 1) == 0 {
+            let needs_branch_scan =
+                self.observed_controls != Some(generation) || self.poll_unobserved_controls;
+            let mut sweep = self.control_scan.take().unwrap_or(ControlSweep {
+                generation,
+                next_branch: if needs_branch_scan {
+                    0
+                } else {
+                    self.branches.len()
+                },
+                nested_pending: false,
+                changed: false,
+            });
+            let control = self
+                .control
+                .as_ref()
+                .ok_or_else(|| fault(FanoutFailure::MissingFailurePort))?;
+            while sweep.next_branch < self.branches.len() {
+                if !sweep.nested_pending && !ctx.take_control_visit() {
+                    self.control_scan = Some(sweep);
+                    return Ok(ControlStep::PagePending);
+                }
+                let index = sweep.next_branch;
+                let branch = &mut self.branches[index];
+                let observed = if matches!(branch.next, NextStep::Finished) {
+                    ControlStep::Active
+                } else {
+                    branch.operator.as_mut().poll_control(ctx)?
+                };
+                match observed {
+                    ControlStep::PagePending => {
+                        // The branch visit has already been charged. Its
+                        // nested continuation borrows the next available work.
+                        sweep.nested_pending = true;
                         self.control_scan = Some(sweep);
-                        self.next = NextStep::Runnable;
-                        return Ok(ControlStep::Runnable);
+                        return Ok(ControlStep::PagePending);
                     }
-                    let index = sweep.next_branch;
-                    sweep.next_branch += 1;
-                    let branch = &mut self.branches[index];
-                    if matches!(branch.next, NextStep::Finished) {
-                        continue;
+                    ControlStep::Active => {}
+                    ControlStep::Runnable => {
+                        branch.next = NextStep::Runnable;
+                        sweep.changed = true;
                     }
-                    match branch.operator.as_mut().poll_control(ctx)? {
-                        ControlStep::Active => {}
-                        ControlStep::Runnable => {
-                            branch.next = NextStep::Runnable;
-                            sweep.changed = true;
+                    ControlStep::Withdrawn => {
+                        if !branch.input_closed && self.router.requires_branch_drain(index) {
+                            return Err(fault(FanoutFailure::RequiredBranchWithdrawn));
                         }
-                        ControlStep::Withdrawn => {
-                            if !branch.input_closed && self.router.requires_branch_drain(index) {
-                                return Err(fault(FanoutFailure::RequiredBranchWithdrawn));
-                            }
-                            if branch.pending.is_some() {
-                                self.pending_routes -= 1;
-                            }
-                            branch.withdraw(control);
-                            self.outstanding_demand -= 1;
-                            sweep.changed = true;
+                        if branch.pending.is_some() {
+                            self.pending_routes -= 1;
                         }
+                        branch.withdraw(control);
+                        self.outstanding_demand -= 1;
+                        sweep.changed = true;
                     }
                 }
-                self.observed_controls = Some(sweep.generation);
-                changed |= sweep.changed;
+                sweep.nested_pending = false;
+                sweep.next_branch += 1;
             }
-            changed |= self.close_disabled_inputs(ctx)?;
+            let close = self.close_disabled_inputs(ctx)?;
+            if matches!(close, ControlStep::PagePending) {
+                self.control_scan = Some(sweep);
+                return Ok(ControlStep::PagePending);
+            }
+            self.observed_controls = Some(sweep.generation);
+            let changed = sweep.changed || matches!(close, ControlStep::Runnable);
             if !self.finishing && self.outstanding_demand == 0 {
                 self.discard_parent();
                 self.next = NextStep::Finished;
@@ -996,7 +1025,9 @@ impl<R: FanoutRouter> StepOperator for Fanout<R> {
                 next: AdmissionNext::ResumeExisting,
             };
         }
-        if self.admission_generation != Some(self.observable.generation()) {
+        if self.control_scan.is_some()
+            || self.admission_generation != Some(self.observable.generation())
+        {
             self.next = NextStep::Runnable;
             return InputResult::Deferred {
                 input,
@@ -1026,7 +1057,9 @@ impl<R: FanoutRouter> StepOperator for Fanout<R> {
         if self.control_scan.is_some() {
             let next = match self.poll_control(ctx)? {
                 ControlStep::Withdrawn => NextStep::Finished,
-                ControlStep::Active | ControlStep::Runnable => NextStep::Runnable,
+                ControlStep::Active | ControlStep::Runnable | ControlStep::PagePending => {
+                    NextStep::Runnable
+                }
             };
             self.next = next.clone();
             return Ok(StepResult::new(None, next, 0));
@@ -1490,7 +1523,7 @@ pub(crate) mod test_support {
     pub(crate) fn context<T>(action: impl FnOnce(&mut DriverStep<'_>) -> T) -> T {
         let control = RuntimeErrorState::default();
         let mut turn =
-            crate::exec::pipeline::driver_step::TurnWork::new(std::num::NonZeroU64::MIN, 64);
+            crate::exec::pipeline::driver_step::DriverTurn::new(std::num::NonZeroU64::MIN);
         action(&mut DriverStep::new(
             &control,
             &mut turn,
@@ -1568,7 +1601,7 @@ pub(crate) mod test_support {
         for _ in 0..64 {
             let next = context(|ctx| fanout.drive(ctx)).unwrap().next;
             match next {
-                NextStep::Runnable | NextStep::Yield => {}
+                NextStep::Runnable => {}
                 next => return next,
             }
         }

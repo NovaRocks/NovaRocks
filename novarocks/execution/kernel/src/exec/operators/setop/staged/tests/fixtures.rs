@@ -29,7 +29,7 @@ use crate::{
         },
         operators::local_exchanger::LocalExchanger,
         pipeline::{
-            driver_step::{TurnWork, WorkPages},
+            driver_step::{DriverTurn, WorkPages},
             operator::{
                 InputConstructionOwner, input_construction::try_runtime_input_construction_factory,
             },
@@ -213,10 +213,10 @@ impl Fixture {
 
 pub(super) const TEST_TAIL_ROWS: NonZeroUsize = NonZeroUsize::new(500).unwrap();
 
-pub(super) fn turn() -> TurnWork {
+pub(super) fn turn() -> DriverTurn {
     let pages = WorkPages::new(ScanOutputPolicy {
         max_rows: NonZeroU32::new(64).unwrap(),
         soft_target_new_column_bytes: 64 * size_of::<u64>() as u64,
     });
-    TurnWork::with_pages(NonZeroU64::MIN, 0, pages)
+    DriverTurn::with_pages(NonZeroU64::MIN, pages)
 }

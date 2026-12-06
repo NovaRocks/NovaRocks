@@ -101,10 +101,9 @@ fn input(frame: &JoinBuildFrame, slot: usize, values: Vec<Option<i32>>, work: &B
         .normal_input(slot, writer.seal(work).unwrap())
         .unwrap();
 }
-fn turn() -> TurnWork {
-    TurnWork::with_pages(
+fn turn() -> DriverTurn {
+    DriverTurn::with_pages(
         NonZeroU64::MIN,
-        9,
         crate::exec::pipeline::driver_step::WorkPages::new(ScanOutputPolicy {
             max_rows: NonZeroU32::new(9).unwrap(),
             soft_target_new_column_bytes: 9 * size_of::<u64>() as u64,

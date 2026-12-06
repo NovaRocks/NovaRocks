@@ -185,7 +185,14 @@ pub(super) fn drive_finalize(
             graph,
             worker,
             weights,
-        } => match worker.step_with_delivery(graph, &observable, ctx.work(), &work, account)? {
+        } => match worker.step_with_delivery(
+            graph,
+            &observable,
+            ctx.pages(),
+            ctx.step_work(),
+            &work,
+            account,
+        )? {
             KeyWorkerStep::Finished => {
                 let ready = graph
                     .take_ready(&work)?
@@ -194,7 +201,6 @@ pub(super) fn drive_finalize(
                     Finalize::Weights(WeightFinalizer::new(ready, std::mem::take(weights), &work)?);
             }
             KeyWorkerStep::Blocked => return Ok(wait(observable, generation)),
-            KeyWorkerStep::Yielded => return Ok(StepResult::new(None, NextStep::Yield, 0)),
             KeyWorkerStep::Progressed => {}
         },
         Finalize::Weights(finalizer) => {

@@ -39,7 +39,6 @@ fn run(program: Arc<novarocks_local_program::LocalProgram>) -> Vec<Chunk> {
     let output = ResultSinkBuffer::new();
     let prepared = prepare_compiled_program_pipeline_execution(
         program,
-        Duration::from_millis(10),
         Box::new(ResultSinkFactory::new(output.clone())),
         crate::exec::pipeline::binding::ExchangeBindings::default(),
         None,

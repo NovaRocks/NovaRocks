@@ -267,7 +267,7 @@ mod tests {
     use crate::exec::{
         chunk::ChunkSchema,
         pipeline::{
-            driver_step::{DriverStep, TurnWork},
+            driver_step::{DriverStep, DriverTurn},
             input::RawInput,
             operator_factory::OperatorFactory,
             shape::SourceRead,
@@ -284,7 +284,7 @@ mod tests {
 
     fn with_test_step<T>(rt: &RuntimeState, action: impl FnOnce(&mut DriverStep<'_>) -> T) -> T {
         let control = rt.error_state();
-        let mut work = TurnWork::new(std::num::NonZeroU64::MIN, 64);
+        let mut work = DriverTurn::new(std::num::NonZeroU64::MIN);
         action(&mut DriverStep::new(
             &control,
             &mut work,

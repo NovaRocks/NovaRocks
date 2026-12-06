@@ -37,6 +37,8 @@ pub enum ControlStep {
     /// Control made receiver-owned continuation/finalization work runnable.
     /// No payload is produced and no input is accepted by this observation.
     Runnable,
+    /// The next bounded page must be checked before admitting data.
+    PagePending,
     /// No more data work is owed. Physical exits remain independently owned.
     Withdrawn,
 }
@@ -112,14 +114,12 @@ pub trait StepOperator: Send {
 /// An operation that waits returns its original accepted responsibility.
 pub enum PreparationNext {
     Runnable,
-    Yield,
     Wait(super::step::WaitFact),
 }
 impl From<PreparationNext> for NextStep {
     fn from(next: PreparationNext) -> Self {
         match next {
             PreparationNext::Runnable => Self::Runnable,
-            PreparationNext::Yield => Self::Yield,
             PreparationNext::Wait(wait) => Self::Wait(wait),
         }
     }
@@ -476,6 +476,7 @@ impl<K: TransformKernel, P: InputPreparation<K>> StepOperator for Transform<K, P
                 Ok(ControlStep::Runnable)
             }
             Ok(ControlStep::Active) => Ok(ControlStep::Active),
+            Ok(ControlStep::PagePending) => Ok(ControlStep::PagePending),
             Err(error) => {
                 ctx.report_failure(error.clone());
                 Err(self.stop_work(error))
@@ -602,7 +603,7 @@ mod tests {
     use super::*;
     use crate::{
         exec::chunk::{Chunk, ChunkSchema, ChunkSlotSchema},
-        exec::pipeline::driver_step::TurnWork,
+        exec::pipeline::driver_step::DriverTurn,
         runtime::runtime_state::RuntimeErrorState,
     };
     use arrow::{
@@ -643,7 +644,7 @@ mod tests {
     }
     struct Prepare {
         counts: Arc<Counts>,
-        refuse: bool,
+        refusal: Option<super::super::step::WaitFact>,
         pause: bool,
         fail: bool,
     }
@@ -654,7 +655,7 @@ mod tests {
             _: &RawInput,
             _: &K,
         ) -> ExecutionResult<Option<AdmissionNext>> {
-            Ok(self.refuse.then_some(AdmissionNext::Yield))
+            Ok(self.refusal.clone().map(AdmissionNext::Wait))
         }
         fn accept(&mut self, input: RawInput) -> AcceptedInput {
             self.counts.accepted.fetch_add(1, Ordering::SeqCst);
@@ -669,7 +670,7 @@ mod tests {
             if std::mem::take(&mut self.pause) {
                 return Ok(PreparationStep::Pending {
                     input,
-                    next: PreparationNext::Yield,
+                    next: PreparationNext::Runnable,
                 });
             }
             self.counts.prepared.fetch_add(1, Ordering::SeqCst);
@@ -718,7 +719,16 @@ mod tests {
             },
             Prepare {
                 counts: counts.clone(),
-                refuse,
+                refusal: refuse.then(|| {
+                    use super::super::step::{WaitFact, WaitReason};
+                    let observable = Arc::new(crate::runtime::observable::Observable::new());
+                    WaitFact {
+                        observed_generation: observable.generation(),
+                        observable,
+                        reason: WaitReason::Output,
+                        deadline: None,
+                    }
+                }),
                 pause,
                 fail,
             },
@@ -729,7 +739,7 @@ mod tests {
         let counts = Arc::new(Counts::default());
         let mut operator = transform(&counts, true, false, false);
         let control = RuntimeErrorState::default();
-        let mut work = TurnWork::new(NonZeroU64::MIN, 10);
+        let mut work = DriverTurn::new(NonZeroU64::MIN);
         let mut value_conversions =
             novarocks_value_arrays::decode::ValueConversionContext::default();
         let mut ctx = DriverStep::new(&control, &mut work, &mut value_conversions);
@@ -753,11 +763,11 @@ mod tests {
         assert_eq!(counts.prepared.load(Ordering::SeqCst), 0);
     }
     #[test]
-    fn preparation_yield_resumes_one_accepted_input_and_finishes_once() {
+    fn runnable_preparation_resumes_one_accepted_input_and_finishes_once() {
         let counts = Arc::new(Counts::default());
         let mut operator = transform(&counts, false, true, false);
         let control = RuntimeErrorState::default();
-        let mut work = TurnWork::new(NonZeroU64::MIN, 10);
+        let mut work = DriverTurn::new(NonZeroU64::MIN);
         let mut value_conversions =
             novarocks_value_arrays::decode::ValueConversionContext::default();
         let mut ctx = DriverStep::new(&control, &mut work, &mut value_conversions);
@@ -767,7 +777,7 @@ mod tests {
         ));
         assert!(matches!(
             operator.drive(&mut ctx).unwrap().next,
-            NextStep::Yield
+            NextStep::Runnable
         ));
         assert!(matches!(
             operator.try_push(&mut ctx, RawInput::new(chunk(), None)),
@@ -822,7 +832,7 @@ mod tests {
         let counts = Arc::new(Counts::default());
         let mut operator = transform(&counts, false, false, true);
         let control = RuntimeErrorState::default();
-        let mut work = TurnWork::new(NonZeroU64::MIN, 10);
+        let mut work = DriverTurn::new(NonZeroU64::MIN);
         let mut value_conversions =
             novarocks_value_arrays::decode::ValueConversionContext::default();
         let mut ctx = DriverStep::new(&control, &mut work, &mut value_conversions);
@@ -887,13 +897,13 @@ mod tests {
             },
             Prepare {
                 counts: counts.clone(),
-                refuse: false,
+                refusal: None,
                 pause: false,
                 fail: false,
             },
         );
         let control = RuntimeErrorState::default();
-        let mut work = TurnWork::new(NonZeroU64::MIN, 10);
+        let mut work = DriverTurn::new(NonZeroU64::MIN);
         let mut value_conversions =
             novarocks_value_arrays::decode::ValueConversionContext::default();
         let mut ctx = DriverStep::new(&control, &mut work, &mut value_conversions);
@@ -962,13 +972,13 @@ mod tests {
             },
             Prepare {
                 counts: counts.clone(),
-                refuse: false,
+                refusal: None,
                 pause: false,
                 fail: false,
             },
         );
         let control = RuntimeErrorState::default();
-        let mut turn = TurnWork::new(NonZeroU64::MIN, 10);
+        let mut turn = DriverTurn::new(NonZeroU64::MIN);
         let mut value_conversions =
             novarocks_value_arrays::decode::ValueConversionContext::default();
         let mut ctx = DriverStep::new(&control, &mut turn, &mut value_conversions);
@@ -1039,13 +1049,13 @@ mod tests {
             },
             Prepare {
                 counts: counts.clone(),
-                refuse: false,
+                refusal: None,
                 pause: true,
                 fail: false,
             },
         );
         let control = RuntimeErrorState::default();
-        let mut turn = TurnWork::new(NonZeroU64::MIN, 10);
+        let mut turn = DriverTurn::new(NonZeroU64::MIN);
         let mut value_conversions =
             novarocks_value_arrays::decode::ValueConversionContext::default();
         let mut ctx = DriverStep::new(&control, &mut turn, &mut value_conversions);
@@ -1061,7 +1071,7 @@ mod tests {
         assert_eq!(ends.load(Ordering::SeqCst), 0);
         assert!(matches!(
             operator.drive(&mut ctx).unwrap().next,
-            NextStep::Yield
+            NextStep::Runnable
         ));
         assert!(matches!(
             operator.poll_control(&mut ctx).unwrap(),
@@ -1108,13 +1118,13 @@ mod tests {
             ProducingEnd(calls.clone()),
             Prepare {
                 counts,
-                refuse: false,
+                refusal: None,
                 pause: false,
                 fail: false,
             },
         );
         let control = RuntimeErrorState::default();
-        let mut turn = TurnWork::new(NonZeroU64::MIN, 10);
+        let mut turn = DriverTurn::new(NonZeroU64::MIN);
         let mut value_conversions =
             novarocks_value_arrays::decode::ValueConversionContext::default();
         let mut ctx = DriverStep::new(&control, &mut turn, &mut value_conversions);
@@ -1163,13 +1173,13 @@ mod tests {
             },
             Prepare {
                 counts: counts.clone(),
-                refuse: false,
+                refusal: None,
                 pause: true,
                 fail: false,
             },
         );
         let control = RuntimeErrorState::default();
-        let mut turn = TurnWork::new(NonZeroU64::MIN, 10);
+        let mut turn = DriverTurn::new(NonZeroU64::MIN);
         let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
         let mut ctx = DriverStep::new(&control, &mut turn, &mut conversions);
         operator.poll_control(&mut ctx).unwrap();
@@ -1180,7 +1190,7 @@ mod tests {
         operator.poll_control(&mut ctx).unwrap();
         assert!(matches!(
             operator.drive(&mut ctx).unwrap().next,
-            NextStep::Yield
+            NextStep::Runnable
         ));
         operator.poll_control(&mut ctx).unwrap();
         operator.drive(&mut ctx).unwrap();

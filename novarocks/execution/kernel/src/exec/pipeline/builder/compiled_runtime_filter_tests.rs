@@ -1147,7 +1147,6 @@ fn prepare_scan(
     let dop = i32::try_from(program.graph().profile().pipeline_dop().get()).unwrap();
     prepare_compiled_program_pipeline_execution_with_profiler(
         Arc::clone(program),
-        Duration::from_millis(10),
         Box::new(ResultSinkFactory::new(output.clone())),
         ExchangeBindings::default(),
         bound(op),
@@ -1625,7 +1624,6 @@ fn run_join(program: &Arc<LocalProgram>, session: Arc<FakeSession>) -> Execution
     let runtime = Arc::new(Arc::unwrap_or_clone(runtime).with_test_query_memory());
     prepare_compiled_program_pipeline_execution(
         Arc::clone(program),
-        Duration::from_millis(10),
         sink,
         ExchangeBindings::default(),
         Some((SINGLE_FINST.high(), SINGLE_FINST.low())),
@@ -2288,7 +2286,7 @@ fn join_probe_owned_shared_processor_gate_starts_at_input_and_has_exact_observab
     )
     .unwrap();
     use crate::exec::pipeline::{
-        driver_step::{DriverStep, TurnWork},
+        driver_step::{DriverStep, DriverTurn},
         input::RawInput,
         step::{AdmissionNext, InputResult, NextStep},
     };
@@ -2297,7 +2295,7 @@ fn join_probe_owned_shared_processor_gate_starts_at_input_and_has_exact_observab
     assert!(matches!(step.initial_step(), NextStep::NeedInput));
     assert!(consumers.state().gate_deadline().is_none());
     let control = runtime.error_state();
-    let mut turn = TurnWork::new(std::num::NonZeroU64::MIN, 64);
+    let mut turn = DriverTurn::new(std::num::NonZeroU64::MIN);
     let mut value_conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
     let mut ctx = DriverStep::new(&control, &mut turn, &mut value_conversions);
     let InputResult::Deferred {

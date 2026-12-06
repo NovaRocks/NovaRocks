@@ -21,7 +21,6 @@
 //! compared with an oracle computed from the scripted rows.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use novarocks_local_program::LocalProgram;
 
@@ -99,7 +98,6 @@ fn prepare(
     let dop = i32::try_from(program.graph().profile().pipeline_dop().get()).unwrap();
     prepare_compiled_program_pipeline_execution_with_profiler(
         Arc::clone(program),
-        Duration::from_millis(10),
         Box::new(ResultSinkFactory::new(output.clone())),
         ExchangeBindings::default(),
         bindings,

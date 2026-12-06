@@ -226,6 +226,7 @@ mod logical_finish_graph {
             ExecutionRuntime::new(
                 ExecutionRuntimeConfig {
                     driver_threads: 1,
+                    driver_time_slice: Duration::from_millis(2),
                     exchange_io_max_inflight_bytes: 64 * 1024 * 1024,
                     // Keep real partial/count/commit outputs in separate data frames.
                     exchange_max_transmit_batched_bytes: 1,
@@ -409,7 +410,6 @@ mod logical_finish_graph {
             .unwrap();
         let writer = prepare_compiled_program_pipeline_execution_with_profiler(
             Arc::clone(&compiled.writer),
-            Duration::from_millis(2),
             writer_sink,
             ExchangeBindings::default(),
             crate::exec::pipeline::binding::ScanBindings::default(),
@@ -541,7 +541,6 @@ mod logical_finish_graph {
         ));
         let prepared = prepare_compiled_program_pipeline_execution_with_profiler(
             Arc::clone(&compiled.finish),
-            Duration::from_millis(2),
             Box::new(ResultSinkFactory::new(output.clone())),
             bindings,
             crate::exec::pipeline::binding::ScanBindings::default(),

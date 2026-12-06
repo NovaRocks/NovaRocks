@@ -1732,6 +1732,9 @@ impl TransformKernel for TableFinishOperator {
         }
         if let Some(aggregate) = self.aggregate.as_mut() {
             let control = aggregate.poll_control(ctx)?;
+            if matches!(control, ControlStep::PagePending) {
+                return Ok(control);
+            }
             if aggregate.is_complete() && self.phase == FinishPhase::Consuming {
                 return Err(ExecutionFailure::from_domain(
                     TableFinishStepFailure::FinalInputClosed,

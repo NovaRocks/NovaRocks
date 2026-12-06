@@ -1180,7 +1180,7 @@ mod tests {
         use crate::exec::operators::ExchangeSourceFactory;
         use crate::exec::pipeline::{
             binding::ExchangeBinding,
-            driver_step::{DEFAULT_TURN_WORK_UNITS, DriverStep, TurnWork},
+            driver_step::{DriverStep, DriverTurn},
             operator_factory::OperatorFactory,
             step::NextStep,
         };
@@ -1236,7 +1236,7 @@ mod tests {
         source.prepare().unwrap();
         let mut drive = || {
             let errors = state.error_state();
-            let mut work = TurnWork::new(std::num::NonZeroU64::MIN, DEFAULT_TURN_WORK_UNITS);
+            let mut work = DriverTurn::new(std::num::NonZeroU64::MIN);
             let mut values = novarocks_value_arrays::decode::ValueConversionContext::default();
             source
                 .drive(&mut DriverStep::new(&errors, &mut work, &mut values))

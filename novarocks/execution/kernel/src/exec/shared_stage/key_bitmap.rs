@@ -175,7 +175,6 @@ pub(crate) enum BitmapFreeze {
 pub(crate) enum InitProgress {
     Initialized,
     Progressed,
-    Yielded,
     Retired,
 }
 /// Only the original phase can issue this opaque lease. Its pending Arc never
@@ -371,7 +370,7 @@ impl InitObligation {
     }
     pub(crate) fn initialize(
         &mut self,
-        quota: usize,
+        page_words: NonZeroUsize,
         control: &dyn KernelEvaluationControl,
     ) -> ExecutionResult<InitProgress> {
         let notify = self.owner.changed.defer_notify();
@@ -416,10 +415,7 @@ impl InitObligation {
             if segment.words.len() == target {
                 return Ok(InitProgress::Initialized);
             }
-            if quota == 0 {
-                return Ok(InitProgress::Yielded);
-            }
-            let count = quota.min(target - segment.words.len());
+            let count = page_words.get().min(target - segment.words.len());
             let end = segment
                 .words
                 .len()
@@ -427,7 +423,7 @@ impl InitObligation {
                 .ok_or_else(|| self.owner.ranges.latch(arithmetic()))?;
             // This uniquely owned Vec is already reserved for its entire
             // physical segment. Push cannot grow allocation; each turn adds
-            // only its original quota. No global write lock or raw address.
+            // at most one work page. No global write lock or raw address.
             while segment.words.len() < end {
                 control
                     .checkpoint(1)

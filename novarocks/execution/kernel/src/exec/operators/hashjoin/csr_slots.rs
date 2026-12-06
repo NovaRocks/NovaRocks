@@ -364,6 +364,7 @@ impl SlotsObligation {
             }
             let count = pages
                 .words::<AtomicUsize>()
+                .get()
                 .min(target - segment.cells.len());
             let end = segment
                 .cells

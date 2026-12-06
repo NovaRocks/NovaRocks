@@ -34,12 +34,12 @@ use std::{
     },
 };
 
-fn turn_with_pages(rows: u32) -> TurnWork {
+fn turn_with_pages(rows: u32) -> DriverTurn {
     let pages = WorkPages::new(ScanOutputPolicy {
         max_rows: NonZeroU32::new(rows).unwrap(),
         ..ENGINE_OUTPUT_POLICY
     });
-    TurnWork::with_pages(NonZeroU64::MIN, 0, pages)
+    DriverTurn::with_pages(NonZeroU64::MIN, pages)
 }
 
 #[test]
@@ -78,9 +78,6 @@ fn small_pages_keep_large_direct_and_hash_graphs_cooperative() {
                         assert_eq!(worker.checked_blocked, worker.retained());
                     }
                     KeyWorkerStep::Progressed => {}
-                    KeyWorkerStep::Yielded => {
-                        panic!("the worker no longer schedules its own yield")
-                    }
                 }
             }
             if finished {
@@ -258,21 +255,27 @@ fn same_generation_wait_requires_a_complete_sweep_and_does_not_rescan() {
         }
     }
     assert!(!eager.is_empty());
+    let policy = turn_with_pages(2).pages();
+    let mut step = StepWork::default();
+    assert_eq!(step.take(policy.rows(), 1), 1);
+    assert_eq!(
+        worker
+            .step_with_delivery(&graph, &changed, policy, &mut step, &work, None)
+            .unwrap(),
+        KeyWorkerStep::Progressed
+    );
+    assert_eq!(step.remaining(policy.rows()), 0);
+    assert_eq!(worker.checked_blocked, 1);
+    assert_eq!(worker.key_work_facts(), (1, 0));
+
     let mut turn = turn_with_pages(1);
-    for (checked, expected) in [
-        KeyWorkerStep::Progressed,
-        KeyWorkerStep::Progressed,
-        KeyWorkerStep::Blocked,
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    for (checked, expected) in [(2, KeyWorkerStep::Progressed), (3, KeyWorkerStep::Blocked)] {
         assert_eq!(
             worker.step(&graph, &changed, &mut turn, &work).unwrap(),
             expected
         );
-        assert_eq!(worker.checked_blocked, checked + 1);
-        assert_eq!(worker.key_work_facts(), ((checked + 1) as u64, 0));
+        assert_eq!(worker.checked_blocked, checked);
+        assert_eq!(worker.key_work_facts(), (checked as u64, 0));
     }
     assert_eq!(
         worker.step(&graph, &changed, &mut turn, &work).unwrap(),

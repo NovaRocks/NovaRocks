@@ -34,7 +34,7 @@ fn with_context<T>(
     action: impl FnOnce(&mut DriverStep<'_>) -> ExecutionResult<T>,
 ) -> ExecutionResult<T> {
     let control = state.error_state();
-    let mut work = crate::exec::pipeline::driver_step::TurnWork::new(std::num::NonZeroU64::MIN, 64);
+    let mut work = crate::exec::pipeline::driver_step::DriverTurn::new(std::num::NonZeroU64::MIN);
     action(&mut DriverStep::new(
         &control,
         &mut work,

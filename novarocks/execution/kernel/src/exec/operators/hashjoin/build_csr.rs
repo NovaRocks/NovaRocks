@@ -535,7 +535,7 @@ impl CsrObligation {
         if self.stage == CsrStage::Prefix {
             let end = self
                 .cursor
-                .saturating_add(pages.words::<AtomicUsize>())
+                .saturating_add(pages.words::<AtomicUsize>().get())
                 .min(self.obligation.range().end);
             while self.cursor < end {
                 work.control.checkpoint(1)?;

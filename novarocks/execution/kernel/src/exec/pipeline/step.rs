@@ -64,7 +64,6 @@ impl std::fmt::Debug for WaitFact {
 #[derive(Clone, Debug)]
 pub enum AdmissionNext {
     Wait(WaitFact),
-    Yield,
     ResumeExisting,
 }
 
@@ -84,7 +83,6 @@ pub enum InputResult {
 pub enum NextStep {
     NeedInput,
     Runnable,
-    Yield,
     Wait(WaitFact),
     Finished,
 }
@@ -108,14 +106,12 @@ pub enum RootStep {
 #[derive(Clone, Debug)]
 pub enum RootPending {
     Runnable,
-    Yield,
     Wait(WaitFact),
 }
 impl RootPending {
     pub fn next(&self) -> NextStep {
         match self {
             Self::Runnable => NextStep::Runnable,
-            Self::Yield => NextStep::Yield,
             Self::Wait(wait) => NextStep::Wait(wait.clone()),
         }
     }
