@@ -3166,10 +3166,9 @@ mod tests {
         let mut scratch = std::ptr::null_mut();
         let result = f
             .registry
-            .receive_unit_with(f.key, rejected, |payload, funding| {
+            .receive_unit_observing_custody(f.key, rejected, || {
                 // SAFETY: the test frees the live allocation with this allocator and layout.
                 scratch = unsafe { allocator.alloc(layout) };
-                RetainedExchangeUnit::copy_from(payload, funding)
             });
         assert!(!scratch.is_null(), "the original custody scope allocated");
         // SAFETY: the original allocation used this allocator and layout.
@@ -3201,7 +3200,7 @@ mod tests {
         assert_eq!(slots.snapshot().in_use, 2);
         let replay = f
             .registry
-            .receive_unit_with(f.key, first, |_, _| {
+            .receive_unit_observing_custody(f.key, first, || {
                 panic!("accepted replay cannot prepare backing")
             })
             .unwrap();
