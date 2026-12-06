@@ -42,7 +42,7 @@ impl Scenario for CatalogAttachmentRestart {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "catalog_state",
             self.name(),
             self.is_explicit_stage(),
@@ -217,10 +217,9 @@ impl Scenario for CatalogDropBlockedByMv {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        let mut declaration = super::declarations::for_module("catalog_state", self.name(), true);
-        declaration.basis = Some(
-            "Two 1FE+3BE deployments use the same private rest-mv catalog and absolute local warehouse. A static peer creates the MV. The development catalog refreshes it, survives the MV reference rejection, and drops after SQL cleanup.",
-        );
+        let mut declaration =
+            super::declarations::for_container("catalog_state", self.name(), true);
+
         declaration.heavy = Some(ScenarioHeavyReason {
             reason: "fixture",
             detail: "requires private local-warehouse rest-mv and two 1FE+3BE deployments",

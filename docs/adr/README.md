@@ -79,6 +79,7 @@ code-anchors:
 
 ### test-capabilities
 
+- [ADR-0304](ADR-0304-verify-declared-features-in-development.md) — 开发为何按功能和原生自有输入验证，以及同次调用证据与联合全量怎样分工（active，部分替代 ADR-0186）
 - [ADR-0300](ADR-0300-declare-functional-test-membership-at-native-owners.md) — SQL 与 System 如何共用功能词表并在原生入口校验成员归属（active）
 - [ADR-0296](ADR-0296-bind-verification-evidence-to-one-run.md) — 验证如何按运行固定选择、共用准备并保存实际来源（active，部分替代 ADR-0181、ADR-0186 和 ADR-0189）
 
@@ -88,7 +89,7 @@ code-anchors:
 - [ADR-0204](ADR-0204-one-shot-spot-ci-and-independent-evidence.md) — 手动抢占式 CI 为何使用一次性实例与三 job，并分别记录测试、交接、算力终态与遗留资源（active）
 - [ADR-0188](ADR-0188-optional-pr-validation-and-formal-admission.md) — PR 完整反馈为何以独立非必需检查展示真实状态，并与正式准入共用执行步骤（active；仅替代 ADR-0189 的 PR 只做快速预检这一成本取舍）
 - [ADR-0189](ADR-0189-merge-queue-admission-and-current-attempt-evidence.md) — 合入队列准入为何绑定指定执行上下文、显式启用范围与当前批次证据（active；部分替代 ADR-0186；PR 只做快速预检的成本取舍由 ADR-0188 替代，正式来源、启用范围与证据规则保留）
-- [ADR-0186](ADR-0186-layered-verification-and-read-only-evidence-composition.md) — 验证为何按开发、准入、全量分层，并由原生 owner 采集事实、只读消费者按同输入与完整生命周期组合证据（active）
+- [ADR-0186](ADR-0186-layered-verification-and-read-only-evidence-composition.md) — 保留验证分层、原生事实、五维组合与处置规则（active；第 2、4 条关于开发 SQL/System 选择与证据的规定由 ADR-0304 部分替代）
 - [ADR-0184](ADR-0184-native-test-execution-and-process-monitor-ownership.md) — 原生逐测试进程为何与独立 payload monitor、懒建调用租约和封闭材料汇总分工（active；部分替代 ADR-0069 的进程内 reader / Drop 所有权，机械叶子与领域边界保留）
 - [ADR-0181](ADR-0181-unified-development-capabilities-and-executable-provenance.md) — 开发接缝为何按实际 cfg 编入、产品装配与主测试图共用，来源为何只在薄程序入口冻结（active；部分替代测试控制 ADR-0175 的编译排除、独立普通/控制产物与选择规则）
 - [ADR-0175](ADR-0175-test-capabilities-and-finite-role-authorization.md) — 测试控制为何分离编译能力、准确角色启动授权与实际退出（active；编译与分产物规则由 ADR-0181 部分替代，准确授权、有限绑定、原期限与实际退出保留）

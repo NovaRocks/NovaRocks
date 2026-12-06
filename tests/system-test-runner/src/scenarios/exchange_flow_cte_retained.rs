@@ -111,7 +111,11 @@ impl Scenario for RetainedCase {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        super::super::declarations::for_module("exchange_flow_cte_retained", self.name(), true)
+        super::super::declarations::for_container("exchange_flow_cte_retained", self.name(), true)
+    }
+
+    fn required_launch_profile(&self) -> Option<LaunchProfile> {
+        Some(LaunchProfile::FaultScenario)
     }
 
     fn validate_runner_inputs(&self, profile: LaunchProfile) -> Result<()> {

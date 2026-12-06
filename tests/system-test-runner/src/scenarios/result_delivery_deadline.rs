@@ -57,7 +57,7 @@ impl Scenario for ResponseDeadline {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module("result_delivery_deadline", self.name(), true)
+        crate::scenarios::declarations::for_container("result_delivery_deadline", self.name(), true)
     }
     fn name(&self) -> &'static str {
         match self.0 {

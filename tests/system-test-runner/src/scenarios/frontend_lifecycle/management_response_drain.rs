@@ -69,7 +69,7 @@ impl Scenario for ManagementResponseDrain {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_member(
             "frontend_lifecycle",
             self.name(),
             self.is_explicit_stage(),

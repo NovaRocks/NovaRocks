@@ -1079,9 +1079,9 @@ the guide supplies NovaRocks locations and operational responsibilities.
 常规 Rust 由 nextest 逐测试进程执行；定向选择用
 `tools/ci/dev-test.sh test -E 'package(novarocks-memory) & test(=attribution_reconcile)'`，
 原生列举用 `tools/ci/dev-test.sh list -E 'package(novarocks-memory)'`。
-开发阶段用 `tools/ci/dev-verify.sh plan|run|resume|compose` 选择、执行和组合影响面证据；
+开发阶段用 `tools/ci/dev-verify.sh plan|run|resume|compose` 执行 Workspace 影响选择和 SQL/System 声明验证。
 直接运行 nextest 时使用原生 filter，doctest 单独 `tools/ci/dev-test.sh doc`。
-最终验证是目标提交的组合记录，必跑项仍按 approved plan 执行，未选常规项明确延后给准入。
+最终验证是目标提交的组合记录。必跑项按 approved plan 执行，未选 Workspace 常规项延后给准入，SQL/System 回归范围按联合全量的实际运行记录。
 默认 4 slots、无重试、非 fail-fast；原生资源组约束重型进程测试，不机械传全局串行。
 nextest 日常最低 0.9.148，正式工具固定 0.9.148；缺工具、缺必要输入或选择为空时明确失败。
 日常准备后前台 exec nextest 保留 TTY；`local-full-ci.sh --cargo-only` 独立调用批处理，
@@ -1190,10 +1190,9 @@ current list with `--list-suites`.
 Its Trino reference is declared in `docker/fixture-inputs/versions.json` and
 created on demand by the common input builder. Each reference run is bound under ADR-0231.
 The SQL grammar source for this cutover is recorded in [ADR-0241](docs/adr/ADR-0241-sole-trino-sql-dialect-and-closed-syntax-extensions.md).
-`tests/sql/correctness/README.md` carries the
-suite map — which engine area each suite covers, its typical change entry, and
-whether it needs the REST Catalog fixture or a cross-process topology — and is
-the reference for choosing suites. `ssb`, `tpc-h` and `tpc-ds` are explicit-only
+`tests/sql/correctness/README.md` lists each suite's default feature, tier and
+prerequisites. Use the runner's `--list-declarations` for member selection.
+`ssb`, `tpc-h` and `tpc-ds` are explicit-only
 dataset correctness suites in this same root. They require prepared READY inputs,
 `--cluster-mode cross-process --cluster-size 3 -j 1` and explicit
 `--cluster-launch-profile performance`. That launch profile selects the clean
@@ -1220,14 +1219,9 @@ cargo run -p novarocks-system-test-cli --bin novarocks-system-tests -- \
 
 ### 8.5 Test Scope Selection
 
-Run the tests a change can actually break. Targeted verification is the default.
-The workflow contract preserves four checkpoints: milestone convergence; final
-verification of the target commit; changes to shared types, wire or persistent
-formats and public contracts; and changes whose impact cannot be bounded. In
-development, final verification means a composition record for the selected
-scopes, with explicit deferrals and heavy-test author obligations. Known affected
-domains expand the selection; genuinely unbounded impact requires broad coverage.
-An approved plan's explicit required runs remain mandatory.
+开发阶段的 Workspace/Rust 按实际影响选择，保留 Cargo owner、runtime input、原生 `rdeps()`、具名阶段、作者义务及延后记录。共享类型、
+wire、持久格式或公共契约按已知领域扩大，真正无法界定的 Workspace 影响才广选。SQL/System 验证计划声明的功能与真实测试输入义务。
+声明范围外的回归发现由联合全量承担。已获批计划的明确必跑项仍须执行。
 
 Development, PR admission and post-merge full verification have different
 collections and evidence rules. Admission uses the enabled subset of the fixed regular collection on
@@ -1247,12 +1241,11 @@ required mode in the current attempt and registers failures. G17 owns the formal
 platform, merge gate and scheduling. Local runs, including an admission rehearsal,
 do not establish formal admission. See [layer rules](docs/guides/development/test-governance.md#三层验证与证据组合).
 
-Use `tools/ci/dev-verify.sh plan --base origin/main` to inspect test declarations,
-selection reasons and mapping gaps. `run` creates a verification run with a fixed
-selection and one preparation. `resume` uses that selection and executes unsatisfied
-scopes while the run and preparation are current for the worktree. `compose` reads
-that run's materials and writes a derived record. See the
-[CI README](tools/ci/README.md#development-selection-and-evidence-composition).
+用 `tools/ci/dev-verify.sh plan --base origin/main --declaration "$decl"` 离线预览成员、入选理由、Workspace 缺口及运行前提。
+`run` 冻结声明和选集，并在启动集群或 fixture 前完成所有选中侧的原生只读预检。每个有活动成员的 SQL/System 侧调用一次 runner，
+共享该侧的 `--fixture-budget-secs`，原有父期限和清理预留继续生效。`resume` 只在当前 worktree 的同一运行内补未完成的义务。
+未完成侧在旧资源收束确认后整侧重跑。`compose` 读取原生材料。全空义务返回 `NO_OBLIGATIONS` 和退出码 0，确认通过须读取状态。
+详见 [CI README](tools/ci/README.md#development-selection-and-evidence-composition)。
 
 Run one verification command at a time in a worktree. Keep its source and
 prepared programs stable during verification. Use another worktree for concurrent
@@ -1281,12 +1274,10 @@ unless you edited them.
 | `novarocks/state-store/**` | the touched backend crate plus `-p novarocks-state-store` |
 | `novarocks/types/**`, `novarocks/spi/**`, `novarocks/execution-contract/**`, `novarocks/coordination/types/**`, `novarocks/scalar/expression-types/**`, `novarocks/*-codec/**`, `novarocks/rpc/proto/**` | the whole workspace: a shared vocabulary or wire format has no bounded blast radius |
 
-**SQL: choose suites from runner declarations** and their generated map in
-`tests/sql/correctness/README.md`. Direct `--only <case>` is useful for diagnosis;
-composition may split a suite only when its owner declares a case-level reuse
-scope and an eligible initial state. A change to array function declarations
-selects `complex-type` and `function`; outer-join nullability selects `join`;
-CUBE selects `aggregate`.
+**SQL/System 成员与容器。** 原生 `--list-declarations` 列出成员、功能和自有输入。专有测试文件变化触发所属存活成员，
+包括删除用例仍依赖的预期 golden。对每个改动的容器写一条说明和理由，成员取 `"all"`、完整 ID 数组或 `[]`。
+空数组只用于该改动确实不产生该容器的成员义务。容器的角色由用途决定。直接诊断仍可使用原跑法，准入与全量按 SQL suite、
+System 场景归组。功能及 suite 表由原生列举生成，见 [测试治理](docs/guides/development/test-governance.md#功能声明发现与开发入口)。
 
 **统计范围与成本。** 测试目标随 workspace 变化；用 `cargo metadata --locked --no-deps --format-version 1`
 统计当前成员和声明目标，用规范准备的 Cargo artifact 统计实际启用的测试与程序，二者不混为 case 数。
@@ -1635,12 +1626,12 @@ scheduling labels, independent validation, integration gates, and local commit
 checkpoints. Explicit user approval promotes the persisted plan from `draft` to
 `approved` before execution.
 
-Plan and execute both resolve test scope through section 8.5: a plan task names
-the tests its own change can break, and execution runs those, not the whole
-repository. The final development checkpoint is the target commit's composition,
-with selection gaps, deferrals and heavy obligations visible. Expand known
-contracts to their affected domains; unbounded impact requires broad coverage.
-Explicit required runs in the approved plan remain required.
+Plan 与 execute 按 §8.5 确定 Workspace 影响范围与 SQL/System 功能验证。计划作者写入版本 1 的
+`novarocks-verification` JSON 块，包含功能 ID、`behavior` 或 `implementation` 及英文理由。没有产品功能时用
+`features: []` 并填写 `workspace_evidence`。执行者把获批块复制为尝试目录中的 JSON 文件，按实际 diff 补
+`inputs` 的容器说明。新增功能只追加并注明 `added_during_execution: true` 和理由，获批条目完整保留。
+发布时将最终块放入 PR，核对获批条目和目标运行的冻结副本。最终组合记录写明实际完成的验证及尚无运行材料的联合全量。
+已获批计划的明确必跑项仍须执行。格式与示例见 [测试治理](docs/guides/development/test-governance.md#功能声明发现与开发入口)。
 
 A plan task that adds Rust tests also states their placement: which existing
 subject file it extends, or why a new file is needed, following
@@ -1660,8 +1651,12 @@ authorization in `dev-workflow-finish`.
 
 当前阶段只维护功能与数据正确性；不新增或维护吞吐、延迟分位数、RSS 比较门及持续测量协议。历史报告和 frozen receipt 仅是来源证据，不能成为新采集准入。一次性研究保存在仓库外独占尝试目录；晋升资产前先确定性质、最低充分 owner、独立 oracle、输入和真实退出。先承接性质再删除旧载体。
 
-影响选择以原生 Cargo/package/rdeps、SQL/System `--list-declarations` 与具名 stage 声明为来源，
-不维护第二张 stable 集合；README 的 SQL 表由原生声明生成。相关 Rust owner/helper/input 改动沿既有单测链路；结果慢端/并发与 range/delete/planning/DOP 显式功能组由领域维护者每周手工运行，相关 owner/fixture 改动必跑。三套 SSB/TPC correctness 成本较高，runner/输入绑定改动必跑三套，每周手工完整轮次，不扩默认 CI。MV/OPTIMIZE 沿既有 suite。周期调度与共享证据服务尚未交付，G7a/G7b 已取消，不作未来交付承诺。详见 [测试治理](docs/guides/development/test-governance.md)。
+Workspace 以原生 Cargo/package/rdeps 与具名 stage 声明做影响选择，SQL/System 以原生 `--list-declarations` 和功能声明选择。
+README 的 SQL 表由原生声明生成。相关 Rust owner/helper/input 改动沿既有单测链路。结果慢端/并发与 range/delete/planning/DOP 显式功能组
+由领域维护者每周手工运行，相关 owner/fixture 改动必跑。三套 SSB/TPC correctness 保持每周手工完整轮次及显式执行。
+选择、相容批次、证据的改动用 TPC-H `q2` 验证混合批次。若改动触及 READY 解析、publication/ETag、物理 warehouse/fixture 或
+原输入绑定作者，用对应 READY 配置完整执行 SSB、TPC-H、TPC-DS，保留各套原生结果和清理。MV/OPTIMIZE 沿既有 suite。
+周期调度与共享证据服务尚未交付，G7a/G7b 已取消。详见 [测试治理](docs/guides/development/test-governance.md)。
 
 FE preparation 只保留带独立 secret 鉴权的 `/statement/{arm,peek,drain}` 功能观测；运行级 `/arm`、`/drain` 与专用计时钩子退出。内部 statement 观测由实际开发 cfg 编入，还需本次实际角色会话的独立观察授权；普通产品没有该内部路由。
 

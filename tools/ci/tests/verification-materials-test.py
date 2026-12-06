@@ -25,6 +25,7 @@ import tempfile
 import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from verification.compose import compose
+from verification import run
 from verification.materials import (MaterialError, read_json, read_rust, read_sql,
                                     read_invocation, sql_obligation,
                                     system_cleanup, sql_cleanup, read_monitor_cleanup)
@@ -80,6 +81,43 @@ class Materials(unittest.TestCase):
         scope = Scope('sql-suite:s', ('sql-case:s/a', 'sql-case:s/b'), initial_state='isolated')
         value = compose({'run_id': 'now'}, 'dev', [Attempt('now', 'now', observations, current=True, errors=errors)], [scope])
         return value['scopes'][0]['verdict'], value, errors
+
+    def test_functional_sql_requires_matching_batches_and_public_exit(self):
+        identity = dict(run_id='now', attempt_id='now', invocation_id='one')
+        rows = self.sql(verification_run=identity)
+        members = ['sql-case:s/a', 'sql-case:s/b']
+        batch = {'profile': 'fault-scenario', 'fixture': 'shared-rest', 'members': members}
+        rows[0]['selection'] = {'batches': [batch]}
+        rows.insert(1, {'kind': 'batch_start', 'planned': batch})
+        rows[-1]['scratch_cleanup'] = {'status': 'ok'}
+        invocation = {**identity, 'kind': 'functional-sql', 'units': members,
+                      'batch_requirements': [{'suite': 's', 'cases': ['a', 'b'],
+                                              'profile': 'fault-scenario', 'fixture': 'shared-rest'}],
+                      'exit': {'code': 0}, 'ended_at': 'now'}
+        scope = Scope('functional:sql', tuple(members))
+
+        def inspect():
+            observations, errors = read_sql(self.sql_file(rows), 'now', [scope], invocation)
+            result = compose({'run_id': 'now'}, 'dev', [Attempt('now', 'now', observations)], [scope])
+            return observations, result, errors
+
+        observations, result, errors = inspect()
+        self.assertEqual(errors, [])
+        self.assertTrue(result['layer_ok'])
+        rows[1] = {'kind': 'batch_start', 'planned': dict(batch, profile='performance')}
+        observations, result, errors = inspect()
+        self.assertEqual([obs.result for obs in observations], ['pass', 'pass'])
+        self.assertFalse(result['layer_ok'])
+        self.assertIn('frozen native batches', errors[0])
+        rows[1]['planned'] = batch
+        rows.pop()
+        observations, result, _ = inspect()
+        self.assertEqual([obs.result for obs in observations], ['pass', 'pass'])
+        self.assertEqual([obs.cleanup for obs in observations], ['unknown', 'unknown'])
+        self.assertTrue(result['scopes'][0]['cleanup_obligations'])
+        self.assertEqual(run.pending_scopes(result), set())
+        self.assertFalse(run._producer_cleanup_checks(observations[0], self.root, None, {})[0]['ok'])
+        self.assertFalse(result['layer_ok'])
 
     def test_sql_pure_expected_error_and_explain_oracles_satisfy(self):
         records = self.sql()
@@ -316,7 +354,7 @@ class Materials(unittest.TestCase):
         verdicts, _ = self.rust_verdicts()
         self.assertEqual(verdicts['rust-doctest:workspace'], 'satisfied')
 
-    def system(self, code=0, outcome='passed', teardown=None):
+    def system_evidence(self, name, directory='', outcome='passed'):
         template = str(self.root.resolve() / 'template')
         envelope = {
             'schema_version': 3,
@@ -330,16 +368,20 @@ class Materials(unittest.TestCase):
                 ],
             },
         }
-        configuration = self.put('scenario-effective-launch-config.json', envelope)
+        configuration = self.put(str(Path(directory) / 'scenario-effective-launch-config.json'), envelope)
         digest = hashlib.sha256(configuration.read_bytes()).hexdigest()
-        evidence = self.put('scenario-evidence.json', {
-            'schema_version': 6, 'scenario': 'test', 'outcome': outcome, 'exit_code': 0,
+        evidence = self.put(str(Path(directory) / 'scenario-evidence.json'), {
+            'schema_version': 6, 'scenario': name, 'outcome': outcome, 'exit_code': 0,
             'role_template_dir': template, 'role_template_sha256': '1' * 64,
             'launch_profile': 'fault-scenario', 'cluster_size': 1,
             'effective_launch_config_sha256': digest,
             'effective_launch_config_semantics_sha256': digest,
             'effective_launch_config': envelope,
         })
+        return evidence, configuration, template
+
+    def system(self, code=0, outcome='passed', teardown=None):
+        evidence, configuration, template = self.system_evidence('test', outcome=outcome)
         teardown = teardown or {'schema': 1, 'fixture': {'teardown': {'status': 'ok'}, 'resources': []},
                                  'cluster': {'launch': 'ok', 'shutdown': 'ok', 'partial_cleanup': None}}
         shutdown = self.put('scenario-teardown.json', teardown)
@@ -361,6 +403,93 @@ class Materials(unittest.TestCase):
         self.assertEqual(observations[0].result, 'fail')
         self.assertEqual(observations[0].cleanup, 'ok')
         self.assertEqual(observations[0].detail['evidence']['outcome'], 'passed')
+
+    def functional_system(self, second_state='not-started', started_scope='managed-runtime',
+                          process_closed=False, code=-9):
+        run = dict(run_id='now', attempt_id='now', invocation_id='0001-system')
+        root = self.root / 'system'
+        template = str(self.root.resolve() / 'template')
+        native_argv = ['/programs/runner', '--binary', '/programs/server', '--role-template-dir', template]
+        process_exit = self.put('owner/executor.json', {
+            'argv': native_argv, 'returncode': code, 'wait_status': 9 if code < 0 else code << 8,
+            'finished_at': 'now'})
+        process_cleanup = self.root / 'owner/cleanup-summary.json'
+        if process_closed:
+            self.put('owner/cleanup-summary.json', {
+                'schema': 1, 'ok': True, 'complete': True, 'registration_closed': True,
+                'records': [], 'errors': [], 'late_registrations': []})
+        rows = []
+        for name, state in [('fixture/one', 'finished'), ('fixture/two', second_state)]:
+            folder = name.replace('/', '-')
+            evidence, teardown = folder + '/scenario-evidence.json', folder + '/scenario-teardown.json'
+            if state == 'finished':
+                self.system_evidence(name, 'system/' + folder)
+                self.put('system/' + teardown, {
+                    'schema': 1, 'cluster': {'shutdown': 'ok'},
+                    'fixture': {'resources': [], 'teardown': {'status': 'ok'}}})
+            rows.append({'id': 'system-scenario:' + name, 'name': name, 'state': state,
+                         'resource_scope': started_scope, 'fixture_registrations': [],
+                         'registrations': folder + '/resource-registrations',
+                         'evidence': evidence, 'teardown': teardown,
+                         'dispatch': 'passed' if state == 'finished' else None})
+        batches = [{'launch_profile': 'fault-scenario', 'members': [row['id'] for row in rows]}]
+        journal = self.put('system/system-invocation.json', {
+            'schema': 1, 'verification_run': run, 'status': 'passed' if code == 0 else 'running',
+            'members': rows, 'batches': batches,
+            'process_exit': str(process_exit), 'process_cleanup': str(process_cleanup)})
+        path = self.put('invocations/0001-system.json', {
+            'schema': 2, **run, 'kind': 'functional-system', 'units': [row['id'] for row in rows],
+            'batch_requirements': batches, 'cwd': str(self.root.resolve()),
+            'role_template': {'path': template, 'sha256': '1' * 64},
+            'exit': {'code': code}, 'ended_at': 'now', 'native_argv': native_argv,
+            'platform': {'system': 'Linux', 'machine': 'x86_64'},
+            'materials': {'system_invocation': str(journal), 'process_exit': str(process_exit),
+                          'process_cleanup': str(process_cleanup)}})
+        self.assertEqual(journal.parent, root)
+        return path, Scope('functional:system', tuple(row['id'] for row in rows))
+
+    def test_system_boundary_exit_keeps_terminal_member_and_clean_unstarted_tail(self):
+        path, scope = self.functional_system(process_closed=True)
+        observations, errors = read_invocation(path, 'now', [scope])
+        self.assertEqual(errors, [])
+        self.assertEqual([obs.result for obs in observations], ['pass', 'not_run'])
+        self.assertEqual([obs.cleanup for obs in observations], ['ok', 'ok'])
+        self.assertFalse(any(obs.detail['side_passed'] for obs in observations))
+
+    def test_system_hard_interruption_requires_the_original_owner_scope_to_close(self):
+        path, scope = self.functional_system(second_state='started')
+        observations, _ = read_invocation(path, 'now', [scope])
+        self.assertEqual([obs.cleanup for obs in observations], ['unknown', 'unknown'])
+        self.assertEqual([obs.detail['member_cleanup'] for obs in observations], ['ok', 'unknown'])
+        path, scope = self.functional_system(second_state='started', process_closed=True)
+        observations, _ = read_invocation(path, 'now', [scope])
+        self.assertEqual([obs.cleanup for obs in observations], ['ok', 'ok'])
+        self.put('system/fixture-two/resource-registrations/late-fixture.json', {'state': 'registered'})
+        observations, _ = read_invocation(path, 'now', [scope])
+        self.assertEqual([obs.cleanup for obs in observations], ['ok', 'unknown'])
+        path, scope = self.functional_system(second_state='started', process_closed=True,
+                                            started_scope='scenario-owned')
+        observations, _ = read_invocation(path, 'now', [scope])
+        self.assertEqual([obs.cleanup for obs in observations], ['ok', 'unknown'])
+
+    def test_system_one_completed_dispatch_uses_member_outcomes_and_the_owner_exit(self):
+        path, scope = self.functional_system(second_state='finished', process_closed=True, code=0)
+        observations, errors = read_invocation(path, 'now', [scope])
+        self.assertEqual(errors, [])
+        self.assertTrue(all(obs.detail['side_passed'] for obs in observations))
+        result = compose({'run_id': 'now'}, 'dev', [Attempt('now', 'now', observations)], [scope])
+        self.assertTrue(result['layer_ok'])
+
+    def test_functional_system_rejects_a_different_role_template(self):
+        path, scope = self.functional_system(second_state='finished', process_closed=True, code=0)
+        evidence_path = self.root / 'system/fixture-two/scenario-evidence.json'
+        evidence = json.loads(evidence_path.read_text())
+        self.put('system/fixture-two/scenario-evidence.json', dict(evidence, role_template_sha256='2' * 64))
+        observations, errors = read_invocation(path, 'now', [scope])
+        self.assertEqual([observation.result for observation in observations], ['pass', 'unknown'])
+        self.assertTrue(any('does not match the invoked role template' in error for error in errors))
+        result = compose({'run_id': 'now'}, 'dev', [Attempt('now', 'now', observations)], [scope])
+        self.assertFalse(result['layer_ok'])
 
     def test_native_lowercase_system_outcome_is_required_for_positive_coverage(self):
         observations, errors = read_invocation(self.system(), 'now')

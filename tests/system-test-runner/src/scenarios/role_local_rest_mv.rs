@@ -52,22 +52,8 @@ impl Scenario for RoleLocalRestMv {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        let mut declaration = super::declarations::for_module("connector", self.name(), true);
-        declaration.impact.paths.extend([
-            "novarocks/catalog/service/**".into(),
-            "novarocks/maintenance/mv/**".into(),
-            "novarocks-server/library/src/deployment_config/catalog*".into(),
-            "tests/cluster-harness/src/isolated_iceberg_rest.rs".into(),
-            "tests/cluster-harness/src/preconfigured_catalog.rs".into(),
-            "tests/system-test-runner/src/scenarios/catalog_manifest_pages.rs".into(),
-            "tests/system-test-runner/src/scenarios/connector_control_plan.rs".into(),
-            "tests/system-test-runner/src/scenarios/mv_uea7.rs".into(),
-            "tests/system-test-runner/src/scenarios/mv_uea7_documents.rs".into(),
-            "tests/system-test-runner/src/scenarios/role_local_rest_mv.rs".into(),
-        ]);
-        declaration.basis = Some(
-            "Private storage-table-capable REST, MinIO, and independent static role declarations",
-        );
+        let mut declaration = super::declarations::for_member("connector", self.name(), true);
+
         declaration.heavy = Some(ScenarioHeavyReason {
             reason: "fixture",
             detail: "requires private rest-mv, MinIO, and 1FE+3BE",

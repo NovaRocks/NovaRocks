@@ -39,7 +39,7 @@ CLI package 为 `novarocks-system-test-cli`，原 package `novarocks-system-test
 
 [功能目录](../functional-catalog/README.md)列出每个功能的 SQL 用例与 System 场景。
 用 `"$runner" --list-declarations --feature limit` 查看匹配场景与主次命中理由。
-运行时用 `--feature limit` 取代 `--only`，可重复指定功能以取并集。暂停场景只在选区中列出。
+重复的 `--feature <id>` 和 `--member system-scenario:<registry-name>` 可取并集。暂停场景显示原因，具名诊断可继续用 `--only`。
 
 开发角色模板为 FE 设置 `catalog.management=dynamic` 与 `catalog.store=memory`，BE 设置 `catalog.management=dynamic`。harness 复制 FE 和 BE 模板，再为每个进程绑定端口、数据目录和内部通信。需要静态 catalog 的场景按角色安装预置文件，并在文件中使用环境变量引用。角色目录和环境在同一集群重启时复用。
 
@@ -57,15 +57,17 @@ UEA-5F 的六个 `exchange/` 场景在真实 1FE+3BE 上覆盖 gather/broadcast/
 
 Slot 指标中的 `in_use` 含已授予未送达的位置，不等于 payload 占用。只有原 owner `available=1` 才可用于界限和归零判断；不可观测不是零，也不跨时间拼装容量界。SQL 结果逐行核对独立唯一整数域。QueryOwner 的 deadline/cancel、原 RPC/解码/发送 guard 的退出、SQL actor join、query resource 收敛及角色 shutdown 各自保留，不能互相替代。本轮受影响场景验证不覆盖用户延后的 benchmark、完整默认或兼容集合。
 
-`--list-declarations` 不启动 fixture/cluster，输出 schema 1 的完整注册集合，包括 default、explicit、paused/paused_reason，以及原生 `declaration` 中的 `impact.paths`、`env_inputs`（value/file-content）、`initial_state`、`basis`、`heavy`。它是 `dev-verify.sh` 的场景影响来源；shell 不另存场景表。声明初始状态只接受已有隔离、复位或不可变事实，未证明的状态保留 null。暂停项仍拒绝执行；显式/重项不能当作暂停。
+`--list-declarations` 无需启动 fixture 或集群。schema 1 的注册集合保留 default、explicit、paused/paused_reason、环境输入、重项依据及主次功能，并在各成员下列出 `owned_inputs`。专有场景定义文件是 `member`，含多场景、公共逻辑或注册的定义模块是 `container`。用途由定义处声明。纯注册表与纯 helper 不授予成员归属。
+
+`--check-run-inputs` 用实际选中的配置与场景执行只读预检。开发入口一次调用运行该侧的全部活动成员，按需要的 launch profile 分批，每个场景保留自己的启动、验证和收尾。整侧共享调用预算，成员保留原 timeout。调用材料记录成员的开始与完成、批次和共享期限，场景断言与进程公共退出分别核对。
 
 每个场景在 cluster shutdown 和 fixture teardown 后另写 schema 1 `scenario-teardown.json`，无论断言通过还是失败；`scenario-evidence.json` schema 6 记录角色模板路径和摘要。`scenario-effective-launch-config.json` 保留完整有效配置附件，每个角色在启动前由 Server 的 `--print-config --format json` 生成脱敏的准备结果。收束材料分别给出 fixture launch_config、teardown 状态/错误、外部 resources，cluster launch、shutdown、error 和 partial_cleanup。部分 cluster 启动失败会注明由 monitor 补证，不能由一次总退出码推断清理。缺记录或缺必需 monitor/资源终态一律未知。`tools/ci` 调用 owner 在执行前后写 invocation 和范围身份，关联这两份材料；直接 CLI 的本地输出仍需完整材料才能组合。
 
-仅绑定现成外部端点的场景尚无 G5 的隔离/复位保证；其 `initial_state=null`，即使单次成功也不能借此沿用历史结果。不增加共享 fixture 的删除或清空权限来补这个缺口。当前尝试的真实断言、前置、退出事实继续保留。
+仅绑定现成外部端点的场景仍保留其外部资源 owner。开发组合保存实际断言、前置、退出与收束事实，完整通过要求当轮同一侧调用覆盖所选成员。
 
 新增不随进程退出消失的资源 owner 时，必须在产生首个外部副作用前调用 cluster-harness 的 `resource_registration::register(root, owner, id, label)`，并在所有成功、失败和 shutdown 路径用 `Registration::settle` 写出实际清理结果。`list/collect` 递归观察本次 PID 新登记的资源；损坏/未知 owner 和未 settlement 保持 unsettled，cleanup_failed 不得被幂等 shutdown 覆盖。句柄 Drop 不代表释放。现有隔离 REST/MinIO 的登记覆盖 Compose 项目和私有 runtime；hook 镜像构建纳入登记范围，但释放记录不证明构建镜像已回收，也不新增镜像删除权。
 
-登记仅记录 owner 事实，不授予回收权限。人工或工具后续确认必须只观察准确资源，保存独立确认，原清理违约永久保留；`dev-verify.sh confirm-cleanup` 不删除任何资源。规则与层结论见 [测试治理](../../docs/guides/development/test-governance.md#影响声明发现与开发入口)。
+登记记录 owner 事实。人工或工具后续确认只观察准确资源并保存独立确认，原清理违约继续保留。`dev-verify.sh confirm-cleanup` 是只读入口。 [测试治理](../../docs/guides/development/test-governance.md#功能声明发现与开发入口)
 
 ## 产物与有限授权
 

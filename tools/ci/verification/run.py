@@ -32,11 +32,11 @@ import identity_snapshot
 import invocation_record
 from .compose import compose
 from .dispositions import Dispositions
+from . import functional
 from .materials import read_attempt, read_rust, read_json, scope_index, read_monitor_cleanup, _sql_case_cleanup_failed
 from .model import Attempt, Scope, UnitKey
 from .record import write_record
-from .select import (select, changed_paths, sql_case_arguments,
-                     RUST_AGGREGATE, RUST_AGGREGATE_DEFERRED)
+from .select import select, changed_paths, RUST_AGGREGATE, RUST_AGGREGATE_DEFERRED
 from .declarations import native_selector_requests, validate_declarations, native_stage_mode
 from .scope import required_scopes
 
@@ -73,8 +73,16 @@ def prepared_inventory(repo, inputs):
     }
 
 
-def runner_declarations(repo, receipt, program):
-    return json_command([receipt[program]['path'], '--list-declarations'], repo)
+RUNNERS = {'sql': 'novarocks-sql-test', 'system': 'novarocks-system-tests'}
+FIXTURE_PARENT_INPUTS = ('NOVA_FIXTURE_RUN_CONTEXT', 'NOVA_FIXTURE_RUN_STORAGE')
+
+
+def runner_declarations(repo, receipt, program, arguments=()):
+    argv = [receipt[program]['path'], '--list-declarations', *arguments]
+    result = subprocess.run(argv, cwd=repo, text=True, capture_output=True)
+    if result.returncode:
+        raise ValueError(f"{program} declaration failed: {result.stderr.strip()}")
+    return json.loads(result.stdout)
 
 
 def stage_declarations(repo):
@@ -89,27 +97,43 @@ def inventory(repo, inputs):
         stages=stage_declarations(repo))
 
 
-def selection(repo, base, native):
+def selection(repo, base, native, declaration):
     def git(*args):
         return subprocess.check_output(['git', *args], cwd=repo, text=True).strip()
 
     resolved = git('rev-parse', '--verify', '--end-of-options', base + '^{commit}')
     merge_base = git('merge-base', 'HEAD', resolved)
     rules = json.loads((Path(repo) / 'tools/ci/verification/impact-rules.json').read_text())
-    chosen = select(changed_paths(repo, resolved, merge_base=merge_base), native['metadata'],
-                    native['sql'], native['system'], native['stages'], rules, repo)
+    paths = changed_paths(repo, resolved, merge_base=merge_base)
+    sides, recognized = functional.resolve(
+        paths, declaration, native['sql'], native['system'],
+        lambda side, arguments: runner_declarations(repo, native['receipt'], RUNNERS[side], arguments))
+    chosen = select(paths, native['metadata'], native['stages'], rules, repo,
+                    native_inputs=recognized)
+    chosen['functional_verification'] = sides
+    chosen['declaration'] = declaration
+    sql_members = {row['id'] for row in sides['sql']['members'] if row['active']}
+    system_members = {row['id'] for row in sides['system']['members'] if row['active']}
+    chosen['sql_suites'] = [suite for suite in native['sql']['suites']
+                            if any(f"sql-case:{suite['name']}/{case['case']}" in sql_members
+                                   for case in suite['cases'])]
+    chosen['system_scenarios'] = [scene for scene in native['system']['scenarios']
+                                  if f"system-scenario:{scene['name']}" in system_members]
     chosen['base'] = {'argument': base, 'commit': resolved, 'merge_base': merge_base}
     return chosen
 
 
-FROZEN_SELECTION_SCHEMA = 3
+FROZEN_SELECTION_SCHEMA = 4
 DEFAULT_SYSTEM_ROLE_TEMPLATE_DIR = 'tools/ci/fixtures/system-scenarios-base'
 
 
-def freeze_selection(repo, inputs, base, *, sql_config=None, system_role_template_dir=None, profile=None):
+def freeze_selection(repo, inputs, base, declaration, *, sql_config=None, system_role_template_dir=None,
+                     profile=None, fixture_budget_secs=3600):
     native = inventory(repo, inputs)
-    chosen = selection(repo, base, native)
+    chosen = selection(repo, base, native, declaration)
     scope_values = scopes(repo, native, chosen)
+    formal_scopes = ([scope for scope in scope_values if not scope.key.startswith('functional:')]
+                     + sql_scopes(native['sql'], set()) + system_scopes(native['system'], set()))
     prepared = read_json(inputs / 'prepared.json', 2)
     if profile is not None and profile != prepared['profile']:
         raise ValueError('explicit nextest profile differs from preparation profile')
@@ -126,6 +150,8 @@ def freeze_selection(repo, inputs, base, *, sql_config=None, system_role_templat
         'system_role_template_dir': role_template,
         'system_role_template_sha256': identity_snapshot.role_template_digest(role_template),
         'system_arguments': ['--cluster-size', '3', '--timeout-secs', '900'],
+        'fixture_budget_secs': fixture_budget_secs,
+        'fixture_parent_environment': {key: os.environ.get(key) for key in FIXTURE_PARENT_INPUTS},
     }
     native['stage_specs'] = {
         item['name']: stage_spec(repo, native, item, STAGE_OUTPUT)
@@ -133,6 +159,7 @@ def freeze_selection(repo, inputs, base, *, sql_config=None, system_role_templat
     }
     return {
         'schema': FROZEN_SELECTION_SCHEMA, 'selection': chosen, 'scopes': [scope_dict(scope) for scope in scope_values],
+        'formal_scopes': [scope_dict(scope) for scope in formal_scopes],
         'native': {key: native[key] for key in ('receipt', 'settings', 'metadata', 'stage_specs',
                                                'regular_inventory', 'ignored_units', 'repo', 'inputs')},
     }
@@ -178,9 +205,17 @@ def rust_environment(repo, native):
 def scopes(repo, native, chosen):
     """Build obligations from native declarations before reading any attempt."""
     return (rust_scopes(native, chosen)
-            + sql_scopes(native['sql'], {item['name'] for item in chosen['sql_suites']})
-            + system_scopes(native['system'], {item['name'] for item in chosen['system_scenarios']})
+            + functional_scopes(chosen)
             + stage_scopes(native['stages'], {item['name'] for item in chosen['stages']}))
+
+
+def functional_scopes(chosen):
+    scopes = []
+    for side, report in chosen['functional_verification'].items():
+        units = tuple(UnitKey.parse(row['id']) for row in report['members'] if row['active'])
+        if units:
+            scopes.append(Scope('functional:' + side, units))
+    return scopes
 
 
 def rust_scopes(native, chosen):
@@ -213,23 +248,20 @@ def rust_scopes(native, chosen):
 def sql_scopes(declarations, selected):
     result = []
     for suite in declarations['suites']:
-        reuse = suite.get('reuse', {})
         units = tuple(UnitKey('sql-case',suite['name']+'/'+case['case']) for case in suite['cases'])
         if not units:
             continue
-        for group in ([unit] for unit in units) if reuse.get('scope') == 'case' and reuse.get('initial_state') else [units]:
-            key = str(group[0]) if len(group)==1 and reuse.get('scope')=='case' else 'sql-suite:'+suite['name']
-            result.append(Scope(key, tuple(group), initial_state=reuse.get('initial_state'),
-                selected=suite['name'] in selected, tier='heavy' if suite.get('explicit_only') else 'regular',
-                suspended=bool(suite.get('disabled_reason'))))
+        result.append(Scope('sql-suite:'+suite['name'], units, selected=suite['name'] in selected,
+            tier='heavy' if suite.get('explicit_only') else 'regular',
+            suspended=bool(suite.get('disabled_reason'))))
     return result
 
 
 def system_scopes(declarations, selected):
     result = []
     for item in declarations['scenarios']:
-        unit=UnitKey('system-scenario',item['name']);declaration=item['declaration']
-        result.append(Scope(str(unit), (unit,), initial_state=declaration.get('initial_state'),
+        unit=UnitKey('system-scenario',item['name'])
+        result.append(Scope(str(unit), (unit,),
             selected=item['name'] in selected, tier='regular' if item.get('default') else 'heavy',
             suspended=bool(item.get('paused'))))
     return result
@@ -249,18 +281,6 @@ def stage_scopes(declarations, selected):
 
 
 STAGE_OUTPUT = '/__novarocks_verification_stage_output__'
-
-
-def system_argv(native,item,output):
-    repo=Path(native.get('repo', Path(__file__).resolve().parents[3]))
-    # Match the native shell owner's argv order as well as its effective inputs.
-    argv = [native['receipt']['novarocks-system-tests']['path'],
-        '--binary',native['receipt']['novarocks']['path']]
-    role_template = native.get('settings', {}).get(
-        'system_role_template_dir', str(repo / DEFAULT_SYSTEM_ROLE_TEMPLATE_DIR))
-    options = native.get('settings', {}).get('system_arguments', ['--cluster-size','3','--timeout-secs','900'])
-    argv += ['--role-template-dir', role_template, '--artifact-root', str(output), *options, '--only', item['name']]
-    return argv
 
 
 def stage_spec(repo, native, item, output, *, adopted=True):
@@ -284,26 +304,97 @@ def stage_argv(repo,native,item,output):
     return ['bash',str(Path(repo)/'tools/ci/local-full-ci.sh'),'--run-stage',item['name'],str(Path(native['inputs'])/'artifacts.json'),str(output)]
 
 
-def system_spec(native,item):
-    declaration=item['declaration']
-    spec = {'inputs': [], 'env_inputs': declaration.get('env_inputs') or [],
-            'declaration': declaration, 'declared': declaration.get('env_inputs') is not None}
-    settings = native.get('settings', {})
-    if 'system_role_template_sha256' in settings:
+def functional_argv(native, chosen, side, *, output=None):
+    settings = native['settings']
+    argv = [native['receipt'][RUNNERS[side]]['path']]
+    if side == 'system':
+        argv += ['--binary', native['receipt']['novarocks']['path'],
+                 '--role-template-dir', settings['system_role_template_dir']]
+    else:
+        config = settings['sql_config']
+        if not config:
+            raise ValueError('NOVAROCKS_SQL_TEST_CONFIG or --sql-config is required')
+        argv += ['--config', config]
+    argv += settings[side + '_arguments']
+    argv += ['--fixture-budget-secs', str(settings['fixture_budget_secs'])]
+    argv += chosen['functional_verification'][side]['arguments']
+    if output is None:
+        return argv + ['--check-run-inputs']
+    return argv + (['--results-file', str(output)] if side == 'sql'
+                   else ['--artifact-root', str(output)])
+
+
+def functional_spec(native, chosen, side):
+    if side == 'sql':
+        declared = {suite['name']: suite.get('env_inputs') for suite in chosen['sql_suites']}
+    else:
+        declared = {item['name']: item['declaration'].get('env_inputs')
+                    for item in chosen['system_scenarios']}
+    environment = {}
+    for inputs in declared.values():
+        for entry in inputs or []:
+            previous = environment.setdefault(entry['name'], entry)
+            if previous != entry:
+                raise ValueError(f"conflicting {side} environment declarations for {entry['name']}")
+    spec = {'env_inputs': list(environment.values()), 'env_inputs_by_owner': declared,
+            'batch_requirements': chosen['functional_verification'][side]['batch_requirements']}
+    if side == 'system':
+        settings = native['settings']
         spec['role_template'] = {'path': settings['system_role_template_dir'],
                                  'sha256': settings['system_role_template_sha256']}
     return spec
 
 
+def functional_preflight(repo, attempt, native, chosen, selected, environment):
+    checks = {}
+    for side in functional.SIDES:
+        if 'functional:' + side not in selected:
+            continue
+        try:
+            argv = functional_argv(native, chosen, side)
+            spec = functional_spec(native, chosen, side)
+            if side == 'system':
+                role_template = spec['role_template']
+                if identity_snapshot.role_template_digest(role_template['path']) != role_template['sha256']:
+                    raise ValueError('role template differs from the frozen verification selection')
+            result = subprocess.run(argv, cwd=repo, env=environment, text=True, capture_output=True)
+            checks[side] = {'exit': result.returncode, 'stderr': result.stderr,
+                            'stdout': result.stdout, 'argv': argv}
+        except (OSError, ValueError) as error:
+            checks[side] = {'exit': None, 'error': str(error)}
+    if checks:
+        write_record(attempt / 'functional-preflight.json', {'schema': 1, 'checks': checks})
+    return checks
+
+
+def functional_environment(native, environment):
+    result = dict(environment)
+    for key, value in native['settings']['fixture_parent_environment'].items():
+        if value is None:
+            result.pop(key, None)
+        else:
+            result[key] = value
+    return result
+
+
 def invoke(root,repo,kind,name,units,argv,spec,materials,environment=None):
     environment = dict(os.environ if environment is None else environment)
     argv = [str(value) for value in argv]
+    native_argv = argv
+    if kind == 'functional-system':
+        owner = Path(root) / 'system-process-owner'
+        materials = dict(materials, process_exit=str(owner / 'executor.json'),
+                         process_cleanup=str(owner / 'cleanup-summary.json'))
+        spec = dict(spec, native_command=native_argv)
+        argv = [sys.executable, str(Path(repo) / 'tools/ci/test-run.py'),
+                'functional-side', '--output', str(owner), '--', *native_argv]
     started = invocation_record.start(root, repo, kind, name, [str(unit) for unit in units],
-                                      argv, spec, environment)
+                                      argv, spec, environment,
+                                      materials=materials if kind.startswith('functional-') else None)
     record = json.loads(started.read_text())
     log = Path(root) / 'logs' / ('{:04d}.log'.format(record['seq']))
     log.parent.mkdir(parents=True, exist_ok=True)
-    if kind == 'sql-suite':
+    if kind in {'sql-suite', 'functional-sql', 'functional-system'}:
         environment.update(invocation_record.child_environment(started))
     code = None
     spawn_error = None
@@ -314,8 +405,20 @@ def invoke(root,repo,kind,name,units,argv,spec,materials,environment=None):
         except OSError as error:
             spawn_error = {'type': type(error).__name__, 'message': str(error)}
             stream.write(('executor did not start: ' + str(error) + '\n').encode())
-    invocation_record.finish(started, code, str(log), materials, spawn_error=spawn_error)
-    return code if code is not None else 127
+    wrapper_code = code
+    if kind == 'functional-system' and code is not None:
+        try:
+            owner_exit = json.loads(Path(materials['process_exit']).read_text())
+            if owner_exit.get('argv') != native_argv or owner_exit.get('wait_status') is None:
+                raise ValueError('System process owner did not witness the native command exit')
+            code = owner_exit['returncode']
+        except (OSError, ValueError, KeyError):
+            code = None
+            spawn_error = {'type': 'UnknownNativeExit',
+                           'message': 'System process owner exit record is missing or incomplete'}
+    invocation_record.finish(started, code, str(log), materials, spawn_error=spawn_error,
+                             wrapper_code=wrapper_code if kind == 'functional-system' else None)
+    return wrapper_code if wrapper_code is not None else 127
 
 
 def confirmations(attempt):
@@ -447,6 +550,7 @@ def compose_root(root, scope_values, target, layer='dev', current=None, independ
                 for scope in rehearsal_scopes for unit in scope.units
                 for entry in [disposition.excluded(unit)] if entry},
             'layer_ok':rehearsal['layer_ok'],'scopes':rehearsal['scopes']}
+    audit_failed = False
     if layer == 'dev':
         # Read deferred-stage observations through the same evidence rules. They
         # do not create a second execution obligation or a synthetic stage PASS.
@@ -455,8 +559,9 @@ def compose_root(root, scope_values, target, layer='dev', current=None, independ
             scope.selected = True
         audit = compose(target, 'dev', attempts, deferred, disposition, confirmed)
         value['deferred_scopes'] = audit['scopes']
-        if any(item['verdict'] in {'failed', 'inconsistent'} or item['cleanup_obligations']
-               for item in audit['scopes']):
+        audit_failed = any(item['verdict'] in {'failed', 'inconsistent'} or item['cleanup_obligations']
+                           for item in audit['scopes'])
+        if audit_failed:
             value['layer_ok'] = False
     value['resume_exceptions'] = []
     for child in candidates:
@@ -471,6 +576,46 @@ def compose_root(root, scope_values, target, layer='dev', current=None, independ
                                         if scope.selected and not scope.suspended
                                         and scope.executor == 'independent']
     value['delivery'] = independent_delivery(value, target, independent_results)
+    if layer == 'dev':
+        saved_path = root / 'selection.json'
+        saved = read_json(saved_path, FROZEN_SELECTION_SCHEMA)['selection'] if saved_path.is_file() else {}
+        side_reports = saved.get('functional_verification', {})
+        active = {row['key']: row for row in value['scopes']}
+        preflights = {side: [] for side in side_reports}
+        for child in candidates:
+            path = child / 'functional-preflight.json'
+            if not path.is_file():
+                continue
+            for side, check in read_json(path)['checks'].items():
+                if side in preflights:
+                    preflights[side].append({'attempt': child.name, 'ref': str(path), **check})
+        value['functional_verification'] = {
+            side: dict(report, result=active.get('functional:' + side),
+                       preflights=preflights[side],
+                       status=active.get('functional:' + side, {}).get('verdict', 'no_obligations'))
+            for side, report in side_reports.items()
+        }
+        workspace = [item for key, item in active.items() if not key.startswith('functional:')]
+        workspace_ok = (not audit_failed and not source_errors and all(
+            row['verdict'] in {'satisfied', 'known_failure', 'excluded'}
+            and not row['cleanup_obligations'] for row in workspace))
+        workspace_ok &= all(row['status'] == 'pass' for row in value['delivery']['independent'])
+        value['workspace_verification'] = {
+            'status': ('FAIL' if not workspace_ok else
+                       'PASS' if workspace or value['independent_obligations'] else 'NO_OBLIGATIONS'),
+            'scopes': [row['key'] for row in workspace],
+        }
+        value['joint_full_regression'] = {
+            'status': 'NOT_RUN', 'reason': 'normal development verification does not run the joint full suite'}
+        no_obligations = not value['scopes'] and not value['independent_obligations']
+        if (no_obligations and not audit_failed and not target.get('setup_error')
+                and target.get('source_valid', True)):
+            value['layer_ok'] = True
+            value['delivery']['status'] = 'pass'
+            value['status'] = 'NO_OBLIGATIONS'
+        else:
+            value['layer_ok'] = value['delivery']['status'] == 'pass'
+            value['status'] = 'PASS' if value['layer_ok'] else 'FAIL'
     output=exclusive(root/'compositions','composition')/'composition.json'
     write_record(output,value)
     return value,output
@@ -617,6 +762,11 @@ def _producer_cleanup_checks(observation, attempt, run_command, cache):
                 result.extend(registration(ref))
         return result
     if observation.unit.kind=='system-scenario':
+        if invocation.get('kind') == 'functional-system' and (
+                observation.detail.get('invocation_exited') is not True
+                or observation.detail.get('process_cleanup') not in {'ok', 'owner_lost_reaped'}):
+            return [{'ref': observation.ref, 'ok': False,
+                     'reason': 'the original System process owner must close its managed process registry'}]
         ref=materials.get('teardown')
         if not ref:
             return [{'ref':observation.ref,'ok':False,'reason':'System teardown reference is missing'}]
@@ -648,6 +798,11 @@ def _producer_cleanup_checks(observation, attempt, run_command, cache):
             checks.append({'ref':str(path),'ok':False,'error':str(error)})
         return checks
     if observation.unit.kind=='sql-case':
+        if invocation.get('kind') == 'functional-sql' and (
+                observation.detail.get('invocation_exited') is not True
+                or observation.detail.get('scratch_cleanup') not in {'ok', 'not_needed'}):
+            return [{'ref': observation.ref, 'ok': False,
+                     'reason': 'the original SQL process exit and run scratch cleanup are required'}]
         path=Path(observation.ref.split('#',1)[0])
         try:
             raw=path.read_bytes()
@@ -757,7 +912,14 @@ def scope_dict(scope):
 
 
 def pending_scopes(composition):
-    return {item['key'] for item in composition['scopes'] if item['verdict'] not in {'satisfied','known_failure','excluded'} or item['cleanup_obligations']}
+    pending = set()
+    for item in composition['scopes']:
+        if item['key'].startswith('functional:') and (
+                item['cleanup_obligations'] or item['verdict'] in {'failed', 'inconsistent'}):
+            continue
+        if item['verdict'] not in {'satisfied', 'known_failure', 'excluded'} or item['cleanup_obligations']:
+            pending.add(item['key'])
+    return pending
 
 
 def unselected_obligations(scope_values):
@@ -954,8 +1116,18 @@ def execute(repo, root, native, chosen, scope_values, target, pending=None, prio
                          'adopted': target['adopted_preparation']}
         code=invoke(attempt,repo,'stage',item['name'],[unit],stage_argv(repo,native,item,output),spec,materials,env)
         if code:record_error('stage',item['name'],code=code)
+    side_env = (functional_environment(native, env) if any(
+        key.startswith('functional:') for key in selected_keys) else env)
+    checks = functional_preflight(repo, attempt, native, chosen, selected_keys, side_env)
+    if any(result['exit'] != 0 for result in checks.values()):
+        for side, result in checks.items():
+            if result['exit'] != 0:
+                record_error('functional-preflight', side, code=result['exit'],
+                             error=result.get('error') or result['stderr'].strip()
+                             or 'native runner refused the configuration')
+        close_attempt(repo, attempt, errors)
+        return result_for_attempt(root, scope_values, target, attempt, errors)
     try:
-        system_items=[item for item in chosen['system_scenarios'] if 'system-scenario:'+item['name'] in selected_keys]
         if workspace:
             # This is an actual full-workspace command. A selected rdeps batch
             # can never stand in for the native orchestration stage.
@@ -1004,37 +1176,26 @@ def execute(repo, root, native, chosen, scope_values, target, pending=None, prio
             write_record(attempt/'doctest-only-gap.json',{'schema':1,'scope':'rust-doctest:workspace',
                 'status':'not_run','reason':reason})
             record_error('rust-doctest','workspace',error=reason)
-        for declaration in chosen['sql_suites']:
-            name=declaration['name']
-            group=[scope for scope in selected if scope.units[0].kind=='sql-case' and scope.units[0].id.startswith(name+'/')]
-            if not group:continue
+        for side in functional.SIDES:
+            scope = next((item for item in selected if item.key == 'functional:' + side), None)
+            if scope is None:
+                continue
+            kind = 'functional-' + side
             try:
-                cases=None
-                if all(scope.key.startswith('sql-case:') for scope in group):
-                    cases = [scope.units[0].id.split('/',1)[1] for scope in group]
-                output=attempt/'sql'/(name+'.results.jsonl');output.parent.mkdir(exist_ok=True)
-                config = native['settings']['sql_config']
-                if not config:
-                    record_error('sql-suite',name,error='NOVAROCKS_SQL_TEST_CONFIG is required');continue
-                argv=[native['receipt']['novarocks-sql-test']['path'],'--config',config,'--suite',name,'--results-file',str(output)] + native['settings']['sql_arguments'] + sql_case_arguments(declaration,cases)
-                if declaration.get('prepared_dataset') is not None:
-                    argv+=['--cluster-launch-profile','performance']
-                units=[unit for scope in group for unit in scope.units]
-                spec={'inputs':[],'files':{'runner':argv[0],'server':env['NOVAROCKS_BIN'],'config':config},'env_inputs':declaration.get('reuse',{}).get('env_inputs') or [],'declared':declaration.get('reuse',{}).get('env_inputs') is not None}
-                code=invoke(attempt,repo,'sql-suite',name,units,argv,spec,{'sql_results':str(output)},env)
-                if code:record_error('sql-suite',name,code=code)
-            except (OSError,ValueError,subprocess.SubprocessError) as error:record_error('sql-suite',name,error=error)
-        for item in system_items:
-            try:
-                output=attempt/'system'
-                argv=system_argv(native,item,output)
-                scene=output/item['name'].replace('/','-')
-                code=invoke(attempt,repo,'system-scenario',item['name'],[UnitKey('system-scenario',item['name'])],argv,system_spec(native,item),
-                    {'evidence': str(scene/'scenario-evidence.json'),
-                     'effective_launch_config': str(scene/'scenario-effective-launch-config.json'),
-                     'teardown': str(scene/'scenario-teardown.json')}, env)
-                if code:record_error('system-scenario',item['name'],code=code)
-            except (OSError,ValueError,subprocess.SubprocessError) as error:record_error('system-scenario',item['name'],error=error)
+                if side == 'sql':
+                    output = attempt / 'sql' / 'results.jsonl'
+                    output.parent.mkdir()
+                    materials = {'sql_results': str(output)}
+                else:
+                    output = attempt / 'system'
+                    materials = {'system_invocation': str(output / 'system-invocation.json')}
+                argv = functional_argv(native, chosen, side, output=output)
+                code = invoke(attempt, repo, kind, side, scope.units, argv,
+                              functional_spec(native, chosen, side), materials, side_env)
+                if code != 0:
+                    record_error(kind, side, code=code)
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                record_error(kind, side, error=error)
         for item in chosen['stages']:
             if item is workspace or item['name']=='workspace nextest and doctests':continue
             mode=native_stage_mode(item)
@@ -1042,9 +1203,19 @@ def execute(repo, root, native, chosen, scope_values, target, pending=None, prio
             try:run_stage(item)
             except (OSError,ValueError,subprocess.SubprocessError) as error:record_error('stage',item['name'],error=error)
     finally:
-        try:identity_snapshot.atomic_json(attempt/'source-end.json',identity_snapshot.source_snapshot(repo))
-        except (OSError,subprocess.SubprocessError) as error:record_error('source-end','attempt source',error=error)
-        write_record(attempt/'execution.json',{'schema':1,'errors':errors})
+        close_attempt(repo, attempt, errors)
+    return result_for_attempt(root, scope_values, target, attempt, errors)
+
+
+def close_attempt(repo, attempt, errors):
+    try:
+        identity_snapshot.atomic_json(attempt / 'source-end.json', identity_snapshot.source_snapshot(repo))
+    except (OSError, subprocess.SubprocessError) as error:
+        errors.append({'kind': 'source-end', 'name': 'attempt source', 'error': str(error)})
+    write_record(attempt / 'execution.json', {'schema': 1, 'errors': errors})
+
+
+def result_for_attempt(root, scope_values, target, attempt, errors):
     result, path = compose_root(root, scope_values, target, current=attempt.name)
     write_record(attempt/'result.json',{'schema':1,'composition':str(path),'execution_errors':errors})
     return result, path, attempt

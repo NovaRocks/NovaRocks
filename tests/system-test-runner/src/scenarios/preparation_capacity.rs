@@ -72,16 +72,11 @@ impl Scenario for PreparationCapacity {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        let mut declaration = crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "preparation_capacity",
             self.name(),
             self.is_explicit_stage(),
-        );
-        declaration
-            .impact
-            .paths
-            .push("tests/system-test-runner/src/scenarios/rpc.rs".into());
-        declaration
+        )
     }
 
     fn name(&self) -> &'static str {
@@ -194,7 +189,7 @@ impl Scenario for PreparationInterleaving {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "preparation_capacity",
             self.name(),
             self.is_explicit_stage(),

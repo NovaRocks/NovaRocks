@@ -37,6 +37,15 @@ use std::time::{Duration, Instant};
 
 const HMS_METASTORE_CATALOG_TYPE: &str = "hive_metastore";
 
+pub(crate) fn hms_fixture_uri(config: &RunnerConfig) -> Result<String> {
+    config
+        .values
+        .get("iceberg_hms_uris")
+        .cloned()
+        .or_else(|| crate::config::env_optional("NOVAROCKS_ICEBERG_HMS_URI"))
+        .context("missing admitted HMS fixture URI")
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 pub enum CatalogPurpose {
     #[serde(rename = "ice_rest")]
@@ -233,15 +242,7 @@ impl FixtureCatalogs {
                 }
             }
             if *purpose == CatalogPurpose::Hms {
-                properties.insert(
-                    "hive.metastore.uri".into(),
-                    config
-                        .values
-                        .get("iceberg_hms_uris")
-                        .cloned()
-                        .or_else(|| crate::config::env_optional("NOVAROCKS_ICEBERG_HMS_URI"))
-                        .context("missing admitted HMS fixture URI")?,
-                );
+                properties.insert("hive.metastore.uri".into(), hms_fixture_uri(config)?);
             }
             properties.extend(
                 purpose

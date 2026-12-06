@@ -4,12 +4,5 @@ fixture_catalogs = ["ice_rest"]
 heavy = { reason = "fixture", detail = "Requires external Spark/Paimon-authored append-only and primary-key fixtures; provider suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14." }
 disabled_reason = "Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14"
 
-[impact]
-paths = ["novarocks/connector/paimon/**"]
-
-[reuse]
-scope = "suite"
-# Initial state and environment inputs remain undeclared; historical results are not reusable.
-
 [functional]
 primary = "paimon"

@@ -310,7 +310,7 @@ impl Scenario for RootReplyRefusal {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "result_delivery_root_reply",
             self.name(),
             self.is_explicit_stage(),
@@ -328,6 +328,10 @@ impl Scenario for RootReplyRefusal {
     fn is_explicit_stage(&self) -> bool {
         true
     }
+    fn required_launch_profile(&self) -> Option<LaunchProfile> {
+        Some(LaunchProfile::FaultScenario)
+    }
+
     fn validate_runner_inputs(&self, profile: LaunchProfile) -> Result<()> {
         ensure!(
             profile == LaunchProfile::FaultScenario,

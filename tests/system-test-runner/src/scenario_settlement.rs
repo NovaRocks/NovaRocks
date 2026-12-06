@@ -94,6 +94,18 @@ impl ScenarioSettlement {
         record["cluster"]["error"] = json!(result.as_ref().err().map(|error| format!("{error:#}")));
     }
 
+    pub(crate) fn published_registrations(&self) -> Option<Vec<PathBuf>> {
+        self.written.get().then(|| {
+            self.record.borrow()["fixture"]["resources"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|resource| resource["registration"].as_str())
+                .map(PathBuf::from)
+                .collect()
+        })
+    }
+
     pub(crate) fn write(&self) -> Result<()> {
         if self.written.get() {
             return Ok(());

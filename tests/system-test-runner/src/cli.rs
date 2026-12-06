@@ -7,8 +7,10 @@ pub struct Cli {
     pub list: bool,
     pub list_default: bool,
     pub list_declarations: bool,
+    pub check_run_inputs: bool,
     pub only: Vec<String>,
     pub features: Vec<String>,
+    pub members: Vec<String>,
     pub binary: Option<PathBuf>,
     pub role_template_dir: Option<PathBuf>,
     pub artifact_root: Option<PathBuf>,
@@ -27,8 +29,10 @@ impl Cli {
             list: false,
             list_default: false,
             list_declarations: false,
+            check_run_inputs: false,
             only: Vec::new(),
             features: Vec::new(),
+            members: Vec::new(),
             binary: None,
             role_template_dir: None,
             artifact_root: None,
@@ -48,8 +52,10 @@ impl Cli {
                 "--list" => cli.list = true,
                 "--list-declarations" => cli.list_declarations = true,
                 "--list-default" => cli.list_default = true,
+                "--check-run-inputs" => cli.check_run_inputs = true,
                 "--only" => cli.only.push(value("--only")?),
                 "--feature" => cli.features.push(value("--feature")?),
+                "--member" => cli.members.push(value("--member")?),
                 "--binary" => cli.binary = Some(PathBuf::from(value("--binary")?)),
                 "--role-template-dir" => {
                     cli.role_template_dir = Some(PathBuf::from(value("--role-template-dir")?))
@@ -82,16 +88,22 @@ impl Cli {
                 _ => bail!("unknown option {argument}\n{}", Self::usage()),
             }
         }
-        if [cli.list, cli.list_default, cli.list_declarations]
-            .into_iter()
-            .filter(|value| *value)
-            .count()
+        if [
+            cli.list,
+            cli.list_default,
+            cli.list_declarations,
+            cli.check_run_inputs,
+        ]
+        .into_iter()
+        .filter(|value| *value)
+        .count()
             > 1
         {
-            bail!("list modes are mutually exclusive");
+            bail!("list and input check modes are mutually exclusive");
         }
-        if !cli.features.is_empty() && (!cli.only.is_empty() || cli.list || cli.list_default) {
-            bail!("--feature cannot be used with --only, --list, or --list-default");
+        if cli.has_functional_selectors() && (!cli.only.is_empty() || cli.list || cli.list_default)
+        {
+            bail!("--feature and --member cannot be used with --only, --list, or --list-default");
         }
         if cli.cluster_size == 0 {
             bail!("--cluster-size must be >= 1");
@@ -102,10 +114,14 @@ impl Cli {
         Ok(cli)
     }
 
+    pub(crate) fn has_functional_selectors(&self) -> bool {
+        !self.features.is_empty() || !self.members.is_empty()
+    }
+
     pub const fn usage() -> &'static str {
         concat!(
-            "usage: novarocks-system-tests [--list | --list-default | --list-declarations] ",
-            "[[--only <exact-name>]... | [--feature <id>]...] ",
+            "usage: novarocks-system-tests [--list | --list-default | --list-declarations | --check-run-inputs] ",
+            "[[--only <exact-name>]... | [--feature <id>]... [--member <exact-id>]...] ",
             "[--binary <path> [--role-template-dir <path>] ",
             "--artifact-root <path>] [--cluster-size <N>] [--timeout-secs <N>] [--fixture-budget-secs <N>] ",
             "[--launch-profile <fault-scenario|performance>]"
@@ -155,7 +171,7 @@ mod tests {
     }
 
     #[test]
-    fn feature_is_repeatable_and_only_composes_with_declaration_listing() {
+    fn functional_selectors_are_repeatable_and_compose_with_declarations_and_preflight() {
         let cli = Cli::parse(
             [
                 "--list-declarations",
@@ -163,21 +179,42 @@ mod tests {
                 "limit",
                 "--feature",
                 "exchange.gather",
+                "--member",
+                "system-scenario:query-lifecycle/distributed-limit-stages",
+                "--member",
+                "system-scenario:query-lifecycle/limit-zero-unknown-sender",
             ]
             .map(str::to_owned),
         )
         .unwrap();
         assert!(cli.list_declarations);
         assert_eq!(cli.features, ["limit", "exchange.gather"]);
+        assert_eq!(
+            cli.members,
+            [
+                "system-scenario:query-lifecycle/distributed-limit-stages",
+                "system-scenario:query-lifecycle/limit-zero-unknown-sender",
+            ]
+        );
         for flag in ["--list", "--list-default", "--only"] {
             let mut args = vec!["--feature", "limit", flag];
             if flag == "--only" {
                 args.push("query-lifecycle/distributed-limit-stages");
             }
             let error = Cli::parse(args.into_iter().map(str::to_owned)).unwrap_err();
-            assert!(error.to_string().starts_with("--feature cannot be used"));
+            assert!(
+                error
+                    .to_string()
+                    .starts_with("--feature and --member cannot be used")
+            );
         }
         assert!(Cli::parse(["--feature".to_owned()]).is_err());
+        assert!(Cli::parse(["--member".to_owned()]).is_err());
+        assert!(
+            Cli::parse(["--check-run-inputs", "--member", &cli.members[0]].map(str::to_owned))
+                .unwrap()
+                .check_run_inputs
+        );
     }
 
     #[test]

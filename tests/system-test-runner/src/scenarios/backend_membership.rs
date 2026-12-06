@@ -163,18 +163,11 @@ impl Scenario for BackendSelfRegistration {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        let mut declaration = crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "backend_membership",
             self.name(),
             self.is_explicit_stage(),
-        );
-        declaration.impact.paths.extend([
-            "novarocks/query/statements/src/sql/trino_admission.rs".into(),
-            "novarocks/query/statements/src/system_tables/**".into(),
-            "novarocks/query/statements/src/query_control/**".into(),
-            "tests/system-test-runner/src/actors/trino_protocol.rs".into(),
-        ]);
-        declaration
+        )
     }
 
     fn name(&self) -> &'static str {
@@ -834,7 +827,7 @@ impl Scenario for PreReadyReplan {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "backend_membership",
             self.name(),
             self.is_explicit_stage(),
@@ -1056,7 +1049,7 @@ impl Scenario for PreReadyDmlNoRecovery {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "backend_membership",
             self.name(),
             self.is_explicit_stage(),

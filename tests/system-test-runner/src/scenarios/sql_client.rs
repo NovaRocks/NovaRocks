@@ -53,7 +53,7 @@ impl Scenario for SharedSqlClient {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        super::declarations::for_module("sql_client", self.name(), false)
+        super::declarations::for_member("sql_client", self.name(), false)
     }
 
     fn test_session_plan(

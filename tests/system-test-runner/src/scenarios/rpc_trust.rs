@@ -130,7 +130,7 @@ impl Scenario for RpcTrustPositive {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "rpc_trust",
             self.name(),
             self.is_explicit_stage(),
@@ -401,7 +401,7 @@ impl Scenario for RpcTrustNegative {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "rpc_trust",
             self.name(),
             self.is_explicit_stage(),
@@ -524,7 +524,7 @@ impl Scenario for VendedCredentialTransportParity {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "rpc_trust",
             self.name(),
             self.is_explicit_stage(),

@@ -140,34 +140,7 @@ impl Scenario for JsonRelationalKeys {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        let mut declaration =
-            super::super::declarations::for_module("query_lifecycle", self.name(), true);
-        declaration.impact.paths.extend(
-            [
-                "novarocks/sql/planner/**",
-                "novarocks/sql/testkit/**",
-                "novarocks/execution/kernel/**",
-                "novarocks/scalar/functions/src/json_canonical*.rs",
-                "novarocks/scalar/functions/src/builtin/json_canonical*.rs",
-                "novarocks/scalar/functions/src/builtin/aggregate_any_value*.rs",
-                "novarocks/type-contract/**",
-                "novarocks/execution/local-compiler/**",
-                "novarocks/execution/local-program/**",
-                "novarocks/execution/physical-plan/**",
-                "novarocks/execution/plan-codec/**",
-                "novarocks/failpoint/**",
-                "idl/novarocks/physical_package_v2.proto",
-                "tests/system-test-runner/src/scenarios/json_membership.rs",
-                "tests/system-test-runner/src/scenarios/json_membership/**",
-                "tests/system-test-runner/src/scenarios/exchange_flow.rs",
-            ]
-            .into_iter()
-            .map(str::to_owned),
-        );
-        declaration.basis = Some(
-            "Fresh FE+3BE and private REST Iceberg splits. Independently differing raw key routes and actual nonempty exchange handoffs tie each result to the original Tasks and backend processes.",
-        );
-        declaration
+        super::super::declarations::for_member("query_lifecycle", self.name(), true)
     }
 
     fn launch_config(&self, scenario_root: &Path) -> Result<crate::scenario::ScenarioLaunchConfig> {

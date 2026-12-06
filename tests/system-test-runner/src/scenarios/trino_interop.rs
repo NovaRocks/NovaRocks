@@ -7,10 +7,10 @@
 //! is Spark SQL plus Iceberg Java records inside the same original Spark JVM.
 use crate::scenario::{
     Scenario, ScenarioContext, ScenarioDeclaration, ScenarioEnvironmentInput, ScenarioFeatures,
-    ScenarioHeavyReason, ScenarioImpact, ScenarioLaunchConfig,
+    ScenarioHeavyReason, ScenarioLaunchConfig,
 };
 use anyhow::{Context, Result, ensure};
-use novarocks_cluster_harness::fixture_run::{RunBudget, RunStorageScope};
+use novarocks_cluster_harness::fixture_run::RunBudget;
 use novarocks_cluster_harness::preconfigured_catalog::{
     PreparedRoleCatalogDirectory, PublishedRoleCatalogs, RoleCatalogFixture,
 };
@@ -190,41 +190,34 @@ impl Scenario for TrinoInterop {
             Mode::Jdbc => &[ReferenceInput::TrinoImage, ReferenceInput::TrinoJdbcDriver],
         }
     }
+    fn check_static_run_inputs(&self, cluster_size: usize, budget: &RunBudget) -> Result<()> {
+        ensure!(cluster_size == 3, "Trino interop requires 1FE+3BE");
+        ensure!(
+            matches!(self.mode, Mode::Encoding) || cfg!(target_os = "linux"),
+            "Trino CLI and JDBC reference probes require Linux host networking"
+        );
+        let (publication, _) = crate::scenario::supplied_rest_publication(budget)?;
+        let catalogs = PublishedRoleCatalogs::from_environment(&publication)?;
+        if catalogs.is_node_local() {
+            for role in [ClusterRole::Fe, ClusterRole::Be] {
+                catalogs.node_local_scope(role)?;
+            }
+        } else {
+            for variable in S3_CREDENTIAL_ENV {
+                let value = std::env::var(variable)
+                    .with_context(|| format!("missing published fixture {variable}"))?;
+                ensure!(!value.is_empty(), "empty published fixture {variable}");
+            }
+        }
+        Ok(())
+    }
     fn declaration(&self) -> ScenarioDeclaration {
         ScenarioDeclaration {
             reference_inputs: self.reference_inputs().to_vec(),
-            impact: ScenarioImpact {
-                paths: [
-                    "novarocks/query/trino-http/**",
-                    "novarocks/result/render/**",
-                    "novarocks/result/types/**",
-                    "novarocks/scalar/value-arrays/src/variant/**",
-                    "novarocks/scalar/functions/src/variant_value/**",
-                    "tests/sql/fixtures/iceberg-variant/**",
-                    "novarocks/query/statements/**",
-                    "novarocks/server/frontend/**",
-                    "novarocks/sql/planner/**",
-                    "novarocks/sql/testkit/**",
-                    "novarocks/native-adapter/**",
-                    "novarocks/connector/iceberg/**",
-                    "novarocks-server/**",
-                    "tests/trino-client/**",
-                    "tests/cluster-harness/**",
-                    "tests/test-support/**",
-                    "novarocks/failpoint/**",
-                    "tests/system-test-runner/Cargo.toml",
-                    "tests/system-test-runner/src/scenarios/trino_interop.rs",
-                    "tests/system-test-runner/src/scenarios/trino_interop/**",
-                    "tests/system-test-runner/src/*.rs",
-                    "docker/iceberg-rest/**",
-                    "docker/fixture-inputs/**",
-                    "tests/datasketches-tck/interop/trino/rest-catalog/**",
-                    "tests/datasketches-tck/interop/trino/verify_rest_catalog.sh",
-                ]
-                .into_iter()
-                .map(str::to_owned)
-                .collect(),
-            },
+            owned_inputs: vec![crate::scenario::definition_input(
+                file!(),
+                novarocks_test_functional_catalog::InputKind::Container,
+            )],
             env_inputs: [
                 ("NOVA_ENV_REST_ENV_FILE", "file-content"),
                 ("NOVA_ENV_MANIFEST", "file-content"),
@@ -238,10 +231,6 @@ impl Scenario for TrinoInterop {
             .into_iter()
             .map(|(name, kind)| ScenarioEnvironmentInput { name, kind })
             .collect(),
-            initial_state: Some("isolated"),
-            basis: Some(
-                "Fresh FE/BE processes, original fixture RunBudget namespace and explicit independent Spark data; exact Docker IDs and catalog-first cleanup are registered before side effects.",
-            ),
             heavy: Some(ScenarioHeavyReason {
                 reason: "external-programs",
                 detail: match self.mode {
@@ -264,15 +253,8 @@ impl Scenario for TrinoInterop {
         budget: &RunBudget,
     ) -> Result<ScenarioLaunchConfig> {
         budget.check_work()?;
-        let publication = std::env::var_os("NOVA_ENV_REST_ENV_FILE")
-            .map(PathBuf::from)
-            .ok_or_else(|| {
-                novarocks_cluster_harness::fixture_run::rejected(anyhow::anyhow!(
-                    "missing generated REST fixture publication"
-                ))
-            })?
-            .canonicalize()?;
-        let storage = RunStorageScope::from_publication(&publication, budget)?.to_json()?;
+        let (publication, storage) = crate::scenario::supplied_rest_publication(budget)?;
+        let storage = storage.to_json()?;
         let mut launch = fixture_launch_config(&publication, root)?;
         if matches!(self.mode, Mode::Cli) {
             launch

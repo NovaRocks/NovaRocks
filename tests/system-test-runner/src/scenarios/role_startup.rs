@@ -61,7 +61,7 @@ impl Scenario for RoleStartupSigterm {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        super::declarations::for_module("role_directories", self.name(), true)
+        super::declarations::for_container("role_directories", self.name(), true)
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {

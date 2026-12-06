@@ -225,7 +225,7 @@ impl Scenario for SameProducerNormalClose {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_container(
             "exchange_normal_close",
             self.name(),
             self.is_explicit_stage(),

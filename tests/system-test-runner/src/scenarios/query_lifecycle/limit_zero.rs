@@ -16,6 +16,7 @@
 use super::*;
 use crate::scenario::ScenarioFeatures;
 use crate::scenarios::task_create_hold::{HeldCreate, HoldListener};
+use novarocks_cluster_harness::{LaunchProfile, fixture_run::RunBudget};
 use std::time::Instant;
 
 pub(super) const FAULT: &str = "create-task-before-worker-hold";
@@ -39,7 +40,7 @@ impl Scenario for LimitZeroUnknownSender {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenarios::declarations::for_module(
+        crate::scenarios::declarations::for_member(
             "query_lifecycle",
             self.name(),
             self.is_explicit_stage(),
@@ -52,6 +53,18 @@ impl Scenario for LimitZeroUnknownSender {
 
     fn is_explicit_stage(&self) -> bool {
         true
+    }
+
+    fn required_launch_profile(&self) -> Option<LaunchProfile> {
+        Some(LaunchProfile::FaultScenario)
+    }
+
+    fn check_static_run_inputs(&self, cluster_size: usize, _: &RunBudget) -> Result<()> {
+        ensure!(
+            cluster_size == REQUIRED_BACKENDS,
+            "LIMIT zero requires 1FE+3BE"
+        );
+        Ok(())
     }
 
     fn launch_config(&self, _: &std::path::Path) -> Result<crate::scenario::ScenarioLaunchConfig> {

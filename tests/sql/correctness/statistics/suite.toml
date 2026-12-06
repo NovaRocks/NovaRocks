@@ -1,12 +1,5 @@
 explicit_only = false
 fixture_catalogs = ["ice_rest"]
 
-[impact]
-paths = ["novarocks/server/frontend/src/statistics/**", "novarocks/server/frontend/src/query_execution/statistics/**", "novarocks/spi/src/connector/statistics/**", "novarocks/spi/src/connector/statistics.rs", "novarocks/result/render/**", "novarocks/connector/iceberg/**"]
-
-[reuse]
-scope = "suite"
-# Initial state and environment inputs remain undeclared; historical results are not reusable.
-
 [functional]
 primary = "statistics"

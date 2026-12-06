@@ -105,6 +105,7 @@ pub fn catalog() -> &'static Catalog {
 #[derive(Debug, Serialize)]
 pub struct Selection {
     pub features: Vec<String>,
+    pub explicit_members: Vec<String>,
     pub members: Vec<SelectedMember>,
     pub paused: Vec<PausedMember>,
     pub empty: Vec<EmptyFeature>,
@@ -114,6 +115,7 @@ pub struct Selection {
 pub struct SelectedMember {
     pub id: String,
     pub reasons: Vec<MatchReason>,
+    pub explicit: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -122,7 +124,7 @@ pub struct MatchReason {
     pub role: MatchRole,
 }
 
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum MatchRole {
     Primary,
@@ -141,9 +143,24 @@ pub struct EmptyFeature {
     pub reason: &'static str,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InputKind {
+    Member,
+    Container,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnedInput {
+    pub path: String,
+    pub kind: InputKind,
+}
+
 impl Selection {
     pub fn expand<'a>(
         requested: &[String],
+        explicit_members: &[String],
         members: impl IntoIterator<Item = Member<'a>>,
     ) -> Result<Self> {
         let requested = requested
@@ -156,15 +173,27 @@ impl Selection {
                 "unknown requested feature {id:?}"
             );
         }
+        let explicit_members = explicit_members
+            .iter()
+            .map(String::as_str)
+            .collect::<BTreeSet<_>>();
         let mut selection = Self {
             features: requested.iter().map(|id| (*id).to_owned()).collect(),
+            explicit_members: explicit_members.iter().map(|id| (*id).to_owned()).collect(),
             members: Vec::new(),
             paused: Vec::new(),
             empty: Vec::new(),
         };
         let mut matched = BTreeSet::new();
         let mut runnable = BTreeSet::new();
+        let mut seen = BTreeSet::new();
         for member in members {
+            ensure!(
+                seen.insert(member.id.clone()),
+                "duplicate declared member {:?}",
+                member.id
+            );
+            let explicit = explicit_members.contains(member.id.as_str());
             let reasons: Vec<_> = std::iter::once((member.primary, MatchRole::Primary))
                 .chain(
                     member
@@ -184,7 +213,7 @@ impl Selection {
                     }
                 })
                 .collect();
-            if reasons.is_empty() {
+            if reasons.is_empty() && !explicit {
                 continue;
             }
             if let Some(reason) = member.paused_reason {
@@ -196,7 +225,11 @@ impl Selection {
             selection.members.push(SelectedMember {
                 id: member.id,
                 reasons,
+                explicit,
             });
+        }
+        for id in explicit_members {
+            ensure!(seen.contains(id), "unknown requested member {id:?}");
         }
         selection.empty = requested
             .difference(&runnable)
@@ -265,5 +298,100 @@ mod tests {
                 .is_err()
             );
         }
+    }
+
+    #[test]
+    fn selects_the_union_and_retains_separate_reasons() {
+        let members = [
+            Member {
+                id: "sql-case:a/both".into(),
+                primary: "limit",
+                secondary: vec!["exchange.gather"],
+                paused_reason: None,
+            },
+            Member {
+                id: "sql-case:b/both".into(),
+                primary: "limit",
+                secondary: vec![],
+                paused_reason: Some("input unavailable"),
+            },
+            Member {
+                id: "sql-case:b/exact".into(),
+                primary: "query.recovery",
+                secondary: vec![],
+                paused_reason: None,
+            },
+        ];
+        let result = Selection::expand(
+            &[
+                "limit".into(),
+                "exchange.gather".into(),
+                "trino.interop".into(),
+            ],
+            &[
+                "sql-case:a/both".into(),
+                "sql-case:b/exact".into(),
+                "sql-case:b/exact".into(),
+            ],
+            members,
+        )
+        .unwrap();
+        assert_eq!(
+            result
+                .members
+                .iter()
+                .map(|member| (
+                    member.id.as_str(),
+                    member.explicit,
+                    member
+                        .reasons
+                        .iter()
+                        .map(|reason| (reason.feature.as_str(), reason.role))
+                        .collect::<Vec<_>>(),
+                ))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    "sql-case:a/both",
+                    true,
+                    vec![
+                        ("limit", MatchRole::Primary),
+                        ("exchange.gather", MatchRole::Secondary)
+                    ]
+                ),
+                (
+                    "sql-case:b/both",
+                    false,
+                    vec![("limit", MatchRole::Primary)]
+                ),
+                ("sql-case:b/exact", true, vec![]),
+            ]
+        );
+        assert_eq!(result.paused.len(), 1);
+        assert_eq!(result.paused[0].id, "sql-case:b/both");
+        assert_eq!(result.paused[0].reason, "input unavailable");
+        assert_eq!(result.empty.len(), 1);
+        assert_eq!(result.empty[0].feature, "trino.interop");
+        assert_eq!(result.empty[0].reason, "no members on this side");
+        assert_eq!(
+            result.explicit_members,
+            ["sql-case:a/both", "sql-case:b/exact"]
+        );
+    }
+
+    #[test]
+    fn rejects_unknown_selectors() {
+        assert!(
+            Selection::expand(&["unknown".into()], &[], [])
+                .unwrap_err()
+                .to_string()
+                .contains("unknown requested feature")
+        );
+        assert!(
+            Selection::expand(&[], &["sql-case:missing/case".into()], [])
+                .unwrap_err()
+                .to_string()
+                .contains("unknown requested member")
+        );
     }
 }

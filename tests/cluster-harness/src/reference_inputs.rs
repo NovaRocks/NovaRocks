@@ -20,6 +20,7 @@
 use crate::fixture_run::{FixturePolicy, RunBudget};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -108,6 +109,85 @@ pub fn resolve_until(
         budget,
         &repo_root.join("docker/fixture-inputs/provision.sh"),
     )
+}
+
+/// Check selected, already supplied reference inputs. This uses only the
+/// pinned declaration, Docker image inspection, and local artifact bytes.
+/// Provisioning and binding the final identity belong to execution.
+pub fn check_static_inputs(repo_root: &Path, inputs: &BTreeSet<ReferenceInput>) -> Result<()> {
+    if inputs.is_empty() {
+        return Ok(());
+    }
+    let declarations = repo_root.join("docker/fixture-inputs/versions.json");
+    let lock: serde_json::Value = serde_json::from_slice(
+        &fs::read(&declarations).with_context(|| format!("read {}", declarations.display()))?,
+    )
+    .context("decode reference input declarations")?;
+    let trino = &lock["images"]["trino"];
+    if inputs.contains(&ReferenceInput::TrinoImage) {
+        let platform = match std::env::consts::ARCH {
+            "x86_64" => "linux/amd64",
+            "aarch64" => "linux/arm64",
+            architecture => {
+                anyhow::bail!("unsupported Trino reference architecture {architecture}")
+            }
+        };
+        let alias = required_string(&trino["variants"][platform], "alias")?;
+        let output = std::process::Command::new("docker")
+            .args([
+                "image",
+                "inspect",
+                "--format",
+                "{{.Os}}/{{.Architecture}} {{.Id}}",
+                alias,
+            ])
+            .output()
+            .context("inspect pre-supplied Trino reference image")?;
+        let result = String::from_utf8_lossy(&output.stdout);
+        let identity = result.trim().split_once(' ');
+        ensure!(
+            output.status.success()
+                && identity.is_some_and(|(actual, id)| actual == platform && !id.is_empty()),
+            "missing pre-supplied Trino reference image {alias} for {platform}"
+        );
+    }
+    if inputs.contains(&ReferenceInput::TrinoJdbcDriver) {
+        let name = required_string(trino, "jdbc_artifact")?;
+        ensure!(
+            matches!(
+                Path::new(name).components().collect::<Vec<_>>().as_slice(),
+                [std::path::Component::Normal(_)]
+            ),
+            "invalid Trino JDBC reference filename {name:?}"
+        );
+        let declaration = &lock["artifacts"][name];
+        let size = declaration["bytes"]
+            .as_u64()
+            .context("Trino JDBC reference has no declared size")?;
+        let expected_sha256 = required_string(declaration, "sha256")?;
+        let cache = std::env::var_os("XDG_CACHE_HOME")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
+            .context("local reference store requires XDG_CACHE_HOME or HOME")?;
+        let jar = cache.join("novarocks/fixture-inputs/artifacts").join(name);
+        let mut file = File::open(&jar)
+            .with_context(|| format!("inspect pre-supplied Trino JDBC driver {}", jar.display()))?;
+        let metadata = file.metadata()?;
+        ensure!(
+            metadata.is_file() && metadata.len() == size,
+            "pre-supplied Trino JDBC driver has an invalid file or size: {}",
+            jar.display()
+        );
+        let mut digest = Sha256::new();
+        std::io::copy(&mut file, &mut digest)?;
+        ensure!(
+            format!("{:x}", digest.finalize()) == expected_sha256,
+            "pre-supplied Trino JDBC driver has an invalid SHA-256: {}",
+            jar.display()
+        );
+    }
+    Ok(())
 }
 
 fn required_string<'a>(value: &'a serde_json::Value, name: &str) -> Result<&'a str> {

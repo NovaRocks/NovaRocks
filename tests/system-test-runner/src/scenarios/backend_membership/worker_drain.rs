@@ -58,15 +58,7 @@ impl Scenario for WorkerDrainShutdown {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        let mut declaration =
-            crate::scenarios::declarations::for_module("backend_membership", self.name(), true);
-        declaration.impact.paths.extend([
-            "novarocks/worker/src/control_runtime/**".into(),
-            "novarocks/native-adapter/src/backend_*.rs".into(),
-            "novarocks/native-adapter/src/worker_node_ingress.rs".into(),
-            "novarocks-server/library/src/roles/backend.rs".into(),
-        ]);
-        declaration
+        crate::scenarios::declarations::for_member("backend_membership", self.name(), true)
     }
 
     fn launch_config_with_fixture_run(

@@ -183,20 +183,21 @@ shared retention owner.
 
 ## Development selection and evidence composition
 
-`dev-verify.sh` consumes canonical preparation, SQL/System
-`--list-declarations`, Cargo metadata and nextest discovery, plus the named stages
-from `local-full-ci.sh --list-stages`. Rust selection uses native `rdeps()`;
-[impact rules](verification/impact-rules.json) supplement owner declarations.
-Mapping gaps remain visible and expand to a bounded owner domain or broad
-coverage. This selector is development-only. Admission derives the fixed regular
-collection, without consulting the impact graph. Admission activates a declared
-subset of that collection; current-attempt provenance and the merge-queue check
-are supplied by the Admission workflow. Post-merge full scheduling and shared
-registration storage remain separate deliveries.
+`dev-verify.sh` uses Cargo ownership, runtime inputs, native `rdeps()` and
+named stages to resolve Workspace obligations. Workspace mapping gaps can expand
+to an owner domain or the full Workspace. SQL and System use the plan's declared
+functionality plus exact members selected by changed native inputs and explicit
+container explanations. The native runners list every selection reason and retain
+paused members. Use the version 1 `novarocks-verification` declaration format in
+the [test governance guide](../../docs/guides/development/test-governance.md#功能声明发现与开发入口).
+
+Admission uses its own enabled regular collection and current-attempt merge-group
+evidence. Joint full verification owns regression discovery outside the declared
+development scope. Its scheduling and shared registration remain separate deliveries.
 
 ```bash
-tools/ci/dev-verify.sh plan --base origin/main --root /absolute/local/task-evidence
-tools/ci/dev-verify.sh run --base origin/main --root /absolute/local/task-evidence
+tools/ci/dev-verify.sh plan --base origin/main --root "$evidence" --declaration "$decl"
+tools/ci/dev-verify.sh run --base origin/main --root "$evidence" --declaration "$decl"
 tools/ci/dev-verify.sh resume --root /absolute/local/task-evidence
 tools/ci/dev-verify.sh compose --root /absolute/local/task-evidence
 tools/ci/dev-verify.sh check-declarations --root /absolute/local/declaration-evidence
@@ -206,10 +207,21 @@ tools/ci/dev-verify.sh confirm-cleanup /absolute/local/task-evidence/runs/RUN/at
 By default `plan`, `run` and `check-declarations` each prepare the workspace.
 `--prepared /absolute/path/to/inputs` adopts the worktree's latest successful
 preparation when its recorded source matches the current checkout.
-`run` freezes the resolved base, members, modes and settings under
-`runs/<run-id>/`. `resume` reads that selection and executes the remaining
-obligations while the run and preparation remain current for the worktree.
-`compose` reads the saved run only and can address an older run using `--run-id`.
+`plan` previews selection, reasons and requirements without fixture configuration.
+`run` freezes the resolved base, declaration, members, modes and settings under
+`runs/<run-id>/`. Each selected runner checks its effective inputs in read-only
+preflight before either runner or a cluster-owning stage starts. Each side with
+active members executes one invocation in compatible batches, sharing the side's
+`--fixture-budget-secs` budget (default 3600 seconds). An inherited absolute
+deadline and cleanup reserve remain in effect.
+
+`resume` reads the frozen selection while its run and preparation are current.
+It retains a completed side. After the old invocation and resources settle, it
+reruns the entire incomplete side. `compose` reads the saved run and can address
+an older run using `--run-id`. A successful nonempty verification reports
+`PASS`. An empty Workspace, SQL and System selection reports `NO_OBLIGATIONS`
+with exit 0. Read the result status to claim verification. Record joint full
+verification as `NOT_RUN` until its own results are available.
 
 Use `run-mode memory-model:loom` or `run-mode memory-model:miri` to execute a
 declared independent stage. Cite the result with
@@ -221,8 +233,9 @@ development entrypoints launch selected scenarios with the bound Server via a
 single `--binary` argument. Each role and replacement launch uses that Server
 and captures its own build-information and runtime identity.
 
-Actual SQL execution requires `NOVAROCKS_SQL_TEST_CONFIG` and the declared fixture
-publication/dataset inputs. Do not rebuild the same target concurrently.
+Actual SQL execution requires a config through `--sql-config` or
+`NOVAROCKS_SQL_TEST_CONFIG`, plus the selected fixture publication and dataset
+inputs. Keep the target and prepared programs stable during execution.
 
 Development selection retains individual Rust test and workspace doctest
 obligations. The `workspace nextest and doctests` stage remains in the
@@ -257,11 +270,12 @@ subsequent invocation checks its actual template against those inputs.
 |---|---|
 | `run.json`, `source-start.json`, `source-end.json` | The run references its preparation. Source observations retain HEAD, dirty state and full Git porcelain. |
 | `execution-index.json` | Native batch checkpoints preserve execution, exits and cleanup. A closed domain can contribute even if a later domain is interrupted. |
-| `invocations/*.started.json`, final `*.json` | Run and attempt ownership, argv/cwd, declared environment facts, program paths, actual exit, log and cleanup references. |
+| `invocations/*.started.json`, final `*.json` | Run and attempt ownership, frozen selected members, argv/cwd, declared environment facts and program paths. Development-side starts also retain planned batches and native material paths. The final record adds the observed exit and cleanup references. |
+| System `system-invocation.json` | One development-side journal with ordered batches, effective budget, and native members marked not started, started or finished. Scenario evidence, teardown and the monitored process exit provide separate facts. |
 | System `scenario-evidence.json`, `scenario-effective-launch-config.json` | Schema 6 binds the role-template directory and tree digest to the invocation. The exact schema 3 effective launch artifact supplies both recorded digests and contains the product report for every role. |
 | System `scenario-teardown.json` | Schema 1 fixture/cluster cleanup facts, partial startup monitor responsibility and external resources, separate from scenario evidence. Total process exit is not cleanup proof. |
 | External resource registration | Atomic pre-side-effect owner/id/label/PID fact and released/cleanup_failed settlement; recursive collection preserves unsettled or corrupt records. Registration is no deletion authority. See [System owner rule](../../tests/system-test-runner/README.md#声明与收束材料). |
-| SQL `--results-file` | Schema 2 JSONL run, full selection, terminal case, suite lifecycle and final end facts. Case identity, declared/executed oracle and policy, effective verification, failure fingerprints and snapshots remain native producer facts. Missing end or required cleanup prevents reuse of the affected scope. |
+| SQL `--results-file` | Schema 2 JSONL run, selected members and per-batch profiles, terminal case, suite lifecycle and one common end. Case identity, actual oracles, verification policy, failure fingerprints and snapshots remain native producer facts. Missing end or cleanup leaves the side incomplete. |
 | `selection.json`, `compositions/*/composition.json` | Native units and scopes selected before execution; derived source/result/completeness/applicability/disposition, retained counterexamples, deferrals and cleanup obligations. They never modify JUnit, SQL records, scenario evidence or the G6a index. |
 | `cleanup-confirmation.json` | Independent observation of exact recorded resources or monitor facts. `confirm-cleanup` queries containers, networks and volumes with the recorded Compose label; it performs no cleanup. `--observation` preserves supplemental manual material but does not itself discharge obligations. |
 | Registration delta | `verification/registration.py` derives new/still-failing/last-pass-open/closed/infrastructure/quarantine states. A later pass alone does not close a failure; closure needs a linked fix and qualifying revalidation. No shared issue service is created. |

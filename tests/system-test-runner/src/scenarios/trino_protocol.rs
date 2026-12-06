@@ -134,18 +134,7 @@ impl Scenario for TrinoProtocol {
         }
     }
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        let mut declaration =
-            crate::scenarios::declarations::for_module("trino_protocol", self.name(), false);
-        if matches!(self.case, Case::QueryObservation) {
-            declaration.impact.paths.extend([
-                "tests/system-test-runner/src/scenarios/trino_protocol/query_observation.rs".into(),
-                "novarocks/query/statements/src/query_control/**".into(),
-                "novarocks/query/statements/src/system_tables/**".into(),
-                "novarocks/query/statements/src/sql/trino_admission.rs".into(),
-                "novarocks/sql/planner/src/compiler/completion_driver.rs".into(),
-            ]);
-        }
-        declaration
+        crate::scenarios::declarations::for_container("trino_protocol", self.name(), false)
     }
     fn launch_config(&self, _: &Path) -> Result<ScenarioLaunchConfig> {
         let mut launch = ScenarioLaunchConfig::default();

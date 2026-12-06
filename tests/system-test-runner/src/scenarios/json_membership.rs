@@ -101,35 +101,7 @@ impl Scenario for JsonMembership {
         true
     }
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        let mut declaration = super::declarations::for_module("query_lifecycle", self.name(), true);
-        declaration.impact.paths.extend(
-            [
-                "novarocks/execution/kernel/**",
-                "novarocks/sql/planner/**",
-                "novarocks/sql/testkit/**",
-                "novarocks/types/**",
-                "novarocks/execution/local-compiler/**",
-                "novarocks/execution/local-program/**",
-                "novarocks/execution/physical-plan/**",
-                "novarocks/execution/plan-codec/**",
-                "novarocks/failpoint/**",
-                "novarocks/scalar/functions/src/inlist*.rs",
-                "novarocks/scalar/functions/src/json_canonical*.rs",
-                "novarocks/scalar/functions/src/builtin/json_canonical*.rs",
-                "novarocks/scalar/functions/src/json_value.rs",
-                "novarocks/scalar/functions/src/json_value/**",
-                "novarocks/scalar/functions/src/builtin/parse_json_owner.rs",
-                "novarocks/scalar/json-value-format/**",
-                "tests/system-test-runner/src/scenarios/json_membership.rs",
-                "tests/system-test-runner/src/scenarios/writer_statement_actor.rs",
-            ]
-            .into_iter()
-            .map(str::to_owned),
-        );
-        declaration.basis = Some(
-            "Fresh FE+3BE and private REST Iceberg files. Fixed integer-key/object-order oracle; exact statement/Task build hold and scheduler WaitFact observations; original joined SQL actor, same-session error reentry and resource convergence. Explicit relevant-change coverage; no external shared fixture.",
-        );
-        declaration
+        super::declarations::for_container("query_lifecycle", self.name(), true)
     }
     fn test_session_plan(
         &self,
