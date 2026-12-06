@@ -23,6 +23,7 @@ use crate::scenario::{
 };
 
 pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDeclaration {
+    let private_rest_warehouse = uses_private_rest_warehouse(module, name);
     let domains: &[&str] = match module {
         "query_output" => &[
             "novarocks/query/trino-http/**",
@@ -782,7 +783,8 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
             "tests/system-test-runner/src/scenarios/storage_control_plan.rs".into(),
         ]);
     }
-    if module.starts_with("mv_")
+    if private_rest_warehouse
+        || module.starts_with("mv_")
         || matches!(
             module,
             "mv_uea7"
@@ -861,24 +863,32 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
             "novarocks/scalar/expression/**".into(),
         ]);
     }
+    if private_rest_warehouse {
+        paths.extend([
+            "tests/cluster-harness/src/isolated_iceberg_rest.rs".into(),
+            "docker/fixture-inputs/**".into(),
+        ]);
+    }
     let mut declaration = ScenarioDeclaration {
         reference_inputs: Vec::new(),
         impact: ScenarioImpact { paths },
         env_inputs: Vec::new(),
         initial_state: Some("isolated"),
-        basis: Some(
-            "Each invocation launches fresh FE/BE processes and a unique runtime directory; generated local stores, in-process services and any private Docker fixture belong to this invocation.",
-        ),
+        basis: Some(if private_rest_warehouse {
+            "Starts a private Docker REST warehouse for this invocation."
+        } else {
+            "Each invocation launches fresh FE/BE processes and a unique runtime directory; generated local stores, in-process services and any private Docker fixture belong to this invocation."
+        }),
         heavy: None,
     };
     if fe_crash {
         declaration.basis = Some(
-            "Fresh managed FE+3BE and a private preconfigured Hadoop Iceberg warehouse for each invocation. An exact statement and FE launch own the crash. The same three BE launches supply ordered Participation evidence and offline resource readings before the ordinary successor reads the original table.",
+            "Fresh managed FE+3BE and a private preconfigured REST Iceberg warehouse for each invocation. An exact statement and FE launch own the crash. The same three BE launches supply ordered Participation evidence and offline resource readings before the ordinary successor reads the original table.",
         );
     }
     if module == "exchange_flow" {
         declaration.basis = Some(
-            "Fresh FE+3BE and a private managed-runtime Hadoop Iceberg warehouse; original invocation budget, authenticated finite statement/role scopes, exact stream fault receipts, actual SlotPool/call guards and joined SQL/process owners. No shared fixture mutation or prepared benchmark input.",
+            "Fresh FE+3BE and a private REST Iceberg warehouse; original invocation budget, authenticated finite statement/role scopes, exact stream fault receipts, actual SlotPool/call guards and joined SQL/process owners. No shared fixture mutation or prepared benchmark input.",
         );
     }
     if module == "exchange_flow_cte_retained" {
@@ -941,6 +951,7 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
         });
     }
     let env: &[(&str, &str)] = match module {
+        "frontend_lifecycle" if private_rest_warehouse => &[],
         "query_tool" => &[("NOVA_CI_ARTIFACT_RECEIPT", "file-content")],
         "paimon" => &[
             ("NOVAROCKS_PAIMON_FIXTURE_MANIFEST", "file-content"),
@@ -976,7 +987,8 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
         .iter()
         .map(|&(name, kind)| ScenarioEnvironmentInput { name, kind })
         .collect();
-    if module.starts_with("mv_")
+    if private_rest_warehouse
+        || module.starts_with("mv_")
         || matches!(
             module,
             "catalog_publication"
@@ -1011,10 +1023,12 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
             }),
         );
     }
-    if matches!(
-        module,
-        "paimon" | "uea4_scan_readiness" | "uea4_catalog_planning" | "frontend_lifecycle"
-    ) {
+    if (!private_rest_warehouse || module == "paimon")
+        && matches!(
+            module,
+            "paimon" | "uea4_scan_readiness" | "uea4_catalog_planning" | "frontend_lifecycle"
+        )
+    {
         declaration.initial_state = None;
         declaration.basis = Some(
             "Uses externally prepared or shared provider state; an invocation-wide reset or immutability contract has not been established.",
@@ -1048,7 +1062,12 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
         }
     }
     if explicit {
-        let (reason, detail) = if name == LARGE_STATIC {
+        let (reason, detail) = if private_rest_warehouse {
+            (
+                "fixture",
+                "Starts a private Docker Iceberg REST warehouse with the original invocation budget.",
+            )
+        } else if name == LARGE_STATIC {
             (
                 "cost",
                 "Generates and transports two large static VALUES inputs with an isolated FE SQL text length overlay.",
@@ -1106,6 +1125,61 @@ pub(super) fn for_module(module: &str, name: &str, explicit: bool) -> ScenarioDe
         declaration.heavy = Some(ScenarioHeavyReason { reason, detail });
     }
     declaration
+}
+
+fn uses_private_rest_warehouse(module: &str, name: &str) -> bool {
+    matches!(
+        module,
+        "distributed_writer"
+            | "exchange_flow"
+            | "exchange_flow_cte_retained"
+            | "execution_failure"
+            | "sql_client"
+    ) || name.starts_with("query-lifecycle/json-membership-")
+        || name.starts_with("task-creation/replacement-memory-")
+        || matches!(
+            name,
+            "catalog-state/catalog-attachment-restart"
+                | "connector/access-domain-cache-isolation"
+                | "connector/catalog-fe-restart-cache"
+                | "connector/catalog-read-write-runtime"
+                | "connector/catalog-ready-lifecycle"
+                | "connector/catalog-version-drain"
+                | "connector/distributed-reader-cancel"
+                | "connector/distributed-reader-kill-connection"
+                | "connector/iceberg-paimon-read"
+                | "connector/iceberg-typed-read-data"
+                | "connector/predicate-page-index-pruning"
+                | "connector/static-catalog-placement"
+                | "connector/static-credential-generation"
+                | "connector/static-page-index-defaults"
+                | "connector/uea5d-multi-split-dop"
+                | "frontend-lifecycle/catalog-partial-readiness"
+                | "frontend-lifecycle/static-file-disposable-carrier"
+                | "membership/catalog-manifest-pages"
+                | "membership/pre-ready-dml-no-recovery"
+                | "membership/pre-ready-replan"
+                | "membership/worker-drain-shutdown"
+                | "query-lifecycle/distributed-limit-stages"
+                | "query-lifecycle/fe-crash"
+                | "query-lifecycle/fe-terminal-retained-crash"
+                | "query-lifecycle/json-relational-keys"
+                | "query-lifecycle/limit-zero-unknown-sender"
+                | "query-output/deep-wide-types"
+                | "query-output/ordered-aggregate-depth64"
+                | "query-output/typed-layout"
+                | "runtime-filter/accepted-after-ack-drop"
+                | "runtime-filter/cancel-terminal-ack-replay"
+                | "runtime-filter/ncp-5-feedback-contract-digest-corrupt"
+                | "runtime-filter/ncp-5-feedback-unavailable"
+                | "runtime-filter/ncp-5-partitioned-feedback-pruning"
+                | "runtime-filter/nid-2-foreign-attempt-rejection"
+                | "state-family/wipe-start-rebuild"
+                | "trino-protocol/command-completion-shape"
+                | "trino-protocol/ddl-update-type"
+                | "trino-protocol/query-observation-and-kill"
+                | "trino-protocol/session-effects"
+        )
 }
 
 #[cfg(test)]

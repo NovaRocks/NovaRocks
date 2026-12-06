@@ -119,7 +119,9 @@ pub fn all() -> Vec<Box<dyn Scenario>> {
     scenarios.extend(frontend_lifecycle::scenarios());
     scenarios.extend(catalog_state::scenarios());
     scenarios.extend(catalog_publication::scenarios());
-    scenarios.push(Box::new(catalog_manifest_pages::CatalogManifestPages));
+    scenarios.push(Box::new(
+        catalog_manifest_pages::CatalogManifestPages::default(),
+    ));
     scenarios.extend(mv_recovery::scenarios());
     scenarios.extend(mv_uea7_documents::scenarios());
     scenarios.push(Box::new(mv_uea7_storage::MvStorageContract::default()));
@@ -147,7 +149,9 @@ pub fn all() -> Vec<Box<dyn Scenario>> {
     scenarios.push(Box::new(
         show_metadata_type_signatures::ShowMetadataTypeSignatures,
     ));
-    scenarios.push(Box::new(static_catalog_placement::StaticCatalogPlacement));
+    scenarios.push(Box::new(
+        static_catalog_placement::StaticCatalogPlacement::default(),
+    ));
     scenarios.push(Box::<role_local_rest_identity::RoleLocalRestIdentity>::default());
     scenarios.push(Box::<role_local_rest_mv::RoleLocalRestMv>::default());
     scenarios.push(Box::new(sql_client::SharedSqlClient::default()));

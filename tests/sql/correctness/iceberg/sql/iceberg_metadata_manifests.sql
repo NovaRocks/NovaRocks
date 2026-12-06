@@ -20,48 +20,48 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA ice_hadoop.iv38m_db_${uuid0};
+CREATE SCHEMA ice_rest.iv38m_db_${uuid0};
 
 -- query 2
 -- @skip_result_check=true
-CREATE TABLE ice_hadoop.iv38m_db_${uuid0}.t_${uuid0} (id INT, v INT) WITH (format_version = 3);
+CREATE TABLE ice_rest.iv38m_db_${uuid0}.t_${uuid0} (id INT, v INT) WITH (format_version = 3);
 
 -- query 3
 -- @skip_result_check=true
-INSERT INTO ice_hadoop.iv38m_db_${uuid0}.t_${uuid0} VALUES ROW(1,10);
+INSERT INTO ice_rest.iv38m_db_${uuid0}.t_${uuid0} VALUES ROW(1,10);
 
 -- query 4
 -- @skip_result_check=true
-INSERT INTO ice_hadoop.iv38m_db_${uuid0}.t_${uuid0} VALUES ROW(2,20);
+INSERT INTO ice_rest.iv38m_db_${uuid0}.t_${uuid0} VALUES ROW(2,20);
 
 -- query 5
 -- $manifests is non-empty and reports added data files.
 SELECT count(*) > 0 AS has_manifests, sum(added_data_files_count) > 0 AS has_added
-  FROM ice_hadoop.iv38m_db_${uuid0}."t_${uuid0}$manifests";
+  FROM ice_rest.iv38m_db_${uuid0}."t_${uuid0}$manifests";
 
 -- query 6
 -- @skip_result_check=true
-CREATE TABLE ice_hadoop.iv38m_db_${uuid0}.v1_${uuid0} (id INT) WITH (format_version = 1);
+CREATE TABLE ice_rest.iv38m_db_${uuid0}.v1_${uuid0} (id INT) WITH (format_version = 1);
 
 -- query 7
 -- @skip_result_check=true
-INSERT INTO ice_hadoop.iv38m_db_${uuid0}.v1_${uuid0} VALUES ROW(1);
+INSERT INTO ice_rest.iv38m_db_${uuid0}.v1_${uuid0} VALUES ROW(1);
 
 -- query 8
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-SELECT count(*) FROM ice_hadoop.iv38m_db_${uuid0}."v1_${uuid0}$manifests";
+SELECT count(*) FROM ice_rest.iv38m_db_${uuid0}."v1_${uuid0}$manifests";
 
 -- query 9
 SELECT count(*) > 0 AS has_snapshots
-  FROM ice_hadoop.iv38m_db_${uuid0}."v1_${uuid0}$snapshots";
+  FROM ice_rest.iv38m_db_${uuid0}."v1_${uuid0}$snapshots";
 
 -- query 10
 SELECT count(*) > 0 AS has_files
-  FROM ice_hadoop.iv38m_db_${uuid0}."v1_${uuid0}$files";
+  FROM ice_rest.iv38m_db_${uuid0}."v1_${uuid0}$files";
 
 -- query 11
-SELECT * FROM ice_hadoop.iv38m_db_${uuid0}."t_${uuid0}$manifests" LIMIT 0;
+SELECT * FROM ice_rest.iv38m_db_${uuid0}."t_${uuid0}$manifests" LIMIT 0;
 
 -- query 12
 -- @skip_result_check=true
-DROP SCHEMA ice_hadoop.iv38m_db_${uuid0};
+DROP SCHEMA ice_rest.iv38m_db_${uuid0} CASCADE;

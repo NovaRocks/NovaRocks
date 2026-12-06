@@ -67,14 +67,6 @@ pub enum IcebergMutationEvidenceTarget {
         should_exist: bool,
         before_uuid: Option<String>,
     },
-    HadoopCreate {
-        namespace: String,
-        table: String,
-        expected_uuid: String,
-        metadata_location: String,
-        metadata_digest: String,
-        operation_id: String,
-    },
     View {
         namespace: String,
         view: String,

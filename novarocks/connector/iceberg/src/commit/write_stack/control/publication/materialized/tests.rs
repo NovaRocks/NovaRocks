@@ -214,14 +214,8 @@ async fn observed_compact_step(
             let identity = scope.identity(physical, path, format).unwrap();
             let size = fragment.metrics().unwrap().file_size_in_bytes();
             let digest = fixture_content_digest(io, path, size).await?;
-            let receipt = IcebergCreationReceipt::try_new(
-                physical,
-                *uuid::Uuid::now_v7().as_bytes(),
-                identity,
-                size,
-                digest,
-            )
-            .unwrap();
+            let receipt =
+                IcebergCreationReceipt::try_new(physical, identity, size, digest).unwrap();
             fragment = fragment.try_with_creation(receipt).unwrap();
         }
         targets.push(target);

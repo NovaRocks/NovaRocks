@@ -222,7 +222,7 @@ impl Scenario for RetainedCase {
         context.recheck_live_process_launch_identities()?;
         let fault = context.handle().rpc_exchange_fault(0)?;
         let baseline = resource_baseline(context)?;
-        seed_retained_table(context, self.case)?;
+        let _warehouse = seed_retained_table(context, self.case)?;
         await_resource_convergence(context, &baseline, "retained CTE private seed")?;
 
         let sql = target_sql(self.case);
@@ -379,7 +379,10 @@ fn cte_settings() -> Vec<String> {
     settings
 }
 
-fn seed_retained_table(context: &mut ScenarioContext, case: Case) -> Result<()> {
+fn seed_retained_table(
+    context: &mut ScenarioContext,
+    case: Case,
+) -> Result<novarocks_cluster_harness::isolated_iceberg_rest::LocalWarehouseRestFixture> {
     let warehouse = create_warehouse(context, "cte-retained")?;
     let mut control =
         SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
@@ -420,7 +423,7 @@ fn seed_retained_table(context: &mut ScenarioContext, case: Case) -> Result<()> 
             && files.iter().map(|(_, _, _, rows, _)| *rows).sum::<i64>() == case.rows(),
         "retained CTE fixture does not contain its declared independent scan splits"
     );
-    Ok(())
+    Ok(warehouse)
 }
 
 fn explain_retained(

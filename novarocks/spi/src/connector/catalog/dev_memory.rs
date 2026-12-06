@@ -123,6 +123,8 @@ impl fmt::Display for DevMemoryCatalogDefinitionError {
             Self::Reference => {
                 formatter.write_str("Development catalogs do not admit configuration references")
             }
+            Self::InvalidValue(ICEBERG_TYPE) | Self::MissingProperty(ICEBERG_TYPE) => formatter
+                .write_str("Development Iceberg catalog requires iceberg.catalog.type=rest or hive; see docs/guides/deployment/catalogs.md"),
             Self::InvalidValue(key) => {
                 write!(formatter, "Invalid development catalog property {key}")
             }
@@ -180,9 +182,8 @@ pub fn canonical_dev_memory_catalog_properties<'a>(
     }
     match provider.as_str() {
         "iceberg" => {
-            // Keep the legacy SQL catalog's Hadoop default. The FE includes
-            // the result explicitly so a replay never guesses its binding.
-            let kind = *canonical.entry(ICEBERG_TYPE).or_insert("hadoop");
+            require(&canonical, ICEBERG_TYPE)?;
+            let kind = canonical[ICEBERG_TYPE];
             if alias_warehouse_binding.is_some_and(|binding| binding != kind) {
                 return Err(Error::PropertyOutsideCatalogBinding(ICEBERG_WAREHOUSE));
             }
@@ -194,10 +195,6 @@ pub fn canonical_dev_memory_catalog_properties<'a>(
                 "hive" => {
                     exclude(&canonical, &[REST_URI, REST_PREFIX])?;
                     HIVE_URI
-                }
-                "hadoop" => {
-                    exclude(&canonical, &[REST_URI, REST_PREFIX, HIVE_URI, HIVE_FRAMED])?;
-                    ICEBERG_WAREHOUSE
                 }
                 _ => unreachable!("canonical Iceberg binding"),
             };
@@ -255,7 +252,7 @@ fn canonical_value<'a>(key: &str, value: &'a str) -> Option<&'a str> {
     }
     let allowed = match key {
         ICEBERG_TYPE => {
-            return ["rest", "hadoop", "hive"]
+            return ["rest", "hive"]
                 .into_iter()
                 .find(|kind| value.eq_ignore_ascii_case(kind))
                 .or_else(|| {
@@ -425,13 +422,17 @@ mod tests {
         )
         .unwrap();
         assert_eq!(replay.properties().handle(), &selected);
+    }
 
-        let local_default =
-            canonical_dev_memory_catalog_properties(&iceberg(), [("warehouse", "/tmp/lake")])
-                .unwrap();
+    #[test]
+    fn requires_an_explicit_rest_or_hive_catalog_type() {
         assert_eq!(
-            local_default[0],
-            (ICEBERG_TYPE.to_owned(), "hadoop".to_owned())
+            canonical_dev_memory_catalog_properties(&iceberg(), [("warehouse", "/tmp/lake")]),
+            Err(Error::MissingProperty(ICEBERG_TYPE)),
+        );
+        assert_eq!(
+            canonical_dev_memory_catalog_properties(&iceberg(), [(ICEBERG_TYPE, "hadoop")]),
+            Err(Error::InvalidValue(ICEBERG_TYPE)),
         );
     }
 

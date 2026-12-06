@@ -33,7 +33,7 @@ use novarocks_spi::connector::{
     ConnectorCommittedPartitionField, ConnectorCommittedPartitioning, ConnectorError,
     ConnectorErrorKind, ConnectorManagedPartitionField, ConnectorManagedPartitionSpecObservation,
     ConnectorManagedPartitionSpecReplacement, ConnectorManagedPartitionTransform,
-    ConnectorOperationControl, ConnectorRequestContext,
+    ConnectorOperationControl,
 };
 
 use sha2::{Digest, Sha256};
@@ -112,13 +112,11 @@ pub(crate) fn admit_storage_alter(
     catalog: &dyn crate::catalog::NovaRocksCatalog,
     namespace: &str,
     table: &str,
-    context: &ConnectorRequestContext,
 ) -> Result<(), ConnectorError> {
     catalog
         .admit(&CatalogAdmissionRequest::new(
             CatalogOperation::AlterProperties,
             crate::catalog::CatalogTableName::new(namespace, table),
-            context.initiation(),
         ))
         .map(|_| ())
         .map_err(connector_unsupported)
@@ -472,10 +470,10 @@ mod tests {
         .expect("replacement")
     }
 
-    fn control() -> ConnectorRequestContext {
+    fn control() -> novarocks_spi::connector::ConnectorRequestContext {
         use std::time::{Duration, Instant};
 
-        ConnectorRequestContext::try_new(
+        novarocks_spi::connector::ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(30),
             novarocks_spi::connector::ConnectorStopOwner::new().view(),
             1024 * 1024,

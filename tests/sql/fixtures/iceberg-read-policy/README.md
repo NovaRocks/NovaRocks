@@ -1,17 +1,14 @@
 # Iceberg read policy inputs
 
 The `iceberg` cases `novarocks_full_metadata_depth64` and
-`novarocks_history_future_partition_source`, and the `iceberg-ddl` case
-`full_metadata_depth64_hadoop`, protect file/table identity, deep metadata and
-the separation between historical reads and current write authority. They
-are maintained by the Iceberg suite owner. The two depth64 cases are
-temporarily outside the finite support scope by the user decision on
-2026-11-03; the historical partition case remains ordinary suite coverage.
-The exact depth cases are registered in `tools/ci/baselines/dispositions.json`
-with an owner, review date and exit condition. Quarantine excludes admission
-judgment only; it does not make raw full-suite results pass. Local B validation
-uses the existing `--skip` option below, retaining the original SQL, goldens,
-SDK inputs and every failed attempt. No maximum-depth expansion is required.
+`novarocks_history_future_partition_source` protect file/table identity, deep
+metadata and the separation between historical reads and current write authority.
+The depth case remains outside the finite support scope by the user decision on
+2026-11-03. The historical partition case remains ordinary suite coverage.
+The depth case is registered in `tools/ci/baselines/dispositions.json` with an
+owner, review date and exit condition. Local B validation uses `--skip` to
+record the admitted coverage boundary while retaining the original SQL, golden,
+SDK inputs and failed attempts.
 
 SQL tests are the lowest layer that can cover the complete
 catalog, FE planning, 1FE+3BE, Parquet reading and commit paths together;
@@ -54,15 +51,7 @@ The expected data is fixed before NovaRocks reads or writes it:
   rejection expectations were replaced with this existing behavior rather
   than introducing a new write prohibition. The expected snapshot count is
   three (initial append, UPDATE and MERGE).
-- The Hadoop case uses the same ARRAY shape and ordinary `INT` leaf. A NovaRocks
-  id-only append writes `1,1,2` with NULL parents; a second append writes
-  `(4, 7)` with 63 singleton arrays. After DROP and append `3`, current IDs are
-  `1,1,2,3,4`; the saved tag retains the complete four-row deep bag. The SDK
-  checks all three snapshots, both complete bags, retained schema depth/IDs
-  and actual Parquet footer IDs. This remains a MinIO-only, single-writer
-  test catalog under ADR-0196. S3A serves only file discovery; the original
-  run's S3FileIO reads the table's original S3 locations.
-- Both depth cases also submit a logical64 pure STRUCT definition. Its schema
+- The depth case also submits a logical64 pure STRUCT definition. Its schema
   JSON has 192 containers, exceeding the SDK manifest boundary, so CREATE must
   return the typed Unsupported reason before metadata publication. A subsequent
   same-name shallow CREATE without `IF NOT EXISTS`, then DROP, verifies no
@@ -81,20 +70,17 @@ fixture publication and explicit `NOVAROCKS_BIN`:
 
 ```bash
 "$sql_runner" --config "$NOVAROCKS_SQL_TEST_CONFIG" \
-  --suite iceberg,iceberg-ddl --mode verify \
-  --skip novarocks_full_metadata_depth64,full_metadata_depth64_hadoop \
+  --suite iceberg --mode verify \
+  --skip novarocks_full_metadata_depth64 \
   --cluster-mode cross-process --cluster-size 3 -j 1 \
   --results-file "$attempt/iceberg-read-policy.results.jsonl"
 ```
 
-`--only` with the ordinary history case is useful for diagnosis; complete suite
-runs with the two declared depth exclusions remain the B combination scope.
-Restoring the depth cases requires a separate capability review after the
-upstream manifest API/version is suitable, followed by complete FE/BE
-1FE+3BE verification and cleanup. The unresolved Hadoop DML Invariant is
-retained as unconfirmed; do not attribute it to the SDK or Writer32 without
-evidence. Shell logs and SDK receipts
-are retained below `tests/sql/.runtime/iceberg-read-policy/<case UUID>/`; each
+`--only` with the ordinary history case is useful for diagnosis. A complete
+suite run with the declared depth exclusion remains the B combination scope.
+Restoring the depth case requires a capability review for the upstream manifest
+API/version, followed by complete FE/BE 1FE+3BE verification and cleanup. Shell
+logs and SDK receipts are retained below `tests/sql/.runtime/iceberg-read-policy/<case UUID>/`; each
 stage uses a distinct filename. Failed attempts are retained, and reruns have
 fresh case UUIDs. The old WIP inputs were audited at commit `28e444127`; only
 these cases and the required official SDK operations were carried forward.

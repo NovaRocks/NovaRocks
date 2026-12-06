@@ -374,7 +374,6 @@ impl ConnectorDistributedRewrite for IcebergDistributedRewriteControl {
             .admit(&CatalogAdmissionRequest::new(
                 operation,
                 CatalogTableName::new(target.namespace, target.table),
-                request.context.initiation(),
             ))
             .map_err(connector_unsupported)?;
         self.build_plan(&request, creation)

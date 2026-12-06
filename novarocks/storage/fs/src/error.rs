@@ -31,6 +31,7 @@ pub enum FileErrorKind {
     Unsupported,
     NotFound,
     AlreadyExists,
+    Conflict,
     Permission,
     Corrupt,
     ResourceExhausted,
@@ -183,6 +184,7 @@ impl From<&FileError> for ConnectorError {
             FileErrorKind::Transient => ConnectorErrorKind::Unavailable,
             FileErrorKind::DeadlineExceeded => ConnectorErrorKind::DeadlineExceeded,
             FileErrorKind::Cancelled => ConnectorErrorKind::Cancelled,
+            FileErrorKind::Conflict => ConnectorErrorKind::Unavailable,
             FileErrorKind::AlreadyExists | FileErrorKind::Internal => ConnectorErrorKind::Internal,
         };
         match error.authority_cause() {

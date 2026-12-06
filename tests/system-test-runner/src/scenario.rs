@@ -410,6 +410,10 @@ impl ScenarioContext {
         self.handle.runtime_dir()
     }
 
+    pub(crate) fn fixture_budget(&self) -> &novarocks_cluster_harness::fixture_run::RunBudget {
+        &self.fixture_budget
+    }
+
     pub fn scenario_root(&self) -> &Path {
         &self.scenario_root
     }

@@ -1751,7 +1751,7 @@ mod tests {
 
         let result = session
             .execute_statement(
-                "CREATE CATALOG warehouse USING iceberg WITH (warehouse = 'file:///catalog-test')",
+                "CREATE CATALOG warehouse USING iceberg WITH (\"iceberg.catalog.type\" = 'rest', uri = 'http://127.0.0.1:1', warehouse = 'file:///catalog-test')",
             )
             .await
             .expect("CREATE CATALOG publishes the development definition");
@@ -1845,7 +1845,7 @@ mod tests {
             .expect("open typed statement session");
         let rejected = session
             .execute_trino_one_statement(Arc::from(
-                "CREATE CATALOG warehouse USING iceberg WITH (warehouse = 'file:///catalog-test'); SELECT 1",
+                "CREATE CATALOG warehouse USING iceberg WITH (\"iceberg.catalog.type\" = 'rest', uri = 'http://127.0.0.1:1', warehouse = 'file:///catalog-test'); SELECT 1",
             ))
             .await;
         let Err(error) = rejected else {
@@ -1864,7 +1864,7 @@ mod tests {
             .expect("open typed statement session");
         let created = session
             .execute_trino_one_statement(Arc::from(
-                "CREATE CATALOG warehouse USING iceberg WITH (warehouse = 'file:///catalog-test')",
+                "CREATE CATALOG warehouse USING iceberg WITH (\"iceberg.catalog.type\" = 'rest', uri = 'http://127.0.0.1:1', warehouse = 'file:///catalog-test')",
             ))
             .await
             .expect("typed CREATE CATALOG admission");

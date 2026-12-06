@@ -29,6 +29,7 @@ doctest = false
 
 [features]
 reader-test-fixture = []
+rest-test-catalog = ["dep:tempfile"]
 
 [dependencies]
 novarocks-failpoint = { workspace = true, features = ["typed"] }
@@ -54,6 +55,7 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["raw_value", "unbounded_depth"] }
 sha2.workspace = true
 tracing.workspace = true
+tempfile = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
 typetag = "0.2"
 url.workspace = true

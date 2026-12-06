@@ -40,7 +40,7 @@ http.workspace = true
 hdfs-native = "=0.14.6"
 http-body = "1"
 libc.workspace = true
-opendal = { workspace = true, features = ["services-fs", "services-s3", "services-memory", "executors-tokio", "layers-concurrent-limit", "layers-retry", "layers-timeout"] }
+opendal = { workspace = true, features = ["services-fs", "services-s3", "services-oss", "services-memory", "executors-tokio", "layers-concurrent-limit", "layers-retry", "layers-timeout"] }
 percent-encoding.workspace = true
 serde = { workspace = true, features = ["derive"] }
 parquet = { workspace = true, features = ["arrow", "variant_experimental"] }
@@ -48,8 +48,8 @@ parquet = { workspace = true, features = ["arrow", "variant_experimental"] }
 # StorageAuthority remains the only judge of credential validity.
 reqsign = { version = "0.16.5", default-features = false, features = ["services-aws"] }
 quick-xml = { version = "=0.37.5", features = ["serialize"] }
-reqsign-aliyun-oss = "=3.1.1"
-reqsign-core = "=3.3.2"
+reqsign-aliyun-oss = "=3.2.2"
+reqsign-core = "=3.3.4"
 reqwest = { workspace = true, features = ["rustls-tls", "stream"] }
 sha2.workspace = true
 tracing.workspace = true

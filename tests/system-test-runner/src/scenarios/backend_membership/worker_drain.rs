@@ -16,7 +16,7 @@ use crate::scenarios::rpc::{
     raw_apply_task_operations_until, raw_participation, raw_unary,
 };
 use crate::scenarios::sql_execution_controls::SqlIntentOwner;
-use crate::scenarios::static_catalog_placement::new_catalog;
+use crate::scenarios::static_catalog_placement::StaticRestCatalogs;
 use crate::scenarios::task_creation::receipt_verdict;
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::RoleTarget;
@@ -40,6 +40,7 @@ const SELECT: &str = "SELECT v FROM worker_drain.probe.source ORDER BY v";
 
 #[derive(Default)]
 pub(super) struct WorkerDrainShutdown {
+    rest_catalogs: StaticRestCatalogs,
     intent: SqlIntentOwner,
 }
 
@@ -68,8 +69,14 @@ impl Scenario for WorkerDrainShutdown {
         declaration
     }
 
-    fn launch_config(&self, root: &Path) -> Result<ScenarioLaunchConfig> {
-        let source = new_catalog(root, CATALOG, "worker-drain-warehouse")?;
+    fn launch_config_with_fixture_run(
+        &self,
+        root: &Path,
+        budget: &novarocks_cluster_harness::fixture_run::RunBudget,
+    ) -> Result<ScenarioLaunchConfig> {
+        let source = self
+            .rest_catalogs
+            .catalog(root, budget, CATALOG, "worker-drain-warehouse")?;
         let definition = std::slice::from_ref(&source);
         let fe = PreparedRoleCatalogDirectory::prepare(&root.join("catalogs-fe"), definition)?;
         let mut launch = ScenarioLaunchConfig::default();
@@ -97,6 +104,10 @@ impl Scenario for WorkerDrainShutdown {
             cluster_size,
             deadline,
         )?))
+    }
+
+    fn teardown(&self) -> Result<()> {
+        self.rest_catalogs.shutdown()
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {

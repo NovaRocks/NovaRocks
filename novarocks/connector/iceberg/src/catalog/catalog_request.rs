@@ -95,15 +95,6 @@ impl CatalogResponseDocument {
     }
 }
 
-enum FrozenCatalogPayload {
-    CatalogJson {
-        route: MutationRoute,
-        expectation: Box<AttributionExpectation>,
-        request: Vec<u8>,
-    },
-    HadoopCreate(Box<crate::hadoop_catalog::HadoopCreateAttempt>),
-}
-
 /// Constructible only by an actual frozen table drop with explicit policy.
 #[derive(Clone)]
 pub(crate) struct DropPublicationScope {
@@ -128,11 +119,12 @@ pub(crate) struct FrozenCatalogPublication {
     operation_id: [u8; 16],
     pub(super) operation: CatalogOperation,
     pub(super) target: CatalogAdmissionTarget,
-    payload: FrozenCatalogPayload,
+    route: MutationRoute,
+    expectation: Box<AttributionExpectation>,
+    request: Vec<u8>,
     pub(super) stage_create: bool,
     pub(super) keep_document: bool,
     namespace_no_op: Option<bool>,
-    pub(super) namespace_has_properties: bool,
     table_create_no_op: Option<bool>,
     table_drop_policy: Option<(bool, bool)>,
     table_drop_capture: Option<super::CatalogDropTableReceipt>,
@@ -194,94 +186,10 @@ impl FrozenCatalogPublication {
         vec![scope.to_string()]
     }
     pub(crate) fn request_bytes(&self) -> &[u8] {
-        match &self.payload {
-            FrozenCatalogPayload::CatalogJson { request, .. } => request,
-            FrozenCatalogPayload::HadoopCreate(attempt) => attempt.metadata_bytes(),
-        }
+        &self.request
     }
-    pub(super) fn rest_protocol(
-        &self,
-    ) -> super::publication_dispatch::PreparationResult<(MutationRoute, AttributionExpectation)>
-    {
-        match &self.payload {
-            FrozenCatalogPayload::CatalogJson {
-                route, expectation, ..
-            } => Ok((route.clone(), expectation.as_ref().clone())),
-            FrozenCatalogPayload::HadoopCreate(_) => {
-                Err(novarocks_spi::connector::ConnectorError::new(
-                    novarocks_spi::connector::ConnectorErrorKind::InvalidRequest,
-                    "Hadoop metadata-object publication cannot use the REST request mechanism",
-                )
-                .into())
-            }
-        }
-    }
-    pub(crate) fn conditional_create_facts(&self) -> Option<super::ConditionalCreateFacts> {
-        let FrozenCatalogPayload::HadoopCreate(attempt) = &self.payload else {
-            return None;
-        };
-        let facts = attempt.facts();
-        Some(super::ConditionalCreateFacts {
-            operation_id: Arc::from(facts.operation_id.as_str()),
-            table_uuid: Arc::from(facts.table_uuid.as_str()),
-            metadata_location: Arc::from(facts.metadata_location.as_str()),
-            metadata_digest: Arc::from(facts.metadata_digest.as_str()),
-        })
-    }
-    pub(crate) fn hadoop_create(
-        attempt: crate::hadoop_catalog::HadoopCreateAttempt,
-        operation_id: [u8; 16],
-        no_op_if_exists: bool,
-    ) -> Result<Self> {
-        attempt.validate_frozen_identity(operation_id)?;
-        let target = CatalogTableName::from_identifier(attempt.identifier());
-        let facts = attempt.facts();
-        let attribution = AttributionPlan::ExactMetadata {
-            table_uuid: uuid::Uuid::parse_str(&facts.table_uuid).map_err(|error| {
-                Error::new(ErrorKind::DataInvalid, "Invalid frozen Hadoop table UUID")
-                    .with_source(error)
-            })?,
-            location: facts.metadata_location.clone(),
-            digest: facts.metadata_digest.clone(),
-        };
-        Ok(Self {
-            operation_id,
-            operation: CatalogOperation::CreateTable(CatalogCreateIntent::EmptyTable),
-            target: target.into(),
-            payload: FrozenCatalogPayload::HadoopCreate(Box::new(attempt)),
-            stage_create: false,
-            keep_document: false,
-            namespace_no_op: None,
-            namespace_has_properties: false,
-            table_create_no_op: Some(no_op_if_exists),
-            table_drop_policy: None,
-            table_drop_capture: None,
-            purge_table_uuid: None,
-            attribution,
-        })
-    }
-    pub(super) fn into_hadoop_create(
-        self,
-    ) -> super::publication_dispatch::PreparationResult<(
-        crate::hadoop_catalog::HadoopCreateAttempt,
-        bool,
-    )> {
-        match (self.payload, self.table_create_no_op, self.operation, self.stage_create) {
-            (FrozenCatalogPayload::HadoopCreate(attempt), Some(no_op), CatalogOperation::CreateTable(CatalogCreateIntent::EmptyTable), false) => Ok((*attempt, no_op)),
-            _ => Err(novarocks_spi::connector::ConnectorError::new(novarocks_spi::connector::ConnectorErrorKind::InvalidRequest,
-                "Conditional Hadoop publication requires its exact frozen metadata request and policy").into()),
-        }
-    }
-    pub(super) fn table_drop_policy(&self) -> Result<(bool, bool)> {
-        if self.operation == CatalogOperation::DropTable
-            && let Some(policy) = self.table_drop_policy
-        {
-            return Ok(policy);
-        }
-        Err(Error::new(
-            ErrorKind::DataInvalid,
-            "Table drop requires its frozen policy and disposition",
-        ))
+    pub(super) fn rest_protocol(&self) -> (MutationRoute, AttributionExpectation) {
+        (self.route.clone(), self.expectation.as_ref().clone())
     }
     pub(crate) fn attribution(&self) -> &AttributionPlan {
         &self.attribution
@@ -348,7 +256,6 @@ impl CatalogPublicationRequest {
         let mut table_drop_capture = None;
         let mut purge_table_uuid = None;
         let mut namespace_no_op = None;
-        let mut namespace_has_properties = false;
         let (operation, target, route, expectation, request) = match self {
             Self::CreateNamespace {
                 namespace,
@@ -356,7 +263,6 @@ impl CatalogPublicationRequest {
                 no_op_if_exists,
             } => {
                 namespace_no_op = Some(no_op_if_exists);
-                namespace_has_properties = !properties.is_empty();
                 let ident = super::delegate::namespace_ident(&namespace).map_err(invalid_target)?;
                 let body = CreateNamespaceRequest {
                     namespace: ident.clone(),
@@ -549,15 +455,12 @@ impl CatalogPublicationRequest {
             operation_id,
             operation,
             target,
-            payload: FrozenCatalogPayload::CatalogJson {
-                route,
-                expectation: Box::new(expectation),
-                request,
-            },
+            route,
+            expectation: Box::new(expectation),
+            request,
             stage_create,
             keep_document: stage_create || keep_document,
             namespace_no_op,
-            namespace_has_properties,
             table_create_no_op,
             table_drop_policy,
             table_drop_capture,

@@ -989,7 +989,7 @@ class RunTests(unittest.TestCase):
                     sys.executable, "-c", script], timeout=4)
                 self.assertEqual(result.returncode, expected)
                 self.assertEqual(json.loads((folder / "result.json").read_text()),
-                                 {"returncode": expected, "child_waited": True})
+                                 {"returncode": expected, "child_waited": True, "cleanup_failed": False})
 
     def test_expired_settlement_retains_owner_until_observed_group_exit(self):
         folder=self.root/"late-settlement"

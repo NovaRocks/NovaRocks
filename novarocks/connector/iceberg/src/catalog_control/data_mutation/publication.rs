@@ -485,7 +485,7 @@ impl RegisteredIcebergDataMutationBackend {
                 ConnectorMutationFailure::from_connector(error.clone())
             }),
         );
-        let (files, mapping) = match prepared {
+        let files = match prepared {
             Ok(Ok(prepared)) => prepared,
             Ok(Err(error)) => return Ok(refused_registration(error)),
             Err(bridge) => return Ok(refused_registration(commit_error(bridge))),
@@ -540,7 +540,6 @@ impl RegisteredIcebergDataMutationBackend {
                 table_uuid: source.uuid(),
                 partition_spec_id: source.default_partition_spec_id(),
                 paths: &paths,
-                mapping: mapping.as_ref(),
                 last_verified_main: Mutex::new(start.map(|s| s.snapshot_id)),
             };
             let append = CompactFastAppendPreparer(operation.clone());
@@ -555,7 +554,6 @@ impl RegisteredIcebergDataMutationBackend {
             .await
         });
         drop(paths);
-        drop(mapping);
         operation.release_registered_paths();
         let mut outcome = self.project_bridge(&operation, &journal, report)?;
         self.finish_committed(&journal, &recovery.finalization(), context, &mut outcome);

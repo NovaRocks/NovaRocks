@@ -68,71 +68,65 @@ pub async fn write_position_delete_files(
     staging_dir: &str,
     groups: Vec<PositionDeleteGroup>,
 ) -> Result<Vec<WrittenFile>, String> {
-    write_position_delete_files_with_journal(file_io, staging_dir, groups, None)
-        .await
-        .map_err(|error| format!("{error:#}"))
-}
-
-pub(crate) async fn write_position_delete_files_journaled(
-    file_io: &FileIO,
-    staging_dir: &str,
-    groups: Vec<PositionDeleteGroup>,
-    journal: &StagedPathJournal,
-) -> anyhow::Result<Vec<WrittenFile>> {
-    write_position_delete_files_with_journal(file_io, staging_dir, groups, Some(journal)).await
-}
-
-async fn write_position_delete_files_with_journal(
-    file_io: &FileIO,
-    staging_dir: &str,
-    groups: Vec<PositionDeleteGroup>,
-    journal: Option<&StagedPathJournal>,
-) -> anyhow::Result<Vec<WrittenFile>> {
-    let mut out = Vec::with_capacity(groups.len());
+    let mut result = Vec::with_capacity(groups.len());
     for (idx, group) in groups.into_iter().enumerate() {
-        if group.positions.is_empty() {
-            continue;
-        }
-        let mut sorted = group.positions;
-        sorted.sort_unstable();
-        let n = sorted.len();
         let path = format!(
             "{staging_dir}/position-delete-{idx:08x}-{}.parquet",
             Uuid::new_v4()
         );
-        let bytes = encode_position_delete_parquet(&group.referenced_data_file, &sorted)
-            .map_err(anyhow::Error::msg)?;
-        let file_size = bytes.len() as u64;
-        if let Some(journal) = journal {
-            journal.record(&path);
+        if let Some(written) = write_position_delete_file(file_io, path, group, None)
+            .await
+            .map_err(|error| format!("{error:#}"))?
+        {
+            result.push(written);
         }
-        write_bytes_via_file_io(file_io, &path, bytes).await?;
-
-        out.push(WrittenFile {
-            path,
-            format: DataFileFormat::Parquet,
-            content: DataContentType::PositionDeletes,
-            partition_values: group.partition_values,
-            partition_spec_id: group.partition_spec_id,
-            record_count: n as u64,
-            file_size_in_bytes: file_size,
-            split_offsets: vec![],
-            column_sizes: HashMap::new(),
-            value_counts: HashMap::new(),
-            null_value_counts: HashMap::new(),
-            nan_value_counts: HashMap::new(),
-            lower_bounds: HashMap::new(),
-            upper_bounds: HashMap::new(),
-            key_metadata: None,
-            referenced_data_file: Some(group.referenced_data_file),
-            equality_ids: None,
-            first_row_id: None,
-            content_offset: None,
-            content_size_in_bytes: None,
-            cardinality: None,
-        });
     }
-    Ok(out)
+    Ok(result)
+}
+
+pub(crate) async fn write_position_delete_file(
+    file_io: &FileIO,
+    path: String,
+    group: PositionDeleteGroup,
+    journal: Option<&StagedPathJournal>,
+) -> anyhow::Result<Option<WrittenFile>> {
+    if group.positions.is_empty() {
+        return Ok(None);
+    }
+    let mut sorted = group.positions;
+    sorted.sort_unstable();
+    let n = sorted.len();
+    let bytes = encode_position_delete_parquet(&group.referenced_data_file, &sorted)
+        .map_err(anyhow::Error::msg)?;
+    let file_size = bytes.len() as u64;
+    if let Some(journal) = journal {
+        journal.record(&path);
+    }
+    write_bytes_via_file_io(file_io, &path, bytes).await?;
+
+    Ok(Some(WrittenFile {
+        path,
+        format: DataFileFormat::Parquet,
+        content: DataContentType::PositionDeletes,
+        partition_values: group.partition_values,
+        partition_spec_id: group.partition_spec_id,
+        record_count: n as u64,
+        file_size_in_bytes: file_size,
+        split_offsets: vec![],
+        column_sizes: HashMap::new(),
+        value_counts: HashMap::new(),
+        null_value_counts: HashMap::new(),
+        nan_value_counts: HashMap::new(),
+        lower_bounds: HashMap::new(),
+        upper_bounds: HashMap::new(),
+        key_metadata: None,
+        referenced_data_file: Some(group.referenced_data_file),
+        equality_ids: None,
+        first_row_id: None,
+        content_offset: None,
+        content_size_in_bytes: None,
+        cardinality: None,
+    }))
 }
 
 /// Build the v2 position-delete schema with the reserved field-ids attached

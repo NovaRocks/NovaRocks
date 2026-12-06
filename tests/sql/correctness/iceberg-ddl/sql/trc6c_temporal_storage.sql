@@ -20,8 +20,8 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA ice_hadoop.trc6c_types_${uuid0};
-USE ice_hadoop.trc6c_types_${uuid0};
+CREATE SCHEMA ice_rest.trc6c_types_${uuid0};
+USE ice_rest.trc6c_types_${uuid0};
 CREATE TABLE temporal_v1 (event TIMESTAMP) WITH (format_version = 1);
 INSERT INTO temporal_v1 VALUES ROW(TIMESTAMP '1969-12-31 23:59:59.999999');
 
@@ -73,4 +73,4 @@ SELECT id, zoned FROM temporal_defaults ORDER BY id;
 DROP TABLE temporal_v1;
 DROP TABLE temporal_v2;
 DROP TABLE temporal_defaults;
-DROP SCHEMA ice_hadoop.trc6c_types_${uuid0};
+DROP SCHEMA ice_rest.trc6c_types_${uuid0};

@@ -28,7 +28,7 @@ Iceberg 表可压缩小文件、清理历史快照、回收孤儿文件、重写
 | `OPTIMIZE` 文件大小阈值 | ✅ | `file_size_threshold` 默认 100MB |
 | `TRUNCATE TABLE` | ✅ | 清空 `main` 的获胜提交基准，返回无计数的命令完成 |
 | `EXECUTE expire_snapshots` | ✅ | 保留期、分支与标签保留规则，可清理未使用的 schema 和 partition spec |
-| `EXECUTE remove_orphan_files` | ✅ | REST/Hadoop 表内扫描，按保留期与完整有效文件名集合判定 |
+| `EXECUTE remove_orphan_files` | ✅ | REST 表内扫描，按保留期与完整有效文件名集合判定 |
 | `EXECUTE optimize_manifests` | ✅ | 聚簇重写数据 manifest，实际重写时返回四行指标 |
 | 独立 deletion-vector 压实 | 已退役 | `OPTIMIZE` 仍会应用所选数据文件上的删除 |
 | V2 Parquet position delete → V3 DV 升级 | ❌ | |
@@ -151,8 +151,7 @@ ALTER TABLE orders EXECUTE remove_orphan_files(retention_threshold => '14d');
 - 文件名（路径最后一段）不在有效集合中。第一次删除派发前会收集当前 metadata JSON、metadata log、
   所有快照（包含无分支或标签指向的历史快照）的 manifest list、数据与删除 manifest、各 manifest
   存活条目引用的文件、表统计和分区统计，以及 `version-hint.text`。不同目录的同名文件同样受保护。
-- 解析后的完整位置在已绑定表根内，且未命中 catalog 发现根保护。Hadoop catalog 的规范编号 metadata
-  文件和 hint 即使已不在 `metadata-log` 中仍受保护。见 [ADR-0196](../../adr/ADR-0196-hadoop-test-catalog-complete-version-installation.md)。
+- 解析后的完整位置在已绑定表根内，保护集合依据当前元数据指针、元数据日志与全部可达引用构造。
 
 S3 兼容存储递归列举，本地文件系统和 HDFS 逐层列举。后端已知无法提供所需修改时间与大小时，
 在列举前返回 `NOT_SUPPORTED`。对已准入后端，缺少文件的时间或大小、列举或删除失败会返回

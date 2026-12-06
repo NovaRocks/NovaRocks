@@ -30,13 +30,6 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub fn env_or_default(key: &str, default: &str) -> String {
-    env::var(key)
-        .ok()
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| default.to_string())
-}
-
 pub fn env_optional(key: &str) -> Option<String> {
     env::var(key)
         .ok()
@@ -113,6 +106,7 @@ const FIXTURE_COMMON_KEYS: [&str; 5] = [
     "iceberg_rest_mv_warehouse",
     "oss_endpoint",
 ];
+const NATIVE_OSS_KEYS: [&str; 1] = ["oss_native_endpoint"];
 
 pub(crate) fn project_fixture_value(config: &mut RunnerConfig, key: &str, value: &str) {
     for alias in [
@@ -152,7 +146,9 @@ enum FixtureObjectStore {
         access_key: String,
         secret_key: String,
     },
-    NodeLocal,
+    NodeLocal {
+        native_endpoint: String,
+    },
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -172,7 +168,7 @@ pub(crate) struct FixtureEndpoints {
     data_name: String,
     generation: String,
     env_file: PathBuf,
-    isolated_hadoop_roots: Option<[String; 2]>,
+    isolated_test_warehouse: Option<String>,
     stock_rest: Option<[String; 2]>,
 }
 
@@ -235,7 +231,9 @@ impl FixtureEndpoints {
                     "node-local fixture configuration must omit {key}"
                 );
             }
-            FixtureObjectStore::NodeLocal
+            FixtureObjectStore::NodeLocal {
+                native_endpoint: required("oss_native_endpoint")?,
+            }
         } else {
             FixtureObjectStore::Static {
                 access_key: required("oss_ak")?,
@@ -275,7 +273,10 @@ impl FixtureEndpoints {
             matches!(path_style.as_str(), "true" | "false"),
             "oss_path_style must be true or false"
         );
-        if node_local {
+        if let FixtureObjectStore::NodeLocal {
+            native_endpoint, ..
+        } = &object_store
+        {
             anyhow::ensure!(
                 !region.is_empty()
                     && region
@@ -291,6 +292,10 @@ impl FixtureEndpoints {
                 path_style == "false"
                     && values[4] == format!("https://s3.oss-{region}-internal.aliyuncs.com"),
                 "OSS fixture requires its exact regional internal S3 endpoint and virtual-host addressing"
+            );
+            anyhow::ensure!(
+                native_endpoint == &format!("https://oss-{region}-internal.aliyuncs.com"),
+                "OSS fixture role catalogs require their exact regional native endpoint"
             );
         }
         Self::new(
@@ -319,10 +324,7 @@ impl FixtureEndpoints {
             Path::new(&required("fixture_env_file")?).canonicalize()? == env_file.canonicalize()?,
             "isolated fixture configuration belongs to another publication"
         );
-        let hadoop_roots = [
-            required("iceberg_catalog_warehouse")?,
-            required("iceberg_test_warehouse")?,
-        ];
+        let test_warehouse = required("iceberg_test_warehouse")?;
         let mut projection = Self::new(
             [
                 endpoints.rest_uri.clone(),
@@ -342,7 +344,7 @@ impl FixtureEndpoints {
             "v1".into(),
             env_file,
         )?;
-        projection.isolated_hadoop_roots = Some(hadoop_roots);
+        projection.isolated_test_warehouse = Some(test_warehouse);
         Ok(projection)
     }
 
@@ -379,18 +381,21 @@ impl FixtureEndpoints {
             data_name,
             generation,
             env_file,
-            isolated_hadoop_roots: None,
+            isolated_test_warehouse: None,
             stock_rest: None,
         })
     }
 
     pub(crate) fn is_node_local(&self) -> bool {
-        matches!(self.object_store, FixtureObjectStore::NodeLocal)
+        matches!(self.object_store, FixtureObjectStore::NodeLocal { .. })
     }
 
     pub(crate) fn role_local_catalog_access(&self) -> Result<FixtureCatalogAccess> {
         let mut access = FixtureCatalogAccess {
-            properties: BTreeMap::new(),
+            properties: BTreeMap::from([
+                ("s3.region".into(), self.region.clone()),
+                ("s3.path-style-access".into(), self.path_style.clone()),
+            ]),
             extension: BTreeMap::new(),
             scope_files: BTreeMap::new(),
             environment: Default::default(),
@@ -400,6 +405,9 @@ impl FixtureEndpoints {
                 access_key,
                 secret_key,
             } => {
+                access
+                    .properties
+                    .insert("s3.endpoint".into(), self.values[4].clone());
                 for (property, key, material) in [
                     ("s3.aws-access-key", "AWS_S3_ACCESS_KEY_ID", access_key),
                     ("s3.aws-secret-key", "AWS_S3_SECRET_ACCESS_KEY", secret_key),
@@ -411,14 +419,21 @@ impl FixtureEndpoints {
                     access.environment.be.insert(key.into(), material.clone());
                 }
             }
-            FixtureObjectStore::NodeLocal => {
+            FixtureObjectStore::NodeLocal { native_endpoint } => {
+                let published = PublishedRoleCatalogs::from_environment(&self.env_file)?;
+                published.require_oss_storage(native_endpoint)?;
+                access
+                    .properties
+                    .insert("s3.endpoint".into(), native_endpoint.clone());
+                access
+                    .extension
+                    .insert("s3.storage-protocol".into(), "oss".into());
                 access
                     .extension
                     .insert("s3.credential-source".into(), "aliyun-ecs-ram-role".into());
                 access
                     .extension
                     .insert("s3.role-name".into(), "${ENV:NOVA_OSS_ROLE_NAME}".into());
-                let published = PublishedRoleCatalogs::from_environment(&self.env_file)?;
                 for (role, purpose, target) in [
                     (ClusterRole::Fe, "metadata", &mut access.environment.fe),
                     (ClusterRole::Be, "data", &mut access.environment.be),
@@ -504,10 +519,7 @@ impl FixtureEndpoints {
 
     /// Replaces every supported spelling, including aliases left by TOML flattening.
     pub(crate) fn project(&self, config: &mut RunnerConfig) -> BTreeMap<String, String> {
-        if let Some([catalog, test]) = &self.isolated_hadoop_roots {
-            // Keep the admitted catalog type while replacing roots with the same
-            // publication that owns the projected object-store endpoint.
-            project_fixture_value(config, "iceberg_catalog_warehouse", catalog);
+        if let Some(test) = &self.isolated_test_warehouse {
             project_fixture_value(config, "iceberg_test_warehouse", test);
         }
         for (key, value) in FIXTURE_COMMON_KEYS.iter().zip(&self.values) {
@@ -539,6 +551,19 @@ impl FixtureEndpoints {
             ),
         ] {
             project_fixture_value(config, key, value);
+        }
+        if let FixtureObjectStore::NodeLocal { native_endpoint } = &self.object_store {
+            project_fixture_value(config, "oss_native_endpoint", native_endpoint);
+        } else {
+            for key in NATIVE_OSS_KEYS {
+                for alias in [
+                    key.to_owned(),
+                    format!("env.{key}"),
+                    format!("env.oss.{key}"),
+                ] {
+                    config.values.remove(&alias);
+                }
+            }
         }
         project_fixture_value(config, "fixture_env_file", &self.env_file.to_string_lossy());
         let [rest, warehouse, rest_mv, rest_mv_warehouse, endpoint] = &self.values;
@@ -574,8 +599,7 @@ impl FixtureEndpoints {
         .into_iter()
         .map(|(key, value)| (key.into(), value))
         .collect();
-        if let Some([catalog, test]) = &self.isolated_hadoop_roots {
-            child.insert("CATALOG_WAREHOUSE_URI".into(), catalog.clone());
+        if let Some(test) = &self.isolated_test_warehouse {
             child.insert("NOVAROCKS_ICEBERG_TEST_WAREHOUSE".into(), test.clone());
         }
         if let FixtureObjectStore::Static {
@@ -663,16 +687,6 @@ pub fn apply_suite_placeholder_defaults(variables: &mut HashMap<String, String>,
         }
     }
     match suite_name {
-        "iceberg" | "iceberg-ddl" | "iceberg-dml" | "iceberg-ivm" | "iceberg-mv-apply"
-        | "materialized-view" | "mv-rewrite" => {
-            // Catalog semantics may have defaults; runtime endpoints never do.
-            insert_placeholder_default(variables, "iceberg_catalog_type", "hadoop");
-            insert_placeholder_default(
-                variables,
-                "iceberg_catalog_warehouse",
-                env_or_default("CATALOG_WAREHOUSE_URI", "s3://novarocks/iceberg-catalog"),
-            );
-        }
         "iceberg-hms" | "iceberg-hms-compatibility" => {
             for (key, environment) in [
                 ("iceberg_hms_uris", "NOVAROCKS_ICEBERG_HMS_URI"),
@@ -700,20 +714,6 @@ pub fn placeholder_variables(
         .extend_suite_variables(suite_name, &mut variables)?;
     variables.insert("suite".to_string(), suite_name.to_string());
     if let Some(root) = variables.get("__scratch_scope").cloned() {
-        if variables
-            .get("iceberg_catalog_warehouse")
-            .is_some_and(|v| v.starts_with("s3://"))
-        {
-            variables.insert(
-                "iceberg_catalog_warehouse".into(),
-                format!(
-                    "{root}/hadoop/s{}",
-                    variables
-                        .get("__suite_ordinal")
-                        .context("missing suite ordinal")?
-                ),
-            );
-        }
         // This is a mutable case-author warehouse, separate from READY datasets.
         if variables
             .get("iceberg_test_warehouse")
@@ -721,7 +721,7 @@ pub fn placeholder_variables(
         {
             variables.insert(
                 "iceberg_test_warehouse".into(),
-                format!("{root}/hadoop/extra/s{}", variables["__suite_ordinal"]),
+                format!("{root}/artifacts/s{}", variables["__suite_ordinal"]),
             );
         }
     }
@@ -1053,7 +1053,6 @@ host = "127.0.0.1"
 trino_port = "9030"
 
 [env]
-iceberg_catalog_type = "hadoop"
 
 [env.oss]
 oss_endpoint = "http://127.0.0.1:9000"
@@ -1064,10 +1063,6 @@ oss_endpoint = "http://127.0.0.1:9000"
         let config = load_runner_config(Some(&path)).expect("load TOML configuration");
 
         assert_eq!(config.cluster.get("host"), Some(&"127.0.0.1".to_string()));
-        assert_eq!(
-            config.values.get("iceberg_catalog_type"),
-            Some(&"hadoop".to_string())
-        );
         assert_eq!(
             config.values.get("oss_endpoint"),
             Some(&"http://127.0.0.1:9000".to_string())
@@ -1090,10 +1085,10 @@ oss_endpoint = "http://127.0.0.1:9000"
     }
 
     #[test]
-    fn placeholder_variables_substitute_config_env_values_after_run_ids_exist() {
+    fn placeholder_variables_substitute_fixture_values_after_run_ids_exist() {
         let mut runner_config = RunnerConfig::default();
         runner_config.values.insert(
-            "iceberg_catalog_warehouse".to_string(),
+            "iceberg_test_warehouse".to_string(),
             "/tmp/novarocks-sql-test/${suite_uuid0}/${run_id}/".to_string(),
         );
 
@@ -1101,9 +1096,7 @@ oss_endpoint = "http://127.0.0.1:9000"
             crate::fixture_context::test_names("iceberg", &["case"]),
         ));
         let variables = placeholder_variables(&runner_config, "iceberg").unwrap();
-        let warehouse = variables
-            .get("iceberg_catalog_warehouse")
-            .expect("warehouse");
+        let warehouse = variables.get("iceberg_test_warehouse").expect("warehouse");
         let suite_uuid0 = variables.get("suite_uuid0").expect("suite uuid");
         let run_id = variables.get("run_id").expect("run id");
 
@@ -1139,7 +1132,7 @@ oss_endpoint = "http://127.0.0.1:9000"
         let values = placeholder_variables(&config, "iceberg").unwrap();
         assert_eq!(
             values["iceberg_test_warehouse"],
-            format!("{}/hadoop/extra/s0", values["__scratch_scope"])
+            format!("{}/artifacts/s0", values["__scratch_scope"])
         );
         assert_eq!(
             values["dataset_iceberg_catalog_warehouse"],
@@ -1216,7 +1209,7 @@ oss_endpoint = "http://127.0.0.1:9000"
         ] {
             let mut variables = HashMap::new();
             apply_suite_placeholder_defaults(&mut variables, suite);
-            for key in FIXTURE_ENDPOINT_KEYS {
+            for key in FIXTURE_ENDPOINT_KEYS.into_iter().chain(NATIVE_OSS_KEYS) {
                 assert!(!variables.contains_key(key), "{suite} invented {key}");
             }
         }
@@ -1237,8 +1230,6 @@ trino_port = "23223"
 
 [env]
 fixture_env_file = {env_file:?}
-iceberg_catalog_type = "hadoop"
-iceberg_catalog_warehouse = "s3://novarocks/worktree/catalog"
 iceberg_test_warehouse = "s3://novarocks/worktree/test"
 iceberg_rest_uri = "http://127.0.0.1:38181"
 iceberg_rest_warehouse = "s3://warehouse/worktree/rest"
@@ -1263,7 +1254,8 @@ oss_sk = "fixture-secret"
         source.push_str("\n[env.oss]\n");
         for key in FIXTURE_ENDPOINT_KEYS
             .into_iter()
-            .chain(["iceberg_catalog_warehouse", "iceberg_test_warehouse"])
+            .chain(NATIVE_OSS_KEYS)
+            .chain(["iceberg_test_warehouse"])
         {
             source.push_str(&format!("{key} = \"foreign\"\n"));
         }
@@ -1295,7 +1287,6 @@ oss_sk = "fixture-secret"
             format!(
                 r#"[env]
 fixture_env_file = {env_file:?}
-iceberg_catalog_warehouse = "s3://novarocks/isolated/catalog"
 iceberg_test_warehouse = "s3://novarocks/isolated/test"
 "#
             ),
@@ -1304,22 +1295,22 @@ iceberg_test_warehouse = "s3://novarocks/isolated/test"
         let projection =
             FixtureEndpoints::from_isolated(&endpoints, &identity, env_file.clone()).unwrap();
         let child = projection.project(&mut config);
-        assert_eq!(config.values["iceberg_catalog_type"], "hadoop");
-        assert_eq!(config.values["env.iceberg_catalog_type"], "hadoop");
-        for (key, expected) in [
-            (
-                "iceberg_catalog_warehouse",
-                "s3://novarocks/isolated/catalog",
-            ),
-            ("iceberg_test_warehouse", "s3://novarocks/isolated/test"),
+        for key in NATIVE_OSS_KEYS {
+            assert!(fixture_config_value(&config, key).unwrap().is_none());
+        }
+        let access = projection.role_local_catalog_access().unwrap();
+        assert_eq!(access.properties["s3.endpoint"], endpoints.minio_endpoint);
+        assert!(access.extension.is_empty());
+        let key = "iceberg_test_warehouse";
+        for alias in [
+            key.to_string(),
+            format!("env.{key}"),
+            format!("env.oss.{key}"),
         ] {
-            for alias in [
-                key.to_string(),
-                format!("env.{key}"),
-                format!("env.oss.{key}"),
-            ] {
-                assert_eq!(config.values[&alias], expected, "{alias}");
-            }
+            assert_eq!(
+                config.values[&alias], "s3://novarocks/isolated/test",
+                "{alias}"
+            );
         }
         for (key, expected) in FIXTURE_COMMON_KEYS.iter().zip(&projection.values) {
             for alias in [
@@ -1345,10 +1336,6 @@ iceberg_test_warehouse = "s3://novarocks/isolated/test"
             })
             .collect();
         assert_eq!(captured, child);
-        assert_eq!(
-            captured["CATALOG_WAREHOUSE_URI"],
-            "s3://novarocks/isolated/catalog"
-        );
         assert_eq!(
             captured["NOVAROCKS_ICEBERG_TEST_WAREHOUSE"],
             "s3://novarocks/isolated/test"
@@ -1542,6 +1529,10 @@ paimon_object_store_credential_generation = "v1"
                 "oss_endpoint",
                 "https://s3.oss-cn-beijing-internal.aliyuncs.com",
             ),
+            (
+                "oss_native_endpoint",
+                "https://oss-cn-beijing-internal.aliyuncs.com",
+            ),
             ("oss_region", "cn-beijing"),
             ("oss_path_style", "false"),
             ("iceberg_object_store_credential_mode", "node-local"),
@@ -1583,6 +1574,14 @@ paimon_object_store_credential_generation = "v1"
         );
         assert_eq!(config.values["oss_region"], "cn-beijing");
         assert_eq!(config.values["oss_path_style"], "false");
+        assert_eq!(
+            config.values["oss_native_endpoint"],
+            "https://oss-cn-beijing-internal.aliyuncs.com"
+        );
+        assert_eq!(
+            child["AWS_S3_ENDPOINT"],
+            "https://s3.oss-cn-beijing-internal.aliyuncs.com"
+        );
         for key in [
             "AWS_S3_ACCESS_KEY_ID",
             "AWS_S3_SECRET_ACCESS_KEY",
@@ -1607,6 +1606,10 @@ paimon_object_store_credential_generation = "v1"
             ("oss_session_token", "snapshot"),
             ("oss_region", "other/region"),
             ("oss_endpoint", "http://minio:9000"),
+            (
+                "oss_native_endpoint",
+                "https://s3.oss-cn-beijing-internal.aliyuncs.com",
+            ),
             ("oss_path_style", "true"),
             ("iceberg_object_store_credential_mode", "static"),
             ("iceberg_object_store_data_credential_name", "invalid/name"),
@@ -1621,6 +1624,7 @@ paimon_object_store_credential_generation = "v1"
         for key in [
             "oss_region",
             "oss_path_style",
+            "oss_native_endpoint",
             "iceberg_object_store_metadata_credential_name",
             "iceberg_object_store_data_credential_name",
             "iceberg_object_store_credential_generation",
@@ -1646,32 +1650,22 @@ paimon_object_store_credential_generation = "v1"
         assert!(FixtureEndpoints::preflight_cloud(&config, &["iceberg-rest".into()]).is_ok());
         let (_local_directory, local_path) = configured_fixture();
         let local_config = load_runner_config(Some(&local_path)).unwrap();
-        for suite in crate::LOCAL_ISOLATED_REST_CATALOG_SUITES {
-            let selected = vec![(*suite).to_string()];
-            assert!(
-                !crate::isolated_rest_catalog_selection(&config, &selected).unwrap(),
-                "{suite}: node-local storage must retain its original path"
-            );
-            assert!(
-                crate::isolated_rest_catalog_selection(&local_config, &selected).unwrap(),
-                "{suite}: local MinIO must select an original private fixture"
-            );
-        }
+        assert!(!crate::uses_private_rest(&config, "iceberg-rest", true).unwrap());
+        assert!(crate::uses_private_rest(&local_config, "iceberg-rest", true).unwrap());
+        assert!(!crate::uses_private_rest(&local_config, "without-fixture", false).unwrap());
         for suite in ["iceberg-ivm", "mv-publication-v11", "paimon"] {
             assert!(FixtureEndpoints::preflight_cloud(&config, &[suite.into()]).is_err());
         }
         for invalid in ["", "unknown"] {
             let mut changed = local_config.clone();
             project_fixture_value(&mut changed, "fixture_object_store_kind", invalid);
-            assert!(
-                crate::isolated_rest_catalog_selection(&changed, &["iceberg-rest".into()]).is_err()
-            );
+            assert!(crate::uses_private_rest(&changed, "iceberg-rest", true).is_err());
         }
         let mut mixed = config.clone();
         mixed
             .values
             .insert("env.oss.fixture_object_store_kind".into(), "minio".into());
-        assert!(crate::isolated_rest_catalog_selection(&mixed, &["iceberg-rest".into()]).is_err());
+        assert!(crate::uses_private_rest(&mixed, "iceberg-rest", true).is_err());
         let source = directory.path().join("vended.sql");
         fs::write(&source, r#"CREATE EXTERNAL CATALOG c PROPERTIES ("credential.object-store-data.mode" = "vended");"#).unwrap();
         assert!(

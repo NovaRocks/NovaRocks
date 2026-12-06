@@ -350,20 +350,19 @@ mod keyed_publication_trace_tests {
         table: Table,
         provider: crate::metadata::IcebergMetadata,
         catalog_handle: novarocks_spi::connector::CatalogHandle,
-        _warehouse: tempfile::TempDir,
+        _warehouse: Option<crate::testkit::rest_catalog::RestTestCatalog>,
         load_modes: Arc<Mutex<Vec<crate::catalog::SnapshotLoading>>>,
     }
 
-    /// Hadoop intentionally does not grant document-management admission in
-    /// production. This test capability replaces only the admission decision;
+    /// This test capability replaces only the document-management admission decision;
     /// the real Iceberg document preparation still produces the carrier that
     /// the real write session binds and commits.
     #[derive(Clone)]
-    struct HadoopDocumentTestCapability {
+    struct LocalDocumentTestCapability {
         storage: Arc<crate::document_storage::IcebergDocumentStorage>,
     }
 
-    impl ConnectorDocumentStorageManagement for HadoopDocumentTestCapability {
+    impl ConnectorDocumentStorageManagement for LocalDocumentTestCapability {
         fn descriptor(&self) -> &novarocks_spi::connector::ConnectorInstanceDescriptor {
             self.storage.descriptor()
         }
@@ -430,8 +429,12 @@ mod keyed_publication_trace_tests {
         lose_reply: bool,
         retry_limit: Option<u32>,
     ) -> Fixture {
-        let warehouse = tempfile::tempdir().expect("warehouse tempdir");
-        let warehouse_uri = format!("file://{}", warehouse.path().join("warehouse").display());
+        assert_eq!(
+            tokio::runtime::Handle::current().runtime_flavor(),
+            tokio::runtime::RuntimeFlavor::MultiThread,
+            "REST I/O must progress while the synchronous write bridge waits"
+        );
+        let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
         let binding = {
             let runtime = tokio::runtime::Handle::current();
             crate::access_binding::IcebergReadBinding::new(
@@ -442,17 +445,7 @@ mod keyed_publication_trace_tests {
                 Arc::new(novarocks_fs::TokioFileIoSpawner::new(runtime)),
             )
         };
-        let concrete = Arc::new(
-            crate::hadoop_catalog::HadoopFileSystemCatalog::new_with_binding(
-                crate::fs_io::build_file_io_for_location(&warehouse_uri, binding.clone()),
-                warehouse_uri.clone(),
-                binding.clone(),
-                crate::resources::IcebergCatalogRuntime::new(tokio::runtime::Handle::current())
-                    .iceberg_runtime()
-                    .clone(),
-            ),
-        );
-        let inner: Arc<dyn Catalog> = concrete.clone();
+        let inner: Arc<dyn Catalog> = Arc::new(warehouse.observer_catalog().await);
         let schema = Schema::builder()
             .with_fields(vec![Arc::new(NestedField::required(
                 1,
@@ -475,22 +468,17 @@ mod keyed_publication_trace_tests {
         );
         let configuration = crate::catalog_config::parse_catalog_configuration(
             "ice",
-            &[(
-                "iceberg.catalog.warehouse".to_string(),
-                warehouse.path().display().to_string(),
-            )],
+            &warehouse.catalog_properties(),
         )
         .expect("catalog configuration");
+        let owner = warehouse.production_owner(binding.clone()).await;
         let resources = crate::resources::IcebergMetadataResources::new(
             binding,
             tokio::runtime::Handle::current(),
         );
         // Record only a real prepared dispatch after its journal grant.
         // SDK reads and fixture setup never count as publication.
-        let owner =
-            crate::catalog::factory::NovaRocksCatalogFactory::adopt_hadoop_for_test(concrete);
-        // These tests exercise publication protocol outcomes under an explicit
-        // admitted owner, independent of Hadoop's product document policy.
+        // Exercise controlled publication faults under the original REST owner.
         let load_modes = Arc::new(Mutex::new(Vec::new()));
         let recording = catalog.clone();
         let record = Arc::new(
@@ -551,7 +539,7 @@ mod keyed_publication_trace_tests {
             table,
             provider,
             catalog_handle,
-            _warehouse: warehouse,
+            _warehouse: Some(warehouse),
         }
     }
 
@@ -573,7 +561,7 @@ mod keyed_publication_trace_tests {
         ));
         let management: Arc<dyn ConnectorDocumentStorageManagement> =
             if fixture.catalog.inner.is_some() {
-                Arc::new(HadoopDocumentTestCapability {
+                Arc::new(LocalDocumentTestCapability {
                     storage: storage.clone(),
                 })
             } else {
@@ -757,7 +745,7 @@ mod keyed_publication_trace_tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn ordinary_zero_row_append_preserves_live_data_and_dispatches_no_commit() {
         let fixture = fixture().await;
         append_snapshot_for_test(

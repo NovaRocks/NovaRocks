@@ -10,7 +10,7 @@ use crate::actors::sql::{PendingStatement, StatementFailure, expect_update_count
 use crate::scenario::{
     Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures, ScenarioLaunchConfig,
 };
-use crate::scenarios::static_catalog_placement::new_catalog;
+use crate::scenarios::static_catalog_placement::StaticRestCatalogs;
 use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use novarocks_cluster_harness::{
     TestClusterOwner, preconfigured_catalog::PreparedRoleCatalogDirectory,
@@ -41,6 +41,7 @@ const REJECTIONS: [(usize, Option<u64>, u64); 4] = [
 
 #[derive(Default)]
 pub(super) struct NodeQueryLimits {
+    rest_catalogs: StaticRestCatalogs,
     intent: SqlIntentOwner,
 }
 
@@ -93,11 +94,22 @@ impl Scenario for NodeQueryLimits {
         declaration
     }
 
-    fn launch_config(&self, root: &Path) -> Result<ScenarioLaunchConfig> {
+    fn launch_config_with_fixture_run(
+        &self,
+        root: &Path,
+        budget: &novarocks_cluster_harness::fixture_run::RunBudget,
+    ) -> Result<ScenarioLaunchConfig> {
         let catalogs = [
-            new_catalog(root, CATALOGS[0], "memory-narrow")?,
-            new_catalog(root, CATALOGS[1], "memory-wide")?,
-            new_catalog(root, CATALOGS[DEFAULT_BACKEND], "memory-default")?,
+            self.rest_catalogs
+                .catalog(root, budget, CATALOGS[0], "memory-narrow")?,
+            self.rest_catalogs
+                .catalog(root, budget, CATALOGS[1], "memory-wide")?,
+            self.rest_catalogs.catalog(
+                root,
+                budget,
+                CATALOGS[DEFAULT_BACKEND],
+                "memory-default",
+            )?,
         ];
         let fe = PreparedRoleCatalogDirectory::prepare(&root.join("catalogs-fe"), &catalogs)?;
         let mut launch = ScenarioLaunchConfig::default();
@@ -158,6 +170,10 @@ impl Scenario for NodeQueryLimits {
             cluster_size,
             deadline,
         )?))
+    }
+
+    fn teardown(&self) -> Result<()> {
+        self.rest_catalogs.shutdown()
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {

@@ -25,18 +25,18 @@ use opendal::{Buffer, Error, ErrorKind, HttpBody, HttpTransport, HttpTransporter
 
 const MAX_MULTIPART_RESPONSE_BYTES: usize = 64 * 1024;
 
-/// One writer's exact upload exit evidence from the original signed S3 transport.
+/// One writer's upload exit evidence from the original signed object request.
 #[derive(Clone, Default)]
-pub struct S3UploadWitness(Arc<Mutex<UploadState>>);
+pub struct ObjectUploadWitness(Arc<Mutex<UploadState>>);
 
 #[derive(Default)]
 struct UploadState {
     possible_initiations: usize,
-    uploads: BTreeSet<String>,
+    uploads: BTreeSet<(String, String)>,
     abort_context: Option<ConnectorRequestContext>,
 }
 
-impl S3UploadWitness {
+impl ObjectUploadWitness {
     pub(crate) fn install(&self, operator: &Operator) -> Operator {
         let base = operator.base_context();
         let context = base.with_http_transport(HttpTransporter::new(UploadTransport {
@@ -57,20 +57,20 @@ impl S3UploadWitness {
         }
         Err(Error::new(
             ErrorKind::Unexpected,
-            "S3 multipart upload exit remains unproven",
+            "object-store multipart upload exit remains unproven",
         ))
     }
 }
 
 struct UploadTransport {
     inner: HttpTransporter,
-    witness: S3UploadWitness,
+    witness: ObjectUploadWitness,
 }
 
 enum MultipartRequest {
     Initiate,
-    Complete(String),
-    Abort(String),
+    Complete((String, String)),
+    Abort((String, String)),
 }
 
 impl MultipartRequest {
@@ -90,8 +90,12 @@ impl MultipartRequest {
         }
         match (request.method(), initiate, upload_id) {
             (&Method::POST, true, None) => Some(Self::Initiate),
-            (&Method::POST, false, Some(id)) => Some(Self::Complete(id)),
-            (&Method::DELETE, false, Some(id)) => Some(Self::Abort(id)),
+            (&Method::POST, false, Some(id)) => {
+                Some(Self::Complete((request.uri().path().to_owned(), id)))
+            }
+            (&Method::DELETE, false, Some(id)) => {
+                Some(Self::Abort((request.uri().path().to_owned(), id)))
+            }
             _ => None,
         }
     }
@@ -119,7 +123,10 @@ impl HttpTransport for UploadTransport {
                 MultipartRequest::Initiate => {
                     state.possible_initiations =
                         state.possible_initiations.checked_add(1).ok_or_else(|| {
-                            Error::new(ErrorKind::Unexpected, "S3 upload attempt overflow")
+                            Error::new(
+                                ErrorKind::Unexpected,
+                                "object-store upload attempt overflow",
+                            )
                         })?;
                 }
                 MultipartRequest::Abort(_) => {
@@ -130,6 +137,7 @@ impl HttpTransport for UploadTransport {
                 MultipartRequest::Complete(_) => {}
             }
         }
+        let path = request.uri().path().to_owned();
         let response = self.inner.fetch(request).await?;
         let status = response.status();
         if let MultipartRequest::Abort(id) = &operation
@@ -167,11 +175,15 @@ impl HttpTransport for UploadTransport {
                 .ok_or_else(|| {
                     Error::new(
                         ErrorKind::Unexpected,
-                        "S3 multipart response exceeds the byte limit",
+                        "object-store multipart response exceeds the byte limit",
                     )
                 })?;
             bytes.try_reserve(total - bytes.len()).map_err(|cause| {
-                Error::new(ErrorKind::Unexpected, "reserve S3 multipart response").set_source(cause)
+                Error::new(
+                    ErrorKind::Unexpected,
+                    "reserve object-store multipart response",
+                )
+                .set_source(cause)
             })?;
             for slice in next {
                 bytes.extend_from_slice(&slice);
@@ -184,7 +196,7 @@ impl HttpTransport for UploadTransport {
                     if !value.upload_id.is_empty() && value.code.is_empty() =>
                 {
                     state.possible_initiations -= 1;
-                    state.uploads.insert(value.upload_id);
+                    state.uploads.insert((path, value.upload_id));
                 }
                 MultipartRequest::Complete(id)
                     if status == StatusCode::OK

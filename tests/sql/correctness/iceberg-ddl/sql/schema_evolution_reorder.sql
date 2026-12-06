@@ -19,8 +19,8 @@
 -- ALTER COLUMN reorder (FIRST / AFTER / BEFORE) on top-level and nested.
 
 -- query 1
-CREATE SCHEMA ice_hadoop.schema_reorder_${uuid0};
-USE ice_hadoop.schema_reorder_${uuid0};
+CREATE SCHEMA ice_rest.schema_reorder_${uuid0};
+USE ice_rest.schema_reorder_${uuid0};
 DROP TABLE IF EXISTS reorder_top;
 CREATE TABLE reorder_top (
   a INT,
@@ -65,4 +65,4 @@ ALTER TABLE reorder_nested EXECUTE move_column(column => 'address.street', posit
 -- query 10
 DROP TABLE reorder_top;
 DROP TABLE reorder_nested;
-DROP SCHEMA ice_hadoop.schema_reorder_${uuid0};
+DROP SCHEMA ice_rest.schema_reorder_${uuid0};

@@ -8,8 +8,8 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA ice_hadoop.doc_props_${uuid0};
-USE ice_hadoop.doc_props_${uuid0};
+CREATE SCHEMA ice_rest.doc_props_${uuid0};
+USE ice_rest.doc_props_${uuid0};
 CREATE TABLE safe_table (id INT) WITH (extra_properties = MAP(ARRAY['ordinary.application.key'], ARRAY['unchanged']));
 INSERT INTO safe_table VALUES ROW(1);
 
@@ -118,4 +118,4 @@ SELECT id FROM safe_table ORDER BY id;
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE safe_table;
-DROP SCHEMA ice_hadoop.doc_props_${uuid0};
+DROP SCHEMA ice_rest.doc_props_${uuid0};

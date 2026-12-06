@@ -37,7 +37,6 @@ type Creation = (WriteTargetOrdinal, IcebergCreationReceipt);
 struct IndexKeys<'a> {
     entries: BTreeSet<EntryKey<'a>>,
     creations_by_path: BTreeMap<Cow<'a, str>, Creation>,
-    paths_by_creation_id: BTreeMap<[u8; 16], Cow<'a, str>>,
     delete_targets: BTreeSet<Cow<'a, str>>,
 }
 
@@ -55,7 +54,6 @@ impl RecordIndexDelta<'_> {
         let IndexKeys {
             entries,
             creations_by_path,
-            paths_by_creation_id,
             delete_targets,
         } = self.0;
         RecordIndexDelta(IndexKeys {
@@ -63,10 +61,6 @@ impl RecordIndexDelta<'_> {
             creations_by_path: creations_by_path
                 .into_iter()
                 .map(|(key, value)| (Cow::Owned(key.into_owned()), value))
-                .collect(),
-            paths_by_creation_id: paths_by_creation_id
-                .into_iter()
-                .map(|(key, value)| (key, Cow::Owned(value.into_owned())))
                 .collect(),
             delete_targets: delete_targets
                 .into_iter()
@@ -81,12 +75,10 @@ impl StatementIndexes {
         let IndexKeys {
             entries,
             creations_by_path,
-            paths_by_creation_id,
             delete_targets,
         } = delta.0;
         self.0.entries.extend(entries);
         self.0.creations_by_path.extend(creations_by_path);
-        self.0.paths_by_creation_id.extend(paths_by_creation_id);
         self.0.delete_targets.extend(delete_targets);
     }
 }
@@ -299,19 +291,7 @@ impl<'session, 'fragment> FragmentAdmission<'session, 'fragment> {
         } else {
             IcebergFileFormat::Parquet
         };
-        if scope.identity(*receipt.physical(), path, format)? != receipt.identity()
-            || self
-                .keys
-                .paths_by_creation_id
-                .get(&receipt.create_id())
-                .or_else(|| {
-                    self.previous
-                        .0
-                        .paths_by_creation_id
-                        .get(&receipt.create_id())
-                })
-                .is_some_and(|previous| previous.as_ref() != path)
-        {
+        if scope.identity(*receipt.physical(), path, format)? != receipt.identity() {
             return Err(cohort_mismatch());
         }
         Ok(Some((path, creation)))
@@ -322,8 +302,6 @@ impl<'a> IndexKeys<'a> {
     fn insert(&mut self, keys: FragmentKeys<'a>) {
         self.entries.insert(keys.identity);
         if let Some((path, creation)) = keys.new_creation {
-            self.paths_by_creation_id
-                .insert(creation.1.create_id(), path.clone());
             self.creations_by_path.insert(path, creation);
         }
         if let Some(path) = keys.delete_target {
@@ -417,8 +395,7 @@ impl FragmentKeys<'_> {
         let mut bytes = checked_add(size_of::<EntryKey<'_>>(), self.identity.path_bytes()?)?;
         if let Some((path, _)) = &self.new_creation {
             bytes = checked_add(bytes, size_of::<(Cow<'_, str>, Creation)>())?;
-            bytes = checked_add(bytes, size_of::<([u8; 16], Cow<'_, str>)>())?;
-            bytes = checked_add(checked_add(bytes, path.len())?, path.len())?;
+            bytes = checked_add(bytes, path.len())?;
         }
         if let Some(path) = &self.delete_target {
             bytes = checked_add(checked_add(bytes, size_of::<Cow<'_, str>>())?, path.len())?;

@@ -34,14 +34,13 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use novarocks_cluster_harness::{
-    TestClusterOwner,
-    resource_registration::{self, Registration},
+    TestClusterOwner, isolated_iceberg_rest::LocalWarehouseRestFixture,
 };
 use reqwest::Method;
 use serde_json::{Value, json};
 use std::{
     fs,
-    path::{Path, PathBuf},
+    path::Path,
     sync::Mutex,
     thread,
     time::{Duration, Instant},
@@ -95,11 +94,7 @@ enum Case {
 }
 struct TrinoProtocol {
     case: Case,
-    resource: Mutex<Option<WarehouseResource>>,
-}
-struct WarehouseResource {
-    path: PathBuf,
-    registration: Registration,
+    resource: Mutex<Option<LocalWarehouseRestFixture>>,
 }
 impl Scenario for TrinoProtocol {
     fn features(&self) -> ScenarioFeatures {
@@ -240,61 +235,27 @@ impl Scenario for TrinoProtocol {
         Ok(())
     }
     fn teardown(&self) -> Result<()> {
-        let mut resource = self
+        if let Some(mut warehouse) = self
             .resource
             .lock()
             .map_err(|_| anyhow::anyhow!("Trino warehouse cleanup lock poisoned"))?
-            .take();
-        if let Some(resource) = resource.as_mut() {
-            // Runner invokes scenario teardown after actual cluster shutdown.
-            // This exact, registered local warehouse is the only deletion scope.
-            let cleanup = match fs::remove_dir_all(&resource.path) {
-                Ok(()) => Ok(()),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(error) => {
-                    Err(anyhow::Error::from(error).context("remove owned Trino warehouse"))
-                }
-            };
-            let recorded = resource.registration.settle(&cleanup);
-            match (cleanup, recorded) {
-                (Err(primary), Err(record)) => {
-                    anyhow::bail!("{primary:#}; warehouse cleanup reporting: {record:#}")
-                }
-                (Err(error), _) | (_, Err(error)) => return Err(error),
-                (Ok(()), Ok(())) => {}
-            }
+            .take()
+        {
+            warehouse.shutdown()?;
         }
         Ok(())
     }
 }
 impl TrinoProtocol {
     fn prepare_catalog(&self, context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
-        let warehouse = context.scenario_root().join("trino-owned-warehouse");
-        let registration = resource_registration::register(
-            context.scenario_root(),
-            "trino-protocol",
-            "warehouse",
-            &format!(
-                "Trino scenario local Iceberg warehouse {}",
-                warehouse.display()
-            ),
-        )?;
+        let warehouse = super::connector::create_warehouse(context, "trino-owned")?;
+        let create_catalog = super::connector::local_rest_catalog_sql("trc1_catalog", &warehouse);
         *self
             .resource
             .lock()
             .map_err(|_| anyhow::anyhow!("Trino warehouse cleanup lock poisoned"))? =
-            Some(WarehouseResource {
-                path: warehouse.clone(),
-                registration,
-            });
-        fs::create_dir_all(&warehouse)?;
-        let warehouse = warehouse.to_string_lossy().replace('\'', "''");
-        success(
-            actor,
-            &format!(
-                "CREATE CATALOG trc1_catalog USING iceberg WITH (\"iceberg.catalog.type\" = 'hadoop', \"iceberg.catalog.warehouse\" = '{warehouse}')"
-            ),
-        )?;
+            Some(warehouse);
+        success(actor, &create_catalog)?;
         success(actor, "CREATE SCHEMA trc1_catalog.first")?;
         success(actor, "CREATE SCHEMA trc1_catalog.second")?;
         success(actor, "CREATE TABLE trc1_catalog.first.items (id INT)")?;
@@ -1604,7 +1565,7 @@ pub(in crate::scenarios) fn assert_raw_completion(
 
 fn command_completion(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
     use RawCompletionExpectation::{Counted, Empty, NoCount, OptimizeMetrics};
-    // Same original local Hadoop warehouse owner as the existing session/DDL
+    // Same private REST warehouse owner as the existing session/DDL
     // cases. Format3 row lineage is the already supported P01 DML input.
     for (sql, update_type, expected) in [
         (

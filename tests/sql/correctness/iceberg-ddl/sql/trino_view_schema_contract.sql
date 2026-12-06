@@ -450,6 +450,6 @@ DROP SCHEMA IF EXISTS ice_rest.caller_${uuid0};
 -- @cleanup=true
 -- @skip_result_check=true
 
-USE ice_hadoop.${case_db};
+USE ice_rest.${case_db};
 DROP SCHEMA IF EXISTS ice_rest.views_${uuid0};
 DROP SCHEMA IF EXISTS ice_rest_mv.views_${uuid0};

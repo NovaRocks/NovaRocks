@@ -22,8 +22,8 @@
 
 -- query 1
 -- @skip_result_check=true
--- This suite defaults to Hadoop. The orphan fixture reads this case's explicit
--- isolated REST catalog, which owns the actual table and its object prefix.
+-- The orphan fixture reads the table and its object prefix through the
+-- case's bound REST catalog.
 CREATE SCHEMA ice_rest.${case_db}
 WITH (location = '${iceberg_rest_warehouse}/${case_db}');
 

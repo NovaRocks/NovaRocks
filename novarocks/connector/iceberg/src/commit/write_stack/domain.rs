@@ -1898,11 +1898,10 @@ impl IcebergCreationScope {
     }
 }
 
-/// Content evidence for one newly and conditionally created physical object.
+/// Content evidence for one newly created physical object.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct IcebergCreationReceipt {
     physical: novarocks_spi::connector::write_stack::ConnectorWriterPhysicalContext,
-    create_id: [u8; 16],
     identity: [u8; 32],
     size: u64,
     content_sha256: [u8; 32],
@@ -1911,19 +1910,17 @@ pub struct IcebergCreationReceipt {
 impl IcebergCreationReceipt {
     pub fn try_new(
         physical: novarocks_spi::connector::write_stack::ConnectorWriterPhysicalContext,
-        create_id: [u8; 16],
         identity: [u8; 32],
         size: u64,
         content_sha256: [u8; 32],
     ) -> Result<Self, ConnectorError> {
-        if create_id == [0; 16] || size == 0 {
+        if size == 0 {
             return Err(invalid(
                 "Iceberg creation receipt requires an object creation and nonempty content",
             ));
         }
         Ok(Self {
             physical,
-            create_id,
             identity,
             size,
             content_sha256,
@@ -1934,10 +1931,6 @@ impl IcebergCreationReceipt {
         &self,
     ) -> &novarocks_spi::connector::write_stack::ConnectorWriterPhysicalContext {
         &self.physical
-    }
-
-    pub const fn create_id(&self) -> [u8; 16] {
-        self.create_id
     }
 
     pub const fn identity(&self) -> [u8; 32] {

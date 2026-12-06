@@ -33,21 +33,15 @@ use crate::commit::{RegisteredFile, RegisteredNewFiles};
 use crate::file_reader::field_identity::{
     FieldIdentityError, ResolvedParquetLeaf, original_field_id_coverage,
 };
-use crate::iceberg::spec::{NameMapping, TableProperties};
 use crate::iceberg::table::Table;
-use crate::schema_mapping::{encode_name_mapping, name_mapping_from_schema, parse_name_mapping};
 use crate::typed_read::FileFieldIdCoverage;
 use crate::typed_read::schema_binding::registration::{
     RegistrationPreviewError, preview_registration,
 };
 use crate::typed_read::split::validate_data_file_path;
-use crate::typed_read::table_handle::validate_name_mapping_carrier;
 
 mod listing;
-mod mapping_uses;
 mod registered_file;
-
-use mapping_uses::MappingUses;
 
 use novarocks_failure_types::{
     FailureClass, FailureFact, FailureProjection, FailureReason, connector_reason,
@@ -105,15 +99,8 @@ pub(super) struct RegistrationPreparation<'a> {
     pub(super) byte_author: &'a ConnectorPayloadRetentionGuard,
 }
 
-pub(super) struct MappingDependency {
-    pub(super) originally_present: bool,
-    pub(super) used: MappingUses,
-}
-
 impl RegistrationPreparation<'_> {
-    pub(super) async fn collect(
-        self,
-    ) -> Result<(RegisteredNewFiles, Option<MappingDependency>), ConnectorError> {
+    pub(super) async fn collect(self) -> Result<RegisteredNewFiles, ConnectorError> {
         let source = self.table.metadata_ref();
         let schema = source.current_schema();
         if !source.default_partition_spec().is_unpartitioned() {
@@ -145,7 +132,6 @@ impl RegistrationPreparation<'_> {
         let mut entries = Vec::with_capacity(candidates.len());
         let mut missing_required = None;
         let mut first_duplicate = None;
-        let mut effective_mapping: Option<(NameMapping, MappingDependency)> = None;
         let read = self.binding.file_read_context(
             FileCancellation::from_connector_request(self.context),
             self.context.deadline(),
@@ -172,14 +158,11 @@ impl RegistrationPreparation<'_> {
                 .map_err(|error| unsupported_scan_carrier(error.message()))?;
 
             let coverage = original_field_id_coverage(footer.schema()).map_err(identity_error)?;
-            let mapping = if coverage == FileFieldIdCoverage::None {
-                if effective_mapping.is_none() {
-                    effective_mapping = Some(self.prepare_mapping()?);
-                }
-                effective_mapping.as_mut()
-            } else {
-                None
-            };
+            if coverage == FileFieldIdCoverage::None {
+                return Err(unsupported_scan_carrier(
+                    "ADD FILES without Parquet field IDs requires an Iceberg catalog with atomic metadata version comparison and installation",
+                ));
+            }
             let columns = footer.physical_columns().len();
             let _leaf_retention = self
                 .byte_author
@@ -188,23 +171,8 @@ impl RegistrationPreparation<'_> {
                 .byte_author
                 .reserve_owned_bytes(vector_bytes::<i32>(columns)?)?;
             let mut bound_leaf_ids = Vec::with_capacity(columns);
-            let (name_mapping, mut dependency) = match mapping {
-                Some((mapping, dependency)) => (Some(&*mapping), Some(dependency)),
-                None => (None, None),
-            };
-            let resolved = preview_registration(
-                &footer,
-                schema,
-                name_mapping,
-                &mut bound_leaf_ids,
-                |path, id| {
-                    if let Some(dependency) = dependency.as_deref_mut() {
-                        dependency.used.record(path, id, self.byte_author)?;
-                    }
-                    Ok(())
-                },
-            )
-            .map_err(preview_error)?;
+            let resolved = preview_registration(&footer, schema, &mut bound_leaf_ids)
+                .map_err(preview_error)?;
 
             if first_duplicate.is_none()
                 && entries
@@ -272,47 +240,7 @@ impl RegistrationPreparation<'_> {
             }
         }
         self.context.check_active()?;
-        Ok((files, effective_mapping.map(|(_, dependency)| dependency)))
-    }
-
-    fn prepare_mapping(&self) -> Result<(NameMapping, MappingDependency), ConnectorError> {
-        let location = self
-            .table
-            .metadata_location()
-            .ok_or_else(|| commit_error("Iceberg registration target has no metadata location"))?;
-        if !self
-            .catalog
-            .supports_atomic_registration_mapping(location, self.context)?
-        {
-            return Err(unsupported_scan_carrier(
-                "ADD FILES without Parquet field IDs requires an Iceberg catalog with atomic metadata version comparison and installation",
-            ));
-        }
-        let source = self.table.metadata();
-        let original = source
-            .properties()
-            .get(TableProperties::PROPERTY_DEFAULT_NAME_MAPPING);
-        let mapping = match original {
-            Some(raw) => {
-                validate_name_mapping_carrier(raw)
-                    .map_err(|error| unsupported_scan_carrier(error.message()))?;
-                parse_name_mapping(raw).map_err(commit_error)?
-            }
-            None => {
-                let mapping = name_mapping_from_schema(source.current_schema());
-                let raw = encode_name_mapping(&mapping).map_err(commit_error)?;
-                validate_name_mapping_carrier(&raw)
-                    .map_err(|error| unsupported_scan_carrier(error.message()))?;
-                mapping
-            }
-        };
-        Ok((
-            mapping,
-            MappingDependency {
-                originally_present: original.is_some(),
-                used: MappingUses::default(),
-            },
-        ))
+        Ok(files)
     }
 }
 
@@ -378,7 +306,6 @@ fn identity_error(error: FieldIdentityError) -> ConnectorError {
 fn preview_error(error: RegistrationPreviewError) -> ConnectorError {
     match error {
         RegistrationPreviewError::Identity(error) => identity_error(error),
-        RegistrationPreviewError::Caller(error) => error,
         RegistrationPreviewError::Corrupt(error) => commit_error(error.message()),
         RegistrationPreviewError::UnsupportedCarrier { field, source } => unsupported_scan_carrier(
             format!("Iceberg scan does not support Parquet type {source} for column {field}"),

@@ -5,6 +5,10 @@ domain: [frontend-dml, provider-spi]
 status: superseded
 supersedes: []
 superseded-by: ADR-0110
+partially-superseded-by:
+  - id: ADR-0303
+    scope: "Historical Hadoop CTAS compatibility guidance."
+    link: "ADR-0303-iceberg-writes-through-rest-catalogs.md"
 date: 2026-08-02
 provenance:
   - "discussion: 2026-08-02 CTAS staged publication and destructive compensation"

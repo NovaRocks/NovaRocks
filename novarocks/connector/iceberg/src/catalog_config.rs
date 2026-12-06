@@ -23,12 +23,10 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::{Debug, Formatter};
-use std::path::{Path, PathBuf};
 
 use novarocks_fs::{
     AliyunEcsStorageScope, ObjectStoreConfig, ObjectStoreEndpointConfig,
-    is_object_store_location_parse_only, normalize_aws_s3_catalog_properties,
-    object_store_config_from_aws_s3_catalog_properties,
+    normalize_aws_s3_catalog_properties, object_store_config_from_aws_s3_catalog_properties,
 };
 
 use novarocks_spi::connector::{ConnectorMaintenanceDuration, SelectedThriftServiceOrigin};
@@ -37,7 +35,6 @@ pub use novarocks_spi::connector::{
     REMOVE_ORPHAN_FILES_MIN_RETENTION_SESSION_PROPERTY,
 };
 use novarocks_types::ClusterRole;
-use sha2::{Digest, Sha256};
 
 pub use crate::catalog::publication::EVIDENCE_TIMEOUT as PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY;
 use crate::rest_protocol::binding::{is_authentication_header, is_protocol_header};
@@ -46,7 +43,6 @@ mod credential_origins;
 pub mod declarations;
 mod definition;
 mod deployment_settings;
-mod hadoop_deployment;
 mod oauth2;
 mod rest_deployment;
 mod storage_deployment;
@@ -60,9 +56,6 @@ pub use definition::{
 };
 pub use deployment_settings::{
     IcebergCatalogDeploymentSettings, IcebergCatalogDeploymentSettingsError,
-};
-pub use hadoop_deployment::{
-    IcebergHadoopDeploymentError, prepare_hadoop_deployment_configuration,
 };
 pub use oauth2::{IcebergOAuth2Credential, IcebergOAuth2Identity, IcebergOAuth2IdentityError};
 pub use rest_deployment::{
@@ -335,7 +328,6 @@ impl IcebergCatalogMaintenanceConfig {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum IcebergCatalogKind {
-    Hadoop,
     Rest,
     Hive,
 }
@@ -365,7 +357,6 @@ pub struct IcebergCatalogConfiguration {
     pub hms_uris: Option<String>,
     pub properties: Vec<(String, String)>,
     pub object_store_config: Option<ObjectStoreConfig>,
-    pub warehouse_path: PathBuf,
     pub write: IcebergCatalogWriteConfig,
     pub read: IcebergCatalogReadConfig,
     pub add_files_enabled: bool,
@@ -809,11 +800,6 @@ impl Debug for IcebergCatalogConfiguration {
         } else {
             self.warehouse_uri.as_str()
         };
-        let warehouse_path: &dyn Debug = if self.deployment_sensitivity.warehouse {
-            &"<redacted>"
-        } else {
-            &self.warehouse_path
-        };
         formatter
             .debug_struct("IcebergCatalogConfiguration")
             .field("kind", &self.kind)
@@ -832,7 +818,6 @@ impl Debug for IcebergCatalogConfiguration {
             )
             .field("property_count", &self.properties.len())
             .field("object_store_config", &self.object_store_config)
-            .field("warehouse_path", warehouse_path)
             .field("write", &self.write)
             .field("add_files_enabled", &self.add_files_enabled)
             .finish()
@@ -852,22 +837,17 @@ pub fn parse_catalog_configuration(
 /// generation can never depend on a credential that its BE installers do not
 /// also possess.
 pub fn parse_catalog_configuration_with_object_store_binding(
-    catalog_name: &str,
+    _catalog_name: &str,
     properties: &[(String, String)],
     injected_object_store_config: Option<&ObjectStoreConfig>,
 ) -> Result<IcebergCatalogConfiguration, String> {
-    parse_catalog_configuration_with_binding_facts(
-        catalog_name,
-        properties,
-        injected_object_store_config,
-        None,
-    )
+    parse_catalog_configuration_with_binding_facts(properties, injected_object_store_config, None)
 }
 
 /// Parse using only an already admitted endpoint. No credential material is
 /// acquired or copied merely to normalize a catalog or its warehouse identity.
 pub fn parse_catalog_configuration_with_object_store_endpoint_binding(
-    catalog_name: &str,
+    _catalog_name: &str,
     properties: &[(String, String)],
     endpoint_binding: Option<&ObjectStoreEndpointConfig>,
 ) -> Result<IcebergCatalogConfiguration, String> {
@@ -880,11 +860,11 @@ pub fn parse_catalog_configuration_with_object_store_endpoint_binding(
             return Err("catalog endpoint differs from its admitted object-store binding".into());
         }
     }
-    parse_catalog_configuration_with_binding_facts(catalog_name, properties, None, endpoint_binding)
+    parse_catalog_configuration_with_binding_facts(properties, None, endpoint_binding)
 }
 
+// Design: ADR-0303 (docs/adr/ADR-0303-iceberg-writes-through-rest-catalogs.md)
 fn parse_catalog_configuration_with_binding_facts(
-    catalog_name: &str,
     properties: &[(String, String)],
     injected_object_store_config: Option<&ObjectStoreConfig>,
     endpoint_binding: Option<&ObjectStoreEndpointConfig>,
@@ -897,31 +877,14 @@ fn parse_catalog_configuration_with_binding_facts(
             "standalone iceberg catalog only supports type=iceberg, got {kind}"
         ));
     }
-    let kind = match properties.get("iceberg.catalog.type") {
-        None => IcebergCatalogKind::Hadoop,
-        Some(value) if value.eq_ignore_ascii_case("hadoop") => IcebergCatalogKind::Hadoop,
-        Some(value) if value.eq_ignore_ascii_case("rest") => IcebergCatalogKind::Rest,
-        Some(value) if value.eq_ignore_ascii_case("hive") => IcebergCatalogKind::Hive,
-        Some(value) => {
-            return Err(format!(
-                "standalone iceberg catalog supports iceberg.catalog.type=hadoop|rest|hive, got {value}"
-            ));
-        }
-    };
-
-    match kind {
-        IcebergCatalogKind::Hadoop => parse_hadoop_configuration(
-            catalog_name,
-            properties,
-            injected_object_store_config,
-            endpoint_binding,
-        ),
-        IcebergCatalogKind::Rest => {
+    match properties.get("iceberg.catalog.type") {
+        Some(value) if value.eq_ignore_ascii_case("rest") => {
             parse_rest_configuration(properties, injected_object_store_config, endpoint_binding)
         }
-        IcebergCatalogKind::Hive => {
+        Some(value) if value.eq_ignore_ascii_case("hive") => {
             parse_hive_configuration(properties, injected_object_store_config, endpoint_binding)
         }
+        _ => Err("Iceberg catalog requires iceberg.catalog.type=rest or hive; see docs/guides/deployment/catalogs.md".into()),
     }
 }
 
@@ -933,91 +896,6 @@ fn parse_add_files_enabled(properties: &HashMap<String, String>) -> Result<bool,
                 format!("Iceberg catalog property {ADD_FILES_ENABLED} requires true or false")
             })
         })
-}
-
-fn parse_hadoop_configuration(
-    catalog_name: &str,
-    mut properties: HashMap<String, String>,
-    injected_object_store_config: Option<&ObjectStoreConfig>,
-    endpoint_binding: Option<&ObjectStoreEndpointConfig>,
-) -> Result<IcebergCatalogConfiguration, String> {
-    let write = IcebergCatalogWriteConfig::parse(&properties)?;
-    let (read, _) = IcebergCatalogReadConfig::parse(&properties)?;
-    let add_files_enabled = parse_add_files_enabled(&properties)?;
-    let maintenance = IcebergCatalogMaintenanceConfig::parse(&properties)?;
-    let raw_warehouse = properties
-        .get("iceberg.catalog.warehouse")
-        .or_else(|| properties.get("warehouse"))
-        .cloned()
-        .ok_or_else(|| {
-            "standalone iceberg catalog requires `iceberg.catalog.warehouse`".to_string()
-        })?;
-    let is_object_store = match is_object_store_location_parse_only(&raw_warehouse) {
-        Ok(value) => value,
-        Err(error) if error.to_string().contains("unsupported fs location scheme") => false,
-        Err(error) => {
-            return Err(format!(
-                "parse iceberg catalog warehouse URI {raw_warehouse}: {error}"
-            ));
-        }
-    };
-    let (warehouse_uri, warehouse_path, object_store_config) = if is_object_store {
-        let object_store_config = if endpoint_binding.is_some() {
-            None
-        } else {
-            Some(
-                resolve_object_store_config(&properties, injected_object_store_config)?
-                    .ok_or_else(|| {
-                        "object-store iceberg catalog requires an admitted object-store binding"
-                            .to_string()
-                    })?,
-            )
-        };
-        // Authorization belongs to the role-local Iceberg access capability.
-        // Configuration parsing must not construct an unscoped filesystem
-        // operator from catalog properties.
-        let cache_dir = object_store_cache_directory(catalog_name);
-        std::fs::create_dir_all(&cache_dir)
-            .map_err(|error| format!("create iceberg cache dir failed: {error}"))?;
-        (raw_warehouse, cache_dir, object_store_config)
-    } else {
-        let (warehouse_uri, warehouse_path) = normalize_warehouse_location(&raw_warehouse)?;
-        std::fs::create_dir_all(&warehouse_path).map_err(|error| {
-            format!(
-                "create iceberg warehouse directory {} failed: {error}",
-                warehouse_path.display()
-            )
-        })?;
-        (warehouse_uri, warehouse_path, None)
-    };
-    properties.insert("type".to_string(), "iceberg".to_string());
-    properties.insert(
-        "iceberg.catalog.warehouse".to_string(),
-        warehouse_uri.clone(),
-    );
-    Ok(IcebergCatalogConfiguration {
-        read,
-        write,
-        add_files_enabled,
-        maintenance,
-        session: IcebergCatalogSessionConfig::parse(&properties)?,
-        kind: IcebergCatalogKind::Hadoop,
-        warehouse_uri,
-        rest_uri: None,
-        hms_uris: None,
-        properties: sorted_properties(&properties),
-        object_store_config,
-        warehouse_path,
-        deployment_sensitivity: Default::default(),
-    })
-}
-
-fn object_store_cache_directory(catalog_name: &str) -> PathBuf {
-    // Decoded SQL names are identities and can contain path separators.
-    let name_digest = format!("{:x}", Sha256::digest(catalog_name.as_bytes()));
-    std::env::temp_dir()
-        .join("novarocks_iceberg_cache")
-        .join(name_digest)
 }
 
 fn parse_rest_configuration(
@@ -1104,7 +982,6 @@ fn normalize_rest_configuration(
         hms_uris: None,
         properties: sorted_properties(&properties),
         object_store_config,
-        warehouse_path: PathBuf::from("/__novarocks_rest_catalog_no_local_warehouse__"),
         deployment_sensitivity: Default::default(),
     })
 }
@@ -1180,7 +1057,6 @@ fn parse_hive_configuration(
         hms_uris: Some(hms_uris),
         properties: sorted_properties(&properties),
         object_store_config,
-        warehouse_path: PathBuf::from("/__novarocks_hms_catalog_no_local_warehouse__"),
         deployment_sensitivity: Default::default(),
     })
 }
@@ -1334,6 +1210,7 @@ pub fn object_store_endpoint_config_from_catalog_properties(
 
     Ok(Some(ObjectStoreEndpointConfig {
         endpoint: endpoint.to_string(),
+        protocol: novarocks_fs::ObjectStoreProtocol::S3,
         enable_path_style_access: parse_bool("aws.s3.enable_path_style_access")?,
         region: optional("aws.s3.region").map(str::to_string),
         retry_max_times,
@@ -1351,35 +1228,6 @@ fn sorted_properties(properties: &HashMap<String, String>) -> Vec<(String, Strin
         .collect::<Vec<_>>();
     entries.sort_by(|left, right| left.0.cmp(&right.0));
     entries
-}
-
-fn normalize_warehouse_location(raw: &str) -> Result<(String, PathBuf), String> {
-    if let Some(stripped) = raw.strip_prefix("file://") {
-        let path = canonicalize_or_join(Path::new(stripped))?;
-        return Ok((format!("file://{}", path.display()), path));
-    }
-    if raw.starts_with("hdfs://") {
-        return Err("Hadoop test catalogs do not support HDFS: complete native conditional installation is unavailable".into());
-    }
-    if raw.contains("://") {
-        return Err(format!(
-            "standalone iceberg hadoop catalog warehouse only supports local paths or file:// URIs, got {raw}"
-        ));
-    }
-    let path = canonicalize_or_join(Path::new(raw))?;
-    Ok((format!("file://{}", path.display()), path))
-}
-
-fn canonicalize_or_join(path: &Path) -> Result<PathBuf, String> {
-    if path.exists() {
-        std::fs::canonicalize(path).map_err(|error| format!("canonicalize path failed: {error}"))
-    } else if path.is_absolute() {
-        Ok(path.to_path_buf())
-    } else {
-        std::env::current_dir()
-            .map(|directory| directory.join(path))
-            .map_err(|error| format!("read current directory failed: {error}"))
-    }
 }
 
 #[cfg(test)]

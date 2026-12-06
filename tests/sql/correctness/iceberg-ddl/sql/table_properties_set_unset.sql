@@ -21,8 +21,8 @@
 -- Each SELECT confirms the table is still queryable after each property change.
 
 -- query 1
-CREATE SCHEMA ice_hadoop.tblprops_${uuid0};
-USE ice_hadoop.tblprops_${uuid0};
+CREATE SCHEMA ice_rest.tblprops_${uuid0};
+USE ice_rest.tblprops_${uuid0};
 DROP TABLE IF EXISTS p;
 CREATE TABLE p (id INT) WITH (format_version = 2);
 INSERT INTO p VALUES ROW(1);
@@ -57,4 +57,4 @@ SELECT id FROM p ORDER BY id;
 
 -- query 11
 DROP TABLE p;
-DROP SCHEMA ice_hadoop.tblprops_${uuid0};
+DROP SCHEMA ice_rest.tblprops_${uuid0};

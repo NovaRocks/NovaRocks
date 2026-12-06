@@ -78,6 +78,12 @@ class FakeBucket:
         self.objects.pop(key, None)
         return SimpleNamespace(status=204)
 
+    def batch_delete_objects(self, keys):
+        self.calls.append(("delete-batch", keys))
+        for key in keys:
+            self.objects.pop(key, None)
+        return SimpleNamespace(status=200, deleted_keys=keys)
+
     def list_multipart_uploads(self, **kwargs):
         self.calls.append(("list-multipart", kwargs))
         return self.upload_pages.pop(0)
@@ -171,6 +177,27 @@ class OssOperationsTest(unittest.TestCase):
         self.assertEqual(self.bucket.calls[0][1]["prefix"], "test-root/run/")
         self.assertEqual(self.bucket.calls[1][1]["continuation_token"], "next")
 
+    def test_namespace_discovery_and_batch_delete_keep_literal_partition_keys(self):
+        raw_key = "test-root/run_sql/table/event=23%3A59/data%2F1.parquet"
+        slash_key = "test-root/run_sql/table/event=23%3A59/data/1.parquet"
+        self.bucket.objects.update({raw_key: b"remove", slash_key: b"keep"})
+        row = SimpleNamespace(key=raw_key, size=6, etag="etag", last_modified=1)
+        self.bucket.pages = [
+            SimpleNamespace(prefix_list=["test-root/run_sql/"], object_list=[], is_truncated=False),
+            SimpleNamespace(object_list=[row], is_truncated=False),
+        ]
+        prefixes = self.ops.list("s3://fixture-bucket/test-root/run_", namespace_prefix=True)
+        self.assertEqual(self.bucket.calls[-1][1]["prefix"], "test-root/run_")
+        self.assertEqual(self.bucket.calls[-1][1]["delimiter"], "/")
+        root, = prefixes["prefixes"]
+        objects = self.ops.list(root)["objects"]
+        self.ops.delete_batch(root, [objects[0]["uri"]])
+        self.assertEqual(self.bucket.calls[-1], ("delete-batch", [raw_key]))
+        self.assertEqual(self.bucket.objects, {slash_key: b"keep"})
+        with self.assertRaises(OPS.OpsError):
+            self.ops.delete_batch(root, ["s3://fixture-bucket/test-root/run_other/data.parquet"])
+        self.assertEqual(self.bucket.calls[-1], ("delete-batch", [raw_key]))
+
     def test_raw_controls_cannot_be_stripped_into_an_authorized_uri(self):
         for uri in ["s3://fixture-bucket/test-root/ru\nn/object",
                     "\ts3://fixture-bucket/test-root/run/object",
@@ -178,6 +205,24 @@ class OssOperationsTest(unittest.TestCase):
             with self.assertRaises(OPS.OpsError):
                 self.ops.delete(uri)
         self.assertEqual(self.bucket.calls, [])
+
+    def test_cleanup_validates_directories_then_removes_and_confirms_exact_keys(self):
+        root = "s3://fixture-bucket/test-root/"
+        directory = root + "run/"
+        key = "test-root/run/event=23%3A59/data.parquet"
+        sibling = "test-root/run-sibling/data.parquet"
+        self.bucket.objects.update({key: b"remove", sibling: b"keep"})
+        with self.assertRaises(OPS.OpsError):
+            self.ops.cleanup(root, [directory, root + "run/child/"])
+        self.assertEqual(self.bucket.calls, [])
+        obj = SimpleNamespace(key=key, size=6, etag="etag", last_modified=1)
+        upload = SimpleNamespace(key="test-root/run/multipart", upload_id="owned", initiation_date=10)
+        self.bucket.pages = [SimpleNamespace(object_list=rows, is_truncated=False) for rows in ([obj], [])]
+        self.bucket.upload_pages = [SimpleNamespace(upload_list=rows, is_truncated=False) for rows in ([upload], [])]
+        self.assertEqual(self.ops.cleanup(root, [directory]),
+                         {"removed": [{"directory": directory, "objects": 1, "uploads": 1}]})
+        self.assertEqual(self.bucket.objects, {sibling: b"keep"})
+        self.assertIn(("abort", upload.key, "owned"), self.bucket.calls)
 
     def test_multipart_listing_and_abort_use_exact_upload_identity(self):
         upload = SimpleNamespace(key="test-root/run/part", upload_id="original-upload", initiation_date=10)

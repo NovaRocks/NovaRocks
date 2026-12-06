@@ -26,6 +26,7 @@ use super::connector::{
     await_resource_convergence, connector_launch_config, require_three_backends, resource_baseline,
 };
 use super::sql_execution_controls::{SelectedStatement, SqlIntentOwner, StatementSpec};
+use super::static_catalog_placement::StaticRestCatalogs;
 use super::task_evidence::assert_query_completed_across_boundary;
 use novarocks_cluster_harness::RoleTarget;
 #[path = "scan_statement_actor.rs"]
@@ -34,6 +35,7 @@ use crate::actors::sql::{self, SqlSession, StatementFailure, StatementResult, Tr
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
+use novarocks_cluster_harness::fixture_run::RunBudget;
 use novarocks_cluster_harness::preconfigured_catalog::{
     PreparedRoleCatalogDirectory, RoleCatalogFixture,
 };
@@ -136,6 +138,7 @@ impl Scenario for PaimonReadData {
             scenario_root,
             "paimon_read_data",
             &load_shared_fixture("schema")?,
+            None,
         )
     }
 
@@ -259,6 +262,7 @@ impl Scenario for PaimonSnapshotAndSchema {
             scenario_root,
             "paimon_snapshot",
             &load_fixture(&fixture.root.join("manifest.json"), "s1")?,
+            None,
         )?;
         *self.fixture.lock().expect("Paimon fixture mutex poisoned") = Some(fixture);
         Ok(launch)
@@ -415,6 +419,7 @@ impl Scenario for PaimonMergeFilterCorrectness {
             scenario_root,
             "paimon_merge",
             &load_shared_fixture("schema")?,
+            None,
         )
     }
 
@@ -532,6 +537,7 @@ impl Scenario for PaimonCancelAndBudget {
             scenario_root,
             "paimon_cancel",
             &load_shared_fixture("schema")?,
+            None,
         )
     }
 
@@ -632,6 +638,7 @@ impl Scenario for PaimonUnsupportedAndBinding {
             scenario_root,
             "paimon_reject",
             &load_shared_fixture("schema")?,
+            None,
         )
     }
 
@@ -757,6 +764,7 @@ impl Scenario for PaimonUnsupportedAndBinding {
 #[derive(Default)]
 struct IcebergPaimonRead {
     intent: SqlIntentOwner,
+    rest_catalogs: StaticRestCatalogs,
 }
 
 fn cross_provider_sql() -> String {
@@ -780,12 +788,20 @@ impl Scenario for IcebergPaimonRead {
         true
     }
 
-    fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        paimon_launch_config(
-            scenario_root,
-            "paimon_cross",
-            &load_shared_fixture("schema")?,
-        )
+    fn launch_config_with_fixture_run(
+        &self,
+        root: &Path,
+        budget: &RunBudget,
+    ) -> Result<ScenarioLaunchConfig> {
+        let fixture = load_shared_fixture("schema")?;
+        let iceberg =
+            self.rest_catalogs
+                .catalog(root, budget, "iceberg_cross", "iceberg-paimon-read")?;
+        paimon_launch_config(root, "paimon_cross", &fixture, Some(iceberg))
+    }
+
+    fn teardown(&self) -> Result<()> {
+        self.rest_catalogs.shutdown()
     }
 
     fn test_session_plan(
@@ -1196,6 +1212,7 @@ fn paimon_launch_config(
     root: &Path,
     name: &str,
     fixture: &Fixture,
+    iceberg: Option<RoleCatalogFixture>,
 ) -> Result<ScenarioLaunchConfig> {
     let access = env::var(ACCESS_KEY_ENV).with_context(|| {
         format!("Paimon fixture requires {ACCESS_KEY_ENV} for backend data access")
@@ -1207,7 +1224,7 @@ fn paimon_launch_config(
         !access.is_empty() && !secret.is_empty(),
         "Paimon fixture object-store credentials must be nonempty"
     );
-    paimon_launch_config_with_credentials(root, name, fixture, access, secret)
+    paimon_launch_config_with_credentials(root, name, fixture, access, secret, iceberg)
 }
 
 fn paimon_launch_config_with_credentials(
@@ -1216,6 +1233,7 @@ fn paimon_launch_config_with_credentials(
     fixture: &Fixture,
     access: String,
     secret: String,
+    iceberg: Option<RoleCatalogFixture>,
 ) -> Result<ScenarioLaunchConfig> {
     let mut launch = connector_launch_config();
     for child in [
@@ -1226,13 +1244,7 @@ fn paimon_launch_config_with_credentials(
         child.insert(SECRET_KEY_ENV.to_owned(), secret.clone());
     }
     let mut catalogs = vec![fixture.catalog(name, &fixture.endpoint)];
-    if name == "paimon_cross" {
-        catalogs.push(super::static_catalog_placement::new_catalog(
-            root,
-            "iceberg_cross",
-            "iceberg-paimon-read",
-        )?);
-    }
+    catalogs.extend(iceberg);
     for (target, role) in [(RoleTarget::Fe, "fe"), (RoleTarget::AllBe, "be")] {
         PreparedRoleCatalogDirectory::prepare(
             &root.join(format!("paimon-catalogs-{role}")),
@@ -1835,6 +1847,7 @@ mod tests {
             &fixture(),
             "test-access".to_owned(),
             "test-secret".to_owned(),
+            None,
         )
         .expect("fixture identity is config safe");
         let backend = std::fs::read_to_string(
@@ -1868,6 +1881,7 @@ mod tests {
                 &fixture(),
                 "test-access".to_owned(),
                 "test-secret".to_owned(),
+                None,
             )
             .is_err()
         );

@@ -876,7 +876,7 @@ mod tests {
 
     #[tokio::test]
     async fn control_materialization_captures_one_request_scoped_read_group() {
-        let warehouse = tempfile::tempdir().expect("warehouse");
+        let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
         let access = crate::access_binding::IcebergReadBinding::new(
             None,
             FsAccessResolver::new(),
@@ -895,13 +895,13 @@ mod tests {
             ),
             ConnectorProviderId::parse("iceberg").expect("static provider ID"),
             1,
-            vec![
-                CatalogProperty::new(
-                    "iceberg.catalog.warehouse",
-                    warehouse.path().display().to_string(),
-                )
-                .expect("warehouse property"),
-            ],
+            warehouse
+                .catalog_properties()
+                .iter()
+                .map(|(key, value)| {
+                    CatalogProperty::new(key, value).expect("REST fixture property")
+                })
+                .collect(),
             Vec::new(),
         )
         .expect("catalog properties");

@@ -315,26 +315,6 @@ async fn observe_view_metadata_async(
 }
 
 #[cfg(test)]
-pub(crate) fn drop_view(
-    runtime: &IcebergMetadataContext,
-    namespace: &str,
-    view: &str,
-) -> Result<CatalogOutcome<crate::catalog::transaction::CommitProof>, String> {
-    let (_, ident) = view_ident(namespace, view)?;
-    let target = CatalogTableName::new(ident.namespace().to_url_string(), ident.name());
-    if let Err(reason) = runtime.novarocks_catalog().admit_operation(
-        &crate::catalog::admission::CatalogOperation::DropView,
-        &target.clone().into(),
-    ) {
-        return Ok(CatalogOutcome::Unsupported(reason));
-    }
-    publish_view_fixture(
-        runtime,
-        crate::catalog::catalog_request::CatalogPublicationRequest::DropView(target),
-    )
-}
-
-#[cfg(test)]
 fn publish_view_fixture(
     runtime: &IcebergMetadataContext,
     request: crate::catalog::catalog_request::CatalogPublicationRequest,
@@ -927,21 +907,27 @@ mod tests {
         .unwrap()
     }
 
-    pub(super) fn hadoop_runtime() -> (
+    pub(super) fn rest_runtime() -> (
         tokio::runtime::Runtime,
-        tempfile::TempDir,
+        crate::testkit::rest_catalog::RestTestCatalog,
         IcebergMetadataContext,
     ) {
+        let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
+        let mut properties = warehouse.catalog_properties().to_vec();
+        properties.push((
+            crate::catalog_config::REST_VIEW_ENDPOINTS_ENABLED_PROPERTY.into(),
+            "false".into(),
+        ));
+        let (executor, runtime) = runtime_for_view_tests(&properties);
+        (executor, warehouse, runtime)
+    }
+
+    fn runtime_for_view_tests(
+        properties: &[(String, String)],
+    ) -> (tokio::runtime::Runtime, IcebergMetadataContext) {
         let executor = tokio::runtime::Runtime::new().expect("runtime");
-        let warehouse = tempfile::tempdir().expect("warehouse");
-        let configuration = crate::catalog_config::parse_catalog_configuration(
-            "ice",
-            &[(
-                "iceberg.catalog.warehouse".to_string(),
-                warehouse.path().display().to_string(),
-            )],
-        )
-        .expect("configuration");
+        let configuration = crate::catalog_config::parse_catalog_configuration("ice", properties)
+            .expect("configuration");
         let binding = IcebergReadBinding::new(
             None,
             novarocks_fs::FsAccessResolver::new(),
@@ -958,67 +944,7 @@ mod tests {
             IcebergMetadataResources::new(binding, executor.handle().clone()),
         )
         .expect("control runtime");
-        (executor, warehouse, runtime)
-    }
-
-    /// A catalog that cannot hold views says so, instead of answering.
-    ///
-    /// This test previously asserted the opposite for the probes: that
-    /// `view_exists` returned `false` and `list_views` returned an empty list
-    /// on a Hadoop catalog. Both are indistinguishable from an authoritative
-    /// answer, and `DROP DATABASE ... FORCE` consumed the empty list as exactly
-    /// that. The catalog now reports that it cannot answer, and the caller
-    /// decides what to do with that.
-    #[test]
-    fn hadoop_reports_unsupported_rather_than_answering_view_questions() {
-        let (_executor, _warehouse, runtime) = hadoop_runtime();
-        let assert_unsupported_outcome =
-            |result: Result<CatalogOutcome<crate::catalog::transaction::CommitProof>, String>| {
-                let outcome = result.expect("a view mutation reaches the owner");
-                assert!(
-                    matches!(outcome, CatalogOutcome::Unsupported(_)),
-                    "expected an unsupported refusal, got: {outcome:?}"
-                );
-            };
-        assert_unsupported_outcome(create_view(
-            &runtime,
-            "db",
-            "v",
-            &novarocks_definition("select 1 as a"),
-            None,
-            false,
-            &[],
-            &test_context(),
-        ));
-        assert_unsupported_outcome(drop_view(&runtime, "db", "v"));
-        let loaded = load_view(&runtime, "db", "v", &test_context())
-            .expect_err("a catalog that cannot hold views must not load one");
-        assert_eq!(loaded.kind(), ConnectorErrorKind::Unsupported);
-        assert!(
-            loaded
-                .message()
-                .contains("load_view is not supported by this catalog"),
-            "{loaded}"
-        );
-
-        let exists = view_exists(&runtime, "db", "v", &test_context())
-            .expect_err("a probe must not be answered by a catalog that cannot hold views");
-        assert_eq!(exists.kind(), ConnectorErrorKind::Unsupported);
-
-        let listed = list_views(
-            &runtime,
-            "db",
-            novarocks_spi::connector::ConnectorListingPageSize::DEFAULT,
-            &novarocks_spi::connector::ConnectorRequestContext::try_new(
-                std::time::Instant::now() + std::time::Duration::from_secs(5),
-                novarocks_spi::connector::ConnectorStopOwner::new().view(),
-                1024,
-                4096,
-            )
-            .unwrap(),
-        )
-        .expect_err("an enumeration must not be answered with an empty list");
-        assert_eq!(listed.kind(), ConnectorErrorKind::Unsupported);
+        (executor, runtime)
     }
 
     #[test]
@@ -1047,50 +973,6 @@ mod tests {
         assert_eq!(catalog, "source_catalog");
         assert_eq!(namespace.to_string(), "source_namespace");
         assert_eq!(definition.raw_sql.as_ref(), "SELECT  /* preserve */ 1 AS a");
-    }
-
-    /// The SPI keeps the owner's `Unsupported`: callers read it as "no such
-    /// view" instead of failing on an `Unavailable` catalog.
-    #[test]
-    fn spi_load_view_on_hadoop_is_unsupported() {
-        let (_executor, _warehouse, runtime) = hadoop_runtime();
-        let provider = IcebergMetadata::new(
-            novarocks_spi::connector::ConnectorInstanceDescriptor {
-                provider_id: novarocks_spi::connector::ConnectorProviderId::parse("iceberg")
-                    .unwrap(),
-                instance_id: novarocks_spi::connector::ConnectorInstanceId::parse("ice").unwrap(),
-            },
-            ProviderBindingEpoch::from_bytes([3; 16]),
-            Arc::new(runtime),
-        );
-        let error = crate::metadata::with_pure_schema_creation(&test_context(), |creation| {
-            ConnectorViewMetadata::load_view(
-                &provider,
-                ConnectorViewRequest {
-                    view: ConnectorViewIdentity {
-                        instance_id: novarocks_spi::connector::ConnectorInstanceId::parse("ice")
-                            .unwrap(),
-                        namespace: Arc::from("db"),
-                        view: Arc::from("v"),
-                    },
-                    context: novarocks_spi::connector::ConnectorRequestContext::try_new(
-                        std::time::Instant::now() + std::time::Duration::from_secs(5),
-                        novarocks_spi::connector::ConnectorStopOwner::new().view(),
-                        1024,
-                        4096,
-                    )
-                    .unwrap(),
-                },
-                creation,
-            )
-            .map_err(crate::metadata::metadata_creation_error)
-        })
-        .expect_err("Hadoop holds no views");
-        assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
-        assert_eq!(
-            error.message(),
-            "load_view is not supported by this catalog"
-        );
     }
 
     mod local_refusal {
@@ -1783,11 +1665,11 @@ mod tests {
 
     #[test]
     fn asynchronous_view_listing_keeps_real_unsupported_instead_of_empty_success() {
-        let (executor, _warehouse, runtime) = hadoop_runtime();
+        let (executor, _warehouse, runtime) = rest_runtime();
         let provider = view_provider(runtime);
         let synchronous = provider
             .list_views(listing_request(&provider, test_context()))
-            .expect_err("Hadoop cannot author an authoritative view listing");
+            .expect_err("REST view listing is disabled in this fixture");
         let asynchronous = executor
             .block_on(provider.list_views_async(
                 listing_request(&provider, test_context()),
@@ -1801,7 +1683,7 @@ mod tests {
 
     #[test]
     fn asynchronous_view_listing_rejects_foreign_owner_stop_and_deadline_before_catalog() {
-        let (executor, _warehouse, runtime) = hadoop_runtime();
+        let (executor, _warehouse, runtime) = rest_runtime();
         let provider = view_provider(runtime);
         let mut foreign = listing_request(&provider, test_context());
         foreign.namespace.instance_id =
@@ -1848,7 +1730,7 @@ mod tests {
 
     #[test]
     fn view_listing_mapping_keeps_exact_identity_and_rechecks_original_control() {
-        let (_executor, _warehouse, runtime) = hadoop_runtime();
+        let (_executor, _warehouse, runtime) = rest_runtime();
         let provider = view_provider(runtime);
         let request = listing_request(&provider, test_context());
         let identities = listed_view_identities(
@@ -1893,7 +1775,7 @@ mod tests {
     fn selected_view_listing_error_keeps_original_source_before_later_stop() {
         use novarocks_failure_types::FailureProjection;
 
-        let (_executor, _warehouse, runtime) = hadoop_runtime();
+        let (_executor, _warehouse, runtime) = rest_runtime();
         let provider = view_provider(runtime);
         let stop = novarocks_spi::connector::ConnectorStopOwner::new();
         let request = listing_request(
@@ -2551,7 +2433,7 @@ mod declaration_tests {
     }
     #[test]
     fn same_descriptor_and_epoch_do_not_substitute_for_the_original_generation_owner() {
-        let (_executor, _warehouse, runtime) = super::tests::hadoop_runtime();
+        let (_executor, _warehouse, runtime) = super::tests::rest_runtime();
         let provider = super::tests::view_provider(runtime.clone());
         let other = IcebergMetadata::new(
             provider.descriptor().clone(),

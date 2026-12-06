@@ -2403,7 +2403,6 @@ impl IcebergWriteSessionControl {
             .admit(&CatalogAdmissionRequest::new(
                 operation,
                 crate::catalog::CatalogTableName::new(namespace, table_name),
-                request.context.initiation(),
             ))
             .map_err(connector_unsupported)?;
         if let ConnectorWriteSessionFlavor::ApplicationDocumentPublication { declaration, .. } =
@@ -2414,7 +2413,6 @@ impl IcebergWriteSessionControl {
                 self.runtime.novarocks_catalog().as_ref(),
                 namespace,
                 table_name,
-                &request.context,
             )?;
         }
         if let ConnectorWriteSessionFlavor::ApplicationDocumentPublication { declaration, .. } =
@@ -2426,7 +2424,6 @@ impl IcebergWriteSessionControl {
                 .admit(&CatalogAdmissionRequest::new(
                     CatalogOperation::UpdateDocuments,
                     crate::catalog::CatalogTableName::new(namespace, table_name),
-                    request.context.initiation(),
                 ))
                 .map_err(connector_unsupported)?;
         }

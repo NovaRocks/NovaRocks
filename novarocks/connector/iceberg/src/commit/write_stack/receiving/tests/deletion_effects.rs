@@ -168,7 +168,7 @@ fn v3_arrival_keeps_exact_replace_and_remove_effects() {
     let physical =
         ConnectorWriterPhysicalContext::new([1; 16], 1, [4; 16], 0, target_ordinal.get());
     let (query, ordinal) = register_delete(&handle, Some(physical));
-    let created = |fragment: IcebergCommitFragment, id| {
+    let created = |fragment: IcebergCommitFragment| {
         let path = fragment.new_object_path().unwrap();
         let identity = scope
             .identity(
@@ -177,8 +177,7 @@ fn v3_arrival_keeps_exact_replace_and_remove_effects() {
                 crate::delete_file::IcebergFileFormat::Puffin,
             )
             .unwrap();
-        let receipt =
-            IcebergCreationReceipt::try_new(physical, [id; 16], identity, 1024, [6; 32]).unwrap();
+        let receipt = IcebergCreationReceipt::try_new(physical, identity, 1024, [6; 32]).unwrap();
         fragment.try_with_creation(receipt).unwrap()
     };
     let target = "s3://b/target.parquet";
@@ -190,10 +189,11 @@ fn v3_arrival_keeps_exact_replace_and_remove_effects() {
         &adapter,
         query,
         ordinal,
-        created(
-            fixed_dv_fragment("s3://b/replacement.puffin", target, vec![old.clone()]),
-            7,
-        ),
+        created(fixed_dv_fragment(
+            "s3://b/replacement.puffin",
+            target,
+            vec![old.clone()],
+        )),
     )
     .unwrap();
     let repeated = arrive(
@@ -201,10 +201,11 @@ fn v3_arrival_keeps_exact_replace_and_remove_effects() {
         &adapter,
         query,
         ordinal,
-        created(
-            fixed_dv_fragment("s3://b/repeated.puffin", target, Vec::new()),
-            8,
-        ),
+        created(fixed_dv_fragment(
+            "s3://b/repeated.puffin",
+            target,
+            Vec::new(),
+        )),
     )
     .unwrap_err();
     assert!(repeated.message().contains("more than one delete artifact"));

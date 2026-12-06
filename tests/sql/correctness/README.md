@@ -113,12 +113,10 @@ in `analytic`; its SQL and expected results are unchanged.
 position/DV/equality sequence boundaries with independent Java row bags and
 a real writer/manifest closure on 1FE+3BE.
 
-Iceberg suites that create an external catalog need the object store.
-`iceberg-compatibility`, `iceberg-rest`, `materialized-view` and `statistics`
-also need REST; the suites declaring isolated reuse start private REST and MinIO. `docker/iceberg-rest/up.sh`
-provides both, while `iceberg-hms` additionally needs `docker/iceberg-hive/up.sh`.
-Suites with their own `README.md` keep the authority on their internals; this
-table only routes a change to the right suite.
+The runner selects Iceberg REST fixtures from suite and case catalog
+declarations. Prepare the shared fixture with `docker/iceberg-rest/up.sh`.
+`iceberg-hms` also needs `docker/iceberg-hive/up.sh`. Suites with their own
+`README.md` document their remaining prerequisites.
 
 这里的 suite 分类不授予产品控制。授权只来自 merge/过滤后的有限步骤：正常 SQL 继续普通产物，内部观察/故障步骤缺能力必须失败，不能省略断言或按整个 MV suite 发 wipe 权。旧 env、`fault-scenario`/`performance` 名称及普通裸测试 CALL 不授予权限。非破坏观察与 wipe 各自独立，未知 `test-capability:` 标签明确拒绝。
 
@@ -150,24 +148,10 @@ Suite declarations are the mapping authority; this generated table is a view.
 
 ### Suites that get their own REST Catalog
 
-相同输入的 worktree 附着同一版本化 catalog，因而共享其数据库和 namespace 列表；不同输入的 catalog 版本可以并存。  Object-storage prefixes are per worktree and generated names
-carry a uuid, so nothing collides -- but every attachment still enumerates
-every worktree's tables.
+MinIO 上使用 REST 的用例按目录声明进入私有 REST 批次。普通写入批次同时启动私有 MinIO，READY 基准批次在专属 REST 服务中登记原共享 MinIO 中的表。需要 MV 元数据的批次选用 `rest-mv`。普通 OSS 批次使用任务独占的机器级 REST。一个 runner 调用可以包含多个批次，各批次分别建立角色、目录和清理边界。
 
-A suite that restarts a frontend and lets it rediscover its own materialized
-views adopts the other worktrees' views too. Even without a restart, a suite's
-`DROP CATALOG` guard sees those foreign MV references and refuses cleanup.
-Those suites are listed in `ISOLATED_REST_CATALOG_SUITES`
-(`tests/sql/runner/library/src/lib.rs`). The runner starts private `rest` and `rest-mv` catalogs and
-MinIO for them
-(`tests/cluster-harness/src/isolated_iceberg_rest.rs`), overriding
-`iceberg_rest_uri`, `iceberg_rest_warehouse`, `iceberg_rest_mv_uri`,
-`iceberg_rest_mv_warehouse` and the object-store placeholders
-and environment for the whole run.  Such a suite cannot share a run with an
-ordinary one, and the runner says so rather than silently redirecting it.
+私有 fixture 由 runner 启停，使用已 provision 的 BOM 与本机 Docker。每批的 REST 和对象存储参数来自实际 publication，并统一投影到角色、runner 和受控子进程。私有 fixture 有独立 Compose 项目并设置 `NOVA_ENV_UPDATE_CURRENT=false`。MV 两项同时导出为 `NOVAROCKS_ICEBERG_REST_MV_URI` 和 `NOVAROCKS_ICEBERG_REST_MV_WAREHOUSE`。`rest-mv` 保存 view version 的 `storage-table`，stock `rest` 保留该字段缺省的对照。
 
-隔离 fixture 由 runner 启停，需要已 provision 的 BOM 与本机 Docker；不回退固定端点。端点统一投影到 runner 配置及受控子进程环境。它有自己的唯一项目，并设置 `NOVA_ENV_UPDATE_CURRENT=false`，不会占用共享 current。
-七项必需端点由同一 publication 投影：`iceberg_rest_uri`、`iceberg_rest_warehouse`、`iceberg_rest_mv_uri`、`iceberg_rest_mv_warehouse`、`oss_ak`、`oss_sk`、`oss_endpoint`。MV 两项同时导出为 `NOVAROCKS_ICEBERG_REST_MV_URI` 和 `NOVAROCKS_ICEBERG_REST_MV_WAREHOUSE`，供受控子进程使用。`rest-mv` 保存 view version 的 `storage-table`，stock `rest` 保留为不支持该字段的对照；具体套件按自身契约选择端点。
 `@iceberg_view_fixture=<rest|rest-mv>:<[catalog.]namespace.view>:<trino-mv|spark-mv>[:<storage-table-name>]` 在该步骤前用共享 JSON 样例向已绑定的 REST 服务创建 view。目标必须位于本用例声明的 namespace，省略 catalog 时取当前 session 的 catalog。存储表名默认 `mv_storage`。runner 检查 REST 响应，要求 `rest-mv` 原样保存存储表标识，stock `rest` 返回空标识。
 
 `@iceberg_view_fixture_unchanged` 在该步骤后通过 REST GET 核对 view UUID、当前版本号与存储表标识。存在多个 fixture 时用 `@iceberg_view_fixture_unchanged=<[catalog.]namespace.view>` 指明目标，或与该步骤的安装指令同用。runner 在 `@cleanup=true` 的 SQL 和自动 namespace 清理前经 REST 删除 view，安装或 SQL 失败也走同一清理路径。

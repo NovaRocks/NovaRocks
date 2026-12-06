@@ -56,7 +56,6 @@ scope = "suite"
 # Initial state and environment inputs remain undeclared; historical results are not reusable.
 
 [fixture_case_catalogs]
-iceberg_ivm_hadoop_catalog_refuses_managed_mv = ["ice_hadoop"]
 
 [functional]
 primary = "mv.refresh"
@@ -78,9 +77,6 @@ primary = "mv.lifecycle"
 
 [case_functions.iceberg_ivm_empty_delta_metadata_only]
 primary = "mv.publication"
-
-[case_functions.iceberg_ivm_hadoop_catalog_refuses_managed_mv]
-primary = "mv.admission"
 
 [case_functions.iceberg_ivm_join_reject_unsupported]
 primary = "mv.admission"

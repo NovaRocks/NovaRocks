@@ -899,7 +899,7 @@ mod splitter_tests {
             host: "127.0.0.1".into(),
             port: listener.local_addr().unwrap().port().to_string(),
             user: "root".into(),
-            catalog: Some("ice_hadoop".into()),
+            catalog: Some("ice_rest".into()),
             db: None,
         };
         let identity = ScratchIdentity::create("s3://novarocks/guard-tests").unwrap();
@@ -911,7 +911,7 @@ mod splitter_tests {
             &connection,
             deadline,
         )
-        .with_case_scope([("ice_hadoop".into(), "a".into())].into());
+        .with_case_scope([("ice_rest".into(), "a".into())].into());
         for cleanup in [
             super::reset_case_database_scoped_until,
             super::drop_case_database_until,
@@ -928,10 +928,10 @@ mod splitter_tests {
             assert!(
                 error
                     .to_string()
-                    .contains("case does not own catalog schema ice_hadoop.b")
+                    .contains("case does not own catalog schema ice_rest.b")
             );
             let wrong_catalog = ConnectionConfig {
-                catalog: Some("ice_rest".into()),
+                catalog: Some("different_catalog".into()),
                 ..connection.clone()
             };
             let error = cleanup(

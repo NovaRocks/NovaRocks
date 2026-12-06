@@ -1,5 +1,5 @@
 explicit_only = false
-fixture_catalogs = ["ice_rest", "ice_hadoop"]
+fixture_catalogs = ["ice_rest"]
 
 [impact]
 paths = ["novarocks/server/frontend/src/statistics/**", "novarocks/server/frontend/src/query_execution/statistics/**", "novarocks/spi/src/connector/statistics/**", "novarocks/spi/src/connector/statistics.rs", "novarocks/result/render/**", "novarocks/connector/iceberg/**"]

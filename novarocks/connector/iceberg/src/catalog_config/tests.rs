@@ -627,7 +627,6 @@ fn hms_deployment_diagnostics_redact_expanded_inputs() {
     assert!(!rendered.contains("private-warehouse"));
     assert!(rendered.contains("hms_uris: Some(\"<redacted>\")"));
     assert!(rendered.contains("warehouse_uri: \"<redacted>\""));
-    assert!(rendered.contains("warehouse_path: \"<redacted>\""));
 }
 
 #[test]
@@ -649,10 +648,6 @@ fn hms_deployment_does_not_change_legacy_sql_address_selection() {
 #[test]
 fn registration_switch_is_strict_and_defaults_off_in_each_catalog_parser() {
     for (kind, endpoint) in [
-        (
-            "hadoop",
-            ("iceberg.catalog.warehouse", "/tmp/iceberg-add-files"),
-        ),
         ("rest", ("uri", "http://rest:8181")),
         ("hive", ("hive.metastore.uris", "thrift://localhost:9083")),
     ] {
@@ -677,5 +672,24 @@ fn registration_switch_is_strict_and_defaults_off_in_each_catalog_parser() {
                 .unwrap_err()
                 .contains(ADD_FILES_ENABLED)
         );
+    }
+}
+
+#[test]
+fn requires_an_explicit_supported_catalog_type_before_io() {
+    let root = tempfile::tempdir().unwrap();
+    let warehouse = root.path().join("warehouse");
+    for kind in [None, Some("hadoop"), Some("unknown")] {
+        let mut properties = vec![(
+            "iceberg.catalog.warehouse".to_owned(),
+            warehouse.display().to_string(),
+        )];
+        if let Some(kind) = kind {
+            properties.push(("iceberg.catalog.type".to_owned(), kind.to_owned()));
+        }
+        let error = parse_catalog_configuration("unsupported", &properties).unwrap_err();
+        assert!(error.contains("iceberg.catalog.type=rest or hive"));
+        assert!(error.contains("docs/guides/deployment/catalogs.md"));
+        assert!(!warehouse.exists());
     }
 }

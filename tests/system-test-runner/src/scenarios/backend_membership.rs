@@ -873,15 +873,13 @@ impl Scenario for PreReadyReplan {
         // fragment out to every live backend, which is why this fixture is a
         // real table rather than a UNION ALL of literals.
         let catalog = "pre_ready_replan";
-        let warehouse = context.runtime_dir().join("pre-ready-replan-warehouse");
-        fs::create_dir_all(&warehouse)
-            .with_context(|| format!("create replan warehouse {}", warehouse.display()))?;
+        let warehouse = super::connector::create_warehouse(context, "pre-ready-replan")?;
         let mut setup = {
             context.remaining("connect replan setup client")?;
             SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?
         };
         super::connector::create_catalog(&mut setup, catalog, &warehouse)
-            .context("create replan Hadoop Iceberg catalog")?;
+            .context("create replan private REST Iceberg catalog")?;
         setup
             .execute(format!("CREATE SCHEMA {catalog}.ns"))
             .context("create replan Iceberg namespace")?;
@@ -1090,15 +1088,13 @@ impl Scenario for PreReadyDmlNoRecovery {
             "pre-ready DML no-recovery acceptance requires exactly {REQUIRED_BACKENDS} BEs"
         );
         let catalog = "pre_ready_dml";
-        let warehouse = context.runtime_dir().join("pre-ready-dml-warehouse");
-        fs::create_dir_all(&warehouse)
-            .with_context(|| format!("create DML warehouse {}", warehouse.display()))?;
+        let warehouse = super::connector::create_warehouse(context, "pre-ready-dml")?;
         let mut setup = {
             context.remaining("connect DML setup client")?;
             SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?
         };
         super::connector::create_catalog(&mut setup, catalog, &warehouse)
-            .context("create DML Hadoop Iceberg catalog")?;
+            .context("create DML private REST Iceberg catalog")?;
         setup
             .execute(format!("CREATE SCHEMA {catalog}.ns"))
             .context("create DML Iceberg namespace")?;

@@ -30,11 +30,10 @@ under the License.
 
 | 能力 | 状态 | 备注 |
 | --- | --- | --- |
-| Hadoop catalog（仅单写者测试；完整版本安装） | ✅ | [边界与限制](../catalog.md#hadoop-与-hive)、[ADR-0196](../../../adr/ADR-0196-hadoop-test-catalog-complete-version-installation.md) |
 | In-memory catalog（仅测试） | ✅ | |
 | REST catalog（spec 主推） | ✅ | 上游 REST 客户端负责会话，NovaRocks 发出全部变更请求并给出证据；鉴权只经角色本地身份（FE 用 `CatalogControl`，BE 用 `DataCredentialVending`，OAuth2 client credentials 或 Bearer）；SigV4、API key 等其他方式不支持。见 [Catalog 接入](../catalog.md) 与 ADR-0175 |
 | AWS Glue catalog | ❌ | |
-| Hive Metastore（HMS）只读兼容入口 | ✅ 读 / ❌ 写 | 读取外部写入的表、元数据表与时间旅行；列表含非 Iceberg 条目（名称与 Trino 一致，类型不区分）；DDL、DML、维护、ANALYZE、OPTIMIZE 和 MV 管理在副作用前拒绝。写入请使用 REST 或 Hadoop catalog，见 [Catalog 接入](../catalog.md)。 |
+| Hive Metastore（HMS）只读兼容入口 | ✅ 读 / ❌ 写 | 读取外部写入的表、元数据表与时间旅行；列表含非 Iceberg 条目（名称与 Trino 一致，类型不区分）；DDL、DML、维护、ANALYZE、OPTIMIZE 和 MV 管理在副作用前拒绝。写入请使用 REST catalog，见 [Catalog 接入](../catalog.md)。 |
 | Nessie catalog | ❌ | |
 | JDBC catalog | ❌ | |
 | Catalog credential vending（REST 透传 FileIO 临时凭据） | ❌ | |

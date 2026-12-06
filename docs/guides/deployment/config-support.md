@@ -90,7 +90,7 @@
 | `iceberg.allow-legacy-snapshot-syntax` | `catalog/*.properties` | FE, BE | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `iceberg.allowed-extra-properties` | `catalog/*.properties` | FE, BE | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `iceberg.bucket-execution` | `catalog/*.properties` | FE, BE | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `iceberg.catalog.type` | `catalog/*.properties` | FE, BE | supported |  | novarocks-iceberg | Iceberg catalog type selected by the deployment format |
+| `iceberg.catalog.type` | `catalog/*.properties` | FE, BE | required |  | novarocks-iceberg | Explicit writable REST or read-only Hive Metastore catalog |
 | `iceberg.compression-codec` | `catalog/*.properties` | FE, BE | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `iceberg.delete-after-commit-enabled` | `catalog/*.properties` | FE, BE | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `iceberg.delete-schema-locations-fallback` | `catalog/*.properties` | FE, BE | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
@@ -1449,6 +1449,6 @@
 | `s3.metadata.scope-prefixes-file` | `novarocks/catalog-extensions/*.properties` | FE, BE | supported |  | novarocks-iceberg | Literal scope file for Iceberg metadata access |
 | `s3.role-name` | `novarocks/catalog-extensions/*.properties` | FE, BE | supported |  | novarocks-iceberg | ECS RAM role name |
 | `s3.session-token` | `novarocks/catalog-extensions/*.properties` | FE, BE | supported |  | novarocks-iceberg | Role-local S3 session token |
-| `iceberg.catalog.warehouse` | `novarocks/catalog/*.properties` | FE, BE | required |  | novarocks-iceberg | Hadoop warehouse |
+| `s3.storage-protocol` | `novarocks/catalog-extensions/*.properties` | FE, BE | supported |  | novarocks-iceberg | Literal S3 or native OSS storage protocol shared by all roles |
 | `paimon.catalog.type` | `novarocks/catalog/*.properties` | FE, BE | required |  | novarocks-paimon | Resume Paimon reads when paimon-rust and its readers support Arrow 60 and zstd 0.14 (ADR-0204) |
 | `warehouse` | `novarocks/catalog/*.properties` | FE, BE | required |  | novarocks-paimon | Resume Paimon reads when paimon-rust and its readers support Arrow 60 and zstd 0.14 (ADR-0204) |

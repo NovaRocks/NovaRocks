@@ -55,7 +55,7 @@ impl NovaRocksHiveCatalog {
 
     fn read_only(operation: CatalogOperation) -> CatalogUnsupported {
         CatalogUnsupported::new(format!(
-            "Hive Metastore catalog is a read-only compatibility entry: {} is not supported; use an Iceberg REST or Hadoop catalog to write",
+            "Hive Metastore catalog is a read-only compatibility entry: {} is not supported; use an Iceberg REST catalog to write",
             operation.name()
         ))
     }

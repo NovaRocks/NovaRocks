@@ -184,7 +184,7 @@ SELECT id, v FROM ${case_db}.t8 ORDER BY id;
 
 -- query 41
 SELECT count(*) AS delete_manifests
-FROM ice_hadoop.${case_db}."t8$manifests"
+FROM ice_rest.${case_db}."t8$manifests"
 WHERE content = 1;
 
 -- query 42
@@ -193,7 +193,7 @@ ALTER TABLE ${case_db}.t8 EXECUTE optimize_manifests;
 
 -- query 43
 SELECT count(*) AS delete_manifests
-FROM ice_hadoop.${case_db}."t8$manifests"
+FROM ice_rest.${case_db}."t8$manifests"
 WHERE content = 1;
 
 -- query 44

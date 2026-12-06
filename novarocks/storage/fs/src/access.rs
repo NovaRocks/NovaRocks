@@ -17,7 +17,6 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::{Debug, Formatter};
-use std::io::Write;
 use std::net::IpAddr;
 use std::path::{Component, Path, PathBuf};
 use std::pin::Pin;
@@ -32,17 +31,21 @@ use novarocks_spi::connector::read_stack::ConnectorWorkObservation;
 use novarocks_spi::connector::{CatalogHandle, StaticCredentialReference, StorageAccessDomainId};
 use opendal::layers::{ConcurrentLimitLayer, RetryLayer, TimeoutLayer};
 use opendal::raw::{
-    Layer, OpCopier, OpCopy, OpCreateDir, OpDelete, OpList, OpPresign, OpRead, OpRename, OpStat,
-    OpWrite, RpCreateDir, RpPresign, RpRead, RpRename, RpStat, Service, ServiceInfo, Servicer, oio,
+    Layer, OpCopy, OpCreateDir, OpDelete, OpList, OpPresign, OpRead, OpRename, OpStat, OpWrite,
+    RpCreateDir, RpPresign, RpRead, RpRename, RpStat, Service, ServiceInfo, Servicer, oio,
 };
 use opendal::{Buffer, HttpTransporter, Metadata, OperationContext, Operator};
 use url::{Host, Url};
 
 use crate::http_transport::Reqwest012Transport;
 
-#[path = "s3_signing.rs"]
-mod s3_signing;
-use s3_signing::{S3PresignLayer, S3RequestSigner, S3SigningTransport};
+#[path = "object_store_signing.rs"]
+mod object_store_signing;
+#[path = "oss_signing.rs"]
+mod oss_signing;
+use object_store_signing::{
+    ObjectStorePresignLayer, ObjectStoreRequestSigner, ObjectStoreSigningTransport,
+};
 
 use crate::storage_authority::{StorageAuthority, StorageAuthorityId};
 use crate::{FileCancellation, FileError, FileErrorKind, FileReadRange, FileResult, SecretValue};
@@ -272,26 +275,25 @@ impl FsAccessHandle {
     ) -> Self {
         if request.io_admission().is_some() {
             let base = self.operator.base_context();
-            let transport = HttpTransporter::new(s3_signing::GovernedRequestTransport::new(
-                base.http_transport().clone(),
-                request,
-            ));
+            let transport =
+                HttpTransporter::new(object_store_signing::GovernedRequestTransport::new(
+                    base.http_transport().clone(),
+                    request,
+                ));
             let context = base.with_http_transport(transport);
             self.operator = self.operator.with_context(context);
         }
         self
     }
 
-    /// Observe the SDK multipart lifecycle of one conditional writer.
-    pub fn conditional_object_writer_operator(
-        &self,
-    ) -> FileResult<(Operator, crate::S3UploadWitness)> {
+    /// Observe the SDK multipart lifecycle of one object writer.
+    pub fn object_writer_operator(&self) -> FileResult<(Operator, crate::ObjectUploadWitness)> {
         if self.scheme != FsScheme::ObjectStore || self.paths.len() != 1 {
             return Err(FileError::invalid(
-                "conditional object writer requires one authorized S3 path",
+                "object writer requires one authorized object-store path",
             ));
         }
-        let witness = crate::S3UploadWitness::default();
+        let witness = crate::ObjectUploadWitness::default();
         Ok((witness.install(&self.operator), witness))
     }
 
@@ -530,65 +532,6 @@ impl FsAccessHandle {
         )?;
         ConditionalLocalFile::open(Path::new(root).join(relative), cancellation).await
     }
-
-    /// Atomically create one authorized path without replacing an existing file.
-    ///
-    /// Design: ADR-0077 makes native conditional storage creation the publication
-    /// fence; this method must never emulate it with an existence check plus write.
-    /// Local installation performs synchronous filesystem calls on the calling
-    /// thread. Its caller must retain that thread until the operation returns
-    /// (catalog callers use their joining runtime bridge), rather than run it
-    /// directly on a Tokio worker. This layer does not schedule another task.
-    pub async fn create_if_absent(
-        &self,
-        path_index: usize,
-        payload: Bytes,
-        cancellation: &FileCancellation,
-    ) -> FileResult<ConditionalCreateOutcome> {
-        cancellation.check()?;
-        let path = self.paths.get(path_index).ok_or_else(|| {
-            FileError::invalid(format!("file path index out of bounds: {path_index}"))
-        })?;
-        if !self.operator.info().capability().write_with_if_not_exists {
-            return Err(FileError::unsupported(
-                "filesystem does not support native conditional create",
-            ));
-        }
-
-        if self.scheme == FsScheme::Local {
-            let root = self.root.as_deref().ok_or_else(|| {
-                FileError::new(FileErrorKind::Internal, "local access handle has no root")
-            })?;
-            let relative = normalize_bound_relative_path(
-                Path::new(path.operator_relative_path()),
-                path.location().original(),
-            )?;
-            return install_local_file(&Path::new(root).join(relative), cancellation, |file| {
-                file.write_all(&payload).map_err(|error| {
-                    map_local_install_error("write conditional temporary file", error)
-                })
-            });
-        }
-
-        let result = self
-            .operator
-            .write_with(path.operator_relative_path(), payload)
-            .if_not_exists(true)
-            .await;
-        // The completed operation owns its result. A later stop cannot erase
-        // its ACK (or replace its original failure with a cancellation error).
-        match result {
-            Ok(_) => Ok(ConditionalCreateOutcome::Created),
-            Err(error) => {
-                let error = map_conditional_create_error("conditionally create file", error);
-                if error.kind() == FileErrorKind::AlreadyExists {
-                    Ok(ConditionalCreateOutcome::AlreadyExists)
-                } else {
-                    Err(error)
-                }
-            }
-        }
-    }
 }
 
 /// A private streamed output held through installation and ownership observation.
@@ -720,51 +663,6 @@ impl ConditionalLocalFile {
             .close()
             .map_err(|error| map_local_install_error("remove conditional temporary file", error))
     }
-}
-
-/// Write and close a private file before exposing its name at the target slot.
-/// No future or detached work survives this synchronous call, including stop
-/// and deadline paths. The write callback is the one whole-payload writer.
-fn install_local_file(
-    target: &Path,
-    cancellation: &FileCancellation,
-    write: impl FnOnce(&mut std::fs::File) -> FileResult<()>,
-) -> FileResult<ConditionalCreateOutcome> {
-    cancellation.check()?;
-    let parent = target
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    // Preserve the local operator's existing parent-directory creation policy.
-    std::fs::create_dir_all(parent)
-        .map_err(|error| map_local_install_error("create conditional file parent", error))?;
-    cancellation.check()?;
-    let mut temporary = tempfile::Builder::new()
-        .prefix(".novarocks-create-")
-        .suffix(".tmp")
-        .tempfile_in(parent)
-        .map_err(|error| map_local_install_error("create conditional temporary file", error))?;
-    let written = cancellation
-        .check()
-        .and_then(|()| write(temporary.as_file_mut()));
-    // into_temp_path closes the file before hard_link. We promise complete
-    // runtime visibility, not persistence across power loss, so do not fsync.
-    let temporary = temporary.into_temp_path();
-    let result = written.and_then(|()| {
-        cancellation.check()?;
-        match std::fs::hard_link(&temporary, target) {
-            Ok(()) => Ok(ConditionalCreateOutcome::Created),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                Ok(ConditionalCreateOutcome::AlreadyExists)
-            }
-            Err(error) => Err(map_local_install_error("install conditional file", error)),
-        }
-    });
-    if let Err(error) = temporary.close() {
-        // Removing the private name never retracts a successful installation.
-        tracing::warn!(%error, "failed to remove conditional temporary file");
-    }
-    result
 }
 
 fn map_local_install_error(operation: &str, error: std::io::Error) -> FileError {
@@ -1058,10 +956,18 @@ pub struct ObjectStoreConfig {
     pub io_timeout_ms: Option<u64>,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum ObjectStoreProtocol {
+    #[default]
+    S3,
+    Oss,
+}
+
 /// Non-secret object-store configuration that participates in provider reuse.
 #[derive(Clone, Eq, PartialEq)]
 pub struct ObjectStoreEndpointConfig {
     pub endpoint: String,
+    pub protocol: ObjectStoreProtocol,
     pub enable_path_style_access: Option<bool>,
     pub region: Option<String>,
     pub retry_max_times: Option<usize>,
@@ -1080,6 +986,7 @@ impl Debug for ObjectStoreEndpointConfig {
                 &endpoint.as_deref().unwrap_or("<invalid-endpoint>"),
             )
             .field("enable_path_style_access", &self.enable_path_style_access)
+            .field("protocol", &self.protocol)
             .field("region", &self.region)
             .field("retry_max_times", &self.retry_max_times)
             .field("retry_min_delay_ms", &self.retry_min_delay_ms)
@@ -1115,6 +1022,7 @@ impl ObjectStoreConfig {
     pub fn endpoint_config(&self) -> ObjectStoreEndpointConfig {
         ObjectStoreEndpointConfig {
             endpoint: self.endpoint.clone(),
+            protocol: ObjectStoreProtocol::S3,
             enable_path_style_access: self.enable_path_style_access,
             region: self.region.clone(),
             retry_max_times: self.retry_max_times,
@@ -1600,6 +1508,7 @@ fn run_object_store_provider_janitor(weak_state: Weak<ObjectStoreProviderPoolSta
 struct ObjectStoreEndpointIdentity {
     bucket: String,
     endpoint: String,
+    protocol: ObjectStoreProtocol,
     use_path_style: bool,
     region: String,
     retry_max_times: usize,
@@ -1616,18 +1525,26 @@ impl ObjectStoreEndpointIdentity {
             return Err(FileError::invalid("empty object-store bucket"));
         }
         let endpoint = normalize_s3_endpoint(&config.endpoint)?;
+        let region = config.region.as_deref().filter(|region| !region.is_empty());
+        let (region, path_style_default) = match config.protocol {
+            ObjectStoreProtocol::S3 => (
+                region.unwrap_or("us-east-1"),
+                !prefer_virtual_host_style(&endpoint),
+            ),
+            ObjectStoreProtocol::Oss => (
+                region
+                    .ok_or_else(|| FileError::invalid("OSS storage requires an explicit region"))?,
+                false,
+            ),
+        };
         Ok(Self {
             bucket: bucket.to_string(),
+            protocol: config.protocol,
             use_path_style: config
                 .enable_path_style_access
-                .unwrap_or_else(|| !prefer_virtual_host_style(&endpoint)),
+                .unwrap_or(path_style_default),
             endpoint,
-            region: config
-                .region
-                .as_deref()
-                .filter(|region| !region.is_empty())
-                .unwrap_or("us-east-1")
-                .to_string(),
+            region: region.to_string(),
             retry_max_times: config
                 .retry_max_times
                 .unwrap_or(DEFAULT_OBJECT_STORE_RETRY_MAX_TIMES),
@@ -2394,37 +2311,64 @@ fn object_store_handle(
     ))
 }
 
+// Design: ADR-0302 (docs/adr/ADR-0302-declare-oss-protocol-and-sign-actual-requests.md)
 fn build_object_store_operator(
     endpoint: &ObjectStoreEndpointIdentity,
     credentials: &ObjectStoreCredentialSource,
     transport: Reqwest012Transport,
 ) -> FileResult<Operator> {
-    // Signing belongs to the Provider transport, after it sees the actual
-    // SDK-selected request URI. The SDK must not load credentials first.
-    let mut builder = opendal::services::S3::default()
-        .endpoint(&endpoint.endpoint)
-        .bucket(&endpoint.bucket)
-        .region(&endpoint.region)
-        .skip_signature()
-        .disable_config_load()
-        .disable_ec2_metadata();
-    if !endpoint.use_path_style {
-        builder = builder.enable_virtual_host_style();
-    }
+    // Both SDKs delegate signing of the actual HTTP request to the provider.
     let denial = Arc::new(CredentialDenialLatch::default());
-    let signer = Arc::new(S3RequestSigner::new(
+    let signer = Arc::new(ObjectStoreRequestSigner::new(
         endpoint,
         credentials,
         Arc::clone(&denial),
     )?);
-    let mut operator = Operator::new(builder)
-        .map_err(|error| map_opendal_error("initialize object store operator", error))?
-        .layer(S3PresignLayer::new(Arc::clone(&signer)));
+    let mut operator = match endpoint.protocol {
+        ObjectStoreProtocol::S3 => {
+            let mut builder = opendal::services::S3::default()
+                .endpoint(&endpoint.endpoint)
+                .bucket(&endpoint.bucket)
+                .region(&endpoint.region)
+                .skip_signature()
+                .disable_config_load()
+                .disable_ec2_metadata();
+            if !endpoint.use_path_style {
+                builder = builder.enable_virtual_host_style();
+            }
+            Operator::new(builder)
+        }
+        ObjectStoreProtocol::Oss => {
+            let builder = opendal::services::Oss::default()
+                .endpoint(&endpoint.endpoint)
+                .bucket(&endpoint.bucket)
+                .addressing_style(if endpoint.use_path_style {
+                    "path"
+                } else {
+                    "virtual"
+                })
+                .skip_signature();
+            Operator::new(builder).map(|op| {
+                op.layer(opendal::layers::CapabilityOverrideLayer::new(|mut cap| {
+                    cap.write_with_if_not_exists = false;
+                    cap.presign = false;
+                    cap.presign_read = false;
+                    cap.presign_write = false;
+                    cap.presign_stat = false;
+                    cap.presign_delete = false;
+                    cap
+                }))
+            })
+        }
+    }
+    .map_err(|error| map_opendal_error("initialize object store operator", error))?
+    .layer(ObjectStorePresignLayer::new(Arc::clone(&signer)));
     if matches!(credentials, ObjectStoreCredentialSource::Authority(_)) {
         // Preserve the original authority denial classifier below RetryLayer.
         operator = operator.layer(CredentialDenialLayer { denial });
     }
-    let signed_transport = HttpTransporter::new(S3SigningTransport::new(transport, signer));
+    let signed_transport =
+        HttpTransporter::new(ObjectStoreSigningTransport::new(transport, signer));
     let context = operator
         .base_context()
         .with_http_transport(signed_transport);
@@ -2468,7 +2412,7 @@ impl AuthoritySigningSource {
     async fn credential_for_request_in(
         &self,
         request: Option<&novarocks_spi::connector::ConnectorRequestContext>,
-    ) -> anyhow::Result<reqsign::AwsCredential> {
+    ) -> anyhow::Result<ObjectStoreSecretMaterial> {
         let now = Instant::now();
         let deadline = now.checked_add(self.budget).unwrap_or(now);
         let result = match request {
@@ -2480,17 +2424,10 @@ impl AuthoritySigningSource {
             None => self.authority.material_for_request(now, deadline).await,
         };
         match result {
-            Ok(material) => Ok(reqsign::AwsCredential {
-                access_key_id: material.access_key_id().expose_secret().to_string(),
-                secret_access_key: material.secret_access_key().expose_secret().to_string(),
-                session_token: material
-                    .session_token()
-                    .map(|token| token.expose_secret().to_string()),
-                // The authority is the only judge of validity. reqsign would
-                // otherwise apply its own two-minute buffer to a wall-clock
-                // expiry, which is a second, disagreeing opinion about the
-                // same material.
-                expires_in: None,
+            Ok(material) => Ok(ObjectStoreSecretMaterial {
+                access_key_id: material.access_key_id().clone(),
+                access_key_secret: material.secret_access_key().clone(),
+                session_token: material.session_token().cloned(),
             }),
             Err(error) => {
                 if error.kind() == FileErrorKind::Permission {
@@ -2638,6 +2575,7 @@ impl Service for CredentialDenialService {
     type Lister = CredentialDenialStream<oio::Lister>;
     type Deleter = CredentialDenialStream<oio::Deleter>;
     type Copier = oio::Copier;
+    type Composer = oio::Composer;
 
     fn info(&self) -> ServiceInfo {
         self.inner.info()
@@ -2717,9 +2655,17 @@ impl Service for CredentialDenialService {
         from: &str,
         to: &str,
         args: OpCopy,
-        opts: OpCopier,
     ) -> opendal::Result<Self::Copier> {
-        self.inner.copy(ctx, from, to, args, opts)
+        self.inner.copy(ctx, from, to, args)
+    }
+
+    fn compose(
+        &self,
+        ctx: &OperationContext,
+        to: &str,
+        args: opendal::raw::OpCompose,
+    ) -> opendal::Result<Self::Composer> {
+        self.inner.compose(ctx, to, args)
     }
 
     async fn rename(
@@ -3174,6 +3120,7 @@ fn file_error_kind_for_opendal(kind: opendal::ErrorKind) -> FileErrorKind {
     match kind {
         opendal::ErrorKind::NotFound => FileErrorKind::NotFound,
         opendal::ErrorKind::AlreadyExists => FileErrorKind::AlreadyExists,
+        opendal::ErrorKind::Conflict => FileErrorKind::Conflict,
         opendal::ErrorKind::PermissionDenied => FileErrorKind::Permission,
         opendal::ErrorKind::Unsupported => FileErrorKind::Unsupported,
         opendal::ErrorKind::RateLimited
@@ -3181,16 +3128,6 @@ fn file_error_kind_for_opendal(kind: opendal::ErrorKind) -> FileErrorKind {
         | opendal::ErrorKind::ConditionNotMatch => FileErrorKind::Transient,
         _ => FileErrorKind::Internal,
     }
-}
-
-fn map_conditional_create_error(operation: &str, error: opendal::Error) -> FileError {
-    let kind = match error.kind() {
-        opendal::ErrorKind::AlreadyExists | opendal::ErrorKind::ConditionNotMatch => {
-            FileErrorKind::AlreadyExists
-        }
-        _ => return map_opendal_error(operation, error),
-    };
-    FileError::with_source(kind, operation, error)
 }
 
 fn split_uri_scheme(value: &str) -> Option<(&str, &str)> {
@@ -3330,338 +3267,6 @@ mod tests {
         );
         writer.abort().await.unwrap();
         assert_eq!(std::fs::read(&target).unwrap(), b"same");
-    }
-
-    #[test]
-    fn conditional_local_install_exposes_only_complete_payload_and_excludes_temporary_name() {
-        let directory = tempfile::tempdir().unwrap();
-        let target = directory.path().join("v1.metadata.json");
-        let outcome = install_local_file(&target, &FileCancellation::new(), |file| {
-            file.write_all(b"first-").unwrap();
-            assert!(!target.exists(), "a partial write must have no target name");
-            let names = std::fs::read_dir(directory.path())
-                .unwrap()
-                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-                .collect::<Vec<_>>();
-            assert_eq!(names.len(), 1);
-            assert!(!names[0].starts_with('v'));
-            assert!(!names[0].ends_with(".metadata.json"));
-            file.write_all(b"payload").unwrap();
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!(outcome, ConditionalCreateOutcome::Created);
-        assert_eq!(std::fs::read(&target).unwrap(), b"first-payload");
-        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
-        assert_eq!(
-            install_local_file(&target, &FileCancellation::new(), |file| {
-                file.write_all(b"replacement").unwrap();
-                Ok(())
-            })
-            .unwrap(),
-            ConditionalCreateOutcome::AlreadyExists
-        );
-        assert_eq!(std::fs::read(&target).unwrap(), b"first-payload");
-    }
-
-    #[test]
-    fn conditional_local_install_preserves_write_failure_and_removes_partial_file() {
-        use crate::storage_authority::failure::AuthorityFailureReason;
-        let directory = tempfile::tempdir().unwrap();
-        let target = directory.path().join("v1.metadata.json");
-        let original = FileError::authority(
-            FileErrorKind::Permission,
-            AuthorityFailureReason::AcquisitionDenied,
-            "original conditional write failure",
-        );
-        let cause = original.authority_cause().unwrap().clone();
-        let error = install_local_file(&target, &FileCancellation::new(), |file| {
-            file.write_all(b"partial").unwrap();
-            Err(original)
-        })
-        .unwrap_err();
-        assert_eq!(error.kind(), FileErrorKind::Permission);
-        assert_eq!(error.authority_cause(), Some(&cause));
-        assert_authority_fact(&error, 2);
-        assert!(
-            error
-                .to_string()
-                .contains("original conditional write failure")
-        );
-        assert!(!target.exists());
-        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
-    }
-
-    #[test]
-    fn conditional_local_install_stop_waits_for_actual_writer_exit_before_returning() {
-        let directory = tempfile::tempdir().unwrap();
-        let target = directory.path().join("v1.metadata.json");
-        let cancellation = FileCancellation::new();
-        let (entered_send, entered) = std::sync::mpsc::channel();
-        let (resume, resume_receive) = std::sync::mpsc::channel();
-        let (finished_send, finished) = std::sync::mpsc::channel();
-        let writer_target = target.clone();
-        let writer_cancellation = cancellation.clone();
-        let writer = std::thread::spawn(move || {
-            let result = install_local_file(&writer_target, &writer_cancellation, |file| {
-                file.write_all(b"partial").unwrap();
-                entered_send.send(()).unwrap();
-                resume_receive.recv_timeout(Duration::from_secs(5)).unwrap();
-                file.write_all(b"-complete").unwrap();
-                Ok(())
-            });
-            finished_send.send(result).unwrap();
-        });
-        let entered_result = entered.recv_timeout(Duration::from_secs(5));
-        cancellation.cancel();
-        let target_was_absent = !target.exists();
-        let pending = matches!(
-            finished.try_recv(),
-            Err(std::sync::mpsc::TryRecvError::Empty)
-        );
-        let writer_was_running = !writer.is_finished();
-        // Release and join even when an earlier observation failed, so a test
-        // assertion cannot abandon the writer or its private temporary file.
-        let resumed = resume.send(());
-        let result = finished.recv_timeout(Duration::from_secs(5));
-        let joined = writer.join();
-        entered_result.unwrap();
-        resumed.unwrap();
-        joined.unwrap();
-        assert!(target_was_absent);
-        assert!(pending);
-        assert!(
-            writer_was_running,
-            "stop cannot release an in-flight synchronous writer"
-        );
-        let error = result.unwrap().unwrap_err();
-        assert_eq!(error.kind(), FileErrorKind::Cancelled);
-        assert!(!target.exists());
-        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
-    }
-
-    #[test]
-    fn conditional_local_install_expired_deadline_never_opens_temporary_file() {
-        let directory = tempfile::tempdir().unwrap();
-        let target = directory.path().join("v1.metadata.json");
-        let cancellation = FileCancellation::new().with_deadline(Some(Instant::now()));
-        let error = install_local_file(&target, &cancellation, |_| {
-            panic!("an expired installation must never invoke the writer")
-        })
-        .unwrap_err();
-        assert_eq!(error.kind(), FileErrorKind::DeadlineExceeded);
-        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
-    }
-
-    #[derive(Clone, Debug)]
-    struct ConditionalCompletion {
-        cancellation: FileCancellation,
-        failure: Option<opendal::ErrorKind>,
-        calls: Arc<AtomicUsize>,
-    }
-
-    impl Layer for ConditionalCompletion {
-        fn apply_service(&self, inner: Servicer) -> Servicer {
-            Arc::new(ConditionalCompletionAccess {
-                inner,
-                completion: self.clone(),
-            })
-        }
-    }
-
-    #[derive(Debug)]
-    struct ConditionalCompletionAccess {
-        inner: Servicer,
-        completion: ConditionalCompletion,
-    }
-
-    struct ConditionalCompletionWriter<W> {
-        inner: W,
-        completion: ConditionalCompletion,
-    }
-
-    impl<W: oio::Write> oio::Write for ConditionalCompletionWriter<W> {
-        async fn write(&mut self, buffer: Buffer) -> opendal::Result<()> {
-            self.inner.write(buffer).await
-        }
-        async fn close(&mut self) -> opendal::Result<Metadata> {
-            let ack = self.inner.close().await?;
-            self.completion.calls.fetch_add(1, Ordering::SeqCst);
-            // The operation completes and stop becomes visible in the same poll.
-            self.completion.cancellation.cancel();
-            if let Some(kind) = self.completion.failure {
-                let error = FileError::authority(
-                    FileErrorKind::Permission,
-                    crate::storage_authority::failure::AuthorityFailureReason::AcquisitionDenied,
-                    "original conditional object failure",
-                );
-                return Err(opendal::Error::new(kind, "conditional write failed").set_source(error));
-            }
-            Ok(ack)
-        }
-        async fn abort(&mut self) -> opendal::Result<()> {
-            self.inner.abort().await
-        }
-    }
-
-    impl Service for ConditionalCompletionAccess {
-        type Reader = oio::Reader;
-        type Writer = ConditionalCompletionWriter<oio::Writer>;
-        type Lister = oio::Lister;
-        type Deleter = oio::Deleter;
-        type Copier = oio::Copier;
-
-        fn info(&self) -> ServiceInfo {
-            self.inner.info()
-        }
-
-        fn capability(&self) -> opendal::Capability {
-            // This layer models a condition-capable store's terminal ACK/error.
-            let mut capability = self.inner.capability();
-            capability.write_with_if_not_exists = true;
-            capability
-        }
-
-        async fn create_dir(
-            &self,
-            ctx: &OperationContext,
-            path: &str,
-            args: OpCreateDir,
-        ) -> opendal::Result<RpCreateDir> {
-            self.inner.create_dir(ctx, path, args).await
-        }
-
-        async fn stat(
-            &self,
-            ctx: &OperationContext,
-            path: &str,
-            args: OpStat,
-        ) -> opendal::Result<RpStat> {
-            self.inner.stat(ctx, path, args).await
-        }
-
-        fn read(
-            &self,
-            ctx: &OperationContext,
-            path: &str,
-            args: OpRead,
-        ) -> opendal::Result<Self::Reader> {
-            self.inner.read(ctx, path, args)
-        }
-
-        fn write(
-            &self,
-            ctx: &OperationContext,
-            path: &str,
-            args: OpWrite,
-        ) -> opendal::Result<Self::Writer> {
-            assert!(args.if_not_exists());
-            self.inner
-                .write(ctx, path, args)
-                .map(|inner| ConditionalCompletionWriter {
-                    inner,
-                    completion: self.completion.clone(),
-                })
-        }
-
-        fn delete(&self, ctx: &OperationContext) -> opendal::Result<Self::Deleter> {
-            self.inner.delete(ctx)
-        }
-
-        fn list(
-            &self,
-            ctx: &OperationContext,
-            path: &str,
-            args: OpList,
-        ) -> opendal::Result<Self::Lister> {
-            self.inner.list(ctx, path, args)
-        }
-
-        fn copy(
-            &self,
-            ctx: &OperationContext,
-            from: &str,
-            to: &str,
-            args: OpCopy,
-            opts: OpCopier,
-        ) -> opendal::Result<Self::Copier> {
-            self.inner.copy(ctx, from, to, args, opts)
-        }
-
-        async fn rename(
-            &self,
-            ctx: &OperationContext,
-            from: &str,
-            to: &str,
-            args: OpRename,
-        ) -> opendal::Result<RpRename> {
-            self.inner.rename(ctx, from, to, args).await
-        }
-
-        async fn presign(
-            &self,
-            ctx: &OperationContext,
-            path: &str,
-            args: OpPresign,
-        ) -> opendal::Result<RpPresign> {
-            self.inner.presign(ctx, path, args).await
-        }
-    }
-
-    #[tokio::test]
-    async fn conditional_object_completion_keeps_ack_condition_and_typed_error_after_stop() {
-        for failure in [
-            None,
-            Some(opendal::ErrorKind::AlreadyExists),
-            Some(opendal::ErrorKind::PermissionDenied),
-        ] {
-            let cancellation = FileCancellation::new();
-            let completion = ConditionalCompletion {
-                cancellation: cancellation.clone(),
-                failure,
-                calls: Arc::new(AtomicUsize::new(0)),
-            };
-            let operator = memory_operator().unwrap().layer(completion.clone());
-            let access = FsAccessHandle::new(
-                domain(86),
-                FsScheme::ObjectStore,
-                operator,
-                Some("bucket".into()),
-                None,
-                vec![
-                    ResolvedFsPath::new(
-                        FsLocation::parse("s3://bucket/v1.metadata.json").unwrap(),
-                        "v1.metadata.json",
-                    )
-                    .unwrap(),
-                ],
-            );
-            let result = access
-                .create_if_absent(0, Bytes::from_static(b"complete-payload"), &cancellation)
-                .await;
-            assert_eq!(
-                completion.calls.load(Ordering::SeqCst),
-                1,
-                "terminal operation seam was reached"
-            );
-            assert!(cancellation.is_cancelled());
-            match failure {
-                None => assert_eq!(result.unwrap(), ConditionalCreateOutcome::Created),
-                Some(opendal::ErrorKind::AlreadyExists) => {
-                    assert_eq!(result.unwrap(), ConditionalCreateOutcome::AlreadyExists)
-                }
-                _ => {
-                    let error = result.unwrap_err();
-                    assert_eq!(error.kind(), FileErrorKind::Permission);
-                    assert_authority_fact(&error, 2);
-                    assert!(
-                        error
-                            .to_string()
-                            .contains("original conditional object failure")
-                    );
-                }
-            }
-        }
     }
 
     use std::sync::Barrier;
@@ -3875,6 +3480,7 @@ mod tests {
     fn endpoint_config(endpoint: &str) -> ObjectStoreEndpointConfig {
         ObjectStoreEndpointConfig {
             endpoint: endpoint.to_string(),
+            protocol: ObjectStoreProtocol::S3,
             enable_path_style_access: Some(true),
             region: Some("us-east-1".to_string()),
             retry_max_times: None,
@@ -4086,6 +3692,28 @@ mod tests {
         assert_eq!(metrics.cache_misses, 1);
         assert_eq!(metrics.resident_entries, 1);
         assert_eq!(metrics.high_water_entries, 1);
+    }
+
+    #[test]
+    fn provider_pool_keeps_same_bucket_protocols_separate() {
+        let pool = ObjectStoreProviderPool::new(ObjectStoreProviderPoolOptions::default()).unwrap();
+        let mut endpoint = endpoint_config("http://localhost:9000");
+        let credentials = static_source("one");
+        for protocol in [ObjectStoreProtocol::S3, ObjectStoreProtocol::Oss] {
+            endpoint.protocol = protocol;
+            pool.acquire(
+                domain(1),
+                "warehouse",
+                &endpoint,
+                &credentials,
+                |identity, _| {
+                    assert_eq!(identity.protocol, protocol);
+                    memory_operator()
+                },
+            )
+            .unwrap();
+        }
+        assert_eq!(pool.metrics_snapshot().unwrap().operator_constructions, 2);
     }
 
     #[test]
@@ -4717,9 +4345,15 @@ mod tests {
             let credential = runtime
                 .block_on(loader.credential_for_request_in(None))
                 .expect("material in hand is served");
-            assert_eq!(credential.access_key_id, "access-live");
-            assert_eq!(credential.secret_access_key, "secret-live");
-            assert_eq!(credential.session_token.as_deref(), Some("token-live"));
+            assert_eq!(credential.access_key_id.expose_secret(), "access-live");
+            assert_eq!(credential.access_key_secret.expose_secret(), "secret-live");
+            assert_eq!(
+                credential
+                    .session_token
+                    .as_ref()
+                    .map(SecretValue::expose_secret),
+                Some("token-live")
+            );
         }
 
         // Every load was answered from the material already held: no
@@ -4999,7 +4633,7 @@ mod tests {
         // These are independent producer inputs. The FS does not own the
         // provider's HTTP-to-AcquisitionFailure classification. Each input
         // crosses the real authority, reqsign loader and OpenDAL operation.
-        for bridge in 0..4 {
+        for bridge in 0..3 {
             for (failure, code, kind) in [
                 (
                     AcquisitionFailure::Transient("provider timeout PRIVATE".into()),
@@ -5036,7 +4670,6 @@ mod tests {
                     0 => map_opendal_error("stat file", error),
                     1 => map_stream_error("stream file", std::io::Error::from(error)),
                     2 => map_bounded_listing_opendal_error("list files", error),
-                    3 => map_conditional_create_error("conditionally create file", error),
                     _ => unreachable!(),
                 };
                 assert_eq!(mapped.kind(), kind);

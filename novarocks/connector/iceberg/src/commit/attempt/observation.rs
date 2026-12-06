@@ -1264,13 +1264,6 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
             | PositiveAttributionObservation::KeyedMarkers { table_uuid, .. } => {
                 CommitProof::applied(None).with_table_uuid(table_uuid.to_string())
             }
-            PositiveAttributionObservation::ExactMetadata {
-                table_uuid,
-                location,
-                digest,
-            } => CommitProof::applied(None)
-                .with_table_uuid(table_uuid.to_string())
-                .with_metadata(location, digest),
             PositiveAttributionObservation::ViewOperation { view_uuid, .. } => match view_uuid {
                 Some(uuid) => CommitProof::applied(None).with_table_uuid(uuid.to_string()),
                 None => CommitProof::applied(None),
@@ -3802,21 +3795,21 @@ mod tests {
         let checked = template.current_checked().unwrap();
         let journal = PublicationJournal::new(template.operation);
         let uuid = Uuid::from_u128(1);
-        let location = "s3://warehouse/db/t/metadata/v1.metadata.json".to_string();
-        let digest = "a".repeat(64);
+        let key = "novarocks.operation-id".to_string();
+        let value = "attempt-1".to_string();
         let entry = journal
             .prepare_catalog_with_receipts(
                 checked.evidence,
                 PublicationReceipts::for_effects(
-                    "attempt UUID/digest".to_string(),
-                    "no attempted metadata published".to_string(),
+                    "original property mutation".to_string(),
+                    "no change made".to_string(),
                 ),
                 vec!["db.t".into()],
-                b"frozen conditional create".to_vec(),
-                AttributionPlan::ExactMetadata {
+                b"frozen property mutation".to_vec(),
+                AttributionPlan::Property {
                     table_uuid: uuid,
-                    location: location.clone(),
-                    digest: digest.clone(),
+                    key: key.clone(),
+                    value: value.clone(),
                 },
                 preparation.clone(),
             )
@@ -3835,8 +3828,8 @@ mod tests {
                     "lost response",
                 ),
                 observation: ProtocolObservation {
-                    adapter: "hadoop",
-                    stage: "conditional-create",
+                    adapter: "rest",
+                    stage: "commit-table",
                     ..Default::default()
                 },
             },
@@ -3852,15 +3845,15 @@ mod tests {
         journal
             .append_positive_proof(
                 entry.0,
-                PositiveAttributionObservation::ExactMetadata {
+                PositiveAttributionObservation::PropertyMarker {
                     table_uuid: uuid,
-                    location,
-                    digest,
+                    key,
+                    value,
                 },
             )
             .unwrap();
         assert!(
-            matches!(journal.catalog_entry_outcome(entry), ExternalMutationOutcome::KnownCommitted { effect: novarocks_spi::connector::ExternalMutationEffect::Applied, receipt, .. } if receipt == "attempt UUID/digest")
+            matches!(journal.catalog_entry_outcome(entry), ExternalMutationOutcome::KnownCommitted { effect: novarocks_spi::connector::ExternalMutationEffect::Applied, receipt, .. } if receipt == "original property mutation")
         );
     }
 
@@ -3920,12 +3913,12 @@ mod tests {
     #[tokio::test]
     async fn projected_unknown_retains_exact_owner_without_a_journal_cycle() {
         let uuid = Uuid::from_u128(1);
-        let location = "s3://bucket/table/metadata/v1.metadata.json".to_string();
-        let digest = "a".repeat(64);
-        let (journal, context) = catalog_journal_with_attribution(AttributionPlan::ExactMetadata {
+        let key = "novarocks.operation-id".to_string();
+        let value = "attempt-1".to_string();
+        let (journal, context) = catalog_journal_with_attribution(AttributionPlan::Property {
             table_uuid: uuid,
-            location: location.clone(),
-            digest: digest.clone(),
+            key: key.clone(),
+            value: value.clone(),
         });
         let weak = Arc::downgrade(&journal.state);
         let entry = journal
@@ -3972,10 +3965,10 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(original_entry, entry);
-        let proof = PositiveAttributionObservation::ExactMetadata {
+        let proof = PositiveAttributionObservation::PropertyMarker {
             table_uuid: uuid,
-            location,
-            digest,
+            key,
+            value,
         };
         original
             .append_positive_proof(entry.0, proof.clone())

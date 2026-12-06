@@ -1693,6 +1693,15 @@ impl IsolatedIcebergRestFixture {
     }
 }
 
+/// One audited S3 fixture's REST server and credentials. The endpoint must be
+/// a local loopback fixture; the server is never given another domain's key.
+pub struct LoopbackS3RestStorage<'a> {
+    pub warehouse_uri: &'a str,
+    pub endpoint: &'a str,
+    pub access_key_id: &'a str,
+    pub secret_access_key: &'a str,
+}
+
 /// A private, unauthenticated REST catalog whose FileIO and the test roles use
 /// the same absolute local warehouse.
 pub struct LocalWarehouseRestFixture {
@@ -1704,50 +1713,122 @@ pub struct LocalWarehouseRestFixture {
     network: String,
     label: String,
     uri: String,
+    s3_bridge: Option<LocalRestS3Bridge>,
+    work_deadline: Instant,
     cleanup_deadline: Instant,
     registration: Registration,
     closed: bool,
 }
 
 impl LocalWarehouseRestFixture {
+    pub fn start(root: &Path, name: &str, budget: &RunBudget) -> Result<Self> {
+        Self::start_profile(root, name, "image:iceberg-rest", "images", budget, None)
+    }
+
     /// Use the prepared storage-table-capable image with the same local FileIO.
     pub fn start_mv(root: &Path, budget: &RunBudget) -> Result<Self> {
+        Self::start_profile(
+            root,
+            "w6",
+            "derived:rest-mv",
+            "derived_images",
+            budget,
+            None,
+        )
+    }
+
+    pub fn start_loopback_s3(
+        root: &Path,
+        name: &str,
+        budget: &RunBudget,
+        storage: LoopbackS3RestStorage<'_>,
+    ) -> Result<Self> {
+        Self::start_profile(
+            root,
+            name,
+            "image:iceberg-rest",
+            "images",
+            budget,
+            Some(storage),
+        )
+    }
+
+    fn start_profile(
+        root: &Path,
+        name: &str,
+        image_consumer: &str,
+        image_group: &str,
+        budget: &RunBudget,
+        s3: Option<LoopbackS3RestStorage<'_>>,
+    ) -> Result<Self> {
+        ensure!(
+            !name.is_empty()
+                && name.bytes().all(|byte| byte.is_ascii_lowercase()
+                    || byte.is_ascii_digit()
+                    || matches!(byte, b'-' | b'_')),
+            "invalid private local REST fixture name"
+        );
+        budget.check_work()?;
+        let root = root.canonicalize()?;
         let repository = repository_root()?;
+        let deadline = budget.work_deadline();
+        let input_receipt = root.join(format!("{name}-local-rest-inputs.json"));
         let mut command = controlled_command(repository.join("docker/fixture-inputs/provision.sh"));
         command
             .current_dir(&repository)
-            .args(["--consumer", "derived:rest-mv"]);
-        let output = run_managed_command_until(command, budget.work_deadline())?;
+            .args(["--consumer", image_consumer, "--result"])
+            .arg(&input_receipt);
+        let output = run_managed_command_until(command, deadline)?;
         ensure!(
             output.status.success(),
-            "prepare W6 rest-mv fixture image: {}",
+            "prepare local REST fixture image: {}",
             String::from_utf8_lossy(&output.stderr)
         );
-        let prepared: serde_json::Value = serde_json::from_slice(&output.stdout)
-            .context("decode prepared W6 rest-mv fixture image")?;
-        let image = prepared["derived_images"]["rest-mv"]["image_id"]
+        let prepared: serde_json::Value = serde_json::from_reader(fs::File::open(&input_receipt)?)
+            .context("decode prepared local REST fixture image receipt")?;
+        let (_, image_name) = image_consumer
+            .split_once(':')
+            .context("invalid REST image consumer")?;
+        let image = prepared[image_group][image_name]["image_id"]
             .as_str()
-            .context("prepared W6 rest-mv fixture has no image ID")?;
-        let deadline = budget.work_deadline();
+            .context("prepared REST fixture has no image ID")?;
         ensure!(
             image.strip_prefix("sha256:").is_some_and(
                 |hex| hex.len() == 64 && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
             ),
-            "W6 REST fixture did not resolve an immutable image"
+            "REST fixture did not resolve an immutable image"
         );
         fs::write(
-            root.join("w6-local-rest-image.json"),
+            root.join(format!("{name}-local-rest-image.json")),
             serde_json::to_vec_pretty(&serde_json::json!({"image_id": image}))?,
         )?;
 
-        let warehouse = root.canonicalize()?.join("w6-local-warehouse");
+        let warehouse = root.join(format!("{name}-local-warehouse"));
         let warehouse_uri = reqwest::Url::from_directory_path(&warehouse)
-            .map_err(|_| anyhow::anyhow!("W6 local warehouse has no file URI"))?
+            .map_err(|_| anyhow::anyhow!("local warehouse has no file URI"))?
             .to_string();
-        let container = budget.identity().resource_name("w6r")?;
-        let network = budget.identity().resource_name("w6net")?;
-        let label = format!("novarocks.w6-fixture={container}");
-        let registration = register(root, "w6-local-rest", &container, &label)?;
+        let identity = budget.identity();
+        identity.validate()?;
+        // These Docker resources use exact owner labels. Hash the original
+        // scope and fixture path to fit both names within a DNS label.
+        let suffix = hex_encode(
+            &Sha256::new()
+                .chain_update(identity.scope_root.as_bytes())
+                .chain_update(b"\0")
+                .chain_update(warehouse.as_os_str().as_encoded_bytes())
+                .finalize(),
+        );
+        let warehouse_uri = match &s3 {
+            Some(storage) => {
+                crate::fixture_run::canonical_s3(storage.warehouse_uri)?;
+                storage.warehouse_uri.to_owned()
+            }
+            None => warehouse_uri,
+        };
+        let container = format!("nr-local-rest-{}", &suffix[..32]);
+        let network = format!("nr-local-rest-net-{}", &suffix[..32]);
+        let label = format!("novarocks.local-rest-fixture={container}");
+        let registration = register(&root, "local-warehouse-rest", &container, &label)?;
         let mut fixture = Self {
             repository,
             warehouse,
@@ -1757,62 +1838,110 @@ impl LocalWarehouseRestFixture {
             network,
             label,
             uri: String::new(),
+            s3_bridge: None,
+            work_deadline: deadline,
             cleanup_deadline: budget.deadline(),
             registration,
             closed: false,
         };
-        let start = fixture.open(image, deadline);
+        let start = fixture.open(image, deadline, s3);
         if let Err(error) = start {
             return match fixture.shutdown() {
                 Ok(()) => Err(error),
                 Err(cleanup) => Err(anyhow::anyhow!(
-                    "W6 local REST startup failed: {error:#}; cleanup failed: {cleanup:#}"
+                    "local REST startup failed: {error:#}; cleanup failed: {cleanup:#}"
                 )),
             };
         }
         Ok(fixture)
     }
 
-    fn open(&mut self, image: &str, deadline: Instant) -> Result<()> {
-        fs::create_dir(&self.warehouse).context("create the private W6 local warehouse")?;
-        self.warehouse_created = true;
+    fn open(
+        &mut self,
+        image: &str,
+        deadline: Instant,
+        s3: Option<LoopbackS3RestStorage<'_>>,
+    ) -> Result<()> {
         let output = run_docker_until(
             &self.repository,
             &["network", "create", "--label", &self.label, &self.network],
             Some(deadline),
         )?;
-        ensure!(output.status.success(), "create the private W6 network");
-        let warehouse = self
-            .warehouse
-            .to_str()
-            .context("W6 local warehouse path must be UTF-8")?;
-        let mount = format!("type=bind,source={warehouse},target={warehouse}");
+        ensure!(
+            output.status.success(),
+            "create the private local REST network"
+        );
+        let endpoint_env = s3
+            .as_ref()
+            .map(|storage| self.loopback_s3_endpoint(storage.endpoint, deadline))
+            .transpose()?
+            .map(|endpoint| format!("CATALOG_S3_ENDPOINT={endpoint}"));
         let warehouse_env = format!("CATALOG_WAREHOUSE={}", self.warehouse_uri);
-        let output = run_docker_until(
-            &self.repository,
-            &[
-                "run",
-                "--detach",
-                "--name",
-                &self.container,
-                "--label",
-                &self.label,
-                "--network",
-                &self.network,
-                "--publish",
-                "127.0.0.1::8181",
-                "--mount",
-                &mount,
+        let mut args = vec![
+            "run",
+            "--detach",
+            "--name",
+            &self.container,
+            "--label",
+            &self.label,
+            "--network",
+            &self.network,
+            "--publish",
+            "127.0.0.1::8181",
+            "--env",
+            &warehouse_env,
+            "--env",
+            "CATALOG_URI=jdbc:sqlite:/tmp/novarocks-local-rest.db",
+        ];
+        let mut command = controlled_command("docker");
+        command.current_dir(&self.repository);
+        let local_mount;
+        let local_user;
+        if let (Some(storage), Some(endpoint_env)) = (s3, endpoint_env.as_deref()) {
+            args.extend([
                 "--env",
-                &warehouse_env,
+                "CATALOG_IO__IMPL=org.apache.iceberg.aws.s3.S3FileIO",
+                "--env",
+                endpoint_env,
+                "--env",
+                "CATALOG_S3_PATH__STYLE__ACCESS=true",
+                "--env",
+                "AWS_REGION=us-east-1",
+                "--env",
+                "AWS_REQUEST_CHECKSUM_CALCULATION=WHEN_REQUIRED",
+                "--env",
+                "AWS_RESPONSE_CHECKSUM_VALIDATION=WHEN_REQUIRED",
+                "--env",
+                "AWS_ACCESS_KEY_ID",
+                "--env",
+                "AWS_SECRET_ACCESS_KEY",
+            ]);
+            command
+                .env("AWS_ACCESS_KEY_ID", storage.access_key_id)
+                .env("AWS_SECRET_ACCESS_KEY", storage.secret_access_key);
+        } else {
+            fs::create_dir(&self.warehouse).context("create the private local warehouse")?;
+            self.warehouse_created = true;
+            let path = self
+                .warehouse
+                .to_str()
+                .context("local warehouse path must be UTF-8")?;
+            local_mount = format!("type=bind,source={path},target={path}");
+            args.extend([
+                "--mount",
+                &local_mount,
                 "--env",
                 "CATALOG_IO__IMPL=org.apache.iceberg.hadoop.HadoopFileIO",
-                "--env",
-                "CATALOG_URI=jdbc:sqlite:/tmp/novarocks-local-rest.db",
-                image,
-            ],
-            Some(deadline),
-        )?;
+            ]);
+            if cfg!(target_os = "linux") {
+                use std::os::unix::fs::MetadataExt;
+                let owner = fs::metadata(&self.warehouse)?;
+                local_user = format!("{}:{}", owner.uid(), owner.gid());
+                args.extend(["--user", &local_user]);
+            }
+        }
+        command.args(args).arg(image);
+        let output = run_managed_command_until(command, deadline)?;
         ensure!(
             output.status.success(),
             "start private local-warehouse REST container"
@@ -1849,6 +1978,47 @@ impl LocalWarehouseRestFixture {
         }
     }
 
+    fn loopback_s3_endpoint(&mut self, endpoint: &str, deadline: Instant) -> Result<String> {
+        let upstream = endpoint
+            .strip_prefix("http://")
+            .context("audited S3 fixture endpoint must use HTTP")?
+            .parse::<std::net::SocketAddr>()?;
+        ensure!(
+            upstream.ip().is_loopback(),
+            "audited S3 fixture must use loopback"
+        );
+        if cfg!(target_os = "macos") {
+            // Docker Desktop mediates connections from containers to the host.
+            return Ok(format!("http://host.docker.internal:{}", upstream.port()));
+        }
+        let output = run_docker_until(
+            &self.repository,
+            &[
+                "network",
+                "inspect",
+                "--format",
+                "{{ (index .IPAM.Config 0).Gateway }}",
+                &self.network,
+            ],
+            Some(deadline),
+        )?;
+        ensure!(
+            output.status.success(),
+            "read private Docker network gateway"
+        );
+        let gateway = String::from_utf8(output.stdout)?
+            .trim()
+            .parse::<std::net::Ipv4Addr>()?;
+        ensure!(
+            !gateway.is_unspecified(),
+            "private Docker network has no gateway"
+        );
+        let listener = TcpListener::bind((gateway, 0))?;
+        let address = listener.local_addr()?;
+        self.s3_bridge = Some(LocalRestS3Bridge::start(listener, upstream)?);
+        Ok(format!("http://{address}"))
+    }
+
     pub fn uri(&self) -> &str {
         &self.uri
     }
@@ -1856,10 +2026,37 @@ impl LocalWarehouseRestFixture {
         &self.warehouse_uri
     }
 
+    pub fn warehouse_path(&self) -> &Path {
+        &self.warehouse
+    }
+
+    /// Read the current metadata pointer through the real REST catalog.
+    pub fn table_metadata_location(&self, namespace: &str, table: &str) -> Result<String> {
+        validate_catalog_identifier("namespace", namespace)?;
+        validate_catalog_identifier("table", table)?;
+        let response: serde_json::Value = fixture_http_client()?
+            .get(format!(
+                "{}/v1/namespaces/{namespace}/tables/{table}",
+                self.uri
+            ))
+            .timeout(remaining_command_timeout(
+                Duration::from_secs(10),
+                Some(self.work_deadline),
+            )?)
+            .send()?
+            .error_for_status()?
+            .json()?;
+        response["metadata-location"]
+            .as_str()
+            .map(str::to_owned)
+            .context("REST loadTable returned no metadata location")
+    }
+
     pub fn shutdown(&mut self) -> Result<()> {
         if self.closed {
             return Ok(());
         }
+        self.closed = true;
         let filter = format!("label={}", self.label);
         let deadline = Some(self.cleanup_deadline);
         let cleanup = (|| -> Result<()> {
@@ -1870,11 +2067,14 @@ impl LocalWarehouseRestFixture {
             )?;
             ensure!(
                 containers.len() <= 1,
-                "W6 label resolved more than one private container"
+                "local REST label resolved more than one private container"
             );
             if let Some(id) = containers.first() {
                 let output = run_docker_until(&self.repository, &["rm", "--force", id], deadline)?;
-                ensure!(output.status.success(), "remove private W6 REST container");
+                ensure!(
+                    output.status.success(),
+                    "remove private local REST REST container"
+                );
             }
             ensure!(
                 docker_ids_until(
@@ -1883,8 +2083,11 @@ impl LocalWarehouseRestFixture {
                     deadline
                 )?
                 .is_empty(),
-                "private W6 REST container still exists"
+                "private local REST REST container still exists"
             );
+            if let Some(bridge) = self.s3_bridge.take() {
+                bridge.shutdown()?;
+            }
             let networks = docker_ids_until(
                 &self.repository,
                 &["network", "ls", "--quiet", "--filter", &filter],
@@ -1892,11 +2095,14 @@ impl LocalWarehouseRestFixture {
             )?;
             ensure!(
                 networks.len() <= 1,
-                "W6 label resolved more than one private network"
+                "local REST label resolved more than one private network"
             );
             if let Some(id) = networks.first() {
                 let output = run_docker_until(&self.repository, &["network", "rm", id], deadline)?;
-                ensure!(output.status.success(), "remove the private W6 network");
+                ensure!(
+                    output.status.success(),
+                    "remove the private local REST network"
+                );
             }
             ensure!(
                 docker_ids_until(
@@ -1905,26 +2111,98 @@ impl LocalWarehouseRestFixture {
                     deadline,
                 )?
                 .is_empty(),
-                "private W6 network still exists"
+                "private local REST network still exists"
             );
             if self.warehouse_created {
                 match fs::remove_dir_all(&self.warehouse) {
                     Ok(()) => {}
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(error).context("remove private W6 local warehouse"),
+                    Err(error) => return Err(error).context("remove private local warehouse"),
                 }
             }
             Ok(())
         })();
-        self.closed = cleanup.is_ok();
         let receipt = self.registration.settle(&cleanup);
-        cleanup.and(receipt)
+        match (cleanup, receipt) {
+            (result, Ok(())) => result,
+            (Ok(()), Err(receipt)) => Err(receipt),
+            (Err(cleanup), Err(receipt)) => Err(cleanup.context(format!(
+                "local REST cleanup reporting also failed: {receipt:#}"
+            ))),
+        }
     }
 }
 
 impl Drop for LocalWarehouseRestFixture {
     fn drop(&mut self) {
-        let _ = self.shutdown();
+        if let Err(error) = self.shutdown() {
+            eprintln!("local REST fixture cleanup failed: {error:#}");
+        }
+    }
+}
+
+/// Bridges only the private Docker network gateway to a host loopback S3
+/// listener. Forward the bytes unchanged so its signed-request oracle sees
+/// the actual credentials and headers selected by the catalog.
+struct LocalRestS3Bridge {
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    worker: Option<thread::JoinHandle<Result<()>>>,
+}
+
+impl LocalRestS3Bridge {
+    fn start(listener: TcpListener, upstream: std::net::SocketAddr) -> Result<Self> {
+        listener.set_nonblocking(true)?;
+        let (stop, mut stopped) = tokio::sync::oneshot::channel();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let worker = thread::Builder::new()
+            .name("local-rest-s3-bridge".into())
+            .spawn(move || runtime.block_on(async move {
+                let listener = tokio::net::TcpListener::from_std(listener)?;
+                let mut connections = tokio::task::JoinSet::new();
+                loop {
+                    tokio::select! {
+                        _ = &mut stopped => break,
+                        Some(_) = connections.join_next(), if !connections.is_empty() => {}
+                        inbound = listener.accept(), if connections.len() < 16 => {
+                            let (mut inbound, _) = inbound?;
+                            connections.spawn(async move {
+                                let Ok(mut outbound) = tokio::net::TcpStream::connect(upstream).await else {
+                                    return;
+                                };
+                                let _ = tokio::io::copy_bidirectional(&mut inbound, &mut outbound).await;
+                            });
+                        }
+                    }
+                }
+                connections.shutdown().await;
+                Ok(())
+            }))?;
+        Ok(Self {
+            stop: Some(stop),
+            worker: Some(worker),
+        })
+    }
+
+    fn shutdown(mut self) -> Result<()> {
+        self.join()
+    }
+
+    fn join(&mut self) -> Result<()> {
+        drop(self.stop.take());
+        if let Some(worker) = self.worker.take() {
+            worker
+                .join()
+                .map_err(|_| anyhow::anyhow!("private S3 bridge thread panicked"))??;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for LocalRestS3Bridge {
+    fn drop(&mut self) {
+        let _ = self.join();
     }
 }
 

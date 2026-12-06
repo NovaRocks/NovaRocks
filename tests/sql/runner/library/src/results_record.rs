@@ -1612,7 +1612,12 @@ mod lifecycle_tests {
         fs::write(&env_file, "# Test-owned input; no external services.\n").unwrap();
         fs::write(
             root.join("manifest.json"),
-            r#"{"ready":true,"runtime":{"catalog":{"phase":"ready"}}}"#,
+            serde_json::to_vec(&json!({
+                "ready": true,
+                "runtime": {"catalog": {"phase": "ready"}},
+                "storage_domains": {"independent": {"worktree": "s3://novarocks/sql-cli-test"}}
+            }))
+            .unwrap(),
         )
         .unwrap();
         let values = [

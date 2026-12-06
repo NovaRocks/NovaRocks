@@ -1,3 +1,4 @@
+use super::static_catalog_placement::StaticRestCatalogs;
 use crate::actors::sql::{self, SqlSession, StatementFailure, StatementResult, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use anyhow::{Context, Result, bail, ensure};
@@ -23,8 +24,8 @@ const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
-        Box::new(StaticFileDisposableCarrier),
-        Box::new(CatalogPartialReadiness),
+        Box::new(StaticFileDisposableCarrier::default()),
+        Box::new(CatalogPartialReadiness::default()),
         Box::new(GracefulDrain),
         Box::new(ForcedDrain),
         Box::new(management_response_drain::ManagementResponseDrain::default()),
@@ -32,9 +33,15 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     ]
 }
 
-struct StaticFileDisposableCarrier;
+#[derive(Default)]
+struct StaticFileDisposableCarrier {
+    rest_catalogs: StaticRestCatalogs,
+}
 
-struct CatalogPartialReadiness;
+#[derive(Default)]
+struct CatalogPartialReadiness {
+    rest_catalogs: StaticRestCatalogs,
+}
 
 impl Scenario for CatalogPartialReadiness {
     fn features(&self) -> ScenarioFeatures {
@@ -53,9 +60,14 @@ impl Scenario for CatalogPartialReadiness {
         "frontend-lifecycle/catalog-partial-readiness"
     }
 
-    fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        let healthy = super::static_catalog_placement::new_catalog(
+    fn launch_config_with_fixture_run(
+        &self,
+        scenario_root: &Path,
+        budget: &novarocks_cluster_harness::fixture_run::RunBudget,
+    ) -> Result<ScenarioLaunchConfig> {
+        let healthy = self.rest_catalogs.catalog(
             scenario_root,
+            budget,
             "lnp8_healthy",
             "partial-ready-warehouse",
         )?;
@@ -74,6 +86,10 @@ impl Scenario for CatalogPartialReadiness {
             trino_compatible: false,
         };
         role_catalog_launch(scenario_root, &[healthy.clone(), paused], &[healthy])
+    }
+
+    fn teardown(&self) -> Result<()> {
+        self.rest_catalogs.shutdown()
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
@@ -160,13 +176,22 @@ impl Scenario for StaticFileDisposableCarrier {
         "frontend-lifecycle/static-file-disposable-carrier"
     }
 
-    fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        let catalogs = [super::static_catalog_placement::new_catalog(
+    fn launch_config_with_fixture_run(
+        &self,
+        scenario_root: &Path,
+        budget: &novarocks_cluster_harness::fixture_run::RunBudget,
+    ) -> Result<ScenarioLaunchConfig> {
+        let catalogs = [self.rest_catalogs.catalog(
             scenario_root,
+            budget,
             "lnp8_static",
             "static-file-warehouse",
         )?];
         role_catalog_launch(scenario_root, &catalogs, &catalogs)
+    }
+
+    fn teardown(&self) -> Result<()> {
+        self.rest_catalogs.shutdown()
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
@@ -182,14 +207,16 @@ impl Scenario for StaticFileDisposableCarrier {
             context.remaining("connect StaticFile client")?;
             SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?
         };
+        let new_catalog = self
+            .rest_catalogs
+            .catalog_sql("cfg3c_static_admission", "static-file-warehouse")?;
+        let reserved_catalog = self
+            .rest_catalogs
+            .catalog_sql("system", "static-file-warehouse")?;
         let catalog_admission = [
-            (
-                r#"CREATE CATALOG cfg3c_static_admission USING iceberg WITH ("iceberg.catalog.type" = 'hadoop', "warehouse" = 'file:///tmp/cfg3c-static-admission')"#,
-                13,
-                "NOT_SUPPORTED",
-            ),
+            (new_catalog.as_str(), 13, "NOT_SUPPORTED"),
             ("DROP CATALOG lnp8_static", 13, "NOT_SUPPORTED"),
-            ("CREATE CATALOG system USING iceberg", 12, "ALREADY_EXISTS"),
+            (reserved_catalog.as_str(), 12, "ALREADY_EXISTS"),
             (
                 r#"CREATE CATALOG cfg3c_static_admission USING iceberg WITH ("type" = 'paimon')"#,
                 124,

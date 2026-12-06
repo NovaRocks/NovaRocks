@@ -73,7 +73,7 @@ OSS 宿主机 SDK 使用原生 amd64。Ubuntu 24.04 默认使用 Python 3.12，�
 
 OSS 的 S3 兼容接口不接受 AWS SDK 的可选 checksum trailer 编码 `STREAMING-UNSIGNED-PAYLOAD-TRAILER`。cloud REST、REST-MV、Spark 及生成的 env 显式设置 `AWS_REQUEST_CHECKSUM_CALCULATION=WHEN_REQUIRED`、`AWS_RESPONSE_CHECKSUM_VALIDATION=WHEN_REQUIRED`，只保留 API 要求的 checksum 行为；本地 MinIO 不强加这项配置。该设置沿用 SDK 的官方开关，不改变 SDK 版本或生产 Rust 签名逻辑。设置及必需校验边界见 [AWS Java SDK checksum 文档](https://docs.aws.amazon.com/sdk-for-java/latest/developer-guide/s3-checksums.html)。
 
-普通建表、写入验证使用 REST catalog。Hadoop catalog 的生产 metadata 条件发布协议没有改变，而 OSS 的当前 S3 兼容接口不支持该条件写；不能将普通对象读写可用解释为 Hadoop catalog 提交可用。MinIO IAM/STS、vended 和 Paimon 专项在 OSS 模式下于副作用前明确拒绝，不能以 OSS 冒充这些前置。
+MinIO IAM/STS、vended 和 Paimon 专项在 OSS 模式下于副作用前明确拒绝。[角色配置及部署权限](../../docs/guides/deployment/catalogs.md#原生阿里云-oss)
 
 OSS 的普通启动不扫描并删除 TTL 遗留；显式 sweep 返回 `status=NOT_RUN`、`scope=cloud-ttl`、`cleanup_performed=false` 和保留原因。原运行清理独立核对 writer 实际退出、原 catalog 屏障及准确 run scope，再清其对象和 multipart；未知 writer、兄弟前缀、benchmark 和旧 generation 不因 TTL 或换机获得删除授权。
 
@@ -171,7 +171,7 @@ source "$fixture_publication/env.sh"
 
 共享 manifest 的 `runtime.machine` 包含准确 machine ID、daemon、完整version、activation generation、image/container/network/volume facts和producer receipt。私有栈使用 `runtime.catalog`；vended额外携带共享MinIO machine事实。没有旧owner locator或多版本绑定协议。
 
-env导出 `NOVA_FIXTURE_MACHINE_ID/DAEMON/VERSION/GENERATION/ROOT`、TTL/max-run/cleanup policy，以及原有FE/BE/SQL/Spark配置和物理端点。`NOVA_ENV_OBJECT_STORE_RUNTIME` 与 `NOVA_ENV_CATALOG_RUNTIME` 在共享模式投影同一machine ID，不是旧管理API。host使用保存的实际端口；容器内 REST 别名为 `rest:8181`、`rest-mv:8181`；本地 MinIO 使用 `minio:9000`，OSS 使用配置地域的 S3 兼容内网 HTTPS endpoint 与 virtual-host 寻址。客户端warehouse不能当作REST服务端实际数据位置。
+env 导出 `NOVA_FIXTURE_MACHINE_ID/DAEMON/VERSION/GENERATION/ROOT`、TTL/max-run/cleanup policy，以及各角色、SQL 和 Spark 配置与端点。`NOVA_ENV_OBJECT_STORE_RUNTIME` 与 `NOVA_ENV_CATALOG_RUNTIME` 在共享模式投影同一 machine ID。host 使用保存的实际端口，容器内 REST 别名为 `rest:8181`、`rest-mv:8181`，本地 MinIO 使用 `minio:9000`。OSS 部署中，NovaRocks FE/BE catalog 使用原生内网 HTTPS 端点与 virtual-host 寻址，REST 服务和 Spark 使用同地域的 S3 兼容内网 HTTPS 端点。两类端点记录在同一 publication 的 manifest 中。REST 服务端和客户端各自配置其 warehouse。
 
 ```bash
 docker/iceberg-rest/up.sh --prepare-only
@@ -183,7 +183,7 @@ docker/iceberg-rest/up.sh --prepare-only
 
 每次共享运行在首次scratch副作用前准入完整预算，SQL/System参数为 `--fixture-budget-secs`（默认3600）；Spark/直接producer使用同名参数或 `NOVA_FIXTURE_BUDGET_SECS`。机器默认 max-run86400、清理预留300、TTL604800秒。嵌套shell、重试、重启继承同一 `NOVA_FIXTURE_RUN_CONTEXT` 与原绝对期限，不能重新计时。超上限在副作用前BLOCKED，已准入超时为FAIL。
 
-run名称为 `nr_scratch_<13digit epoch_ms>_<32lowerhex>`，共享namespace为完整run ID加 `_` 和最多5字符用途后缀。`NOVA_FIXTURE_RUN_STORAGE` 与原预算分开，开始前固定三个范围：原worktree/run目录根、REST warehouse下的 `<run-id>_` 名称前缀、rest-mv warehouse下的同类前缀。目录根用单个尾 `/`，名称前缀的 `_` 后不加 `/`。原生JDBC默认建表使用服务端warehouse/namespace，不继承namespace location；SQL与Java原行为不改。普通表/view、同运行rename、显式位置及CTAS统一核对所属运行范围，客户端warehouse只约束显式CTAS。Hadoop可变warehouse绑定run root，已有只读READY保持原绑定。
+run名称为 `nr_scratch_<13digit epoch_ms>_<32lowerhex>`，共享namespace为完整run ID加 `_` 和最多5字符用途后缀。`NOVA_FIXTURE_RUN_STORAGE` 与原预算分开，开始前固定三个范围：原worktree/run目录根、REST warehouse下的 `<run-id>_` 名称前缀、rest-mv warehouse下的同类前缀。目录根用单个尾 `/`，名称前缀的 `_` 后不加 `/`。原生JDBC默认建表使用服务端warehouse/namespace，不继承namespace location；SQL与Java原行为不改。普通表/view、同运行rename、显式位置及CTAS统一核对所属运行范围，客户端warehouse只约束显式CTAS。已有只读 READY 数据集保留原存储绑定。
 
 本地 MinIO 的共享 REST/Spark 使用共享凭证，运行 IAM 只约束使用运行凭证的 writer。OSS 各消费者独立刷新节点凭证，存储身份固定 provider、endpoint、region、bucket 和 root_prefix，不能伪装成 MinIO 卷。Python/Rust 按准确存储 owner 核实继承投影；s3a仅作为同绑定比较别名。原始控制字符、重复斜杠、dot组件及歧义URI拒绝，不折叠成其他S3 key。
 

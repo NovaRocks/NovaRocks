@@ -58,10 +58,8 @@ pub(crate) mod admission;
 pub(crate) mod admission_test_support;
 pub(crate) mod catalog_request;
 pub(crate) mod delegate;
-pub(crate) mod dispatch;
 pub(crate) mod error;
 pub(crate) mod factory;
-pub(crate) mod hadoop;
 pub(crate) mod hive;
 
 mod create_location;
@@ -201,11 +199,8 @@ impl CatalogCommitBase {
 
 /// What a table creation is ultimately for.
 ///
-/// This is the reason admission is a per-request question rather than a
-/// per-catalog flag. A Hadoop catalog can publish an empty table atomically
-/// (ADR-0077) but cannot satisfy a standard staged CTAS; a REST catalog can
-/// create a table yet still be unable to run CTAS safely when it has no
-/// enumerable staging root. One boolean cannot say either thing.
+/// REST can create an empty table and can run CTAS when it has an
+/// enumerable staging root. Admission decides each operation independently.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CatalogCreateIntent {
     /// `CREATE TABLE` with no rows. The catalog owns the whole frontier.
@@ -229,39 +224,6 @@ pub(crate) struct CatalogDropTableReceipt {
     /// The table's own last-updated timestamp, in lake time, read before the
     /// drop. Age evidence for later collection; this owner never compares it.
     pub(crate) last_updated_ms: i64,
-}
-
-/// Facts a prepared attempt exposes so its caller can build publication
-/// evidence before the attempt is dispatched.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct ConditionalCreateFacts {
-    pub(crate) operation_id: Arc<str>,
-    pub(crate) table_uuid: Arc<str>,
-    pub(crate) metadata_location: Arc<str>,
-    pub(crate) metadata_digest: Arc<str>,
-}
-
-/// Identity a later adjudication compares against.
-#[derive(Clone, Debug)]
-pub(crate) struct ConditionalCreateEvidence {
-    pub(crate) namespace: Arc<str>,
-    pub(crate) table: Arc<str>,
-    pub(crate) expected_table_uuid: Arc<str>,
-    pub(crate) metadata_location: Arc<str>,
-    pub(crate) metadata_digest: Arc<str>,
-}
-
-/// Read-only verdict on a conditional create.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum ConditionalCreateVerdict {
-    /// Exact positive: this attempt's metadata is present.
-    Committed {
-        finalization_failure: Option<Arc<str>>,
-    },
-    /// Nothing is there. Not proof the request never landed elsewhere.
-    Absent,
-    /// Something is there, but it is not this attempt's.
-    Foreign,
 }
 
 pub(crate) struct StagedCreateMaterial {
@@ -327,16 +289,6 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
         _generation: novarocks_spi::connector::ProviderBindingEpoch,
     ) -> Result<(), ConnectorError> {
         Ok(())
-    }
-
-    /// Whether this admitted adapter can compare the complete base version
-    /// and atomically install an append carrying a name-mapping update.
-    fn supports_atomic_registration_mapping(
-        &self,
-        _metadata_location: &str,
-        _request: &novarocks_spi::connector::ConnectorRequestContext,
-    ) -> Result<bool, ConnectorError> {
-        Ok(false)
     }
 
     /// A read-only positive attribution proves publication, but cannot claim
@@ -593,7 +545,7 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
     }
 
     /// Retain the read's authorized metadata I/O while selecting its snapshot
-    /// scope. REST overrides this; filesystem catalogs still return all facts.
+    /// scope. REST overrides this; HMS returns all facts.
     async fn load_table_for_read_with_snapshots(
         &self,
         table: CatalogTableName,
@@ -604,8 +556,7 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
     }
 
     /// Load one table for an admitted read without retaining that read's
-    /// control in the catalog generation. A filesystem catalog overrides this
-    /// to bind its metadata and version-hint reads to the caller's FileIO.
+    /// control in the catalog generation.
     async fn load_table_for_read(
         &self,
         table: CatalogTableName,
@@ -790,34 +741,12 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
         metadata_location: Arc<str>,
     ) -> CatalogOutcome<CatalogTableName>;
 
-    /// Read-only adjudication of a conditional create whose outcome is unknown.
-    ///
-    /// Exact-positive only: an absent target proves nothing, and this must never
-    /// write or delete.
-    async fn adjudicate_conditional_create_for_read(
-        &self,
-        _evidence: ConditionalCreateEvidence,
-        _binding: crate::access_binding::IcebergReadBinding,
-    ) -> Result<ConditionalCreateVerdict, ConnectorError> {
-        Err(ConnectorError::new(
-            novarocks_spi::connector::ConnectorErrorKind::Unsupported,
-            "This catalog has no request-bound conditional-create observation",
-        ))
-    }
-
     /// One local operation rule, shared by admission and the mutation owner.
     fn admit_operation(
         &self,
         operation: &admission::CatalogOperation,
         target: &admission::CatalogAdmissionTarget,
     ) -> Result<(), CatalogUnsupported>;
-
-    fn admit_initiation(
-        &self,
-        _request: &admission::CatalogAdmissionRequest,
-    ) -> Result<admission::CatalogAdmission, CatalogUnsupported> {
-        Ok(admission::CatalogAdmission::Admitted)
-    }
 
     // Design: ADR-0169 (docs/adr/ADR-0169-read-only-hms-and-single-writer-admission.md)
     fn admit(
@@ -826,7 +755,7 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
     ) -> Result<admission::CatalogAdmission, CatalogUnsupported> {
         request.operation.validate_target(&request.target)?;
         self.admit_operation(&request.operation, &request.target)?;
-        self.admit_initiation(request)
+        Ok(admission::CatalogAdmission::Admitted)
     }
 }
 
