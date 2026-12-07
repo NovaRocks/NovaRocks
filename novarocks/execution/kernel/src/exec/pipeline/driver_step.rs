@@ -52,6 +52,10 @@ impl WorkPages {
         Self(policy)
     }
 
+    pub(crate) const fn output_policy(self) -> ScanOutputPolicy {
+        self.0
+    }
+
     pub(crate) const fn output_rows(self) -> NonZeroU32 {
         self.0.max_rows
     }

@@ -364,7 +364,7 @@ struct ChildSweep {
     has_destination: bool,
     can_admit: bool,
     reason: Option<WaitReason>,
-    deadline: Option<crate::exec::pipeline::operator::DriverBlockDeadline>,
+    deadline: Option<DriverBlockDeadline>,
 }
 
 impl ChildSweep {

@@ -6359,7 +6359,7 @@ mod root_quantum_retirement_tests {
                     true,
                     state.clone(),
                 );
-                f.driver.drive_pull_edges(&mut false).unwrap();
+                f.driver.drive_pull_edge(0, &mut false).unwrap();
                 assert_eq!(f.counts.accepted.load(Ordering::SeqCst), 0);
                 assert_eq!(f.driver.edge_chunks[0].is_some(), output);
                 assert_eq!(
@@ -6411,7 +6411,7 @@ mod root_quantum_retirement_tests {
                 .run_work_scope(|| unsafe { allocator.alloc(layout) })
                 .unwrap();
             assert!(!sibling_backing.is_null());
-            let result = f.driver.drive_pull_edges(&mut false);
+            let result = f.driver.drive_pull_edge(0, &mut false);
             // SAFETY: the simulated sibling owns the exact allocation and
             // original layout until the driver has decided its publication.
             unsafe { allocator.dealloc(sibling_backing, layout) };
