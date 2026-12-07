@@ -84,8 +84,8 @@ impl std::error::Error for FundingRequestFailure {
     }
 }
 
-impl novarocks_failure_contract::FailureProjection for FundingRequestFailure {
-    fn failure_fact(&self) -> novarocks_failure_contract::FailureFact {
+impl novarocks_failure_types::FailureProjection for FundingRequestFailure {
+    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
         match self {
             Self::Refused(cause) => {
                 novarocks_memory_failure::CapacityFailureProjection::new(cause).failure_fact()

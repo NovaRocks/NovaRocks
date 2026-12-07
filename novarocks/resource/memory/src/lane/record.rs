@@ -128,21 +128,12 @@ macro_rules! record_initializer {
 impl LaneRecord {
     /// The caller exclusively owns this generation and has not exposed it.
     pub(crate) unsafe fn install_work(&self, work: WorkCommitmentRef) {
-        unsafe { self.install_accounting(RecordAccounting::Work(work)) };
+        unsafe { self.install_accounting(Arc::new(RecordAccounting::Work(work))) };
     }
 
     /// The caller exclusively owns this generation and has not exposed it.
-    pub(crate) unsafe fn install_funding(
-        &self,
-        observer: WorkCommitmentRef,
-        origin: Option<WorkCommitmentRef>,
-    ) {
-        let origin = origin.map(FundingOrigin::new);
-        unsafe { self.install_accounting(RecordAccounting::Funding { observer, origin }) };
-    }
-
-    unsafe fn install_accounting(&self, accounting: RecordAccounting) {
-        unsafe { self.accounting.get().write(Some(Arc::new(accounting))) };
+    pub(crate) unsafe fn install_accounting(&self, accounting: Arc<RecordAccounting>) {
+        unsafe { self.accounting.get().write(Some(accounting)) };
         self.flags.fetch_or(ACCOUNTING_ORIGIN, Ordering::Release);
     }
 

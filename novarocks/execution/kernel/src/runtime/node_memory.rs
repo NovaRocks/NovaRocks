@@ -21,8 +21,8 @@
 use crate::runtime::observable::Observable;
 use novarocks_execution_contract::ParticipationRef;
 use novarocks_memory::{
-    Account, AccountId, ConstraintVersion, CoverageReceipt, MemoryAuthority, RecordVisitBudget, Refusal,
-    ShortageReceipt,
+    Account, AccountId, ConstraintVersion, CoverageReceipt, MemoryAuthority, RecordVisitBudget,
+    Refusal, ShortageReceipt,
 };
 use std::collections::BTreeMap;
 use std::ops::Bound::{Excluded, Unbounded};

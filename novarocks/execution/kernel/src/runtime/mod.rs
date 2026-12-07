@@ -9,10 +9,10 @@ pub mod exec_env;
 pub mod execution_health;
 pub mod execution_runtime;
 pub mod execution_services;
+pub mod kernel_memory;
 #[cfg(test)]
 pub(crate) mod local_completion;
 pub mod mem_tracker;
-pub mod kernel_memory;
 pub mod node_memory;
 pub mod observable;
 pub mod operator_statistics;

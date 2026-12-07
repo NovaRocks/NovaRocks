@@ -16,8 +16,10 @@
 // under the License.
 
 use std::alloc::{GlobalAlloc, Layout, System};
+use std::num::NonZeroU64;
 
 use novarocks_memory::attribution::{AttributingAllocator, band::tagged_layout};
+use novarocks_memory::{ExternalRef, NodeQueryMemoryLimit};
 
 use crate::{MIB, authority, work};
 
@@ -67,4 +69,40 @@ fn the_original_work_scope_reports_signed_net_ordinary_bytes() {
     assert_eq!(release.net_bytes(), -2 * ordinary_bytes);
     assert_eq!(original.work_committed_bytes(), Some(0));
     assert_eq!(sibling.work_committed_bytes(), Some(0));
+}
+
+#[test]
+fn prepaid_node_query_allocation_contributes_once_to_ordinary_scope_growth() {
+    let authority = authority(32 * MIB);
+    let account = authority
+        .create_node_query_work(
+            ExternalRef::new(1, 1),
+            NonZeroU64::new(16 * MIB).unwrap(),
+            NodeQueryMemoryLimit::new(16 * MIB, None),
+        )
+        .unwrap();
+    let allocator = AttributingAllocator::new(System);
+    let layout = Layout::from_size_align(768, 8).unwrap();
+    let bytes = tagged_layout(layout).unwrap().size();
+    let (pointer, allocation) = account
+        .run_work_scope_with_growth(|| {
+            let mut pointer = std::ptr::null_mut();
+            account
+                .run_prepaid_allocation(layout, || {
+                    pointer = unsafe { allocator.alloc(layout) };
+                    !pointer.is_null()
+                })
+                .unwrap();
+            assert!(!pointer.is_null());
+            pointer
+        })
+        .unwrap();
+    assert_eq!(allocation.net_bytes(), bytes as i128);
+    assert_eq!(account.work_committed_bytes(), Some(bytes as u64));
+
+    let (_, release) = account
+        .run_work_scope_with_growth(|| unsafe { allocator.dealloc(pointer, layout) })
+        .unwrap();
+    assert_eq!(release.net_bytes(), -(bytes as i128));
+    assert_eq!(account.work_committed_bytes(), Some(0));
 }

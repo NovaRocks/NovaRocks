@@ -189,7 +189,7 @@ impl<'a> DriverStep<'a> {
         self
     }
 
-    pub(super) fn with_source_drain(mut self, draining: bool) -> Self {
+    pub(in crate::exec) fn with_source_drain(mut self, draining: bool) -> Self {
         self.draining_source = draining;
         self
     }

@@ -18,6 +18,7 @@
 //! Work-owned comparison amount. Backing refund retains only these facts.
 use crate::error::{CapacityError, NodeQueryRefusal};
 use crate::ids::AccountId;
+use crate::lane::RecordRef;
 use crate::node_query::{NodeQueryMemoryLimit, NodeQueryQuota};
 use crate::sync::{Arc, AtomicU64, Mutex, Ordering};
 use std::collections::BTreeMap;
@@ -410,8 +411,19 @@ impl WorkCommitment {
         requested: u64,
     ) -> Result<(), WorkChargeRefusal> {
         if let Some(query) = &self.query {
-            let ledger = query.quota.ledger.lock().unwrap_or_else(|error| error.into_inner());
-            self.check_node_query_growth(query, ledger.committed, bytes, limit, request_account, requested)?;
+            let ledger = query
+                .quota
+                .ledger
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            self.check_node_query_growth(
+                query,
+                ledger.committed,
+                bytes,
+                limit,
+                request_account,
+                requested,
+            )?;
         }
         Self::checked_charge(self.committed_bytes(), bytes, limit)
             .map(|_| ())
@@ -427,11 +439,18 @@ impl WorkCommitment {
         request_account: AccountId,
         requested: u64,
     ) -> Result<(), WorkChargeRefusal> {
-        let query_room = query.quota.limit().effective_bytes().saturating_sub(committed);
+        let query_room = query
+            .quota
+            .limit()
+            .effective_bytes()
+            .saturating_sub(committed);
         let work_room = limit.saturating_sub(self.committed_bytes());
         if bytes > query_room && query_room <= work_room {
             return Err(WorkChargeRefusal::NodeQuery(query.quota.refusal(
-                request_account, requested, bytes, committed,
+                request_account,
+                requested,
+                bytes,
+                committed,
             )));
         }
         Ok(())
@@ -455,7 +474,14 @@ impl WorkCommitment {
             .ledger
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        self.check_node_query_growth(query, ledger.committed, bytes, limit, request_account, requested)?;
+        self.check_node_query_growth(
+            query,
+            ledger.committed,
+            bytes,
+            limit,
+            request_account,
+            requested,
+        )?;
         let amount = self
             .charge_inner(bytes, limit, refill)
             .map_err(WorkChargeRefusal::PrivateLimit)?;

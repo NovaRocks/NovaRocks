@@ -202,16 +202,27 @@ impl crate::exec::pipeline::shape::SinkKernel for CountingSink {
 }
 
 fn source_candidate(source: &mut Box<dyn Operator>, state: &RuntimeState) -> StepResult {
+    source_candidate_for_mode(source, state, false)
+}
+
+fn source_candidate_for_mode(
+    source: &mut Box<dyn Operator>,
+    state: &RuntimeState,
+    drain: bool,
+) -> StepResult {
     use crate::exec::pipeline::driver_step::{DEFAULT_TURN_WORK_UNITS, DriverStep, TurnWork};
     let control = state.error_state();
     let mut work = TurnWork::new(std::num::NonZeroU64::MIN, DEFAULT_TURN_WORK_UNITS);
     source
         .as_mut()
-        .drive(&mut DriverStep::new(
-            &control,
-            &mut work,
-            &mut novarocks_value_arrays::decode::ValueConversionContext::default(),
-        ))
+        .drive(
+            &mut DriverStep::new(
+                &control,
+                &mut work,
+                &mut novarocks_value_arrays::decode::ValueConversionContext::default(),
+            )
+            .with_source_drain(drain),
+        )
         .expect("source step")
 }
 
@@ -896,6 +907,13 @@ fn exchange_source_holds_same_stream_and_zero_row_successor_until_publication() 
         Some(int32_chunk(vec![1, 2])),
         false,
     );
+    assert!(matches!(
+        first.source_drain().unwrap(),
+        Some(SourceDrain::Intake)
+    ));
+    let held = source_candidate_for_mode(&mut first, &state, true);
+    assert!(matches!(held.next, NextStep::Wait(_)));
+    assert!(held.output.is_none() && held.exchange_handoff.is_none());
     let mut first_candidate = source_candidate(&mut first, &state);
     assert_eq!(
         int32_values(first_candidate.output.as_ref().unwrap()),
@@ -933,7 +951,11 @@ fn exchange_source_holds_same_stream_and_zero_row_successor_until_publication() 
         .publish()
         .unwrap();
 
-    let mut final_rows = source_candidate(&mut first, &state);
+    assert!(matches!(
+        first.source_drain().unwrap(),
+        Some(SourceDrain::Ready)
+    ));
+    let mut final_rows = source_candidate_for_mode(&mut first, &state, true);
     assert_eq!(int32_values(final_rows.output.as_ref().unwrap()), vec![2]);
     input_wait(&mut second, &state);
     final_rows
@@ -945,7 +967,11 @@ fn exchange_source_holds_same_stream_and_zero_row_successor_until_publication() 
     let zero = source_step(&mut second, &state);
     assert!(zero.output.is_none() && matches!(zero.next, NextStep::Runnable));
     assert!(matches!(
-        source_step(&mut first, &state).next,
+        first.source_drain().unwrap(),
+        Some(SourceDrain::Settle)
+    ));
+    assert!(matches!(
+        source_candidate_for_mode(&mut first, &state, true).next,
         NextStep::Finished
     ));
     assert_input_consumed(&fixture, &binding, &sources);

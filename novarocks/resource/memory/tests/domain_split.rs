@@ -70,7 +70,7 @@ fn transferring_unspent_rights_keeps_live_allocations_on_their_exact_origin() {
     let work = work(&authority);
     let source = work.create_domain(4096).unwrap();
     let target = work.create_domain(0).unwrap();
-    let mut writer = source.activate(1024, 0).unwrap();
+    let mut writer = source.activate(1024).unwrap();
     let live = writer.record_allocation(1024);
     assert!(source.transfer_free_to(&target, 3072).is_err());
     writer.finish_retaining_unused();

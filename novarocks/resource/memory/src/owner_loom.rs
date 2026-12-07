@@ -103,7 +103,7 @@ fn collector_cannot_leave_a_drain_after_a_serialized_writer_turn() {
             .unwrap();
         let baseline = authority.root().committed_bytes();
         let domain = account.create_domain(1).unwrap();
-        let first = domain.activate(1, 0).unwrap();
+        let first = domain.activate(1).unwrap();
 
         let (collector_ready, wait_for_collector) = loom::sync::mpsc::channel();
         let collector = authority.clone();
@@ -120,7 +120,7 @@ fn collector_cannot_leave_a_drain_after_a_serialized_writer_turn() {
         maintenance.join().unwrap();
 
         let next = domain
-            .activate(0, 0)
+            .activate(0)
             .expect("collector must never defer a drain to an already detached writer");
         next.finish();
         domain.trim_idle_to(0);
@@ -220,7 +220,7 @@ fn phased_funding_cannot_lose_its_already_paid_continuation_to_a_drain() {
             .create_account(AccountKind::Work, ExternalRef::NONE)
             .unwrap();
         let domain = account.create_domain(3).unwrap();
-        let mut wire_scope = domain.activate(1, 0).unwrap();
+        let mut wire_scope = domain.activate(1).unwrap();
         let wire = wire_scope.record_allocation(1);
         let collector = authority.clone();
         let maintenance = thread::spawn(move || collector.maintain(1));
@@ -233,7 +233,7 @@ fn phased_funding_cannot_lose_its_already_paid_continuation_to_a_drain() {
 
         let second_phase = domain.clone();
         thread::spawn(move || {
-            let mut decode_scope = second_phase.activate(1, 0).unwrap();
+            let mut decode_scope = second_phase.activate(1).unwrap();
             let decoded = decode_scope.record_allocation(1);
             assert_eq!(decode_scope.finish().accepted_live, 2);
             // SAFETY: this is the one modeled release of the decoder backing.

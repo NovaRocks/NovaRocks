@@ -1369,9 +1369,9 @@ impl ExchangeReceiverPin {
             control.checkpoint(0).map_err(|error| {
                 ExchangeFailure::Execution(owner.control.error().unwrap_or_else(|| error.into()))
             })?;
-            return self.poll_unit_eof(owner, expected_senders).map(|eof| {
-                eof.map_or(ExchangeUnitPoll::Pending, ExchangeUnitPoll::Finished)
-            });
+            return self
+                .poll_unit_eof(owner, expected_senders)
+                .map(|eof| eof.map_or(ExchangeUnitPoll::Pending, ExchangeUnitPoll::Finished));
         };
 
         let actual_decode = owner.slots.observe_decoder();
@@ -1600,9 +1600,10 @@ impl ExchangeReceiverPin {
         if st.canceled {
             return Err(exchange_stopped());
         }
-        if !st.chunks.is_empty() || !st
-            .units
-            .exhausted(st.expected_senders.max(expected_senders))
+        if !st.chunks.is_empty()
+            || !st
+                .units
+                .exhausted(st.expected_senders.max(expected_senders))
         {
             return Ok(None);
         }

@@ -144,7 +144,7 @@ fn refund_revision_observes_ordinary_free_and_only_settled_funded_release() {
     assert_eq!(work.work_refund_revision(), Some(initial + 1));
 
     let domain = work.create_domain(1_024).unwrap();
-    let mut scope = domain.activate(1_024, 0).unwrap();
+    let mut scope = domain.activate(1_024).unwrap();
     let funded = scope.record_allocation(1_024);
     assert_eq!(scope.finish().accepted_live, 1_024);
     assert_eq!(work.work_refund_revision(), Some(initial + 1));
@@ -168,7 +168,7 @@ fn funded_continuation_keeps_idle_rights_across_a_real_maintenance_request() {
     let initial = work.work_committed_bytes();
     let revision = work.work_refund_revision();
 
-    let mut first = domain.activate(1_024, 0).unwrap();
+    let mut first = domain.activate(1_024).unwrap();
     let wire = first.record_allocation(1_024);
     authority.request_maintenance(MaintenanceReason::ExplicitLocalReclaim);
     authority.maintain(authority.maintenance_scan_bound().unwrap());
@@ -179,7 +179,7 @@ fn funded_continuation_keeps_idle_rights_across_a_real_maintenance_request() {
     assert_eq!(work.work_committed_bytes(), initial);
     assert_eq!(work.work_refund_revision(), revision);
 
-    let mut second = domain.activate(1_024, 0).unwrap();
+    let mut second = domain.activate(1_024).unwrap();
     let decoded = second.record_allocation(1_024);
     let finish = second.finish();
     assert_eq!((finish.accepted_live, finish.debt), (2_048, 0));

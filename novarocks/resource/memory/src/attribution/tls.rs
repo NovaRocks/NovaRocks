@@ -120,7 +120,11 @@ pub(crate) fn run_prepaid_allocation(
 }
 
 /// A later free uses the original ordinary source carried in the footer.
-pub(crate) fn redeem_prepaid_allocation(footer: RecordRef, layout: Layout, allocated_bytes: usize) -> bool {
+pub(crate) fn redeem_prepaid_allocation(
+    footer: RecordRef,
+    layout: Layout,
+    allocated_bytes: usize,
+) -> bool {
     let (source, ordinary) = footer.split_footer();
     ordinary
         && PREPAID_ALLOCATION

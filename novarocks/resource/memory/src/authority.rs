@@ -101,6 +101,7 @@ pub(crate) struct Shared {
     pub node_queries: Arc<NodeQueryRegistry>,
     pub funding_authority: crate::lane::work::WorkAuthority,
     pub funding_observer: crate::lane::work::WorkCommitmentRef,
+    pub unbound_funding_accounting: Arc<crate::lane::work::RecordAccounting>,
     pub observation_lanes: Mutex<crate::lane::registry::ObservationRegistry>,
     pub ceiling: u64,
     pub target: AtomicU64,
@@ -150,13 +151,18 @@ impl MemoryAuthority {
             crate::lane::RecordStorePin::Owned(store) => store.capacity() as usize,
         };
         let funding_authority = crate::lane::work::WorkAuthority::default();
+        let funding_observer =
+            crate::lane::work::WorkCommitmentRef::observation_only(&funding_authority);
+        let unbound_funding_accounting = Arc::new(crate::lane::work::RecordAccounting::Funding {
+            observer: funding_observer.clone(),
+            origin: None,
+        });
         let shared = Arc::new(Shared {
             record_store,
             work_authority: crate::lane::work::WorkAuthority::default(),
             node_queries: Arc::new(NodeQueryRegistry::default()),
-            funding_observer: crate::lane::work::WorkCommitmentRef::observation_only(
-                &funding_authority,
-            ),
+            funding_observer,
+            unbound_funding_accounting,
             funding_authority,
             observation_lanes: Mutex::new(crate::lane::registry::ObservationRegistry::new(
                 record_capacity,
