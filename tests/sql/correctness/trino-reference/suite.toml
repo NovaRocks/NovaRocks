@@ -9,7 +9,8 @@ heavy = { reason = "fixture", detail = "Requires the declared Trino reference im
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_table_changes_window]
-heavy = { reason = "fixture", detail = "Requires the declared Trino reference image, Spark, and an Iceberg REST fixture." }
+rest_isolation = "mv"
+heavy = { reason = "fixture", detail = "Requires the declared Trino reference image, Spark, and an MV-capable Iceberg REST fixture." }
 sequential_reason = { kind = "cluster", detail = "Spark and Trino observe the same table history across the ordered fixture phases." }
 
 [case_functions.iceberg_table_changes_window]

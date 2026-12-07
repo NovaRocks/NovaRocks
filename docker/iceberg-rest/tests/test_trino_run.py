@@ -26,7 +26,7 @@ class TrinoTests(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         self.root = Path(self.directory.name)
         self.env = self.root / "env.sh"
-        self.env.write_text("export NOVA_ENV_ID=worktree\nexport NOVA_ENV_REST_WAREHOUSE_URI=s3://novarocks/worktree/rest\nexport AWS_S3_ACCESS_KEY_ID=private-key\nexport AWS_S3_SECRET_ACCESS_KEY=private-secret\n")
+        self.env.write_text("export NOVA_ENV_ID=worktree\nexport NOVAROCKS_SPARK_REST_URI=http://rest:8181\nexport NOVA_ENV_REST_WAREHOUSE_URI=s3://novarocks/worktree/rest\nexport AWS_S3_ACCESS_KEY_ID=private-key\nexport AWS_S3_SECRET_ACCESS_KEY=private-secret\n")
         self.manifest = {"ready":True, "shared_docker":True,"runtime":{"machine":{"id":"exact-machine","control_root":"/owned/machine","daemon_id":"exact-daemon","version":"exact-version","generation":"exact-generation", "config":{"minio_volume":"exact-volume"},"server_warehouses":{"rest":"s3://warehouse/machine/rest","rest-mv":"s3://warehouse/machine/rest-mv"},
             "network":"captured-machine-network", "policy":{"max_run_seconds":86400,
             "cleanup_grace_seconds":300,"scratch_ttl_seconds":604800}}}}
@@ -44,7 +44,10 @@ class TrinoTests(unittest.TestCase):
                 calls.append(args)
                 envfile=Path(args[args.index("--env-file")+1])
                 self.assertEqual(envfile.stat().st_mode & 0o777,0o600)
-                self.assertIn("private-secret",envfile.read_text())
+                settings = envfile.read_text()
+                self.assertIn("private-secret", settings)
+                self.assertIn("NOVA_TRINO_REST_URI=http://rest:8181\n", settings)
+                self.assertIn("NOVA_TRINO_REST_WAREHOUSE=s3://novarocks/worktree/rest\n", settings)
                 return "c"*64
         with patch.dict(os.environ,{},clear=True):
             context=fixture_run.admit(self.env)[2].as_dict()
@@ -60,6 +63,27 @@ class TrinoTests(unittest.TestCase):
         self.assertFalse(envfile_exists(args))
         self.sweep.assert_called_once()
         self.assertEqual(self.sweep.call_args.kwargs["budget"].as_dict(), context)
+
+    def test_start_uses_the_same_mv_rest_catalog_as_spark(self):
+        image = {"Id": "sha256:captured", "Config": {"Cmd": ["/bin/entry"]}}
+        backend = Mock(timeout=90)
+        backend.inspect.side_effect = [image, {"Id": "c" * 64, "Image": image["Id"]}]
+
+        def capture_environment(args):
+            settings = Path(args[args.index("--env-file") + 1]).read_text()
+            self.assertIn("NOVA_TRINO_REST_URI=http://rest-mv:8181\n", settings)
+            self.assertIn("NOVA_TRINO_REST_WAREHOUSE=s3://novarocks/worktree/rest-mv\n", settings)
+            return "c" * 64
+
+        backend.command.side_effect = capture_environment
+        with self.env.open("a") as output:
+            output.write("export NOVAROCKS_SPARK_REST_URI=http://rest-mv:8181\n"
+                         "export NOVAROCKS_SPARK_REST_MV_URI=http://rest-mv:8181\n"
+                         "export NOVAROCKS_ICEBERG_REST_MV_WAREHOUSE=s3://novarocks/worktree/rest-mv\n")
+        with patch.dict(os.environ, {}, clear=True):
+            context = fixture_run.admit(self.env)[2].as_dict()
+            os.environ["NOVA_FIXTURE_RUN_CONTEXT"] = json.dumps(context)
+            trino_run.start(self.env, "pin", "unique", self.root, backend)
 
     def test_malformed_image_command_is_rejected(self):
         for command in ({"Entrypoint":"/bin/guess"},{"Entrypoint":[]},{"Cmd":[None]}):
