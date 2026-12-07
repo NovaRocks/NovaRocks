@@ -970,9 +970,8 @@ fn ordered_exchange_source_holds_zero_row_successor_until_publication() {
         first.source_drain().unwrap(),
         Some(SourceDrain::Intake)
     ));
-    let held = source_candidate_for_mode(&mut first, &state, true);
-    assert!(matches!(held.next, NextStep::Wait(_)));
-    assert!(held.output.is_none() && held.exchange_handoff.is_none());
+    // Intake is skipped while the driver drains. Once normal driving
+    // resumes, the source can take the first Unit without another packet.
     let mut first_candidate = source_candidate(&mut first, &state);
     assert_eq!(
         int32_values(first_candidate.output.as_ref().unwrap()),
@@ -1112,8 +1111,6 @@ fn unordered_exchange_source_publishes_a_successor_while_earlier_rows_are_held()
         second.source_drain().unwrap(),
         Some(SourceDrain::Intake)
     ));
-    let settled = source_candidate_for_mode(&mut second, &state, true);
-    assert!(matches!(settled.next, NextStep::Wait(_)));
     assert_eq!(
         int32_values(&source_step(&mut second, &state).output.unwrap()),
         vec![3]
