@@ -377,8 +377,9 @@ impl Scenario for WorkerDrainShutdown {
             // Keep the worker alive until that independent observation arrives.
             wait_membership(context, "worker-drain-coordinator-observed", |rows| {
                 rows.iter().any(|row| {
-                    row.reported_state.as_deref() == Some("Draining")
-                        && !row.eligible
+                    row.state.split('|').any(|status| status == "Draining")
+                        && row.last_heartbeat_result.as_deref() == Some("verified")
+                        && !row.is_eligible_live()
                         && row.verified_process_id().ok() == Some(backend)
                 })
             })?;
