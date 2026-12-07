@@ -97,8 +97,10 @@ pub enum StatementStageState {
     Planned,
     Pending,
     Running,
+    Flushing,
     Finished,
     Canceled,
+    Aborting,
     Aborted,
     Failed,
 }
@@ -109,8 +111,10 @@ impl StatementStageState {
             Self::Planned => "PLANNED",
             Self::Pending => "PENDING",
             Self::Running => "RUNNING",
+            Self::Flushing => "FLUSHING",
             Self::Finished => "FINISHED",
             Self::Canceled => "CANCELED",
+            Self::Aborting => "ABORTING",
             Self::Aborted => "ABORTED",
             Self::Failed => "FAILED",
         }
@@ -895,52 +899,65 @@ impl StageObservation {
     fn state(&self, observation_closed: bool) -> Option<StatementStageState> {
         let mut all_terminal = true;
         let mut all_installed = true;
+        let mut all_flush_compatible = true;
         let mut active = false;
+        let mut flushing = false;
         let mut rejected = false;
-        let mut failed = false;
+        let mut aborting = false;
         let mut aborted = false;
         let mut canceled = false;
         for record in &self.tasks {
             if record.create == CreateEvidence::Rejected {
                 rejected = true;
+                all_flush_compatible = false;
                 continue;
             }
             let Some(status) = record.status.as_ref() else {
-                if observation_closed {
-                    return None;
-                }
                 all_terminal = false;
                 all_installed = false;
+                all_flush_compatible = false;
                 continue;
             };
-            if observation_closed && !status.is_terminal() {
-                return None;
+            let state = status.state();
+            if state == TaskState::Failed {
+                // The original stage is already failed. A missing or still
+                // running peer cannot revise this terminal observation.
+                return Some(StatementStageState::Failed);
             }
             all_terminal &= status.is_terminal();
             all_installed &= status.installed() || status.is_terminal();
-            active |= status.state() != TaskState::Planned;
-            failed |= status.state() == TaskState::Failed;
-            aborted |= status.state() == TaskState::Aborted;
-            canceled |=
-                status.state() == TaskState::Canceled && !status.is_success_compatible_terminal();
+            all_flush_compatible &= matches!(
+                state,
+                TaskState::Flushing | TaskState::Finished | TaskState::Canceled
+            );
+            active |= state != TaskState::Planned;
+            flushing |= state == TaskState::Flushing;
+            aborting |= state == TaskState::Aborting;
+            aborted |= state == TaskState::Aborted;
+            canceled |= state == TaskState::Canceled;
         }
-        if all_terminal {
-            Some(if failed {
-                StatementStageState::Failed
-            } else if aborted || rejected {
+        if observation_closed && !all_terminal {
+            return None;
+        }
+        Some(if aborting || (aborted && !all_terminal) {
+            StatementStageState::Aborting
+        } else if all_terminal {
+            if aborted || rejected {
                 StatementStageState::Aborted
             } else if canceled {
                 StatementStageState::Canceled
             } else {
                 StatementStageState::Finished
-            })
+            }
+        } else if flushing && all_flush_compatible {
+            StatementStageState::Flushing
         } else if active {
-            Some(StatementStageState::Running)
+            StatementStageState::Running
         } else if all_installed {
-            Some(StatementStageState::Pending)
+            StatementStageState::Pending
         } else {
-            Some(StatementStageState::Planned)
-        }
+            StatementStageState::Planned
+        })
     }
 
     fn snapshot(

@@ -130,7 +130,7 @@ fn exact_create_refusal_is_visible_before_the_same_failure_handoff_is_consumed()
     for create_rejected_without_custody in [false, true] {
         let mut f = Fixture::new();
         let (bank, _) = bank(&f);
-        let mut workload = WorkloadControl::try_new_counted(WorkloadConfig::default()).unwrap();
+        let workload = WorkloadControl::try_new_counted(WorkloadConfig::default()).unwrap();
         workload
             .owner
             .configure_result_capacity(ResultCapacityConfig::V1)

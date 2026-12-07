@@ -69,6 +69,156 @@ fn one_stage(tasks: &[TaskIdentity], table_scan: bool) -> Vec<StatementStagePlan
     }]
 }
 
+#[test]
+fn stage_preserves_flushing_and_known_failure_while_peers_exit() {
+    use novarocks_execution_contract::{
+        AbortCause, SafeDetail, TaskFailure, TerminationDetail,
+        failure::{FailureClass, FailureFact, FailureReason},
+    };
+    use std::num::NonZeroU16;
+
+    let fixture = Fixture::new(None);
+    let registration = fixture.post(None);
+    let session = fixture.session(&registration);
+    let statement = fixture.begin(session.token()).unwrap();
+    let writer = fixture
+        .service
+        .statement_execution_writer(statement.token())
+        .unwrap();
+    let backend = BackendProcessId::new_v7();
+    let first = task(1, 1, 1, backend);
+    let peer = task(1, 1, 2, backend);
+    writer
+        .register_attempt(first, one_stage(&[first, peer], false), true, None)
+        .unwrap();
+
+    let observe = |task, version, state, termination| {
+        writer
+            .observe_status(
+                TaskStatus::try_new(
+                    task,
+                    TaskStatusVersion::new(version).unwrap(),
+                    state,
+                    termination,
+                    TaskOutputFacts::default(),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+    };
+    let stage_state = || {
+        let graph = registration.execution_snapshot().output_stage.unwrap();
+        let stage = &graph.stages[graph.root];
+        (stage.state, stage.done)
+    };
+
+    observe(first, 2, TaskState::Flushing, None);
+    observe(peer, 2, TaskState::Running, None);
+    assert_eq!(stage_state(), (StatementStageState::Running, false));
+    observe(peer, 3, TaskState::Flushing, None);
+    assert_eq!(stage_state(), (StatementStageState::Flushing, false));
+    observe(
+        first,
+        3,
+        TaskState::Aborting,
+        Some(TerminationDetail::Aborted(AbortCause::PeerTaskFailed)),
+    );
+    assert_eq!(stage_state(), (StatementStageState::Aborting, false));
+    let failure = TaskFailure::new(
+        FailureFact::new(
+            FailureClass::Data,
+            FailureReason::new(
+                NonZeroU16::new(u16::MAX).unwrap(),
+                NonZeroU16::new(1).unwrap(),
+            ),
+        ),
+        SafeDetail::new("original task failure").unwrap(),
+    );
+    observe(
+        peer,
+        4,
+        TaskState::Failed,
+        Some(TerminationDetail::Failed(failure)),
+    );
+    assert_eq!(stage_state(), (StatementStageState::Failed, true));
+
+    writer
+        .close_local_observation(first.query_execution_id())
+        .unwrap();
+    let conclusion = ClientQueryConclusion::Failed(USER_CANCELED);
+    assert_eq!(
+        fixture
+            .service
+            .settle_client_query(&registration, conclusion.clone(), fixture.at(4)),
+        Some(conclusion)
+    );
+    assert_eq!(stage_state(), (StatementStageState::Failed, true));
+}
+
+#[test]
+fn success_compatible_task_cancellation_preserves_the_actual_stage_state() {
+    use novarocks_execution_contract::{CancelReason, TerminationDetail};
+
+    let fixture = Fixture::new(None);
+    let registration = fixture.post(None);
+    let session = fixture.session(&registration);
+    let statement = fixture.begin(session.token()).unwrap();
+    let writer = fixture
+        .service
+        .statement_execution_writer(statement.token())
+        .unwrap();
+    let backend = BackendProcessId::new_v7();
+    let first = task(1, 1, 1, backend);
+    let peer = task(1, 1, 2, backend);
+    writer
+        .register_attempt(first, one_stage(&[first, peer], true), true, None)
+        .unwrap();
+    writer
+        .observe_status(
+            TaskStatus::try_new(
+                first,
+                TaskStatusVersion::new(2).unwrap(),
+                TaskState::Flushing,
+                None,
+                TaskOutputFacts::default(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    let canceled = TaskStatus::try_new(
+        peer,
+        TaskStatusVersion::new(2).unwrap(),
+        TaskState::Canceled,
+        Some(TerminationDetail::Canceled(
+            CancelReason::UpstreamNoLongerNeeded,
+        )),
+        TaskOutputFacts::default(),
+    )
+    .unwrap();
+    assert!(canceled.is_success_compatible_terminal());
+    writer.observe_status(canceled).unwrap();
+
+    let stage_state = || {
+        let graph = registration.execution_snapshot().output_stage.unwrap();
+        let stage = &graph.stages[graph.root];
+        (stage.state, stage.done)
+    };
+    assert_eq!(stage_state(), (StatementStageState::Flushing, false));
+    writer
+        .observe_status(
+            TaskStatus::try_new(
+                first,
+                TaskStatusVersion::new(3).unwrap(),
+                TaskState::Finished,
+                None,
+                TaskOutputFacts::new(true),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(stage_state(), (StatementStageState::Canceled, true));
+}
+
 #[tokio::test]
 async fn success_waits_for_receipt_and_combines_actual_replacement_work_once() {
     let fixture = Fixture::new(None);
