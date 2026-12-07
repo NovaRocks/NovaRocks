@@ -114,8 +114,11 @@ pub(super) fn capture(
         );
         let identity = BackendIdentity {
             index,
-            backend_process_id: topology[index].process_id.clone(),
-            build_identity: topology[index].build_identity.clone(),
+            backend_process_id: topology[index].verified_process_id()?.to_string(),
+            build_identity: topology[index]
+                .build_identity
+                .clone()
+                .context("eligible backend has no build identity")?,
             launch: launch.clone(),
         };
         let directory = root.join(format!("be-{index}"));

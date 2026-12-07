@@ -386,7 +386,7 @@ fn task_counts(handle: &CrossProcessCluster) -> Result<Vec<BackendTaskCounts>> {
                 Ok(value)
             };
             Ok(BackendTaskCounts {
-                process_id: row.process_id,
+                process_id: row.verified_process_id()?.to_string(),
                 created: sample("novarocks_backend_task_execution_tasks_created_total ")?
                     .with_context(|| format!("BE[{index}] omitted the task admission counter"))?,
                 finished_roots: sample(

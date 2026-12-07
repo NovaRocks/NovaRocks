@@ -224,9 +224,12 @@ class RendererTests(RendererCase):
                 self.assertEqual(settings["node-scheduler.include-coordinator"], "false")
                 self.assertEqual(sidecar["novarocks.state-store.path"], str(self.entry / "frontend-state.sqlite"))
                 bind_ports.add(int(sidecar["novarocks.local-client.port"]))
+                self.assertNotIn("novarocks.internal-communication.port", sidecar)
             else:
                 self.assertNotIn("node-scheduler.include-coordinator", settings)
                 bind_ports.add(int(sidecar["novarocks.internal-communication.control-port"]))
+                bind_ports.add(int(sidecar["novarocks.internal-communication.port"]))
+                self.assertEqual(settings["discovery.uri"], "${ENV:NOVA_TRINO_DISCOVERY_URI}")
             self.assertEqual(node["node.environment"], manifest["novarocks"]["node_environment"])
             self.assertEqual(node["node.id"], manifest["novarocks"]["role_endpoints"][instance]["installation_id"])
             self.assertEqual(node["node.data-dir"], manifest["novarocks"]["role_data_dirs"][instance])
@@ -234,7 +237,6 @@ class RendererTests(RendererCase):
             ids.add(node["node.id"])
             data_roots.add(node["node.data-dir"])
             bind_ports.add(int(settings["http-server.http.port"]))
-            bind_ports.add(int(sidecar["novarocks.internal-communication.port"]))
             properties = (role_root / "catalog/ice_rest.properties").read_text()
             self.assertIn("iceberg.rest-catalog.uri=${ENV:NOVAROCKS_ICEBERG_REST_URI}", properties)
             self.assertIn("s3.endpoint=${ENV:AWS_S3_ENDPOINT}", properties)
@@ -243,7 +245,7 @@ class RendererTests(RendererCase):
             self.assertEqual((role_root / "config.properties").stat().st_mode & 0o777, 0o644)
         self.assertEqual(len(ids), 4)
         self.assertEqual(len(data_roots), 4)
-        self.assertEqual(len(bind_ports), 12)
+        self.assertEqual(len(bind_ports), 11)
         cluster = tomllib.loads((directory / 'sql-test.toml').read_text())['cluster']
         self.assertEqual(cluster, {
             'host': '127.0.0.1',

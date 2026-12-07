@@ -34,6 +34,8 @@ pub(crate) const SERVER: Component = Component {
     issue: None,
 };
 
+pub(crate) const DISCOVERY_URI: &str = "discovery.uri";
+
 pub(crate) const fn role_of(role: ClusterRole) -> Role {
     match role {
         ClusterRole::Fe => Role::Fe,
@@ -423,7 +425,7 @@ macro_rules! role_inputs {
     (@sensitive $sensitive:expr) => { $sensitive };
     (@recovery) => { None };
     (@recovery $recovery:expr) => { Some(Recovery($recovery)) };
-    ($( $purpose:ident, $key:literal, $roles:ident, $policy:expr, $default:expr,
+    ($( $purpose:ident, $key:expr, $roles:ident, $policy:expr, $default:expr,
         $description:literal $(, $sensitive:expr)? $(=> $recovery:literal)? ;)*) => {
         &[$(PropertyDeclaration {
             purpose: $purpose,
@@ -477,10 +479,10 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Management impersonation requires a supported authentication policy" => "Support authenticated management impersonation";
     Server, "management.user.https-enabled", Both, Policy::Unsupported(Impact::Security), Unavailable,
         "Management impersonation requires a supported authentication policy" => "Support authenticated management impersonation";
-    Server, "discovery.uri", Both, Supported(NonEmptyText), Unavailable,
-        "Trino discovery endpoint declared by the deployment";
+    Server, DISCOVERY_URI, Both, Supported(List), Unavailable,
+        "HTTP(S) discovery URI list; required for workers, optional on the coordinator";
     Server, "internal-communication.shared-secret", Both, Supported(NonEmptyText), Required,
-        "Role-local RPC trust input", true;
+        "Role-local deployment trust input for RPC and worker announcements", true;
     Server, "internal-communication.https.required", Both, Supported(Boolean), Trino("false"),
         "Whether public HTTPS is required for internal communication";
     Server, "internal-communication.https.keystore.path", Both, Policy::Unsupported(Impact::Security), Unavailable,
@@ -545,36 +547,36 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Milliseconds";
     Sidecar, "novarocks.catalog.skip-catalogs", Both, Supported(Text), Fixed("[]"),
         "Literal catalog names skipped by NovaRocks";
-    Sidecar, "novarocks.cluster.backend-announce-initial-backoff-ms", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Milliseconds";
-    Sidecar, "novarocks.cluster.backend-announce-interval-ms", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Milliseconds";
-    Sidecar, "novarocks.cluster.backend-announce-lease-ttl-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Milliseconds";
-    Sidecar, "novarocks.cluster.backend-announce-max-backoff-ms", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Milliseconds";
+    Sidecar, "novarocks.cluster.backend-announce-initial-backoff-ms", Both, Policy::Unsupported(Impact::Result), Unavailable,
+        "Retired announcement setting" => "Remove this key; worker announcements use a fixed 5-second cadence and coordinators retain registrations for 30 seconds";
+    Sidecar, "novarocks.cluster.backend-announce-interval-ms", Both, Policy::Unsupported(Impact::Result), Unavailable,
+        "Retired announcement setting" => "Remove this key; worker announcements use a fixed 5-second cadence and coordinators retain registrations for 30 seconds";
+    Sidecar, "novarocks.cluster.backend-announce-lease-ttl-ms", Both, Policy::Unsupported(Impact::Result), Unavailable,
+        "Retired announcement setting" => "Remove this key; worker announcements use a fixed 5-second cadence and coordinators retain registrations for 30 seconds";
+    Sidecar, "novarocks.cluster.backend-announce-max-backoff-ms", Both, Policy::Unsupported(Impact::Result), Unavailable,
+        "Retired announcement setting" => "Remove this key; worker announcements use a fixed 5-second cadence and coordinators retain registrations for 30 seconds";
     Sidecar, "novarocks.cluster.heartbeat-interval-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Milliseconds";
     Sidecar, "novarocks.cluster.heartbeat-timeout-retries", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
-    Sidecar, "novarocks.internal-communication.advertise-control-port", Be, Supported(Text), Unavailable,
+    Sidecar, "novarocks.internal-communication.advertise-control-port", Be, Supported(Text), DerivedByOwner("Worker Control listen port"),
         "Advertised BE RPC control port";
-    Sidecar, "novarocks.internal-communication.advertise-port", Both, Supported(Text), Unavailable,
+    Sidecar, "novarocks.internal-communication.advertise-port", Be, Supported(Text), DerivedByOwner("Worker Data listen port"),
         "Advertised RPC port";
-    Sidecar, "novarocks.internal-communication.bind-ip", Both, Supported(Text), Unavailable,
+    Sidecar, "novarocks.internal-communication.bind-ip", Be, Supported(Text), Unavailable,
         "RPC bind address";
-    Sidecar, "novarocks.internal-communication.control-port", Be, Supported(Text), Required,
-        "BE RPC control port";
-    Sidecar, "novarocks.internal-communication.frontend-endpoint", Be, Supported(Text), Required,
-        "FE endpoint for BE membership and control";
-    Sidecar, "novarocks.internal-communication.port", Both, Supported(Text), Unavailable,
-        "RPC listen port";
-    Sidecar, "novarocks.internal-communication.tls.certificate-chain-path", Both, Supported(Text), Unavailable,
-        "RPC TLS certificate chain path";
-    Sidecar, "novarocks.internal-communication.tls.private-key-path", Both, Supported(Text), Unavailable,
-        "RPC TLS private key path", true;
+    Sidecar, "novarocks.internal-communication.control-port", Be, Supported(Text), Fixed("9081"),
+        "Worker RPC Control listen port, default 9081";
+    Sidecar, "novarocks.internal-communication.frontend-endpoint", Both, Policy::Unsupported(Impact::Result), Unavailable,
+        "Retired coordinator RPC endpoint" => "Remove this key and set discovery.uri in the worker config.properties to the coordinator's primary HTTP(S) endpoint";
+    Sidecar, "novarocks.internal-communication.port", Be, Supported(Text), Fixed("9080"),
+        "Worker RPC Data listen port, default 9080";
+    Sidecar, "novarocks.internal-communication.tls.certificate-chain-path", Be, Supported(Text), Unavailable,
+        "Worker RPC listener certificate chain path, required in PEM mode";
+    Sidecar, "novarocks.internal-communication.tls.private-key-path", Be, Supported(Text), Unavailable,
+        "Worker RPC listener private key path, required in PEM mode", true;
     Sidecar, "novarocks.internal-communication.tls.trust-roots-path", Both, Supported(Text), Unavailable,
-        "RPC TLS trust roots path";
+        "RPC client trust roots path, required in PEM mode";
     Sidecar, "novarocks.internal-communication.transport", Both, Supported(Text), Fixed("h2c"),
         "RPC transport";
     Sidecar, "novarocks.local-client.default-time-zone", Fe, Supported(Text), Unavailable,
@@ -593,11 +595,11 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Authorize an exact whole-value reference for a published field";
     Sidecar, "novarocks.public-source.node.internal-address", Both, Supported(Text), Unavailable,
         "Authorize an exact whole-value reference for a published field";
-    Sidecar, "novarocks.public-source.novarocks.internal-communication.bind-ip", Both, Supported(Text), Unavailable,
+    Sidecar, "novarocks.public-source.novarocks.internal-communication.bind-ip", Be, Supported(Text), Unavailable,
         "Authorize an exact whole-value reference for a published field";
     Sidecar, "novarocks.public-source.novarocks.internal-communication.control-port", Be, Supported(Text), Unavailable,
         "Authorize an exact whole-value reference for a published field";
-    Sidecar, "novarocks.public-source.novarocks.internal-communication.port", Both, Supported(Text), Unavailable,
+    Sidecar, "novarocks.public-source.novarocks.internal-communication.port", Be, Supported(Text), Unavailable,
         "Authorize an exact whole-value reference for a published field";
     Sidecar, "novarocks.public-source.novarocks.local-client.port", Fe, Supported(Text), Unavailable,
         "Authorize an exact whole-value reference for a published field";

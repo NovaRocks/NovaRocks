@@ -55,7 +55,7 @@ for name in names:
         text=Path(os.environ['FAKE_RUNNER_TEMPLATE']).read_text()
     else:
         info=dict(schema_version=1, actual_cfg=dict(debug_assertions=True), capabilities=[dict(owner='fixture',compiled_capabilities=['test-controls'])])
-        text='#!/usr/bin/env python3\nimport json, sys\n' + ("if '--list-suites' in sys.argv:\n print('filter' if '--suite' in sys.argv else 'filter\\nssb')\n sys.exit(0)\n" if name == 'novarocks-sql-test' else '') + 'print(' + repr(json.dumps(info)) + ')\n'
+        text='#!/usr/bin/env python3\nimport json, sys\n' + ("if '--list-suites' in sys.argv:\n print('filter\\nssb' if '--include-explicit' in sys.argv else 'filter')\n sys.exit(0)\n" if name == 'novarocks-sql-test' else '') + 'print(' + repr(json.dumps(info)) + ')\n'
     path.write_text(text); path.chmod(0o755)
     print(json.dumps(dict(reason='compiler-artifact', target=dict(name=name, kind=['bin']),profile=dict(test=False), executable=str(path))))
 ARTIFACTS

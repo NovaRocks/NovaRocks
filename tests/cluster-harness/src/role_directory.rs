@@ -24,7 +24,7 @@ use anyhow::{Context, Result, ensure};
 
 use crate::{
     ClusterProcessRole, CrossProcessConfigOverlay, CrossProcessRuntime, FE_STATE_STORE_FILE_NAME,
-    LaunchProfile, PreparedRpcTrustFixture, RoleFile, RoleOverride, RoleTarget, RpcEndpoint,
+    LaunchProfile, PreparedRpcTrustFixture, RoleFile, RoleOverride, RoleTarget,
     RpcTrustFixtureMode, SYSTEM_RPC_TRUST_SECRET_ENV,
     preconfigured_catalog::{java_properties, launcher_property_value},
     role_catalog_directory, stage_role_catalogs,
@@ -114,6 +114,7 @@ pub(crate) struct RoleDirectoryInput<'a> {
     pub overlay: &'a CrossProcessConfigOverlay,
     pub rpc_trust: &'a PreparedRpcTrustFixture,
     pub profile: LaunchProfile,
+    pub discovery_uri: Option<&'a str>,
 }
 
 impl RoleDirectoryInput<'_> {
@@ -157,9 +158,24 @@ impl RoleDirectoryInput<'_> {
             "internal-communication.shared-secret",
             Some(&format!("${{ENV:{SYSTEM_RPC_TRUST_SECRET_ENV}}}")),
         )?;
-        set(&root, &RoleFile::Config, "discovery.uri", None)?;
+        let direct_discovery_uri = format!("http://127.0.0.1:{}", self.runtime.fe_http_port);
+        let discovery_uri = self.discovery_uri.unwrap_or(&direct_discovery_uri);
+        set(
+            &root,
+            &RoleFile::Config,
+            "discovery.uri",
+            (!frontend).then_some(discovery_uri),
+        )?;
+        if frontend && self.discovery_uri.is_some() {
+            set(
+                &root,
+                &RoleFile::Config,
+                "http-server.process-forwarded",
+                Some("IGNORE"),
+            )?;
+        }
 
-        let (http, grpc) = if frontend {
+        let http = if frontend {
             ensure!(
                 advertised.is_none(),
                 "only a backend can advertise proxy ports"
@@ -174,7 +190,7 @@ impl RoleDirectoryInput<'_> {
                 "novarocks.state-store.path",
                 path_value(&self.runtime_dir.join(FE_STATE_STORE_FILE_NAME))?,
             )?;
-            (self.runtime.fe_http_port, self.runtime.fe_grpc_port)
+            self.runtime.fe_http_port
         } else {
             let be = &self.runtime.be[index];
             sidecar(
@@ -182,14 +198,7 @@ impl RoleDirectoryInput<'_> {
                 "novarocks.internal-communication.control-port",
                 be.control_grpc,
             )?;
-            let endpoint = RpcEndpoint::from_host_port(host, self.runtime.fe_grpc_port)
-                .map_err(anyhow::Error::msg)
-                .context("resolve frontend endpoint for the RPC trust fixture")?;
-            sidecar(
-                &root,
-                "novarocks.internal-communication.frontend-endpoint",
-                endpoint,
-            )?;
+            sidecar(&root, "novarocks.internal-communication.port", be.grpc)?;
             if let Some((data, control)) = advertised {
                 ensure!(
                     data != 0 && control != 0,
@@ -206,7 +215,7 @@ impl RoleDirectoryInput<'_> {
                     control,
                 )?;
             }
-            (be.http, be.grpc)
+            be.http
         };
         set(
             &root,
@@ -214,7 +223,6 @@ impl RoleDirectoryInput<'_> {
             "http-server.http.port",
             Some(&http.to_string()),
         )?;
-        sidecar(&root, "novarocks.internal-communication.port", grpc)?;
 
         let mode = self.rpc_trust.fixture.mode();
         let transport = match mode {
@@ -240,7 +248,8 @@ impl RoleDirectoryInput<'_> {
                 &self.rpc_trust.pem_paths.trust_roots,
             ),
         ] {
-            let path = (mode == RpcTrustFixtureMode::Pem)
+            let client_roots = key == "novarocks.internal-communication.tls.trust-roots-path";
+            let path = (mode == RpcTrustFixtureMode::Pem && (!frontend || client_roots))
                 .then(|| path_value(path))
                 .transpose()?;
             set(&root, &RoleFile::Sidecar, key, path.as_deref())?;
@@ -558,7 +567,6 @@ mod tests {
         let runtime = CrossProcessRuntime {
             fe_trino_port: 11,
             fe_http_port: 12,
-            fe_grpc_port: 13,
             be: vec![
                 BePorts {
                     http: 14,
@@ -582,6 +590,7 @@ mod tests {
             runtime_dir: work.path(),
             overlay: &overlay,
             rpc_trust: &trust,
+            discovery_uri: None,
             profile: LaunchProfile::FaultScenario,
         };
         let (fe, log) = input.write(ClusterProcessRole::Fe, 0, None).unwrap();

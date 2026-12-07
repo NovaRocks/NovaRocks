@@ -71,6 +71,10 @@ pub(super) fn verify(prepared: &Prepared, binary: &Path, image: &str, version: &
                 &[
                     ("http-server.http.port", Some("0")),
                     (
+                        "discovery.uri",
+                        Some(&format!("http://127.0.0.1:{}", inactive_frontend.port())),
+                    ),
+                    (
                         "http-server.authentication.allow-insecure-over-http",
                         Some("false"),
                     ),
@@ -94,10 +98,6 @@ pub(super) fn verify(prepared: &Prepared, binary: &Path, image: &str, version: &
                     (
                         "novarocks.internal-communication.control-port",
                         Some(&control_port.port().to_string()),
-                    ),
-                    (
-                        "novarocks.internal-communication.frontend-endpoint",
-                        Some(&format!("127.0.0.1:{}", inactive_frontend.port())),
                     ),
                 ],
             ),

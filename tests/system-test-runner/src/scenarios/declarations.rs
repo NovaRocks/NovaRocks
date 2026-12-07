@@ -216,6 +216,7 @@ fn uses_private_rest_warehouse(module: &str, name: &str) -> bool {
                 | "frontend-lifecycle/catalog-partial-readiness"
                 | "frontend-lifecycle/static-file-disposable-carrier"
                 | "membership/catalog-manifest-pages"
+                | "membership/discovery-iceberg"
                 | "membership/pre-ready-dml-no-recovery"
                 | "membership/pre-ready-replan"
                 | "membership/worker-drain-shutdown"

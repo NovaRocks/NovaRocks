@@ -50,15 +50,13 @@ use crate::rpc_lane::{
     SharedObserver, StreamDirection,
 };
 
-/// Independent admission domains; incoming Membership never borrows outgoing positions.
+/// Independent Data and Control admission domains.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TransportClass {
     /// Incoming FE data and both directions of peer exchange/runtime filters.
     Data,
     /// Incoming FE lifecycle, conservative outgoing reports, and handshakes.
     Control,
-    /// Frontend incoming Backend announcements, including bootstrap and closing tails.
-    Membership,
 }
 
 impl TransportClass {
@@ -66,7 +64,6 @@ impl TransportClass {
         match self {
             Self::Data => 0,
             Self::Control => 1,
-            Self::Membership => 2,
         }
     }
 
@@ -75,7 +72,6 @@ impl TransportClass {
         match self {
             Self::Data => "data",
             Self::Control => "control",
-            Self::Membership => "membership",
         }
     }
 }
@@ -210,28 +206,10 @@ impl AdmissionDimensions {
     pub fn connection_positions(&self) -> io::Result<usize> {
         add(self.data_positions, self.control_positions)
     }
-
-    /// Frontend incoming membership (physical, handshake) counts, independent of outgoing lanes.
-    pub fn frontend_membership(g: &ResultSupportGeometry) -> io::Result<(usize, usize)> {
-        let backends = value(g.transport_maximum_live_backends)?;
-        let connecting = value(g.transport_connecting_positions_per_lane)?;
-        let positions = mul(
-            backends,
-            add(
-                1,
-                add(connecting, value(g.transport_closing_positions_per_lane)?)?,
-            )?,
-        )?;
-        let handshakes = mul(backends, connecting)?;
-        if positions == 0 || handshakes == 0 {
-            return Err(invalid());
-        }
-        Ok((positions, handshakes))
-    }
 }
 
 /// Which role's lanes an admission serves. A Backend serves RPC lanes and
-/// dials peers and its Frontend; a Frontend dials Backend lanes and serves membership.
+/// dials its peers. A Frontend dials Backend lanes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TransportRole {
     Backend,
@@ -265,7 +243,7 @@ struct FrontendOutgoingState {
     requests: [usize; 4],
 }
 
-/// Frontend outgoing public-exit observations, independent of incoming Membership.
+/// Frontend outgoing public-exit observations.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FrontendOutgoingSnapshot {
     pub closed: bool,
@@ -291,7 +269,7 @@ impl FrontendOutgoingSnapshot {
 struct Core {
     role: TransportRole,
     dimensions: AdmissionDimensions,
-    classes: [ClassState; 3],
+    classes: [ClassState; 2],
     connection_keys: RpcConnectionKeyCapacity,
     incoming_keys: RpcIncomingKeyCapacity,
     incoming_streams: [RpcLaneStreamGate; RpcLane::COUNT],
@@ -302,22 +280,14 @@ struct Core {
 }
 
 /// Stream positions a Backend serves per lane: every legal connection of the
-/// lane times the per-connection stream limit H2 advertises. A Frontend
-/// serves only the Membership lane.
+/// lane times the per-connection stream limit H2 advertises.
 pub fn incoming_lane_stream_limit(
     role: TransportRole,
     lane: RpcLane,
     g: &ResultSupportGeometry,
 ) -> io::Result<usize> {
     if role == TransportRole::Frontend {
-        return if lane == RpcLane::Membership {
-            mul(
-                AdmissionDimensions::frontend_membership(g)?.0,
-                value(g.transport_streams_per_connection)?,
-            )
-        } else {
-            Ok(0)
-        };
+        return Ok(0);
     }
     let frontends = value(g.transport_authenticated_live_frontends_per_backend)?;
     let backends = value(g.transport_maximum_live_backends)?;
@@ -343,8 +313,6 @@ pub fn incoming_lane_stream_limit(
             backends,
             value(g.transport_runtime_filter_connections_per_peer)?,
         )?,
-        // Announce is served by the Frontend's membership listener.
-        RpcLane::Membership => 0,
     };
     mul(connections, value(g.transport_streams_per_connection)?)
 }
@@ -432,11 +400,6 @@ impl RpcTransportAdmission {
         observer: SharedObserver,
     ) -> io::Result<Self> {
         let g = ResultSupportGeometry::V1;
-        let (membership_positions, membership_handshakes) = if role == TransportRole::Frontend {
-            AdmissionDimensions::frontend_membership(&g)?
-        } else {
-            (0, 0)
-        };
         let mut limits = [0; RpcLane::COUNT];
         for lane in RpcLane::ALL {
             limits[lane.index()] = incoming_lane_stream_limit(role, lane, &g)?;
@@ -457,7 +420,6 @@ impl RpcTransportAdmission {
                 classes: [
                     ClassState::new(dimensions.data_positions, dimensions.data_handshakes),
                     ClassState::new(dimensions.control_positions, dimensions.control_handshakes),
-                    ClassState::new(membership_positions, membership_handshakes),
                 ],
                 connection_keys: RpcConnectionKeyCapacity::new()?,
                 incoming_keys: RpcIncomingKeyCapacity::new()?,
@@ -468,11 +430,7 @@ impl RpcTransportAdmission {
                 frontend_outgoing_changed: Arc::new(Notify::new()),
             }),
         };
-        for class in [
-            TransportClass::Data,
-            TransportClass::Control,
-            TransportClass::Membership,
-        ] {
+        for class in [TransportClass::Data, TransportClass::Control] {
             admission.publish(class, PositionKind::Connection);
             admission.publish(class, PositionKind::Handshake);
         }
@@ -1064,112 +1022,6 @@ mod tests {
         assert!(dimensions.control_positions > dimensions.control_handshakes);
         assert_eq!(dimensions.data_handshakes, 32);
         assert_eq!(dimensions.control_handshakes, 8);
-    }
-
-    #[test]
-    fn membership_saturation_never_borrows_outgoing_positions_and_returns_on_exit() {
-        let admission = RpcTransportAdmission::frontend(None).unwrap();
-        let class = TransportClass::Membership;
-        assert_eq!(admission.positions(class), 96);
-        assert_eq!(admission.handshake_positions(class), 32);
-        assert_eq!(
-            incoming_lane_stream_limit(
-                TransportRole::Frontend,
-                RpcLane::Membership,
-                &ResultSupportGeometry::V1
-            )
-            .unwrap(),
-            12_288
-        );
-        let outgoing = (
-            admission.available_positions(TransportClass::Data),
-            admission.available_positions(TransportClass::Control),
-        );
-        let mut held = Vec::new();
-        for _ in 0..32 {
-            held.push(admission.try_accept(class).unwrap());
-        }
-        assert_eq!(
-            admission.try_accept(class).err().unwrap().kind(),
-            io::ErrorKind::WouldBlock
-        );
-        assert_eq!(
-            admission.available_positions(class),
-            64,
-            "failed handshake rolls back its physical position"
-        );
-        for connection in &held {
-            connection.handshake.release();
-        }
-        for _ in 32..96 {
-            let connection = admission.try_accept(class).unwrap();
-            connection.handshake.release();
-            held.push(connection);
-        }
-        assert_eq!(
-            admission.try_accept(class).err().unwrap().kind(),
-            io::ErrorKind::WouldBlock
-        );
-        assert_eq!(
-            (
-                admission.available_positions(TransportClass::Data),
-                admission.available_positions(TransportClass::Control)
-            ),
-            outgoing
-        );
-        assert_eq!(admission.refused_connections(class), 2);
-        drop(held);
-        assert_eq!(admission.available_positions(class), 96);
-        assert_eq!(admission.available_handshakes(class), 32);
-        assert_eq!(RpcTransportAdmission::new().unwrap().positions(class), 0);
-    }
-
-    #[test]
-    fn membership_key_reuse_waits_for_the_original_connection_exit() {
-        use novarocks_proto_codec::rpc::{RpcEndpointDomain, RpcTrafficClass};
-        use novarocks_rpc_trust::RpcProcessIdentity;
-        let admission = RpcTransportAdmission::frontend(None).unwrap();
-        let key = RpcIncomingKey::new(
-            RpcProcessIdentity::Backend(novarocks_types::BackendProcessId::new_v7()),
-            RpcEndpointDomain::FrontendMembership,
-            RpcTrafficClass::Membership,
-        )
-        .unwrap();
-        let other = RpcIncomingKey::new(
-            RpcProcessIdentity::Backend(novarocks_types::BackendProcessId::new_v7()),
-            RpcEndpointDomain::FrontendMembership,
-            RpcTrafficClass::Membership,
-        )
-        .unwrap();
-        let first = admission.try_accept(TransportClass::Membership).unwrap();
-        first.binding.seal(key).unwrap();
-        first.handshake.release();
-        first.binding.seal(key).unwrap();
-        assert_eq!(
-            first.binding.seal(other).err().unwrap().kind(),
-            io::ErrorKind::ConnectionAborted
-        );
-        let replacement = admission.try_accept(TransportClass::Membership).unwrap();
-        assert_eq!(
-            replacement.binding.seal(key).err().unwrap().kind(),
-            io::ErrorKind::WouldBlock
-        );
-        // Dropping a handler alias cannot retire the original socket's identity.
-        let AcceptedConnection {
-            connection,
-            handshake,
-            binding,
-        } = first;
-        drop(binding);
-        drop(handshake);
-        assert!(replacement.binding.seal(key).is_err());
-        drop(connection);
-        replacement.binding.seal(key).unwrap();
-        drop(replacement);
-        assert_eq!(
-            admission.available_positions(TransportClass::Membership),
-            96
-        );
     }
 
     #[test]

@@ -165,66 +165,7 @@ impl BackendRpcTransport {
     }
 }
 
-/// Server-materialized transport capability consumed by the Frontend role.
-///
-/// It contains no source configuration or filesystem path. The Server builds
-/// it before role startup and Frontend uses it for every RPC dial and the
-/// report listener's incoming stream.
-#[derive(Clone)]
-pub enum FrontendRpcTransport {
-    Plaintext,
-    Automatic(AutomaticTlsMaterial),
-    Pem(RpcTlsMaterial),
-}
-
-impl FrontendRpcTransport {
-    pub fn plaintext() -> Self {
-        Self::Plaintext
-    }
-
-    pub fn automatic(material: AutomaticTlsMaterial) -> Self {
-        Self::Automatic(material)
-    }
-
-    pub fn pem(material: RpcTlsMaterial) -> Self {
-        Self::Pem(material)
-    }
-
-    /// Borrow the actual selected endpoint and this original frozen TLS policy.
-    /// Tonic's dummy HTTP origin and later DNS addresses are not domain authors.
-    /// This pure projection grants no connection, stream or dispatch capacity.
-    pub fn selected_network_origin<'a>(
-        &self,
-        endpoint: &'a RpcEndpoint,
-    ) -> Result<
-        novarocks_resource_contract::SelectedNetworkOrigin<'a>,
-        novarocks_resource_contract::DependencyFactError,
-    > {
-        let mode = match self {
-            Self::Plaintext => novarocks_rpc_trust::RpcTransportMode::Disabled,
-            Self::Automatic(_) => novarocks_rpc_trust::RpcTransportMode::Automatic,
-            Self::Pem(_) => novarocks_rpc_trust::RpcTransportMode::Pem,
-        };
-        RpcEndpointConnector::selected_origin_for(endpoint, mode)
-    }
-
-    pub fn connector_for(&self, endpoint: RpcEndpoint) -> Result<RpcEndpointConnector, String> {
-        match self {
-            Self::Plaintext => Ok(RpcEndpointConnector::plaintext(endpoint)),
-            Self::Automatic(material) => RpcEndpointConnector::automatic(endpoint, material)
-                .map_err(|error| format!("construct automatic RPC TLS connector failed: {error}")),
-            Self::Pem(material) => Ok(RpcEndpointConnector::pem(endpoint, material)),
-        }
-    }
-
-    pub fn incoming_adapter(&self) -> RpcIncomingAdapter {
-        match self {
-            Self::Plaintext => RpcIncomingAdapter::plaintext(),
-            Self::Automatic(material) => RpcIncomingAdapter::automatic(material),
-            Self::Pem(material) => RpcIncomingAdapter::pem(material),
-        }
-    }
-}
+pub use novarocks_rpc_trust::RpcClientTransport as FrontendRpcTransport;
 
 /// Server-frozen deployment limits for the Frontend Task transport.
 ///
@@ -536,10 +477,7 @@ mod frontend_selected_origin_tests {
                 FrontendRpcTransport::plaintext(),
                 "http://selected.example:443",
             ),
-            (
-                FrontendRpcTransport::automatic(material),
-                "https://selected.example",
-            ),
+            (material.client_transport(), "https://selected.example"),
         ] {
             let projected = transport
                 .selected_network_origin(&endpoint)

@@ -3550,6 +3550,7 @@ mod tests {
             Arc::from([FrozenMember {
                 participation: participant,
                 endpoint: RuntimeEndpoint::new("127.0.0.1", 19091).unwrap(),
+                observation: None,
             }]),
             CoalescingInput::new(
                 standing(ActorId::new(2).unwrap(), InputClass::Ordinary),

@@ -106,6 +106,22 @@ pub(super) fn raw_establish(
     }
 }
 
+pub(super) fn verify_heartbeat_process(
+    heartbeat: &proto::HeartbeatResponse,
+    expected: BackendProcessId,
+) -> Result<()> {
+    let process = heartbeat
+        .descriptor
+        .as_ref()
+        .and_then(|descriptor| descriptor.process_id.as_ref())
+        .context("heartbeat omitted the worker process ID")?;
+    ensure!(
+        process.value == expected.to_bytes(),
+        "heartbeat came from a different worker process than {expected}"
+    );
+    Ok(())
+}
+
 pub(super) fn heartbeat_catalog_mode(
     heartbeat: &proto::HeartbeatResponse,
 ) -> Result<CatalogManagementMode> {

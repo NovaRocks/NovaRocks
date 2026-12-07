@@ -253,20 +253,16 @@ impl Scenario for QueryMessageBounds {
             &control_connector,
             HEARTBEAT_PATH,
             &authorization,
-            proto::HeartbeatRequest {
-                expected_process_id: Some(proto::BackendProcessId {
-                    value: backend.to_bytes().to_vec(),
-                }),
-            },
+            proto::HeartbeatRequest {},
             context.deadline(),
         )?;
         ensure!(
             heartbeat.grpc_status == 0,
             "heartbeat failed before bounds probe"
         );
-        let epoch = heartbeat
-            .message
-            .context("heartbeat omitted response")?
+        let response = heartbeat.message.context("heartbeat omitted response")?;
+        super::rpc::verify_heartbeat_process(&response, backend)?;
+        let epoch = response
             .admission_epoch_capability
             .context("heartbeat omitted admission epoch")?;
         let binary = raw_acquire_admission_ticket(raw_participation(backend), epoch);
@@ -1591,20 +1587,16 @@ fn held_operations(
         connector,
         HEARTBEAT_PATH,
         authorization,
-        proto::HeartbeatRequest {
-            expected_process_id: Some(proto::BackendProcessId {
-                value: backend.to_bytes().to_vec(),
-            }),
-        },
+        proto::HeartbeatRequest {},
         intent.deadline,
     )?;
     ensure!(
         heartbeat.grpc_status == 0,
         "RPC heartbeat for the held query failed"
     );
-    let epoch = heartbeat
-        .message
-        .context("heartbeat omitted response")?
+    let response = heartbeat.message.context("heartbeat omitted response")?;
+    super::rpc::verify_heartbeat_process(&response, backend)?;
+    let epoch = response
         .admission_epoch_capability
         .context("heartbeat omitted epoch")?;
     intent
@@ -1640,11 +1632,7 @@ fn ticket_operation(
         control_connector,
         HEARTBEAT_PATH,
         authorization,
-        proto::HeartbeatRequest {
-            expected_process_id: Some(proto::BackendProcessId {
-                value: backend.to_bytes().to_vec(),
-            }),
-        },
+        proto::HeartbeatRequest {},
         deadline,
     )?;
     ensure!(
@@ -1652,6 +1640,7 @@ fn ticket_operation(
         "heartbeat failed before held ordinary probe"
     );
     let response = heartbeat.message.context("heartbeat omitted response")?;
+    super::rpc::verify_heartbeat_process(&response, backend)?;
     let catalog_mode = heartbeat_catalog_mode(&response)?;
     let epoch = response
         .admission_epoch_capability
@@ -2216,13 +2205,13 @@ fn probe(
     let rows = context.handle().frontend_backend_topology()?;
     let row = rows
         .iter()
-        .find(|row| row.grpc_port == port)
+        .find(|row| row.grpc_port == Some(port))
         .context("backend topology omitted the RPC ingress target")?;
     ensure!(
         row.is_eligible_live(),
         "RPC ingress target is not eligible-live"
     );
-    let backend = row.process_id.parse::<BackendProcessId>()?;
+    let backend = row.verified_process_id()?;
     let trust_mode = context.handle().rpc_trust_mode();
     let connector = context.handle().rpc_probe_connector(endpoint, trust_mode)?;
     let control_connector = context

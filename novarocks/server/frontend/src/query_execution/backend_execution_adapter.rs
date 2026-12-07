@@ -118,12 +118,16 @@ use crate::task_execution::profile_diagnostics::TaskFinalInfoCollector;
 use crate::task_execution::sources::{AttemptEstablishFacts, SubmissionTaskPlans};
 use crate::wake::NotifyWake;
 use novarocks_attempt::config::TaskUpdateRetryPolicy;
-use novarocks_query::api::{BackendProcessObservationService, BackendTopologyService};
+use novarocks_query::api::{
+    BackendProcessObservationBinding, BackendProcessObservationService, BackendTopologyService,
+};
 
 #[derive(Clone, Debug)]
 struct ReplacementCandidate {
     topology_revision: u64,
     targets: BTreeMap<novarocks_types::BackendProcessId, novarocks_query::api::LiveBackendTarget>,
+    observations:
+        BTreeMap<novarocks_types::BackendProcessId, Arc<dyn BackendProcessObservationBinding>>,
 }
 
 #[derive(Clone)]
@@ -174,10 +178,19 @@ impl LogicalReplacementQualificationPort {
         snapshot: &novarocks_query::api::BackendTopologySnapshot,
     ) -> Result<(), AttemptPreparationError> {
         let mut targets = BTreeMap::new();
+        let mut observations = BTreeMap::new();
         for target in snapshot.targets() {
             let process = target.process_id().map_err(|error| {
                 attempt_failure(QueryFailureReason::PreparationProtocol, error.to_string())
             })?;
+            if let Some(observation) = self
+                .inner
+                .runtime
+                .process_observation
+                .bind_process_at_endpoint(process, target.descriptor().endpoint())
+            {
+                observations.insert(process, observation);
+            }
             if targets.insert(process, target.clone()).is_some() {
                 return Err(attempt_failure(
                     QueryFailureReason::PreparationProtocol,
@@ -194,6 +207,7 @@ impl LogicalReplacementQualificationPort {
                 ReplacementCandidate {
                     topology_revision: snapshot.revision(),
                     targets,
+                    observations,
                 },
             );
         Ok(())
@@ -279,6 +293,10 @@ impl LogicalReplacementQualificationPort {
                 .map_err(|_| ReplacementQualificationFailure::InvalidReservation)?;
             wait_for_failed_participation_isolation(
                 &self.inner.runtime.process_observation,
+                failed
+                    .observations
+                    .get(&participation.backend_process_id())
+                    .map(Arc::as_ref),
                 *participation,
                 &endpoint,
                 &self.inner.worker_closed_participations,
@@ -315,6 +333,7 @@ impl LogicalReplacementQualificationPort {
 
 async fn wait_for_failed_participation_isolation(
     process_observation: &BackendProcessObservationService,
+    binding: Option<&dyn BackendProcessObservationBinding>,
     participation: ParticipationRef,
     endpoint: &novarocks_execution::runtime::endpoint::RuntimeEndpoint,
     worker_closed_participations: &Arc<Mutex<BTreeSet<ParticipationRef>>>,
@@ -327,8 +346,11 @@ async fn wait_for_failed_participation_isolation(
         if *cancellation.borrow() {
             return Err(ReplacementQualificationFailure::Rejected);
         }
-        let observation = process_observation
-            .observe_process_at_endpoint(participation.backend_process_id(), endpoint);
+        let observation = match binding {
+            Some(binding) => binding.observe(),
+            None => process_observation
+                .observe_process_at_endpoint(participation.backend_process_id(), endpoint),
+        };
         let closed = worker_closed_participations
             .lock()
             .expect("logical Abort closed-participation facts")
@@ -2611,6 +2633,7 @@ impl ProductionManifestAttemptProjection {
                 .map_err(|error| projection_message(error.to_string()))?;
             ManifestAttemptInputs::freeze(manifest, &mut plans, self.runtime.transport_budget())
                 .map_err(|error| projection_message(error.to_string()))?
+                .bind_process_observations(self.runtime.process_observation.as_ref())
         };
         if let Some(admissions) = replacement_admissions.as_deref() {
             crate::task_execution::manifest_projection::validate_replacement_admissions(
@@ -3776,6 +3799,7 @@ mod tests {
         let (_cancel, mut cancellation) = tokio::sync::watch::channel(false);
         let qualification = wait_for_failed_participation_isolation(
             &observation,
+            None,
             old_participation,
             &endpoint,
             &closed,
@@ -3881,6 +3905,7 @@ mod tests {
         let (_cancel, mut cancellation) = tokio::sync::watch::channel(false);
         let wait = wait_for_failed_participation_isolation(
             &observation,
+            None,
             participation,
             &endpoint,
             &closed,
@@ -3934,6 +3959,7 @@ mod tests {
         assert!(matches!(
             wait_for_failed_participation_isolation(
                 &observation,
+                None,
                 participation,
                 &endpoint,
                 &closed,
@@ -3952,6 +3978,7 @@ mod tests {
         assert!(matches!(
             wait_for_failed_participation_isolation(
                 &observation,
+                None,
                 participation,
                 &endpoint,
                 &closed,

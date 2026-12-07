@@ -283,15 +283,6 @@ impl NovaRocksGrpc for BackendRpcService {
 
     type SubscribeTaskStatusStream = TaskStatusEventStream;
 
-    async fn announce_backend(
-        &self,
-        _request: tonic::Request<proto::AnnounceBackendRequest>,
-    ) -> Result<tonic::Response<proto::AnnounceBackendResponse>, tonic::Status> {
-        Err(tonic::Status::unimplemented(
-            "backend announce is accepted only by the frontend RPC ingress",
-        ))
-    }
-
     async fn transmit_runtime_filter_envelope(
         &self,
         request: tonic::Request<filter::RuntimeFilterEnvelope>,

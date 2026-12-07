@@ -25,7 +25,8 @@ use novarocks_resource_contract::{
 use novarocks_transport_io::BoxedIo;
 
 use crate::{
-    AutomaticTlsMaterial, RpcTlsMaterial, RpcTransportMode, RpcTrustFailureKind, decode_ip_hostname,
+    AutomaticTlsMaterial, PemClientTlsMaterial, RpcTlsMaterial, RpcTransportMode, RpcTrust,
+    RpcTrustFailureKind, decode_ip_hostname,
 };
 
 /// How many RPC DNS resolutions may run at once in one process.
@@ -165,6 +166,25 @@ impl RpcEndpointConnector {
     ) -> Result<Self, RpcTrustFailureKind> {
         Ok(Self {
             client_tls: Some(material.client_config_for(&endpoint)?),
+            endpoint,
+        })
+    }
+
+    pub(crate) fn pem_client(endpoint: RpcEndpoint, material: &PemClientTlsMaterial) -> Self {
+        Self {
+            endpoint,
+            client_tls: Some(material.client_config()),
+        }
+    }
+
+    pub(crate) fn automatic_client(
+        endpoint: RpcEndpoint,
+        trust: &RpcTrust,
+    ) -> Result<Self, RpcTrustFailureKind> {
+        Ok(Self {
+            client_tls: Some(AutomaticTlsMaterial::client_config_for_trust(
+                trust, &endpoint,
+            )?),
             endpoint,
         })
     }

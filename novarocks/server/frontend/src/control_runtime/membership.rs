@@ -30,7 +30,8 @@ use novarocks_control_runtime::{
 use novarocks_control_runtime_core::identity::{InputId, ScopeId};
 use novarocks_execution_contract::{ParticipationRef, RuntimeEndpoint};
 use novarocks_query::api::{
-    BackendProcessObservation, BackendProcessObservationPort, BackendTopologyError,
+    BackendProcessObservation, BackendProcessObservationBinding, BackendProcessObservationPort,
+    BackendTopologyError,
 };
 use std::{
     collections::BTreeMap,
@@ -61,7 +62,24 @@ pub(crate) fn membership_input(update: &MembershipUpdate) -> FrontendInput {
 pub(crate) struct FrozenMember {
     pub(crate) participation: ParticipationRef,
     pub(crate) endpoint: RuntimeEndpoint,
+    pub(crate) observation: Option<Arc<dyn BackendProcessObservationBinding>>,
 }
+
+impl FrozenMember {
+    pub(crate) fn observe(
+        &self,
+        port: &dyn BackendProcessObservationPort,
+    ) -> Result<BackendProcessObservation, BackendTopologyError> {
+        match &self.observation {
+            Some(binding) => binding.observe(),
+            None => port.observe_process_at_endpoint(
+                self.participation.backend_process_id(),
+                &self.endpoint,
+            ),
+        }
+    }
+}
+
 pub(crate) type ObservationErrors = Vec<(ParticipationRef, BackendTopologyError)>;
 
 /// The logical receiver retains the rich original errors. The observer
@@ -380,10 +398,7 @@ impl MembershipRegistry {
             let mut processes = BTreeMap::new();
             let mut errors = Vec::new();
             for frozen in members.iter() {
-                let observation = match port.observe_process_at_endpoint(
-                    frozen.participation.backend_process_id(),
-                    &frozen.endpoint,
-                ) {
+                let observation = match frozen.observe(port) {
                     Ok(BackendProcessObservation::Current) => MembershipObservation::ExactOriginal,
                     Ok(BackendProcessObservation::Replaced { current_process }) => {
                         MembershipObservation::ExactReplacement(current_process)
@@ -623,6 +638,7 @@ mod tests {
             Arc::from([FrozenMember {
                 participation,
                 endpoint: endpoint.clone(),
+                observation: None,
             }]),
             CoalescingInput::new(standing, membership_input),
         );

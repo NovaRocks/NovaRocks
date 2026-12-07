@@ -15,245 +15,646 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! RPC transport supervision for one Backend membership advertisement.
-//!
-//! The Worker owns the one-way drain fact. This adapter only reads that fact
-//! while it drives authenticated announcement over the RPC process boundary;
-//! it does not own membership, task admission, or any Worker lifecycle state.
+//! Design: ADR-0310 (docs/adr/ADR-0310-workers-register-addresses-and-coordinators-pull-membership.md).
+//! The worker's HTTP registration client. Placement is decided by the
+//! coordinator's independent pulls.
 
-use std::sync::{Arc, Condvar, Mutex};
+use std::net::{SocketAddr, ToSocketAddrs};
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 use std::time::Duration;
 
-use novarocks_execution_contract::{BackendProcessDescriptor, BackendReportedState};
-use novarocks_proto_codec::membership::{BackendAnnounceRequest, BackendAnnounceResult};
+use novarocks_rpc_trust::{INTERNAL_ANNOUNCE_BEARER_HEADER, RpcTrust};
 use novarocks_types::RpcEndpoint;
-use novarocks_worker::{WorkerDrainState, WorkerServingState};
+use reqwest::{
+    Client, StatusCode, Url,
+    dns::{Name, Resolve, Resolving},
+};
+use tokio::sync::Notify;
+use tokio::time::{Instant, MissedTickBehavior};
+use tokio_util::sync::CancellationToken;
 
-use crate::{BackendDataRuntime, RpcClient};
+const PERIOD: Duration = Duration::from_secs(5);
+const DEADLINE: Duration = Duration::from_secs(4);
+const FAILURE_LOG_INTERVAL: Duration = Duration::from_secs(30);
 
-const ANNOUNCE_RPC_TIMEOUT: Duration = Duration::from_secs(3);
-
-/// The RPC transport supervisor for one immutable Backend process descriptor.
-pub struct BackendAnnounceSupervisor {
-    wake: Arc<(Mutex<AnnounceControl>, Condvar)>,
-    join: Option<std::thread::JoinHandle<()>>,
+pub struct BackendAnnounceConfig {
+    destinations: Vec<AnnounceDestination>,
 }
 
-#[derive(Default)]
-struct AnnounceControl {
-    changed: bool,
-    stop: bool,
-}
-
-impl AnnounceControl {
-    fn next_report(
-        &self,
-        state: WorkerServingState,
-        sent_drain: bool,
-    ) -> Option<BackendReportedState> {
-        match state {
-            WorkerServingState::Running if !self.stop => Some(BackendReportedState::Running),
-            WorkerServingState::Draining if !self.stop || !sent_drain => {
-                Some(BackendReportedState::Draining)
+impl BackendAnnounceConfig {
+    pub fn prepare(urls: &[Url]) -> Result<Self, String> {
+        let https = urls.iter().any(|url| url.scheme() == "https");
+        let tls = if https {
+            match load_announce_tls() {
+                Ok(config) => Some(config),
+                Err(error) if urls.iter().any(|url| url.scheme() == "http") => {
+                    tracing::error!(%error, "HTTPS worker announcement destinations are unavailable");
+                    None
+                }
+                Err(error) => return Err(error),
             }
-            _ => None,
+        } else {
+            None
+        };
+        let destinations = urls
+            .iter()
+            .filter(|url| url.scheme() == "http" || tls.is_some())
+            .map(|url| AnnounceDestination::new(url.clone(), tls.as_ref()))
+            .collect::<Result<_, _>>()?;
+        Ok(Self { destinations })
+    }
+}
+
+fn load_announce_tls() -> Result<rustls::ClientConfig, String> {
+    let file = std::env::var_os("SSL_CERT_FILE");
+    let dirs = std::env::var_os("SSL_CERT_DIR");
+    if dirs
+        .as_ref()
+        .is_some_and(|dirs| std::env::split_paths(dirs).all(|path| path.as_os_str().is_empty()))
+    {
+        return Err("SSL_CERT_DIR has no worker announcement TLS root directory".into());
+    }
+    let source = match (file.is_some(), dirs.is_some()) {
+        (false, false) => None,
+        (true, false) => Some("SSL_CERT_FILE"),
+        (false, true) => Some("SSL_CERT_DIR"),
+        (true, true) => Some("SSL_CERT_FILE and SSL_CERT_DIR"),
+    };
+    announce_tls_from_roots(rustls_native_certs::load_native_certs(), source)
+}
+
+fn announce_tls_from_roots(
+    loaded: rustls_native_certs::CertificateResult,
+    explicit_source: Option<&str>,
+) -> Result<rustls::ClientConfig, String> {
+    if let Some(source) = explicit_source {
+        if !loaded.errors.is_empty() {
+            return Err(format!(
+                "cannot load worker announcement TLS roots from {source}: {:?}",
+                loaded.errors
+            ));
+        }
+    } else if !loaded.errors.is_empty() {
+        tracing::warn!(errors = ?loaded.errors, "some platform TLS roots could not be loaded for worker announcements");
+    }
+    let mut roots = rustls::RootCertStore::empty();
+    for certificate in loaded.certs {
+        if let Err(error) = roots.add(certificate) {
+            if let Some(source) = explicit_source {
+                return Err(format!(
+                    "cannot import worker announcement TLS root from {source}: {error}"
+                ));
+            }
+            tracing::warn!(%error, "could not import a platform TLS root for worker announcements");
         }
     }
+    if roots.is_empty() {
+        let source = explicit_source.unwrap_or("the platform trust store");
+        return Err(format!(
+            "no usable worker announcement TLS roots in {source}"
+        ));
+    }
+    Ok(rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(|error| format!("configure worker announcement TLS versions: {error}"))?
+    .with_root_certificates(roots)
+    .with_no_client_auth())
+}
+
+type Lookup = dyn Fn(&str) -> std::io::Result<Vec<SocketAddr>> + Send + Sync;
+
+struct TrackedResolver {
+    active: Arc<AtomicUsize>,
+    lookup: Arc<Lookup>,
+}
+
+impl TrackedResolver {
+    fn new() -> Self {
+        Self {
+            active: Arc::default(),
+            lookup: Arc::new(|host| (host, 0).to_socket_addrs().map(Iterator::collect)),
+        }
+    }
+
+    fn is_busy(&self) -> bool {
+        self.active.load(Ordering::Acquire) != 0
+    }
+}
+
+struct ActiveLookup(Arc<AtomicUsize>);
+
+impl Drop for ActiveLookup {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
+}
+
+impl Resolve for TrackedResolver {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "The announcement runtime owns blocking resolver jobs until their actual exit."
+    )]
+    fn resolve(&self, name: Name) -> Resolving {
+        let host = name.as_str().to_owned();
+        let lookup = Arc::clone(&self.lookup);
+        self.active.fetch_add(1, Ordering::AcqRel);
+        let guard = ActiveLookup(Arc::clone(&self.active));
+        let job = tokio::task::spawn_blocking(move || {
+            let _guard = guard;
+            lookup(&host)
+        });
+        Box::pin(async move {
+            let addresses = job.await??;
+            Ok(Box::new(addresses.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
+struct AnnounceDestination {
+    url: Url,
+    client: Client,
+    resolver: Arc<TrackedResolver>,
+}
+
+impl AnnounceDestination {
+    fn new(url: Url, tls: Option<&rustls::ClientConfig>) -> Result<Self, String> {
+        let resolver = Arc::new(TrackedResolver::new());
+        let builder = Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .pool_max_idle_per_host(0)
+            .tls_built_in_root_certs(false)
+            .dns_resolver(Arc::clone(&resolver));
+        let builder = if url.scheme() == "https" {
+            builder.use_preconfigured_tls(tls.expect("prepared HTTPS TLS configuration").clone())
+        } else {
+            builder
+        };
+        let client = builder
+            .build()
+            .map_err(|error| format!("prepare worker announcement HTTP client: {error}"))?;
+        Ok(Self {
+            url,
+            client,
+            resolver,
+        })
+    }
+
+    async fn run(
+        self,
+        first_tick: Instant,
+        trust: Arc<RpcTrust>,
+        endpoint: Arc<str>,
+        cancel: CancellationToken,
+    ) {
+        let mut last_warning = None;
+        let mut last_dns_skip = None;
+        run_ticks(
+            first_tick,
+            &cancel,
+            || self.resolver.is_busy(),
+            || self.send(&trust, &endpoint),
+            |result| match result {
+                Ok(StatusCode::NO_CONTENT) => {}
+                Ok(status) => self.warn(&mut last_warning, &status),
+                Err(TickFailure::DnsBusy) => {
+                    self.warn(&mut last_dns_skip, &"previous DNS lookup has not exited")
+                }
+                Err(TickFailure::Deadline) => {
+                    self.warn(&mut last_warning, &"request deadline elapsed")
+                }
+                Err(TickFailure::Request(error)) => self.warn(&mut last_warning, &error),
+            },
+        )
+        .await;
+    }
+
+    async fn send(&self, trust: &RpcTrust, endpoint: &str) -> Result<StatusCode, &'static str> {
+        let token = trust
+            .worker_announce_token()
+            .map_err(|_| "cannot issue worker token")?;
+        let mut bearer =
+            reqwest::header::HeaderValue::from_str(&token).map_err(|_| "invalid worker token")?;
+        bearer.set_sensitive(true);
+        self.client
+            .post(self.url.clone())
+            .header(INTERNAL_ANNOUNCE_BEARER_HEADER, bearer)
+            .header(reqwest::header::CONTENT_TYPE, "text/plain")
+            .body(endpoint.to_owned())
+            .send()
+            .await
+            .map(|response| response.status())
+            .map_err(|_| "HTTP transport failed")
+    }
+
+    fn warn(&self, last_warning: &mut Option<Instant>, reason: &impl std::fmt::Display) {
+        let now = Instant::now();
+        if last_warning.is_none_or(|previous| now - previous >= FAILURE_LOG_INTERVAL) {
+            *last_warning = Some(now);
+            tracing::warn!(origin = %self.url.origin().ascii_serialization(), %reason, "worker announcement did not complete successfully");
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum TickFailure {
+    DnsBusy,
+    Deadline,
+    Request(&'static str),
+}
+
+async fn run_ticks<F>(
+    first_tick: Instant,
+    cancel: &CancellationToken,
+    is_dns_busy: impl Fn() -> bool,
+    mut send: impl FnMut() -> F,
+    mut report: impl FnMut(Result<StatusCode, TickFailure>),
+) where
+    F: std::future::Future<Output = Result<StatusCode, &'static str>>,
+{
+    let mut ticks = tokio::time::interval_at(first_tick, PERIOD);
+    ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    loop {
+        let tick = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return,
+            tick = ticks.tick() => tick,
+        };
+        let deadline = tick + DEADLINE;
+        let result = if is_dns_busy() {
+            Err(TickFailure::DnsBusy)
+        } else if Instant::now() >= deadline {
+            Err(TickFailure::Deadline)
+        } else {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return,
+                result = tokio::time::timeout_at(deadline, send()) => {
+                    match result {
+                        Ok(result) => result.map_err(TickFailure::Request),
+                        Err(_) => Err(TickFailure::Deadline),
+                    }
+                }
+            }
+        };
+        report(result);
+    }
+}
+
+pub struct BackendAnnounceSupervisor {
+    ready: Arc<Notify>,
+    cancel: CancellationToken,
+    join: Option<std::thread::JoinHandle<()>>,
 }
 
 impl BackendAnnounceSupervisor {
     #[expect(
         clippy::disallowed_methods,
-        reason = "The backend announce service owns its original worker; see ADR-0218."
+        reason = "The worker owns and joins the HTTP announcement runtime; see ADR-0218."
     )]
     pub fn start(
-        data_runtime: BackendDataRuntime,
-        frontend_endpoint: RpcEndpoint,
-        descriptor: BackendProcessDescriptor,
-        serving: Arc<WorkerDrainState>,
-        interval: Duration,
-        initial_backoff: Duration,
-        max_backoff: Duration,
+        config: BackendAnnounceConfig,
+        endpoint: RpcEndpoint,
+        trust: Arc<RpcTrust>,
         #[cfg(novarocks_dev_controls)] observe_startup: bool,
     ) -> std::io::Result<Self> {
-        let wake = Arc::new((Mutex::new(AnnounceControl::default()), Condvar::new()));
-        let thread_wake = Arc::clone(&wake);
+        let ready = Arc::new(Notify::new());
+        let cancel = CancellationToken::new();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let thread_ready = Arc::clone(&ready);
+        let thread_cancel = cancel.clone();
         let join = std::thread::Builder::new()
-            .name("backend-announce".to_string())
+            .name("backend-announce".to_owned())
             .spawn(move || {
                 novarocks_memory::attribution::roles::enter_registered_thread_role("rpc");
-                let client = RpcClient::new_membership_endpoint(data_runtime, frontend_endpoint);
-                let initial_backoff = initial_backoff.max(Duration::from_millis(1));
-                let max_backoff = max_backoff.max(initial_backoff);
-                let mut retry_delay = initial_backoff;
-                let mut sent_drain = false;
-                #[cfg(novarocks_dev_controls)]
-                let mut observed_running = false;
-                let (control, signal) = &*thread_wake;
-                loop {
-                    let reported_state = {
-                        let mut control = control.lock().expect("backend announce wake lock");
-                        loop {
-                            if let Some(state) = control.next_report(serving.snapshot(), sent_drain)
-                            {
-                                control.changed = false;
-                                break state;
-                            }
-                            if control.stop {
-                                return;
-                            }
-                            control = signal.wait(control).expect("backend announce wake wait");
-                        }
-                    };
-                    let request = BackendAnnounceRequest::new(
-                        novarocks_proto_codec::membership::BackendProcessDescriptor::from_contract(
-                            descriptor.clone(),
-                        ),
-                        reported_state,
-                    )
-                    .expect("backend process descriptor remains validated");
+                runtime.block_on(async move {
+                    tokio::select! {
+                        biased;
+                        _ = thread_cancel.cancelled() => return,
+                        _ = thread_ready.notified() => {}
+                    }
                     #[cfg(novarocks_dev_controls)]
-                    if observe_startup
-                        && !observed_running
-                        && reported_state == BackendReportedState::Running
-                    {
-                        observed_running = true;
+                    if observe_startup {
                         println!(
                             "{} pid={}",
                             novarocks_failpoint::observation_marker::BACKEND_FIRST_RUNNING_ANNOUNCE,
                             std::process::id(),
                         );
                     }
-                    let next_delay = announce_once(
-                        &client,
-                        request,
-                        interval,
-                        initial_backoff,
-                        max_backoff,
-                        &mut retry_delay,
-                    );
-                    sent_drain |= reported_state == BackendReportedState::Draining;
-                    let control = control.lock().expect("backend announce wake lock");
-                    if !control.changed && !control.stop {
-                        drop(
-                            signal
-                                .wait_timeout_while(control, next_delay, |control| {
-                                    !control.changed && !control.stop
-                                })
-                                .expect("backend announce wake wait"),
-                        );
+                    let first_tick = Instant::now();
+                    let endpoint: Arc<str> = endpoint.to_string().into();
+                    let mut tasks = tokio::task::JoinSet::new();
+                    for destination in config.destinations {
+                        tasks.spawn(destination.run(
+                            first_tick,
+                            Arc::clone(&trust),
+                            Arc::clone(&endpoint),
+                            thread_cancel.clone(),
+                        ));
                     }
-                }
+                    while let Some(result) = tasks.join_next().await {
+                        if let Err(error) = result {
+                            thread_cancel.cancel();
+                            panic!("worker announcement task failed: {error}");
+                        }
+                    }
+                });
+                // Runtime drop joins the blocking DNS jobs even if their HTTP
+                // requests were cancelled at a deadline or during shutdown.
             })?;
         Ok(Self {
-            wake,
+            ready,
+            cancel,
             join: Some(join),
         })
     }
 
-    /// The role publishes the Worker fact before waking this transport.
-    pub fn serving_changed(&self) {
-        let (control, signal) = &*self.wake;
-        control.lock().expect("backend announce wake lock").changed = true;
-        signal.notify_one();
+    pub fn publish_ready(&self) {
+        self.ready.notify_one();
     }
 
     pub fn stop(&mut self) -> Result<(), String> {
-        let (control, signal) = &*self.wake;
-        control.lock().expect("backend announce wake lock").stop = true;
-        signal.notify_one();
+        self.cancel.cancel();
         if let Some(join) = self.join.take() {
             join.join()
-                .map_err(|_| "backend announce thread panicked".to_owned())?;
+                .map_err(|_| "worker announcement thread panicked".to_owned())?;
         }
         Ok(())
     }
 }
 
-fn announce_once(
-    client: &RpcClient,
-    request: BackendAnnounceRequest,
-    interval: Duration,
-    initial_backoff: Duration,
-    max_backoff: Duration,
-    retry_delay: &mut Duration,
-) -> Duration {
-    match announce_request(client, request) {
-        Ok(BackendAnnounceResult::Accepted { lease_ttl_ms }) => {
-            *retry_delay = initial_backoff;
-            interval.min(Duration::from_millis(lease_ttl_ms.saturating_div(3).max(1)))
-        }
-        Ok(BackendAnnounceResult::Rejected {
-            reason,
-            safe_detail,
-        }) => {
-            tracing::error!(?reason, %safe_detail, "backend announce rejected by frontend");
-            let delay = *retry_delay;
-            *retry_delay = retry_delay.saturating_mul(2).min(max_backoff);
-            delay
-        }
-        Err(error) => {
-            tracing::warn!(%error, "backend announce attempt failed");
-            let delay = *retry_delay;
-            *retry_delay = retry_delay.saturating_mul(2).min(max_backoff);
-            delay
-        }
+impl Drop for BackendAnnounceSupervisor {
+    fn drop(&mut self) {
+        let _ = self.stop();
     }
-}
-
-fn announce_request(
-    client: &RpcClient,
-    request: BackendAnnounceRequest,
-) -> Result<BackendAnnounceResult, String> {
-    client
-        .blocking_announce_backend_with_timeout(request.as_proto().clone(), ANNOUNCE_RPC_TIMEOUT)
-        .and_then(|response| {
-            BackendAnnounceResult::from_proto(response)
-                .map_err(|error| format!("announce_backend response invalid: {error}"))
-        })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{AnnounceControl, BackendReportedState, WorkerServingState};
+    use super::*;
+    use std::sync::Mutex;
+    use tokio::sync::{Notify, mpsc, oneshot};
 
-    #[test]
-    fn no_first_announce_without_startup_publication() {
-        let mut control = AnnounceControl::default();
+    #[tokio::test(start_paused = true)]
+    async fn tick_cancels_the_request_at_four_seconds_and_keeps_the_five_second_phase() {
+        let origin = Instant::now();
+        let stop = CancellationToken::new();
+        let (sent, mut sends) = mpsc::unbounded_channel();
+        let (reported, mut reports) = mpsc::unbounded_channel();
+        let mut first = true;
+        let worker = tokio::spawn({
+            let stop = stop.clone();
+            async move {
+                run_ticks(
+                    origin,
+                    &stop,
+                    || false,
+                    || {
+                        sent.send(Instant::now() - origin).unwrap();
+                        let hangs = std::mem::replace(&mut first, false);
+                        async move {
+                            if hangs {
+                                std::future::pending().await
+                            } else {
+                                Ok(StatusCode::NO_CONTENT)
+                            }
+                        }
+                    },
+                    |result| reported.send((Instant::now() - origin, result)).unwrap(),
+                )
+                .await;
+            }
+        });
+        assert_eq!(sends.recv().await, Some(Duration::ZERO));
         assert_eq!(
-            control.next_report(WorkerServingState::Starting, false),
-            None
+            reports.recv().await,
+            Some((DEADLINE, Err(TickFailure::Deadline)))
+        );
+        assert_eq!(sends.recv().await, Some(PERIOD));
+        assert_eq!(
+            reports.recv().await,
+            Some((PERIOD, Ok(StatusCode::NO_CONTENT)))
+        );
+        assert_eq!(sends.recv().await, Some(PERIOD * 2));
+        stop.cancel();
+        worker.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn blocking_dns_owns_its_slot_until_exit_and_does_not_delay_another_destination() {
+        let (release, released) = oneshot::channel();
+        let started = Arc::new(Notify::new());
+        let entered = Arc::clone(&started);
+        let blocked = Mutex::new(Some(released));
+        let resolver = Arc::new(TrackedResolver {
+            active: Arc::default(),
+            lookup: Arc::new(move |_| {
+                entered.notify_one();
+                blocked
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .unwrap()
+                    .blocking_recv()
+                    .unwrap();
+                Ok(vec!["127.0.0.1:0".parse().unwrap()])
+            }),
+        });
+        // Dropping the resolving future models the original request deadline.
+        let lookup = resolver.resolve("held.example".parse().unwrap());
+        started.notified().await;
+        drop(lookup);
+        assert!(resolver.is_busy());
+
+        let origin = Instant::now();
+        let stop = CancellationToken::new();
+        let (stalled, mut stalled_ticks) = mpsc::unbounded_channel();
+        let (healthy, mut healthy_ticks) = mpsc::unbounded_channel();
+        let task = tokio::spawn({
+            let resolver = Arc::clone(&resolver);
+            let stop = stop.clone();
+            async move {
+                tokio::join!(
+                    run_ticks(
+                        origin,
+                        &stop,
+                        || resolver.is_busy(),
+                        || async { Ok(StatusCode::NO_CONTENT) },
+                        |result| stalled.send((Instant::now() - origin, result)).unwrap(),
+                    ),
+                    run_ticks(
+                        origin,
+                        &stop,
+                        || false,
+                        || async { Ok(StatusCode::NO_CONTENT) },
+                        |result| healthy.send((Instant::now() - origin, result)).unwrap(),
+                    )
+                );
+            }
+        });
+        for tick in [Duration::ZERO, PERIOD] {
+            // A live spawn_blocking job disables Tokio's automatic clock advance.
+            if tick != Duration::ZERO {
+                tokio::time::advance(PERIOD).await;
+            }
+            assert_eq!(
+                stalled_ticks.recv().await,
+                Some((tick, Err(TickFailure::DnsBusy)))
+            );
+            assert_eq!(
+                healthy_ticks.recv().await,
+                Some((tick, Ok(StatusCode::NO_CONTENT)))
+            );
+        }
+
+        release.send(()).unwrap();
+        // Do not advance the runtime's clock while waiting for the real DNS
+        // thread to relinquish the guard.
+        let wait_started = std::time::Instant::now();
+        while resolver.is_busy() {
+            assert!(wait_started.elapsed() < Duration::from_secs(1));
+            tokio::task::yield_now().await;
+        }
+        tokio::time::advance(PERIOD).await;
+        assert_eq!(
+            stalled_ticks.recv().await,
+            Some((PERIOD * 2, Ok(StatusCode::NO_CONTENT)))
         );
         assert_eq!(
-            control.next_report(WorkerServingState::StoppingBeforeReady, false),
-            None
+            healthy_ticks.recv().await,
+            Some((PERIOD * 2, Ok(StatusCode::NO_CONTENT)))
         );
-        control.stop = true;
+        stop.cancel();
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn announcement_uses_the_bare_bound_token_and_never_follows_redirects() {
+        use novarocks_rpc_trust::{
+            DeploymentId, RpcCallerSubject, RpcProcessIdentity, RpcTransportMode,
+            ValidatedSharedSecret,
+        };
+        use novarocks_secret::SecretValue;
+        use novarocks_types::BackendProcessId;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let trust = RpcTrust::new(
+            DeploymentId::parse("announce-client-test").unwrap(),
+            ValidatedSharedSecret::new(SecretValue::new("0123456789abcdef0123456789abcdef"))
+                .unwrap(),
+            RpcCallerSubject::parse("test-worker").unwrap(),
+            RpcTransportMode::Disabled,
+        );
+        let worker = BackendProcessId::new_v7();
+        trust
+            .bind_process_identity(RpcProcessIdentity::Backend(worker))
+            .unwrap();
+
+        let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let other = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target = format!(
+            "http://{}/analytics/novarocks/v1/announce",
+            origin.local_addr().unwrap()
+        );
+        let redirect = format!("http://{}/", other.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = origin.accept().await.unwrap();
+            let mut raw = Vec::new();
+            let expected_body = "worker.example:9081";
+            loop {
+                let mut received = [0u8; 2048];
+                let count = socket.read(&mut received).await.unwrap();
+                assert!(count != 0);
+                raw.extend_from_slice(&received[..count]);
+                if raw.ends_with(expected_body.as_bytes()) {
+                    break;
+                }
+                assert!(raw.len() < 8192);
+            }
+            socket
+                .write_all(format!(
+                    "HTTP/1.1 307 Temporary Redirect\r\nLocation: {redirect}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                ).as_bytes())
+                .await
+                .unwrap();
+            String::from_utf8(raw).unwrap()
+        });
+        let destination = AnnounceDestination::new(target.parse().unwrap(), None).unwrap();
+        let status =
+            tokio::time::timeout(DEADLINE, destination.send(&trust, "worker.example:9081"))
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(status, StatusCode::TEMPORARY_REDIRECT);
+        let request = server.await.unwrap();
+        let (headers, body) = request.split_once("\r\n\r\n").unwrap();
+        assert!(headers.starts_with("POST /analytics/novarocks/v1/announce HTTP/1.1"));
+        assert_eq!(body, "worker.example:9081");
+        let headers: std::collections::HashMap<_, _> = headers
+            .lines()
+            .skip(1)
+            .filter_map(|line| line.split_once(": "))
+            .map(|(key, value)| (key.to_ascii_lowercase(), value))
+            .collect();
+        assert_eq!(headers["content-type"], "text/plain");
         assert_eq!(
-            control.next_report(WorkerServingState::StoppingBeforeReady, false),
-            None
+            trust.verify_worker_announce_token(headers[INTERNAL_ANNOUNCE_BEARER_HEADER]),
+            Ok(worker)
+        );
+        assert!(!headers.contains_key("authorization"));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), other.accept())
+                .await
+                .is_err()
         );
     }
 
     #[test]
-    fn joined_announce_reports_an_unreported_drain_from_a_started_worker_once() {
-        let mut control = AnnounceControl::default();
-        assert_eq!(
-            control.next_report(WorkerServingState::Running, false),
-            Some(BackendReportedState::Running)
-        );
-        control.stop = true;
-        assert_eq!(
-            control.next_report(WorkerServingState::Running, false),
-            None
-        );
-        assert_eq!(
-            control.next_report(WorkerServingState::Draining, false),
-            Some(BackendReportedState::Draining)
-        );
-        assert_eq!(
-            control.next_report(WorkerServingState::Draining, true),
-            None
+    fn explicit_root_errors_reject_partial_material_and_platform_keeps_valid_roots() {
+        use rustls::pki_types::CertificateDer;
+
+        let ca = rcgen::generate_simple_self_signed(vec!["fixture.example".into()])
+            .unwrap()
+            .cert
+            .der()
+            .clone();
+        let load_error = || rustls_native_certs::Error {
+            context: "test root source could not be loaded",
+            kind: rustls_native_certs::ErrorKind::Io {
+                inner: std::io::ErrorKind::NotFound.into(),
+                path: "missing-roots".into(),
+            },
+        };
+        let mixed = || {
+            let mut loaded = rustls_native_certs::CertificateResult::default();
+            loaded.certs.push(ca.clone());
+            loaded.errors.push(load_error());
+            loaded
+        };
+        let error =
+            announce_tls_from_roots(mixed(), Some("SSL_CERT_FILE and SSL_CERT_DIR")).unwrap_err();
+        assert!(error.contains("SSL_CERT_FILE and SSL_CERT_DIR"), "{error}");
+        assert!(announce_tls_from_roots(mixed(), None).is_ok());
+
+        let wrong_der = || {
+            let mut loaded = rustls_native_certs::CertificateResult::default();
+            loaded.certs.push(ca.clone());
+            loaded.certs.push(CertificateDer::from(vec![0]));
+            loaded
+        };
+        assert!(announce_tls_from_roots(wrong_der(), Some("SSL_CERT_FILE")).is_err());
+        assert!(announce_tls_from_roots(wrong_der(), None).is_ok());
+        assert!(
+            announce_tls_from_roots(rustls_native_certs::CertificateResult::default(), None)
+                .is_err()
         );
     }
 }

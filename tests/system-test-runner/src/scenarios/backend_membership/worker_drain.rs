@@ -4,7 +4,7 @@
 
 use super::{
     MembershipActor, REQUIRED_BACKENDS, RestartAfterEstablishRendezvous, membership_cleanup,
-    membership_http_actor, membership_statement, query_one, require_nodes,
+    membership_http_actor, membership_statement, query_membership, require_nodes, wait_membership,
 };
 use crate::actors::sql::{SqlSession, StatementFailure};
 use crate::scenario::{
@@ -156,32 +156,31 @@ impl Scenario for WorkerDrainShutdown {
             .rpc_probe_connector(control_endpoint, mode)?;
         let trust = context.handle().rpc_probe_trust()?;
         let authorization = authorization_header(&trust)?;
-        let heartbeat_request = proto::HeartbeatRequest {
-            expected_process_id: Some(proto::BackendProcessId {
-                value: backend.to_bytes().to_vec(),
-            }),
-        };
+        let heartbeat_request = proto::HeartbeatRequest {};
         let initial_heartbeat: proto::HeartbeatResponse = raw_unary(
             control_connector,
             HEARTBEAT_PATH,
             &authorization,
-            heartbeat_request.clone(),
+            heartbeat_request,
             deadline,
         )?;
+        crate::scenarios::rpc::verify_heartbeat_process(&initial_heartbeat, backend)?;
         let original = initial_heartbeat
             .descriptor
             .as_ref()
             .context("initial heartbeat omitted BE descriptor")?;
         ensure!(
-            original.process_id == heartbeat_request.expected_process_id
-                && initial_heartbeat.reported_state == proto::BackendReportedState::Running as i32,
+            initial_heartbeat.reported_state == proto::BackendReportedState::Running as i32,
             "expected the exact Running BE heartbeat"
         );
         let expected = context
             .handle()
             .frontend_backend_topology()?
             .into_iter()
-            .find(|row| row.process_id == backend.to_string() && row.is_eligible_live())
+            .find(|row| {
+                row.process_id.as_deref() == Some(backend.to_string().as_str())
+                    && row.is_eligible_live()
+            })
             .context("target is not eligible from its original RPC observations")?;
         let epoch = initial_heartbeat
             .admission_epoch_capability
@@ -190,7 +189,7 @@ impl Scenario for WorkerDrainShutdown {
         let initial_epoch =
             AdmissionEpochCapability::try_from_bytes(epoch.value.as_slice().try_into()?)?;
         ensure!(
-            original.node_version.as_ref() == Some(&expected.node_version),
+            original.node_version == expected.node_version,
             "target node version differs between its exact heartbeat and FE"
         );
         retain_heartbeat(context, "before", &initial_heartbeat)?;
@@ -374,6 +373,17 @@ impl Scenario for WorkerDrainShutdown {
                 "worker-drain-acquire-refusal.log",
             )?;
 
+            // Only the coordinator's own pull can withdraw a draining worker.
+            // Keep the worker alive until that independent observation arrives.
+            wait_membership(context, "worker-drain-coordinator-observed", |rows| {
+                rows.iter().any(|row| {
+                    row.state.split('|').any(|status| status == "Draining")
+                        && row.last_heartbeat_result.as_deref() == Some("verified")
+                        && !row.is_eligible_live()
+                        && row.verified_process_id().ok() == Some(backend)
+                })
+            })?;
+
             drop(pending_receipt);
             context.handle().clear_query_lifecycle_faults()?;
             let delivery = wait_for_worker_log(
@@ -394,7 +404,7 @@ impl Scenario for WorkerDrainShutdown {
                 be_launch.pid
             ));
 
-            query_one(context, "with the original BE offlined")?;
+            query_membership(context, "with the original BE offlined", false)?;
             let live = &initial_ids[1..];
             ensure!(
                 require_nodes(context, &management, "worker-drain-remaining", live)? == fe,
@@ -502,8 +512,11 @@ fn wait_for_worker_log(
     artifact: &str,
 ) -> Result<String> {
     loop {
-        let log = context.handle().be_current_log_contents(BACKEND)?;
-        if let Some(line) = log.lines().find(|line| line.contains(prefix)) {
+        if let Some(line) = context
+            .handle()
+            .be_current_live_log_line(BACKEND, &|line| line.contains(prefix))?
+        {
+            let line = line.trim_end_matches(['\r', '\n']);
             fs::write(context.scenario_root().join(artifact), format!("{line}\n"))?;
             return Ok(line.to_owned());
         }

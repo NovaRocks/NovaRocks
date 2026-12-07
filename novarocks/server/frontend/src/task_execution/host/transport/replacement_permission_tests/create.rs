@@ -73,6 +73,7 @@ async fn rejected_create(case: CreateCase) {
         Arc::from([FrozenMember {
             participation,
             endpoint,
+            observation: None,
         }]),
         clock.clone(),
     );

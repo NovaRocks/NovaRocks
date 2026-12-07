@@ -20,10 +20,11 @@ use std::net::IpAddr;
 
 use anyhow::Result;
 use novarocks_config_value::{parse_boolean, parse_list};
-use novarocks_http_access::ForwardedPolicy;
+use novarocks_http_access::{ForwardedPolicy, WORKER_ANNOUNCE_PATH};
 use novarocks_rpc_trust::{DeploymentId, RpcTransportMode};
 use novarocks_types::{ClusterRole, ReferenceHost, RpcEndpoint};
 
+use super::WorkerRpcListeners;
 use crate::app_config::{
     NovaRocksConfig, RpcTrustConfig, RpcTrustTransportConfig, StandaloneServerConfig,
     role_settings::{
@@ -31,8 +32,8 @@ use crate::app_config::{
     },
 };
 use crate::deployment_config::{
-    DefaultSource, DiagnosticKind, FilePurpose, Impact, RoleDirectory, RoleValue, RuntimeState,
-    declared, public_declaration,
+    DISCOVERY_URI, DefaultPolicy, DefaultSource, DiagnosticKind, FilePurpose, Impact,
+    RoleDirectory, RoleValue, RuntimeState, declared, public_declaration,
 };
 use crate::rpc_trust::address::{
     NodeAddressOrigin, NodeAddressSelection, NodeAddressSource, select_node_address,
@@ -51,9 +52,14 @@ pub(crate) struct RoleHttpConfig {
 
 pub(super) struct RoleEndpoints {
     pub http: RoleHttpConfig,
-    pub rpc: RpcEndpoint,
-    pub control: Option<RpcEndpoint>,
+    pub worker_rpc: Option<WorkerRpcEndpoints>,
+    pub discovery_announce_urls: Vec<url::Url>,
     pub pem_sources: PemSources,
+}
+
+pub(super) struct WorkerRpcEndpoints {
+    pub listeners: WorkerRpcListeners,
+    pub published: (RpcEndpoint, RpcEndpoint),
 }
 
 pub(super) fn apply_endpoints(
@@ -117,11 +123,9 @@ pub(super) fn apply_endpoints(
         "novarocks.effective.internal-communication-domain",
         RuntimeState::Effective(domain.as_str().to_owned()),
         DefaultSource::DerivedByOwner,
-        "RPC JWT, key derivation and membership domain",
+        "Deployment JWT, RPC key derivation and membership domain",
     );
     let address = select_address(input)?;
-    config.server.host = address.rpc_bind_ip.to_string();
-    config.cluster.advertise_host = address.reference_host.to_string();
     let public_port = input.take_public(public_declaration("http-server.http.port"))?;
     config.server.http_port = match public_port {
         Some(value) => {
@@ -140,74 +144,7 @@ pub(super) fn apply_endpoints(
             8080
         }
     };
-    config.server.grpc_port = sidecar(input, "novarocks.internal-communication.port", "RPC port")?
-        .unwrap_or_else(|| {
-            fixed(
-                input,
-                "novarocks.internal-communication.port",
-                9080,
-                "RPC port",
-            );
-            9080
-        });
-    let advertise_port = sidecar(
-        input,
-        "novarocks.internal-communication.advertise-port",
-        "Advertised RPC port",
-    )?
-    .unwrap_or(config.server.grpc_port);
-    let control_port = sidecar(
-        input,
-        "novarocks.internal-communication.control-port",
-        "Control port",
-    )?;
-    let advertise_control_port = sidecar(
-        input,
-        "novarocks.internal-communication.advertise-control-port",
-        "Advertised Control port",
-    )?
-    .or(control_port);
-    let endpoint = input.take_sidecar(declared(
-        FilePurpose::Sidecar,
-        "novarocks.internal-communication.frontend-endpoint",
-    ))?;
-    if role == ClusterRole::Be {
-        config.server.control_grpc_port = Some(control_port.ok_or_else(|| {
-            missing(
-                input,
-                "novarocks.internal-communication.control-port",
-                false,
-            )
-        })?);
-        let endpoint = endpoint.ok_or_else(|| {
-            missing(
-                input,
-                "novarocks.internal-communication.frontend-endpoint",
-                false,
-            )
-        })?;
-        let typed = endpoint
-            .as_str()
-            .parse::<RpcEndpoint>()
-            .map_err(|_| invalid(input, &endpoint, "Expected an addressable FE RPC endpoint"))?;
-        public_record(
-            input,
-            "novarocks.internal-communication.frontend-endpoint",
-            &endpoint,
-            &typed,
-            "FE discovery endpoint",
-        );
-        config.cluster.frontend_endpoint = Some(typed.to_string());
-    }
-    config.cluster.advertise_port = advertise_port;
-    config.cluster.advertise_control_port = advertise_control_port;
-    let rpc = RpcEndpoint::new(address.reference_host.clone(), advertise_port)
-        .map_err(anyhow::Error::msg)?;
-    let control = advertise_control_port
-        .map(|port| RpcEndpoint::new(address.reference_host.clone(), port))
-        .transpose()
-        .map_err(anyhow::Error::msg)?;
-
+    let worker_rpc = worker_rpc_endpoints(input, &address)?;
     let (forwarded, management_read_enabled) = http_policy(input)?;
     let port = sidecar(input, "novarocks.local-client.port", "Loopback SQL port")?;
     let user = input.take_sidecar(declared(
@@ -280,7 +217,7 @@ pub(super) fn apply_endpoints(
         "internal-communication.shared-secret",
         &shared_secret,
         RuntimeState::Redacted,
-        "RPC authentication material",
+        "Deployment authentication material",
     );
     let transport = input.take_sidecar(declared(
         FilePurpose::Sidecar,
@@ -295,6 +232,7 @@ pub(super) fn apply_endpoints(
         },
         None => RpcTransportMode::Disabled,
     };
+    let discovery_announce_urls = discovery_announce_urls(input, mode)?;
     if let Some(value) = transport {
         public_record(
             input,
@@ -324,7 +262,9 @@ pub(super) fn apply_endpoints(
         (PEM_TRUST_ROOTS, &mut material.trust_roots_path),
     ] {
         let value = input.take_sidecar(declared(FilePurpose::Sidecar, key))?;
-        if mode == RpcTransportMode::Pem {
+        let required =
+            mode == RpcTransportMode::Pem && (role == ClusterRole::Be || key == PEM_TRUST_ROOTS);
+        if required {
             let value = value.ok_or_else(|| missing(input, key, false))?;
             if value.as_str().is_empty() {
                 return Err(invalid(input, &value, "A PEM file path must not be empty").into());
@@ -364,10 +304,192 @@ pub(super) fn apply_endpoints(
             forwarded,
             management_read_enabled,
         },
-        rpc,
-        control,
+        worker_rpc,
+        discovery_announce_urls,
         pem_sources,
     })
+}
+
+fn worker_rpc_endpoints(
+    input: &mut RoleDirectory,
+    address: &NodeAddressSelection,
+) -> Result<Option<WorkerRpcEndpoints>> {
+    let data_key = "novarocks.internal-communication.port";
+    let control_key = "novarocks.internal-communication.control-port";
+    let data_advertise_key = "novarocks.internal-communication.advertise-port";
+    let control_advertise_key = "novarocks.internal-communication.advertise-control-port";
+    let data_port = sidecar(input, data_key, "Data RPC listen port")?;
+    let control_port = sidecar(input, control_key, "Control RPC listen port")?;
+    let data_advertise = sidecar(input, data_advertise_key, "Advertised Data RPC port")?;
+    let control_advertise = sidecar(input, control_advertise_key, "Advertised Control RPC port")?;
+    if input.role() == ClusterRole::Fe {
+        return Ok(None);
+    }
+    let data_port =
+        data_port.unwrap_or_else(|| fixed_listen_port(input, data_key, "Data RPC listen port"));
+    let control_port = control_port
+        .unwrap_or_else(|| fixed_listen_port(input, control_key, "Control RPC listen port"));
+    if data_port == control_port {
+        return Err(input.error(
+            &input.source(FilePurpose::Sidecar, control_key),
+            DiagnosticKind::InvalidValue,
+            Some("Worker Control listen port must differ from novarocks.internal-communication.port"),
+        ).into());
+    }
+    let data_advertise = data_advertise.unwrap_or_else(|| {
+        report_listen_port_default(
+            input,
+            data_advertise_key,
+            data_port,
+            "Advertised Data RPC port",
+        );
+        data_port
+    });
+    let control_advertise = control_advertise.unwrap_or_else(|| {
+        report_listen_port_default(
+            input,
+            control_advertise_key,
+            control_port,
+            "Advertised Control RPC port",
+        );
+        control_port
+    });
+    if data_advertise == control_advertise {
+        return Err(input.error(
+            &input.source(FilePurpose::Sidecar, control_advertise_key),
+            DiagnosticKind::InvalidValue,
+            Some("Worker advertised Control port must differ from novarocks.internal-communication.advertise-port"),
+        ).into());
+    }
+    let data = RpcEndpoint::new(address.reference_host.clone(), data_advertise)
+        .map_err(anyhow::Error::msg)?;
+    let control = RpcEndpoint::new(address.reference_host.clone(), control_advertise)
+        .map_err(anyhow::Error::msg)?;
+    Ok(Some(WorkerRpcEndpoints {
+        listeners: WorkerRpcListeners {
+            bind_ip: address.rpc_bind_ip,
+            data_port,
+            control_port,
+        },
+        published: (data, control),
+    }))
+}
+
+fn fixed_listen_port(input: &mut RoleDirectory, key: &str, description: &'static str) -> u16 {
+    let DefaultPolicy::Fixed(value) = declared(FilePurpose::Sidecar, key).default else {
+        unreachable!("worker listen ports declare a fixed default");
+    };
+    let port = value
+        .parse()
+        .expect("worker listen port defaults are valid");
+    fixed(input, key, port, description);
+    port
+}
+
+fn report_listen_port_default(
+    input: &mut RoleDirectory,
+    key: &str,
+    port: u16,
+    description: &'static str,
+) {
+    input.record_default(
+        FilePurpose::Sidecar,
+        key,
+        RuntimeState::Effective(port.to_string()),
+        DefaultSource::DerivedByOwner,
+        description,
+    );
+}
+
+fn discovery_announce_urls(
+    input: &mut RoleDirectory,
+    transport: RpcTransportMode,
+) -> Result<Vec<url::Url>> {
+    let Some(value) = input.take_public(public_declaration(DISCOVERY_URI))? else {
+        return if input.role() == ClusterRole::Be {
+            Err(missing(input, DISCOVERY_URI, true))
+        } else {
+            Ok(Vec::new())
+        };
+    };
+    let mut endpoints = Vec::new();
+    for part in value.as_str().split(',') {
+        let endpoint = parse_discovery_announce_url(part.trim()).ok_or_else(|| {
+            invalid(
+                input,
+                &value,
+                "Expected a nonempty list of absolute HTTP(S) URIs with a host and without userinfo, query or fragment",
+            )
+        })?;
+        if input.role() == ClusterRole::Be
+            && transport != RpcTransportMode::Disabled
+            && endpoint.scheme() != "https"
+        {
+            return Err(invalid(
+                input,
+                &value,
+                "Every worker discovery URI must use HTTPS when the RPC transport uses TLS",
+            )
+            .into());
+        }
+        if !endpoints.contains(&endpoint) {
+            endpoints.push(endpoint);
+        }
+    }
+    if input.role() == ClusterRole::Fe {
+        input.record_value(
+            DISCOVERY_URI,
+            &value,
+            RuntimeState::AcceptedNoEffect,
+            "The coordinator validates the discovery URI syntax",
+        );
+        return Ok(Vec::new());
+    }
+    let effective = endpoints
+        .iter()
+        .map(url::Url::as_str)
+        .collect::<Vec<_>>()
+        .join(",");
+    public_record(
+        input,
+        DISCOVERY_URI,
+        &value,
+        effective,
+        "Worker HTTP announcement targets",
+    );
+    Ok(endpoints)
+}
+
+fn parse_discovery_announce_url(base: &str) -> Option<url::Url> {
+    let (scheme, following) = base.split_once("://")?;
+    if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+        || base.contains(['?', '#', '\\'])
+        || base
+            .bytes()
+            .any(|byte| byte.is_ascii_whitespace() || byte.is_ascii_control())
+    {
+        return None;
+    }
+    let authority = following.split('/').next()?;
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    if !base.match_indices('%').all(|(index, _)| {
+        base.as_bytes()
+            .get(index + 1..index + 3)
+            .is_some_and(|bytes| bytes.iter().all(u8::is_ascii_hexdigit))
+    }) {
+        return None;
+    }
+    base.parse::<http::Uri>().ok()?;
+    let mut endpoint = url::Url::parse(base).ok()?;
+    endpoint.host()?;
+    let path = format!(
+        "{}{WORKER_ANNOUNCE_PATH}",
+        endpoint.path().trim_end_matches('/')
+    );
+    endpoint.set_path(&path);
+    Some(endpoint)
 }
 
 fn select_address(input: &mut RoleDirectory) -> Result<NodeAddressSelection> {
@@ -434,7 +556,9 @@ fn select_address(input: &mut RoleDirectory) -> Result<NodeAddressSelection> {
     ] {
         if let Some(value) = &value {
             public_record(input, key, value, &actual, description);
-        } else {
+        } else if key != "novarocks.internal-communication.bind-ip"
+            || input.role() == ClusterRole::Be
+        {
             input.record_default(
                 if key.starts_with("novarocks.") {
                     FilePurpose::Sidecar
@@ -611,18 +735,6 @@ fn http_policy(input: &mut RoleDirectory) -> Result<(ForwardedPolicy, bool)> {
             ForwardedPolicy::Reject
         }
     };
-    if let Some(value) = input.take_public(public_declaration("discovery.uri"))? {
-        for uri in parse_list(value.as_str()) {
-            uri.parse::<http::Uri>()
-                .map_err(|_| invalid(input, &value, "Invalid discovery URI"))?;
-        }
-        input.record_value(
-            "discovery.uri",
-            &value,
-            RuntimeState::AcceptedNoEffect,
-            "Trino discovery is inactive in NovaRocks",
-        );
-    }
     if let Some(value) =
         input.take_public(public_declaration("node-scheduler.include-coordinator"))?
     {

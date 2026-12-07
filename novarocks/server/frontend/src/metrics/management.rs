@@ -90,7 +90,7 @@ async fn frontend_backends(
         .clone()
         .observe(move || match state.cluster_reader.backend_rows() {
             Ok(backends) => Json(FrontendBackendsSnapshot {
-                schema_version: 2,
+                schema_version: 3,
                 backends,
             })
             .into_response(),
@@ -421,7 +421,7 @@ pub(crate) fn frontend_management_router_with_readers(
         let router = if let Some(reader) = convergence_reader {
             access.internal_route(
                 router,
-                crate::rpc::report_server::LIFECYCLE_CONVERGENCE_DEBUG_PATH,
+                crate::metrics::lifecycle_debug::LIFECYCLE_CONVERGENCE_DEBUG_PATH,
                 get(move |headers: HeaderMap| {
                     latest_lifecycle_convergence_snapshot(
                         Arc::clone(&reader),
@@ -603,10 +603,8 @@ async fn latest_lifecycle_convergence_snapshot(
     let Some(snapshot) = reader.latest_convergence_snapshot() else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    Json(crate::rpc::report_server::lifecycle_convergence_debug_json(
-        snapshot,
-    ))
-    .into_response()
+    Json(crate::metrics::lifecycle_debug::lifecycle_convergence_debug_json(snapshot))
+        .into_response()
 }
 
 #[cfg(test)]
@@ -723,34 +721,13 @@ mod tests {
 
     #[test]
     fn management_backend_projection_preserves_original_typed_rows() {
-        use novarocks_execution::task_execution::AdmissionEpochCapability;
-        use novarocks_execution_contract::{
-            BackendProcessDescriptor, BackendReportedState, RuntimeEndpoint,
-        };
         use novarocks_types::BackendProcessId;
 
         let service = Arc::new(crate::topology::ClusterBackendService::new_transient_for_test(1));
-        let descriptor = BackendProcessDescriptor::try_new(
-            BackendProcessId::new_v7(),
-            RuntimeEndpoint::new("127.0.0.1", 9070).unwrap(),
-            RuntimeEndpoint::new("127.0.0.1", 9071).unwrap(),
-            "test",
-            "management-build",
-            NodeVersion::try_new("novarocks-00000071").unwrap(),
-            4096,
-        )
-        .unwrap();
+        let announcer = BackendProcessId::new_v7();
         service
-            .record_announce(descriptor.clone(), BackendReportedState::Running)
+            .register_backend("127.0.0.1:9071".parse().unwrap(), announcer)
             .unwrap();
-        service.record_heartbeat_success(
-            descriptor.process_id(),
-            descriptor.clone(),
-            BackendReportedState::Running,
-            2,
-            AdmissionEpochCapability::try_from_bytes([0x61; 16]).unwrap(),
-            17,
-        );
         let expected =
             serde_json::to_value(service.backend_rows().expect("typed topology rows")).unwrap();
         let app = frontend_management_router_with_readers(
@@ -787,35 +764,20 @@ mod tests {
                 .unwrap();
             serde_json::from_slice(&bytes).unwrap()
         });
-        assert_eq!(json["schema_version"], 2);
+        assert_eq!(json["schema_version"], 3);
         let backends = json["backends"].as_array().expect("backend rows");
         assert_eq!(backends.len(), 1);
         let backend = &backends[0];
-        let fields = [
-            "process_id",
-            "endpoint",
-            "lease_valid",
-            "identity_verified",
-            "reported_state",
-            "endpoint_owned",
-            "eligible",
-            "scheduled_fragments",
-            "last_announce_ms",
-            "last_heartbeat_ms",
-            "build_identity",
-            "node_version",
-            "version_status",
-            "diagnostic_status",
-            "status_detail",
-        ];
-        assert_eq!(backend.as_object().unwrap().len(), fields.len());
-        assert!(fields.iter().all(|field| backend.get(*field).is_some()));
-        assert_eq!(json["backends"], expected);
-        assert_eq!(backend["process_id"], descriptor.process_id().to_string());
-        assert_eq!(backend["eligible"], true);
-        assert_eq!(backend["node_version"], "novarocks-00000071");
-        assert_eq!(backend["version_status"], "Match");
-        assert_eq!(backend["last_heartbeat_ms"], 17);
+        let mut observed = backend.as_object().unwrap().clone();
+        let mut expected = expected[0].as_object().unwrap().clone();
+        assert!(observed.remove("last_announce_age_ms").unwrap().is_u64());
+        expected.remove("last_announce_age_ms").unwrap();
+        assert_eq!(observed, expected);
+        assert_eq!(backend["control_endpoint"], "127.0.0.1:9071");
+        assert_eq!(backend["last_announcer_process_id"], announcer.to_string());
+        assert!(backend["process_id"].is_null());
+        assert!(backend["last_heartbeat_ms"].is_null());
+        assert_eq!(backend["eligible"], false);
     }
 
     #[test]
@@ -1262,7 +1224,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .method(Method::POST)
-                    .uri(crate::rpc::report_server::LIFECYCLE_CONVERGENCE_DEBUG_PATH)
+                    .uri(crate::metrics::lifecycle_debug::LIFECYCLE_CONVERGENCE_DEBUG_PATH)
                     .header("X-Trino-User", "observer")
                     .body(Body::empty())
                     .expect("debug-off request"),
@@ -1275,7 +1237,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .method(Method::POST)
-                    .uri(crate::rpc::report_server::LIFECYCLE_CONVERGENCE_DEBUG_PATH)
+                    .uri(crate::metrics::lifecycle_debug::LIFECYCLE_CONVERGENCE_DEBUG_PATH)
                     .header("X-Trino-User", "observer")
                     .body(Body::empty())
                     .expect("debug-on request"),

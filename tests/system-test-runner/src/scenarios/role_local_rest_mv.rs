@@ -158,7 +158,7 @@ impl Scenario for RoleLocalRestMv {
             bindings.push(read_single_static_catalog(
                 context,
                 index,
-                backend.process_id.parse()?,
+                backend.verified_process_id()?,
                 CATALOG,
             )?);
         }

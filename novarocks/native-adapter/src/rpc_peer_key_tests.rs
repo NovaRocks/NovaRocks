@@ -253,9 +253,6 @@ fn channel_key_refuses_missing_or_foreign_peer_domains_and_frontend_methods() {
         )
         .is_err()
     );
-    assert!(
-        RpcChannelKey::new(Some(process), endpoint.clone(), RpcMethod::AnnounceBackend,).is_err()
-    );
     for method in [
         RpcMethod::RetiredFetchTaskResult,
         RpcMethod::ApplyTaskOperations,
@@ -265,7 +262,6 @@ fn channel_key_refuses_missing_or_foreign_peer_domains_and_frontend_methods() {
         assert!(RpcChannelKey::new(Some(process), endpoint.clone(), method).is_err());
         assert!(RpcChannelKey::new(None, endpoint.clone(), method).is_err());
     }
-    assert!(RpcChannelKey::new(None, endpoint, RpcMethod::AnnounceBackend).is_ok());
 }
 
 struct FundedRuntime {

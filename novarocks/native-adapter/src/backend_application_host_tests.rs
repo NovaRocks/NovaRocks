@@ -1,6 +1,5 @@
 use std::net::TcpListener;
 use std::sync::Arc;
-use std::time::Duration;
 
 use super::{BackendApplicationHost, BackendServerConfig};
 use novarocks_execution::runtime::execution_runtime::ExecutionRuntimeConfig;
@@ -81,11 +80,8 @@ fn backend_config(grpc_port: u16, advertise_port: u16) -> BackendServerConfig {
         .unwrap(),
         function_set: test_execution_function_set(),
         rpc_transport: BackendRpcTransport::Plaintext,
-        frontend_endpoint: novarocks_types::RpcEndpoint::from_host_port("127.0.0.1", unused_port())
-            .expect("valid frontend endpoint"),
-        announce_interval: Duration::from_secs(60),
-        announce_initial_backoff: Duration::from_millis(100),
-        announce_max_backoff: Duration::from_secs(2),
+        announce: crate::backend_announce::BackendAnnounceConfig::prepare(&[])
+            .expect("no announcement destinations"),
         result_retained_limits: WorkerResultRetainedLimits::try_new(
             16 * 1024 * 1024,
             novarocks_execution_contract::result_support::ResultSupportGeometry::V1

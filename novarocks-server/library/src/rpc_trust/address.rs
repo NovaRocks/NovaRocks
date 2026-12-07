@@ -24,7 +24,9 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, ensure};
-use novarocks_rpc_trust::{decode_ip_hostname, encode_ip_as_hostname};
+use novarocks_rpc_trust::{
+    decode_ip_hostname, encode_ip_as_hostname, is_unspecified_rpc_reference_host,
+};
 use novarocks_types::ReferenceHost;
 
 use crate::network::{LocalAddress, local_address_candidates};
@@ -136,14 +138,14 @@ fn freeze_address(
                 "node.internal-address {host:?} is not a valid RPC reference host; configure an explicit IP or DNS name"
             )
         })?;
+    ensure!(
+        !is_unspecified_rpc_reference_host(&reference_host),
+        "node.internal-address must not advertise an unspecified IP address"
+    );
     let reference_ip = match &reference_host {
         ReferenceHost::Ip(ip) => Some(*ip),
         ReferenceHost::Dns(name) => decode_ip_hostname(name.as_str()),
     };
-    ensure!(
-        !reference_ip.is_some_and(|ip| ip.is_unspecified()),
-        "node.internal-address must not advertise an unspecified IP address"
-    );
     let wildcard = match selected.or(reference_ip) {
         Some(IpAddr::V6(_)) => Ipv6Addr::UNSPECIFIED.into(),
         _ => Ipv4Addr::UNSPECIFIED.into(),
@@ -402,7 +404,7 @@ mod tests {
                 .to_string()
                 .contains("configure an explicit IP or DNS name")
         );
-        for invalid in ["0.0.0.0", "::", "0-0-0-0.ip"] {
+        for invalid in ["0.0.0.0", "::", "::ffff:0.0.0.0", "0x0", "0-0-0-0.ip"] {
             assert!(select_node_address(Some(invalid), None, None, None, None).is_err());
         }
     }

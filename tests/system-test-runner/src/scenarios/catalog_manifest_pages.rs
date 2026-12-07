@@ -94,8 +94,8 @@ impl Scenario for CatalogManifestPages {
         );
         let deadline = context.deadline();
         let exact = context.handle().launched_backend_topology()?;
-        let old_process = exact[0].process_id.parse::<BackendProcessId>()?;
-        let empty_process = exact[1].process_id.parse::<BackendProcessId>()?;
+        let old_process = exact[0].verified_process_id()?;
+        let empty_process = exact[1].verified_process_id()?;
         let original = ManifestProbe::new(context, 0)?;
         let empty = ManifestProbe::new(context, 1)?;
         let old_root = original.commitment(old_process, deadline)?;
@@ -115,7 +115,7 @@ impl Scenario for CatalogManifestPages {
 
         context.handle().restart_be_until(0, deadline)?;
         let replacement_rows = context.handle().launched_backend_topology()?;
-        let replacement = replacement_rows[0].process_id.parse::<BackendProcessId>()?;
+        let replacement = replacement_rows[0].verified_process_id()?;
         ensure!(
             old_process != replacement && replacement_rows[1].process_id == exact[1].process_id,
             "the designated backend process was not replaced exactly"
@@ -204,13 +204,10 @@ impl ManifestProbe {
             self.connector.clone(),
             HEARTBEAT_PATH,
             &self.authorization,
-            proto::HeartbeatRequest {
-                expected_process_id: Some(proto::BackendProcessId {
-                    value: process.to_bytes().to_vec(),
-                }),
-            },
+            proto::HeartbeatRequest {},
             deadline,
         )?;
+        super::rpc::verify_heartbeat_process(&response, process)?;
         let commitment = response
             .descriptor
             .and_then(|descriptor| descriptor.catalog_manifest)

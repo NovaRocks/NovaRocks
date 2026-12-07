@@ -64,11 +64,10 @@ pub enum RpcLane {
     LifecycleControl,
     Exchange,
     RuntimeFilter,
-    Membership,
 }
 
 impl RpcLane {
-    pub const COUNT: usize = 7;
+    pub const COUNT: usize = 6;
     pub const ALL: [Self; Self::COUNT] = [
         Self::ResultData,
         Self::Submission,
@@ -76,7 +75,6 @@ impl RpcLane {
         Self::LifecycleControl,
         Self::Exchange,
         Self::RuntimeFilter,
-        Self::Membership,
     ];
 
     /// The lane of a manifest traffic class; retired traffic has none.
@@ -85,7 +83,6 @@ impl RpcLane {
             RpcTrafficClass::Frontend(lane) => Some(Self::frontend(lane)),
             RpcTrafficClass::Exchange => Some(Self::Exchange),
             RpcTrafficClass::RuntimeFilter => Some(Self::RuntimeFilter),
-            RpcTrafficClass::Membership => Some(Self::Membership),
             RpcTrafficClass::Retired => None,
         }
     }
@@ -107,7 +104,6 @@ impl RpcLane {
             Self::LifecycleControl => 3,
             Self::Exchange => 4,
             Self::RuntimeFilter => 5,
-            Self::Membership => 6,
         }
     }
 
@@ -120,7 +116,6 @@ impl RpcLane {
             Self::LifecycleControl => "lifecycle_control",
             Self::Exchange => "exchange",
             Self::RuntimeFilter => "runtime_filter",
-            Self::Membership => "membership",
         }
     }
 

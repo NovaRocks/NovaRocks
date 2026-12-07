@@ -27,8 +27,66 @@ use novarocks_native_adapter::FrontendRpcTransport;
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub(super) struct RpcChannelKey {
     pub(super) endpoint: RpcEndpoint,
-    pub(super) peer: BackendProcessId,
+    pub(super) peer: RpcChannelPeer,
     pub(super) lane: FrontendRpcLane,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+pub(super) enum RpcChannelPeer {
+    Process(BackendProcessId),
+    Heartbeat(HeartbeatChannelGeneration),
+}
+
+impl From<BackendProcessId> for RpcChannelPeer {
+    fn from(process: BackendProcessId) -> Self {
+        Self::Process(process)
+    }
+}
+
+/// A topology-owned lifetime for one address pool. Retiring it fences a slot
+/// before removing the cache rows, including callers that have yet to dial.
+#[derive(Clone, Debug)]
+pub(crate) struct HeartbeatChannelGeneration {
+    retired: Arc<AtomicBool>,
+}
+
+impl HeartbeatChannelGeneration {
+    pub(crate) fn new() -> Self {
+        Self {
+            retired: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    pub(crate) fn retire(&self) {
+        self.retired.store(true, Ordering::Release);
+    }
+
+    fn is_retired(&self) -> bool {
+        self.retired.load(Ordering::Acquire)
+    }
+}
+
+impl PartialEq for HeartbeatChannelGeneration {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.retired, &other.retired)
+    }
+}
+
+impl Eq for HeartbeatChannelGeneration {}
+
+impl std::hash::Hash for HeartbeatChannelGeneration {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::hash::Hash::hash(&Arc::as_ptr(&self.retired), state);
+    }
+}
+
+impl RpcChannelKey {
+    fn peer_retired(&self) -> bool {
+        match &self.peer {
+            RpcChannelPeer::Heartbeat(generation) => generation.is_retired(),
+            RpcChannelPeer::Process(_) => false,
+        }
+    }
 }
 
 /// One of a lane's connections: the geometry fixes how many connections a
@@ -72,12 +130,16 @@ impl CachedRpcChannel {
         self.generation().retired.load(Ordering::Acquire)
     }
 
+    pub(super) fn is_heartbeat_retired(&self) -> bool {
+        self.is_retired() || self.slot().key.peer_retired()
+    }
+
     /// Read-only component identity; grants no selection or dial authority.
     #[cfg(test)]
     pub(super) fn same_generation_for_test(&self, other: &Self) -> bool {
         self.slot() == other.slot()
             && Arc::ptr_eq(self.generation(), other.generation())
-            && !self.generation().retired.load(Ordering::Acquire)
+            && !self.is_retired()
     }
 }
 
@@ -111,6 +173,7 @@ struct LanePool {
 struct ChannelPools {
     closed: bool,
     pools: HashMap<RpcChannelKey, LanePool>,
+    heartbeat_channels: HashMap<RpcEndpoint, HeartbeatChannelGeneration>,
 }
 
 /// Every live Backend's four lanes, once for a process and once for its
@@ -124,6 +187,51 @@ fn pool_limit() -> usize {
 }
 
 impl ChannelPools {
+    fn registered_heartbeat_channel(
+        &self,
+        endpoint: &RpcEndpoint,
+    ) -> Option<&HeartbeatChannelGeneration> {
+        self.heartbeat_channels
+            .get(endpoint)
+            .filter(|channel| !channel.is_retired())
+    }
+
+    fn admits_key(&self, key: &RpcChannelKey) -> bool {
+        match &key.peer {
+            RpcChannelPeer::Heartbeat(channel) => {
+                self.registered_heartbeat_channel(&key.endpoint) == Some(channel)
+            }
+            RpcChannelPeer::Process(_) if key.lane == FrontendRpcLane::LifecycleControl => {
+                self.registered_heartbeat_channel(&key.endpoint).is_none()
+            }
+            RpcChannelPeer::Process(_) => true,
+        }
+    }
+
+    fn remove_matching(
+        &mut self,
+        matches: impl Fn(&RpcChannelKey) -> bool,
+        retire_ready: bool,
+    ) -> Vec<LanePool> {
+        let retired = self
+            .pools
+            .keys()
+            .filter(|key| matches(key))
+            .cloned()
+            .collect::<Vec<_>>();
+        retired
+            .into_iter()
+            .filter_map(|key| self.pools.remove(&key))
+            .inspect(|pool| {
+                for row in pool.rows.iter().flatten() {
+                    if retire_ready || matches!(row, RpcChannelCacheRow::Dialing(_)) {
+                        row.generation().retired.store(true, Ordering::Release);
+                    }
+                }
+            })
+            .collect()
+    }
+
     fn row(&self, slot: &RpcChannelSlot) -> Option<&RpcChannelCacheRow> {
         self.pools
             .get(&slot.key)
@@ -143,6 +251,9 @@ impl ChannelPools {
     fn pool(&mut self, key: &RpcChannelKey) -> Result<&mut LanePool, String> {
         if self.closed {
             return Err("Frontend RPC channel cache is closed".to_owned());
+        }
+        if !self.admits_key(key) {
+            return Err("RPC control channel generation is no longer current".to_owned());
         }
         if !self.pools.contains_key(key) {
             if self.pools.len() >= pool_limit() {
@@ -210,7 +321,7 @@ impl RpcDialReservation {
     }
 
     pub(crate) fn is_retired(&self) -> bool {
-        self.generation.retired.load(Ordering::Acquire)
+        self.slot.key.peer_retired() || self.generation.retired.load(Ordering::Acquire)
     }
     pub(super) fn is_leader(&self) -> bool {
         self.leader
@@ -247,7 +358,12 @@ impl RpcDialReservation {
             .lock()
             .expect("frontend RPC channel cache lock");
         let exact = matches!(channels.row(&self.slot), Some(RpcChannelCacheRow::Dialing(current)) if Arc::ptr_eq(current, &self.generation));
-        if channels.closed || !exact || !self.leader || self.is_retired() {
+        if channels.closed
+            || !channels.admits_key(&self.slot.key)
+            || !exact
+            || !self.leader
+            || self.is_retired()
+        {
             drop(channels);
             // Actual IO/worker teardown occurs outside the cache lock.
             drop(channel);
@@ -497,12 +613,15 @@ impl FrontendDataRuntime {
                 .lock()
                 .expect("frontend RPC channel cache lock");
             channels.closed = true;
+            for generation in channels.heartbeat_channels.drain().map(|(_, value)| value) {
+                generation.retire();
+            }
             for pool in channels.pools.values() {
                 for row in pool.rows.iter().flatten() {
                     row.generation().retired.store(true, Ordering::Release);
                 }
             }
-            std::mem::take(&mut channels.pools)
+            std::mem::take(&mut channels.pools).into_values()
         };
         // Actual channel teardown and observer callbacks stay outside the lock.
         let close = self.transport_admission.close_frontend_outgoing();
@@ -634,7 +753,7 @@ impl FrontendDataRuntime {
             .channels
             .lock()
             .expect("frontend RPC channel cache lock");
-        if channels.closed {
+        if channels.closed || !channels.admits_key(&slot.key) {
             return None;
         }
         channels.row(slot).and_then(|row| match row {
@@ -704,10 +823,24 @@ impl FrontendDataRuntime {
     /// An old RPC failure cannot evict a replacement connection that another
     /// attempt installed while the old RPC was still in flight.
     pub(super) fn invalidate_channel_if_current(&self, acquired: &CachedRpcChannel) -> bool {
+        self.remove_channel_if_current(acquired, true)
+    }
+
+    /// A retired process actually answered this probe. Release the cache
+    /// reference so new calls redial, while existing exact calls retain their
+    /// own physical connection and complete through their original fences.
+    pub(crate) fn discard_heartbeat_response_channel(&self, acquired: &CachedRpcChannel) -> bool {
+        self.remove_channel_if_current(acquired, false)
+    }
+
+    fn remove_channel_if_current(&self, acquired: &CachedRpcChannel, retire: bool) -> bool {
         let mut channels = self
             .channels
             .lock()
             .expect("frontend RPC channel cache lock");
+        if !channels.admits_key(&acquired.slot().key) {
+            return false;
+        }
         let Some(row) = channels.row_mut(acquired.slot()) else {
             return false;
         };
@@ -715,7 +848,9 @@ impl FrontendDataRuntime {
         {
             return false;
         }
-        acquired.generation().retired.store(true, Ordering::Release);
+        if retire {
+            acquired.generation().retired.store(true, Ordering::Release);
+        }
         let retired = row.take();
         drop(channels);
         drop(retired);
@@ -733,26 +868,86 @@ impl FrontendDataRuntime {
     }
 
     pub(crate) fn invalidate_peer(&self, peer: BackendProcessId) {
+        self.invalidate_pools(&RpcChannelPeer::Process(peer));
+    }
+
+    /// An active registration supplies the only physical LifecycleControl
+    /// connection at its address. The Worker admits one such connection per
+    /// signed coordinator. Exact-process callers still send their original
+    /// process fences; sharing the socket does not supply identity evidence.
+    pub(crate) fn register_heartbeat_channel(
+        &self,
+        endpoint: &RpcEndpoint,
+        generation: &HeartbeatChannelGeneration,
+    ) {
         let retired = {
             let mut channels = self
                 .channels
                 .lock()
                 .expect("frontend RPC channel cache lock");
-            let keys = channels
-                .pools
-                .keys()
-                .filter(|key| key.peer == peer)
-                .cloned()
-                .collect::<Vec<_>>();
-            keys.into_iter()
-                .filter_map(|key| channels.pools.remove(&key))
-                .inspect(|pool| {
-                    for row in pool.rows.iter().flatten() {
-                        row.generation().retired.store(true, Ordering::Release);
-                    }
-                })
-                .collect::<Vec<_>>()
+            if channels.closed {
+                return;
+            }
+            if let Some(previous) = channels
+                .heartbeat_channels
+                .insert(endpoint.clone(), generation.clone())
+                && &previous != generation
+            {
+                previous.retire();
+            }
+            channels.remove_matching(|key| {
+                &key.endpoint == endpoint
+                    && key.lane == FrontendRpcLane::LifecycleControl
+                    && !matches!(&key.peer, RpcChannelPeer::Heartbeat(current) if current == generation)
+            }, false)
         };
+        drop(retired);
+        self.rpc_ready.notify_waiters();
+    }
+
+    pub(super) fn registered_heartbeat_channel(
+        &self,
+        endpoint: &RpcEndpoint,
+    ) -> Option<HeartbeatChannelGeneration> {
+        self.channels
+            .lock()
+            .expect("frontend RPC channel cache lock")
+            .registered_heartbeat_channel(endpoint)
+            .cloned()
+    }
+
+    /// Expiration drops cache and heartbeat authority. An already acquired
+    /// exact control call retains its original physical channel until real
+    /// exit. On replacement the old exact calls also observe retirement.
+    pub(crate) fn invalidate_heartbeat_channel(
+        &self,
+        generation: HeartbeatChannelGeneration,
+        retire_ready_connections: bool,
+    ) {
+        generation.retire();
+        let retired = {
+            let mut channels = self
+                .channels
+                .lock()
+                .expect("frontend RPC channel cache lock");
+            channels
+                .heartbeat_channels
+                .retain(|_, current| current != &generation);
+            channels.remove_matching(
+                |key| matches!(&key.peer, RpcChannelPeer::Heartbeat(current) if current == &generation),
+                retire_ready_connections,
+            )
+        };
+        drop(retired);
+        self.rpc_ready.notify_waiters();
+    }
+
+    fn invalidate_pools(&self, peer: &RpcChannelPeer) {
+        let retired = self
+            .channels
+            .lock()
+            .expect("frontend RPC channel cache lock")
+            .remove_matching(|key| &key.peer == peer, true);
         drop(retired);
         self.rpc_ready.notify_waiters();
     }
@@ -993,7 +1188,7 @@ mod tests {
         let endpoint = RpcEndpoint::from_host_port("be.example", 19040).expect("endpoint");
         let key = slot(RpcChannelKey {
             endpoint: endpoint.clone(),
-            peer: novarocks_types::BackendProcessId::new_v7(),
+            peer: novarocks_types::BackendProcessId::new_v7().into(),
             lane: novarocks_proto_codec::rpc::FrontendRpcLane::Submission,
         });
         first.cache_channel(key.clone(), channel);
@@ -1017,7 +1212,7 @@ mod tests {
             runtime.block_on(async { tonic::transport::Channel::balance_channel::<String>(1) });
         let key = slot(RpcChannelKey {
             endpoint: endpoint.clone(),
-            peer: novarocks_types::BackendProcessId::new_v7(),
+            peer: novarocks_types::BackendProcessId::new_v7().into(),
             lane: novarocks_proto_codec::rpc::FrontendRpcLane::Submission,
         });
         let old =
@@ -1069,7 +1264,7 @@ mod tests {
         let runtime = data_runtime(tokio::runtime::Handle::current());
         let key = RpcChannelKey {
             endpoint: RpcEndpoint::from_host_port("be.example", 19040).unwrap(),
-            peer: novarocks_types::BackendProcessId::new_v7(),
+            peer: novarocks_types::BackendProcessId::new_v7().into(),
             lane: novarocks_proto_codec::rpc::FrontendRpcLane::Submission,
         };
         let ready_slot = slot(key.clone());
@@ -1104,11 +1299,11 @@ mod tests {
         let runtime = data_runtime(tokio::runtime::Handle::current());
         let key = slot(RpcChannelKey {
             endpoint: RpcEndpoint::from_host_port("be.example", 19040).unwrap(),
-            peer: novarocks_types::BackendProcessId::new_v7(),
+            peer: novarocks_types::BackendProcessId::new_v7().into(),
             lane: novarocks_proto_codec::rpc::FrontendRpcLane::Submission,
         });
         let old = runtime.begin_dial(key.clone()).unwrap();
-        runtime.invalidate_peer(key.key.peer);
+        runtime.invalidate_pools(&key.key.peer);
         let replacement = runtime.begin_dial(key.clone()).unwrap();
         let (late_channel, _late_updates) = tonic::transport::Channel::balance_channel::<String>(1);
         assert!(old.publish(lane_channel(late_channel)).is_err());
@@ -1120,7 +1315,7 @@ mod tests {
             current.generation()
         ));
         let mut other = key.clone();
-        other.key.peer = novarocks_types::BackendProcessId::new_v7();
+        other.key.peer = novarocks_types::BackendProcessId::new_v7().into();
         let cancelled = runtime.begin_dial(other.clone()).unwrap();
         assert!(!runtime.begin_dial(other.clone()).unwrap().is_leader());
         drop(cancelled);

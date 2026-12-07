@@ -218,7 +218,6 @@ fn backend_config() -> ClusterBackendOpenConfig {
         novarocks_execution_contract::membership::NodeVersion::try_new("novarocks-test").unwrap(),
         Duration::from_secs(1),
         1,
-        Duration::from_secs(1),
     )
     .expect("valid frontend backend config")
 }

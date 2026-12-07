@@ -39,6 +39,7 @@ chrono.workspace = true
 futures.workspace = true
 hex.workspace = true
 h2.workspace = true
+mime = "0.3"
 novarocks-catalog.workspace = true
 novarocks-connector-contract.workspace = true
 novarocks-functions.workspace = true

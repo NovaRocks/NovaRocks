@@ -113,7 +113,7 @@ fn no_io(socket: &std::net::TcpListener) {
 #[tokio::test]
 async fn cold_source_follower_keeps_the_exact_generation_without_reelection() {
     let (runtime, client, socket, _) = local_case(RpcEndpointDomain::BackendControl);
-    let method = RpcMethod::Heartbeat;
+    let method = RpcMethod::FetchCatalogManifestPage;
     let mut leader = Some(client.prepare_channel_source(method).unwrap());
     let identity = observed(&leader);
     // The real LifecycleControl lane has one original cache slot. This is
@@ -171,7 +171,11 @@ async fn cold_source_follower_keeps_the_exact_generation_without_reelection() {
 #[tokio::test]
 async fn cold_source_lane_refusal_preserves_source_and_takes_no_physical_holder() {
     let (runtime, client, socket, _) = local_case(RpcEndpointDomain::BackendControl);
-    let mut source = Some(client.prepare_channel_source(RpcMethod::Heartbeat).unwrap());
+    let mut source = Some(
+        client
+            .prepare_channel_source(RpcMethod::FetchCatalogManifestPage)
+            .unwrap(),
+    );
     let identity = observed(&source);
     let held = runtime
         .try_dial_lane(FrontendRpcLane::LifecycleControl)
@@ -288,14 +292,22 @@ async fn cold_source_actual_handshake_refusal_returns_partial_physical_and_lane(
 #[tokio::test]
 async fn cold_source_occupied_receiver_changes_neither_original_value() {
     let (runtime, client, socket, _) = local_case(RpcEndpointDomain::BackendControl);
-    let mut first = Some(client.prepare_channel_source(RpcMethod::Heartbeat).unwrap());
+    let mut first = Some(
+        client
+            .prepare_channel_source(RpcMethod::FetchCatalogManifestPage)
+            .unwrap(),
+    );
     let identity = observed(&first);
     let mut target = None;
     assert_eq!(
         RpcChannelSource::try_reserve_in(&mut first, &mut target).unwrap(),
         RpcDialAttempt::Installed
     );
-    let mut follower = Some(client.prepare_channel_source(RpcMethod::Heartbeat).unwrap());
+    let mut follower = Some(
+        client
+            .prepare_channel_source(RpcMethod::FetchCatalogManifestPage)
+            .unwrap(),
+    );
     original_source(&follower, &identity, false);
     let before = runtime
         .transport_admission()
@@ -327,7 +339,11 @@ async fn cold_source_occupied_receiver_changes_neither_original_value() {
 async fn cold_source_close_or_retirement_before_reservation_cannot_start_io() {
     for close in [false, true] {
         let (runtime, client, socket, peer) = local_case(RpcEndpointDomain::BackendControl);
-        let mut source = Some(client.prepare_channel_source(RpcMethod::Heartbeat).unwrap());
+        let mut source = Some(
+            client
+                .prepare_channel_source(RpcMethod::FetchCatalogManifestPage)
+                .unwrap(),
+        );
         let identity = observed(&source);
         if close {
             runtime.close_rpc_outgoing().unwrap();
@@ -359,7 +375,11 @@ async fn cold_source_close_or_retirement_before_reservation_cannot_start_io() {
 async fn cold_source_close_or_retirement_after_handoff_refuses_before_first_io() {
     for close in [false, true] {
         let (runtime, client, socket, peer) = local_case(RpcEndpointDomain::BackendControl);
-        let mut source = Some(client.prepare_channel_source(RpcMethod::Heartbeat).unwrap());
+        let mut source = Some(
+            client
+                .prepare_channel_source(RpcMethod::FetchCatalogManifestPage)
+                .unwrap(),
+        );
         let mut handoff = None;
         assert_eq!(
             RpcChannelSource::try_reserve_in(&mut source, &mut handoff).unwrap(),
@@ -457,7 +477,7 @@ async fn actual_cold_handoff_bootstraps_endpoint_h2_and_reuses_exact_ready_gener
     let mut handoff = None;
     let mut acquired = None;
     let operation = async {
-        source = Some(client.prepare_channel_source(RpcMethod::Heartbeat)?);
+        source = Some(client.prepare_channel_source(RpcMethod::FetchCatalogManifestPage)?);
         let identity = observed(&source);
         if RpcChannelSource::try_reserve_in(&mut source, &mut handoff)? != RpcDialAttempt::Installed
         {
@@ -496,7 +516,8 @@ async fn actual_cold_handoff_bootstraps_endpoint_h2_and_reuses_exact_ready_gener
         drop(channel);
         // prepare consumes the actual ready cache row (Control's original one
         // slot); it must not open another connection or generation.
-        let mut ready_source = Some(client.prepare_channel_source(RpcMethod::Heartbeat)?);
+        let mut ready_source =
+            Some(client.prepare_channel_source(RpcMethod::FetchCatalogManifestPage)?);
         let mut ready_handoff = None;
         if RpcChannelSource::try_reserve_in(&mut ready_source, &mut ready_handoff)?
             != RpcDialAttempt::Installed
@@ -518,7 +539,8 @@ async fn actual_cold_handoff_bootstraps_endpoint_h2_and_reuses_exact_ready_gener
             BackendProcessId::new_v7(),
             runtime.clone(),
         );
-        let mut other_source = Some(other.prepare_channel_source(RpcMethod::Heartbeat)?);
+        let mut other_source =
+            Some(other.prepare_channel_source(RpcMethod::FetchCatalogManifestPage)?);
         let mut other_handoff = None;
         if RpcChannelSource::try_reserve_in(&mut other_source, &mut other_handoff)?
             != RpcDialAttempt::Installed
@@ -622,9 +644,17 @@ fn ready_context() -> (Arc<ReadyWakeCount>, std::task::Waker) {
 #[tokio::test]
 async fn async_follower_wakes_from_original_leader_exit_and_keeps_same_generation() {
     let (runtime, client, socket, _) = local_case(RpcEndpointDomain::BackendControl);
-    let mut leader = Some(client.prepare_channel_source(RpcMethod::Heartbeat).unwrap());
+    let mut leader = Some(
+        client
+            .prepare_channel_source(RpcMethod::FetchCatalogManifestPage)
+            .unwrap(),
+    );
     let identity = observed(&leader);
-    let mut follower = Some(client.prepare_channel_source(RpcMethod::Heartbeat).unwrap());
+    let mut follower = Some(
+        client
+            .prepare_channel_source(RpcMethod::FetchCatalogManifestPage)
+            .unwrap(),
+    );
     let (count, wake) = ready_context();
     let mut cx = Context::from_waker(&wake);
     let mut target = None;
@@ -653,7 +683,11 @@ async fn async_follower_wakes_from_original_leader_exit_and_keeps_same_generatio
 #[tokio::test]
 async fn async_lane_refusal_parks_without_wc_or_partial_release_pingpong() {
     let (runtime, client, socket, _) = local_case(RpcEndpointDomain::BackendControl);
-    let mut source = Some(client.prepare_channel_source(RpcMethod::Heartbeat).unwrap());
+    let mut source = Some(
+        client
+            .prepare_channel_source(RpcMethod::FetchCatalogManifestPage)
+            .unwrap(),
+    );
     let identity = observed(&source);
     let held = runtime
         .try_dial_lane(FrontendRpcLane::LifecycleControl)
@@ -766,7 +800,11 @@ impl std::task::Wake for ActualLaneReleaseWake {
 #[tokio::test]
 async fn readiness_probe_release_wakes_another_source_after_actual_lane_exit() {
     let (runtime, client, socket, _) = local_case(RpcEndpointDomain::BackendControl);
-    let mut selected = Some(client.prepare_channel_source(RpcMethod::Heartbeat).unwrap());
+    let mut selected = Some(
+        client
+            .prepare_channel_source(RpcMethod::FetchCatalogManifestPage)
+            .unwrap(),
+    );
     let observer = Arc::new(ActualLaneReleaseWake {
         runtime: runtime.clone(),
         released: std::sync::atomic::AtomicBool::new(false),

@@ -578,7 +578,7 @@ fn required_changes(
     use std::fs;
 
     use super::declarations::{Domain, KeyKind};
-    use super::{DefaultPolicy, Policy, node_properties, properties, roles_include};
+    use super::{DISCOVERY_URI, DefaultPolicy, Policy, node_properties, properties, roles_include};
 
     let mut changes = Vec::new();
     let mut present = BTreeSet::new();
@@ -687,9 +687,9 @@ fn required_changes(
         }
     }
     for declaration in super::declarations::DECLARATIONS.properties {
-        if declaration.default != DefaultPolicy::Required
-            || !roles_include(declaration.roles, role)
-            || present.contains(declaration.key)
+        let required = declaration.default == DefaultPolicy::Required
+            || (declaration.key == DISCOVERY_URI && role == ClusterRole::Be);
+        if !required || !roles_include(declaration.roles, role) || present.contains(declaration.key)
         {
             continue;
         }

@@ -436,10 +436,7 @@ fn with_environment_edits(mut allowed: Allowed, frontend: bool) -> Allowed {
     );
     extend(
         "novarocks.properties",
-        &[
-            "novarocks.internal-communication.port",
-            "novarocks.internal-communication.transport",
-        ],
+        &["novarocks.internal-communication.transport"],
     );
     if frontend {
         extend(
@@ -451,7 +448,7 @@ fn with_environment_edits(mut allowed: Allowed, frontend: bool) -> Allowed {
             "novarocks.properties",
             &[
                 "novarocks.internal-communication.control-port",
-                "novarocks.internal-communication.frontend-endpoint",
+                "novarocks.internal-communication.port",
             ],
         );
     }

@@ -43,7 +43,7 @@ import oss_ops
 
 HERE = Path(__file__).resolve().parent
 LOCAL_RANGES = {
-    "trino": 8640, "fe_grpc": 9080, "fe_http": 8240,
+    "trino": 8640, "fe_http": 8240,
     "be_grpc": 9280, "be_control_grpc": 9480, "be_http": 8440,
     "be1_grpc": 9680, "be1_control_grpc": 9880, "be1_http": 10080,
     "be2_grpc": 10280, "be2_control_grpc": 10480, "be2_http": 10680,
@@ -57,7 +57,7 @@ ROLE_ETC_VARIABLES = {
 MANAGED = """NOVA_ENV_CONFIG_FILE NOVA_ENV_ID NOVA_ENV_SHARED_DOCKER NOVA_ENV_COMPOSE_PROJECT
 NOVA_ENV_RUNTIME_DIR NOVA_ENV_CURRENT_DIR NOVA_ENV_REST_ENV_FILE NOVA_ENV_MANIFEST NOVA_ENV_README
 NOVA_ENV_COMPOSE_FILE NOVA_ENV_COMPOSE_ENV NOVA_ENV_MINIO_PORT NOVA_ENV_MINIO_CONSOLE_PORT
-NOVA_ENV_REST_PORT NOVA_ENV_SPARK_UI_PORT NOVA_ENV_TRINO_PORT NOVA_ENV_MYSQL_PORT NOVA_ENV_FE_GRPC_PORT
+NOVA_ENV_REST_PORT NOVA_ENV_SPARK_UI_PORT NOVA_ENV_TRINO_PORT NOVA_ENV_MYSQL_PORT
 NOVA_ENV_REST_MV_PORT NOVA_ENV_REST_MV_SERVER_WAREHOUSE_URI NOVAROCKS_SPARK_REST_MV_URI
 NOVAROCKS_ICEBERG_REST_MV_URI NOVAROCKS_ICEBERG_REST_MV_WAREHOUSE
 NOVA_ENV_FE_HTTP_PORT NOVA_ENV_BE_GRPC_PORT NOVA_ENV_BE_CONTROL_GRPC_PORT NOVA_ENV_BE_HTTP_PORT NOVAROCKS_INTERNAL_COMMUNICATION_SHARED_SECRET
@@ -411,11 +411,11 @@ def fixture_role_endpoints(env_id, ports):
     for instance in publication.ROLE_INSTANCES:
         port_prefix = "be" if instance == "be0" else instance
         facts = {"installation_id": f"{environment}-{instance}",
-                 "http_port": ports[port_prefix + "_http"],
-                 "native_port": ports[port_prefix + "_grpc"]}
+                 "http_port": ports[port_prefix + "_http"]}
         if instance == "fe":
             facts.update(local_sql_port=ports["trino"], local_sql_user="root")
         else:
+            facts["native_port"] = ports[port_prefix + "_grpc"]
             facts["control_port"] = ports[port_prefix + "_control_grpc"]
         endpoints[instance] = facts
     return endpoints
@@ -461,7 +461,6 @@ def render_role_configs(staging: Path, stable: Path, env_id: str, ports: dict, *
             "node.bind-ip": "0.0.0.0",
         }, launcher=True)
         sidecar = {
-            "novarocks.internal-communication.port": endpoint["native_port"],
             "novarocks.public-source.node.internal-address": "env:NOVA_TRINO_NODE_ADDRESS",
         }
         if front:
@@ -479,7 +478,7 @@ def render_role_configs(staging: Path, stable: Path, env_id: str, ports: dict, *
         else:
             sidecar.update({
                 "novarocks.internal-communication.control-port": endpoint["control_port"],
-                "novarocks.internal-communication.frontend-endpoint": f"127.0.0.1:{ports['fe_grpc']}",
+                "novarocks.internal-communication.port": endpoint["native_port"],
             })
         write_properties(root, "novarocks.properties", sidecar)
         text_file(root, "jvm.config",

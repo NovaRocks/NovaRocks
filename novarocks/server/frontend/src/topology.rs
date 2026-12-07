@@ -17,15 +17,17 @@
 
 //! FE-owned observed backend topology.
 //!
-//! BE announce is the only descriptor source.  FE pull heartbeats prove the
-//! exact descriptor.  The registry stores orthogonal raw facts, and derives
-//! eligibility from them; it has no durable membership catalogue or seed
-//! reconciliation path.
+//! Worker announcements refresh control-address registration. Only a pull
+//! can establish the process, its immutable descriptor, or its health.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, Condvar, Mutex, RwLock};
-use std::thread::JoinHandle;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use futures::future::{AbortHandle, Abortable};
+use futures::stream::{FuturesUnordered, StreamExt};
 
 use novarocks_execution::task_execution::AdmissionEpochCapability;
 use novarocks_execution_contract::membership::NodeVersion;
@@ -33,7 +35,7 @@ use novarocks_execution_contract::{
     BackendProcessDescriptor, BackendReportedState, CatalogManagementMode, RuntimeEndpoint,
     VerifiedCatalogManifest,
 };
-use novarocks_types::{BackendProcessId, ClusterRole};
+use novarocks_types::{BackendProcessId, ClusterRole, RpcEndpoint};
 use tokio::runtime::Handle;
 use tokio::sync::{Notify, watch};
 
@@ -42,13 +44,13 @@ mod catalog_manifest;
 use crate::metrics::{
     publish_backend_topology_metrics, record_backend_announce, record_backend_heartbeat,
 };
-use crate::rpc::data_runtime::FrontendDataRuntime;
-use crate::rpc::transport::heartbeat;
+use crate::rpc::data_runtime::{FrontendDataRuntime, HeartbeatChannelGeneration};
+use crate::rpc::transport::{HeartbeatReply, heartbeat};
 use crate::topology_metrics::BackendTopologyMetricsSnapshot;
 use novarocks_query::api::{
-    BackendProcessObservation, BackendProcessObservationPort, BackendTopologyError,
-    BackendTopologyPort, BackendTopologySnapshot, BackendTopologyValidationError, HeartbeatOutcome,
-    LiveBackendTarget,
+    BackendProcessObservation, BackendProcessObservationBinding, BackendProcessObservationPort,
+    BackendTopologyError, BackendTopologyPort, BackendTopologySnapshot,
+    BackendTopologyValidationError, HeartbeatOutcome, LiveBackendTarget,
 };
 
 #[derive(Clone, Debug)]
@@ -57,7 +59,6 @@ pub struct ClusterBackendOpenConfig {
     node_version: NodeVersion,
     heartbeat_interval: Duration,
     heartbeat_timeout_retries: u32,
-    announce_lease_ttl: Duration,
     catalog_management_mode: Option<CatalogManagementMode>,
 }
 
@@ -102,18 +103,22 @@ impl BackendClusterSnapshot {
 /// One backend's read-only management and diagnostic facts.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
 pub struct BackendTopologyRow {
-    pub process_id: String,
-    pub endpoint: String,
-    pub lease_valid: bool,
+    pub control_endpoint: String,
+    pub last_announce_age_ms: u64,
+    pub last_announcer_process_id: String,
+    pub last_retired_responder_process_id: Option<String>,
+    pub process_id: Option<String>,
+    pub endpoint: Option<String>,
     pub identity_verified: bool,
-    pub reported_state: String,
+    pub reported_state: Option<String>,
     pub endpoint_owned: bool,
     pub eligible: bool,
     pub scheduled_fragments: u64,
-    pub last_announce_ms: i64,
-    pub last_heartbeat_ms: i64,
-    pub build_identity: String,
-    pub node_version: String,
+    pub last_heartbeat_ms: Option<i64>,
+    pub last_heartbeat_result: Option<&'static str>,
+    pub consecutive_heartbeat_failures: u32,
+    pub build_identity: Option<String>,
+    pub node_version: Option<String>,
     pub version_status: &'static str,
     pub diagnostic_status: String,
     pub status_detail: String,
@@ -206,23 +211,15 @@ impl ClusterBackendOpenConfig {
         node_version: NodeVersion,
         heartbeat_interval: Duration,
         heartbeat_timeout_retries: u32,
-        announce_lease_ttl: Duration,
     ) -> Result<Self, String> {
-        if heartbeat_interval.is_zero()
-            || heartbeat_timeout_retries == 0
-            || announce_lease_ttl.is_zero()
-        {
-            return Err(
-                "cluster backend heartbeat and announce lease configuration must be non-zero"
-                    .to_string(),
-            );
+        if heartbeat_interval.is_zero() || heartbeat_timeout_retries == 0 {
+            return Err("cluster backend heartbeat configuration must be non-zero".to_string());
         }
         Ok(Self {
             role,
             node_version,
             heartbeat_interval,
             heartbeat_timeout_retries,
-            announce_lease_ttl,
             catalog_management_mode: None,
         })
     }
@@ -244,62 +241,48 @@ impl ClusterBackendOpenConfig {
     pub const fn heartbeat_timeout_retries(&self) -> u32 {
         self.heartbeat_timeout_retries
     }
-    pub const fn announce_lease_ttl(&self) -> Duration {
-        self.announce_lease_ttl
-    }
 }
 
+const REGISTRATION_TTL: Duration = Duration::from_secs(30);
+
+type HeartbeatFuture = Pin<Box<dyn Future<Output = HeartbeatReply> + Send>>;
 type HeartbeatProbe =
-    dyn Fn(RuntimeEndpoint, BackendProcessId) -> HeartbeatOutcome + Send + Sync + 'static;
+    dyn Fn(RpcEndpoint, HeartbeatChannelGeneration) -> HeartbeatFuture + Send + Sync;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum NodeVersionStatus {
-    Unknown,
     Match,
     Mismatch,
-    InvalidDescriptor,
 }
 
 impl NodeVersionStatus {
     const fn as_str(self) -> &'static str {
         match self {
-            Self::Unknown => "Unknown",
             Self::Match => "Match",
             Self::Mismatch => "Mismatch",
-            Self::InvalidDescriptor => "InvalidDescriptor",
         }
     }
 }
 
-#[derive(Debug)]
 struct BackendFacts {
     descriptor: BackendProcessDescriptor,
     catalog_manifest: Option<Arc<VerifiedCatalogManifest>>,
-    announce_lease_valid: bool,
-    announce_lease_expires_at: std::time::Instant,
-    last_announce_ms: i64,
+    catalog_mode_matches: bool,
     exact_identity_verified: bool,
     reported_state: BackendReportedState,
     version_status: NodeVersionStatus,
     endpoint_owned: bool,
-    /// An exact replacement has transferred this endpoint to another process.
-    /// A stale old process may not reclaim it by announcing again.
-    superseded: bool,
     num_cores: u32,
-    admission_epoch_capability: Option<AdmissionEpochCapability>,
-    last_heartbeat_ms: i64,
-    missed_heartbeats: u32,
+    admission_epoch_capability: AdmissionEpochCapability,
     scheduled_fragments: u64,
-    last_err: Option<String>,
+    observation: Arc<ProcessObservation>,
 }
 
 impl BackendFacts {
     fn node_state(&self) -> BackendNodeState {
         if self.eligible() {
             BackendNodeState::Active
-        } else if self.announce_lease_valid
-            && self.exact_identity_verified
-            && self.endpoint_owned
+        } else if self.exact_identity_verified
             && self.reported_state == BackendReportedState::Draining
         {
             BackendNodeState::Draining
@@ -308,14 +291,90 @@ impl BackendFacts {
         }
     }
 
-    fn eligible(&self) -> bool {
-        self.announce_lease_valid
-            && self.exact_identity_verified
+    fn can_fetch_manifest(&self) -> bool {
+        self.exact_identity_verified
             && self.reported_state == BackendReportedState::Running
             && self.version_status == NodeVersionStatus::Match
-            && self.endpoint_owned
-            && self.admission_epoch_capability.is_some()
+            && self.catalog_mode_matches
+            && self.num_cores != 0
+    }
+
+    fn can_own_endpoint(&self) -> bool {
+        self.can_fetch_manifest()
             && (self.descriptor.catalog_manifest().is_none() || self.catalog_manifest.is_some())
+    }
+
+    fn eligible(&self) -> bool {
+        self.can_own_endpoint() && self.endpoint_owned
+    }
+}
+
+#[derive(Debug)]
+struct ProcessObservation {
+    state: Mutex<(Instant, BackendProcessObservation)>,
+}
+
+impl ProcessObservation {
+    fn new(expires_at: Instant) -> Self {
+        Self {
+            state: Mutex::new((expires_at, BackendProcessObservation::Unobservable)),
+        }
+    }
+
+    fn publish(&self, expires_at: Instant, observation: BackendProcessObservation) {
+        *self.state.lock().unwrap() = (expires_at, observation);
+    }
+
+    fn at(&self, now: Instant) -> BackendProcessObservation {
+        let (expires_at, observation) = *self.state.lock().unwrap();
+        match observation {
+            BackendProcessObservation::Current if now >= expires_at => {
+                BackendProcessObservation::Unobservable
+            }
+            other => other,
+        }
+    }
+}
+
+impl BackendProcessObservationBinding for ProcessObservation {
+    fn observe(&self) -> Result<BackendProcessObservation, BackendTopologyError> {
+        Ok(self.at(Instant::now()))
+    }
+}
+
+struct Registration {
+    id: u64,
+    last_announce: Instant,
+    last_announcer: BackendProcessId,
+    retired: BTreeSet<BackendProcessId>,
+    last_retired_responder: Option<BackendProcessId>,
+    channel: HeartbeatChannelGeneration,
+    next_pull: Instant,
+    sequence: u64,
+    pending: Option<AbortHandle>,
+    process: Option<BackendFacts>,
+    heartbeat_ms: Option<i64>,
+    heartbeat_result: Option<&'static str>,
+    failures: u32,
+    last_error: Option<String>,
+}
+
+impl Registration {
+    fn expires_at(&self) -> Instant {
+        self.last_announce + REGISTRATION_TTL
+    }
+
+    fn publish_process_observation(&self) {
+        if let Some(process) = &self.process {
+            process.observation.publish(
+                self.expires_at(),
+                if process.eligible() {
+                    BackendProcessObservation::Current
+                } else {
+                    BackendProcessObservation::Unobservable
+                },
+            );
+        }
     }
 }
 
@@ -323,55 +382,45 @@ struct TopologyState {
     timeout_retries: u32,
     revision: u64,
     terminal_error: Option<String>,
-    // Primary index: a process is never inferred from an address.
-    processes: BTreeMap<BackendProcessId, BackendFacts>,
-    // Verified endpoint owner only. This is part of the eligibility predicate.
-    endpoint_owners: BTreeMap<RuntimeEndpoint, BackendProcessId>,
-    // Announce creates a pending replacement; exact pull transfers ownership.
-    pending_endpoint_owners: BTreeMap<RuntimeEndpoint, BackendProcessId>,
+    stopping: bool,
+    next_registration_id: u64,
+    registrations: BTreeMap<RpcEndpoint, Registration>,
+    endpoint_owners: BTreeMap<RuntimeEndpoint, RpcEndpoint>,
 }
 
-#[derive(Clone, Copy)]
-struct HeartbeatSignal {
-    generation: u64,
-    stopping: bool,
+#[derive(Clone)]
+struct Probe {
+    endpoint: RpcEndpoint,
+    registration_id: u64,
+    channel: HeartbeatChannelGeneration,
+    sequence: u64,
+}
+
+enum ProbeEffect {
+    None,
+    Replaced(BackendProcessId),
+    RetiredResponder,
 }
 
 pub(crate) struct ClusterBackendService {
     state: Mutex<TopologyState>,
     node_version: NodeVersion,
+    deployment_id: String,
     catalog_management_mode: Option<CatalogManagementMode>,
     heartbeat_interval: Duration,
-    announce_lease_ttl: Duration,
     heartbeat_probe: Arc<HeartbeatProbe>,
-    channel_invalidator: Arc<dyn Fn(BackendProcessId) + Send + Sync>,
-    heartbeat_thread: Mutex<Option<JoinHandle<()>>>,
-    heartbeat_round: Mutex<()>,
-    heartbeat_signal: Mutex<HeartbeatSignal>,
-    heartbeat_wake: Condvar,
+    rpc_channels: Option<FrontendDataRuntime>,
+    runtime: Option<Handle>,
+    heartbeat_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    heartbeat_wake: Notify,
     catalog_manifest_wake: Notify,
     catalog_manifest_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     topology_wake: Condvar,
     placement_revision: watch::Sender<u64>,
     process_epoch: watch::Sender<u64>,
-    #[cfg(test)]
-    _test_runtime_owner: Option<Arc<tokio::runtime::Runtime>>,
 }
 
 impl ClusterBackendService {
-    pub(crate) fn announce_lease_ttl_ms(&self) -> u64 {
-        self.announce_lease_ttl
-            .as_millis()
-            .try_into()
-            .unwrap_or(u64::MAX)
-    }
-
-    pub(crate) fn required_catalog_manifest_version(&self) -> Option<&NodeVersion> {
-        self.catalog_management_mode
-            .is_some()
-            .then_some(&self.node_version)
-    }
-
     pub(crate) async fn open(
         config: ClusterBackendOpenConfig,
         runtime: Handle,
@@ -380,6 +429,11 @@ impl ClusterBackendService {
         if config.role() == ClusterRole::Be {
             return Err("role=be must not open ClusterBackendService".to_string());
         }
+        let deployment_id = data_runtime
+            .native_trust()
+            .deployment_id()
+            .as_str()
+            .to_owned();
         let heartbeat_runtime = data_runtime.clone();
         let manifest_runtime = data_runtime.clone();
         let heartbeat_timeout = config.heartbeat_interval();
@@ -389,19 +443,23 @@ impl ClusterBackendService {
             .then(|| config.node_version().clone());
         let catalog_limits =
             catalog_manifest::CatalogManifestFetchLimits::from_runtime(&data_runtime)?;
-        let service = Arc::new(Self::new(
-            &config,
-            move |endpoint, process_id| {
+        let mut service = Self::new(&config, deployment_id, move |endpoint, generation| {
+            let runtime = heartbeat_runtime.clone();
+            let version = required_manifest_version.clone();
+            Box::pin(async move {
                 heartbeat(
-                    &heartbeat_runtime,
-                    process_id,
+                    &runtime,
                     endpoint,
+                    generation,
                     heartbeat_timeout,
-                    required_manifest_version.as_ref(),
+                    version.as_ref(),
                 )
-            },
-            move |process_id| data_runtime.invalidate_peer(process_id),
-        ));
+                .await
+            })
+        });
+        service.rpc_channels = Some(data_runtime);
+        service.runtime = Some(runtime.clone());
+        let service = Arc::new(service);
         let owner = Arc::clone(&service);
         *service.catalog_manifest_task.lock().unwrap() = Some(runtime.spawn(async move {
             owner
@@ -419,17 +477,18 @@ impl ClusterBackendService {
                 )
                 .await;
         }));
-        // Only a BE can create its immutable ProcessId descriptor through
-        // AnnounceBackend.
         service.publish_observation(false, false);
         Ok(service)
     }
 
-    fn new<F, I>(config: &ClusterBackendOpenConfig, probe: F, invalidate_channel: I) -> Self
-    where
-        F: Fn(RuntimeEndpoint, BackendProcessId) -> HeartbeatOutcome + Send + Sync + 'static,
-        I: Fn(BackendProcessId) + Send + Sync + 'static,
-    {
+    fn new(
+        config: &ClusterBackendOpenConfig,
+        deployment_id: String,
+        probe: impl Fn(RpcEndpoint, HeartbeatChannelGeneration) -> HeartbeatFuture
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
         let (placement_revision, _) = watch::channel(0);
         let (process_epoch, _) = watch::channel(0);
         Self {
@@ -437,30 +496,25 @@ impl ClusterBackendService {
                 timeout_retries: config.heartbeat_timeout_retries(),
                 revision: 0,
                 terminal_error: None,
-                processes: BTreeMap::new(),
+                stopping: false,
+                next_registration_id: 0,
+                registrations: BTreeMap::new(),
                 endpoint_owners: BTreeMap::new(),
-                pending_endpoint_owners: BTreeMap::new(),
             }),
             node_version: config.node_version().clone(),
+            deployment_id,
             catalog_management_mode: config.catalog_management_mode,
             heartbeat_interval: config.heartbeat_interval(),
-            announce_lease_ttl: config.announce_lease_ttl(),
             heartbeat_probe: Arc::new(probe),
-            channel_invalidator: Arc::new(invalidate_channel),
-            heartbeat_thread: Mutex::new(None),
-            heartbeat_round: Mutex::new(()),
-            heartbeat_signal: Mutex::new(HeartbeatSignal {
-                generation: 0,
-                stopping: false,
-            }),
-            heartbeat_wake: Condvar::new(),
+            rpc_channels: None,
+            runtime: None,
+            heartbeat_task: Mutex::new(None),
+            heartbeat_wake: Notify::new(),
             catalog_manifest_wake: Notify::new(),
             catalog_manifest_task: Mutex::new(None),
             topology_wake: Condvar::new(),
             placement_revision,
             process_epoch,
-            #[cfg(test)]
-            _test_runtime_owner: None,
         }
     }
 
@@ -471,36 +525,19 @@ impl ClusterBackendService {
             NodeVersion::try_new("novarocks-00000071").unwrap(),
             Duration::from_millis(1),
             timeout_retries.max(1),
-            Duration::from_secs(1),
         )
         .unwrap();
-        let runtime = Arc::new(
-            tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .build()
-                .unwrap(),
-        );
-        let handle = runtime.handle().clone();
-        let data_runtime = FrontendDataRuntime::new(handle);
-        let heartbeat_timeout = config.heartbeat_interval();
-        let mut service = Self::new(
-            &config,
-            move |endpoint, process_id| {
-                heartbeat(&data_runtime, process_id, endpoint, heartbeat_timeout, None)
-            },
-            |_| {},
-        );
-        service._test_runtime_owner = Some(runtime);
-        service
+        Self::new(&config, "topology-test".into(), |_, _| unreachable!())
     }
 
-    /// Announce establishes a lease and a pending candidate, never eligibility.
-    pub(crate) fn record_announce(
+    /// Registration authorizes address probing. The announcer is diagnostic
+    /// evidence only and does not become the current process.
+    pub(crate) fn register_backend(
         &self,
-        descriptor: BackendProcessDescriptor,
-        reported_state: BackendReportedState,
+        endpoint: RpcEndpoint,
+        announcer: BackendProcessId,
     ) -> Result<(), String> {
-        let result = self.record_announce_inner(descriptor, reported_state);
+        let result = self.register(endpoint, announcer, None);
         record_backend_announce(if result.is_ok() {
             "accepted"
         } else {
@@ -509,318 +546,382 @@ impl ClusterBackendService {
         result
     }
 
-    fn record_announce_inner(
+    fn register(
         &self,
-        descriptor: BackendProcessDescriptor,
-        reported_state: BackendReportedState,
+        endpoint: RpcEndpoint,
+        announcer: BackendProcessId,
+        clock_sample: Option<Instant>,
     ) -> Result<(), String> {
-        if self.required_catalog_manifest_version() == Some(descriptor.node_version())
-            && descriptor.catalog_manifest().is_none()
-        {
-            return Err(
-                "backend with the local node version omitted its catalog manifest commitment"
-                    .into(),
+        let new = self.with_state_at(clock_sample, |state, now| {
+            if state.stopping {
+                return Err("frontend topology is stopping".to_string());
+            }
+            if let Some(message) = &state.terminal_error {
+                return Err(message.clone());
+            }
+            if let Some(row) = state.registrations.get_mut(&endpoint) {
+                row.last_announce = now;
+                row.last_announcer = announcer;
+                row.publish_process_observation();
+                return Ok(false);
+            }
+            let id = state.next_registration_id;
+            state.next_registration_id = id
+                .checked_add(1)
+                .ok_or_else(|| "frontend registration identity space is exhausted".to_string())?;
+            let channel = HeartbeatChannelGeneration::new();
+            if let Some(channels) = &self.rpc_channels {
+                channels.register_heartbeat_channel(&endpoint, &channel);
+            }
+            state.registrations.insert(
+                endpoint,
+                Registration {
+                    id,
+                    last_announce: now,
+                    last_announcer: announcer,
+                    retired: BTreeSet::new(),
+                    last_retired_responder: None,
+                    channel,
+                    next_pull: now,
+                    sequence: 0,
+                    pending: None,
+                    process: None,
+                    heartbeat_ms: None,
+                    heartbeat_result: None,
+                    failures: 0,
+                    last_error: None,
+                },
             );
+            Ok(true)
+        })?;
+        if new {
+            self.publish_observation(false, false);
+            self.heartbeat_wake.notify_one();
         }
-        let endpoint = descriptor_runtime_endpoint(&descriptor)?;
-        let process_id = descriptor.process_id();
-        self.refresh_expired_announce_leases(std::time::Instant::now());
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| "lock frontend topology failed".to_string())?;
-        let before = revision_members(&state);
-        let old = state.processes.get(&process_id);
-        if old.is_some_and(|facts| facts.superseded) {
-            return Err(format!(
-                "announced backend process {process_id} was already superseded at its endpoint"
-            ));
-        }
-        if old.is_some_and(|facts| facts.descriptor != descriptor) {
-            return Err(format!(
-                "announced backend process {process_id} changed its immutable descriptor"
-            ));
-        }
-        let endpoint_owned = state.endpoint_owners.get(&endpoint) == Some(&process_id);
-        let metrics_changed = !old.is_some_and(|facts| {
-            facts.announce_lease_valid
-                && facts.endpoint_owned == endpoint_owned
-                && facts.reported_state
-                    == latched_reported_state(facts.reported_state, reported_state)
-        });
-        let facts = state
-            .processes
-            .entry(process_id)
-            .or_insert_with(|| BackendFacts {
-                descriptor,
-                catalog_manifest: None,
-                announce_lease_valid: true,
-                announce_lease_expires_at: std::time::Instant::now() + self.announce_lease_ttl,
-                last_announce_ms: now_ms(),
-                exact_identity_verified: false,
-                reported_state,
-                version_status: NodeVersionStatus::Unknown,
-                endpoint_owned,
-                superseded: false,
-                num_cores: 0,
-                admission_epoch_capability: None,
-                last_heartbeat_ms: 0,
-                missed_heartbeats: 0,
-                scheduled_fragments: 0,
-                last_err: None,
-            });
-        facts.announce_lease_valid = true;
-        facts.announce_lease_expires_at = std::time::Instant::now() + self.announce_lease_ttl;
-        facts.last_announce_ms = now_ms();
-        facts.reported_state = latched_reported_state(facts.reported_state, reported_state);
-        facts.endpoint_owned = endpoint_owned;
-        if !endpoint_owned {
-            state.pending_endpoint_owners.insert(endpoint, process_id);
-        } else {
-            state.pending_endpoint_owners.remove(&endpoint);
-        }
-        let changed = advance_if_membership_changed(&mut state, before)?;
-        drop(state);
-        if changed || metrics_changed {
-            self.publish_observation(changed, false);
-        }
-        self.wake_heartbeat_manager();
         Ok(())
     }
 
     pub(crate) fn start_heartbeat_manager(self: &Arc<Self>) -> Result<(), String> {
-        let mut thread = self
-            .heartbeat_thread
+        let mut task = self
+            .heartbeat_task
             .lock()
-            .map_err(|_| "lock frontend topology heartbeat thread failed".to_string())?;
-        if thread.is_some() {
-            return Ok(());
+            .map_err(|_| "lock frontend topology heartbeat task failed".to_string())?;
+        if task.is_none() {
+            let service = Arc::clone(self);
+            *task = Some(
+                self.runtime
+                    .as_ref()
+                    .ok_or("frontend topology has no heartbeat runtime")?
+                    .spawn(async move { service.run_heartbeat_manager().await }),
+            );
         }
-        self.heartbeat_signal
-            .lock()
-            .map_err(|_| "lock frontend topology heartbeat signal failed".to_string())?
-            .stopping = false;
-        let service = Arc::clone(self);
-        let interval = self.heartbeat_interval;
-        *thread = Some(
-            std::thread::Builder::new()
-                .name("frontend-heartbeat-manager".to_string())
-                .spawn(move || service.run_heartbeat_manager(interval))
-                .map_err(|error| format!("spawn frontend heartbeat manager failed: {error}"))?,
-        );
         Ok(())
     }
 
     pub(crate) async fn stop_heartbeat_manager_until(
         &self,
-        deadline: std::time::Instant,
+        deadline: Instant,
     ) -> Result<(), String> {
         self.request_heartbeat_stop_for_process_exit()?;
         loop {
-            let finished = self
-                .heartbeat_thread
-                .lock()
-                .map_err(|_| "lock frontend topology heartbeat thread failed".to_string())?
-                .as_ref()
-                .is_none_or(std::thread::JoinHandle::is_finished);
-            if finished {
+            let finished = {
+                let mut slot = self
+                    .heartbeat_task
+                    .lock()
+                    .map_err(|_| "lock frontend topology heartbeat task failed".to_string())?;
+                match slot.as_ref() {
+                    Some(task) if task.is_finished() => Some(slot.take()),
+                    Some(_) => None,
+                    None => Some(None),
+                }
+            };
+            if let Some(finished) = finished {
+                if let Some(task) = finished {
+                    task.await
+                        .map_err(|error| format!("frontend heartbeat manager failed: {error}"))?;
+                }
                 break;
             }
-            if std::time::Instant::now() >= deadline {
+            let now = Instant::now();
+            if now >= deadline {
                 return Err(
                     "frontend heartbeat manager did not stop before the shared shutdown deadline"
-                        .to_string(),
+                        .into(),
                 );
             }
-            tokio::time::sleep(
-                Duration::from_millis(10)
-                    .min(deadline.saturating_duration_since(std::time::Instant::now())),
-            )
-            .await;
+            tokio::time::sleep(Duration::from_millis(10).min(deadline.duration_since(now))).await;
         }
-        let join = self
-            .heartbeat_thread
-            .lock()
-            .map_err(|_| "lock frontend topology heartbeat thread failed".to_string())?
-            .take();
-        if let Some(join) = join {
-            join.join()
-                .map_err(|payload| format!("frontend heartbeat manager panicked: {payload:?}"))?;
-        }
-        self.join_catalog_manifest_collector_until(deadline).await?;
-        Ok(())
+        self.join_catalog_manifest_collector_until(deadline).await
     }
 
     pub(crate) fn request_heartbeat_stop_for_process_exit(&self) -> Result<(), String> {
-        {
-            let mut signal = self
-                .heartbeat_signal
-                .lock()
-                .map_err(|_| "lock frontend topology heartbeat signal failed".to_string())?;
-            signal.stopping = true;
-            signal.generation = signal.generation.wrapping_add(1);
-        }
-        self.heartbeat_wake.notify_all();
+        self.state
+            .lock()
+            .map_err(|_| "lock frontend topology failed".to_string())?
+            .stopping = true;
+        self.heartbeat_wake.notify_one();
         self.catalog_manifest_wake.notify_one();
         Ok(())
     }
 
-    fn run_heartbeat_manager(&self, interval: Duration) {
-        let mut observed_generation = 0;
+    fn heartbeat_is_stopping(&self) -> bool {
+        self.state.lock().unwrap().stopping
+    }
+
+    async fn run_heartbeat_manager(&self) {
+        let mut pulls = FuturesUnordered::new();
         loop {
-            if self.heartbeat_is_stopping() {
+            let scheduled = self.with_current_state(|state, now| {
+                if state.stopping {
+                    return None;
+                }
+                let mut ready = Vec::new();
+                let mut wake_at = None;
+                for (endpoint, row) in &mut state.registrations {
+                    if row.pending.is_none() && row.next_pull <= now {
+                        let (abort, registration) = AbortHandle::new_pair();
+                        let probe =
+                            Self::begin_probe(row, endpoint, now, self.heartbeat_interval, abort);
+                        ready.push((probe, registration));
+                    }
+                    let next = if row.pending.is_some() {
+                        row.expires_at()
+                    } else {
+                        row.next_pull.min(row.expires_at())
+                    };
+                    wake_at = Some(wake_at.map_or(next, |current: Instant| current.min(next)));
+                }
+                Some((ready, wake_at))
+            });
+            let Some((ready, wake_at)) = scheduled else {
                 return;
+            };
+            for (probe, registration) in ready {
+                let read = (self.heartbeat_probe)(probe.endpoint.clone(), probe.channel.clone());
+                pulls.push(async move { (probe, Abortable::new(read, registration).await) });
             }
-            self.refresh_expired_announce_leases(std::time::Instant::now());
-            {
-                let _round = self
-                    .heartbeat_round
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner());
-                for (process_id, endpoint) in self.heartbeat_rows() {
-                    match (self.heartbeat_probe)(endpoint, process_id) {
-                        HeartbeatOutcome::Ok {
-                            descriptor,
-                            reported_state,
-                            num_cores,
-                            admission_epoch_capability,
-                            now_ms,
-                        } => self.record_heartbeat_success(
-                            process_id,
-                            descriptor,
-                            reported_state,
-                            num_cores,
-                            admission_epoch_capability,
-                            now_ms,
-                        ),
-                        HeartbeatOutcome::Failed { err } => {
-                            self.record_heartbeat_failure_with_error(process_id, err);
-                        }
+            let sleep = async {
+                match wake_at {
+                    Some(when) => tokio::time::sleep_until(when.into()).await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                _ = self.heartbeat_wake.notified() => {},
+                _ = sleep => {},
+                Some((probe, outcome)) = pulls.next(), if !pulls.is_empty() => {
+                    if let Ok(outcome) = outcome {
+                        self.complete_probe(&probe, outcome, None);
                     }
                 }
             }
-            let signal = self
-                .heartbeat_signal
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            if signal.stopping {
-                return;
-            }
-            let signal = if signal.generation == observed_generation {
-                self.heartbeat_wake
-                    .wait_timeout_while(signal, interval, |s| {
-                        !s.stopping && s.generation == observed_generation
-                    })
-                    .unwrap_or_else(|p| p.into_inner())
-                    .0
-            } else {
-                signal
-            };
-            if signal.stopping {
-                return;
-            }
-            observed_generation = signal.generation;
         }
     }
 
-    fn heartbeat_rows(&self) -> Vec<(BackendProcessId, RuntimeEndpoint)> {
-        let state = self.state.lock().unwrap();
-        state
-            .processes
-            .iter()
-            .filter(|(_, facts)| facts.announce_lease_valid)
-            .map(|(id, facts)| (*id, facts.descriptor.control_endpoint().clone()))
-            .collect()
-    }
-    fn heartbeat_is_stopping(&self) -> bool {
-        self.heartbeat_signal
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .stopping
-    }
-    fn wake_heartbeat_manager(&self) {
-        let mut signal = self
-            .heartbeat_signal
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        signal.generation = signal.generation.wrapping_add(1);
-        drop(signal);
-        self.heartbeat_wake.notify_all();
+    fn begin_probe(
+        row: &mut Registration,
+        endpoint: &RpcEndpoint,
+        now: Instant,
+        interval: Duration,
+        abort: AbortHandle,
+    ) -> Probe {
+        row.next_pull = now + interval;
+        row.sequence = row
+            .sequence
+            .checked_add(1)
+            .expect("registration heartbeat sequence space");
+        row.pending = Some(abort);
+        Probe {
+            endpoint: endpoint.clone(),
+            registration_id: row.id,
+            channel: row.channel.clone(),
+            sequence: row.sequence,
+        }
     }
 
-    pub(crate) fn record_heartbeat_success(
+    fn complete_probe(
         &self,
-        process_id: BackendProcessId,
-        descriptor: BackendProcessDescriptor,
-        reported_state: BackendReportedState,
-        num_cores: u32,
-        admission_epoch_capability: AdmissionEpochCapability,
-        now_ms: i64,
+        probe: &Probe,
+        reply: impl Into<HeartbeatReply>,
+        clock_sample: Option<Instant>,
     ) {
-        self.refresh_expired_announce_leases(std::time::Instant::now());
-        let mut state = self.state.lock().unwrap();
-        let before = revision_members(&state);
-        let Some(announced) = state.processes.get(&process_id) else {
-            record_backend_heartbeat("unknown_process");
+        let HeartbeatReply { outcome, channel } = reply.into();
+        let Some((placement_changed, effect)) = self.with_state_at(clock_sample, |state, _| {
+            if state.stopping || state.terminal_error.is_some() {
+                return None;
+            }
+            let current = state.registrations.get(&probe.endpoint)?;
+            if current.id != probe.registration_id
+                || current.channel != probe.channel
+                || current.sequence != probe.sequence
+                || current.pending.is_none()
+            {
+                return None;
+            }
+            let before = revision_members(state);
+            let mut row = state.registrations.remove(&probe.endpoint).unwrap();
+            row.pending = None;
+            let effect = self.apply_heartbeat(state, probe, &mut row, outcome);
+            if matches!(effect, ProbeEffect::RetiredResponder)
+                && let (Some(channels), Some(acquired)) = (&self.rpc_channels, &channel)
+            {
+                channels.discard_heartbeat_response_channel(acquired);
+            }
+            row.publish_process_observation();
+            state.registrations.insert(probe.endpoint.clone(), row);
+            Some((
+                advance_if_membership_changed(state, before).unwrap_or(false),
+                effect,
+            ))
+        }) else {
             return;
         };
-        let exact = descriptor == announced.descriptor;
-        let version_status = if !exact {
-            NodeVersionStatus::InvalidDescriptor
-        } else if descriptor.node_version() == &self.node_version {
+        let replaced = match effect {
+            ProbeEffect::Replaced(old) => {
+                if let Some(channels) = &self.rpc_channels {
+                    channels.invalidate_peer(old);
+                }
+                true
+            }
+            _ => false,
+        };
+        self.publish_observation(placement_changed, replaced);
+        self.catalog_manifest_wake.notify_one();
+    }
+
+    fn apply_heartbeat(
+        &self,
+        state: &mut TopologyState,
+        probe: &Probe,
+        row: &mut Registration,
+        outcome: HeartbeatOutcome,
+    ) -> ProbeEffect {
+        let (descriptor, reported_state, num_cores, admission_epoch_capability, reported_ms) =
+            match outcome {
+                HeartbeatOutcome::Ok {
+                    descriptor,
+                    reported_state,
+                    num_cores,
+                    admission_epoch_capability,
+                    now_ms,
+                } => (
+                    descriptor,
+                    reported_state,
+                    num_cores,
+                    admission_epoch_capability,
+                    now_ms,
+                ),
+                HeartbeatOutcome::Failed { err } => {
+                    row.heartbeat_ms = Some(now_ms());
+                    row.heartbeat_result = Some("failed");
+                    row.failures = row.failures.saturating_add(1);
+                    row.last_error = Some(err);
+                    if row.failures >= state.timeout_retries
+                        && let Some(process) = &mut row.process
+                    {
+                        process.exact_identity_verified = false;
+                        release_endpoint(&mut state.endpoint_owners, &probe.endpoint, process);
+                    }
+                    record_backend_heartbeat("failed");
+                    return ProbeEffect::None;
+                }
+            };
+        let process_id = descriptor.process_id();
+        let invalid = if descriptor.control_endpoint().rpc_endpoint() != &probe.endpoint {
+            Some((
+                "control_endpoint_mismatch",
+                format!(
+                    "registered control address {} differs from heartbeat control address {}",
+                    probe.endpoint,
+                    descriptor.control_endpoint()
+                ),
+            ))
+        } else if descriptor.deployment_id() != self.deployment_id {
+            Some((
+                "deployment_mismatch",
+                "heartbeat descriptor belongs to another deployment".into(),
+            ))
+        } else {
+            None
+        };
+        if let Some((result, error)) = invalid {
+            Self::reject_heartbeat(state, probe, row, reported_ms, result, error);
+            return ProbeEffect::None;
+        }
+        if row.retired.contains(&process_id) {
+            row.last_retired_responder = Some(process_id);
+            record_backend_heartbeat("retired_responder");
+            return ProbeEffect::RetiredResponder;
+        }
+        if let Some(process) = &row.process
+            && process.descriptor.process_id() == process_id
+            && process.descriptor != descriptor
+        {
+            Self::reject_heartbeat(
+                state,
+                probe,
+                row,
+                reported_ms,
+                "descriptor_conflict",
+                format!("backend process {process_id} changed its immutable descriptor"),
+            );
+            return ProbeEffect::None;
+        }
+        let version_status = if descriptor.node_version() == &self.node_version {
             NodeVersionStatus::Match
         } else {
             NodeVersionStatus::Mismatch
         };
-        let entered_mismatch = version_status == NodeVersionStatus::Mismatch
-            && announced.version_status != NodeVersionStatus::Mismatch;
-        let reported_state = latched_reported_state(announced.reported_state, reported_state);
-        let metrics_changed = announced.exact_identity_verified != exact
-            || announced.reported_state != reported_state;
-        let Ok(endpoint) = descriptor_runtime_endpoint(&announced.descriptor) else {
-            return;
-        };
-        let transfer = announced.announce_lease_valid
-            && version_status == NodeVersionStatus::Match
-            && reported_state == BackendReportedState::Running
-            && state.pending_endpoint_owners.get(&endpoint) == Some(&process_id);
-        let old_owner = transfer
-            .then(|| state.endpoint_owners.get(&endpoint).copied())
-            .flatten();
-        let replaced = transfer && old_owner.is_some_and(|old| old != process_id);
-        if transfer {
-            state.pending_endpoint_owners.remove(&endpoint);
-            state.endpoint_owners.insert(endpoint.clone(), process_id);
-            if let Some(old) = old_owner
-                .filter(|old| *old != process_id)
-                .and_then(|old| state.processes.get_mut(&old))
-            {
-                old.endpoint_owned = false;
-                old.superseded = true;
-                old.catalog_manifest = None;
+        if version_status == NodeVersionStatus::Match
+            && self.catalog_management_mode.is_some()
+            && descriptor.catalog_manifest().is_none()
+        {
+            Self::reject_heartbeat(
+                state,
+                probe,
+                row,
+                reported_ms,
+                "invalid_catalog_commitment",
+                "backend with the local node version omitted the required catalog manifest commitment".into(),
+            );
+            return ProbeEffect::None;
+        }
+        let catalog_mode_matches = self.catalog_management_mode.is_none_or(|mode| {
+            descriptor
+                .catalog_manifest()
+                .is_some_and(|manifest| manifest.mode() == mode)
+        });
+        let replaced = if row
+            .process
+            .as_ref()
+            .is_some_and(|process| process.descriptor.process_id() != process_id)
+        {
+            let mut previous = row.process.take().unwrap();
+            let old = previous.descriptor.process_id();
+            row.retired.insert(old);
+            previous.observation.publish(
+                row.expires_at(),
+                BackendProcessObservation::Replaced {
+                    current_process: process_id,
+                },
+            );
+            release_endpoint(&mut state.endpoint_owners, &probe.endpoint, &mut previous);
+            row.channel.retire();
+            row.channel = HeartbeatChannelGeneration::new();
+            if let Some(channels) = &self.rpc_channels {
+                channels.invalidate_heartbeat_channel(probe.channel.clone(), true);
+                channels.register_heartbeat_channel(&probe.endpoint, &row.channel);
             }
-        }
-        let endpoint_owned = state.endpoint_owners.get(&endpoint) == Some(&process_id);
-        if let Some(facts) = state.processes.get_mut(&process_id) {
-            facts.exact_identity_verified = exact;
-            facts.reported_state = reported_state;
-            facts.version_status = version_status;
-            facts.endpoint_owned = endpoint_owned;
-            facts.num_cores = num_cores;
-            facts.admission_epoch_capability = Some(admission_epoch_capability);
-            facts.last_heartbeat_ms = now_ms;
-            facts.missed_heartbeats = 0;
-            facts.last_err = None;
-        }
-        let changed = advance_if_membership_changed(&mut state, before).unwrap_or(false);
-        drop(state);
-        if replaced {
-            (self.channel_invalidator)(old_owner.expect("replaced process has an old owner"));
-        }
-        if changed || metrics_changed || transfer {
-            self.publish_observation(changed, replaced);
-        }
-        if entered_mismatch {
+            ProbeEffect::Replaced(old)
+        } else {
+            ProbeEffect::None
+        };
+        if version_status == NodeVersionStatus::Mismatch
+            && row
+                .process
+                .as_ref()
+                .is_none_or(|process| process.version_status != NodeVersionStatus::Mismatch)
+        {
             tracing::warn!(
                 %process_id,
                 local_version = self.node_version.as_str(),
@@ -828,45 +929,129 @@ impl ClusterBackendService {
                 "Backend node version does not match the frontend"
             );
         }
-        record_backend_heartbeat(if exact {
-            "verified"
-        } else {
-            "identity_mismatch"
+        let expires_at = row.expires_at();
+        let process = row.process.get_or_insert_with(|| BackendFacts {
+            descriptor,
+            catalog_manifest: None,
+            catalog_mode_matches,
+            exact_identity_verified: false,
+            reported_state,
+            version_status,
+            endpoint_owned: false,
+            num_cores,
+            admission_epoch_capability,
+            scheduled_fragments: 0,
+            observation: Arc::new(ProcessObservation::new(expires_at)),
         });
-        self.catalog_manifest_wake.notify_one();
+        process.exact_identity_verified = true;
+        process.reported_state = latched_reported_state(process.reported_state, reported_state);
+        process.version_status = version_status;
+        process.num_cores = num_cores;
+        process.admission_epoch_capability = admission_epoch_capability;
+        update_endpoint_owner(&mut state.endpoint_owners, &probe.endpoint, process);
+        row.last_error = None;
+        row.heartbeat_ms = Some(reported_ms);
+        row.heartbeat_result = Some("verified");
+        row.failures = 0;
+        record_backend_heartbeat("verified");
+        replaced
+    }
+
+    fn reject_heartbeat(
+        state: &mut TopologyState,
+        probe: &Probe,
+        row: &mut Registration,
+        reported_ms: i64,
+        result: &'static str,
+        error: String,
+    ) {
+        row.heartbeat_ms = Some(reported_ms);
+        row.heartbeat_result = Some(result);
+        row.last_error = Some(error);
+        if let Some(process) = &mut row.process {
+            process.exact_identity_verified = false;
+            release_endpoint(&mut state.endpoint_owners, &probe.endpoint, process);
+        }
+        record_backend_heartbeat(result);
+    }
+
+    fn with_current_state<T>(&self, visit: impl FnOnce(&mut TopologyState, Instant) -> T) -> T {
+        self.with_state_at(None, visit)
+    }
+
+    fn with_state_at<T>(
+        &self,
+        clock_sample: Option<Instant>,
+        visit: impl FnOnce(&mut TopologyState, Instant) -> T,
+    ) -> T {
+        let (result, retired, changed) = {
+            let mut state = self.state.lock().unwrap();
+            let now = clock_sample.unwrap_or_else(Instant::now);
+            let expired = state
+                .registrations
+                .iter()
+                .filter(|(_, row)| now >= row.expires_at())
+                .map(|(endpoint, _)| endpoint.clone())
+                .collect::<Vec<_>>();
+            let before = (!expired.is_empty()).then(|| revision_members(&state));
+            let mut retired = Vec::new();
+            for endpoint in expired {
+                let mut row = state.registrations.remove(&endpoint).unwrap();
+                if let Some(abort) = row.pending.take() {
+                    abort.abort();
+                }
+                if let Some(mut process) = row.process.take() {
+                    release_endpoint(&mut state.endpoint_owners, &endpoint, &mut process);
+                    process
+                        .observation
+                        .publish(row.expires_at(), BackendProcessObservation::Unobservable);
+                }
+                row.channel.retire();
+                retired.push(row.channel);
+            }
+            let changed = before.is_some_and(|before| {
+                advance_if_membership_changed(&mut state, before).unwrap_or(false)
+            });
+            (visit(&mut state, now), retired, changed)
+        };
+        if !retired.is_empty() {
+            if let Some(channels) = &self.rpc_channels {
+                for channel in retired {
+                    channels.invalidate_heartbeat_channel(channel, false);
+                }
+            }
+            self.publish_observation(changed, false);
+            self.heartbeat_wake.notify_one();
+            self.catalog_manifest_wake.notify_one();
+        }
+        result
     }
 
     #[cfg(test)]
-    pub(crate) fn record_heartbeat_failure(&self, process_id: BackendProcessId) -> bool {
-        self.record_heartbeat_failure_with_error(process_id, "heartbeat failed")
+    fn test_probe(&self, endpoint: &RpcEndpoint, now: Instant) -> Probe {
+        self.with_state_at(Some(now), |state, _| {
+            let row = state.registrations.get_mut(endpoint).unwrap();
+            Self::begin_probe(
+                row,
+                endpoint,
+                now,
+                self.heartbeat_interval,
+                AbortHandle::new_pair().0,
+            )
+        })
     }
-    fn record_heartbeat_failure_with_error(
-        &self,
-        process_id: BackendProcessId,
-        error: impl Into<String>,
-    ) -> bool {
-        record_backend_heartbeat("failed");
-        self.refresh_expired_announce_leases(std::time::Instant::now());
-        let mut state = self.state.lock().unwrap();
-        let before = revision_members(&state);
-        let timeout = state.timeout_retries;
-        let Some(facts) = state.processes.get_mut(&process_id) else {
-            return false;
-        };
-        facts.missed_heartbeats = facts.missed_heartbeats.saturating_add(1);
-        facts.last_err = Some(error.into());
-        let lost_identity = facts.exact_identity_verified && facts.missed_heartbeats >= timeout;
-        if lost_identity {
-            facts.exact_identity_verified = false;
-        }
-        let changed = advance_if_membership_changed(&mut state, before).unwrap_or(false);
-        drop(state);
-        // Loss affects future admission but is not a query failure event.
-        if changed || lost_identity {
-            self.publish_observation(changed, false);
-        }
-        self.catalog_manifest_wake.notify_one();
-        changed
+
+    #[cfg(test)]
+    pub(crate) fn observe_backend_for_test(&self, descriptor: &BackendProcessDescriptor) {
+        let now = Instant::now();
+        let endpoint = descriptor.control_endpoint().rpc_endpoint().clone();
+        self.register(endpoint.clone(), descriptor.process_id(), Some(now))
+            .unwrap();
+        self.complete_probe(
+            &self.test_probe(&endpoint, now),
+            test_heartbeat(descriptor),
+            Some(now),
+        );
     }
 
     fn publish_observation(&self, placement_changed: bool, process_replaced: bool) {
@@ -894,28 +1079,15 @@ impl ClusterBackendService {
         }
     }
 
-    fn refresh_expired_announce_leases(&self, now: std::time::Instant) {
-        let mut state = self.state.lock().unwrap();
-        let expiration = expire_announce_leases(&mut state, now);
-        drop(state);
-        if let Some(placement_changed) = expiration {
-            self.publish_observation(placement_changed, false);
-        }
-    }
-
     fn snapshot_inner(&self) -> Result<BackendTopologySnapshot, BackendTopologyError> {
-        let state = self
-            .state
-            .lock()
-            .map_err(|_| BackendTopologyError::Unavailable {
-                message: "lock frontend topology failed".to_string(),
-            })?;
-        if let Some(message) = &state.terminal_error {
-            return Err(BackendTopologyError::Unavailable {
-                message: message.clone(),
-            });
-        }
-        self.snapshot_from_state(&state)
+        self.with_current_state(|state, _| {
+            if let Some(message) = &state.terminal_error {
+                return Err(BackendTopologyError::Unavailable {
+                    message: message.clone(),
+                });
+            }
+            self.snapshot_from_state(state)
+        })
     }
 
     fn snapshot_from_state(
@@ -929,93 +1101,89 @@ impl ClusterBackendService {
         }
     }
 
-    /// Captures all projected fields under the same topology observation.
+    /// Captures the row projection under the same topology observation.
     pub fn backend_rows(&self) -> Result<Vec<BackendTopologyRow>, String> {
-        self.observe_backend_processes(|state| {
+        Ok(self.with_current_state(|state, now| {
             state
-                .processes
+                .registrations
                 .iter()
-                .map(|(process_id, facts)| {
-                    let endpoint = facts.descriptor.endpoint();
+                .map(|(endpoint, row)| {
+                    let process = row.process.as_ref();
+                    let descriptor = process.map(|facts| &facts.descriptor);
+                    let (diagnostic_status, status_detail) =
+                        row_diagnostics(endpoint, row, &self.node_version);
                     BackendTopologyRow {
-                        process_id: process_id.to_string(),
-                        endpoint: format!("{}:{}", endpoint.host(), endpoint.port()),
-                        lease_valid: facts.announce_lease_valid,
-                        identity_verified: facts.exact_identity_verified,
-                        reported_state: format!("{:?}", facts.reported_state),
-                        endpoint_owned: facts.endpoint_owned,
-                        eligible: facts.eligible(),
-                        scheduled_fragments: facts.scheduled_fragments,
-                        last_announce_ms: facts.last_announce_ms,
-                        last_heartbeat_ms: facts.last_heartbeat_ms,
-                        build_identity: facts.descriptor.build_identity().to_string(),
-                        node_version: facts.descriptor.node_version().as_str().to_owned(),
-                        version_status: facts.version_status.as_str(),
-                        diagnostic_status: diagnostic_status(facts),
-                        status_detail: status_detail(facts, &self.node_version),
+                        control_endpoint: endpoint.to_string(),
+                        last_announce_age_ms: now
+                            .saturating_duration_since(row.last_announce)
+                            .as_millis()
+                            .try_into()
+                            .unwrap_or(u64::MAX),
+                        last_announcer_process_id: row.last_announcer.to_string(),
+                        last_retired_responder_process_id: row
+                            .last_retired_responder
+                            .map(|id| id.to_string()),
+                        process_id: descriptor.map(|d| d.process_id().to_string()),
+                        endpoint: descriptor.map(|d| d.endpoint().to_string()),
+                        identity_verified: process
+                            .is_some_and(|facts| facts.exact_identity_verified),
+                        reported_state: process.map(|facts| format!("{:?}", facts.reported_state)),
+                        endpoint_owned: process.is_some_and(|facts| facts.endpoint_owned),
+                        eligible: process.is_some_and(BackendFacts::eligible),
+                        scheduled_fragments: process.map_or(0, |facts| facts.scheduled_fragments),
+                        last_heartbeat_ms: row.heartbeat_ms,
+                        last_heartbeat_result: row.heartbeat_result,
+                        consecutive_heartbeat_failures: row.failures,
+                        build_identity: descriptor.map(|d| d.build_identity().to_owned()),
+                        node_version: descriptor.map(|d| d.node_version().as_str().to_owned()),
+                        version_status: process
+                            .map_or("Unknown", |facts| facts.version_status.as_str()),
+                        diagnostic_status,
+                        status_detail,
                     }
                 })
                 .collect()
-        })
+        }))
     }
 
     /// Provides borrowed node facts for bounded statement-local projection.
-    /// The visitor runs synchronously while the topology observation is held.
+    /// A registration only contributes after the worker's identity is observed.
     pub(crate) fn visit_backend_nodes<E>(
         &self,
         mut visit: impl FnMut(BackendNodeFacts<'_>) -> Result<(), E>,
     ) -> Result<Result<(), E>, String> {
-        self.observe_backend_processes(|state| {
+        Ok(self.with_current_state(|state, _| {
             state
-                .processes
-                .iter()
-                .filter(|(_, facts)| facts.version_status == NodeVersionStatus::Match)
-                .try_for_each(|(&process_id, facts)| {
+                .registrations
+                .values()
+                .filter_map(|row| row.process.as_ref())
+                .filter(|facts| facts.version_status == NodeVersionStatus::Match)
+                .try_for_each(|facts| {
                     visit(BackendNodeFacts {
-                        process_id,
+                        process_id: facts.descriptor.process_id(),
                         node_version: facts.descriptor.node_version().as_str(),
                         http_uri: None,
                         state: facts.node_state(),
                     })
                 })
-        })
-    }
-
-    fn observe_backend_processes<T>(
-        &self,
-        observe: impl FnOnce(&TopologyState) -> T,
-    ) -> Result<T, String> {
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| "lock frontend topology failed".to_string())?;
-        let expiration = expire_announce_leases(&mut state, std::time::Instant::now());
-        let observation = observe(&state);
-        drop(state);
-        if let Some(placement_changed) = expiration {
-            self.publish_observation(placement_changed, false);
-        }
-        Ok(observation)
-    }
-
-    fn cluster_snapshot_inner(&self) -> BackendClusterSnapshot {
-        let state = self.state.lock().expect("frontend topology lock poisoned");
-        BackendClusterSnapshot::new(
-            self.node_version.clone(),
-            state.revision,
-            state
-                .processes
-                .values()
-                .filter(|facts| facts.eligible())
-                .count(),
-        )
+        }))
     }
 }
 
 impl BackendClusterSnapshotReader for ClusterBackendService {
     fn backend_cluster_snapshot(&self) -> BackendClusterSnapshot {
-        self.refresh_expired_announce_leases(std::time::Instant::now());
-        self.cluster_snapshot_inner()
+        self.with_current_state(|state, _| {
+            BackendClusterSnapshot::new(
+                self.node_version.clone(),
+                state.revision,
+                state
+                    .registrations
+                    .values()
+                    .filter_map(|row| row.process.as_ref())
+                    .filter(|facts| facts.eligible())
+                    .count(),
+            )
+        })
     }
 
     fn backend_rows(&self) -> Result<Vec<BackendTopologyRow>, String> {
@@ -1025,7 +1193,6 @@ impl BackendClusterSnapshotReader for ClusterBackendService {
 
 impl BackendTopologyPort for ClusterBackendService {
     fn snapshot(&self) -> Result<BackendTopologySnapshot, BackendTopologyError> {
-        self.refresh_expired_announce_leases(std::time::Instant::now());
         self.snapshot_inner()
     }
 
@@ -1036,7 +1203,6 @@ impl BackendTopologyPort for ClusterBackendService {
         &self,
         expected: &BackendTopologySnapshot,
     ) -> Result<(), BackendTopologyValidationError> {
-        self.refresh_expired_announce_leases(std::time::Instant::now());
         let current = self
             .snapshot_inner()
             .map_err(BackendTopologyValidationError::Unavailable)?;
@@ -1106,6 +1272,17 @@ impl BackendTopologyPort for ClusterBackendService {
                 message: "lock frontend topology failed".to_string(),
             })?;
         loop {
+            let now = Instant::now();
+            if state
+                .registrations
+                .values()
+                .any(|row| now >= row.expires_at())
+            {
+                drop(state);
+                self.with_current_state(|_, _| {});
+                state = self.state.lock().expect("frontend topology wait lock");
+                continue;
+            }
             if let Some(message) = &state.terminal_error {
                 return Err(BackendTopologyError::Unavailable {
                     message: message.clone(),
@@ -1131,16 +1308,40 @@ impl BackendTopologyPort for ClusterBackendService {
         }
     }
     fn record_successful_stage(&self, backend_idx: usize, fragment_count: usize) {
-        let mut state = self.state.lock().unwrap();
-        let process_id = live_targets(&state)
-            .get(backend_idx)
-            .and_then(|target| target.process_id().ok());
-        if let Some(facts) = process_id.and_then(|id| state.processes.get_mut(&id)) {
-            facts.scheduled_fragments = facts
-                .scheduled_fragments
-                .saturating_add(fragment_count as u64);
-        }
+        self.with_current_state(|state, _| {
+            let endpoint = state
+                .endpoint_owners
+                .values()
+                .filter(|endpoint| {
+                    state
+                        .registrations
+                        .get(*endpoint)
+                        .and_then(|row| row.process.as_ref())
+                        .is_some_and(BackendFacts::eligible)
+                })
+                .nth(backend_idx)
+                .cloned();
+            if let Some(process) = endpoint.and_then(|endpoint| {
+                state
+                    .registrations
+                    .get_mut(&endpoint)
+                    .and_then(|row| row.process.as_mut())
+            }) {
+                process.scheduled_fragments = process
+                    .scheduled_fragments
+                    .saturating_add(fragment_count as u64);
+            }
+        });
         crate::topology_metrics::record_successful_stage(backend_idx, fragment_count);
+    }
+}
+
+#[derive(Debug)]
+struct UnobservableBinding;
+
+impl BackendProcessObservationBinding for UnobservableBinding {
+    fn observe(&self) -> Result<BackendProcessObservation, BackendTopologyError> {
+        Ok(BackendProcessObservation::Unobservable)
     }
 }
 
@@ -1149,40 +1350,36 @@ impl BackendProcessObservationPort for ClusterBackendService {
         self.process_epoch.subscribe()
     }
 
+    fn bind_process_at_endpoint(
+        &self,
+        expected_process: BackendProcessId,
+        expected_endpoint: &RuntimeEndpoint,
+    ) -> Option<Arc<dyn BackendProcessObservationBinding>> {
+        let process = self.with_current_state(|state, _| {
+            state
+                .registrations
+                .values()
+                .filter_map(|row| row.process.as_ref())
+                .find(|facts| {
+                    facts.descriptor.process_id() == expected_process
+                        && facts.descriptor.endpoint() == expected_endpoint
+                })
+                .map(|facts| Arc::clone(&facts.observation))
+        });
+        Some(match process {
+            Some(observation) => observation,
+            None => Arc::new(UnobservableBinding),
+        })
+    }
+
     fn observe_process_at_endpoint(
         &self,
         expected_process: BackendProcessId,
         expected_endpoint: &RuntimeEndpoint,
     ) -> Result<BackendProcessObservation, BackendTopologyError> {
-        self.refresh_expired_announce_leases(std::time::Instant::now());
-        let state = self
-            .state
-            .lock()
-            .map_err(|_| BackendTopologyError::Unavailable {
-                message: "lock frontend topology failed".to_string(),
-            })?;
-        if let Some(message) = &state.terminal_error {
-            return Err(BackendTopologyError::Unavailable {
-                message: message.clone(),
-            });
-        }
-        let Some(current_process) = state.endpoint_owners.get(expected_endpoint).copied() else {
-            return Ok(BackendProcessObservation::Unobservable);
-        };
-        if current_process != expected_process {
-            return Ok(BackendProcessObservation::Replaced { current_process });
-        }
-        Ok(
-            if state
-                .processes
-                .get(&expected_process)
-                .is_some_and(BackendFacts::eligible)
-            {
-                BackendProcessObservation::Current
-            } else {
-                BackendProcessObservation::Unobservable
-            },
-        )
+        self.bind_process_at_endpoint(expected_process, expected_endpoint)
+            .expect("the topology always supplies an observation binding")
+            .observe()
     }
 }
 
@@ -1206,81 +1403,120 @@ fn now_ms() -> i64 {
         .unwrap_or(i64::MAX)
 }
 
-fn diagnostic_status(facts: &BackendFacts) -> String {
+fn row_diagnostics(
+    endpoint: &RpcEndpoint,
+    row: &Registration,
+    version: &NodeVersion,
+) -> (String, String) {
     let mut states = Vec::new();
-    if !facts.announce_lease_valid {
-        states.push("Stale");
+    let mut details = Vec::new();
+    if let Some(error) = &row.last_error {
+        details.push(error.clone());
+        states.push(match row.heartbeat_result {
+            Some("control_endpoint_mismatch") => "ControlEndpointMismatch",
+            Some("deployment_mismatch") => "DeploymentMismatch",
+            Some("descriptor_conflict" | "invalid_catalog_commitment") => "InvalidDescriptor",
+            _ => "HeartbeatFailed",
+        });
     }
-    if !facts.exact_identity_verified {
-        states.push("Lost");
-    }
-    if facts.reported_state == BackendReportedState::Draining {
-        states.push("Draining");
-    }
-    match facts.version_status {
-        NodeVersionStatus::Mismatch => states.push("VersionMismatch"),
-        NodeVersionStatus::Unknown => states.push("VersionUnknown"),
-        NodeVersionStatus::InvalidDescriptor => states.push("InvalidDescriptor"),
-        NodeVersionStatus::Match => {}
-    }
-    if facts.superseded {
-        states.push("Replaced");
-    } else if facts.version_status == NodeVersionStatus::Match
-        && facts.descriptor.catalog_manifest().is_some()
-        && facts.catalog_manifest.is_none()
-    {
-        states.push("CatalogManifestPending");
+    if let Some(process) = &row.process {
+        let id = process.descriptor.process_id();
+        if !process.exact_identity_verified {
+            states.push("Lost");
+        }
+        if process.reported_state == BackendReportedState::Draining {
+            states.push("Draining");
+        }
+        if process.version_status == NodeVersionStatus::Mismatch {
+            states.push("VersionMismatch");
+            details.push(format!(
+                "node version mismatch (local {}, observed {})",
+                version.as_str(),
+                process.descriptor.node_version().as_str()
+            ));
+        }
+        if process.exact_identity_verified && process.num_cores == 0 {
+            states.push("NoCores");
+        }
+        if process.can_own_endpoint() && !process.endpoint_owned {
+            states.push("DataEndpointConflict");
+            details.push(format!(
+                "data endpoint {} is owned by another registration",
+                process.descriptor.endpoint()
+            ));
+        }
+        if process.version_status == NodeVersionStatus::Match {
+            if !process.catalog_mode_matches {
+                states.push("CatalogModeMismatch");
+                details.push("heartbeat reported a different catalog management mode".to_string());
+            } else if process.descriptor.catalog_manifest().is_some()
+                && process.catalog_manifest.is_none()
+            {
+                states.push("CatalogManifestPending");
+            }
+        }
+        if row.last_announcer != id {
+            states.push("AnnouncerMismatch");
+            details.push(format!(
+                "{endpoint} was announced by {}, heartbeat verified {id}",
+                row.last_announcer
+            ));
+        }
+        if let Some(retired) = row.last_retired_responder {
+            states.push("RetiredResponder");
+            details.push(format!(
+                "{endpoint} replied as retired process {retired}, current process {id}"
+            ));
+        }
+    } else if row.heartbeat_result.is_none() {
+        states.push("PendingHeartbeat");
+        details.push("awaiting the first heartbeat".to_string());
     }
     if states.is_empty() {
-        "Live".to_string()
+        states.push("Live");
+    }
+    (states.join("|"), details.join(". "))
+}
+
+fn update_endpoint_owner(
+    owners: &mut BTreeMap<RuntimeEndpoint, RpcEndpoint>,
+    control: &RpcEndpoint,
+    process: &mut BackendFacts,
+) {
+    if process.can_own_endpoint() {
+        let owner = owners
+            .entry(process.descriptor.endpoint().clone())
+            .or_insert_with(|| control.clone());
+        process.endpoint_owned = owner == control;
     } else {
-        states.join("|")
+        release_endpoint(owners, control, process);
     }
 }
 
-fn status_detail(facts: &BackendFacts, local_version: &NodeVersion) -> String {
-    if facts.version_status == NodeVersionStatus::Mismatch {
-        let observed = facts.descriptor.node_version();
-        let detail = format!(
-            "node version mismatch (local {}, observed {})",
-            local_version.as_str(),
-            observed.as_str()
-        );
-        return match &facts.last_err {
-            Some(error) => format!("{error}. {detail}"),
-            None => detail,
-        };
+fn release_endpoint(
+    owners: &mut BTreeMap<RuntimeEndpoint, RpcEndpoint>,
+    control: &RpcEndpoint,
+    process: &mut BackendFacts,
+) {
+    let endpoint = process.descriptor.endpoint();
+    if owners.get(endpoint) == Some(control) {
+        owners.remove(endpoint);
     }
-
-    facts.last_err.clone().unwrap_or_else(|| {
-        match facts.version_status {
-            NodeVersionStatus::Unknown => "awaiting exact heartbeat",
-            NodeVersionStatus::InvalidDescriptor => "heartbeat descriptor does not match announce",
-            NodeVersionStatus::Match | NodeVersionStatus::Mismatch => "",
-        }
-        .to_owned()
-    })
+    process.endpoint_owned = false;
 }
 
-fn descriptor_runtime_endpoint(
-    descriptor: &BackendProcessDescriptor,
-) -> Result<RuntimeEndpoint, String> {
-    Ok(descriptor.endpoint().clone())
-}
 fn live_targets(state: &TopologyState) -> Vec<LiveBackendTarget> {
     state
         .endpoint_owners
         .values()
-        .filter_map(|process_id| state.processes.get(process_id))
+        .filter_map(|endpoint| state.registrations.get(endpoint)?.process.as_ref())
         .filter(|facts| facts.eligible())
         .enumerate()
         .map(|(membership_ordinal, facts)| {
             let target = LiveBackendTarget::new(
                 membership_ordinal,
                 facts.descriptor.clone(),
-                facts
-                    .admission_epoch_capability
-                    .expect("eligible backend has an admission epoch capability"),
+                facts.admission_epoch_capability,
             );
             match &facts.catalog_manifest {
                 Some(manifest) => target
@@ -1291,28 +1527,18 @@ fn live_targets(state: &TopologyState) -> Vec<LiveBackendTarget> {
         })
         .collect()
 }
-fn expire_announce_leases(state: &mut TopologyState, now: std::time::Instant) -> Option<bool> {
-    let expired =
-        |facts: &BackendFacts| facts.announce_lease_valid && facts.announce_lease_expires_at <= now;
-    if !state.processes.values().any(expired) {
-        return None;
-    }
-    let before = revision_members(state);
-    for facts in state.processes.values_mut().filter(|facts| expired(facts)) {
-        facts.announce_lease_valid = false;
-        facts.catalog_manifest = None;
-    }
-    Some(advance_if_membership_changed(state, before).unwrap_or(false))
-}
 
 fn metrics_snapshot(state: &TopologyState) -> BackendTopologyMetricsSnapshot {
     let mut metrics = BackendTopologyMetricsSnapshot {
-        entries: state.processes.len(),
+        entries: state.registrations.len(),
         revision: state.revision,
         ..BackendTopologyMetricsSnapshot::default()
     };
-    for facts in state.processes.values() {
-        metrics.announce_lease_valid += usize::from(facts.announce_lease_valid);
+    for facts in state
+        .registrations
+        .values()
+        .filter_map(|row| row.process.as_ref())
+    {
         metrics.identity_verified += usize::from(facts.exact_identity_verified);
         match facts.reported_state {
             BackendReportedState::Running => metrics.reported_running += 1,
@@ -1320,12 +1546,11 @@ fn metrics_snapshot(state: &TopologyState) -> BackendTopologyMetricsSnapshot {
         }
         metrics.endpoint_owned += usize::from(facts.endpoint_owned);
         metrics.endpoint_unowned += usize::from(!facts.endpoint_owned);
-        if facts.eligible() {
-            metrics.eligible += 1;
-        }
+        metrics.eligible += usize::from(facts.eligible());
     }
     metrics
 }
+
 /// A topology revision advances only when the current placement set changes.
 fn advance_if_membership_changed(
     state: &mut TopologyState,
@@ -1362,939 +1587,29 @@ fn advance_if_membership_changed(
 /// The value itself is read fresh from live state whenever a snapshot is taken.
 fn revision_members(state: &TopologyState) -> BTreeSet<(BackendProcessId, RuntimeEndpoint)> {
     state
-        .processes
-        .iter()
-        .filter(|(_, facts)| facts.eligible())
-        .map(|(&id, facts)| (id, facts.descriptor.endpoint().clone()))
+        .registrations
+        .values()
+        .filter_map(|row| row.process.as_ref())
+        .filter(|facts| facts.eligible())
+        .map(|facts| {
+            (
+                facts.descriptor.process_id(),
+                facts.descriptor.endpoint().clone(),
+            )
+        })
         .collect()
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{BackendClusterSnapshotReader, ClusterBackendService, NodeVersionStatus};
-    use novarocks_execution::task_execution::AdmissionEpochCapability;
-    use novarocks_execution_contract::membership::NodeVersion;
-    use novarocks_execution_contract::{
-        BackendProcessDescriptor, BackendReportedState, RuntimeEndpoint,
-    };
-    use novarocks_query::api::{
-        BackendProcessObservation, BackendProcessObservationPort, BackendTopologyPort,
-    };
-    use novarocks_types::BackendProcessId;
-    use std::net::SocketAddr;
-    use std::sync::Arc;
-    fn descriptor(endpoint: SocketAddr) -> BackendProcessDescriptor {
-        descriptor_with(
-            endpoint,
-            "fixture-build",
-            NodeVersion::try_new("novarocks-00000071").unwrap(),
-        )
-    }
-
-    fn descriptor_with(
-        endpoint: SocketAddr,
-        build_identity: impl Into<String>,
-        node_version: NodeVersion,
-    ) -> BackendProcessDescriptor {
-        let process = BackendProcessId::new_v7();
-        BackendProcessDescriptor::try_new(
-            process,
-            RuntimeEndpoint::new(endpoint.ip().to_string(), i32::from(endpoint.port())).unwrap(),
-            RuntimeEndpoint::new(format!("control-{process}.test.invalid"), 19061).unwrap(),
-            "test",
-            build_identity,
-            node_version,
-            4096,
-        )
-        .unwrap()
-    }
-    fn verify(service: &ClusterBackendService, descriptor: &BackendProcessDescriptor) {
-        service.record_heartbeat_success(
-            descriptor.process_id(),
-            descriptor.clone(),
-            BackendReportedState::Running,
-            2,
-            AdmissionEpochCapability::try_from_bytes([0x61; 16]).expect("nonzero epoch"),
-            1,
-        );
-    }
-
-    #[test]
-    fn heartbeat_rows_use_control_without_changing_data_endpoint_ownership() {
-        let service = ClusterBackendService::new_transient_for_test(1);
-        let announced = descriptor("127.0.0.1:9070".parse().unwrap());
-        service
-            .record_announce(announced.clone(), BackendReportedState::Running)
-            .unwrap();
-        assert_eq!(
-            service.heartbeat_rows(),
-            vec![(announced.process_id(), announced.control_endpoint().clone())]
-        );
-        assert_eq!(
-            super::descriptor_runtime_endpoint(&announced).unwrap(),
-            *announced.endpoint()
-        );
-        verify(&service, &announced);
-        let snapshot = service.snapshot().unwrap();
-        assert_eq!(
-            snapshot.targets()[0].endpoint().unwrap(),
-            *announced.endpoint()
-        );
-        assert_eq!(snapshot.targets()[0].descriptor(), &announced);
-    }
-
-    #[test]
-    fn changed_control_endpoint_conflicts_with_announce_and_cannot_verify_eligibility() {
-        let service = ClusterBackendService::new_transient_for_test(1);
-        let announced = descriptor("127.0.0.1:9070".parse().unwrap());
-        service
-            .record_announce(announced.clone(), BackendReportedState::Running)
-            .unwrap();
-        let changed = BackendProcessDescriptor::try_new(
-            announced.process_id(),
-            announced.endpoint().clone(),
-            RuntimeEndpoint::new("changed-control.test.invalid", 19062).unwrap(),
-            announced.deployment_id(),
-            announced.build_identity(),
-            announced.node_version().clone(),
-            announced.preparing_positions(),
-        )
-        .unwrap();
-        assert!(
-            service
-                .record_announce(changed.clone(), BackendReportedState::Running)
-                .unwrap_err()
-                .contains("immutable descriptor")
-        );
-        verify(&service, &changed);
-        assert!(service.snapshot().unwrap().targets().is_empty());
-        assert_eq!(
-            service.heartbeat_rows(),
-            vec![(announced.process_id(), announced.control_endpoint().clone())]
-        );
-        verify(&service, &announced);
-        assert_eq!(
-            service.snapshot().unwrap().targets()[0].descriptor(),
-            &announced
-        );
-    }
-
-    #[tokio::test]
-    async fn shared_deadline_retains_the_same_heartbeat_join_for_retry() {
-        let service = ClusterBackendService::new_transient_for_test(1);
-        let (release_tx, release_rx) = std::sync::mpsc::channel();
-        let join = std::thread::spawn(move || {
-            release_rx.recv().expect("release heartbeat test worker");
-        });
-        *service.heartbeat_thread.lock().unwrap() = Some(join);
-
-        let error = service
-            .stop_heartbeat_manager_until(
-                std::time::Instant::now() + std::time::Duration::from_millis(20),
-            )
-            .await
-            .expect_err("stuck heartbeat worker must honor the shared deadline");
-        assert!(error.contains("shared shutdown deadline"));
-        assert!(service.heartbeat_thread.lock().unwrap().is_some());
-
-        release_tx.send(()).unwrap();
-        service
-            .stop_heartbeat_manager_until(
-                std::time::Instant::now() + std::time::Duration::from_secs(1),
-            )
-            .await
-            .expect("retry joins the retained heartbeat worker");
-        assert!(service.heartbeat_thread.lock().unwrap().is_none());
-        tokio::task::spawn_blocking(move || drop(service))
-            .await
-            .unwrap();
-    }
-
-    #[test]
-    fn announcement_is_not_eligible_until_exact_pull() {
-        let service = ClusterBackendService::new_transient_for_test(1);
-        let descriptor = descriptor("127.0.0.1:9070".parse().unwrap());
-        service
-            .record_announce(descriptor.clone(), BackendReportedState::Running)
-            .unwrap();
-        assert!(service.snapshot().unwrap().targets().is_empty());
-        verify(&service, &descriptor);
-        assert_eq!(service.snapshot().unwrap().targets().len(), 1);
-    }
-
-    /// A backend's admission capability advances as its ledger does. The next
-    /// snapshot carries the new value, and the revision does not move: nothing
-    /// about where this frontend may place work has changed.
-    ///
-    /// The revision is what a frozen plan is checked against, so advancing it
-    /// here would fail every attempt already in flight on a backend that never
-    /// went anywhere -- and a busy backend advances its ledger many times a
-    /// second.
-    #[test]
-    fn a_new_admission_capability_is_published_without_advancing_the_revision() {
-        let service = ClusterBackendService::new_transient_for_test(1);
-        let descriptor = descriptor("127.0.0.1:9079".parse().unwrap());
-        service
-            .record_announce(descriptor.clone(), BackendReportedState::Running)
-            .unwrap();
-        verify(&service, &descriptor);
-        let first = service.snapshot().expect("first eligible snapshot");
-        let first_revision = first.revision();
-        let first_epoch = first.targets()[0].admission_epoch_capability();
-        let next_epoch =
-            AdmissionEpochCapability::try_from_bytes([0x62; 16]).expect("nonzero next epoch");
-
-        service.record_heartbeat_success(
-            descriptor.process_id(),
-            descriptor,
-            BackendReportedState::Running,
-            2,
-            next_epoch,
-            2,
-        );
-
-        let second = service.snapshot().expect("rotated eligible snapshot");
-        assert_eq!(
-            second.revision(),
-            first_revision,
-            "a ledger advancing is not the cluster changing shape"
-        );
-        assert_ne!(first_epoch, next_epoch);
-        assert_eq!(
-            second.targets()[0].admission_epoch_capability(),
-            next_epoch,
-            "the snapshot still hands out the capability the backend last published"
-        );
-    }
-
-    #[test]
-    fn a_mismatched_backend_does_not_change_placement_or_its_watch() {
-        let service = ClusterBackendService::new_transient_for_test(1);
-        let current = descriptor("127.0.0.1:9070".parse().unwrap());
-        service
-            .record_announce(current.clone(), BackendReportedState::Running)
-            .unwrap();
-        verify(&service, &current);
-        let placement = service.snapshot().unwrap();
-        let mut changes = service.subscribe_changes();
-
-        let foreign = descriptor_with(
-            "127.0.0.1:9070".parse().unwrap(),
-            "foreign-version-build",
-            NodeVersion::try_new("novarocks-00000072").unwrap(),
-        );
-        service
-            .record_announce(foreign.clone(), BackendReportedState::Running)
-            .unwrap();
-        for _ in 0..2 {
-            verify(&service, &foreign);
-            assert!(!changes.has_changed().unwrap());
-        }
-
-        assert!(!service.record_heartbeat_failure(foreign.process_id()));
-        let row = service
-            .backend_rows()
-            .unwrap()
-            .into_iter()
-            .find(|row| row.process_id == foreign.process_id().to_string())
-            .unwrap();
-        assert!(!row.eligible);
-        assert_eq!(row.version_status, "Mismatch");
-        assert_eq!(row.node_version, "novarocks-00000072");
-        assert_eq!(row.build_identity, "foreign-version-build");
-        assert!(row.status_detail.contains("heartbeat failed"));
-        assert!(row.status_detail.contains("local novarocks-00000071"));
-        assert!(row.status_detail.contains("observed novarocks-00000072"));
-
-        {
-            let mut state = service.state.lock().unwrap();
-            state
-                .processes
-                .get_mut(&foreign.process_id())
-                .unwrap()
-                .announce_lease_expires_at = std::time::Instant::now();
-        }
-        let cluster = service.backend_cluster_snapshot();
-        assert_eq!(cluster.node_version().as_str(), "novarocks-00000071");
-        assert_eq!(cluster.eligible_backend_count(), 1);
-        assert_eq!(cluster.topology_revision(), placement.revision());
-        assert!(
-            service
-                .snapshot()
-                .unwrap()
-                .places_the_same_work_as(&placement)
-        );
-        assert!(!changes.has_changed().unwrap());
-
-        let mut visible = Vec::new();
-        service
-            .visit_backend_nodes(|node| {
-                visible.push((node.process_id, node.node_version.to_owned()));
-                Ok::<_, std::convert::Infallible>(())
-            })
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            visible,
-            [(current.process_id(), "novarocks-00000071".to_owned())]
-        );
-
-        let replacement = descriptor("127.0.0.1:9070".parse().unwrap());
-        service
-            .record_announce(replacement.clone(), BackendReportedState::Running)
-            .unwrap();
-        assert!(!changes.has_changed().unwrap());
-        verify(&service, &replacement);
-        let changed = service.snapshot().unwrap();
-        assert_eq!(changed.revision(), placement.revision() + 1);
-        let [target] = changed.targets() else {
-            panic!("the replacement owns the data endpoint");
-        };
-        assert_eq!(target.process_id(), Ok(replacement.process_id()));
-        assert_eq!(*changes.borrow_and_update(), changed.revision());
-    }
-
-    #[test]
-    fn wait_for_eligible_after_requires_a_new_verified_revision() {
-        let service = Arc::new(ClusterBackendService::new_transient_for_test(1));
-        let revision = service.snapshot().expect("initial snapshot").revision();
-        let waiter = {
-            let service = Arc::clone(&service);
-            std::thread::spawn(move || {
-                service.wait_for_eligible_after(
-                    revision,
-                    std::time::Instant::now() + std::time::Duration::from_secs(1),
-                )
-            })
-        };
-        let descriptor = descriptor("127.0.0.1:9070".parse().unwrap());
-        service
-            .record_announce(descriptor.clone(), BackendReportedState::Running)
-            .unwrap();
-        verify(&service, &descriptor);
-
-        let snapshot = waiter
-            .join()
-            .expect("topology waiter must not panic")
-            .expect("new verified backend must wake waiter");
-        assert!(snapshot.revision() > revision);
-        assert_eq!(
-            snapshot.targets()[0].process_id().unwrap(),
-            descriptor.process_id()
-        );
-    }
-    #[test]
-    fn replacement_is_pending_until_exact_pull_transfers_eligibility() {
-        let service = ClusterBackendService::new_transient_for_test(1);
-        let endpoint = "127.0.0.1:9070".parse().unwrap();
-        let old = descriptor(endpoint);
-        service
-            .record_announce(old.clone(), BackendReportedState::Running)
-            .unwrap();
-        verify(&service, &old);
-        let new = descriptor(endpoint);
-        service
-            .record_announce(new.clone(), BackendReportedState::Running)
-            .unwrap();
-        assert_eq!(
-            service.snapshot().unwrap().targets()[0]
-                .process_id()
-                .unwrap(),
-            old.process_id()
-        );
-        verify(&service, &new);
-        assert_eq!(
-            service.snapshot().unwrap().targets()[0]
-                .process_id()
-                .unwrap(),
-            new.process_id()
-        );
-    }
-
-    #[test]
-    fn exact_process_replacement_closes_an_unobservable_endpoint_owner() {
-        let service = ClusterBackendService::new_transient_for_test(1);
-        let endpoint = "127.0.0.1:9070".parse().unwrap();
-        let old = descriptor(endpoint);
-        let old_process = old.process_id();
-        let runtime_endpoint = super::descriptor_runtime_endpoint(&old).unwrap();
-        service
-            .record_announce(old.clone(), BackendReportedState::Running)
-            .unwrap();
-        verify(&service, &old);
-        assert_eq!(
-            service
-                .observe_process_at_endpoint(old_process, &runtime_endpoint)
-                .unwrap(),
-            BackendProcessObservation::Current
-        );
-
-        assert!(service.record_heartbeat_failure(old_process));
-        assert_eq!(
-            service
-                .observe_process_at_endpoint(old_process, &runtime_endpoint)
-                .unwrap(),
-            BackendProcessObservation::Unobservable
-        );
-
-        let replacement = descriptor(endpoint);
-        let replacement_process = replacement.process_id();
-        service
-            .record_announce(replacement.clone(), BackendReportedState::Running)
-            .unwrap();
-        verify(&service, &replacement);
-        assert_eq!(
-            service
-                .observe_process_at_endpoint(old_process, &runtime_endpoint)
-                .unwrap(),
-            BackendProcessObservation::Replaced {
-                current_process: replacement_process,
-            }
-        );
-    }
-
-    #[test]
-    fn live_backend_ordinals_follow_verified_endpoints_across_replacement() {
-        let service = ClusterBackendService::new_transient_for_test(1);
-        let higher_endpoint = descriptor("127.0.0.1:9071".parse().unwrap());
-        let lower_endpoint = descriptor("127.0.0.1:9070".parse().unwrap());
-        service
-            .record_announce(higher_endpoint.clone(), BackendReportedState::Running)
-            .expect("announce higher endpoint");
-        service
-            .record_announce(lower_endpoint.clone(), BackendReportedState::Running)
-            .expect("announce lower endpoint");
-        verify(&service, &higher_endpoint);
-        verify(&service, &lower_endpoint);
-
-        let before = service
-            .snapshot()
-            .expect("initial endpoint-ordered snapshot");
-        assert_eq!(
-            before.targets()[0]
-                .process_id()
-                .expect("lower endpoint process"),
-            lower_endpoint.process_id()
-        );
-        assert_eq!(
-            before.targets()[1]
-                .process_id()
-                .expect("higher endpoint process"),
-            higher_endpoint.process_id()
-        );
-
-        let replacement = descriptor("127.0.0.1:9071".parse().unwrap());
-        service
-            .record_announce(replacement.clone(), BackendReportedState::Running)
-            .expect("announce endpoint replacement");
-        verify(&service, &replacement);
-
-        let after = service
-            .snapshot()
-            .expect("replacement endpoint-ordered snapshot");
-        assert_eq!(
-            after.targets()[0]
-                .process_id()
-                .expect("lower endpoint process"),
-            lower_endpoint.process_id()
-        );
-        assert_eq!(
-            after.targets()[1]
-                .process_id()
-                .expect("replacement process"),
-            replacement.process_id()
-        );
-    }
-
-    #[test]
-    fn replacement_reports_the_captured_process_generation_not_only_revision_drift() {
-        let service = ClusterBackendService::new_transient_for_test(1);
-        let endpoint = "127.0.0.1:9070".parse().unwrap();
-        let old = descriptor(endpoint);
-        service
-            .record_announce(old.clone(), BackendReportedState::Running)
-            .unwrap();
-        verify(&service, &old);
-        let captured = service.snapshot().unwrap();
-
-        let replacement = descriptor(endpoint);
-        service
-            .record_announce(replacement.clone(), BackendReportedState::Running)
-            .unwrap();
-        verify(&service, &replacement);
-
-        assert!(matches!(
-            service.validate_snapshot(&captured),
-            Err(novarocks_query::api::BackendTopologyValidationError::GenerationChanged {
-                backend_idx: 0,
-                captured_generation,
-                current_generation,
-                ..
-            }) if captured_generation == old.process_id()
-                && current_generation == replacement.process_id()
-        ));
-    }
-    #[test]
-    fn heartbeat_loss_never_sends_unavailable() {
-        let service = ClusterBackendService::new_transient_for_test(1);
-        let descriptor = descriptor("127.0.0.1:9070".parse().unwrap());
-        service
-            .record_announce(descriptor.clone(), BackendReportedState::Running)
-            .unwrap();
-        verify(&service, &descriptor);
-        assert!(service.record_heartbeat_failure(descriptor.process_id()));
-        assert!(service.snapshot().unwrap().targets().is_empty());
-    }
-
-    #[test]
-    fn announce_lease_expiry_removes_only_new_query_eligibility() {
-        let service = ClusterBackendService::new_transient_for_test(1);
-        let descriptor = descriptor("127.0.0.1:9070".parse().unwrap());
-        service
-            .record_announce(descriptor.clone(), BackendReportedState::Running)
-            .unwrap();
-        verify(&service, &descriptor);
-        let revision = service.snapshot().unwrap().revision();
-
-        service.refresh_expired_announce_leases(
-            std::time::Instant::now() + std::time::Duration::from_secs(2),
-        );
-        let snapshot = service.snapshot().unwrap();
-        assert!(snapshot.targets().is_empty());
-        assert_eq!(snapshot.revision(), revision + 1);
-    }
-
-    #[test]
-    fn draining_is_monotonic_across_later_running_observations() {
-        let service = ClusterBackendService::new_transient_for_test(1);
-        let descriptor = descriptor("127.0.0.1:9070".parse().unwrap());
-        service
-            .record_announce(descriptor.clone(), BackendReportedState::Running)
-            .unwrap();
-        verify(&service, &descriptor);
-
-        service
-            .record_announce(descriptor.clone(), BackendReportedState::Draining)
-            .unwrap();
-        service.record_heartbeat_success(
-            descriptor.process_id(),
-            descriptor,
-            BackendReportedState::Running,
-            2,
-            AdmissionEpochCapability::try_from_bytes([0x61; 16]).expect("nonzero epoch"),
-            2,
-        );
-
-        assert!(service.snapshot().unwrap().targets().is_empty());
-        assert_eq!(
-            service
-                .state
-                .lock()
-                .unwrap()
-                .processes
-                .values()
-                .next()
-                .unwrap()
-                .reported_state,
-            BackendReportedState::Draining
-        );
-    }
-    /// The management topology barrier reads these typed live facts. An empty
-    /// status detail is required alongside eligibility and both identities.
-    struct BarrierRow {
-        process_id: String,
-        diagnostic_status: String,
-        eligible: bool,
-        build_identity: String,
-        node_version: String,
-        status_detail: String,
-    }
-
-    impl BarrierRow {
-        fn is_eligible_live(&self) -> bool {
-            self.diagnostic_status == "Live"
-                && self.eligible
-                && !self.build_identity.is_empty()
-                && !self.node_version.is_empty()
-                && self.status_detail.is_empty()
-        }
-    }
-
-    fn barrier_rows(service: &ClusterBackendService) -> Vec<BarrierRow> {
-        service
-            .backend_rows()
-            .expect("typed topology projection")
-            .into_iter()
-            .map(|row| BarrierRow {
-                process_id: row.process_id,
-                diagnostic_status: row.diagnostic_status,
-                eligible: row.eligible,
-                build_identity: row.build_identity,
-                node_version: row.node_version,
-                status_detail: row.status_detail,
-            })
-            .collect()
-    }
-
-    /// What the frontend's exact refusal of a heartbeat aimed at a retired
-    /// process id looks like by the time it reaches `StatusDetail`.
-    const REFUSED_RETIRED_HEARTBEAT: &str = "heartbeat rpc failed: status: FailedPrecondition, \
-         message: \"heartbeat expected backend process id does not match this backend\"";
-
-    #[test]
-    fn a_same_endpoint_replacement_leaves_the_barrier_projection_clean() {
-        // A replaced backend permanently plants that refusal in this
-        // projection. The frontend keeps heartbeating a retired process id for
-        // as long as its announce lease lives, the process that now owns the
-        // listener refuses it by exact identity, and the text lands in
-        // `BackendFacts::last_err` -- which is never pruned and clears only on
-        // that same process id's next *successful* heartbeat, something a
-        // retired process can never produce again.
-        //
-        // So the question this settles is not whether the text appears. It is
-        // where it lands: on the retired row, which the barrier must not count,
-        // and never on the replacement, which it must. Without this the only
-        // place the contract is written down is the harness's own two fixtures,
-        // which pin the endpoints of the transition and not the state a real
-        // replacement is left in.
-        //
-        // Two retries, because that is the cross-process fixture's
-        // `heartbeat_timeout_retries`. It matters: one missed heartbeat sets
-        // `last_err` without clearing `exact_identity_verified`, so a row can
-        // be Live, Eligible and carrying a detail all at once. That has to be a
-        // window the replacement closes rather than the resting state.
-        let service = ClusterBackendService::new_transient_for_test(2);
-        let endpoints = ["127.0.0.1:9070", "127.0.0.1:9071", "127.0.0.1:9072"];
-        let announced = endpoints
-            .iter()
-            .map(|endpoint| {
-                let descriptor = descriptor(endpoint.parse().expect("test endpoint"));
-                service
-                    .record_announce(descriptor.clone(), BackendReportedState::Running)
-                    .expect("announce backend");
-                verify(&service, &descriptor);
-                descriptor
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(
-            barrier_rows(&service)
-                .iter()
-                .filter(|row| row.is_eligible_live())
-                .count(),
-            endpoints.len(),
-            "a verified 1FE+3BE cluster must satisfy the barrier before anything is replaced"
-        );
-
-        // The replaced process's first refused heartbeat. Under two retries
-        // this does not yet retire it, which is the ambiguous window.
-        let retired = announced[0].process_id();
-        service.record_heartbeat_failure_with_error(retired, REFUSED_RETIRED_HEARTBEAT);
-        let during = barrier_rows(&service);
-        let retired_row = during
-            .iter()
-            .find(|row| row.process_id == retired.to_string())
-            .expect("the retired process is retained");
-        assert_eq!(
-            retired_row.diagnostic_status, "Live",
-            "a single missed heartbeat may not retire a backend: loss affects future \
-             admission, not an attempt in flight"
-        );
-        assert!(
-            retired_row.eligible,
-            "eligibility survives one missed heartbeat by design"
-        );
-        assert_eq!(
-            retired_row.status_detail, REFUSED_RETIRED_HEARTBEAT,
-            "the refusal is published as this row's StatusDetail"
-        );
-        assert_eq!(
-            during.iter().filter(|row| row.is_eligible_live()).count(),
-            endpoints.len() - 1,
-            "the barrier reads a Live row carrying a current error as not countable, so \
-             the window is one backend short and must be transient"
-        );
-
-        // The replacement announces on the same endpoint and passes its own
-        // exact pull, which is what transfers endpoint ownership and supersedes
-        // the retired process.
-        let replacement = descriptor(endpoints[0].parse().expect("test endpoint"));
-        service
-            .record_announce(replacement.clone(), BackendReportedState::Running)
-            .expect("announce replacement");
-        verify(&service, &replacement);
-
-        let after = barrier_rows(&service);
-        let live = after
-            .iter()
-            .filter(|row| row.is_eligible_live())
-            .collect::<Vec<_>>();
-        assert_eq!(
-            live.len(),
-            endpoints.len(),
-            "the barrier must count the whole cluster again once the replacement is verified"
-        );
-        assert!(
-            live.iter().all(|row| row.status_detail.is_empty()),
-            "no backend the barrier counts may carry a status detail"
-        );
-        assert!(
-            live.iter()
-                .any(|row| row.process_id == replacement.process_id().to_string()),
-            "the replacement is one of the counted backends"
-        );
-        let retired_row = after
-            .iter()
-            .find(|row| row.process_id == retired.to_string())
-            .expect("the retired process stays visible for triage");
-        assert_ne!(
-            retired_row.diagnostic_status, "Live",
-            "the retired process must be retained as a non-Live row, not counted"
-        );
-        assert_eq!(
-            retired_row.status_detail, REFUSED_RETIRED_HEARTBEAT,
-            "the refusal stays where it explains something: on the process it was aimed at"
-        );
-    }
-
-    #[test]
-    fn backend_rows_preserve_typed_topology_facts() {
-        let service = ClusterBackendService::new_transient_for_test(1);
-        let announced = descriptor("127.0.0.1:9070".parse().unwrap());
-        service
-            .record_announce(announced.clone(), BackendReportedState::Running)
-            .unwrap();
-        verify(&service, &announced);
-        let rows = service.backend_rows().expect("typed topology rows");
-        assert_eq!(rows.len(), 1);
-        let row = &rows[0];
-        assert!(row.last_announce_ms > 0);
-        assert_eq!(
-            row,
-            &super::BackendTopologyRow {
-                process_id: announced.process_id().to_string(),
-                endpoint: "127.0.0.1:9070".into(),
-                lease_valid: true,
-                identity_verified: true,
-                reported_state: "Running".into(),
-                endpoint_owned: true,
-                eligible: true,
-                scheduled_fragments: 0,
-                last_announce_ms: row.last_announce_ms,
-                last_heartbeat_ms: 1,
-                build_identity: "fixture-build".into(),
-                node_version: "novarocks-00000071".into(),
-                version_status: "Match",
-                diagnostic_status: "Live".into(),
-                status_detail: String::new(),
-            }
-        );
-        let json = serde_json::to_value(row).expect("serialize typed row");
-        assert_eq!(json["lease_valid"], true);
-        assert_eq!(json["identity_verified"], true);
-        assert_eq!(json["eligible"], true);
-        assert_eq!(json["scheduled_fragments"], 0);
-        assert_eq!(json["last_heartbeat_ms"], 1);
-    }
-
-    #[test]
-    fn backend_rows_projects_node_state_and_missing_http_address() {
-        let service = ClusterBackendService::new_transient_for_test(1);
-        let announced = descriptor("127.0.0.1:9070".parse().unwrap());
-        service
-            .record_announce(announced.clone(), BackendReportedState::Running)
-            .unwrap();
-        let assert_node = |expected: Option<&str>| {
-            let mut seen = 0;
-            service
-                .visit_backend_nodes(|node| {
-                    seen += 1;
-                    assert_eq!(node.process_id, announced.process_id());
-                    assert_eq!(node.http_uri, None);
-                    assert_eq!(node.node_version, announced.node_version().as_str());
-                    assert_eq!(Some(node.state.sql_name()), expected);
-                    Ok::<_, std::convert::Infallible>(())
-                })
-                .unwrap()
-                .unwrap();
-            assert_eq!(seen, usize::from(expected.is_some()));
-        };
-        assert_node(None);
-        verify(&service, &announced);
-        assert_node(Some("active"));
-
-        service.record_heartbeat_success(
-            announced.process_id(),
-            announced.clone(),
-            BackendReportedState::Draining,
-            2,
-            AdmissionEpochCapability::try_from_bytes([0x61; 16]).unwrap(),
-            3,
-        );
-        assert_node(Some("draining"));
-        assert!(!service.record_heartbeat_failure(announced.process_id()));
-        assert_node(Some("inactive"));
-    }
-
-    #[test]
-    fn backend_rows_refresh_expired_leases_without_losing_process_facts() {
-        let service = ClusterBackendService::new_transient_for_test(1);
-        let announced = descriptor("127.0.0.1:9070".parse().unwrap());
-        service
-            .record_announce(announced.clone(), BackendReportedState::Running)
-            .unwrap();
-        verify(&service, &announced);
-        service
-            .state
-            .lock()
-            .unwrap()
-            .processes
-            .get_mut(&announced.process_id())
-            .unwrap()
-            .announce_lease_expires_at = std::time::Instant::now();
-        let rows = service.backend_rows().expect("expired topology row");
-        assert_eq!(rows.len(), 1);
-        assert!(!rows[0].lease_valid);
-        assert!(!rows[0].eligible);
-        assert!(rows[0].identity_verified);
-        assert_eq!(rows[0].process_id, announced.process_id().to_string());
-        assert_eq!(rows[0].last_heartbeat_ms, 1);
-    }
-
-    #[test]
-    fn backend_rows_are_unavailable_until_topology_owner_is_installed() {
-        let reader = super::LateBoundBackendClusterSnapshotReader::new(
-            NodeVersion::try_new("novarocks-00000071").unwrap(),
-        );
-        assert!(reader.backend_rows().unwrap_err().contains("not installed"));
-        let service = Arc::new(ClusterBackendService::new_transient_for_test(1));
-        reader.install(service).expect("install topology reader");
-        assert!(
-            reader
-                .backend_rows()
-                .expect("installed topology")
-                .is_empty()
-        );
-    }
-
-    #[test]
-    fn same_node_version_with_a_different_build_identity_is_eligible() {
-        let service = ClusterBackendService::new_transient_for_test(1);
-        let descriptor = descriptor_with(
-            "127.0.0.1:9070".parse().unwrap(),
-            "different-build-for-rollout-diagnostics",
-            NodeVersion::try_new("novarocks-00000071").unwrap(),
-        );
-        service
-            .record_announce(descriptor.clone(), BackendReportedState::Running)
-            .unwrap();
-        verify(&service, &descriptor);
-
-        assert_eq!(service.snapshot().unwrap().targets().len(), 1);
-        let state = service.state.lock().unwrap();
-        let facts = state.processes.values().next().expect("announced backend");
-        assert_eq!(facts.version_status, NodeVersionStatus::Match);
-    }
-
-    #[test]
-    fn the_same_process_cannot_change_its_node_version() {
-        let service = ClusterBackendService::new_transient_for_test(1);
-        let announced = descriptor("127.0.0.1:9070".parse().unwrap());
-        let changed = BackendProcessDescriptor::try_new(
-            announced.process_id(),
-            announced.endpoint().clone(),
-            announced.control_endpoint().clone(),
-            announced.deployment_id(),
-            announced.build_identity(),
-            NodeVersion::try_new("novarocks-00000072").unwrap(),
-            announced.preparing_positions(),
-        )
-        .unwrap();
-        service
-            .record_announce(announced.clone(), BackendReportedState::Running)
-            .unwrap();
-        verify(&service, &announced);
-        assert_eq!(service.snapshot().unwrap().targets().len(), 1);
-        assert!(
-            service
-                .record_announce(changed.clone(), BackendReportedState::Running)
-                .unwrap_err()
-                .contains("immutable descriptor")
-        );
-        assert_eq!(service.snapshot().unwrap().targets().len(), 1);
-
-        verify(&service, &changed);
-        assert!(service.snapshot().unwrap().targets().is_empty());
-        let row = service.backend_rows().unwrap().pop().unwrap();
-        assert_eq!(row.version_status, "InvalidDescriptor");
-        assert_eq!(row.node_version, "novarocks-00000071");
-        assert!(row.status_detail.contains("does not match announce"));
-    }
-
-    #[test]
-    fn the_version_mismatch_warning_records_both_versions_once() {
-        type WarningFields = std::collections::BTreeMap<String, String>;
-
-        #[derive(Clone, Default)]
-        struct Warnings(Arc<std::sync::Mutex<Vec<WarningFields>>>);
-
-        impl tracing::Subscriber for Warnings {
-            fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-                *metadata.level() == tracing::Level::WARN
-                    && metadata.fields().field("observed_version").is_some()
-            }
-
-            fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-                tracing::span::Id::from_u64(1)
-            }
-
-            fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-            fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-            fn enter(&self, _: &tracing::span::Id) {}
-            fn exit(&self, _: &tracing::span::Id) {}
-
-            fn event(&self, event: &tracing::Event<'_>) {
-                if !self.enabled(event.metadata()) {
-                    return;
-                }
-                #[derive(Default)]
-                struct Fields(WarningFields);
-                impl tracing::field::Visit for Fields {
-                    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-                        self.0.insert(field.name().into(), value.into());
-                    }
-
-                    fn record_debug(
-                        &mut self,
-                        field: &tracing::field::Field,
-                        value: &dyn std::fmt::Debug,
-                    ) {
-                        self.0.insert(field.name().into(), format!("{value:?}"));
-                    }
-                }
-                let mut fields = Fields::default();
-                event.record(&mut fields);
-                self.0.lock().unwrap().push(fields.0);
-            }
-        }
-
-        let service = ClusterBackendService::new_transient_for_test(1);
-        let foreign = descriptor_with(
-            "127.0.0.1:9070".parse().unwrap(),
-            "foreign-version-build",
-            NodeVersion::try_new("novarocks-00000072").unwrap(),
-        );
-        let warnings = Warnings::default();
-        tracing::subscriber::with_default(warnings.clone(), || {
-            service
-                .record_announce(foreign.clone(), BackendReportedState::Running)
-                .unwrap();
-            verify(&service, &foreign);
-            verify(&service, &foreign);
-        });
-        let warnings = warnings.0.lock().unwrap();
-        assert_eq!(warnings.len(), 1);
-        assert_eq!(warnings[0]["process_id"], foreign.process_id().to_string());
-        assert_eq!(warnings[0]["local_version"], "novarocks-00000071");
-        assert_eq!(warnings[0]["observed_version"], "novarocks-00000072");
+fn test_heartbeat(descriptor: &BackendProcessDescriptor) -> HeartbeatOutcome {
+    HeartbeatOutcome::Ok {
+        descriptor: descriptor.clone(),
+        reported_state: BackendReportedState::Running,
+        num_cores: 1,
+        admission_epoch_capability: AdmissionEpochCapability::try_from_bytes([7; 16]).unwrap(),
+        now_ms: now_ms(),
     }
 }
+
+#[cfg(test)]
+mod tests;

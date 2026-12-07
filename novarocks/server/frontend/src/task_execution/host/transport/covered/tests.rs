@@ -242,6 +242,7 @@ async fn subscription_staging_retires_only_its_unpublished_children() {
         .map(|backend| FrozenMember {
             participation: ParticipationRef::new(execution, frontend, backend.process_id()),
             endpoint: backend.endpoint().clone(),
+            observation: None,
         })
         .collect::<Vec<_>>();
     assert!(matches!(
@@ -663,10 +664,12 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
     let roster = [FrozenMember {
         participation,
         endpoint: descriptor.endpoint().clone(),
+        observation: None,
     }];
     let wrong_roster = [FrozenMember {
         participation,
         endpoint: descriptor.control_endpoint().clone(),
+        observation: None,
     }];
     assert!(matches!(
         stage_subscription_endpoints(&wrong_roster, frozen()),

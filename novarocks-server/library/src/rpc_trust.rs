@@ -23,15 +23,14 @@ use std::{collections::BTreeMap, fs, io, sync::Arc};
 
 use anyhow::{Context, Result, bail};
 use novarocks_rpc_trust::{
-    AutomaticTlsMaterial, DeploymentId, PemTransportMaterial, RpcCallerSubject, RpcTlsMaterial,
-    RpcTransportMode, RpcTrust, ValidatedSharedSecret,
+    AutomaticTlsMaterial, DeploymentId, PemClientTlsMaterial, PemTransportMaterial,
+    RpcCallerSubject, RpcClientTransport, RpcTlsMaterial, RpcTransportMode, RpcTrust,
+    ValidatedSharedSecret,
 };
 use novarocks_types::{ClusterRole, RpcEndpoint};
 
 use crate::app_config::{NovaRocksConfig, RpcTrustConfig};
 use crate::deployment_config::{Diagnostic, DiagnosticKind};
-#[cfg(test)]
-use crate::network;
 
 pub(crate) const PEM_CERTIFICATE_CHAIN: &str =
     "novarocks.internal-communication.tls.certificate-chain-path";
@@ -49,35 +48,32 @@ pub enum RpcTrustTransport {
     Pem(RpcTlsMaterial),
 }
 
-impl RpcTrustTransport {
-    pub fn mode(&self) -> RpcTransportMode {
-        match self {
-            Self::Plaintext => RpcTransportMode::Disabled,
-            Self::Automatic(_) => RpcTransportMode::Automatic,
-            Self::Pem(_) => RpcTransportMode::Pem,
-        }
-    }
+#[derive(Clone)]
+pub struct RpcTrustSnapshot {
+    trust: Arc<RpcTrust>,
+    role: RoleTransport,
 }
 
 #[derive(Clone)]
-pub struct RpcTrustSnapshot {
+enum RoleTransport {
+    Coordinator(RpcClientTransport),
+    Worker(WorkerRpcTrust),
+}
+
+#[derive(Clone)]
+pub struct WorkerRpcTrust {
     advertised_endpoint: RpcEndpoint,
-    control_advertised_endpoint: Option<RpcEndpoint>,
-    trust: Arc<RpcTrust>,
+    control_advertised_endpoint: RpcEndpoint,
     transport: RpcTrustTransport,
 }
 
-impl RpcTrustSnapshot {
+impl WorkerRpcTrust {
     pub fn advertised_endpoint(&self) -> &RpcEndpoint {
         &self.advertised_endpoint
     }
 
-    pub fn control_advertised_endpoint(&self) -> Option<&RpcEndpoint> {
-        self.control_advertised_endpoint.as_ref()
-    }
-
-    pub fn trust(&self) -> &Arc<RpcTrust> {
-        &self.trust
+    pub fn control_advertised_endpoint(&self) -> &RpcEndpoint {
+        &self.control_advertised_endpoint
     }
 
     pub fn transport(&self) -> &RpcTrustTransport {
@@ -85,56 +81,24 @@ impl RpcTrustSnapshot {
     }
 }
 
-#[cfg(test)]
-fn build_role_rpc_trust_snapshot(
-    role: ClusterRole,
-    config: &NovaRocksConfig,
-) -> Result<RpcTrustSnapshot> {
-    config
-        .server
-        .validate_for_role(role)
-        .map_err(anyhow::Error::msg)?;
-    if config.cluster.advertise_control_port == Some(0) {
-        bail!("[cluster].advertise_control_port must be nonzero");
+impl RpcTrustSnapshot {
+    pub fn trust(&self) -> &Arc<RpcTrust> {
+        &self.trust
     }
-    let source = config
-        .native_trust
-        .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("missing required [native_trust] configuration"))?;
-    let advertised_endpoint = network::standalone_rpc_advertise_endpoint(
-        &config.server.host,
-        &config.server.priority_networks,
-        &config.cluster.advertise_host,
-        config.cluster.advertise_port,
-        config.server.grpc_port,
-    )
-    .map_err(anyhow::Error::msg)
-    .context("resolve advertised RPC endpoint")?;
-    let control_advertised_endpoint = match role {
-        ClusterRole::Fe => None,
-        ClusterRole::Be => {
-            let control_port = config.server.control_grpc_port.ok_or_else(|| {
-                anyhow::anyhow!("role=be requires explicit [server].control_grpc_port")
-            })?;
-            let endpoint = network::standalone_rpc_control_advertise_endpoint(
-                &config.server.host,
-                &config.server.priority_networks,
-                &config.cluster.advertise_host,
-                config.cluster.advertise_control_port,
-                control_port,
-            )
-            .map_err(anyhow::Error::msg)
-            .context("resolve advertised Control endpoint")?;
-            Some(endpoint)
+
+    pub fn worker(&self) -> Option<&WorkerRpcTrust> {
+        match &self.role {
+            RoleTransport::Coordinator(_) => None,
+            RoleTransport::Worker(transport) => Some(transport),
         }
-    };
-    build_directory_rpc_trust_snapshot(
-        role,
-        source,
-        &advertised_endpoint,
-        control_advertised_endpoint.as_ref(),
-        &PemSources::new(),
-    )
+    }
+
+    pub fn client_transport(&self) -> Option<&RpcClientTransport> {
+        match &self.role {
+            RoleTransport::Coordinator(transport) => Some(transport),
+            RoleTransport::Worker(_) => None,
+        }
+    }
 }
 
 /// Construct trust from this role's already selected and validated endpoints.
@@ -142,25 +106,9 @@ fn build_role_rpc_trust_snapshot(
 pub(crate) fn build_directory_rpc_trust_snapshot(
     role: ClusterRole,
     source: &RpcTrustConfig,
-    advertised_endpoint: &RpcEndpoint,
-    control_advertised_endpoint: Option<&RpcEndpoint>,
+    worker_endpoints: Option<(RpcEndpoint, RpcEndpoint)>,
     pem_sources: &PemSources,
 ) -> Result<RpcTrustSnapshot> {
-    match (role, control_advertised_endpoint) {
-        (ClusterRole::Fe, Some(_)) => bail!("role=fe must not advertise a Control endpoint"),
-        (ClusterRole::Be, None) => bail!("role=be must advertise a Control endpoint"),
-        (ClusterRole::Fe, None) => {}
-        (ClusterRole::Be, Some(control)) => {
-            // Both listeners share TLS material. A peer verifies the same
-            // reference host independently of the listener's port.
-            if control.reference_host() != advertised_endpoint.reference_host() {
-                bail!("RPC data and control reference hosts must match for shared TLS material");
-            }
-            if control == advertised_endpoint {
-                bail!("RPC data and control advertised endpoints must differ");
-            }
-        }
-    }
     let deployment_id = DeploymentId::parse(source.deployment_id.clone())
         .map_err(anyhow::Error::msg)
         .context("validate RPC trust deployment id")?;
@@ -180,14 +128,29 @@ pub(crate) fn build_directory_rpc_trust_snapshot(
         subject,
         source.transport.mode,
     ));
-    let transport =
-        transport_from_source(source, trust.as_ref(), advertised_endpoint, pem_sources)?;
-    Ok(RpcTrustSnapshot {
-        advertised_endpoint: advertised_endpoint.clone(),
-        control_advertised_endpoint: control_advertised_endpoint.cloned(),
-        trust,
-        transport,
-    })
+    let role = match (role, worker_endpoints) {
+        (ClusterRole::Fe, Some(_)) => bail!("The coordinator has no RPC listener"),
+        (ClusterRole::Be, None) => bail!("The worker requires Data and Control RPC endpoints"),
+        (ClusterRole::Fe, None) => {
+            RoleTransport::Coordinator(client_transport_from_source(source, &trust, pem_sources)?)
+        }
+        (ClusterRole::Be, Some((data, control))) => {
+            // Both listeners share TLS material. A peer verifies the same
+            // reference host independently of the listener's port.
+            if control.reference_host() != data.reference_host() {
+                bail!("RPC data and control reference hosts must match for shared TLS material");
+            }
+            if control == data {
+                bail!("RPC data and control advertised endpoints must differ");
+            }
+            RoleTransport::Worker(WorkerRpcTrust {
+                transport: worker_transport_from_source(source, &trust, &data, pem_sources)?,
+                advertised_endpoint: data,
+                control_advertised_endpoint: control,
+            })
+        }
+    };
+    Ok(RpcTrustSnapshot { trust, role })
 }
 
 pub fn ensure_all_in_one_trust_homogeneous(
@@ -213,7 +176,7 @@ pub fn ensure_all_in_one_trust_homogeneous(
     Ok(())
 }
 
-fn transport_from_source(
+fn worker_transport_from_source(
     source: &RpcTrustConfig,
     trust: &RpcTrust,
     endpoint: &RpcEndpoint,
@@ -252,6 +215,28 @@ fn transport_from_source(
     }
 }
 
+fn client_transport_from_source(
+    source: &RpcTrustConfig,
+    trust: &RpcTrust,
+    pem_sources: &PemSources,
+) -> Result<RpcClientTransport> {
+    match source.transport.mode {
+        RpcTransportMode::Disabled => Ok(RpcClientTransport::Plaintext),
+        RpcTransportMode::Automatic => Ok(RpcClientTransport::Automatic(trust.clone())),
+        RpcTransportMode::Pem => {
+            let trust_roots = read_pem(
+                source.transport.trust_roots_path.as_deref(),
+                PEM_TRUST_ROOTS,
+                pem_sources,
+            )?;
+            PemClientTlsMaterial::from_pem(&trust_roots)
+                .map(RpcClientTransport::Pem)
+                .map_err(anyhow::Error::msg)
+                .context("parse coordinator RPC TLS trust roots")
+        }
+    }
+}
+
 fn read_pem(path: Option<&std::path::Path>, key: &str, sources: &PemSources) -> Result<Vec<u8>> {
     let path = path.ok_or_else(|| anyhow::anyhow!("missing required setting {key}"))?;
     let project = |error: io::Error| -> anyhow::Error {
@@ -278,77 +263,29 @@ fn read_pem(path: Option<&std::path::Path>, key: &str, sources: &PemSources) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::{RpcTrustTransport, build_role_rpc_trust_snapshot};
-    use crate::app_config::NovaRocksConfig;
-    use novarocks_types::ClusterRole;
+    use super::{DeploymentId, RpcTrustTransport, build_directory_rpc_trust_snapshot};
+    use crate::app_config::{RpcTrustConfig, RpcTrustTransportConfig};
+    use novarocks_rpc_trust::RpcTransportMode;
+    use novarocks_types::{ClusterRole, RpcEndpoint};
 
-    fn be_config(mode: &str) -> NovaRocksConfig {
-        toml::from_str(&format!(
-            "[native_trust]\ndeployment_id = \"test-deployment\"\nshared_secret = \"0123456789abcdef0123456789abcdef\"\n[native_trust.transport]\nmode = \"{mode}\"\n[server]\ngrpc_port = 19081\ncontrol_grpc_port = 19082\nhttp_port = 18041\n[cluster]\nrole = \"be\"\nfrontend_endpoint = \"127.0.0.1:19080\"\nadvertise_host = \"BE.Example.Internal\"\nadvertise_port = 29081\nadvertise_control_port = 29082\n"
-        ))
-        .expect("parse BE trust configuration")
-    }
-
-    #[test]
-    fn be_snapshot_keeps_independent_nat_endpoints_and_exact_tls_reference_host() {
-        for mode in ["disabled", "automatic"] {
-            let config = be_config(mode);
-            let snapshot = build_role_rpc_trust_snapshot(ClusterRole::Be, &config)
-                .expect("build BE trust snapshot");
-            let control = snapshot
-                .control_advertised_endpoint()
-                .expect("Control endpoint");
-            assert_eq!(
-                snapshot.advertised_endpoint().as_host_port(),
-                "be.example.internal:29081"
-            );
-            assert_eq!(control.as_host_port(), "be.example.internal:29082");
-            assert_eq!(
-                control.reference_host(),
-                snapshot.advertised_endpoint().reference_host()
-            );
-            if let RpcTrustTransport::Automatic(material) = snapshot.transport() {
-                assert_eq!(
-                    material.local_endpoint().reference_host(),
-                    control.reference_host()
-                );
-            }
+    fn trust_config(mode: RpcTransportMode) -> RpcTrustConfig {
+        RpcTrustConfig {
+            deployment_id: "test-deployment".to_owned(),
+            shared_secret: novarocks_secret::SecretValue::new(
+                "0123456789abcdef0123456789abcdef".to_owned(),
+            ),
+            transport: RpcTrustTransportConfig {
+                mode,
+                certificate_chain_path: None,
+                private_key_path: None,
+                trust_roots_path: None,
+            },
         }
     }
 
     #[test]
-    fn be_snapshot_requires_control_and_rejects_colliding_advertised_ports() {
-        let mut config = be_config("disabled");
-        config.server.control_grpc_port = None;
-        assert!(build_role_rpc_trust_snapshot(ClusterRole::Be, &config).is_err());
-        config.server.control_grpc_port = Some(19082);
-        config.cluster.advertise_control_port = Some(29081);
-        assert!(build_role_rpc_trust_snapshot(ClusterRole::Be, &config).is_err());
-        config.cluster.advertise_control_port = None;
-        let snapshot = build_role_rpc_trust_snapshot(ClusterRole::Be, &config).unwrap();
-        assert_eq!(
-            snapshot.control_advertised_endpoint().unwrap().port(),
-            19082
-        );
-    }
-
-    #[test]
-    fn fe_snapshot_has_no_control_endpoint() {
-        let mut config = be_config("disabled");
-        config.cluster.role = ClusterRole::Fe;
-        config.cluster.frontend_endpoint = None;
-        config.cluster.advertise_control_port = None;
-        config.server.control_grpc_port = None;
-        let snapshot = build_role_rpc_trust_snapshot(ClusterRole::Fe, &config).unwrap();
-        assert!(snapshot.control_advertised_endpoint().is_none());
-    }
-
-    #[test]
-    fn directory_snapshot_keeps_a_long_dns_reference_and_role_subject() {
-        use super::{DeploymentId, build_directory_rpc_trust_snapshot};
-        use novarocks_types::RpcEndpoint;
-
-        let mut config = be_config("automatic").native_trust.unwrap();
+    fn worker_snapshot_keeps_exact_reference_host_and_separate_ports() {
+        let mut config = trust_config(RpcTransportMode::Automatic);
         let domain = DeploymentId::from_node_environment(&"x".repeat(257)).unwrap();
         config.deployment_id = domain.to_string();
         let host = [
@@ -363,14 +300,22 @@ mod tests {
         let snapshot = build_directory_rpc_trust_snapshot(
             ClusterRole::Be,
             &config,
-            &data,
-            Some(&control),
+            Some((data.clone(), control.clone())),
             &Default::default(),
         )
         .unwrap();
 
+        let worker = snapshot.worker().unwrap();
         assert_eq!(host.len(), 253);
-        assert_eq!(snapshot.advertised_endpoint().host(), host);
+        assert_eq!(worker.advertised_endpoint(), &data);
+        assert_eq!(worker.control_advertised_endpoint(), &control);
+        let RpcTrustTransport::Automatic(material) = worker.transport() else {
+            panic!("selected automatic worker transport");
+        };
+        assert_eq!(
+            material.local_endpoint().reference_host(),
+            control.reference_host()
+        );
         assert_eq!(snapshot.trust().local_subject().as_str(), "be");
         assert_eq!(snapshot.trust().deployment_id(), &domain);
     }

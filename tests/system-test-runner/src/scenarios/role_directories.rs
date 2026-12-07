@@ -142,7 +142,6 @@ impl Scenario for RoleDirectories {
                 .collect::<Result<_>>()?,
             runtime: CrossProcessRuntime {
                 fe_http_port: port(&roles["fe"], "http_port")?,
-                fe_grpc_port: port(&roles["fe"], "native_port")?,
                 fe_trino_port: port(&roles["fe"], "local_sql_port")?,
                 be: INSTANCES[1..]
                     .iter()

@@ -423,6 +423,8 @@ pub(crate) fn compose_backend_server_config(
     build: &crate::build_information::BuildInformation,
     native_trust: &RpcTrustSnapshot,
     http: &crate::launch::RoleHttpConfig,
+    discovery_announce_urls: &[url::Url],
+    listeners: &crate::launch::WorkerRpcListeners,
     started_at: std::time::Instant,
     node_version: NodeVersion,
     static_plan: &ServerStaticPlan,
@@ -438,13 +440,10 @@ pub(crate) fn compose_backend_server_config(
         novarocks_failpoint::liveness::PreparedRoleSession,
     >,
 ) -> anyhow::Result<BackendServerConfig> {
-    let control_grpc_port = config
-        .server
-        .control_grpc_port
-        .ok_or_else(|| anyhow!("role=be requires explicit [server].control_grpc_port"))?;
-    let control_endpoint = native_trust
-        .control_advertised_endpoint()
-        .ok_or_else(|| anyhow!("BE RPC trust snapshot requires a Control advertised endpoint"))?;
+    let worker_trust = native_trust
+        .worker()
+        .ok_or_else(|| anyhow!("BE RPC trust snapshot requires worker listener material"))?;
+    let control_endpoint = worker_trust.control_advertised_endpoint();
     let advertise_control_endpoint = novarocks_types::AdvertiseEndpoint {
         host: control_endpoint.host().to_string(),
         port: control_endpoint.port(),
@@ -462,16 +461,13 @@ pub(crate) fn compose_backend_server_config(
         "validated BE RPC ingress frame envelope"
     );
     let advertise_endpoint = novarocks_types::AdvertiseEndpoint {
-        host: native_trust.advertised_endpoint().host().to_string(),
-        port: native_trust.advertised_endpoint().port(),
+        host: worker_trust.advertised_endpoint().host().to_string(),
+        port: worker_trust.advertised_endpoint().port(),
     };
-    let frontend_endpoint = config
-        .cluster
-        .frontend_endpoint
-        .as_deref()
-        .ok_or_else(|| anyhow::anyhow!("role=be requires [cluster].frontend_endpoint"))?
-        .parse::<novarocks_types::RpcEndpoint>()
-        .map_err(|error| anyhow::anyhow!("parse [cluster].frontend_endpoint: {error}"))?;
+    let announce = novarocks_native_adapter::backend_announce::BackendAnnounceConfig::prepare(
+        discovery_announce_urls,
+    )
+    .map_err(|error| anyhow!("{error}"))?;
     #[cfg(novarocks_dev_controls)]
     let test_slots = crate::provider_test_slots::ProviderTestSlots::default();
     let catalog_deployment = match config
@@ -497,9 +493,9 @@ pub(crate) fn compose_backend_server_config(
             novarocks_native_adapter::backend_test_session::BackendTestSessionConfig::new(prepared)
                 .with_provider_bind(std::sync::Arc::new(move |scope| slots.bind_backend(scope)))
         }),
-        bind_host: config.server.host.clone(),
-        grpc_port: config.server.grpc_port,
-        control_grpc_port,
+        bind_host: listeners.bind_ip.to_string(),
+        grpc_port: listeners.data_port,
+        control_grpc_port: listeners.control_port,
         metrics_http_port: config.server.http_port,
         metrics_bind_ip: http.bind_ip,
         metrics_access: novarocks_http_access::HttpAccess::primary(
@@ -517,16 +513,9 @@ pub(crate) fn compose_backend_server_config(
         memory_authority: std::sync::Arc::clone(&memory_authority),
         query_work_limit: Some(query_work_limit),
         node_query_limit: runtime_config.memory.prepared_node_query_limit,
-        rpc_transport: backend_rpc_transport(native_trust.transport()),
+        rpc_transport: backend_rpc_transport(worker_trust.transport()),
         rpc_ingress: runtime_config.native_ingress.to_adapter_config(),
-        frontend_endpoint,
-        announce_interval: Duration::from_millis(config.cluster.backend_announce_interval_ms()),
-        announce_initial_backoff: Duration::from_millis(
-            config.cluster.backend_announce_initial_backoff_ms(),
-        ),
-        announce_max_backoff: Duration::from_millis(
-            config.cluster.backend_announce_max_backoff_ms(),
-        ),
+        announce,
         result_retained_limits: novarocks_worker::WorkerResultRetainedLimits::try_new(
             runtime_config.result_retained_bytes_per_root,
             runtime_config.result_retained_bytes_per_process,
@@ -759,7 +748,6 @@ pub(crate) fn compose_frontend_role_config(
         node_version.clone(),
         Duration::from_millis(config.cluster.heartbeat_interval_ms()),
         config.cluster.heartbeat_timeout_retries(),
-        Duration::from_millis(config.cluster.backend_announce_lease_ttl_ms()),
     )
     .map_err(|error| anyhow::anyhow!("open frontend backend cluster configuration: {error}"))?;
     let backend_open = backend_open.with_required_catalog_manifest(deployment.mode());
@@ -798,7 +786,10 @@ pub(crate) fn compose_frontend_role_config(
             state_store_input,
             state_store_provider_registry,
             native_trust: std::sync::Arc::clone(native_trust.trust()),
-            rpc_transport: frontend_rpc_transport(native_trust.transport()),
+            rpc_transport: native_trust
+                .client_transport()
+                .context("prepared coordinator RPC client transport")?
+                .clone(),
         },
         management: FrontendManagementConfig {
             bind_ip: http.bind_ip,
@@ -815,8 +806,6 @@ pub(crate) fn compose_frontend_role_config(
         },
         serving: FrontendServingConfig {
             node_version,
-            report_bind_host: config.server.host.clone(),
-            report_grpc_port: config.server.grpc_port,
             frontend_drain_timeout: Duration::from_millis(config.server.frontend_drain_timeout_ms),
             frontend_cleanup_timeout: Duration::from_millis(
                 config.server.frontend_cleanup_timeout_ms,
@@ -829,9 +818,8 @@ pub(crate) fn compose_frontend_role_config(
                 .map(|history| history.client_query_history())
                 .transpose()?,
             memory_authority: std::sync::Arc::clone(&memory_authority),
+            #[cfg(novarocks_dev_controls)]
             native_trust: std::sync::Arc::clone(native_trust.trust()),
-            rpc_transport: frontend_rpc_transport(native_trust.transport()),
-            rpc_ingress: runtime_config.native_ingress.to_adapter_config(),
         },
         mv_storage_observation: std::sync::Arc::new(IcebergMvStorageObservationAdapter::default()),
     })
@@ -1064,20 +1052,6 @@ fn backend_rpc_transport(
         }
         RpcTrustTransport::Pem(material) => {
             novarocks_native_adapter::BackendRpcTransport::Pem(material.clone())
-        }
-    }
-}
-
-fn frontend_rpc_transport(
-    transport: &RpcTrustTransport,
-) -> novarocks_native_adapter::FrontendRpcTransport {
-    match transport {
-        RpcTrustTransport::Plaintext => novarocks_native_adapter::FrontendRpcTransport::plaintext(),
-        RpcTrustTransport::Automatic(material) => {
-            novarocks_native_adapter::FrontendRpcTransport::automatic(material.clone())
-        }
-        RpcTrustTransport::Pem(material) => {
-            novarocks_native_adapter::FrontendRpcTransport::pem(material.clone())
         }
     }
 }

@@ -770,9 +770,13 @@ mod tests {
         let statements = (0..64)
             .map(|_| {
                 let mut statement = spec("SELECT 1");
+                // Explicit attempts grow the role declaration without adding statements.
                 statement.observations = (0..3)
-                    .flat_map(|index| {
-                        [TaskProtocol, WriterMarker].map(|action| (index, action.as_str(), None))
+                    .flat_map(|backend| {
+                        (1..=16).flat_map(move |attempt| {
+                            [TaskProtocol, WriterMarker]
+                                .map(|action| (backend, action.as_str(), Some(attempt)))
+                        })
                     })
                     .collect();
                 statement

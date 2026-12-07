@@ -1097,6 +1097,7 @@ impl DormantAttemptOwner for RecipeDormant {
                     .map(|p| crate::control_runtime::membership::FrozenMember {
                         participation: p.participation(),
                         endpoint: self.descriptor.endpoint().clone(),
+                        observation: None,
                     })
                     .collect::<Vec<_>>(),
                 FrozenSubscriptionStageInputs {
