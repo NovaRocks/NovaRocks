@@ -278,16 +278,8 @@ fn verify_registration(context: &mut ScenarioContext, iceberg: bool) -> Result<(
         initial_process_ids.len()
     ));
 
-    let initial_registration = context.handle().worker_announcement_observations()?;
-    ensure!(
-        initial_registration
-            .values()
-            .filter(|row| row.accepted > 0)
-            .count()
-            == REQUIRED_BACKENDS,
-        "cold start must accept an announcement for each worker Control address"
-    );
-    save_membership_observation(context, "cold-start-announcements", &initial_registration)?;
+    let initial_rows = context.handle().launched_backend_topology()?;
+    record_accepted_worker_posts(context, "cold-start-announcements", &initial_rows, None)?;
 
     let actor = membership_http_actor(context, "original")?;
     query_membership(context, "before FE restart", iceberg)?;
@@ -343,24 +335,17 @@ fn verify_registration(context: &mut ScenarioContext, iceberg: bool) -> Result<(
         })
         .context("restart coordinator and wait for fresh registration and verified placement")?;
     let old_exit = old_exit.context("missing actual exit of the original coordinator")?;
-    let after_restart = context.handle().worker_announcement_observations()?;
     let rows = context.handle().launched_backend_topology()?;
-    for row in &rows {
-        ensure!(
-            row.last_heartbeat_result.is_some(),
-            "restart has no heartbeat result for {row:?}"
-        );
-        let post = after_restart
-            .get(&row.control_endpoint.to_string())
-            .context("recovered worker is missing a real HTTP announcement")?;
-        ensure!(
-            post.last_accepted_request_at
-                .is_some_and(|started| started >= old_exit),
-            "worker {} was not accepted by the successor coordinator",
-            row.control_endpoint
-        );
-    }
-    save_membership_observation(context, "coordinator-restart-announcements", &after_restart)?;
+    ensure!(
+        rows.iter().all(|row| row.last_heartbeat_result.is_some()),
+        "restart has no heartbeat result for some workers: {rows:?}"
+    );
+    record_accepted_worker_posts(
+        context,
+        "coordinator-restart-announcements",
+        &rows,
+        Some(old_exit),
+    )?;
     save_membership_observation(context, "coordinator-restart-verified-workers", &rows)?;
     let after_fe_restart = (0..REQUIRED_BACKENDS)
         .map(|index| context.handle().backend_process_id(index))
@@ -420,6 +405,29 @@ fn save_membership_observation(
         serde_json::to_vec_pretty(value)?,
     )?;
     Ok(())
+}
+
+fn record_accepted_worker_posts(
+    context: &mut ScenarioContext,
+    phase: &str,
+    workers: &[BackendTopologyRow],
+    after: Option<Instant>,
+) -> Result<()> {
+    // A registration can trigger a pull before the HTTP response reaches
+    // the proxy. Each observation has its own completion.
+    loop {
+        context.remaining(phase)?;
+        let posts = context.handle().worker_announcement_observations()?;
+        if workers.iter().all(|worker| {
+            posts
+                .get(&worker.control_endpoint.to_string())
+                .and_then(|post| post.last_accepted_request_at)
+                .is_some_and(|started| after.is_none_or(|after| started >= after))
+        }) {
+            return save_membership_observation(context, phase, &posts);
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
 }
 
 fn wait_membership(

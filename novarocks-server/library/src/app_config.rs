@@ -2488,7 +2488,7 @@ impl Default for CacheConfig {
 #[cfg(test)]
 mod tests {
     use super::{
-        DEFAULT_MEM_LIMIT_SPEC, DispatchBudget, LeaseBounds, LeaseValidFor, MaxWait,
+        ClusterConfig, DEFAULT_MEM_LIMIT_SPEC, DispatchBudget, LeaseBounds, LeaseValidFor, MaxWait,
         NovaRocksConfig, RETIRED_STARROCKS_CONFIG_ERROR, RpcIngressRuntimeConfig, RuntimeConfig,
         RuntimeMemoryConfig, StandaloneServerConfig, validate_query_blocking_config,
         validate_query_control_config, validate_result_retained_config,
