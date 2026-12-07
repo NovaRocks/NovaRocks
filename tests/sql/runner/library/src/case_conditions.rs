@@ -424,6 +424,8 @@ impl CaseRequirements {
             if meta.mv_rest_document_graph.is_some() {
                 self.conditions.rest_isolation = Some(RestIsolation::Mv);
                 self.source("rest_isolation", &at("MV document graph"));
+                self.publication_proxy = true;
+                self.source("publication_proxy", &at("MV REST mutation counts"));
             }
             if meta.iceberg_orphan_fixture.is_some() {
                 self.requires_minio_static_credentials = true;
@@ -562,6 +564,18 @@ mod tests {
         );
         assert!(fault.exclusive);
         assert_eq!(fault.minimum_backends, Some(2));
+    }
+
+    #[test]
+    fn mv_document_graph_needs_table_scoped_proxy_observation_without_exclusive_dispatch() {
+        let requirements = derive(
+            "-- query 1\n-- @mv_rest_document_graph=example.view,publications=1\nSELECT 1;",
+            None,
+        );
+        assert_eq!(requirements.conditions.rest_isolation, Some(RestIsolation::Mv));
+        assert!(requirements.publication_proxy);
+        assert!(!requirements.mv_hook);
+        assert!(!requirements.exclusive);
     }
 
     #[test]
