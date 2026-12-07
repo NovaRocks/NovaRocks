@@ -16,8 +16,8 @@
 // under the License.
 
 //! Task-owned funding capability and one synchronous Ready continuation.
-//! Observation is not admission. The caller supplies a source-proven workset,
-//! stock, threshold and maintenance budget; this module invents none of them.
+//! Exchange callers provide the complete coexistence peak for the funded
+//! operation. The actual backing can outlive its synchronous writer.
 use crate::runtime::query_memory::QueryMemoryBinding;
 use novarocks_memory::attribution::scope::AmbientStepObservation;
 use novarocks_memory::{
@@ -28,14 +28,6 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct KernelMemoryRequest {
-    pub workset_bytes: u64,
-    pub stock_bytes: u64,
-    pub threshold_bytes: u64,
-    pub maintenance_budget: usize,
-}
 
 /// Admission precedes the body. Pending and shortage retain their original
 /// nominal receipts, and cannot run or replay the supplied continuation.
@@ -48,28 +40,31 @@ pub enum KernelMemoryAdmission {
     Refused(CapacityError),
 }
 
-pub fn request(
+/// Requests the full coexistence peak for an exchange operation.
+pub(crate) fn request_complete_operation(
     binding: Option<&QueryMemoryBinding>,
-    request: KernelMemoryRequest,
+    actual_peak: usize,
 ) -> KernelMemoryAdmission {
     let Some(binding) = binding else {
         return KernelMemoryAdmission::MissingQueryMemory;
     };
-    if request.stock_bytes > request.workset_bytes {
+    let Ok(bytes) = u64::try_from(actual_peak) else {
         return KernelMemoryAdmission::Refused(CapacityError::Invalid {
-            detail: "kernel stock exceeds its explicit source workset",
+            detail: "complete kernel operation workset exceeds funding width",
         });
-    }
-    match binding.authority().request_domain_for_scope(
-        binding.account(),
-        request.workset_bytes,
-        request.maintenance_budget,
-    ) {
+    };
+    let maintenance_budget = match binding.authority().maintenance_scan_bound() {
+        Ok(budget) => budget,
+        Err(cause) => return KernelMemoryAdmission::Refused(cause),
+    };
+    match binding
+        .authority()
+        .request_domain_for_scope(binding.account(), bytes, maintenance_budget)
+    {
         RequestOutcome::Granted(domain) => KernelMemoryAdmission::Granted(ReadyKernelMemory {
             domain,
             governed: binding.delivery_account().is_some(),
-            stock_bytes: request.stock_bytes,
-            threshold_bytes: request.threshold_bytes,
+            stock_bytes: bytes,
             stopped: AtomicBool::new(false),
         }),
         RequestOutcome::SettlementPending(receipt) => {
@@ -78,43 +73,6 @@ pub fn request(
         RequestOutcome::SharedShortage(receipt) => KernelMemoryAdmission::SharedShortage(receipt),
         RequestOutcome::Refused(cause) => KernelMemoryAdmission::Refused(cause),
     }
-}
-
-/// Compose the strict complete-operation policy from the SAME bound authority.
-/// The caller supplies a proven full coexistence peak; observation does not
-/// consume ScopeLease stock and cannot provide intermediate threshold safety.
-/// Its entire admitted workset is available before the body, and its actual
-/// next-step receipt is checked only after that bounded synchronous body.
-/// Registry lengths bound one sweep, not concurrent busy/stale qualification:
-/// the original Pending and SharedShortage outcomes remain nominal.
-pub fn request_complete_operation(
-    binding: Option<&QueryMemoryBinding>,
-    actual_peak: usize,
-) -> KernelMemoryAdmission {
-    let Some(binding) = binding else {
-        return KernelMemoryAdmission::MissingQueryMemory;
-    };
-    let workset_bytes = match u64::try_from(actual_peak) {
-        Ok(bytes) => bytes,
-        Err(_) => {
-            return KernelMemoryAdmission::Refused(CapacityError::Invalid {
-                detail: "complete kernel operation workset exceeds funding width",
-            });
-        }
-    };
-    let maintenance_budget = match binding.authority().maintenance_scan_bound() {
-        Ok(budget) => budget,
-        Err(cause) => return KernelMemoryAdmission::Refused(cause),
-    };
-    request(
-        Some(binding),
-        KernelMemoryRequest {
-            workset_bytes,
-            stock_bytes: workset_bytes,
-            threshold_bytes: 0,
-            maintenance_budget,
-        },
-    )
 }
 
 /// Caller-owned fixed storage; no allocation, string formatting or fallible
@@ -132,7 +90,6 @@ pub struct ReadyKernelMemory {
     domain: FundingDomain,
     governed: bool,
     stock_bytes: u64,
-    threshold_bytes: u64,
     stopped: AtomicBool,
 }
 
@@ -215,15 +172,6 @@ impl ReadyKernelMemory {
     }
 
     #[cfg(test)]
-    pub(crate) fn stock_bytes(&self) -> u64 {
-        self.stock_bytes
-    }
-    #[cfg(test)]
-    pub(crate) fn threshold_bytes(&self) -> u64 {
-        self.threshold_bytes
-    }
-
-    #[cfg(test)]
     pub fn domain(&self) -> &FundingDomain {
         &self.domain
     }
@@ -254,7 +202,7 @@ impl ReadyKernelMemory {
         journal: &mut KernelMemoryJournal,
         body: impl FnOnce() -> T,
     ) -> Result<T, CapacityError> {
-        let funding = self.domain.activate(stock_bytes, self.threshold_bytes)?;
+        let funding = self.domain.activate(stock_bytes)?;
         *journal = KernelMemoryJournal::default();
         let guard = SettleReady {
             funding: Some(funding),
@@ -285,3 +233,6 @@ impl Drop for ReadyKernelMemory {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

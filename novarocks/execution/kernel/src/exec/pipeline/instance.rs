@@ -24,7 +24,7 @@ use super::{
     input::RawInput,
     operator::{ExitObservation, Operator},
     operator_exit::{ExitAction, OperatorExitScope, OwnedOperator},
-    shape::StepOperator,
+    shape::{SourceDrain, StepOperator},
     step::{AdmissionNext, InputResult, NextStep, RootPending, RootStep, StepResult, UpstreamPull},
 };
 use crate::runtime::{
@@ -250,6 +250,20 @@ impl OperatorInstance {
     pub(crate) fn is_finished(&self) -> bool {
         matches!(self.next, NextStep::Finished)
     }
+    pub(crate) fn source_drain(&mut self) -> ExecutionResult<Option<SourceDrain>> {
+        if self.exit_started {
+            return Ok(None);
+        }
+        let drain = self
+            .inner
+            .source_drain()
+            .map_err(|cause| cause.at_operator(self.ordinal, PipelineOperation::Pull))?;
+        if matches!(drain, Some(SourceDrain::Finished)) {
+            self.next = NextStep::Finished;
+        }
+        Ok(drain)
+    }
+
     pub(crate) fn need_input(&self) -> bool {
         !self.finishing && matches!(self.next, NextStep::NeedInput)
     }

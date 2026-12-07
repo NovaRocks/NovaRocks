@@ -18,9 +18,9 @@
 //! Execution-owned failure payloads. These facts own no terminal latch.
 
 use crate::exec::pipeline::operator::input_construction::ConstructionFailure;
-use crate::runtime::scalar_memory::RuntimeScalarMemoryRefusal;
 use novarocks_expression::{ExprEvaluationFailure, RequiredExpressionRowError, ScalarCallFailure};
 use novarocks_functions::KernelFailure;
+use std::convert::Infallible;
 use std::{
     error::Error,
     fmt,
@@ -48,7 +48,6 @@ pub enum ExecutionFailureCause {
     Kernel(KernelFailure),
     RuntimeFilter(crate::runtime_filter::RuntimeFilterFailure),
     RuntimeScalarSource(novarocks_functions::ScalarResourceError),
-    RuntimeScalarMemory(crate::runtime::scalar_memory::RuntimeScalarMemoryRefusal),
     InvocationData(novarocks_functions::InvocationData),
     ScalarInvocationData(novarocks_functions::ScalarInvocationData),
     WindowInvocationData(novarocks_functions::WindowInvocationData),
@@ -181,9 +180,6 @@ impl ExecutionFailure {
                     | Request::SourceModel(_)
                     | Request::Metadata(_)
                     | Request::ValueType(_),
-                )
-                | Metadata::Host(
-                    Host::MissingQueryMemory | Host::SharedShortage(_) | Host::Capacity(_),
                 ),
             )
             | ExecutionFailureCause::MemoryAccounting(_)
@@ -191,7 +187,6 @@ impl ExecutionFailure {
             | ExecutionFailureCause::Writer(_)
             | ExecutionFailureCause::RuntimeFilter(_)
             | ExecutionFailureCause::RuntimeScalarSource(_)
-            | ExecutionFailureCause::RuntimeScalarMemory(_)
             | ExecutionFailureCause::InvocationData(_)
             | ExecutionFailureCause::ScalarInvocationData(_)
             | ExecutionFailureCause::WindowInvocationData(_)
@@ -250,7 +245,6 @@ impl ExecutionFailure {
             ExecutionFailureCause::WindowInvocationData(error) => error.message(),
             ExecutionFailureCause::PreparationMetadata(error) => error.detail(),
             ExecutionFailureCause::RuntimeScalarSource(_) => "scalar runtime source request failed",
-            ExecutionFailureCause::RuntimeScalarMemory(_) => "scalar runtime memory refused",
             ExecutionFailureCause::Kernel(error) => match error {
                 KernelFailure::Source(source) => source.detail(),
                 KernelFailure::CompileControl(source) => source.detail(),
@@ -467,13 +461,13 @@ impl From<novarocks_functions::ScalarInvocationFailure> for ExecutionFailure {
         }
     }
 }
-impl From<ScalarCallFailure<RuntimeScalarMemoryRefusal>> for ExecutionFailure {
-    fn from(error: ScalarCallFailure<RuntimeScalarMemoryRefusal>) -> Self {
+impl From<ScalarCallFailure<Infallible>> for ExecutionFailure {
+    fn from(error: ScalarCallFailure<Infallible>) -> Self {
         Self::from(ExprEvaluationFailure::from(error))
     }
 }
-impl From<ExprEvaluationFailure<RuntimeScalarMemoryRefusal>> for ExecutionFailure {
-    fn from(error: ExprEvaluationFailure<RuntimeScalarMemoryRefusal>) -> Self {
+impl From<ExprEvaluationFailure<Infallible>> for ExecutionFailure {
+    fn from(error: ExprEvaluationFailure<Infallible>) -> Self {
         let cause = match error {
             ExprEvaluationFailure::Kernel(cause) => return cause.into(),
             ExprEvaluationFailure::Data(cause) => {
@@ -482,7 +476,7 @@ impl From<ExprEvaluationFailure<RuntimeScalarMemoryRefusal>> for ExecutionFailur
             ExprEvaluationFailure::Source(cause) => {
                 ExecutionFailureCause::RuntimeScalarSource(cause)
             }
-            ExprEvaluationFailure::Host(cause) => ExecutionFailureCause::RuntimeScalarMemory(cause),
+            ExprEvaluationFailure::Host(cause) => match cause {},
             ExprEvaluationFailure::RequiredRow(cause) => return cause.into(),
         };
         Self {
@@ -534,7 +528,6 @@ impl fmt::Display for ExecutionFailure {
             ExecutionFailureCause::Kernel(error) => error.fmt(f),
             ExecutionFailureCause::RuntimeFilter(error) => error.fmt(f),
             ExecutionFailureCause::RuntimeScalarSource(error) => error.fmt(f),
-            ExecutionFailureCause::RuntimeScalarMemory(error) => error.fmt(f),
             ExecutionFailureCause::RequiredRow(error) => error.fmt(f),
             ExecutionFailureCause::InvocationData(error) => error.fmt(f),
             ExecutionFailureCause::ScalarInvocationData(error) => error.fmt(f),
@@ -554,7 +547,6 @@ impl Error for ExecutionFailure {
             ExecutionFailureCause::Kernel(error) => Some(error),
             ExecutionFailureCause::RuntimeFilter(error) => Some(error),
             ExecutionFailureCause::RuntimeScalarSource(error) => Some(error),
-            ExecutionFailureCause::RuntimeScalarMemory(error) => Some(error),
             ExecutionFailureCause::RequiredRow(error) => Some(error),
             ExecutionFailureCause::InvocationData(error) => Some(error),
             ExecutionFailureCause::ScalarInvocationData(error) => Some(error),
@@ -915,7 +907,6 @@ impl novarocks_failure_types::FailureProjection for ExecutionFailureCause {
             ExecutionFailureCause::Kernel(cause) => cause.failure_fact(),
             ExecutionFailureCause::RuntimeFilter(cause) => cause.failure_fact(),
             ExecutionFailureCause::RuntimeScalarSource(cause) => cause.failure_fact(),
-            ExecutionFailureCause::RuntimeScalarMemory(cause) => cause.failure_fact(),
             ExecutionFailureCause::InvocationData(cause) => cause.failure_fact(),
             ExecutionFailureCause::ScalarInvocationData(cause) => cause.failure_fact(),
             ExecutionFailureCause::WindowInvocationData(cause) => cause.failure_fact(),
@@ -969,7 +960,7 @@ mod required_row_source_properties {
     fn scalar_call_and_evaluation_failures_keep_the_original_nominal_cause() {
         use novarocks_functions::ScalarResourceError;
         let original = ScalarResourceError::SourceModel("original scalar source refusal");
-        let call = ScalarCallFailure::<RuntimeScalarMemoryRefusal>::Source(original);
+        let call = ScalarCallFailure::<Infallible>::Source(original);
         let inner = ExecutionFailure::from(call.clone());
         let outer = ExecutionFailure::from(ExprEvaluationFailure::from(call));
         assert_eq!(
@@ -981,14 +972,19 @@ mod required_row_source_properties {
         assert_eq!(outer.to_string(), original.to_string());
         assert_eq!(outer.source().unwrap().downcast_ref(), Some(&original));
 
-        let original = RuntimeScalarMemoryRefusal::MissingQueryMemory;
-        let failure = ExecutionFailure::from(ExprEvaluationFailure::Host(original.clone()));
+        let kernel = KernelFailure::Internal(novarocks_functions::KernelDiagnostic::new(
+            "original kernel failure",
+        ));
+        let call = ScalarCallFailure::<Infallible>::Kernel(kernel.clone());
+        let inner = ExecutionFailure::from(call.clone());
+        let outer = ExecutionFailure::from(ExprEvaluationFailure::from(call));
         assert_eq!(
-            failure.cause(),
-            &ExecutionFailureCause::RuntimeScalarMemory(original.clone()),
+            inner.cause(),
+            &ExecutionFailureCause::Kernel(kernel.clone())
         );
-        assert_eq!(failure.failure_fact(), original.failure_fact());
-        assert_eq!(failure.source().unwrap().downcast_ref(), Some(&original));
+        assert_eq!(outer.cause(), inner.cause());
+        assert_eq!(outer.failure_fact(), kernel.failure_fact());
+        assert_eq!(outer.source().unwrap().downcast_ref(), Some(&kernel));
     }
 
     #[test]

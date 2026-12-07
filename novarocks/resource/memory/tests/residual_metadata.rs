@@ -33,7 +33,7 @@ fn many_historical_residuals_do_not_exhaust_concurrent_owner_admission() {
         let domain = q
             .create_domain(128)
             .expect("residuals must not consume an active owner position");
-        let mut scope = domain.activate(128, 0).unwrap();
+        let mut scope = domain.activate(128).unwrap();
         origins.push(scope.record_allocation(128));
         scope.finish();
         let before = a.root().committed_bytes();
@@ -82,7 +82,7 @@ fn multiple_ancestor_retirements_keep_metadata_and_payload_on_one_live_branch() 
         .create_child(AccountKind::Task, ExternalRef::NONE)
         .unwrap();
     let domain = task.create_domain(512).unwrap();
-    let mut scope = domain.activate(512, 0).unwrap();
+    let mut scope = domain.activate(512).unwrap();
     let origin = scope.record_allocation(512);
     scope.finish();
     let before = a.pressure_projection();

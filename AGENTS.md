@@ -413,7 +413,8 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   见 [ADR-0242](docs/adr/ADR-0242-constant-folding-compiles-expression-units.md)。
 
 - `novarocks/execution/kernel/src/exec/operators/compiled_expression.rs` 与 `novarocks/execution/kernel/src/runtime/scalar_memory.rs`
-  Execution 在此绑定输入、控制、资源准入、结算与失败投影。`novarocks/execution/kernel/src/exec/expr/**` 承接存量测试与 fixture。
+  Execution 在此绑定输入、控制、原来源和失败投影。标量调用体沿当前 Work 记普通内存，
+  SQL/JSON 临时结构和 BE 准备期同样按原 Work 归属。发布检查和查询自身上限仍由原安全点裁决。`novarocks/execution/kernel/src/exec/expr/**` 承接存量测试与 fixture。
   原 admitted CV 与 canonical runtime 参数分开保留。
   同形常量规范化保留原 pool/ordinal 与实际 creator；source custody 按真实 Arrow 子树的
   geometry/validity 预检并续接。根无 Buffer 不代表后代无 Buffer；来源持有不授予容量。
@@ -449,6 +450,14 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   `Chunk`（Arrow `RecordBatch` 包装）及 slot metadata mapping。
 
 ### 4.5 Pipeline Execution Framework
+
+- `novarocks/execution/kernel/src/runtime/node_memory.rs` 和
+  `novarocks/execution/kernel/src/exec/pipeline/driver_step/funding.rs` 保管原 Work 的资金等待。
+  原申请退出 Work 后按同一记录访问预算继续结清，节点余额与原约束分别订阅。算子持有自己的输入、续算与授权。
+  driver 只在有效闸门与普通净增长同时成立后拦新摄取，源头仍推进已开始的读取、原范围和已确认的 EOF。
+  `novarocks/execution/kernel/src/exec/pipeline/memory_wait.rs` 是停放、结清和排空的验证入口。
+  生产强制保持关闭。压力证据、真实同域扩额和集群仲裁分别在各自接入阶段验证。
+  见 [ADR-0307](docs/adr/ADR-0307-memory-waits-follow-original-work-and-step-boundaries.md)。
 
 - `novarocks/execution/kernel/src/exec/pipeline/builder/compiled.rs`
   从 `LocalProgram` 和本 Task 准确绑定的能力建立 pipeline；`builder.rs` 拥有共享图值。

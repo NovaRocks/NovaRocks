@@ -17,7 +17,6 @@
 
 //! Production supervision for the Backend role.
 
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use novarocks_native_adapter::BackendDataRuntime;
@@ -45,7 +44,6 @@ pub async fn run_until_shutdown(
     scan_io: ScanIoServices,
     shutdown: &RoleStop,
 ) -> Result<(), BackendApplicationError> {
-    let memory = Arc::clone(&config.memory_authority);
     let management_stop = shutdown.clone();
     let mut host = tokio::task::spawn_blocking(move || {
         BackendApplicationHost::prepare(config, data_runtime, Some(management_stop))
@@ -91,8 +89,7 @@ pub async fn run_until_shutdown(
                     }
                     Ok(None) => {
                         // Reclaim stopped funding domains even between queries.
-                        let coverage = memory.maintain(MEMORY_MAINTENANCE_BATCH);
-                        host.reconsider_exchange_work_refunds(&coverage);
+                        host.maintain_memory(MEMORY_MAINTENANCE_BATCH);
                     }
                 },
             }

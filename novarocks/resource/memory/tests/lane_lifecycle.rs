@@ -27,7 +27,7 @@ fn stopped_build_liability_stays_query_until_work_teardown() {
     let a = authority(65_536);
     let query = work(&a);
     let domain = query.create_domain(600).unwrap();
-    let mut scope = domain.activate(600, 0).unwrap();
+    let mut scope = domain.activate(600).unwrap();
     let token = scope.record_allocation(600);
     scope.finish();
     let before = a.pressure_projection();
@@ -63,7 +63,7 @@ fn child_teardown_accepts_liability_on_its_executing_work_ancestor() {
         .create_child(AccountKind::Task, ExternalRef::NONE)
         .unwrap();
     let domain = task.create_domain(600).unwrap();
-    let mut scope = domain.activate(600, 0).unwrap();
+    let mut scope = domain.activate(600).unwrap();
     let token = scope.record_allocation(600);
     scope.finish();
     let before = a.pressure_projection();

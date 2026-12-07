@@ -55,7 +55,7 @@ fn byte_budget_exhaustion_preserves_residual_and_a_real_reclaim_restores_admissi
         let q = work(&a);
         match q.create_domain(64) {
             Ok(domain) => {
-                let mut scope = domain.activate(64, 0).unwrap();
+                let mut scope = domain.activate(64).unwrap();
                 let origin = scope.record_allocation(64);
                 scope.finish();
                 q.retire(&exited()).unwrap();

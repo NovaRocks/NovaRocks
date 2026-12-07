@@ -1100,11 +1100,6 @@ fn project_metadata_refusal_keeps_nominal_cause_through_the_original_prepare_cha
                 AbortCause::LeaseExpired,
             )),
         )),
-        PreparationMetadataFailure::Host(PreparationMemoryRefusal::Capacity(
-            novarocks_memory::CapacityError::Invalid {
-                detail: "original host capacity refusal",
-            },
-        )),
         PreparationMetadataFailure::Request(
             novarocks_type_contract::MetadataRequestError::SourceModel("original source refusal"),
         ),

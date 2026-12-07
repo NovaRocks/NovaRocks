@@ -1293,6 +1293,21 @@ impl ExchangeReceiverPin {
         self.poll_unit_with_owner(&owner, expected_senders, source, control)
     }
 
+    pub(crate) fn poll_drained_unit_eof(
+        &self,
+        expected_senders: usize,
+        control: &dyn novarocks_functions::KernelEvaluationControl,
+    ) -> Result<Option<ExchangeRecvStats>, ExchangeFailure> {
+        let owner = self.consumer_owner()?;
+        if let Some(original) = owner.control.error() {
+            return Err(ExchangeFailure::Execution(original));
+        }
+        control.checkpoint(0).map_err(|error| {
+            ExchangeFailure::Execution(owner.control.error().unwrap_or_else(|| error.into()))
+        })?;
+        self.poll_unit_eof(&owner, expected_senders)
+    }
+
     fn consumer_owner(&self) -> Result<UnitReceiverOwner, ExchangeFailure> {
         self.receiver.unit_owner().ok_or_else(|| {
             if self
@@ -1354,7 +1369,9 @@ impl ExchangeReceiverPin {
             control.checkpoint(0).map_err(|error| {
                 ExchangeFailure::Execution(owner.control.error().unwrap_or_else(|| error.into()))
             })?;
-            return self.poll_unit_eof(owner, expected_senders);
+            return self
+                .poll_unit_eof(owner, expected_senders)
+                .map(|eof| eof.map_or(ExchangeUnitPoll::Pending, ExchangeUnitPoll::Finished));
         };
 
         let actual_decode = owner.slots.observe_decoder();
@@ -1578,16 +1595,17 @@ impl ExchangeReceiverPin {
         &self,
         owner: &UnitReceiverOwner,
         expected_senders: usize,
-    ) -> Result<ExchangeUnitPoll, ExchangeFailure> {
+    ) -> Result<Option<ExchangeRecvStats>, ExchangeFailure> {
         let mut st = self.receiver.mu.lock().expect("exchange receiver lock");
         if st.canceled {
             return Err(exchange_stopped());
         }
-        if !st
-            .units
-            .exhausted(st.expected_senders.max(expected_senders))
+        if !st.chunks.is_empty()
+            || !st
+                .units
+                .exhausted(st.expected_senders.max(expected_senders))
         {
-            return Ok(ExchangeUnitPoll::Pending);
+            return Ok(None);
         }
         if let Some(work) = &owner.delivery {
             let first = st.units.local_eof.is_none();
@@ -1608,7 +1626,7 @@ impl ExchangeReceiverPin {
                 return Err(ExchangeFailure::Execution(failure));
             }
         }
-        Ok(ExchangeUnitPoll::Finished(ExchangeRecvStats {
+        Ok(Some(ExchangeRecvStats {
             request_received: st.recv_request_count,
             bytes_received: st.recv_payload_bytes,
             deserialize_ns: st.recv_deserialize_ns,

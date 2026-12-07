@@ -2601,19 +2601,17 @@ mod tests {
         sample.record_high_water = UNATTRIBUTED_RECORDS + 45;
         sample.draining_records = 3;
         sample.record_segment_requested_bytes = 262144;
-        sample.work_memory = Some(novarocks_memory::lane::store::WorkMemorySample {
-            query_ordinary: 420,
-            residual_ordinary: 120,
-            query_independent: 44,
-            residual_independent: 12,
-            upper_comparison: 704,
-            limit_peaks: 822,
-            active_records: 2,
-            residual_records: 1,
-            incomplete_records: 0,
-            revision: 5,
-            revision_stable: true,
-        });
+        let work = sample.work_memory.insert(Default::default());
+        work.query_ordinary = 420;
+        work.residual_ordinary = 120;
+        work.query_independent = 44;
+        work.residual_independent = 12;
+        work.upper_comparison = 704;
+        work.limit_peaks = 822;
+        work.active_records = 2;
+        work.residual_records = 1;
+        work.revision = 5;
+        work.revision_stable = true;
         sample.observation_metadata_bytes = Some(2048);
         sample.faults.binding_failures = 1;
         sample.faults.record_exhaustions = 2;

@@ -131,8 +131,8 @@ fn receive_and_run(
     let loan = original.loan();
     let mut type_journal = TypeMaterializationJournal::default();
     let mut project_journal = ProjectMetadataJournal::default();
-    let mut type_host = TypeMaterializationHost::new(&binding, &loan, &mut type_journal);
-    let mut project_host = ProjectMetadataHost::new(&binding, &loan, &mut project_journal);
+    let mut type_host = TypeMaterializationHost::new(&loan, &mut type_journal);
+    let mut project_host = ProjectMetadataHost::new(&loan, &mut project_journal);
     let model =
         novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel::try_new(control)
             .unwrap();
@@ -148,18 +148,22 @@ fn receive_and_run(
     );
     let tracker = MemTracker::new_root("system snapshot component");
     tracker.install_limit_once(256 << 20).unwrap();
-    let received = compile_rpc_package_with_funding_for_test(
-        &compiler,
-        bytes,
-        CompiledTaskOptions {
-            pipeline_dop: NonZeroUsize::MIN,
-        },
-        tracker.clone(),
-        control,
-        &mut type_host,
-        &mut project_host,
-    )
-    .unwrap();
+    let received = binding
+        .run_attributed(|| {
+            compile_rpc_package_with_metadata_hosts_for_test(
+                &compiler,
+                bytes,
+                CompiledTaskOptions {
+                    pipeline_dop: NonZeroUsize::MIN,
+                },
+                tracker.clone(),
+                control,
+                &mut type_host,
+                &mut project_host,
+            )
+            .unwrap()
+        })
+        .unwrap();
     let mut builder = ExecutionFunctionSetBuilder::new();
     novarocks_sql::compiler::contribute_builtin_functions(builder.catalog_builder_mut()).unwrap();
     let runtime = Arc::new(

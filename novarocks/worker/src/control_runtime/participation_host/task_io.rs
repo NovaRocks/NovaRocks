@@ -39,7 +39,6 @@ use novarocks_worker_decisions::participation::ParticipationEffect;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     sync::{Arc, Mutex},
-    time::Duration,
 };
 
 /// Concrete original I/O ports. A cold Participation can exist before Task intake is
@@ -54,7 +53,6 @@ pub(crate) struct TaskIoPorts {
     pub loading: Option<HostExecutorHandle<LoadingHostJob>>,
     pub preparation: Option<HostExecutorHandle<TaskIoHostJob>>,
     pub lifecycle: Option<HostExecutorHandle<TaskIoHostJob>>,
-    pub cadence: Duration,
     pub capacity: Option<crate::control_runtime::task_capacity::TaskCapacitySignal>,
 }
 /// Test custody never owns a ticket: the original paid actor-effect slot does.
@@ -129,7 +127,6 @@ impl TaskIoPorts {
             && self.preparation.is_some()
             && self.lifecycle.is_some()
             && self.capacity.is_some()
-            && !self.cadence.is_zero()
     }
 }
 #[derive(Debug)]
@@ -877,7 +874,7 @@ impl ParticipationHostRecord {
                     return Err(reject(TaskIoError::Host(error), ticket));
                 }
             };
-            if let Err(capture) = owner.bind_host_preparation(&mut job, capture, ports.cadence) {
+            if let Err(capture) = owner.bind_host_preparation(&mut job, capture) {
                 std::mem::forget((job, capture));
                 std::process::abort();
             }

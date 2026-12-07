@@ -16,11 +16,14 @@
 // under the License.
 
 //! One independently redeemable authorization domain.
-use crate::sync::{Arc, AtomicU64, Mutex, Ordering};
+use crate::sync::{Arc, Mutex, Ordering};
 use crate::{
     account::{Account, Path, grow_locked, qualify},
     error::{CapacityError, MetadataRegistryLabel},
-    lane::Lane,
+    lane::{
+        Lane,
+        work::{FundingOrigin, RecordAccounting},
+    },
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,8 +59,6 @@ pub(crate) struct FundingState {
 pub(crate) struct Domain {
     pub id: u64,
     pub lane: Lane,
-    pub covered_sequence: AtomicU64,
-    pub covered_epoch: AtomicU64,
     pub state: Mutex<FundingState>,
     pub metadata: u64,
 }
@@ -73,10 +74,14 @@ pub const OWNER_METADATA_BYTES: u64 = (std::mem::size_of::<Domain>()
     + 64) as u64;
 
 #[derive(Clone, Copy)]
-enum DomainAdmission {
+enum DomainAdmission<'a> {
     Reusable,
     ExplicitScope,
-    NodeRequest { first_scope: bool },
+    NodeRequest {
+        first_scope: bool,
+        sample: Option<crate::lane::store::WorkMemorySample>,
+        observation_pending: &'a std::cell::Cell<bool>,
+    },
 }
 
 impl Account {
@@ -95,19 +100,31 @@ impl Account {
         &self,
         authorized: u64,
         first_scope: bool,
-    ) -> Result<FundingDomain, CapacityError> {
-        self.create_domain_from(
+        sample: Option<crate::lane::store::WorkMemorySample>,
+    ) -> Result<Option<FundingDomain>, CapacityError> {
+        let observation_pending = std::cell::Cell::new(false);
+        let result = self.create_domain_from(
             authorized,
             None,
-            DomainAdmission::NodeRequest { first_scope },
-        )
-        .map_err(|e| e.with_requested(authorized))
+            DomainAdmission::NodeRequest {
+                first_scope,
+                sample,
+                observation_pending: &observation_pending,
+            },
+        );
+        if observation_pending.get() {
+            Ok(None)
+        } else {
+            result
+                .map(Some)
+                .map_err(|error| error.with_requested(authorized))
+        }
     }
     fn create_domain_from(
         &self,
         authorized: u64,
         source: Option<&FundingDomain>,
-        admission: DomainAdmission,
+        admission: DomainAdmission<'_>,
     ) -> Result<FundingDomain, CapacityError> {
         let shared = &self.0.shared;
         let record = Arc::new(Domain {
@@ -127,8 +144,6 @@ impl Account {
                     },
                 },
             )?,
-            covered_sequence: AtomicU64::new(0),
-            covered_epoch: AtomicU64::new(0),
             metadata: OWNER_METADATA_BYTES,
             state: Mutex::new(FundingState {
                 authorized,
@@ -141,19 +156,28 @@ impl Account {
                 awaiting_funded_scope: matches!(
                     admission,
                     DomainAdmission::ExplicitScope
-                        | DomainAdmission::NodeRequest { first_scope: true }
+                        | DomainAdmission::NodeRequest {
+                            first_scope: true,
+                            ..
+                        }
                 ),
                 generation: 0,
                 blocked: None,
                 drain_requested: false,
             }),
         });
-        if let Some((_, _, work)) = Path::new(self).work()
-            && let Some(origin) = work.node_query_origin()
+        let accounting = match Path::new(self)
+            .work()
+            .and_then(|(_, _, work)| work.node_query_origin())
         {
-            // SAFETY: this funding domain has not exposed its record.
-            unsafe { record.lane.record().install_funding(origin) };
-        }
+            Some(origin) => Arc::new(RecordAccounting::Funding {
+                observer: shared.funding_observer.clone(),
+                origin: Some(FundingOrigin::new(origin)),
+            }),
+            None => shared.unbound_funding_accounting.clone(),
+        };
+        // SAFETY: this funding domain has not exposed its record.
+        unsafe { record.lane.record().install_accounting(accounting) };
         let member = crate::membership::MemberNode::lane(&record.lane.0, Some(&record));
         let path = Path::new(self);
         let _gates = path.shared_gates();
@@ -219,8 +243,18 @@ impl Account {
         // A concurrent sibling cannot change this account's slack while the
         // ledger is held; prefix locks are sufficient for the exact demand.
         if growth != 0 {
-            let check_work_pressure = matches!(admission, DomainAdmission::NodeRequest { .. });
-            grow_locked(self, &path, &mut states, growth, true, check_work_pressure)?;
+            let work_pressure = match admission {
+                DomainAdmission::NodeRequest {
+                    sample,
+                    observation_pending,
+                    ..
+                } => crate::account::WorkPressure::Node {
+                    sample,
+                    observation_pending,
+                },
+                _ => crate::account::WorkPressure::Excluded,
+            };
+            grow_locked(self, &path, &mut states, growth, true, work_pressure)?;
         } else if let Some((_, owner, work)) = path.work() {
             work.authorize_funded(owner, self.id(), authorized, 0)?;
         }
@@ -234,6 +268,7 @@ impl Account {
         }
         registry.metadata += OWNER_METADATA_BYTES;
         registry.active += 1;
+        registry.created += 1;
         let slot = registry
             .free_slots
             .pop()
@@ -366,6 +401,7 @@ pub(crate) struct DomainRegistry {
     pub records: Vec<Option<Arc<Domain>>>,
     pub free_slots: Vec<usize>,
     pub active: u32,
+    pub created: u64,
     pub metadata: u64,
     pub upper: usize,
 }

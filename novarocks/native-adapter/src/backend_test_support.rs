@@ -121,8 +121,20 @@ pub fn test_memory_authority() -> Arc<MemoryAuthority> {
     )
 }
 
+/// A process-owned timer observation for fixtures that do not install a query runtime.
+#[cfg(any(test, novarocks_dev_controls))]
+pub fn test_scan_stream_host() -> novarocks_worker::ScanStreamHost {
+    static MEMORY: std::sync::OnceLock<Arc<MemoryAuthority>> = std::sync::OnceLock::new();
+    let memory = MEMORY.get_or_init(test_memory_authority);
+    novarocks_worker::ScanStreamHost::new(
+        novarocks_worker::ScanPreparationConfig::default(),
+        test_scan_stream_runtime(),
+        memory.root().create_lane_shards(),
+    )
+}
+
 /// Inspect the original source rather than its mutable diagnostic spelling.
-#[cfg(test)]
+#[cfg(any(test, novarocks_dev_controls))]
 pub(crate) fn find_source<'a, T: std::error::Error + 'static>(
     mut error: &'a (dyn std::error::Error + 'static),
 ) -> Option<&'a T> {

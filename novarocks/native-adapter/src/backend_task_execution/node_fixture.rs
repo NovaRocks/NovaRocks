@@ -183,7 +183,6 @@ impl RpcNodeFixture {
                 preparation: nz(preparing),
                 lifecycle: nz(1),
             },
-            cadence: Duration::from_millis(1),
         })
         .expect("production Node fixture startup");
         Self {

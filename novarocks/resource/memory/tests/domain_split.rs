@@ -23,7 +23,7 @@ fn split_establishes_disjoint_rights_atomically_and_leaves_live_origin() {
     let a = authority(32_768);
     let q = work(&a);
     let original = q.create_domain(4096).unwrap();
-    let mut scope = original.activate(1024, 0).unwrap();
+    let mut scope = original.activate(1024).unwrap();
     let old = scope.record_allocation(1024);
     assert!(original.split_free(1024).is_err());
     scope.finish();
@@ -35,8 +35,8 @@ fn split_establishes_disjoint_rights_atomically_and_leaves_live_origin() {
     let before_failed = original.snapshot();
     assert!(original.split_free(1025).is_err());
     assert_eq!(original.snapshot(), before_failed);
-    let mut left = original.activate(1024, 0).unwrap();
-    let mut right = child.activate(2048, 0).unwrap();
+    let mut left = original.activate(1024).unwrap();
+    let mut right = child.activate(2048).unwrap();
     let lp = left.record_allocation(2048);
     let rp = right.record_allocation(2048);
     left.finish();
@@ -70,7 +70,7 @@ fn transferring_unspent_rights_keeps_live_allocations_on_their_exact_origin() {
     let work = work(&authority);
     let source = work.create_domain(4096).unwrap();
     let target = work.create_domain(0).unwrap();
-    let mut writer = source.activate(1024, 0).unwrap();
+    let mut writer = source.activate(1024).unwrap();
     let live = writer.record_allocation(1024);
     assert!(source.transfer_free_to(&target, 3072).is_err());
     writer.finish_retaining_unused();

@@ -38,7 +38,7 @@ fn origin_survives_origin_thread_and_execution_account_exit() {
     let producer = q.clone();
     let origin = std::thread::spawn(move || {
         let domain = producer.create_domain(512).unwrap();
-        let mut scope = domain.activate(512, 0).unwrap();
+        let mut scope = domain.activate(512).unwrap();
         let origin = scope.record_allocation(512);
         scope.finish();
         // Domain, account and thread-local scope handles all leave this thread.
@@ -57,7 +57,7 @@ fn origin_survives_origin_thread_and_execution_account_exit() {
 
     let replacement = work(&a);
     let replacement_domain = replacement.create_domain(256).unwrap();
-    let mut scope = replacement_domain.activate(256, 0).unwrap();
+    let mut scope = replacement_domain.activate(256).unwrap();
     let replacement_origin = scope.record_allocation(256);
     scope.finish();
     assert_ne!(replacement.id(), old_id);
@@ -85,7 +85,7 @@ fn zero_byte_allocation_keeps_origin_record_until_its_matching_free() {
     let a = authority(16_384);
     let q = work(&a);
     let domain = q.create_domain(0).unwrap();
-    let mut scope = domain.activate(0, 0).unwrap();
+    let mut scope = domain.activate(0).unwrap();
     let origin = scope.record_allocation(0);
     scope.finish();
     q.retire(&exited()).unwrap();
@@ -106,7 +106,7 @@ fn final_free_does_not_reclaim_record_while_an_external_domain_handle_exists() {
     let a = authority(16_384);
     let q = work(&a);
     let domain = q.create_domain(64).unwrap();
-    let mut scope = domain.activate(64, 0).unwrap();
+    let mut scope = domain.activate(64).unwrap();
     let origin = scope.record_allocation(64);
     scope.finish();
     q.retire(&exited()).unwrap();
@@ -129,7 +129,7 @@ fn authority_shutdown_preserves_tokens_until_real_last_release() {
         let a = authority(16_384);
         let account = work(&a);
         let lane = account.create_domain(bytes).unwrap();
-        let mut scope = lane.activate(bytes, 0).unwrap();
+        let mut scope = lane.activate(bytes).unwrap();
         let token = scope.record_allocation(bytes);
         scope.finish();
         let reference = token.reference();
@@ -155,7 +155,7 @@ fn retired_funding_domain_releases_its_record_after_last_free() {
     let a = authority(16_384);
     let account = work(&a);
     let domain = account.create_domain(600).unwrap();
-    let mut scope = domain.activate(600, 0).unwrap();
+    let mut scope = domain.activate(600).unwrap();
     let token = scope.record_allocation(600);
     scope.finish();
     let reference = token.reference();

@@ -25,6 +25,7 @@ use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::time::Instant;
 
+use novarocks_memory::LaneShards;
 use novarocks_spi::connector::read_stack::{ConnectorPreparationControl, ConnectorPreparationExit};
 
 use crate::ScanPreparationConfig;
@@ -40,6 +41,7 @@ pub(super) struct StreamPreparationFlow {
 /// create a queued deadline, never an OS thread per buffered chunk.
 pub struct ScanPreparationTimer {
     sender: mpsc::Sender<TimerEntry>,
+    observation: LaneShards,
     next_sequence: AtomicU64,
 }
 
@@ -75,34 +77,38 @@ impl ScanPreparationTimer {
         clippy::disallowed_methods,
         reason = "One process-owned preparation timer service per scan host; see ADR-0218."
     )]
-    pub fn new() -> Arc<Self> {
-        let (sender, receiver) = mpsc::channel();
+    pub fn new(observation: LaneShards) -> Arc<Self> {
+        let (sender, receiver) = observation.run_service(mpsc::channel);
+        let timer_observation = observation.clone();
         std::thread::Builder::new()
             .name("nova-scan-pause-timer".to_string())
             .spawn(move || {
                 novarocks_memory::attribution::roles::enter_registered_thread_role("scan_control");
-                run_timer(receiver)
+                run_timer(receiver, timer_observation)
             })
             .expect("start backend scan preparation timer");
         Arc::new(Self {
             sender,
+            observation,
             next_sequence: AtomicU64::new(0),
         })
     }
 
     fn schedule(&self, flow: &Arc<StreamPreparationFlow>, pause_epoch: u64, deadline: Instant) {
-        self.sender
-            .send(TimerEntry {
-                deadline,
-                sequence: self.next_sequence.fetch_add(1, AtomicOrdering::Relaxed),
-                pause_epoch,
-                flow: Arc::downgrade(flow),
-            })
+        let entry = TimerEntry {
+            deadline,
+            sequence: self.next_sequence.fetch_add(1, AtomicOrdering::Relaxed),
+            pause_epoch,
+            flow: Arc::downgrade(flow),
+        };
+        // The shared channel block can outlive the Work that sends this deadline.
+        self.observation
+            .run_service(|| self.sender.send(entry))
             .expect("backend scan preparation timer is running");
     }
 }
 
-fn run_timer(receiver: mpsc::Receiver<TimerEntry>) {
+fn run_timer(receiver: mpsc::Receiver<TimerEntry>, observation: LaneShards) {
     let mut deadlines = BinaryHeap::<Reverse<TimerEntry>>::new();
     loop {
         let next_wait = deadlines
@@ -112,14 +118,14 @@ fn run_timer(receiver: mpsc::Receiver<TimerEntry>) {
             Some(wait) => receiver.recv_timeout(wait),
             None => match receiver.recv() {
                 Ok(entry) => {
-                    deadlines.push(Reverse(entry));
+                    observation.run(|| deadlines.push(Reverse(entry)));
                     continue;
                 }
                 Err(_) => return,
             },
         };
         match received {
-            Ok(entry) => deadlines.push(Reverse(entry)),
+            Ok(entry) => observation.run(|| deadlines.push(Reverse(entry))),
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
@@ -574,6 +580,20 @@ mod tests {
         }
     }
 
+    fn test_timer() -> Arc<ScanPreparationTimer> {
+        static MEMORY: std::sync::OnceLock<novarocks_memory::MemoryAuthority> =
+            std::sync::OnceLock::new();
+        let memory = MEMORY.get_or_init(|| {
+            novarocks_memory::MemoryAuthority::new(novarocks_memory::AuthorityConfig::new(
+                64 << 20,
+                48 << 20,
+                16 << 20,
+            ))
+            .expect("valid test memory partition")
+        });
+        ScanPreparationTimer::new(memory.root().create_lane_shards())
+    }
+
     fn config() -> ScanPreparationConfig {
         ScanPreparationConfig::try_new(
             64,
@@ -587,7 +607,7 @@ mod tests {
 
     #[test]
     fn short_pause_retains_input_and_resume_keeps_generation() {
-        let flow = StreamPreparationFlow::new(config(), ScanPreparationTimer::new());
+        let flow = StreamPreparationFlow::new(config(), test_timer());
         let control = Arc::new(ProbeControl::default());
         flow.register(control.clone());
         flow.on_backpressure(true);
@@ -606,7 +626,7 @@ mod tests {
 
     #[test]
     fn long_pause_reclaims_once_and_requires_bucketed_consumption_and_drain() {
-        let flow = StreamPreparationFlow::new(config(), ScanPreparationTimer::new());
+        let flow = StreamPreparationFlow::new(config(), test_timer());
         let control = Arc::new(ProbeControl::default());
         flow.register(control.clone());
         flow.on_backpressure(true);
@@ -636,7 +656,7 @@ mod tests {
 
     #[test]
     fn missing_progress_bucket_resets_rearm_observation() {
-        let flow = StreamPreparationFlow::new(config(), ScanPreparationTimer::new());
+        let flow = StreamPreparationFlow::new(config(), test_timer());
         flow.on_backpressure(true);
         let (epoch, since) = {
             let state = flow.state.lock().expect("flow");
@@ -660,7 +680,7 @@ mod tests {
 
     #[test]
     fn repeated_one_slot_pause_consumption_rearms_after_long_reclaim() {
-        let flow = StreamPreparationFlow::new(config(), ScanPreparationTimer::new());
+        let flow = StreamPreparationFlow::new(config(), test_timer());
         flow.on_backpressure(true);
         let (epoch, since) = {
             let state = flow.state.lock().expect("flow");
@@ -684,7 +704,7 @@ mod tests {
 
     #[test]
     fn resume_after_timer_delay_still_reclaims_long_pause() {
-        let flow = StreamPreparationFlow::new(config(), ScanPreparationTimer::new());
+        let flow = StreamPreparationFlow::new(config(), test_timer());
         let control = Arc::new(ProbeControl::default());
         flow.register(control.clone());
         flow.on_backpressure(true);
@@ -697,7 +717,7 @@ mod tests {
 
     #[test]
     fn promoted_operation_keeps_b_and_n_until_actual_drain() {
-        let flow = StreamPreparationFlow::new(config(), ScanPreparationTimer::new());
+        let flow = StreamPreparationFlow::new(config(), test_timer());
         let control = Arc::new(ProbeControl::default());
         let id = flow.register(control.clone());
         flow.retire(id);
@@ -781,7 +801,7 @@ mod tests {
     }
     #[tokio::test]
     async fn active_empty_exit_observer_waits_for_close_and_late_registered_real_backing() {
-        let flow = StreamPreparationFlow::new(config(), ScanPreparationTimer::new());
+        let flow = StreamPreparationFlow::new(config(), test_timer());
         let mut observer = Box::pin(flow.observe_exit());
         assert!(
             futures::poll!(observer.as_mut()).is_pending(),
@@ -804,7 +824,7 @@ mod tests {
     }
     #[tokio::test]
     async fn unknown_child_never_short_circuits_healthy_sibling_or_new_closed_epoch() {
-        let flow = StreamPreparationFlow::new(config(), ScanPreparationTimer::new());
+        let flow = StreamPreparationFlow::new(config(), test_timer());
         let (unknown, unknown_backing) = GatedExitControl::new();
         let (healthy, healthy_backing) = GatedExitControl::new();
         flow.register(unknown.clone());

@@ -22,12 +22,8 @@ use super::ndv_filter_actual_sql_source_tests::sql_source_with_columns;
 use super::numeric_unary_ordered_sql_source_tests::installed_builtin_owner_catalogue;
 use crate::exec::operators::compiled_expression::{RuntimeKernelControl, evaluate_all};
 use crate::runtime::{
-    query_memory::QueryMemoryBinding,
-    runtime_state::RuntimeState,
-    scalar_memory::{
-        RuntimeScalarMemoryJournal, RuntimeScalarMemoryRefusal, RuntimeScalarMemoryScope,
-    },
-    task::{ExecutionFailure, ExecutionFailureCause},
+    query_memory::QueryMemoryBinding, runtime_state::RuntimeState,
+    scalar_memory::RuntimeScalarMemoryScope,
 };
 use arrow::{
     array::{Array, ArrayRef, BooleanArray, Int8Array, Int16Array, Int32Array, Int64Array},
@@ -39,10 +35,10 @@ use novarocks_expression::{CompiledExpressionInstance, CompiledFilterConjunction
 use novarocks_expression_types::ExprKind;
 use novarocks_functions::PureKernelAbi;
 use novarocks_functions::{
-    FunctionKind, KernelFailure, ScalarInvocationActivation, ScalarInvocationScope, Selection,
+    FunctionKind, ScalarInvocationActivation, ScalarInvocationScope, Selection,
 };
 use novarocks_local_program::{ProgramNodeKind, ProgramRootRef, ProgramUnitId};
-use novarocks_memory::{AccountKind, AuthorityConfig, ExternalRef, MemoryAuthority, TopUpPolicy};
+use novarocks_memory::{AccountKind, AuthorityConfig, ExternalRef, MemoryAuthority};
 use novarocks_physical_plan::FunctionArgumentType;
 use novarocks_physical_plan::StaticFunctionArgument;
 
@@ -90,7 +86,6 @@ fn binding() -> QueryMemoryBinding {
     config.max_accounts = 16;
     config.max_active_owners = 8;
     config.metadata_budget_bytes = 1 << 16;
-    config.top_up = TopUpPolicy::uniform(1024);
     let authority = Arc::new(MemoryAuthority::new(config).unwrap());
     let account = authority
         .create_account(AccountKind::Work, ExternalRef::NONE)
@@ -304,7 +299,7 @@ fn actual(name: &str, ty: DataType, filter: bool, guarded: bool) {
             &funded,
         )
         .unwrap();
-        let mut journal = RuntimeScalarMemoryJournal::default();
+
         let result = frame
             .evaluate(
                 EvaluationInput::Batch {
@@ -314,7 +309,7 @@ fn actual(name: &str, ty: DataType, filter: bool, guarded: bool) {
                 ScalarInvocationScope::new(selection, selection),
                 ScalarInvocationActivation::Activated,
                 &funded,
-                &mut RuntimeScalarMemoryScope::new(&funded, &mut journal),
+                &mut RuntimeScalarMemoryScope::new(&funded),
             )
             .unwrap();
         assert!(result.errors().is_empty());
@@ -363,10 +358,6 @@ fn actual(name: &str, ty: DataType, filter: bool, guarded: bool) {
                     .collect::<Vec<_>>()
             );
         }
-        let settlement = journal.body.settlement.as_ref().unwrap();
-        assert_eq!(settlement.debt, 0);
-        assert_eq!(settlement.next_step, Ok(()));
-        assert_eq!(journal.body.stopped, Some(Ok(())));
     }
     let missing = control(None);
     let mut frame = CompiledExpressionInstance::try_new(
@@ -375,18 +366,8 @@ fn actual(name: &str, ty: DataType, filter: bool, guarded: bool) {
         &missing,
     )
     .unwrap();
-    assert_eq!(
-        evaluate_all(&mut frame, root, &input, &missing)
-            .unwrap_err()
-            .cause(),
-        &ExecutionFailureCause::RuntimeScalarMemory(RuntimeScalarMemoryRefusal::MissingQueryMemory)
-    );
-    assert!(matches!(
-        evaluate_all(&mut frame, root, &input, &funded)
-            .unwrap_err()
-            .cause(),
-        ExecutionFailureCause::Kernel(KernelFailure::InstanceFailed)
-    ));
+    let actual = evaluate_all(&mut frame, root, &input, &missing).unwrap();
+    assert_eq!(actual.len(), input.num_rows());
     if filter {
         let node = program
             .graph()
@@ -416,7 +397,7 @@ fn actual(name: &str, ty: DataType, filter: bool, guarded: bool) {
             let mut filter =
                 CompiledFilterConjunctionInstance::try_new_with_allocator(&roots, &control, None)
                     .unwrap();
-            let mut journal = RuntimeScalarMemoryJournal::default();
+
             let result = filter.evaluate(
                 EvaluationInput::Batch {
                     batch: &input,
@@ -424,28 +405,18 @@ fn actual(name: &str, ty: DataType, filter: bool, guarded: bool) {
                 },
                 Selection::all(4),
                 &control,
-                &mut RuntimeScalarMemoryScope::new(&control, &mut journal),
+                &mut RuntimeScalarMemoryScope::new(&control),
             );
-            if has_binding {
-                assert_eq!(
-                    result
-                        .unwrap()
-                        .as_any()
-                        .downcast_ref::<BooleanArray>()
-                        .unwrap()
-                        .iter()
-                        .collect::<Vec<_>>(),
-                    vec![Some(true), Some(false), Some(false), Some(false)]
-                );
-                assert_eq!(journal.body.settlement.unwrap().debt, 0);
-            } else {
-                assert_eq!(
-                    ExecutionFailure::from(result.unwrap_err()).cause(),
-                    &ExecutionFailureCause::RuntimeScalarMemory(
-                        RuntimeScalarMemoryRefusal::MissingQueryMemory
-                    )
-                );
-            }
+            assert_eq!(
+                result
+                    .unwrap()
+                    .as_any()
+                    .downcast_ref::<BooleanArray>()
+                    .unwrap()
+                    .iter()
+                    .collect::<Vec<_>>(),
+                vec![Some(true), Some(false), Some(false), Some(false)]
+            );
         }
     }
 }

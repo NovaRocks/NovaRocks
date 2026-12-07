@@ -43,7 +43,7 @@ pub enum TypeConstructionError {
     Counter(TypeCounterFailure),
     Allocation(novarocks_execution_contract::failure::SharedFailureCause),
     Resource(LayoutResourceError),
-    Funding(Box<crate::backend_task_execution::TypeMaterializationRefusal>),
+    Preparation(Box<crate::backend_task_execution::TypeMaterializationRefusal>),
 }
 impl From<LayoutResourceError> for TypeConstructionError {
     fn from(error: LayoutResourceError) -> Self {
@@ -63,14 +63,14 @@ impl fmt::Display for TypeConstructionError {
             Self::Counter(error) => error.fmt(f),
             Self::Allocation(error) => error.fmt(f),
             Self::Resource(error) => write!(f, "type construction layout: {error:?}"),
-            Self::Funding(error) => error.fmt(f),
+            Self::Preparation(error) => error.fmt(f),
         }
     }
 }
 impl std::error::Error for TypeConstructionError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Funding(cause) => Some(cause.as_ref()),
+            Self::Preparation(cause) => Some(cause.as_ref()),
             Self::Capacity(source) => Some(source),
             Self::Control(source) => Some(source),
             Self::Resource(source) => Some(source),
@@ -88,7 +88,7 @@ impl novarocks_execution_contract::failure::FailureProjection for TypeConstructi
             Self::Counter(cause) => cause.failure_fact(),
             Self::Allocation(cause) => cause.failure_fact(),
             Self::Resource(cause) => cause.failure_fact(),
-            Self::Funding(cause) => cause.failure_fact(),
+            Self::Preparation(cause) => cause.failure_fact(),
         }
     }
 }
@@ -259,7 +259,6 @@ impl TypeReservation {
 /// Mutable decoder resources remain separate from immutable RPC facts.
 /// The caller supplies the established BE query's actual tracker and stop view.
 pub(crate) struct TypeConstruction<'control> {
-    tracker: Arc<MemTracker>,
     reservation: Option<Arc<TypeReservation>>,
     control: ConstructionControl<'control>,
 }
@@ -313,7 +312,7 @@ impl<'control> TypeConstruction<'control> {
         control: ConstructionControl<'control>,
     ) -> Result<Self, TypeConstructionError> {
         let reservation = if tracker.tracks_bytes() {
-            Some(TypeReservation::try_new(Arc::clone(&tracker), &control)?)
+            Some(TypeReservation::try_new(tracker, &control)?)
         } else {
             control
                 .checkpoint(CompilePhase::LowerProgram, 0)
@@ -321,7 +320,6 @@ impl<'control> TypeConstruction<'control> {
             None
         };
         Ok(Self {
-            tracker,
             reservation,
             control,
         })
@@ -473,9 +471,6 @@ impl<'borrow, 'control> TypeFactory<'borrow, 'control> {
             request_upper: std::cell::Cell::new(0),
         }
     }
-    pub(crate) fn tracker(&self) -> &Arc<MemTracker> {
-        &self.creation.tracker
-    }
     #[cfg(test)]
     pub(crate) fn construction_request_bytes_upper_bound(&self) -> usize {
         self.request_upper.get()
@@ -608,17 +603,15 @@ mod tests {
     use novarocks_type_contract::{ValueKind, ValueTypeRef};
 
     #[test]
-    fn json_path_keeps_the_original_observation_only_preparation_tracker() {
+    fn observation_only_type_creation_does_not_hold_a_tracker_reservation() {
         let process = MemTracker::new_root("type creation test");
         let tracker = MemTracker::new_observation_query("query preparation", &process);
         let stop = ConnectorStopOwner::new();
         let control = crate::backend_test_support::PureConnectorCompileControl(stop.view());
         let construction = TypeConstruction::try_with_control(tracker.clone(), &control).unwrap();
         assert!(construction.reservation.is_none());
-        assert!(Arc::ptr_eq(
-            TypeFactory::new(&construction).tracker(),
-            &tracker
-        ));
+        assert!(construction.begin_scope().unwrap().reservation.is_none());
+        assert_eq!(tracker.current(), 0);
     }
 
     #[test]
