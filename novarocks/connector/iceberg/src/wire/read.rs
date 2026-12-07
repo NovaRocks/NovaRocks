@@ -48,8 +48,8 @@ use crate::typed_read::{
     IcebergTableHandle, IcebergTableHandleParams, IcebergVisibilityDifferenceRows,
     ParquetFileDecryptionData, SystemManifestSplit, SystemRelationSplit, SystemTableScan,
     TableChangesChangeType, TableChangesFunctionHandle, TableChangesFunctionHandleParams,
-    TableChangesSplit, TableChangesSplitParams, TrinoManifestContent, TrinoManifestFile,
-    TrinoManifestFileParams,
+    TableChangesReadIdentity, TableChangesSplit, TableChangesSplitParams, TrinoManifestContent,
+    TrinoManifestFile, TrinoManifestFileParams,
 };
 
 use super::dto;
@@ -297,6 +297,7 @@ enum Schema {
     ReadDomain,
     Table,
     TableFunction,
+    TableChangesReadIdentity,
     ChangeWindowHandle,
     SystemTable,
     SystemTableScan,
@@ -424,7 +425,7 @@ fn field_rule(schema: Schema, field: u32) -> Option<FieldRule> {
             1 => singular(Message(Identity)),
             2 | 4 | 6 => singular(Scalar),
             3 => repeated(PackedVarint),
-            5 => singular(Varint),
+            5 | 8 => singular(Varint),
             7 => singular(Scalar),
             _ => return None,
         },
@@ -463,8 +464,13 @@ fn field_rule(schema: Schema, field: u32) -> Option<FieldRule> {
         TableFunction => match field {
             1 => singular(Message(Name)),
             2 | 4 => singular(Scalar),
-            3 => repeated(Message(Column)),
-            5 | 6 => singular(Varint),
+            7 => singular(Message(TableChangesReadIdentity)),
+            8 | 9 => repeated(MapI32String),
+            _ => return None,
+        },
+        TableChangesReadIdentity => match field {
+            1 | 2 => singular(Scalar),
+            3 | 4 => singular(Varint),
             _ => return None,
         },
         ChangeWindowHandle => match field {
@@ -536,8 +542,9 @@ fn field_rule(schema: Schema, field: u32) -> Option<FieldRule> {
         },
         TableChangesSplit => match field {
             1..=4 | 6..=11 => singular(Varint),
-            5 | 12 => singular(Scalar),
+            5 | 12 | 15 | 16 => singular(Scalar),
             13 => singular(Message(Decryption)),
+            14 => singular(Message(TableChangesReadIdentity)),
             _ => return None,
         },
         AddedRows => match field {
@@ -1268,6 +1275,9 @@ fn decode_identity(
 }
 
 fn encode_column(value: &IcebergColumnHandle) -> dto::IcebergColumnHandle {
+    if value.table_changes_role().is_some() {
+        return value.to_proto();
+    }
     dto::IcebergColumnHandle {
         base_column_identity: Some(encode_identity(value.base_column_identity())),
         base_type_json: value.base_type_json().to_string(),
@@ -1278,6 +1288,7 @@ fn encode_column(value: &IcebergColumnHandle) -> dto::IcebergColumnHandle {
         scalar_integer_domain: value
             .scalar_integer_domain()
             .map(|domain| domain.name().to_string()),
+        table_changes_role: dto::TableChangesColumnRole::Unspecified as i32,
     }
 }
 
@@ -1288,6 +1299,10 @@ fn decode_column(
     // Existing serde/domain/library operations remain opaque inside this boundary.
     context.flush_compile_control()?;
     let result = (|| {
+        if raw.table_changes_role != dto::TableChangesColumnRole::Unspecified as i32 {
+            return observe_opaque(context, || IcebergColumnHandle::from_proto(raw))?
+                .map_err(|error| domain_error("iceberg_column.table_changes_role", error));
+        }
         let identity = raw.base_column_identity.as_ref().ok_or_else(|| {
             codec_error(
                 "iceberg_column.base_column_identity",
@@ -1648,6 +1663,23 @@ fn decode_nominal_declarations(
     Ok(declarations)
 }
 
+fn decode_scalar_integer_domains(
+    raw: &BTreeMap<i32, String>,
+    context: &mut ConnectorDecodeContext<'_>,
+    path: &'static str,
+) -> Result<crate::scalar_integer_domain::ScalarIntegerDomains, ConnectorCodecError> {
+    let mut domains = BTreeMap::new();
+    for (id, value) in raw {
+        let domain = observe_opaque(context, || {
+            crate::scalar_integer_domain::ScalarIntegerDomain::parse(value)
+        })?
+        .map_err(|error| domain_error(path, error))?;
+        domains.insert(*id, domain);
+        context.observe_compile_step()?;
+    }
+    Ok(domains)
+}
+
 fn encode_table(value: &IcebergTableHandle) -> dto::IcebergTableHandle {
     dto::IcebergTableHandle {
         aggregate_state_owner_uuid: value.aggregate_state_owner().map(|owner| owner.to_string()),
@@ -1785,15 +1817,8 @@ fn decode_table(
             table.with_mutation_partition_type(partition_type)
         })?
         .map_err(|error| domain_error("iceberg_table.mutation_partition_type_json", error))?;
-        let mut scalar_integer_domains = BTreeMap::new();
-        for (id, value) in &raw.scalar_integer_domains {
-            let domain = observe_opaque(context, || {
-                crate::scalar_integer_domain::ScalarIntegerDomain::parse(value)
-            })?
-            .map_err(|error| domain_error("iceberg_table", error))?;
-            scalar_integer_domains.insert(*id, domain);
-            context.observe_compile_step()?;
-        }
+        let scalar_integer_domains =
+            decode_scalar_integer_domains(&raw.scalar_integer_domains, context, "iceberg_table")?;
         let table = observe_opaque(context, || {
             table.with_scalar_integer_domains(scalar_integer_domains)
         })?
@@ -1808,14 +1833,7 @@ fn decode_table(
 }
 
 fn encode_table_function(value: &TableChangesFunctionHandle) -> dto::TableChangesFunctionHandle {
-    dto::TableChangesFunctionHandle {
-        schema_table_name: Some(encode_schema_name(value.schema_table_name())),
-        table_schema_json: value.table_schema_json().to_string(),
-        columns: value.columns().iter().map(encode_column).collect(),
-        name_mapping_json: value.name_mapping_json().map(str::to_string),
-        start_snapshot_id: value.start_snapshot_id(),
-        end_snapshot_id: value.end_snapshot_id(),
-    }
+    value.to_proto()
 }
 
 fn decode_table_function(
@@ -1825,7 +1843,7 @@ fn decode_table_function(
     // Existing serde/domain/library operations remain opaque inside this boundary.
     context.flush_compile_control()?;
     let result = (|| {
-        {
+        let handle = {
             let opaque_arguments = (TableChangesFunctionHandleParams {
                 schema_table_name: decode_schema_name(
                     raw.schema_table_name.as_ref().ok_or_else(|| {
@@ -1838,20 +1856,31 @@ fn decode_table_function(
                     context,
                 )?,
                 table_schema_json: copy_string(&raw.table_schema_json, context)?,
-                columns: convert_slice(&raw.columns, context, decode_column)?,
                 name_mapping_json: raw
                     .name_mapping_json
                     .as_deref()
                     .map(|value| copy_string(value, context))
                     .transpose()?,
-                start_snapshot_id: raw.start_snapshot_id,
-                end_snapshot_id: raw.end_snapshot_id,
+                read_identity: observe_opaque(context, || {
+                    TableChangesReadIdentity::from_proto(raw.read_identity.as_ref())
+                })?
+                .map_err(|error| domain_error("table_changes.read_identity", error))?,
             },);
             observe_opaque(context, || {
                 TableChangesFunctionHandle::try_new(opaque_arguments.0)
             })?
         }
-        .map_err(|error| domain_error("table_changes", error))
+        .map_err(|error| domain_error("table_changes", error))?;
+        let domains = decode_scalar_integer_domains(
+            &raw.scalar_integer_domains,
+            context,
+            "table_changes.scalar_integer_domains",
+        )?;
+        let handle = observe_opaque(context, || handle.with_scalar_integer_domains(domains))?
+            .map_err(|error| domain_error("table_changes.scalar_integer_domains", error))?;
+        let nominals = decode_nominal_declarations(&raw.nominal_declarations, context)?;
+        observe_opaque(context, || handle.with_nominal_declarations(nominals))?
+            .map_err(|error| domain_error("table_changes.nominal_declarations", error))
     })();
     context.observe_compile_step()?;
     finish_decode(result, context)
@@ -2572,24 +2601,7 @@ fn decode_data_split(
 }
 
 fn encode_table_changes_split(value: &TableChangesSplit) -> dto::TableChangesSplit {
-    dto::TableChangesSplit {
-        change_type: match value.change_type() {
-            TableChangesChangeType::AddedFile => dto::TableChangesChangeType::AddedFile,
-            TableChangesChangeType::DeletedFile => dto::TableChangesChangeType::DeletedFile,
-        } as i32,
-        snapshot_id: value.snapshot_id(),
-        snapshot_timestamp_millis: value.snapshot_timestamp_millis(),
-        change_ordinal: value.change_ordinal(),
-        path: value.path().to_string(),
-        start: value.start(),
-        length: value.length(),
-        file_size: value.file_size(),
-        file_record_count: value.file_record_count(),
-        file_format: encode_file_format(value.file_format()),
-        partition_spec_id: value.partition_spec_id(),
-        partition_data_json: value.partition_data_json().to_string(),
-        decryption_data: value.decryption_data().map(encode_decryption),
-    }
+    value.to_proto()
 }
 
 fn decode_table_changes_split(
@@ -2613,6 +2625,10 @@ fn decode_table_changes_split(
         };
         {
             let opaque_arguments = (TableChangesSplitParams {
+                read_identity: observe_opaque(context, || {
+                    TableChangesReadIdentity::from_proto(raw.read_identity.as_ref())
+                })?
+                .map_err(|error| domain_error("table_changes_split.read_identity", error))?,
                 change_type,
                 snapshot_id: raw.snapshot_id,
                 snapshot_timestamp_millis: raw.snapshot_timestamp_millis,
@@ -2625,6 +2641,11 @@ fn decode_table_changes_split(
                 file_format: decode_file_format(raw.file_format, context)?,
                 partition_spec_id: raw.partition_spec_id,
                 partition_data_json: copy_string(&raw.partition_data_json, context)?,
+                manifest_schema_json: Arc::from(copy_string(&raw.manifest_schema_json, context)?),
+                manifest_partition_spec_json: Arc::from(copy_string(
+                    &raw.manifest_partition_spec_json,
+                    context,
+                )?),
                 decryption_data: raw
                     .decryption_data
                     .as_ref()
@@ -3806,6 +3827,7 @@ mod tests {
             nullable: true,
             comment: None,
             scalar_integer_domain: None,
+            table_changes_role: 0,
         }
         .encode_to_vec();
         let header = header(ConnectorCodecCategory::ReadColumn);
@@ -4163,10 +4185,15 @@ mod compile_control_tests {
             TableChangesFunctionHandle::try_new(TableChangesFunctionHandleParams {
                 schema_table_name: name.clone(),
                 table_schema_json: schema_json.clone(),
-                columns: vec![column()],
+
                 name_mapping_json: None,
-                start_snapshot_id: 10,
-                end_snapshot_id: 11,
+                read_identity: crate::typed_read::TableChangesReadIdentity::try_new(
+                    uuid::Uuid::from_u128(1),
+                    [42; 32],
+                    10,
+                    11,
+                )
+                .unwrap(),
             })
             .unwrap();
         let window = IcebergChangeWindowHandle::try_new(IcebergChangeWindowHandleParams {

@@ -141,3 +141,7 @@ impl FailureProjection for CatalogDdlFailure {
         FailureFact::new(FailureClass::Data, reason)
     }
 }
+
+/// A connector table function rejected a supplied scalar value.
+pub const TABLE_FUNCTION_ARGUMENT_INVALID: FailureReason =
+    FailureReason::new(domain::CONNECTOR, NonZeroU16::new(71).unwrap());

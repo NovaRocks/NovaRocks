@@ -149,6 +149,10 @@ where
                 K::Delta { window } => self
                     .get_change_window_plan(session, name, *window)
                     .map(|v| v.map(|v| (v, None))),
+                K::TableChanges { .. } => Err(novarocks_spi::connector::ConnectorError::new(
+                    novarocks_spi::connector::ConnectorErrorKind::Unsupported,
+                    "fixture has no file event relation",
+                )),
                 K::RowMutationCurrent(_)
                 | K::RowMutationMatch { .. }
                 | K::FrozenMvTarget { .. }

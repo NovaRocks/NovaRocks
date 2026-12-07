@@ -29,9 +29,9 @@ use crate::typed_read::schema_binding::{
 };
 use crate::typed_read::{
     ColumnIdentity, ICEBERG_CHANGE_OP_FIELD_ID, IcebergColumnHandle, IcebergRuntimeRelation,
-    IcebergSystemTableType, IcebergTableHandle, change_op_column_handle,
+    IcebergSystemTableType, IcebergTableHandle, TableChangesColumnRole, change_op_column_handle,
 };
-use arrow::datatypes::{DataType, Field, FieldRef};
+use arrow::datatypes::{DataType, Field, FieldRef, TimeUnit};
 use novarocks_connector_contract::{ConnectorReadPublicFacts, PureProviderCompileError};
 use novarocks_spi::connector::read_stack::{
     ConnectorReadPublicSchema, ConnectorTableHandle, SchemaTableName,
@@ -55,6 +55,7 @@ fn sql_table_name(relation: &IcebergRuntimeRelation) -> Option<&SchemaTableName>
             Some(table.schema_table_name())
         }
         IcebergRuntimeRelation::ChangeWindow(window) => Some(window.schema_table_name()),
+        IcebergRuntimeRelation::TableFunction(function) => Some(function.schema_table_name()),
         _ => None,
     }
 }
@@ -81,6 +82,16 @@ pub(super) fn validate_program_columns(
             return Err(invalid(
                 "Iceberg frozen read lacks complete execution/source declarations",
             ));
+        }
+        if !matches!(relation, IcebergRuntimeRelation::TableFunction(_)) {
+            for column in columns {
+                work.step()?;
+                if column.table_changes_role().is_some() {
+                    return Err(invalid(
+                        "event column needs an Iceberg table_changes relation",
+                    ));
+                }
+            }
         }
         match relation {
             IcebergRuntimeRelation::SystemTable(scan) => {
@@ -300,9 +311,69 @@ fn visit_source_fields(
         IcebergRuntimeRelation::SystemTable(_) => Err(unsupported(
             "Iceberg metadata relation fields are mirrored from their frozen system schema",
         )),
-        IcebergRuntimeRelation::TableFunction(_) | IcebergRuntimeRelation::MergeTable(_) => Err(
-            unsupported("Iceberg relation does not publish final static read facts"),
-        ),
+        IcebergRuntimeRelation::TableFunction(function) => {
+            let schema = opaque_source(work, || function.parse_table_schema())?;
+            let mut data_columns = false;
+            for column in columns {
+                work.step()?;
+                data_columns |= column.table_changes_role().is_none();
+            }
+            let arrow = data_columns
+                .then(|| opaque_source(work, || annotated_read_schema(&schema)))
+                .transpose()?;
+            let index = arrow
+                .as_ref()
+                .map(|arrow| source_index(&schema, arrow, work))
+                .transpose()?;
+            for (ordinal, column) in columns.iter().enumerate() {
+                let (field, nullable, declaration) = if let Some(role) = column.table_changes_role()
+                {
+                    let expected =
+                        opaque_source(work, || IcebergColumnHandle::table_changes_column(role))?;
+                    compare_handle(column, &expected, work)?;
+                    let field = if role == TableChangesColumnRole::Timestamp {
+                        opaque(work, || {
+                            Arc::new(Field::new(
+                                role.name(),
+                                event_timestamp_source_layout(),
+                                false,
+                            ))
+                        })?
+                    } else {
+                        projected_field(&expected, work)?
+                    };
+                    (field, false, None)
+                } else {
+                    let index = index
+                        .as_ref()
+                        .ok_or_else(|| invalid("missing Iceberg event source schema"))?;
+                    if !index.contains_key(&column.base_field_id()) {
+                        return Err(invalid(
+                            "Iceberg table_changes column is absent from the end schema",
+                        ));
+                    }
+                    source_column_field(
+                        column,
+                        index,
+                        Some(function.scalar_integer_domains()),
+                        work,
+                    )?
+                };
+                visit(
+                    ordinal,
+                    &field,
+                    nullable,
+                    declaration,
+                    function.table_schema_json().len(),
+                    work,
+                )?;
+                work.step()?;
+            }
+            Ok(())
+        }
+        IcebergRuntimeRelation::MergeTable(_) => Err(unsupported(
+            "Iceberg relation does not publish final static read facts",
+        )),
     }
 }
 
@@ -323,6 +394,10 @@ fn check_system_column(
     let expected = opaque_source(work, || IcebergColumnHandle::base_column(&mirrored))?;
     compare_handle(column, &expected, work)?;
     Ok(mirrored)
+}
+
+fn event_timestamp_source_layout() -> DataType {
+    DataType::Timestamp(TimeUnit::Millisecond, Some("UTC".into()))
 }
 
 fn visit_table(
@@ -365,7 +440,7 @@ fn visit_table(
             continue;
         }
         let (field, nullable, declaration) =
-            source_column_field(column, &index, Some(table), work)?;
+            source_column_field(column, &index, Some(table.scalar_integer_domains()), work)?;
         visit(
             ordinal,
             &field,
@@ -397,7 +472,7 @@ fn source_index<'a>(
 fn source_column_field<'a>(
     column: &IcebergColumnHandle,
     index: &SourceIndex<'a>,
-    table: Option<&IcebergTableHandle>,
+    integer_domains: Option<&crate::scalar_integer_domain::ScalarIntegerDomains>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(FieldRef, bool, Option<&'a NestedField>), Failure> {
     if let Some(metadata) = IcebergMetadataColumn::from_field_id(column.base_field_id()) {
@@ -408,10 +483,10 @@ fn source_column_field<'a>(
     work.step()?;
     let (source, base) =
         source.ok_or_else(|| invalid("read column ID is absent from frozen source schema"))?;
-    let domain = table
-        .and_then(|table| table.scalar_integer_domains().get(&source.id).copied())
+    let domain = integer_domains
+        .and_then(|domains| domains.get(&source.id).copied())
         .or_else(|| {
-            if table.is_none() {
+            if integer_domains.is_none() {
                 column.scalar_integer_domain()
             } else {
                 None
@@ -548,11 +623,12 @@ fn compare_handle(
         }
     }
     let same = actual.nullable() == expected.nullable()
-        && actual.scalar_integer_domain() == expected.scalar_integer_domain();
+        && actual.scalar_integer_domain() == expected.scalar_integer_domain()
+        && actual.table_changes_role() == expected.table_changes_role();
     work.step()?;
     if !same {
         return Err(invalid(
-            "read column NULL or narrow-integer domain differs from frozen source",
+            "read column NULL, narrow-integer domain or role differs from frozen source",
         ));
     }
     Ok(())
@@ -629,6 +705,23 @@ fn compare_public(
             "public read source name or complete NULL contract differs",
         ));
     }
+    let path =
+        [u32::try_from(ordinal).map_err(|_| invalid("source ordinal exceeds address space"))?];
+    if let Some(temporal) = column
+        .table_changes_role()
+        .and_then(TableChangesColumnRole::temporal_type)
+    {
+        let same = actual.value_type().temporal() == Some(temporal)
+            && actual.data_type() == &temporal.carrier();
+        work.step()?;
+        if !same {
+            return Err(invalid(
+                "Iceberg event timestamp differs from its millisecond UTC declaration",
+            ));
+        }
+        typed_compare::shape(expected.data_type(), shape.data_type(), work)?;
+        return typed_compare::source_facts(column, declaration, input_work, source, &path, work);
+    }
     let value_declaration = opaque_source(work, || parse_type(column.type_json(), "type_json"))?;
     let empty_nominals = Default::default();
     let nominals = if crate::typed_read::schema_binding::mutation_partition::is_file_metadata(
@@ -676,8 +769,6 @@ fn compare_public(
     } else {
         typed_compare::shape(expected.data_type(), shape.data_type(), work)?;
     }
-    let path =
-        [u32::try_from(ordinal).map_err(|_| invalid("source ordinal exceeds address space"))?];
     typed_compare::source_facts(column, declaration, input_work, source, &path, work)
 }
 fn opaque<T>(

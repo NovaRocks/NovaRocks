@@ -193,6 +193,37 @@ impl SupervisedSplitSource {
         Ok(())
     }
 }
+impl SupervisedSplitSource {
+    fn stop_before_batch(&mut self) -> Result<bool, ConnectorError> {
+        if self.cell().closed.load(Ordering::Acquire)
+            || self.cell().requested.load(Ordering::Acquire)
+        {
+            return Ok(true);
+        }
+        #[cfg(novarocks_dev_controls)]
+        if let Some(early_close) = self.early_close.take()
+            && early_close.fault.is_active()
+        {
+            self.close()?;
+            let token = early_close.fault.record_hit().map_err(|error| {
+                ConnectorError::new(
+                    ConnectorErrorKind::Internal,
+                    format!("Record original MV content target close injection: {error}"),
+                )
+            })?;
+            tracing::info!(
+                marker = novarocks_failpoint::observation_marker::MV_CONTENT_TARGET_ENUMERATION_CLOSED,
+                execution_id = ?early_close.execution,
+                scan = %early_close.scan,
+                token = %token,
+                "MV content target enumeration closed before its first batch"
+            );
+            return Ok(true);
+        }
+        Ok(false)
+    }
+}
+
 impl ConnectorReadSplitSource for SupervisedSplitSource {
     fn profile_snapshot(&self) -> SplitSourceProfile {
         self.cell()
@@ -217,29 +248,7 @@ impl ConnectorReadSplitSource for SupervisedSplitSource {
         max_size: usize,
         dynamic_filter: &ConnectorReadDynamicFilterSnapshot,
     ) -> Result<ConnectorSplitBatch<ConnectorReadSplit>, ConnectorError> {
-        if self.cell().closed.load(Ordering::Acquire)
-            || self.cell().requested.load(Ordering::Acquire)
-        {
-            return Ok(ConnectorSplitBatch::closed());
-        }
-        #[cfg(novarocks_dev_controls)]
-        if let Some(early_close) = self.early_close.take()
-            && early_close.fault.is_active()
-        {
-            self.close()?;
-            let token = early_close.fault.record_hit().map_err(|error| {
-                ConnectorError::new(
-                    ConnectorErrorKind::Internal,
-                    format!("Record original MV content target close injection: {error}"),
-                )
-            })?;
-            tracing::info!(
-                marker = novarocks_failpoint::observation_marker::MV_CONTENT_TARGET_ENUMERATION_CLOSED,
-                execution_id = ?early_close.execution,
-                scan = %early_close.scan,
-                token = %token,
-                "MV content target enumeration closed before its first batch"
-            );
+        if self.stop_before_batch()? {
             return Ok(ConnectorSplitBatch::closed());
         }
         self.cell()
@@ -248,6 +257,23 @@ impl ConnectorReadSplitSource for SupervisedSplitSource {
             .as_mut()
             .unwrap()
             .next_batch(max_size, dynamic_filter)
+    }
+
+    fn poll_next_batch(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+        max_size: usize,
+        dynamic_filter: &ConnectorReadDynamicFilterSnapshot,
+    ) -> std::task::Poll<Result<ConnectorSplitBatch<ConnectorReadSplit>, ConnectorError>> {
+        if self.stop_before_batch()? {
+            return std::task::Poll::Ready(Ok(ConnectorSplitBatch::closed()));
+        }
+        self.cell()
+            .borrow()?
+            .source
+            .as_mut()
+            .unwrap()
+            .poll_next_batch(cx, max_size, dynamic_filter)
     }
     fn is_finished(&self) -> bool {
         if self.cell().closed.load(Ordering::Acquire)
@@ -267,12 +293,9 @@ impl ConnectorReadSplitSource for SupervisedSplitSource {
         if self.cell().closed.swap(true, Ordering::AcqRel) {
             return Ok(());
         }
-        self.cell()
-            .borrow_original()?
-            .source
-            .as_mut()
-            .unwrap()
-            .close()
+        let mut loan = self.cell().borrow_original()?;
+        let original = loan.source.as_mut().unwrap();
+        futures::executor::block_on(std::future::poll_fn(|cx| original.poll_close(cx)))
     }
 }
 impl Drop for SupervisedSplitSource {

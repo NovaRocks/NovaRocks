@@ -170,6 +170,39 @@ impl FrontendQueryCompiler {
             }
             let functions: Arc<dyn novarocks_sql::compiler::SqlFunctionCatalog> =
                 self.functions.clone();
+            if logical.has_table_changes() {
+                use crate::query_execution::completion_facts::{
+                    TableChangesPreparationInput, TableChangesPreparationTarget as Target,
+                };
+                let (target, needs) = match planning_cpu
+                    .prepare_table_changes(TableChangesPreparationInput {
+                        target: Target::Explain(logical),
+                        functions: Arc::clone(&functions),
+                        sealed_functions: self.sealed_functions(),
+                        policy: self.constant_policy(),
+                    })
+                    .await?
+                {
+                    Ok(result) => result,
+                    Err(error) => return Ok(Err(FrontendQueryCompilerError::from_compile(error))),
+                };
+                let Target::Explain(prepared) = target else {
+                    unreachable!("table_changes returned the same EXPLAIN state");
+                };
+                logical = prepared;
+                let session = match crate::query_execution::compiler::typed_connector_session() {
+                    Ok(session) => session,
+                    Err(error) => return Ok(Err(FrontendQueryCompilerError::Engine(error))),
+                };
+                let facts = match catalog.resolve_table_changes(session, &needs).await {
+                    Ok(facts) => facts,
+                    Err(error) => return Ok(Err(FrontendQueryCompilerError::from_compile(error))),
+                };
+                if let Err(error) = logical.continue_table_changes(&needs, facts.into_boxed_slice())
+                {
+                    return Ok(Err(FrontendQueryCompilerError::from_compile(error)));
+                }
+            }
             let Some(table_argument_capacity) = execution.result_capacity().cloned() else {
                 return Ok(Err(FrontendQueryCompilerError::Engine(
                     "logical EXPLAIN requires the admitted result capacity".into(),

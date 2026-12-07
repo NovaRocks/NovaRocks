@@ -32,6 +32,7 @@ pub struct SqlLogicalExplainCatalog {
     control: SqlCompileControl,
     root_session_admitted: bool,
     allow_fresh_mv_storage: bool,
+    prepared_parameters: Option<std::sync::Arc<super::SqlPreparedParameters>>,
 }
 
 impl SqlLogicalExplainCatalog {
@@ -68,6 +69,7 @@ impl SqlLogicalExplainCatalog {
     ) -> Result<Self, SqlCompileError> {
         control.check()?;
         control.observe_final_plan(super::SqlFinalPlanEvent::AnalysisStarted);
+        let prepared_parameters = input.prepared_parameters;
         let (query, root_session_admitted) = match input.kind {
             super::SqlStatementInputKind::ParsedQuery(query) => (*query, false),
             super::SqlStatementInputKind::AdmittedSessionQuery(query) => (*query, true),
@@ -105,6 +107,7 @@ impl SqlLogicalExplainCatalog {
             control,
             root_session_admitted,
             allow_fresh_mv_storage,
+            prepared_parameters,
         })
     }
 
@@ -121,6 +124,41 @@ impl SqlLogicalExplainCatalog {
 
     pub fn needs(&self) -> &[CatalogRelationNeed] {
         self.catalog.needs()
+    }
+
+    pub fn has_table_changes(&self) -> bool {
+        self.catalog.has_table_changes()
+    }
+
+    pub fn prepare_table_changes(
+        &self,
+        functions: std::sync::Arc<dyn SqlFunctionCatalog>,
+        sealed_functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
+        policy: novarocks_functions::ConstantValidation,
+    ) -> Result<Box<[super::TableChangesNeed]>, SqlCompileError> {
+        let semantics = if self.root_session_admitted {
+            self.session.sql_semantics.clone()
+        } else {
+            crate::sql_mode::query_sql_semantics(&self.session.sql_semantics, self.catalog.query())?
+        };
+        self.catalog.prepare_table_changes(
+            functions,
+            sealed_functions,
+            &semantics,
+            policy,
+            self.prepared_parameters.as_deref(),
+            &self.control,
+        )
+    }
+
+    pub fn continue_table_changes(
+        &mut self,
+        needs: &[super::TableChangesNeed],
+        facts: Box<[super::TableChangesFact]>,
+    ) -> Result<(), SqlCompileError> {
+        self.control.check()?;
+        super::table_changes::validate_descriptions(needs, &facts)?;
+        self.catalog.install_table_changes(facts)
     }
 
     pub fn finish(
@@ -167,11 +205,12 @@ impl SqlLogicalExplainCatalog {
         let functions = functions.snapshot_with_execution(std::sync::Arc::clone(&sealed_functions));
         let make_request = |pass: &TableSequencePass| {
             let query = Box::new(self.catalog.query().clone());
-            let input = if self.root_session_admitted {
+            let mut input = if self.root_session_admitted {
                 SqlStatementInput::query_with_admitted_session(query)
             } else {
                 SqlStatementInput::parsed_query(query)
             };
+            input.prepared_parameters = self.prepared_parameters.clone();
             let mut request = SqlAnalyzeRequest::new(
                 input,
                 SqlCompileIntent::LogicalOnly,

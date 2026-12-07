@@ -26,6 +26,8 @@ use novarocks_value_arrays::{
     measure::{OutputColumn, OutputRows, PrefixPlanner},
 };
 
+use super::change_window::TableChangesSplit;
+use super::column_handle::{IcebergColumnHandle, TableChangesColumnRole, corrupt};
 use crate::file_reader::map_file_error;
 use crate::temporal::TemporalReadProjection;
 use std::sync::Arc;
@@ -64,6 +66,64 @@ impl OutputProjection {
         }
         Ok(columns)
     }
+}
+
+pub(super) fn table_changes_projection(
+    columns: &[IcebergColumnHandle],
+    split: &TableChangesSplit,
+) -> Result<(Vec<IcebergColumnHandle>, OutputProjection), ConnectorError> {
+    use arrow::array::{ArrayRef, FixedSizeBinaryArray, Int32Array, Int64Array, StringViewArray};
+    use novarocks_type_contract::{TemporalCarrier, TemporalMicros, TemporalValue, TimeZoneKey};
+
+    let mut physical = Vec::new();
+    let slots = columns
+        .iter()
+        .map(|column| {
+            let array: ArrayRef = match column.table_changes_role() {
+                None => {
+                    physical.push(column.clone());
+                    return Ok(OutputSlot::Base);
+                }
+                Some(TableChangesColumnRole::ChangeType) => Arc::new(StringViewArray::from(vec![
+                    split.change_type().as_column_value(),
+                ])),
+                Some(TableChangesColumnRole::VersionId) => {
+                    Arc::new(Int64Array::from(vec![split.snapshot_id()]))
+                }
+                Some(TableChangesColumnRole::Ordinal) => {
+                    let ordinal = i32::try_from(split.change_ordinal())
+                        .map_err(|_| corrupt("iceberg event ordinal overflows SQL INTEGER"))?;
+                    Arc::new(Int32Array::from(vec![ordinal]))
+                }
+                Some(role @ TableChangesColumnRole::Timestamp) => {
+                    let instant = split
+                        .snapshot_timestamp_millis()
+                        .checked_mul(1000)
+                        .and_then(|micros| TemporalMicros::new(micros, 0))
+                        .ok_or_else(|| {
+                            corrupt("iceberg event timestamp overflows the UTC carrier")
+                        })?;
+                    let value = TemporalValue::TimestampWithTimeZone {
+                        instant,
+                        zone: TimeZoneKey::UTC,
+                    };
+                    let carrier = value
+                        .to_carrier(role.temporal_type().expect("timestamp role"))
+                        .map_err(|error| corrupt(format!("iceberg event timestamp: {error}")))?;
+                    let TemporalCarrier::ZonedTimestamp(bytes) = carrier else {
+                        return Err(output_shape_error());
+                    };
+                    Arc::new(
+                        FixedSizeBinaryArray::try_from_iter(std::iter::once(bytes)).map_err(
+                            |error| corrupt(format!("iceberg event timestamp carrier: {error}")),
+                        )?,
+                    )
+                }
+            };
+            Ok(OutputSlot::Constant(array))
+        })
+        .collect::<Result<Vec<_>, ConnectorError>>()?;
+    Ok((physical, OutputProjection(slots)))
 }
 
 /// Keep physical layout adaptation separate from the final SQL carrier.

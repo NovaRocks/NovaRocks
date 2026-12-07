@@ -25,6 +25,7 @@ use novarocks_connector_contract::{
     MAX_CONNECTOR_SOURCE_FIELD_PATH_DEPTH,
 };
 use novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation;
+use novarocks_type_contract::{TemporalType, ValueKind, ValueLayout, ValueTypeRef};
 use std::{alloc::Layout, collections::HashMap};
 
 use crate::typed_read::schema_binding::mutation_partition;
@@ -71,6 +72,17 @@ pub(super) fn publish(
                 window.table_schema_json().len(),
             )
         }
+        IcebergRuntimeRelation::TableFunction(function) => {
+            creation.work(function.table_schema_json().len())?;
+            let schema = function.parse_table_schema()?;
+            creation.work(1)?;
+            (
+                Some(schema),
+                Some(function.nominal_declarations()),
+                None,
+                function.table_schema_json().len(),
+            )
+        }
         _ => {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::Unsupported,
@@ -85,7 +97,7 @@ pub(super) fn publish(
     let mut bindings = creation.reserve::<FunctionValueType>(columns.len())?;
     let mut facts_count = 0usize;
     for column in columns {
-        let field = resolve(schema.as_ref(), column, creation)?;
+        let field = resolve(relation, schema.as_ref(), column, creation)?;
         let mutation_type = if mutation_partition::is_file_metadata(column.base_field_id()) {
             creation.work(column.type_json().len())?;
             Some(parse_type(column.type_json(), "type_json")?)
@@ -105,7 +117,7 @@ pub(super) fn publish(
     let mut facts = creation.reserve::<ConnectorSourceFieldFacts>(facts_count)?;
     let mut path = [0; MAX_CONNECTOR_SOURCE_FIELD_PATH_DEPTH];
     for (ordinal, column) in columns.iter().enumerate() {
-        let source = resolve(schema.as_ref(), column, creation)?;
+        let source = resolve(relation, schema.as_ref(), column, creation)?;
         let owned;
         let source = match source {
             Some(source) => source,
@@ -147,16 +159,22 @@ pub(super) fn publish(
                     .into(),
             );
         }
-        let declared = crate::schema_mapping::typed_value::from_field(
-            source,
-            column.nullable(),
-            column_nominals,
-            column.scalar_integer_domain(),
-            relation
-                .read_projection()
-                .for_column(column.base_field_id()),
-            creation,
-        )?;
+        let declared = match column
+            .table_changes_role()
+            .and_then(TableChangesColumnRole::temporal_type)
+        {
+            Some(temporal) => event_timestamp_declaration(temporal, creation)?,
+            None => crate::schema_mapping::typed_value::from_field(
+                source,
+                column.nullable(),
+                column_nominals,
+                column.scalar_integer_domain(),
+                relation
+                    .read_projection()
+                    .for_column(column.base_field_id()),
+                creation,
+            )?,
+        };
         let source_name = creation.text(&source.name)?;
         source_fields.push(creation.arc(Field::new(
             source_name,
@@ -171,7 +189,16 @@ pub(super) fn publish(
         ))?);
         bindings.push(declared.binding);
         path[0] = u32::try_from(ordinal).map_err(|_| resource_creation())?;
-        append_facts(source, &mut path, 1, &mut facts, source_bytes, creation)?;
+        let source_id = column.table_changes_role().is_none().then_some(source.id);
+        append_facts(
+            source,
+            source_id,
+            &mut path,
+            1,
+            &mut facts,
+            source_bytes,
+            creation,
+        )?;
     }
     let source_fields = creation.arrow_fields(source_fields)?;
     let source_schema = creation.arc(arrow::datatypes::Schema::new(source_fields))?;
@@ -208,11 +235,43 @@ pub(super) fn publish(
     )
 }
 
+fn event_timestamp_declaration(
+    temporal: TemporalType,
+    creation: &mut ConnectorReadSchemaCreation<'_>,
+) -> Result<crate::schema_mapping::typed_value::DeclaredValue, CreationFailure> {
+    creation
+        .request(ValueTypeRef::storage_allocation_layout().map_err(|_| resource_creation())?)?;
+    creation.work(1)?;
+    let value = ValueTypeRef::try_new(ValueKind::Temporal(temporal), false, creation.storage())
+        .map_err(|_| invalid_creation("invalid Iceberg event timestamp type"))?;
+    creation.request(ValueLayout::storage_allocation_layout().map_err(|_| resource_creation())?)?;
+    creation.work(1)?;
+    let layout = ValueLayout::try_from_normalized_arrow(temporal.carrier(), creation.storage())
+        .map_err(|_| invalid_creation("invalid Iceberg event timestamp layout"))?;
+    creation.work(1)?;
+    let binding = FunctionValueType::try_from_value(value, layout)
+        .map_err(|_| invalid_creation("Iceberg event timestamp type and carrier differ"))?;
+    Ok(crate::schema_mapping::typed_value::DeclaredValue {
+        source_layout: event_timestamp_source_layout(),
+        binding,
+    })
+}
+
 fn resolve<'a>(
+    relation: &IcebergRuntimeRelation,
     schema: Option<&'a Schema>,
     column: &IcebergColumnHandle,
     creation: &mut ConnectorReadSchemaCreation<'_>,
 ) -> Result<Option<&'a NestedField>, CreationFailure> {
+    if column.table_changes_role().is_some() {
+        creation.work(1)?;
+        if !matches!(relation, IcebergRuntimeRelation::TableFunction(_)) {
+            return Err(invalid_creation(
+                "event column needs an Iceberg table_changes relation",
+            ));
+        }
+        return Ok(None);
+    }
     if IcebergMetadataColumn::from_field_id(column.base_field_id()).is_some()
         || column.base_field_id() == ICEBERG_CHANGE_OP_FIELD_ID
         || mutation_partition::is_file_metadata(column.base_field_id())
@@ -304,6 +363,36 @@ fn validate_column_declaration(
     relation: &IcebergRuntimeRelation,
     creation: &mut ConnectorReadSchemaCreation<'_>,
 ) -> Result<(), CreationFailure> {
+    if let IcebergRuntimeRelation::TableFunction(function) = relation {
+        creation.work(1)?;
+        if let Some(role) = column.table_changes_role() {
+            let expected = IcebergColumnHandle::table_changes_column(role)?;
+            if &expected != column {
+                return Err(invalid_creation(
+                    "Iceberg event column differs from its declared role",
+                ));
+            }
+        } else {
+            if IcebergMetadataColumn::from_field_id(column.base_field_id()).is_some()
+                || column.base_field_id() == ICEBERG_CHANGE_OP_FIELD_ID
+                || mutation_partition::is_file_metadata(column.base_field_id())
+            {
+                return Err(invalid_creation(
+                    "Iceberg table_changes does not expose table metadata columns",
+                ));
+            }
+            let expected = function
+                .scalar_integer_domains()
+                .get(&column.base_field_id())
+                .copied()
+                .filter(|_| column.is_base_column());
+            if column.scalar_integer_domain() != expected {
+                return Err(invalid_creation(
+                    "Iceberg table_changes integer domain differs from the end schema",
+                ));
+            }
+        }
+    }
     if let Some(metadata) = IcebergMetadataColumn::from_field_id(column.base_field_id()) {
         if !column.is_base_column()
             || metadata.column_name() != column.base_column_identity().name()
@@ -344,7 +433,9 @@ fn validate_column_declaration(
                 "Iceberg change operation column differs from its explicit source",
             ));
         }
-    } else if let Some(schema) = schema {
+    } else if let Some(schema) = schema
+        && column.table_changes_role().is_none()
+    {
         let mut root = None;
         for field in schema.as_struct().fields() {
             creation.work(1)?;
@@ -488,6 +579,7 @@ fn validate_identity(
 
 fn append_facts(
     source: &NestedField,
+    source_id: Option<i32>,
     path: &mut [u32; MAX_CONNECTOR_SOURCE_FIELD_PATH_DEPTH],
     depth: usize,
     facts: &mut Vec<ConnectorSourceFieldFacts>,
@@ -528,7 +620,7 @@ fn append_facts(
     let (request, work) = creation.observers();
     let fact = ConnectorSourceFieldFacts::try_new_observed(
         owned_path.into_boxed_slice(),
-        Some(source.id),
+        source_id,
         initial_default,
         attrs,
         &[PARQUET_FIELD_ID_META_KEY, ICEBERG_INITIAL_DEFAULT_META_KEY],
@@ -544,13 +636,22 @@ fn append_facts(
         Type::Struct(fields) => {
             for (ordinal, field) in fields.fields().iter().enumerate() {
                 path[depth] = u32::try_from(ordinal).map_err(|_| resource_creation())?;
-                append_facts(field, path, depth + 1, facts, source_bytes, creation)?;
+                append_facts(
+                    field,
+                    Some(field.id),
+                    path,
+                    depth + 1,
+                    facts,
+                    source_bytes,
+                    creation,
+                )?;
             }
         }
         Type::List(list) => {
             path[depth] = 0;
             append_facts(
                 &list.element_field,
+                Some(list.element_field.id),
                 path,
                 depth + 1,
                 facts,
@@ -562,7 +663,15 @@ fn append_facts(
             path[depth] = 0;
             for (ordinal, field) in [&map.key_field, &map.value_field].into_iter().enumerate() {
                 path[depth + 1] = ordinal as u32;
-                append_facts(field, path, depth + 2, facts, source_bytes, creation)?;
+                append_facts(
+                    field,
+                    Some(field.id),
+                    path,
+                    depth + 2,
+                    facts,
+                    source_bytes,
+                    creation,
+                )?;
             }
         }
         _ => {}

@@ -866,6 +866,7 @@ fn prepare_read_opening(
                                 relation,
                                 ProviderReadRelationNeed::Data { .. }
                                     | ProviderReadRelationNeed::FrozenInputSet { .. }
+                                    | ProviderReadRelationNeed::TableChanges { .. }
                             ) && let Some(original) = &binding.source_metadata
                                 && let Some(source) = original.source_read_facts()
                             {
@@ -1088,6 +1089,16 @@ async fn prepare_observation(
                     *to_snapshot_id,
                 ),
             },
+            ProviderReadRelationNeed::TableChanges {
+                start_snapshot_id,
+                end_snapshot_id,
+                ..
+            } => K::TableChanges {
+                window: novarocks_spi::connector::read_stack::ConnectorReadChangeWindow::new(
+                    *start_snapshot_id,
+                    *end_snapshot_id,
+                ),
+            },
             ProviderReadRelationNeed::MvContentTarget {
                 target_snapshot_id, ..
             } => {
@@ -1303,6 +1314,9 @@ fn relation_open_error(
         ProviderReadRelationNeed::Delta { .. } => {
             format!("provider read of {name} cannot open change window")
         }
+        ProviderReadRelationNeed::TableChanges { .. } => {
+            format!("provider read of {name} cannot open file events")
+        }
         ProviderReadRelationNeed::MvTarget { .. }
         | ProviderReadRelationNeed::MvContentTarget { .. } => {
             format!("provider read of {name} cannot open frozen MV target")
@@ -1340,6 +1354,9 @@ fn relation_open_missing(
         }
         ProviderReadRelationNeed::Delta { .. } => {
             format!("provider read of {name} exposes no change window")
+        }
+        ProviderReadRelationNeed::TableChanges { .. } => {
+            format!("provider read of {name} exposes no file events")
         }
         ProviderReadRelationNeed::MvTarget { .. }
         | ProviderReadRelationNeed::MvContentTarget { .. } => {
@@ -1713,7 +1730,9 @@ fn frozen_input(
         }
         // The binding retains the exact admitted generation. The endpoints
         // are stated by the Delta need and select the window at open time.
-        ProviderReadRelationNeed::Delta { .. } => return Ok(QueryFrozenReadInput::Current),
+        ProviderReadRelationNeed::Delta { .. } | ProviderReadRelationNeed::TableChanges { .. } => {
+            return Ok(QueryFrozenReadInput::Current);
+        }
         ProviderReadRelationNeed::MvTarget { .. }
         | ProviderReadRelationNeed::MvContentTarget { .. } => {
             return Err("MV target reads require their target admission"
@@ -1740,6 +1759,7 @@ fn frozen_input(
 fn unsupported_family(relation: &ProviderReadRelationNeed) -> String {
     let (family, owner) = match relation {
         ProviderReadRelationNeed::Delta { .. } => ("change window", "incremental view maintenance"),
+        ProviderReadRelationNeed::TableChanges { .. } => ("file events", "table_changes"),
         ProviderReadRelationNeed::MvTarget { .. }
         | ProviderReadRelationNeed::MvContentTarget { .. } => {
             ("MV target", "incremental view maintenance")
@@ -1761,6 +1781,7 @@ fn relation_identity(relation: &ProviderReadRelationNeed) -> &TableIdentity {
         | ProviderReadRelationNeed::FrozenInputSet { relation, .. }
         | ProviderReadRelationNeed::Metadata { relation, .. }
         | ProviderReadRelationNeed::Delta { relation, .. }
+        | ProviderReadRelationNeed::TableChanges { relation, .. }
         | ProviderReadRelationNeed::MvTarget { relation, .. }
         | ProviderReadRelationNeed::MvContentTarget { relation, .. }
         | ProviderReadRelationNeed::PinnedFileSet { relation } => relation,
@@ -2015,7 +2036,18 @@ fn assignments_for(
 ) -> Result<Vec<ConnectorReadAssignment>, ProviderReadError> {
     let mut assignments = Vec::with_capacity(columns.len());
     for column in columns {
-        let binding = unique_binding(bindings, column.name(), name)?;
+        let binding = match column.relation_column_index() {
+            Some(index) => bindings
+                .get(index as usize)
+                .filter(|binding| binding.name() == column.name() && !binding.is_hidden())
+                .ok_or_else(|| {
+                    ProviderReadError::Contract(format!(
+                        "provider read of {name} lost column '{}' at original position {index}",
+                        column.name()
+                    ))
+                })?,
+            None => unique_binding(bindings, column.name(), name)?,
+        };
         let assignment = ConnectorReadAssignment::try_new(
             format!("{READ_VARIABLE_PREFIX}{}", column.ordinal()),
             binding.column().clone(),
@@ -2386,7 +2418,7 @@ fn read_properties(
 }
 
 /// The request-scoped control one read's attempt access is sealed against.
-fn request_control_for(
+pub(super) fn request_control_for(
     read: &ConnectorControlReadBinding,
     context: &ConnectorRequestContext,
 ) -> Result<ConnectorReadRequestControl, ProviderReadError> {

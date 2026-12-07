@@ -78,6 +78,12 @@ pub enum QueryFrozenReadInput {
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum QueryTableBindingSelector {
     StrictBaseTable,
+    TableChanges {
+        occurrence: novarocks_sql_parser::Span,
+        stored_view: Option<novarocks_types::naming::TableIdentity>,
+        start_snapshot_id: i64,
+        end_snapshot_id: i64,
+    },
     /// One logical write target of the query's write session. It remains
     /// separate from a read binding for the same physical table because the
     /// writer's frozen physical schema may include hidden lineage or MV state
@@ -117,6 +123,24 @@ pub enum QueryTableBindingSelector {
 }
 
 impl QueryTableBindingKey {
+    pub(crate) fn table_changes(
+        selectors: &novarocks_sql::compiler::TableChangesSelectors,
+        need: &novarocks_sql::compiler::TableChangesNeed,
+    ) -> Self {
+        let name = &selectors.relation;
+        Self::new(
+            &name.catalog,
+            &name.namespace,
+            &name.table,
+            QueryTableBindingSelector::TableChanges {
+                occurrence: need.span(),
+                stored_view: need.invocation().stored_view().cloned(),
+                start_snapshot_id: selectors.start_snapshot_id,
+                end_snapshot_id: selectors.end_snapshot_id,
+            },
+        )
+    }
+
     pub fn strict_base(catalog: &str, namespace: &str, table: &str) -> Self {
         Self::new(
             catalog,
@@ -730,6 +754,18 @@ pub struct QueryTableBindingStore {
             crate::mv::domain::persistence::source_bindings::MvNestedViewObservation,
         >,
     >,
+    pub(crate) table_changes_sources: tokio::sync::Mutex<
+        HashMap<
+            novarocks_types::naming::TableIdentity,
+            (ConnectorTableMetadata, ConnectorControlPlanningPin),
+        >,
+    >,
+    pub(crate) table_changes_calls: tokio::sync::Mutex<
+        Vec<(
+            novarocks_sql::compiler::TableChangesInvocation,
+            novarocks_sql::compiler::TableChangesSelectors,
+        )>,
+    >,
     local_views: Mutex<
         Option<
             Result<
@@ -799,6 +835,8 @@ impl QueryTableBindingStore {
             mv_rewrite_reads: tokio::sync::Mutex::new(HashMap::new()),
             retained_mv_views: tokio::sync::Mutex::new(HashMap::new()),
             nested_mv_view_reads: Mutex::new(BTreeMap::new()),
+            table_changes_sources: tokio::sync::Mutex::new(HashMap::new()),
+            table_changes_calls: tokio::sync::Mutex::new(Vec::new()),
             local_views: Mutex::new(None),
             #[cfg(test)]
             sealed_for_topology_replan: AtomicBool::new(false),
@@ -929,6 +967,38 @@ impl QueryTableBindingStore {
             .map_err(super::query_catalog::catalog_application_resolution_error)
     }
 
+    pub(crate) fn acquire_table_changes_pin(
+        &self,
+        binding: &novarocks_spi::connector::ConnectorProviderBindingKey,
+        catalogs: &dyn novarocks_catalog::CatalogApplicationPort,
+        controls: &dyn novarocks_spi::connector::ConnectorControlResolver,
+    ) -> CatalogResolutionResult<ConnectorControlPlanningPin> {
+        use super::quoted_metadata_qualification::CatalogReadFenceError;
+        self.qualified_catalog_read(binding)?
+            .acquire_for_read(catalogs, controls)
+            .map_err(|error| match error {
+                CatalogReadFenceError::Catalog(error) => {
+                    super::query_catalog::catalog_application_resolution_error(error)
+                }
+                CatalogReadFenceError::Connector(error) => {
+                    CatalogResolutionError::from_connector(error)
+                }
+            })
+    }
+
+    pub(crate) fn verify_table_changes_pin(
+        &self,
+        binding: &novarocks_spi::connector::ConnectorProviderBindingKey,
+        catalogs: &dyn novarocks_catalog::CatalogApplicationPort,
+        pin: &ConnectorControlPlanningPin,
+    ) -> CatalogResolutionResult<()> {
+        let selection = self.qualified_catalog_read(binding)?;
+        selection
+            .verify_pin(pin)
+            .and_then(|()| selection.verify_current(catalogs))
+            .map_err(super::query_catalog::catalog_application_resolution_error)
+    }
+
     pub(crate) fn capture_local_views(
         &self,
         capture: impl FnOnce() -> Result<novarocks_query::view::LocalViewSnapshot, String>,
@@ -958,6 +1028,7 @@ impl QueryTableBindingStore {
     /// Close catalog capture after the owner's final round. An already
     /// admitted write session can still register its write-target binding.
     pub(crate) async fn seal_catalog_observations(&self) {
+        let _table_changes = self.table_changes_calls.lock().await;
         let _observations = self.observed_relations.lock().await;
         self.catalog_observations_sealed
             .store(true, Ordering::Release);
@@ -1197,6 +1268,23 @@ impl QueryTableBindingStore {
             .get(&id)
             .cloned()
             .ok_or_else(|| "SQL table binding token is missing from this request".to_string())
+    }
+
+    pub(crate) fn known_table_changes_binding(
+        &self,
+        key: &QueryTableBindingKey,
+    ) -> Result<Option<SqlTableBindingId>, String> {
+        self.entries
+            .lock()
+            .map_err(|_| "query table binding lock is poisoned".to_owned())?
+            .get(key)
+            .map(|binding| {
+                binding
+                    .as_ref()
+                    .map(|binding| binding.id)
+                    .map_err(|error| error.clone().into_message())
+            })
+            .transpose()
     }
 
     /// Recover provider scan facts only through the exact request-local token.

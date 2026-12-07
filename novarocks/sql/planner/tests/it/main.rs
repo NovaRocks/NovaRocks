@@ -32,6 +32,7 @@ mod prepared_description;
 mod root_render_type;
 mod set_operations;
 mod system_relation_visibility;
+mod table_changes;
 mod table_sequence;
 mod truth_test_analysis;
 

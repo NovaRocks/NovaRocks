@@ -177,6 +177,40 @@ impl SqlCapturedCatalogPreparation {
         Ok(self)
     }
 
+    pub fn prepare_description_table_changes(
+        &self,
+        parameters: &super::SqlPreparedParameters,
+        functions: std::sync::Arc<dyn super::SqlFunctionCatalog>,
+        sealed_functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
+        policy: super::ConstantValidation,
+    ) -> Result<Box<[super::TableChangesNeed]>, SqlCompileError> {
+        let capture = self.description.as_deref().ok_or_else(|| {
+            SqlCompileError::InvalidRequest("Description requires its own schema capture".into())
+        })?;
+        self.catalog.prepare_table_changes(
+            functions,
+            sealed_functions,
+            &capture.session.sql_semantics,
+            policy,
+            Some(parameters),
+            &self.control,
+        )
+    }
+
+    pub fn has_table_changes(&self) -> bool {
+        self.catalog.has_table_changes()
+    }
+
+    pub fn continue_table_changes(
+        &mut self,
+        needs: &[super::TableChangesNeed],
+        facts: Box<[super::TableChangesFact]>,
+    ) -> Result<(), SqlCompileError> {
+        self.control.check()?;
+        super::table_changes::validate_descriptions(needs, &facts)?;
+        self.catalog.install_table_changes(facts)
+    }
+
     /// Analyze using the completed SchemaOnly capture and, for a write
     /// source, the original target assignment declaration supplied by its owner.
     pub fn describe(

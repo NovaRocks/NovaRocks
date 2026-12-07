@@ -228,6 +228,7 @@ pub(super) fn nominal_declarations(
     match relation {
         IcebergRuntimeRelation::Table(table) => Some(table.nominal_declarations()),
         IcebergRuntimeRelation::ChangeWindow(window) => Some(window.nominal_declarations()),
+        IcebergRuntimeRelation::TableFunction(function) => Some(function.nominal_declarations()),
         _ => None,
     }
 }
@@ -408,7 +409,11 @@ pub(super) fn source_facts(
     }
     let fact =
         fact_at(source, root_path, work)?.ok_or_else(|| invalid("missing public source fact"))?;
-    if fact.field_id() != Some(column.base_field_id()) || fact.initial_default().is_some() {
+    let source_id = column
+        .table_changes_role()
+        .is_none()
+        .then_some(column.base_field_id());
+    if fact.field_id() != source_id || fact.initial_default().is_some() {
         return Err(invalid("synthetic source field ID/default differs"));
     }
     for key in ["doc", "ARROW:extension:name", "ARROW:extension:metadata"] {

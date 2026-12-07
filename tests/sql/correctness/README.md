@@ -88,7 +88,7 @@ authoritative current list.
 | `table-function` | `table-function` | admission<br>catalogs: ice_rest |
 | `tpc-ds` | `workload-query` | full<br>3 real BEs<br>tpc-ds scale 1GB READY<br>dataset: Requires a READY scale 1GB TPC-DS dataset. |
 | `tpc-h` | `workload-query` | full<br>3 real BEs<br>tpc-h scale 1 READY<br>dataset: Requires a READY scale 1 TPC-H dataset. |
-| `trino-reference` | `statistics` | full<br>3 real BEs<br>catalogs: ice_rest<br>fixture: Requires the declared Trino reference image and the shared REST and MinIO fixture. |
+| `trino-reference` | `statistics` | full<br>3 real BEs<br>catalogs: ice_rest<br>fixture: Requires the declared Trino reference image and an Iceberg REST fixture.<br>fixture: Requires the declared Trino reference image, Spark, and an Iceberg REST fixture. |
 <!-- sql-suite-map:end -->
 
 The table shows each suite's default primary feature. See the
