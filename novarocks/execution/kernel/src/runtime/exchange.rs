@@ -211,10 +211,10 @@ impl Default for ExecutionExchangeRegistry {
 }
 
 impl ExecutionExchangeRegistry {
-    /// Reconsiders grants whose originally bound Work actually refunded.
-    /// Called by the existing BE memory-maintenance owner.
     pub fn poll_waiting_work_refunds(&self, coverage: Option<&novarocks_memory::CoverageReceipt>) {
-        self.unit_slots.poll_waiting_refunds(coverage);
+        if let Some(coverage) = coverage {
+            self.unit_slots.poll_waiting_refunds(coverage);
+        }
     }
 
     pub fn try_flow_snapshot(&self) -> Option<super::exchange_slots::ExchangeFlowSnapshot> {
@@ -348,7 +348,6 @@ impl std::ops::DerefMut for SourcedExchangeChunk {
 #[derive(Default)]
 struct ReceiverState {
     expected_senders: usize,
-    units: unit_ingress::UnitQueue,
     #[cfg(novarocks_dev_controls)]
     test_observer: Option<Arc<dyn TestEventObserver>>,
     expected: Option<ExpectedReceiverSchema>,
@@ -721,11 +720,8 @@ impl ExecutionExchangeRegistry {
         }
         // Finish every fallible recipe construction before publishing a new
         // registry entry: the caller only owns rollback after registration.
-        let recipe = online_unit::prepare_receiver_recipe(
-            &wire_chunk_schema,
-            &chunk_schema,
-            creation_factory.as_ref(),
-        )?;
+        let recipe =
+            online_unit::prepare_recipe(&wire_chunk_schema, &[], creation_factory.as_ref())?;
         if is_key_canceled(registry, &key) {
             return Err(exchange_stopped());
         }
@@ -894,15 +890,20 @@ impl ExchangeReceiverPin {
         &self,
         expected_senders: usize,
     ) -> Result<InputDrain, ExchangeFailure> {
+        let owner = self
+            .receiver
+            .unit_owner()
+            .ok_or_else(|| exchange_contract("exchange input has no Unit owner"))?;
+        let (queued, finished, _, _) = owner.slots.status(self.consumer);
         let state = self.receiver.mu.lock().expect("exchange receiver lock");
         if state.canceled {
             return Err(exchange_stopped());
         }
-        if !state.chunks.is_empty() || state.units.queued_units() != 0 {
+        if !state.chunks.is_empty() || queued != 0 {
             return Ok(InputDrain::Intake);
         }
         let expected = state.expected_senders.max(expected_senders);
-        Ok(if state.units.exhausted(expected) {
+        Ok(if finished == expected {
             InputDrain::Finished
         } else {
             InputDrain::Pending
@@ -933,18 +934,14 @@ impl ExchangeReceiverPin {
             return true;
         };
         let r = &self.receiver;
+        let (queued_units, finished, ready, terminal) = owner.slots.status(self.consumer);
         let st = r.mu.lock().expect("exchange receiver lock");
-        let canceled = st.canceled;
-        let has_chunks = !st.chunks.is_empty()
-            || st
-                .units
-                .has_ready(self.consumer, &owner.slots, &r.observable);
+        let canceled = st.canceled || terminal || owner.failed();
+        let has_chunks = !st.chunks.is_empty() || ready;
         let expected = st.expected_senders.max(expected_senders);
-        let finished = st.units.finished_senders();
-        let finished_ready = st.units.exhausted(expected);
+        let finished_ready = finished == expected;
         let res = canceled || has_chunks || finished_ready;
         if res && should_log_exchange_ready() {
-            let queued_units = st.units.queued_units();
             debug!(
                 "exchange ready: task_key={} node_id={} expected_param={} expected_senders={} finished_senders={} queued_units={} canceled={} ready_chunks={} ready_finished={}",
                 self.key.task_key_uuid(),
@@ -958,7 +955,6 @@ impl ExchangeReceiverPin {
                 finished_ready
             );
         } else if !res && should_log_exchange_not_ready() {
-            let queued_units = st.units.queued_units();
             debug!(
                 "exchange not ready: task_key={} node_id={} expected_senders={} finished_senders={} queued_units={} canceled={}",
                 self.key.task_key_uuid(),
@@ -1031,12 +1027,14 @@ impl ExecutionExchangeRegistry {
             let guard = self.receivers.lock().expect("exchange lock");
             guard.get(&key).cloned()
         }?;
+        let (queued_units, finished_senders, _, _) = receiver
+            .unit_owner()
+            .map_or((0, 0, false, false), |owner| owner.slots.status(0));
         let st = receiver.mu.lock().expect("exchange receiver lock");
-        let queued_units = st.units.queued_units();
         let queued_rows = (queued_units == 0).then(|| st.chunks.iter().map(|c| c.len()).sum());
         Some(ExchangeReceiverSnapshot {
             expected_senders: st.expected_senders,
-            finished_senders: st.units.finished_senders(),
+            finished_senders,
             queued_units,
             queued_chunks: st.chunks.len(),
             queued_rows,

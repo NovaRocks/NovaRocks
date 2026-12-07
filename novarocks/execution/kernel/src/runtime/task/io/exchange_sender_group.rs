@@ -21,12 +21,11 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use bytes::Bytes;
 use novarocks_execution_contract::{ExchangeDeliveryRequirement, ExchangeStreamIdentity};
 use novarocks_failure_types::{FailureClass, FailureFact, FailureProjection};
 use novarocks_memory::{Account, AccountId};
 
-use crate::runtime::observable::Observable;
+use crate::runtime::observable::{Observable, ObserverSubscription};
 use crate::runtime::profile::{OperatorProfiles, ProfileUnit, clamp_u128_to_i64};
 use crate::runtime::runtime_state::RuntimeErrorState;
 use crate::runtime::task::{ExecutionFailure, ExecutionReason, ExecutionResult};
@@ -35,10 +34,10 @@ use super::ExchangeFrameTransmitter;
 use super::exchange_edge::{
     EdgeSendGate, EdgeSendState, ExchangeDestinationKey, ExchangeEdgeGates,
 };
+use super::exchange_retained_payload::{ExchangeRetainedPayload, ExchangeSendBuffer};
 use super::exchange_stream_sender::{
     ExchangeSenderStopState, ExchangeStreamSender, ExchangeStreamSenderConfig,
-    ExchangeStreamSenderStatus, ExchangeUnitPublishOutcome, ExchangeUnitSendScheduler,
-    ExchangeUnitSenderError,
+    ExchangeStreamSenderStatus, ExchangeUnitSendScheduler, ExchangeUnitSenderError,
 };
 
 #[derive(Debug)]
@@ -107,6 +106,7 @@ struct Binding {
     gates: Arc<ExchangeEdgeGates>,
     entries: BTreeMap<ExchangeStreamIdentity, Arc<Entry>>,
     work: Option<AccountId>,
+    send_buffer: Option<(Arc<ExchangeSendBuffer>, ObserverSubscription)>,
 }
 #[derive(Default)]
 struct State {
@@ -194,6 +194,7 @@ impl ExchangeSenderGroup {
             gates,
             observation,
             None,
+            None,
         )
     }
 
@@ -206,6 +207,7 @@ impl ExchangeSenderGroup {
         gates: Arc<ExchangeEdgeGates>,
         observation: Option<&novarocks_memory::lane::LaneShards>,
         work: Option<&Account>,
+        send_buffer: Option<&Arc<ExchangeSendBuffer>>,
     ) -> ExecutionResult<()> {
         let task = control
             .task_identity()
@@ -217,6 +219,11 @@ impl ExchangeSenderGroup {
                 || !Arc::ptr_eq(&bound.scheduler, &scheduler)
                 || !Arc::ptr_eq(&bound.gates, &gates)
                 || bound.work != work.map(Account::id)
+                || bound
+                    .send_buffer
+                    .as_ref()
+                    .map(|(buffer, _)| Arc::as_ptr(buffer))
+                    != send_buffer.map(Arc::as_ptr)
                 || bound.entries.len() != configs.len()
                 || configs.iter().any(|config| {
                     bound
@@ -294,6 +301,20 @@ impl ExchangeSenderGroup {
             );
         }
         let wake_gates = gates.clone();
+        let send_buffer = send_buffer
+            .map(|buffer| {
+                let observable = Arc::downgrade(&self.observable);
+                let wake = buffer
+                    .observable()
+                    .try_subscribe(Arc::new(move || {
+                        if let Some(observable) = observable.upgrade() {
+                            observable.notify_observers();
+                        }
+                    }))
+                    .map_err(ExecutionFailure::from_domain)?;
+                Ok::<_, ExecutionFailure>((buffer.clone(), wake))
+            })
+            .transpose()?;
         state.binding = Some(Binding {
             control,
             transmitter,
@@ -301,6 +322,7 @@ impl ExchangeSenderGroup {
             gates,
             entries,
             work: work.map(Account::id),
+            send_buffer,
         });
         drop(state);
         wake_gates.register_open_waiter(&self.observable);
@@ -330,15 +352,9 @@ impl ExchangeSenderGroup {
     }
     pub(crate) fn can_publish(&self, stream: ExchangeStreamIdentity) -> bool {
         self.entry(stream).is_ok_and(|entry| {
-            let snapshot = entry.sender.snapshot();
-            if snapshot.status == ExchangeStreamSenderStatus::AwaitingTaskStop {
-                return false;
-            }
             // Definitive terminal/AfterEnd outcomes must remain runnable so
             // the driver surfaces them, rather than parking without a wake.
-            snapshot.status != ExchangeStreamSenderStatus::Open
-                || snapshot.retention.end_sequence.is_some()
-                || snapshot.pending_grant.is_none()
+            entry.sender.snapshot().status != ExchangeStreamSenderStatus::AwaitingTaskStop
         })
     }
     pub(crate) fn has_end(&self, stream: ExchangeStreamIdentity) -> bool {
@@ -352,8 +368,7 @@ impl ExchangeSenderGroup {
     pub(crate) fn publish(
         self: &Arc<Self>,
         stream: ExchangeStreamIdentity,
-        payload: &Bytes,
-        end: bool,
+        payload: &ExchangeRetainedPayload,
     ) -> ExecutionResult<GroupPublication> {
         if let Some(failure) = self.failure() {
             return Err(failure);
@@ -366,41 +381,13 @@ impl ExchangeSenderGroup {
             ExchangeStreamSenderStatus::Withdrawn => return Ok(GroupPublication::Withdrawn),
             _ => {}
         }
-        if end
-            && entry
-                .end
-                .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
-                .is_err()
-        {
-            return if entry.end.load(Ordering::Acquire) == 1 {
-                Ok(GroupPublication::Backpressured)
-            } else {
-                Err(contract(
-                    "exchange data cannot republish an already published End",
-                ))
-            };
-        }
-        let result = entry.sender.publish(payload, end);
-        if end {
-            entry.end.store(
-                if matches!(result, Ok(ExchangeUnitPublishOutcome::Published(_))) {
-                    2
-                } else {
-                    0
-                },
-                Ordering::Release,
-            );
-        }
-        match result {
-            Ok(ExchangeUnitPublishOutcome::Published(_)) => Ok(GroupPublication::Published),
-            Ok(ExchangeUnitPublishOutcome::Backpressured)
-            | Err(ExchangeUnitSenderError::Kernel(
-                novarocks_execution_contract::ordered_retained_stream::StreamError::WindowFull,
-            )) => Ok(GroupPublication::Backpressured),
+        match entry.sender.publish_retained(payload) {
+            Ok(_) => Ok(GroupPublication::Published),
             Err(ExchangeUnitSenderError::Stopped) => self.stopped_publication(&entry),
             Err(error) => Err(sender_error(error)),
         }
     }
+
     pub(crate) fn finish(
         self: &Arc<Self>,
         stream: ExchangeStreamIdentity,
@@ -558,7 +545,6 @@ fn same_config(a: &ExchangeStreamSenderConfig, b: &ExchangeStreamSenderConfig) -
         && a.sender_id == b.sender_id
         && a.backend_number == b.backend_number
         && a.delivery == b.delivery
-        && a.retained_window == b.retained_window
         && a.max_unit_bytes == b.max_unit_bytes
         && a.retry_delay == b.retry_delay
 }
@@ -571,6 +557,21 @@ struct MeasuredTransmitter {
     profiles: Arc<Mutex<Option<OperatorProfiles>>>,
 }
 impl ExchangeFrameTransmitter for MeasuredTransmitter {
+    fn exchange_delivery_fits(
+        &self,
+        request: super::exchange_unit::ExchangeDeliverySizing<'_>,
+    ) -> bool {
+        self.inner.exchange_delivery_fits(request)
+    }
+
+    fn exchange_backlog_fits(
+        &self,
+        stream: ExchangeStreamIdentity,
+        backlog: &super::exchange_unit::ExchangeBacklog,
+    ) -> bool {
+        self.inner.exchange_backlog_fits(stream, backlog)
+    }
+
     #[cfg(novarocks_dev_controls)]
     fn test_dispatch_hold(
         &self,
@@ -589,7 +590,13 @@ impl ExchangeFrameTransmitter for MeasuredTransmitter {
         activity: super::exchange_unit::ExchangeCallActivity,
         done: super::exchange_unit::ExchangeDeliveryCallback,
     ) {
-        let bytes = frame.receiver.payload.len();
+        let units = frame.receiver.units.len();
+        let bytes = frame
+            .receiver
+            .units
+            .iter()
+            .map(|unit| unit.payload.len())
+            .sum::<usize>();
         let profiles = self.profiles.clone();
         let started = std::time::Instant::now();
         self.inner.deliver_unit(
@@ -606,6 +613,9 @@ impl ExchangeFrameTransmitter for MeasuredTransmitter {
                     profile
                         .common
                         .counter_add("RequestSent", ProfileUnit::Unit, 1);
+                    profile
+                        .common
+                        .counter_add_unit("UnitsSent", clamp_u128_to_i64(units as u128));
                     profile.common.counter_add(
                         "BytesSent",
                         ProfileUnit::Bytes,
@@ -726,7 +736,6 @@ mod tests {
                 destination: crate::runtime::endpoint::RuntimeEndpoint::new("127.0.0.1", 9090).unwrap(),
                 sender_count: 1, sender_id: 0, backend_number: 1,
                 delivery: ExchangeDeliveryRequirement::DemandDriven,
-                retained_window: fixture.runtime.exchange_flow_limits().stream_window(),
                 max_unit_bytes: novarocks_execution_contract::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
                 retry_delay: std::time::Duration::from_millis(10),
             }],
@@ -745,7 +754,10 @@ mod tests {
         );
         assert_eq!(
             group
-                .publish(stream, &Bytes::from_static(b"never sent"), false)
+                .publish(
+                    stream,
+                    &ExchangeRetainedPayload::new(b"never sent".to_vec(), None),
+                )
                 .unwrap(),
             GroupPublication::Withdrawn
         );

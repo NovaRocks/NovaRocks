@@ -187,7 +187,7 @@ pub fn supports_result_content_key(data_type: &arrow_schema::DataType) -> bool {
 /// Revision 58 adds the nominal NUMBER declaration and its canonical carrier.
 /// Revision 59 freezes single and directly paired partial/final LIMIT phases.
 /// Revision 60 adds the recursion-depth probe to row-count assertions.
-pub const PLAN_CONTRACT_REVISION: u32 = 60;
+pub const PLAN_CONTRACT_REVISION: u32 = 61;
 
 #[cfg(test)]
 mod tests;

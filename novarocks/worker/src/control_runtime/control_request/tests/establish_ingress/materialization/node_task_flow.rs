@@ -256,7 +256,7 @@ fn execution_runtime() -> Arc<ExecutionRuntime> {
         ExecutionRuntime::new(
             ExecutionRuntimeConfig {
                 driver_threads: 1,
-                exchange_io_max_inflight_bytes: 1024,
+                exchange_send_buffer_bytes: 1024,
                 exchange_max_transmit_batched_bytes: 1024,
                 operator_buffer_chunks: 1,
                 local_exchange_buffer_mem_limit_per_driver: 1024,
@@ -444,6 +444,20 @@ struct Ports;
 // Execution's result-only fixture, every active Unit operation must fail here
 // instead of manufacturing a grant, custody acknowledgement or call exit.
 impl ExchangeFrameTransmitter for Ports {
+    fn exchange_delivery_fits(
+        &self,
+        _: novarocks_execution::runtime::task::io::exchange_unit::ExchangeDeliverySizing<'_>,
+    ) -> bool {
+        true
+    }
+    fn exchange_backlog_fits(
+        &self,
+        _: novarocks_execution_contract::ExchangeStreamIdentity,
+        _: &novarocks_execution::runtime::task::io::exchange_unit::ExchangeBacklog,
+    ) -> bool {
+        true
+    }
+
     fn deliver_unit(
         &self,
         _: novarocks_execution::runtime::task::io::exchange_unit::ExchangeUnitFrame,

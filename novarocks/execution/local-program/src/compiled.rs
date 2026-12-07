@@ -62,6 +62,7 @@ pub struct CompiledExchangeInput {
     pub routing_layout: Option<crate::StaticLayout>,
     pub role: crate::ProgramOutputRole,
     pub delivery: novarocks_execution_contract::ExchangeDeliveryRequirement,
+    pub order: crate::ExchangeInputOrder,
     pub routing: CompiledExchangeRouting,
     /// Physical NodeId of the receiving ExchangeSource; senders address it.
     pub receiver_node: u32,
@@ -590,10 +591,11 @@ fn validate_exchange_inputs(
                     node,
                     role,
                     delivery,
+                    order,
                     ..
                 } = declared
                 {
-                    declarations.insert(*node, (*role, *delivery));
+                    declarations.insert(*node, (*role, *delivery, *order));
                 }
                 work.step().map_err(LocalProgramCompileError::Control)?;
             }
@@ -623,7 +625,7 @@ fn validate_exchange_inputs(
                     validate_exchange_layout_prefix(*id, transport, layout, &mut work)?;
                 }
                 let requirement = declarations.get(id).copied();
-                if requirement != Some((input.role, input.delivery))
+                if requirement != Some((input.role, input.delivery, input.order))
                     || (input.role != crate::ProgramOutputRole::Relational
                         && input.delivery
                             != novarocks_execution_contract::ExchangeDeliveryRequirement::MustDrain)

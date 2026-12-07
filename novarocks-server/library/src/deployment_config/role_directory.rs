@@ -858,7 +858,16 @@ impl RoleDirectory {
     }
 
     pub(crate) fn finish(mut self) -> Result<EffectiveReport, Diagnostic> {
-        if let Some(entry) = self.sidecar.values().next() {
+        if let Some((key, entry)) = self.sidecar.first_key_value() {
+            if let Some(declaration) = self.declaration(FilePurpose::Sidecar, key)
+                && let Policy::Unsupported(impact) = declaration.policy
+            {
+                return Err(self.error(
+                    &entry.source,
+                    DiagnosticKind::Unsupported(impact),
+                    Some(declaration.description),
+                ));
+            }
             return Err(self.error(
                 &entry.source,
                 DiagnosticKind::UnknownKey,

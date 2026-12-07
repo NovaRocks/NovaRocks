@@ -5940,10 +5940,7 @@ mod root_quantum_retirement_tests {
         use crate::runtime::task::io::{
             ExchangeReceiverKey, ExchangeReceiverRegistration,
             exchange::test_support::Fixture,
-            exchange_unit::{
-                ExchangeDemandEntry, ExchangeDemandOperation, ExchangeUnitDemand, ExchangeUnitItem,
-                ExchangeUnitReceiverFrame, ExchangeUnitSequence,
-            },
+            exchange_unit::{ExchangeDemandEntry, ExchangeUnitReceiverFrame},
         };
         let fixture = Fixture::new();
         let source = UniqueId::new(42_101, 1);
@@ -5991,6 +5988,7 @@ mod root_quantum_retirement_tests {
                         .exchange_flow_limits()
                         .max_unit_payload_bytes() as u64,
                     memory.clone(),
+                    novarocks_execution_contract::ExchangeInputOrder::Unordered,
                 )
                 .unwrap();
             Arc::new(
@@ -6027,36 +6025,19 @@ mod root_quantum_retirement_tests {
             )
             .unwrap(),
         );
-        let demand = ExchangeUnitDemand {
-            sequence: ExchangeUnitSequence::FIRST,
-            wire_bytes: payload.len() as u64,
-        };
+
         fixture
             .port
             .register_unit_demand(
                 key,
-                ExchangeDemandEntry {
-                    stream,
-                    operation: ExchangeDemandOperation::Register(demand),
-                },
+                ExchangeDemandEntry::test_backlog(stream, 1, 0, payload.len() as u64),
             )
             .unwrap();
         let receipt = fixture
             .port
             .receive_unit(
                 key,
-                ExchangeUnitReceiverFrame {
-                    stream,
-                    sender_count: 1,
-                    sender_id: 0,
-                    backend_number: 0,
-                    item: ExchangeUnitItem::Unit {
-                        demand,
-                        end_after_unit: true,
-                    },
-                    payload,
-                    next_demand: None,
-                },
+                ExchangeUnitReceiverFrame::test_single_unit(stream, 1, 1, 0, payload, true),
             )
             .unwrap();
         assert_eq!(receipt.facts.custody_through, 2);

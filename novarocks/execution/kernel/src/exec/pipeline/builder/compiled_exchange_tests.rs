@@ -490,6 +490,20 @@ struct LoopbackTransmitter {
 }
 
 impl ExchangeFrameTransmitter for LoopbackTransmitter {
+    fn exchange_delivery_fits(
+        &self,
+        request: crate::runtime::task::io::exchange_unit::ExchangeDeliverySizing<'_>,
+    ) -> bool {
+        self.unit.exchange_delivery_fits(request)
+    }
+    fn exchange_backlog_fits(
+        &self,
+        stream: novarocks_execution_contract::ExchangeStreamIdentity,
+        backlog: &crate::runtime::task::io::exchange_unit::ExchangeBacklog,
+    ) -> bool {
+        self.unit.exchange_backlog_fits(stream, backlog)
+    }
+
     fn deliver_unit(
         &self,
         frame: crate::runtime::task::io::exchange_unit::ExchangeUnitFrame,

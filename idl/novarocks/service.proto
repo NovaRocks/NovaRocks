@@ -40,7 +40,7 @@ service NovaRocksGrpc {
   // Retired bidirectional compatibility entrypoint; returns unimplemented.
   // Request/reply field numbers and names remain permanently reserved.
   rpc Exchange(stream ExchangeRequest) returns (stream ExchangeResponse);
-  // Sole production Exchange path: receiver-authorized ordered Unit/End.
+  // Sole production Exchange path: receiver-authorized complete Unit batches and cumulative control.
   rpc DeliverExchangeUnit(DeliverExchangeUnitRequest) returns (DeliverExchangeUnitResponse);
   rpc RegisterExchangeDemand(RegisterExchangeDemandRequest) returns (RegisterExchangeDemandResponse);
   rpc SubscribeExchangeGrants(SubscribeExchangeGrantsRequest) returns (stream ExchangeGrantBatch);
@@ -517,17 +517,23 @@ message ExchangeResponse {
 
 // The ordered unit domain starts at 1. End occupies its own sequence and no
 // data slot; custody and actual input consumption are independent facts.
-message ExchangeUnitDemand {
-  uint64 sequence = 1;
-  uint64 wire_bytes = 2;
+message ExchangeBacklog {
+  uint64 next_sequence = 1;
+  uint64 start_offset = 2;
+  uint64 pending_wire_bytes = 3;
+  uint64 head_wire_bytes = 4;
+  repeated uint64 following_wire_lengths = 5;
 }
 message ExchangeUnitData {
   uint64 sequence = 1;
-  uint64 wire_bytes = 2;
-  bytes payload = 3;
-  bool end_after_unit = 4;
+  uint64 start_offset = 2;
+  uint64 wire_bytes = 3;
+  bytes payload = 4;
 }
-message ExchangeUnitEnd { uint64 sequence = 1; }
+message ExchangeUnitEnd {
+  uint64 sequence = 1;
+  uint64 end_offset = 2;
+}
 message ExchangeUnitConsumed { uint64 final_sequence = 1; }
 message ExchangeUnitReceiverClosed {
   oneof disposition {
@@ -538,10 +544,13 @@ message ExchangeUnitReceiverClosed {
 message ExchangeStreamState {
   ExchangeStreamIdentity stream = 1;
   uint64 custody_through = 2;
-  uint64 granted_through = 3;
+  reserved 3;
+  reserved "granted_through";
   // Irreversible source stop, never a proof of normal receiver consumption.
   bool sender_stopped = 4;
   ExchangeUnitReceiverClosed receiver_closed = 5;
+  uint64 credit_end_offset = 6;
+  optional uint64 observed_end_sequence = 7;
 }
 enum ExchangeUnitVerdict {
   EXCHANGE_UNIT_VERDICT_UNSPECIFIED = 0;
@@ -553,8 +562,8 @@ message ExchangeUnitObservation {
   ExchangeStreamState state = 2;
 }
 message DeliverExchangeUnitRequest {
-  reserved 6, 7, 8;
-  reserved "eos", "sequence", "payload";
+  reserved 6, 7, 8, 20 to 22;
+  reserved "eos", "sequence", "payload", "unit", "end", "next_demand";
   // Redundant frozen envelope fields are all cross-checked against stream.
   int64 task_key_hi = 1;
   int64 task_key_lo = 2;
@@ -566,25 +575,29 @@ message DeliverExchangeUnitRequest {
   uint32 sender_ordinal = 11;
   uint32 sender_count = 12;
   ExchangeStreamIdentity stream = 13;
-  oneof item {
-    ExchangeUnitData unit = 20;
-    ExchangeUnitEnd end = 21;
-  }
-  ExchangeUnitDemand next_demand = 22;
+  repeated ExchangeUnitData units = 23;
+  ExchangeUnitEnd terminal_end = 24;
+  ExchangeBacklog backlog = 25;
 }
 message DeliverExchangeUnitResponse {
-  uint64 item_sequence = 1;
+  reserved 1;
+  reserved "item_sequence";
   oneof outcome {
     ExchangeUnitObservation observed = 2;
     FailureFact refused = 3;
   }
+  uint64 first_sequence = 4;
+  uint64 last_sequence = 5;
 }
 message StopExchangeSender {}
 message ExchangeDemandEntry {
+  reserved 2;
+  reserved "demand";
   ExchangeStreamIdentity stream = 1;
   oneof operation {
-    ExchangeUnitDemand demand = 2;
     StopExchangeSender stop_sender = 3;
+    ExchangeBacklog backlog = 4;
+    ExchangeUnitEnd terminal_end = 6;
   }
 }
 message RegisterExchangeDemandRequest {

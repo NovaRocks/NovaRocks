@@ -35,8 +35,7 @@ const PIPELINE_DOP: i32 = 2;
 const TRANSMIT_BATCH_BYTES: u64 = 256;
 const TRANSPORT_TIMEOUT_MS: u64 = 10_000;
 const LIMIT_PROBE_PREFIX: i64 = 4096;
-const LIMIT_INSTANCE_SLOTS: u64 = 192;
-const LIMIT_FLOATING_SLOTS: u64 = 384;
+const QUERY_LIMIT_WINDOW_BYTES: u64 = 1024 * 1024;
 const UNHELD_LOCAL_BATCH_CEILING: u64 = 12;
 const HIGH_NODE_QUERY_LIMIT: u64 = 128 * 1024 * 1024;
 const LOW_NODE_QUERY_LIMIT: u64 = 24 * 1024 * 1024;
@@ -143,18 +142,12 @@ impl Scenario for RetainedCase {
             TRANSMIT_BATCH_BYTES.to_string(),
         );
         if matches!(self.case, Case::QueryLimit) {
-            // The small original per-stream window bounds offers while the held Unit blocks contiguous custody.
+            // Cap credit on each receive instance while the held Deliver blocks contiguous custody.
             config.config_overlay.set(
                 RoleTarget::AllBe,
-                RoleFile::Sidecar,
-                "novarocks.runtime.exchange-instance-max-slots",
-                LIMIT_INSTANCE_SLOTS.to_string(),
-            );
-            config.config_overlay.set(
-                RoleTarget::AllBe,
-                RoleFile::Sidecar,
-                "novarocks.runtime.exchange-floating-slots",
-                LIMIT_FLOATING_SLOTS.to_string(),
+                RoleFile::Config,
+                "exchange.max-buffer-size",
+                format!("{QUERY_LIMIT_WINDOW_BYTES}B"),
             );
         }
         for index in 0..3 {
@@ -920,17 +913,19 @@ impl RetainedCase {
         retain(context, "cte-retained-low-limit-unheld-result.json", &rows)?;
         let unheld = unheld_commitment(context, &jobs[1])?;
         let flow = await_flow_idle(context)?;
-        let stream_window = flow
-            .iter()
-            .map(|snapshot| snapshot.stream_window)
-            .max()
-            .context("no exchange receive window in the unheld control")?;
+        ensure!(
+            !flow.is_empty()
+                && flow
+                    .iter()
+                    .all(|snapshot| snapshot.receive_window_bytes == QUERY_LIMIT_WINDOW_BYTES),
+            "the actual exchange receive windows differ from the query limit fixture: {flow:?}"
+        );
         retain(
             context,
             "cte-retained-low-limit-unheld-lanes.json",
             &json!({
                 "max_retained_batches": unheld.max_queued,
-                "receiver_stream_window": stream_window,
+                "receiver_window_bytes_per_instance": QUERY_LIMIT_WINDOW_BYTES,
                 "transient_local_batch_ceiling": UNHELD_LOCAL_BATCH_CEILING,
                 "required_headroom_bytes": LOW_NODE_QUERY_LIMIT / 16,
                 "retired_work": unheld.work,

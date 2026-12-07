@@ -36,6 +36,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::{QueryLifecycleStatementObservation, TestClusterOwner};
+use novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeUnitSequence;
 use novarocks_proto::{common, novarocks as proto};
 use novarocks_rpc_trust::RpcEndpointConnector;
 use novarocks_test_trino_client::{
@@ -856,6 +857,7 @@ pub(super) fn compiled_fragment(
             )
             .expect("receiver node");
         cuts.inbound = Box::from([InboundFragmentCut {
+            order: novarocks_physical_plan::ExchangeInputOrder::Unordered,
             edge,
             kind: if multicast {
                 EdgeKind::CteMulticast(novarocks_physical_plan::CteDeliveryMode::Coupled)
@@ -2226,7 +2228,9 @@ impl Scenario for NormalCloseRetainedAdmission {
         // Context retains its normal-close facts and another Task is admitted.
         let response = exchange_probe(&live, &active, true, &exchange_authorization)?;
         ensure!(
-            matches!(response.outcome,novarocks_task_codec::exchange_unit_codec::DecodedExchangeDeliveryOutcome::Observed{facts,..} if facts.receiver_closed.is_none()),
+            matches!(response.outcome, Ok(facts)
+                if facts.receiver_closed.is_none()
+                    && facts.observed_end_sequence == Some(ExchangeUnitSequence::FIRST)),
             "the live exact receiver was evicted or prematurely closed: {response:?}"
         );
         for original in &originals {
@@ -2269,12 +2273,7 @@ impl Scenario for NormalCloseRetainedAdmission {
         loop {
             let forgotten =
                 exchange_probe(&retained, &originals[0], false, &exchange_authorization)?;
-            if matches!(
-                forgotten.outcome,
-                novarocks_task_codec::exchange_unit_codec::DecodedExchangeDeliveryOutcome::Refused(
-                    _
-                )
-            ) {
+            if forgotten.outcome.is_err() {
                 break;
             }
             normal_close_response_bytes(&originals[0], &forgotten)?;
@@ -2287,7 +2286,7 @@ impl Scenario for NormalCloseRetainedAdmission {
         for original in &originals {
             let forgotten = exchange_probe(&retained, original, false, &exchange_authorization)?;
             ensure!(
-                matches!(forgotten.outcome, novarocks_task_codec::exchange_unit_codec::DecodedExchangeDeliveryOutcome::Refused(_)),
+                forgotten.outcome.is_err(),
                 "expired Context still retained an original normal-close fact: {forgotten:?}"
             );
         }
@@ -2342,7 +2341,10 @@ pub(super) fn await_installed(
 
 #[derive(Debug)]
 struct ExchangeProbeResponse {
-    outcome: novarocks_task_codec::exchange_unit_codec::DecodedExchangeDeliveryOutcome,
+    outcome: Result<
+        novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeStreamFacts,
+        novarocks_execution_contract::failure::FailureFact,
+    >,
     wire_bytes: usize,
 }
 
@@ -2387,7 +2389,7 @@ fn exchange_probe(
         destination_node_id: inbound.destination_node_id,
     };
     use novarocks_execution_contract::ordered_retained_stream::exchange::{
-        ExchangeUnitDemand, ExchangeUnitItem, ExchangeUnitSequence,
+        ExchangeBatchRange, ExchangeEnd, ExchangeUnitRange,
     };
     use novarocks_task_codec::exchange_unit_codec as codec;
     let stream = novarocks_task_codec::exchange_flow_codec::decode_stream(
@@ -2395,17 +2397,33 @@ fn exchange_probe(
         novarocks_proto_codec::FieldPath::root("probe_stream"),
     )?;
     let sequence = ExchangeUnitSequence::FIRST;
-    let item = if eos {
-        ExchangeUnitItem::End(sequence)
-    } else {
-        ExchangeUnitItem::Unit {
-            demand: ExchangeUnitDemand {
-                sequence,
-                wire_bytes: 1,
-            },
-            end_after_unit: false,
-        }
-    };
+    let field = || novarocks_proto_codec::FieldPath::root("exchange_probe");
+    if eos {
+        let request = codec::encode_demand_request(
+            &[codec::DecodedExchangeDemandEntry {
+                stream,
+                operation: codec::ExchangeDemandOperation::TerminalEnd(ExchangeEnd {
+                    sequence,
+                    end_offset: 0,
+                }),
+            }],
+            field(),
+        )?;
+        let response: proto::RegisterExchangeDemandResponse = raw_unary(
+            session.connector.clone(),
+            "/novarocks.NovaRocksGrpc/RegisterExchangeDemand",
+            exchange_authorization,
+            request,
+            session.original_deadline,
+        )?;
+        let result = codec::decode_demand_response(&response, &[stream], field())?
+            .pop()
+            .context("exchange End probe omitted its exact stream result")?;
+        return Ok(ExchangeProbeResponse {
+            wire_bytes: response.encoded_len(),
+            outcome: result.outcome,
+        });
+    }
     let response: proto::DeliverExchangeUnitResponse = raw_unary(
         session.connector.clone(),
         "/novarocks.NovaRocksGrpc/DeliverExchangeUnit",
@@ -2415,13 +2433,16 @@ fn exchange_probe(
             sender_count: u32::try_from(inbound.sources.len())?,
             sender_id: 0,
             backend_number: 0,
-            item,
-            payload: if eos {
-                bytes::Bytes::new()
-            } else {
-                bytes::Bytes::from_static(&[0xff])
-            },
-            next_demand: None,
+            units: vec![codec::DecodedExchangeUnit {
+                range: ExchangeUnitRange {
+                    sequence,
+                    start_offset: 0,
+                    wire_bytes: 1,
+                },
+                payload: bytes::Bytes::from_static(&[0xff]),
+            }],
+            terminal_end: None,
+            backlog: None,
         }),
         session.original_deadline,
     )?;
@@ -2429,12 +2450,18 @@ fn exchange_probe(
     // kernel, source ordinal and item identity; a close for another route fails.
     Ok(ExchangeProbeResponse {
         wire_bytes: response.encoded_len(),
-        outcome: codec::decode_delivery_response(
+        outcome: match codec::decode_delivery_response(
             &response,
             stream,
-            sequence,
-            novarocks_proto_codec::FieldPath::root("exchange_probe"),
-        )?,
+            ExchangeBatchRange {
+                first: sequence,
+                last: sequence,
+            },
+            field(),
+        )? {
+            codec::DecodedExchangeDeliveryOutcome::Observed { facts, .. } => Ok(facts),
+            codec::DecodedExchangeDeliveryOutcome::Refused(failure) => Err(failure),
+        },
     })
 }
 
@@ -2454,9 +2481,7 @@ fn normal_close_response_bytes(
     // The actual decoder above already bound the complete frozen route and
     // sequence. Count the original wire response, not a reconstructed proof.
     ensure!(
-        matches!(response.outcome,
-            novarocks_task_codec::exchange_unit_codec::DecodedExchangeDeliveryOutcome::Observed { facts, .. }
-            if facts.receiver_closed.is_some()),
+        matches!(response.outcome, Ok(facts) if facts.receiver_closed.is_some()),
         "late Unit must retain this exact frozen route's typed normal close: {response:?}"
     );
     Ok(response.wire_bytes)

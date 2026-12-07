@@ -539,7 +539,7 @@
 | `exchange.http.authentication.krb5.credential-cache` | `config.properties` | FE, BE | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `exchange.http.authentication.krb5.keytab` | `config.properties` | FE, BE | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `exchange.http.authentication.krb5.use-canonical-hostname` | `config.properties` | FE, BE | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
-| `exchange.max-buffer-size` | `config.properties` | FE, BE | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `exchange.max-buffer-size` | `config.properties` | BE | supported |  | novarocks-server-application | Outstanding wire payload bytes per exchange receive instance |
 | `exchange.max-error-duration` | `config.properties` | FE, BE | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `exchange.max-response-size` | `config.properties` | FE, BE | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `exchange.min-error-duration` | `config.properties` | FE, BE | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
@@ -1114,7 +1114,7 @@
 | `scheduler.http.authentication.krb5.use-canonical-hostname` | `config.properties` | FE | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `shutdown.grace-period` | `config.properties` | FE, BE | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `sink.max-broadcast-buffer-size` | `config.properties` | FE, BE | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `sink.max-buffer-size` | `config.properties` | FE, BE | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `sink.max-buffer-size` | `config.properties` | BE | supported |  | novarocks-server-application | Task exchange send buffer soft threshold in bytes |
 | `sink.new-implementation` | `config.properties` | FE, BE | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `source-pages-validation-enabled` | `config.properties` | FE, BE | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `spatial-joins-enabled` | `config.properties` | FE, BE | unsupported (delete explicit key) | unclassified | novarocks-server-application | Optimizer property requires a per-key impact decision |
@@ -1328,12 +1328,12 @@
 | `novarocks.runtime.connector-split-initial-dynamic-filter-wait-cap-ms` | `novarocks.properties` | FE | supported |  | novarocks-server-application | Milliseconds |
 | `novarocks.runtime.data-runtime-max-blocking-threads` | `novarocks.properties` | FE, BE | supported |  | novarocks-server-application | Count |
 | `novarocks.runtime.data-runtime-worker-threads` | `novarocks.properties` | FE, BE | supported |  | novarocks-server-application | Count |
-| `novarocks.runtime.exchange-floating-slots` | `novarocks.properties` | BE | supported |  | novarocks-server-application | Count |
-| `novarocks.runtime.exchange-instance-floor-slots` | `novarocks.properties` | BE | supported |  | novarocks-server-application | Count |
-| `novarocks.runtime.exchange-instance-max-slots` | `novarocks.properties` | BE | supported |  | novarocks-server-application | Count |
-| `novarocks.runtime.exchange-io-max-inflight-bytes` | `novarocks.properties` | BE | supported |  | novarocks-server-application | Bytes |
+| `novarocks.runtime.exchange-floating-slots` | `novarocks.properties` | BE | unsupported (delete explicit key) | performance | novarocks-server-application | Retired exchange slot setting. Use exchange.max-buffer-size in config.properties. |
+| `novarocks.runtime.exchange-instance-floor-slots` | `novarocks.properties` | BE | unsupported (delete explicit key) | performance | novarocks-server-application | Retired exchange slot setting. Use exchange.max-buffer-size in config.properties. |
+| `novarocks.runtime.exchange-instance-max-slots` | `novarocks.properties` | BE | unsupported (delete explicit key) | performance | novarocks-server-application | Retired exchange slot setting. Use exchange.max-buffer-size in config.properties. |
+| `novarocks.runtime.exchange-io-max-inflight-bytes` | `novarocks.properties` | BE | unsupported (delete explicit key) | performance | novarocks-server-application | The process-wide exchange in-flight byte limit is retired. Use sink.max-buffer-size in config.properties for the Task send buffer threshold. |
 | `novarocks.runtime.exchange-max-transmit-batched-bytes` | `novarocks.properties` | BE | supported |  | novarocks-server-application | Bytes |
-| `novarocks.runtime.exchange-stream-window` | `novarocks.properties` | BE | supported |  | novarocks-server-application | Count |
+| `novarocks.runtime.exchange-stream-window` | `novarocks.properties` | BE | unsupported (delete explicit key) | performance | novarocks-server-application | Retired exchange slot setting. Use exchange.max-buffer-size in config.properties. |
 | `novarocks.runtime.exchange-transport-timeout-ms` | `novarocks.properties` | BE | supported |  | novarocks-server-application | Milliseconds |
 | `novarocks.runtime.execution-services.sink-io-max-blocking-threads` | `novarocks.properties` | BE | supported |  | novarocks-server-application | Count |
 | `novarocks.runtime.execution-services.sink-io-worker-threads` | `novarocks.properties` | BE | supported |  | novarocks-server-application | Count |

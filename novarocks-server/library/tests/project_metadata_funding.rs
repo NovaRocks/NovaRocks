@@ -459,7 +459,7 @@ fn native_install_refuses_retained_projection_metadata_at_work_publication() {
         ExecutionRuntime::new(
             ExecutionRuntimeConfig {
                 driver_threads: 1,
-                exchange_io_max_inflight_bytes: 1 << 20,
+                exchange_send_buffer_bytes: 1 << 20,
                 exchange_max_transmit_batched_bytes: 1 << 20,
                 operator_buffer_chunks: 1,
                 local_exchange_buffer_mem_limit_per_driver: 1 << 20,

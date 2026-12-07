@@ -1303,6 +1303,20 @@ impl RpcTaskExecutionHost {
         // remain originating proposals even when their RPC reply has been lost.
         let prepared = prepared.map_err(|error| preparation_failure_to_host(identity, &error))?;
         for input in descriptor.topology().inbound() {
+            let order = compiled
+                .program()
+                .exchange_inputs()
+                .values()
+                .find(|binding| {
+                    i32::try_from(binding.receiver_node).ok() == Some(input.node_id().get())
+                })
+                .ok_or_else(|| {
+                    internal_failure(BackendPreparationContractFailure::new(
+                        BackendPreparationReason::MissingAssignment,
+                        "validated Exchange receiver is absent from the compiled program",
+                    ))
+                })?
+                .order;
             let streams = input
                 .sources()
                 .iter()
@@ -1332,6 +1346,7 @@ impl RpcTaskExecutionHost {
                         .exchange_flow_limits()
                         .max_unit_payload_bytes() as u64,
                     project_binding.clone(),
+                    order,
                 )
                 .map_err(host_failure)?;
         }
@@ -4062,7 +4077,7 @@ pub(crate) mod tests {
             ExecutionRuntime::new(
                 ExecutionRuntimeConfig {
                     driver_threads: 1,
-                    exchange_io_max_inflight_bytes: 1,
+                    exchange_send_buffer_bytes: 1,
                     exchange_max_transmit_batched_bytes: 1,
                     operator_buffer_chunks: 1,
                     local_exchange_buffer_mem_limit_per_driver: 1,
@@ -4458,9 +4473,16 @@ pub(crate) mod tests {
             novarocks_task_codec::exchange_unit_codec::encode_delivery_request(
                 novarocks_task_codec::exchange_unit_codec::DecodedExchangeUnitFrame {
                     stream,sender_count:1,sender_id:7,backend_number:0,
-                    item:novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeUnitItem::End(
-                        novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeUnitSequence::FIRST),
-                    payload:bytes::Bytes::new(),next_demand:None,
+                    units: vec![novarocks_task_codec::exchange_unit_codec::DecodedExchangeUnit {
+                        range: novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeUnitRange {
+                            sequence: novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeUnitSequence::FIRST,
+                            start_offset: 0,
+                            wire_bytes: 1,
+                        },
+                        payload: bytes::Bytes::from_static(b"x"),
+                    }],
+                    terminal_end: None,
+                    backlog: None,
                 })
         };
         let reply = plane
@@ -6524,41 +6546,27 @@ pub(crate) mod tests {
         payload: Vec<u8>,
         end: bool,
     ) -> novarocks_execution::runtime::task::io::exchange_unit::ExchangeUnitReceiverFrame {
-        use novarocks_execution_contract::ordered_retained_stream::exchange::{
-            ExchangeUnitDemand, ExchangeUnitItem, ExchangeUnitSequence,
-        };
-        let item = if payload.is_empty() {
-            ExchangeUnitItem::End(ExchangeUnitSequence::FIRST)
-        } else {
-            ExchangeUnitItem::Unit {
-                demand: ExchangeUnitDemand {
-                    sequence: ExchangeUnitSequence::FIRST,
-                    wire_bytes: payload.len() as u64,
-                },
-                end_after_unit: end,
-            }
-        };
-        novarocks_execution::runtime::task::io::exchange_unit::ExchangeUnitReceiverFrame {
-            stream,
-            sender_count: 1,
-            sender_id: 0,
-            backend_number: 0,
-            item,
-            payload: bytes::Bytes::from(payload),
-            next_demand: None,
-        }
+        novarocks_execution::runtime::task::io::exchange_unit::ExchangeUnitReceiverFrame::test_single_unit(
+            stream, 1, 1, 0, bytes::Bytes::from(payload), end,
+        )
     }
     fn register_receiver_unit(
         port: &dyn novarocks_execution::runtime::task::io::ExchangeReceiverPort,
         key: novarocks_execution::runtime::task::io::ExchangeReceiverKey,
         frame: &novarocks_execution::runtime::task::io::exchange_unit::ExchangeUnitReceiverFrame,
     ) {
-        use novarocks_execution::runtime::task::io::exchange_unit::{
-            ExchangeDemandEntry, ExchangeDemandOperation,
-        };
-        if let novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeUnitItem::Unit{demand,..}=frame.item {
-            port.register_unit_demand(key,ExchangeDemandEntry{stream:frame.stream,operation:ExchangeDemandOperation::Register(demand)}).unwrap();
-        }
+        use novarocks_execution::runtime::task::io::exchange_unit::ExchangeDemandEntry;
+        let first = frame.units.first().expect("one Unit").range;
+        port.register_unit_demand(
+            key,
+            ExchangeDemandEntry::test_backlog(
+                frame.stream,
+                first.sequence.get(),
+                first.start_offset,
+                first.wire_bytes,
+            ),
+        )
+        .unwrap();
     }
 
     #[test]
@@ -6683,9 +6691,13 @@ pub(crate) mod tests {
                     None,
                 )
                 .unwrap();
-                let frame = receiver_unit_frame(stream, payload, true);
-                register_receiver_unit(port.as_ref(), key, &frame);
-                port.receive_unit(key, frame).unwrap();
+                if payload.is_empty() {
+                    port.register_unit_demand(key, novarocks_execution::runtime::task::io::exchange_unit::ExchangeDemandEntry::test_end(stream, 1, 0)).unwrap();
+                } else {
+                    let frame = receiver_unit_frame(stream, payload, true);
+                    register_receiver_unit(port.as_ref(), key, &frame);
+                    port.receive_unit(key, frame).unwrap();
+                }
             }
             for (node, _) in &inputs {
                 let key = ExchangeReceiverKey {
@@ -6719,6 +6731,10 @@ pub(crate) mod tests {
                         Some(novarocks_execution::runtime::exchange::ExchangePopResult::Chunk(_))
                     ));
                 }
+                assert!(matches!(
+                    receiver.consume_unit_for_fixture(1).unwrap(),
+                    Some(novarocks_execution::runtime::exchange::ExchangePopResult::Finished(_))
+                ));
                 receiver.complete_input_consumption(1).unwrap();
             }
             let closes = rpc_inbound_close_facts(port.as_ref(), &descriptor).unwrap();
@@ -6930,14 +6946,14 @@ pub(crate) mod tests {
                 let delivered = deliver(receiver_unit_frame(stream, payload.clone(), false));
                 assert!(matches!(delivered, Ok(Ok(_))));
             }
-            let mut end = receiver_unit_frame(stream, Vec::new(), true);
-            end.item = novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeUnitItem::End(
-                novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeUnitSequence::try_new(
+            port.register_unit_demand(
+                key,
+                novarocks_execution::runtime::task::io::exchange_unit::ExchangeDemandEntry::test_end(
+                    stream,
                     if payload.is_some() { 2 } else { 1 },
-                ).unwrap(),
-            );
-            port.receive_unit(key, end)
-                .expect("actual exact sender End");
+                    payload.as_ref().map_or(0, |data| data.len() as u64),
+                ),
+            ).expect("actual exact sender End");
             None
         } else if matches!(stop, ReceiverStop::Rollback) {
             None

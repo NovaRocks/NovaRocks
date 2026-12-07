@@ -154,6 +154,7 @@ fn cut() -> p::FragmentCuts {
     p::FragmentCuts {
         inbound: Box::from([
             p::InboundFragmentCut {
+                order: p::ExchangeInputOrder::Unordered,
                 edge: p::EdgeId::new(0),
                 kind: p::EdgeKind::Stream,
                 source_fragment: p::FragmentId::new(u32::MAX),
@@ -179,6 +180,7 @@ fn cut() -> p::FragmentCuts {
                 }),
             },
             p::InboundFragmentCut {
+                order: p::ExchangeInputOrder::Unordered,
                 edge: p::EdgeId::new(1),
                 kind: p::EdgeKind::Stream,
                 source_fragment: p::FragmentId::new(2),
@@ -352,6 +354,7 @@ fn cte_delivery_mode_survives_protobuf_and_preflight_refuses_invalid_presence() 
     let outbound = &mut input.outbound[0];
     outbound.kind = p::EdgeKind::CteMulticast(p::CteDeliveryMode::Retained);
     input.inbound[0] = p::InboundFragmentCut {
+        order: p::ExchangeInputOrder::Unordered,
         edge: outbound.edge,
         kind: outbound.kind,
         source_fragment: p::FragmentId::new(1),
@@ -778,6 +781,7 @@ fn independent_container_layout_and_all_seven_exact_under_envelopes() {
     let c = Control::default();
     let source = p::FragmentCuts {
         inbound: Box::from([p::InboundFragmentCut {
+            order: p::ExchangeInputOrder::Unordered,
             edge: p::EdgeId::new(0),
             kind: p::EdgeKind::Stream,
             source_fragment: p::FragmentId::new(u32::MAX),
@@ -1473,6 +1477,8 @@ fn runtime_filter_bindings_are_one_admitted_root_extent_under_all_seven_envelope
 
 #[test]
 fn position_contributions_and_final_shards_roundtrip_as_distinct_cut_roles() {
+    use prost::Message;
+
     let control = Control::default();
     let mut physical = cut();
     let group = ConnectorMutationContributionGroupId::from_bytes([11; 32]);
@@ -1482,9 +1488,25 @@ fn position_contributions_and_final_shards_roundtrip_as_distinct_cut_roles() {
     let route = route.clone();
     let target = route.write_target_ordinal;
     physical.inbound[0].payload = p::ExchangePayloadContract::PositionContribution { group, route };
+    physical.inbound[1].payload = p::ExchangePayloadContract::PositionShards { group, target };
+    physical.inbound[1].order = p::ExchangeInputOrder::OrderedPerStream;
     physical.outbound[0].payload = p::ExchangePayloadContract::PositionShards { group, target };
-    let (mut encoded, _) = encode(&physical, &control, limits()).unwrap();
+    let (encoded, _) = encode(&physical, &control, limits()).unwrap();
+    let mut encoded = wire::FragmentCuts::decode(encoded.encode_to_vec().as_slice()).unwrap();
+    assert_eq!(
+        encoded.inbound[0].order,
+        wire::ExchangeInputOrder::Unordered as i32
+    );
+    assert_eq!(
+        encoded.inbound[1].order,
+        wire::ExchangeInputOrder::OrderedPerStream as i32
+    );
     assert_eq!(decode(&encoded, &control, limits()).unwrap().0, physical);
+    for invalid in [0, i32::MAX] {
+        let mut invalid_order = encoded.clone();
+        invalid_order.inbound[1].order = invalid;
+        assert!(decode(&invalid_order, &control, limits()).is_err());
+    }
     let Some(wire::outbound_fragment_cut::Payload::PositionShards(payload)) =
         &mut encoded.outbound[0].payload
     else {

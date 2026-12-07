@@ -1711,7 +1711,7 @@ mod tests {
     fn execution_runtime_config() -> ExecutionRuntimeConfig {
         ExecutionRuntimeConfig {
             driver_threads: 1,
-            exchange_io_max_inflight_bytes: 1,
+            exchange_send_buffer_bytes: 1,
             exchange_max_transmit_batched_bytes: 1,
             operator_buffer_chunks: 1,
             local_exchange_buffer_mem_limit_per_driver: 1,
@@ -1958,10 +1958,7 @@ mod tests {
         };
 
         let exchange_flow_limits = super::ExchangeFlowLimits::try_new(
-            2,
-            5,
-            0,
-            3,
+            4 * 1024,
             Duration::from_millis(71),
             std::num::NonZeroUsize::new(
                 novarocks_execution_contract::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,

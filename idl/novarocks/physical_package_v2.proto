@@ -1293,6 +1293,11 @@ message WriterResultCut {
   uint32 schema_revision = 2;
   repeated WriterResultCutField fields = 3;
 }
+enum ExchangeInputOrder {
+  EXCHANGE_INPUT_ORDER_UNSPECIFIED = 0;
+  EXCHANGE_INPUT_ORDER_UNORDERED = 1;
+  EXCHANGE_INPUT_ORDER_ORDERED_PER_STREAM = 2;
+}
 message InboundFragmentCut {
   reserved 11;
   reserved "logical_summary";
@@ -1313,6 +1318,7 @@ message InboundFragmentCut {
   DeliveryRequirement delivery = 12;
   FragmentOutputPort source_port = 13;
   optional CteDeliveryMode cte_delivery_mode = 17;
+  ExchangeInputOrder order = 18;
 }
 message OutboundFragmentCut {
   reserved 12;

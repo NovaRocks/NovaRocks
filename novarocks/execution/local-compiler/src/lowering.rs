@@ -1420,6 +1420,7 @@ fn lower_with_creation<
                     node: id,
                     role: lowered.input.role,
                     delivery: lowered.input.delivery,
+                    order: lowered.input.order,
                     layout: lowered.layout.clone(),
                 });
                 exchange_inputs.insert(id, lowered.input);

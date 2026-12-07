@@ -73,7 +73,7 @@ pub use novarocks_connector_contract::{
 // The partition vocabulary of `StaticStreamBranch`, re-exported so a compiler
 // can author a stream sink without a second execution-contract dependency.
 pub use novarocks_execution_contract::{
-    DataStreamPartitionType, ExchangeDeliveryRequirement, ExchangeEdgeId,
+    DataStreamPartitionType, ExchangeDeliveryRequirement, ExchangeEdgeId, ExchangeInputOrder,
 };
 mod frozen_aggregate;
 pub use frozen_aggregate::{FrozenAggregateSelection, FrozenAggregateSelectionError};

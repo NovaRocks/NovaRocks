@@ -234,7 +234,7 @@ impl NovaRocksGrpc for BackendRpcService {
                         target: "novarocks::exchange_delivery",
                         "{} source_task_key={source_task_key} destination_task_key={destination_task_key} sender_ordinal={sender_ordinal} node_id={node_id} sequence={} queue_ns={} service_ns={}",
                         novarocks_failpoint::observation_marker::EXCHANGE_DELIVERY_RPC,
-                        response.item_sequence,
+                        response.last_sequence,
                         queue_wait.as_nanos(),
                         started.elapsed().as_nanos(),
                     );
@@ -272,12 +272,9 @@ impl NovaRocksGrpc for BackendRpcService {
         request: tonic::Request<proto::SubscribeExchangeGrantsRequest>,
     ) -> Result<tonic::Response<Self::SubscribeExchangeGrantsStream>, tonic::Status> {
         let caller = crate::exchange_data_plane::authenticated_unit_sender(&request)?;
-        let ownership = ingress_ownership(&request);
-        let stream = self.exchange_data_plane.subscribe_unit_grants(
-            request.into_inner(),
-            caller,
-            ownership,
-        )?;
+        let stream = self
+            .exchange_data_plane
+            .subscribe_unit_grants(request.into_inner(), caller)?;
         Ok(tonic::Response::new(Box::pin(stream)))
     }
 

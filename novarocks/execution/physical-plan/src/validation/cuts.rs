@@ -290,6 +290,7 @@ pub(crate) fn fragment_cuts_from_edges(
                 source_port: edge.source.port,
                 delivery: edge.delivery,
                 payload: edge_payload(plan, edge, derivation)?,
+                order: crate::ExchangeInputOrder::for_output_role(edge.role),
             })
         })
         .collect::<Option<Vec<_>>>()?;
@@ -487,6 +488,12 @@ pub(crate) fn validate_fragment_cuts_into(
     super::limit::validate_limit_cuts(fragment, cuts, errors);
     let mut inbound_ids = BTreeSet::new();
     for cut in &cuts.inbound {
+        if cut.order != crate::ExchangeInputOrder::for_output_role(cut.payload.role()) {
+            errors.push(ValidationError::new(
+                &path,
+                "inbound cut order differs from its consumer contract",
+            ));
+        }
         if let Some(mode) = cut.kind.cte_delivery_mode()
             && (cut.source_port != crate::FragmentOutputPort::Root
                 || cut.delivery != crate::DeliveryRequirement::DemandDriven

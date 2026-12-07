@@ -728,6 +728,7 @@ fn cuts() -> FragmentCuts {
     };
     FragmentCuts {
         inbound: Box::from([InboundFragmentCut {
+            order: crate::ExchangeInputOrder::Unordered,
             edge: EdgeId::new(0),
             kind: EdgeKind::Stream,
             source_fragment: FragmentId::new(1),

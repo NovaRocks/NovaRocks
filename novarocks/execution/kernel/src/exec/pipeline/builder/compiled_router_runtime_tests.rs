@@ -87,6 +87,7 @@ mod router_runtime_tests {
                 )
                 .unwrap();
             inbound.push(p::InboundFragmentCut {
+                order: p::ExchangeInputOrder::Unordered,
                 edge: INPUT_EDGE,
                 kind: p::EdgeKind::Stream,
                 source_fragment: UPSTREAM_FRAGMENT,

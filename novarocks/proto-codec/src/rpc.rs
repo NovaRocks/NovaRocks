@@ -237,6 +237,15 @@ pub const RPC_METHODS: [RpcMethodContract; 17] = [
     ),
 ];
 impl RpcMethod {
+    /// Short unary control and bounded stream establishment share the
+    /// Exchange connection's control positions.
+    pub const fn is_exchange_control(self) -> bool {
+        matches!(
+            self,
+            Self::RegisterExchangeDemand | Self::SubscribeExchangeGrants
+        )
+    }
+
     pub fn contract(self) -> &'static RpcMethodContract {
         RPC_METHODS
             .iter()

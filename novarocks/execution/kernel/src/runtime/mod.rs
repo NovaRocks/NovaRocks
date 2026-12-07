@@ -29,7 +29,6 @@ pub mod table_writer_metrics;
 pub mod task;
 pub mod task_control;
 pub(crate) mod tracked_state_allocator;
-mod work_backing_retirement;
 #[cfg(novarocks_dev_controls)]
 pub(crate) mod writer_diagnostics;
 

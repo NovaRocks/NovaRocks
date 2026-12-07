@@ -16,8 +16,8 @@
 // under the License.
 
 //! Exchange acceptance uses the real Unit path and the original owners.
-//! Position metrics include granted positions not yet delivered; they are not
-//! a payload-byte census. A missing or contended snapshot never means zero.
+//! Receive windows cover granted and unclaimed wire payload bytes.
+//! A missing or contended snapshot is unavailable.
 
 use super::connector::{
     await_resource_convergence, connector_launch_config, create_catalog, create_warehouse,
@@ -58,38 +58,48 @@ const ROWS_PER_FILE: i64 = 4096;
 const BROADCAST_BUILD_ROWS_PER_FILE: i64 = 2048;
 const ROWS: i64 = FILES * ROWS_PER_FILE;
 const TRANSPORT_MILLIS: u64 = 1000;
+const RECEIVE_WINDOW_BYTES: u64 = 32 * 1024;
+const SEND_BUFFER_BYTES: u64 = 256 * 1024;
 const HOLD: Duration = Duration::from_millis(2500);
 const POLL: Duration = Duration::from_millis(20);
 
 #[derive(Clone, Debug, Serialize)]
 pub(super) struct FlowSnapshot {
     pub(super) backend_index: usize,
-    pub(super) in_use: u64,
+    pub(super) granted_not_received_bytes: u64,
+    pub(super) received_not_claimed_bytes: u64,
+    pub(super) max_instance_window_used_bytes: u64,
+    pub(super) receive_window_bytes: u64,
+    pub(super) retained_send_buffer_bytes: u64,
+    pub(super) send_buffer_threshold_bytes: u64,
     pub(super) preparing: u64,
     pub(super) decoding: u64,
     pub(super) pending_demands: u64,
     pub(super) live_instances: u64,
-    pub(super) max_instance_in_use: u64,
-    pub(super) floating_in_use: u64,
     pub(super) closed_instances: u64,
-    pub(super) instance_floor: u64,
-    pub(super) instance_max: u64,
-    pub(super) floating: u64,
-    pub(super) stream_window: u64,
     pub(super) transport_timeout_ms: u64,
     pub(super) replays: u64,
     pub(super) calls: u64,
     pub(super) bytes: u64,
     pub(super) waiting_streams: u64,
+    pub(super) dispatched_data_rpcs: u64,
+    pub(super) dispatched_units: u64,
+    pub(super) dispatched_wire_bytes: u64,
+    pub(super) credit_publications: u64,
+    pub(super) standalone_backlogs: u64,
+    pub(super) standalone_ends: u64,
+    pub(super) piggybacked_backlogs: u64,
+    pub(super) piggybacked_ends: u64,
 }
 
 impl FlowSnapshot {
     fn idle(&self) -> bool {
-        self.in_use == 0
+        self.granted_not_received_bytes == 0
+            && self.received_not_claimed_bytes == 0
+            && self.retained_send_buffer_bytes == 0
             && self.preparing == 0
             && self.decoding == 0
             && self.pending_demands == 0
-            && self.floating_in_use == 0
             && self.calls == 0
             && self.bytes == 0
             && self.waiting_streams == 0
@@ -152,18 +162,25 @@ pub(super) fn flow_snapshots(context: &mut ScenarioContext) -> Result<Option<Vec
             1 => {}
             other => bail!("invalid Exchange snapshot availability: {other}"),
         }
-        let position = |state| {
+        let operation = |state| {
             metric(
                 &text,
-                "novarocks_backend_exchange_flow_positions",
+                "novarocks_backend_exchange_flow_operations",
                 Some(("state", state)),
             )
         };
-        let limit = |name| {
+        let receive = |state| {
             metric(
                 &text,
-                "novarocks_backend_exchange_flow_limits",
-                Some(("limit", name)),
+                "novarocks_backend_exchange_receive_window_bytes",
+                Some(("state", state)),
+            )
+        };
+        let send = |state| {
+            metric(
+                &text,
+                "novarocks_backend_exchange_send_buffer_bytes",
+                Some(("state", state)),
             )
         };
         let activity = |name| {
@@ -173,39 +190,64 @@ pub(super) fn flow_snapshots(context: &mut ScenarioContext) -> Result<Option<Vec
                 Some(("resource", name)),
             )
         };
+        let dispatched = |event| {
+            metric(
+                &text,
+                "novarocks_backend_exchange_dispatch_events_total",
+                Some(("event", event)),
+            )
+        };
         let snapshot = FlowSnapshot {
             backend_index: index,
-            in_use: position("in_use")?,
-            preparing: position("preparing")?,
-            decoding: position("decoding")?,
-            pending_demands: position("pending_demands")?,
-            live_instances: position("live_instances")?,
-            max_instance_in_use: position("max_instance_in_use")?,
-            floating_in_use: position("floating_in_use")?,
-            closed_instances: position("closed_instances")?,
-            instance_floor: limit("instance_floor")?,
-            instance_max: limit("instance_max")?,
-            floating: limit("floating")?,
-            stream_window: limit("stream_window")?,
-            transport_timeout_ms: limit("transport_timeout_ms")?,
+            granted_not_received_bytes: receive("granted_not_received")?,
+            received_not_claimed_bytes: receive("received_not_claimed")?,
+            max_instance_window_used_bytes: receive("max_instance_used")?,
+            receive_window_bytes: receive("limit_per_instance")?,
+            retained_send_buffer_bytes: send("retained")?,
+            send_buffer_threshold_bytes: send("threshold_per_task")?,
+            preparing: operation("preparing")?,
+            decoding: operation("decoding")?,
+            pending_demands: operation("pending_demands")?,
+            live_instances: operation("live_instances")?,
+            closed_instances: operation("closed_instances")?,
+            transport_timeout_ms: metric(
+                &text,
+                "novarocks_backend_exchange_flow_limits",
+                Some(("limit", "transport_timeout_ms")),
+            )?,
             replays: metric(&text, "novarocks_backend_exchange_unit_replays_total", None)?,
             calls: activity("calls")?,
             bytes: activity("bytes")?,
             waiting_streams: activity("waiting_streams")?,
+            dispatched_data_rpcs: dispatched("data_rpcs")?,
+            dispatched_units: dispatched("data_units")?,
+            dispatched_wire_bytes: metric(
+                &text,
+                "novarocks_backend_exchange_dispatched_wire_bytes_total",
+                Some(("kind", "all")),
+            )?,
+            credit_publications: metric(
+                &text,
+                "novarocks_backend_exchange_credit_events_total",
+                Some(("event", "credit_publications")),
+            )?,
+            standalone_backlogs: dispatched("standalone_backlogs")?,
+            standalone_ends: dispatched("standalone_ends")?,
+            piggybacked_backlogs: dispatched("piggybacked_backlogs")?,
+            piggybacked_ends: dispatched("piggybacked_ends")?,
         };
         ensure!(
-            snapshot.instance_floor > 0
-                && snapshot.instance_floor <= snapshot.instance_max
-                && snapshot.stream_window > 0
+            snapshot.receive_window_bytes > 0
+                && snapshot.send_buffer_threshold_bytes > 0
                 && snapshot.transport_timeout_ms > 0,
             "invalid actual Exchange limits: {snapshot:?}"
         );
-        // Each inequality belongs to this actual owner's one snapshot. Do not
-        // assemble a total capacity claim from different processes or times.
         ensure!(
-            snapshot.max_instance_in_use <= snapshot.instance_max
-                && snapshot.floating_in_use <= snapshot.floating,
-            "actual Exchange positions exceed their frozen limits: {snapshot:?}"
+            snapshot.max_instance_window_used_bytes
+                <= snapshot
+                    .granted_not_received_bytes
+                    .saturating_add(snapshot.received_not_claimed_bytes),
+            "an Exchange instance exceeds total outstanding bytes on its backend: {snapshot:?}"
         );
         snapshots.push(snapshot);
     }
@@ -214,7 +256,7 @@ pub(super) fn flow_snapshots(context: &mut ScenarioContext) -> Result<Option<Vec
 
 pub(super) fn await_flow_idle(context: &mut ScenarioContext) -> Result<Vec<FlowSnapshot>> {
     loop {
-        context.remaining("await actual Exchange positions and call guards exiting")?;
+        context.remaining("await returned Exchange credit and actual call guards exiting")?;
         if let Some(snapshots) = flow_snapshots(context)?
             && snapshots.iter().all(FlowSnapshot::idle)
         {
@@ -753,7 +795,7 @@ fn join_sql() -> String {
 
 fn broadcast_join_sql() -> String {
     // Keep the full probe result and a smaller build with enough data to
-    // fill the original Exchange slots.
+    // occupy the configured Exchange windows.
     format!(
         "SELECT p.k FROM {} p LEFT JOIN {} b ON p.k=b.k",
         qualified_table(TABLE),
@@ -830,16 +872,23 @@ impl ExchangeFlow {
 fn exchange_launch_config() -> Result<ScenarioLaunchConfig> {
     let mut config = connector_launch_config();
 
+    for (key, bytes) in [
+        ("exchange.max-buffer-size", RECEIVE_WINDOW_BYTES),
+        ("sink.max-buffer-size", SEND_BUFFER_BYTES),
+    ] {
+        config.config_overlay.set(
+            RoleTarget::AllBe,
+            RoleFile::Config,
+            key,
+            format!("{bytes}B"),
+        );
+    }
+
     for (key, value) in [
-        ("novarocks.runtime.exchange-instance-floor-slots", "1"),
-        ("novarocks.runtime.exchange-instance-max-slots", "2"),
-        ("novarocks.runtime.exchange-floating-slots", "1"),
-        ("novarocks.runtime.exchange-stream-window", "2"),
         (
             "novarocks.runtime.exchange-transport-timeout-ms",
             TRANSPORT_MILLIS.to_string().as_str(),
         ),
-        ("novarocks.runtime.exchange-io-max-inflight-bytes", "262144"),
         (
             "novarocks.runtime.exchange-max-transmit-batched-bytes",
             "8192",
@@ -950,10 +999,8 @@ impl Scenario for ExchangeFlow {
         );
         for snapshot in &idle {
             ensure!(
-                snapshot.instance_floor == 1
-                    && snapshot.instance_max == 2
-                    && snapshot.floating == 1
-                    && snapshot.stream_window == 2
+                snapshot.receive_window_bytes == RECEIVE_WINDOW_BYTES
+                    && snapshot.send_buffer_threshold_bytes == SEND_BUFFER_BYTES
                     && snapshot.transport_timeout_ms == TRANSPORT_MILLIS,
                 "actual Exchange test configuration changed: {snapshot:?}"
             );
@@ -1613,6 +1660,7 @@ fn capture(
         action,
         ExchangeFaultSelector {
             destination_node: node,
+            require_multi_unit_delivery: action == ExchangeFaultAction::DropAcceptedReply,
             ..Default::default()
         },
         deadline,
@@ -1749,16 +1797,15 @@ fn await_pressure(
             original_still_held(&observed),
             "held Unit was dispatched before release"
         );
-        // A shuffle receiver can spend only its floor on the held stream
-        // while another receiver on that BE owns the shared floating slot.
-        // A same-stream successor then correctly waits until a slot returns.
+        // The receiver has outstanding credit for the held Unit and a complete
+        // successor still needs credit. The exact window may contain a queue head
+        // larger than its configured size under the empty-window floor.
         if (!require_same_stream_successor || applied_successor(&observed))
             && let Some(snapshots) = flow_snapshots(context)?
             && snapshots.iter().any(|snapshot| {
                 snapshot.backend_index == candidate.backend_index
-                    && snapshot.in_use > 0
-                    && snapshot.max_instance_in_use == snapshot.instance_max
-                    && snapshot.floating_in_use == snapshot.floating
+                    && snapshot.granted_not_received_bytes > 0
+                    && snapshot.max_instance_window_used_bytes > 0
                     && snapshot.pending_demands > 0
             })
         {
@@ -1947,7 +1994,7 @@ fn require_unknown_route_refusal(
         novarocks_execution_contract::FragmentNodeId::new(0),
     )?;
     use novarocks_execution_contract::ordered_retained_stream::exchange::{
-        ExchangeUnitDemand, ExchangeUnitItem, ExchangeUnitSequence,
+        ExchangeBatchRange, ExchangeEnd, ExchangeUnitRange, ExchangeUnitSequence,
     };
     use novarocks_task_codec::exchange_unit_codec as codec;
     let sequence = ExchangeUnitSequence::FIRST;
@@ -1956,15 +2003,19 @@ fn require_unknown_route_refusal(
         sender_count: 1,
         sender_id: 0,
         backend_number: 0,
-        item: ExchangeUnitItem::Unit {
-            demand: ExchangeUnitDemand {
+        units: vec![codec::DecodedExchangeUnit {
+            range: ExchangeUnitRange {
                 sequence,
+                start_offset: 0,
                 wire_bytes: 1,
             },
-            end_after_unit: true,
-        },
-        payload: Bytes::from_static(&[0xff]),
-        next_demand: None,
+            payload: Bytes::from_static(&[0xff]),
+        }],
+        terminal_end: Some(ExchangeEnd {
+            sequence: sequence.checked_next()?,
+            end_offset: 1,
+        }),
+        backlog: None,
     });
     let response: proto::DeliverExchangeUnitResponse = raw_unary(
         connector,
@@ -1976,7 +2027,10 @@ fn require_unknown_route_refusal(
     let outcome = codec::decode_delivery_response(
         &response,
         stream,
-        sequence,
+        ExchangeBatchRange {
+            first: sequence,
+            last: sequence,
+        },
         novarocks_proto_codec::FieldPath::root("unknown_exchange_probe"),
     )?;
     ensure!(
@@ -2040,12 +2094,14 @@ fn applied_successor(observation: &ExchangeFaultObservation) -> bool {
     let Some(first) = candidate.target.sequence() else {
         return false;
     };
-    let Ok(next) = first.checked_next() else {
+    let Some(last) = candidate.message_range.map(|range| range.last) else {
         return false;
     };
-    // The actor admits only real payload Units into its successor positions,
-    // never an End. Applied with no close/stop follows decode and queue commit.
-    // Custody is a contiguous prefix: it cannot jump over the missing first Unit.
+    let Ok(next) = last.checked_next() else {
+        return false;
+    };
+    // Applied with no close or stop follows the receive queue commit.
+    // Contiguous custody stays below the held Deliver's first Unit.
     observation.attempts.iter().any(|attempt| {
         attempt.candidate.target.stream() == candidate.target.stream()
             && attempt.candidate.target.sequence() == Some(next)
@@ -2233,6 +2289,13 @@ impl ExchangeFlow {
             .sequence()
             .context("replay selected a non-Unit target")?
             .get();
+        let batch = candidate
+            .message_range
+            .context("replay selected without a data message range")?;
+        ensure!(
+            batch.last > batch.first,
+            "replay must observe a multi-Unit Deliver"
+        );
         loop {
             context.remaining(
                 "observe original admitted Unit reply loss and actual idempotent replay",
@@ -2247,7 +2310,7 @@ impl ExchangeFlow {
                         .any(|attempt| attempt.reply_dropped
                             && attempt
                                 .custody_through
-                                .is_some_and(|custody| custody >= sequence)
+                                .is_some_and(|custody| custody >= batch.last.get())
                             && attempt.admission_observed_at_millis.is_some()),
                     "first reply was not lost after real accepted custody"
                 );
@@ -2255,7 +2318,13 @@ impl ExchangeFlow {
                     observation.attempts.iter().any(|attempt| attempt.replay
                         && attempt.verdict == Some("Idempotent")
                         && attempt.candidate.target == candidate.target
-                        && attempt.candidate.request_sha256 == candidate.request_sha256),
+                        && attempt.candidate.unit_end_offset == candidate.unit_end_offset
+                        && attempt.candidate.unit_payload_sha256 == candidate.unit_payload_sha256
+                        && attempt
+                            .candidate
+                            .target
+                            .sequence()
+                            .is_some_and(|replayed| replayed.get() == sequence)),
                     "replay changed its exact original stream, sequence or bytes"
                 );
                 phase(
@@ -2327,9 +2396,17 @@ impl ExchangeFlow {
                 );
                 ensure!(
                     observation
-                        .rebuilt_stream_granted_through
-                        .is_some_and(|sequence| sequence > 0),
-                    "new snapshot omitted the original stream's real grant"
+                        .original_subscription_state
+                        .zip(observation.rebuilt_stream_state)
+                        .is_some_and(|(original, rebuilt)| {
+                            rebuilt.credit_end_offset > 0
+                                && rebuilt.credit_end_offset >= original.credit_end_offset
+                                && rebuilt.custody_through >= original.custody_through
+                                && original
+                                    .observed_end_sequence
+                                    .is_none_or(|end| rebuilt.observed_end_sequence == Some(end))
+                        }),
+                    "new snapshot omitted a known credit, custody prefix or End of the original stream"
                 );
                 phase(
                     evidence,
@@ -2610,12 +2687,7 @@ mod tests {
             RoleFile::Sidecar,
         );
         let fields = [
-            ("novarocks.runtime.exchange-instance-floor-slots", "1"),
-            ("novarocks.runtime.exchange-instance-max-slots", "2"),
-            ("novarocks.runtime.exchange-floating-slots", "1"),
-            ("novarocks.runtime.exchange-stream-window", "2"),
             ("novarocks.runtime.exchange-transport-timeout-ms", "1000"),
-            ("novarocks.runtime.exchange-io-max-inflight-bytes", "262144"),
             (
                 "novarocks.runtime.exchange-max-transmit-batched-bytes",
                 "8192",
@@ -2625,9 +2697,30 @@ mod tests {
             assert_eq!(actual.remove(key), Some(Some(value)));
         }
         assert_eq!(actual, expected);
+        let mut properties = crate::scenario::override_values(
+            &configured.config_overlay,
+            RoleTarget::AllBe,
+            RoleFile::Config,
+        );
+        assert_eq!(
+            properties.remove("exchange.max-buffer-size"),
+            Some(Some("32768B"))
+        );
+        assert_eq!(
+            properties.remove("sink.max-buffer-size"),
+            Some(Some("262144B"))
+        );
+        assert_eq!(
+            properties,
+            crate::scenario::override_values(
+                &base.config_overlay,
+                RoleTarget::AllBe,
+                RoleFile::Config
+            )
+        );
         assert_eq!(
             configured.config_overlay.role_overrides.len(),
-            expected.len() + fields.len()
+            base.config_overlay.role_overrides.len() + fields.len() + 2
         );
         assert_eq!(
             configured.rpc_root_reply_fault.unwrap().backend_indices,

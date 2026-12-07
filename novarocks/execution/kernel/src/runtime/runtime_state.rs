@@ -26,6 +26,7 @@ use crate::runtime::profile::clamp_u128_to_i64;
 use crate::runtime::query_options::QueryOptions;
 #[cfg(test)]
 use crate::runtime::task::ExecutionResult;
+use crate::runtime::task::io::exchange_retained_payload::ExchangeSendBuffer;
 use crate::runtime::{ExecutionRuntime, execution_services::IoExecutor};
 use crate::runtime_filter::RuntimeFilterSessionRef;
 use novarocks_types::QueryId;
@@ -59,6 +60,7 @@ pub struct RuntimeState {
     mem_tracker: Option<std::sync::Arc<MemTracker>>,
     runtime_filter_session: Option<RuntimeFilterSessionRef>,
     execution_runtime: Option<std::sync::Arc<ExecutionRuntime>>,
+    exchange_send_buffer: Option<std::sync::Arc<ExchangeSendBuffer>>,
     query_memory: Option<crate::runtime::query_memory::QueryMemoryBinding>,
     #[cfg(novarocks_dev_controls)]
     exchange_test_observer: Option<std::sync::Arc<dyn crate::runtime::exchange::TestEventObserver>>,
@@ -332,6 +334,7 @@ impl Default for RuntimeState {
             mem_tracker: None,
             runtime_filter_session: None,
             execution_runtime: None,
+            exchange_send_buffer: None,
             query_memory: None,
             #[cfg(novarocks_dev_controls)]
             exchange_test_observer: None,
@@ -360,6 +363,7 @@ impl Clone for RuntimeState {
             mem_tracker: self.mem_tracker.clone(),
             runtime_filter_session: self.runtime_filter_session.clone(),
             execution_runtime: self.execution_runtime.clone(),
+            exchange_send_buffer: self.exchange_send_buffer.clone(),
             query_memory: self.query_memory.clone(),
             #[cfg(novarocks_dev_controls)]
             exchange_test_observer: self.exchange_test_observer.clone(),
@@ -470,6 +474,15 @@ impl RuntimeState {
                 .unwrap_or_else(|| "task_unknown".to_string());
             Some(MemTracker::new_child(fragment_label, &query_tracker))
         });
+        let exchange_send_buffer = execution_runtime
+            .as_ref()
+            .filter(|_| error_state.task_identity().is_some())
+            .map(|runtime| {
+                std::sync::Arc::new(ExchangeSendBuffer::new(
+                    runtime.config().exchange_send_buffer_bytes,
+                    runtime.exchange_send_buffer_total().clone(),
+                ))
+            });
         Self {
             query_options,
             cache_options,
@@ -481,6 +494,7 @@ impl RuntimeState {
             mem_tracker,
             runtime_filter_session: None,
             execution_runtime,
+            exchange_send_buffer,
             query_memory: None,
             #[cfg(novarocks_dev_controls)]
             exchange_test_observer: None,
@@ -611,6 +625,24 @@ impl RuntimeState {
         self.execution_runtime.as_deref()
     }
 
+    pub(crate) fn exchange_send_buffer(&self) -> Option<&std::sync::Arc<ExchangeSendBuffer>> {
+        self.exchange_send_buffer.as_ref()
+    }
+
+    /// (Retained payload bytes, soft threshold) for this exact Task.
+    pub fn exchange_send_buffer_snapshot(&self) -> Option<(usize, usize)> {
+        self.exchange_send_buffer
+            .as_ref()
+            .map(|buffer| buffer.snapshot())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_test_exchange_source(mut self, task_key: UniqueId, backend: i32) -> Self {
+        self.task_key = Some(task_key);
+        self.backend_num = Some(backend);
+        self
+    }
+
     pub fn error(&self) -> Option<ExecutionFailure> {
         self.error_state.error()
     }
@@ -697,7 +729,7 @@ mod tests {
             ExecutionRuntime::new(
                 ExecutionRuntimeConfig {
                     driver_threads: 1,
-                    exchange_io_max_inflight_bytes: 1,
+                    exchange_send_buffer_bytes: 1,
                     exchange_max_transmit_batched_bytes: 1,
                     operator_buffer_chunks: 1,
                     local_exchange_buffer_mem_limit_per_driver: 1,

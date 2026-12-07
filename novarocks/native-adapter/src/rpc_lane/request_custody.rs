@@ -83,6 +83,7 @@ pub(super) enum StreamCustody {
     // These original holders remain owned until this stream custody exits.
     Direct { _permit: RpcLaneStreamPermit },
     Paid { _tail: TailPermit },
+    ServedExchange(Arc<RpcLaneStreamPermit>),
 }
 impl StreamCustody {
     pub(super) fn install(

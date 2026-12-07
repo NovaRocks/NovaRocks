@@ -260,6 +260,7 @@ fn consumer_input(cut: &OutboundFragmentCut) -> FragmentPackageInput {
         fragment,
         FragmentCuts {
             inbound: Box::from([InboundFragmentCut {
+                order: novarocks_physical_plan::ExchangeInputOrder::Unordered,
                 edge: cut.edge,
                 kind: cut.kind,
                 source_fragment: PRODUCER,

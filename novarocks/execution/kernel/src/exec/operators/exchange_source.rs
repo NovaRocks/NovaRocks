@@ -14,8 +14,8 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-//! Decodes claimed Units in the receiving driver. Each candidate keeps its
-//! per-stream prefix until the execution edge publishes it.
+//! Decodes claimed Units in the receiving driver. Each candidate retains its
+//! completed Unit claims until the execution edge publishes it.
 
 use crate::exec::pipeline::operator::OperatorLifecycle;
 use crate::runtime::task::ExecutionResult;
@@ -250,7 +250,7 @@ struct ExchangeSourceOperator {
     pending: Option<PendingUnit>,
     contributions: VecDeque<Contribution>,
     contribution_backing: Option<ValueTypeStorageLifetime>,
-    handoff_buffer: Vec<StreamHandoff>,
+    handoff_buffer: Vec<UnitHandoff>,
     handoff_backing: Option<ValueTypeStorageLifetime>,
     position_source: Option<ExchangeSource>,
     source_observable: Arc<Observable>,
@@ -278,7 +278,6 @@ struct PendingUnit {
     stream: ExchangeStreamIdentity,
     sequence: ExchangeUnitSequence,
     chunk: Option<Chunk>,
-    split: Option<exchange::online_unit::ExchangeSplitFunding>,
     next_row: usize,
     rows: usize,
 }
@@ -463,34 +462,13 @@ impl SourceKernel for ExchangeSourceOperator {
                 };
                 let selection = OutputBatchRows::ContiguousOrFlush(pending.next_row..pending.rows);
                 let control = ctx.kernel_control();
-                // A buffered predecessor can only take a whole input. Its
-                // sizing scratch may be funded without spending a window.
-                let accepted = match &mut pending.split {
-                    Some(funding) if self.builder.is_empty() => funding.run(|| {
-                        self.builder.append(
-                            &mut pending.chunk,
-                            selection,
-                            factory.as_ref(),
-                            &control,
-                        )
-                    }),
-                    Some(funding) => self.builder.append_with_sizing(
-                        &mut pending.chunk,
-                        selection,
-                        factory.as_ref(),
-                        &control,
-                        self.memory.as_ref(),
-                        |sizing| funding.run_buffered_sizing(sizing),
-                    ),
-                    None => self.builder.append_with_sizing(
-                        &mut pending.chunk,
-                        selection,
-                        factory.as_ref(),
-                        &control,
-                        self.memory.as_ref(),
-                        |sizing| sizing(),
-                    ),
-                }?;
+                let accepted = self.builder.append_with_memory(
+                    &mut pending.chunk,
+                    selection,
+                    factory.as_ref(),
+                    &control,
+                    self.memory.as_ref(),
+                )?;
                 if accepted == 0 {
                     drop(metadata);
                     return self.flush_candidate(ctx, factory.as_ref());
@@ -555,7 +533,6 @@ impl SourceKernel for ExchangeSourceOperator {
                         sequence: unit.sequence,
                         rows: chunk.len(),
                         chunk: Some(chunk),
-                        split: unit.split,
                         next_row: 0,
                     });
                 }
@@ -569,20 +546,20 @@ impl SourceKernel for ExchangeSourceOperator {
     }
 }
 
-type StreamHandoff = (ExchangeStreamIdentity, ExchangeUnitSequence);
+type UnitHandoff = (ExchangeStreamIdentity, ExchangeUnitSequence);
 
 /// New optional metadata stays private until the whole Unit is accepted.
 #[derive(Default)]
 struct PreparedPublicationMetadata {
     contributions: Option<VecDeque<Contribution>>,
-    handoff: Option<Vec<StreamHandoff>>,
+    handoff: Option<Vec<UnitHandoff>>,
     backing: Option<ValueTypeStorageLifetime>,
 }
 
 impl PreparedPublicationMetadata {
     fn request(
         contributions: &VecDeque<Contribution>,
-        handoff: &Vec<StreamHandoff>,
+        handoff: &Vec<UnitHandoff>,
         memory: Option<&QueryMemoryBinding>,
     ) -> ExecutionResult<Option<Self>> {
         use crate::exec::pipeline::operator::ConstructionFailure;
@@ -607,7 +584,7 @@ impl PreparedPublicationMetadata {
         let contribution_peak = Layout::array::<Contribution>(contribution_capacity.unwrap_or(0))
             .map_err(|_| arithmetic())?
             .size();
-        let handoff_peak = Layout::array::<StreamHandoff>(handoff_capacity.unwrap_or(0))
+        let handoff_peak = Layout::array::<UnitHandoff>(handoff_capacity.unwrap_or(0))
             .map_err(|_| arithmetic())?
             .size();
         let peak = contribution_peak
@@ -664,7 +641,7 @@ impl ExchangeSourceOperator {
             self.position_source = None;
         }
 
-        let (mut through, through_backing) =
+        let (mut completed, completed_backing) =
             if self.builder.is_empty() && self.contributions.len() > 1 {
                 (
                     std::mem::take(&mut self.handoff_buffer),
@@ -702,14 +679,7 @@ impl ExchangeSourceOperator {
                     .pop_front()
                     .expect("the exhausted contribution remains in order");
                 if complete.completes {
-                    if let Some((_, sequence)) = through
-                        .iter_mut()
-                        .find(|(stream, _)| *stream == complete.stream)
-                    {
-                        *sequence = complete.sequence;
-                    } else {
-                        through.push((complete.stream, complete.sequence));
-                    }
+                    completed.push((complete.stream, complete.sequence));
                 }
             }
         }
@@ -717,7 +687,7 @@ impl ExchangeSourceOperator {
             .receiver
             .as_ref()
             .expect("prepared receiver")
-            .handoff_with_backing(through, through_backing)?;
+            .handoff_with_backing(completed, completed_backing)?;
         #[cfg(novarocks_dev_controls)]
         let obligation = {
             let details = self.builder.take_flush_observation();

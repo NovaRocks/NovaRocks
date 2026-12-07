@@ -121,18 +121,23 @@ novarocks.runtime.internal-communication-ingress.control-response-max-bytes=6710
 未指定映射时，通告端口取各自的绑定端口。使用 `novarocks.internal-communication.bind-ip` 可为 RPC
 监听单独指定绑定地址。端口冲突取决于地址族、地址覆盖和端口。
 
-RPC ingress 的 BE 容量按 listener 生效。提高 ordinary request 上限时，核对
-`novarocks.runtime.exchange-io-max-inflight-bytes` 能覆盖 exchange 单元载荷。超过在途
-字节预算的单元会独占对应 BE 的 exchange 发送，直到该单元完成。Control 有自己的 Tokio
-runtime、线程及运行与等待资格。
+RPC ingress 的 BE 容量按 listener 生效。BE 的 `config.properties` 中，
+`exchange.max-buffer-size` 设置每个接收实例的线路字节窗口，`sink.max-buffer-size` 设置每个 Task
+的发送留存软阈值，两项默认均为 `32MB`。空窗口可为首个完整 Unit 授信，即使该 Unit 大于配置窗口。
+发送留存达到阈值时，生产者等留存释放后再开始下一次编码。数据消息仍受 ordinary request 上限约束。
+Control 有自己的 Tokio runtime、线程及运行与等待资格。
 
 RPC endpoint 由唯一的 RPC method manifest 决定，认证后在读取 request body 和调用
 handler 前拒绝错误域，不转发到另一条 listener：
 
 | BE endpoint | 接受的方法 |
 | --- | --- |
-| Data | `ApplyTaskOperations`、`SubscribeTaskStatus`、`FetchRootResult`、`FetchTaskDynamicFilters`、`GetFinalTaskInfo`、`PruneCatalogs`、`ExchangeUnary`、`TransmitRuntimeFilterEnvelope` |
+| Data | `ApplyTaskOperations`、`SubscribeTaskStatus`、`FetchRootResult`、`FetchTaskDynamicFilters`、`GetFinalTaskInfo`、`PruneCatalogs`、`DeliverExchangeUnit`、`RegisterExchangeDemand`、`SubscribeExchangeGrants`、`TransmitRuntimeFilterEnvelope` |
 | Control | `ApplyTaskControlOperations`、`Heartbeat` |
+
+同一 Data 连接上，`DeliverExchangeUnit` 使用普通入口资源，`RegisterExchangeDemand` 与
+`SubscribeExchangeGrants` 的建立使用 Exchange 控制入口资源。空流的 End 通过
+`RegisterExchangeDemand` 发送。订阅建立完成后归还短执行位，响应流随实际连接寿命计量。
 
 `AnnounceBackend` 发到 FE 原有 RPC endpoint；已退役的 `FetchResult`、`FetchTaskResult` 和 `Exchange`
 不因换一个端口而恢复。FE 每个已准入 attempt 冻结完整 BE descriptor，再按具体 RPC method

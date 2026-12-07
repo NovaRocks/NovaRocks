@@ -29,10 +29,7 @@ pub(crate) fn runtime_with_transport_timeout(timeout: Duration) -> Arc<Execution
             base.function_set().clone(),
             base.memory_authority().clone(),
             ExchangeFlowLimits::try_new(
-                limits.instance_floor_slots(),
-                limits.instance_max_slots(),
-                limits.floating_slots(),
-                limits.stream_window(),
+                limits.receive_window_bytes(),
                 timeout,
                 std::num::NonZeroUsize::new(limits.max_unit_payload_bytes())
                     .expect("copied unit bound"),

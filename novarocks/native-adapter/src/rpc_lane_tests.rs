@@ -419,6 +419,35 @@ fn client_request() -> Request<BoxBody> {
         .unwrap()
 }
 
+#[tokio::test]
+async fn outgoing_exchange_data_and_control_share_a_connection_with_separate_capacity() {
+    let channel = tonic::transport::Endpoint::from_static("http://127.0.0.1:1").connect_lazy();
+    let exchange = RpcLaneChannel::new(channel, RpcLane::Exchange, None);
+    let data = exchange.clone().for_method(RpcMethod::DeliverExchangeUnit);
+    let register = exchange
+        .clone()
+        .for_method(RpcMethod::RegisterExchangeDemand);
+    let subscribe = exchange.for_method(RpcMethod::SubscribeExchangeGrants);
+    assert_eq!(
+        data.stream_limit() + register.stream_limit(),
+        super::client_streams_per_connection()
+    );
+    let data_held = (0..data.stream_limit())
+        .map(|_| data.gate.try_acquire().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(data.available_streams(), 0);
+    let register_held = register.gate.try_acquire().unwrap();
+    assert_eq!(subscribe.available_streams(), subscribe.stream_limit() - 1);
+    let subscribe_held = subscribe.gate.try_acquire().unwrap();
+    assert_eq!(register.available_streams(), register.stream_limit() - 2);
+    drop(register_held);
+    drop(subscribe_held);
+    assert_eq!(register.available_streams(), register.stream_limit());
+    assert_eq!(data.available_streams(), 0);
+    drop(data_held);
+    assert_eq!(data.available_streams(), data.stream_limit());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn client_lane_stream_position_is_held_until_the_response_body_ends_or_drops() {
     let mut server = BodyServer::start().await;

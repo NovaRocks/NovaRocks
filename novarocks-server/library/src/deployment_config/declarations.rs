@@ -517,6 +517,10 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Whole-query user and revocable memory" => "Enforce combined query and revocable memory across execution processes";
     Server, "memory.heap-headroom-per-node", Both, Resource(ProtectionKey::HeapHeadroom.request()), Unavailable,
         "Reserve for untracked allocations" => "Reserve process headroom outside governed capacity";
+    Server, "exchange.max-buffer-size", Be, Supported(DataSize), Trino("32MB"),
+        "Outstanding wire payload bytes per exchange receive instance";
+    Server, "sink.max-buffer-size", Be, Supported(DataSize), Trino("32MB"),
+        "Task exchange send buffer soft threshold in bytes";
     Server, "log.enable-console", Both, Supported(Boolean), Fixed("true"),
         "Console log output";
     Server, "log.path", Both, Supported(Text), Fixed("console"),
@@ -643,18 +647,18 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Count";
     Sidecar, "novarocks.runtime.data-runtime-worker-threads", Both, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
-    Sidecar, "novarocks.runtime.exchange-floating-slots", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Count";
-    Sidecar, "novarocks.runtime.exchange-instance-floor-slots", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Count";
-    Sidecar, "novarocks.runtime.exchange-instance-max-slots", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Count";
-    Sidecar, "novarocks.runtime.exchange-io-max-inflight-bytes", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Bytes";
+    Sidecar, "novarocks.runtime.exchange-floating-slots", Be, Policy::Unsupported(Impact::Performance), Unavailable,
+        "Retired exchange slot setting. Use exchange.max-buffer-size in config.properties.";
+    Sidecar, "novarocks.runtime.exchange-instance-floor-slots", Be, Policy::Unsupported(Impact::Performance), Unavailable,
+        "Retired exchange slot setting. Use exchange.max-buffer-size in config.properties.";
+    Sidecar, "novarocks.runtime.exchange-instance-max-slots", Be, Policy::Unsupported(Impact::Performance), Unavailable,
+        "Retired exchange slot setting. Use exchange.max-buffer-size in config.properties.";
+    Sidecar, "novarocks.runtime.exchange-io-max-inflight-bytes", Be, Policy::Unsupported(Impact::Performance), Unavailable,
+        "The process-wide exchange in-flight byte limit is retired. Use sink.max-buffer-size in config.properties for the Task send buffer threshold.";
     Sidecar, "novarocks.runtime.exchange-max-transmit-batched-bytes", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Bytes";
-    Sidecar, "novarocks.runtime.exchange-stream-window", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Count";
+    Sidecar, "novarocks.runtime.exchange-stream-window", Be, Policy::Unsupported(Impact::Performance), Unavailable,
+        "Retired exchange slot setting. Use exchange.max-buffer-size in config.properties.";
     Sidecar, "novarocks.runtime.exchange-transport-timeout-ms", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Milliseconds";
     Sidecar, "novarocks.runtime.execution-services.sink-io-max-blocking-threads", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),

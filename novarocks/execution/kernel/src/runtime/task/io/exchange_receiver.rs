@@ -50,8 +50,11 @@ pub trait ExchangeReceiverPort: Send + Sync + 'static {
         control: Arc<crate::runtime::runtime_state::RuntimeErrorState>,
         grantable_unit_bytes: u64,
         memory: crate::runtime::query_memory::QueryMemoryBinding,
+        order: novarocks_execution_contract::ExchangeInputOrder,
     ) -> Result<(), crate::runtime::exchange::ExchangeFailure> {
-        if memory.delivery_account().is_some() {
+        if memory.delivery_account().is_some()
+            || order != novarocks_execution_contract::ExchangeInputOrder::Unordered
+        {
             return Err(crate::runtime::exchange::ExchangeFailure::receiver_unavailable());
         }
         self.bind_unit_receiver(
@@ -203,6 +206,7 @@ impl ExchangeReceiverPort for ExecutionRuntimeExchangeReceiverPort {
         control: Arc<crate::runtime::runtime_state::RuntimeErrorState>,
         grantable_unit_bytes: u64,
         memory: crate::runtime::query_memory::QueryMemoryBinding,
+        order: novarocks_execution_contract::ExchangeInputOrder,
     ) -> Result<(), crate::runtime::exchange::ExchangeFailure> {
         self.runtime
             .exchange_registry()
@@ -212,6 +216,7 @@ impl ExchangeReceiverPort for ExecutionRuntimeExchangeReceiverPort {
                 control,
                 grantable_unit_bytes,
                 memory,
+                order,
             )
     }
 
@@ -484,9 +489,7 @@ mod tests {
     use crate::runtime::execution_runtime::test_execution_runtime;
     use crate::runtime::runtime_state::RuntimeErrorState;
     use crate::runtime::task_control::test_support::Owner;
-    use novarocks_execution_contract::ordered_retained_stream::exchange::{
-        ExchangeAdmissionVerdict, ExchangeUnitItem, ExchangeUnitSequence,
-    };
+    use novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeUnitSequence;
     use novarocks_execution_contract::{
         ExchangeCloseDisposition, ExchangeSource, ExchangeStreamIdentity, FragmentNodeId,
         TaskConclusionPort, TaskFailurePhase, TaskIdentity,
@@ -552,27 +555,21 @@ mod tests {
             None,
         )
         .unwrap();
-        let frame = |stream| super::super::exchange_unit::ExchangeUnitReceiverFrame {
-            stream,
-            sender_count: 2,
-            // Auxiliary wire fields intentionally collide. They grant no
-            // source identity or completion authority.
-            sender_id: 7,
-            backend_number: 11,
-            item: ExchangeUnitItem::End(ExchangeUnitSequence::FIRST),
-            payload: bytes::Bytes::new(),
-            next_demand: None,
-        };
-        port.receive_unit(key, frame(streams[0])).unwrap();
+        let end = |stream| super::super::exchange_unit::ExchangeDemandEntry::test_end(stream, 1, 0);
+        let first = port.register_unit_demand(key, end(streams[0])).unwrap();
         assert_eq!(port.snapshot(key).unwrap().finished_senders, 1);
         assert_eq!(
-            port.receive_unit(key, frame(streams[0])).unwrap().verdict,
-            ExchangeAdmissionVerdict::Idempotent
+            port.register_unit_demand(key, end(streams[0])).unwrap(),
+            first
         );
         assert_eq!(port.snapshot(key).unwrap().finished_senders, 1);
-        port.receive_unit(key, frame(streams[1])).unwrap();
+        port.register_unit_demand(key, end(streams[1])).unwrap();
         assert_eq!(port.snapshot(key).unwrap().finished_senders, 2);
         let receiver = port.receiver_pin(key, 2).unwrap();
+        assert!(matches!(
+            receiver.consume_unit_for_fixture(2).unwrap(),
+            Some(crate::runtime::exchange::ExchangePopResult::Finished(_))
+        ));
         receiver.complete_input_consumption(2).unwrap();
         let closes = port.stream_close_facts(key, &streams).unwrap();
         assert!(closes.iter().all(|close| close.disposition

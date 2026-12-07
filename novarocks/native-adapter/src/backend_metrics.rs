@@ -65,8 +65,15 @@ pub struct BackendMetricsRegistry {
 
 struct ExchangeFlowMetrics {
     available: IntGauge,
-    positions: IntGaugeVec,
+    operations: IntGaugeVec,
     limits: IntGaugeVec,
+    receive_window: IntGaugeVec,
+    send_buffer: IntGaugeVec,
+    credit_events: IntCounterVec,
+    dispatch_events: IntCounterVec,
+    sent_wire_bytes: IntCounterVec,
+    receive_events: IntCounterVec,
+    received_wire_bytes: IntCounter,
     activity: IntGaugeVec,
     replays: IntCounter,
 }
@@ -77,14 +84,59 @@ impl ExchangeFlowMetrics {
             "novarocks_backend_exchange_flow_snapshot_available",
             "Whether original receiver ledgers and sender activity were sampled without waiting. Busy is unavailable, never zero usage.",
         )).map_err(|error| format!("construct exchange observation availability: {error}"))?;
-        let positions = IntGaugeVec::new(Opts::new(
-            "novarocks_backend_exchange_flow_positions",
-            "Receiver grant positions, custody preparation and active consumer decoders from their original owners.",
-        ), &["state"]).map_err(|error| format!("construct exchange position observations: {error}"))?;
+        let operations = IntGaugeVec::new(Opts::new(
+            "novarocks_backend_exchange_flow_operations",
+            "Live receivers, pending credit demands, custody preparation and active consumer decoders from their original owners.",
+        ), &["state"]).map_err(|error| format!("construct exchange flow operations: {error}"))?;
         let limits = IntGaugeVec::new(Opts::new(
             "novarocks_backend_exchange_flow_limits",
             "Frozen exchange flow configuration; independent of payload and process memory capacity.",
         ), &["limit"]).map_err(|error| format!("construct exchange configuration observations: {error}"))?;
+        let receive_window = IntGaugeVec::new(Opts::new(
+            "novarocks_backend_exchange_receive_window_bytes",
+            "Outstanding wire payload bytes across receive instances with the largest occupied window and configured per-instance limit.",
+        ), &["state"]).map_err(|error| format!("construct exchange receive window observations: {error}"))?;
+        let send_buffer = IntGaugeVec::new(Opts::new(
+            "novarocks_backend_exchange_send_buffer_bytes",
+            "Retained payload bytes across Tasks and the configured per-Task send buffer threshold.",
+        ), &["state"]).map_err(|error| format!("construct exchange send buffer observations: {error}"))?;
+        let credit_events = IntCounterVec::new(
+            Opts::new(
+                "novarocks_backend_exchange_credit_events_total",
+                "Original receive window floor grants, reservations and Work refusals.",
+            ),
+            &["event"],
+        )
+        .map_err(|error| format!("construct exchange credit event observations: {error}"))?;
+        let dispatch_events = IntCounterVec::new(
+            Opts::new(
+                "novarocks_backend_exchange_dispatch_events_total",
+                "Exchange data calls, Units and control operations dispatched by the sender.",
+            ),
+            &["event"],
+        )
+        .map_err(|error| format!("construct exchange dispatch event observations: {error}"))?;
+        let sent_wire_bytes = IntCounterVec::new(
+            Opts::new(
+                "novarocks_backend_exchange_dispatched_wire_bytes_total",
+                "Wire payload bytes dispatched by the sender, including replay.",
+            ),
+            &["kind"],
+        )
+        .map_err(|error| format!("construct exchange dispatched bytes observations: {error}"))?;
+        let receive_events = IntCounterVec::new(
+            Opts::new(
+                "novarocks_backend_exchange_receive_events_total",
+                "Data messages and Units observed at the original receive instance.",
+            ),
+            &["event"],
+        )
+        .map_err(|error| format!("construct exchange receive event observations: {error}"))?;
+        let received_wire_bytes = IntCounter::new(
+            "novarocks_backend_exchange_received_wire_bytes_total",
+            "Wire payload bytes observed at the original receive instance, including replay.",
+        )
+        .map_err(|error| format!("construct exchange received bytes observations: {error}"))?;
         let activity = IntGaugeVec::new(Opts::new(
             "novarocks_backend_exchange_send_activity",
             "Original sender scheduler calls and bytes remain charged until actual call guard exit; waiting streams hold no shared permit.",
@@ -95,8 +147,15 @@ impl ExchangeFlowMetrics {
         )).map_err(|error| format!("construct exchange replay observation: {error}"))?;
         for collector in [
             Box::new(available.clone()) as Box<dyn prometheus::core::Collector>,
-            Box::new(positions.clone()),
+            Box::new(operations.clone()),
             Box::new(limits.clone()),
+            Box::new(receive_window.clone()),
+            Box::new(send_buffer.clone()),
+            Box::new(credit_events.clone()),
+            Box::new(dispatch_events.clone()),
+            Box::new(sent_wire_bytes.clone()),
+            Box::new(receive_events.clone()),
+            Box::new(received_wire_bytes.clone()),
             Box::new(activity.clone()),
             Box::new(replays.clone()),
         ] {
@@ -106,8 +165,15 @@ impl ExchangeFlowMetrics {
         }
         Ok(Self {
             available,
-            positions,
+            operations,
             limits,
+            receive_window,
+            send_buffer,
+            credit_events,
+            dispatch_events,
+            sent_wire_bytes,
+            receive_events,
+            received_wire_bytes,
             activity,
             replays,
         })
@@ -130,34 +196,60 @@ impl ExchangeFlowMetrics {
         for (state, value) in [
             ("live_instances", receivers.live_instances),
             ("closed_instances", receivers.closed_instances),
-            ("in_use", receivers.in_use),
-            ("max_instance_in_use", receivers.max_instance_in_use),
             ("preparing", receivers.preparing),
             ("decoding", receivers.decoding),
             ("pending_demands", receivers.pending_demands),
-            ("floating_in_use", receivers.floating_in_use),
         ] {
-            self.positions
+            self.operations
                 .with_label_values(&[state])
                 .set(i64::try_from(value).unwrap_or(i64::MAX));
         }
-        let configuration = runtime.exchange_flow_limits();
-        for (name, value) in [
+        self.limits
+            .with_label_values(&["transport_timeout_ms"])
+            .set(
+                i64::try_from(
+                    runtime
+                        .exchange_flow_limits()
+                        .transport_timeout()
+                        .as_millis(),
+                )
+                .unwrap_or(i64::MAX),
+            );
+        for (state, value) in [
+            ("granted_not_received", receivers.granted_not_received_bytes),
+            ("received_not_claimed", receivers.received_not_claimed_bytes),
             (
-                "instance_floor",
-                configuration.instance_floor_slots() as u128,
+                "max_instance_used",
+                receivers.max_instance_window_used_bytes,
             ),
-            ("instance_max", configuration.instance_max_slots() as u128),
-            ("floating", configuration.floating_slots() as u128),
-            ("stream_window", configuration.stream_window() as u128),
+            ("limit_per_instance", receivers.window_bytes_per_receiver),
+        ] {
+            self.receive_window
+                .with_label_values(&[state])
+                .set(i64::try_from(value).unwrap_or(i64::MAX));
+        }
+        for (state, value) in [
+            ("retained", runtime.exchange_send_buffer_retained_bytes()),
             (
-                "transport_timeout_ms",
-                configuration.transport_timeout().as_millis(),
+                "threshold_per_task",
+                runtime.config().exchange_send_buffer_bytes,
             ),
         ] {
-            self.limits
-                .with_label_values(&[name])
+            self.send_buffer
+                .with_label_values(&[state])
                 .set(i64::try_from(value).unwrap_or(i64::MAX));
+        }
+        for (event, value) in [
+            ("floor", receivers.floor_grants),
+            ("reserved_head", receivers.reserved_heads),
+            ("work_refused", receivers.work_refused),
+            ("credit_publications", receivers.credit_publications),
+        ] {
+            update_exchange_counter(
+                &self.credit_events.with_label_values(&[event]),
+                event,
+                value,
+            )?;
         }
         for (resource, value) in [
             ("calls", sender.calls),
@@ -168,16 +260,58 @@ impl ExchangeFlowMetrics {
                 .with_label_values(&[resource])
                 .set(i64::try_from(value).unwrap_or(i64::MAX));
         }
-        let delta = receivers
-            .replayed_items
-            .checked_sub(self.replays.get())
-            .ok_or_else(|| {
-                "exchange replay observation moved backwards within one runtime".to_owned()
-            })?;
-        self.replays.inc_by(delta);
+        for (event, value) in [
+            ("data_rpcs", sender.dispatch.data_rpcs),
+            ("data_units", sender.dispatch.data_units),
+            ("replay_units", sender.dispatch.replay_units),
+            ("piggybacked_backlogs", sender.dispatch.piggybacked_backlogs),
+            ("piggybacked_ends", sender.dispatch.piggybacked_ends),
+            ("standalone_backlogs", sender.dispatch.standalone_backlogs),
+            ("standalone_ends", sender.dispatch.standalone_ends),
+        ] {
+            update_exchange_counter(
+                &self.dispatch_events.with_label_values(&[event]),
+                event,
+                value,
+            )?;
+        }
+        for (kind, value) in [
+            ("all", sender.dispatch.data_wire_bytes),
+            ("replay", sender.dispatch.replay_wire_bytes),
+        ] {
+            update_exchange_counter(
+                &self.sent_wire_bytes.with_label_values(&[kind]),
+                kind,
+                value,
+            )?;
+        }
+        for (event, value) in [
+            ("data_rpcs", receivers.data_calls),
+            ("data_units", receivers.data_units),
+        ] {
+            update_exchange_counter(
+                &self.receive_events.with_label_values(&[event]),
+                event,
+                value,
+            )?;
+        }
+        update_exchange_counter(
+            &self.received_wire_bytes,
+            "received_wire_bytes",
+            receivers.data_wire_bytes,
+        )?;
+        update_exchange_counter(&self.replays, "received_replay", receivers.replayed_items)?;
         self.available.set(1);
         Ok(())
     }
+}
+
+fn update_exchange_counter(counter: &IntCounter, event: &str, value: u64) -> Result<(), String> {
+    let delta = value.checked_sub(counter.get()).ok_or_else(|| {
+        format!("exchange observation {event} moved backwards within one runtime")
+    })?;
+    counter.inc_by(delta);
+    Ok(())
 }
 
 /// What the Backend `/metrics` endpoint reports about this process's memory.
@@ -2037,7 +2171,7 @@ mod tests {
             ExecutionRuntime::new_with_exchange_flow_limits(
                 ExecutionRuntimeConfig {
                     driver_threads: 1,
-                    exchange_io_max_inflight_bytes: 4096,
+                    exchange_send_buffer_bytes: 4096,
                     exchange_max_transmit_batched_bytes: 4096,
                     operator_buffer_chunks: 1,
                     local_exchange_buffer_mem_limit_per_driver: 4096,
@@ -2050,10 +2184,7 @@ mod tests {
                 Arc::new(functions.seal().unwrap()),
                 crate::backend_test_support::test_memory_authority(),
                 ExchangeFlowLimits::try_new(
-                    2,
-                    3,
-                    1,
-                    2,
+                    8 * 1024,
                     std::time::Duration::from_millis(7),
                     std::num::NonZeroUsize::new(
                         novarocks_execution_contract::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
@@ -2072,22 +2203,22 @@ mod tests {
         let rows = rows.as_array().unwrap();
         for (metric, label, name, value) in [
             (
-                "novarocks_backend_exchange_flow_limits",
-                "limit",
-                "instance_floor",
-                2,
+                "novarocks_backend_exchange_receive_window_bytes",
+                "state",
+                "limit_per_instance",
+                8192,
             ),
             (
-                "novarocks_backend_exchange_flow_limits",
-                "limit",
-                "instance_max",
-                3,
+                "novarocks_backend_exchange_send_buffer_bytes",
+                "state",
+                "threshold_per_task",
+                4096,
             ),
             (
-                "novarocks_backend_exchange_flow_limits",
-                "limit",
-                "floating",
-                1,
+                "novarocks_backend_exchange_send_buffer_bytes",
+                "state",
+                "retained",
+                0,
             ),
             (
                 "novarocks_backend_exchange_flow_limits",
@@ -2096,9 +2227,9 @@ mod tests {
                 7,
             ),
             (
-                "novarocks_backend_exchange_flow_positions",
+                "novarocks_backend_exchange_receive_window_bytes",
                 "state",
-                "in_use",
+                "granted_not_received",
                 0,
             ),
             (

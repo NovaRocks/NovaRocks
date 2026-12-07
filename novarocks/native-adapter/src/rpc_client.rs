@@ -270,9 +270,10 @@ impl RpcClient {
             .map_err(|_| format!("{operation} deadline exceeded during channel acquisition"))?
             .map(|channel| {
                 client_from_channel(
-                    channel,
+                    channel.for_method(method),
                     self.runtime.native_trust().as_ref(),
                     self.runtime.message_limits(),
+                    method,
                 )
             })
             .map_err(|error| format!("{operation} channel acquisition failed: {error}"))
@@ -412,10 +413,22 @@ fn client_from_channel(
     channel: RpcLaneChannel,
     trust: &RpcTrust,
     limits: crate::TransportMessageLimits,
+    method: RpcMethod,
 ) -> AuthenticatedNovaRocksGrpcClient {
+    let (request_limit, response_limit) = if method.is_exchange_control() {
+        (
+            limits.control_request_max_bytes,
+            limits.control_response_max_bytes,
+        )
+    } else {
+        (
+            limits.ordinary_request_max_bytes,
+            limits.ordinary_response_max_bytes,
+        )
+    };
     NovaRocksGrpcClient::with_interceptor(channel, trust.client_interceptor())
-        .max_encoding_message_size(limits.ordinary_request_max_bytes)
-        .max_decoding_message_size(limits.ordinary_response_max_bytes)
+        .max_encoding_message_size(request_limit)
+        .max_decoding_message_size(response_limit)
 }
 
 async fn get_or_create_channel(
@@ -468,10 +481,10 @@ mod tests {
         stop: CancellationToken,
     ) -> Result<(), ExchangeRpcFailure> {
         use novarocks_execution_contract::ordered_retained_stream::exchange::{
-            ExchangeUnitItem, ExchangeUnitSequence,
+            ExchangeUnitRange, ExchangeUnitSequence,
         };
         use novarocks_task_codec::exchange_unit_codec::{
-            DecodedExchangeUnitFrame, encode_delivery_request,
+            DecodedExchangeUnit, DecodedExchangeUnitFrame, encode_delivery_request,
         };
 
         let client = RpcClient::new_backend_endpoint(
@@ -486,9 +499,16 @@ mod tests {
             sender_count: 2,
             sender_id: 0,
             backend_number: 0,
-            item: ExchangeUnitItem::End(ExchangeUnitSequence::FIRST),
-            payload: bytes::Bytes::new(),
-            next_demand: None,
+            units: vec![DecodedExchangeUnit {
+                range: ExchangeUnitRange {
+                    sequence: ExchangeUnitSequence::FIRST,
+                    start_offset: 0,
+                    wire_bytes: 1,
+                },
+                payload: bytes::Bytes::from_static(b"x"),
+            }],
+            terminal_end: None,
+            backlog: None,
         };
         client
             .runtime
