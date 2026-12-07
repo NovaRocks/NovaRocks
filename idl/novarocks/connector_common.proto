@@ -39,7 +39,8 @@ message ConnectorEnvelopeHeader {
   string provider_id = 1;
   novarocks.catalog.CatalogHandle catalog = 2;
   ConnectorPayloadCategory category = 3;
-  uint32 codec_revision = 4;
+  reserved 4;
+  reserved "codec_revision";
 }
 
 // A bounded provider-private encoding. Public scheduling, output and operation

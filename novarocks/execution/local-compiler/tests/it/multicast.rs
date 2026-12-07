@@ -49,7 +49,6 @@ fn package_input(
 ) -> FragmentPackageInput {
     FragmentPackageInput {
         version: PlanVersionId::try_new([1; 16]).unwrap(),
-        required: Default::default(),
         constants: novarocks_constant_contract::ConstantPools::empty(),
 
         pruning: FrozenFragmentPruning::try_new(fragment.id(), vec![], &HarnessControl).unwrap(),

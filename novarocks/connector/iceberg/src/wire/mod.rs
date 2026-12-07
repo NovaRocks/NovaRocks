@@ -17,11 +17,6 @@
 
 //! Iceberg-owned connector wire format.
 
-pub const FILE_DESCRIPTOR_SET: &[u8] = include_bytes!(concat!(
-    env!("OUT_DIR"),
-    "/iceberg_connector_descriptor.bin"
-));
-
 #[expect(
     clippy::enum_variant_names,
     reason = "Generated Protobuf enum names preserve the frozen wire vocabulary"

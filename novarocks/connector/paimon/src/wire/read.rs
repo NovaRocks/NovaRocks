@@ -1134,9 +1134,8 @@ mod compile_control_tests {
 
     use novarocks_spi::connector::read_stack::SplitWeight;
     use novarocks_spi::connector::{
-        CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorCodecRevision,
-        ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorInstanceId,
-        ConnectorProviderId,
+        CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorDecodeLedger,
+        ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId,
     };
     use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
 
@@ -1172,7 +1171,6 @@ mod compile_control_tests {
                 CatalogVersion::from_bytes([9; 32]),
             ),
             ConnectorCodecCategory::ReadSplit,
-            ConnectorCodecRevision::try_new(1).unwrap(),
         )
     }
     fn ledger() -> ConnectorDecodeLedger {

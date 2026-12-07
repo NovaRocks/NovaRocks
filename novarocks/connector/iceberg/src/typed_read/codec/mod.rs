@@ -26,11 +26,10 @@ use novarocks_spi::connector::read_stack::{
     ConnectorReadTransactionHandle,
 };
 use novarocks_spi::connector::{
-    ConnectorCodecCategory, ConnectorCodecError, ConnectorCodecErrorKind, ConnectorCodecRevision,
-    ConnectorDecodeContext, ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorFieldPath, ConnectorReadRelationPayload,
-    ConnectorReadSplitCategory, ConnectorReadSplitPayload, ConnectorReadWireDecoder,
-    ConnectorReadWireEncoder,
+    ConnectorCodecCategory, ConnectorCodecError, ConnectorCodecErrorKind, ConnectorDecodeContext,
+    ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorEncodedPayload, ConnectorEnvelopeHeader,
+    ConnectorFieldPath, ConnectorReadRelationPayload, ConnectorReadSplitCategory,
+    ConnectorReadSplitPayload, ConnectorReadWireDecoder, ConnectorReadWireEncoder,
 };
 
 use crate::provider_types::{IcebergReadTypes, IcebergReadView};
@@ -46,7 +45,6 @@ pub(crate) use program_fields::public_read_schema;
 pub(crate) use program_fields::system_public_read_schema;
 pub use recipe::IcebergReadRecipeCompiler;
 
-pub(crate) use crate::contract_revision::ICEBERG_CONTRACT_REVISION as ICEBERG_READ_CODEC_REVISION;
 const MAX_PRIVATE_READ_BYTES: usize = 16 * 1024 * 1024;
 const MAX_PRIVATE_RETAINED_BYTES: usize = 64 * 1024 * 1024;
 
@@ -105,18 +103,12 @@ where
         )
     }
 
-    fn revision() -> ConnectorCodecRevision {
-        ConnectorCodecRevision::try_new(ICEBERG_READ_CODEC_REVISION)
-            .expect("Iceberg read codec revision is non-zero")
-    }
-
     fn header(&self, category: ConnectorCodecCategory) -> ConnectorEnvelopeHeader {
         let binding = self.adapter.binding();
         ConnectorEnvelopeHeader::new(
             binding.descriptor().provider_id.clone(),
             binding.catalog_handle().clone(),
             category,
-            Self::revision(),
         )
     }
 
@@ -148,12 +140,7 @@ where
         let header = self.header(category);
         payload
             .header()
-            .validate_expected(
-                header.provider_id(),
-                header.catalog(),
-                header.category(),
-                header.codec_revision(),
-            )
+            .validate_expected(header.provider_id(), header.catalog(), header.category())
             .map_err(|error| self.private_rejection(error))?;
         let mut ledger = ConnectorDecodeLedger::new(Self::decode_limits());
         let mut context = ConnectorDecodeContext::new(&header, &mut ledger);

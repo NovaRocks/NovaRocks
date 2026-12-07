@@ -36,10 +36,9 @@ use novarocks_spi::connector::write_stack::{
     ConnectorWriteTargetPlan, ProviderWriteRuntime, WriteRuntimeAdapter,
 };
 use novarocks_spi::connector::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorCodecRevision,
-    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor,
-    ConnectorInstanceId, ConnectorProviderId, ConnectorWriteFieldBinding, ConnectorWriteFieldToken,
-    ConnectorWriteInputShape,
+    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
+    ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape,
 };
 use novarocks_sql::compiler::SqlCompileControl;
 use novarocks_type_contract::{
@@ -139,7 +138,6 @@ impl WriteRecipeSession for SealedSession {
                 handle.binding().descriptor().provider_id.clone(),
                 self.catalog.clone(),
                 ConnectorCodecCategory::WriteHandle,
-                ConnectorCodecRevision::try_new(1).expect("revision"),
             ),
             bytes::Bytes::from_static(b"sealed-writer-handle"),
         ))
@@ -767,7 +765,6 @@ fn a_handle_payload_foreign_to_its_binding_is_refused_by_the_draft_law() {
                     handle.binding().descriptor().provider_id.clone(),
                     CatalogHandle::new(instance, CatalogVersion::from_bytes([5; 32])),
                     ConnectorCodecCategory::WriteHandle,
-                    ConnectorCodecRevision::try_new(1).expect("revision"),
                 ),
                 bytes::Bytes::from_static(b"foreign"),
             ))

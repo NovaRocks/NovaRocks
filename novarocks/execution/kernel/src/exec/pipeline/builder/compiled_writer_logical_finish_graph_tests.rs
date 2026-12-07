@@ -203,7 +203,6 @@ mod logical_finish_graph {
             p::FragmentPackageInput {
                 constants,
                 version: original.version(),
-                required: original.required(),
                 fragment,
 
                 pruning: original.pruning().clone(),

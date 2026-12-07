@@ -21,9 +21,9 @@ use bytes::Bytes;
 use novarocks_proto::{catalog as catalog_dto, connector_common as dto};
 use novarocks_spi::connector::{
     CATALOG_VERSION_BYTES, CatalogHandle, CatalogVersion, ConnectorCodecCategory,
-    ConnectorCodecError, ConnectorCodecErrorKind, ConnectorCodecRevision, ConnectorDecodeLedger,
-    ConnectorDecodeLimits, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorFieldPath,
-    ConnectorInstanceId, ConnectorProviderId,
+    ConnectorCodecError, ConnectorCodecErrorKind, ConnectorDecodeLedger, ConnectorDecodeLimits,
+    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorFieldPath, ConnectorInstanceId,
+    ConnectorProviderId,
 };
 use prost::Message;
 
@@ -48,7 +48,6 @@ pub fn encode_connector_payload_message(
                 version: header.catalog().version().as_bytes().to_vec(),
             }),
             category: encode_connector_category(header.category()),
-            codec_revision: header.codec_revision().get(),
         }),
         payload: value.payload().to_vec(),
     }
@@ -69,11 +68,7 @@ pub fn decode_connector_payload(
         .ok_or_else(|| missing(root.field("header")))?;
     let encoded_header = extract_length_delimited(encoded, 1, &root)?;
     let header_path = root.field("header");
-    scan_message(
-        encoded_header,
-        &[(1, 2), (2, 2), (3, 0), (4, 0)],
-        &header_path,
-    )?;
+    scan_message(encoded_header, &[(1, 2), (2, 2), (3, 0)], &header_path)?;
     let encoded_catalog = extract_length_delimited(encoded_header, 2, &header_path)?;
     let catalog_path = header_path.field("catalog");
     scan_message(encoded_catalog, &[(1, 2), (2, 2)], &catalog_path)?;
@@ -96,7 +91,7 @@ fn finish_owned_connector_payload(
         .catalog
         .ok_or_else(|| missing(header_path.field("field_2")))?;
     let catalog_path = header_path.field("catalog");
-    ledger.charge_items(8)?;
+    ledger.charge_items(7)?;
     ledger.check_depth(3)?;
     ledger.charge_scalar(raw_header.provider_id.len())?;
     let provider_id = ConnectorProviderId::parse(&raw_header.provider_id).map_err(|_| {
@@ -121,7 +116,6 @@ fn finish_owned_connector_payload(
         )
     })?;
     let category = decode_category(raw_header.category, header_path.field("category"))?;
-    let revision = ConnectorCodecRevision::try_new(raw_header.codec_revision)?;
     ledger.charge_retained(
         raw.payload
             .len()
@@ -134,7 +128,6 @@ fn finish_owned_connector_payload(
             provider_id,
             CatalogHandle::new(catalog_name, CatalogVersion::from_bytes(version)),
             category,
-            revision,
         ),
         Bytes::from(raw.payload),
     ))
@@ -153,7 +146,7 @@ pub fn decode_connector_payload_message(
 
 /// Decode one envelope embedded in a purpose-specific carrier and prove that
 /// it belongs to the category selected by that carrier. The installed binding
-/// performs the later provider/catalog/revision comparison.
+/// performs the later provider and catalog checks.
 pub fn decode_embedded_connector_payload(
     raw: Option<&dto::ConnectorEncodedPayload>,
     expected_category: ConnectorCodecCategory,
@@ -596,7 +589,6 @@ mod compile_control_adapter_tests {
                     version: vec![9; 32],
                 }),
                 category: encode_connector_category(ConnectorCodecCategory::CommitFragment),
-                codec_revision: 1,
             }),
             payload: vec![7; 64],
         }
@@ -628,9 +620,6 @@ mod compile_control_adapter_tests {
         let mut bad_category = valid.clone();
         bad_category.header.as_mut().unwrap().category = i32::MAX;
         cases.push(bad_category);
-        let mut bad_revision = valid.clone();
-        bad_revision.header.as_mut().unwrap().codec_revision = 0;
-        cases.push(bad_revision);
         let limits = ConnectorDecodeLimits::try_new(8192, 8192, 8192, 16, 8).unwrap();
         for raw in cases {
             let encoded = raw.encode_to_vec();
@@ -724,7 +713,6 @@ mod compile_control_adapter_tests {
                     CatalogVersion::from_bytes([4; 32]),
                 ),
                 ConnectorCodecCategory::ReadSplit,
-                ConnectorCodecRevision::try_new(3).unwrap(),
             ),
             Bytes::from_static(b"private-split"),
         );

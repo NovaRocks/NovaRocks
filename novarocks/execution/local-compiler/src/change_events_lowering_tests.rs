@@ -33,8 +33,7 @@ use novarocks_physical_plan::{
     ConstantPoolId, ConstantPools, ConstantReference, FragmentBuilder, FragmentCuts, FragmentId,
     FragmentPackage, FragmentPackageAdmission, FragmentPackageInput, FragmentSink,
     FrozenFragmentPruning, NodeId, PipelineDopDomain, PlanLimits, PlanVersionId,
-    PropertyProofProjectionLimits, RequiredContracts, ResultField, ResultPort, ValueId,
-    ValueOrigin,
+    PropertyProofProjectionLimits, ResultField, ResultPort, ValueId, ValueOrigin,
 };
 use novarocks_type_contract::EvaluationDemand;
 use novarocks_type_contract::{
@@ -428,7 +427,6 @@ fn try_fixture(
         FragmentPackageInput {
             constants,
             version: PlanVersionId::try_new([81; 16]).unwrap(),
-            required: RequiredContracts::default(),
             fragment,
 
             pruning: FrozenFragmentPruning::try_new(fid, vec![], &Control).unwrap(),

@@ -413,7 +413,6 @@ fn structure_stage_defers_property_derivation_but_definition_and_package_still_r
     let input = FragmentPackageInput {
         constants: ConstantPools::empty(),
         version: PlanVersionId::try_new([9; 16]).unwrap(),
-        required: RequiredContracts::default(),
         fragment,
 
         pruning,

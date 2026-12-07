@@ -1035,7 +1035,6 @@ fn replace_source_fragment(
         edges: plan.edges().clone(),
         runtime_filters: plan.runtime_filters().clone(),
         result_port: plan.result_port().cloned(),
-        required: plan.required(),
         annotations: plan.annotations().to_vec().into_boxed_slice(),
         write_layouts: Default::default(),
     })

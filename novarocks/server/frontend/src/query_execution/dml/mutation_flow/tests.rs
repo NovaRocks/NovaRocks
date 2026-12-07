@@ -739,7 +739,6 @@ fn row_mutation_payload(
             novarocks_spi::connector::ConnectorProviderId::parse("fake").expect("provider id"),
             row_mutation_catalog_handle(),
             category,
-            novarocks_spi::connector::ConnectorCodecRevision::try_new(1).expect("codec revision"),
         ),
         payload.into(),
     )

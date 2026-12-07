@@ -26,8 +26,8 @@ use novarocks_connector_contract::{
     PureProviderCompileError,
 };
 use novarocks_spi::connector::{
-    ConnectorCodecCategory, ConnectorCodecError, ConnectorCodecErrorKind, ConnectorCodecRevision,
-    ConnectorDecodeContext, ConnectorDecodeLedger, ConnectorFieldPath,
+    ConnectorCodecCategory, ConnectorCodecError, ConnectorCodecErrorKind, ConnectorDecodeContext,
+    ConnectorDecodeLedger, ConnectorFieldPath,
 };
 use novarocks_type_contract::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
@@ -114,8 +114,6 @@ fn compile(
             &binding.descriptor().provider_id,
             binding.catalog_handle(),
             ConnectorCodecCategory::WriteHandle,
-            ConnectorCodecRevision::try_new(crate::wire::write::WRITE_CODEC_REVISION)
-                .expect("Iceberg write codec revision is non-zero"),
         )
         .map_err(lift)?;
     work.step()?;

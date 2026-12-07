@@ -109,7 +109,6 @@ fn literal_package(value: ConstantValue) -> Arc<FragmentPackage> {
         FragmentPackage::try_new(
             FragmentPackageInput {
                 version: PlanVersionId::try_new([63; 16]).unwrap(),
-                required: RequiredContracts::default(),
                 constants,
                 fragment,
 

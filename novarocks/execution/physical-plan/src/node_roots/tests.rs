@@ -617,7 +617,6 @@ fn scan_relation() -> (Relation, ProviderColumnReference) {
                 binding.descriptor().provider_id.clone(),
                 binding.catalog_handle().clone(),
                 category,
-                ConnectorCodecRevision::try_new(1).unwrap(),
             ),
             vec![byte].into(),
         )

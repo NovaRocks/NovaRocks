@@ -236,7 +236,6 @@ fn cast_package_with_cells(
         FragmentPackage::try_new(
             FragmentPackageInput {
                 version: PlanVersionId::try_new([172; 16]).unwrap(),
-                required: RequiredContracts::default(),
                 fragment,
                 constants,
 

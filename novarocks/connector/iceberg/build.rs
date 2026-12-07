@@ -34,7 +34,6 @@ fn main() {
         env::set_var("PROTOC", protoc);
     }
 
-    let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
     let proto_paths = PROTO_FILES
         .iter()
         .map(|file| Path::new(IDL_DIR).join(file))
@@ -47,7 +46,6 @@ fn main() {
     );
     config.extern_path(".novarocks.value_type", "::novarocks_proto::value_type");
     config.boxed(".novarocks.connector.iceberg.IcebergFinalDeleteEffect.effect.replace_positions");
-    config.file_descriptor_set_path(out_dir.join("iceberg_connector_descriptor.bin"));
     config
         .compile_protos(
             &proto_paths,

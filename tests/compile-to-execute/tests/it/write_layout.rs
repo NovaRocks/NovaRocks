@@ -17,9 +17,9 @@
 
 use arrow::{array::Int64Array, datatypes::DataType};
 use novarocks_connector_contract::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorCodecRevision,
-    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorError, ConnectorInstanceDescriptor,
-    ConnectorInstanceId, ConnectorProviderId, ConnectorWriteBinding, ConnectorWriteFieldToken,
+    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorError, ConnectorInstanceDescriptor, ConnectorInstanceId,
+    ConnectorProviderId, ConnectorWriteBinding, ConnectorWriteFieldToken,
     ConnectorWriteLayoutRecipeCompiler, ConnectorWriteLayoutRecipeDraft, PureProviderCompileError,
     PureProviderManifestEntry, PureProviderProgramCatalog, PureProviderProgramDefinition,
 };
@@ -227,12 +227,8 @@ fn sender_package() -> FragmentPackage {
         },
         catalog.clone(),
     );
-    let header = ConnectorEnvelopeHeader::new(
-        provider,
-        catalog,
-        ConnectorCodecCategory::WriteLayout,
-        ConnectorCodecRevision::try_new(1).unwrap(),
-    );
+    let header =
+        ConnectorEnvelopeHeader::new(provider, catalog, ConnectorCodecCategory::WriteLayout);
     let layout = ConnectorWriteLayoutRecipeDraft::try_new(
         binding,
         ConnectorEncodedPayload::new(header, b"layout-fixture".to_vec().into()),
@@ -243,7 +239,6 @@ fn sender_package() -> FragmentPackage {
         FragmentPackageInput {
             constants,
             version: PlanVersionId::try_new([11; 16]).unwrap(),
-            required: RequiredContracts::default(),
             fragment,
 
             pruning,

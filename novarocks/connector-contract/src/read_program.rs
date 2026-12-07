@@ -252,12 +252,7 @@ mod tests {
         );
         let payload = |category| {
             ConnectorEncodedPayload::new(
-                ConnectorEnvelopeHeader::new(
-                    provider.clone(),
-                    catalog.clone(),
-                    category,
-                    ConnectorCodecRevision::try_new(1).unwrap(),
-                ),
+                ConnectorEnvelopeHeader::new(provider.clone(), catalog.clone(), category),
                 Bytes::from_static(b"private"),
             )
         };
@@ -301,22 +296,20 @@ mod tests {
                 )));
             }
             let draft = frozen.scan().recipe();
-            let revision = if self.0 { 2 } else { 1 };
             let canonical = |payload: &ConnectorEncodedPayload| {
                 ConnectorEncodedPayload::new(
-                    ConnectorEnvelopeHeader::new(
-                        payload.header().provider_id().clone(),
-                        payload.header().catalog().clone(),
-                        payload.header().category(),
-                        ConnectorCodecRevision::try_new(revision).unwrap(),
-                    ),
+                    payload.header().clone(),
                     Bytes::from_static(b"canonical"),
                 )
             };
             ConnectorReadRelationRecipeDraft::try_new(
                 draft.binding().clone(),
                 ConnectorReadRelationPayload::new(
-                    draft.relation().kind(),
+                    if self.0 {
+                        ConnectorReadRelationKind::TableFunction
+                    } else {
+                        draft.relation().kind()
+                    },
                     canonical(draft.relation().table()),
                     canonical(draft.relation().view()),
                 ),

@@ -309,7 +309,6 @@ impl FailureProjection for crate::physical_connector_payload_v2::ConnectorPayloa
         match self {
             Self::Control(source) => source.failure_fact(),
             Self::Identity(source) => source.failure_fact(),
-            Self::Contract(source) => source.failure_fact(),
             Self::InvalidShape(_) => CodecReason::ConnectorPayloadShape.fact(FailureClass::Data),
         }
     }
@@ -389,9 +388,6 @@ impl FailureProjection for crate::physical_package_metadata_v2::PackageMetadataC
             Self::Identity(source) => source.failure_fact(),
             Self::Projection(source) => source.failure_fact(),
             Self::InvalidShape(_) => CodecReason::PackageMetadataShape.fact(FailureClass::Data),
-            Self::PlanContractRevision { .. } => {
-                CodecReason::PackageMetadataShape.fact(FailureClass::Invariant)
-            }
         }
     }
 }

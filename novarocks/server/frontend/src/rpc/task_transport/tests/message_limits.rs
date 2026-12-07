@@ -118,7 +118,6 @@ fn system_fragment(padding: usize) -> Arc<crate::rpc::fragment_encoder::frozen::
     let package = p::FragmentPackage::try_new(
         p::FragmentPackageInput {
             version: p::PlanVersionId::try_new([0x72; 16]).unwrap(),
-            required: p::RequiredContracts::default(),
             fragment,
 
             pruning,

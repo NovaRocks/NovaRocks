@@ -24,17 +24,15 @@ use novarocks_connector_contract::{
 };
 use novarocks_spi::connector::read_stack::{ConnectorReadSplitFacts, HostAddress, SplitWeight};
 use novarocks_spi::connector::{
-    ConnectorCodecCategory, ConnectorCodecError, ConnectorCodecErrorKind, ConnectorCodecRevision,
-    ConnectorDecodeContext, ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorEncodedPayload,
-    ConnectorFieldPath, ConnectorReadRelationPayload,
+    ConnectorCodecCategory, ConnectorCodecError, ConnectorCodecErrorKind, ConnectorDecodeContext,
+    ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorEncodedPayload, ConnectorFieldPath,
+    ConnectorReadRelationPayload,
 };
 
 use crate::PROVIDER_ID;
 use crate::provider_types::IcebergReadTypes;
 
-use super::{
-    ICEBERG_READ_CODEC_REVISION, MAX_PRIVATE_READ_BYTES, MAX_PRIVATE_RETAINED_BYTES, split_category,
-};
+use super::{MAX_PRIVATE_READ_BYTES, MAX_PRIVATE_RETAINED_BYTES, split_category};
 
 /// Pure codec for static relations and dynamic Task split inputs.
 #[derive(Clone, Copy, Debug, Default)]
@@ -53,14 +51,11 @@ impl IcebergReadRecipeCompiler {
                 "Iceberg split requires the Iceberg provider binding",
             ));
         }
-        let revision = ConnectorCodecRevision::try_new(ICEBERG_READ_CODEC_REVISION)
-            .expect("Iceberg read codec revision is non-zero");
         let facts = spi_facts(split.facts())?;
         let value = decode_with_binding(
             binding,
             split.payload(),
             ConnectorCodecCategory::ReadSplit,
-            revision,
             |bytes, context| IcebergReadTypes::wire_codecs().decode_split(bytes, &facts, context),
         )?;
         if recipe_kind(split_category(&value)) != split.kind() {
@@ -101,22 +96,18 @@ impl RecipeCompiler for IcebergReadRecipeCompiler {
                 "Iceberg recipe requires the Iceberg provider binding",
             ));
         }
-        let revision = ConnectorCodecRevision::try_new(ICEBERG_READ_CODEC_REVISION)
-            .expect("Iceberg read codec revision is non-zero");
         let codecs = IcebergReadTypes::wire_codecs();
         let relation = draft.relation();
         let (table, execution) = decode(
             draft,
             relation.table(),
             ConnectorCodecCategory::ReadTable,
-            revision,
             |bytes, context| codecs.decode_table(bytes, context),
         )?;
         let view = decode(
             draft,
             relation.view(),
             ConnectorCodecCategory::ReadView,
-            revision,
             |bytes, context| codecs.decode_read_view(bytes, context),
         )?;
         if table.kind() != relation.kind() {
@@ -136,7 +127,6 @@ impl RecipeCompiler for IcebergReadRecipeCompiler {
                 draft,
                 payload,
                 ConnectorCodecCategory::ReadColumn,
-                revision,
                 |bytes, context| codecs.decode_column(bytes, context),
             )
             .map_err(|error| indexed(error, "columns", index))?;
@@ -151,20 +141,18 @@ fn decode<T>(
     draft: &ConnectorReadRelationRecipeDraft,
     payload: &ConnectorEncodedPayload,
     category: ConnectorCodecCategory,
-    revision: ConnectorCodecRevision,
     decode_private: impl FnOnce(
         &[u8],
         &mut ConnectorDecodeContext<'_>,
     ) -> Result<T, ConnectorCodecError>,
 ) -> Result<T, ConnectorCodecError> {
-    decode_with_binding(draft.binding(), payload, category, revision, decode_private)
+    decode_with_binding(draft.binding(), payload, category, decode_private)
 }
 
 fn decode_with_binding<T>(
     binding: &ConnectorReadBinding,
     payload: &ConnectorEncodedPayload,
     category: ConnectorCodecCategory,
-    revision: ConnectorCodecRevision,
     decode_private: impl FnOnce(
         &[u8],
         &mut ConnectorDecodeContext<'_>,
@@ -181,7 +169,6 @@ fn decode_with_binding<T>(
         &binding.descriptor().provider_id,
         binding.catalog_handle(),
         category,
-        revision,
     )?;
     let limits = ConnectorDecodeLimits::try_new(
         MAX_PRIVATE_READ_BYTES,
@@ -296,7 +283,6 @@ mod tests {
                     binding.descriptor().provider_id.clone(),
                     binding.catalog_handle().clone(),
                     category,
-                    ConnectorCodecRevision::try_new(ICEBERG_READ_CODEC_REVISION).unwrap(),
                 ),
                 Bytes::new(),
             )
@@ -374,7 +360,6 @@ mod tests {
                     binding.descriptor().provider_id.clone(),
                     binding.catalog_handle().clone(),
                     category,
-                    ConnectorCodecRevision::try_new(ICEBERG_READ_CODEC_REVISION).unwrap(),
                 ),
                 bytes,
             )

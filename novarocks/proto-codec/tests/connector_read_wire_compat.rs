@@ -43,7 +43,6 @@ fn provider_payload(
                 version: vec![7; 32],
             }),
             category: category as i32,
-            codec_revision: 1,
         }),
         payload,
     }

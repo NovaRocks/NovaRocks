@@ -20,8 +20,8 @@ use crate::physical_connector_payload_v2::{
     ConnectorPayloadProjectionLimits, decode_connector_payloads, encode_connector_payloads,
 };
 use novarocks_connector_contract::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorCodecRevision,
-    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId,
+    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId,
 };
 use novarocks_type_contract::PureCompileControl;
 use std::sync::Mutex;
@@ -82,7 +82,6 @@ fn payload(category: ConnectorCodecCategory, bytes: &[u8]) -> ConnectorEncodedPa
                 CatalogVersion::from_bytes([3; 32]),
             ),
             category,
-            ConnectorCodecRevision::try_new(7).unwrap(),
         ),
         bytes.to_vec().into(),
     )

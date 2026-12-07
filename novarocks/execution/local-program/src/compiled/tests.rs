@@ -249,12 +249,7 @@ fn recipe(field: Field) -> ConnectorWriteRecipe {
         catalog.clone(),
     );
     let payload = ConnectorEncodedPayload::new(
-        ConnectorEnvelopeHeader::new(
-            provider,
-            catalog,
-            ConnectorCodecCategory::WriteHandle,
-            ConnectorCodecRevision::try_new(1).unwrap(),
-        ),
+        ConnectorEnvelopeHeader::new(provider, catalog, ConnectorCodecCategory::WriteHandle),
         bytes::Bytes::from_static(b"fixture"),
     );
     let draft = ConnectorWriteRecipeDraft::try_new(

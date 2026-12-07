@@ -772,19 +772,62 @@ fn change_stream_receiver_preserves_each_interrupted_control_prefix() {
 }
 
 #[test]
-fn prior_plan_contract_revision_is_refused_before_constant_frames() {
+fn retired_root_contract_field_is_refused_before_constant_frames() {
     let package = cv_package();
-    for prior_revision in [47, 48, 49, 50, 51, p::PLAN_CONTRACT_REVISION - 1] {
-        let bytes = mutated(&package, |dto| {
-            dto.required.as_mut().unwrap().plan_contract_revision = prior_revision;
-            dto.constants[0].arrow_ipc = vec![0xff];
-        });
+    let valid = encode(&package).unwrap();
+    decode_fragment_package(&valid, &model(), &decode_limits(), &Control::default()).unwrap();
+    let bad_constant = mutated(&package, |dto| {
+        dto.constants[0].arrow_ipc = vec![0xff];
+    });
+    assert!(matches!(
+        refused(&bad_constant),
+        PackageDecodeError::Constant(_)
+    ));
+
+    for mut bytes in [valid, bad_constant] {
+        // Retired FragmentPackage.required was a nested message.
+        prost::encoding::bytes::encode(2, &vec![0x08, 60], &mut bytes);
         assert!(matches!(
             refused(&bytes),
-            PackageDecodeError::Metadata(PackageMetadataCodecError::PlanContractRevision { required })
-                if required == prior_revision
+            PackageDecodeError::Wire(PackageWireError::InvalidSource(
+                "package contains a retired wire field"
+            ))
         ));
     }
+}
+
+#[test]
+fn retired_connector_header_field_is_refused_in_a_valid_read_package() {
+    use prost::encoding::{bytes, uint32};
+
+    let original = encode(&checked_read(false)).unwrap();
+    decode_fragment_package(&original, &model(), &decode_limits(), &Control::default()).unwrap();
+    let original_dto = wire::FragmentPackage::decode(original.as_slice()).unwrap();
+    let mut dto = original_dto.clone();
+    let definition = dto.provider_payloads.pop().unwrap();
+    let payload = definition.payload.unwrap();
+    let mut header = payload.header.unwrap().encode_to_vec();
+
+    uint32::encode(4, &23, &mut header);
+    let mut encoded_payload = Vec::new();
+    bytes::encode(1, &header, &mut encoded_payload);
+    bytes::encode(2, &payload.payload, &mut encoded_payload);
+    let mut encoded_definition = Vec::new();
+    uint32::encode(1, &definition.id, &mut encoded_definition);
+    bytes::encode(2, &encoded_payload, &mut encoded_definition);
+
+    let mut encoded = dto.encode_to_vec();
+    bytes::encode(10, &encoded_definition, &mut encoded);
+    assert_eq!(
+        wire::FragmentPackage::decode(encoded.as_slice()).unwrap(),
+        original_dto
+    );
+    assert!(matches!(
+        refused(&encoded),
+        PackageDecodeError::Wire(PackageWireError::InvalidSource(
+            "package contains a retired wire field"
+        ))
+    ));
 }
 
 #[test]
@@ -863,34 +906,20 @@ fn current_package_refuses_a_legacy_eos_after_a_valid_constant_record() {
 }
 
 #[test]
-fn previous_revision_is_refused_in_package_metadata() {
-    let bytes = mutated(&cv_package(), |dto| {
-        dto.required.as_mut().unwrap().plan_contract_revision = 58;
-    });
-    assert!(matches!(
-        refused(&bytes),
-        PackageDecodeError::Metadata(PackageMetadataCodecError::PlanContractRevision {
-            required: 58
-        })
-    ));
-}
-
-#[test]
 fn original_revision_47_stream_is_refused_by_the_current_receiver() {
     // Original cv_package emitted at a9b7293be9 through the public package
     // encoder. The old payload contains Schema, one RecordBatch, and EOS.
     let bytes = include_bytes!("fixtures/revision_47_constant_package.pb");
     let old = wire::FragmentPackage::decode(bytes.as_slice()).unwrap();
-    assert_eq!(old.required.unwrap().plan_contract_revision, 47);
     assert_eq!(old.constants.len(), 1);
     let frame = &old.constants[0].arrow_ipc;
     assert_eq!(frame[..4], [0xff; 4]);
     assert_eq!(frame[frame.len() - 8..], [255, 255, 255, 255, 0, 0, 0, 0]);
     assert!(matches!(
         refused(bytes),
-        PackageDecodeError::Metadata(PackageMetadataCodecError::PlanContractRevision {
-            required: 47
-        })
+        PackageDecodeError::Wire(PackageWireError::InvalidSource(
+            "package contains a retired wire field"
+        ))
     ));
 }
 
@@ -900,8 +929,6 @@ fn original_revision_46_sender_package_is_refused_by_the_current_receiver() {
     // Includes the removed original call request and package source-policy
     // fields. Keep the original bytes, including the old field numbers.
     let bytes = include_bytes!("fixtures/revision_46_constant_package.pb");
-    let old = wire::FragmentPackage::decode(bytes.as_slice()).unwrap();
-    assert_eq!(old.required.unwrap().plan_contract_revision, 46);
     assert!(matches!(
         refused(bytes),
         PackageDecodeError::Wire(PackageWireError::InvalidSource(

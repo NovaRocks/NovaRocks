@@ -30,9 +30,8 @@ use novarocks_spi::connector::read_stack::{
 };
 use novarocks_spi::connector::{
     CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorCodecErrorKind,
-    ConnectorCodecRevision, ConnectorDecodeContext, ConnectorDecodeLedger, ConnectorDecodeLimits,
-    ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorPrivateDecoder, ConnectorPrivateEncoder,
-    ConnectorProviderId,
+    ConnectorDecodeContext, ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorEnvelopeHeader,
+    ConnectorInstanceId, ConnectorPrivateDecoder, ConnectorPrivateEncoder, ConnectorProviderId,
 };
 
 fn header(category: ConnectorCodecCategory) -> ConnectorEnvelopeHeader {
@@ -43,7 +42,6 @@ fn header(category: ConnectorCodecCategory) -> ConnectorEnvelopeHeader {
             CatalogVersion::from_bytes([7; 32]),
         ),
         category,
-        ConnectorCodecRevision::try_new(1).unwrap(),
     )
 }
 

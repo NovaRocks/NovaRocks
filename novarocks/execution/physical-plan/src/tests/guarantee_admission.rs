@@ -571,7 +571,6 @@ fn fixture_with_guarantee_count(
         constants: fixture_constants.for_fragment(&fragment),
 
         version: version(),
-        required: RequiredContracts::default(),
         pruning: FrozenFragmentPruning::try_new(fragment.id(), Vec::new(), &Control).unwrap(),
         fragment,
         cuts: FragmentCuts::default(),

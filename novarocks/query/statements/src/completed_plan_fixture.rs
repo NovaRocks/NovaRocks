@@ -27,10 +27,9 @@ use std::sync::Arc;
 
 use arrow::datatypes::DataType;
 use novarocks_connector_contract::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorCodecRevision,
-    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor,
-    ConnectorInstanceId, ConnectorProviderId, ConnectorReadBinding, ConnectorReadRelationKind,
-    ConnectorReadRelationPayload,
+    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
+    ConnectorReadBinding, ConnectorReadRelationKind, ConnectorReadRelationPayload,
 };
 use novarocks_physical_plan::{
     Distribution, ExactInputVersion, FragmentBuilder, FragmentId, FragmentSink, MetadataRelation,
@@ -144,12 +143,7 @@ pub(crate) fn completed_scan_candidate(version: [u8; 16]) -> CompletedPhysicalPl
     );
     let encoded = |category, byte| {
         ConnectorEncodedPayload::new(
-            ConnectorEnvelopeHeader::new(
-                provider_id.clone(),
-                catalog.clone(),
-                category,
-                ConnectorCodecRevision::try_new(1).expect("codec revision"),
-            ),
+            ConnectorEnvelopeHeader::new(provider_id.clone(), catalog.clone(), category),
             vec![byte].into(),
         )
     };

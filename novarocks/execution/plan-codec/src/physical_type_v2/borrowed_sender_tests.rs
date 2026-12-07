@@ -87,12 +87,7 @@ fn recipe(fields: Vec<Field>) -> c::ConnectorWriteRecipeDraft {
         catalog.clone(),
     );
     let payload = c::ConnectorEncodedPayload::new(
-        c::ConnectorEnvelopeHeader::new(
-            provider,
-            catalog,
-            c::ConnectorCodecCategory::WriteHandle,
-            c::ConnectorCodecRevision::try_new(1).unwrap(),
-        ),
+        c::ConnectorEnvelopeHeader::new(provider, catalog, c::ConnectorCodecCategory::WriteHandle),
         vec![7u8].into(),
     );
     c::ConnectorWriteRecipeDraft::try_new(

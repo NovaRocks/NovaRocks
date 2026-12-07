@@ -19,7 +19,6 @@
 
 pub const PROVIDER_ID: &str = "paimon";
 
-pub mod definition;
 pub mod domain;
 pub mod options;
 pub mod resources;

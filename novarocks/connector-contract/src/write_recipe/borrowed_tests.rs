@@ -17,10 +17,9 @@
 
 use super::*;
 use crate::{
-    CatalogHandle, CatalogVersion, ConnectorCodecRevision, ConnectorEnvelopeHeader,
-    ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
-    ConnectorWriteFieldBinding, ConnectorWriteFieldRef, ConnectorWriteFieldToken,
-    ConnectorWriteInputRef,
+    CatalogHandle, CatalogVersion, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor,
+    ConnectorInstanceId, ConnectorProviderId, ConnectorWriteFieldBinding, ConnectorWriteFieldRef,
+    ConnectorWriteFieldToken, ConnectorWriteInputRef,
 };
 use arrow_schema::{DataType, Field, TimeUnit};
 use std::{collections::HashMap, sync::Mutex};
@@ -70,12 +69,7 @@ fn envelope() -> (ConnectorWriteBinding, ConnectorEncodedPayload) {
         catalog.clone(),
     );
     let payload = ConnectorEncodedPayload::new(
-        ConnectorEnvelopeHeader::new(
-            provider,
-            catalog,
-            ConnectorCodecCategory::WriteHandle,
-            ConnectorCodecRevision::try_new(1).unwrap(),
-        ),
+        ConnectorEnvelopeHeader::new(provider, catalog, ConnectorCodecCategory::WriteHandle),
         bytes::Bytes::from(vec![42; 777]),
     );
     (binding, payload)

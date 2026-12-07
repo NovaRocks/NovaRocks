@@ -33,8 +33,8 @@ use novarocks_local_program::{LocalProgram, ProgramNodeKind, ProgramRootRef};
 use novarocks_physical_plan::{
     ConstantPoolId, ConstantPools, ConstantReference, FragmentCuts, FragmentId, FragmentPackage,
     FragmentPackageAdmission, FragmentPackageInput, FragmentSink, FrozenFragmentPruning, NodeId,
-    PipelineDopDomain, PlanLimits, PlanVersionId, PropertyProofProjectionLimits, RequiredContracts,
-    ResultField, ResultPort, ValueOrigin,
+    PipelineDopDomain, PlanLimits, PlanVersionId, PropertyProofProjectionLimits, ResultField,
+    ResultPort, ValueOrigin,
 };
 use novarocks_type_contract::{
     CompilePhase, EvaluationDemand, FunctionValueType, SemanticParameters,
@@ -322,7 +322,6 @@ fn package_with_parameters(
             FragmentPackageInput {
                 constants,
                 version: PlanVersionId::try_new([57; 16]).unwrap(),
-                required: RequiredContracts::default(),
                 fragment,
 
                 pruning: FrozenFragmentPruning::try_new(id, vec![], &FixtureControl).unwrap(),

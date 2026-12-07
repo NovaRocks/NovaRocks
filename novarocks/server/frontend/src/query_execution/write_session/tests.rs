@@ -32,14 +32,14 @@ use novarocks_spi::connector::write_stack::{
     WriteRuntimeAdapter, WriteStatisticsArtifact, validate_write_fragment_targets,
 };
 use novarocks_spi::connector::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorCodecRevision,
-    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor,
-    ConnectorInstanceId, ConnectorPayloadRetentionGuard, ConnectorProviderBindingKey,
-    ConnectorProviderId, ConnectorWriteControl as LegacyWriteControl,
-    ConnectorWriteFragmentWireDecoder, ConnectorWriteHandleWireEncoder, CredentialLeaseId,
-    ResolvedVendedS3Access, StatisticsArtifactDraft, StatisticsArtifactIdentity,
-    StatisticsRequiredAggregation, StatisticsScanColumn, StorageAccessDomainId,
-    StorageAccessRequest, StorageCredentialScopePrefix,
+    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId,
+    ConnectorPayloadRetentionGuard, ConnectorProviderBindingKey, ConnectorProviderId,
+    ConnectorWriteControl as LegacyWriteControl, ConnectorWriteFragmentWireDecoder,
+    ConnectorWriteHandleWireEncoder, CredentialLeaseId, ResolvedVendedS3Access,
+    StatisticsArtifactDraft, StatisticsArtifactIdentity, StatisticsRequiredAggregation,
+    StatisticsScanColumn, StorageAccessDomainId, StorageAccessRequest,
+    StorageCredentialScopePrefix,
 };
 
 use super::*;
@@ -132,7 +132,6 @@ fn encoded_payload(
             ConnectorProviderId::parse("fake").expect("provider id"),
             catalog_handle(),
             category,
-            ConnectorCodecRevision::try_new(1).expect("codec revision"),
         ),
         payload.into(),
     )

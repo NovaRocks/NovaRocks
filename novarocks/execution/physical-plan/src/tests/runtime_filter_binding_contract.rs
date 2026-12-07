@@ -309,7 +309,6 @@ fn plan_numbering_follows_each_fragments_own_attachment_order_and_endpoint_index
                 edges: checked.edges().clone(),
                 runtime_filters,
                 result_port: checked.result_port().cloned(),
-                required: checked.required(),
                 annotations: Box::default(),
                 write_layouts: Default::default(),
             })

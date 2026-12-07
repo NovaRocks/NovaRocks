@@ -33,8 +33,8 @@ use novarocks_local_program::{KernelAbiVersion, LocalProgram};
 use novarocks_physical_plan::{
     FragmentBuilder, FragmentCuts, FragmentPackage, FragmentPackageAdmission, FragmentPackageInput,
     FragmentSink, FrozenFragmentPruning, NodeId, PipelineDopDomain, PlanLimits, PlanVersionId,
-    PropertyProofProjectionLimits, RequiredContracts, ResultField, ResultPort,
-    StagePlacementPolicy, ValueId, ValueOrigin, ValueType,
+    PropertyProofProjectionLimits, ResultField, ResultPort, StagePlacementPolicy, ValueId,
+    ValueOrigin, ValueType,
 };
 use novarocks_type_contract::{
     CompileCheckpoints, CompilePhase, PureCompileControl, SemanticParameters,
@@ -164,7 +164,6 @@ pub(super) fn package(
         FragmentPackage::try_new(
             FragmentPackageInput {
                 version: PlanVersionId::try_new([version; 16]).unwrap(),
-                required: RequiredContracts::default(),
                 constants,
                 fragment,
 

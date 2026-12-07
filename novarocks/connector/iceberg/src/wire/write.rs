@@ -43,8 +43,6 @@ const MAX_TRANSFORM_EXPRS: usize = 4096;
 const MAX_TRANSFORM_EXPR_BYTES: usize = 64 * 1024;
 const MAX_EQUALITY_DELETE_COLUMNS: usize = 4096;
 
-pub(crate) use crate::contract_revision::ICEBERG_CONTRACT_REVISION as WRITE_CODEC_REVISION;
-
 pub(crate) fn decode_writer_handle(
     payload: &[u8],
     context: &mut ConnectorDecodeContext<'_>,
@@ -1489,9 +1487,8 @@ mod compile_control_tests {
     use std::sync::Mutex;
 
     use novarocks_spi::connector::{
-        CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorCodecRevision,
-        ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorInstanceId,
-        ConnectorProviderId,
+        CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorDecodeLedger,
+        ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId,
     };
     use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
     use parquet::basic::Compression;
@@ -1535,7 +1532,6 @@ mod compile_control_tests {
                 CatalogVersion::from_bytes([7; 32]),
             ),
             category,
-            ConnectorCodecRevision::try_new(WRITE_CODEC_REVISION).unwrap(),
         )
     }
     fn ledger() -> ConnectorDecodeLedger {
