@@ -648,17 +648,17 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
     Sidecar, "novarocks.runtime.data-runtime-worker-threads", Both, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
     Sidecar, "novarocks.runtime.exchange-floating-slots", Be, Policy::Unsupported(Impact::Performance), Unavailable,
-        "Retired exchange slot setting. Use exchange.max-buffer-size in config.properties.";
+        "Retired exchange slot setting" => "Retired exchange slot setting. Use exchange.max-buffer-size in config.properties.";
     Sidecar, "novarocks.runtime.exchange-instance-floor-slots", Be, Policy::Unsupported(Impact::Performance), Unavailable,
-        "Retired exchange slot setting. Use exchange.max-buffer-size in config.properties.";
+        "Retired exchange slot setting" => "Retired exchange slot setting. Use exchange.max-buffer-size in config.properties.";
     Sidecar, "novarocks.runtime.exchange-instance-max-slots", Be, Policy::Unsupported(Impact::Performance), Unavailable,
-        "Retired exchange slot setting. Use exchange.max-buffer-size in config.properties.";
+        "Retired exchange slot setting" => "Retired exchange slot setting. Use exchange.max-buffer-size in config.properties.";
     Sidecar, "novarocks.runtime.exchange-io-max-inflight-bytes", Be, Policy::Unsupported(Impact::Performance), Unavailable,
-        "The process-wide exchange in-flight byte limit is retired. Use sink.max-buffer-size in config.properties for the Task send buffer threshold.";
+        "Retired process-wide exchange in-flight byte limit" => "The process-wide exchange in-flight byte limit is retired. Use sink.max-buffer-size in config.properties for the Task send buffer threshold.";
     Sidecar, "novarocks.runtime.exchange-max-transmit-batched-bytes", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Bytes";
     Sidecar, "novarocks.runtime.exchange-stream-window", Be, Policy::Unsupported(Impact::Performance), Unavailable,
-        "Retired exchange slot setting. Use exchange.max-buffer-size in config.properties.";
+        "Retired exchange slot setting" => "Retired exchange slot setting. Use exchange.max-buffer-size in config.properties.";
     Sidecar, "novarocks.runtime.exchange-transport-timeout-ms", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Milliseconds";
     Sidecar, "novarocks.runtime.execution-services.sink-io-max-blocking-threads", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
