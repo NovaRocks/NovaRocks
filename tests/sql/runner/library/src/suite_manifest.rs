@@ -32,6 +32,10 @@ pub struct SuiteManifest {
     pub functional: SuiteFeatures,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub case_functions: BTreeMap<String, CaseFeatureOverride>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub selection_groups: Vec<SelectionGroup>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub case_selection_groups: BTreeMap<String, Vec<SelectionGroup>>,
     #[serde(skip_serializing_if = "CaseConditions::is_empty")]
     pub conditions: CaseConditions,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -41,6 +45,16 @@ pub struct SuiteManifest {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub fixture_case_local_views: BTreeMap<String, Vec<LocalViewTarget>>,
     pub disabled_reason: Option<String>,
+}
+
+#[derive(
+    Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord, clap::ValueEnum,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum SelectionGroup {
+    Smoke,
+    Targeted,
+    CrossProcessCore,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -133,6 +147,14 @@ pub(crate) fn functional_members(
             if !cases.contains_key(case) {
                 violations.push(format!(
                     "{} [case_conditions.{case}]: no such case",
+                    manifest_path.display()
+                ));
+            }
+        }
+        for case in manifest.case_selection_groups.keys() {
+            if !cases.contains_key(case) {
+                violations.push(format!(
+                    "{} [case_selection_groups.{case}]: no such case",
                     manifest_path.display()
                 ));
             }
@@ -304,6 +326,12 @@ impl DatasetName {
 }
 
 impl SuiteManifest {
+    pub(crate) fn selection_groups_for_case(&self, case: &str) -> &[SelectionGroup] {
+        self.case_selection_groups
+            .get(case)
+            .unwrap_or(&self.selection_groups)
+    }
+
     pub(crate) fn requirements(&self, manifest_path: &Path, case: &str) -> CaseRequirements {
         self.conditions
             .resolve(self.case_conditions.get(case), manifest_path, case)
@@ -345,6 +373,21 @@ impl SuiteManifest {
 
     pub fn parse(content: &str) -> Result<Self> {
         let manifest: Self = toml::from_str(content).context("failed to parse suite manifest")?;
+        anyhow::ensure!(
+            manifest
+                .selection_groups
+                .iter()
+                .collect::<BTreeSet<_>>()
+                .len()
+                == manifest.selection_groups.len(),
+            "selection_groups must contain distinct groups"
+        );
+        for (case, groups) in &manifest.case_selection_groups {
+            anyhow::ensure!(
+                groups.iter().collect::<BTreeSet<_>>().len() == groups.len(),
+                "case_selection_groups.{case} must contain distinct groups"
+            );
+        }
         for (case, targets) in &manifest.fixture_case_add_files_targets {
             for target in targets {
                 anyhow::ensure!(
@@ -479,6 +522,33 @@ mod tests {
             assert!(SuiteManifest::parse(input).is_err(), "accepted {input:?}");
         }
         assert!(validate_member("[conditions]\nreal_backends = 0").is_err());
+    }
+
+    #[test]
+    fn selection_group_overrides_replace_the_complete_default() {
+        use super::SelectionGroup::{CrossProcessCore, Smoke, Targeted};
+
+        let manifest = SuiteManifest::parse(
+            "selection_groups = ['smoke', 'cross-process-core']\n\
+             [case_selection_groups]\n cleared = []\n replaced = ['targeted']",
+        )
+        .unwrap();
+        assert_eq!(
+            manifest.selection_groups_for_case("inherited"),
+            [Smoke, CrossProcessCore]
+        );
+        assert!(manifest.selection_groups_for_case("cleared").is_empty());
+        assert_eq!(manifest.selection_groups_for_case("replaced"), [Targeted]);
+        for invalid in [
+            "selection_groups = ['unknown']",
+            "selection_groups = ['smoke', 'smoke']",
+            "[case_selection_groups]\ncase = ['targeted', 'targeted']",
+        ] {
+            assert!(
+                SuiteManifest::parse(invalid).is_err(),
+                "accepted {invalid:?}"
+            );
+        }
     }
 
     #[test]
@@ -666,7 +736,8 @@ heavy = { reason = "cost", detail = "" }
         broken.manifest = SuiteManifest::parse(
             "[functional]\nprimary = 'cte'\n\
              [case_functions.broken]\nsecondary = ['cte', 'unknown-s1-fixture', 'limit', 'limit']\n\
-             [case_functions.stale]\nprimary = 'limit'",
+             [case_functions.stale]\nprimary = 'limit'\n\
+             [case_selection_groups]\n missing_case = ['smoke']",
         )
         .unwrap();
         let error = functional_members(&suites).unwrap_err().to_string();
@@ -676,6 +747,7 @@ heavy = { reason = "cost", detail = "" }
             "broken.sql: duplicate feature \"cte\"",
             "broken.sql: duplicate feature \"limit\"",
             "suite.toml [case_functions.stale]: no such case",
+            "suite.toml [case_selection_groups.missing_case]: no such case",
         ] {
             assert!(error.contains(expected), "{error}");
         }

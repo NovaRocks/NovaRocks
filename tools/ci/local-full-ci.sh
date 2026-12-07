@@ -797,6 +797,7 @@ run_system_scenarios_stage() {
 }
 
 resolve_suites() {
+  local selection_group="$1"
   SUITES=()
   local suites_output
 
@@ -821,8 +822,8 @@ resolve_suites() {
     return 0
   fi
 
-  if ! suites_output="$(ci_tier_suites "$CI_TIER" "$REPO_ROOT")"; then
-    echo "error: unknown CI tier: $CI_TIER" >&2
+  if ! suites_output="$(ci_discover_sql_suites "$REPO_ROOT" default "$selection_group")"; then
+    echo "error: failed to discover SQL suites for tier '$CI_TIER'" >&2
     exit 2
   fi
 
@@ -931,12 +932,16 @@ run_sql_suites() {
   local novarocks_bin
   local suite_cluster_mode
   local suite_cluster_size
+  local selection_group=""
 
   novarocks_bin="$(ci_novarocks_binary_path "$NOVA_CI_CARGO_PROFILE")" || return $?
   local sql_runner
   sql_runner="$(ci_bound_binary novarocks-sql-test)" || return $?
 
-  resolve_suites
+  if [ "$RUN_MODE" = stable ] && [ "$CI_TIER" != full ]; then
+    selection_group="$CI_TIER"
+  fi
+  resolve_suites "$selection_group" || return $?
   if [ "${#SUITES[@]}" -eq 0 ]; then
     echo "error: no SQL suites selected" >&2
     exit 2
@@ -963,6 +968,9 @@ run_sql_suites() {
       "${suite_query_timeout_args[@]}" "${suite_launch_profile_args[@]}")
     if [ "$RUN_MODE" = explicit ] || [ "$RUN_MODE" = all-discovered ]; then
       suite_args+=(--include-explicit)
+    fi
+    if [ -n "$selection_group" ]; then
+      suite_args+=(--selection-group "$selection_group")
     fi
     if [ "$suite_cluster_mode" = "all-in-one" ]; then
       external_dir="${log_path%.log}.external"
@@ -1053,6 +1061,8 @@ run_cross_process_sql_suites() {
   local -a cross_process_suites
   local -a suite_query_timeout_args
   local -a suite_launch_profile_args
+  local -a suite_selection_args
+  local selection_group=""
   local suites_output
 
   if ! ci_cross_process_enabled; then
@@ -1064,7 +1074,10 @@ run_cross_process_sql_suites() {
   local sql_runner
   sql_runner="$(ci_bound_binary novarocks-sql-test)" || return $?
 
-  if ! suites_output="$(ci_cross_process_suites)"; then
+  if [ "$NOVA_CI_NATIVE_CROSS_PROCESS_FULL" != 1 ]; then
+    selection_group=cross-process-core
+  fi
+  if ! suites_output="$(ci_discover_sql_suites "$REPO_ROOT" default "$selection_group")"; then
     echo "error: failed to resolve cross-process SQL suites" >&2
     exit 2
   fi
@@ -1097,6 +1110,10 @@ run_cross_process_sql_suites() {
     fi
     suite_cluster_mode=cross-process
     suite_cluster_size=3
+    suite_selection_args=(--suite "$suite")
+    if [ -n "$selection_group" ]; then
+      suite_selection_args+=(--selection-group "$selection_group")
+    fi
 
     novarocks_bin="$(ci_bound_binary novarocks)" || return $?
     sql_runner="$(ci_bound_binary novarocks-sql-test)" || return $?
@@ -1113,7 +1130,7 @@ MATERIALS
       NOVAROCKS_WORKSPACE_ROOT="$REPO_ROOT" \
       "$sql_runner" \
         --config "$NOVAROCKS_SQL_TEST_CONFIG" \
-        --suite "$suite" \
+        "${suite_selection_args[@]}" \
         --mode verify \
         --results-file "$results_file" \
         "${suite_query_timeout_args[@]}" \

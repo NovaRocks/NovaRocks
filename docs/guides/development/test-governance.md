@@ -307,6 +307,8 @@ G2 的范围限于既有测试入口。RWM-10c 的 owner 交接与最终候选�
 
 这些周期是手工维护责任。G17 的正式全量调度尚未交付，周期通过须有该次运行材料。完整发现与默认执行分别由 `--list/--list-default`（System）和 `--list-suites`/suite manifest（SQL）定义。机器选择消费 `--list-declarations`。`performance` launch profile 选择 clean harness，用于数据正确性验证。
 
+SQL 的 smoke、targeted 和 cross-process-core 组由原生 manifest 按成员声明。CI 用同一组选项发现目录、执行测试和核对调用记录。用例身份跟随当前目录和文件名，历史结果按其记录的源码版本解释。
+
 SSB/TPC 输入 owner 显式供给 READY，消费者仅 check，不在失败后自动 ensure。SQL 正常成功、语句错误、结果 mismatch 和清理失败分别保留原生返回值、case/expected/actual/diff、FE/BE 日志和实际退出；耗时只作普通运行说明，不转成测量 CSV 或比较门。FE preparation 运行级路由和计时钩子退出，独立鉴权的 statement observation 保留功能消费者；这不表示 G2 发布能力门控完成。
 
 ## 失败与结论边界

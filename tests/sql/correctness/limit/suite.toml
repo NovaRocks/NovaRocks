@@ -19,22 +19,5 @@
 explicit_only = false
 catalogs = ["ice_rest"]
 
-[fixture_case_local_views]
-trino_table_sequence_view = [
-    { schema = "${case_db}", view = "sequence_view" },
-]
-
 [functional]
 primary = "limit"
-
-[case_functions.trino_table_sequence]
-primary = "table-function"
-
-[case_functions.trino_table_sequence_cte]
-primary = "table-function"
-
-[case_functions.trino_table_sequence_insert]
-primary = "table-function"
-
-[case_functions.trino_table_sequence_view]
-primary = "table-function"

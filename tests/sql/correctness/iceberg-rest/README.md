@@ -28,14 +28,14 @@ covers cross-engine reads and writes.
 
 | Case | What |
 | --- | --- |
-| `iceberg_rest_namespace_ddl` | REST namespace API: CREATE/DROP DATABASE, IF (NOT) EXISTS, error path |
-| `iceberg_rest_table_ddl` | createTable / dropTable commit, partitioned table, CREATE TABLE IF NOT EXISTS no-op |
+| `iceberg-ddl/iceberg_rest_namespace_ddl` | REST namespace API: CREATE/DROP DATABASE, IF (NOT) EXISTS, error path |
+| `iceberg-ddl/iceberg_rest_table_ddl` | createTable / dropTable commit, partitioned table, CREATE TABLE IF NOT EXISTS no-op |
 | `iceberg_rest_insert_select` | appendData / overwrite commit (INSERT VALUES / SELECT / OVERWRITE) |
 | `iceberg_rest_distributed_insert_append` | IW-7 distributed INSERT append sink, column-list reorder/defaults, width mismatch error |
-| `iceberg_rest_schema_evolution` | updateSchema commit: ADD/RENAME/DROP COLUMN, INT→BIGINT widen |
-| `iceberg_rest_branch_tag_ddl` | updateRefs commit: CREATE BRANCH/TAG, branch write, FOR VERSION AS OF '<branch>' |
-| `iceberg_rest_v3_default_columns` | format-v3 ADD COLUMN with DEFAULT + initial-default backfill + v2 rejection |
-| `iceberg_rest_time_travel` | `FOR VERSION AS OF '<branch>'` against REST loadTable + cross-ref join |
+| `iceberg-ddl/iceberg_rest_schema_evolution` | updateSchema commit: ADD/RENAME/DROP COLUMN, INT→BIGINT widen |
+| `iceberg/iceberg_rest_branch_tag_ddl` | updateRefs commit: CREATE BRANCH/TAG, branch write, FOR VERSION AS OF '<branch>' |
+| `iceberg-ddl/iceberg_rest_v3_default_columns` | format-v3 ADD COLUMN with DEFAULT + initial-default backfill + v2 rejection |
+| `iceberg/iceberg_rest_time_travel` | `FOR VERSION AS OF '<branch>'` against REST loadTable + cross-ref join |
 | `iceberg_rest_view_replace` | view commit: CREATE OR REPLACE VIEW with unchanged columns, changed columns and an identical definition |
 
 `iceberg_rest_metadata_tables` (`$snapshots` / `$refs` / `$history` count
@@ -44,7 +44,9 @@ references; see the spawn-out task in the project notes.
 
 ## Running
 
-以下 all-in-one 命令仅作本地 smoke；正式验收使用 cross-process 1FE+3BE。先绑定 fixture，并准备、绑定显式主 Server，然后等待本次进程的就绪标记再连接 Trino 入口：
+Use `--suite iceberg-rest` for the current directory. To run the complete
+original REST coverage across its current directories, prepare and bind the
+fixture, then pass the exact members below to the runner.
 
 ```bash
 docker/iceberg-rest/up.sh
@@ -52,46 +54,50 @@ fixture_publication="$(python3 -c 'from pathlib import Path; print(Path("docker/
 source "$fixture_publication/env.sh"
 
 mkdir -p logs
-attempt="$(mktemp -d "$PWD/logs/iceberg-rest-smoke.XXXXXX")"
+attempt="$(mktemp -d "$PWD/logs/iceberg-rest-verify.XXXXXX")"
 tools/ci/dev-test.sh prepare "$attempt/artifacts.json"
 source tools/ci/lib/build_capabilities.sh
 export NOVA_CI_ARTIFACT_RECEIPT="$attempt/artifacts.json"
 export NOVAROCKS_BIN="$(ci_bound_binary novarocks)"
 sql_runner="$(ci_bound_binary novarocks-sql-test)"
-server_log="$attempt/server.log"
-NO_PROXY=127.0.0.1,localhost "$NOVAROCKS_BIN" standalone --role all-in-one \
-  --fe-etc-dir "$NOVAROCKS_FE_ETC_DIR" --be-etc-dir "$NOVAROCKS_BE_ETC_DIR" >"$server_log" 2>&1 &
-server_pid=$!
-trap 'kill -TERM "$server_pid" 2>/dev/null || true; wait "$server_pid"' EXIT
-fe_ready="^NOVAROCKS_READY role=fe trino_port=[0-9]+ pid=$server_pid http_port=[0-9]+ node_id=[^[:space:]]+ environment=[^[:space:]]+$"
-for _ in $(seq 1 60); do
-  if grep -Eq "$fe_ready" "$server_log"; then break; fi
-  if ! kill -0 "$server_pid" 2>/dev/null; then
-    cat "$server_log" >&2
-    wait "$server_pid"
-    exit 1
-  fi
-  sleep 1
-done
-grep -Eq "$fe_ready" "$server_log" || {
-  echo "NovaRocks did not publish its readiness marker; log: $server_log" >&2
-  exit 1
-}
 
-"$sql_runner" \
-  --config "$NOVAROCKS_SQL_TEST_CONFIG" \
-  --suite iceberg-rest --mode verify
+members=(
+  --member sql-case:iceberg/iceberg_rest_branch_tag_ddl
+  --member sql-case:iceberg/iceberg_rest_cardinality
+  --member sql-case:iceberg-rest/iceberg_rest_ctas_many_files
+  --member sql-case:iceberg-dml/iceberg_rest_distributed_delete
+  --member sql-case:iceberg-rest/iceberg_rest_distributed_insert_append
+  --member sql-case:iceberg-rest/iceberg_rest_insert_select
+  --member sql-case:iceberg-ivm/iceberg_rest_ivm_change_op_delta_source
+  --member sql-case:materialized-view/iceberg_rest_mv_ddl_errors
+  --member sql-case:materialized-view/iceberg_rest_mv_storage_capability_required
+  --member sql-case:mv-storage/iceberg_rest_mv_target_catalog
+  --member sql-case:iceberg-ddl/iceberg_rest_namespace_ddl
+  --member sql-case:iceberg-ddl/iceberg_rest_schema_evolution
+  --member sql-case:iceberg-rest/iceberg_rest_standard_ctas
+  --member sql-case:iceberg-ddl/iceberg_rest_table_ddl
+  --member sql-case:iceberg/iceberg_rest_time_travel
+  --member sql-case:iceberg-rest/iceberg_rest_update_merge
+  --member sql-case:iceberg-ddl/iceberg_rest_v3_default_columns
+  --member sql-case:iceberg-rest/iceberg_rest_view_materialized_view_guard
+  --member sql-case:iceberg-rest/iceberg_rest_view_replace
+  --member sql-case:iceberg-rest/pir8_iceberg_write_sink_shape
+  --member sql-case:iceberg/time_travel_unreferenced_snapshot_schema
+  --member sql-case:iceberg-rest/timestamp_ns_roundtrip
+  --member sql-case:iceberg-rest/trc6c_temporal_ctas
+  --member sql-case:iceberg-rest/trino_prepared_write
+  --member sql-case:iceberg-rest/writer_hot_partition
+  --member sql-case:iceberg-rest/writer_partition_affinity
+  --member sql-case:iceberg-rest/writer_target_size
+)
+"$sql_runner" --config "$NOVAROCKS_SQL_TEST_CONFIG" \
+  --cluster-mode cross-process --cluster-size 3 --mode verify \
+  "${members[@]}"
 ```
 
-To regenerate the result files after intentional behaviour changes:
-
-```bash
-"$sql_runner" \
-  --config "$NOVAROCKS_SQL_TEST_CONFIG" \
-  --suite iceberg-rest --mode record
-```
-
-Then review the diff under `result/` and commit.
+After intentional behavior changes, use `--mode record` with the exact members
+whose results need to change. Review their golden files in their current
+`result/` directories.
 
 ## Conventions
 

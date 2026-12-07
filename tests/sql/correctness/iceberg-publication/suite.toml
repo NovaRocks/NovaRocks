@@ -1,0 +1,141 @@
+# Publication faults alter a live external Catalog outcome and therefore run
+# only through the runner-owned 1FE+3BE topology.
+
+[conditions]
+explicit_only = true
+real_backends = 3
+heavy = { reason = "fixture", detail = "Exercises publication decisions with controlled Catalog faults." }
+
+[case_conditions.append_reprepare]
+catalogs = ["ice_rest"]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.ctas_contracts]
+catalogs = ["ice_rest", "ice_rest_no_warehouse"]
+
+[case_conditions.ctas_publication_failures]
+catalogs = ["ice_rest"]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.dangling_dv]
+catalogs = ["ice_rest"]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.disjoint_partitions]
+catalogs = ["ice_rest"]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.format_upgrade]
+catalogs = ["ice_rest"]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.insert_concurrency]
+catalogs = ["ice_rest"]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.metadata_delete_append]
+catalogs = ["ice_rest"]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.metadata_delete_concurrent_delete]
+catalogs = ["ice_rest"]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.metadata_delete_evolution_conflict]
+catalogs = ["ice_rest"]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.month_transform]
+catalogs = ["ice_rest"]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.optimize_add_column]
+catalogs = ["ice_rest"]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.optimize_competing_rewrite]
+catalogs = ["ice_rest"]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.optimize_contention]
+catalogs = ["ice_rest"]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.optimize_default_spec_change]
+catalogs = ["ice_rest"]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.optimize_disjoint_append]
+catalogs = ["ice_rest"]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.optimize_expired_start]
+catalogs = ["ice_rest"]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.optimize_position_delete]
+catalogs = ["ice_rest"]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.read_dependency_conflict]
+catalogs = ["ice_rest"]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.retries_exhausted]
+catalogs = ["ice_rest"]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.rewrite_removes_target]
+catalogs = ["ice_rest"]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.rollback_start]
+catalogs = ["ice_rest"]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.serializable_append]
+catalogs = ["ice_rest"]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.snapshot_append]
+catalogs = ["ice_rest"]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.standard_rest_ctas]
+catalogs = ["ice_rest"]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.truncate_append]
+catalogs = ["ice_rest"]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.truncate_commit_unknown]
+catalogs = ["ice_rest"]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.truncate_concurrent_delete]
+catalogs = ["ice_rest"]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.truncate_contention]
+catalogs = ["ice_rest"]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.update_replaced_file]
+catalogs = ["ice_rest"]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.update_vs_delete]
+catalogs = ["ice_rest"]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.v2_delete_same_row]
+catalogs = ["ice_rest"]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.v3_delete_same_file]
+catalogs = ["ice_rest"]
+sequential_reason = { kind = "derived" }
+
+[functional]
+primary = "iceberg.publication"

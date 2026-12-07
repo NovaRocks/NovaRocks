@@ -58,31 +58,22 @@ pub(crate) struct GraphReport {
 /// Read the product's own REST metadata while the runner-owned isolated
 /// catalog and the cluster are still alive. SQL result rows alone cannot
 /// prove the retained P -> B document graph or the current V -> S pointer or the absence of document files.
-pub(crate) fn assert_graph(suite: &str, directive: &str) -> Result<GraphReport> {
-    ensure!(
-        matches!(
-            suite,
-            "mv-storage-contract" | "mv-storage-physical-occ" | "mv-publication-v11"
-        ),
-        "@mv_rest_document_graph requires an isolated MV publication suite"
-    );
+pub(crate) fn assert_graph(rest: &str, directive: &str) -> Result<GraphReport> {
     let expectation = parse_expectation(directive)?;
     let (namespace, table) = (expectation.namespace, expectation.table);
-    let rest =
-        std::env::var("NOVAROCKS_ICEBERG_REST_URI").context("isolated REST URI is unavailable")?;
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(10))
         .build()?;
     let view_response = expectation
         .view
-        .then(|| read_relation(&client, &rest, &[namespace], "views", table))
+        .then(|| read_relation(&client, rest, &[namespace], "views", table))
         .transpose()?;
     let view = view_response.as_ref().map(view::read).transpose()?;
     let (storage_namespace, storage_table) = match &view {
         Some(view) => (view.storage_namespace.as_slice(), view.storage_table),
         None => (std::slice::from_ref(&namespace), table),
     };
-    let value = read_relation(&client, &rest, storage_namespace, "tables", storage_table)?;
+    let value = read_relation(&client, rest, storage_namespace, "tables", storage_table)?;
     let summary = if let Some(view) = view.as_ref() {
         let graph = verify_graph_bound_to_view(&value, &expectation, Some(view))?;
         format!(

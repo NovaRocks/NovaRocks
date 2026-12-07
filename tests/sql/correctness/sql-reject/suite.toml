@@ -25,38 +25,14 @@ sequential_reason = { kind = "none" }
 [case_conditions.metadata_retired_syntax]
 sequential_reason = { kind = "none" }
 
-[case_conditions.session_retired_syntax]
-sequential_reason = { kind = "none" }
-
-[case_conditions.sqlp5_dml_capability]
-catalogs = ["ice_rest"]
-
 [case_conditions.system_catalog_contract]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [functional]
 primary = "sql.syntax"
 
-[case_functions.insert_overwrite_retired]
-primary = "iceberg.dml"
-
 [case_functions.json_path_analyze_error]
 primary = "json"
-
-[case_functions.legacy_function_calls_retired]
-primary = "scalar-function"
-
-[case_functions.session_retired_syntax]
-primary = "sql.session"
-
-[case_functions.sqlp5_dml_capability]
-primary = "iceberg.dml"
-
-[case_functions.sqlp7_analyze_contract]
-primary = "statistics"
-
-[case_functions.sqlp9_session_contract]
-primary = "sql.session"
 
 [case_functions.system_catalog_contract]
 primary = "catalog.listing"

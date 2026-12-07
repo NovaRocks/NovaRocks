@@ -17,26 +17,219 @@
 
 [conditions]
 explicit_only = false
+
+[case_conditions.connector_data_mutation_add_files]
+catalogs = ["ice_rest_add_files", "ice_rest"]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.connector_data_mutation_add_files_nested]
+catalogs = ["ice_rest_add_files"]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.create_insert_select]
+catalogs = ["ice_rest"]
+
+[case_conditions.ctas]
+catalogs = ["ice_rest"]
+
+[case_conditions.date_datetime_insert_select]
+catalogs = ["ice_rest"]
+
+[case_conditions.datetime_insert_values]
+catalogs = ["ice_rest"]
+
+[case_conditions.datetime_invalid_literal_sanitize_insert_select]
+catalogs = ["ice_rest"]
+
+[case_conditions.datetime_microsecond_precision_delete]
+catalogs = ["ice_rest"]
+
+[case_conditions.datetime_timezone_normalization_insert_select]
+catalogs = ["ice_rest"]
+
+[case_conditions.decimal_insert_select]
+catalogs = ["ice_rest"]
+
+[case_conditions.decimal_overflow_to_null_insert_select]
+catalogs = ["ice_rest"]
+
+[case_conditions.decimal_rounding_insert_select]
+catalogs = ["ice_rest"]
+
+[case_conditions.deep_nested_mor]
+catalogs = ["ice_rest"]
+
+[case_conditions.delete_complex_where]
+catalogs = ["ice_rest"]
+
+[case_conditions.delete_data_file_rows_span_chunks]
+catalogs = ["ice_rest"]
+
+[case_conditions.delete_in_list]
+catalogs = ["ice_rest"]
+
+[case_conditions.delete_is_null]
+catalogs = ["ice_rest"]
+
+[case_conditions.delete_no_match]
+catalogs = ["ice_rest"]
+
+[case_conditions.delete_non_key_col]
+catalogs = ["ice_rest"]
+
+[case_conditions.dml_admission_errors]
+default_catalog = "default_catalog"
+catalogs = ["ice_rest"]
+
+[case_conditions.dv_delete_distributed]
+catalogs = ["ice_rest"]
+
+[case_conditions.equality_delete_schema_evolution]
+catalogs = ["ice_rest"]
+
+[case_conditions.iceberg_rest_distributed_delete]
+catalogs = ["ice_rest"]
+
+[case_conditions.insert_delete_select]
+catalogs = ["ice_rest"]
+
+[case_conditions.insert_exact_numeric_input]
+catalogs = ["ice_rest"]
+
+[case_conditions.insert_implicit_varchar_varbinary_rejected]
+catalogs = ["ice_rest"]
+
+[case_conditions.insert_overwrite_retired]
+default_catalog = "default_catalog"
+
+[case_conditions.insert_values_select_repeated]
+catalogs = ["ice_rest"]
+
+[case_conditions.int_insert_cast]
+catalogs = ["ice_rest"]
+
+[case_conditions.merge_insert_row_id_unique]
+catalogs = ["ice_rest"]
+
+[case_conditions.merge_into_matched_delete]
+catalogs = ["ice_rest"]
+
+[case_conditions.merge_into_matched_delete_insert]
+catalogs = ["ice_rest"]
+
+[case_conditions.merge_into_mor]
+catalogs = ["ice_rest"]
+
+[case_conditions.merge_into_upsert_delete]
+catalogs = ["ice_rest"]
+
+[case_conditions.merge_multiple_matches]
+catalogs = ["ice_rest"]
+
+[case_conditions.mor_lineage_sequence_inheritance]
+catalogs = ["ice_rest"]
+
+[case_conditions.none_write_mode]
+catalogs = ["ice_rest"]
+
+[case_conditions.null_insert_select]
+catalogs = ["ice_rest"]
+
+[case_conditions.partition_evolution_delete]
+catalogs = ["ice_rest"]
+
+[case_conditions.partition_evolution_v3_delete]
+catalogs = ["ice_rest"]
+
+[case_conditions.partitioned_insert]
+catalogs = ["ice_rest"]
+
+[case_conditions.rwm12_empty_row_mutations]
+catalogs = ["ice_rest"]
+
+[case_conditions.rwm18_delete_without_where]
+catalogs = ["ice_rest"]
+
+[case_conditions.rwm18_explain_delete]
+catalogs = ["ice_rest"]
+
+[case_conditions.rwm18_metadata_delete_existing_deletes]
 catalogs = ["ice_rest"]
 
 [case_conditions.rwm18_metadata_delete_identity]
+catalogs = ["ice_rest"]
 sequential_reason = { kind = "derived" }
+
+[case_conditions.rwm18_metadata_delete_null_partition]
+catalogs = ["ice_rest"]
+
+[case_conditions.rwm18_metadata_delete_partition_evolution]
+catalogs = ["ice_rest"]
+
+[case_conditions.rwm18_metadata_delete_row_level_fallback]
+catalogs = ["ice_rest"]
+
+[case_conditions.rwm18_metadata_delete_transforms]
+catalogs = ["ice_rest"]
+
+[case_conditions.rwm18_read_absorption]
+catalogs = ["ice_rest"]
+
+[case_conditions.sqlx2_delete_unsupported_predicate_rejected]
+catalogs = ["ice_rest"]
+
+[case_conditions.sqlx2_mor_update_from_duplicate_source_rejected]
+catalogs = ["ice_rest"]
+
+[case_conditions.sqlx2_update_from_source]
+catalogs = ["ice_rest"]
+
+[case_conditions.struct_named_metadata_value]
+catalogs = ["ice_rest"]
+
+[case_conditions.table_lifecycle]
+catalogs = ["ice_rest"]
+
+[case_conditions.trc6c_temporal_map_assignment]
+catalogs = ["ice_rest"]
+
+[case_conditions.truncate]
+catalogs = ["ice_rest"]
+
+[case_conditions.update_assignment_conversion]
+catalogs = ["ice_rest"]
+
+[case_conditions.update_mor]
+catalogs = ["ice_rest"]
+
+[case_conditions.update_multi_file]
+catalogs = ["ice_rest"]
+
+[case_conditions.v3_lineage_without_property]
+catalogs = ["ice_rest"]
+
+[case_conditions.variant_insert]
+catalogs = ["ice_rest"]
+
+[case_conditions.variant_mutations]
+catalogs = ["ice_rest"]
+
+[case_conditions.write_adaptation_types]
+catalogs = ["ice_rest"]
 
 [case_conditions.writer_large_prepared_set]
 catalogs = ["ice_rest", "ice_rest_large_writer"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.writer_open_partition_limit]
+catalogs = ["ice_rest"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[fixture_case_add_files_targets]
+connector_data_mutation_add_files = [{ catalog = "ice_rest", table = "rwm17c_main_${uuid0}" }]
 
 [functional]
 primary = "iceberg.dml"
-
-[case_functions.branch_write]
-primary = "iceberg.refs"
-
-[case_functions.create_database]
-primary = "iceberg.ddl"
 
 [case_functions.datetime_microsecond_precision_delete]
 primary = "iceberg.delete"
@@ -65,8 +258,8 @@ primary = "iceberg.delete"
 [case_functions.equality_delete_schema_evolution]
 primary = "iceberg.delete"
 
-[case_functions.group_by_aggregate]
-primary = "iceberg.read"
+[case_functions.iceberg_rest_distributed_delete]
+primary = "iceberg.delete"
 
 [case_functions.partition_evolution_delete]
 primary = "iceberg.delete"
@@ -104,23 +297,11 @@ primary = "iceberg.delete"
 [case_functions.sqlx2_delete_unsupported_predicate_rejected]
 primary = "iceberg.delete"
 
-[case_functions.trc6c_temporal_pruning]
-primary = "iceberg.read"
-
-[case_functions.two_part_name_select]
-primary = "iceberg.read"
-
-[case_functions.update_branch_sequence]
-primary = "iceberg.refs"
-
-[case_functions.variant_get]
-primary = "iceberg.read"
-
-[case_functions.variant_relational_keys]
-primary = "iceberg.read"
-
 [case_functions.writer_large_prepared_set]
 primary = "distributed-writer"
 
 [case_functions.writer_open_partition_limit]
 primary = "distributed-writer"
+
+[case_selection_groups]
+iceberg_rest_distributed_delete = ["targeted", "cross-process-core"]

@@ -491,6 +491,12 @@ pub(crate) struct Cli {
     #[arg(long, requires = "suite")]
     include_explicit: bool,
 
+    /// Restrict the suite selection to members of this named CI group.
+    #[arg(long, value_enum, requires = "suite", conflicts_with_all = [
+        "feature", "member", "list_extensions", "list_legacy_goldens"
+    ])]
+    selection_group: Option<suite_manifest::SelectionGroup>,
+
     /// Run cases asserting this feature. Repeat to select the union.
     #[arg(long, value_name = "ID", conflicts_with_all = [
         "suite", "include_explicit", "only", "skip", "limit", "sql_dir", "sql_glob",
@@ -759,6 +765,7 @@ struct SuiteRunContext {
     cluster_owner: Arc<Mutex<Box<dyn TestClusterOwner>>>,
     failure_artifacts: Arc<FailureArtifactRecorder>,
     publication_catalog_control: Option<publication_catalog::FixtureControl>,
+    private_mv_rest_uri: Option<String>,
     publication_service_control: Option<PublicationServiceFixture>,
     results: Option<Arc<results_record::SuiteRecorder>>,
 }
@@ -3064,12 +3071,21 @@ fn run_successful_step_domain_oracles(
         }
     }
     if let Some(directive) = step.meta.mv_rest_document_graph.as_deref() {
-        let graph_result = mv_rest_document_graph::assert_graph(&ctx.suite_name, directive);
+        let graph_result = (|| -> anyhow::Result<_> {
+            let rest_uri = ctx.private_mv_rest_uri.as_deref().context(
+                "MV REST document oracle requires the runner-owned private MV REST fixture",
+            )?;
+            let control = ctx.publication_catalog_control.as_ref().context(
+                "MV REST mutation oracle requires the runner-owned publication catalog proxy",
+            )?;
+            let report = mv_rest_document_graph::assert_graph(rest_uri, directive)?;
+            Ok((report, control))
+        })();
         if graph_result.is_err() {
             evidence.record(step, "mv_rest_document_graph", false, serde_json::json!({}));
         }
         match graph_result {
-            Ok(report) => {
+            Ok((report, control)) => {
                 let _ = writeln!(log, "    @mv_rest_document_graph PASS {}", report.summary);
                 let mutations = (|| -> anyhow::Result<String> {
                     let expectation = mv_rest_document_graph::parse_expectation(directive)?;
@@ -3078,10 +3094,6 @@ fn run_successful_step_domain_oracles(
                         &report.storage_table,
                         expectation.publications,
                     );
-                    let control = ctx.publication_catalog_control.as_ref()
-                        .ok_or_else(|| anyhow::anyhow!(
-                            "MV REST mutation oracle requires the runner-owned publication catalog proxy"
-                        ))?;
                     let counts = control.mutation_counts(namespace, table);
                     let expected_commits = expectation.table_commits.unwrap_or(
                         publications + expectation.slot_changes + expectation.storage_resets + 1,
@@ -7572,6 +7584,10 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                     .as_ref()
                     .map(publication_catalog::PublicationCatalogFixture::control)
                     .transpose()?;
+                let private_mv_rest_uri = isolated_rest_catalog
+                    .as_ref()
+                    .filter(|_| variant.rest == RestFixture::Mv)
+                    .map(|fixture| fixture.endpoints().rest_mv_uri.clone());
                 if let Some(control) = &publication_catalog_control {
                     let path = results_writer.publication_request_log(index + 1);
                     control.begin_request_recording(&path)?;
@@ -8347,6 +8363,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                             cluster_owner: Arc::clone(&cluster_owner),
                             failure_artifacts: Arc::clone(&failure_artifacts),
                             publication_catalog_control: publication_catalog_control.clone(),
+                            private_mv_rest_uri: private_mv_rest_uri.clone(),
                             publication_service_control: publication_service_control.clone(),
                             results: Some(Arc::new({
                                 let (config, fact) = &suite_facts[&suite.name];
@@ -10533,6 +10550,7 @@ mod tests {
             cluster_owner: Arc::new(Mutex::new(Box::new(ArtifactCapableServer))),
             failure_artifacts: artifacts,
             publication_catalog_control: None,
+            private_mv_rest_uri: None,
             publication_service_control: None,
             results: None,
         };
@@ -10642,7 +10660,7 @@ mod tests {
         let proof = temp.path().join("external");
         let roles = temp.path().join("roles");
         std::fs::write(&config, "").unwrap();
-        let selected = "sql-case:optimizer-dist/broadcast_risk_small_build_kept_dist";
+        let selected = "sql-case:optimizer/broadcast_risk_small_build_kept_dist";
         let base = [
             "novarocks-sql-test",
             "--member",
@@ -10661,7 +10679,7 @@ mod tests {
             &["--check-run-inputs"][..],
             &[
                 "--notify-verified-step",
-                "optimizer-dist/broadcast_risk_small_build_kept_dist/1",
+                "optimizer/broadcast_risk_small_build_kept_dist/1",
                 "--verified-step-output",
                 verified.to_str().unwrap(),
             ][..],
@@ -10716,7 +10734,7 @@ mod tests {
             "--results-file",
             results.to_str().unwrap(),
             "--member",
-            "sql-case:lnp-3a-mv-rebuild/mv_lake_wipe_rebuild",
+            "sql-case:mv-storage/mv_lake_wipe_rebuild",
             "--member",
             "sql-case:tpc-h/q2",
             "--member",
@@ -10730,7 +10748,7 @@ mod tests {
         let diagnostic = format!("{formal:#}");
         assert_eq!(diagnostic, format!("{check:#}"));
         assert!(diagnostic.lines().any(|line| {
-            line.contains("sql-case:lnp-3a-mv-rebuild/mv_lake_wipe_rebuild")
+            line.contains("sql-case:mv-storage/mv_lake_wipe_rebuild")
                 && line.contains("private MV REST isolation requires MinIO")
         }));
         assert!(diagnostic.lines().any(|line| {
@@ -10771,6 +10789,38 @@ mod tests {
                 Cli::try_parse_from(["runner", "--member", "sql-case:limit/bar", selector, value])
                     .unwrap_err();
             assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
+        }
+    }
+
+    #[test]
+    fn cli_selection_groups_only_restrict_suite_selection() {
+        let selection = Cli::try_parse_from([
+            "runner",
+            "--suite",
+            "all",
+            "--selection-group",
+            "cross-process-core",
+            "--list-suites",
+        ])
+        .unwrap();
+        assert_eq!(
+            selection.selection_group,
+            Some(crate::suite_manifest::SelectionGroup::CrossProcessCore)
+        );
+        for args in [
+            &["--selection-group", "smoke", "--list-suites"][..],
+            &["--selection-group", "targeted", "--feature", "cte"],
+            &[
+                "--selection-group",
+                "targeted",
+                "--member",
+                "sql-case:cte/case",
+            ],
+            &["--selection-group", "unknown", "--suite", "all"],
+        ] {
+            assert!(
+                Cli::try_parse_from(["runner"].into_iter().chain(args.iter().copied())).is_err()
+            );
         }
     }
 
@@ -10909,19 +10959,19 @@ mod tests {
             &marker,
         )
         .unwrap();
-        assert_eq!(selected.files["distributed-resilience"].len(), 3);
+        assert_eq!(selected.files["query-lifecycle"].len(), 3);
         assert_eq!(
             selected.files["tpc-h"],
             [configs["tpc-h"].sql_dir.join("q2.sql")]
         );
         assert!(
-            selected.requirements["distributed-resilience"]
+            selected.requirements["query-lifecycle"]
                 .values()
                 .any(|requirements| requirements.fault_profile)
         );
         let batches = fixture_batches_for_tests(&selected.requirements);
         assert_eq!(batches.len(), 2);
-        assert!(batches[0].cases.contains_key("distributed-resilience"));
+        assert!(batches[0].cases.contains_key("query-lifecycle"));
         assert_eq!(batches[0].variant.profile, FaultScenario);
         assert!(batches[1].cases.contains_key("tpc-h"));
         assert_eq!(batches[1].variant.profile, Performance);

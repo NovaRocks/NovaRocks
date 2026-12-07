@@ -17,7 +17,7 @@
 
 -- @order_sensitive=true
 -- The REST catalog publishes both CTAS forms. The explicit-only
--- lake-publication suite covers faults at the publication boundary.
+-- The iceberg-publication suite covers faults at the publication boundary.
 
 -- query 1
 -- @skip_result_check=true

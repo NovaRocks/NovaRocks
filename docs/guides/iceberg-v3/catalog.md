@@ -42,6 +42,30 @@ SQL runner 用本次 publication 的 REST endpoint、warehouse 和角色本地�
 ```bash
 cargo run --manifest-path tests/sql/runner/Cargo.toml -- \
   --config "$NOVAROCKS_SQL_TEST_CONFIG" --suite iceberg,iceberg-rest,iceberg-compatibility \
+  --skip branch_write,group_by_aggregate,temporal_predicate_pruning,two_part_name_select,update_branch_sequence,variant_get,variant_relational_keys \
+  --mode verify --cluster-mode cross-process --cluster-size 3
+
+cargo run --manifest-path tests/sql/runner/Cargo.toml -- \
+  --config "$NOVAROCKS_SQL_TEST_CONFIG" \
+  --member sql-case:iceberg-ddl/iceberg_rest_namespace_ddl \
+  --member sql-case:iceberg-ddl/iceberg_rest_schema_evolution \
+  --member sql-case:iceberg-ddl/iceberg_rest_table_ddl \
+  --member sql-case:iceberg-ddl/iceberg_rest_v3_default_columns \
+  --member sql-case:iceberg-dml/connector_data_mutation_add_files \
+  --member sql-case:iceberg-dml/connector_data_mutation_add_files_nested \
+  --member sql-case:iceberg-dml/iceberg_rest_distributed_delete \
+  --member sql-case:iceberg-ivm/iceberg_rest_ivm_change_op_delta_source \
+  --member sql-case:iceberg-ivm/spark_rest_minio_v3_mv_refresh \
+  --member sql-case:materialized-view/iceberg_rest_mv_ddl_errors \
+  --member sql-case:materialized-view/iceberg_rest_mv_storage_capability_required \
+  --member sql-case:mv-storage/iceberg_rest_mv_target_catalog \
+  --member sql-case:mv-storage/novarocks_mv_recursive_schema \
+  --member sql-case:mv-storage/novarocks_mv_visible_content_encodings \
+  --member sql-case:mv-storage/novarocks_rest_minio_mv_table_read_by_spark \
+  --member sql-case:mv-storage/spark_mv_pending_external_maintenance \
+  --member sql-case:mv-storage/spark_rest_minio_v3_mv_direct_read \
+  --member sql-case:statistics/analyze_ndv_join \
+  --member sql-case:statistics/optimize_retains_statistics \
   --mode verify --cluster-mode cross-process --cluster-size 3
 ```
 

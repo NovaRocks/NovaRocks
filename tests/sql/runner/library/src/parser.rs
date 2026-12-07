@@ -2378,7 +2378,7 @@ mod opt5_directive_tests {
     #[test]
     fn actual_catalog_isolation_definition_retains_every_fault_control() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../correctness/lnp-3d-mv-accelerator/sql/mv_catalog_isolation.sql");
+            .join("../../correctness/mv-storage/sql/mv_catalog_isolation.sql");
         let source = fs::read_to_string(&path).unwrap();
         let variables = crate::extension_manifest::literal_placeholder_variables(&source);
         let marker = Regex::new(r"(?i)^--\s*query\s+(\d+)(?:\s+.*)?$").unwrap();
@@ -3788,8 +3788,7 @@ mod opt5_directive_tests {
 
     #[test]
     fn query_stats_loader_accepts_all_five_broadcast_fixture_controls() {
-        let suite =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../correctness/optimizer-dist/sql");
+        let suite = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../correctness/optimizer/sql");
         let marker = Regex::new(r"^--\s*query\s+(\d+)\s*$").unwrap();
         for (name, steps, contract_query) in [
             ("broadcast_risk_fallback_large_build_rejected_dist", 6, 6),
