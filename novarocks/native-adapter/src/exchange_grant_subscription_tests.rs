@@ -987,7 +987,6 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
     };
     use novarocks_proto_codec::rpc::RpcEndpointDomain;
     use novarocks_rpc_trust::{RpcIncomingAdapter, RpcProcessIdentity};
-    use std::alloc::{GlobalAlloc, Layout, System};
 
     let authority = crate::backend_test_support::test_memory_authority();
     let peer_service = authority

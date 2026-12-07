@@ -268,11 +268,10 @@ impl UnitQueue {
         }
         if let Some(end) = progress.end
             && end.get() <= facts.custody_through
+            && !progress.finished
         {
-            if !progress.finished {
-                progress.finished = true;
-                self.finished_senders += 1;
-            }
+            progress.finished = true;
+            self.finished_senders += 1;
         }
         if !progress.ready && progress.claimed < progress.enqueued {
             self.ready.push_back(stream);
@@ -1193,6 +1192,10 @@ pub(crate) struct ExchangeInputUnit {
     pub(crate) split: Option<online_unit::ExchangeSplitFunding>,
 }
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "The consumer takes the decoded Unit and its original funding by value without a heap allocation per Unit."
+)]
 pub(crate) enum ExchangeUnitPoll {
     Unit(ExchangeInputUnit),
     Finished(ExchangeRecvStats),

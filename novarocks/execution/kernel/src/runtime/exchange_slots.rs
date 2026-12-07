@@ -2108,6 +2108,10 @@ impl ExchangeSlotInstance {
 }
 
 #[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Admission transfers the original custody obligation by value without an allocation on the receive path."
+)]
 pub enum ExchangeSlotAdmission {
     Prepare(ExchangeCustodySlotObligation),
     Observed(ExchangeUnitReceipt),

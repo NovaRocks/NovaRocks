@@ -104,6 +104,10 @@ pub enum UpstreamPull {
 /// No output can coexist with unpublished workspace under the same grant.
 /// A completed call lets the driver destroy scratch before moving its output
 /// and grant together, or returning an unused grant.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Completed Root steps transfer the original output and handoff by value without a heap allocation per pull."
+)]
 pub enum RootStep {
     Complete(StepResult),
     Pending(RootPending),
