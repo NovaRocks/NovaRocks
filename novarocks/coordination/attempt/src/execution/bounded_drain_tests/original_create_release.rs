@@ -137,6 +137,7 @@ fn original_create_release(outcome: OperationOutcome) {
     } else {
         assert!(matches!(result, Err(TaskExecutionError::OperationFailed {
             task: Some(actual), participation, operation_id, kind: OperationKind::CreateTask, rejection,
+            create_rejected_without_custody: false,
         }) if actual == task && participation == part && operation_id == operation
             && rejection.outcome() == OperationOutcome::InvalidStateOrRequest));
         assert_eq!(

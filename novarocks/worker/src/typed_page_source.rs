@@ -142,6 +142,27 @@ fn hex_encode(bytes: &[u8]) -> String {
     encoded
 }
 
+/// Project the scan's actual storage byte events also counted by its Task.
+pub(super) fn flush_task_scan_read_bytes(
+    profile: Option<&RuntimeProfile>,
+    counter: Option<&novarocks_spi::connector::ConnectorIoBytes>,
+    last: &mut u64,
+) {
+    let (Some(profile), Some(total)) = (profile, counter.and_then(|counter| counter.snapshot()))
+    else {
+        return;
+    };
+    let delta = total.saturating_sub(*last);
+    *last = total;
+    if delta != 0 {
+        profile.counter_add(
+            "ConnectorFileBytesRead",
+            ProfileUnit::Bytes,
+            delta.min(i64::MAX as u64) as i64,
+        );
+    }
+}
+
 pub fn flush_page_source_file_metrics(
     profile: Option<&RuntimeProfile>,
     last: &mut PageSourceFileMetrics,

@@ -893,20 +893,14 @@ fn repeated_retire_cannot_remove_the_directory_before_final_fact_handoff() {
 
 #[test]
 fn parked_grant_observes_the_exact_kind_of_memory_progress() {
-    let observed_at = std::time::Instant::now();
-    let mut coverage = CoverageReceipt {
-        epoch: 3,
-        scanned: 9,
-        upper: 20,
-        complete: false,
-        deferred_active: 0,
-        capacity_revision: 5,
-        root_revision: 7,
-        membership_revision: 11,
-        work_revision: 13,
-        started_at: observed_at,
-        observed_at,
-    };
+    let authority = novarocks_memory::MemoryAuthority::new(novarocks_memory::AuthorityConfig::new(
+        1 << 20,
+        1 << 20,
+        0,
+    ))
+    .unwrap();
+    let mut coverage = authority.maintain(0);
+    assert!(!coverage.complete);
     let prefix = GrantWait {
         generation: 2,
         refund_revision: None,

@@ -510,18 +510,19 @@ impl ParticipationObservation {
             ParticipationEffect::PublishParticipationConvergence { receipt, .. } => {
                 Some(CoveredObservationFact::ParticipationConvergence(*receipt))
             }
-            ParticipationEffect::PublishTaskConvergence { task, snapshot, .. }
-                if snapshot.actual_stopped() =>
-            {
-                Some(CoveredObservationFact::TaskConvergence(
-                    TaskConvergenceReceipt::actual_stopped(
-                        *task,
-                        TaskConvergenceVersion::new(snapshot.version()).map_err(|_| {
-                            ParticipationObservationError::InvalidConvergenceVersion
-                        })?,
-                    ),
-                ))
-            }
+            ParticipationEffect::PublishTaskConvergence {
+                task,
+                snapshot,
+                first_actual_stop: true,
+                ..
+            } => Some(CoveredObservationFact::TaskConvergence(
+                TaskConvergenceReceipt::actual_stopped(
+                    *task,
+                    TaskConvergenceVersion::new(snapshot.version())
+                        .map_err(|_| ParticipationObservationError::InvalidConvergenceVersion)?,
+                    snapshot.final_counters().unwrap_or_default(),
+                ),
+            )),
             _ => None,
         })
     }

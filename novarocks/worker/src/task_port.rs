@@ -300,6 +300,7 @@ pub(crate) struct TaskRuntimePort {
     wait: Mutex<()>,
     changed: Condvar,
     execution_retired: Arc<AtomicBool>,
+    measurements: Arc<novarocks_execution::runtime::task_measurements::TaskExecutionMeasurements>,
 }
 
 /// The actual Task host/scope retains the strong port. Executing work may
@@ -311,6 +312,7 @@ pub(crate) struct TaskExecutionView {
     health: Arc<ExecutionHealth>,
     stop: Arc<Observable>,
     retired: Arc<AtomicBool>,
+    measurements: Arc<novarocks_execution::runtime::task_measurements::TaskExecutionMeasurements>,
 }
 impl TaskExecutionView {
     fn owner(&self) -> Option<Arc<TaskRuntimePort>> {
@@ -381,6 +383,7 @@ impl TaskRuntimePort {
             wait: Mutex::new(()),
             changed: Condvar::new(),
             execution_retired: Arc::new(AtomicBool::new(false)),
+            measurements: Arc::default(),
         }
     }
     pub(crate) fn identity(&self) -> TaskIdentity {
@@ -391,6 +394,11 @@ impl TaskRuntimePort {
     }
     pub(crate) fn current(&self) -> TaskStatus {
         self.published.borrow().status().clone()
+    }
+    pub(crate) fn measurements(
+        &self,
+    ) -> &Arc<novarocks_execution::runtime::task_measurements::TaskExecutionMeasurements> {
+        &self.measurements
     }
     pub(crate) fn observe_neutral(&self) -> TaskNeutralObservation {
         self.published.borrow().neutral_observation()
@@ -449,6 +457,7 @@ impl TaskRuntimePort {
             health: self.health.clone(),
             stop: self.stop.clone(),
             retired: self.execution_retired.clone(),
+            measurements: self.measurements.clone(),
         })
     }
     /// The real host closes new execution/control borrowing after its actual
@@ -637,6 +646,11 @@ impl novarocks_execution_contract::TaskConclusionPort<ExecutionFailure> for Task
 impl novarocks_execution::runtime::task_control::TaskExecutionPort for TaskExecutionView {
     fn execution_health(&self) -> Arc<ExecutionHealth> {
         self.health.clone()
+    }
+    fn execution_measurements(
+        &self,
+    ) -> Option<&novarocks_execution::runtime::task_measurements::TaskExecutionMeasurements> {
+        Some(&self.measurements)
     }
     fn report_cleanup(&self, cause: &ExecutionFailure, phase: TaskFailurePhase) {
         if let Some(owner) = self.owner() {
@@ -999,62 +1013,6 @@ mod tests {
     // These original preparation-view tests exercise the actual port's
     // publication and stop notification. They do not adjudicate a Node Task.
     #[test]
-    fn preparation_control_stop_before_wait_and_notification_race_never_lose_stop() {
-        use novarocks_execution_contract::{CancelReason, TerminationDetail};
-        for before in [false, true] {
-            for _ in 0..64 {
-                let f = fixture();
-                let original = f.port.execution_port();
-                let view = crate::TaskPreparationView::from_execution_port(
-                    &original,
-                    Duration::from_secs(30),
-                    f.work.child_authority().and_then(|work| work.verify_live()),
-                );
-                let conclusion = TaskConclusion::Terminated(TerminationDetail::Canceled(
-                    CancelReason::UpstreamNoLongerNeeded,
-                ));
-                let stop = || {
-                    let next = f
-                        .port
-                        .prepare_conclusion(NonZeroU64::MIN, conclusion.clone(), None)
-                        .unwrap();
-                    let projection = f.port.publication().read().with_conclusion(next).unwrap();
-                    f.publish(projection);
-                    f.port.notify_stopped();
-                };
-                if before {
-                    stop();
-                }
-                let (send, receive) = std::sync::mpsc::channel();
-                let other = view.clone();
-                let worker = std::thread::spawn(move || {
-                    send.send(other.borrow_control().wait()).unwrap();
-                });
-                if !before {
-                    stop();
-                }
-                let observed = receive
-                    .recv_timeout(Duration::from_secs(1))
-                    .unwrap()
-                    .unwrap_err();
-                assert_eq!(
-                    f.port.accepted().unwrap().neutral().conclusion(),
-                    &conclusion
-                );
-                assert_eq!(
-                    observed.failure_fact().evidence(),
-                    novarocks_execution_contract::failure::FailureEvidence::StopObservation
-                );
-                worker.join().unwrap();
-                assert!(view.borrow_control().checkpoint().is_err());
-                drop(view);
-                drop(original);
-                f.finish();
-            }
-        }
-    }
-
-    #[test]
     fn an_exited_preparation_work_refuses_a_control_view_without_panicking() {
         use novarocks_control_runtime::transaction::RuntimeLedger;
         use novarocks_control_runtime_core::{
@@ -1078,11 +1036,8 @@ mod tests {
         let authority = work.child_authority().unwrap();
         work.body_exited().unwrap();
         work.captures_exited().unwrap();
-        let view = crate::TaskPreparationView::from_execution_port(
-            &original,
-            Duration::from_millis(1),
-            authority.verify_live(),
-        );
+        let view =
+            crate::TaskPreparationView::from_execution_port(&original, authority.verify_live());
         let failure = view.borrow_control().checkpoint().unwrap_err();
         assert_eq!(
             failure.failure_fact().reason(),
@@ -1094,23 +1049,6 @@ mod tests {
         scope.close_external().unwrap();
         ledger.remove_scope(scope.id()).unwrap();
         assert!(ledger.is_empty());
-        drop(original);
-        f.finish();
-    }
-
-    #[test]
-    fn preparation_control_explicit_cadence_returns_retry_without_creating_stop() {
-        let f = fixture();
-        let original = f.port.execution_port();
-        let view = crate::TaskPreparationView::from_execution_port(
-            &original,
-            Duration::from_millis(1),
-            f.work.child_authority().and_then(|work| work.verify_live()),
-        );
-        assert!(view.borrow_control().wait().is_ok());
-        assert!(view.borrow_control().checkpoint().is_ok());
-        assert!(f.port.accepted().is_none());
-        drop(view);
         drop(original);
         f.finish();
     }

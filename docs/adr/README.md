@@ -143,6 +143,7 @@ code-anchors:
 
 ### pipeline-execution
 
+- [ADR-0307](ADR-0307-memory-waits-follow-original-work-and-step-boundaries.md) — 原 Work 的内存等待如何退出作用域、定向唤醒和保留源头排空（active，部分替代 ADR-0239 的 Execution 标量出资）
 - [ADR-0293](ADR-0293-partial-limits-pair-with-exclusive-demand-driven-gathers.md) — 无序 LIMIT 如何证明独占 Gather 的直接配对、在每个发送 Task 限行，并按准确需求交付尾批或撤回（active）
 - [ADR-0285](ADR-0285-checked-function-installations-own-execution-admission.md) — 实际受检注册怎样与应装声明对账，并让 FE 准入与 BE 准备使用同一封存（active，承接 ADR-0185 的独立安装证据；部署兼容材料按 ADR-0295）
 - [ADR-0274](ADR-0274-window-setup-precedes-tracked-batch-output.md) — 窗口调用怎样核对原重载，在需求前完成必需检查并按实际布局和预算发射（active）
@@ -310,11 +311,11 @@ code-anchors:
 - ADR-0131 — Server 为何从 role-local resource 组装 provider binding（superseded → ADR-0132）
 ### distributed-query-lifecycle
 
-
 领域哲学：Query Application 的逻辑执行 owner 统一管理各分布式意图的 attempts、恢复与计算结果；Frontend Task 驱动报告协议事实，BE Worker 拥有本地执行与资源。外层语句/job 拥有累计业务结果，领域/Provider 拥有 publication。计算就绪、提交、诊断和实际收敛分别取证；内部安全交接后可立即推进领域业务。角色之间只通过版本化 wire 交换事实，FE 内共享契约仅含实际使用的身份、消息与中立事实，不携带 runtime 或领域 policy。取消、丢失、过期 ownership 与进程失败不能抹去已发生效果或未退出责任。
 
 资源沿用原 executor、Transport 和结果预算；普通 Full 是可取消背压。完整依赖事实约束来源与责任，不构成另一套工作类别或依赖域配额。计算位置、仍活数据和残留责任分别退出，超时不证明实际退出。公平推进以资源可用、依赖能够返回为条件；共享 worker 全部永久阻塞时，健康请求与结算也可能不可用，不据此承诺故障隔离或新增 worker 最低数。
 
+- [ADR-0308](ADR-0308-statement-execution-statistics-follow-original-task-work.md) — 语句统计如何消费实际 Task 运行与收敛，原结算如何决定成功与错误终页的交付时序（active，部分替代 ADR-0203、ADR-0217）
 - [ADR-0237](ADR-0237-pure-logical-execution-and-original-host-custody.md) — 逻辑执行与 attempt 为何分别由纯核心决定、QA 为何只监督执行器并保管原注册/退出、FA 为何只承接原载体，以及共享运行时来源/失败交接和宿主一次性清理切点（active；部分替代 ADR-0198 的异步逻辑 actor 妥协及 ADR-0230 的桥，其余业务、协议与原传输规则保留）
 - [ADR-0227](ADR-0227-metadata-listing-and-task-transport-use-real-capacity-boundaries.md) — 元数据列举与任务传输为何使用真实容量边界，组批为何只作目标，回复布局为何只在 Joint 记责而不构成回复总字节治理（active；部分替代 Task创建版0158、0170、0196、HMS版0216与0224的准确固定额度条款，其余规则保留）
 - [ADR-0222](ADR-0222-typed-task-summaries-and-per-kind-completion.md) — summary 为何按封闭种类声明准确作者、先冻结贡献单位、逐种类公平归并并独立核对 Root 与 Task 完成（active；补充 ADR-0206/0208，原发布、严格消费与真实退出保留；生产节点作者一项由 ADR-0278 部分替代）
@@ -487,7 +488,7 @@ StarRocks 已废弃且没有 active read capability。
 
 - [ADR-0217](ADR-0217-sole-trino-entry-and-application-owned-completion.md) — 客户端为何只保留 Trino，命令形状、领域计数与协议投影为何各有原作者，计数数据页为何仍须终页确认（active；部分替代 ADR-0102/0172/0095/0203，原授权、查询期限、typed 事实与实际退出保留）
 - [ADR-0203](ADR-0203-client-result-presentation-and-trino-paged-delivery.md) — 客户端结果为何由 FE 冻结呈现族、BE 根任务编码，并以页确认决定 Trino 送达、重放与唯一结算；会话值、变化与查询身份归原应用 owner（active；实现与验证状态独立核对；双族过渡与完成投影由 ADR-0217 部分替代，原查询期限与实际退出规则保留）
-- ADR-0112 — FE/BE 角色启动、management surface 与 ephemeral backend membership 为何保持同一启动路径（active，公告传输由 ADR-0307 部分替代）
+- ADR-0112 — FE/BE 角色启动、management surface 与 ephemeral backend membership 为何保持同一启动路径（active，公告传输由 ADR-0309 部分替代）
 - ADR-0118 — Iceberg catalog 语义为何收敛到一个 provider-private owner，并以 operation-shaped admission 取代能力表（active）
 - ADR-0121 — FE serving lifecycle 为何用单向 admission drain、而不是 connection shutdown 或远程 management mutation（active）
 - [ADR-0124](ADR-0124-native-compatibility-islands-and-ingress-admission.md) — Native 入口如何依靠准确角色、参与和路由身份（active；部署准入和就绪由 ADR-0295 部分替代，独立 Exchange 路由核对保留）
@@ -526,12 +527,12 @@ announce、heartbeat 与发布版本观察，并从中派生可调度 topology�
 `BackendTopologyPort`，不保留 metadata bridge、global registry、seed 或 durable membership fallback；多 FE
 fencing/takeover 仍须单独裁决。
 
-- [ADR-0307](ADR-0307-workers-register-addresses-and-coordinators-pull-membership.md) — worker 如何经主 HTTP 公告控制地址，以及 coordinator 如何从拉取决定资格和进程替换（active，部分替代 ADR-0111 和 ADR-0112）
+- [ADR-0309](ADR-0309-workers-register-addresses-and-coordinators-pull-membership.md) — worker 如何经主 HTTP 公告控制地址，以及 coordinator 如何从拉取决定资格和进程替换（active，部分替代 ADR-0111 和 ADR-0112）
 - [ADR-0295](ADR-0295-admit-native-backends-by-release-version.md) — FE 如何按发布版本准入 BE，以及如何用整组重启或外部蓝绿升级（active，部分替代 ADR-0124 与 ADR-0185）
 - [ADR-0292](ADR-0292-install-catalogs-and-credentials-per-native-role.md) — 已认证 BE 如何交换不可变 catalog 清单，并按 fragment 需求获得放置资格（active）
 - ADR-0106 — RPC wire 分层、terminal content identity 与 Backend RF correctness owner（active）
-- ADR-0112 — FE/BE 角色启动、management surface 与 ephemeral backend membership 为何保持同一启动路径（active，公告传输由 ADR-0307 部分替代）
-- [ADR-0111](ADR-0111-backend-self-registration-and-pre-ready-replanning.md) — Backend 为何以自注册、精确 heartbeat 与 pre-ready 完整重规划取代 durable membership（active；ControlReady 前整体重规划/变更执行重试由 ADR-0198 部分替代，原推送登记由 ADR-0307 替代，外部成员管理与精确进程身份保留）
+- ADR-0112 — FE/BE 角色启动、management surface 与 ephemeral backend membership 为何保持同一启动路径（active，公告传输由 ADR-0309 部分替代）
+- [ADR-0111](ADR-0111-backend-self-registration-and-pre-ready-replanning.md) — Backend 为何以自注册、精确 heartbeat 与 pre-ready 完整重规划取代 durable membership（active；ControlReady 前整体重规划/变更执行重试由 ADR-0198 部分替代，原推送登记由 ADR-0309 替代，外部成员管理与精确进程身份保留）
 - [ADR-0124](ADR-0124-native-compatibility-islands-and-ingress-admission.md) — Native 入口如何依靠准确角色、参与和路由身份（active；部署准入和就绪由 ADR-0295 部分替代，独立 Exchange 路由核对保留）
 
 #### 历史
@@ -685,6 +686,7 @@ handles，不以 service locator、core callback、metadata fallback 或公共 S
 
 领域哲学：Rust 的普通分配失败会终止进程，所以可恢复的容量控制只能建立在**比单次分配更粗的事前授权**上——先取额度、再分配、最后结算，且授予额度内的结算不会因容量失败。一个进程一个权威，账户成严格树，账户对父级持有的份额**就是**它的承诺；已下放的独立域内 funded 步骤不触父/root；补额修改在足够的父级余额停止，祖先增长资格门仍须握手。配置目标与历史债务独立。归属绑定在稳定 allocation origin，真实退出后残留交同分支祖先，物理释放以前仍计费。覆盖是**两级**且诚实的：硬治理覆盖声明的对象集合，其余由进程分配观测按 headroom 预算测量并列出盲区——不冒充按查询精确归属，也不承诺避免所有物理 OOM。授权、实际分配、共享持有、回收估计与物理压力是五个必须分别表达、永不相加的事实。本领域与 `runtime-role` 的工作治理是同一进程内的两半：ADR-0147 拥有责任、scope、阶段准入与取消，本领域拥有容量机制本身，并回答 ADR-0147 重评估条件 2 点名的「扩展真实内存来源与强制接入」。
 
+- [ADR-0307](ADR-0307-memory-waits-follow-original-work-and-step-boundaries.md) — 原 Work 的内存等待如何退出作用域、定向唤醒和保留源头排空（active，部分替代 ADR-0239 的 Execution 标量出资）
 - [ADR-0282](ADR-0282-be-query-memory-is-decided-by-the-original-work.md) — 同 BE 的一个查询尝试如何统一检查原资金承诺与普通发布，保管首因并在末次释放结清（active）
 - [ADR-0278](ADR-0278-query-memory-follows-original-execution-ownership.md) — 查询归属沿原工作入口传播，真实执行退出后交接残留与退休账户（active）
 - [ADR-0277](ADR-0277-third-party-encoding-buffers-use-transport-headroom.md) — 随查询数据变化的第三方编码缓冲归传输服务和 H，Root 的结构请求字节由原位置与尺寸推导（active，承接 ADR-0170 与 ADR-0148）
@@ -732,7 +734,7 @@ handles，不以 service locator、core callback、metadata fallback 或公共 S
 - ADR-0128 — Lifecycle canonical engine is private behind typed digest APIs（active）
 - ADR-0094 — 空 catalog crate 为何在真实 owner 收敛后删除，而不保留 facade（active）
 - ADR-0144 — 应用领域为何沿稳定 owner 接缝物理化，依赖为何指向政策而移动接缝留在模块内（active）
-- ADR-0112 — FE/BE 角色启动、management surface 与 ephemeral backend membership 为何保持同一启动路径（active，公告传输由 ADR-0307 部分替代）
+- ADR-0112 — FE/BE 角色启动、management surface 与 ephemeral backend membership 为何保持同一启动路径（active，公告传输由 ADR-0309 部分替代）
 - ADR-0122 — SQLite 为何是唯一 production StateStore、远程 provider 仅保留实验 leaf crate（active；其中 schema 版本、history 保留与 commit-resolution 三项承诺已由 ADR-0143 替换，产品裁决仍有效）
 - ADR-0140 — StateStore 契约为何从统一 SPI package 物理独立、测试机制为何单独成 crate（active；守卫形态与依赖边界检查由 ADR-0190 部分替代，契约/testkit 拆分保留；替换 ADR-0006 的统一物理 SPI 前提）
 - ADR-0142 — NovaRocks 自有 packages 为何共享一个 Cargo workspace、resolver 与 lock authority（active）
@@ -766,7 +768,7 @@ handles，不以 service locator、core callback、metadata fallback 或公共 S
 - ADR-0087 — 进程 data runtime 为何由 Server 创建并经 role-local adapter 注入 FE/BE（active）
 - [ADR-0282](ADR-0282-role-local-trino-properties-preparation.md) — Trino Properties 为何按角色准备、按启动目录和实际绑定发现，逐字段授权公开来源，并按监听用途控制 HTTP（active）
 - ADR-0107 — TOML startup secret 为何由 Server exact resolve，并向 provider 投影 direct credential（active；Trino Properties 语法见 ADR-0282）
-- ADR-0112 — FE/BE 角色启动、management surface 与 ephemeral backend membership 为何保持同一启动路径（active，公告传输由 ADR-0307 部分替代）
+- ADR-0112 — FE/BE 角色启动、management surface 与 ephemeral backend membership 为何保持同一启动路径（active，公告传输由 ADR-0309 部分替代）
 
 #### 历史
 

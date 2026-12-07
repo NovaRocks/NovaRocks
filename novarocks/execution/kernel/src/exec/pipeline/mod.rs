@@ -37,6 +37,7 @@ pub mod executor;
 pub mod global_driver_executor;
 pub mod input;
 mod instance;
+mod memory_wait;
 mod owned_queue;
 pub mod task_context;
 #[cfg(test)]

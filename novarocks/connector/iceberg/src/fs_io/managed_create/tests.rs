@@ -81,6 +81,7 @@ async fn managed_local_creation_records_actual_bytes_and_refuses_identical_forei
     let scope = scope();
 
     let journal = StagedPathJournal::managed();
+    let written = novarocks_spi::connector::ConnectorIoBytes::default();
     let io = super::super::build_managed_file_io(
         &path,
         binding.clone(),
@@ -88,6 +89,7 @@ async fn managed_local_creation_records_actual_bytes_and_refuses_identical_forei
         physical(),
         IcebergFileFormat::Parquet,
         journal.clone(),
+        Some(written.recorder()),
     )
     .unwrap();
     journal.record(&path);
@@ -95,9 +97,11 @@ async fn managed_local_creation_records_actual_bytes_and_refuses_identical_forei
     writer.write(Bytes::from_static(b"a")).await.unwrap();
     let progress = journal.write_progress(&path).unwrap();
     assert_eq!(progress.accepted_bytes(), 1);
+    assert_eq!(written.snapshot(), Some(1));
     assert!(!target.exists());
     writer.write(Bytes::from_static(b"bc")).await.unwrap();
     assert_eq!(writer.close().await.unwrap().size, 3);
+    assert_eq!(written.snapshot(), Some(3));
     assert_eq!(
         progress.accepted_bytes(),
         std::fs::metadata(&target).unwrap().len()
@@ -122,6 +126,7 @@ async fn managed_local_creation_records_actual_bytes_and_refuses_identical_forei
         physical(),
         IcebergFileFormat::Parquet,
         foreign.clone(),
+        None,
     )
     .unwrap();
     foreign.record(&path);
@@ -189,6 +194,7 @@ async fn installed_local_writer(
             stream: None,
             size: 3,
             progress,
+            written_bytes: None,
             digest: Sha256::new(),
         },
         writer,
@@ -260,7 +266,10 @@ async fn abandoned_local_abort_is_awaited_and_its_original_failure_remains_stick
         journal: journal.clone(),
     };
     journal.record(&path);
-    let mut writer = objects.open(&binding(&original), &path).await.unwrap();
+    let mut writer = objects
+        .open(&binding(&original), &path, None)
+        .await
+        .unwrap();
     writer.write(Bytes::from_static(b"abc")).await.unwrap();
 
     // The private name is exact and isolated. Replacing it with a directory

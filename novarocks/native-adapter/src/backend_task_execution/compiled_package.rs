@@ -81,7 +81,6 @@ pub enum CompiledPackageError {
     TypeMaterialization(TypeMaterializationRefusal),
     ProjectMetadata(PreparationMemoryRefusal),
     ProjectMetadataRequest(MetadataRequestError),
-    JsonPathAllocator(novarocks_functions::KernelFailure),
 }
 
 impl fmt::Display for CompiledPackageError {
@@ -96,7 +95,6 @@ impl fmt::Display for CompiledPackageError {
             Self::TypeMaterialization(cause) => cause.fmt(f),
             Self::ProjectMetadata(cause) => cause.fmt(f),
             Self::ProjectMetadataRequest(cause) => cause.fmt(f),
-            Self::JsonPathAllocator(cause) => cause.fmt(f),
         }
     }
 }
@@ -113,7 +111,6 @@ impl Error for CompiledPackageError {
             Self::TypeMaterialization(cause) => Some(cause),
             Self::ProjectMetadata(cause) => Some(cause),
             Self::ProjectMetadataRequest(cause) => Some(cause),
-            Self::JsonPathAllocator(cause) => Some(cause),
         }
     }
 }
@@ -130,7 +127,6 @@ impl FailureProjection for CompiledPackageError {
             Self::TypeMaterialization(source) => source.failure_fact(),
             Self::ProjectMetadata(source) => source.failure_fact(),
             Self::ProjectMetadataRequest(source) => source.failure_fact(),
-            Self::JsonPathAllocator(source) => source.failure_fact(),
         }
     }
 }
@@ -353,7 +349,7 @@ impl novarocks_type_contract::ValueSchemaCreationFactory<TypeConstructionError>
 /// Turns one task's package bytes into its LocalProgram.
 pub trait CompiledPackageCompiler: Send + Sync + 'static {
     /// Explicit Direct construction retains the main typed creator contract.
-    /// It grants no Compiled funding-source provenance.
+    /// It grants no compiled metadata provenance.
     fn compile(
         &self,
         package: &[u8],
@@ -363,9 +359,9 @@ pub trait CompiledPackageCompiler: Send + Sync + 'static {
         control: &dyn PureCompileControl,
     ) -> Result<CompiledTaskProgram, CompiledPackageError>;
 
-    /// The admitted Owner supplies both original funding capabilities.
+    /// The admitted RPC owner supplies both original metadata hosts.
     /// There is no default delegation to Direct preparation.
-    fn compile_with_funding(
+    fn compile_with_metadata_hosts(
         &self,
         package: &[u8],
         options: CompiledTaskOptions,
@@ -417,7 +413,7 @@ where
     ) -> Result<CompiledTaskProgram, CompiledPackageError> {
         self.compile_body(package, options, creation, type_scopes, control, None, None)
     }
-    fn compile_with_funding(
+    fn compile_with_metadata_hosts(
         &self,
         package: &[u8],
         options: CompiledTaskOptions,
@@ -473,7 +469,7 @@ impl<E: Error + FailureProjection + Send + Sync + 'static> CompiledPackageInterp
                 creation,
                 type_scopes,
                 control,
-                &mut TypeFunding(type_host),
+                &mut TypeMaterialization(type_host),
                 record_observer,
             ),
             None => decode_fragment_package_with_factory(
@@ -527,7 +523,7 @@ impl<E: Error + FailureProjection + Send + Sync + 'static> CompiledPackageInterp
             constants: novarocks_functions::ConstantValidation::INPUT_DERIVED,
         };
         let mut path_allocator = None;
-        if let Some(host) = project_host.as_deref() {
+        if project_host.is_some() {
             let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)
                 .map_err(CompiledPackageError::Control)?;
             'nodes: for node in validated.package().fragment().nodes().values() {
@@ -537,11 +533,8 @@ impl<E: Error + FailureProjection + Send + Sync + 'static> CompiledPackageInterp
                         work.step().map_err(CompiledPackageError::Control)?;
                         if request.json_path.is_some() {
                             work.flush().map_err(CompiledPackageError::Control)?;
-                            let tracker = Arc::clone(type_scopes.inner.tracker());
                             path_allocator = Some(
-                                novarocks_execution::runtime::preparation_memory::json_path_preparation_allocator(
-                                    tracker, host.binding(),
-                                ).map_err(CompiledPackageError::JsonPathAllocator)?,
+                                novarocks_execution::runtime::preparation_memory::json_path_preparation_allocator(),
                             );
                             break 'nodes;
                         }
@@ -614,10 +607,9 @@ pub fn with_type_construction_for_test<R>(
     Ok(body(&mut creation, &scopes))
 }
 
-/// Test-support composition of the actual admitted creator and funded receiver.
-/// The test supplies its real tracker/control and original funding hosts.
+/// Test composition of the original creator and Native metadata hosts.
 #[cfg(any(test, novarocks_dev_controls))]
-pub fn compile_rpc_package_with_funding_for_test(
+pub fn compile_rpc_package_with_metadata_hosts_for_test(
     compiler: &dyn CompiledPackageCompiler,
     package: &[u8],
     options: CompiledTaskOptions,
@@ -633,7 +625,7 @@ pub fn compile_rpc_package_with_funding_for_test(
     let mut opaque = |bytes| creator.request_opaque_upper_bound(bytes);
     let mut creation =
         ValueSchemaCreation::new(creator.storage_lifetime(), &mut request, &mut opaque);
-    compiler.compile_with_funding(
+    compiler.compile_with_metadata_hosts(
         package,
         options,
         &mut creation,
@@ -644,9 +636,9 @@ pub fn compile_rpc_package_with_funding_for_test(
     )
 }
 
-struct TypeFunding<'borrow, 'host>(&'borrow mut TypeMaterializationHost<'host>);
+struct TypeMaterialization<'borrow, 'host>(&'borrow mut TypeMaterializationHost<'host>);
 impl novarocks_plan_codec::physical_type_v2::PackageTypeFundingScope<TypeConstructionError>
-    for TypeFunding<'_, '_>
+    for TypeMaterialization<'_, '_>
 {
     fn materialize(
         &mut self,
@@ -671,7 +663,7 @@ impl novarocks_plan_codec::physical_type_v2::PackageTypeFundingScope<TypeConstru
             Ok(value) => Ok(value),
             Err(ProjectionFailure::Codec(original)) => Err(original),
             Err(ProjectionFailure::Host(original)) => Err(ProjectionFailure::Host(
-                TypeConstructionError::Funding(Box::new(original)),
+                TypeConstructionError::Preparation(Box::new(original)),
             )),
         }
     }
@@ -681,7 +673,7 @@ fn package_decode_failure(
     error: ProjectionFailure<PackageDecodeError, TypeConstructionError>,
 ) -> CompiledPackageError {
     match error {
-        ProjectionFailure::Host(TypeConstructionError::Funding(cause)) => {
+        ProjectionFailure::Host(TypeConstructionError::Preparation(cause)) => {
             CompiledPackageError::TypeMaterialization(*cause)
         }
         ProjectionFailure::Host(cause) => CompiledPackageError::Construction(cause),

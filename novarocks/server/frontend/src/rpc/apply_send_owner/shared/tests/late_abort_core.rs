@@ -319,6 +319,7 @@ impl LateAbortCore {
             let expected =
                 AttemptFailure::TaskProtocol(Box::new(TaskExecutionError::OperationFailed {
                     task: None,
+                    create_rejected_without_custody: false,
                     participation: self.request.participation(),
                     operation_id: operation,
                     kind: OperationKind::AbortParticipation,

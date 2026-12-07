@@ -735,13 +735,13 @@ fn compose_backend_application_services(
             test_session.and_then(|session| session.observation.clone()),
             #[cfg(novarocks_dev_controls)]
             test_session.and_then(|session| session.participation_observer()),
-        ),
+        )
+        .with_node_memory(execution_runtime.node_memory().clone()),
         control: resolved.control,
         participation: resolved.participation,
         tickets: resolved.tickets,
         geometry: resolved.geometry,
         workers: resolved.workers,
-        cadence: resolved.cadence,
     })
     .map_err(|original| {
         // The refusal retains every supplied or partly started original owner.
@@ -796,6 +796,11 @@ impl BackendApplicationHost {
         role_stop: Option<RoleStop>,
     ) -> Result<Self, BackendApplicationError> {
         Self::prepare_with_readiness_timeout(config, data_runtime, role_stop, READINESS_TIMEOUT)
+    }
+
+    pub fn maintain_memory(&self, budget: usize) {
+        let coverage = self.execution_runtime.node_memory().maintain(budget);
+        self.reconsider_exchange_work_refunds(&coverage);
     }
 
     pub fn ready_marker(&self) -> &str {
@@ -1152,6 +1157,11 @@ impl BackendApplicationHost {
                 BackendApplicationError::new(BackendApplicationErrorKind::Configuration, error)
             })?;
         let readiness_runtime = data_runtime.clone();
+        let scan_stream_host = novarocks_worker::ScanStreamHost::new(
+            scan_preparation_config,
+            scan_stream_runtime,
+            memory_authority.root().create_lane_shards(),
+        );
         let services = compose_backend_application_services(
             data_runtime,
             backend_process_id,
@@ -1166,7 +1176,7 @@ impl BackendApplicationHost {
             result_retained_budget,
             root_producer_limits,
             preparation_limits,
-            novarocks_worker::ScanStreamHost::new(scan_preparation_config, scan_stream_runtime),
+            scan_stream_host,
             catalog_manager_config,
             catalog_deployment,
             &execution_role_binding_factories,
@@ -1948,13 +1958,15 @@ mod tests {
             .expect("unit bound"),
         )
         .expect("explicit exchange configuration is valid");
+        let memory_authority =
+            novarocks_native_adapter::backend_test_support::test_memory_authority();
         let services = compose_backend_application_services(
             test_data_runtime(),
             BackendProcessId::new_v7(),
             BackendExecutionRuntimeInput::new(
                 execution_runtime_config(),
                 test_execution_function_set(),
-                novarocks_native_adapter::backend_test_support::test_memory_authority(),
+                Arc::clone(&memory_authority),
             )
             .with_exchange_flow_limits(exchange_flow_limits),
             WorkerResultRetainedLimits::try_new(16 * 1024 * 1024, 32 * 1024 * 1024)
@@ -1975,6 +1987,7 @@ mod tests {
                 )
                 .expect("valid scan preparation configuration"),
                 novarocks_native_adapter::backend_test_support::test_scan_stream_runtime(),
+                memory_authority.root().create_lane_shards(),
             ),
             CatalogManagerConfig::default(),
             None,
@@ -2566,13 +2579,15 @@ mod tests {
             Arc::new(providers),
         );
 
+        let memory_authority =
+            novarocks_native_adapter::backend_test_support::test_memory_authority();
         let services = compose_backend_application_services(
             test_data_runtime(),
             BackendProcessId::new_v7(),
             BackendExecutionRuntimeInput::new(
                 execution_runtime_config(),
                 metadata,
-                novarocks_native_adapter::backend_test_support::test_memory_authority(),
+                Arc::clone(&memory_authority),
             ),
             WorkerResultRetainedLimits::try_new(16 * 1024 * 1024, 32 * 1024 * 1024)
                 .expect("valid test result retained-byte limits"),
@@ -2592,6 +2607,7 @@ mod tests {
                 )
                 .expect("valid scan preparation configuration"),
                 novarocks_native_adapter::backend_test_support::test_scan_stream_runtime(),
+                memory_authority.root().create_lane_shards(),
             ),
             CatalogManagerConfig::default(),
             None,

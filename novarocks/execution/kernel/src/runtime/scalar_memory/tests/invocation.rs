@@ -19,7 +19,7 @@ use crate::exec::operators::compiled_expression::{RuntimeKernelControl, evaluate
 use crate::runtime::{
     mem_tracker::MemTracker,
     runtime_state::RuntimeState,
-    scalar_memory::{RuntimeScalarMemoryJournal, RuntimeScalarMemoryScope},
+    scalar_memory::RuntimeScalarMemoryScope,
     task::{ExecutionFailure, ExecutionFailureCause},
 };
 use arrow::{
@@ -197,7 +197,7 @@ fn runtime_json_object_actual_sql_keeps_selected_data_and_required_row() {
     let tracker = MemTracker::new_root("json-value-selected");
     let control = runtime_control(Some(tracker));
     let mut actual = frame(&program, site, &control);
-    let mut journal = RuntimeScalarMemoryJournal::default();
+
     let all = Selection::all(3);
     let rows = [1, 2];
     let demand = Selection::try_sparse(3, &rows).unwrap();
@@ -210,7 +210,7 @@ fn runtime_json_object_actual_sql_keeps_selected_data_and_required_row() {
             ScalarInvocationScope::new(all, demand),
             Activation::Activated,
             &control,
-            &mut RuntimeScalarMemoryScope::new(&control, &mut journal),
+            &mut RuntimeScalarMemoryScope::new(&control),
         )
         .unwrap();
     let json = selected
@@ -243,15 +243,13 @@ fn runtime_json_object_keeps_original_tracker_through_last_backing_alias() {
     let substitute_tracker = MemTracker::new_root("json-value-unrelated");
     let substitute = runtime_control(Some(substitute_tracker.clone()));
     let mut actual = frame(&program, site, &original);
-    let mut journal = RuntimeScalarMemoryJournal::default();
+
     let rows = [0, 1, 2];
     let selection = Selection::try_sparse(3, &rows).unwrap();
     // Prepare the actual instance under the original control before changing
     // the evaluation control. The instance and escaped Arrow buffers keep
     // their original allocation host.
-    let evaluate = |actual: &mut CompiledExpressionInstance,
-                    control: &RuntimeKernelControl,
-                    journal: &mut RuntimeScalarMemoryJournal| {
+    let evaluate = |actual: &mut CompiledExpressionInstance, control: &RuntimeKernelControl| {
         actual.evaluate(
             EvaluationInput::Batch {
                 batch: &input,
@@ -260,11 +258,11 @@ fn runtime_json_object_keeps_original_tracker_through_last_backing_alias() {
             ScalarInvocationScope::new(selection, selection),
             Activation::Activated,
             control,
-            &mut RuntimeScalarMemoryScope::new(control, journal),
+            &mut RuntimeScalarMemoryScope::new(control),
         )
     };
-    drop(evaluate(&mut actual, &original, &mut journal).unwrap());
-    let output = evaluate(&mut actual, &substitute, &mut journal).unwrap();
+    drop(evaluate(&mut actual, &original).unwrap());
+    let output = evaluate(&mut actual, &substitute).unwrap();
     let json = output
         .values()
         .as_any()
@@ -301,7 +299,7 @@ fn runtime_json_object_missing_host_is_lazy_and_latches_first_demand() {
     let (program, site, input) = project(["[1,2]", "null", "true"]);
     let control = runtime_control(None);
     let mut actual = frame(&program, site, &control);
-    let mut journal = RuntimeScalarMemoryJournal::default();
+
     let all = Selection::all(3);
     let empty = Selection::try_sparse(3, &[]).unwrap();
     let output = actual
@@ -313,7 +311,7 @@ fn runtime_json_object_missing_host_is_lazy_and_latches_first_demand() {
             ScalarInvocationScope::new(all, empty),
             Activation::ValidateOnly,
             &control,
-            &mut RuntimeScalarMemoryScope::new(&control, &mut journal),
+            &mut RuntimeScalarMemoryScope::new(&control),
         )
         .unwrap();
     assert_eq!(output.values().len(), 0);
@@ -409,7 +407,7 @@ fn runtime_json_object_ordered_filter_suppresses_and_maps_selected_errors() {
                 control.allocator(),
             )
             .unwrap();
-            let mut journal = RuntimeScalarMemoryJournal::default();
+
             actual
                 .evaluate(
                     EvaluationInput::Batch {
@@ -418,7 +416,7 @@ fn runtime_json_object_ordered_filter_suppresses_and_maps_selected_errors() {
                     },
                     selection,
                     &control,
-                    &mut RuntimeScalarMemoryScope::new(&control, &mut journal),
+                    &mut RuntimeScalarMemoryScope::new(&control),
                 )
                 .map_err(ExecutionFailure::from)
         };
@@ -534,7 +532,7 @@ fn runtime_json_in_uses_constant_proof_and_keeps_later_rhs_errors() {
     let (program, site, input) = fixture.expect("actual SQL IN project");
     let control = runtime_control(Some(MemTracker::new_root("json-value-in")));
     let mut instance = frame(&program, site, &control);
-    let mut journal = RuntimeScalarMemoryJournal::default();
+
     let all = Selection::all(6);
     let successful = [2, 3, 4, 5];
     let sparse = Selection::try_sparse(6, &successful).unwrap();
@@ -555,7 +553,7 @@ fn runtime_json_in_uses_constant_proof_and_keeps_later_rhs_errors() {
                 ScalarInvocationScope::new(all, selection),
                 Activation::Activated,
                 &control,
-                &mut RuntimeScalarMemoryScope::new(&control, &mut journal),
+                &mut RuntimeScalarMemoryScope::new(&control),
             )
             .unwrap();
         let values = output
@@ -574,83 +572,4 @@ fn runtime_json_in_uses_constant_proof_and_keeps_later_rhs_errors() {
             assert_eq!(error.message(), "Invalid JSON input");
         }
     }
-}
-
-#[test]
-fn runtime_in_releases_dynamic_candidate_batches_before_requesting_the_next() {
-    use novarocks_sql_testkit::signed_inlist_source;
-    use novarocks_test_compile_to_execute::programs::compiled_signed_inlist_root;
-
-    let rows = 64;
-    let candidate_count = 512;
-    let candidates = (1..=candidate_count)
-        .map(|offset| format!("k + BIGINT '{offset}'"))
-        .collect::<Vec<_>>()
-        .join(",");
-    let sql = format!("SELECT k IN ({candidates}) FROM t0");
-    let (program, site) = compiled_signed_inlist_root(
-        &signed_inlist_source(&sql, DataType::Int64),
-        &installed_builtin_owner_catalogue(),
-    );
-    let unit = program.unit(site.unit).unwrap();
-    let root = unit.root(site.root).unwrap();
-    let schema = unit.scope(root.scope).unwrap().schema().clone();
-    let input = RecordBatch::try_new(
-        schema,
-        vec![Arc::new(Int64Array::from_iter_values(0..rows as i64))],
-    )
-    .unwrap();
-
-    let mut config = novarocks_memory::AuthorityConfig::new(1024 * 1024, 128 * 1024, 0);
-    config.max_accounts = 32;
-    config.max_active_owners = 32;
-    // The authority holds stopped funding records until maintenance. Keep
-    // room in its index so the payload budget selects when to reclaim them.
-    config.metadata_budget_bytes = 1024 * 1024;
-    config.top_up = novarocks_memory::TopUpPolicy::uniform(1024);
-    let authority = Arc::new(novarocks_memory::MemoryAuthority::new(config).unwrap());
-    let binding = super::bind(authority);
-    let tracker = MemTracker::new_root("wide-dynamic-in");
-    let mut control = super::control(Some(&binding), Arc::default());
-    control.bind_mem_tracker(tracker.clone());
-    let mut instance = frame(&program, site, &control);
-    let mut journal = RuntimeScalarMemoryJournal::default();
-    let selected = Selection::all(rows);
-    let output = instance
-        .evaluate(
-            EvaluationInput::Batch {
-                batch: &input,
-                source: None,
-            },
-            ScalarInvocationScope::new(selected, selected),
-            Activation::Activated,
-            &control,
-            &mut RuntimeScalarMemoryScope::new(&control, &mut journal),
-        )
-        .unwrap();
-    assert!(output.errors().is_empty());
-    let actual = output
-        .values()
-        .as_any()
-        .downcast_ref::<BooleanArray>()
-        .unwrap();
-    assert!(actual.iter().all(|value| value == Some(false)));
-    assert_eq!(actual.len(), rows);
-    assert!(journal.body.settlement.is_some());
-    drop(output);
-    drop(instance);
-
-    // The original account can fund one candidate and its temporary work.
-    // Retaining all admitted value buffers would exceed its configured budget.
-    let retained_all = (rows * candidate_count * size_of::<i64>()) as u64;
-    let snapshot = binding.account().snapshot();
-    assert!(snapshot.peak_committed_bytes > 0);
-    assert!(snapshot.peak_committed_bytes < retained_all);
-    assert_eq!(snapshot.active_scopes, 0);
-    assert_eq!(snapshot.sampled_payload_live_bytes, 0);
-    assert_eq!(tracker.current(), 0);
-    let authority = binding.authority();
-    let maintenance = authority.maintain(authority.maintenance_scan_bound().unwrap());
-    assert!(maintenance.complete);
-    assert_eq!(binding.account().snapshot().granted_bytes, 0);
 }

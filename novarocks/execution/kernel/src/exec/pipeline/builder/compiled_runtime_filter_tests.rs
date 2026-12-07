@@ -2453,10 +2453,7 @@ fn join_probe_owned_contract_rejects_bad_ordinal_and_unsafe_local_join_direction
 
 #[test]
 fn runtime_scalar_memory_actual_scan_driver_bind_funds_original_shift_key() {
-    use crate::runtime::{
-        query_memory::QueryMemoryBinding, scalar_memory::RuntimeScalarMemoryRefusal,
-        task::ExecutionFailureCause,
-    };
+    use crate::runtime::query_memory::QueryMemoryBinding;
     use novarocks_memory::{AccountKind, ExternalRef};
     use novarocks_types::{
         QueryId,
@@ -2653,7 +2650,7 @@ fn runtime_scalar_memory_actual_scan_driver_bind_funds_original_shift_key() {
         );
         let mut operator = factory.create(1, 0);
         // Direct fixtures install the same creator and tracker as the real
-        // pipeline, before asserting the query-memory admission verdict.
+        // pipeline, before running the selected expression.
         let tracker = state.mem_tracker().expect("actual Task tracker");
         operator.set_mem_tracker(Arc::clone(&tracker));
         operator.set_construction_factory(super::aggregate_fixture::runtime_construction_factory(
@@ -2668,27 +2665,18 @@ fn runtime_scalar_memory_actual_scan_driver_bind_funds_original_shift_key() {
         operator.prepare().unwrap();
         operator.bind_runtime_state(&state).unwrap();
         let result = operator.drive_for_test(&state).map(|step| step.output);
-        if funded {
-            let chunk = result
+        let chunk = result
+            .unwrap()
+            .expect("real published membership delivers one row");
+        assert_eq!(chunk.len(), 1);
+        assert_eq!(
+            chunk.columns()[0]
+                .as_any()
+                .downcast_ref::<arrow::array::Int64Array>()
                 .unwrap()
-                .expect("real published membership delivers one row");
-            assert_eq!(chunk.len(), 1);
-            assert_eq!(
-                chunk.columns()[0]
-                    .as_any()
-                    .downcast_ref::<arrow::array::Int64Array>()
-                    .unwrap()
-                    .value(0),
-                7
-            );
-        } else {
-            assert_eq!(
-                result.unwrap_err().cause(),
-                &ExecutionFailureCause::RuntimeScalarMemory(
-                    RuntimeScalarMemoryRefusal::MissingQueryMemory
-                )
-            );
-        }
+                .value(0),
+            7
+        );
         assert_eq!(
             op.claims(),
             1,

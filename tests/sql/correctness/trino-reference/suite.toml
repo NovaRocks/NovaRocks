@@ -3,10 +3,18 @@ explicit_only = true
 real_backends = 3
 catalogs = ["ice_rest"]
 reference_inputs = ["trino-image"]
-heavy = { reason = "fixture", detail = "Requires the declared Trino reference image and the shared REST and MinIO fixture." }
+heavy = { reason = "fixture", detail = "Requires the declared Trino reference image and an Iceberg REST fixture." }
 
 [case_conditions.trino_rest_puffin_show_stats]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.iceberg_table_changes_window]
+heavy = { reason = "fixture", detail = "Requires the declared Trino reference image, Spark, and an Iceberg REST fixture." }
+sequential_reason = { kind = "cluster", detail = "Spark and Trino observe the same table history across the ordered fixture phases." }
+
+[case_functions.iceberg_table_changes_window]
+primary = "table-function"
+secondary = ["iceberg.interop", "statistics"]
 
 [functional]
 primary = "statistics"

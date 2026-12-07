@@ -58,6 +58,10 @@ impl OperatorFactory for TypedValuesSourceFactory {
     fn is_source(&self) -> bool {
         true
     }
+
+    fn counts_task_input(&self) -> bool {
+        true
+    }
     fn create(&self, _dop: i32, driver_id: i32) -> Box<dyn Operator> {
         Box::new(Source::new(TypedValuesSource {
             name: self.name.clone(),

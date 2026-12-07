@@ -41,7 +41,6 @@ use novarocks_local_compiler::{
 };
 use novarocks_local_program::{ProgramNodeId, ProgramNodeKind};
 use novarocks_memory::{AccountKind, AuthorityConfig, ExternalRef, MemoryAuthority};
-use novarocks_plan_codec::physical_package_v2::decode_fragment_package_with_type_host;
 use novarocks_type_contract::{CompleteMetadataRequestFacts, MetadataRequestError};
 use novarocks_types::{
     QueryId,
@@ -91,20 +90,24 @@ fn compile(
 ) -> CompiledTaskProgram {
     let bytes = select_one_producer().0;
     let mut type_journal = super::super::TypeMaterializationJournal::default();
-    let mut type_host = TypeMaterializationHost::new(binding, preparation, &mut type_journal);
-    let mut project_host = ProjectMetadataHost::new(binding, preparation, journal);
-    compile_rpc_package_with_funding_for_test(
-        &interpreter(),
-        &bytes,
-        CompiledTaskOptions {
-            pipeline_dop: NonZeroUsize::MIN,
-        },
-        MemTracker::new_root("backend funded compile fixture"),
-        &Control,
-        &mut type_host,
-        &mut project_host,
-    )
-    .unwrap()
+    let mut type_host = TypeMaterializationHost::new(preparation, &mut type_journal);
+    let mut project_host = ProjectMetadataHost::new(preparation, journal);
+    binding
+        .run_attributed(|| {
+            compile_rpc_package_with_metadata_hosts_for_test(
+                &interpreter(),
+                &bytes,
+                CompiledTaskOptions {
+                    pipeline_dop: NonZeroUsize::MIN,
+                },
+                MemTracker::new_root("native metadata compile fixture"),
+                &Control,
+                &mut type_host,
+                &mut project_host,
+            )
+            .unwrap()
+        })
+        .unwrap()
 }
 fn project(program: &LocalProgram) -> ProgramNodeId {
     program
@@ -128,16 +131,7 @@ fn project_metadata_real_rpc_compile_and_schema_share_one_binding() {
         journal.phase,
         Some(ProjectMetadataPhase::Compile(_))
     ));
-    let facts = journal.facts.unwrap();
-    assert_eq!(
-        journal.workset_bytes,
-        Some(
-            facts.allocation_request_bytes_upper_bound
-                + novarocks_memory::attribution::ATTRIBUTION_TOKEN_BYTES
-                    * facts.allocation_requests_upper_bound
-        )
-    );
-    assert_eq!(journal.body.settlement.as_ref().unwrap().next_step, Ok(()));
+    assert!(journal.facts.is_some());
     let node = project(output.program());
     let prepared = super::super::prepare_project_metadata_for_test(
         output,
@@ -157,8 +151,6 @@ fn project_metadata_real_rpc_compile_and_schema_share_one_binding() {
     );
     assert_eq!(journal.phase, Some(ProjectMetadataPhase::Prepare(node)));
     assert!(journal.facts.is_some());
-    assert_eq!(journal.body.settlement.as_ref().unwrap().next_step, Ok(()));
-    assert_eq!(journal.body.stopped, Some(Ok(())));
 }
 
 #[test]
@@ -176,7 +168,6 @@ fn project_metadata_private_rpc_loan_rejects_wrong_program_and_layout_before_bod
     let calls = Cell::new(0);
     let mut host = CompiledProjectMetadataHost::new(
         output.rpc_metadata_loan().unwrap(),
-        &binding,
         &loan,
         &Control,
         &mut journal,
@@ -227,13 +218,12 @@ fn project_metadata_explicit_direct_product_cannot_lend_rpc_provenance() {
     assert!(direct.into_preparation().rpc_metadata_loan().is_none());
 }
 
-/// Exercise a real prepared operator's creator refusal inside the funded body.
+/// Exercise a real prepared operator's creator refusal inside the original body.
 /// A malformed Map is rejected by main's declaration validator before this
 /// boundary, so it cannot serve as the body-error transport oracle anymore.
 fn assert_actual_schema_body_error_keeps_owned_bytes(
     compiled: CompiledTaskProgram,
     site: CompiledSchemaSite,
-    binding: &QueryMemoryBinding,
     loan: &novarocks_worker::PreparationControlLoan<'_>,
     journal: &mut ProjectMetadataJournal,
 ) {
@@ -274,7 +264,7 @@ fn assert_actual_schema_body_error_keeps_owned_bytes(
         }
         CompiledSchemaSite::FinalResult => unreachable!(),
     };
-    let tracker = MemTracker::new_root("funded schema body creator refusal");
+    let tracker = MemTracker::new_root("schema body creator refusal");
     let construction = novarocks_execution::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
         novarocks_execution::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
         Arc::clone(&tracker), error_state,
@@ -293,7 +283,6 @@ fn assert_actual_schema_body_error_keeps_owned_bytes(
     let original_pointer = Cell::new(std::ptr::null::<u8>());
     let mut host = CompiledProjectMetadataHost::new(
         prepared.rpc_metadata_loan().unwrap(),
-        binding,
         loan,
         &Control,
         journal,
@@ -344,7 +333,6 @@ fn assert_actual_schema_body_error_keeps_owned_bytes(
     }
     assert_eq!(journal.phase, Some(ProjectMetadataPhase::Prepare(node)));
     assert!(journal.facts.is_some());
-    assert_eq!(journal.body.settlement.as_ref().unwrap().next_step, Ok(()));
     drop(operator);
     assert_eq!(tracker.current(), 0);
 }
@@ -360,7 +348,6 @@ fn project_metadata_original_body_error_keeps_owned_bytes_through_the_real_host(
     assert_actual_schema_body_error_keeps_owned_bytes(
         compiled,
         CompiledSchemaSite::Project(node),
-        &binding,
         &loan,
         &mut journal,
     );
@@ -380,7 +367,7 @@ fn project_metadata_original_worker_stop_refuses_compile_body_with_exact_cause()
         assert!(owner.stop(stop));
         let loan = owner.loan();
         let mut journal = ProjectMetadataJournal::default();
-        let mut host = ProjectMetadataHost::new(&binding, &loan, &mut journal);
+        let mut host = ProjectMetadataHost::new(&loan, &mut journal);
         let calls = Cell::new(0);
         let facts = ProjectOutputRequestFacts {
             node: novarocks_physical_plan::NodeId::new(7),
@@ -404,184 +391,7 @@ fn project_metadata_original_worker_stop_refuses_compile_body_with_exact_cause()
         {
             let _host = host;
         }
-        assert!(journal.body.settlement.is_none());
     }
-}
-
-#[test]
-fn project_metadata_real_capacity_and_arithmetic_refuse_before_compile_body() {
-    let binding = binding(1024);
-    let owner = RpcNodePreparation::new(preparation_identity(&binding));
-    let loan = owner.loan();
-    for requests in [
-        CompleteMetadataRequestFacts {
-            allocation_requests_upper_bound: 1,
-            allocation_request_bytes_upper_bound: 1 << 20,
-        },
-        CompleteMetadataRequestFacts {
-            allocation_requests_upper_bound: usize::MAX,
-            allocation_request_bytes_upper_bound: 1,
-        },
-    ] {
-        let mut journal = ProjectMetadataJournal::default();
-        let mut host = ProjectMetadataHost::new(&binding, &loan, &mut journal);
-        let calls = Cell::new(0);
-        let error = host
-            .materialize::<FragmentCompileError, _>(
-                &ProjectOutputRequestFacts {
-                    node: novarocks_physical_plan::NodeId::new(7),
-                    requests,
-                },
-                || {
-                    calls.set(calls.get() + 1);
-                    panic!("refused metadata must not execute")
-                },
-            )
-            .err()
-            .unwrap();
-        assert!(matches!(
-            error,
-            novarocks_local_compiler::ProjectMetadataFailure::Host(
-                PreparationMemoryRefusal::Capacity(_)
-            )
-        ));
-        assert_eq!(calls.get(), 0);
-        {
-            let _host = host;
-        }
-        assert!(journal.capacity.is_some());
-        assert!(journal.body.settlement.is_none());
-    }
-}
-
-struct BoundedFirstProjectQualification<'a> {
-    host: ProjectMetadataHost<'a>,
-    occupied: Option<novarocks_memory::FundingDomain>,
-    admissions: usize,
-    calls: &'a Cell<usize>,
-}
-impl ProjectMetadataScope for BoundedFirstProjectQualification<'_> {
-    type HostError = PreparationMemoryRefusal;
-    fn materialize<C, B>(
-        &mut self,
-        facts: &ProjectOutputRequestFacts,
-        body: B,
-    ) -> Result<
-        novarocks_local_compiler::ProjectMetadataOutput,
-        novarocks_local_compiler::ProjectMetadataFailure<Self::HostError, C>,
-    >
-    where
-        C: From<FragmentCompileError>,
-        B: FnOnce() -> Result<novarocks_local_compiler::ProjectMetadataOutput, C>,
-    {
-        use novarocks_execution::runtime::kernel_memory::{
-            KernelMemoryAdmission, KernelMemoryRequest, request, request_complete_operation,
-        };
-        let occupied = &mut self.occupied;
-        let admissions = &mut self.admissions;
-        let calls = self.calls;
-        self.host.materialize_with_request(facts, || { calls.set(calls.get() + 1); body() }, |binding, peak| {
-            *admissions += 1;
-            if let Some(domain) = occupied.take() {
-                let outcome = request(Some(binding), KernelMemoryRequest { workset_bytes: peak as u64, stock_bytes: peak as u64, threshold_bytes: 0, maintenance_budget: 0 });
-                assert!(matches!(&outcome, KernelMemoryAdmission::SettlementPending(receipt) if !receipt.complete));
-                assert_eq!(calls.get(), 0);
-                // This real domain has no active writer during the original wait.
-                domain.stop_producing().unwrap();
-                outcome
-            } else { request_complete_operation(Some(binding), peak) }
-        })
-    }
-}
-#[test]
-fn project_metadata_real_pending_requalifies_one_original_compiler_body() {
-    const TARGET: u64 = 2 << 20;
-    let mut cfg = AuthorityConfig::new(TARGET * 2, TARGET, TARGET);
-    cfg.max_accounts = 8;
-    cfg.max_active_owners = 16;
-    cfg.metadata_budget_bytes = 1 << 20;
-    cfg.top_up = novarocks_memory::TopUpPolicy::uniform(1);
-    let authority = Arc::new(MemoryAuthority::new(cfg).unwrap());
-    let account = authority
-        .create_account(AccountKind::Work, ExternalRef::NONE)
-        .unwrap();
-    let other = authority
-        .create_account(AccountKind::Work, ExternalRef::NONE)
-        .unwrap();
-    let binding = QueryMemoryBinding::try_new(
-        QueryExecutionId::new(QueryId::new(37, 4), AttemptId::new(1).unwrap()).unwrap(),
-        Arc::clone(&authority),
-        account,
-    )
-    .unwrap();
-    let owner = RpcNodePreparation::new(preparation_identity(&binding));
-    let loan = owner.loan();
-    let mut type_journal = super::super::TypeMaterializationJournal::default();
-    let mut type_host = TypeMaterializationHost::new(&binding, &loan, &mut type_journal);
-    let interpreter = interpreter();
-    let package = decode_fragment_package_with_type_host(
-        &select_one_producer().0,
-        &interpreter.model,
-        &interpreter.decode_limits,
-        &Control,
-        &mut type_host,
-    )
-    .unwrap();
-    let validated =
-        validate_fragment_providers(Arc::new(package), &interpreter.providers, &Control).unwrap();
-    let occupied = other
-        .create_domain(TARGET - authority.root().committed_bytes() - 1024)
-        .unwrap();
-    let calls = Cell::new(0);
-    let mut journal = ProjectMetadataJournal::default();
-    let mut host = BoundedFirstProjectQualification {
-        host: ProjectMetadataHost::new(&binding, &loan, &mut journal),
-        occupied: Some(occupied),
-        admissions: 0,
-        calls: &calls,
-    };
-    let program = with_type_construction_for_test(
-        MemTracker::new_root("backend Pending Project fixture"),
-        &Control,
-        |creation, scopes| {
-            use novarocks_type_contract::ValueSchemaCreationFactory;
-            let mut temporary = scopes.begin_scope().unwrap();
-            novarocks_local_compiler::compile_fragment_with_creation_and_project_metadata_host(
-                validated,
-                &interpreter.functions,
-                LocalCompileOptions {
-                    pipeline_dop: NonZeroUsize::MIN,
-                    root_sink_dop: Some(NonZeroUsize::MIN),
-                    kernel_abi: KernelAbiVersion::CURRENT,
-                    constants: novarocks_functions::ConstantValidation::INPUT_DERIVED,
-                },
-                creation,
-                &mut temporary,
-                scopes,
-                &Control,
-                &mut host,
-                None,
-            )
-            .unwrap()
-        },
-    )
-    .unwrap();
-    let projects = program
-        .graph()
-        .nodes()
-        .iter()
-        .filter(|node| matches!(node.kind(), ProgramNodeKind::Project { .. }))
-        .count();
-    assert!(projects > 0);
-    assert_eq!(calls.get(), projects);
-    assert_eq!(host.admissions, projects + 1);
-    {
-        let _host = host;
-    }
-    assert!(!journal.pending.unwrap().complete);
-    assert!(journal.capacity.is_none() && journal.shortage.is_none());
-    assert_eq!(journal.body.settlement.as_ref().unwrap().next_step, Ok(()));
-    assert_eq!(journal.body.stopped, Some(Ok(())));
 }
 
 fn compile_window(
@@ -593,20 +403,24 @@ fn compile_window(
         window_interpreter, window_producer,
     };
     let mut type_journal = super::super::TypeMaterializationJournal::default();
-    let mut type_host = TypeMaterializationHost::new(binding, preparation, &mut type_journal);
-    let mut project_host = ProjectMetadataHost::new(binding, preparation, journal);
-    compile_rpc_package_with_funding_for_test(
-        &window_interpreter(),
-        &window_producer(),
-        CompiledTaskOptions {
-            pipeline_dop: NonZeroUsize::MIN,
-        },
-        MemTracker::new_root("backend funded compile fixture"),
-        &Control,
-        &mut type_host,
-        &mut project_host,
-    )
-    .unwrap()
+    let mut type_host = TypeMaterializationHost::new(preparation, &mut type_journal);
+    let mut project_host = ProjectMetadataHost::new(preparation, journal);
+    binding
+        .run_attributed(|| {
+            compile_rpc_package_with_metadata_hosts_for_test(
+                &window_interpreter(),
+                &window_producer(),
+                CompiledTaskOptions {
+                    pipeline_dop: NonZeroUsize::MIN,
+                },
+                MemTracker::new_root("native metadata compile fixture"),
+                &Control,
+                &mut type_host,
+                &mut project_host,
+            )
+            .unwrap()
+        })
+        .unwrap()
 }
 fn analytic(program: &LocalProgram) -> ProgramNodeId {
     ProgramNodeId::new(
@@ -643,17 +457,7 @@ fn analytic_schema_real_rpc_compile_and_original_schema_share_one_binding() {
     );
     let journal = prepared.occurrence.journal;
     assert_eq!(journal.phase, Some(ProjectMetadataPhase::Prepare(node)));
-    let facts = journal.facts.unwrap();
-    assert_eq!(
-        journal.workset_bytes,
-        Some(
-            facts.allocation_request_bytes_upper_bound
-                + novarocks_memory::attribution::ATTRIBUTION_TOKEN_BYTES
-                    * facts.allocation_requests_upper_bound
-        )
-    );
-    assert_eq!(journal.body.settlement.as_ref().unwrap().next_step, Ok(()));
-    assert_eq!(journal.body.stopped, Some(Ok(())));
+    assert!(journal.facts.is_some());
 }
 #[test]
 fn analytic_schema_private_rpc_loan_rejects_wrong_program_kind_site_and_layout_before_body() {
@@ -676,12 +480,9 @@ fn analytic_schema_private_rpc_loan_rejects_wrong_program_kind_site_and_layout_b
             .unwrap(),
     );
     let prior_phase = journal.phase;
-    let prior_workset = journal.workset_bytes;
-    let prior_settlement = journal.body.settlement.is_some();
     let calls = Cell::new(0);
     let mut host = CompiledProjectMetadataHost::new(
         prepared.rpc_metadata_loan().unwrap(),
-        &binding,
         &loan,
         &Control,
         &mut journal,
@@ -732,8 +533,6 @@ fn analytic_schema_private_rpc_loan_rejects_wrong_program_kind_site_and_layout_b
     // Source refusal precedes journal.start, so the last compiler receipt
     // remains intact and must not be mistaken for this declined occurrence.
     assert_eq!(journal.phase, prior_phase);
-    assert_eq!(journal.workset_bytes, prior_workset);
-    assert_eq!(journal.body.settlement.is_some(), prior_settlement);
 }
 #[test]
 fn analytic_schema_actual_worker_stop_keeps_nominal_cause_and_runs_no_original_body() {
@@ -756,7 +555,6 @@ fn analytic_schema_actual_worker_stop_keeps_nominal_cause_and_runs_no_original_b
         let calls = Cell::new(0);
         let mut host = CompiledProjectMetadataHost::new(
             prepared.rpc_metadata_loan().unwrap(),
-            &binding,
             &loan,
             &Control,
             &mut journal,
@@ -784,8 +582,6 @@ fn analytic_schema_actual_worker_stop_keeps_nominal_cause_and_runs_no_original_b
         {
             let _host = host;
         }
-        assert!(journal.body.settlement.is_none());
-        assert!(journal.body.stopped.is_none());
     }
 }
 
@@ -800,59 +596,12 @@ fn analytic_schema_original_body_error_keeps_owned_bytes_through_the_real_host()
     assert_actual_schema_body_error_keeps_owned_bytes(
         compiled,
         CompiledSchemaSite::AnalyticOutput(node),
-        &binding,
         &loan,
         &mut journal,
     );
 }
 
-#[test]
-fn analytic_schema_actual_policy_refuses_before_original_body() {
-    let binding = binding(64 << 20);
-    let owner = RpcNodePreparation::new(preparation_identity(&binding));
-    let loan = owner.loan();
-    let mut journal = ProjectMetadataJournal::default();
-    let output = compile_window(&binding, &loan, &mut journal).into_preparation();
-    let program = output.program();
-    let node = analytic(program);
-    let layout = program.graph().nodes()[node.index()].output_layout();
-    binding
-        .account()
-        .install_policy(0, novarocks_memory::LimitDimension::Work);
-    let calls = Cell::new(0);
-    let mut host = CompiledProjectMetadataHost::new(
-        output.rpc_metadata_loan().unwrap(),
-        &binding,
-        &loan,
-        &Control,
-        &mut journal,
-    );
-    let error = host
-        .materialize(
-            program,
-            CompiledSchemaSite::AnalyticOutput(node),
-            layout,
-            || {
-                calls.set(calls.get() + 1);
-                ChunkSchema::from_compiled_layout(layout)
-            },
-        )
-        .unwrap_err();
-    assert!(matches!(
-        error.cause(),
-        ExecutionFailureCause::PreparationMetadata(PreparationMetadataFailure::Host(
-            PreparationMemoryRefusal::Capacity(_)
-        ))
-    ));
-    assert_eq!(calls.get(), 0);
-    {
-        let _host = host;
-    }
-    assert!(journal.capacity.is_some());
-    assert!(journal.body.settlement.is_none());
-}
-
-/// Numeric diagnostics use the actual RPC creator, never a test grant. The
+/// Numeric diagnostics use the actual Native creator, never a test grant. The
 /// recorder checks the already frozen invoice against actual request callbacks;
 /// GLOBAL capacity/origin qualification remains in the Server targets.
 #[test]
@@ -1049,7 +798,7 @@ fn accepted_original_task_source_crosses_both_compile_views_and_metadata_before_
         assert_eq!(tracker.current(), 0);
         let loan = owner.loan();
         let mut journal = ProjectMetadataJournal::default();
-        let mut host = ProjectMetadataHost::new(&binding, &loan, &mut journal);
+        let mut host = ProjectMetadataHost::new(&loan, &mut journal);
         let calls = Cell::new(0);
         let facts = ProjectOutputRequestFacts {
             node: novarocks_physical_plan::NodeId::new(7),
@@ -1077,7 +826,6 @@ fn accepted_original_task_source_crosses_both_compile_views_and_metadata_before_
         {
             let _host = host;
         }
-        assert!(journal.body.settlement.is_none());
         assert_eq!(binding.account().snapshot().granted_bytes, 0);
         drop(raw);
     }

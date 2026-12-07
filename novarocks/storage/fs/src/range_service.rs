@@ -1705,11 +1705,12 @@ mod tests {
     use crate::{FileIdentity, FileIoFuture, FileIoJob, FsAccessResolver};
     use novarocks_spi::connector::StorageAccessDomainId;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use tokio::sync::Semaphore;
+    use tokio::sync::{Notify, Semaphore};
 
     struct GateSpawner {
         permits: Arc<Semaphore>,
         started: AtomicUsize,
+        dispatched: Notify,
     }
 
     impl GateSpawner {
@@ -1717,6 +1718,7 @@ mod tests {
             Arc::new(Self {
                 permits: Arc::new(Semaphore::new(0)),
                 started: AtomicUsize::new(0),
+                dispatched: Notify::new(),
             })
         }
         fn release(&self, count: usize) {
@@ -1730,6 +1732,7 @@ mod tests {
     impl FileIoSpawner for GateSpawner {
         fn spawn(&self, task: FileIoFuture) -> FileResult<FileIoJob> {
             self.started.fetch_add(1, Ordering::SeqCst);
+            self.dispatched.notify_one();
             let permits = Arc::clone(&self.permits);
             Ok(FileIoJob::new(tokio::spawn(async move {
                 let permit = permits.acquire_owned().await.expect("gate open");
@@ -2897,6 +2900,56 @@ mod tests {
         assert_eq!(spawner.started(), 1);
         spawner.release(1);
         drain.await.expect("join drain").expect("physical exit");
+        service.close_admission();
+        service.drain().await.expect("service drain");
+    }
+
+    #[tokio::test]
+    async fn stopped_range_preserves_the_first_segments_actual_read_bytes() {
+        let (_dir, file) = fixture();
+        let task_bytes = novarocks_spi::connector::ConnectorIoBytes::default();
+        let file = file
+            .access()
+            .clone()
+            .with_physical_read_bytes(Some(&task_bytes))
+            .bind(0, file.identity().clone())
+            .expect("same bound file");
+        let present = PreparedFileInput::new(&file, 4, BytesMut::from(&b"efgh"[..]))
+            .expect("prepared middle span");
+        let spawner = GateSpawner::new();
+        let service = FileRangeService::new(
+            NonZeroUsize::new(1).unwrap(),
+            NonZeroUsize::new(1).unwrap(),
+            NonZeroUsize::new(2).unwrap(),
+            spawner.clone(),
+            Handle::current(),
+        );
+        let mut request = match service
+            .bind(scope(1, 1), ConnectorSourceOperations::for_test())
+            .try_start_with_present(
+                FileRangeClass::Demand,
+                file,
+                range(0, 12),
+                FileCancellation::new(),
+                Some(present),
+            )
+            .expect("range request")
+        {
+            FileRangeStart::Started(request) => request,
+            FileRangeStart::Deferred => panic!("unexpected defer"),
+        };
+        assert_eq!(spawner.started(), 1);
+        spawner.release(1);
+        // The one slot can dispatch another segment only after the first exits.
+        while spawner.started() < 2 {
+            spawner.dispatched.notified().await;
+        }
+        assert_eq!(task_bytes.snapshot(), Some(4));
+        request.request_stop();
+        assert!(request.result_ready().await.is_err());
+        spawner.release(1);
+        request.drained().await.expect("physical exit");
+        assert_eq!(task_bytes.snapshot(), Some(4));
         service.close_admission();
         service.drain().await.expect("service drain");
     }

@@ -262,14 +262,17 @@ impl AggregatePhase {
                     let mut handoff = None;
                     source.take_in(&mut handoff)?;
                     let (initial, assembly) = handoff.expect("original state computation");
-                    self.distributed_phase = Some(MvPhase::new(
-                        execution.root.clone(),
-                        initial,
-                        port.input.services.launcher.clone(),
-                        assembly,
-                        #[cfg(novarocks_dev_controls)]
-                        None,
-                    ));
+                    self.distributed_phase = Some(
+                        MvPhase::new(
+                            execution.root.clone(),
+                            initial,
+                            port.input.services.launcher.clone(),
+                            assembly,
+                            #[cfg(novarocks_dev_controls)]
+                            None,
+                        )
+                        .use_as_auxiliary(),
+                    );
                     self.phase = Phase::Compute;
                 }
                 Phase::Compute => {

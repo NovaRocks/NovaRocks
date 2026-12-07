@@ -289,6 +289,7 @@ impl TerminalController {
                         outcome: OperationOutcome::IdentityMismatch,
                         ..
                     },
+                ..
             } => Some(PreReadyObservation::RejectedIdentity {
                 task: Some(*identity),
                 participation: *participation,
@@ -829,6 +830,7 @@ mod tests {
         AttemptFailure::TaskProtocol(Box::new(if create {
             TaskExecutionError::OperationFailed {
                 task: Some(crate::test_support::remote(1).identity()),
+                create_rejected_without_custody: false,
                 participation: part(),
                 operation_id: operation(10),
                 kind: OperationKind::CreateTask,

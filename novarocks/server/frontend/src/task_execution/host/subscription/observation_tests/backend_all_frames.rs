@@ -292,7 +292,11 @@ async fn covered_stream_preserves_every_frame_and_reconnects_from_applied_cursor
         ParticipationConvergenceVersion::FIRST,
         ParticipationConvergenceState::WorkerStoppedAndParticipationFenced,
     );
-    let task_receipt = TaskConvergenceReceipt::actual_stopped(task, TaskConvergenceVersion::FIRST);
+    let task_receipt = TaskConvergenceReceipt::actual_stopped(
+        task,
+        TaskConvergenceVersion::FIRST,
+        novarocks_execution_contract::TaskExecutionCounters::default(),
+    );
     let quiesce = QuiesceParticipationReceipt::new(
         participation,
         1,

@@ -204,26 +204,35 @@ mod tests {
 
     #[test]
     fn ordinary_publication_reports_known_query_commitment_without_fabricated_bytes() {
-        use novarocks_memory::{AccountId, LimitDimension, PolicyVersion};
-        let id = AccountId::new(17);
-        let cause = WorkPublicationError::Capacity(CapacityError::QueryLimit(Refusal {
-            request_account: id,
-            constraint_account: id,
-            constraint_kind: ConstraintKind::AccountPolicy,
-            dimension: Some(LimitDimension::Work),
-            requested: 0,
-            required_growth: 6,
-            ledger_revision: 4,
-            limit: 100,
-            committed: 106,
-            policy_revision: PolicyVersion::new(1),
-            capacity_revision: 0,
-        }));
+        use novarocks_memory::{
+            AuthorityConfig, ExternalRef, MemoryAuthority, attribution::AttributingAllocator,
+        };
+        use std::alloc::{GlobalAlloc, Layout, System};
+        use std::num::NonZeroU64;
+
+        let authority =
+            MemoryAuthority::new(AuthorityConfig::new(1 << 26, 1 << 25, 1 << 25)).unwrap();
+        let limit = 1024;
+        let work = authority
+            .create_governed_work(ExternalRef::NONE, NonZeroU64::new(limit).unwrap())
+            .unwrap();
+        let allocator = AttributingAllocator::new(System);
+        let layout = Layout::new::<[u8; 2048]>();
+        // SAFETY: the test returns this allocation exactly once with its layout.
+        let allocation = work
+            .run_work_scope(|| unsafe { allocator.alloc(layout) })
+            .unwrap();
+        assert!(!allocation.is_null());
+        let committed = work.work_committed_bytes().unwrap();
+        let cause = WorkPublicationError::Capacity(work.check_work_publication().unwrap_err());
+        // SAFETY: allocation is owned by this test and uses the original layout.
+        unsafe { allocator.dealloc(allocation, layout) };
+        assert!(committed > limit);
         let projected = WorkPublicationFailureProjection::new(&cause).failure_fact();
         assert_eq!(projected.class(), FailureClass::Resource);
         let resources = projected.resource().unwrap();
         assert_eq!(resources.constraint_scope, Some(ResourceScope::Query));
-        assert_eq!(resources.committed, Some(106));
+        assert_eq!(resources.committed, Some(committed));
         assert_eq!(resources.requested, None);
         assert_eq!(resources.required_growth, None);
         assert_eq!(resources.live, None);
@@ -253,30 +262,44 @@ mod tests {
     }
     #[test]
     fn refusal_measurements_survive_projection_without_guessing_account_scope() {
-        use novarocks_memory::{AccountId, PolicyVersion};
-        let refusal = Refusal {
-            request_account: AccountId::new(1),
-            constraint_account: AccountId::new(2),
-            constraint_kind: ConstraintKind::AccountPolicy,
-            dimension: None,
-            requested: 17,
-            required_growth: 9,
-            ledger_revision: 3,
-            limit: 20,
-            committed: 11,
-            policy_revision: PolicyVersion::new(4),
-            capacity_revision: 5,
+        use novarocks_memory::{
+            AccountKind, AuthorityConfig, ExternalRef, LimitDimension, MemoryAuthority,
+            RequestOutcome,
         };
-        let cause = CapacityError::QueryLimit(refusal);
+        const MIB: u64 = 1024 * 1024;
+        let authority =
+            MemoryAuthority::new(AuthorityConfig::new(128 * MIB, 96 * MIB, 32 * MIB)).unwrap();
+        let group = authority
+            .create_account(AccountKind::ResourceGroup, ExternalRef::NONE)
+            .unwrap();
+        group.install_policy(20 * MIB, LimitDimension::ResourceGroup);
+        let work = group
+            .create_child(AccountKind::Work, ExternalRef::NONE)
+            .unwrap();
+        let RequestOutcome::Granted(held) = authority.request_domain_for_scope(&work, 11 * MIB, 64)
+        else {
+            panic!("fixture did not acquire its original funding");
+        };
+        let RequestOutcome::SharedShortage(receipt) =
+            authority.request_domain_for_scope(&work, 17 * MIB, 64)
+        else {
+            panic!("fixture did not produce a resource group shortage");
+        };
+        assert_eq!(receipt.refusal.constraint_account, group.id());
+        let cause = CapacityError::ShortageCandidate(receipt.refusal.clone());
         let fact = CapacityFailureProjection::new(&cause).failure_fact();
         let resource = fact.resource().unwrap();
         assert_eq!(fact.class(), FailureClass::Resource);
         assert_eq!(resource.request_scope, None);
         assert_eq!(resource.constraint_scope, None);
-        assert_eq!(resource.requested, Some(17));
-        assert_eq!(resource.required_growth, Some(9));
-        assert_eq!(resource.limit, Some(20));
-        assert_eq!(resource.committed, Some(11));
+        assert_eq!(resource.requested, Some(17 * MIB));
+        assert_eq!(
+            resource.required_growth,
+            Some(receipt.refusal.required_growth)
+        );
+        assert_eq!(resource.limit, Some(20 * MIB));
+        assert_eq!(resource.committed, Some(receipt.refusal.committed));
+        held.stop_producing().unwrap();
         assert_eq!(resource.live, None);
     }
 }

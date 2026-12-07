@@ -2692,6 +2692,14 @@ impl WorkerNodeHost {
             })?;
             if let Some((original, retired_at)) = memory_retirement {
                 original.retire_memory_after_scope_exit(retired_at);
+                if let Some(memory) = self
+                    .tasks
+                    .protocol_events
+                    .as_ref()
+                    .and_then(|ports| ports.node_memory())
+                {
+                    memory.publish();
+                }
             }
         }
         Ok(progress)

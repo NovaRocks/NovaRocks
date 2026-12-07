@@ -130,6 +130,20 @@ impl QueryMemoryBinding {
         }
     }
 
+    /// The driver reads net ordinary growth after the original Work exits.
+    pub(crate) fn run_attributed_with_growth<T>(
+        &self,
+        run: impl FnOnce() -> T,
+    ) -> Result<(T, novarocks_memory::ScopeGrowth), novarocks_memory::WorkPublicationError> {
+        match self.delivery_account() {
+            Some(work) => work.run_work_scope_with_growth(|| self.observation.run(run)),
+            None => Ok((
+                self.observation.run(run),
+                novarocks_memory::ScopeGrowth::default(),
+            )),
+        }
+    }
+
     /// Uses the original Work's limit at an application-owned safe point.
     pub fn check_publication(&self) -> Result<(), novarocks_memory::WorkPublicationError> {
         if let Some(work) = self.delivery_account() {

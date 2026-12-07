@@ -69,6 +69,7 @@ pub(crate) struct CompiledWriteTaskFacts<'a> {
     pub(crate) task_key: UniqueId,
     pub(crate) query_options: &'a QueryOptions,
     pub(crate) stop: ConnectorStopView,
+    pub(crate) physical_written_bytes: novarocks_spi::connector::ConnectorIoBytes,
 }
 
 /// Why a compiled writer or finish could not be bound to its Task.
@@ -494,7 +495,8 @@ pub(crate) fn bind_compiled_writer(
         request_context,
         fragment_encoder,
     )
-    .map_err(|source| CompiledWriterBindingError::at_domain(id, source))?;
+    .map_err(|source| CompiledWriterBindingError::at_domain(id, source))?
+    .with_physical_written_bytes(task.physical_written_bytes.clone());
     #[cfg(novarocks_dev_controls)]
     let writer = if let Some(controls) = task.test_controls.as_ref() {
         writer.with_aggregate_guard(Arc::new(QueryScopedTableWriteAggregateFaultHook::new(

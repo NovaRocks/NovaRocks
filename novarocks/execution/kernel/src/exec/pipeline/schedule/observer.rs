@@ -75,12 +75,8 @@ impl PipelineObserver {
         }
     }
 
-    pub(crate) fn source_trigger(&self) {
-        self.trigger("source");
-    }
-
-    pub(crate) fn sink_trigger(&self) {
-        self.trigger("sink");
+    pub(crate) fn readiness_trigger(&self) {
+        self.trigger("readiness");
     }
 
     pub(crate) fn finish_trigger(&self) {

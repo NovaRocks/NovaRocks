@@ -81,6 +81,7 @@ pub(crate) struct CompiledScanTaskFacts<'a> {
     pub(crate) scan_sources: novarocks_worker::TaskScanSourceIssuer,
     pub(crate) query_options: &'a QueryOptions,
     pub(crate) stop: ConnectorStopView,
+    pub(crate) physical_input_bytes: novarocks_spi::connector::ConnectorIoBytes,
     /// The runtime-filter bindings the task's package numbers.
     pub(crate) runtime_filters: &'a CompiledRuntimeFilterEndpoints,
 }
@@ -339,9 +340,9 @@ pub(crate) fn bind_compiled_scan(
     match draft.relation().kind() {
         ConnectorReadRelationKind::Table
         | ConnectorReadRelationKind::ChangeWindow
+        | ConnectorReadRelationKind::TableFunction
         | ConnectorReadRelationKind::SystemTable => {}
-        kind @ (ConnectorReadRelationKind::TableFunction
-        | ConnectorReadRelationKind::MergeTable) => {
+        kind @ ConnectorReadRelationKind::MergeTable => {
             return Err(CompiledScanBindingError::at_domain(
                 scan_node,
                 ScanBindingContractFailure::UnsupportedRelation(kind),
@@ -437,6 +438,7 @@ pub(crate) fn bind_compiled_scan(
             request
                 .with_storage_resolver(task.runtime.storage_resolver())
                 .with_execution_source(range_scope, operations)
+                .with_physical_read_bytes(task.physical_input_bytes.child())
         })
         .map_err(|source| CompiledScanBindingError::at_domain(scan_node, source))?;
     let reader_policy = reader_policy(task.query_options)

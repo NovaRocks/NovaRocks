@@ -126,3 +126,23 @@ pub enum AttemptFailure {
         replacement: novarocks_types::BackendProcessId,
     },
 }
+
+impl AttemptFailure {
+    /// Passive evidence carried by the exact Create failure. Neither a
+    /// transport failure nor a later refusal after an unknown send qualifies.
+    pub fn rejected_create_without_custody(&self) -> Option<TaskIdentity> {
+        match self {
+            Self::TaskProtocol(error) => match error.as_ref() {
+                crate::error::TaskExecutionError::OperationFailed {
+                    task: Some(task),
+                    kind: OperationKind::CreateTask,
+                    create_rejected_without_custody: true,
+                    ..
+                } => Some(*task),
+                _ => None,
+            },
+            Self::PreReadyReplacement { refusal, .. } => refusal.rejected_create_without_custody(),
+            _ => None,
+        }
+    }
+}

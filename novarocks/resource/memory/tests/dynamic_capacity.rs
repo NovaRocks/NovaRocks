@@ -25,7 +25,7 @@ fn capacity_writer_is_unique_and_target_does_not_follow_debt() {
     // Account backing is already charged before the domain acquires rights.
     let base = a.root().committed_bytes();
     let d = q.create_domain(4_096).unwrap();
-    let mut lease = d.activate(4_096, 0).unwrap();
+    let mut lease = d.activate(4_096).unwrap();
     let origin = lease.record_allocation(6_144);
     let r = lease.finish();
     assert_eq!(r.debt, 2_048);
@@ -50,11 +50,11 @@ fn zero_target_preserves_control_floor_and_existing_domain_rights() {
     let mut w = a.take_capacity_writer().unwrap();
     w.set_capacity(0).unwrap();
     let c = control.create_domain(1_024).unwrap();
-    let mut scope = c.activate(1_024, 0).unwrap();
+    let mut scope = c.activate(1_024).unwrap();
     let o = scope.record_allocation(1_024);
     scope.finish();
     assert_eq!(a.root().committed_bytes(), before);
-    let old = d.activate(2_048, 0).unwrap();
+    let old = d.activate(2_048).unwrap();
     old.finish();
     assert!(q.create_domain(1).is_err());
     free(o, 1_024);

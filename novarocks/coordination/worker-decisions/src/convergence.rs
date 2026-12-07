@@ -22,12 +22,15 @@
 //! only permits retirement once execution, output, and runtime resources have
 //! each supplied their own positive evidence.
 
+use novarocks_execution_contract::TaskExecutionCounters;
+
 /// One immutable observation of a task's worker-local convergence.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
 pub struct TaskConvergenceSnapshot {
     version: u64,
     conclusion_stable: bool,
     actual_stopped: bool,
+    final_counters: Option<TaskExecutionCounters>,
     output_released: bool,
     output_transferred: bool,
     resources_converged: bool,
@@ -45,6 +48,10 @@ impl TaskConvergenceSnapshot {
 
     pub const fn actual_stopped(self) -> bool {
         self.actual_stopped
+    }
+
+    pub const fn final_counters(self) -> Option<TaskExecutionCounters> {
+        self.final_counters
     }
 
     pub const fn output_released(self) -> bool {
@@ -120,6 +127,7 @@ impl TaskConvergence {
                 version: 0,
                 conclusion_stable: false,
                 actual_stopped: false,
+                final_counters: None,
                 output_released: false,
                 output_transferred: false,
                 resources_converged: false,
@@ -142,6 +150,18 @@ impl TaskConvergence {
         &mut self,
     ) -> Result<TaskConvergenceAdvance, TaskConvergenceRejection> {
         self.advance(ConvergenceFact::ActualStopped)
+    }
+
+    pub(crate) fn note_actual_stopped_with_counters(
+        &mut self,
+        counters: TaskExecutionCounters,
+    ) -> Result<TaskConvergenceAdvance, TaskConvergenceRejection> {
+        if self.snapshot.actual_stopped {
+            return Ok(TaskConvergenceAdvance::Idempotent(self.snapshot));
+        }
+        self.advance(ConvergenceFact::ActualStopped)?;
+        self.snapshot.final_counters = Some(counters);
+        Ok(TaskConvergenceAdvance::Advanced(self.snapshot))
     }
 
     pub fn note_output_released(

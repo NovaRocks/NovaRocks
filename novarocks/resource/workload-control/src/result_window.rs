@@ -29,8 +29,8 @@ use std::sync::{
 };
 
 pub(crate) mod retained_bytes;
-pub use retained_bytes::ResultPayloadBytes;
-use retained_bytes::RetainedBytes;
+use retained_bytes::{ProcessReplayBytes, RetainedBytes};
+pub use retained_bytes::{ResultPayloadBytes, ResultReplayBudget, ResultReplayBytes};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ResultWindowClass {
@@ -108,7 +108,25 @@ impl ResultCapacityConfig {
                 return Err(WorkError::InvalidConfig("result owner capacity"));
             }
         }
+        self.replay_capacity_bytes()?;
         Ok(self)
+    }
+
+    /// Derive the detached replay ceiling from the existing result geometry.
+    /// Complete positions still govern active results and are reusable while
+    /// terminal pages hold paid replay backing.
+    fn replay_capacity_bytes(self) -> Result<u128, WorkError> {
+        self.positions
+            .into_iter()
+            .zip(self.all_objects_bytes)
+            .try_fold(0_u128, |total, (positions, bytes)| {
+                let class = (positions as u128)
+                    .checked_mul(u128::from(bytes))
+                    .ok_or(WorkError::ArithmeticOverflow)?;
+                total
+                    .checked_add(class)
+                    .ok_or(WorkError::ArithmeticOverflow)
+            })
     }
 }
 
@@ -134,6 +152,7 @@ impl WorkloadControl {
                 "result capacity does not cover computation admission",
             ));
         }
+        let replay_bytes = Arc::new(ProcessReplayBytes::new(config.replay_capacity_bytes()?));
         self.inner.update(|state| {
             if state.ready
                 || state.root_admission_is_closed()
@@ -143,6 +162,7 @@ impl WorkloadControl {
                 return Err(WorkError::Conflict);
             }
             state.result_capacity = Some(config);
+            state.result_replay_bytes = Some(replay_bytes);
             Ok(ResultCapacityHandle {
                 inner: Arc::clone(&self.inner),
             })
@@ -228,7 +248,7 @@ pub(crate) fn reserve_window(
         node.check(&state.cancellations)?;
     }
     let all_objects_bytes = count_window(state, scope.id, class)?;
-    Ok(adopt_window(scope, class, all_objects_bytes))
+    Ok(adopt_window(state, scope, class, all_objects_bytes))
 }
 
 /// Whether one more complete position of `class` fits right now.
@@ -277,6 +297,7 @@ pub(crate) fn uncount_window(state: &mut State, scope: WorkId, class: ResultWind
 
 /// The unique grant for a position already counted for `scope`.
 pub(crate) fn adopt_window(
+    state: &State,
     scope: &WorkScope,
     class: ResultWindowClass,
     all_objects_bytes: u64,
@@ -286,7 +307,7 @@ pub(crate) fn adopt_window(
             scope: scope.clone(),
             class,
             all_objects_bytes,
-            retained_bytes: RetainedBytes::new(all_objects_bytes),
+            retained_bytes: Arc::new(RetainedBytes::new(all_objects_bytes, state)),
             computation: Arc::new(ClientComputationPosition::default()),
         }),
         closing_cut: None,
@@ -345,7 +366,7 @@ impl ClientComputationWindow {
 
 pub(crate) struct WindowHolder {
     computation: Arc<ClientComputationPosition>,
-    retained_bytes: RetainedBytes,
+    retained_bytes: Arc<RetainedBytes>,
     scope: WorkScope,
     class: ResultWindowClass,
     all_objects_bytes: u64,
@@ -524,11 +545,12 @@ fn internal_root_budget(state: &mut State, root: WorkId) -> Result<Arc<RetainedB
         .result_capacity
         .ok_or(WorkError::NotReady)?
         .all_objects_bytes[ResultWindowClass::Internal.index()];
-    let node = state.nodes.get_mut(&root).ok_or(WorkError::Released)?;
+    let node = state.nodes.get(&root).ok_or(WorkError::Released)?;
     Ok(match node.internal_result_bytes.upgrade() {
         Some(budget) => budget,
         None => {
-            let budget = Arc::new(RetainedBytes::new(limit));
+            let budget = Arc::new(RetainedBytes::new(limit, state));
+            let node = state.nodes.get_mut(&root).expect("checked original Root");
             node.internal_result_bytes = Arc::downgrade(&budget);
             budget
         }

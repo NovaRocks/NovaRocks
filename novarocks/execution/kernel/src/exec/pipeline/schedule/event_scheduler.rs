@@ -833,7 +833,7 @@ impl EventScheduler {
         reason: BlockedReason,
     ) -> Result<(), Box<DriverRunner>> {
         match reason {
-            BlockedReason::InputEmpty | BlockedReason::OutputFull => {
+            BlockedReason::InputEmpty | BlockedReason::OutputFull | BlockedReason::Memory => {
                 let Some((observable, generation, deadline)) = task.blocked_observable_snapshot()
                 else {
                     if should_sample_log(&EVENT_SCHEDULER_MISSING_OBS_LOG_COUNT) {
@@ -910,7 +910,7 @@ impl EventScheduler {
                 .filter(|(terminal, _)| !Arc::ptr_eq(terminal, &wait.observable))
         };
         if let Some((terminal, _)) = terminal.as_ref() {
-            self.register_terminal_observer(task, Arc::clone(terminal));
+            self.register_readiness_observer(task, Arc::clone(terminal));
         }
         let wake_now = {
             let mut blocked = self.blocked.lock().expect("event scheduler blocked lock");
@@ -991,12 +991,12 @@ impl EventScheduler {
             .next_block_epoch
             .fetch_add(1, Ordering::AcqRel)
             .wrapping_add(1);
-        self.register_observer(&task, &reason, Arc::clone(&observable));
+        self.register_readiness_observer(&task, Arc::clone(&observable));
         let terminal = task
             .blocked_terminal_snapshot()
             .filter(|(terminal, _)| !Arc::ptr_eq(terminal, &observable));
         if let Some((terminal, _)) = terminal.as_ref() {
-            self.register_terminal_observer(&task, Arc::clone(terminal));
+            self.register_readiness_observer(&task, Arc::clone(terminal));
         }
         let aborted = {
             let mut blocked = self.blocked.lock().expect("event scheduler blocked lock");
@@ -1077,7 +1077,7 @@ impl EventScheduler {
             .wrapping_add(1);
         let terminal = task.blocked_terminal_snapshot();
         if let Some((terminal, _)) = terminal.as_ref() {
-            self.register_terminal_observer(&task, Arc::clone(terminal));
+            self.register_readiness_observer(&task, Arc::clone(terminal));
         }
         let aborted = {
             let mut blocked = self.blocked.lock().expect("event scheduler blocked lock");
@@ -1142,14 +1142,14 @@ impl EventScheduler {
         self.try_add_observer(observable, observer, ObserverKind::Finish)
     }
 
-    /// Watches a terminal operator's early-finish observable for a parked
-    /// driver. Registration is once per driver and observable identity.
-    fn register_terminal_observer(
+    /// Data and stop events can share one driver-owned endpoint. Register
+    /// once per endpoint even when the reported blocked reason changes.
+    fn register_readiness_observer(
         self: &Arc<Self>,
         task: &DriverRunner,
         observable: Arc<Observable>,
     ) {
-        if !task.try_mark_sink_observer_registered(&observable) {
+        if !task.try_mark_readiness_observer_registered(&observable) {
             return;
         }
         let observer = Arc::new(PipelineObserver::new(
@@ -1159,36 +1159,7 @@ impl EventScheduler {
             task.driver_id(),
             task.task_key(),
         ));
-        self.add_observer(observable, observer, ObserverKind::Sink);
-    }
-
-    fn register_observer(
-        self: &Arc<Self>,
-        task: &DriverRunner,
-        reason: &BlockedReason,
-        observable: Arc<Observable>,
-    ) {
-        let newly_registered = match reason {
-            BlockedReason::InputEmpty => task.try_mark_source_observer_registered(&observable),
-            BlockedReason::OutputFull => task.try_mark_sink_observer_registered(&observable),
-            BlockedReason::Dependency(_) => false,
-        };
-        if !newly_registered {
-            return;
-        }
-        let observer = Arc::new(PipelineObserver::new(
-            Arc::downgrade(self),
-            Arc::downgrade(&observable),
-            DriverKey::new(task.task_key(), task.driver_id()),
-            task.driver_id(),
-            task.task_key(),
-        ));
-        let kind = match reason {
-            BlockedReason::InputEmpty => ObserverKind::Source,
-            BlockedReason::OutputFull => ObserverKind::Sink,
-            BlockedReason::Dependency(_) => return,
-        };
-        self.add_observer(observable, observer, kind);
+        self.add_observer(observable, observer, ObserverKind::Readiness);
     }
 
     fn add_observer(
@@ -1207,13 +1178,9 @@ impl EventScheduler {
         kind: ObserverKind,
     ) -> Result<(), crate::runtime::observable::ObservableCapacityError> {
         let callback: Arc<dyn Fn() + Send + Sync + 'static> = match kind {
-            ObserverKind::Source => {
+            ObserverKind::Readiness => {
                 let observer = Arc::clone(&observer);
-                Arc::new(move || observer.source_trigger())
-            }
-            ObserverKind::Sink => {
-                let observer = Arc::clone(&observer);
-                Arc::new(move || observer.sink_trigger())
+                Arc::new(move || observer.readiness_trigger())
             }
             ObserverKind::Finish => {
                 let observer = Arc::clone(&observer);
@@ -1412,8 +1379,7 @@ impl EventScheduler {
 }
 
 enum ObserverKind {
-    Source,
-    Sink,
+    Readiness,
     Finish,
 }
 

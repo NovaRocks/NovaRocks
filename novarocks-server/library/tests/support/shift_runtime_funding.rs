@@ -354,13 +354,13 @@ pub(super) fn program_for_arguments(
     let loan = owner.loan();
     let mut types = TypeMaterializationJournal::default();
     let mut projects = ProjectMetadataJournal::default();
-    let mut type_host = TypeMaterializationHost::new(binding, &loan, &mut types);
-    let mut project_host = ProjectMetadataHost::new(binding, &loan, &mut projects);
+    let mut type_host = TypeMaterializationHost::new(&loan, &mut types);
+    let mut project_host = ProjectMetadataHost::new(&loan, &mut projects);
     let tracker = novarocks_execution::runtime::mem_tracker::MemTracker::new_root(
         "shift funding type construction",
     );
     tracker.install_limit_once(64 << 20).unwrap();
-    let compiled = novarocks_native_adapter::backend_task_execution::compile_rpc_package_with_funding_for_test(
+    let compiled = novarocks_native_adapter::backend_task_execution::compile_rpc_package_with_metadata_hosts_for_test(
             &interpreter,
             &bytes,
             CompiledTaskOptions {

@@ -42,11 +42,9 @@ pub mod policy;
 pub mod protection;
 pub mod snapshot;
 mod sync;
-pub use account::{
-    ACCOUNT_METADATA_BYTES, Account, InteractionSnapshot, TopUpPolicy, WorkBackingCredit,
-};
+pub use account::{ACCOUNT_METADATA_BYTES, Account, InteractionSnapshot, WorkBackingCredit};
 #[cfg(not(loom))]
-pub use account::{WorkCleanupBinding, WorkPublicationError};
+pub use account::{ScopeGrowth, WorkCleanupBinding, WorkPublicationError};
 pub use authority::{AuthorityConfig, CapacityWriter, MemoryAuthority};
 pub use domain::{DomainSnapshot, FundingDomain, OWNER_METADATA_BYTES};
 pub use error::{
@@ -68,7 +66,11 @@ pub mod lifecycle;
 pub use lifecycle::{IoExitEvidence, TeardownError, TeardownEvidence, TransferReceipt};
 
 pub mod maintenance;
-pub use maintenance::{CoverageReceipt, MaintenanceReason, RequestOutcome, ShortageReceipt};
+pub use maintenance::{
+    ConstraintVersion, CoverageReceipt, DomainRequestProgress, DomainRequestStep,
+    MaintenanceReason, RecordVisitBudget, RequestOutcome, SettlementNext, SettlementProgress,
+    ShortageReceipt,
+};
 
 pub mod bound;
 pub mod grant;

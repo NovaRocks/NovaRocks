@@ -1070,9 +1070,13 @@ impl Receiver {
                                 let mut st = self.mu.lock().expect("exchange receiver lock");
                                 let payload = payload.take().expect("authorized retained backing");
                                 st.recv_request_count = st.recv_request_count.saturating_add(1);
+                                let payload_bytes = frame.payload.len() as u64;
                                 st.recv_payload_bytes = st
                                     .recv_payload_bytes
-                                    .saturating_add(frame.payload.len() as u128);
+                                    .saturating_add(u128::from(payload_bytes));
+                                if let Some(measurements) = owner.control.execution_measurements() {
+                                    measurements.record_exchange_bytes(payload_bytes);
+                                }
                                 st.units.enqueue(QueuedUnit {
                                     stream,
                                     sequence,
@@ -1293,6 +1297,21 @@ impl ExchangeReceiverPin {
         self.poll_unit_with_owner(&owner, expected_senders, source, control)
     }
 
+    pub(crate) fn poll_drained_unit_eof(
+        &self,
+        expected_senders: usize,
+        control: &dyn novarocks_functions::KernelEvaluationControl,
+    ) -> Result<Option<ExchangeRecvStats>, ExchangeFailure> {
+        let owner = self.consumer_owner()?;
+        if let Some(original) = owner.control.error() {
+            return Err(ExchangeFailure::Execution(original));
+        }
+        control.checkpoint(0).map_err(|error| {
+            ExchangeFailure::Execution(owner.control.error().unwrap_or_else(|| error.into()))
+        })?;
+        self.poll_unit_eof(&owner, expected_senders)
+    }
+
     fn consumer_owner(&self) -> Result<UnitReceiverOwner, ExchangeFailure> {
         self.receiver.unit_owner().ok_or_else(|| {
             if self
@@ -1354,7 +1373,9 @@ impl ExchangeReceiverPin {
             control.checkpoint(0).map_err(|error| {
                 ExchangeFailure::Execution(owner.control.error().unwrap_or_else(|| error.into()))
             })?;
-            return self.poll_unit_eof(owner, expected_senders);
+            return self
+                .poll_unit_eof(owner, expected_senders)
+                .map(|eof| eof.map_or(ExchangeUnitPoll::Pending, ExchangeUnitPoll::Finished));
         };
 
         let actual_decode = owner.slots.observe_decoder();
@@ -1578,16 +1599,17 @@ impl ExchangeReceiverPin {
         &self,
         owner: &UnitReceiverOwner,
         expected_senders: usize,
-    ) -> Result<ExchangeUnitPoll, ExchangeFailure> {
+    ) -> Result<Option<ExchangeRecvStats>, ExchangeFailure> {
         let mut st = self.receiver.mu.lock().expect("exchange receiver lock");
         if st.canceled {
             return Err(exchange_stopped());
         }
-        if !st
-            .units
-            .exhausted(st.expected_senders.max(expected_senders))
+        if !st.chunks.is_empty()
+            || !st
+                .units
+                .exhausted(st.expected_senders.max(expected_senders))
         {
-            return Ok(ExchangeUnitPoll::Pending);
+            return Ok(None);
         }
         if let Some(work) = &owner.delivery {
             let first = st.units.local_eof.is_none();
@@ -1608,7 +1630,7 @@ impl ExchangeReceiverPin {
                 return Err(ExchangeFailure::Execution(failure));
             }
         }
-        Ok(ExchangeUnitPoll::Finished(ExchangeRecvStats {
+        Ok(Some(ExchangeRecvStats {
             request_received: st.recv_request_count,
             bytes_received: st.recv_payload_bytes,
             deserialize_ns: st.recv_deserialize_ns,
@@ -1735,7 +1757,13 @@ mod tests {
             observation: Option<LaneShards>,
             work: Option<Account>,
         ) -> Self {
-            Self::with_task_and_work(registry, grantable, observation, Owner::new(), work)
+            Self::with_task_and_work(
+                registry,
+                grantable,
+                observation,
+                Owner::new_measured(),
+                work,
+            )
         }
 
         fn with_task_and_work(
@@ -2134,6 +2162,15 @@ mod tests {
         let f = Fixture::new(2);
         let first = f.frame(1, &[11, 12], false);
         let second = f.frame(2, &[21], true);
+        let expected_bytes = u64::try_from(first.payload.len() + second.payload.len()).unwrap();
+        let view = f.task.view(TaskFailurePhase::Execution);
+        let measurements = view
+            .execution_measurements()
+            .expect("fixture Task measurements");
+        assert_eq!(
+            measurements.snapshot().internal_network_input_bytes,
+            Some(0)
+        );
         f.register(&first);
         f.register(&second);
         assert_eq!(
@@ -2159,13 +2196,19 @@ mod tests {
             crate::runtime::task::io::exchange_unit::ExchangeAdmissionVerdict::Idempotent
         );
         assert_eq!(replay.facts.custody_through, 3);
+        assert_eq!(
+            measurements.snapshot().internal_network_input_bytes,
+            Some(expected_bytes)
+        );
         let receiver = f.receiver();
         assert_eq!(f.values(&receiver), [11, 12]);
         assert_eq!(f.values(&receiver), [21]);
-        assert!(matches!(
-            receiver.consume_unit_for_fixture(1).unwrap(),
-            Some(ExchangePopResult::Finished(_))
-        ));
+        let Some(ExchangePopResult::Finished(receiver_stats)) =
+            receiver.consume_unit_for_fixture(1).unwrap()
+        else {
+            panic!("the original receiver is finished");
+        };
+        assert_eq!(receiver_stats.bytes_received, u128::from(expected_bytes));
         assert_eq!(
             f.registry.stream_close_facts(f.key, &[f.stream]).unwrap()[0].disposition,
             ExchangeCloseDisposition::Withdrawn

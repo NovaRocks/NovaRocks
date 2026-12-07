@@ -17,6 +17,7 @@ pub struct TaskProgress {
     input_rows: u64,
     output_rows: u64,
     elapsed_ms: u64,
+    sample_operators: bool,
 }
 
 impl TaskProgress {
@@ -26,6 +27,7 @@ impl TaskProgress {
             input_rows,
             output_rows,
             elapsed_ms,
+            sample_operators: true,
         }
     }
 
@@ -43,6 +45,15 @@ impl TaskProgress {
 
     pub const fn elapsed_ms(&self) -> u64 {
         self.elapsed_ms
+    }
+
+    pub(crate) const fn with_operator_sample(mut self, sample: bool) -> Self {
+        self.sample_operators = sample;
+        self
+    }
+
+    pub const fn samples_operators(&self) -> bool {
+        self.sample_operators
     }
 }
 

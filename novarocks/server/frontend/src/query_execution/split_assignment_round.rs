@@ -1133,7 +1133,7 @@ impl SplitAssignmentPump {
             return Ok(0);
         }
         self.retry_at = None;
-        match assignment.enumerate_once() {
+        match assignment.enumerate_with_wake(Some(&self.source_waker)) {
             Ok(RoundSplitEnumeration::Ready(request)) => {
                 self.start_enumeration(*request);
                 Ok(1 + self.poll_calls())
@@ -1144,6 +1144,7 @@ impl SplitAssignmentPump {
                 self.arm_wake(retry_at);
                 Ok(0)
             }
+            Ok(RoundSplitEnumeration::WaitingForSource) => Ok(changed),
             Ok(RoundSplitEnumeration::Finished) if !self.deferred.is_empty() => Ok(changed),
             Ok(RoundSplitEnumeration::Finished) => {
                 self.start_close(None);

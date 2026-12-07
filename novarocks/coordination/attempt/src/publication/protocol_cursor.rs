@@ -190,6 +190,9 @@ impl ProtocolPublicationCursor {
             // Both copies are bounded by that existing contract per paid row.
             let row = ProtocolTaskChange {
                 identity: task.identity(),
+                create_ownership_proven: task.create_ownership_proven(),
+                create_rejected: task.create_rejected(),
+                convergence: execution.accepted_task_convergence(task.identity()),
                 status: task.status().cloned(),
                 first_writer_witness: execution
                     .accepted_protocol_writer_witness(task_id)

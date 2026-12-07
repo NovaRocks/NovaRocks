@@ -59,7 +59,7 @@ fn authority(records: u32) -> MemoryAuthority {
 }
 
 fn funded_step(domain: &FundingDomain) {
-    let mut scope = domain.activate(1, 0).unwrap();
+    let mut scope = domain.activate(1).unwrap();
     let origin = scope.record_allocation(1);
     // SAFETY: this successful modeled allocation is released exactly once.
     unsafe { origin.record_deallocation(1) };
@@ -148,7 +148,7 @@ fn concurrent_debt_cover_and_free_preserve_two_domain_exposure() {
         let debt_domain = account.create_domain(0).unwrap();
         let other = account.create_domain(2).unwrap();
         account.prefund(2).unwrap();
-        let mut scope = debt_domain.activate(0, 0).unwrap();
+        let mut scope = debt_domain.activate(0).unwrap();
         let origin = scope.record_allocation(2);
         scope.finish();
         let before = authority.root().committed_bytes();
@@ -191,7 +191,7 @@ fn published_free_before_cover_cannot_mint_spare_under_freeze() {
         let debt_domain = account.create_domain(0).unwrap();
         let other = account.create_domain(2).unwrap();
         account.prefund(2).unwrap();
-        let mut scope = debt_domain.activate(0, 0).unwrap();
+        let mut scope = debt_domain.activate(0).unwrap();
         let origin = scope.record_allocation(2);
         scope.finish();
         let before = authority.root().committed_bytes();

@@ -180,6 +180,7 @@ fn fixture() -> (
             actor: actor(),
             pending: Arc::new(Notice(AtomicUsize::new(0))),
             health: Arc::new(ExecutionHealth::default()),
+            measurements: Arc::default(),
         },
     );
     (f, inbox, producer, finalizer)
@@ -209,7 +210,13 @@ fn final_info_with_snapshot(
             },
         },
     );
-    command(f, ParticipationInput::CompletionExited { task: identity });
+    command(
+        f,
+        ParticipationInput::CompletionExited {
+            task: identity,
+            counters: novarocks_execution_contract::TaskExecutionCounters::default(),
+        },
+    );
     request(
         f,
         ParticipationCommand::GetFinalInfo { task: identity },

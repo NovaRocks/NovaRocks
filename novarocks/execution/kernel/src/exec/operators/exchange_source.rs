@@ -37,9 +37,10 @@ use crate::exec::pipeline::binding::ExchangeBinding;
 use crate::exec::pipeline::operator::{InputConstructionFactory, Operator};
 use crate::exec::pipeline::operator_factory::OperatorFactory;
 use crate::exec::pipeline::schedule::observer::Observable;
-use crate::exec::pipeline::shape::{Source, SourceKernel};
+use crate::exec::pipeline::shape::{Source, SourceDrain, SourceKernel};
 use crate::exec::pipeline::step::{NextStep, StepResult, WaitFact, WaitReason};
 use crate::runtime::exchange::{self, ExchangeUnitPoll};
+use crate::runtime::profile::{OperatorProfiles, RuntimeProfile};
 use crate::runtime::query_memory::QueryMemoryBinding;
 use crate::runtime::runtime_state::RuntimeState;
 use crate::runtime::task::io::ExchangeReceiverKey;
@@ -49,6 +50,7 @@ use tracing::debug;
 struct ExchangeReceiverProgressState {
     receiver_observable: Option<std::sync::Weak<Observable>>,
     listeners: Vec<std::sync::Weak<Observable>>,
+    profile: Option<RuntimeProfile>,
 }
 
 /// Forward the shared receiver's progress to every driver's construction signal.
@@ -62,6 +64,7 @@ impl ExchangeReceiverProgress {
             state: Mutex::new(ExchangeReceiverProgressState {
                 receiver_observable: None,
                 listeners: Vec::new(),
+                profile: None,
             }),
         }
     }
@@ -98,6 +101,31 @@ impl ExchangeReceiverProgress {
                 progress.publish();
             }
         }));
+    }
+
+    fn bind_profile(&self, profile: RuntimeProfile) {
+        self.state
+            .lock()
+            .expect("exchange receiver progress lock")
+            .profile
+            .get_or_insert(profile);
+    }
+
+    fn project_received_bytes(&self, bytes: u128) {
+        let profile = self
+            .state
+            .lock()
+            .expect("exchange receiver progress lock")
+            .profile
+            .clone();
+        if let Some(profile) = profile {
+            // The original receiver owns the bytes. All sharing drivers
+            // update its one profile with the same absolute observation.
+            profile.counter_set_bytes(
+                "ExchangeReceivedBytes",
+                i64::try_from(bytes).unwrap_or(i64::MAX),
+            );
+        }
     }
 
     fn publish(&self) {
@@ -235,6 +263,10 @@ impl OperatorFactory for ExchangeSourceFactory {
     fn is_source(&self) -> bool {
         true
     }
+
+    fn counts_task_input(&self) -> bool {
+        true
+    }
 }
 
 struct ExchangeSourceOperator {
@@ -356,6 +388,10 @@ impl OperatorLifecycle for ExchangeSourceOperator {
         Ok(())
     }
 
+    fn set_profiles(&mut self, profiles: OperatorProfiles) {
+        self.receiver_progress.bind_profile(profiles.unique);
+    }
+
     fn bind_runtime_state(&mut self, state: &RuntimeState) -> ExecutionResult<()> {
         self.receiver_mem_tracker_root = state.mem_tracker();
         self.memory = state.query_memory().cloned();
@@ -369,6 +405,31 @@ impl OperatorLifecycle for ExchangeSourceOperator {
 }
 
 impl SourceKernel for ExchangeSourceOperator {
+    fn source_drain(&mut self) -> ExecutionResult<SourceDrain> {
+        let receiver = self.receiver.as_ref().ok_or_else(|| {
+            crate::runtime::task::ExecutionFailure::from_domain(ExchangeSourceFailure::NotPrepared)
+        })?;
+        if self.pending.is_some() || !self.builder.is_empty() {
+            return Ok(SourceDrain::Ready);
+        }
+        let observed_generation = self.source_observable.generation();
+        Ok(
+            match receiver.observe_input_drain(self.binding.expected_senders)? {
+                exchange::InputDrain::Intake => SourceDrain::Intake,
+                exchange::InputDrain::Finished => SourceDrain::Settle,
+                exchange::InputDrain::Pending => SourceDrain::Wait {
+                    fact: WaitFact {
+                        reason: WaitReason::Input,
+                        observable: self.source_observable.clone(),
+                        observed_generation,
+                        deadline: None,
+                    },
+                    retained_work: false,
+                },
+            },
+        )
+    }
+
     fn poll_output(
         &mut self,
         ctx: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
@@ -494,6 +555,18 @@ impl SourceKernel for ExchangeSourceOperator {
                     self.pending = None;
                 }
                 continue;
+            }
+            if ctx.drains_source() {
+                if !self.builder.is_empty() {
+                    return self.flush_candidate(ctx, factory.as_ref());
+                }
+                let receiver = self.receiver.as_ref().expect("prepared receiver");
+                return match receiver
+                    .poll_drained_unit_eof(self.binding.expected_senders, &ctx.kernel_control())?
+                {
+                    Some(stats) => self.finish_source(stats),
+                    None => Ok(self.wait_for_input(observed_generation)),
+                };
             }
             if !ctx.work().try_consume(1) {
                 return Ok(StepResult::new(None, NextStep::Yield, 0));
@@ -757,6 +830,8 @@ impl ExchangeSourceOperator {
             .as_ref()
             .expect("prepared receiver")
             .complete_input_consumption(self.binding.expected_senders)?;
+        self.receiver_progress
+            .project_received_bytes(stats.bytes_received);
         #[cfg(novarocks_dev_controls)]
         if let Some(observer) = self
             .test_observer

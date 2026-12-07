@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Design: ADR-0307 (docs/adr/ADR-0307-workers-register-addresses-and-coordinators-pull-membership.md).
+//! Design: ADR-0309 (docs/adr/ADR-0309-workers-register-addresses-and-coordinators-pull-membership.md).
 //! The worker's HTTP registration client. Placement is decided by the
 //! coordinator's independent pulls.
 

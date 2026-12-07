@@ -337,8 +337,16 @@ pub fn task_execution_failure_injected(
         identity,
         false,
     )?;
-    if ordinary.is_some() || !root_result {
+    if ordinary.is_some() {
         return Ok(ordinary);
+    }
+    let held_convergence = controls.claim_task(
+        QueryLifecycleFaultKind::TaskExecutionFailureHoldConvergence,
+        identity,
+        false,
+    )?;
+    if held_convergence.is_some() || !root_result {
+        return Ok(held_convergence);
     }
     // The caller derives this capability from its actual installed Root channel.
     // An ordinary Task must leave the Root-only action unclaimed.

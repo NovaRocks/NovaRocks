@@ -26,15 +26,21 @@
 mod query_observation;
 
 use super::result_delivery_support::{await_idle, metric};
+use super::sql_execution_controls::{SelectedStatement, SqlIntentOwner, StatementSpec};
 use crate::scenario::ScenarioFeatures;
 use crate::{
     actors::trino_protocol::{RawResponse, TrinoClient},
     scenario::{Scenario, ScenarioContext, ScenarioLaunchConfig},
 };
 use anyhow::{Context, Result, ensure};
+use novarocks_cluster_harness::rpc_fault_proxy::{ProxyDirection, ProxyMode, RpcFaultProxyControl};
 use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use novarocks_cluster_harness::{
     TestClusterOwner, isolated_iceberg_rest::LocalWarehouseRestFixture,
+};
+use novarocks_failpoint::observation_marker::{
+    ObservationAction, TASK_CONVERGENCE_OBSERVED, TASK_CONVERGENCE_WITHHELD, TASK_CREATE_APPLIED,
+    TASK_PREPARED_CLIENT_ROOT,
 };
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -50,6 +56,12 @@ const PAGING_ROWS: usize = 64;
 const PAYLOAD_BYTES: usize = 65_536;
 const ABANDON_MS: u64 = 2_500;
 const POLL: Duration = Duration::from_millis(25);
+const ROW_DELETE: &str = "DELETE FROM trc1_catalog.first.row_delete WHERE p = 10 AND v = 100";
+const METADATA_DELETE: &str = "DELETE FROM trc1_catalog.first.metadata_delete WHERE p = 10";
+const APPEND_HOLD: &str = "connector-write-append-hold";
+const ADMIN_CANCEL_SQL: &str = "SELECT sleep(60) FROM TABLE(sequence(1, 1))";
+const EXECUTION_FAILURE_SQL: &str = "SELECT SUM(sequential_number) FROM TABLE(sequence(1, 100))";
+const EXECUTION_FAILURE: &str = "task-execution-failure-hold-convergence";
 
 pub(super) fn scenarios() -> Vec<Box<dyn Scenario>> {
     [
@@ -72,6 +84,7 @@ pub(super) fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(TrinoProtocol {
             case,
             resource: Mutex::new(None),
+            statement_controls: SqlIntentOwner::default(),
         }) as Box<dyn Scenario>
     })
     .collect()
@@ -95,14 +108,14 @@ enum Case {
 struct TrinoProtocol {
     case: Case,
     resource: Mutex<Option<LocalWarehouseRestFixture>>,
+    statement_controls: SqlIntentOwner,
 }
 impl Scenario for TrinoProtocol {
     fn features(&self) -> ScenarioFeatures {
         let (primary, secondary): (&str, &[&str]) = match self.case {
             Case::Session => ("trino.protocol", &["sql.session"]),
-            Case::Delete | Case::Abandon | Case::QueryObservation => {
-                ("query.cancel", &["trino.protocol"])
-            }
+            Case::Delete => ("query.cancel", &["task.lifecycle", "trino.protocol"]),
+            Case::Abandon | Case::QueryObservation => ("query.cancel", &["trino.protocol"]),
             Case::Drain => ("frontend.lifecycle", &["trino.protocol"]),
             Case::Paging
             | Case::Interrupted
@@ -156,9 +169,67 @@ impl Scenario for TrinoProtocol {
                 }
             }
             Case::QueryObservation => query_observation::apply_frontend_overrides(overlay),
+            Case::Delete => {
+                launch.fault_proxies.backend_retained_byte_limits =
+                    (0..3).map(|index| (index, 64 * 1024)).collect();
+            }
             _ => {}
         }
         Ok(launch)
+    }
+    fn test_session_plan(
+        &self,
+        _: &ScenarioLaunchConfig,
+        _: &Path,
+        cluster_size: usize,
+        deadline: Instant,
+    ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
+        let selected = match self.case {
+            Case::Completion => vec![StatementSpec {
+                sql: ROW_DELETE.into(),
+                faults: (0..cluster_size)
+                    .map(|index| (index, APPEND_HOLD))
+                    .collect(),
+                observations: vec![],
+            }],
+            Case::Delete => vec![
+                StatementSpec {
+                    sql: ADMIN_CANCEL_SQL.into(),
+                    faults: vec![],
+                    observations: (0..cluster_size)
+                        .map(|index| (index, ObservationAction::TaskProtocol.as_str(), None))
+                        .collect(),
+                },
+                StatementSpec {
+                    sql: EXECUTION_FAILURE_SQL.into(),
+                    faults: (0..cluster_size)
+                        .map(|index| (index, EXECUTION_FAILURE))
+                        .collect(),
+                    observations: vec![],
+                },
+                StatementSpec {
+                    sql: super::execution_failure_streaming::TARGET.into(),
+                    faults: (0..cluster_size)
+                        .map(|index| (index, super::execution_failure_streaming::ACTION))
+                        .collect(),
+                    observations: (0..cluster_size)
+                        .map(|index| (index, ObservationAction::TaskProtocol.as_str(), None))
+                        .collect(),
+                },
+            ],
+            _ => return Ok(None),
+        };
+        let replacements = if matches!(self.case, Case::Delete) {
+            (0..cluster_size).collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        Ok(Some(self.statement_controls.freeze(
+            selected,
+            &replacements,
+            cluster_size,
+            deadline,
+        )?))
     }
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
@@ -181,7 +252,7 @@ impl Scenario for TrinoProtocol {
                 self.prepare_catalog(context, &actor)?;
                 session_effects(context, &actor)
             }
-            Case::Delete => cancel(context, &actor),
+            Case::Delete => cancel(context, &actor, &self.statement_controls),
             Case::Abandon => abandon(context, &actor),
             Case::Drain => drain(context, &actor),
             Case::Refusals => refusals(context, &actor),
@@ -192,7 +263,7 @@ impl Scenario for TrinoProtocol {
             }
             Case::Completion => {
                 self.prepare_catalog(context, &actor)?;
-                command_completion(context, &actor)
+                command_completion(context, &actor, &self.statement_controls)
             }
             Case::StatementSize => statement_size(context, &actor),
             Case::Info => info(context, &actor),
@@ -258,7 +329,7 @@ impl TrinoProtocol {
         Ok(())
     }
 }
-fn terminal(pages: &[RawResponse]) -> Result<&RawResponse> {
+pub(super) fn terminal(pages: &[RawResponse]) -> Result<&RawResponse> {
     let terminal = pages.last().context("query omitted all responses")?;
     ensure!(
         terminal.next_uri()?.is_none(),
@@ -266,7 +337,7 @@ fn terminal(pages: &[RawResponse]) -> Result<&RawResponse> {
     );
     Ok(terminal)
 }
-fn success(actor: &TrinoClient, sql: &str) -> Result<Vec<RawResponse>> {
+pub(super) fn success(actor: &TrinoClient, sql: &str) -> Result<Vec<RawResponse>> {
     let pages = actor.execute(sql)?;
     for page in &pages {
         page.assert_success()?;
@@ -964,7 +1035,11 @@ fn require_session_property(
     Ok(())
 }
 
-fn cancel(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
+fn cancel(
+    context: &mut ScenarioContext,
+    actor: &TrinoClient,
+    controls: &SqlIntentOwner,
+) -> Result<()> {
     let before = observation(context, "delete-before")?;
     let post = actor.submit("SELECT sleep(60)")?;
     let initial = post.next_uri()?.context("POST omitted nextUri")?;
@@ -982,12 +1057,18 @@ fn cancel(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
         actor.delete(&uri)?.status == 204,
         "DELETE did not return 204"
     );
-    require_error(&actor.get(&uri)?, (3, "USER_CANCELED", "USER_ERROR"))?;
+    let terminal = actor.get(&uri)?;
+    require_error(&terminal, (3, "USER_CANCELED", "USER_ERROR"))?;
     ensure!(
         actor.delete(&uri)?.status == 204,
         "repeated DELETE is not idempotent"
     );
-    require_error(&actor.get(&uri)?, (3, "USER_CANCELED", "USER_ERROR"))?;
+    let replay = actor.get(&uri)?;
+    require_error(&replay, (3, "USER_CANCELED", "USER_ERROR"))?;
+    ensure!(
+        terminal.body == replay.body,
+        "DELETE replay changed its error page bytes"
+    );
     let after = await_observation(context, "delete-after", |snapshot| snapshot.active == 0)?;
     ensure!(
         after.client_cancel == before.client_cancel + 1,
@@ -996,8 +1077,366 @@ fn cancel(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
     context.action(
         "verified active DELETE, repeated cancellation, USER_CANCELED tombstone and one settlement",
     );
-    Ok(())
+    administratively_cancel_running_statement(context, actor, &controls.take(0)?)?;
+    fail_running_statement(context, actor, &controls.take(1)?)?;
+    lose_running_backend(context, actor, &controls.take(2)?)
 }
+
+fn administratively_cancel_running_statement(
+    context: &mut ScenarioContext,
+    actor: &TrinoClient,
+    selected: &SelectedStatement,
+) -> Result<()> {
+    let control = TrinoClient::new(
+        context.trino_port(),
+        context.sql_user(),
+        context.deadline(),
+        &context.scenario_root().join("trino-admin-cancel"),
+    )?;
+    let post = actor.submit(ADMIN_CANCEL_SQL)?;
+    let mut cleanup_uri = post.next_uri()?;
+    let result = (|| -> Result<()> {
+        let page = post.assert_success()?;
+        let id = page["id"]
+            .as_str()
+            .context("missing administrator target query id")?;
+        let _observation = selected.arm_client_query(context, id, ADMIN_CANCEL_SQL)?;
+        let first = cleanup_uri
+            .as_ref()
+            .context("no first GET for administrator target")?;
+        let running = actor.get(first)?;
+        cleanup_uri = running.next_uri()?;
+        require_original_statement_held(context, "admin-cancel-running")?;
+        let target = await_selected_task_marker(context, selected, TASK_CREATE_APPLIED)?;
+        let proxy = context.handle().rpc_data_fault_proxy(target)?;
+        ensure!(
+            proxy.active_connections() > 0,
+            "selected BE has no FE RPC connection"
+        );
+        let paused = PausedObservationReply::new(proxy);
+        success(
+            &control,
+            &format!(
+                "CALL system.runtime.kill_query(query_id => '{id}', message => 'cancel the original statement')"
+            ),
+        )?;
+        loop {
+            let uri = cleanup_uri
+                .as_ref()
+                .context("administrator target omitted its continuation")?;
+            let page = actor.get(uri)?;
+            if let Some(next) = page.next_uri()? {
+                cleanup_uri = Some(next);
+                continue;
+            }
+            let error = require_error(&page, (38, "ADMINISTRATIVELY_KILLED", "USER_ERROR"))?;
+            ensure!(
+                error["id"] == id,
+                "administrator error belongs to another query"
+            );
+            ensure!(
+                error["stats"].get("physicalWrittenBytes").is_none(),
+                "the paused BE could not supply a complete Task receipt: {error}"
+            );
+            context.action(format!(
+                "received query {id} administrator error while BE[{target}] replies were paused"
+            ));
+            drop(paused);
+            await_idle(context, "trino", "admin-cancel-recovered", Instant::now())?;
+            let replay = actor.get(uri)?;
+            ensure!(
+                page.body == replay.body,
+                "administrator cancellation replay changed bytes"
+            );
+            context.action(format!(
+                "retained original administrator cancellation pages for query {id}"
+            ));
+            return Ok(());
+        }
+    })();
+    finish_raw_registered(actor, cleanup_uri, result)
+}
+
+struct PausedObservationReply(RpcFaultProxyControl);
+
+impl PausedObservationReply {
+    fn new(proxy: RpcFaultProxyControl) -> Self {
+        proxy.set_mode(ProxyDirection::UpstreamToClient, ProxyMode::Paused);
+        Self(proxy)
+    }
+}
+impl Drop for PausedObservationReply {
+    fn drop(&mut self) {
+        self.0
+            .set_mode(ProxyDirection::UpstreamToClient, ProxyMode::Forward);
+    }
+}
+
+fn await_selected_task_marker(
+    context: &mut ScenarioContext,
+    selected: &SelectedStatement,
+    marker: &str,
+) -> Result<usize> {
+    loop {
+        for index in 0..context.handle().be_count() {
+            let Some(binding) = context.handle().selected_execution_observation_binding(
+                index,
+                ObservationAction::TaskProtocol.as_str(),
+                &selected.token,
+                None,
+            )?
+            else {
+                continue;
+            };
+            let execution = binding.execution()?;
+            let id = format!(
+                "execution_id={}:{}:{}",
+                execution.query_id().high(),
+                execution.query_id().low(),
+                execution.attempt_id().get()
+            );
+            if context
+                .handle()
+                .be_log_contents(index)?
+                .lines()
+                .any(|line| {
+                    line.contains(marker) && line.split_ascii_whitespace().any(|field| field == id)
+                })
+            {
+                return Ok(index);
+            }
+        }
+        thread::sleep(POLL.min(context.remaining("observe exact original Task")?));
+    }
+}
+
+fn fail_running_statement(
+    context: &mut ScenarioContext,
+    actor: &TrinoClient,
+    selected: &SelectedStatement,
+) -> Result<()> {
+    use super::writer_statement_actor::combine;
+    let post = actor.submit(EXECUTION_FAILURE_SQL)?;
+    let mut cleanup_uri = post.next_uri()?;
+    let mut armed = selected.faults.clone();
+    let result = (|| -> Result<()> {
+        let initial = post.assert_success()?;
+        let id = initial["id"]
+            .as_str()
+            .context("execution failure POST omitted query identity")?;
+        let observation = selected.arm_client_query(context, id, EXECUTION_FAILURE_SQL)?;
+        loop {
+            let uri = cleanup_uri
+                .as_ref()
+                .context("execution failure lost its continuation")?;
+            let page = actor.get(uri)?;
+            if let Some(next) = page.next_uri()? {
+                page.assert_success()?;
+                cleanup_uri = Some(next);
+                continue;
+            }
+            let error = require_error(&page, (65536, "GENERIC_INTERNAL_ERROR", "INTERNAL_ERROR"))?;
+            ensure!(
+                error["id"] == id,
+                "execution error belongs to another query"
+            );
+            ensure!(
+                error["stats"].get("physicalWrittenBytes").is_none(),
+                "failed execution counted work without its complete Task receipt: {error}"
+            );
+            let target = super::query_lifecycle::await_token_scoped_marker(
+                context,
+                TASK_CONVERGENCE_WITHHELD,
+                std::slice::from_ref(&selected.token),
+            )?;
+            let log = context.handle().be_log_contents(target)?;
+            let held = log
+                .lines()
+                .find(|line| {
+                    line.contains(TASK_CONVERGENCE_WITHHELD)
+                        && line.split_ascii_whitespace().any(|field| {
+                            field.strip_prefix("token=") == Some(selected.token.as_str())
+                        })
+                })
+                .context("the selected backend lost its held receipt evidence")?;
+            let stamp = ["execution_id=", "stage=", "task=", "backend=", "version="]
+                .into_iter()
+                .map(|key| {
+                    held.split_ascii_whitespace()
+                        .find(|field| field.starts_with(key))
+                        .with_context(|| format!("held convergence marker omitted {key}"))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let observed_here = |log: &str| {
+                log.lines().any(|line| {
+                    line.contains(TASK_CONVERGENCE_OBSERVED)
+                        && stamp.iter().all(|expected| {
+                            line.split_ascii_whitespace()
+                                .any(|field| field == *expected)
+                        })
+                })
+            };
+            ensure!(
+                !observed_here(&context.handle().fe_log_contents()?),
+                "the original statement accepted its Task receipt before the runner released it"
+            );
+            context.action(format!(
+                "received query {id} execution failure with held receipt {}",
+                stamp.join(" ")
+            ));
+            end_execution_failure_faults(context, &selected.token, &mut armed)?;
+            while !observed_here(&context.handle().fe_log_contents()?) {
+                thread::sleep(
+                    POLL.min(context.remaining("observe the same late Task receipt in FE")?),
+                );
+            }
+            let snapshot = context
+                .handle()
+                .await_query_lifecycle_statement_observation(
+                    &observation,
+                    false,
+                    selected.deadline,
+                )?;
+            ensure!(
+                snapshot.execution_id.as_deref() == stamp[0].strip_prefix("execution_id="),
+                "held receipt belongs to another execution: {snapshot:?}"
+            );
+            ensure!(
+                matches!(
+                    snapshot.failure_site,
+                    Some(novarocks_cluster_harness::QueryLifecycleFailureSite::Task {
+                        phase: novarocks_execution_contract::TaskFailurePhase::Execution,
+                        ..
+                    })
+                ),
+                "the original conclusion did not come from Task execution: {snapshot:?}"
+            );
+            let detail = snapshot
+                .failure_detail
+                .context("original Task did not report failure detail")?;
+            ensure!(
+                error["error"]["message"] == format!("[query.execution.unexpected] {detail}"),
+                "public error lost the original Task failure"
+            );
+            ensure!(
+                actor.get(uri)?.body == page.body,
+                "execution failure replay changed bytes"
+            );
+            context.action(format!(
+                "retained query {id}'s original failure and replay after FE accepted {}",
+                stamp.join(" ")
+            ));
+            return Ok(());
+        }
+    })();
+    let releases = end_execution_failure_faults(context, &selected.token, &mut armed);
+    combine(finish_raw_registered(actor, cleanup_uri, result), releases)
+}
+
+fn end_execution_failure_faults(
+    context: &mut ScenarioContext,
+    token: &str,
+    armed: &mut Vec<(usize, &'static str)>,
+) -> Result<()> {
+    armed.drain(..).fold(Ok(()), |result, (index, action)| {
+        super::writer_statement_actor::combine(
+            result,
+            context
+                .handle()
+                .end_selected_query_lifecycle_fault(index, action, token),
+        )
+    })
+}
+
+fn lose_running_backend(
+    context: &mut ScenarioContext,
+    actor: &TrinoClient,
+    selected: &SelectedStatement,
+) -> Result<()> {
+    use super::execution_failure_streaming::{TARGET, await_original_visible_page};
+    use super::writer_statement_actor::combine;
+
+    let post = actor.submit(TARGET)?;
+    let mut cleanup_uri = post.next_uri()?;
+    let mut lost = None;
+    let result = (|| -> Result<()> {
+        let original = post.assert_success()?;
+        let id = original["id"]
+            .as_str()
+            .context("backend-loss POST omitted query identity")?;
+        let _observation = selected.arm_client_query(context, id, TARGET)?;
+        let first = cleanup_uri
+            .clone()
+            .context("backend-loss POST omitted its first GET")?;
+        let (_, next) = await_original_visible_page(actor, id, first)?;
+        cleanup_uri = Some(next);
+        let target = await_selected_task_marker(context, selected, TASK_PREPARED_CLIENT_ROOT)?;
+        let before = context.process_ids().backends[target];
+        lost = Some((target, before));
+        // The original visible-prefix action still holds the next root read.
+        // The selected process exits before a later Task reply can arrive.
+        context.handle().kill_be(target)?;
+        loop {
+            let uri = cleanup_uri
+                .as_ref()
+                .context("backend-loss query lost its continuation")?;
+            let page = actor.get(uri)?;
+            ensure!(
+                page.status == 200,
+                "backend-loss query returned HTTP {}",
+                page.status
+            );
+            let body = page.json()?;
+            ensure!(
+                body["id"] == id,
+                "backend loss changed the original client query id"
+            );
+            if let Some(next) = page.next_uri()? {
+                cleanup_uri = Some(next);
+                continue;
+            }
+            ensure!(
+                body["error"].is_object() && body["stats"].get("totalSplits").is_none(),
+                "lost Task was treated as fully measured or successful: {body}"
+            );
+            ensure!(
+                actor.get(uri)?.body == page.body,
+                "backend-loss replay changed bytes"
+            );
+            context.action(format!(
+                "retained query {id} failure with missing final counters after BE[{target}] exit"
+            ));
+            return Ok(());
+        }
+    })();
+    let mut cleanup = Ok(());
+    for &(index, action) in &selected.faults {
+        if !lost.is_some_and(|(target, _)| index == target) {
+            cleanup = combine(
+                cleanup,
+                context
+                    .handle()
+                    .end_selected_query_lifecycle_fault(index, action, &selected.token),
+            );
+        }
+    }
+    if let Some((target, before)) = lost {
+        let deadline = context.deadline();
+        let restored = context
+            .handle()
+            .restart_be_until(target, deadline)
+            .and_then(|()| {
+                ensure!(
+                    context.process_ids().backends[target] != before,
+                    "replacement reused the lost BE identity"
+                );
+                Ok(())
+            });
+        cleanup = combine(cleanup, restored);
+    }
+    combine(finish_raw_registered(actor, cleanup_uri, result), cleanup)
+}
+
 fn abandon(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
     let before = observation(context, "abandon-before")?;
     let queued = actor.submit("SELECT 1")?;
@@ -1057,7 +1496,10 @@ fn drain(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
         thread::sleep(POLL);
     }
     let refusal = actor.submit("SELECT 1")?;
-    require_error(&refusal, (65545, "SERVER_SHUTTING_DOWN", "INTERNAL_ERROR"))?;
+    require_no_be_work(&require_error(
+        &refusal,
+        (65545, "SERVER_SHUTTING_DOWN", "INTERNAL_ERROR"),
+    )?)?;
     loop {
         let page = actor.get(&uri)?;
         let value = page.assert_success()?;
@@ -1126,6 +1568,7 @@ fn refusals(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
         "EXECUTE IMMEDIATE 'SELECT ?, ?' USING 1",
         (80, "INVALID_PARAMETER_USAGE", "USER_ERROR"),
     )?;
+    require_no_be_work(&wrong_arity)?;
     ensure!(
         wrong_arity["error"]["errorLocation"].is_object(),
         "prepared arity diagnostic lost its source"
@@ -1373,9 +1816,17 @@ pub(in crate::scenarios) fn assert_raw_completion(
     update_type: &str,
     expected: RawCompletionExpectation,
 ) -> Result<String> {
-    let post = actor.submit(sql)?;
+    raw_completion(actor, actor.submit(sql)?, update_type, expected).map(|(id, _)| id)
+}
+
+fn raw_completion(
+    actor: &TrinoClient,
+    post: RawResponse,
+    update_type: &str,
+    expected: RawCompletionExpectation,
+) -> Result<(String, Value)> {
     let mut cleanup_uri = post.next_uri().ok().flatten();
-    let phase = (|| -> Result<String> {
+    let phase = (|| -> Result<(String, Value)> {
         let initial = post.assert_success()?;
         let query_id = initial["id"]
             .as_str()
@@ -1546,13 +1997,17 @@ pub(in crate::scenarios) fn assert_raw_completion(
                     ensure!(data_seen, "rows-bigint completion omitted its one data row")
                 }
             }
-            return Ok(query_id.clone());
+            return Ok((query_id, value));
         }
     })();
     finish_raw_registered(actor, cleanup_uri, phase)
 }
 
-fn command_completion(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
+fn command_completion(
+    context: &mut ScenarioContext,
+    actor: &TrinoClient,
+    statement_controls: &SqlIntentOwner,
+) -> Result<()> {
     use RawCompletionExpectation::{Counted, Empty, NoCount, OptimizeMetrics};
     // Same private REST warehouse owner as the existing session/DDL
     // cases. Format3 row lineage is the already supported P01 DML input.
@@ -1607,7 +2062,10 @@ fn command_completion(context: &mut ScenarioContext, actor: &TrinoClient) -> Res
             NoCount,
         ),
     ] {
-        let query_id = assert_raw_completion(actor, sql, update_type, expected)?;
+        let (query_id, page) = raw_completion(actor, actor.submit(sql)?, update_type, expected)?;
+        if update_type == "INSERT" {
+            require_physical_write(&page)?;
+        }
         context.action(format!(
             "raw completion shape/replay verified client_query_id={query_id}"
         ));
@@ -1626,7 +2084,205 @@ fn command_completion(context: &mut ScenarioContext, actor: &TrinoClient) -> Res
         actual == vec![json!([1, 100]), json!([3, 300])],
         "ordinary DML changed independently expected surviving rows"
     );
+    concurrent_delete_statistics(context, actor, statement_controls)?;
+    let truncated = success(actor, "TRUNCATE TABLE trc1_catalog.first.completion_items")?;
+    require_no_be_work(&terminal(&truncated)?.json()?)?;
+    let after = success(
+        actor,
+        "SELECT count(*) FROM trc1_catalog.first.completion_items",
+    )?;
+    ensure!(
+        after
+            .iter()
+            .any(|page| page.json().is_ok_and(|value| value["data"] == json!([[0]]))),
+        "TRUNCATE did not leave the independent table empty"
+    );
     context.action("raw Empty/INSERT2/UPDATE1/DELETE1/MERGE2/UPDATE0/OPTIMIZE-metrics/ANALYZE-NULL passed; raw CTAS remains mandatory in the original explicit fenced REST supplement");
+    Ok(())
+}
+
+fn require_no_be_work(page: &Value) -> Result<()> {
+    let stats = page.get("stats").context("missing statement statistics")?;
+    for field in [
+        "nodes",
+        "totalSplits",
+        "queuedSplits",
+        "runningSplits",
+        "completedSplits",
+        "physicalInputBytes",
+        "internalNetworkInputBytes",
+        "processedBytes",
+        "processedRows",
+        "physicalWrittenBytes",
+    ] {
+        ensure!(
+            stats[field].as_u64() == Some(0),
+            "expected known zero {field}: {stats}"
+        );
+    }
+    ensure!(
+        stats["scheduled"] == false && stats.get("rootStage").is_none(),
+        "a statement with no BE work exposed a scheduled stage: {stats}"
+    );
+    Ok(())
+}
+
+fn require_physical_write(page: &Value) -> Result<()> {
+    let stats = page.get("stats").context("missing statement statistics")?;
+    for field in [
+        "nodes",
+        "totalSplits",
+        "completedSplits",
+        "physicalWrittenBytes",
+    ] {
+        ensure!(
+            stats[field].as_u64().is_some_and(|count| count > 0),
+            "missing real {field}: {stats}"
+        );
+    }
+    Ok(())
+}
+
+fn concurrent_delete_statistics(
+    context: &mut ScenarioContext,
+    actor: &TrinoClient,
+    controls: &SqlIntentOwner,
+) -> Result<()> {
+    use super::writer_statement_actor::combine;
+
+    for table in ["row_delete", "metadata_delete"] {
+        success(
+            actor,
+            &format!(
+                "CREATE TABLE trc1_catalog.first.{table} (id INT, p INT, v INT) WITH (partitioning = ARRAY['p'], format_version = 3)"
+            ),
+        )?;
+        success(
+            actor,
+            &format!(
+                "INSERT INTO trc1_catalog.first.{table} VALUES (1, 10, 100), (2, 10, 200), (3, 20, 300)"
+            ),
+        )?;
+    }
+    let metadata = TrinoClient::new(
+        context.trino_port(),
+        context.sql_user(),
+        context.deadline(),
+        &context.scenario_root().join("trino-metadata-delete"),
+    )?;
+    let selected = controls.take(0)?;
+    let post = actor.submit(ROW_DELETE)?;
+    let initial = post.assert_success()?;
+    let id = initial["id"]
+        .as_str()
+        .context("row-level DELETE omitted client identity")?;
+    let first_uri = post
+        .next_uri()?
+        .context("row-level DELETE omitted its first GET")?;
+    let release = |context: &mut ScenarioContext| {
+        selected
+            .faults
+            .iter()
+            .fold(Ok(()), |result, &(backend, action)| {
+                combine(
+                    result,
+                    context.handle().end_selected_query_lifecycle_fault(
+                        backend,
+                        action,
+                        &selected.token,
+                    ),
+                )
+            })
+    };
+    if let Err(error) = selected.arm_client_query(context, id, ROW_DELETE) {
+        return combine(
+            finish_raw_registered(actor, Some(first_uri), Err(error)),
+            release(context),
+        );
+    }
+    let (metadata_id, row_id) = thread::scope(|scope| -> Result<_> {
+        let row = scope.spawn(move || {
+            raw_completion(actor, post, "DELETE", RawCompletionExpectation::Counted(1))
+        });
+        let overlapped = (|| -> Result<_> {
+            loop {
+                let mut hit = false;
+                for &(backend, action) in &selected.faults {
+                    hit |= context.handle().selected_query_lifecycle_fault_hit(
+                        backend,
+                        action,
+                        &selected.token,
+                    )?;
+                }
+                ensure!(
+                    !row.is_finished(),
+                    "row-level DELETE completed before the append hold"
+                );
+                if hit {
+                    break;
+                }
+                thread::sleep(
+                    POLL.min(context.remaining("observe the original row-level writer hold")?),
+                );
+            }
+            let (metadata_id, page) = raw_completion(
+                &metadata,
+                metadata.submit(METADATA_DELETE)?,
+                "DELETE",
+                RawCompletionExpectation::Counted(2),
+            )?;
+            ensure!(
+                !row.is_finished(),
+                "row-level DELETE exited before metadata DELETE finished"
+            );
+            require_no_be_work(&page)?;
+            Ok(metadata_id)
+        })();
+        let released = release(context);
+        if released.is_err() && !row.is_finished() {
+            let _ = actor.delete(&first_uri);
+        }
+        let row_result = row
+            .join()
+            .map_err(|_| anyhow::anyhow!("row-level DELETE client panicked"))
+            .and_then(|result| result);
+        let metadata_id = combine(overlapped, released)?;
+        let (row_id, page) = row_result?;
+        require_physical_write(&page)?;
+        ensure!(
+            page["stats"]["physicalInputBytes"]
+                .as_u64()
+                .is_some_and(|bytes| bytes > 0),
+            "row-level DELETE did not report its actual scan: {page}"
+        );
+        Ok((metadata_id, row_id))
+    })?;
+    ensure!(
+        row_id != metadata_id,
+        "overlapping statements shared a client identity"
+    );
+    for (table, expected) in [
+        ("row_delete", json!([[2], [3]])),
+        ("metadata_delete", json!([[3]])),
+    ] {
+        let pages = success(
+            actor,
+            &format!("SELECT id FROM trc1_catalog.first.{table} ORDER BY id"),
+        )?;
+        let mut rows = Vec::new();
+        for page in pages {
+            if let Some(data) = page.json()?.get("data").and_then(Value::as_array) {
+                rows.extend(data.iter().cloned());
+            }
+        }
+        ensure!(
+            json!(rows) == expected,
+            "overlapping DELETE changed unexpected rows in {table}"
+        );
+    }
+    context.action(format!(
+        "metadata DELETE {metadata_id} completed with known zero BE work while row-level DELETE {row_id} held its actual writer"
+    ));
     Ok(())
 }
 

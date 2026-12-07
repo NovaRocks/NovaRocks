@@ -19,12 +19,8 @@ use crate::exec::expr::fixtures::{author, call, compile_checked_fragment_with_pa
 use crate::exec::expr::test_support::HarnessControl as Control;
 use crate::exec::operators::compiled_expression::{RuntimeKernelControl, evaluate_all};
 use crate::runtime::{
-    query_memory::QueryMemoryBinding,
-    runtime_state::RuntimeState,
-    scalar_memory::{
-        RuntimeScalarMemoryJournal, RuntimeScalarMemoryRefusal, RuntimeScalarMemoryScope,
-    },
-    task::{ExecutionFailure, ExecutionFailureCause},
+    query_memory::QueryMemoryBinding, runtime_state::RuntimeState,
+    scalar_memory::RuntimeScalarMemoryScope, task::ExecutionFailure,
 };
 use arrow::record_batch::RecordBatch;
 use arrow::{
@@ -37,11 +33,11 @@ use novarocks_expression::{CompiledExpressionInstance, CompiledFilterConjunction
 use novarocks_expression::{EvaluationInput, testkit::PassThroughCallHost};
 use novarocks_expression_types::{ExprKind, RootOrdinal, RootScope};
 use novarocks_functions::ScalarInvocationScope;
+use novarocks_functions::Selection;
 use novarocks_functions::{
     EngineFunctionCatalogBuilder, FunctionKind, InstalledPureKernel, PureEngineFunctionCatalog,
     ScalarInvocationActivation as Activation,
 };
-use novarocks_functions::{KernelFailure, Selection};
 use novarocks_local_program::{LocalProgram, ProgramNodeKind, ProgramRootRef};
 use novarocks_memory::{AccountKind, AuthorityConfig, ExternalRef, MemoryAuthority};
 use novarocks_physical_plan::{
@@ -457,7 +453,6 @@ fn bound() -> QueryMemoryBinding {
     cfg.max_accounts = 32;
     cfg.max_active_owners = 4;
     cfg.metadata_budget_bytes = 16 * 1024;
-    cfg.top_up = novarocks_memory::TopUpPolicy::uniform(1024);
     let authority = Arc::new(MemoryAuthority::new(cfg).unwrap());
     let account = authority
         .create_account(AccountKind::Work, ExternalRef::NONE)
@@ -507,7 +502,7 @@ fn runtime_scalar_memory_array_slice_compacts_actual_selected_lists() {
     )
     .unwrap();
     let selection = Selection::try_sparse(3, &[0, 2]).unwrap();
-    let mut journal = RuntimeScalarMemoryJournal::default();
+
     let result = instance
         .evaluate(
             EvaluationInput::Batch {
@@ -517,7 +512,7 @@ fn runtime_scalar_memory_array_slice_compacts_actual_selected_lists() {
             ScalarInvocationScope::new(selection, selection),
             Activation::Activated,
             &control,
-            &mut RuntimeScalarMemoryScope::new(&control, &mut journal),
+            &mut RuntimeScalarMemoryScope::new(&control),
         )
         .unwrap();
     assert!(result.errors().is_empty());
@@ -579,7 +574,7 @@ fn runtime_scalar_memory_original_frame_nested_and_selected_values_match_old_ent
                     &control,
                 )
                 .unwrap();
-                let mut journal = RuntimeScalarMemoryJournal::default();
+
                 let result = actual
                     .evaluate(
                         EvaluationInput::Batch {
@@ -589,19 +584,17 @@ fn runtime_scalar_memory_original_frame_nested_and_selected_values_match_old_ent
                         ScalarInvocationScope::new(selection, selection),
                         Activation::Activated,
                         &control,
-                        &mut RuntimeScalarMemoryScope::new(&control, &mut journal),
+                        &mut RuntimeScalarMemoryScope::new(&control),
                     )
                     .map_err(ExecutionFailure::from)
                     .unwrap();
                 assert_eq!(result.values().to_data(), expected.values().to_data());
-                assert!(journal.body.settlement.is_some());
-                assert_eq!(journal.body.stopped, Some(Ok(())));
             }
         }
     }
 }
 #[test]
-fn runtime_scalar_memory_required_helper_missing_binding_fails_root_without_scalar_call() {
+fn runtime_scalar_memory_required_helper_evaluates_without_query_binding() {
     let program = fixture("bitwise_left_shift", Shape::Direct);
     let input = batch(&program, vec![Some(7)], vec![Some(true)]);
     let control = runtime_control(None);
@@ -611,19 +604,12 @@ fn runtime_scalar_memory_required_helper_missing_binding_fails_root_without_scal
         &control,
     )
     .unwrap();
-    let error = evaluate_all(&mut actual, root(&program), &input, &control).unwrap_err();
-    assert_eq!(
-        error.cause(),
-        &ExecutionFailureCause::RuntimeScalarMemory(RuntimeScalarMemoryRefusal::MissingQueryMemory)
-    );
+    let value = evaluate_all(&mut actual, root(&program), &input, &control).unwrap();
+    assert_eq!(value.len(), 1);
     let binding = bound();
     let funded = runtime_control(Some(&binding));
-    assert!(matches!(
-        evaluate_all(&mut actual, root(&program), &input, &funded)
-            .unwrap_err()
-            .cause(),
-        ExecutionFailureCause::Kernel(KernelFailure::InstanceFailed)
-    ));
+    let repeated = evaluate_all(&mut actual, root(&program), &input, &funded).unwrap();
+    assert_eq!(repeated.to_data(), value.to_data());
 }
 #[test]
 fn runtime_scalar_memory_if_undemanded_validate_only_and_strict_null_bypass_remain_original() {
@@ -660,7 +646,7 @@ fn runtime_scalar_memory_if_undemanded_validate_only_and_strict_null_bypass_rema
         &control,
     )
     .unwrap();
-    let mut journal = RuntimeScalarMemoryJournal::default();
+
     let result = actual
         .evaluate(
             EvaluationInput::Batch {
@@ -670,14 +656,13 @@ fn runtime_scalar_memory_if_undemanded_validate_only_and_strict_null_bypass_rema
             ScalarInvocationScope::new(Selection::all(0), Selection::all(0)),
             Activation::Activated,
             &control,
-            &mut RuntimeScalarMemoryScope::new(&control, &mut journal),
+            &mut RuntimeScalarMemoryScope::new(&control),
         )
         .map_err(ExecutionFailure::from);
     assert_eq!(result.unwrap().values().len(), 0);
-    assert!(journal.body.settlement.is_none());
 }
 #[test]
-fn runtime_scalar_memory_direct_ordered_filter_uses_same_loan_and_first_host_failure() {
+fn runtime_scalar_memory_direct_ordered_filter_preserves_results() {
     let program = fixture("bitwise_left_shift", Shape::Filter);
     let input = batch(
         &program,
@@ -710,7 +695,7 @@ fn runtime_scalar_memory_direct_ordered_filter_uses_same_loan_and_first_host_fai
             None,
         )
         .unwrap();
-        let mut journal = RuntimeScalarMemoryJournal::default();
+
         let result = actual
             .evaluate(
                 EvaluationInput::Batch {
@@ -719,51 +704,24 @@ fn runtime_scalar_memory_direct_ordered_filter_uses_same_loan_and_first_host_fai
                 },
                 Selection::all(3),
                 &control,
-                &mut RuntimeScalarMemoryScope::new(&control, &mut journal),
+                &mut RuntimeScalarMemoryScope::new(&control),
             )
             .map_err(ExecutionFailure::from);
-        if funded {
-            assert_eq!(
-                result
-                    .unwrap()
-                    .as_any()
-                    .downcast_ref::<BooleanArray>()
-                    .unwrap()
-                    .iter()
-                    .collect::<Vec<_>>(),
-                expected
-                    .as_any()
-                    .downcast_ref::<BooleanArray>()
-                    .unwrap()
-                    .iter()
-                    .collect::<Vec<_>>()
-            );
-            assert!(journal.body.settlement.is_some());
-        } else {
-            assert_eq!(
-                result.unwrap_err().cause(),
-                &ExecutionFailureCause::RuntimeScalarMemory(
-                    RuntimeScalarMemoryRefusal::MissingQueryMemory
-                )
-            );
-            let mut journal = RuntimeScalarMemoryJournal::default();
-            assert!(matches!(
-                actual
-                    .evaluate(
-                        EvaluationInput::Batch {
-                            batch: &input,
-                            source: None
-                        },
-                        Selection::all(3),
-                        &control,
-                        &mut RuntimeScalarMemoryScope::new(&control, &mut journal),
-                    )
-                    .map_err(ExecutionFailure::from)
-                    .unwrap_err()
-                    .cause(),
-                ExecutionFailureCause::Kernel(KernelFailure::InstanceFailed)
-            ));
-        }
+        assert_eq!(
+            result
+                .unwrap()
+                .as_any()
+                .downcast_ref::<BooleanArray>()
+                .unwrap()
+                .iter()
+                .collect::<Vec<_>>(),
+            expected
+                .as_any()
+                .downcast_ref::<BooleanArray>()
+                .unwrap()
+                .iter()
+                .collect::<Vec<_>>()
+        );
     }
 }
 
@@ -814,7 +772,7 @@ fn runtime_scalar_memory_nine_narrow_frames_and_direct_filters_use_original_scop
                         &control,
                     )
                     .unwrap();
-                    let mut journal = RuntimeScalarMemoryJournal::default();
+
                     let result = actual
                         .evaluate(
                             EvaluationInput::Batch {
@@ -824,14 +782,12 @@ fn runtime_scalar_memory_nine_narrow_frames_and_direct_filters_use_original_scop
                             ScalarInvocationScope::new(selection, selection),
                             Activation::Activated,
                             &control,
-                            &mut RuntimeScalarMemoryScope::new(&control, &mut journal),
+                            &mut RuntimeScalarMemoryScope::new(&control),
                         )
                         .map_err(ExecutionFailure::from)
                         .unwrap();
                     assert_eq!(result.values().data_type(), &ty);
                     assert_eq!(result.values().to_data(), expected.values().to_data());
-                    assert!(journal.body.settlement.is_some());
-                    assert_eq!(journal.body.settlement.as_ref().unwrap().debt, 0);
                 }
             }
             let program = fixture_typed(name, Shape::Filter, ty.clone());
@@ -866,7 +822,7 @@ fn runtime_scalar_memory_nine_narrow_frames_and_direct_filters_use_original_scop
                     None,
                 )
                 .unwrap();
-                let mut journal = RuntimeScalarMemoryJournal::default();
+
                 let result = actual
                     .evaluate(
                         EvaluationInput::Batch {
@@ -875,44 +831,17 @@ fn runtime_scalar_memory_nine_narrow_frames_and_direct_filters_use_original_scop
                         },
                         Selection::all(3),
                         &control,
-                        &mut RuntimeScalarMemoryScope::new(&control, &mut journal),
+                        &mut RuntimeScalarMemoryScope::new(&control),
                     )
                     .map_err(ExecutionFailure::from);
-                if funded {
-                    assert_eq!(result.unwrap().to_data(), expected.to_data());
-                    assert!(journal.body.settlement.is_some());
-                } else {
-                    assert_eq!(
-                        result.unwrap_err().cause(),
-                        &ExecutionFailureCause::RuntimeScalarMemory(
-                            RuntimeScalarMemoryRefusal::MissingQueryMemory
-                        )
-                    );
-                    let mut journal = RuntimeScalarMemoryJournal::default();
-                    assert!(matches!(
-                        actual
-                            .evaluate(
-                                EvaluationInput::Batch {
-                                    batch: &input,
-                                    source: None
-                                },
-                                Selection::all(3),
-                                &control,
-                                &mut RuntimeScalarMemoryScope::new(&control, &mut journal),
-                            )
-                            .map_err(ExecutionFailure::from)
-                            .unwrap_err()
-                            .cause(),
-                        ExecutionFailureCause::Kernel(KernelFailure::InstanceFailed)
-                    ));
-                }
+                assert_eq!(result.unwrap().to_data(), expected.to_data());
             }
         }
     }
 }
 
 #[test]
-fn runtime_scalar_memory_narrow_roots_keep_missing_latch_and_strict_bypass_boundary() {
+fn runtime_scalar_memory_narrow_roots_keep_strict_bypass_boundary() {
     for ty in [DataType::Int8, DataType::Int16, DataType::Int32] {
         for name in [
             "bitwise_left_shift",
@@ -928,22 +857,11 @@ fn runtime_scalar_memory_narrow_roots_keep_missing_latch_and_strict_bypass_bound
                 &missing,
             )
             .unwrap();
-            assert_eq!(
-                evaluate_all(&mut actual, root(&program), &input, &missing)
-                    .unwrap_err()
-                    .cause(),
-                &ExecutionFailureCause::RuntimeScalarMemory(
-                    RuntimeScalarMemoryRefusal::MissingQueryMemory
-                )
-            );
             let binding = bound();
             let funded = runtime_control(Some(&binding));
-            assert!(matches!(
-                evaluate_all(&mut actual, root(&program), &input, &funded)
-                    .unwrap_err()
-                    .cause(),
-                ExecutionFailureCause::Kernel(KernelFailure::InstanceFailed)
-            ));
+            let first = evaluate_all(&mut actual, root(&program), &input, &missing).unwrap();
+            let repeated = evaluate_all(&mut actual, root(&program), &input, &funded).unwrap();
+            assert_eq!(first.to_data(), repeated.to_data());
             for rows in [0, 3] {
                 let input = batch(&program, vec![None; rows], vec![Some(true); rows]);
                 let mut bypass = CompiledExpressionInstance::try_new(
@@ -962,7 +880,7 @@ fn runtime_scalar_memory_narrow_roots_keep_missing_latch_and_strict_bypass_bound
 }
 
 #[test]
-fn runtime_scalar_memory_bitwise_bigint_frames_and_filters_keep_same_scope_and_refusal() {
+fn runtime_scalar_memory_bitwise_bigint_frames_and_filters_keep_exact_results() {
     let names = ["bitwise_and", "bitwise_or", "bitwise_xor", "bitwise_not"];
     for name in names {
         for shape in [
@@ -1020,7 +938,7 @@ fn runtime_scalar_memory_bitwise_bigint_frames_and_filters_keep_same_scope_and_r
                         None,
                     )
                     .unwrap();
-                    let mut journal = RuntimeScalarMemoryJournal::default();
+
                     let result = actual
                         .evaluate(
                             EvaluationInput::Batch {
@@ -1029,37 +947,10 @@ fn runtime_scalar_memory_bitwise_bigint_frames_and_filters_keep_same_scope_and_r
                             },
                             Selection::all(4),
                             &control,
-                            &mut RuntimeScalarMemoryScope::new(&control, &mut journal),
+                            &mut RuntimeScalarMemoryScope::new(&control),
                         )
                         .map_err(ExecutionFailure::from);
-                    if has_binding {
-                        assert_eq!(result.unwrap().to_data(), expected.to_data());
-                        assert_eq!(journal.body.settlement.unwrap().debt, 0);
-                    } else {
-                        assert_eq!(
-                            result.unwrap_err().cause(),
-                            &ExecutionFailureCause::RuntimeScalarMemory(
-                                RuntimeScalarMemoryRefusal::MissingQueryMemory
-                            )
-                        );
-                        let mut retry = RuntimeScalarMemoryJournal::default();
-                        assert!(matches!(
-                            actual
-                                .evaluate(
-                                    EvaluationInput::Batch {
-                                        batch: &input,
-                                        source: None
-                                    },
-                                    Selection::all(4),
-                                    &funded,
-                                    &mut RuntimeScalarMemoryScope::new(&funded, &mut retry),
-                                )
-                                .map_err(ExecutionFailure::from)
-                                .unwrap_err()
-                                .cause(),
-                            ExecutionFailureCause::Kernel(KernelFailure::InstanceFailed)
-                        ));
-                    }
+                    assert_eq!(result.unwrap().to_data(), expected.to_data());
                 }
             } else {
                 for sparse in [false, true] {
@@ -1092,7 +983,7 @@ fn runtime_scalar_memory_bitwise_bigint_frames_and_filters_keep_same_scope_and_r
                         &funded,
                     )
                     .unwrap();
-                    let mut journal = RuntimeScalarMemoryJournal::default();
+
                     let result = actual
                         .evaluate(
                             EvaluationInput::Batch {
@@ -1102,13 +993,12 @@ fn runtime_scalar_memory_bitwise_bigint_frames_and_filters_keep_same_scope_and_r
                             ScalarInvocationScope::new(selection, selection),
                             Activation::Activated,
                             &funded,
-                            &mut RuntimeScalarMemoryScope::new(&funded, &mut journal),
+                            &mut RuntimeScalarMemoryScope::new(&funded),
                         )
                         .map_err(ExecutionFailure::from)
                         .unwrap();
                     assert_eq!(result.values().data_type(), &DataType::Int64);
                     assert_eq!(result.values().to_data(), expected.values().to_data());
-                    assert_eq!(journal.body.settlement.as_ref().unwrap().debt, 0);
                 }
                 let missing = runtime_control(None);
                 let mut actual = CompiledExpressionInstance::try_new(
@@ -1117,20 +1007,9 @@ fn runtime_scalar_memory_bitwise_bigint_frames_and_filters_keep_same_scope_and_r
                     &missing,
                 )
                 .unwrap();
-                assert_eq!(
-                    evaluate_all(&mut actual, root(&program), &input, &missing)
-                        .unwrap_err()
-                        .cause(),
-                    &ExecutionFailureCause::RuntimeScalarMemory(
-                        RuntimeScalarMemoryRefusal::MissingQueryMemory
-                    )
-                );
-                assert!(matches!(
-                    evaluate_all(&mut actual, root(&program), &input, &funded)
-                        .unwrap_err()
-                        .cause(),
-                    ExecutionFailureCause::Kernel(KernelFailure::InstanceFailed)
-                ));
+                let first = evaluate_all(&mut actual, root(&program), &input, &missing).unwrap();
+                let repeated = evaluate_all(&mut actual, root(&program), &input, &funded).unwrap();
+                assert_eq!(first.to_data(), repeated.to_data());
                 if matches!(shape, Shape::Direct) {
                     for n in [0, 4] {
                         let input = RecordBatch::try_new(

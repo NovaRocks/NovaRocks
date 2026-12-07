@@ -161,6 +161,7 @@ struct LocalPreparedWriterPartial {
 /// The immutable per-node facts every driver copies when it opens its writer.
 struct TableWriterPlan {
     resources: Option<novarocks_spi::connector::ConnectorExecutionResources>,
+    physical_written_bytes: Option<novarocks_spi::connector::ConnectorIoBytes>,
     position_shards: Option<Arc<crate::exec::node::table_writer::PositionShardWriterSources>>,
     handle: ConnectorWriterHandle,
     target: WriteTargetOrdinal,
@@ -237,6 +238,7 @@ impl TableWriterOperatorFactory {
             name,
             plan: Arc::new(TableWriterPlan {
                 resources: binding.resources.clone(),
+                physical_written_bytes: binding.physical_written_bytes.clone(),
                 position_shards: binding.position_shards.clone(),
                 handle: binding.handle.clone(),
                 target,
@@ -315,8 +317,15 @@ impl TableWriterOperatorFactory {
         let physical = plan
             .physical_template
             .for_driver(u32::try_from(driver_id.max(0)).unwrap_or(u32::MAX));
+        let physical_written_bytes = plan
+            .physical_written_bytes
+            .as_ref()
+            .map(novarocks_spi::connector::ConnectorIoBytes::child);
         let request = ConnectorOpenWriterRequest {
             resources: plan.resources.clone(),
+            physical_written_bytes: physical_written_bytes
+                .as_ref()
+                .map(novarocks_spi::connector::ConnectorIoBytes::recorder),
             handle: plan.handle.clone(),
             target: plan.target,
             expected_schema: Arc::clone(&plan.expected_schema),
@@ -368,6 +377,7 @@ impl TableWriterOperatorFactory {
             aggregate_guard: Arc::clone(&plan.aggregate_guard),
             state: TableWriterState::Open,
             physical_rows: 0,
+            physical_written_bytes,
             aggregate_output: None,
             aggregate_output_row: 0,
             writer_completion: None,
@@ -465,6 +475,7 @@ struct TableWriterOperator {
     aggregate_guard: Arc<dyn TableWriteAggregateFaultHook>,
     state: TableWriterState,
     physical_rows: u64,
+    physical_written_bytes: Option<novarocks_spi::connector::ConnectorIoBytes>,
     aggregate_output: Option<Chunk>,
     aggregate_output_row: usize,
     writer_completion: Option<WriterCompletion>,
@@ -1473,6 +1484,16 @@ impl TableWriterOperator {
         let Some(profiles) = self.profiles.as_ref() else {
             return;
         };
+        if let Some(bytes) = self
+            .physical_written_bytes
+            .as_ref()
+            .and_then(novarocks_spi::connector::ConnectorIoBytes::snapshot)
+        {
+            profiles.common.counter_set_bytes(
+                "ConnectorFileBytesWritten",
+                i64::try_from(bytes).unwrap_or(i64::MAX),
+            );
+        }
         let writer = self.writer.metrics();
         profiles.common.counter_set_unit(
             "WriterQueueBlockedChecks",

@@ -35,6 +35,9 @@ pub struct ProtocolMembership {
 #[derive(Clone, Debug)]
 pub struct ProtocolTaskChange {
     pub identity: TaskIdentity,
+    pub create_ownership_proven: bool,
+    pub create_rejected: bool,
+    pub convergence: Option<novarocks_execution_contract::TaskConvergenceReceipt>,
     pub status: Option<TaskStatus>,
     pub first_writer_witness: Option<TaskStatus>,
 }

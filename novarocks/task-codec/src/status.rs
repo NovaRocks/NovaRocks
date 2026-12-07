@@ -17,6 +17,7 @@
 
 //! Task status, cursor, subscription, and final task info codec.
 
+use novarocks_execution_contract::TaskExecutionCounters;
 use novarocks_execution_contract::failure::{
     FailureClass, FailureEvidence, FailureFact, FailureReason, FailureRowPosition,
     RepresentationBoundary, RepresentationFacts, RepresentationLayout, ResourceDimension,
@@ -531,7 +532,40 @@ pub fn decode_task_status(
         Some(writer) => status.with_writer(decode_writer(writer, path.field("writer"))?),
         None => status,
     };
-    Ok(status)
+    Ok(match &src.execution_counters {
+        Some(counters) => status.with_execution_counters(decode_execution_counters(counters)),
+        None => status,
+    })
+}
+
+pub(crate) fn decode_execution_counters(
+    src: &novarocks::TaskExecutionCounters,
+) -> TaskExecutionCounters {
+    TaskExecutionCounters {
+        total_drivers: src.total_drivers,
+        queued_drivers: src.queued_drivers,
+        running_drivers: src.running_drivers,
+        completed_drivers: src.completed_drivers,
+        processed_rows: src.processed_rows,
+        physical_input_bytes: src.physical_input_bytes,
+        internal_network_input_bytes: src.internal_network_input_bytes,
+        physical_written_bytes: src.physical_written_bytes,
+    }
+}
+
+pub(crate) fn encode_execution_counters(
+    value: TaskExecutionCounters,
+) -> novarocks::TaskExecutionCounters {
+    novarocks::TaskExecutionCounters {
+        total_drivers: value.total_drivers,
+        queued_drivers: value.queued_drivers,
+        running_drivers: value.running_drivers,
+        completed_drivers: value.completed_drivers,
+        processed_rows: value.processed_rows,
+        physical_input_bytes: value.physical_input_bytes,
+        internal_network_input_bytes: value.internal_network_input_bytes,
+        physical_written_bytes: value.physical_written_bytes,
+    }
 }
 
 fn decode_resources(src: &novarocks::TaskResourceFacts) -> TaskResourceFacts {
@@ -601,6 +635,7 @@ pub fn encode_task_status(value: &TaskStatus) -> novarocks::TaskStatus {
             prepared_write_entries: writer.prepared_write_entries(),
         }),
         installed: Some(value.installed()),
+        execution_counters: value.execution_counters().map(encode_execution_counters),
     }
 }
 

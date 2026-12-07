@@ -21,11 +21,9 @@ mod shift_helpers;
 #[path = "support/shift_runtime_funding.rs"]
 mod shift_support;
 use arrow::array::{Array, Int64Array};
-use novarocks_execution::runtime::scalar_memory::{
-    RuntimeScalarMemoryRefusal,
-    test_support::{RuntimeScalarFrameForTest, RuntimeScalarWrapperForTest},
+use novarocks_execution::runtime::scalar_memory::test_support::{
+    RuntimeScalarFrameForTest, RuntimeScalarWrapperForTest,
 };
-use novarocks_expression::ScalarCallFailure;
 use novarocks_functions::{EvaluatedArgument, Selection};
 use novarocks_memory::lane::global_store;
 use shift_helpers::*;
@@ -53,7 +51,7 @@ fn original_production_frame_values_keep_account_through_alias_last_free() {
             Some(binding.clone()),
         )
         .unwrap();
-        let output = frame.evaluate(&input).unwrap();
+        let output = attributed(&binding, || frame.evaluate(&input).unwrap());
         let output_array = output.as_any().downcast_ref::<Int64Array>().unwrap();
         let expected = match name {
             "bitwise_left_shift" => -14,
@@ -130,8 +128,9 @@ fn original_complete_wrapper_nullable_buffers_keep_account_through_alias_last_fr
             EvaluatedArgument::Column(&input.columns()[0]),
             EvaluatedArgument::Column(&input.columns()[1]),
         ];
-        let (output, receipt) = wrapper.evaluate(Selection::all(4096), &arguments);
-        assert_settled(&receipt);
+        let output = attributed(&binding, || {
+            wrapper.evaluate(Selection::all(4096), &arguments)
+        });
         let (_, values, errors) = output.unwrap().into_parts();
         assert!(errors.is_empty());
         let array = values.as_any().downcast_ref::<Int64Array>().unwrap();
@@ -155,13 +154,6 @@ fn original_complete_wrapper_nullable_buffers_keep_account_through_alias_last_fr
         // complete ScalarV1 wrapper under this target's sole shipping GLOBAL.
         let value_tag = unsafe { original_shift_tag(&value_alias) };
         let null_tag = unsafe { original_shift_tag(&null_alias) };
-        eprintln!(
-            "Wrapper source={name} rows=4096 values_capacity={} bitmap_capacity={} values_record={value_tag:?} bitmap_record={null_tag:?} workset={} settlement={:?}",
-            value_alias.capacity(),
-            null_alias.capacity(),
-            receipt.workset_bytes.unwrap(),
-            receipt.body.settlement
-        );
         for tag in [value_tag, null_tag] {
             assert_origin(tag, &binding);
         }
@@ -197,7 +189,7 @@ fn original_complete_wrapper_nullable_buffers_keep_account_through_alias_last_fr
     }
 }
 #[test]
-fn original_complete_wrapper_empty_small_and_missing_keep_existing_policy() {
+fn original_complete_wrapper_empty_and_small_use_ordinary_backing() {
     let _ = novarocks_server_application::memory_observation::snapshot();
     for rows in [0, 3] {
         let binding = binding();
@@ -216,18 +208,12 @@ fn original_complete_wrapper_empty_small_and_missing_keep_existing_policy() {
             EvaluatedArgument::Column(&input.columns()[0]),
             EvaluatedArgument::Column(&input.columns()[1]),
         ];
-        let (values, receipt) = wrapper.evaluate(Selection::all(rows), &arguments);
+        let values = attributed(&binding, || {
+            wrapper.evaluate(Selection::all(rows), &arguments)
+        });
         let (_, values, errors) = values.unwrap().into_parts();
         assert!(errors.is_empty());
         assert_eq!(values.len(), rows);
-        eprintln!(
-            "Wrapper small rows={rows} workset={} settlement={:?}",
-            receipt.workset_bytes.unwrap(),
-            receipt.body.settlement
-        );
-        assert!(receipt.workset_bytes.unwrap() >= 512);
-        assert_eq!(receipt.body.settlement.as_ref().unwrap().accepted_live, 0);
-        assert_eq!(receipt.body.settlement.as_ref().unwrap().debt, 0);
         assert!(
             values
                 .as_any()
@@ -246,12 +232,12 @@ fn original_complete_wrapper_empty_small_and_missing_keep_existing_policy() {
             None,
         )
         .unwrap();
-        let (failure, refused) = missing.evaluate(Selection::all(rows), &arguments);
-        assert_eq!(
-            failure.unwrap_err(),
-            ScalarCallFailure::Host(RuntimeScalarMemoryRefusal::MissingQueryMemory)
-        );
-        assert!(refused.body.settlement.is_none());
+        let (_, unbound_values, errors) = missing
+            .evaluate(Selection::all(rows), &arguments)
+            .unwrap()
+            .into_parts();
+        assert!(errors.is_empty());
+        assert_eq!(unbound_values.to_data(), values.to_data());
         drop(wrapper);
         drop(missing);
         drop(values);

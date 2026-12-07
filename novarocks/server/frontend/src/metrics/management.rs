@@ -1133,7 +1133,7 @@ mod tests {
             .create_account(AccountKind::Work, ExternalRef::NONE)
             .unwrap();
         let domain = query.create_domain(1_024).unwrap();
-        let mut scope = domain.activate(1_024, 0).unwrap();
+        let mut scope = domain.activate(1_024).unwrap();
         let origin = scope.record_allocation(1_024);
         let sample =
             serde_json::to_value(super::MemoryAuthorityManagementSnapshot::of(&authority)).unwrap();

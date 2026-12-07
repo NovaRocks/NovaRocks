@@ -1,0 +1,4 @@
+interface:
+  display_name: "NovaRocks Linux Test Points on Aliyun ECS"
+  short_description: "Run only the plan-listed Linux test points on a task-scoped ECS"
+  default_prompt: "Use $novarocks-aliyun-ecs-dev to run the Linux test points listed in the approved plan on a task-scoped Aliyun ECS, then retrieve evidence and release the instance."

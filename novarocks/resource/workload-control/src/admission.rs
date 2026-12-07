@@ -654,7 +654,12 @@ impl QueryAdmission {
                     let config = state
                         .result_capacity
                         .expect("a counted window has its capacity profile");
-                    adopt_window(&self.scope, class, config.all_objects_bytes[class.index()])
+                    adopt_window(
+                        state,
+                        &self.scope,
+                        class,
+                        config.all_objects_bytes[class.index()],
+                    )
                 }),
             }));
         });

@@ -24,7 +24,7 @@ fn accepting_the_same_debt_does_not_clear_a_prior_denial() {
     let q = work(&a);
     q.install_policy(2_048 + OWNER_METADATA_BYTES, LimitDimension::Work);
     let d = q.create_domain(2_048).unwrap();
-    let mut l = d.activate(2_048, 0).unwrap();
+    let mut l = d.activate(2_048).unwrap();
     let p = l.record_allocation(3_072);
     let r = l.finish();
     assert!(r.next_step.is_err());
@@ -41,7 +41,7 @@ fn a_free_cannot_turn_stale_debt_into_new_rights_while_frozen() {
     let q = work(&a);
     q.prefund(4_096).unwrap();
     let d = q.create_domain(0).unwrap();
-    let mut l = d.activate(0, 0).unwrap();
+    let mut l = d.activate(0).unwrap();
     let p = l.record_allocation(1_024);
     l.finish();
     let mut w = a.take_capacity_writer().unwrap();
@@ -57,7 +57,7 @@ fn protected_trim_accepts_real_debt_release_without_minting_free_rights() {
     let control = a.install_control_branch(4_096).unwrap();
     let baseline = a.root().committed_bytes();
     let d = control.create_domain(5).unwrap();
-    let mut scope = d.activate(5, 0).unwrap();
+    let mut scope = d.activate(5).unwrap();
     let released = scope.record_allocation(9);
     let retained = scope.record_allocation(1);
     assert_eq!(scope.finish().debt, 5);
@@ -84,7 +84,7 @@ fn protected_retirement_keeps_unbacked_residual_until_real_free() {
     let control = a.install_control_branch(4_096).unwrap();
     let baseline = a.root().committed_bytes();
     let d = control.create_domain(1).unwrap();
-    let mut scope = d.activate(1, 0).unwrap();
+    let mut scope = d.activate(1).unwrap();
     let origin = scope.record_allocation(2);
     assert_eq!(scope.finish().debt, 1);
     d.stop_producing().unwrap();
@@ -111,7 +111,7 @@ fn unbacked_control_exposure_cannot_make_protected_treasury_refundable() {
     let control = a.install_control_branch(floor).unwrap();
     let baseline = a.root().committed_bytes();
     let d = control.create_domain(1).unwrap();
-    let mut scope = d.activate(1, 0).unwrap();
+    let mut scope = d.activate(1).unwrap();
     let origin = scope.record_allocation(2);
     assert_eq!(scope.finish().debt, 1);
     d.stop_producing().unwrap();
@@ -134,7 +134,7 @@ fn account_handoff_preserves_residual_debt_and_cannot_authorize_it() {
     let a = authority(32_768);
     let q = work(&a);
     let d = q.create_domain(1).unwrap();
-    let mut scope = d.activate(1, 0).unwrap();
+    let mut scope = d.activate(1).unwrap();
     let origin = scope.record_allocation(2);
     scope.finish();
     // Remove unrelated quantum slack before measuring the pure handoff.

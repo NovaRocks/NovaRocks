@@ -140,7 +140,7 @@ impl Lane {
         self.0.record.store()
     }
     pub(crate) fn bump_sequence(&self) {
-        self.record().sequence.fetch_add(1, Ordering::Release);
+        self.record().bump_sequence();
     }
     pub fn live_bytes(&self) -> u64 {
         let record = self.record();

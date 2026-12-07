@@ -82,6 +82,7 @@ struct Captured {
     scope: WorkScope,
     cancellation: QueryCancellationView,
     session: SessionToken,
+    statement: novarocks_query::session_control::StatementToken,
     input_catalog: Option<String>,
     input_schema: String,
     selected_error: Option<QueryServiceError>,
@@ -169,6 +170,8 @@ struct FixtureState {
     capacity: ResultCapacityHandle,
     control: QueryControlService,
     captured: Mutex<Vec<Captured>>,
+    observation_window:
+        Mutex<Option<tokio::sync::oneshot::Sender<novarocks_workload_control::ResultWindowAlias>>>,
     opened: AtomicUsize,
     completed: AtomicUsize,
     terminal_drops: AtomicUsize,
@@ -253,6 +256,7 @@ impl Fixture {
             capacity,
             control: control.clone(),
             captured: Mutex::new(Vec::new()),
+            observation_window: Mutex::new(None),
             opened: AtomicUsize::new(0),
             completed: AtomicUsize::new(0),
             terminal_drops: AtomicUsize::new(0),
@@ -574,6 +578,12 @@ impl QuerySession for Session {
             statement.cancellation().clone(),
             self.state.deadline_ms,
         );
+        if let Some(capture) = self.state.observation_window.lock().unwrap().take() {
+            let window = statement
+                .result_window_alias()
+                .expect("observed fixture owns its result window");
+            assert!(capture.send(window).is_ok());
+        }
         // The executor selects this typed domain failure before a late protocol
         // command. A held return models the original action still exiting.
         let selected_error = match self.state.mode {
@@ -595,6 +605,7 @@ impl QuerySession for Session {
             scope: statement.scope().clone(),
             cancellation: cancellation.clone(),
             session: self.token,
+            statement: statement.token(),
             input_catalog: self.input.current_catalog().map(str::to_owned),
             input_schema: self.input.current_database().to_owned(),
             selected_error: selected_error.clone(),
@@ -777,58 +788,6 @@ async fn get(registry: &Arc<TrinoQueryRegistry>, entry: &Arc<QueryEntry>, token:
 }
 
 #[tokio::test]
-async fn final_data_page_retains_original_scope_until_ack_and_terminal_replays_exactly() {
-    let fixture = Fixture::standard();
-    let (entry, queued) = fixture.register();
-    assert_eq!(queued["stats"]["state"], "QUEUED");
-    assert_eq!(queued["stats"]["scheduled"], false);
-    assert_eq!(fixture.state.opened.load(Ordering::Acquire), 0);
-    let data = get(&fixture.registry, &entry, 0).await;
-    assert_eq!(
-        json(&data)["data"],
-        serde_json::json!([["row-one"], ["row-two"]])
-    );
-    assert_eq!(json(&data)["stats"]["state"], "RUNNING");
-    let token = next(&data);
-    fixture.outcome(&entry).await;
-    fixture.assert_live_original();
-    assert_eq!(fixture.protocol_metrics(), (1, 0));
-    let original = bytes(&data);
-    let replay = get(&fixture.registry, &entry, 0).await;
-    assert!(Arc::ptr_eq(&data, &replay));
-    assert_eq!(bytes(&replay), original);
-    assert!(
-        fixture
-            .registry
-            .lookup(entry.id.as_str(), "wrong-slug")
-            .is_none()
-    );
-    assert_eq!(
-        fixture.registry.get(&entry, token + 1).await.err().unwrap(),
-        StatusCode::NOT_FOUND
-    );
-    drop(replay);
-    drop(data);
-    let terminal = get(&fixture.registry, &entry, token).await;
-    assert!(json(&terminal).get("nextUri").is_none());
-    assert!(json(&terminal).get("data").is_none());
-    assert!(json(&terminal).get("updateType").is_none());
-    assert_eq!(json(&terminal)["stats"]["state"], "FINISHED");
-    fixture.assert_released().await;
-    assert_eq!(fixture.protocol_metrics(), (0, 1));
-    let repeated = get(&fixture.registry, &entry, token).await;
-    assert!(Arc::ptr_eq(&terminal, &repeated));
-    assert_eq!(bytes(&repeated), bytes(&terminal));
-    assert_eq!(
-        fixture.registry.get(&entry, 0).await.err().unwrap(),
-        StatusCode::GONE
-    );
-    fixture.registry.cancel(&entry).await;
-    assert_eq!(fixture.protocol_metrics(), (0, 1));
-    fixture.registry.finalize().await;
-}
-
-#[tokio::test]
 async fn partial_response_body_drop_does_not_ack_or_settle_the_original_statement() {
     let fixture = Fixture::standard();
     let (entry, _) = fixture.register();
@@ -996,179 +955,6 @@ async fn abandonment_settles_unsealed_and_sealed_originals_and_terminal_tombston
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
-async fn terminal_ack_delete_and_finalize_race_settles_original_owner_only_once() {
-    // The two existing data owners have different funding: ordinary local
-    // result windows consume a position; counted completion rows retain their
-    // same Internal Root budget. Do not relabel the latter as a Client window.
-    for (mode, flush, class) in [
-        (OutputMode::Rows, false, ResultWindowClass::Local),
-        (OutputMode::Counted(0), true, ResultWindowClass::Internal),
-    ] {
-        let fixture = Fixture::configured(false, false, mode, Duration::from_secs(60), None);
-        let (entry, _) = fixture.register();
-        let page = get(&fixture.registry, &entry, 0).await;
-        fixture.outcome(&entry).await;
-        fixture.assert_live_original();
-        let wire = json(&page);
-        assert_eq!(
-            wire["data"],
-            if flush {
-                serde_json::json!([[0]])
-            } else {
-                serde_json::json!([["row-one"], ["row-two"]])
-            }
-        );
-        let original = fixture.captured();
-        let window = page
-            ._window
-            .as_ref()
-            .expect("real data retains its original window");
-        assert_eq!(window.class(), class);
-        assert!(window.is_for_scope(&original.scope));
-        let held_positions = fixture.state.capacity.snapshot().held_positions;
-        let expected_bytes = bytes(&page);
-        let weak_page = Arc::downgrade(&page);
-        let token = next(&page);
-        let deadlines = WriteDeadlines::new(Duration::from_secs(30));
-        let mut body = deadlines
-            .wrap(body::response(page.clone(), entry.progress.clone()))
-            .into_body();
-        let mut transported = Vec::new();
-        let mut frames = Vec::new();
-        while let Some(frame) = poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await {
-            let frame = frame.unwrap();
-            transported.extend_from_slice(frame.data_ref().expect("original HTTP data frame"));
-            // These are actual original transport Frames, including row
-            // backing. Retain them across logical ACK beside Page custody.
-            frames.push(frame);
-        }
-        assert_eq!(transported, expected_bytes);
-        drop(body);
-        drop(page);
-        assert!(deadlines.has_pending());
-        assert!(weak_page.upgrade().is_some());
-
-        let barrier = Arc::new(Barrier::new(3));
-        let ack = {
-            let registry = fixture.registry.clone();
-            let entry = entry.clone();
-            let barrier = barrier.clone();
-            tokio::spawn(async move {
-                barrier.wait().await;
-                registry.get(&entry, token).await.unwrap()
-            })
-        };
-        let cancel = {
-            let registry = fixture.registry.clone();
-            let entry = entry.clone();
-            let barrier = barrier.clone();
-            tokio::spawn(async move {
-                barrier.wait().await;
-                registry.cancel(&entry).await;
-            })
-        };
-        let finalize = {
-            let registry = fixture.registry.clone();
-            let barrier = barrier.clone();
-            tokio::spawn(async move {
-                barrier.wait().await;
-                registry.finalize().await;
-            })
-        };
-        let terminal = tokio::time::timeout(Duration::from_secs(5), ack)
-            .await
-            .unwrap()
-            .unwrap();
-        tokio::time::timeout(Duration::from_secs(5), cancel)
-            .await
-            .unwrap()
-            .unwrap();
-        tokio::time::timeout(Duration::from_secs(5), finalize)
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(json(&terminal).get("nextUri").is_none());
-        assert!(terminal._window.is_none());
-        assert_eq!(fixture.state.completed.load(Ordering::Acquire), 1);
-        assert_eq!(fixture.state.terminal_drops.load(Ordering::Acquire), 1);
-        assert_eq!(fixture.protocol_metrics(), (0, 1));
-        assert_eq!(fixture.captured().cancellation.reason(), None);
-        // Logical ACK/DELETE/finalize have settled the original protocol once,
-        // but cannot refund the real backing still held by the old HTTP write.
-        assert!(weak_page.upgrade().is_some());
-        assert_eq!(
-            fixture
-                .state
-                .host
-                .observation()
-                .snapshot()
-                .root_responsibilities,
-            1
-        );
-        assert_eq!(
-            fixture.state.capacity.snapshot().held_positions,
-            held_positions
-        );
-        let repeated = get(&fixture.registry, &entry, token).await;
-        assert!(Arc::ptr_eq(&terminal, &repeated));
-        assert_eq!(bytes(&terminal), bytes(&repeated));
-        fixture.registry.cancel(&entry).await;
-        fixture.registry.finalize().await;
-        assert_eq!(fixture.state.completed.load(Ordering::Acquire), 1);
-        assert_eq!(fixture.state.terminal_drops.load(Ordering::Acquire), 1);
-        assert_eq!(fixture.protocol_metrics(), (0, 1));
-        assert!(weak_page.upgrade().is_some());
-        assert_eq!(
-            fixture
-                .state
-                .host
-                .observation()
-                .snapshot()
-                .root_responsibilities,
-            1
-        );
-        assert_eq!(
-            fixture.state.capacity.snapshot().held_positions,
-            held_positions
-        );
-        drop(repeated);
-        drop(terminal);
-
-        // Actual transport Frames exit before an actual successful flush or
-        // failed-connection custody Drop can refund their original backing.
-        drop(frames);
-        assert!(weak_page.upgrade().is_some());
-        assert_eq!(
-            fixture
-                .state
-                .host
-                .observation()
-                .snapshot()
-                .root_responsibilities,
-            1
-        );
-        assert_eq!(
-            fixture.state.capacity.snapshot().held_positions,
-            held_positions
-        );
-        if flush {
-            deadlines.flushed();
-            assert!(!deadlines.has_pending());
-        } else {
-            // The original failed/closed connection retires its actual write
-            // custody. Dropping the earlier body alone did not do that.
-            drop(deadlines);
-        }
-        assert!(weak_page.upgrade().is_none());
-        fixture.assert_released().await;
-        assert_eq!(fixture.protocol_metrics(), (0, 1));
-        fixture.registry.cancel(&entry).await;
-        fixture.registry.finalize().await;
-        fixture.assert_released().await;
-    }
-}
-
 #[tokio::test]
 async fn draining_rejects_registered_and_new_submissions_without_creating_work() {
     let fixture = Fixture::standard();
@@ -1180,6 +966,8 @@ async fn draining_rejects_registered_and_new_submissions_without_creating_work()
         "SERVER_SHUTTING_DOWN"
     );
     assert_eq!(json(&terminal)["stats"]["scheduled"], false);
+    assert_eq!(json(&terminal)["stats"]["nodes"], 0);
+    assert_eq!(json(&terminal)["stats"]["totalSplits"], 0);
     let headers = HeaderMap::from_iter([(
         axum::http::HeaderName::from_static("x-trino-user"),
         HeaderValue::from_static("root"),
@@ -1190,6 +978,9 @@ async fn draining_rejects_registered_and_new_submissions_without_creating_work()
         .register(request, "http://localhost:8080".into());
     assert_eq!(json(&page)["error"]["errorName"], "SERVER_SHUTTING_DOWN");
     assert_eq!(json(&page)["stats"]["scheduled"], false);
+    assert_eq!(json(&page)["stats"]["nodes"], 0);
+    assert_eq!(json(&page)["stats"]["totalSplits"], 0);
+    assert!(json(&page)["stats"].get("rootStage").is_none());
     assert!(json(&page).get("nextUri").is_none());
     assert_eq!(fixture.state.opened.load(Ordering::Acquire), 0);
     assert_eq!(
@@ -1536,116 +1327,6 @@ async fn original_deadline_or_shutdown_wins_before_late_delete_or_idle_abandon()
             );
             fixture.assert_released().await;
             fixture.registry.finalize().await;
-        }
-    }
-}
-
-#[tokio::test]
-async fn originating_governed_failure_survives_late_commands_before_and_after_driver_publication() {
-    for (reason, expected_name, expected_code) in [
-        (
-            QueryFailureReason::CommitUnknown,
-            "GENERIC_INTERNAL_ERROR",
-            65536,
-        ),
-        (
-            QueryFailureReason::TransportCapacity,
-            "GENERIC_INSUFFICIENT_RESOURCES",
-            131072,
-        ),
-        (QueryFailureReason::BackendLost, "REMOTE_HOST_GONE", 65558),
-    ] {
-        for published in [false, true] {
-            for command in [LateCommand::Delete, LateCommand::IdleAbandon] {
-                let fixture = Fixture::configured(
-                    true,
-                    true,
-                    OutputMode::Failure(reason),
-                    Duration::from_secs(3600),
-                    None,
-                );
-                let (entry, _) = fixture.register();
-                let empty = get(&fixture.registry, &entry, 0).await;
-                let token = next(&empty);
-                drop(empty);
-                fixture.assert_live_original();
-                let captured = fixture.captured();
-                let selected = captured
-                    .selected_error
-                    .as_ref()
-                    .expect("executor selected a typed originating failure");
-                assert_eq!(
-                    selected.execution_failure().unwrap().fact(),
-                    reason.failure_fact()
-                );
-                if published {
-                    fixture.release_execute();
-                    fixture.outcome(&entry).await;
-                    fixture.assert_live_original();
-                }
-                let join = begin_late_command(&fixture, &entry, command).await;
-                if !published {
-                    assert_eq!(
-                        fixture
-                            .state
-                            .host
-                            .observation()
-                            .snapshot()
-                            .root_responsibilities,
-                        1
-                    );
-                    assert_eq!(fixture.state.completed.load(Ordering::Acquire), 0);
-                    fixture.release_execute();
-                }
-                if let Some(join) = join {
-                    join.await.unwrap();
-                }
-                wait_settled(&entry).await;
-                let terminal = get(&fixture.registry, &entry, token).await;
-                let wire = json(&terminal);
-                assert_eq!(
-                    wire["error"]["errorName"], expected_name,
-                    "{reason:?} {command:?} published={published}"
-                );
-                assert_eq!(
-                    wire["error"]["errorCode"], expected_code,
-                    "{reason:?} {command:?} published={published}"
-                );
-                assert_eq!(wire["error"]["message"], selected.message());
-                assert!(wire.get("updateType").is_none());
-                assert!(terminal.headers.is_empty());
-                if reason == QueryFailureReason::CommitUnknown {
-                    let message = wire["error"]["message"].as_str().unwrap();
-                    assert!(message.contains("[query.execution.commit_unknown]"));
-                    assert!(message.contains("CommitUnknown"));
-                    assert!(message.contains("do_not_retry=true"));
-                    assert!(message.contains("do not retry statement"));
-                }
-                if published {
-                    assert_eq!(
-                        captured.cancellation.reason(),
-                        None,
-                        "a completed driver cannot invent a new scope cancellation"
-                    );
-                }
-                assert!(!matches!(
-                    entry.state.lock().await.phase,
-                    Phase::Settled {
-                        abandoned: true,
-                        ..
-                    }
-                ));
-                assert_eq!(fixture.settlement_count("failed"), 1);
-                assert_eq!(fixture.settlement_count("client_cancel"), 0);
-                assert_eq!(fixture.settlement_count("abandoned"), 0);
-                assert_eq!(fixture.protocol_metrics(), (0, 1));
-                assert_eq!(
-                    bytes(&terminal),
-                    bytes(get(&fixture.registry, &entry, token).await.as_ref())
-                );
-                fixture.assert_released().await;
-                fixture.registry.finalize().await;
-            }
         }
     }
 }
@@ -2540,3 +2221,9 @@ async fn invalid_get_does_not_refresh_original_client_heartbeat_or_claim() {
     );
     fixture.registry.finalize().await;
 }
+
+#[path = "registry/tests/replay.rs"]
+mod replay;
+
+#[path = "registry/tests/settlement.rs"]
+mod settlement;

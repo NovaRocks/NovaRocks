@@ -732,6 +732,7 @@ impl SingleRootLifecycle {
             CoveredStatusStreamFact::TaskConvergence(TaskConvergenceReceipt::actual_stopped(
                 self.root,
                 TaskConvergenceVersion::FIRST,
+                novarocks_execution_contract::TaskExecutionCounters::default(),
             )),
             self.task_revision,
         ));
@@ -1393,6 +1394,7 @@ impl TaskWirePeer {
                         TaskConvergenceReceipt::actual_stopped(
                             script.root,
                             TaskConvergenceVersion::FIRST,
+                            novarocks_execution_contract::TaskExecutionCounters::default(),
                         ),
                     )
                 };
@@ -4391,6 +4393,7 @@ fn covered_identity_violations_retain_their_typed_failure_for_every_carrier() {
             CoveredStatusStreamFact::TaskConvergence(TaskConvergenceReceipt::actual_stopped(
                 foreign_task,
                 TaskConvergenceVersion::FIRST,
+                novarocks_execution_contract::TaskExecutionCounters::default(),
             )),
             CoveredStatusStreamFact::ParticipationConvergence(convergence_receipt(
                 foreign_participation,

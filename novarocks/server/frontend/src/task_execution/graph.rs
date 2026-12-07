@@ -337,6 +337,38 @@ impl TaskGraph {
         self.edges.values()
     }
 
+    /// Read the exact frozen member and edge order for statement observation.
+    pub(crate) fn statement_stages(
+        &self,
+    ) -> Vec<novarocks_query::query_control::StatementStagePlan> {
+        use novarocks_query::query_control::StatementStagePlan;
+
+        let mut stages = BTreeMap::<StageId, (Vec<TaskIdentity>, Vec<StageId>, bool)>::new();
+        for task in self.tasks.values() {
+            let (members, _, table_scan) = stages.entry(task.stage_id()).or_default();
+            members.push(task.identity());
+            *table_scan |= !task.split_plan_nodes.is_empty();
+        }
+        for edge in self.edges.values() {
+            stages
+                .get_mut(&edge.consumer_stage)
+                .expect("the frozen edge names an existing destination stage")
+                .1
+                .push(edge.producer_stage);
+        }
+        stages
+            .into_iter()
+            .map(
+                |(stage, (tasks, upstream, table_scan))| StatementStagePlan {
+                    stage,
+                    tasks: tasks.into_boxed_slice(),
+                    upstream: upstream.into_boxed_slice(),
+                    table_scan,
+                },
+            )
+            .collect()
+    }
+
     /// Every participation this attempt establishes: exactly one per backend
     /// process carrying at least one task.
     pub fn participations(&self) -> impl ExactSizeIterator<Item = &ParticipationRef> + '_ {

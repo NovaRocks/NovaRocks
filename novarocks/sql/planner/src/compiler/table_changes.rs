@@ -1,0 +1,503 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! SQL completion of the Iceberg file-event relation.
+
+use std::sync::Arc;
+
+use novarocks_functions::{ConstantValidation, ConstantValue, PureEngineFunctionCatalog};
+use novarocks_spi::connector::{ConnectorInstanceId, ConnectorProviderBindingKey};
+use novarocks_sql_parser::{
+    Span,
+    ast::{self, Visit},
+};
+use novarocks_type_contract::{CompilePhase, PureCompileControl};
+use novarocks_types::{naming::TableIdentity, schema::ColumnDef};
+
+use super::{
+    CatalogQualification, CatalogQualifications, CompileNeedId, PreparedRequiredConstant,
+    RequiredConstantInput, RequiredConstantRequest, RequiredConstantTarget, SqlCatalogSnapshot,
+    SqlCompileControl, SqlCompileError, SqlFunctionCatalog, SqlPreparedParameters,
+};
+use crate::{
+    analyze_error::AnalyzeError,
+    binding::SqlTableBindingId,
+    catalog::ResolvedAnalyzerTable,
+    planner::table::{ScanSource, SqlScanKind, SqlScanSource, SqlTableIdentity, TableDef},
+};
+
+pub(super) const PARAMETERS: [&str; 4] = [
+    "SCHEMA_NAME",
+    "TABLE_NAME",
+    "START_SNAPSHOT_ID",
+    "END_SNAPSHOT_ID",
+];
+
+pub(crate) fn is_table_changes(name: &ast::ObjectName) -> bool {
+    let parts = &name.parts;
+    matches!(parts.len(), 2 | 3)
+        && parts[parts.len() - 2].value.eq_ignore_ascii_case("system")
+        && parts[parts.len() - 1]
+            .value
+            .eq_ignore_ascii_case("table_changes")
+}
+
+pub(super) fn catalog_candidate(
+    name: &ast::ObjectName,
+    current_catalog: Option<&str>,
+) -> Option<ConnectorInstanceId> {
+    let catalog = if is_table_changes(name) {
+        match name.parts.as_slice() {
+            [catalog, _, _] => Some(catalog.value.as_str()),
+            _ => current_catalog,
+        }
+    } else {
+        None
+    }?;
+    ConnectorInstanceId::try_from_canonical(&catalog.to_lowercase()).ok()
+}
+
+pub(crate) fn function_not_found(name: &ast::ObjectName) -> AnalyzeError {
+    let rendered = name
+        .parts
+        .iter()
+        .map(|part| part.value.as_str())
+        .collect::<Vec<_>>()
+        .join(".");
+    AnalyzeError::unknown_function(
+        format!("Table function '{rendered}' not registered"),
+        name.span,
+    )
+}
+
+pub(super) struct TableChangesPlanningInput<'a> {
+    pub(super) catalog: &'a dyn SqlCatalogSnapshot,
+    pub(super) qualifications: &'a CatalogQualifications,
+    pub(super) functions: Arc<dyn SqlFunctionCatalog>,
+    pub(super) sealed_functions: Arc<PureEngineFunctionCatalog>,
+    pub(super) semantics: &'a crate::sql_mode::SqlSemanticSettings,
+    pub(super) policy: ConstantValidation,
+    pub(super) control: &'a SqlCompileControl,
+}
+
+#[derive(Clone)]
+pub struct TableChangesNeed {
+    call: Arc<TableChangesCall>,
+}
+
+impl PartialEq for TableChangesNeed {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.call, &other.call)
+    }
+}
+
+struct TableChangesCall {
+    id: CompileNeedId,
+    invocation: TableChangesInvocation,
+    prepared: [PreparedRequiredConstant; 4],
+}
+
+/// Immutable SQL occurrence retained across topology replanning.
+#[derive(Clone, Eq, PartialEq)]
+pub struct TableChangesInvocation {
+    catalog: ConnectorProviderBindingKey,
+    syntax: Arc<ast::TableFunctionInvocation>,
+    stored_view: Option<TableIdentity>,
+}
+
+impl TableChangesInvocation {
+    pub fn stored_view(&self) -> Option<&TableIdentity> {
+        self.stored_view.as_ref()
+    }
+}
+
+impl std::fmt::Debug for TableChangesNeed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TableChangesNeed")
+            .field("id", &self.id())
+            .finish_non_exhaustive()
+    }
+}
+
+impl TableChangesNeed {
+    pub fn id(&self) -> CompileNeedId {
+        self.call.id
+    }
+
+    pub fn catalog_binding(&self) -> &ConnectorProviderBindingKey {
+        &self.call.invocation.catalog
+    }
+
+    pub fn span(&self) -> Span {
+        self.call.invocation.syntax.span
+    }
+
+    pub fn arguments(&self) -> &[PreparedRequiredConstant; 4] {
+        &self.call.prepared
+    }
+
+    pub fn invocation(&self) -> &TableChangesInvocation {
+        &self.call.invocation
+    }
+
+    pub fn selectors(
+        &self,
+        values: [ConstantValue; 4],
+    ) -> Result<TableChangesSelectors, SqlCompileError> {
+        for (value, argument) in values.iter().zip(self.arguments()) {
+            let control = argument.control();
+            control.check()?;
+            if !value
+                .value_type()
+                .exactly_equals_checked_observed(argument.value_type(), || {
+                    control.checkpoint(CompilePhase::Validate, 1)
+                })?
+            {
+                return Err(SqlCompileError::InvalidRequest(
+                    "table_changes selector differs from its prepared type".into(),
+                ));
+            }
+        }
+        let [schema, table, start, end] = values;
+        let required = |idx| {
+            AnalyzeError::invalid_function_argument(
+                format!(
+                    "Table function table_changes argument {} must not be NULL",
+                    PARAMETERS[idx]
+                ),
+                self.span(),
+            )
+        };
+        let namespace = schema.try_utf8()?.ok_or_else(|| required(0))?;
+        let table = table.try_utf8()?.ok_or_else(|| required(1))?;
+        if namespace.is_empty() || table.is_empty() {
+            return Err(AnalyzeError::invalid_function_argument(
+                "table_changes schema_name and table_name must be non-empty",
+                self.span(),
+            )
+            .into());
+        }
+        Ok(TableChangesSelectors {
+            relation: TableIdentity {
+                catalog: self.catalog_binding().instance_id.as_str().to_owned(),
+                namespace: namespace.to_lowercase(),
+                table: table.to_lowercase(),
+            },
+            start_snapshot_id: start.try_i64()?.ok_or_else(|| required(2))?,
+            end_snapshot_id: end.try_i64()?.ok_or_else(|| required(3))?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TableChangesSelectors {
+    pub relation: TableIdentity,
+    pub start_snapshot_id: i64,
+    pub end_snapshot_id: i64,
+}
+
+#[derive(Debug)]
+pub struct TableChangesFact {
+    need: TableChangesNeed,
+    table: ResolvedAnalyzerTable,
+}
+
+pub(super) fn validate_descriptions(
+    needs: &[TableChangesNeed],
+    facts: &[TableChangesFact],
+) -> Result<(), SqlCompileError> {
+    if needs.len() != facts.len()
+        || !needs
+            .iter()
+            .zip(facts)
+            .all(|(need, fact)| fact.matches(need))
+    {
+        return Err(SqlCompileError::InvalidRequest(
+            "table_changes descriptions differ from their original invocations".into(),
+        ));
+    }
+    Ok(())
+}
+
+impl TableChangesFact {
+    pub fn new(
+        need: &TableChangesNeed,
+        selectors: &TableChangesSelectors,
+        binding: SqlTableBindingId,
+        columns: Vec<ColumnDef>,
+    ) -> Result<Self, SqlCompileError> {
+        if selectors.relation.catalog != need.catalog_binding().instance_id.as_str() {
+            return Err(SqlCompileError::InvalidRequest(
+                "table_changes fact changed catalog".into(),
+            ));
+        }
+        let relation = &selectors.relation;
+        let table = ResolvedAnalyzerTable::from_planner(
+            Some(&relation.catalog),
+            &relation.namespace,
+            TableDef {
+                name: relation.table.clone(),
+                columns,
+                iceberg_row_lineage_metadata_columns: Vec::new(),
+                source: ScanSource::Sql(SqlScanSource::new(
+                    binding,
+                    SqlTableIdentity {
+                        catalog: relation.catalog.clone(),
+                        namespace: relation.namespace.clone(),
+                        table: relation.table.clone(),
+                    },
+                    SqlScanKind::TableChanges {
+                        occurrence: need.span(),
+                        start_snapshot_id: selectors.start_snapshot_id,
+                        end_snapshot_id: selectors.end_snapshot_id,
+                    },
+                )),
+            },
+        );
+        Ok(Self {
+            need: need.clone(),
+            table,
+        })
+    }
+
+    pub fn id(&self) -> CompileNeedId {
+        self.need.id()
+    }
+
+    pub fn resolved(&self) -> &ResolvedAnalyzerTable {
+        &self.table
+    }
+
+    pub(super) fn matches(&self, need: &TableChangesNeed) -> bool {
+        Arc::ptr_eq(&self.need.call, &need.call)
+    }
+
+    pub(super) fn retained_bytes(&self) -> u64 {
+        self.table
+            .planner
+            .completion_retained_bytes()
+            .unwrap_or(u64::MAX)
+    }
+
+    pub(crate) fn resolve(
+        &self,
+        invocation: &ast::TableFunctionInvocation,
+        catalog: &ConnectorInstanceId,
+        stored_view: Option<&TableIdentity>,
+    ) -> Option<ResolvedAnalyzerTable> {
+        let original = self.need.invocation();
+        (original.syntax.as_ref() == invocation
+            && &original.catalog.instance_id == catalog
+            && original.stored_view() == stored_view)
+            .then(|| self.table.clone())
+    }
+}
+
+fn bind_arguments(
+    invocation: &ast::TableFunctionInvocation,
+) -> Result<[&ast::Expr; 4], AnalyzeError> {
+    if !invocation.copartitioning.is_empty() {
+        return Err(AnalyzeError::unsupported_expression(
+            "table function copartitioning is not supported",
+            invocation.span,
+        ));
+    }
+    let named = invocation
+        .arguments
+        .iter()
+        .filter(|arg| arg.name.is_some())
+        .count();
+    if named != 0 && named != invocation.arguments.len() {
+        return Err(AnalyzeError::invalid_argument(
+            "Named and positional arguments cannot be mixed",
+            invocation.span,
+        ));
+    }
+    let mut args = [None; 4];
+    for (pos, arg) in invocation.arguments.iter().enumerate() {
+        let slot = if let Some(name) = &arg.name {
+            let canonical = if name.quoted {
+                name.value.clone()
+            } else {
+                name.value.to_ascii_uppercase()
+            };
+            PARAMETERS
+                .iter()
+                .position(|p| *p == canonical)
+                .ok_or_else(|| {
+                    AnalyzeError::invalid_function_argument(
+                        format!("Unexpected argument name: {}", name.value),
+                        name.span,
+                    )
+                })?
+        } else if pos < PARAMETERS.len() {
+            pos
+        } else {
+            return Err(AnalyzeError::invalid_argument(
+                "Too many arguments for table_changes",
+                invocation.span,
+            ));
+        };
+        let ast::TableFunctionArgumentValue::Expression(expr) = &arg.value else {
+            return Err(AnalyzeError::unsupported_expression(
+                "table_changes arguments must be scalar",
+                arg.span,
+            ));
+        };
+        if args[slot].replace(expr).is_some() {
+            return Err(AnalyzeError::invalid_function_argument(
+                format!("Duplicate argument: {}", PARAMETERS[slot]),
+                arg.span,
+            ));
+        }
+    }
+    if let Some(slot) = args.iter().position(Option::is_none) {
+        return Err(AnalyzeError::missing_argument(
+            format!("Missing required argument: {}", PARAMETERS[slot]),
+            invocation.span,
+        ));
+    }
+    Ok(args.map(|arg| arg.expect("all parameters are present")))
+}
+
+pub(super) fn prepare_calls(
+    query: &ast::Query,
+    current_catalog: Option<&str>,
+    current_database: &str,
+    parameters: Option<&SqlPreparedParameters>,
+    stored_view: Option<&TableIdentity>,
+    input: &TableChangesPlanningInput<'_>,
+    first_id: u32,
+) -> Result<Box<[TableChangesNeed]>, SqlCompileError> {
+    struct Discovery<'a> {
+        current_catalog: Option<&'a str>,
+        current_database: &'a str,
+        parameters: Option<&'a SqlPreparedParameters>,
+        stored_view: Option<&'a TableIdentity>,
+        input: &'a TableChangesPlanningInput<'a>,
+        next_id: u32,
+        needs: Vec<TableChangesNeed>,
+        error: Option<SqlCompileError>,
+    }
+    impl Discovery<'_> {
+        fn record(
+            &mut self,
+            invocation: &ast::TableFunctionInvocation,
+        ) -> Result<(), SqlCompileError> {
+            let input = self.input;
+            input.control.check()?;
+            let catalog = catalog_candidate(&invocation.name, self.current_catalog)
+                .ok_or_else(|| function_not_found(&invocation.name))?;
+            let Some(CatalogQualification::Ready { provider, binding }) =
+                input.qualifications.observation(&catalog)
+            else {
+                return Err(function_not_found(&invocation.name).into());
+            };
+            if provider.as_str() != "iceberg" {
+                return Err(function_not_found(&invocation.name).into());
+            }
+            if self.needs.iter().any(|need| {
+                need.catalog_binding() == binding && need.invocation().syntax.as_ref() == invocation
+            }) {
+                return Ok(());
+            }
+            let [schema, table, start, end] = bind_arguments(invocation)?;
+            let prepare = |expr, target| {
+                if let Some(parameters) = self.parameters
+                    && parameters.is_description()
+                    && let Some(span) = parameters.first_in_expression(expr)
+                {
+                    return Err(AnalyzeError::unsupported_query_shape(
+                        "DESCRIBE requires bound table_changes arguments",
+                        span,
+                    )
+                    .into());
+                }
+                crate::analyzer::constant_expression::prepare_table_argument(
+                    RequiredConstantRequest {
+                        input: match self.parameters {
+                            Some(parameters) => RequiredConstantInput::PreparedExpression {
+                                expression: expr,
+                                parameters,
+                            },
+                            None => RequiredConstantInput::Expression(expr),
+                        },
+                        target,
+                        catalog: input.catalog,
+                        current_database: self.current_database,
+                        functions: Arc::clone(&input.functions),
+                        sealed_functions: Arc::clone(&input.sealed_functions),
+                        sql_semantics: input.semantics,
+                        constant_policy: input.policy,
+                        control: input.control,
+                    },
+                )
+            };
+            let prepared = [
+                prepare(schema, RequiredConstantTarget::Varchar)?,
+                prepare(table, RequiredConstantTarget::Varchar)?,
+                prepare(start, RequiredConstantTarget::Bigint)?,
+                prepare(end, RequiredConstantTarget::Bigint)?,
+            ];
+            let id = CompileNeedId::new(self.next_id);
+            self.next_id = self.next_id.checked_add(1).ok_or_else(|| {
+                SqlCompileError::InvalidRequest("table_changes need identity overflow".into())
+            })?;
+            self.needs.push(TableChangesNeed {
+                call: Arc::new(TableChangesCall {
+                    id,
+                    invocation: TableChangesInvocation {
+                        catalog: binding.clone(),
+                        syntax: Arc::new(invocation.clone()),
+                        stored_view: self.stored_view.cloned(),
+                    },
+                    prepared,
+                }),
+            });
+            Ok(())
+        }
+    }
+    impl Visit for Discovery<'_> {
+        fn visit_relation(&mut self, relation: &ast::Relation) {
+            if self.error.is_some() {
+                return;
+            }
+            if let ast::Relation::TableFunction(invocation) = relation
+                && is_table_changes(&invocation.name)
+            {
+                self.error = self.record(invocation).err();
+                return;
+            }
+            ast::walk_relation(self, relation);
+        }
+    }
+    let mut discovery = Discovery {
+        current_catalog,
+        current_database,
+        parameters,
+        stored_view,
+        input,
+        next_id: first_id,
+        needs: Vec::new(),
+        error: None,
+    };
+    discovery.visit_query(query);
+    match discovery.error {
+        Some(error) => Err(error),
+        None => Ok(discovery.needs.into_boxed_slice()),
+    }
+}

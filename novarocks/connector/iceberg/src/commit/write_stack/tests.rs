@@ -3272,6 +3272,7 @@ impl FrozenRewriteLake {
         let fragments = self.executor.block_on(async {
             let mut writer = execution
                 .open_writer(ConnectorOpenWriterRequest {
+                    physical_written_bytes: None,
                     resources: Some(super::test_support::writer_resources()),
                     handle: target.handle().clone(),
                     target: target.ordinal(),
@@ -4359,6 +4360,7 @@ fn seal_test_data_output(
         .unwrap();
     let mut writer = executor
         .block_on(execution.open_writer(ConnectorOpenWriterRequest {
+            physical_written_bytes: None,
             resources: Some(super::test_support::writer_resources()),
             handle: target.handle().clone(),
             target: target.ordinal(),
@@ -5356,6 +5358,7 @@ fn open_streaming_data_writer(
     let writer = lake
         .executor
         .block_on(execution.open_writer(ConnectorOpenWriterRequest {
+            physical_written_bytes: None,
             resources: Some(super::test_support::writer_resources()),
             handle: target.handle().clone(),
             target: target.ordinal(),

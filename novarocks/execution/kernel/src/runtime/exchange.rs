@@ -849,6 +849,12 @@ pub enum ExchangePopResult {
     Finished(ExchangeRecvStats),
 }
 
+pub(crate) enum InputDrain {
+    Intake,
+    Pending,
+    Finished,
+}
+
 /// Pins the original receiver and its charged metadata even after routing
 /// removal. Consumption and routing retirement still use their explicit paths.
 pub struct ExchangeReceiverPin {
@@ -882,6 +888,25 @@ impl ExchangeReceiverPin {
         expected_senders: usize,
     ) -> Result<Option<SourcedExchangePopResult>, ExchangeFailure> {
         self.try_pop_unit(expected_senders)
+    }
+
+    pub(crate) fn observe_input_drain(
+        &self,
+        expected_senders: usize,
+    ) -> Result<InputDrain, ExchangeFailure> {
+        let state = self.receiver.mu.lock().expect("exchange receiver lock");
+        if state.canceled {
+            return Err(exchange_stopped());
+        }
+        if !state.chunks.is_empty() || state.units.queued_units() != 0 {
+            return Ok(InputDrain::Intake);
+        }
+        let expected = state.expected_senders.max(expected_senders);
+        Ok(if state.units.exhausted(expected) {
+            InputDrain::Finished
+        } else {
+            InputDrain::Pending
+        })
     }
 
     /// Called by the input owner only after its real source has exhausted

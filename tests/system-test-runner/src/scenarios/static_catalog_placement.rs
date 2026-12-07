@@ -4,14 +4,14 @@ use crate::actors::sql::{self, SqlSession, StatementFailure};
 use crate::scenario::{
     Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures, ScenarioLaunchConfig,
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::RoleTarget;
 use novarocks_cluster_harness::fixture_run::RunBudget;
 use novarocks_cluster_harness::isolated_iceberg_rest::LocalWarehouseRestFixture;
 use novarocks_cluster_harness::preconfigured_catalog::{
     PreparedRoleCatalogDirectory, RoleCatalogFixture,
 };
-use novarocks_cluster_harness::{BackendTopologyRow, TestClusterOwner};
+use novarocks_cluster_harness::{CrossProcessCluster, TestClusterOwner};
 use std::{collections::BTreeMap, path::Path, sync::Mutex};
 
 #[derive(Default)]
@@ -23,7 +23,10 @@ const CLUSTER_SIZE: usize = 3;
 
 impl Scenario for StaticCatalogPlacement {
     fn features(&self) -> ScenarioFeatures {
-        ScenarioFeatures::primary("catalog.placement")
+        ScenarioFeatures {
+            primary: "catalog.placement",
+            secondary: &["table-function"],
+        }
     }
 
     fn name(&self) -> &'static str {
@@ -128,7 +131,63 @@ impl Scenario for StaticCatalogPlacement {
             &[3, 4, 9],
         )?;
 
-        let before = context.handle().launched_backend_topology()?;
+        session.execute("CREATE TABLE cfg_a.ns.events (id BIGINT)")?;
+        session.execute("INSERT INTO cfg_a.ns.events VALUES (10)")?;
+        session.execute("INSERT INTO cfg_a.ns.events VALUES (20)")?;
+        let snapshots = "cfg_a.ns.\"events$snapshots\"";
+        let start = one_integer(
+            &mut session,
+            format!("SELECT snapshot_id FROM {snapshots} WHERE parent_id IS NULL"),
+        )?;
+        let end = one_integer(
+            &mut session,
+            format!("SELECT snapshot_id FROM {snapshots} WHERE parent_id = {start}"),
+        )?;
+        let before_events = task_counts(context.handle())?;
+        assert_rows(
+            &mut session,
+            &format!(
+                "SELECT id FROM TABLE(cfg_a.system.table_changes('ns', 'events', {start}, {end}))"
+            ),
+            &[20],
+        )?;
+        let after_events = task_counts(context.handle())?;
+        let mut finished_roots = 0;
+        for (index, (before, after)) in before_events.iter().zip(&after_events).enumerate() {
+            ensure!(
+                before.process_id == after.process_id,
+                "BE[{index}] changed during event scan"
+            );
+            let created = after
+                .created
+                .checked_sub(before.created)
+                .context("task counter decreased")?;
+            let roots = after
+                .finished_roots
+                .checked_sub(before.finished_roots)
+                .context("root counter decreased")?;
+            finished_roots += roots;
+            // This simple projection has only the scan and its result gather.
+            // The gather is free to run on a backend with no copy of cfg_a.
+            let scans = created
+                .checked_sub(roots)
+                .context("more finished roots than admitted tasks")?;
+            ensure!(
+                (scans > 0) == (index == 0),
+                "file-event scan placement is wrong on BE[{index}]: before={before_events:?}; after={after_events:?}"
+            );
+        }
+        ensure!(
+            finished_roots == 1,
+            "expected one finished event-query root, got {finished_roots}"
+        );
+        context.action(format!(
+            "Event task admissions: before={before_events:?}; after={after_events:?}"
+        ));
+
+        let missing_event_catalog = format!(
+            "SELECT id FROM TABLE(cfg_absent.system.table_changes('ns', 'events', {start}, {end}))"
+        );
         for (query, catalogs) in [
             (
                 "SELECT id FROM cfg_absent.ns.source ORDER BY id",
@@ -138,6 +197,7 @@ impl Scenario for StaticCatalogPlacement {
                 "SELECT id FROM (SELECT id FROM cfg_a.ns.source UNION ALL SELECT id FROM cfg_b.ns.source) t ORDER BY id",
                 &["cfg_a", "cfg_b"][..],
             ),
+            (missing_event_catalog.as_str(), &["cfg_absent"][..]),
         ] {
             let denied = session
                 .execute(query)
@@ -151,19 +211,19 @@ impl Scenario for StaticCatalogPlacement {
                     && catalogs
                         .iter()
                         .all(|catalog| error.message.contains(*catalog))
-                    && before.iter().all(|be| be
-                        .process_id
-                        .as_deref()
-                        .is_some_and(|id| error.message.contains(id))),
+                    && after_events
+                        .iter()
+                        .all(|be| error.message.contains(&be.process_id)),
                 "catalog placement did not identify the unmatched catalogs and exact processes: {error:?}"
             );
         }
-        let after = context.handle().launched_backend_topology()?;
+        let after = task_counts(context.handle())?;
         ensure!(
-            dispatches(&before) == dispatches(&after),
-            "an impossible catalog placement dispatched work: before={before:?}; after={after:?}"
+            after_events == after,
+            "an impossible catalog placement admitted tasks: before={after_events:?}; after={after:?}"
         );
 
+        let before = context.handle().launched_backend_topology()?;
         let deadline = context.deadline();
         context.handle().restart_be_until(0, deadline)?;
         let replacement = context.handle().launched_backend_topology()?;
@@ -195,7 +255,7 @@ impl Scenario for StaticCatalogPlacement {
             &[3, 4, 9],
         )?;
         context.action(
-            "Verified disjoint scan placement, partitioned writes, empty input, zero dispatch on a missing catalog, BE replacement and FE restart",
+            "Verified disjoint scan and file event placement, partitioned writes, empty input, zero dispatch on a missing catalog, BE replacement and FE restart",
         );
         Ok(())
     }
@@ -293,12 +353,47 @@ fn assert_rows(session: &mut SqlSession, query: &str, expected: &[i64]) -> Resul
     Ok(())
 }
 
-fn dispatches(rows: &[BackendTopologyRow]) -> Vec<(&str, u64)> {
-    rows.iter()
-        .filter_map(|row| {
-            row.process_id
-                .as_deref()
-                .map(|id| (id, row.scheduled_fragments))
+fn one_integer(session: &mut SqlSession, query: String) -> Result<i64> {
+    let rows = sql::integer_column(&session.execute(&query)?)?;
+    ensure!(
+        rows.len() == 1,
+        "{query} must return one snapshot ID: {rows:?}"
+    );
+    Ok(rows[0])
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct BackendTaskCounts {
+    process_id: String,
+    created: u64,
+    finished_roots: u64,
+}
+
+fn task_counts(handle: &CrossProcessCluster) -> Result<Vec<BackendTaskCounts>> {
+    handle
+        .launched_backend_topology()?
+        .into_iter()
+        .enumerate()
+        .map(|(index, row)| {
+            let text = handle.backend_prometheus_text(index)?;
+            let sample = |prefix: &str| -> Result<Option<u64>> {
+                let mut values = text.lines().filter_map(|line| line.strip_prefix(prefix));
+                let value = values.next().map(str::parse).transpose()?;
+                ensure!(
+                    values.next().is_none(),
+                    "duplicate BE[{index}] sample {prefix}"
+                );
+                Ok(value)
+            };
+            Ok(BackendTaskCounts {
+                process_id: row.verified_process_id()?.to_string(),
+                created: sample("novarocks_backend_task_execution_tasks_created_total ")?
+                    .with_context(|| format!("BE[{index}] omitted the task admission counter"))?,
+                finished_roots: sample(
+                    "novarocks_backend_task_result_terminals_total{terminal=\"finished\"} ",
+                )?
+                .unwrap_or_default(),
+            })
         })
         .collect()
 }

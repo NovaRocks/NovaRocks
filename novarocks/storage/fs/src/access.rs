@@ -264,6 +264,7 @@ pub struct FsAccessHandle {
     authority: Option<String>,
     root: Option<String>,
     paths: Vec<ResolvedFsPath>,
+    physical_read_bytes: Option<novarocks_spi::connector::ConnectorIoBytesRecorder>,
 }
 
 impl FsAccessHandle {
@@ -273,6 +274,7 @@ impl FsAccessHandle {
         mut self,
         request: novarocks_spi::connector::ConnectorRequestContext,
     ) -> Self {
+        self = self.with_physical_read_bytes(request.physical_read_bytes());
         if request.io_admission().is_some() {
             let base = self.operator.base_context();
             let transport =
@@ -283,6 +285,14 @@ impl FsAccessHandle {
             let context = base.with_http_transport(transport);
             self.operator = self.operator.with_context(context);
         }
+        self
+    }
+
+    pub fn with_physical_read_bytes(
+        mut self,
+        bytes: Option<&novarocks_spi::connector::ConnectorIoBytes>,
+    ) -> Self {
+        self.physical_read_bytes = bytes.map(novarocks_spi::connector::ConnectorIoBytes::recorder);
         self
     }
 
@@ -312,6 +322,7 @@ impl FsAccessHandle {
             authority,
             root,
             paths,
+            physical_read_bytes: None,
         }
     }
 
@@ -786,6 +797,7 @@ impl BoundFile {
                 }
             }
             .map_err(|error| map_opendal_error("read file", error))?;
+            self.record_read_bytes(buffer.len());
             Ok::<Bytes, FileError>(buffer.to_bytes())
         };
         let result =
@@ -861,6 +873,7 @@ impl BoundFile {
                     "file range stream exceeded the fixed target length",
                 ));
             }
+            self.record_read_bytes(chunk.len());
             target[filled..next].copy_from_slice(&chunk);
             filled = next;
         }
@@ -875,6 +888,12 @@ impl BoundFile {
             ));
         }
         Ok(())
+    }
+
+    fn record_read_bytes(&self, bytes: usize) {
+        if let Some(counter) = &self.access.physical_read_bytes {
+            counter.record(bytes as u64);
+        }
     }
 
     pub async fn stat(&self, cancellation: &FileCancellation) -> FileResult<u64> {

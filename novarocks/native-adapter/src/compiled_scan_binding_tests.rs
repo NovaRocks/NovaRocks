@@ -415,6 +415,7 @@ fn bind_filtered(
             ),
             query_options: &options,
             stop: ConnectorStopOwner::new().view(),
+            physical_input_bytes: Default::default(),
             runtime_filters: endpoints,
         },
     )
@@ -637,19 +638,28 @@ fn system_table_read_registers_the_split_execution() {
 #[test]
 fn unsupported_relation_kinds_keep_their_binding_refusal() {
     use novarocks_execution_contract::failure::FailureProjection;
-    for kind in [
+    let kind = ConnectorReadRelationKind::MergeTable;
+    let runtime = test_support::typed_scan_runtime();
+    let read = frozen_read_kind("fixture", TupleDomain::all(), vec![], kind);
+    let error = refusal(&runtime, &recipe(&read), &layout());
+    assert_eq!(
+        error.failure_fact(),
+        ScanBindingContractFailure::UnsupportedRelation(kind).failure_fact()
+    );
+    assert_unregistered(&runtime);
+}
+
+#[test]
+fn a_table_function_relation_binds_the_installed_execution() {
+    let runtime = test_support::typed_scan_runtime();
+    let read = frozen_read_kind(
+        "fixture",
+        TupleDomain::all(),
+        vec![],
         ConnectorReadRelationKind::TableFunction,
-        ConnectorReadRelationKind::MergeTable,
-    ] {
-        let runtime = test_support::typed_scan_runtime();
-        let read = frozen_read_kind("fixture", TupleDomain::all(), vec![], kind);
-        let error = refusal(&runtime, &recipe(&read), &layout());
-        assert_eq!(
-            error.failure_fact(),
-            ScanBindingContractFailure::UnsupportedRelation(kind).failure_fact()
-        );
-        assert_unregistered(&runtime);
-    }
+    );
+    let source = bind(&runtime, &recipe(&read), &layout()).expect("table function binds");
+    assert_eq!(source.profile_name().as_deref(), Some("TypedConnectorScan"));
 }
 
 #[test]

@@ -173,6 +173,7 @@ impl AggregatePrefixComputation {
             #[cfg(novarocks_dev_controls)]
             observation,
         );
+        statement.use_as_auxiliary();
         statement.install_assembly(assembly)?;
         Ok(Self {
             statement,

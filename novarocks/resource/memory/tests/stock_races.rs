@@ -35,7 +35,7 @@ fn seal_before_activation_refuses_and_activation_before_seal_finishes_without_ne
     let worker = std::thread::spawn(move || {
         sealed_rx.recv().unwrap();
         assert!(matches!(
-            worker_domain.activate(128, 0),
+            worker_domain.activate(128),
             Err(CapacityError::Closed { .. })
         ));
     });
@@ -48,7 +48,7 @@ fn seal_before_activation_refuses_and_activation_before_seal_finishes_without_ne
     let (active_tx, active_rx) = mpsc::channel();
     let (finish_tx, finish_rx) = mpsc::channel();
     let worker = std::thread::spawn(move || {
-        let mut scope = worker_domain.activate(128, 0).unwrap();
+        let mut scope = worker_domain.activate(128).unwrap();
         let origin = scope.record_allocation(128);
         active_tx.send(()).unwrap();
         finish_rx.recv().unwrap();
@@ -60,7 +60,7 @@ fn seal_before_activation_refuses_and_activation_before_seal_finishes_without_ne
     assert_eq!(q.retire(&exited()), Err(TeardownError::ActiveScope));
     finish_tx.send(()).unwrap();
     let origin = worker.join().unwrap();
-    assert!(active_first.activate(0, 0).is_err());
+    assert!(active_first.activate(0).is_err());
     assert!(!active_first.snapshot().active);
     q.retire(&exited()).unwrap();
     free(origin, 128);
@@ -77,7 +77,7 @@ fn racing_seal_and_activation_choose_one_order_and_leave_no_publish_scope_after_
         let worker_domain = domain.clone();
         let worker = std::thread::spawn(move || {
             ready.wait();
-            match worker_domain.activate(64, 0) {
+            match worker_domain.activate(64) {
                 Ok(mut scope) => {
                     let origin = scope.record_allocation(64);
                     scope.finish();
@@ -95,7 +95,7 @@ fn racing_seal_and_activation_choose_one_order_and_leave_no_publish_scope_after_
         assert!(!snapshot.active);
         assert_eq!(snapshot.live, if origin.is_some() { 64 } else { 0 });
         assert!(matches!(
-            domain.activate(0, 0),
+            domain.activate(0),
             Err(CapacityError::Closed { .. })
         ));
         q.retire(&exited()).unwrap();
@@ -114,7 +114,7 @@ fn capacity_drain_does_not_revoke_a_scope_paused_between_allocation_hooks() {
     let (active_tx, active_rx) = mpsc::channel();
     let (resume_tx, resume_rx) = mpsc::channel();
     let worker = std::thread::spawn(move || {
-        let mut scope = worker_domain.activate(1_024, 0).unwrap();
+        let mut scope = worker_domain.activate(1_024).unwrap();
         active_tx.send(()).unwrap();
         resume_rx.recv().unwrap();
         let origin = scope.record_allocation(1_024);
@@ -156,7 +156,7 @@ fn child_and_two_ancestors_can_retire_concurrently_without_losing_residual() {
             .create_child(AccountKind::Task, ExternalRef::NONE)
             .unwrap();
         let domain = task.create_domain(256).unwrap();
-        let mut scope = domain.activate(256, 0).unwrap();
+        let mut scope = domain.activate(256).unwrap();
         let origin = scope.record_allocation(256);
         scope.finish();
         let before = a.pressure_projection();
@@ -208,7 +208,7 @@ fn remote_final_free_racing_maintenance_is_consumed_once_by_a_later_complete_swe
         let baseline = a.root().committed_bytes();
         let q = work(&a);
         let domain = q.create_domain(64).unwrap();
-        let mut scope = domain.activate(64, 0).unwrap();
+        let mut scope = domain.activate(64).unwrap();
         let origin = scope.record_allocation(64);
         scope.finish();
         q.retire(&exited()).unwrap();

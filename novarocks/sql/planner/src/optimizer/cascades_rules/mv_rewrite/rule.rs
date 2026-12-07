@@ -1008,9 +1008,11 @@ fn same_iceberg_table(
     a: &crate::planner::table::TableDef,
     b: &crate::planner::table::TableDef,
 ) -> bool {
-    use crate::planner::table::ScanSource;
+    use crate::planner::table::{ScanSource, SqlScanKind};
     let (ScanSource::Sql(ta), ScanSource::Sql(tb)) = (&a.source, &b.source);
-    ta.table.catalog == tb.table.catalog
+    !matches!(ta.kind, SqlScanKind::TableChanges { .. })
+        && !matches!(tb.kind, SqlScanKind::TableChanges { .. })
+        && ta.table.catalog == tb.table.catalog
         && ta.table.namespace == tb.table.namespace
         && ta.table.table == tb.table.table
 }

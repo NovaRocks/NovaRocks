@@ -823,7 +823,10 @@ mod tests {
                 task,
                 completed_output: Some(novarocks_execution_contract::TaskOutputFacts::new(true)),
             });
-            self.command(ParticipationInput::CompletionExited { task });
+            self.command(ParticipationInput::CompletionExited {
+                task,
+                counters: novarocks_execution_contract::TaskExecutionCounters::default(),
+            });
             for fact in [
                 PhysicalFact::LoaderExited,
                 PhysicalFact::PreparationBodyExited,

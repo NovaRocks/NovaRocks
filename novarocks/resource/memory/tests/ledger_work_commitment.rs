@@ -144,7 +144,7 @@ fn refund_revision_observes_ordinary_free_and_only_settled_funded_release() {
     assert_eq!(work.work_refund_revision(), Some(initial + 1));
 
     let domain = work.create_domain(1_024).unwrap();
-    let mut scope = domain.activate(1_024, 0).unwrap();
+    let mut scope = domain.activate(1_024).unwrap();
     let funded = scope.record_allocation(1_024);
     assert_eq!(scope.finish().accepted_live, 1_024);
     assert_eq!(work.work_refund_revision(), Some(initial + 1));
@@ -168,7 +168,7 @@ fn funded_continuation_keeps_idle_rights_across_a_real_maintenance_request() {
     let initial = work.work_committed_bytes();
     let revision = work.work_refund_revision();
 
-    let mut first = domain.activate(1_024, 0).unwrap();
+    let mut first = domain.activate(1_024).unwrap();
     let wire = first.record_allocation(1_024);
     authority.request_maintenance(MaintenanceReason::ExplicitLocalReclaim);
     authority.maintain(authority.maintenance_scan_bound().unwrap());
@@ -179,7 +179,7 @@ fn funded_continuation_keeps_idle_rights_across_a_real_maintenance_request() {
     assert_eq!(work.work_committed_bytes(), initial);
     assert_eq!(work.work_refund_revision(), revision);
 
-    let mut second = domain.activate(1_024, 0).unwrap();
+    let mut second = domain.activate(1_024).unwrap();
     let decoded = second.record_allocation(1_024);
     let finish = second.finish();
     assert_eq!((finish.accepted_live, finish.debt), (2_048, 0));
@@ -372,7 +372,7 @@ fn shared_pressure_refuses_new_funding_but_preserves_work_publication() {
                 && refusal.constraint_kind == ConstraintKind::GrowthFrozen
     ));
     assert_eq!(work.work_terminal_failure(), None);
-    domain.activate(1_024, 0).unwrap().finish();
+    domain.activate(1_024).unwrap().finish();
 
     let allocator = AttributingAllocator::new(System);
     let layout = Layout::from_size_align(512, 8).unwrap();
@@ -398,7 +398,7 @@ fn actual_funded_overrun_is_retained_and_release_does_not_reopen_the_work() {
         work.work_committed_bytes(),
         Some(2_048 + OWNER_METADATA_BYTES)
     );
-    let mut scope = domain.activate(2_048, 0).unwrap();
+    let mut scope = domain.activate(2_048).unwrap();
     let backing = scope.record_allocation(3_072);
     let receipt = scope.finish();
     assert_eq!(receipt.accepted_live, 3_072);

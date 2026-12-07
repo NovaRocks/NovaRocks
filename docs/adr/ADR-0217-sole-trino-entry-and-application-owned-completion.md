@@ -5,6 +5,9 @@ domain: [distributed-query-lifecycle, runtime-role, sql-language, error-contract
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by: [ADR-0308]
+partially-superseded-scope:
+  ADR-0308: "Once Finished wins, the successful terminal page can wait for convergence statistics within the original deadline. Application outcome authorities remain intact."
 partially-supersedes:
   - id: ADR-0102
     scope: "The live MySQL connection registry, connection-token control API and connection-addressed KILL surface; application authorization, original cancellation identity, protocol/application ownership separation and actual-exit rules remain active"

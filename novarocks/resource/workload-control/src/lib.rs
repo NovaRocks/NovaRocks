@@ -91,7 +91,8 @@ pub use resource::{
 };
 pub use result_window::{
     ResultCapacityConfig, ResultCapacityHandle, ResultCapacitySnapshot, ResultClosingCut,
-    ResultPayloadBytes, ResultWindowAlias, ResultWindowClass, ResultWindowGrant,
+    ResultPayloadBytes, ResultReplayBudget, ResultReplayBytes, ResultWindowAlias,
+    ResultWindowClass, ResultWindowGrant,
 };
 pub use role_poll::{PollRoleGeometry, PollRoleSourceBacking};
 pub use scope::{

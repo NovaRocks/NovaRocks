@@ -33,6 +33,8 @@ pub enum WaitReason {
     Output,
     Dependency,
     Finish,
+    /// Memory itself is event-driven. A composite fact may retain a sibling's deadline.
+    Memory,
 }
 
 /// The worker samples generation before inspecting the condition, then

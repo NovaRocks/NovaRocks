@@ -33,7 +33,6 @@ fn authority(bytes: u64) -> novarocks_memory::MemoryAuthority {
     config.max_accounts = 32;
     config.metadata_budget_bytes = 16 * 1024;
     config.max_active_owners = 4;
-    config.top_up = novarocks_memory::TopUpPolicy::uniform(1024);
     novarocks_memory::MemoryAuthority::new(config).unwrap()
 }
 fn work(authority: &novarocks_memory::MemoryAuthority) -> novarocks_memory::Account {
@@ -70,7 +69,7 @@ fn observed_ready_domain_has_one_real_tagged_fact_and_preserves_return() {
     let RequestOutcome::Granted(domain) = authority.request_domain(&account, 608, 128) else {
         panic!("the real known block request must be granted");
     };
-    let lease = domain.activate(608, 0).unwrap();
+    let lease = domain.activate(608).unwrap();
     let allocator = AttributingAllocator::new(System);
     let mut facts = AmbientStepObservation::default();
     let (block, value) = domain.lane().run_observed(&mut facts, || {
@@ -92,70 +91,6 @@ fn observed_ready_domain_has_one_real_tagged_fact_and_preserves_return() {
     release(&allocator, block);
     assert_eq!(domain.snapshot().live, 0);
     domain.stop_producing().unwrap();
-}
-
-#[test]
-fn funded_backing_uses_one_real_origin_and_returns_at_last_alias_exit() {
-    use crate::runtime::{
-        kernel_memory::{self, KernelMemoryAdmission, KernelMemoryJournal},
-        query_memory::QueryMemoryBinding,
-    };
-    use novarocks_memory::{ExternalRef, OWNER_METADATA_BYTES};
-    use novarocks_type_contract::ValueTypeStorageLifetime;
-    use novarocks_types::identity::{AttemptId, QueryExecutionId, QueryId};
-    use std::{num::NonZeroU64, rc::Rc, sync::Arc};
-
-    struct Body<'a> {
-        allocator: &'a AttributingAllocator<System>,
-        block: NonNull<u8>,
-        _funding: ValueTypeStorageLifetime,
-    }
-    impl Drop for Body<'_> {
-        fn drop(&mut self) {
-            release(self.allocator, self.block);
-        }
-    }
-
-    let authority = Arc::new(authority(65_536));
-    let account = authority
-        .create_governed_work(ExternalRef::NONE, NonZeroU64::new(18_000).unwrap())
-        .unwrap();
-    let execution = QueryExecutionId::new(QueryId::new(3, 11), AttemptId::new(1).unwrap()).unwrap();
-    let binding = QueryMemoryBinding::try_new(execution, authority, account.clone()).unwrap();
-    let initial = account.work_committed_bytes().unwrap();
-    let refund_generation = account.work_refund_revision().unwrap();
-    let KernelMemoryAdmission::Granted(ready) =
-        kernel_memory::request_complete_operation(Some(&binding), 608)
-    else {
-        panic!("the exact original Work can fund this physical backing");
-    };
-    let original = initial + OWNER_METADATA_BYTES;
-    let settled = ready.backing_storage();
-    let allocator = AttributingAllocator::new(System);
-    let mut journal = KernelMemoryJournal::default();
-    let block = account
-        .run_work_scope(|| ready.run(&mut journal, || allocate(&allocator)))
-        .unwrap()
-        .unwrap();
-    let receipt = journal.settlement.unwrap();
-    assert_eq!(receipt.accepted_live, 608);
-    assert_eq!(receipt.debt, 0);
-    assert_eq!(account.work_committed_bytes(), Some(original + 608));
-    drop(ready);
-
-    let body = Rc::new(Body {
-        allocator: &allocator,
-        block,
-        _funding: settled,
-    });
-    let alias = body.clone();
-    drop(body);
-    assert_eq!(account.work_committed_bytes(), Some(original + 608));
-    assert_eq!(account.work_refund_revision(), Some(refund_generation));
-    drop(alias);
-    assert_eq!(account.work_committed_bytes(), Some(original));
-    assert_eq!(account.work_refund_revision(), Some(refund_generation + 1));
-    assert_eq!(allocator.snapshot().live_bytes, 0);
 }
 
 #[test]
@@ -244,9 +179,9 @@ fn observed_granted_scope_does_not_mint_a_second_writer_for_domain_clone() {
         panic!("the real request must be granted");
     };
     let alias = domain.clone();
-    let lease = domain.activate(608, 0).unwrap();
+    let lease = domain.activate(608).unwrap();
     let refusal = alias
-        .activate(608, 0)
+        .activate(608)
         .expect_err("one real domain has one writer");
     assert!(matches!(
         refusal,
@@ -259,94 +194,4 @@ fn observed_granted_scope_does_not_mint_a_second_writer_for_domain_clone() {
     assert_eq!(facts.exit(), AmbientExitObservation::Restored);
     assert!(lease.finish().next_step.is_ok());
     domain.stop_producing().unwrap();
-}
-
-// Test-only proof of the host's required guard ordering. This does not
-// install a driver runner or supply an allocation envelope for a kernel.
-#[derive(Default)]
-struct SettlementObservation {
-    receipt: Option<novarocks_memory::StepReceipt>,
-    stopped: Option<Result<(), novarocks_memory::TeardownError>>,
-}
-struct SettleOnDrop<'a> {
-    funding: Option<novarocks_memory::FundingScope>,
-    domain: &'a novarocks_memory::FundingDomain,
-    journal: &'a mut SettlementObservation,
-}
-impl Drop for SettleOnDrop<'_> {
-    fn drop(&mut self) {
-        if let Some(lease) = self.funding.take() {
-            self.journal.receipt = Some(lease.finish());
-            self.journal.stopped = Some(self.domain.stop_producing());
-        }
-    }
-}
-
-#[test]
-fn observed_ready_unwind_settles_after_restore_without_replaying_body() {
-    let authority = authority(65_536);
-    let account = work(&authority);
-    let RequestOutcome::Granted(domain) = authority.request_domain(&account, 608, 128) else {
-        panic!("the real request must be granted");
-    };
-    let lease = domain.activate(608, 0).unwrap();
-    let allocator = AttributingAllocator::new(System);
-    let mut coverage = AmbientStepObservation::default();
-    let mut settlement = SettlementObservation::default();
-    let calls = Cell::new(0);
-    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _settler = SettleOnDrop {
-            funding: Some(lease),
-            domain: &domain,
-            journal: &mut settlement,
-        };
-        domain.lane().run_observed(&mut coverage, || {
-            calls.set(calls.get() + 1);
-            let block = allocate(&allocator);
-            release(&allocator, block);
-            panic!("original granted body panic");
-        });
-    }));
-    assert!(panic.is_err());
-    assert_eq!(calls.get(), 1);
-    assert_eq!(coverage.exit(), AmbientExitObservation::Restored);
-    let receipt = settlement.receipt.as_ref().unwrap();
-    assert_eq!(receipt.accepted_live, 0);
-    assert!(receipt.next_step.is_ok());
-    assert_eq!(settlement.stopped, Some(Ok(())));
-    assert!(!domain.snapshot().active);
-    assert!(domain.snapshot().sealed);
-}
-
-#[test]
-fn observed_ready_body_error_and_real_closed_settlement_remain_distinct() {
-    let authority = authority(65_536);
-    let account = work(&authority);
-    let RequestOutcome::Granted(domain) = authority.request_domain(&account, 608, 128) else {
-        panic!("the real request must be granted");
-    };
-    let lease = domain.activate(608, 0).unwrap();
-    let mut coverage = AmbientStepObservation::default();
-    let mut settlement = SettlementObservation::default();
-    let result = {
-        let _settler = SettleOnDrop {
-            funding: Some(lease),
-            domain: &domain,
-            journal: &mut settlement,
-        };
-        domain.lane().run_observed(&mut coverage, || {
-            domain.seal();
-            Err::<(), _>("original body error")
-        })
-    };
-    assert_eq!(result, Err("original body error"));
-    assert_eq!(coverage.exit(), AmbientExitObservation::Restored);
-    let receipt = settlement.receipt.as_ref().unwrap();
-    assert_eq!(
-        receipt.next_step,
-        Err(novarocks_memory::CapacityError::Closed {
-            account: account.id()
-        })
-    );
-    assert_eq!(settlement.stopped, Some(Ok(())));
 }

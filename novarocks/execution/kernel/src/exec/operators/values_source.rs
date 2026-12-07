@@ -71,6 +71,10 @@ impl OperatorFactory for ValuesSourceFactory {
     fn is_source(&self) -> bool {
         true
     }
+
+    fn counts_task_input(&self) -> bool {
+        true
+    }
 }
 
 struct ValuesSourceOperator {

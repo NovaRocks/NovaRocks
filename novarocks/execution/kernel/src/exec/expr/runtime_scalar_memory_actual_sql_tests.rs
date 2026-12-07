@@ -24,10 +24,7 @@ use crate::{
         operators::compiled_window::CompiledWindowProcessorFactory,
         pipeline::operator_factory::OperatorFactory,
     },
-    runtime::{
-        mem_tracker::MemTracker, query_memory::QueryMemoryBinding,
-        scalar_memory::RuntimeScalarMemoryRefusal, task::ExecutionFailureCause,
-    },
+    runtime::{mem_tracker::MemTracker, query_memory::QueryMemoryBinding},
 };
 use arrow::{
     array::{ArrayRef, Int32Array, Int64Array},
@@ -144,43 +141,25 @@ fn runtime_scalar_memory_actual_sql_window_target_uses_same_binding() {
                 Chunk::try_new_with_chunk_schema(batch.clone(), schema.clone()).unwrap(),
             )
             .and_then(|()| processor.signal_eos());
-        if funded {
-            result.unwrap();
-            let mut values = Vec::new();
-            while let Some(chunk) = processor
-                .advance_to_boundary()
-                .map(|step| step.output)
-                .unwrap()
-            {
-                values.extend(
-                    chunk
-                        .columns()
-                        .last()
-                        .unwrap()
-                        .as_any()
-                        .downcast_ref::<Int64Array>()
-                        .unwrap()
-                        .iter(),
-                );
-            }
-            assert_eq!(values, vec![Some(14); 3]);
-        } else {
-            let error = result.expect_err("the actual Window argument invokes a covered scalar");
-            assert_eq!(
-                error.cause(),
-                &ExecutionFailureCause::RuntimeScalarMemory(
-                    RuntimeScalarMemoryRefusal::MissingQueryMemory
-                )
-            );
-            assert_eq!(
-                processor
-                    .advance_to_boundary()
-                    .map(|step| step.output)
-                    .unwrap_err()
-                    .cause(),
-                error.cause()
+        result.unwrap();
+        let mut values = Vec::new();
+        while let Some(chunk) = processor
+            .advance_to_boundary()
+            .map(|step| step.output)
+            .unwrap()
+        {
+            values.extend(
+                chunk
+                    .columns()
+                    .last()
+                    .unwrap()
+                    .as_any()
+                    .downcast_ref::<Int64Array>()
+                    .unwrap()
+                    .iter(),
             );
         }
+        assert_eq!(values, vec![Some(14); 3]);
     }
 }
 

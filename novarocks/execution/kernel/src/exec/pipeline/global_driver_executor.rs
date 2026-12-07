@@ -444,7 +444,11 @@ impl DriverRunner {
 
     /// Stamps the task entering the ready queue.
     pub(crate) fn mark_queued(&mut self) {
+        self.driver.mark_initial_queue();
         self.queued_at = Some(Instant::now());
+        self.driver.observe_memory_activity_state(
+            crate::runtime::node_memory::MemoryActivityState::Queued,
+        );
     }
 
     /// Records the ready-queue wait of a task a worker starts.
@@ -566,15 +570,20 @@ impl DriverRunner {
         self.driver.blocked_terminal_snapshot()
     }
 
-    pub(crate) fn try_mark_source_observer_registered(&self, observable: &Arc<Observable>) -> bool {
-        self.driver.try_mark_source_observer_registered(observable)
-    }
-
-    pub(crate) fn try_mark_sink_observer_registered(&self, observable: &Arc<Observable>) -> bool {
-        self.driver.try_mark_sink_observer_registered(observable)
+    pub(crate) fn try_mark_readiness_observer_registered(
+        &self,
+        observable: &Arc<Observable>,
+    ) -> bool {
+        self.driver
+            .try_mark_readiness_observer_registered(observable)
     }
 
     pub(crate) fn set_in_blocked(&self, value: bool) {
+        if value {
+            self.driver.observe_memory_activity_state(
+                crate::runtime::node_memory::MemoryActivityState::Waiting,
+            );
+        }
         self.driver.set_in_blocked(value);
     }
 
@@ -608,6 +617,28 @@ impl DriverRunner {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DriverActivitySnapshot {
+    pub queued: usize,
+    pub running: usize,
+    pub live: usize,
+}
+
+struct RunningDriver<'a>(&'a AtomicUsize);
+
+impl<'a> RunningDriver<'a> {
+    fn enter(running: &'a AtomicUsize) -> Self {
+        running.fetch_add(1, Ordering::AcqRel);
+        Self(running)
+    }
+}
+
+impl Drop for RunningDriver<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// Shared executor internals used by global driver executor worker threads.
 pub(crate) struct ExecutorShared {
     pub(crate) queue: Mutex<VecDeque<DriverRunner>>,
@@ -617,6 +648,7 @@ pub(crate) struct ExecutorShared {
     pub(crate) shutdown: AtomicBool,
     /// Admitted drivers that have not ended yet, queued or parked.
     pub(crate) live_drivers: AtomicUsize,
+    running_drivers: AtomicUsize,
     #[cfg(test)]
     pub(crate) live_workers: AtomicUsize,
 }
@@ -637,6 +669,7 @@ impl ExecutorShared {
             admission_closed: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
             live_drivers: AtomicUsize::new(0),
+            running_drivers: AtomicUsize::new(0),
             #[cfg(test)]
             live_workers: AtomicUsize::new(0),
         }
@@ -735,6 +768,19 @@ impl GlobalDriverExecutor {
 
     pub fn new(num_threads: usize) -> Self {
         Self::with_queue_observation(num_threads, None)
+    }
+
+    pub(crate) fn activity_snapshot(&self) -> DriverActivitySnapshot {
+        DriverActivitySnapshot {
+            queued: self
+                .shared
+                .queue
+                .lock()
+                .expect("global executor queue lock")
+                .len(),
+            running: self.shared.running_drivers.load(Ordering::Acquire),
+            live: self.shared.live_drivers.load(Ordering::Acquire),
+        }
     }
 
     #[expect(
@@ -1165,6 +1211,7 @@ fn worker_loop(shared: Arc<ExecutorShared>) {
         }
 
         let observation = task.task_ctx.runtime_state().memory_observation();
+        let running = RunningDriver::enter(&shared.running_drivers);
         let state =
             crate::runtime::execution_services::run_with_memory_observation(observation, || {
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1183,6 +1230,7 @@ fn worker_loop(shared: Arc<ExecutorShared>) {
                     })
                 })
             });
+        drop(running);
 
         if shared.admission_closed.load(Ordering::Acquire) || task.completion.should_abort() {
             if let Some(task) =
@@ -1228,7 +1276,9 @@ fn worker_loop(shared: Arc<ExecutorShared>) {
                     continue;
                 }
                 match reason {
-                    BlockedReason::InputEmpty | BlockedReason::OutputFull => {
+                    BlockedReason::InputEmpty
+                    | BlockedReason::OutputFull
+                    | BlockedReason::Memory => {
                         let scheduler = task.task_ctx().event_scheduler();
                         match scheduler.add_blocked(task, reason.clone()) {
                             Ok(()) => {}
@@ -2019,11 +2069,24 @@ mod tests {
 
     impl PendingHarness {
         fn submit(executor: &GlobalDriverExecutor, task_key: (i64, i64), notify: bool) -> Self {
+            Self::submit_with_runtime(
+                executor,
+                task_key,
+                notify,
+                Arc::new(RuntimeState::default()),
+            )
+        }
+
+        fn submit_with_runtime(
+            executor: &GlobalDriverExecutor,
+            task_key: (i64, i64),
+            notify: bool,
+            runtime_state: Arc<RuntimeState>,
+        ) -> Self {
             let pending = Arc::new(AtomicBool::new(true));
             let observable = notify.then(|| Arc::new(Observable::new()));
             let checks = Arc::new(AtomicUsize::new(0));
             let cancelled = Arc::new(AtomicBool::new(false));
-            let runtime_state = Arc::new(RuntimeState::default());
             let task_ctx = Arc::new(TaskContext::new(
                 None,
                 Arc::clone(&runtime_state),
@@ -2091,7 +2154,17 @@ mod tests {
     #[test]
     fn pending_finish_parks_on_its_watch_until_notified() {
         let executor = GlobalDriverExecutor::new(1);
-        let harness = PendingHarness::submit(&executor, (51_001, 51_002), true);
+        let owner = crate::runtime::task_control::test_support::Owner::new_measured();
+        let view = owner.view(novarocks_execution_contract::TaskFailurePhase::Execution);
+        let measurements = view.execution_measurements().unwrap();
+        let control = Arc::new(crate::runtime::runtime_state::RuntimeErrorState::for_task(
+            Arc::new(owner.view(novarocks_execution_contract::TaskFailurePhase::Execution)),
+        ));
+        let runtime = Arc::new(RuntimeState::new(
+            None, None, None, None, None, None, None, control,
+        ));
+        let harness =
+            PendingHarness::submit_with_runtime(&executor, (51_001, 51_002), true, runtime);
 
         let settled = harness.wait_parked();
         thread::sleep(Duration::from_millis(50));
@@ -2101,12 +2174,22 @@ mod tests {
             "a parked pending-finish driver must not be polled"
         );
         assert_eq!(harness.completion.stopped_fact(), None);
+        let parked = measurements.snapshot();
+        assert_eq!(parked.total_drivers, Some(1));
+        assert_eq!(parked.queued_drivers, Some(0));
+        assert_eq!(parked.running_drivers, Some(1));
+        assert_eq!(parked.completed_drivers, Some(0));
 
         harness.finish_work();
         assert!(wait_until(Duration::from_secs(1), || {
             harness.completion.stopped_fact().is_some()
         }));
         assert_eq!(harness.completion.conclusion(), Some(Ok(())));
+        let ended = measurements.snapshot();
+        assert_eq!(ended.total_drivers, Some(1));
+        assert_eq!(ended.queued_drivers, Some(0));
+        assert_eq!(ended.running_drivers, Some(0));
+        assert_eq!(ended.completed_drivers, Some(1));
         executor.shutdown().expect("executor shutdown");
     }
 
@@ -2256,6 +2339,93 @@ mod tests {
     }
 
     #[test]
+    fn task_driver_and_zero_column_input_measurements_are_independent_of_profile() {
+        use crate::exec::chunk::{Chunk, ChunkSchema};
+        use crate::exec::operators::{NoopSinkFactory, ValuesSourceFactory};
+        use crate::exec::pipeline::pipeline::Pipeline;
+        use crate::runtime::profile::RuntimeProfile;
+        use crate::runtime::runtime_state::RuntimeErrorState;
+        use arrow::array::{RecordBatch, RecordBatchOptions};
+        use arrow::datatypes::Schema;
+        use novarocks_execution_contract::TaskFailurePhase;
+
+        let executor = GlobalDriverExecutor::new(1);
+        for profile_enabled in [false, true] {
+            let owner = crate::runtime::task_control::test_support::Owner::new_measured();
+            let view = owner.view(TaskFailurePhase::Execution);
+            let measurements = view.execution_measurements().unwrap();
+            let control = Arc::new(RuntimeErrorState::for_task(Arc::new(
+                owner.view(TaskFailurePhase::Execution),
+            )));
+            let runtime = Arc::new(RuntimeState::new(
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                control.clone(),
+            ));
+            assert!(!runtime.should_report_exec_state());
+            assert!(runtime.should_report_task_counters());
+            let profile = profile_enabled.then(|| RuntimeProfile::new("Task"));
+            let ctx = Arc::new(TaskContext::new(
+                profile.clone(),
+                runtime,
+                None,
+                None,
+                None,
+                None,
+            ));
+            let batch = RecordBatch::try_new_with_options(
+                Arc::new(Schema::empty()),
+                vec![],
+                &RecordBatchOptions::new().with_row_count(Some(3)),
+            )
+            .unwrap();
+            let chunk = Chunk::try_new_with_chunk_schema(batch, Arc::new(ChunkSchema::empty()))
+                .expect("zero-column input retains row positions");
+            let pipeline = Pipeline::new(
+                0,
+                vec![
+                    Box::new(ValuesSourceFactory::new(chunk, 1)),
+                    Box::new(NoopSinkFactory::new()),
+                ],
+                1,
+            );
+            let mut drivers = pipeline.instantiate_drivers(&ctx).unwrap();
+            let driver = drivers.pop().expect("one actual driver");
+            assert_eq!(measurements.snapshot().total_drivers, Some(1));
+            assert_eq!(measurements.snapshot().queued_drivers, Some(0));
+            let completion = DriverGroupCompletion::new(1, control);
+            assert!(executor.submit(vec![DriverRunner::new(
+                driver,
+                completion.clone(),
+                ctx,
+                Duration::from_millis(1),
+            )]));
+            completion.wait().expect("the original driver completed");
+            let counters = measurements.snapshot();
+            assert_eq!(counters.total_drivers, Some(1));
+            assert_eq!(counters.queued_drivers, Some(0));
+            assert_eq!(counters.running_drivers, Some(0));
+            assert_eq!(counters.completed_drivers, Some(1));
+            assert_eq!(counters.processed_rows, Some(3));
+
+            if let Some(profile) = profile {
+                let pipeline = profile.get_child("Pipeline (id=0)").unwrap();
+                let drivers = pipeline.children();
+                assert_eq!(drivers.len(), 1);
+                let source = drivers[0].get_child("ValuesSource (id=1)").unwrap();
+                let common = source.get_child("CommonMetrics").unwrap();
+                assert_eq!(common.counter_value("PullRowNum"), Some(3));
+            }
+        }
+        executor.shutdown().unwrap();
+    }
+
+    #[test]
     fn stopped_preparation_on_closed_executor_keeps_peer_receipt_until_actual_exit() {
         use crate::runtime::runtime_state::RuntimeErrorState;
         use novarocks_execution_contract::{
@@ -2263,7 +2433,9 @@ mod tests {
         };
         let executor = GlobalDriverExecutor::new(1);
         executor.shutdown().unwrap();
-        let owner = crate::runtime::task_control::test_support::Owner::new();
+        let owner = crate::runtime::task_control::test_support::Owner::new_measured();
+        let view = owner.view(TaskFailurePhase::Execution);
+        let measurements = view.execution_measurements().unwrap();
         owner.submit(TaskConclusionProposal::Aborted(AbortCause::PeerTaskFailed));
         let receipt = owner.accepted().unwrap();
         let control = Arc::new(RuntimeErrorState::for_task(Arc::new(
@@ -2326,6 +2498,11 @@ mod tests {
             .is_some()));
         assert!(Arc::ptr_eq(&owner.accepted().unwrap(), &receipt));
         assert!(owner.accepted().unwrap().originating_failure().is_none());
+        let counters = measurements.snapshot();
+        assert_eq!(counters.total_drivers, Some(1));
+        assert_eq!(counters.queued_drivers, Some(0));
+        assert_eq!(counters.running_drivers, Some(0));
+        assert_eq!(counters.completed_drivers, Some(0));
     }
 
     #[test]

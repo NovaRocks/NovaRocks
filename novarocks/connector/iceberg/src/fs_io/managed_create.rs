@@ -59,6 +59,7 @@ impl ManagedWriteObjects {
         &self,
         binding: &IcebergReadBinding,
         path: &str,
+        written_bytes: Option<novarocks_spi::connector::ConnectorIoBytesRecorder>,
     ) -> Result<Box<dyn FileWrite>> {
         let original = binding.request_context().ok_or_else(|| {
             Error::new(
@@ -124,6 +125,7 @@ impl ManagedWriteObjects {
             stream,
             size: 0,
             progress,
+            written_bytes,
             digest: Sha256::new(),
         }))
     }
@@ -215,6 +217,7 @@ struct ManagedFileWrite {
     stream: Option<ConnectorIoStreamCustody>,
     size: u64,
     progress: StagedWriteProgress,
+    written_bytes: Option<novarocks_spi::connector::ConnectorIoBytesRecorder>,
     digest: Sha256,
 }
 
@@ -375,6 +378,9 @@ impl FileWrite for ManagedFileWrite {
             .as_mut()
             .ok_or_else(|| Error::new(ErrorKind::DataInvalid, "conditional output is closed"))?;
         writer.write(bytes.clone(), &self.cancellation).await?;
+        if let Some(counter) = &self.written_bytes {
+            counter.record(bytes.len() as u64);
+        }
         self.digest.update(bytes);
         self.size = size;
         self.original.check_active().map_err(iceberg_error)?;

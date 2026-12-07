@@ -1608,6 +1608,19 @@ message TaskWriterFacts {
   optional uint32 prepared_write_entries = 3;
 }
 
+// Measurements from the task's actual execution. Absence means unavailable.
+// Driver counts are positions in the scheduler, independent of input splits.
+message TaskExecutionCounters {
+  optional uint64 total_drivers = 1;
+  optional uint64 queued_drivers = 2;
+  optional uint64 running_drivers = 3;
+  optional uint64 completed_drivers = 4;
+  optional uint64 processed_rows = 5;
+  optional uint64 physical_input_bytes = 6;
+  optional uint64 internal_network_input_bytes = 7;
+  optional uint64 physical_written_bytes = 8;
+}
+
 // One immutable, complete status snapshot. A published version is bound to
 // exactly this value: a backend may drop a coalesced non-current snapshot, but
 // it may never publish a different value under a version it already used, and
@@ -1627,6 +1640,7 @@ message TaskStatus {
   // Monotonic installation history. A terminal preparation failure remains
   // false; a task that ran retains true through retirement.
   optional bool installed = 10;
+  TaskExecutionCounters execution_counters = 11;
 }
 
 // The frontend's observation position for one task.
@@ -1688,6 +1702,7 @@ message TaskGone {
 message TaskConvergenceReceipt {
   TaskIdentity identity = 1;
   uint64 version = 2;  // nonzero actual-stopped fact
+  TaskExecutionCounters final_counters = 3;  // required even when all counters are unknown
 }
 
 message QuiesceParticipationObservation {

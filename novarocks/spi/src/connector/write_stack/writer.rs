@@ -133,6 +133,8 @@ pub struct ConnectorOpenWriterRequest {
     pub physical: ConnectorWriterPhysicalContext,
     pub context: ConnectorRequestContext,
     pub resources: Option<crate::connector::ConnectorExecutionResources>,
+    /// Observation for writes accepted by this Task's data or delete files.
+    pub physical_written_bytes: Option<crate::connector::ConnectorIoBytesRecorder>,
 }
 
 /// The original writer's complete but unsealed output inventory.

@@ -505,6 +505,15 @@ impl QueryControlService {
             .ok_or(QueryControlError::ClientQueryLifecycleUnavailable)
     }
 
+    pub fn statement_execution_writer(
+        &self,
+        statement: StatementToken,
+    ) -> Option<crate::query_control::StatementExecutionWriter> {
+        self.client_query_lifecycle()
+            .ok()?
+            .statement_execution_writer(statement)
+    }
+
     pub fn register_client_query(
         &self,
         id: ClientQueryId,
@@ -1289,6 +1298,18 @@ impl<'a> GovernedActionContext<'a> {
                 port: Arc::downgrade(&visibility.service.port()),
                 statement: visibility.token,
             })
+    }
+
+    /// Borrow observation from the original action and its exact statement.
+    pub fn statement_execution_writer(
+        &self,
+    ) -> Option<crate::query_control::StatementExecutionWriter> {
+        let visibility = self.visibility.as_ref()?;
+        visibility
+            .service
+            .port()
+            .client_query_lifecycle()?
+            .statement_execution_writer(visibility.token)
     }
 
     fn with_query_permit(mut self, permit: &'a mut Option<QueryConcurrencyPermit>) -> Self {

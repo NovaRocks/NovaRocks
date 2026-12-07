@@ -415,7 +415,12 @@ impl ObservationSource {
                 Some(std::cmp::Ordering::Less) => {
                     return Err(CoveredSubscriptionError::SourceRegression);
                 }
-                Some(std::cmp::Ordering::Equal) => return Ok(self.revision),
+                Some(std::cmp::Ordering::Equal) if previous.fact == fact => {
+                    return Ok(self.revision);
+                }
+                Some(std::cmp::Ordering::Equal) => {
+                    return Err(CoveredSubscriptionError::SourceRegression);
+                }
                 _ => {}
             }
         }

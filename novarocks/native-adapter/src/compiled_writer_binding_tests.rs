@@ -131,6 +131,7 @@ fn bind(
             task_key: FINST,
             query_options: &options,
             stop: ConnectorStopOwner::new().view(),
+            physical_written_bytes: Default::default(),
         },
     )
 }
@@ -231,6 +232,7 @@ fn a_compiled_finish_binds_the_canonical_carrier_validator() {
             task_key: FINST,
             query_options: &options,
             stop: ConnectorStopOwner::new().view(),
+            physical_written_bytes: Default::default(),
         },
     )
     .expect("the finish binds");

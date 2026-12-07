@@ -126,7 +126,7 @@ SQL client
    Core reads the topology through `BackendTopologyPort`. Announcement
    expiry and heartbeat loss affect future admission. Existing attempts
    retain original lifecycle, control, transport and confirmed replacement
-   evidence. See [ADR-0307](docs/adr/ADR-0307-workers-register-addresses-and-coordinators-pull-membership.md).
+   evidence. See [ADR-0309](docs/adr/ADR-0309-workers-register-addresses-and-coordinators-pull-membership.md).
 
 7. **Language policy**
    - User interaction and design docs: Chinese
@@ -412,7 +412,8 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   见 [ADR-0242](docs/adr/ADR-0242-constant-folding-compiles-expression-units.md)。
 
 - `novarocks/execution/kernel/src/exec/operators/compiled_expression.rs` 与 `novarocks/execution/kernel/src/runtime/scalar_memory.rs`
-  Execution 在此绑定输入、控制、资源准入、结算与失败投影。`novarocks/execution/kernel/src/exec/expr/**` 承接存量测试与 fixture。
+  Execution 在此绑定输入、控制、原来源和失败投影。标量调用体沿当前 Work 记普通内存，
+  SQL/JSON 临时结构和 BE 准备期同样按原 Work 归属。发布检查和查询自身上限仍由原安全点裁决。`novarocks/execution/kernel/src/exec/expr/**` 承接存量测试与 fixture。
   原 admitted CV 与 canonical runtime 参数分开保留。
   同形常量规范化保留原 pool/ordinal 与实际 creator；source custody 按真实 Arrow 子树的
   geometry/validity 预检并续接。根无 Buffer 不代表后代无 Buffer；来源持有不授予容量。
@@ -448,6 +449,14 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   `Chunk`（Arrow `RecordBatch` 包装）及 slot metadata mapping。
 
 ### 4.5 Pipeline Execution Framework
+
+- `novarocks/execution/kernel/src/runtime/node_memory.rs` 和
+  `novarocks/execution/kernel/src/exec/pipeline/driver_step/funding.rs` 保管原 Work 的资金等待。
+  原申请退出 Work 后按同一记录访问预算继续结清，节点余额与原约束分别订阅。算子持有自己的输入、续算与授权。
+  driver 只在有效闸门与普通净增长同时成立后拦新摄取，源头仍推进已开始的读取、原范围和已确认的 EOF。
+  `novarocks/execution/kernel/src/exec/pipeline/memory_wait.rs` 是停放、结清和排空的验证入口。
+  生产强制保持关闭。压力证据、真实同域扩额和集群仲裁分别在各自接入阶段验证。
+  见 [ADR-0307](docs/adr/ADR-0307-memory-waits-follow-original-work-and-step-boundaries.md)。
 
 - `novarocks/execution/kernel/src/exec/pipeline/builder/compiled.rs`
   从 `LocalProgram` 和本 Task 准确绑定的能力建立 pipeline；`builder.rs` 拥有共享图值。
@@ -895,10 +904,10 @@ and [role deployment](docs/guides/deployment/standalone.md).
 
 ### 7.3 Local Test Environment (Iceberg REST + MinIO + Spark)
 
-开发子任务在阿里云上各自使用一台临时 ECS。本地编辑，以准确候选 SHA 在目标机验证。云上 SQL 开发机使用 Ubuntu 24.04 amd64 和同地域 OSS，安装器接收该任务的 `--object-store-config`。现有 Ubuntu 24.04 共享节点显式选择 MinIO profile。见[版本化准备入口](tools/dev/README.md)与[按需 Rust 验证](tools/ci/aliyun_ci/README.md)。
-prepare 负责安装和缺失 fixture 的创建；check 是显式手动诊断，env 只输出环境。fixture 推荐版本与 recipe 集中在 `docker/fixture-inputs/versions.json`。
+开发与验证默认在本机 macOS 上原生进行：在当前 worktree 编译、运行 nextest 与 SQL/System 套件，外部服务使用本节的 Docker fixture。plan 不指定运行环境，也不把被测程序的编译、测试或运行搬进 Linux 容器、虚拟机或远端机器。只有获批 plan 把某个验证点列为 Linux 加测点时，才用 workbench 的 `novarocks-aliyun-ecs-dev`（`.agents/skills/workbench/skills/novarocks-aliyun-ecs-dev/`）申请任务独占的临时阿里云 ECS，只验证这些点；加测点的写法见 workbench 开发工作流契约第 8.9 节。
+Linux 加测机使用 Ubuntu 24.04 amd64 和同地域 OSS，安装器接收该任务的 `--object-store-config`；现有 Ubuntu 24.04 共享节点显式选择 MinIO profile。见[Linux 准备入口](tools/dev/README.md)与[按需 Rust 验证](tools/ci/aliyun_ci/README.md)。Linux 安装器的 prepare 负责安装和缺失 fixture 的创建；check 是显式手动诊断，env 只输出环境。fixture 推荐版本与 recipe 集中在 `docker/fixture-inputs/versions.json`。
 已有 fixture 直接用，不做自动 digest/BOM/版本/健康/能力检查；只有确实缺失时按推荐构建。损坏、不完整或未知状态报错交人工维护，不自动重建、升级或清卷。
-阿里云 Ubuntu 24.04 OSS profile 默认使用 6 路 Cargo、系统盘 16 GiB swap 和 `vm.swappiness=60`。制镜时预置开机服务，工作实例首次启动时创建自己的 swapfile。开发机验证按候选 SHA 记录。
+阿里云 Ubuntu 24.04 OSS profile 默认使用 6 路 Cargo、系统盘 16 GiB swap 和 `vm.swappiness=60`。制镜时预置开机服务，工作实例首次启动时创建自己的 swapfile。Linux 加测按候选 SHA 记录。
 
 
 The canonical local test fixture lives at `docker/iceberg-rest/` and is also
@@ -1598,6 +1607,9 @@ Use the generic skills-only plugin under `.agents/skills/workbench/`:
   rules;
 - `ops-lookup`: check our own records for whether a symptom has been hit before,
   and hand off to external-source search when it has not.
+- `novarocks-aliyun-ecs-dev`: run only the Linux test points an approved plan
+  explicitly lists, on a task-scoped temporary Aliyun ECS; every other
+  verification point runs natively on the local macOS machine.
 
 Codex discovers the project-local skill sources directly under `.agents/skills/`.
 
