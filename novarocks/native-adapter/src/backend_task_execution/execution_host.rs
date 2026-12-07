@@ -4122,10 +4122,11 @@ pub(crate) mod tests {
             limits,
             pool,
             Arc::new(UnavailableExchangeReceiverPort),
-            runtime,
+            Arc::clone(&runtime),
             novarocks_worker::ScanStreamHost::new(
                 novarocks_worker::ScanPreparationConfig::default(),
                 novarocks_native_adapter::backend_test_support::test_scan_stream_runtime(),
+                runtime.memory_authority().root().create_lane_shards(),
             ),
             completion_supervisor,
         )
@@ -10741,10 +10742,11 @@ pub(crate) mod tests {
                 limits,
                 pool,
                 Arc::new(UnavailableExchangeReceiverPort),
-                runtime,
+                Arc::clone(&runtime),
                 novarocks_worker::ScanStreamHost::new(
                     novarocks_worker::ScanPreparationConfig::default(),
                     novarocks_native_adapter::backend_test_support::test_scan_stream_runtime(),
+                    runtime.memory_authority().root().create_lane_shards(),
                 ),
                 completion_supervisor,
             )
@@ -11286,10 +11288,11 @@ pub(crate) mod tests {
                 limits,
                 pool,
                 Arc::new(UnavailableExchangeReceiverPort),
-                runtime,
+                Arc::clone(&runtime),
                 novarocks_worker::ScanStreamHost::new(
                     novarocks_worker::ScanPreparationConfig::default(),
                     novarocks_native_adapter::backend_test_support::test_scan_stream_runtime(),
+                    runtime.memory_authority().root().create_lane_shards(),
                 ),
                 completion_supervisor,
             )
