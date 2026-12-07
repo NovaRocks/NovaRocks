@@ -6,9 +6,9 @@ status: active
 supersedes: [ADR-0132]
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0308
+  - id: ADR-0309
     scope: "Provider contract declarations and compatibility material derived from the sealed manifest"
-    link: "ADR-0308-scope-native-execution-formats-to-the-release.md"
+    link: "ADR-0309-scope-native-execution-formats-to-the-release.md"
   - id: ADR-0204
     scope: "Manifest membership versus active capability: retain registered providers with explicitly suspended capabilities"
     link: "ADR-0204-upstream-iceberg-backports-and-provider-suspension.md"

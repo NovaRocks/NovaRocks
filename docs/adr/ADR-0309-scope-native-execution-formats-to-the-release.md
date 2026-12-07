@@ -1,5 +1,5 @@
 ---
-id: ADR-0308
+id: ADR-0309
 title: "Scope native execution formats to the release"
 domain: [provider-spi, distributed-query-lifecycle, runtime-role]
 status: active
