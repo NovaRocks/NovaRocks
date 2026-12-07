@@ -1302,7 +1302,7 @@ mod routing_tests {
             ),
             (
                 &control_client,
-                RpcMethod::Heartbeat,
+                RpcMethod::FetchCatalogManifestPage,
                 FrontendRpcLane::LifecycleControl,
                 &control_accepted,
             ),

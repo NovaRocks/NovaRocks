@@ -500,6 +500,10 @@ mod tests {
             }
         });
         for tick in [Duration::ZERO, PERIOD] {
+            // A live spawn_blocking job disables Tokio's automatic clock advance.
+            if tick != Duration::ZERO {
+                tokio::time::advance(PERIOD).await;
+            }
             assert_eq!(
                 stalled_ticks.recv().await,
                 Some((tick, Err(TickFailure::DnsBusy)))
@@ -518,6 +522,7 @@ mod tests {
             assert!(wait_started.elapsed() < Duration::from_secs(1));
             tokio::task::yield_now().await;
         }
+        tokio::time::advance(PERIOD).await;
         assert_eq!(
             stalled_ticks.recv().await,
             Some((PERIOD * 2, Ok(StatusCode::NO_CONTENT)))

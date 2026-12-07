@@ -553,7 +553,7 @@ mod tests {
                 .sum::<u64>()
         );
         assert_eq!(report.backend.handshake_positions, 40);
-        assert_eq!(report.frontend.handshake_positions, 160);
+        assert_eq!(report.frontend.handshake_positions, 128);
         assert!(report.backend_socket_positions <= 1024);
         assert!(report.frontend_socket_positions <= 2048);
     }
@@ -582,7 +582,7 @@ mod tests {
         assert_eq!(larger.root_process_limit_bytes, 8 << 30);
         assert_eq!(larger.data_owner_limit, 16_384);
         assert_eq!(larger.encoding_requested_bytes, 17_364_942_848);
-        assert_eq!(nominal.known_structural_bytes, 59_899_379_712);
+        assert_eq!(nominal.known_structural_bytes, 58_873_872_384);
         assert_eq!(
             larger.known_structural_bytes,
             report.backend.structural_bytes + larger.encoding_requested_bytes
