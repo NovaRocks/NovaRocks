@@ -912,8 +912,14 @@ fn exchange_source_holds_same_stream_and_zero_row_successor_until_publication() 
         Some(SourceDrain::Intake)
     ));
     let held = source_candidate_for_mode(&mut first, &state, true);
-    assert!(matches!(held.next, NextStep::Wait(_)));
+    assert!(matches!(held.next, NextStep::Runnable));
     assert!(held.output.is_none() && held.exchange_handoff.is_none());
+    assert!(matches!(
+        first.source_drain().unwrap(),
+        Some(SourceDrain::Intake)
+    ));
+    // Reopening intake lets the first source see the queued unit without a
+    // second receiver notification.
     let mut first_candidate = source_candidate(&mut first, &state);
     assert_eq!(
         int32_values(first_candidate.output.as_ref().unwrap()),
