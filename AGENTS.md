@@ -905,10 +905,10 @@ and [role deployment](docs/guides/deployment/standalone.md).
 
 ### 7.3 Local Test Environment (Iceberg REST + MinIO + Spark)
 
-开发子任务在阿里云上各自使用一台临时 ECS。本地编辑，以准确候选 SHA 在目标机验证。云上 SQL 开发机使用 Ubuntu 24.04 amd64 和同地域 OSS，安装器接收该任务的 `--object-store-config`。现有 Ubuntu 24.04 共享节点显式选择 MinIO profile。见[版本化准备入口](tools/dev/README.md)与[按需 Rust 验证](tools/ci/aliyun_ci/README.md)。
-prepare 负责安装和缺失 fixture 的创建；check 是显式手动诊断，env 只输出环境。fixture 推荐版本与 recipe 集中在 `docker/fixture-inputs/versions.json`。
+开发与验证默认在本机 macOS 上原生进行：在当前 worktree 编译、运行 nextest 与 SQL/System 套件，外部服务使用本节的 Docker fixture。plan 不指定运行环境，也不把被测程序的编译、测试或运行搬进 Linux 容器、虚拟机或远端机器。只有获批 plan 把某个验证点列为 Linux 加测点时，才用 workbench 的 `novarocks-aliyun-ecs-dev`（`.agents/skills/workbench/skills/novarocks-aliyun-ecs-dev/`）申请任务独占的临时阿里云 ECS，只验证这些点；加测点的写法见 workbench 开发工作流契约第 8.9 节。
+Linux 加测机使用 Ubuntu 24.04 amd64 和同地域 OSS，安装器接收该任务的 `--object-store-config`；现有 Ubuntu 24.04 共享节点显式选择 MinIO profile。见[Linux 准备入口](tools/dev/README.md)与[按需 Rust 验证](tools/ci/aliyun_ci/README.md)。Linux 安装器的 prepare 负责安装和缺失 fixture 的创建；check 是显式手动诊断，env 只输出环境。fixture 推荐版本与 recipe 集中在 `docker/fixture-inputs/versions.json`。
 已有 fixture 直接用，不做自动 digest/BOM/版本/健康/能力检查；只有确实缺失时按推荐构建。损坏、不完整或未知状态报错交人工维护，不自动重建、升级或清卷。
-阿里云 Ubuntu 24.04 OSS profile 默认使用 6 路 Cargo、系统盘 16 GiB swap 和 `vm.swappiness=60`。制镜时预置开机服务，工作实例首次启动时创建自己的 swapfile。开发机验证按候选 SHA 记录。
+阿里云 Ubuntu 24.04 OSS profile 默认使用 6 路 Cargo、系统盘 16 GiB swap 和 `vm.swappiness=60`。制镜时预置开机服务，工作实例首次启动时创建自己的 swapfile。Linux 加测按候选 SHA 记录。
 
 
 The canonical local test fixture lives at `docker/iceberg-rest/` and is also
@@ -1608,6 +1608,9 @@ Use the generic skills-only plugin under `.agents/skills/workbench/`:
   rules;
 - `ops-lookup`: check our own records for whether a symptom has been hit before,
   and hand off to external-source search when it has not.
+- `novarocks-aliyun-ecs-dev`: run only the Linux test points an approved plan
+  explicitly lists, on a task-scoped temporary Aliyun ECS; every other
+  verification point runs natively on the local macOS machine.
 
 Codex discovers the project-local skill sources directly under `.agents/skills/`.
 
