@@ -39,7 +39,8 @@ use novarocks_cluster_harness::{
     TestClusterOwner, isolated_iceberg_rest::LocalWarehouseRestFixture,
 };
 use novarocks_failpoint::observation_marker::{
-    ObservationAction, TASK_CREATE_APPLIED, TASK_PREPARED_CLIENT_ROOT,
+    ObservationAction, TASK_CONVERGENCE_OBSERVED, TASK_CONVERGENCE_WITHHELD, TASK_CREATE_APPLIED,
+    TASK_PREPARED_CLIENT_ROOT,
 };
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -60,7 +61,7 @@ const METADATA_DELETE: &str = "DELETE FROM trc1_catalog.first.metadata_delete WH
 const APPEND_HOLD: &str = "connector-write-append-hold";
 const ADMIN_CANCEL_SQL: &str = "SELECT sleep(60) FROM TABLE(sequence(1, 1))";
 const EXECUTION_FAILURE_SQL: &str = "SELECT SUM(sequential_number) FROM TABLE(sequence(1, 100))";
-const EXECUTION_FAILURE: &str = "task-execution-failure";
+const EXECUTION_FAILURE: &str = "task-execution-failure-hold-convergence";
 
 pub(super) fn scenarios() -> Vec<Box<dyn Scenario>> {
     [
@@ -113,9 +114,8 @@ impl Scenario for TrinoProtocol {
     fn features(&self) -> ScenarioFeatures {
         let (primary, secondary): (&str, &[&str]) = match self.case {
             Case::Session => ("trino.protocol", &["sql.session"]),
-            Case::Delete | Case::Abandon | Case::QueryObservation => {
-                ("query.cancel", &["trino.protocol"])
-            }
+            Case::Delete => ("query.cancel", &["task.lifecycle", "trino.protocol"]),
+            Case::Abandon | Case::QueryObservation => ("query.cancel", &["trino.protocol"]),
             Case::Drain => ("frontend.lifecycle", &["trino.protocol"]),
             Case::Paging
             | Case::Interrupted
@@ -1108,7 +1108,7 @@ fn administratively_cancel_running_statement(
         cleanup_uri = running.next_uri()?;
         require_original_statement_held(context, "admin-cancel-running")?;
         let target = await_selected_task_marker(context, selected, TASK_CREATE_APPLIED)?;
-        let proxy = context.handle().rpc_fault_proxy(target)?;
+        let proxy = context.handle().rpc_data_fault_proxy(target)?;
         ensure!(
             proxy.active_connections() > 0,
             "selected BE has no FE RPC connection"
@@ -1218,6 +1218,7 @@ fn fail_running_statement(
     use super::writer_statement_actor::combine;
     let post = actor.submit(EXECUTION_FAILURE_SQL)?;
     let mut cleanup_uri = post.next_uri()?;
+    let mut armed = selected.faults.clone();
     let result = (|| -> Result<()> {
         let initial = post.assert_success()?;
         let id = initial["id"]
@@ -1239,6 +1240,56 @@ fn fail_running_statement(
                 error["id"] == id,
                 "execution error belongs to another query"
             );
+            ensure!(
+                error["stats"].get("physicalWrittenBytes").is_none(),
+                "failed execution counted work without its complete Task receipt: {error}"
+            );
+            let target = super::query_lifecycle::await_token_scoped_marker(
+                context,
+                TASK_CONVERGENCE_WITHHELD,
+                std::slice::from_ref(&selected.token),
+            )?;
+            let log = context.handle().be_log_contents(target)?;
+            let held = log
+                .lines()
+                .find(|line| {
+                    line.contains(TASK_CONVERGENCE_WITHHELD)
+                        && line.split_ascii_whitespace().any(|field| {
+                            field.strip_prefix("token=") == Some(selected.token.as_str())
+                        })
+                })
+                .context("the selected backend lost its held receipt evidence")?;
+            let stamp = ["execution_id=", "stage=", "task=", "backend=", "version="]
+                .into_iter()
+                .map(|key| {
+                    held.split_ascii_whitespace()
+                        .find(|field| field.starts_with(key))
+                        .with_context(|| format!("held convergence marker omitted {key}"))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let observed_here = |log: &str| {
+                log.lines().any(|line| {
+                    line.contains(TASK_CONVERGENCE_OBSERVED)
+                        && stamp.iter().all(|expected| {
+                            line.split_ascii_whitespace()
+                                .any(|field| field == *expected)
+                        })
+                })
+            };
+            ensure!(
+                !observed_here(&context.handle().fe_log_contents()?),
+                "the original statement accepted its Task receipt before the runner released it"
+            );
+            context.action(format!(
+                "received query {id} execution failure with held receipt {}",
+                stamp.join(" ")
+            ));
+            end_execution_failure_faults(context, &selected.token, &mut armed)?;
+            while !observed_here(&context.handle().fe_log_contents()?) {
+                thread::sleep(
+                    POLL.min(context.remaining("observe the same late Task receipt in FE")?),
+                );
+            }
             let snapshot = context
                 .handle()
                 .await_query_lifecycle_statement_observation(
@@ -1246,6 +1297,20 @@ fn fail_running_statement(
                     false,
                     selected.deadline,
                 )?;
+            ensure!(
+                snapshot.execution_id.as_deref() == stamp[0].strip_prefix("execution_id="),
+                "held receipt belongs to another execution: {snapshot:?}"
+            );
+            ensure!(
+                matches!(
+                    snapshot.failure_site,
+                    Some(novarocks_cluster_harness::QueryLifecycleFailureSite::Task {
+                        phase: novarocks_execution_contract::TaskFailurePhase::Execution,
+                        ..
+                    })
+                ),
+                "the original conclusion did not come from Task execution: {snapshot:?}"
+            );
             let detail = snapshot
                 .failure_detail
                 .context("original Task did not report failure detail")?;
@@ -1258,23 +1323,29 @@ fn fail_running_statement(
                 "execution failure replay changed bytes"
             );
             context.action(format!(
-                "retained exact execution failure and replay for query {id}"
+                "retained query {id}'s original failure and replay after FE accepted {}",
+                stamp.join(" ")
             ));
             return Ok(());
         }
     })();
-    let releases = selected
-        .faults
-        .iter()
-        .fold(Ok(()), |result, &(index, action)| {
-            combine(
-                result,
-                context
-                    .handle()
-                    .end_selected_query_lifecycle_fault(index, action, &selected.token),
-            )
-        });
+    let releases = end_execution_failure_faults(context, &selected.token, &mut armed);
     combine(finish_raw_registered(actor, cleanup_uri, result), releases)
+}
+
+fn end_execution_failure_faults(
+    context: &mut ScenarioContext,
+    token: &str,
+    armed: &mut Vec<(usize, &'static str)>,
+) -> Result<()> {
+    armed.drain(..).fold(Ok(()), |result, (index, action)| {
+        super::writer_statement_actor::combine(
+            result,
+            context
+                .handle()
+                .end_selected_query_lifecycle_fault(index, action, token),
+        )
+    })
 }
 
 fn lose_running_backend(

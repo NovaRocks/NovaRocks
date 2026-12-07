@@ -30,6 +30,7 @@ use novarocks_task_codec::operation::{
     RPC_GRPC_DECODED_MESSAGE_MAX_BYTES, decode_covered_subscribe_task_status,
     encode_covered_status_event,
 };
+use novarocks_worker::WorkerObservationFrameDelivery;
 use novarocks_worker::{
     NodeCoveredObservationBookmark, NodeCoveredObservationFrame, NodeCoveredSubscriptionError,
     NodeCoveredSubscriptionRequest, WorkerObservationError, WorkerObservationErrorKind,
@@ -104,6 +105,8 @@ pub(crate) fn subscribe_task_status(
     // operations behind long-lived status streams.
     drop(ownership);
     Ok(Box::pin(NodeObservationStream {
+        #[cfg(novarocks_dev_controls)]
+        held_convergence: None,
         stream,
         generation,
         bookmark_timer: Box::pin(tokio::time::sleep_until(first)),
@@ -119,6 +122,10 @@ pub(crate) fn subscribe_task_status(
 }
 
 struct NodeObservationStream {
+    // Drop a still-selected frame before retiring its stream. Neither drop
+    // acknowledges coverage.
+    #[cfg(novarocks_dev_controls)]
+    held_convergence: Option<HeldConvergence>,
     // The same original R is bounded by the outer Observation stream lane.
     stream: WorkerObservationStream,
     generation: u64,
@@ -132,6 +139,12 @@ struct NodeObservationStream {
     #[cfg(novarocks_dev_controls)]
     initial_fault_checked: bool,
 }
+#[cfg(novarocks_dev_controls)]
+struct HeldConvergence {
+    delivery: WorkerObservationFrameDelivery,
+    end: Pin<Box<dyn Future<Output = Result<(), String>> + Send>>,
+}
+
 // The diagnostic prefix follows actual finite initial source frames, then at
 // most one replacement pass of the same size. It never gates delivery or ACK.
 #[derive(Default)]
@@ -275,6 +288,64 @@ impl NodeObservationStream {
         self.ended = true;
         Poll::Ready(Some(Err(error)))
     }
+
+    #[cfg(novarocks_dev_controls)]
+    fn poll_held_convergence(
+        &mut self,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<proto::TaskStatusStreamEvent, Status>>> {
+        let original = self.held_convergence.as_mut().expect("held convergence");
+        let Poll::Ready(end) = original.end.as_mut().poll(cx) else {
+            return Poll::Pending;
+        };
+        let held = self.held_convergence.take().expect("selected convergence");
+        match end {
+            Ok(()) => self.deliver(held.delivery),
+            Err(error) => {
+                drop(held);
+                self.end(Status::failed_precondition(error))
+            }
+        }
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    fn convergence_hold(
+        &self,
+        frame: &NodeCoveredObservationFrame,
+    ) -> Result<Option<crate::test_controls::RpcFaultClaim>, Status> {
+        use novarocks_worker::NodeCoveredObservationFact::TaskConvergence;
+        let receipt = match frame {
+            NodeCoveredObservationFrame::CatchUp(TaskConvergence(receipt))
+            | NodeCoveredObservationFrame::Live {
+                fact: TaskConvergence(receipt),
+                ..
+            } => receipt,
+            _ => return Ok(None),
+        };
+        let Some(controls) = &self.test_controls else {
+            return Ok(None);
+        };
+        let claim = controls
+            .claimed_convergence_hold(receipt.identity())
+            .map_err(Status::failed_precondition)?;
+        if let Some(claim) = &claim {
+            let identity = receipt.identity();
+            let execution = identity.query_execution_id();
+            eprintln!(
+                "{} execution_id={}:{}:{} stage={} task={} backend={} version={} token={}",
+                novarocks_failpoint::observation_marker::TASK_CONVERGENCE_WITHHELD,
+                execution.query_id().high(),
+                execution.query_id().low(),
+                execution.attempt_id().get(),
+                identity.stage_id().get(),
+                identity.task_id().get(),
+                identity.backend_process_id(),
+                receipt.version().get(),
+                claim.token,
+            );
+        }
+        Ok(claim)
+    }
 }
 impl Stream for NodeObservationStream {
     type Item = Result<proto::TaskStatusStreamEvent, Status>;
@@ -282,6 +353,10 @@ impl Stream for NodeObservationStream {
         let this = self.get_mut();
         if this.ended {
             return Poll::Ready(None);
+        }
+        #[cfg(novarocks_dev_controls)]
+        if this.held_convergence.is_some() {
+            return this.poll_held_convergence(cx);
         }
         if this.bookmark_timer.as_mut().poll(cx).is_ready() {
             this.bookmark_timer
@@ -321,6 +396,28 @@ impl Stream for NodeObservationStream {
                 }
             }
         }
+        #[cfg(novarocks_dev_controls)]
+        match this.convergence_hold(&delivery.selected().frame) {
+            Ok(Some(claim)) => {
+                this.held_convergence = Some(HeldConvergence {
+                    delivery,
+                    end: Box::pin(claim.wait_for_action_end()),
+                });
+                return this.poll_held_convergence(cx);
+            }
+            Err(error) => return this.end(error),
+            Ok(None) => {}
+        }
+        this.deliver(delivery)
+    }
+}
+
+impl NodeObservationStream {
+    fn deliver(
+        &mut self,
+        delivery: WorkerObservationFrameDelivery,
+    ) -> Poll<Option<Result<proto::TaskStatusStreamEvent, Status>>> {
+        let this = self;
         let catch_up_complete = matches!(
             delivery.selected().frame,
             NodeCoveredObservationFrame::CatchUpComplete { .. }

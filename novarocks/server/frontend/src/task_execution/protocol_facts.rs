@@ -453,13 +453,32 @@ impl AttemptProtocolFactsPublisher {
                 writer_witness: change.first_writer_witness.clone().map(Arc::new),
             });
         }
-        self.publish_updates_with_statement(
+        let applied = self.publish_updates_with_statement(
             batch.owner_revision,
             updates,
             batch.selected_failure.as_ref(),
             batch.root_success_sealed,
             statement_updates,
-        )
+        )?;
+        #[cfg(novarocks_dev_controls)]
+        if applied && self.statement_execution.is_some() && batch.selected_failure.is_some() {
+            for receipt in batch.changes.iter().filter_map(|change| change.convergence) {
+                let identity = receipt.identity();
+                let execution = identity.query_execution_id();
+                eprintln!(
+                    "{} execution_id={}:{}:{} stage={} task={} backend={} version={}",
+                    novarocks_failpoint::observation_marker::TASK_CONVERGENCE_OBSERVED,
+                    execution.query_id().high(),
+                    execution.query_id().low(),
+                    execution.attempt_id().get(),
+                    identity.stage_id().get(),
+                    identity.task_id().get(),
+                    identity.backend_process_id(),
+                    receipt.version().get(),
+                );
+            }
+        }
+        Ok(applied)
     }
 
     #[cfg(test)]

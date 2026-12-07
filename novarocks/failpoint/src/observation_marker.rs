@@ -187,6 +187,8 @@ marker_registry! {
     PARTICIPATION_ESTABLISH_OBSERVED => ("NOVAROCKS_PARTICIPATION_ESTABLISH_OBSERVED", Participation, FaultInjection, ["backend_index", "execution_id", "process_id", "token"]),
     TASK_EXECUTION_FAILURE_AFTER_VISIBLE_PREFIX_ACCEPTED => ("NOVAROCKS_TASK_EXECUTION_FAILURE_AFTER_VISIBLE_PREFIX_ACCEPTED", Task, FaultInjection, ["accepted_consumed", "backend", "execution_id", "stage", "task", "token"]),
     TASK_EXECUTION_FAILURE_INJECTED => ("NOVAROCKS_TASK_EXECUTION_FAILURE_INJECTED", Task, FaultInjection, ["backend_index", "execution_id", "stage", "task", "token"]),
+    TASK_CONVERGENCE_WITHHELD => ("NOVAROCKS_TASK_CONVERGENCE_WITHHELD", Task, FaultInjection, ["backend", "execution_id", "stage", "task", "token", "version"]),
+    TASK_CONVERGENCE_OBSERVED => ("NOVAROCKS_TASK_CONVERGENCE_OBSERVED", Task, Unconditional, ["backend", "execution_id", "stage", "task", "version"]),
     PARTICIPATION_LEASE_RENEWAL_ACK_DROPPED => ("NOVAROCKS_PARTICIPATION_LEASE_RENEWAL_ACK_DROPPED", Participation, FaultInjection, ["backend_index", "execution_id", "token"]),
     PARTICIPATION_LEASE_RENEWAL_STOPPED => ("NOVAROCKS_PARTICIPATION_LEASE_RENEWAL_STOPPED", Participation, FaultInjection, ["backend_index", "execution_id", "token"]),
     PARTICIPATION_LEASE_RENEWED => ("NOVAROCKS_PARTICIPATION_LEASE_RENEWED", Participation, Observation(TaskProtocol), ["backend", "execution_id", "frontend", "sequence"]),
