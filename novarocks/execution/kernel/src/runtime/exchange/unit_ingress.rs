@@ -30,6 +30,7 @@ use crate::runtime::task::io::exchange_unit::{
     ExchangeDemandEntry, ExchangeDemandOperation, ExchangeStreamObservation, ExchangeUnitReceipt,
     ExchangeUnitReceiverFrame, ExchangeUnitStateListener,
 };
+use novarocks_arrow_batch_codec::FLAT_VIEW_FUNDING_PREFIX_BYTES;
 use novarocks_execution_contract::ordered_retained_stream::exchange::{
     ExchangeCustodyCommit, ExchangeStreamFacts, ExchangeUnitItem, ExchangeUnitSequence,
 };
@@ -130,6 +131,7 @@ struct UnitProgress {
     enqueued: u64,
     claimed: u64,
     delivered: u64,
+    funding_observed_through: u64,
     consumer: Option<u64>,
     end: Option<ExchangeUnitSequence>,
     finished: bool,
@@ -137,6 +139,44 @@ struct UnitProgress {
 }
 
 impl UnitQueue {
+    fn next_funding_observation(
+        &mut self,
+        stream: ExchangeStreamIdentity,
+        through: u64,
+        prefix: &mut [u8; FLAT_VIEW_FUNDING_PREFIX_BYTES],
+    ) -> Option<(
+        Option<online_unit::ExchangeConstructionRefinement>,
+        usize,
+        usize,
+    )> {
+        let progress = self.streams.get_mut(&stream)?;
+        let sequence = progress
+            .claimed
+            .max(progress.funding_observed_through)
+            .checked_add(1)?;
+        if sequence > through {
+            return None;
+        }
+        progress.funding_observed_through = sequence;
+        let position = self
+            .pending
+            .binary_search_by_key(&(stream, sequence), |(key, _)| *key)
+            .expect("the unclaimed contiguous prefix owns a queued Unit");
+        let unit = self.entries[self.pending[position].1]
+            .as_ref()
+            .expect("the queued Unit owns its original backing");
+        let refinement = unit
+            .funding
+            .as_ref()
+            .and_then(online_unit::ExchangeConstructionFunding::refinement);
+        let wire = unit.payload.as_slice();
+        let len = wire.len().min(prefix.len());
+        if refinement.is_some() {
+            prefix[..len].copy_from_slice(&wire[..len]);
+        }
+        Some((refinement, len, wire.len()))
+    }
+
     fn try_new(
         streams: &[ExchangeStreamIdentity],
         max_slots: usize,
@@ -750,7 +790,17 @@ impl ExecutionExchangeRegistry {
             .ok_or_else(|| exchange_contract("exchange unit receiver is not installed"))?;
         let facts = match entry.operation {
             ExchangeDemandOperation::Register(demand) => {
-                slots.register_demand(entry.stream, demand)
+                slots.register_demand_with(entry.stream, demand, || {
+                    let receiver = self
+                        .receivers
+                        .lock()
+                        .expect("exchange lock")
+                        .get(&key)
+                        .cloned();
+                    if let Some(receiver) = receiver {
+                        receiver.refine_custodied_funding(entry.stream);
+                    }
+                })
             }
             ExchangeDemandOperation::StopSender => slots.stop_sender(entry.stream),
         }
@@ -844,6 +894,55 @@ impl ExecutionExchangeRegistry {
 }
 
 impl Receiver {
+    fn refine_custodied_funding(&self, stream: ExchangeStreamIdentity) {
+        let recipe = self
+            .unit_owner
+            .lock()
+            .expect("exchange receiver owner lock")
+            .as_ref()
+            .and_then(|owner| {
+                owner
+                    .expected
+                    .recipe
+                    .proves_ordered_prefix()
+                    .then(|| Arc::clone(&owner.expected.recipe))
+            });
+        let Some(recipe) = recipe else {
+            return;
+        };
+        let through = self
+            .mu
+            .lock()
+            .expect("exchange receiver lock")
+            .units
+            .streams
+            .get(&stream)
+            .map(|progress| progress.enqueued);
+        let Some(through) = through else {
+            return;
+        };
+        // Demand has no authority over Arrow content. A bounded snapshot of
+        // already held bytes can release unnecessary funding without keeping
+        // an alias to an input that another driver may claim or retire.
+        let mut prefix = [0; FLAT_VIEW_FUNDING_PREFIX_BYTES];
+        loop {
+            let next = self
+                .mu
+                .lock()
+                .expect("exchange receiver lock")
+                .units
+                .next_funding_observation(stream, through, &mut prefix);
+            let Some((refinement, len, wire_bytes)) = next else {
+                break;
+            };
+            if let Some(refinement) = refinement
+                && let Some(peak) = recipe.aligned_view_peak(&prefix[..len], wire_bytes)
+            {
+                refinement.use_aligned_view(peak);
+            }
+        }
+    }
+
     fn deliver_admitted_unit(
         &self,
         owner: &UnitReceiverOwner,

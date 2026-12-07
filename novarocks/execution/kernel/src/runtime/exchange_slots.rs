@@ -1633,6 +1633,15 @@ impl ExchangeSlotInstance {
         stream: ExchangeStreamIdentity,
         demand: ExchangeUnitDemand,
     ) -> Result<ExchangeStreamFacts, ExchangeSlotError> {
+        self.register_demand_with(stream, demand, || {})
+    }
+
+    pub(super) fn register_demand_with(
+        &self,
+        stream: ExchangeStreamIdentity,
+        demand: ExchangeUnitDemand,
+        refine_custodied_funding: impl FnOnce(),
+    ) -> Result<ExchangeStreamFacts, ExchangeSlotError> {
         let mut changes = Vec::new();
         {
             let mut state = self
@@ -1647,6 +1656,7 @@ impl ExchangeSlotInstance {
             self.core
                 .settle_instance(&self.instance, &mut state, &mut changes);
         }
+        refine_custodied_funding();
         self.core.finish_transition(&self.instance, changes);
         self.facts(stream)
     }

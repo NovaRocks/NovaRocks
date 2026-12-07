@@ -167,6 +167,8 @@ struct UnitFunds {
     wire: u64,
     construction: u64,
     sizing_scratch: u64,
+    refined_decode: Option<u64>,
+    started: bool,
 }
 
 impl StreamFunds {
@@ -244,6 +246,8 @@ impl ExchangeStreamFunding {
                             wire: physical as u64,
                             construction: construction as u64,
                             sizing_scratch: split.additional_sizing_stock() as u64,
+                            refined_decode: None,
+                            started: false,
                         }
                     )
                     .is_none(),
@@ -281,7 +285,6 @@ impl ExchangeStreamFunding {
             sequence,
             ready: Arc::clone(&ready),
             wire: physical as u64,
-            construction: construction as u64,
         });
         Ok((
             ExchangeWireFunding {
@@ -311,12 +314,11 @@ struct PrefixUnitFunding {
     sequence: u64,
     ready: Arc<ReadyKernelMemory>,
     wire: u64,
-    construction: u64,
 }
 
 impl PrefixUnitFunding {
-    fn begin_decode(&self) -> Result<(), CapacityError> {
-        let state = self
+    fn begin_decode(&self) -> Result<Option<u64>, CapacityError> {
+        let mut state = self
             .stream
             .state
             .lock()
@@ -324,7 +326,15 @@ impl PrefixUnitFunding {
         if let Some(failure) = &state.failure {
             return Err(failure.clone());
         }
-        state.ready().move_stock_to(&self.ready, self.construction)
+        let unit = state
+            .units
+            .get_mut(&self.sequence)
+            .expect("the Unit owns its original construction stock");
+        unit.started = true;
+        let construction = unit.construction;
+        let refined = unit.refined_decode;
+        state.ready().move_stock_to(&self.ready, construction)?;
+        Ok(refined)
     }
 
     fn return_wire(&self) -> Result<(), CapacityError> {
@@ -334,6 +344,37 @@ impl PrefixUnitFunding {
             .lock()
             .expect("exchange stream funding lock");
         self.ready.move_stock_to(state.ready(), self.wire)
+    }
+}
+
+/// Observing a copied prefix never prolongs the Unit's payload or stock.
+pub(crate) struct ExchangeConstructionRefinement {
+    stream: Arc<ExchangeStreamFunding>,
+    sequence: u64,
+    original_decode: u64,
+}
+
+impl ExchangeConstructionRefinement {
+    pub(crate) fn use_aligned_view(self, decode_peak: usize) {
+        let decode_peak = decode_peak as u64;
+        let Some(reduction) = self.original_decode.checked_sub(decode_peak) else {
+            return;
+        };
+        let mut state = self
+            .stream
+            .state
+            .lock()
+            .expect("exchange stream funding lock");
+        let Some(unit) = state.units.get_mut(&self.sequence) else {
+            return;
+        };
+        if unit.started || unit.refined_decode.is_some() {
+            return;
+        }
+        unit.construction -= reduction + unit.sizing_scratch;
+        unit.sizing_scratch = 0;
+        unit.refined_decode = Some(decode_peak);
+        state.release_excess();
     }
 }
 
@@ -559,6 +600,15 @@ pub(crate) struct ExchangeConstructionFunding {
 }
 
 impl ExchangeConstructionFunding {
+    pub(crate) fn refinement(&self) -> Option<ExchangeConstructionRefinement> {
+        let prefix = self.prefix.as_ref()?;
+        Some(ExchangeConstructionRefinement {
+            stream: Arc::clone(&prefix.stream),
+            sequence: prefix.sequence,
+            original_decode: self.decode_peak,
+        })
+    }
+
     /// The queued wire already owns its separate physical allocation.
     pub(crate) fn request_for_retained_wire(
         binding: &QueryMemoryBinding,
@@ -594,24 +644,30 @@ impl ExchangeConstructionFunding {
         self,
         body: impl FnOnce(ValueTypeStorageLifetime, &ReadyKernelMemory) -> Result<T, ExchangeFailure>,
     ) -> Result<(T, Option<ExchangeSplitFunding>), ExchangeFailure> {
-        if let Some(prefix) = &self.prefix {
-            prefix.begin_decode().map_err(capacity_failure)?;
+        let mut decode_peak = self.decode_peak;
+        let mut split = self.split;
+        if let Some(prefix) = &self.prefix
+            && let Some(aligned_peak) = prefix.begin_decode().map_err(capacity_failure)?
+        {
+            decode_peak = aligned_peak;
+            split.sizing_bytes = 0;
+            split.dictionary_sizing_overlap = None;
         }
         let backing = self.ready.backing_storage();
-        let split = self.split.windows != 0;
+        let decode_live_upper = self.decode_live_upper - self.decode_peak + decode_peak;
         let (value, live) = run(
             &self.ready,
-            self.decode_peak,
-            (split || self.prefix.is_some()).then_some(self.decode_live_upper),
+            decode_peak,
+            (split.windows != 0 || self.prefix.is_some()).then_some(decode_live_upper),
             || body(backing, &self.ready),
         )?;
-        let continuation = split.then(|| ExchangeSplitFunding {
+        let continuation = (split.windows != 0).then(|| ExchangeSplitFunding {
             ready: self.ready,
-            retained_per_window: self.split.peak_bytes as u64,
-            sizing_bytes: self.split.sizing_bytes as u64,
-            dictionary_sizing: self.split.dictionary_sizing_overlap.is_some(),
+            retained_per_window: split.peak_bytes as u64,
+            sizing_bytes: split.sizing_bytes as u64,
+            dictionary_sizing: split.dictionary_sizing_overlap.is_some(),
             live_upper: live,
-            remaining: self.split.windows,
+            remaining: split.windows,
             prefix: self.prefix,
         });
         Ok((value, continuation))

@@ -50,8 +50,9 @@ mod tests;
 use ipc_body_retirement::IpcBodyRetirement;
 
 pub(crate) use funding::{
-    ExchangeConstructionFunding, ExchangeFundingUnavailable, ExchangeSplitBudget,
-    ExchangeSplitFunding, ExchangeStreamFunding, ExchangeWireFunding, RetainedExchangeUnit,
+    ExchangeConstructionFunding, ExchangeConstructionRefinement, ExchangeFundingUnavailable,
+    ExchangeSplitBudget, ExchangeSplitFunding, ExchangeStreamFunding, ExchangeWireFunding,
+    RetainedExchangeUnit,
 };
 
 pub(crate) struct ExchangeRecipe {
@@ -90,6 +91,16 @@ impl ExchangeRecipe {
             .dictionary
             .map(|dictionary| (peaks.maximum - dictionary).min(split.sizing_bytes));
         Some((peaks.maximum, split))
+    }
+
+    pub(super) fn aligned_view_peak(&self, prefix: &[u8], wire_bytes: usize) -> Option<usize> {
+        let body = novarocks_arrow_batch_codec::aligned_flat_view_body_bytes(
+            &self.value,
+            prefix,
+            wire_bytes,
+        )?;
+        self.read_ahead?
+            .aligned_view_peak(self.value.schema(), body)
     }
 
     #[cfg(test)]

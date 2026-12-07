@@ -363,6 +363,40 @@ fn int64_string_read_ahead_funds_both_representations_and_reuses_sizing_stock() 
         assert_eq!(split.peak_bytes, 0);
         assert_ne!(split.sizing_bytes, 0);
         assert!(split.stock_bytes().unwrap() <= split.sizing_bytes);
+        let dictionary = matches!(original.columns()[1].data_type(), DataType::Dictionary(..));
+        let prefix = &bytes[..bytes
+            .len()
+            .min(novarocks_arrow_batch_codec::FLAT_VIEW_FUNDING_PREFIX_BYTES)];
+        let aligned = recipe.aligned_view_peak(prefix, bytes.len());
+        assert_eq!(aligned.is_some(), !dictionary && !preserve_buffers);
+        if let Some(aligned) = aligned {
+            assert!(
+                recipe
+                    .aligned_view_peak(&prefix[..24], bytes.len())
+                    .is_none()
+            );
+            let stream = Arc::new(ExchangeStreamFunding::default());
+            let (wire, funding) = stream
+                .request_unit(&binding, 1, bytes.len() as u64, decode, split)
+                .unwrap();
+            let retained = RetainedExchangeUnit::copy_from(&bytes, Some(wire)).unwrap();
+            let before = work.committed_bytes();
+            funding.refinement().unwrap().use_aligned_view(aligned);
+            assert!(work.committed_bytes() < before);
+            let decoded = decode_retained(
+                &recipe,
+                &retained,
+                &schema,
+                factory.as_ref(),
+                &control,
+                Some(funding),
+                DecoderWork::default(),
+            )
+            .unwrap();
+            assert_eq!(decoded.chunk.record_batch(), original.record_batch());
+            assert!(decoded.split.is_none());
+            retained.release_wire().unwrap();
+        }
         let (wire, construction) =
             ExchangeWireFunding::request_with_decode(&binding, bytes.len() as u64, decode, split)
                 .unwrap();
@@ -385,7 +419,6 @@ fn int64_string_read_ahead_funds_both_representations_and_reuses_sizing_stock() 
                 .unwrap();
             assert_eq!(view.data_buffers().len(), 1);
         }
-        let dictionary = matches!(original.columns()[1].data_type(), DataType::Dictionary(..));
         assert_eq!(decoded.split.is_some(), dictionary);
         let mut input = Some(decoded.chunk);
         let mut continuation = decoded.split;

@@ -44,6 +44,66 @@ mod flat_view;
 const MAGIC: &[u8; 4] = b"NRU1";
 const HEADER_BYTES: usize = 36;
 
+/// A bounded snapshot can refine a funding upper bound after wire custody.
+pub const FLAT_VIEW_FUNDING_PREFIX_BYTES: usize = 512;
+
+/// Witness a canonical record that needs no value-vector alignment repair.
+/// Failure to prove the layout leaves the caller's original upper bound in
+/// force. Full geometry and content validation remain with `decode_unit`.
+pub fn aligned_flat_view_body_bytes(
+    recipe: &BatchRecipe,
+    prefix: &[u8],
+    wire_bytes: usize,
+) -> Option<usize> {
+    use arrow::datatypes::DataType;
+
+    let [id, text] = recipe.schema().fields().as_ref() else {
+        return None;
+    };
+    if id.data_type() != &DataType::Int64
+        || text.data_type() != &DataType::Utf8View
+        || prefix.len() > FLAT_VIEW_FUNDING_PREFIX_BYTES
+        || prefix.len() > wire_bytes
+        || prefix.get(..4)? != MAGIC
+        || prefix.get(4..HEADER_BYTES)? != recipe.digest()
+        || prefix.get(HEADER_BYTES..HEADER_BYTES + 2)? != [0, 0]
+    {
+        return None;
+    }
+    let ContinuationPrefix::Metadata { start, len } =
+        novarocks_arrow_ipc_frame::continuation_prefix(prefix, HEADER_BYTES + 2).ok()?
+    else {
+        return None;
+    };
+    let metadata = novarocks_arrow_ipc_frame::metadata_slice(prefix, start, len).ok()?;
+    let message =
+        novarocks_arrow_ipc_frame::verified_message(metadata, &VerifierOptions::default()).ok()?;
+    let body = novarocks_arrow_ipc_frame::nonnegative_length(message.bodyLength()).ok()?;
+    if start.checked_add(len)?.checked_add(body)? != wire_bytes {
+        return None;
+    }
+    let batch = message.header_as_record_batch()?;
+    let variadic = batch.variadicBufferCounts()?;
+    if variadic.len() != 1 || !matches!(variadic.get(0), 0 | 1) || batch.compression().is_some() {
+        return None;
+    }
+    let descriptors = batch.buffers()?;
+    if descriptors.len() != 4 + usize::try_from(variadic.get(0)).ok()? {
+        return None;
+    }
+    let leading = crate::construction::flat_int64_utf8_body_prefix(
+        recipe.schema(),
+        batch,
+        DecodeKind::RecordBatch,
+    )
+    .ok()?;
+    let views = usize::try_from(descriptors.get(3).offset()).ok()?;
+    views
+        .checked_add(leading)?
+        .is_multiple_of(std::mem::align_of::<u128>())
+        .then_some(body)
+}
+
 #[derive(Debug)]
 pub enum CodecError<E> {
     Observer(E),

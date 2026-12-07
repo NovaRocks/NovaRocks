@@ -155,6 +155,15 @@ impl ReadAheadBound {
         matches!(self.shape, ReadAheadShape::Int64Utf8View { .. })
     }
 
+    pub(super) fn aligned_view_peak(self, schema: &Schema, body: usize) -> Option<usize> {
+        if !self.proves_ordered_prefix() {
+            return None;
+        }
+        self.structures
+            .checked_add(bounded_view_headers(schema)?)?
+            .checked_add(aligned_view_body_bytes(body)?)
+    }
+
     pub(super) fn decode_peaks(self, schema: &Schema, wire_bytes: u64) -> Option<DecodePeaks> {
         // Online IPC permits overlapping descriptors, so the repair author
         // may allocate each described extent independently. Its maximum
@@ -247,6 +256,24 @@ fn view_decode_peak(schema: &Schema, wire_bytes: usize) -> Option<usize> {
     if !flat_view_remap_fits(wire_bytes) {
         return general_view_decode_peak(schema, wire_bytes);
     }
+    // The aligned original body and either the rewritten views or the
+    // single remaining original-reader alignment repair can coexist. The
+    // original body already contains a 16-byte record for every view.
+    let body = wire_bytes.max(8);
+    let views = body.checked_next_multiple_of(64)?;
+    bounded_view_headers(schema)?
+        .checked_add(aligned_view_body_bytes(body)?)?
+        .checked_add(allocated_work_bytes(views)?)
+}
+
+fn aligned_view_body_bytes(body: usize) -> Option<usize> {
+    let padded_body = body
+        .checked_add(INT64_UTF8_RECORD_BODY_ALIGNMENT - 1)?
+        .checked_next_multiple_of(64)?;
+    allocated_work_bytes(padded_body)
+}
+
+fn bounded_view_headers(schema: &Schema) -> Option<usize> {
     let headers = Cell::new(0);
     let add = |bytes| add_structure(&headers, bytes);
     ReaderArrayStructureObserver {
@@ -257,18 +284,7 @@ fn view_decode_peak(schema: &Schema, wire_bytes: usize) -> Option<usize> {
     .bounded_flat_int64_utf8_view_work_headers(schema)
     .ok()?;
     add_string_custody(&DataType::Utf8View, 1, &mut |bytes| add(bytes).ok())?;
-    // The aligned original body and either the rewritten views or the
-    // single remaining original-reader alignment repair can coexist. The
-    // original body already contains a 16-byte record for every view.
-    let body = wire_bytes.max(8);
-    let padded_body = body
-        .checked_add(INT64_UTF8_RECORD_BODY_ALIGNMENT - 1)?
-        .checked_next_multiple_of(64)?;
-    let views = body.checked_next_multiple_of(64)?;
-    headers
-        .get()
-        .checked_add(allocated_work_bytes(padded_body)?)?
-        .checked_add(allocated_work_bytes(views)?)
+    Some(headers.get())
 }
 
 fn general_view_decode_peak(schema: &Schema, wire_bytes: usize) -> Option<usize> {
