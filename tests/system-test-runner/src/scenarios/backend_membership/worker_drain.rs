@@ -501,8 +501,11 @@ fn wait_for_worker_log(
     artifact: &str,
 ) -> Result<String> {
     loop {
-        let log = context.handle().be_current_log_contents(BACKEND)?;
-        if let Some(line) = log.lines().find(|line| line.contains(prefix)) {
+        if let Some(line) = context
+            .handle()
+            .be_current_live_log_line(BACKEND, &|line| line.contains(prefix))?
+        {
+            let line = line.trim_end_matches(['\r', '\n']);
             fs::write(context.scenario_root().join(artifact), format!("{line}\n"))?;
             return Ok(line.to_owned());
         }

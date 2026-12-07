@@ -1279,17 +1279,17 @@
 | `novarocks.application.state-store-policy.max-attempts` | `novarocks.properties` | FE | supported |  | novarocks-server-application | Attempts |
 | `novarocks.application.state-store-policy.operation-timeout-ms` | `novarocks.properties` | FE | supported |  | novarocks-server-application | Milliseconds |
 | `novarocks.catalog.skip-catalogs` | `novarocks.properties` | FE, BE | supported |  | novarocks-server-application | Literal catalog names skipped by NovaRocks |
-| `novarocks.cluster.backend-announce-initial-backoff-ms` | `novarocks.properties` | FE, BE | unsupported (delete explicit key) | result-semantics | novarocks-server-application | Retired announcement setting |
-| `novarocks.cluster.backend-announce-interval-ms` | `novarocks.properties` | FE, BE | unsupported (delete explicit key) | result-semantics | novarocks-server-application | Retired announcement setting |
-| `novarocks.cluster.backend-announce-lease-ttl-ms` | `novarocks.properties` | FE, BE | unsupported (delete explicit key) | result-semantics | novarocks-server-application | Retired announcement setting |
-| `novarocks.cluster.backend-announce-max-backoff-ms` | `novarocks.properties` | FE, BE | unsupported (delete explicit key) | result-semantics | novarocks-server-application | Retired announcement setting |
+| `novarocks.cluster.backend-announce-initial-backoff-ms` | `novarocks.properties` | FE, BE | unsupported (delete explicit key) | result-semantics | novarocks-server-application | Remove this key; worker announcements use a fixed 5-second cadence and coordinators retain registrations for 30 seconds |
+| `novarocks.cluster.backend-announce-interval-ms` | `novarocks.properties` | FE, BE | unsupported (delete explicit key) | result-semantics | novarocks-server-application | Remove this key; worker announcements use a fixed 5-second cadence and coordinators retain registrations for 30 seconds |
+| `novarocks.cluster.backend-announce-lease-ttl-ms` | `novarocks.properties` | FE, BE | unsupported (delete explicit key) | result-semantics | novarocks-server-application | Remove this key; worker announcements use a fixed 5-second cadence and coordinators retain registrations for 30 seconds |
+| `novarocks.cluster.backend-announce-max-backoff-ms` | `novarocks.properties` | FE, BE | unsupported (delete explicit key) | result-semantics | novarocks-server-application | Remove this key; worker announcements use a fixed 5-second cadence and coordinators retain registrations for 30 seconds |
 | `novarocks.cluster.heartbeat-interval-ms` | `novarocks.properties` | FE | supported |  | novarocks-server-application | Milliseconds |
 | `novarocks.cluster.heartbeat-timeout-retries` | `novarocks.properties` | FE | supported |  | novarocks-server-application | Count |
 | `novarocks.internal-communication.advertise-control-port` | `novarocks.properties` | BE | supported |  | novarocks-server-application | Advertised BE RPC control port |
 | `novarocks.internal-communication.advertise-port` | `novarocks.properties` | BE | supported |  | novarocks-server-application | Advertised RPC port |
 | `novarocks.internal-communication.bind-ip` | `novarocks.properties` | BE | supported |  | novarocks-server-application | RPC bind address |
 | `novarocks.internal-communication.control-port` | `novarocks.properties` | BE | supported |  | novarocks-server-application | Worker RPC Control listen port, default 9081 |
-| `novarocks.internal-communication.frontend-endpoint` | `novarocks.properties` | FE, BE | unsupported (delete explicit key) | result-semantics | novarocks-server-application | Retired coordinator RPC endpoint |
+| `novarocks.internal-communication.frontend-endpoint` | `novarocks.properties` | FE, BE | unsupported (delete explicit key) | result-semantics | novarocks-server-application | Remove this key and set discovery.uri in the worker config.properties to the coordinator's primary HTTP(S) endpoint |
 | `novarocks.internal-communication.port` | `novarocks.properties` | BE | supported |  | novarocks-server-application | Worker RPC Data listen port, default 9080 |
 | `novarocks.internal-communication.tls.certificate-chain-path` | `novarocks.properties` | BE | supported |  | novarocks-server-application | Worker RPC listener certificate chain path, required in PEM mode |
 | `novarocks.internal-communication.tls.private-key-path` | `novarocks.properties` | BE | supported |  | novarocks-server-application | Worker RPC listener private key path, required in PEM mode |
