@@ -203,6 +203,8 @@ pub enum QueryLifecycleFaultKind {
     ConnectorWriteAppendHold,
     /// Holds original Exchange deliveries before an RPC exists.
     ExchangeDeliverBeforeRpcHold,
+    /// Holds a demand-driven Exchange sender before its first backlog registration.
+    ExchangeDeliverBeforeDemandHold,
     /// Holds the selected mark join at its original sole build publication point.
     JoinBuildBeforePublishHold,
     /// Exercises the original Work allocator across exact attempts one and two.
@@ -211,7 +213,7 @@ pub enum QueryLifecycleFaultKind {
 }
 
 impl QueryLifecycleFaultKind {
-    pub const ALL: [Self; 36] = [
+    pub const ALL: [Self; 37] = [
         Self::TerminalAckDrop,
         Self::TerminalSnapshotConflict,
         Self::RuntimeFilterContributionAckDrop,
@@ -245,6 +247,7 @@ impl QueryLifecycleFaultKind {
         Self::ConnectorWriteFinalFinalizeFailure,
         Self::ConnectorWriteAppendHold,
         Self::ExchangeDeliverBeforeRpcHold,
+        Self::ExchangeDeliverBeforeDemandHold,
         Self::JoinBuildBeforePublishHold,
         Self::ReplacementMemorySixtySixty,
         Self::ReplacementMemorySeventyFifty,
@@ -297,6 +300,7 @@ impl QueryLifecycleFaultKind {
             Self::ConnectorWriteFinalFinalizeFailure => "connector-write-final-finalize-failure",
             Self::ConnectorWriteAppendHold => "connector-write-append-hold",
             Self::ExchangeDeliverBeforeRpcHold => "exchange-deliver-before-rpc-hold",
+            Self::ExchangeDeliverBeforeDemandHold => "exchange-deliver-before-demand-hold",
             Self::JoinBuildBeforePublishHold => "join-build-before-publish-hold",
             Self::ReplacementMemorySixtySixty => "replacement-memory-sixty-sixty",
             Self::ReplacementMemorySeventyFifty => "replacement-memory-seventy-fifty",
@@ -319,7 +323,7 @@ impl QueryLifecycleFaultKind {
 /// Both the SQL runner's directive vocabulary and the cluster harness's
 /// arm-by-kind path read this list, so a fault that belongs to one belongs to
 /// both.
-pub const RUNNER_RFO_KINDS: [QueryLifecycleFaultKind; 30] = [
+pub const RUNNER_RFO_KINDS: [QueryLifecycleFaultKind; 31] = [
     QueryLifecycleFaultKind::RuntimeFilterContributionAckDrop,
     QueryLifecycleFaultKind::RuntimeFilterContributionAckDropRendezvous,
     QueryLifecycleFaultKind::RuntimeFilterFeedbackContractDigestCorrupt,
@@ -369,6 +373,7 @@ pub const RUNNER_RFO_KINDS: [QueryLifecycleFaultKind; 30] = [
     QueryLifecycleFaultKind::ConnectorWriteFinalFinalizeFailure,
     QueryLifecycleFaultKind::ConnectorWriteAppendHold,
     QueryLifecycleFaultKind::ExchangeDeliverBeforeRpcHold,
+    QueryLifecycleFaultKind::ExchangeDeliverBeforeDemandHold,
 ];
 
 pub fn parse_runner_rfo_kind(value: &str) -> Option<QueryLifecycleFaultKind> {

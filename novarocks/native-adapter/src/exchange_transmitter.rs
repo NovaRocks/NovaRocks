@@ -6,6 +6,8 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use novarocks_execution::runtime::task::io::ExchangeFrameTransmitter;
+#[cfg(novarocks_dev_controls)]
+use novarocks_execution::runtime::task::io::exchange::ExchangeDispatchTestPhase;
 use novarocks_execution::runtime::task::io::exchange_unit::ExchangeCallActivity;
 
 #[cfg(test)]
@@ -13,6 +15,9 @@ use novarocks_proto::novarocks as proto;
 use novarocks_proto_codec::FieldPath;
 use prost::Message;
 use tokio_util::sync::CancellationToken;
+
+#[cfg(novarocks_dev_controls)]
+use novarocks_failpoint::QueryLifecycleFaultKind;
 
 use crate::{BackendDataRuntime, RpcClient};
 
@@ -58,6 +63,16 @@ fn observe_grant_only(
     stream: novarocks_execution_contract::ExchangeStreamIdentity,
     event: &str,
 ) {
+    observe_grant_probe(observer, stream, event, format_args!(""));
+}
+
+#[cfg(novarocks_dev_controls)]
+fn observe_grant_probe(
+    observer: Option<&dyn novarocks_execution::runtime::exchange::TestEventObserver>,
+    stream: novarocks_execution_contract::ExchangeStreamIdentity,
+    event: &str,
+    suffix: std::fmt::Arguments<'_>,
+) {
     let Some(observer) = observer.filter(|observer| observer.is_active()) else {
         return;
     };
@@ -65,7 +80,7 @@ fn observe_grant_only(
     let destination = stream.destination();
     let execution = source.query_execution_id();
     observer.observe(&format!(
-        "{} event={event} execution_id={}:{}:{} source={} source_stage={} source_task={} destination={} destination_stage={} destination_task={} node_id={} sender_ordinal={}",
+        "{} event={event} execution_id={}:{}:{} source={} source_stage={} source_task={} destination={} destination_stage={} destination_task={} node_id={} sender_ordinal={}{suffix}",
         novarocks_failpoint::observation_marker::EXCHANGE_GRANT_ONLY_PROBE,
         execution.query_id().high(), execution.query_id().low(), execution.attempt_id().get(),
         source.backend_process_id(), source.stage_id().get(), source.task_id().get(),
@@ -80,15 +95,40 @@ impl GrpcExchangeFrameTransmitter {
         &self,
         stream: novarocks_execution_contract::ExchangeStreamIdentity,
     ) -> Result<Option<crate::test_controls::RpcFaultClaim>, String> {
+        self.claim_dispatch_probe(
+            stream,
+            QueryLifecycleFaultKind::ExchangeDeliverBeforeRpcHold,
+        )
+    }
+
+    fn claim_dispatch_probe(
+        &self,
+        stream: novarocks_execution_contract::ExchangeStreamIdentity,
+        kind: QueryLifecycleFaultKind,
+    ) -> Result<Option<crate::test_controls::RpcFaultClaim>, String> {
         self.test.as_ref().map_or(Ok(None), |test| {
             let source = stream.source().task();
             test.faults.claim(
-                novarocks_failpoint::QueryLifecycleFaultKind::ExchangeDeliverBeforeRpcHold,
+                kind,
                 source.query_execution_id(),
                 source.backend_process_id(),
                 true,
             )
         })
+    }
+
+    fn probe_selector(
+        scope: &crate::test_controls::RpcFaultClaim,
+    ) -> Result<Option<[u32; 3]>, String> {
+        use novarocks_failpoint::target_binding::{
+            exchange_probe_selector_path, read_exchange_probe_selector,
+        };
+        let path = exchange_probe_selector_path(scope.root(), scope.backend_index, &scope.token);
+        match read_exchange_probe_selector(&path) {
+            Ok(selection) => Ok(Some(selection)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.to_string()),
+        }
     }
 
     /// The selected probe waits inside its original RPC Data Unit call.
@@ -100,14 +140,8 @@ impl GrpcExchangeFrameTransmitter {
         let Some(scope) = self.grant_probe(stream)? else {
             return Ok(None);
         };
-        use novarocks_failpoint::target_binding::{
-            exchange_probe_selector_path, read_exchange_probe_selector,
-        };
-        let path = exchange_probe_selector_path(scope.root(), scope.backend_index, &scope.token);
-        let selected = match read_exchange_probe_selector(&path) {
-            Ok(selection) => selection,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error.to_string()),
+        let Some(selected) = Self::probe_selector(&scope)? else {
+            return Ok(None);
         };
         let actual = [
             stream.source().task().stage_id().get(),
@@ -283,6 +317,7 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
     fn test_dispatch_hold(
         &self,
         stream: novarocks_execution_contract::ExchangeStreamIdentity,
+        phase: ExchangeDispatchTestPhase,
     ) -> Result<
         Option<Box<dyn novarocks_execution::runtime::task::io::exchange::ExchangeDispatchTestHold>>,
         novarocks_execution_contract::failure::FailureFact,
@@ -293,9 +328,27 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
                 464,
             )
         };
-        let Some(scope) = self.grant_probe(stream).map_err(control_failure)? else {
+        let kind = match phase {
+            ExchangeDispatchTestPhase::BeforeDemand => {
+                QueryLifecycleFaultKind::ExchangeDeliverBeforeDemandHold
+            }
+            ExchangeDispatchTestPhase::AfterCredit => {
+                QueryLifecycleFaultKind::ExchangeDeliverBeforeRpcHold
+            }
+        };
+        let Some(scope) = self
+            .claim_dispatch_probe(stream, kind)
+            .map_err(control_failure)?
+        else {
             return Ok(None);
         };
+        if matches!(phase, ExchangeDispatchTestPhase::AfterCredit)
+            && Self::probe_selector(&scope)
+                .map_err(control_failure)?
+                .is_some()
+        {
+            return Ok(None);
+        }
         let observer = self.probe_observer(stream).map_err(control_failure)?;
         scope.record_hit().map_err(control_failure)?;
         Ok(Some(Box::new(RpcDispatchTestHold {
@@ -304,6 +357,32 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
             observer,
             stream,
         })))
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    fn test_dispatch_backlog_sealed(
+        &self,
+        stream: novarocks_execution_contract::ExchangeStreamIdentity,
+        retained_units: usize,
+        retained_wire_bytes: usize,
+    ) {
+        let Ok(Some(_scope)) = self.claim_dispatch_probe(
+            stream,
+            QueryLifecycleFaultKind::ExchangeDeliverBeforeDemandHold,
+        ) else {
+            return;
+        };
+        let Ok(Some(observer)) = self.probe_observer(stream) else {
+            return;
+        };
+        observe_grant_probe(
+            Some(observer.as_ref()),
+            stream,
+            "dispatch_backlog_sealed",
+            format_args!(
+                " retained_units={retained_units} retained_wire_bytes={retained_wire_bytes}"
+            ),
+        );
     }
 
     #[cfg(novarocks_dev_controls)]

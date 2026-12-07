@@ -573,11 +573,23 @@ impl ExchangeFrameTransmitter for MeasuredTransmitter {
     }
 
     #[cfg(novarocks_dev_controls)]
+    fn test_dispatch_backlog_sealed(
+        &self,
+        stream: ExchangeStreamIdentity,
+        retained_units: usize,
+        retained_wire_bytes: usize,
+    ) {
+        self.inner
+            .test_dispatch_backlog_sealed(stream, retained_units, retained_wire_bytes);
+    }
+
+    #[cfg(novarocks_dev_controls)]
     fn test_dispatch_hold(
         &self,
         stream: ExchangeStreamIdentity,
+        phase: super::exchange::ExchangeDispatchTestPhase,
     ) -> Result<Option<Box<dyn super::exchange::ExchangeDispatchTestHold>>, FailureFact> {
-        self.inner.test_dispatch_hold(stream)
+        self.inner.test_dispatch_hold(stream, phase)
     }
 
     fn normal_close_accepted(&self, notice: super::exchange::ExchangeNormalCloseAccepted) {

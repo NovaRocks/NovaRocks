@@ -48,6 +48,8 @@ use crate::runtime::observable::Observable;
 use crate::runtime::task::{ExecutionReason, SharedDomainFailure};
 
 use super::ExchangeFrameTransmitter;
+#[cfg(novarocks_dev_controls)]
+use super::exchange::ExchangeDispatchTestPhase;
 use super::exchange::ExchangeNormalCloseAccepted;
 use super::exchange_retained_payload::{ExchangeRetainedPayload, SendBufferObligation};
 use super::exchange_unit::{
@@ -470,7 +472,7 @@ struct RetainedPayload {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TestDispatch {
     Unchecked,
-    Held,
+    Held(ExchangeDispatchTestPhase),
     Open,
 }
 
@@ -523,6 +525,13 @@ struct SenderState {
 }
 
 impl SenderState {
+    #[cfg(novarocks_dev_controls)]
+    fn held_sealed_backlog(&self) -> Option<(usize, usize)> {
+        (self.test_dispatch == TestDispatch::Held(ExchangeDispatchTestPhase::BeforeDemand)
+            && self.end.is_some())
+        .then_some((self.payloads.len(), self.retained_bytes))
+    }
+
     fn payload_index(&self, sequence: u64) -> Option<usize> {
         let offset = sequence.checked_sub(self.payloads.front()?.range.sequence.get())?;
         let index = usize::try_from(offset).ok()?;
@@ -879,6 +888,8 @@ impl ExchangeStreamSender {
     }
 
     pub fn finish(self: &Arc<Self>) -> Result<PublishedStreamRange, ExchangeUnitSenderError> {
+        #[cfg(novarocks_dev_controls)]
+        let sealed_backlog;
         let range =
             {
                 let mut state = self.state.lock().expect("exchange stream sender lock");
@@ -900,11 +911,17 @@ impl ExchangeStreamSender {
                         .expect("positive End publication"),
                     end_offset: state.write_offset,
                 });
+                #[cfg(novarocks_dev_controls)]
+                {
+                    sealed_backlog = state.held_sealed_backlog();
+                }
                 PublishedStreamRange {
                     data_sequence: None,
                     end_sequence: Some(sequence),
                 }
             };
+        #[cfg(novarocks_dev_controls)]
+        self.report_test_sealed_backlog(sealed_backlog);
         self.notify();
         self.refresh();
         Ok(range)
@@ -1409,11 +1426,13 @@ impl ExchangeStreamSender {
             state.refreshing = true;
         }
         loop {
+            #[cfg(novarocks_dev_controls)]
+            self.check_initial_demand_test_hold();
             let (operation, watch, forget) = {
                 let mut state = self.state.lock().expect("exchange stream sender lock");
                 let terminal = state.status != ExchangeStreamSenderStatus::Open;
                 #[cfg(novarocks_dev_controls)]
-                let permit_control = state.test_dispatch != TestDispatch::Held;
+                let permit_control = !matches!(state.test_dispatch, TestDispatch::Held(_));
                 #[cfg(not(novarocks_dev_controls))]
                 let permit_control = true;
                 let operation = self.control_operation(&mut state, permit_control);
@@ -1498,11 +1517,28 @@ impl ExchangeStreamSender {
     }
 
     #[cfg(novarocks_dev_controls)]
+    fn check_initial_demand_test_hold(self: &Arc<Self>) {
+        if self.config.delivery != ExchangeDeliveryRequirement::DemandDriven {
+            return;
+        }
+        {
+            let state = self.state.lock().expect("exchange stream sender lock");
+            if state.test_dispatch != TestDispatch::Unchecked
+                || state.status != ExchangeStreamSenderStatus::Open
+                || state.payloads.is_empty()
+            {
+                return;
+            }
+        }
+        self.start_test_dispatch_hold(ExchangeDispatchTestPhase::BeforeDemand);
+    }
+
+    #[cfg(novarocks_dev_controls)]
     fn test_dispatch_permitted(self: &Arc<Self>) -> bool {
         {
             let state = self.state.lock().expect("exchange stream sender lock");
             match state.test_dispatch {
-                TestDispatch::Held => return false,
+                TestDispatch::Held(_) => return false,
                 TestDispatch::Open => return true,
                 TestDispatch::Unchecked => {}
             }
@@ -1512,7 +1548,23 @@ impl ExchangeStreamSender {
                 return true;
             }
         }
-        let hold = match self.transmitter.test_dispatch_hold(self.config.stream) {
+        self.start_test_dispatch_hold(ExchangeDispatchTestPhase::AfterCredit)
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    fn report_test_sealed_backlog(&self, sealed_backlog: Option<(usize, usize)>) {
+        if let Some((units, wire_bytes)) = sealed_backlog {
+            self.transmitter
+                .test_dispatch_backlog_sealed(self.config.stream, units, wire_bytes);
+        }
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    fn start_test_dispatch_hold(self: &Arc<Self>, phase: ExchangeDispatchTestPhase) -> bool {
+        let hold = match self
+            .transmitter
+            .test_dispatch_hold(self.config.stream, phase)
+        {
             Ok(Some(hold)) => hold,
             Ok(None) => {
                 self.state
@@ -1526,17 +1578,19 @@ impl ExchangeStreamSender {
                 return false;
             }
         };
-        {
+        let sealed_backlog = {
             let mut state = self.state.lock().expect("exchange stream sender lock");
             if state.status != ExchangeStreamSenderStatus::Open {
                 return false;
             }
-            state.test_dispatch = TestDispatch::Held;
+            state.test_dispatch = TestDispatch::Held(phase);
             state.active_control_calls = state
                 .active_control_calls
                 .checked_add(1)
                 .expect("exchange control activity count exhausted");
-        }
+            state.held_sealed_backlog()
+        };
+        self.report_test_sealed_backlog(sealed_backlog);
         let sender = Arc::downgrade(self);
         hold.run(
             self.cancellation.clone(),

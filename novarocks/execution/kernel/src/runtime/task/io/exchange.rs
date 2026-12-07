@@ -24,6 +24,13 @@ pub trait ExchangeDispatchTestHold: Send {
     );
 }
 
+#[cfg(novarocks_dev_controls)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ExchangeDispatchTestPhase {
+    BeforeDemand,
+    AfterCredit,
+}
+
 /// All implementations explicitly install the Unit/End, demand and observation
 /// contract. Data call activity remains with its actual request owner through
 /// exit, independently of receipt, timeout or cancellation observations.
@@ -40,9 +47,18 @@ pub trait ExchangeFrameTransmitter: Send + Sync + 'static {
         backlog: &super::exchange_unit::ExchangeBacklog,
     ) -> bool;
     #[cfg(novarocks_dev_controls)]
+    fn test_dispatch_backlog_sealed(
+        &self,
+        _stream: ExchangeStreamIdentity,
+        _retained_units: usize,
+        _retained_wire_bytes: usize,
+    ) {
+    }
+    #[cfg(novarocks_dev_controls)]
     fn test_dispatch_hold(
         &self,
         _stream: ExchangeStreamIdentity,
+        _phase: ExchangeDispatchTestPhase,
     ) -> Result<Option<Box<dyn ExchangeDispatchTestHold>>, novarocks_failure_types::FailureFact>
     {
         Ok(None)

@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+#[cfg(novarocks_dev_controls)]
+use super::super::exchange::ExchangeDispatchTestHold;
 use super::*;
 use crate::runtime::task::io::exchange_unit::{
     ExchangeAdmissionVerdict, ExchangeDeliveryCallback, ExchangeDemandCallback, ExchangeGrantWake,
@@ -66,6 +68,12 @@ struct Scripted {
     demand_replies: Mutex<VecDeque<ExchangeDemandCallOutcome>>,
     normal_closes: Mutex<Vec<ExchangeNormalCloseAccepted>>,
     normal_close_reentry: Mutex<Option<Weak<ExchangeStreamSender>>>,
+    #[cfg(novarocks_dev_controls)]
+    hold_dispatch: AtomicBool,
+    #[cfg(novarocks_dev_controls)]
+    release_dispatch: Arc<Mutex<Option<Retry>>>,
+    #[cfg(novarocks_dev_controls)]
+    sealed_backlogs: Mutex<Vec<(ExchangeStreamIdentity, usize, usize)>>,
 }
 impl Scripted {
     fn granting() -> Arc<Self> {
@@ -120,6 +128,33 @@ impl ExchangeFrameTransmitter for Scripted {
 
     fn exchange_backlog_fits(&self, _: ExchangeStreamIdentity, _: &ExchangeBacklog) -> bool {
         true
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    fn test_dispatch_hold(
+        &self,
+        _: ExchangeStreamIdentity,
+        phase: ExchangeDispatchTestPhase,
+    ) -> Result<Option<Box<dyn ExchangeDispatchTestHold>>, FailureFact> {
+        Ok((phase == ExchangeDispatchTestPhase::BeforeDemand
+            && self.hold_dispatch.load(Ordering::Acquire))
+        .then(|| {
+            Box::new(ScriptedDispatchHold(self.release_dispatch.clone()))
+                as Box<dyn ExchangeDispatchTestHold>
+        }))
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    fn test_dispatch_backlog_sealed(
+        &self,
+        stream: ExchangeStreamIdentity,
+        units: usize,
+        bytes: usize,
+    ) {
+        self.sealed_backlogs
+            .lock()
+            .unwrap()
+            .push((stream, units, bytes));
     }
 
     fn normal_close_accepted(&self, notice: ExchangeNormalCloseAccepted) {
@@ -250,6 +285,30 @@ impl ExchangeFrameTransmitter for Scripted {
             drop(activity);
         }));
         Ok(())
+    }
+}
+
+#[cfg(novarocks_dev_controls)]
+struct ScriptedDispatchHold(Arc<Mutex<Option<Retry>>>);
+
+#[cfg(novarocks_dev_controls)]
+impl ExchangeDispatchTestHold for ScriptedDispatchHold {
+    fn run(
+        self: Box<Self>,
+        _: CancellationToken,
+        activity: ExchangeCallActivity,
+        release: Box<dyn FnOnce(Result<(), FailureFact>) + Send>,
+    ) {
+        assert!(
+            self.0
+                .lock()
+                .unwrap()
+                .replace(Box::new(move || {
+                    release(Ok(()));
+                    drop(activity);
+                }))
+                .is_none()
+        );
     }
 }
 fn stream_in_query(ordinal: u32, query: i64) -> ExchangeStreamIdentity {
@@ -952,6 +1011,41 @@ fn byte_credit_sends_the_longest_complete_message_and_replays_only_the_unacknowl
         ExchangeStreamSenderStatus::CustodyComplete
     );
     assert_eq!(scheduler.snapshot().calls, 0);
+}
+
+#[cfg(novarocks_dev_controls)]
+#[test]
+fn demand_driven_probe_releases_a_real_sealed_backlog_in_one_batch() {
+    let transport = Scripted::granting();
+    transport.hold_dispatch.store(true, Ordering::Release);
+    let sender = sender(
+        transport.clone(),
+        scheduler(16),
+        1,
+        ExchangeDeliveryRequirement::DemandDriven,
+    );
+    publish(&sender, b"one", false);
+    publish(&sender, b"two", false);
+    assert_eq!(transport.queued(), 0);
+    assert!(transport.demands.lock().unwrap().is_empty());
+    assert!(transport.sealed_backlogs.lock().unwrap().is_empty());
+
+    assert_eq!(sender.finish().unwrap().end_sequence, Some(3));
+    assert_eq!(
+        transport.sealed_backlogs.lock().unwrap().as_slice(),
+        &[(sender.config.stream, 2, 6)]
+    );
+    assert!(transport.demands.lock().unwrap().is_empty());
+    let release = transport.release_dispatch.lock().unwrap().take().unwrap();
+    release();
+    let call = transport.take();
+    assert_eq!(call.frame.receiver.units.len(), 2);
+    assert_eq!(call.frame.receiver.terminal_end.unwrap().sequence.get(), 3);
+    call.complete(3);
+    assert_eq!(
+        sender.snapshot().status,
+        ExchangeStreamSenderStatus::CustodyComplete
+    );
 }
 
 #[test]

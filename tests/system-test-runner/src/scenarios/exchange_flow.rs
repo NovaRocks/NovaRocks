@@ -59,7 +59,10 @@ const BROADCAST_BUILD_ROWS_PER_FILE: i64 = 2048;
 const ROWS: i64 = FILES * ROWS_PER_FILE;
 const TRANSPORT_MILLIS: u64 = 1000;
 const RECEIVE_WINDOW_BYTES: u64 = 32 * 1024;
+const REPLAY_RECEIVE_WINDOW_BYTES: u64 = 128 * 1024;
 const SEND_BUFFER_BYTES: u64 = 256 * 1024;
+const REPLAY_DISPATCH_HOLD: &str =
+    novarocks_failpoint::QueryLifecycleFaultKind::ExchangeDeliverBeforeDemandHold.as_str();
 const HOLD: Duration = Duration::from_millis(2500);
 const POLL: Duration = Duration::from_millis(20);
 
@@ -852,6 +855,14 @@ pub(super) fn scenarios() -> Vec<Box<dyn Scenario>> {
 }
 
 impl ExchangeFlow {
+    fn receive_window_bytes(&self) -> u64 {
+        if matches!(self.case, Case::Replay) {
+            REPLAY_RECEIVE_WINDOW_BYTES
+        } else {
+            RECEIVE_WINDOW_BYTES
+        }
+    }
+
     fn sqls(&self) -> Vec<String> {
         match self.case {
             Case::Bounded => vec![
@@ -869,11 +880,11 @@ impl ExchangeFlow {
     }
 }
 
-fn exchange_launch_config() -> Result<ScenarioLaunchConfig> {
+fn exchange_launch_config(receive_window_bytes: u64) -> Result<ScenarioLaunchConfig> {
     let mut config = connector_launch_config();
 
     for (key, bytes) in [
-        ("exchange.max-buffer-size", RECEIVE_WINDOW_BYTES),
+        ("exchange.max-buffer-size", receive_window_bytes),
         ("sink.max-buffer-size", SEND_BUFFER_BYTES),
     ] {
         config.config_overlay.set(
@@ -945,7 +956,7 @@ impl Scenario for ExchangeFlow {
     }
 
     fn launch_config(&self, _: &Path) -> Result<ScenarioLaunchConfig> {
-        exchange_launch_config()
+        exchange_launch_config(self.receive_window_bytes())
     }
 
     fn test_session_plan(
@@ -964,7 +975,11 @@ impl Scenario for ExchangeFlow {
             .into_iter()
             .map(|sql| StatementSpec {
                 sql,
-                faults: vec![],
+                faults: if matches!(self.case, Case::Replay) {
+                    (0..cluster_size).map(|index| (index, REPLAY_DISPATCH_HOLD)).collect()
+                } else {
+                    vec![]
+                },
                 observations: (0..cluster_size)
                     .flat_map(|index| {
                         [
@@ -999,7 +1014,7 @@ impl Scenario for ExchangeFlow {
         );
         for snapshot in &idle {
             ensure!(
-                snapshot.receive_window_bytes == RECEIVE_WINDOW_BYTES
+                snapshot.receive_window_bytes == self.receive_window_bytes()
                     && snapshot.send_buffer_threshold_bytes == SEND_BUFFER_BYTES
                     && snapshot.transport_timeout_ms == TRANSPORT_MILLIS,
                 "actual Exchange test configuration changed: {snapshot:?}"
@@ -1787,7 +1802,6 @@ fn await_pressure(
     context: &mut ScenarioContext,
     fault: &RootReplyFaultControl,
     candidate: &ExchangeFaultCandidate,
-    require_same_stream_successor: bool,
 ) -> Result<Vec<FlowSnapshot>> {
     loop {
         context.remaining("observe receiver saturation and pending Exchange demand")?;
@@ -1800,8 +1814,7 @@ fn await_pressure(
         // The receiver has outstanding credit for the held Unit and a complete
         // successor still needs credit. The exact window may contain a queue head
         // larger than its configured size under the empty-window floor.
-        if (!require_same_stream_successor || applied_successor(&observed))
-            && let Some(snapshots) = flow_snapshots(context)?
+        if let Some(snapshots) = flow_snapshots(context)?
             && snapshots.iter().any(|snapshot| {
                 snapshot.backend_index == candidate.backend_index
                     && snapshot.granted_not_received_bytes > 0
@@ -1914,23 +1927,23 @@ fn hold_parked(
     context: &mut ScenarioContext,
     fault: &RootReplyFaultControl,
     candidate: &ExchangeFaultCandidate,
+    minimum_duration: Duration,
 ) -> Result<Park> {
     let mut stable: Option<(Park, Instant)> = None;
     loop {
-        context
-            .remaining("observe the same actual Exchange source parked beyond transport timeout")?;
+        context.remaining("observe the original Exchange source's actual park")?;
         capture_healthy(fault)?;
         let observation = fault.exchange_observation();
         ensure!(
             original_still_held(&observation),
-            "long wait did not precede actual upstream admission"
+            "source park was measured after actual upstream admission"
         );
         if let Some(park) = parked(context, candidate)? {
             if stable.as_ref().is_none_or(|(old, _)| old != &park) {
                 stable = Some((park, Instant::now()));
             }
             if let Some((park, since)) = &stable
-                && since.elapsed() >= HOLD
+                && since.elapsed() >= minimum_duration
             {
                 return Ok(park.clone());
             }
@@ -2146,6 +2159,97 @@ fn require_wake(
     Ok(())
 }
 
+#[derive(Serialize)]
+struct ReplayBacklog {
+    backend: usize,
+    units: u64,
+    wire_bytes: u64,
+    line: String,
+}
+
+fn await_replay_backlog(
+    context: &mut ScenarioContext,
+    job: &QueryJob,
+    receiver: &ExplainedReceiver,
+) -> Result<ReplayBacklog> {
+    let marker = novarocks_failpoint::observation_marker::EXCHANGE_GRANT_ONLY_PROBE;
+    let action =
+        novarocks_failpoint::observation_marker::ObservationAction::ExchangeSnapshot.as_str();
+    loop {
+        context.remaining("await a sealed, held multi-Unit Exchange backlog")?;
+        ensure!(
+            job.actor.as_ref().is_some_and(|actor| !actor.is_finished()),
+            "replay query exited before capturing its held backlog"
+        );
+        for backend in 0..context.handle().be_count() {
+            let Some(binding) = context.handle().selected_execution_observation_binding(
+                backend,
+                action,
+                &job.selected.token,
+                Some(1),
+            )?
+            else {
+                continue;
+            };
+            let execution = binding.execution()?;
+            let execution_id = format!(
+                "{}:{}:{}",
+                execution.query_id().high(),
+                execution.query_id().low(),
+                execution.attempt_id().get()
+            );
+            let log = context.handle().be_current_log_contents(backend)?;
+            for line in log.lines().filter(|line| {
+                line.contains(marker) && line.contains("event=dispatch_backlog_sealed ")
+            }) {
+                if scalar::<String>(line, "execution_id")? != execution_id
+                    || scalar::<i32>(line, "node_id")? != receiver.node
+                    || scalar::<String>(line, "source")? != binding.process()?.to_string()
+                {
+                    continue;
+                }
+                let units = scalar(line, "retained_units")?;
+                if units < 2 {
+                    continue;
+                }
+                let wire_bytes = scalar(line, "retained_wire_bytes")?;
+                ensure!(
+                    wire_bytes > 0 && wire_bytes <= REPLAY_RECEIVE_WINDOW_BYTES,
+                    "sealed replay backlog must fit one receive window: {line}"
+                );
+                return Ok(ReplayBacklog {
+                    backend,
+                    units,
+                    wire_bytes,
+                    line: line.to_owned(),
+                });
+            }
+        }
+        thread::park_timeout(POLL);
+    }
+}
+
+fn end_replay_holds(context: &mut ScenarioContext, token: &str) -> Result<()> {
+    let mut ended = Ok(());
+    for backend in 0..context.handle().be_count() {
+        let result = match context
+            .handle()
+            .armed_query_lifecycle_fault_token(backend, REPLAY_DISPATCH_HOLD)
+        {
+            Ok(Some(original)) if original == token => context
+                .handle()
+                .end_selected_query_lifecycle_fault(backend, REPLAY_DISPATCH_HOLD, token),
+            Ok(None) => Ok(()),
+            Ok(Some(_)) => Err(anyhow::anyhow!(
+                "replay cleanup encountered another statement's hold"
+            )),
+            Err(error) => Err(error),
+        };
+        ended = combine(ended, result);
+    }
+    ended
+}
+
 impl ExchangeFlow {
     fn bounded(
         &self,
@@ -2182,7 +2286,7 @@ impl ExchangeFlow {
                 settings(partitioned, 120),
             )?);
             let candidate = bind_candidate(context, fault, &jobs[target], &receiver)?;
-            let pressure = await_pressure(context, fault, &candidate, !partitioned)?;
+            let pressure = await_pressure(context, fault, &candidate)?;
             let concurrent = jobs.len();
             jobs.push(QueryJob::start(
                 context,
@@ -2197,18 +2301,22 @@ impl ExchangeFlow {
                     .is_some_and(|job| !job.is_finished()),
                 "held query completed without its required original Unit"
             );
-            ensure!(
-                original_still_held(&fault.exchange_observation()),
-                "required Unit was released before concurrent progress"
-            );
+            // The held batch can use the empty-window floor. Prove pressure via
+            // the actual receiver wait and independent query completion even
+            // when the window cannot grant a separate same-stream successor.
+            let park = hold_parked(context, fault, &candidate, Duration::ZERO)?;
+            let same_stream_successor_applied = applied_successor(&fault.exchange_observation());
             fault.release_exchange();
             let rows = jobs[target].finish(context, Outcome::Rows)?;
+            require_wake(context, &candidate, &park)?;
             let receipt = await_fault_exit(context, fault)?;
             let idle = await_flow_idle(context)?;
             phase(
                 evidence,
                 json!({"shape": (["gather","broadcast","shuffle"][ordinal]),"candidate":candidate,
-                "actual_pressure":pressure,"concurrent_result":healthy,"result":rows,"fault":receipt,"idle":idle}),
+                "actual_pressure":pressure,"actual_park":park,"actual_wake_same_epoch":true,
+                "same_stream_successor_applied_before_release":same_stream_successor_applied,
+                "concurrent_result":healthy,"result":rows,"fault":receipt,"idle":idle}),
             );
         }
         Ok(())
@@ -2241,7 +2349,7 @@ impl ExchangeFlow {
             settings(true, 120),
         )?);
         let candidate = bind_candidate(context, fault, &jobs[0], &receiver)?;
-        let pressure = await_pressure(context, fault, &candidate, false)?;
+        let pressure = await_pressure(context, fault, &candidate)?;
         jobs.push(QueryJob::start(
             context,
             self.intent.take(1)?,
@@ -2269,21 +2377,56 @@ impl ExchangeFlow {
         jobs: &mut Vec<QueryJob>,
         evidence: &mut Value,
     ) -> Result<()> {
+        let selected = self.intent.take(0)?;
+        let token = selected.token.clone();
+        let primary = Self::replay_with_held_backlog(context, fault, jobs, evidence, selected);
+        if primary.is_err() {
+            fault.release_exchange();
+        }
+        combine(primary, end_replay_holds(context, &token))
+    }
+
+    fn replay_with_held_backlog(
+        context: &mut ScenarioContext,
+        fault: &RootReplyFaultControl,
+        jobs: &mut Vec<QueryJob>,
+        evidence: &mut Value,
+        selected: SelectedStatement,
+    ) -> Result<()> {
         let receiver = explain_gather(context, "exchange-replay-plan.json")?;
-        let node = receiver.node;
         let before = await_flow_idle(context)?;
+        let token = selected.token.clone();
+        jobs.push(QueryJob::start(context, selected, settings(false, 120))?);
+        let backlog = await_replay_backlog(context, &jobs[0], &receiver)?;
+        retain(context, "exchange-replay-held-backlog.json", &backlog)?;
         capture(
             context,
             fault,
             ExchangeFaultAction::DropAcceptedReply,
-            Some(node),
+            Some(receiver.node),
         )?;
-        jobs.push(QueryJob::start(
-            context,
-            self.intent.take(0)?,
-            settings(false, 120),
-        )?);
+        context.handle().end_selected_query_lifecycle_fault(
+            backlog.backend,
+            REPLAY_DISPATCH_HOLD,
+            &token,
+        )?;
         let candidate = bind_candidate(context, fault, &jobs[0], &receiver)?;
+        let stream = candidate.target.stream();
+        let source = stream.source().task();
+        let destination = stream.destination();
+        ensure!(
+            source.backend_process_id().to_string() == scalar::<String>(&backlog.line, "source")?
+                && source.stage_id().get() == scalar::<u32>(&backlog.line, "source_stage")?
+                && source.task_id().get() == scalar::<u32>(&backlog.line, "source_task")?
+                && destination.backend_process_id().to_string()
+                    == scalar::<String>(&backlog.line, "destination")?
+                && destination.stage_id().get()
+                    == scalar::<u32>(&backlog.line, "destination_stage")?
+                && destination.task_id().get() == scalar::<u32>(&backlog.line, "destination_task")?
+                && stream.source().sender_ordinal()
+                    == scalar::<u32>(&backlog.line, "sender_ordinal")?,
+            "replay candidate is not the exact stream that sealed its backlog while held"
+        );
         let sequence = candidate
             .target
             .sequence()
@@ -2293,8 +2436,8 @@ impl ExchangeFlow {
             .message_range
             .context("replay selected without a data message range")?;
         ensure!(
-            batch.last > batch.first,
-            "replay must observe a multi-Unit Deliver"
+            batch.first.get() == 1 && batch.last.get() == backlog.units,
+            "replay must observe the entire sealed multi-Unit backlog in one Deliver"
         );
         loop {
             context.remaining(
@@ -2336,7 +2479,9 @@ impl ExchangeFlow {
             thread::park_timeout(POLL);
         }
         fault.release_exchange();
+        end_replay_holds(context, &token)?;
         let rows = jobs[0].finish(context, Outcome::Rows)?;
+        let receipt = await_fault_exit(context, fault)?;
         let after = await_flow_idle(context)?;
         ensure!(
             after[candidate.backend_index].replays > before[candidate.backend_index].replays,
@@ -2344,7 +2489,7 @@ impl ExchangeFlow {
         );
         phase(
             evidence,
-            json!({"result":rows,"receiver_before":before,"receiver_after":after}),
+            json!({"result":rows,"receiver_before":before,"receiver_after":after,"fault":receipt}),
         );
         Ok(())
     }
@@ -2449,8 +2594,8 @@ impl ExchangeFlow {
             settings(true, 120),
         )?);
         let candidate = bind_candidate(context, fault, &jobs[0], &receiver)?;
-        let pressure = await_pressure(context, fault, &candidate, false)?;
-        let park = hold_parked(context, fault, &candidate)?;
+        let pressure = await_pressure(context, fault, &candidate)?;
+        let park = hold_parked(context, fault, &candidate, HOLD)?;
         ensure!(
             HOLD.as_millis() > u128::from(TRANSPORT_MILLIS),
             "long-wait interval does not exceed actual transport deadline"
@@ -2521,7 +2666,7 @@ impl ExchangeFlow {
             settings(true, 120),
         )?);
         let candidate = bind_candidate(context, fault, &jobs[0], &receiver)?;
-        let pressure = await_pressure(context, fault, &candidate, false)?;
+        let pressure = await_pressure(context, fault, &candidate)?;
         short_query(context)?;
         jobs.push(QueryJob::start(
             context,
