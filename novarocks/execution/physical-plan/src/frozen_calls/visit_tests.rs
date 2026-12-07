@@ -18,9 +18,8 @@
 use super::*;
 use crate::plan::FragmentParts;
 use novarocks_connector_contract::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorCodecRevision,
-    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId,
-    WriteTargetOrdinal,
+    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId, WriteTargetOrdinal,
 };
 use novarocks_type_contract::OrderedComparisonAlgorithm;
 
@@ -119,7 +118,6 @@ fn all_sites(constants: &mut crate::tests::constant_fixture::ConstantFixture) ->
                 CatalogVersion::from_bytes([3; 32]),
             ),
             ConnectorCodecCategory::WriteHandle,
-            ConnectorCodecRevision::try_new(1).unwrap(),
         ),
         vec![7].into(),
     );

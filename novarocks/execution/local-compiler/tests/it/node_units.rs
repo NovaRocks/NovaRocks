@@ -240,7 +240,6 @@ fn node_units_keep_the_actual_column_after_a_repeated_publication() {
         FragmentPackage::try_new(
             FragmentPackageInput {
                 version: PlanVersionId::try_new([37; 16]).unwrap(),
-                required: RequiredContracts::default(),
                 constants: pools,
                 fragment,
 

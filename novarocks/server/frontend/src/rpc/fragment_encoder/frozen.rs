@@ -236,7 +236,7 @@ impl FragmentArtifact {
     /// carrier.
     ///
     /// The bytes are a `FrozenFragment` whose only field is the package: the
-    /// package owns its plan version, contract revision and DOP domain, so
+    /// package owns its plan identity and DOP domain, so
     /// nothing beside it restates them. The facts are read from the same
     /// package's physical fragment, and its sink branches from the plan
     /// edges that sink names, in declared order.
@@ -687,7 +687,6 @@ pub(crate) mod tests {
             p::FragmentPackageInput {
                 constants,
                 version: p::PlanVersionId::try_new(version).expect("nonzero version"),
-                required: p::RequiredContracts::default(),
                 fragment,
 
                 pruning,

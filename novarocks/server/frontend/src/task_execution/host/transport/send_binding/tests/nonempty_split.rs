@@ -127,7 +127,6 @@ fn original_request(target: &AssignmentTarget, node: PlanNodeId) -> TaskUpdateRe
             descriptor.provider_id.clone(),
             catalog.clone(),
             spi::ConnectorCodecCategory::ReadSplit,
-            spi::ConnectorCodecRevision::try_new(1).unwrap(),
         ),
         vec![0x42].into(),
     );

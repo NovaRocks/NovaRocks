@@ -25,8 +25,8 @@ use crate::{
 };
 use arrow::datatypes::{DataType, Field};
 use novarocks_connector_contract::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorCodecRevision,
-    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId,
+    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId,
 };
 use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
 use std::sync::{Arc, Mutex};
@@ -131,7 +131,6 @@ fn provider() -> p::ValueOrigin {
                         CatalogVersion::from_bytes([5; 32]),
                     ),
                     ConnectorCodecCategory::ReadTable,
-                    ConnectorCodecRevision::try_new(1).unwrap(),
                 ),
                 vec![255, 0, 17].into(),
             ),

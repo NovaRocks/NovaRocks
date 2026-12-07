@@ -326,7 +326,6 @@ fn source(input_type: FunctionValueType, label_bytes: usize) -> Vec<u8> {
     let package = FragmentPackage::try_new(
         FragmentPackageInput {
             version: PlanVersionId::try_new([74; 16]).unwrap(),
-            required: RequiredContracts::default(),
             fragment,
             constants: ConstantPools::empty(),
 

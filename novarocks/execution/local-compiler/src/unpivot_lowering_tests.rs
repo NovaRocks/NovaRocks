@@ -36,8 +36,8 @@ use novarocks_physical_plan::{
     ConstantPoolId, ConstantPools, ConstantReference, ConstantReferenceError, FragmentBuilder,
     FragmentCuts, FragmentId, FragmentPackage, FragmentPackageAdmission, FragmentPackageError,
     FragmentPackageInput, FragmentSink, FrozenFragmentPruning, NodeId, NodeKind, PipelineDopDomain,
-    PlanLimits, PlanVersionId, PropertyProofProjectionLimits, RequiredContracts, ResultField,
-    ResultPort, UnpivotConstant, UnpivotSpec, UnpivotValueMapping, ValueId, ValueOrigin,
+    PlanLimits, PlanVersionId, PropertyProofProjectionLimits, ResultField, ResultPort,
+    UnpivotConstant, UnpivotSpec, UnpivotValueMapping, ValueId, ValueOrigin,
 };
 use novarocks_type_contract::{
     CompileControlError, CompilePhase, FunctionValueType, PureCompileControl, SemanticParameters,
@@ -664,7 +664,6 @@ fn fixture(
         FragmentPackageInput {
             constants,
             version: PlanVersionId::try_new([79; 16]).unwrap(),
-            required: RequiredContracts::default(),
             fragment,
 
             pruning: FrozenFragmentPruning::try_new(fid, vec![], &Control)?,

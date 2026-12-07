@@ -16,7 +16,7 @@
 // under the License.
 
 //! Registered Paimon roles with explicitly suspended capabilities.
-use crate::{PROVIDER_ID, definition::paimon_contract_definition};
+use crate::PROVIDER_ID;
 use futures::future::BoxFuture;
 use novarocks_config_declaration::{
     CatalogDeclarationSet, CatalogPropertyDeclaration, Component, DefaultPolicy, Policy, Recovery,
@@ -341,17 +341,6 @@ fn validate_role_properties(
     }
     Ok(())
 }
-pub fn paimon_role_definition(
-    control: PaimonControlRoleBindingFactory,
-    execution: PaimonExecutionRoleBindingFactory,
-) -> Result<ProviderRoleDefinition, ConnectorCodecError> {
-    ProviderRoleDefinition::read_only(
-        paimon_contract_definition()?,
-        Arc::new(control),
-        Arc::new(execution),
-    )
-}
-
 fn validate_properties(
     properties: &CatalogProperties,
 ) -> Result<&str, ConnectorMaterializationError> {

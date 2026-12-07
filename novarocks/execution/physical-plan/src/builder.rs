@@ -27,10 +27,9 @@ use novarocks_type_contract::SemanticParameters;
 use crate::{
     BoundExprSet, BoundExprSetBuilder, Edge, EdgeId, ExprKind, ExprNode, ExprPort, Fragment,
     FragmentId, FragmentParts, FragmentSink, NodeId, NodeKind, OutputPort, PhysicalNode,
-    PhysicalPlan, PhysicalPlanParts, PipelineDopDomain, PlanAnnotation, PlanVersionId,
-    RequiredContracts, ResultPort, RootOrdinal, RuntimeFilter, RuntimeFilterId, UnitLimits,
-    ValidationErrors, ValueDef, ValueId, ValueOrigin, ValueType, validate_fragment_definition,
-    validate_plan,
+    PhysicalPlan, PhysicalPlanParts, PipelineDopDomain, PlanAnnotation, PlanVersionId, ResultPort,
+    RootOrdinal, RuntimeFilter, RuntimeFilterId, UnitLimits, ValidationErrors, ValueDef, ValueId,
+    ValueOrigin, ValueType, validate_fragment_definition, validate_plan,
 };
 
 #[cfg(test)]
@@ -1252,7 +1251,6 @@ pub struct PlanBuilder {
     >,
     runtime_filters: BTreeMap<RuntimeFilterId, RuntimeFilter>,
     result_port: Option<ResultPort>,
-    required: RequiredContracts,
     annotations: Vec<PlanAnnotation>,
 }
 
@@ -1270,7 +1268,6 @@ impl PlanBuilder {
             write_layouts: BTreeMap::new(),
             runtime_filters: BTreeMap::new(),
             result_port: None,
-            required: RequiredContracts::default(),
             annotations: Vec::new(),
         }
     }
@@ -1297,11 +1294,6 @@ impl PlanBuilder {
     /// Install the authored parameter values consumed by exact expression refs.
     pub fn with_semantic_parameters(mut self, parameters: SemanticParameters) -> Self {
         self.parameters = parameters;
-        self
-    }
-
-    pub fn with_required_contracts(mut self, required: RequiredContracts) -> Self {
-        self.required = required;
         self
     }
 
@@ -1395,7 +1387,6 @@ impl PlanBuilder {
             write_layouts: self.write_layouts,
             runtime_filters: self.runtime_filters,
             result_port: self.result_port,
-            required: self.required,
             annotations: self.annotations.into_boxed_slice(),
         });
         validate_plan_observed(&plan, control)?;
@@ -1469,7 +1460,6 @@ impl PlanBuilder {
             write_layouts: self.write_layouts,
             runtime_filters: self.runtime_filters,
             result_port: self.result_port,
-            required: self.required,
             annotations: self.annotations.into_boxed_slice(),
         });
         validate_plan(&plan)?;

@@ -100,9 +100,8 @@ fn complete(
 #[test]
 fn caller_projection_preserves_original_raw_occurrences_and_plain_trace() {
     let model = model();
-    // Package.required uses the real generated message. Its revision varint
-    // deliberately keeps a lawful noncanonical representation.
-    let noncanonical = ld(2, &[0x08, 0x81, 0x00]);
+    // Fragment.id deliberately keeps a lawful noncanonical representation.
+    let noncanonical = ld(3, &[0x08, 0x81, 0x00]);
     let mut duplicate = ld(1, b"a");
     duplicate.extend(ld(1, b"bc"));
     let mut unknown_group = Vec::new();

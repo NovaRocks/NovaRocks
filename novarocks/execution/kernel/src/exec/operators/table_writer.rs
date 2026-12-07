@@ -2647,11 +2647,10 @@ pub(crate) mod tests {
         novarocks_local_program::StaticLayout,
     ) {
         use novarocks_connector_contract::{
-            ConnectorCodecCategory, ConnectorCodecRevision, ConnectorEncodedPayload,
-            ConnectorEnvelopeHeader, ConnectorWriteFieldBinding, ConnectorWriteFieldToken,
-            ConnectorWriteInputShape, ConnectorWriteRecipeCompiler, ConnectorWriteRecipeDraft,
-            PureProviderCompileError, PureProviderManifestEntry, PureProviderProgramCatalog,
-            PureProviderProgramDefinition,
+            ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader,
+            ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape,
+            ConnectorWriteRecipeCompiler, ConnectorWriteRecipeDraft, PureProviderCompileError,
+            PureProviderManifestEntry, PureProviderProgramCatalog, PureProviderProgramDefinition,
         };
         use novarocks_expression_types::{ExprKind, RootScope};
         use novarocks_physical_plan::*;
@@ -2665,7 +2664,6 @@ pub(crate) mod tests {
                 binding.descriptor().provider_id.clone(),
                 binding.catalog_handle().clone(),
                 ConnectorCodecCategory::WriteHandle,
-                ConnectorCodecRevision::try_new(1).unwrap(),
             ),
             bytes::Bytes::from_static(b"writer-handle"),
         );
@@ -2932,7 +2930,6 @@ pub(crate) mod tests {
             FragmentPackageInput {
                 constants,
                 version: PlanVersionId::try_new([71; 16]).unwrap(),
-                required: RequiredContracts::default(),
 
                 pruning: FrozenFragmentPruning::try_new(fragment.id(), vec![], &control).unwrap(),
                 fragment,

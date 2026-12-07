@@ -99,9 +99,9 @@ pub use cleanup_maintenance::{
 };
 pub use codec::{
     ConnectorCodecCategory, ConnectorCodecContractError, ConnectorCodecError,
-    ConnectorCodecErrorKind, ConnectorCodecRevision, ConnectorDecodeCheckpoint,
-    ConnectorDecodeContext, ConnectorDecodeDepthGuard, ConnectorDecodeLedger,
-    ConnectorDecodeLimits, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorFieldPath,
+    ConnectorCodecErrorKind, ConnectorDecodeCheckpoint, ConnectorDecodeContext,
+    ConnectorDecodeDepthGuard, ConnectorDecodeLedger, ConnectorDecodeLimits,
+    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorFieldPath,
     ConnectorFieldPathSegment, ConnectorPrivateDecoder, ConnectorPrivateEncoder,
     ConnectorReadRelationPayload, ConnectorReadSplitCategory, ConnectorReadSplitPayload,
     ConnectorReadWireDecoder, ConnectorReadWireEncoder, ConnectorWriteFragmentWireDecoder,
@@ -292,7 +292,6 @@ pub use provider::{
     CatalogActivityEvents, CatalogActivityPhase, CatalogActivityReader, CatalogActivitySnapshot,
     CatalogActivitySource, CatalogGenerationActivity, CatalogPhaseActivity, CatalogScopeIdentity,
     ProviderCatalogControlFactory, ProviderControlRoleFactory, ProviderExecutionRoleFactory,
-    ProviderRoleDefinition, SealedProviderRoleRegistry,
 };
 pub use provider::{
     ProviderControlRoleFactory as ConnectorControlRoleBindingFactory,

@@ -1106,9 +1106,6 @@ fn scope_plan(
         edges,
         runtime_filters: BTreeMap::from([(filter.id, filter)]),
         result_port: None,
-        required: RequiredContracts {
-            plan_contract_revision: crate::PLAN_CONTRACT_REVISION,
-        },
         annotations: Box::default(),
         write_layouts: BTreeMap::new(),
     }

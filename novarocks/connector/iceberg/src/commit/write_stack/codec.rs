@@ -51,12 +51,12 @@ use novarocks_spi::connector::write_stack::{
     ConnectorCommitFragment, ConnectorWriterHandle, MAX_CONNECTOR_WRITER_HANDLE_BYTES,
 };
 use novarocks_spi::connector::{
-    ConnectorCodecCategory, ConnectorCodecError, ConnectorCodecErrorKind, ConnectorCodecRevision,
-    ConnectorDecodeContext, ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorError, ConnectorErrorKind, ConnectorFieldPath,
-    ConnectorPayloadRetentionGuard, ConnectorPrivateDecoder, ConnectorPrivateEncoder,
-    ConnectorWriteFragmentWireDecoder, ConnectorWriteFragmentWireEncoder,
-    ConnectorWriteHandleWireDecoder, ConnectorWriteHandleWireEncoder,
+    ConnectorCodecCategory, ConnectorCodecError, ConnectorCodecErrorKind, ConnectorDecodeContext,
+    ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorEncodedPayload, ConnectorEnvelopeHeader,
+    ConnectorError, ConnectorErrorKind, ConnectorFieldPath, ConnectorPayloadRetentionGuard,
+    ConnectorPrivateDecoder, ConnectorPrivateEncoder, ConnectorWriteFragmentWireDecoder,
+    ConnectorWriteFragmentWireEncoder, ConnectorWriteHandleWireDecoder,
+    ConnectorWriteHandleWireEncoder,
 };
 use parquet::basic::{Compression, GzipLevel, ZstdLevel};
 use prost::Message;
@@ -176,8 +176,6 @@ impl IcebergWriteCodec {
             &binding.descriptor().provider_id,
             binding.catalog_handle(),
             category,
-            ConnectorCodecRevision::try_new(crate::wire::write::WRITE_CODEC_REVISION)
-                .expect("Iceberg write codec revision is non-zero"),
         )
     }
 
@@ -187,8 +185,6 @@ impl IcebergWriteCodec {
             binding.descriptor().provider_id.clone(),
             binding.catalog_handle().clone(),
             category,
-            ConnectorCodecRevision::try_new(crate::wire::write::WRITE_CODEC_REVISION)
-                .expect("Iceberg write codec revision is non-zero"),
         )
     }
 
@@ -2161,8 +2157,6 @@ mod tests {
                 CatalogVersion::from_bytes([version; 32]),
             ),
             category,
-            ConnectorCodecRevision::try_new(crate::wire::write::WRITE_CODEC_REVISION)
-                .expect("revision"),
         )
     }
 
@@ -2983,71 +2977,43 @@ mod tests {
     }
 
     #[test]
-    fn private_decoder_rejects_wrong_binding_category_and_revision_before_payload_walk() {
+    fn private_decoder_rejects_wrong_binding_and_category_before_payload_walk() {
         let facets = generation();
-        let bytes = facets
-            .handle_encoder
-            .encode_private(&data_handle())
-            .expect("private handle");
-        for header in [
-            private_header("catalog.other", 1, ConnectorCodecCategory::WriteHandle),
-            private_header("catalog.iceberg", 1, ConnectorCodecCategory::CommitFragment),
-            ConnectorEnvelopeHeader::new(
-                ConnectorProviderId::parse(crate::PROVIDER_ID).expect("provider"),
-                CatalogHandle::new(
-                    ConnectorInstanceId::parse("catalog.iceberg").expect("catalog"),
-                    CatalogVersion::from_bytes([1; 32]),
-                ),
-                ConnectorCodecCategory::WriteHandle,
-                ConnectorCodecRevision::try_new(
-                    crate::contract_revision::ICEBERG_CONTRACT_REVISION + 1,
-                )
-                .expect("revision"),
+        for (header, field) in [
+            (
+                private_header("catalog.other", 1, ConnectorCodecCategory::WriteHandle),
+                "header.catalog",
+            ),
+            (
+                private_header("catalog.iceberg", 2, ConnectorCodecCategory::WriteHandle),
+                "header.catalog",
+            ),
+            (
+                private_header("catalog.iceberg", 1, ConnectorCodecCategory::CommitFragment),
+                "header.category",
             ),
         ] {
             let mut ledger = ConnectorDecodeLedger::new(private_limits());
             let mut context = ConnectorDecodeContext::new(&header, &mut ledger);
-            assert!(
-                facets
-                    .handle_decoder
-                    .decode_private(&bytes, &mut context)
-                    .is_err()
-            );
+            let error = facets
+                .handle_decoder
+                .decode_private(&[], &mut context)
+                .unwrap_err();
+            assert_eq!(error.kind(), &ConnectorCodecErrorKind::InconsistentFields);
+            assert_eq!(error.path().to_string(), field);
             assert_eq!(ledger.raw_bytes(), 0);
         }
-        for revision in [3, 4, 5, 6, 7, 9, 10] {
-            for category in [
-                ConnectorCodecCategory::WriteHandle,
-                ConnectorCodecCategory::CommitFragment,
-            ] {
-                let header = ConnectorEnvelopeHeader::new(
-                    ConnectorProviderId::parse(crate::PROVIDER_ID).unwrap(),
-                    CatalogHandle::new(
-                        ConnectorInstanceId::parse("catalog.iceberg").unwrap(),
-                        CatalogVersion::from_bytes([1; 32]),
-                    ),
-                    category,
-                    ConnectorCodecRevision::try_new(revision).unwrap(),
-                );
-                let mut ledger = ConnectorDecodeLedger::new(private_limits());
-                let mut context = ConnectorDecodeContext::new(&header, &mut ledger);
-                // An invalid private body must not hide the exact ABI rejection.
-                let error = match category {
-                    ConnectorCodecCategory::WriteHandle => facets
-                        .handle_decoder
-                        .decode_private(&[], &mut context)
-                        .unwrap_err(),
-                    ConnectorCodecCategory::CommitFragment => facets
-                        .fragment_decoder
-                        .decode_private(&[], &mut context)
-                        .unwrap_err(),
-                    _ => unreachable!(),
-                };
-                assert_eq!(error.kind(), &ConnectorCodecErrorKind::VersionMismatch);
-                assert_eq!(error.path().to_string(), "header.codec_revision");
-                assert_eq!(ledger.raw_bytes(), 0);
-            }
-        }
+
+        let header = private_header("catalog.iceberg", 2, ConnectorCodecCategory::CommitFragment);
+        let mut ledger = ConnectorDecodeLedger::new(private_limits());
+        let mut context = ConnectorDecodeContext::new(&header, &mut ledger);
+        let error = facets
+            .fragment_decoder
+            .decode_private(&[], &mut context)
+            .unwrap_err();
+        assert_eq!(error.kind(), &ConnectorCodecErrorKind::InconsistentFields);
+        assert_eq!(error.path().to_string(), "header.catalog");
+        assert_eq!(ledger.raw_bytes(), 0);
     }
 
     #[test]
@@ -3168,27 +3134,6 @@ mod tests {
                 &ConnectorCodecErrorKind::Capacity
             );
         }
-    }
-
-    #[test]
-    fn private_descriptor_contains_write_types_under_the_iceberg_namespace() {
-        for name in [
-            b"IcebergWriterHandle".as_slice(),
-            b"IcebergCommitFragment".as_slice(),
-        ] {
-            assert!(
-                crate::wire::FILE_DESCRIPTOR_SET
-                    .windows(name.len())
-                    .any(|window| window == name),
-                "private descriptor is missing {}",
-                String::from_utf8_lossy(name)
-            );
-        }
-        assert!(
-            !crate::wire::FILE_DESCRIPTOR_SET
-                .windows(b"novarocks.connector_write".len())
-                .any(|window| window == b"novarocks.connector_write")
-        );
     }
 
     #[test]

@@ -905,9 +905,6 @@ fn wide_package() -> p::FragmentPackage {
         p::FragmentPackageInput {
             constants,
             version: p::PlanVersionId::try_new([4; 16]).unwrap(),
-            required: p::RequiredContracts {
-                plan_contract_revision: p::PLAN_CONTRACT_REVISION,
-            },
             pruning: p::FrozenFragmentPruning::try_new(fragment.id(), vec![], &Setup).unwrap(),
             fragment,
             cuts: p::FragmentCuts {

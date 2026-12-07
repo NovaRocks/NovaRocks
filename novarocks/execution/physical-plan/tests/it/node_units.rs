@@ -388,9 +388,9 @@ fn two_real_window_calls_cannot_share_a_relational_identity() {
 
 fn scan_with_guarantee(residual: bool, scope: RootScope) -> (FragmentBuilder, NodeId) {
     use novarocks_connector_contract::{
-        CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorCodecRevision,
-        ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor,
-        ConnectorInstanceId, ConnectorProviderId, ConnectorReadBinding, ConnectorReadRelationKind,
+        CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+        ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId,
+        ConnectorProviderId, ConnectorReadBinding, ConnectorReadRelationKind,
         ConnectorReadRelationPayload,
     };
     let instance = ConnectorInstanceId::parse("fixture").unwrap();
@@ -407,7 +407,6 @@ fn scan_with_guarantee(residual: bool, scope: RootScope) -> (FragmentBuilder, No
                 binding.descriptor().provider_id.clone(),
                 binding.catalog_handle().clone(),
                 category,
-                ConnectorCodecRevision::try_new(1).unwrap(),
             ),
             vec![byte].into(),
         )

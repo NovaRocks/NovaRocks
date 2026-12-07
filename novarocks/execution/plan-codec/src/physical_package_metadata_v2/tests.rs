@@ -130,7 +130,6 @@ fn package(annotations: Vec<p::PlanAnnotation>) -> p::FragmentPackage {
         p::FragmentPackageInput {
             constants: p::ConstantPools::empty(),
             version: p::PlanVersionId::try_new([19; 16]).unwrap(),
-            required: p::RequiredContracts::default(),
             fragment,
             pruning,
             cuts: p::FragmentCuts::default(),
@@ -149,9 +148,6 @@ fn package(annotations: Vec<p::PlanAnnotation>) -> p::FragmentPackage {
 fn raw() -> wire::FragmentPackage {
     wire::FragmentPackage {
         plan_version: vec![19; 16],
-        required: Some(wire::RequiredContracts {
-            plan_contract_revision: p::PLAN_CONTRACT_REVISION,
-        }),
         annotations: vec![wire::PlanAnnotation {
             subject: Some(wire::AnnotationSubject {
                 kind: Some(wire::annotation_subject::Kind::Node(
@@ -222,10 +218,6 @@ fn metadata_real_package_and_hand_wire_preserve_local_subjects_and_detach_text()
     let (out, _) = out.unwrap();
     assert_eq!(out.plan_version, [19; 16]);
     assert_eq!(
-        out.required.plan_contract_revision,
-        p::PLAN_CONTRACT_REVISION
-    );
-    assert_eq!(
         out.annotations[0].subject.as_ref().unwrap().kind,
         Some(wire::annotation_subject::Kind::FragmentId(0))
     );
@@ -249,10 +241,6 @@ fn metadata_real_package_and_hand_wire_preserve_local_subjects_and_detach_text()
     let decoded = decode(&wire, &Control::default(), limits()).0.unwrap().0;
     assert_eq!(decoded.version.as_bytes(), &[19; 16]);
     assert_eq!(
-        decoded.required.plan_contract_revision,
-        p::PLAN_CONTRACT_REVISION
-    );
-    assert_eq!(
         decoded.annotations[1].subject,
         p::AnnotationSubject::Value(p::FragmentId::new(u32::MAX), p::ValueId::new(0))
     );
@@ -265,8 +253,7 @@ fn metadata_real_package_and_hand_wire_preserve_local_subjects_and_detach_text()
 }
 #[test]
 fn metadata_malformed_presence_and_zero_version_retain_typed_errors() {
-    let cases: [fn(&mut wire::FragmentPackage); 7] = [
-        |v| v.required = None,
+    let cases: [fn(&mut wire::FragmentPackage); 6] = [
         |v| v.plan_version.pop().map(drop).unwrap(),
         |v| v.plan_version = vec![0; 16],
         |v| v.annotations[0].subject = None,
@@ -295,7 +282,7 @@ fn metadata_malformed_presence_and_zero_version_retain_typed_errors() {
             .0
             .err()
             .unwrap();
-        if at == 2 {
+        if at == 1 {
             assert!(matches!(
                 error,
                 Error::Identity(p::IdentityError::ZeroPlanVersion)
@@ -306,7 +293,7 @@ fn metadata_malformed_presence_and_zero_version_retain_typed_errors() {
     }
 }
 #[test]
-fn metadata_publication_rechecks_annotation_references_and_revision() {
+fn metadata_publication_rechecks_annotation_references() {
     let input = package(vec![]).into_input();
     let mut wrong = input.clone();
     wrong.annotations = vec![p::PlanAnnotation {
@@ -319,10 +306,10 @@ fn metadata_publication_rechecks_annotation_references_and_revision() {
     let decoded = decode(&raw(), &Control::default(), limits()).0.unwrap().0;
     let mut fresh = input.clone();
     fresh.version = decoded.version;
-    fresh.required = decoded.required;
     fresh.annotations = decoded.annotations;
-    fresh.required.plan_contract_revision -= 1;
-    assert!(p::FragmentPackage::try_new(fresh, admission(), &Control::default()).is_err());
+    let published = p::FragmentPackage::try_new(fresh, admission(), &Control::default()).unwrap();
+    assert_eq!(published.version(), decoded.version);
+    assert_eq!(&*published.annotations()[0].key, "计量");
     let mut missing = input;
     missing.annotations = vec![p::PlanAnnotation {
         subject: p::AnnotationSubject::Value(p::FragmentId::new(0), p::ValueId::new(0)),

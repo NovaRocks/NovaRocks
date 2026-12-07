@@ -37,7 +37,7 @@ use novarocks_physical_plan::{
     ConstantPoolId, ConstantPools, ConstantReference, FragmentBuilder, FragmentCuts, FragmentId,
     FragmentPackage, FragmentPackageAdmission, FragmentPackageInput, FragmentSink,
     FrozenFragmentPruning, NodeId, PipelineDopDomain, PlanLimits, PlanVersionId,
-    PropertyProofProjectionLimits, RequiredContracts, ResultField, ResultPort, RowCountAssertion,
+    PropertyProofProjectionLimits, ResultField, ResultPort, RowCountAssertion,
     RowCountAssertionSpec, ValueId, ValueOrigin,
 };
 use novarocks_type_contract::{
@@ -407,7 +407,6 @@ fn fixture(shape: Shape, downstream: bool) -> Result<Fixture, Box<dyn std::error
         FragmentPackageInput {
             constants,
             version: PlanVersionId::try_new([81; 16]).unwrap(),
-            required: RequiredContracts::default(),
             fragment,
 
             pruning: FrozenFragmentPruning::try_new(fid, vec![], &Control)?,

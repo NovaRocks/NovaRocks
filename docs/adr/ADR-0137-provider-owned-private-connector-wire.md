@@ -5,6 +5,10 @@ domain: [provider-spi, distributed-query-lifecycle]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0308
+    scope: "Private codec revisions, descriptor digests and static provider contract declarations"
+    link: "ADR-0308-scope-native-execution-formats-to-the-release.md"
 date: 2026-09-08
 provenance:
   - "discussion: 2026-09-08 multi-provider Connector wire and binding decision"

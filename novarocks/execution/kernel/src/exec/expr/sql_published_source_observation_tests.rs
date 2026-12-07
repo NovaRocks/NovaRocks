@@ -5,9 +5,8 @@ use novarocks_functions::builtin::catalogue::build_builtin_engine_function_catal
 use novarocks_physical_plan::{NodeKind, PipelineDopDomain, PlanVersionId};
 use novarocks_spi::connector::write_stack::WriteTargetOrdinal;
 use novarocks_spi::connector::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorCodecRevision,
-    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId,
-    ConnectorWriteFieldToken,
+    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId, ConnectorWriteFieldToken,
 };
 use novarocks_sql::binding::SqlTableBindingAllocator;
 use novarocks_sql::compiler::{
@@ -180,7 +179,6 @@ fn dml(sql: &str, control: SqlCompileControl) -> Result<SqlAuthoredPhysicalPlan,
                 CatalogVersion::from_bytes([9; 32]),
             ),
             ConnectorCodecCategory::WriteHandle,
-            ConnectorCodecRevision::try_new(1).unwrap(),
         ),
         vec![7].into(),
     );

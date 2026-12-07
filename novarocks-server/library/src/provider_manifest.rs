@@ -42,7 +42,6 @@ use novarocks_query::sql::session::registry::{
     CatalogPropertyDeclarationFactory, EmptyCatalogPropertyDeclarationFactory,
     SessionPropertyBaseline, SessionPropertyRegistry,
 };
-use novarocks_spi::connector::provider::{ProviderContractDefinition, SealedProviderRegistry};
 use novarocks_spi::connector::{
     ConnectorCodecError, ConnectorControlRoleBindingFactory, ConnectorExecutionRoleBindingFactory,
     ConnectorProviderId,
@@ -56,7 +55,6 @@ use crate::deployment_config::{
 use crate::scan_io::ScanIoServices;
 use crate::static_plan::CompositionControl;
 
-type ContractBuilder = fn() -> Result<ProviderContractDefinition, ConnectorCodecError>;
 /// The product inputs shared by every registered role-local builder.
 /// Observation slots are inert until the role's exact session is authorized.
 struct ProviderFactoryInput<'a> {
@@ -73,8 +71,7 @@ type ExecutionFactoryBuilder = fn(
     &ProviderFactoryInput<'_>,
     &ScanIoServices,
 ) -> anyhow::Result<Arc<dyn ConnectorExecutionRoleBindingFactory>>;
-/// A provider's installed pure program ports, addressed by its sealed
-/// contract identity. They compile frozen facts only and bind no instance.
+/// Builds a provider's pure program ports. They compile frozen facts and bind no instance.
 type PureProgramBuilder =
     fn(ConnectorProviderId) -> PureProviderProgramDefinition<ConnectorCodecError>;
 
@@ -84,12 +81,20 @@ type MetadataIoGeometryBuilder = fn() -> Result<
 >;
 
 #[derive(Clone, Copy)]
+struct PureProgramEntry {
+    build: PureProgramBuilder,
+    read: bool,
+    write: bool,
+    write_layout: bool,
+}
+
+#[derive(Clone, Copy)]
 struct ProviderBuilderDefinition {
-    contract: ContractBuilder,
+    provider_id: &'static str,
     control: Option<ControlFactoryBuilder>,
     execution: Option<ExecutionFactoryBuilder>,
     // Design: ADR-0200 (docs/adr/ADR-0200-upstream-iceberg-backports-and-provider-suspension.md)
-    pure: Option<PureProgramBuilder>,
+    pure: Option<PureProgramEntry>,
     metadata_io_geometry: Option<MetadataIoGeometryBuilder>,
     write_io_geometry: Option<MetadataIoGeometryBuilder>,
     read_io_geometry: Option<MetadataIoGeometryBuilder>,
@@ -102,7 +107,7 @@ struct SealedProviderBuilder {
     control: ControlFactoryBuilder,
     execution: ExecutionFactoryBuilder,
     // Design: ADR-0200 (docs/adr/ADR-0200-upstream-iceberg-backports-and-provider-suspension.md)
-    pure: Option<PureProgramBuilder>,
+    pure: Option<PureProgramEntry>,
     metadata_io_geometry: Option<MetadataIoGeometryBuilder>,
     write_io_geometry: Option<MetadataIoGeometryBuilder>,
     read_io_geometry: Option<MetadataIoGeometryBuilder>,
@@ -111,12 +116,18 @@ struct SealedProviderBuilder {
 }
 
 // Design: ADR-0139 (docs/adr/ADR-0139-sealed-active-provider-manifest.md)
+// Design: ADR-0308 (docs/adr/ADR-0308-scope-native-execution-formats-to-the-release.md)
 const PROVIDER_BUILDERS: &[ProviderBuilderDefinition] = &[
     ProviderBuilderDefinition {
-        contract: novarocks_iceberg::iceberg_contract_definition,
+        provider_id: novarocks_iceberg::PROVIDER_ID,
         control: Some(build_iceberg_control_factory),
         execution: Some(build_iceberg_execution_factory),
-        pure: Some(iceberg_pure_program),
+        pure: Some(PureProgramEntry {
+            build: iceberg_pure_program,
+            read: true,
+            write: true,
+            write_layout: true,
+        }),
         metadata_io_geometry: Some(novarocks_iceberg::metadata_maintenance_io_geometry),
         write_io_geometry: Some(novarocks_iceberg::write_control_io_geometry),
         read_io_geometry: Some(novarocks_iceberg::read_io_geometry),
@@ -125,7 +136,7 @@ const PROVIDER_BUILDERS: &[ProviderBuilderDefinition] = &[
         ),
     },
     ProviderBuilderDefinition {
-        contract: novarocks_paimon::definition::paimon_contract_definition,
+        provider_id: novarocks_paimon::PROVIDER_ID,
         control: Some(build_paimon_control_factory),
         execution: Some(build_paimon_execution_factory),
         pure: None,
@@ -136,14 +147,11 @@ const PROVIDER_BUILDERS: &[ProviderBuilderDefinition] = &[
     },
 ];
 
-/// One immutable provider contract registry paired with its role-local builders.
+/// One immutable manifest for the active providers and their role-local builders.
 ///
-/// Sealing invokes only contract builders. Role builders are called later by
-/// the selected role projection, so FE never constructs BE credentials or
-/// execution resources and BE never constructs FE credentials or control
-/// resources.
+/// Sealing validates the entries without building resources. Each role invokes
+/// its own builders when projecting the sealed manifest.
 pub struct ServerProviderManifest {
-    contracts: SealedProviderRegistry,
     builders: Arc<[SealedProviderBuilder]>,
 }
 
@@ -153,11 +161,12 @@ impl ServerProviderManifest {
     }
 
     fn seal_definitions(definitions: &[ProviderBuilderDefinition]) -> anyhow::Result<Self> {
-        let mut contracts = Vec::with_capacity(definitions.len());
         let mut builders = Vec::with_capacity(definitions.len());
         for definition in definitions {
-            let contract = (definition.contract)().context("build provider contract")?;
-            let provider_id = contract.provider_id().clone();
+            let provider_id =
+                ConnectorProviderId::parse(definition.provider_id).with_context(|| {
+                    format!("invalid provider identity `{}`", definition.provider_id)
+                })?;
             let control = definition.control.ok_or_else(|| {
                 anyhow::anyhow!(
                     "provider `{}` has no FE control factory builder",
@@ -170,7 +179,6 @@ impl ServerProviderManifest {
                     provider_id.as_str()
                 )
             })?;
-            contracts.push(contract);
             builders.push(SealedProviderBuilder {
                 provider_id,
                 control,
@@ -183,27 +191,17 @@ impl ServerProviderManifest {
             });
         }
 
-        let contracts = SealedProviderRegistry::seal(contracts)
-            .map_err(|error| anyhow::anyhow!("seal server provider registry: {error}"))?;
         builders.sort_by(|left, right| left.provider_id.cmp(&right.provider_id));
-        anyhow::ensure!(
-            contracts.definitions().len() == builders.len(),
-            "sealed provider contracts and builders disagree on provider count"
-        );
-        for (contract, builder) in contracts.definitions().iter().zip(&builders) {
+        for entries in builders.windows(2) {
             anyhow::ensure!(
-                contract.provider_id() == &builder.provider_id,
-                "sealed provider contract and builder identities disagree"
+                entries[0].provider_id != entries[1].provider_id,
+                "provider `{}` is registered more than once",
+                entries[0].provider_id.as_str()
             );
         }
         Ok(Self {
-            contracts,
             builders: Arc::from(builders),
         })
-    }
-
-    pub const fn contracts(&self) -> &SealedProviderRegistry {
-        &self.contracts
     }
 
     /// Pure fixed backing of the original active metadata action factory.
@@ -344,42 +342,30 @@ impl ServerProviderManifest {
             .collect()
     }
 
-    /// Composes the installed pure provider program catalogue.
-    ///
-    /// Active pure builders are checked against their sealed read/write
-    /// contracts. Suspended providers retain their contracts and role factories
-    /// but do not enter this catalogue. No runtime instance, split or credential
-    /// is bound.
+    /// Composes the installed pure ports and verifies the registered facets.
+    /// Suspended providers keep their role factories.
     pub fn compose_pure_program_catalog(
         &self,
     ) -> anyhow::Result<PureProviderProgramCatalog<ConnectorCodecError>> {
-        let manifest = self
-            .contracts
-            .definitions()
-            .iter()
-            .filter(|contract| {
-                self.builders.iter().any(|builder| {
-                    builder.provider_id == *contract.provider_id() && builder.pure.is_some()
-                })
-            })
-            .map(|contract| {
-                let entry = PureProviderManifestEntry::new(
-                    contract.provider_id().clone(),
-                    true,
-                    contract.write().is_some(),
-                );
-                if contract.provider_id().as_str() == novarocks_iceberg::PROVIDER_ID {
-                    entry.with_write_layout()
-                } else {
-                    entry
-                }
-            })
-            .collect::<Vec<_>>();
-        let definitions = self
+        let (manifest, definitions): (Vec<_>, Vec<_>) = self
             .builders
             .iter()
-            .filter_map(|builder| builder.pure.map(|pure| pure(builder.provider_id.clone())))
-            .collect();
+            .filter_map(|builder| {
+                builder.pure.map(|pure| {
+                    let entry = PureProviderManifestEntry::new(
+                        builder.provider_id.clone(),
+                        pure.read,
+                        pure.write,
+                    );
+                    let entry = if pure.write_layout {
+                        entry.with_write_layout()
+                    } else {
+                        entry
+                    };
+                    (entry, (pure.build)(builder.provider_id.clone()))
+                })
+            })
+            .unzip();
         PureProviderProgramCatalog::try_new(&manifest, definitions, &CompositionControl)
             .map_err(|error| anyhow::anyhow!("compose pure provider program catalogue: {error}"))
     }
@@ -422,13 +408,13 @@ impl ServerProviderManifest {
 
 fn validate_factory_identity(
     role: &str,
-    contract_provider_id: &ConnectorProviderId,
+    entry_provider_id: &ConnectorProviderId,
     factory_provider_id: &ConnectorProviderId,
 ) -> anyhow::Result<()> {
     anyhow::ensure!(
-        contract_provider_id == factory_provider_id,
-        "provider contract `{}` and {role} factory `{}` have different identities",
-        contract_provider_id.as_str(),
+        entry_provider_id == factory_provider_id,
+        "registered provider `{}` and {role} factory `{}` have different identities",
+        entry_provider_id.as_str(),
         factory_provider_id.as_str()
     );
     Ok(())
@@ -603,13 +589,9 @@ mod tests {
     use std::pin::Pin;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use novarocks_spi::connector::provider::{
-        ConnectorCodecDeclaration, ProviderReadCodecDefinitions, ProviderReadContractDefinition,
-    };
     use novarocks_spi::connector::{
-        CatalogProperties, ConnectorCodecCategory, ConnectorCodecRevision,
-        ConnectorControlRoleBinding, ConnectorExecutionRoleBinding, ConnectorMaterializationError,
-        MaterializationContext, NormalizedCatalogProperties,
+        CatalogProperties, ConnectorControlRoleBinding, ConnectorExecutionRoleBinding,
+        ConnectorMaterializationError, MaterializationContext, NormalizedCatalogProperties,
     };
 
     use super::*;
@@ -707,35 +689,7 @@ mod tests {
     static CONTROL_BUILDS: AtomicUsize = AtomicUsize::new(0);
     static EXECUTION_BUILDS: AtomicUsize = AtomicUsize::new(0);
 
-    fn fixture_contract() -> Result<ProviderContractDefinition, ConnectorCodecError> {
-        contract("fixture")
-    }
-
-    fn duplicate_fixture_contract() -> Result<ProviderContractDefinition, ConnectorCodecError> {
-        contract("fixture")
-    }
-
-    fn contract(id: &str) -> Result<ProviderContractDefinition, ConnectorCodecError> {
-        let provider_id = ConnectorProviderId::parse(id).expect("fixture provider ID");
-        let declaration = |category| {
-            ConnectorCodecDeclaration::try_new(
-                provider_id.clone(),
-                category,
-                ConnectorCodecRevision::try_new(1).expect("revision"),
-                format!("fixture.{category:?}"),
-                b"fixture descriptor".as_slice(),
-            )
-        };
-        ProviderContractDefinition::read_only(
-            provider_id.clone(),
-            ProviderReadContractDefinition::new(ProviderReadCodecDefinitions::try_new(
-                declaration(ConnectorCodecCategory::ReadTable)?,
-                declaration(ConnectorCodecCategory::ReadView)?,
-                declaration(ConnectorCodecCategory::ReadColumn)?,
-                declaration(ConnectorCodecCategory::ReadSplit)?,
-            )?),
-        )
-    }
+    const FIXTURE_PROVIDER: &str = "fixture";
 
     struct FixtureFactory {
         provider_id: ConnectorProviderId,
@@ -854,7 +808,7 @@ mod tests {
         _input: &ProviderFactoryInput<'_>,
     ) -> anyhow::Result<Arc<dyn ConnectorControlRoleBindingFactory>> {
         Ok(Arc::new(FixtureFactory {
-            provider_id: ConnectorProviderId::parse("fixture").expect("fixture provider ID"),
+            provider_id: ConnectorProviderId::parse(FIXTURE_PROVIDER).expect("fixture provider ID"),
         }))
     }
 
@@ -863,11 +817,11 @@ mod tests {
         _scan_io: &ScanIoServices,
     ) -> anyhow::Result<Arc<dyn ConnectorExecutionRoleBindingFactory>> {
         Ok(Arc::new(FixtureFactory {
-            provider_id: ConnectorProviderId::parse("fixture").expect("fixture provider ID"),
+            provider_id: ConnectorProviderId::parse(FIXTURE_PROVIDER).expect("fixture provider ID"),
         }))
     }
 
-    /// A fixture with no pure facet; these cases never compose a catalogue.
+    /// An installed definition missing all pure facets.
     fn fixture_pure_program(
         provider: ConnectorProviderId,
     ) -> PureProviderProgramDefinition<ConnectorCodecError> {
@@ -892,10 +846,10 @@ mod tests {
     #[test]
     fn sealing_rejects_a_missing_role_factory() {
         let error = ServerProviderManifest::seal_definitions(&[ProviderBuilderDefinition {
-            contract: fixture_contract,
+            provider_id: FIXTURE_PROVIDER,
             control: Some(fixture_control_factory),
             execution: None,
-            pure: Some(fixture_pure_program),
+            pure: None,
             metadata_io_geometry: None,
             write_io_geometry: None,
             read_io_geometry: None,
@@ -908,23 +862,23 @@ mod tests {
     }
 
     #[test]
-    fn sealing_rejects_duplicate_provider_contracts() {
+    fn sealing_rejects_duplicate_provider_identities() {
         let error = ServerProviderManifest::seal_definitions(&[
             ProviderBuilderDefinition {
-                contract: fixture_contract,
+                provider_id: FIXTURE_PROVIDER,
                 control: Some(fixture_control_factory),
                 execution: Some(fixture_execution_factory),
-                pure: Some(fixture_pure_program),
+                pure: None,
                 metadata_io_geometry: None,
                 write_io_geometry: None,
                 read_io_geometry: None,
                 staged_create_source_bytes: None,
             },
             ProviderBuilderDefinition {
-                contract: duplicate_fixture_contract,
+                provider_id: FIXTURE_PROVIDER,
                 control: Some(fixture_control_factory),
                 execution: Some(fixture_execution_factory),
-                pure: Some(fixture_pure_program),
+                pure: None,
                 metadata_io_geometry: None,
                 write_io_geometry: None,
                 read_io_geometry: None,
@@ -932,7 +886,7 @@ mod tests {
             },
         ])
         .err()
-        .expect("duplicate contract must fail")
+        .expect("duplicate provider identity must fail")
         .to_string();
         assert!(error.contains("registered more than once"), "{error}");
     }
@@ -940,16 +894,16 @@ mod tests {
     #[test]
     fn role_projection_rejects_factory_identity_drift() {
         let manifest = ServerProviderManifest::seal_definitions(&[ProviderBuilderDefinition {
-            contract: fixture_contract,
+            provider_id: FIXTURE_PROVIDER,
             control: Some(drifted_control_factory),
             execution: Some(fixture_execution_factory),
-            pure: Some(fixture_pure_program),
+            pure: None,
             metadata_io_geometry: None,
             write_io_geometry: None,
             read_io_geometry: None,
             staged_create_source_bytes: None,
         }])
-        .expect("contract-only sealing must not invoke factories");
+        .expect("sealing must not invoke factories");
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         let filesystem = crate::composition::compose_connector_file_planning_resources(
             &NovaRocksConfig::default(),
@@ -977,10 +931,10 @@ mod tests {
         CONTROL_BUILDS.store(0, Ordering::Release);
         EXECUTION_BUILDS.store(0, Ordering::Release);
         let manifest = ServerProviderManifest::seal_definitions(&[ProviderBuilderDefinition {
-            contract: fixture_contract,
+            provider_id: FIXTURE_PROVIDER,
             control: Some(counted_control_factory),
             execution: Some(counted_execution_factory),
-            pure: Some(fixture_pure_program),
+            pure: None,
             metadata_io_geometry: None,
             write_io_geometry: None,
             read_io_geometry: None,
@@ -1036,11 +990,10 @@ mod tests {
         .expect("explicit FS resources");
         #[cfg(novarocks_dev_controls)]
         let test_slots = crate::provider_test_slots::ProviderTestSlots::default();
-        let contract_ids = manifest
-            .contracts()
-            .definitions()
+        let registered_ids = manifest
+            .builders
             .iter()
-            .map(|contract| contract.provider_id().as_str().to_owned())
+            .map(|builder| builder.provider_id.as_str().to_owned())
             .collect::<Vec<_>>();
         let control_ids = manifest
             .compose_control_factories(
@@ -1070,9 +1023,9 @@ mod tests {
             .map(|factory| factory.provider_id().as_str().to_owned())
             .collect::<Vec<_>>();
 
-        assert_eq!(contract_ids, vec!["iceberg", "paimon"]);
-        assert_eq!(control_ids, contract_ids);
-        assert_eq!(execution_ids, contract_ids);
+        assert_eq!(registered_ids, vec!["iceberg", "paimon"]);
+        assert_eq!(control_ids, registered_ids);
+        assert_eq!(execution_ids, registered_ids);
         #[cfg(novarocks_dev_controls)]
         {
             // Building either role attaches inert slots, without activating a session.
@@ -1099,7 +1052,7 @@ mod tests {
         assert_eq!(options.reader_options.coalesce_max_gap, 16 * 1024);
     }
 
-    /// Suspended providers keep their wire contracts but install no pure ports.
+    /// Suspended providers retain their role factories and install no pure ports.
     #[test]
     fn the_server_manifest_composes_its_pure_program_catalogue() {
         let manifest = ServerProviderManifest::seal().expect("server provider manifest");
@@ -1114,32 +1067,29 @@ mod tests {
             .unwrap();
         assert!(paimon.pure.is_none());
         assert!(paimon.read_io_geometry.is_none());
-        let facets = manifest
-            .contracts()
-            .definitions()
+        let iceberg = manifest
+            .builders
             .iter()
-            .map(|contract| {
-                (
-                    contract.provider_id().as_str().to_owned(),
-                    contract.write().is_some(),
-                )
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(
-            facets,
-            vec![("iceberg".to_owned(), true), ("paimon".to_owned(), false)]
-        );
+            .find(|builder| builder.provider_id.as_str() == "iceberg")
+            .unwrap();
+        let pure = iceberg.pure.expect("Iceberg pure ports");
+        assert!(pure.read);
+        assert!(pure.write);
+        assert!(pure.write_layout);
     }
 
-    /// Installed ports that disagree with the sealed contract fail
-    /// composition rather than admitting a provider with a missing facet.
     #[test]
-    fn pure_ports_that_disagree_with_their_contract_fail_composition() {
+    fn pure_ports_that_disagree_with_the_registered_facets_fail_composition() {
         let manifest = ServerProviderManifest::seal_definitions(&[ProviderBuilderDefinition {
-            contract: fixture_contract,
+            provider_id: FIXTURE_PROVIDER,
             control: Some(fixture_control_factory),
             execution: Some(fixture_execution_factory),
-            pure: Some(fixture_pure_program),
+            pure: Some(PureProgramEntry {
+                build: fixture_pure_program,
+                read: true,
+                write: false,
+                write_layout: false,
+            }),
             metadata_io_geometry: None,
             write_io_geometry: None,
             read_io_geometry: None,
@@ -1149,7 +1099,7 @@ mod tests {
         let error = manifest
             .compose_pure_program_catalog()
             .err()
-            .expect("a read contract without a pure read port must fail")
+            .expect("a missing registered pure read port must fail")
             .to_string();
         assert!(
             error.contains("installed pure facets differ from the manifest"),

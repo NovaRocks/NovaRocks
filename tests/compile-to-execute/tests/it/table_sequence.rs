@@ -37,7 +37,7 @@ use novarocks_physical_plan::{
     ConstantPoolId, ConstantPools, ConstantReference, FragmentBuilder, FragmentCuts, FragmentId,
     FragmentPackage, FragmentPackageAdmission, FragmentPackageInput, FragmentSink,
     FrozenFragmentPruning, PipelineDopDomain, PlanLimits, PlanVersionId,
-    PropertyProofProjectionLimits, RequiredContracts, ResultField, ResultPort, ResultValueDomain,
+    PropertyProofProjectionLimits, ResultField, ResultPort, ResultValueDomain,
     StagePlacementPolicy, ValueOrigin,
 };
 use novarocks_test_compile_to_execute::compiler_results::compile_options;
@@ -159,7 +159,6 @@ fn package(bounds: [i64; 3], limit: Option<u64>) -> Arc<FragmentPackage> {
             FragmentPackageInput {
                 constants,
                 version: PlanVersionId::try_new([41; 16]).unwrap(),
-                required: RequiredContracts::default(),
                 fragment,
 
                 pruning: FrozenFragmentPruning::try_new(id, vec![], &Control).unwrap(),

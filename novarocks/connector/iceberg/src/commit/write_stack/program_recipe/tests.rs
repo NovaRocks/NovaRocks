@@ -24,11 +24,11 @@ use crate::scan_model::IcebergSchemaFieldDef;
 use crate::wire::dto;
 use arrow::datatypes::{DataType, Field};
 use novarocks_connector_contract::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorCodecRevision,
-    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor,
-    ConnectorInstanceId, ConnectorProviderId, ConnectorWriteBinding, ConnectorWriteFieldBinding,
-    ConnectorWriteFieldToken, ConnectorWriteRecipe, ConnectorWriteRecipeCompileError,
-    PureProviderManifestEntry, PureProviderProgramCatalog, PureProviderProgramDefinition,
+    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
+    ConnectorWriteBinding, ConnectorWriteFieldBinding, ConnectorWriteFieldToken,
+    ConnectorWriteRecipe, ConnectorWriteRecipeCompileError, PureProviderManifestEntry,
+    PureProviderProgramCatalog, PureProviderProgramDefinition,
 };
 use novarocks_type_contract::CompileControlError;
 use parquet::{arrow::PARQUET_FIELD_ID_META_KEY, basic::Compression};
@@ -196,18 +196,12 @@ fn draft(
     raw: &dto::IcebergWriterHandle,
     input: ConnectorWriteInputShape,
 ) -> ConnectorWriteRecipeDraft {
-    draft_with(
-        raw.encode_to_vec(),
-        input,
-        crate::PROVIDER_ID,
-        crate::wire::write::WRITE_CODEC_REVISION,
-    )
+    draft_with(raw.encode_to_vec(), input, crate::PROVIDER_ID)
 }
 fn draft_with(
     bytes: Vec<u8>,
     input: ConnectorWriteInputShape,
     provider: &str,
-    revision: u32,
 ) -> ConnectorWriteRecipeDraft {
     let id = ConnectorInstanceId::try_from_canonical("lake").unwrap();
     let catalog = CatalogHandle::new(id.clone(), CatalogVersion::from_bytes([7; 32]));
@@ -220,12 +214,7 @@ fn draft_with(
         catalog.clone(),
     );
     let payload = ConnectorEncodedPayload::new(
-        ConnectorEnvelopeHeader::new(
-            provider,
-            catalog,
-            ConnectorCodecCategory::WriteHandle,
-            ConnectorCodecRevision::try_new(revision).unwrap(),
-        ),
+        ConnectorEnvelopeHeader::new(provider, catalog, ConnectorCodecCategory::WriteHandle),
         bytes::Bytes::from(bytes),
     );
     ConnectorWriteRecipeDraft::try_new(binding, payload, input).unwrap()
@@ -571,36 +560,16 @@ fn data_requires_real_private_source_and_keeps_shared_schema_refusals() {
 }
 
 #[test]
-fn private_wire_and_exact_provider_revision_cannot_fall_back_to_validated_draft() {
+fn private_wire_and_provider_identity_cannot_fall_back_to_validated_draft() {
     let raw = data_handle(Some(vec![source("k1", 1)]));
     assert_provider_failure(
-        &draft_with(
-            raw.encode_to_vec(),
-            data_input(),
-            "paimon",
-            crate::wire::write::WRITE_CODEC_REVISION,
-        ),
+        &draft_with(raw.encode_to_vec(), data_input(), "paimon"),
         "another provider identity",
     );
-    let wrong_revision = draft_with(
-        raw.encode_to_vec(),
-        data_input(),
-        crate::PROVIDER_ID,
-        crate::wire::write::WRITE_CODEC_REVISION + 1,
-    );
-    assert!(matches!(
-        compile(&wrong_revision, &Control::default()),
-        Err(ConnectorWriteRecipeCompileError::Provider(_))
-    ));
     let mut malformed = raw.encode_to_vec();
     malformed.extend_from_slice(&[0x98, 0x06, 0]);
     assert_provider_failure(
-        &draft_with(
-            malformed,
-            data_input(),
-            crate::PROVIDER_ID,
-            crate::wire::write::WRITE_CODEC_REVISION,
-        ),
+        &draft_with(malformed, data_input(), crate::PROVIDER_ID),
         "unknown",
     );
     let mut no_table = raw;

@@ -47,8 +47,8 @@ use novarocks_physical_plan::{
     FragmentBuilder, FragmentCuts, FragmentId, FragmentPackage, FragmentPackageAdmission,
     FragmentPackageInput, FragmentSink, FrozenFragmentPruning, FrozenPhysicalCall,
     FunctionArgumentType, NodeId, NodeKind, NullOrdering, PhysicalCallSite, PipelineDopDomain,
-    PlanLimits, PlanVersionId, PropertyProofProjectionLimits, RequiredContracts, ResultField,
-    ResultPort, SortDirection, SortExpr, SortMode, ValueOrigin, WindowCallSpec, WindowSpec,
+    PlanLimits, PlanVersionId, PropertyProofProjectionLimits, ResultField, ResultPort,
+    SortDirection, SortExpr, SortMode, ValueOrigin, WindowCallSpec, WindowSpec,
 };
 use novarocks_type_contract::{
     CallProofScope, CompileCheckpoints, CompileControlError, CompilePhase, DecimalOverflowPolicy,
@@ -759,7 +759,6 @@ fn package(shape: &Shape, catalog: &PureEngineFunctionCatalog) -> Arc<FragmentPa
                 constants: pools,
 
                 version: PlanVersionId::try_new([97; 16]).unwrap(),
-                required: RequiredContracts::default(),
                 fragment,
                 pruning: FrozenFragmentPruning::try_new(id, vec![], &Control).unwrap(),
                 cuts: FragmentCuts::default(),

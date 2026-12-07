@@ -34,17 +34,15 @@ use novarocks_spi::connector::write_stack::{
     ConnectorWriteExecution, ConnectorWriterHandle, ProviderWriteRuntime, WriteRuntimeAdapter,
 };
 use novarocks_spi::connector::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorCodecRevision,
-    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorError, ConnectorErrorKind,
-    ConnectorExecutionWriteBinding, ConnectorFieldPath, ConnectorInstanceDescriptor,
-    ConnectorInstanceId, ConnectorProviderId, ConnectorWriteFragmentWireEncoder,
-    ConnectorWriteHandleWireDecoder,
+    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorError, ConnectorErrorKind, ConnectorExecutionWriteBinding,
+    ConnectorFieldPath, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
+    ConnectorWriteFragmentWireEncoder, ConnectorWriteHandleWireDecoder,
 };
 use novarocks_types::{QueryExecutionId, UniqueId};
 
 pub const TEST_WRITE_CATALOG: &str = "write_catalog";
 const TEST_WRITE_PROVIDER: &str = "test";
-const TEST_WRITE_CODEC_REVISION: u32 = 1;
 
 #[derive(Debug)]
 pub struct StubProviderRuntime {
@@ -104,7 +102,6 @@ impl ConnectorWriteHandleWireDecoder for StubHandleDecoder {
                 expected.provider_id(),
                 expected.catalog(),
                 expected.category(),
-                expected.codec_revision(),
             )?;
         let value = std::str::from_utf8(payload.payload())
             .map_err(|error| {
@@ -162,7 +159,6 @@ fn synthetic_header(category: ConnectorCodecCategory) -> ConnectorEnvelopeHeader
         ConnectorProviderId::parse(TEST_WRITE_PROVIDER).expect("provider id"),
         test_write_catalog_handle(),
         category,
-        ConnectorCodecRevision::try_new(TEST_WRITE_CODEC_REVISION).expect("codec revision"),
     )
 }
 

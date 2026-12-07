@@ -175,7 +175,6 @@ impl ConnectorWriteRecipeDraft {
                 &binding.descriptor().provider_id,
                 binding.catalog_handle(),
                 ConnectorCodecCategory::WriteHandle,
-                payload.header().codec_revision(),
             )
             .map_err(|error| invalid(error.to_string()))?;
         observer.step()?;
@@ -455,9 +454,9 @@ fn resource(message: &'static str) -> ConnectorError {
 mod tests {
     use super::*;
     use crate::{
-        CatalogHandle, CatalogVersion, ConnectorCodecRevision, ConnectorEnvelopeHeader,
-        ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
-        ConnectorWriteFieldBinding, ConnectorWriteFieldToken,
+        CatalogHandle, CatalogVersion, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor,
+        ConnectorInstanceId, ConnectorProviderId, ConnectorWriteFieldBinding,
+        ConnectorWriteFieldToken,
     };
     use arrow_schema::{DataType, Field};
 
@@ -473,12 +472,7 @@ mod tests {
             catalog.clone(),
         );
         let payload = ConnectorEncodedPayload::new(
-            ConnectorEnvelopeHeader::new(
-                provider,
-                catalog,
-                ConnectorCodecCategory::WriteHandle,
-                ConnectorCodecRevision::try_new(1).unwrap(),
-            ),
+            ConnectorEnvelopeHeader::new(provider, catalog, ConnectorCodecCategory::WriteHandle),
             bytes::Bytes::from_static(b"private writer"),
         );
         ConnectorWriteRecipeDraft::try_new(binding, payload, input).unwrap()
@@ -553,7 +547,6 @@ mod tests {
                         binding.descriptor().provider_id.clone(),
                         binding.catalog_handle().clone(),
                         ConnectorCodecCategory::WriteHandle,
-                        payload.header().codec_revision(),
                     ),
                     payload.payload().clone(),
                 );

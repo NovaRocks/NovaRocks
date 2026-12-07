@@ -227,12 +227,7 @@ fn read(count: usize, metadata: bool, residual: bool) -> c::FrozenConnectorRead 
     );
     let payload = |category| {
         c::ConnectorEncodedPayload::new(
-            c::ConnectorEnvelopeHeader::new(
-                provider.clone(),
-                catalog.clone(),
-                category,
-                c::ConnectorCodecRevision::try_new(1).unwrap(),
-            ),
+            c::ConnectorEnvelopeHeader::new(provider.clone(), catalog.clone(), category),
             vec![9, 8, 7].into(),
         )
     };

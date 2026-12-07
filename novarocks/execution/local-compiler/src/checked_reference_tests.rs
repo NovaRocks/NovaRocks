@@ -30,8 +30,8 @@ use novarocks_local_program::ProgramRootRef;
 use novarocks_physical_plan::{
     ConstantPoolId, ConstantPools, ConstantReference, Fragment, FragmentBuilder, FragmentCuts,
     FragmentId, FragmentPackage, FragmentPackageInput, FragmentSink, FrozenFragmentPruning, NodeId,
-    PipelineDopDomain, PlanLimits, PlanVersionId, RequiredContracts, ResultField, ResultPort,
-    StagePlacementPolicy, ValidationErrors, ValueOrigin,
+    PipelineDopDomain, PlanLimits, PlanVersionId, ResultField, ResultPort, StagePlacementPolicy,
+    ValidationErrors, ValueOrigin,
 };
 use novarocks_type_contract::{
     CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, FunctionValueType,

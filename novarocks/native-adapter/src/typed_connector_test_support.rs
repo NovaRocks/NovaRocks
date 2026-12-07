@@ -44,8 +44,6 @@ pub mod test_support {
                     novarocks_spi::connector::CatalogVersion::from_bytes([1; 32]),
                 ),
                 category,
-                novarocks_spi::connector::ConnectorCodecRevision::try_new(1)
-                    .expect("codec revision"),
             ),
             value.into(),
         ))

@@ -65,8 +65,7 @@ use crate::resource::{
     validate_fragment_resources, validate_plan_resources,
 };
 use crate::{
-    AnnotationSubject, Fragment, FragmentCuts, FragmentId, NodeId, NodeKind,
-    PLAN_CONTRACT_REVISION, PhysicalPlan, RequiredContracts, ValueId,
+    AnnotationSubject, Fragment, FragmentCuts, FragmentId, NodeId, NodeKind, PhysicalPlan, ValueId,
 };
 
 // Guard rails, not operational bounds: these fence off values no
@@ -243,15 +242,6 @@ fn validate_plan_with_limits_core<V: PlanWaitValidation>(
     validate_plan_resources(plan, &mut errors);
     if !errors.is_empty() {
         return Err(ValidationErrors::from_collector(errors).into());
-    }
-    if plan.required().plan_contract_revision != PLAN_CONTRACT_REVISION {
-        errors.push(ValidationError::new(
-            "required.plan_contract_revision",
-            format!(
-                "expected {PLAN_CONTRACT_REVISION}, got {}",
-                plan.required().plan_contract_revision
-            ),
-        ));
     }
     bounded_count(
         &mut errors,
@@ -810,9 +800,6 @@ pub(crate) fn require_value(
         ));
     }
 }
-
-#[allow(dead_code)]
-pub(crate) fn _assert_required_contract_is_copy(_: RequiredContracts) {}
 
 #[allow(dead_code)]
 pub(crate) fn _assert_maps_are_deterministic(_: BTreeMap<FragmentId, Fragment>) {}

@@ -19,12 +19,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bytes::Bytes;
 use novarocks_proto::{catalog as catalog_dto, connector_common as dto};
-use novarocks_proto_codec::connector_common::{decode_connector_payload, encode_connector_payload};
+use novarocks_proto_codec::connector_common::{
+    decode_connector_payload, decode_connector_payload_message, encode_connector_payload,
+};
 use novarocks_spi::connector::{
     CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorCodecErrorKind,
-    ConnectorCodecRevision, ConnectorDecodeContext, ConnectorDecodeLedger, ConnectorDecodeLimits,
-    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorFieldPath, ConnectorInstanceId,
-    ConnectorPrivateDecoder, ConnectorProviderId,
+    ConnectorDecodeContext, ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorFieldPath, ConnectorInstanceId, ConnectorPrivateDecoder,
+    ConnectorProviderId,
 };
 use prost::Message;
 
@@ -41,7 +43,6 @@ fn payload() -> ConnectorEncodedPayload {
                 CatalogVersion::from_bytes([4; 32]),
             ),
             ConnectorCodecCategory::ReadSplit,
-            ConnectorCodecRevision::try_new(3).unwrap(),
         ),
         Bytes::from_static(b"private-split"),
     )
@@ -59,7 +60,6 @@ fn raw_header() -> dto::ConnectorEnvelopeHeader {
         provider_id: "paimon".to_string(),
         catalog: Some(raw_catalog()),
         category: 4,
-        codec_revision: 3,
     }
 }
 
@@ -94,13 +94,11 @@ fn header_with_raw_catalog(catalog: &[u8]) -> Vec<u8> {
     push_length_delimited(&mut header, 2, catalog);
     push_varint(&mut header, 3 << 3);
     push_varint(&mut header, 4);
-    push_varint(&mut header, 4 << 3);
-    push_varint(&mut header, 3);
     header
 }
 
 #[test]
-fn public_envelope_round_trips_exact_identity_category_revision_and_payload() {
+fn public_envelope_round_trips_exact_identity_category_and_payload() {
     let expected = payload();
     let encoded = encode_connector_payload(&expected);
     let decoded = decode_connector_payload(&encoded, limits(encoded.len(), 4096)).unwrap();
@@ -156,19 +154,19 @@ fn encoded_and_decoded_retained_budgets_are_independent() {
 }
 
 #[test]
-fn malformed_nested_catalog_and_zero_revision_fail_closed() {
-    let mut encoded = encode_connector_payload(&payload());
-    let revision_pattern = [0x20, 0x03];
-    let position = encoded
-        .windows(revision_pattern.len())
-        .position(|window| window == revision_pattern)
-        .expect("revision field");
-    encoded[position + 1] = 0;
+fn retired_codec_revision_is_refused_on_the_raw_boundary() {
+    let mut header = raw_header().encode_to_vec();
+    push_varint(&mut header, 4 << 3);
+    push_varint(&mut header, 3);
+    let encoded = envelope_with_raw_header(&header);
+    let error = decode_connector_payload(&encoded, limits(4096, 4096)).unwrap_err();
+    assert_eq!(error.kind(), &ConnectorCodecErrorKind::UnknownField);
+    assert_eq!(error.path().to_string(), "connector_payload.header.field_4");
+
+    let raw = dto::ConnectorEncodedPayload::decode(encoded.as_slice()).unwrap();
     assert_eq!(
-        decode_connector_payload(&encoded, limits(4096, 4096))
-            .unwrap_err()
-            .kind(),
-        &ConnectorCodecErrorKind::VersionMismatch
+        decode_connector_payload_message(raw, limits(4096, 4096)).unwrap(),
+        payload()
     );
 }
 
@@ -291,13 +289,19 @@ fn nested_header_and_catalog_reject_unknown_duplicate_missing_and_wrong_wire_fie
 fn raw_retained_scalar_item_and_depth_budgets_fail_independently() {
     let encoded = encode_connector_payload(&payload());
     let scalar_bytes = "paimon".len() + "lake".len() + 32;
+    let exact_items =
+        ConnectorDecodeLimits::try_new(encoded.len(), usize::MAX, scalar_bytes, 7, 3).unwrap();
+    assert_eq!(
+        decode_connector_payload(&encoded, exact_items).unwrap(),
+        payload()
+    );
     let cases = [
         ConnectorDecodeLimits::try_new(encoded.len() - 1, usize::MAX, usize::MAX, usize::MAX, 64)
             .unwrap(),
         ConnectorDecodeLimits::try_new(encoded.len(), 1, usize::MAX, usize::MAX, 64).unwrap(),
         ConnectorDecodeLimits::try_new(encoded.len(), usize::MAX, scalar_bytes - 1, usize::MAX, 64)
             .unwrap(),
-        ConnectorDecodeLimits::try_new(encoded.len(), usize::MAX, usize::MAX, 7, 64).unwrap(),
+        ConnectorDecodeLimits::try_new(encoded.len(), usize::MAX, usize::MAX, 6, 64).unwrap(),
         ConnectorDecodeLimits::try_new(encoded.len(), usize::MAX, usize::MAX, usize::MAX, 2)
             .unwrap(),
     ];
@@ -328,7 +332,6 @@ impl ConnectorPrivateDecoder<u8> for StrictSplitDecoder {
                 self.expected.provider_id(),
                 self.expected.catalog(),
                 self.expected.category(),
-                self.expected.codec_revision(),
             )?;
         self.payload_parses.fetch_add(1, Ordering::SeqCst);
         context.ledger().charge_raw(payload.len())?;
@@ -355,7 +358,6 @@ fn installed_binding_is_checked_before_private_payload_and_private_kind_conflict
             ConnectorProviderId::parse("iceberg").unwrap(),
             expected.catalog().clone(),
             expected.category(),
-            expected.codec_revision(),
         ),
         ConnectorEnvelopeHeader::new(
             expected.provider_id().clone(),
@@ -364,7 +366,6 @@ fn installed_binding_is_checked_before_private_payload_and_private_kind_conflict
                 CatalogVersion::from_bytes([4; 32]),
             ),
             expected.category(),
-            expected.codec_revision(),
         ),
         ConnectorEnvelopeHeader::new(
             expected.provider_id().clone(),
@@ -373,19 +374,11 @@ fn installed_binding_is_checked_before_private_payload_and_private_kind_conflict
                 CatalogVersion::from_bytes([5; 32]),
             ),
             expected.category(),
-            expected.codec_revision(),
         ),
         ConnectorEnvelopeHeader::new(
             expected.provider_id().clone(),
             expected.catalog().clone(),
             ConnectorCodecCategory::ReadColumn,
-            expected.codec_revision(),
-        ),
-        ConnectorEnvelopeHeader::new(
-            expected.provider_id().clone(),
-            expected.catalog().clone(),
-            expected.category(),
-            ConnectorCodecRevision::try_new(4).unwrap(),
         ),
     ];
     for header in wrong_headers {

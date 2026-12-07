@@ -251,7 +251,6 @@ fn source(
     let package = FragmentPackage::try_new(
         FragmentPackageInput {
             version: PlanVersionId::try_new([57; 16]).unwrap(),
-            required: RequiredContracts::default(),
             fragment,
             constants: ConstantPools::empty(),
 

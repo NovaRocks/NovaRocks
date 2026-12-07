@@ -15,8 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Package header and local annotation projection. The wire revision is
-//! validated before decoding any namespace that uses its representation.
+//! Package identity and local annotation projection.
 //! These contributions join a caller invoice; they are not allocation grants.
 
 use crate::physical_node_v2::{self as resource, Model, NodeCodecError};
@@ -37,7 +36,6 @@ pub enum PackageMetadataCodecError {
     Identity(p::IdentityError),
     Projection(NodeCodecError),
     InvalidShape(&'static str),
-    PlanContractRevision { required: u32 },
 }
 type Error = PackageMetadataCodecError;
 impl From<CompileControlError> for Error {
@@ -60,11 +58,6 @@ impl fmt::Display for Error {
             Self::Identity(error) => error.fmt(f),
             Self::Projection(error) => error.fmt(f),
             Self::InvalidShape(message) => f.write_str(message),
-            Self::PlanContractRevision { required } => write!(
-                f,
-                "fragment package plan contract revision differs: expected {}, got {required}",
-                p::PLAN_CONTRACT_REVISION,
-            ),
         }
     }
 }
@@ -81,12 +74,10 @@ impl std::error::Error for PackageMetadataCodecError {
 
 pub struct EncodedPackageMetadata {
     pub plan_version: Vec<u8>,
-    pub required: wire::RequiredContracts,
     pub annotations: Vec<wire::PlanAnnotation>,
 }
 pub struct DecodedPackageMetadata {
     pub version: p::PlanVersionId,
-    pub required: p::RequiredContracts,
     pub annotations: Box<[p::PlanAnnotation]>,
 }
 fn required<T>(value: Option<T>, message: &'static str) -> Result<T, Error> {
@@ -218,9 +209,6 @@ pub fn encode_package_metadata_observed(
     Ok((
         EncodedPackageMetadata {
             plan_version,
-            required: wire::RequiredContracts {
-                plan_contract_revision: input.required().plan_contract_revision,
-            },
             annotations: output,
         },
         facts,
@@ -228,7 +216,7 @@ pub fn encode_package_metadata_observed(
 }
 
 /// Decode every original local annotation into fresh bounded owned backing.
-/// Reject an unknown wire revision before projecting annotations.
+/// Validate the original plan identity before projecting annotations.
 pub fn decode_package_metadata_observed(
     input: &wire::FragmentPackage,
     source_retained_bytes: usize,
@@ -249,14 +237,6 @@ pub fn decode_package_metadata_observed(
         .try_into()
         .map_err(|_| Error::InvalidShape("plan version must contain exactly 16 bytes"))?;
     let version = p::PlanVersionId::try_new(bytes).map_err(Error::Identity)?;
-    let revision =
-        required(input.required.as_ref(), "required contracts are absent")?.plan_contract_revision;
-    if revision != p::PLAN_CONTRACT_REVISION {
-        return Err(Error::PlanContractRevision { required: revision });
-    }
-    let required = p::RequiredContracts {
-        plan_contract_revision: revision,
-    };
     let mut known = resource::add(
         size_of::<wire::FragmentPackage>(),
         resource::add(
@@ -297,7 +277,6 @@ pub fn decode_package_metadata_observed(
     Ok((
         DecodedPackageMetadata {
             version,
-            required,
             annotations,
         },
         facts,

@@ -4786,11 +4786,10 @@ mod tests {
         use crate::exec::operators::table_writer::tests::adapter;
         use arrow::array::{MapArray, StructArray};
         use novarocks_connector_contract::{
-            ConnectorCodecCategory, ConnectorCodecRevision, ConnectorEncodedPayload,
-            ConnectorEnvelopeHeader, ConnectorWriteFieldBinding, ConnectorWriteFieldToken,
-            ConnectorWriteInputShape, ConnectorWriteRecipeCompiler, ConnectorWriteRecipeDraft,
-            PureProviderCompileError, PureProviderManifestEntry, PureProviderProgramCatalog,
-            PureProviderProgramDefinition,
+            ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader,
+            ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape,
+            ConnectorWriteRecipeCompiler, ConnectorWriteRecipeDraft, PureProviderCompileError,
+            PureProviderManifestEntry, PureProviderProgramCatalog, PureProviderProgramDefinition,
         };
         use novarocks_expression_types::RootScope;
         use novarocks_expression_types::{BoundFunction, PhysicalCallRequest};
@@ -4894,7 +4893,6 @@ mod tests {
                     binding.descriptor().provider_id.clone(),
                     binding.catalog_handle().clone(),
                     ConnectorCodecCategory::WriteHandle,
-                    ConnectorCodecRevision::try_new(1).unwrap(),
                 ),
                 bytes::Bytes::from_static(b"finish-test-writer-handle"),
             );

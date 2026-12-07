@@ -14528,9 +14528,9 @@ mod tests {
         ConnectorReadBinding, ConnectorReadRelationKind, ConnectorValueType,
     };
     use novarocks_spi::connector::{
-        CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorCodecRevision,
-        ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor,
-        ConnectorInstanceId, ConnectorProviderId, ConnectorReadRelationPayload,
+        CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+        ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId,
+        ConnectorProviderId, ConnectorReadRelationPayload,
     };
     use novarocks_type_contract::{BucketLayoutAlgorithm, PartitionHashAlgorithm};
     use novarocks_types::naming::TableIdentity;
@@ -15682,7 +15682,6 @@ mod tests {
                 provider,
                 CatalogHandle::new(instance, CatalogVersion::from_bytes([9; 32])),
                 ConnectorCodecCategory::WriteHandle,
-                ConnectorCodecRevision::try_new(1).unwrap(),
             ),
             vec![7].into(),
         )
@@ -15701,12 +15700,7 @@ mod tests {
             catalog.clone(),
         );
         let recipe = ConnectorEncodedPayload::new(
-            ConnectorEnvelopeHeader::new(
-                provider,
-                catalog,
-                ConnectorCodecCategory::WriteLayout,
-                ConnectorCodecRevision::try_new(1).unwrap(),
-            ),
+            ConnectorEnvelopeHeader::new(provider, catalog, ConnectorCodecCategory::WriteLayout),
             vec![7].into(),
         );
         let token = ConnectorWriteFieldToken::from_bytes([1; 32]);
@@ -17067,7 +17061,6 @@ mod tests {
                 binding.descriptor().provider_id.clone(),
                 binding.catalog_handle().clone(),
                 category,
-                ConnectorCodecRevision::try_new(1).unwrap(),
             ),
             vec![category as u8 + 1].into(),
         )

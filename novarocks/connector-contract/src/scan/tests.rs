@@ -19,12 +19,11 @@ use crate::ConnectorReadRelationKind;
 use std::collections::BTreeMap;
 
 use crate::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorCodecRevision,
-    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor,
-    ConnectorInstanceId, ConnectorProviderId, ConnectorReadBinding, ConnectorReadRecipeSplitDraft,
-    ConnectorReadRelationPayload, ConnectorReadRelationRecipeCompiler,
-    ConnectorReadRelationRecipeDraft, ConnectorReadRelationRecipeError, ConnectorValue, Domain,
-    ValueSet,
+    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
+    ConnectorReadBinding, ConnectorReadRecipeSplitDraft, ConnectorReadRelationPayload,
+    ConnectorReadRelationRecipeCompiler, ConnectorReadRelationRecipeDraft,
+    ConnectorReadRelationRecipeError, ConnectorValue, Domain, ValueSet,
 };
 use bytes::Bytes;
 
@@ -66,7 +65,6 @@ fn recipe() -> ConnectorReadRelationRecipe {
                 binding.descriptor().provider_id.clone(),
                 binding.catalog_handle().clone(),
                 category,
-                ConnectorCodecRevision::try_new(1).unwrap(),
             ),
             Bytes::from_static(b"test"),
         )

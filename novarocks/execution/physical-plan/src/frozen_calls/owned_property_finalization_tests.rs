@@ -69,7 +69,6 @@ fn input(fixture: Fixture, cuts: FragmentCuts) -> FragmentPackageInput {
         constants: ConstantPools::empty(),
 
         version: PlanVersionId::try_new([17; 16]).unwrap(),
-        required: RequiredContracts::default(),
         fragment: fixture.fragment,
         pruning,
         cuts,
@@ -324,8 +323,8 @@ fn policy() -> ConstantPolicy {
 }
 
 #[test]
-fn owned_finalization_runs_final_package_constants_parameters_pruning_contract_and_cuts() {
-    for fault in 0..5 {
+fn owned_finalization_runs_final_package_constants_parameters_pruning_and_cuts() {
+    for fault in 0..4 {
         let mut source = input(unsafe_filter(), FragmentCuts::default());
         match fault {
             0 => {
@@ -357,8 +356,7 @@ fn owned_finalization_runs_final_package_constants_parameters_pruning_contract_a
                     FrozenFragmentPruning::try_new(FragmentId::new(42), vec![], &Control::default())
                         .unwrap()
             }
-            3 => source.required.plan_contract_revision = PLAN_CONTRACT_REVISION + 1,
-            4 => {
+            3 => {
                 source.cuts.outbound = Box::from([OutboundFragmentCut {
                     edge: EdgeId::new(u32::MAX),
                     kind: EdgeKind::Stream,
@@ -392,7 +390,7 @@ fn owned_finalization_runs_final_package_constants_parameters_pruning_contract_a
                 error,
                 FragmentPackageError::Pruning(FrozenPruningError::WrongFragment)
             )),
-            3 | 4 => assert!(matches!(error, FragmentPackageError::Structure(_))),
+            3 => assert!(matches!(error, FragmentPackageError::Structure(_))),
             _ => unreachable!(),
         }
         prefixes(&source, false, true);

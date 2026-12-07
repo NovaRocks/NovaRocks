@@ -59,7 +59,6 @@ pub mod change_planning;
 pub mod commit;
 pub mod connector_factory;
 pub mod default_value;
-pub mod definition;
 pub mod delete_file;
 pub mod delete_semantics;
 pub mod distributed_rewrite;
@@ -122,7 +121,6 @@ pub mod wire;
 pub mod write_codec;
 pub mod write_descriptor;
 
-pub use definition::iceberg_contract_definition;
 pub use file_reader::execution_installer::IcebergCatalogRuntimeMaterializer;
 pub use role_binding::{IcebergControlRoleBindingFactory, IcebergExecutionRoleBindingFactory};
 
@@ -147,8 +145,6 @@ pub mod role_binding;
 
 pub use novarocks_fs;
 pub use novarocks_spi;
-
-mod contract_revision;
 
 #[cfg(novarocks_dev_controls)]
 pub mod test_observation;

@@ -31,8 +31,8 @@ use novarocks_functions::{
 use novarocks_local_program::{KernelAbiVersion, ProgramNodeKind, ProgramRootRef};
 use novarocks_physical_plan::{
     Fragment, FragmentBuilder, FragmentCuts, FragmentId, FragmentPackageInput, FragmentSink,
-    FrozenFragmentPruning, NodeId, PipelineDopDomain, PlanVersionId, RequiredContracts,
-    ResultField, ResultPort, ValueDef, ValueId, ValueOrigin,
+    FrozenFragmentPruning, NodeId, PipelineDopDomain, PlanVersionId, ResultField, ResultPort,
+    ValueDef, ValueId, ValueOrigin,
 };
 use novarocks_type_contract::{
     CallProofScope, CompileControlError, CompilePhase, ControlShape, DecimalOverflowPolicy,
@@ -400,7 +400,6 @@ fn package(fixture: Fixture) -> Arc<FragmentPackage> {
         FragmentPackage::try_new(
             FragmentPackageInput {
                 version: PlanVersionId::try_new([91; 16]).unwrap(),
-                required: RequiredContracts::default(),
                 constants: fixture.constants,
 
                 fragment: fixture.fragment,
