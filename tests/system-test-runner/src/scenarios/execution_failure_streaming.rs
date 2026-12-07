@@ -36,7 +36,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const ACTION: &str = "task-execution-failure-after-visible-prefix";
+pub(super) const ACTION: &str = "task-execution-failure-after-visible-prefix";
 const BEFORE_SCHEMA_ACTION: &str = "root-task-execution-failure-before-data";
 const PROPOSED: &str = novarocks_failpoint::observation_marker::TASK_EXECUTION_FAILURE_INJECTED;
 const ACCEPTED: &str =
@@ -48,7 +48,7 @@ const DETAIL: &str = "Unexpected failure (reason 13:20)";
 // the inclusive 1MiB SQL string cap; the four-row tail totals 4MiB. Even when
 // wanted=2 carries consumed=1, this exceeds the two 1MiB Root Data positions,
 // keeping the real producer live behind that read without a timing workload.
-const TARGET: &str = "SELECT payload FROM (SELECT 0 AS ordinal, CAST('1' AS VARCHAR) AS payload UNION ALL SELECT 1 AS ordinal, rpad('', 1048576, 'x') AS payload UNION ALL SELECT 2 AS ordinal, rpad('', 1048576, 'x') AS payload UNION ALL SELECT 3 AS ordinal, rpad('', 1048576, 'x') AS payload UNION ALL SELECT 4 AS ordinal, rpad('', 1048576, 'x') AS payload) ordered_rows ORDER BY ordinal ASC";
+pub(super) const TARGET: &str = "SELECT payload FROM (SELECT 0 AS ordinal, CAST('1' AS VARCHAR) AS payload UNION ALL SELECT 1 AS ordinal, rpad('', 1048576, 'x') AS payload UNION ALL SELECT 2 AS ordinal, rpad('', 1048576, 'x') AS payload UNION ALL SELECT 3 AS ordinal, rpad('', 1048576, 'x') AS payload UNION ALL SELECT 4 AS ordinal, rpad('', 1048576, 'x') AS payload) ordered_rows ORDER BY ordinal ASC";
 const HEALTHY: &str =
     "SELECT CAST(SUM(sequential_number) AS VARCHAR) AS payload FROM TABLE(sequence(1, 100))";
 
@@ -381,7 +381,7 @@ fn run_failure_trino(
     }
 }
 
-fn await_original_visible_page(
+pub(super) fn await_original_visible_page(
     actor: &crate::actors::trino_protocol::TrinoClient,
     query: &str,
     mut uri: String,

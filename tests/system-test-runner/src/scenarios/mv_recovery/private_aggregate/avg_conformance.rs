@@ -19,6 +19,7 @@ use super::distinct_fixture::{
     Publication, manifest_paths, require_parent, run_manifest_oracle, uuid,
 };
 use super::*;
+use crate::{actors::trino_protocol::TrinoClient, scenarios::trino_protocol as raw_trino};
 use novarocks_failpoint::observation_marker::MV_AGGREGATE_REFRESH_PLANNED;
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -169,12 +170,22 @@ pub(super) fn verify(
     let refresh_start = objects.events().len();
     let tc = proxy.mutation_counts("ns", &state);
     let sc = proxy.mutation_counts("ns", &storage);
-    let outcome = query(
-        context,
-        &mut sql,
-        &refresh,
-        "recompute the changed AVG group through ordinary REFRESH",
-    )?;
+    let client = TrinoClient::new(
+        context.trino_port(),
+        context.sql_user(),
+        context.deadline(),
+        &artifact.join("trino-refresh"),
+    )?
+    .with_session(&[(
+        "X-Trino-Session",
+        "enable_dynamic_filtering=false,novarocks_enable_materialized_view_rewrite=false",
+    )]);
+    context.action("recompute the changed AVG group through ordinary REFRESH");
+    let pages = raw_trino::success(&client, &refresh)?;
+    let terminal = raw_trino::terminal(&pages)?.assert_success()?;
+    let query_id = terminal["id"]
+        .as_str()
+        .context("REFRESH omitted its query id")?;
     let events = objects.events();
     let reads = data_requests(&events[refresh_start..], &source_to, S3Operation::Get)?;
     let expected_files: BTreeSet<_> = hot.union(&appended).map(String::as_str).collect();
@@ -204,6 +215,37 @@ pub(super) fn verify(
             && uuid(&s_before)? == uuid(&s_after)?
             && state_binding(&s_after)? == (state.clone(), state_uuid.clone())
             && publication_points(summary(&s_after, s)?)? == (t, to)
+    );
+    let writes = &events[refresh_start..];
+    let written_bytes = |table: &Value| -> Result<u64> {
+        let files = written_files(writes, table)?;
+        ensure!(
+            !files.is_empty(),
+            "REFRESH did not write its original data files"
+        );
+        writes
+            .iter()
+            .filter(|event| {
+                files.contains(&event.object_path)
+                    && matches!(event.operation, S3Operation::Put | S3Operation::Part)
+            })
+            .try_fold(0_u64, |sum, event| {
+                let len = event
+                    .write_length
+                    .context("REFRESH data write omitted byte length")?;
+                sum.checked_add(len)
+                    .context("REFRESH data write total overflowed")
+            })
+    };
+    let state_bytes = written_bytes(&t_after)?;
+    let result_bytes = written_bytes(&s_after)?;
+    let stats = &terminal["stats"];
+    ensure!(
+        state_bytes > 0
+            && result_bytes > 0
+            && stats["physicalWrittenBytes"].as_u64() == state_bytes.checked_add(result_bytes)
+            && stats["rootStage"].is_object(),
+        "REFRESH did not retain both committed graphs' physical writes and an output stage: {stats}"
     );
     let visible = visible_bits(context, &mut sql)?;
     let ordinary = bag_bits(&query(
@@ -267,7 +309,8 @@ pub(super) fn verify(
             "physical_endpoints": publication, "actual_plan": plan, "explain": explained,
             "source_reads": reads, "s3_trace": &events[refresh_start..], "cold_calibration": historical,
             "original_s_bag_bits": first, "published_s_bag_bits": visible,
-            "ordinary_source_bag_bits": ordinary, "query_id": outcome.query_id, "pages": outcome.pages,
+            "ordinary_source_bag_bits": ordinary, "query_id": query_id, "pages": pages.len(),
+            "state_written_bytes": state_bytes, "result_written_bytes": result_bytes, "trino_terminal": terminal,
         }))?,
     )?;
 
