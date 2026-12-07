@@ -214,8 +214,8 @@ impl Scenario for RetainedCase {
             .collect();
         let sqls = match self.case {
             Case::QueryLimit => vec![
-                governed_sql(HIGH_NODE_QUERY_LIMIT),
                 governed_sql(LOW_NODE_QUERY_LIMIT),
+                governed_sql(HIGH_NODE_QUERY_LIMIT),
                 governed_sql(LOW_NODE_QUERY_LIMIT),
             ],
             _ => vec![target_sql(self.case)],
@@ -914,63 +914,16 @@ impl RetainedCase {
             );
         }
 
-        // This fixture backend had the longest retained lane and highest
-        // Work peak in the sampled held run. Its partitioned join received
-        // nonempty probe input from its own producer.
-        let backend = context
-            .handle()
-            .backend_process_id(QUERY_LIMIT_BACKEND_INDEX)?;
-        let selected_probe = ExchangeFaultSelector {
-            destination_node: Some(probe.node),
-            source_backend_process_id: Some(backend),
-            backend_index: Some(QUERY_LIMIT_BACKEND_INDEX),
-            ..Default::default()
-        };
-        retain(
-            context,
-            "cte-retained-query-limit-selected-peer.json",
-            &json!({
-                "backend_index": QUERY_LIMIT_BACKEND_INDEX,
-                "backend_process_id": backend.to_string(),
-                "probe_receiver_node": probe.node,
-                "receive_window_bytes": QUERY_LIMIT_WINDOW_BYTES,
-                "send_buffer_threshold_bytes": QUERY_LIMIT_SEND_BUFFER_BYTES,
-            }),
-        )?;
-        capture_selected(
-            context,
-            fault,
-            ExchangeFaultAction::HoldDataBeforeForward,
-            selected_probe,
-        )?;
+        // Run the low-limit control before arming any fault. Observe
+        // every retained lane of the exact SQL after its original exit.
         jobs.push(QueryJob::start(
             context,
             self.intent.take(0)?,
             cte_settings(),
         )?);
-        let high = bind_retained_candidate(context, fault, &jobs[0], probe)?;
-        let high_backlog = await_backlog(context, fault, &high, self.case)?;
-        retain(context, "cte-retained-high-limit-held.json", &high_backlog)?;
-        assert_held(fault)?;
-        fault.release_exchange();
         let rows = jobs[0].finish_with_rows(context, Outcome::Rows, self.case.rows())?;
-        retain(
-            context,
-            "cte-retained-high-limit-complete-result.json",
-            &rows,
-        )?;
-        await_fault_exit(context, fault)?;
-
-        // Success without an external gate does not, by itself, establish a
-        // no-backlog control. Observe all retained lanes of this exact SQL.
-        jobs.push(QueryJob::start(
-            context,
-            self.intent.take(1)?,
-            cte_settings(),
-        )?);
-        let rows = jobs[1].finish_with_rows(context, Outcome::Rows, self.case.rows())?;
         retain(context, "cte-retained-low-limit-unheld-result.json", &rows)?;
-        let unheld = unheld_commitment(context, &jobs[1])?;
+        let unheld = unheld_commitment(context, &jobs[0])?;
         let flow = await_flow_idle(context)?;
         ensure!(
             !flow.is_empty()
@@ -1005,6 +958,53 @@ impl RetainedCase {
                 }),
             "unheld control did not leave headroom under the node query limit"
         );
+
+        // This fixture backend had the longest retained lane and highest
+        // Work peak in the sampled held run. Its partitioned join received
+        // nonempty probe input from its own producer.
+        let backend = context
+            .handle()
+            .backend_process_id(QUERY_LIMIT_BACKEND_INDEX)?;
+        let selected_probe = ExchangeFaultSelector {
+            destination_node: Some(probe.node),
+            source_backend_process_id: Some(backend),
+            backend_index: Some(QUERY_LIMIT_BACKEND_INDEX),
+            ..Default::default()
+        };
+        retain(
+            context,
+            "cte-retained-query-limit-selected-peer.json",
+            &json!({
+                "backend_index": QUERY_LIMIT_BACKEND_INDEX,
+                "backend_process_id": backend.to_string(),
+                "probe_receiver_node": probe.node,
+                "receive_window_bytes": QUERY_LIMIT_WINDOW_BYTES,
+                "send_buffer_threshold_bytes": QUERY_LIMIT_SEND_BUFFER_BYTES,
+            }),
+        )?;
+        capture_selected(
+            context,
+            fault,
+            ExchangeFaultAction::HoldDataBeforeForward,
+            selected_probe,
+        )?;
+        jobs.push(QueryJob::start(
+            context,
+            self.intent.take(1)?,
+            cte_settings(),
+        )?);
+        let high = bind_retained_candidate(context, fault, &jobs[1], probe)?;
+        let high_backlog = await_backlog(context, fault, &high, self.case)?;
+        retain(context, "cte-retained-high-limit-held.json", &high_backlog)?;
+        assert_held(fault)?;
+        fault.release_exchange();
+        let rows = jobs[1].finish_with_rows(context, Outcome::Rows, self.case.rows())?;
+        retain(
+            context,
+            "cte-retained-high-limit-complete-result.json",
+            &rows,
+        )?;
+        await_fault_exit(context, fault)?;
 
         capture_selected(
             context,
