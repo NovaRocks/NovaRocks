@@ -114,7 +114,7 @@ impl SourceKernel for VerificationSummarySource {
             .ok_or(ConstructionFailure::MissingOwner)?;
         match input.poll(ctx)? {
             SummaryRead::Summary(summary) => {
-                coverage.accept(summary)?;
+                input.accept_received(summary, coverage, ctx)?;
                 Ok(StepResult::new(None, NextStep::Runnable, 0))
             }
             SummaryRead::Pending(wait) => Ok(StepResult::new(None, NextStep::Wait(wait), 0)),

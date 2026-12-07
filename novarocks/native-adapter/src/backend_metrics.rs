@@ -79,7 +79,7 @@ impl ExchangeFlowMetrics {
         )).map_err(|error| format!("construct exchange observation availability: {error}"))?;
         let positions = IntGaugeVec::new(Opts::new(
             "novarocks_backend_exchange_flow_positions",
-            "Receiver grant/Unit positions from the original ledgers, including retired instances held by real decode work. These are not payload-byte or memory bounds.",
+            "Receiver grant positions, custody preparation and active consumer decoders from their original owners.",
         ), &["state"]).map_err(|error| format!("construct exchange position observations: {error}"))?;
         let limits = IntGaugeVec::new(Opts::new(
             "novarocks_backend_exchange_flow_limits",
@@ -91,7 +91,7 @@ impl ExchangeFlowMetrics {
         ), &["resource"]).map_err(|error| format!("construct exchange sender observations: {error}"))?;
         let replays = IntCounter::with_opts(Opts::new(
             "novarocks_backend_exchange_unit_replays_total",
-            "Idempotent Unit/End admissions observed by the original receiver receipt owner, including replay during decoding.",
+            "Idempotent Unit/End admissions observed by the original receiver receipt owner, including replay during retained custody preparation and consumption.",
         )).map_err(|error| format!("construct exchange replay observation: {error}"))?;
         for collector in [
             Box::new(available.clone()) as Box<dyn prometheus::core::Collector>,
@@ -132,6 +132,7 @@ impl ExchangeFlowMetrics {
             ("closed_instances", receivers.closed_instances),
             ("in_use", receivers.in_use),
             ("max_instance_in_use", receivers.max_instance_in_use),
+            ("preparing", receivers.preparing),
             ("decoding", receivers.decoding),
             ("pending_demands", receivers.pending_demands),
             ("floating_in_use", receivers.floating_in_use),

@@ -213,6 +213,42 @@ fn detach_reactivation_and_collector_keep_drain_responsibility() {
 }
 
 #[test]
+fn phased_funding_cannot_lose_its_already_paid_continuation_to_a_drain() {
+    model(|| {
+        let authority = Arc::new(authority(2));
+        let account = authority
+            .create_account(AccountKind::Work, ExternalRef::NONE)
+            .unwrap();
+        let domain = account.create_domain(3).unwrap();
+        let mut wire_scope = domain.activate(1, 0).unwrap();
+        let wire = wire_scope.record_allocation(1);
+        let collector = authority.clone();
+        let maintenance = thread::spawn(move || collector.maintain(1));
+        assert!(wire_scope.finish_retaining_unused().next_step.is_ok());
+        maintenance.join().unwrap();
+        assert_eq!(domain.trim_funded_continuation_to(1), 1);
+        assert_eq!(domain.snapshot().authorized, 2);
+        assert_eq!(domain.snapshot().live, 1);
+        assert_eq!(domain.trim_idle_to(0), 0);
+
+        let second_phase = domain.clone();
+        thread::spawn(move || {
+            let mut decode_scope = second_phase.activate(1, 0).unwrap();
+            let decoded = decode_scope.record_allocation(1);
+            assert_eq!(decode_scope.finish().accepted_live, 2);
+            // SAFETY: this is the one modeled release of the decoder backing.
+            unsafe { decoded.record_deallocation(1) };
+        })
+        .join()
+        .unwrap();
+        // SAFETY: this is the one modeled release of the wire backing.
+        unsafe { wire.record_deallocation(1) };
+        domain.stop_producing().unwrap();
+        assert_eq!(domain.snapshot().committed, 0);
+    });
+}
+
+#[test]
 fn seal_and_activation_share_the_production_local_handshake() {
     model(|| {
         let authority = authority(2);
@@ -506,4 +542,35 @@ fn observation_group_publication_is_atomic_with_close_and_retirement() {
             });
         }
     }
+}
+
+#[test]
+fn opposite_funding_transfers_conserve_the_paid_account() {
+    model(|| {
+        let mut config = AuthorityConfig::new(16_384, 16_384, 0);
+        config.max_accounts = 2;
+        config.max_active_owners = 2;
+        config.metadata_budget_bytes =
+            2 * (OWNER_METADATA_BYTES + 2 * std::mem::size_of::<usize>() as u64);
+        let authority = MemoryAuthority::new(config).unwrap();
+        let account = authority
+            .create_account(AccountKind::Work, ExternalRef::NONE)
+            .unwrap();
+        let left = account.create_domain(4).unwrap();
+        let right = account.create_domain(4).unwrap();
+        let commitment = account.committed_bytes();
+        let (forward_left, forward_right) = (left.clone(), right.clone());
+        let forward = thread::spawn(move || {
+            forward_left.transfer_free_to(&forward_right, 1).unwrap();
+        });
+        let (backward_left, backward_right) = (left.clone(), right.clone());
+        let backward = thread::spawn(move || {
+            backward_right.transfer_free_to(&backward_left, 2).unwrap();
+        });
+        forward.join().unwrap();
+        backward.join().unwrap();
+        assert_eq!(left.snapshot().free, 5);
+        assert_eq!(right.snapshot().free, 3);
+        assert_eq!(account.committed_bytes(), commitment);
+    });
 }

@@ -252,10 +252,17 @@ pub(in crate::runtime::task) fn sql_gather_receiver_program() -> Arc<LocalProgra
 fn compiled_wire_recipe_and_local_schema_outlive_program_until_last_buffer_alias() {
     use crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory;
     use crate::runtime::exchange::{
-        ExchangeColumnBinding, ExchangeKey, ExchangeSenderIdentity, ExecutionExchangeRegistry,
-        online_unit,
+        ExchangeColumnBinding, ExchangeKey, ExchangePopResult, online_unit,
     };
     use crate::runtime::runtime_state::RuntimeErrorState;
+    use crate::runtime::task::io::{
+        ExchangeReceiverKey,
+        exchange::test_support::Fixture,
+        exchange_unit::{
+            ExchangeDemandEntry, ExchangeDemandOperation, ExchangeUnitDemand, ExchangeUnitItem,
+            ExchangeUnitReceiverFrame, ExchangeUnitSequence,
+        },
+    };
     let program = sql_gather_receiver_program();
     let weak = Arc::downgrade(&program);
     let (&id, input) = program.exchange_inputs().iter().next().unwrap();
@@ -278,7 +285,8 @@ fn compiled_wire_recipe_and_local_schema_outlive_program_until_last_buffer_alias
         wire.slots()[0].data_type(),
         &arrow::datatypes::DataType::Int32
     );
-    let registry = ExecutionExchangeRegistry::default();
+    let fixture = Fixture::new();
+    let registry = fixture.runtime.exchange_registry();
     let key = ExchangeKey {
         task_key_hi: 88021,
         task_key_lo: 88022,
@@ -294,6 +302,14 @@ fn compiled_wire_recipe_and_local_schema_outlive_program_until_last_buffer_alias
             factory.clone(),
         )
         .unwrap();
+    let task_key = UniqueId::new(key.task_key_hi, key.task_key_lo);
+    let sender_key = UniqueId::new(88023, 88024);
+    let receiver_key = ExchangeReceiverKey {
+        task_key,
+        node_id: key.node_id,
+    };
+    fixture.bind(receiver_key, &[sender_key]);
+    let stream = fixture.stream(sender_key, task_key, key.node_id, 0);
     drop(program);
     assert!(
         weak.upgrade().is_none(),
@@ -306,24 +322,64 @@ fn compiled_wire_recipe_and_local_schema_outlive_program_until_last_buffer_alias
     let control = crate::exec::operators::compiled_expression::RuntimeKernelControl::new(Arc::new(
         RuntimeErrorState::default(),
     ));
-    let payload = online_unit::encode(&recipe, &source, factory.as_ref(), &control).unwrap();
-    let mut decoded = registry
-        .decode_chunks_for_sender(key, ExchangeSenderIdentity::local(1, 1), &payload)
+    let payload = bytes::Bytes::from(
+        online_unit::encode(&recipe, &source, factory.as_ref(), &control).unwrap(),
+    );
+    let demand = ExchangeUnitDemand {
+        sequence: ExchangeUnitSequence::FIRST,
+        wire_bytes: payload.len() as u64,
+    };
+    registry
+        .register_unit_demand(
+            key,
+            ExchangeDemandEntry {
+                stream,
+                operation: ExchangeDemandOperation::Register(demand),
+            },
+        )
         .unwrap();
-    let chunk = decoded.pop().unwrap();
+    let receipt = registry
+        .receive_unit(
+            key,
+            ExchangeUnitReceiverFrame {
+                stream,
+                sender_count: 1,
+                sender_id: 0,
+                backend_number: 0,
+                item: ExchangeUnitItem::Unit {
+                    demand,
+                    end_after_unit: true,
+                },
+                payload,
+                next_demand: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(receipt.facts.custody_through, 2);
+    let receiver = registry.get_receiver_pin(key, 1).unwrap();
+    let Some(ExchangePopResult::Chunk(chunk)) = receiver.consume_unit_for_fixture(1).unwrap()
+    else {
+        panic!("the installed recipe must decode its retained wire Unit");
+    };
+    assert!(matches!(
+        receiver.consume_unit_for_fixture(1).unwrap(),
+        Some(ExchangePopResult::Finished(_)),
+    ));
+    receiver.complete_input_consumption(1).unwrap();
     let schema = chunk.chunk_schema_ref();
     let slot = schema.slots()[0].clone();
     let bare_buffer = chunk.columns()[0].to_data().buffers()[0].clone();
     assert_eq!(chunk.len(), 2);
     assert_eq!(schema.as_ref(), local.as_ref());
     drop(chunk);
-    drop(decoded);
+    drop(receiver);
     drop(source);
     drop(wire);
     drop(local);
     drop(recipe);
     registry.remove_exchange_key(key);
     drop(registry);
+    drop(fixture);
     drop(factory);
     assert!(tracker.current() > 0);
     drop(schema);

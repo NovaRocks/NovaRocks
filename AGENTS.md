@@ -526,11 +526,11 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 ### 4.6 Exchange and Runtime
 
 - `novarocks/execution/kernel/src/runtime/{exchange.rs,exchange/unit_ingress.rs,exchange_slots.rs}`
-  接收 registry、原队列与结构 slot owner。唯一解码资格、提交、真实移交和退休由同一实例串行化；
-  roster 与原 Task failure owner 在 Installed 前冻结，slot 只数单元，不是内存容量。
-  接收路由的失败封闭由 Worker 保留准确 roster 到原请求期限。RPC 适配器在已核对的一元回执中投影
-  原停止事实，发送流停发并等待原 Task 控制链。失败退役释放接收资源，已取得的 decode lease
-  仍按实际退出结算。
+  接收 registry、线路 Unit 队列与结构 slot owner。唯一接管资格、连续 custody、消费领取、
+  实际交付和退休由同一实例核对。roster 与原 Task failure owner 在 Installed 前冻结，
+  slot 只数单元，领取时归还。按原 Work 保护已授权前缀的必要消费，严格 EOF 等待最后实际交付。
+  接收路由的失败封闭由 Worker 保留准确 roster 到原请求期限。RPC 适配器投影原停止事实，发送流等待原 Task 控制链。见
+  [ADR-0306](docs/adr/ADR-0306-exchange-consumers-publish-ordered-input-prefixes.md)。
 
 - `novarocks/execution/kernel/src/runtime/task/io/**`
   `exchange_edge.rs` 拥有 Installed/正常撤回门；`exchange_sender_group.rs` 将同一 factory 的
@@ -540,9 +540,9 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   `exchange_receiver.rs` 是应用接收 port；另有 `result.rs`、`commit.rs`。旧发送队列已删除。
 
 - `novarocks/execution/kernel/src/exec/operators/exchange_source.rs`
-  Source operator for an exchange node: consumes receiver-decoded chunks,
-  records actual Unit/End handoff, and observes sender completion without an
-  input idle deadline.
+  Source operator for an exchange node: decodes retained wire Units under
+  the consumer driver and coalesces available rows. The execution edge
+  publishes the exact per-stream handoff and the source verifies End.
 
 - `novarocks/native-adapter/src/{exchange_data_plane.rs,exchange_transmitter.rs,exchange_grant_subscription.rs}`
   三项 RPC 方法的线路投影与传输，准确路由始终由 Worker `with_claimed_stream` 作者准入。
@@ -550,7 +550,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 - `novarocks/native-adapter/src/backend_metrics.rs`
   从角色实际使用的同一个 `ExecutionRuntime` 读取原 slot ledger 与发送 scheduler；
   `exchange_flow_snapshot_available=0` 表示 Busy/Unavailable，不把旧值归零。
-  退休实例仍有真实 decode lease 时保留可见；观察用 Weak 不取得路由或容量权。
+  分别观测实际 custody 准备与活跃的消费解码，观察用 Weak 保留原实例可见性。
   接收与发送分别采样，不可相加为原子退出或内存上界。授予、有序重放、End 不占 slot、
   严格消费与共享等待图边界见 [ADR-0209](docs/adr/ADR-0209-receiver-authorized-exchange-units-and-shared-wait-graph.md)。
 

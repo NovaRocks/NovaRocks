@@ -45,7 +45,9 @@ pub(crate) struct FundingState {
     pub committed: u64,
     pub active: bool,
     pub registered_active: bool,
-    pub awaiting_first_scope: bool,
+    // Awaiting an already-paid first scope or an explicit paid continuation.
+    // Ordinary reactivation does not hold idle backing across maintenance.
+    pub awaiting_funded_scope: bool,
     pub generation: u64,
     pub blocked: Option<CapacityError>,
     pub drain_requested: bool,
@@ -136,7 +138,7 @@ impl Account {
                 committed: authorized,
                 active: false,
                 registered_active: true,
-                awaiting_first_scope: matches!(
+                awaiting_funded_scope: matches!(
                     admission,
                     DomainAdmission::ExplicitScope
                         | DomainAdmission::NodeRequest { first_scope: true }
@@ -159,7 +161,7 @@ impl Account {
         if let Some(s) = &source_state {
             if source.unwrap().affiliation().id() != self.id()
                 || s.active
-                || s.awaiting_first_scope
+                || s.awaiting_funded_scope
                 || source.unwrap().lane().production_state()
                     != crate::lane::ProductionState::Producing
             {
@@ -252,6 +254,82 @@ impl FundingDomain {
             .create_domain_from(bytes, Some(self), DomainAdmission::Reusable)
             .map_err(|e| e.with_requested(bytes))
     }
+    /// Transfer only the unspent rights of an inactive domain within its
+    /// original account. Both domain identities already exist. Neither
+    /// allocations nor the ancestor commitment change.
+    pub fn transfer_free_to(&self, target: &Self, bytes: u64) -> Result<(), CapacityError> {
+        let account = self.affiliation();
+        if !account.is_same_account(&target.affiliation()) || self.id() == target.id() {
+            return Err(CapacityError::Invalid {
+                detail: "a funding transfer needs distinct domains in the same account",
+            });
+        }
+        let path = Path::new(&account);
+        let _gates = path.shared_gates();
+        qualify(&account, &path, bytes, false)?;
+        let (mut source, mut destination) = if self.id() < target.id() {
+            let source = self.0.state.lock().unwrap();
+            let destination = target.0.state.lock().unwrap();
+            (source, destination)
+        } else {
+            let destination = target.0.state.lock().unwrap();
+            let source = self.0.state.lock().unwrap();
+            (source, destination)
+        };
+        if !account.is_same_account(&self.affiliation())
+            || !account.is_same_account(&target.affiliation())
+        {
+            return Err(CapacityError::Invalid {
+                detail: "a funding transfer domain changed its account",
+            });
+        }
+        let available = self.transferable_free(&source)?;
+        target.transferable_free(&destination)?;
+        if bytes > available {
+            return Err(CapacityError::Invalid {
+                detail: "a funding transfer exceeds the source's unspent rights",
+            });
+        }
+        let new_destination =
+            destination
+                .authorized
+                .checked_add(bytes)
+                .ok_or(CapacityError::Invalid {
+                    detail: "a funding transfer exceeds the destination's width",
+                })?;
+        if let Some((_, owner, work)) = path.work() {
+            work.authorize_funded(owner, account.id(), bytes, 0)?;
+        }
+        source.authorized -= bytes;
+        source.committed -= bytes;
+        destination.authorized = new_destination;
+        destination.committed = new_destination;
+        if bytes != 0 {
+            self.0.lane.bump_sequence();
+            target.0.lane.bump_sequence();
+        }
+        Ok(())
+    }
+
+    fn transferable_free(&self, state: &FundingState) -> Result<u64, CapacityError> {
+        if state.active
+            || state.drain_requested
+            || state.authorized != state.committed
+            || self.0.lane.production_state() != crate::lane::ProductionState::Producing
+        {
+            return Err(CapacityError::Invalid {
+                detail: "a funding transfer needs inactive, fully backed domains",
+            });
+        }
+        let obligation = self.0.lane.live_bytes().saturating_add(state.external);
+        state
+            .authorized
+            .checked_sub(obligation)
+            .ok_or(CapacityError::Invalid {
+                detail: "a funding transfer cannot move rights while backing is uncovered",
+            })
+    }
+
     pub fn id(&self) -> u64 {
         self.0.id
     }

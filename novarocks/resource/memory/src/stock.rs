@@ -67,7 +67,7 @@ impl FundingDomain {
             });
         }
         s.active = true;
-        s.awaiting_first_scope = false;
+        s.awaiting_funded_scope = false;
         s.generation += 1;
         self.0
             .lane
@@ -105,12 +105,29 @@ impl FundingScope {
     }
     pub fn finish(mut self) -> StepReceipt {
         let receipt = self.domain.settle();
-        self.detach();
+        self.detach(false);
         self.ended = true;
         receipt
     }
-    fn detach(&mut self) {
+
+    /// Finish this synchronous writer while retaining the already-admitted
+    /// idle workset for one later scope. No refund or new authorization is
+    /// issued between the two phases.
+    pub fn finish_retaining_unused(mut self) -> StepReceipt {
+        let receipt = self.domain.settle();
+        self.detach(true);
+        self.ended = true;
+        receipt
+    }
+
+    fn detach(&mut self, retain_for_next_scope: bool) {
         let mut s = self.domain.0.state.lock().unwrap();
+        if retain_for_next_scope {
+            // Maintenance can request a drain while this writer is active.
+            // A promised continuation keeps its still-unused rights.
+            s.awaiting_funded_scope = true;
+            s.drain_requested = false;
+        }
         s.active = false;
         self.domain.0.lane.leave();
         self.domain
@@ -130,7 +147,7 @@ impl Drop for FundingScope {
     fn drop(&mut self) {
         if !self.ended {
             self.domain.settle();
-            self.detach();
+            self.detach(false);
         }
     }
 }
