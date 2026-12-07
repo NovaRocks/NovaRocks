@@ -38,7 +38,8 @@ const LIMIT_PROBE_PREFIX: i64 = 4096;
 const NARROW_PROBE_WINDOW_BYTES: u64 = 1024;
 const NARROW_PROBE_SEND_BUFFER_BYTES: u64 = 8 * 1024;
 const QUERY_LIMIT_WINDOW_BYTES: u64 = 1024 * 1024;
-const QUERY_LIMIT_SEND_BUFFER_BYTES: u64 = 80 * 1024;
+const QUERY_LIMIT_SEND_BUFFER_BYTES: u64 = 512 * 1024;
+const QUERY_LIMIT_BACKEND_INDEX: usize = 2;
 const UNHELD_LOCAL_BATCH_CEILING: u64 = 12;
 const HIGH_NODE_QUERY_LIMIT: u64 = 128 * 1024 * 1024;
 const LOW_NODE_QUERY_LIMIT: u64 = 24 * 1024 * 1024;
@@ -148,8 +149,9 @@ impl Scenario for RetainedCase {
         // held streams carried 6,800 bytes for Progress and 20,528 for Cancel.
         // An 8 KiB Task threshold leaves room for the short held stream and
         // bounds the retained reader's intake during the longer hold.
-        // QueryLimit's first held Unit was 91,110 bytes. Its complete
-        // publication can cross 80 KiB before the next input is gated.
+        // QueryLimit's nominated local probe carried 439,038 bytes
+        // across its first five Units. A 512 KiB threshold leaves room
+        // for those Units and a coupled build publication.
         config.config_overlay.set(
             RoleTarget::AllBe,
             RoleFile::Config,
@@ -912,11 +914,34 @@ impl RetainedCase {
             );
         }
 
-        capture(
+        // This fixture backend had the longest retained lane and highest
+        // Work peak in the sampled held run. Its partitioned join received
+        // nonempty probe input from its own producer.
+        let backend = context
+            .handle()
+            .backend_process_id(QUERY_LIMIT_BACKEND_INDEX)?;
+        let selected_probe = ExchangeFaultSelector {
+            destination_node: Some(probe.node),
+            source_backend_process_id: Some(backend),
+            backend_index: Some(QUERY_LIMIT_BACKEND_INDEX),
+            ..Default::default()
+        };
+        retain(
+            context,
+            "cte-retained-query-limit-selected-peer.json",
+            &json!({
+                "backend_index": QUERY_LIMIT_BACKEND_INDEX,
+                "backend_process_id": backend.to_string(),
+                "probe_receiver_node": probe.node,
+                "receive_window_bytes": QUERY_LIMIT_WINDOW_BYTES,
+                "send_buffer_threshold_bytes": QUERY_LIMIT_SEND_BUFFER_BYTES,
+            }),
+        )?;
+        capture_selected(
             context,
             fault,
             ExchangeFaultAction::HoldDataBeforeForward,
-            Some(probe.node),
+            selected_probe,
         )?;
         jobs.push(QueryJob::start(
             context,
@@ -981,11 +1006,11 @@ impl RetainedCase {
             "unheld control did not leave headroom under the node query limit"
         );
 
-        capture(
+        capture_selected(
             context,
             fault,
             ExchangeFaultAction::HoldDataBeforeForward,
-            Some(probe.node),
+            selected_probe,
         )?;
         jobs.push(QueryJob::start(
             context,

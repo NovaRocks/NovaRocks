@@ -59,6 +59,7 @@ const BROADCAST_BUILD_ROWS_PER_FILE: i64 = 2048;
 const ROWS: i64 = FILES * ROWS_PER_FILE;
 const TRANSPORT_MILLIS: u64 = 1000;
 const RECEIVE_WINDOW_BYTES: u64 = 32 * 1024;
+const BOUNDED_RECEIVE_WINDOW_BYTES: u64 = 16 * 1024;
 const REPLAY_RECEIVE_WINDOW_BYTES: u64 = 128 * 1024;
 const SEND_BUFFER_BYTES: u64 = 256 * 1024;
 const REPLAY_DISPATCH_HOLD: &str =
@@ -856,10 +857,12 @@ pub(super) fn scenarios() -> Vec<Box<dyn Scenario>> {
 
 impl ExchangeFlow {
     fn receive_window_bytes(&self) -> u64 {
-        if matches!(self.case, Case::Replay) {
-            REPLAY_RECEIVE_WINDOW_BYTES
-        } else {
-            RECEIVE_WINDOW_BYTES
+        match self.case {
+            // The selected shuffle stream holds two Units totaling about 22 KiB.
+            // Keep one funded while its successor waits for receive credit.
+            Case::Bounded => BOUNDED_RECEIVE_WINDOW_BYTES,
+            Case::Replay => REPLAY_RECEIVE_WINDOW_BYTES,
+            _ => RECEIVE_WINDOW_BYTES,
         }
     }
 
@@ -1666,20 +1669,30 @@ fn capture(
     action: ExchangeFaultAction,
     node: Option<i32>,
 ) -> Result<()> {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    ensure!(
-        deadline < context.deadline(),
-        "original scenario budget cannot cover capture"
-    );
-    fault.begin_exchange_capture_on(
+    capture_selected(
+        context,
+        fault,
         action,
         ExchangeFaultSelector {
             destination_node: node,
             require_multi_unit_delivery: action == ExchangeFaultAction::DropAcceptedReply,
             ..Default::default()
         },
-        deadline,
     )
+}
+
+fn capture_selected(
+    context: &mut ScenarioContext,
+    fault: &RootReplyFaultControl,
+    action: ExchangeFaultAction,
+    selector: ExchangeFaultSelector,
+) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    ensure!(
+        deadline < context.deadline(),
+        "original scenario budget cannot cover capture"
+    );
+    fault.begin_exchange_capture_on(action, selector, deadline)
 }
 
 fn bind_candidate(

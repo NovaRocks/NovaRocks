@@ -50,6 +50,7 @@ pub enum ExchangeFaultAction {
 pub struct ExchangeFaultSelector {
     pub destination_node: Option<i32>,
     pub source_stage: Option<StageId>,
+    pub source_backend_process_id: Option<BackendProcessId>,
     pub destination_stage: Option<StageId>,
     pub cross_backend_only: bool,
     pub backend_index: Option<usize>,
@@ -65,6 +66,9 @@ impl ExchangeFaultSelector {
             && self
                 .source_stage
                 .is_none_or(|stage| stage == source.stage_id())
+            && self
+                .source_backend_process_id
+                .is_none_or(|process| process == source.backend_process_id())
             && self
                 .destination_stage
                 .is_none_or(|stage| stage == destination.stage_id())
@@ -2700,6 +2704,7 @@ mod tests {
             ExchangeFaultSelector {
                 destination_node: Some(7),
                 source_stage: Some(stream.source().task().stage_id()),
+                source_backend_process_id: Some(stream.source().task().backend_process_id()),
                 destination_stage: Some(stream.destination().stage_id()),
                 cross_backend_only: true,
                 backend_index: Some(1),
@@ -2749,7 +2754,21 @@ mod tests {
             source.task_key(),
             source.sender_ordinal(),
         );
-        for (sender, receiver) in [(source, other_destination), (local_source, destination)] {
+        let other_backend_source = ExchangeSource::new(
+            TaskIdentity::new(
+                source.task().query_execution_id(),
+                source.task().stage_id(),
+                source.task().task_id(),
+                BackendProcessId::new_v7(),
+            ),
+            source.task_key(),
+            source.sender_ordinal(),
+        );
+        for (sender, receiver) in [
+            (source, other_destination),
+            (local_source, destination),
+            (other_backend_source, destination),
+        ] {
             let other_stream = ExchangeStreamIdentity::try_new(
                 sender,
                 receiver,
