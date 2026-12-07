@@ -487,7 +487,7 @@ StarRocks 已废弃且没有 active read capability。
 
 - [ADR-0217](ADR-0217-sole-trino-entry-and-application-owned-completion.md) — 客户端为何只保留 Trino，命令形状、领域计数与协议投影为何各有原作者，计数数据页为何仍须终页确认（active；部分替代 ADR-0102/0172/0095/0203，原授权、查询期限、typed 事实与实际退出保留）
 - [ADR-0203](ADR-0203-client-result-presentation-and-trino-paged-delivery.md) — 客户端结果为何由 FE 冻结呈现族、BE 根任务编码，并以页确认决定 Trino 送达、重放与唯一结算；会话值、变化与查询身份归原应用 owner（active；实现与验证状态独立核对；双族过渡与完成投影由 ADR-0217 部分替代，原查询期限与实际退出规则保留）
-- ADR-0112 — FE/BE 角色启动、management surface 与 ephemeral backend membership 为何保持同一启动路径（active）
+- ADR-0112 — FE/BE 角色启动、management surface 与 ephemeral backend membership 为何保持同一启动路径（active，公告传输由 ADR-0307 部分替代）
 - ADR-0118 — Iceberg catalog 语义为何收敛到一个 provider-private owner，并以 operation-shaped admission 取代能力表（active）
 - ADR-0121 — FE serving lifecycle 为何用单向 admission drain、而不是 connection shutdown 或远程 management mutation（active）
 - [ADR-0124](ADR-0124-native-compatibility-islands-and-ingress-admission.md) — Native 入口如何依靠准确角色、参与和路由身份（active；部署准入和就绪由 ADR-0295 部分替代，独立 Exchange 路由核对保留）
@@ -526,11 +526,12 @@ announce、heartbeat 与发布版本观察，并从中派生可调度 topology�
 `BackendTopologyPort`，不保留 metadata bridge、global registry、seed 或 durable membership fallback；多 FE
 fencing/takeover 仍须单独裁决。
 
+- [ADR-0307](ADR-0307-workers-register-addresses-and-coordinators-pull-membership.md) — worker 如何经主 HTTP 公告控制地址，以及 coordinator 如何从拉取决定资格和进程替换（active，部分替代 ADR-0111 和 ADR-0112）
 - [ADR-0295](ADR-0295-admit-native-backends-by-release-version.md) — FE 如何按发布版本准入 BE，以及如何用整组重启或外部蓝绿升级（active，部分替代 ADR-0124 与 ADR-0185）
 - [ADR-0292](ADR-0292-install-catalogs-and-credentials-per-native-role.md) — 已认证 BE 如何交换不可变 catalog 清单，并按 fragment 需求获得放置资格（active）
 - ADR-0106 — RPC wire 分层、terminal content identity 与 Backend RF correctness owner（active）
-- ADR-0112 — FE/BE 角色启动、management surface 与 ephemeral backend membership 为何保持同一启动路径（active）
-- [ADR-0111](ADR-0111-backend-self-registration-and-pre-ready-replanning.md) — Backend 为何以自注册、精确 heartbeat 与 pre-ready 完整重规划取代 durable membership（active；ControlReady 前整体重规划/变更执行重试由 ADR-0198 部分替代，外部成员管理、自注册、精确 heartbeat 与进程身份保留）
+- ADR-0112 — FE/BE 角色启动、management surface 与 ephemeral backend membership 为何保持同一启动路径（active，公告传输由 ADR-0307 部分替代）
+- [ADR-0111](ADR-0111-backend-self-registration-and-pre-ready-replanning.md) — Backend 为何以自注册、精确 heartbeat 与 pre-ready 完整重规划取代 durable membership（active；ControlReady 前整体重规划/变更执行重试由 ADR-0198 部分替代，原推送登记由 ADR-0307 替代，外部成员管理与精确进程身份保留）
 - [ADR-0124](ADR-0124-native-compatibility-islands-and-ingress-admission.md) — Native 入口如何依靠准确角色、参与和路由身份（active；部署准入和就绪由 ADR-0295 部分替代，独立 Exchange 路由核对保留）
 
 #### 历史
@@ -731,7 +732,7 @@ handles，不以 service locator、core callback、metadata fallback 或公共 S
 - ADR-0128 — Lifecycle canonical engine is private behind typed digest APIs（active）
 - ADR-0094 — 空 catalog crate 为何在真实 owner 收敛后删除，而不保留 facade（active）
 - ADR-0144 — 应用领域为何沿稳定 owner 接缝物理化，依赖为何指向政策而移动接缝留在模块内（active）
-- ADR-0112 — FE/BE 角色启动、management surface 与 ephemeral backend membership 为何保持同一启动路径（active）
+- ADR-0112 — FE/BE 角色启动、management surface 与 ephemeral backend membership 为何保持同一启动路径（active，公告传输由 ADR-0307 部分替代）
 - ADR-0122 — SQLite 为何是唯一 production StateStore、远程 provider 仅保留实验 leaf crate（active；其中 schema 版本、history 保留与 commit-resolution 三项承诺已由 ADR-0143 替换，产品裁决仍有效）
 - ADR-0140 — StateStore 契约为何从统一 SPI package 物理独立、测试机制为何单独成 crate（active；守卫形态与依赖边界检查由 ADR-0190 部分替代，契约/testkit 拆分保留；替换 ADR-0006 的统一物理 SPI 前提）
 - ADR-0142 — NovaRocks 自有 packages 为何共享一个 Cargo workspace、resolver 与 lock authority（active）
@@ -765,7 +766,7 @@ handles，不以 service locator、core callback、metadata fallback 或公共 S
 - ADR-0087 — 进程 data runtime 为何由 Server 创建并经 role-local adapter 注入 FE/BE（active）
 - [ADR-0282](ADR-0282-role-local-trino-properties-preparation.md) — Trino Properties 为何按角色准备、按启动目录和实际绑定发现，逐字段授权公开来源，并按监听用途控制 HTTP（active）
 - ADR-0107 — TOML startup secret 为何由 Server exact resolve，并向 provider 投影 direct credential（active；Trino Properties 语法见 ADR-0282）
-- ADR-0112 — FE/BE 角色启动、management surface 与 ephemeral backend membership 为何保持同一启动路径（active）
+- ADR-0112 — FE/BE 角色启动、management surface 与 ephemeral backend membership 为何保持同一启动路径（active，公告传输由 ADR-0307 部分替代）
 
 #### 历史
 

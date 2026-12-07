@@ -39,10 +39,7 @@ cargo build -p novarocks-server
 
 FE 在 `novarocks.properties` 指定本机 SQL 端口 `novarocks.local-client.port`，
 `novarocks.local-client.user` 缺省为 `root`。FE 与 BE 各使用
-`http-server.http.port` 声明主监听，RPC 的 `novarocks.internal-communication.port` 独立配置。
-BE 还须提供 `novarocks.internal-communication.control-port` 与
-`novarocks.internal-communication.frontend-endpoint`。Data 和 Control 对外共用通告主机，
-各有自己的端口。
+`http-server.http.port` 声明各角色的主监听。worker 以 `discovery.uri` 指向 coordinator 主监听，Data 和 Control 分别缺省 9080 和 9081。它们共用公布主机并各自指定端口。
 
 两份角色目录均预检成功后才初始化共享日志、内存与执行服务。共享设置需要一致。
 检查包括角色、RPC 互信、实际地址覆盖和端口冲突。控制器按相同配置目录规则检查
@@ -64,7 +61,7 @@ NO_PROXY=127.0.0.1,localhost \
 保留 primary error。BE 两条 advertised endpoint 的启动就绪检查成功后会打印：
 
 ```text
-NOVAROCKS_READY role=be grpc_port=9081 control_grpc_port=9082 advertise_host=127.0.0.1 pid=<pid> http_port=8082 node_id=example-be0 environment=local_example
+NOVAROCKS_READY role=be grpc_port=9080 control_grpc_port=9081 advertise_host=127.0.0.1 pid=<pid> http_port=8082 node_id=example-be0 environment=local_example
 ```
 
 FE 在 Trino 客户端监听绑定后另行打印就绪 marker；具体端口取自本次实际绑定：
@@ -97,7 +94,7 @@ Trino 的 SQL 方言、时间语义、元数据查询、预编译语句和多语
 
 | Role | RPC listener | 主 HTTP |
 | --- | --- | --- |
-| FE | `novarocks.internal-communication.port` 接收 report 与 announce | `http-server.http.port` 提供健康探针及管理读取 |
+| FE | 只发起 RPC | `http-server.http.port` 接收 worker 公告，并提供健康探针及管理读取 |
 | BE | `novarocks.internal-communication.port` 为 Data，`novarocks.internal-communication.control-port` 为 Control | `http-server.http.port` 提供健康探针及管理读取 |
 
 两个角色的主监听均开放匿名 `GET/HEAD /v1/info`。`nodeId` 取本角色的安装标识。
@@ -112,8 +109,7 @@ Trino 484 健康脚本从配置取主端口并访问 localhost，适用于固定
 
 BE Data 接受 task submission、status/result、普通 split/domain updates、catalog prune 和 peer
 exchange/runtime-filter RPC；Control 接受 `ApplyTaskControlOperations` 与 `Heartbeat`。
-错误域在认证后、读取 body 与调用 handler 前拒绝，不跨 listener 转发；BE→FE
-`AnnounceBackend` 仍使用 FE 原有 RPC endpoint。
+RPC 错误域在认证后、读取正文与调用 handler 前拒绝。worker 公告使用 FE 主 HTTP。
 
 BE 两条 listener 各有自己的 Tokio runtime，Control 使用 `control_worker_threads`。
 Data 32 与 Control 8 个 acquisition positions 不互借，2 秒握手期限覆盖 TLS/preface/

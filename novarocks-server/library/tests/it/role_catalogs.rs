@@ -40,16 +40,15 @@ fn write_role(etc: &Path, data: &Path, role: &str, config: &str, private: &str) 
     fs::write(
         etc.join("config.properties"),
         format!(
-            "coordinator={}\nhttp-server.http.port=0\ninternal-communication.shared-secret=0123456789abcdef0123456789abcdef\n{config}",
-            role == "fe"
+            "coordinator={}\nhttp-server.http.port=0\ninternal-communication.shared-secret=0123456789abcdef0123456789abcdef\n{}{config}",
+            role == "fe",
+            if role == "be" { "discovery.uri=http://127.0.0.1:19080\n" } else { "" }
         ),
     )
     .unwrap();
     let role_settings = match role {
         "fe" => "novarocks.local-client.port=0\n",
-        "be" => {
-            "novarocks.internal-communication.control-port=19082\nnovarocks.internal-communication.frontend-endpoint=127.0.0.1:19080\n"
-        }
+        "be" => "novarocks.internal-communication.control-port=19082\n",
         _ => panic!("unknown test role"),
     };
     fs::write(

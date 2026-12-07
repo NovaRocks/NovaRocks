@@ -60,9 +60,8 @@ fn write_config(
     name: &str,
     coordinator: bool,
     http: u16,
-    rpc: u16,
     secondary: u16,
-    fe_rpc: u16,
+    worker_rpc_and_discovery: Option<(u16, u16)>,
     extra_public: &str,
     extra_sidecar: &str,
 ) -> TempDir {
@@ -75,21 +74,27 @@ fn write_config(
         "node.environment=server_binary_smoke\nnode.id={name}\nnode.internal-address=127.0.0.1\nnode.bind-ip=127.0.0.1\nnode.data-dir={}\n",
         data.display(),
     )).expect("write node properties");
-    std::fs::write(root.path().join("config.properties"), format!(
-        "coordinator={coordinator}\nhttp-server.http.port={http}\ninternal-communication.shared-secret=0123456789abcdef0123456789abcdef\n{extra_public}"
-    )).expect("write public config");
-    let settings = if coordinator {
-        format!(
-            "novarocks.local-client.port={secondary}\nnovarocks.cluster.heartbeat-interval-ms=100\nnovarocks.cluster.heartbeat-timeout-retries=10"
+    let (settings, discovery) = if let Some((rpc, fe_http)) = worker_rpc_and_discovery {
+        (
+            format!(
+                "novarocks.internal-communication.port={rpc}\nnovarocks.internal-communication.control-port={secondary}"
+            ),
+            format!("discovery.uri=http://127.0.0.1:{fe_http}\n"),
         )
     } else {
-        format!(
-            "novarocks.internal-communication.control-port={secondary}\nnovarocks.internal-communication.frontend-endpoint=127.0.0.1:{fe_rpc}"
+        (
+            format!(
+                "novarocks.local-client.port={secondary}\nnovarocks.cluster.heartbeat-interval-ms=100\nnovarocks.cluster.heartbeat-timeout-retries=10"
+            ),
+            String::new(),
         )
     };
+    std::fs::write(root.path().join("config.properties"), format!(
+        "coordinator={coordinator}\nhttp-server.http.port={http}\ninternal-communication.shared-secret=0123456789abcdef0123456789abcdef\n{discovery}{extra_public}"
+    )).expect("write public config");
     std::fs::write(
         root.path().join("novarocks.properties"),
-        format!("novarocks.internal-communication.port={rpc}\n{settings}\n{extra_sidecar}"),
+        format!("{settings}\n{extra_sidecar}"),
     )
     .expect("write sidecar");
     root
@@ -101,13 +106,11 @@ struct ConfigPair {
     be_config: TempDir,
     fe_trino_port: u16,
     fe_http_port: u16,
-    fe_grpc_port: u16,
     be_http_port: u16,
     be_grpc_port: u16,
     be_control_grpc_port: u16,
     fe_trino: Option<ReservedTcpPort>,
     fe_http: Option<ReservedTcpPort>,
-    fe_grpc: Option<ReservedTcpPort>,
     be_http: Option<ReservedTcpPort>,
     be_grpc: Option<ReservedTcpPort>,
     be_control_grpc: Option<ReservedTcpPort>,
@@ -119,13 +122,11 @@ impl ConfigPair {
         let runtime = tempfile::tempdir_in(runtime_dir()).expect("create smoke runtime");
         let fe_trino = reserve_port();
         let fe_http = reserve_port();
-        let fe_grpc = reserve_port();
         let be_http = reserve_port();
         let be_grpc = reserve_port();
         let be_control_grpc = reserve_port();
         let fe_trino_port = fe_trino.port();
         let fe_http_port = fe_http.port();
-        let fe_grpc_port = fe_grpc.port();
         let be_http_port = be_http.port();
         let be_grpc_port = be_grpc.port();
         let be_control_grpc_port = be_control_grpc.port();
@@ -143,9 +144,8 @@ impl ConfigPair {
             "fe",
             true,
             fe_http_port,
-            fe_grpc_port,
             fe_trino_port,
-            fe_grpc_port,
+            None,
             &log,
             &state,
         );
@@ -154,9 +154,8 @@ impl ConfigPair {
             "be",
             false,
             be_http_port,
-            be_grpc_port,
             be_control_grpc_port,
-            fe_grpc_port,
+            Some((be_grpc_port, fe_http_port)),
             &log,
             "",
         );
@@ -166,13 +165,11 @@ impl ConfigPair {
             be_config,
             fe_trino_port,
             fe_http_port,
-            fe_grpc_port,
             be_http_port,
             be_grpc_port,
             be_control_grpc_port,
             fe_trino: Some(fe_trino),
             fe_http: Some(fe_http),
-            fe_grpc: Some(fe_grpc),
             be_http: Some(be_http),
             be_grpc: Some(be_grpc),
             be_control_grpc: Some(be_control_grpc),
@@ -189,7 +186,6 @@ impl ConfigPair {
     fn release_fe(&mut self) {
         drop(self.fe_trino.take());
         drop(self.fe_http.take());
-        drop(self.fe_grpc.take());
     }
 
     fn release_all(&mut self) {
@@ -366,10 +362,15 @@ fn assert_role_scoped_surfaces(pair: &ConfigPair) {
     for port in [pair.fe_trino_port, pair.fe_http_port, pair.be_http_port] {
         assert!(http_request(port, "HEAD", "/metrics").starts_with("HTTP/1.1 401"));
     }
-    assert_rejects_management(pair.fe_grpc_port, "/metrics");
+    assert!(
+        http_request(pair.fe_http_port, "POST", "/novarocks/v1/announce")
+            .starts_with("HTTP/1.1 401")
+    );
+    for port in [pair.fe_trino_port, pair.be_http_port] {
+        assert!(http_request(port, "POST", "/novarocks/v1/announce").starts_with("HTTP/1.1 404"));
+    }
     assert_rejects_management(pair.be_grpc_port, "/metrics");
     assert_rejects_management(pair.be_control_grpc_port, "/metrics");
-    assert_rejects_management(pair.fe_grpc_port, LIFECYCLE_DEBUG_PATH);
 
     let fe_metrics = scrape_metrics(pair.fe_http_port);
     assert!(
@@ -505,7 +506,6 @@ fn same_config_pair_has_cross_process_and_all_in_one_listener_parity_without_sta
     for port in [
         pair.fe_trino_port,
         pair.fe_http_port,
-        pair.fe_grpc_port,
         pair.be_http_port,
         pair.be_grpc_port,
         pair.be_control_grpc_port,
@@ -606,7 +606,7 @@ fn all_in_one_preflight_conflict_has_no_startup_side_effects() {
     assert!(binary.is_file(), "Cargo-built Server binary must exist");
     let _lock = lock_server_binary_smoke();
     let mut pair = ConfigPair::new();
-    let conflict_port = pair.fe_grpc_port;
+    let conflict_port = pair.fe_http_port;
     let state_store = pair.runtime.path().join("preflight-state.sqlite");
     let log_dir = pair.runtime.path().join("preflight-logs");
     let log = format!(
@@ -627,9 +627,8 @@ fn all_in_one_preflight_conflict_has_no_startup_side_effects() {
         "conflicting-be",
         false,
         pair.be_http_port,
-        conflict_port,
         pair.be_control_grpc_port,
-        pair.fe_grpc_port,
+        Some((conflict_port, pair.fe_http_port)),
         &log,
         "",
     );
@@ -638,9 +637,8 @@ fn all_in_one_preflight_conflict_has_no_startup_side_effects() {
         "conflicting-fe",
         true,
         pair.fe_http_port,
-        pair.fe_grpc_port,
         pair.fe_trino_port,
-        pair.fe_grpc_port,
+        None,
         &log,
         &format!(
             "novarocks.state-store.path={}/preflight-state.sqlite\n",
@@ -681,10 +679,8 @@ fn all_in_one_preflight_conflict_has_no_startup_side_effects() {
 fn ephemeral_http_ports_are_observed_and_failed_second_bind_releases_primary() {
     let _lock = lock_server_binary_smoke();
     let pair = ConfigPair::new();
-    let rpc = reserve_port();
     let primary = reserve_port();
     let local_occupied = reserve_port();
-    let rpc_port = rpc.port();
     let primary_port = primary.port();
     let blocked_local = local_occupied.port();
     let configured = write_config(
@@ -692,13 +688,11 @@ fn ephemeral_http_ports_are_observed_and_failed_second_bind_releases_primary() {
         "loopback-failure",
         true,
         primary_port,
-        rpc_port,
         blocked_local,
-        rpc_port,
+        None,
         "",
         "",
     );
-    drop(rpc);
     drop(primary);
     let result = run_binary(&[
         "standalone",
@@ -713,10 +707,6 @@ fn ephemeral_http_ports_are_observed_and_failed_second_bind_releases_primary() {
     drop(
         TcpListener::bind(("127.0.0.1", primary_port)).expect("primary must have actually exited"),
     );
-    drop(
-        TcpListener::bind(("127.0.0.1", rpc_port))
-            .expect("coordination report must have actually exited"),
-    );
     drop(local_occupied);
 
     let configured = write_config(
@@ -724,9 +714,8 @@ fn ephemeral_http_ports_are_observed_and_failed_second_bind_releases_primary() {
         "ephemeral-fe",
         true,
         0,
-        rpc_port,
         0,
-        rpc_port,
+        None,
         "",
         "",
     );
@@ -757,7 +746,7 @@ fn ephemeral_http_ports_are_observed_and_failed_second_bind_releases_primary() {
     frontend
         .interrupt_and_wait(Duration::from_secs(10))
         .unwrap();
-    for port in [primary, sql, rpc_port] {
+    for port in [primary, sql] {
         drop(TcpListener::bind(("127.0.0.1", port)).expect("bound port must be released"));
     }
     frontend.release_diagnostics().unwrap();
@@ -815,7 +804,6 @@ fn insufficient_fd_baseline_refuses_before_role_startup_side_effects() {
         assert!(!pair.runtime.path().join("logs").exists());
         assert!(!pair.runtime.path().join("frontend-state.sqlite").exists());
         for port in [
-            pair.fe_grpc_port,
             pair.fe_http_port,
             pair.fe_trino_port,
             pair.be_grpc_port,
@@ -874,7 +862,7 @@ fn print_config_uses_the_launch_preparation_and_never_initializes_the_role() {
         std::fs::set_permissions(fe, std::fs::Permissions::from_mode(0o555)).unwrap();
         original
     };
-    // All six port reservations are still live during both output modes.
+    // All five port reservations are still live during both output modes.
     let output = run(&["--print-config", "--format", "json"]);
     let table = run(&["--print-config"]);
     #[cfg(unix)]

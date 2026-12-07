@@ -25,7 +25,7 @@ under the License.
 
 ## 内部通信的必需配置
 
-所有 FE→BE、BE→BE、BE→FE RPC 都要求 deployment JWT。同一部署的角色通过
+FE→BE 和 BE→BE RPC 以及 worker HTTP 公告都要求部署 JWT。同一部署的角色通过
 `node.properties` 声明相同环境，例如 `node.environment=analytics_prod`。在每份
 `config.properties` 中配置共享材料。
 
@@ -53,29 +53,11 @@ deployment secret。
 
 ## BE Data／Control 的准确入口
 
-每个 BE 显式配置两个独立 RPC listener：Data 使用 `novarocks.internal-communication.port`，Control
-必须配置非零 `novarocks.internal-communication.control-port`，并与 Data、management HTTP 端口不同。
-两者使用同一 `node.internal-address` 的准确 IP/DNS reference host；Data 的外部端口
-由 `novarocks.internal-communication.advertise-port` 指定，Control 的外部端口可由
-`novarocks.internal-communication.advertise-control-port` 单独指定，未写时使用显式的 Control bind 端口。
-Control 不从 Data 端口猜测，也不会在不可达时降级为 Data。
+每个 worker 提供独立的 Data 和 Control RPC。两者的配置键分别为 `novarocks.internal-communication.port` 和 `novarocks.internal-communication.control-port`，缺省分别为 9080 和 9081。公布地址共用规范的 `node.internal-address`。NAT 映射可通过 `advertise-port` 和 `advertise-control-port` 独立覆盖，缺省取相应有效监听端口。
 
-`ApplyTaskControlOperations`、`Heartbeat` 只在 BE Control endpoint 接受；task
-submission、status/result、普通 split/domain updates、catalog prune、peer exchange/runtime-filter
-使用 BE Data endpoint。每个 RPC 都先认证，再按唯一 method manifest 检查
-endpoint domain；错误域在 body decode 与 handler 调用前拒绝。BE announce 仍发往
-`novarocks.internal-communication.frontend-endpoint` 指定的 FE 原有 RPC listener，其 manifest domain 是
-`FrontendMembership`，不是 BE Control。
+`ApplyTaskControlOperations`、`Heartbeat` 和 catalog manifest 分页使用 Control。Task 下发、状态和结果、catalog prune、worker 间 exchange 和 runtime filter 使用 Data。入口先认证再按 method manifest 检查域，错误域在读取正文前拒绝。各端口应分别映射到原监听。coordinator 只发起 RPC。
 
-BE announce 的不可变 descriptor 包含 process identity、Data endpoint、mandatory
-Control endpoint 和其余兼容性事实。FE 冻结该 descriptor，并拨其中准确 Control endpoint
-做 heartbeat；完整 descriptor 与 announce 一致才允许新调度。TLS/JWT 认证不能替代
-这个精确身份检查，也不能令同一 process 的漂移 endpoint 合法。
-
-若使用 NAT、防火墙或端口映射，必须分别开放并映射准确 Data 和 Control 端口；BE→BE
-exchange/runtime-filter 需要 Data，FE→BE heartbeat/lifecycle control 需要 Control。
-FE 的 announce/report 端口保持原有配置。不能只开放 Data 后把 Control 转发回同一
-Data listener。
+coordinator 向登记地址发起 Heartbeat。应答只能核实返回的 Control 地址和部署一致的进程。描述符在同一进程内固定，catalog 分页及其余精确进程 RPC 继续由请求围栏验证。
 
 BE 两条 listener/runtime 独立，acquisition 资格分别为 Data 32、Control 8，同类
 accepted/dial 路径共用计数，两个类别不互借。绝对 2 秒握手期限包含 TLS、preface、
@@ -126,9 +108,7 @@ reference 以 lowercase ASCII A-label/punycode 比较，不能用 U-label、trai
 
 ### PEM TLS
 
-PEM mode 使用 operator 显式提供的 server chain、private key 与 outbound trust roots。三个 path
-都必须存在；没有 system-root fallback、inline PEM、combined-file guessing、hot reload 或 password
-prompt：
+PEM mode 要求各角色指定出站信任根。worker 还指定服务端证书链和私钥。以下为 worker 示例，coordinator 配置其中的 transport 和 trust roots 两项。
 
 ```properties
 novarocks.internal-communication.transport=pem
@@ -139,14 +119,21 @@ novarocks.internal-communication.tls.trust-roots-path=/run/novarocks/tls/native-
 
 TLS 相对路径以各角色的配置目录为基准。
 
-每个 role 可有不同 server leaf/key，但各 role 的 roots 必须让对端的 exact reference-host
-SAN 通过验证。同一 BE 的 Data 与 Control 共用 server chain/key，并要求两个 advertised
+各 worker 可用不同的服务端证书和私钥。每个角色的信任根应验证实际目标的主机名。同一 BE 的 Data 与 Control 共用 server chain/key，并要求两个 advertised
 endpoint 的 reference host 相同；SAN 身份比较与端口无关，端口映射仍须分别正确。
 PEM certificate CN 不必等于部署域；JWT 仍负责 deployment caller
 authentication。使用受保护 mount 与正确 file permissions 是 operator 的责任。
 
 automatic 与 PEM 都固定为 TLS 1.3 和 `h2`：无 TLS 1.2、h2c、0-RTT、session resumption、mTLS 或
 client certificate；每条新连接验证 server certificate，每个 RPC 仍独立携带和验证 JWT。
+
+## Worker 公告入口和 HTTPS 信任
+
+可信内网的 `h2c` 部署可用 `discovery.uri=http://fe.native.example:8040` 直达主监听。RPC 使用 `automatic` 或 `pem` 时，每个入口都须为 HTTPS。比如使用 `discovery.uri=https://coordinator-gateway.example/analytics` 时，代理把 `/analytics/novarocks/v1/announce` 转发到 FE 主 HTTP 的 `/novarocks/v1/announce`。透传 `X-NovaRocks-Internal-Bearer` 和正文。代理附加转发头时，FE 显式配置 `http-server.process-forwarded=IGNORE`。该策略作用于整个主监听。
+
+HTTPS 公告使用平台信任根并校验入口主机名。为私有代理 CA 配置 worker 进程的 `SSL_CERT_FILE` 或 `SSL_CERT_DIR`，两个变量同时设置时取并集。选定显式来源后，加载器报告错误、DER 导入被拒或根集合为空均使受影响的 HTTPS 客户端准备失败。平台来源有部分错误时记录诊断并保留有效根。公告不跟随重定向，且忽略环境代理。
+
+这两个变量影响整个 worker 进程。未来同进程的 Iceberg 或 S3 客户端若采用原生根，也可能继承同一私有 CA。RPC 的 PEM 信任根仍由各角色的 RPC 配置提供。
 
 ## 安装、迁移与轮换
 

@@ -4,7 +4,7 @@
 
 use super::{
     MembershipActor, REQUIRED_BACKENDS, RestartAfterEstablishRendezvous, membership_cleanup,
-    membership_http_actor, membership_statement, query_one, require_nodes,
+    membership_http_actor, membership_statement, query_membership, require_nodes,
 };
 use crate::actors::sql::{SqlSession, StatementFailure};
 use crate::scenario::{
@@ -156,32 +156,31 @@ impl Scenario for WorkerDrainShutdown {
             .rpc_probe_connector(control_endpoint, mode)?;
         let trust = context.handle().rpc_probe_trust()?;
         let authorization = authorization_header(&trust)?;
-        let heartbeat_request = proto::HeartbeatRequest {
-            expected_process_id: Some(proto::BackendProcessId {
-                value: backend.to_bytes().to_vec(),
-            }),
-        };
+        let heartbeat_request = proto::HeartbeatRequest {};
         let initial_heartbeat: proto::HeartbeatResponse = raw_unary(
             control_connector,
             HEARTBEAT_PATH,
             &authorization,
-            heartbeat_request.clone(),
+            heartbeat_request,
             deadline,
         )?;
+        crate::scenarios::rpc::verify_heartbeat_process(&initial_heartbeat, backend)?;
         let original = initial_heartbeat
             .descriptor
             .as_ref()
             .context("initial heartbeat omitted BE descriptor")?;
         ensure!(
-            original.process_id == heartbeat_request.expected_process_id
-                && initial_heartbeat.reported_state == proto::BackendReportedState::Running as i32,
+            initial_heartbeat.reported_state == proto::BackendReportedState::Running as i32,
             "expected the exact Running BE heartbeat"
         );
         let expected = context
             .handle()
             .frontend_backend_topology()?
             .into_iter()
-            .find(|row| row.process_id == backend.to_string() && row.is_eligible_live())
+            .find(|row| {
+                row.process_id.as_deref() == Some(backend.to_string().as_str())
+                    && row.is_eligible_live()
+            })
             .context("target is not eligible from its original RPC observations")?;
         let epoch = initial_heartbeat
             .admission_epoch_capability
@@ -190,7 +189,7 @@ impl Scenario for WorkerDrainShutdown {
         let initial_epoch =
             AdmissionEpochCapability::try_from_bytes(epoch.value.as_slice().try_into()?)?;
         ensure!(
-            original.node_version.as_ref() == Some(&expected.node_version),
+            original.node_version == expected.node_version,
             "target node version differs between its exact heartbeat and FE"
         );
         retain_heartbeat(context, "before", &initial_heartbeat)?;
@@ -394,7 +393,7 @@ impl Scenario for WorkerDrainShutdown {
                 be_launch.pid
             ));
 
-            query_one(context, "with the original BE offlined")?;
+            query_membership(context, "with the original BE offlined", false)?;
             let live = &initial_ids[1..];
             ensure!(
                 require_nodes(context, &management, "worker-drain-remaining", live)? == fe,

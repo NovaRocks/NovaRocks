@@ -31,6 +31,8 @@ use axum::{
 
 pub use identity::ManagementIdentity;
 
+pub const WORKER_ANNOUNCE_PATH: &str = "/novarocks/v1/announce";
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum HttpRole {
     Frontend,
@@ -182,6 +184,19 @@ impl HttpAccess {
                 }
             })),
         )
+    }
+
+    /// Mount a coordinator-only action. Its handler authenticates the worker
+    /// and keeps the verified identity with the registration request.
+    pub fn worker_announce_route<S>(self, router: Router<S>, method: MethodRouter<S>) -> Router<S>
+    where
+        S: Clone + Send + Sync + 'static,
+    {
+        if self.purpose == ListenerPurpose::Primary(HttpRole::Frontend) {
+            router.route(WORKER_ANNOUNCE_PATH, method)
+        } else {
+            router
+        }
     }
 
     /// Apply the listener-wide checks once, after all its routers are merged.

@@ -69,9 +69,7 @@ impl AttemptProcessObserver {
             .binary_search_by_key(&participation, |member| member.participation)
             .map_err(|_| ForeignProcessObservation)?;
         let original = participation.backend_process_id();
-        let result = self
-            .source
-            .observe_process_at_endpoint(original, &self.members[member].endpoint);
+        let result = self.members[member].observe(self.source.as_ref());
         let sampled_at = MonotonicInstant::from_origin(Duration::from_nanos(self.clock.now().0));
         let observation = match result {
             Ok(BackendProcessObservation::Current) => MembershipObservation::ExactOriginal,

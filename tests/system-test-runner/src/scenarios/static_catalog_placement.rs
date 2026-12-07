@@ -151,9 +151,10 @@ impl Scenario for StaticCatalogPlacement {
                     && catalogs
                         .iter()
                         .all(|catalog| error.message.contains(*catalog))
-                    && before
-                        .iter()
-                        .all(|be| error.message.contains(&be.process_id)),
+                    && before.iter().all(|be| be
+                        .process_id
+                        .as_deref()
+                        .is_some_and(|id| error.message.contains(id))),
                 "catalog placement did not identify the unmatched catalogs and exact processes: {error:?}"
             );
         }
@@ -294,6 +295,10 @@ fn assert_rows(session: &mut SqlSession, query: &str, expected: &[i64]) -> Resul
 
 fn dispatches(rows: &[BackendTopologyRow]) -> Vec<(&str, u64)> {
     rows.iter()
-        .map(|row| (row.process_id.as_str(), row.scheduled_fragments))
+        .filter_map(|row| {
+            row.process_id
+                .as_deref()
+                .map(|id| (id, row.scheduled_fragments))
+        })
         .collect()
 }

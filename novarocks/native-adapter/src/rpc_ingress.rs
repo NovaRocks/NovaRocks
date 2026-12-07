@@ -452,15 +452,6 @@ where
             },
             None => None,
         };
-        if self.domain == RpcEndpointDomain::FrontendMembership {
-            // Membership has no BE task gate. Its transport stream position
-            // still precedes dispatch and follows the response body's exit.
-            let mut inner = self.inner.clone();
-            return Box::pin(async move {
-                let response = inner.ready().await?.call(request).await?;
-                Ok(response.map(|body| RpcLaneStreamBody::boxed(body, stream)))
-            });
-        }
         let class = self.classify(method);
         let gate = match class {
             MethodClass::Control => self.control.clone(),
@@ -1200,41 +1191,6 @@ mod tests {
         drop(permit);
         let rendered = backend_metrics::render_metrics(&registry).unwrap();
         assert!(has_used(&rendered, 0));
-    }
-
-    #[tokio::test]
-    async fn frontend_listener_bypasses_backend_task_gate() {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let observed = Arc::clone(&calls);
-        let service = tower::service_fn(move |_request: Request<Body>| {
-            let observed = Arc::clone(&observed);
-            async move {
-                observed.fetch_add(1, Ordering::Relaxed);
-                Ok::<_, Infallible>(Response::new(tonic::body::empty_body()))
-            }
-        });
-        let config = RpcIngressConfig {
-            ordinary_running: 0,
-            control_running: 0,
-            ..RpcIngressConfig::default()
-        };
-        let response = RpcIngressService::new(
-            service,
-            config,
-            "Ignored",
-            false,
-            RpcEndpointDomain::FrontendMembership,
-        )
-        .oneshot(
-            Request::builder()
-                .uri(RpcMethod::AnnounceBackend.contract().path)
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-        assert_eq!(response.status(), axum::http::StatusCode::OK);
-        assert_eq!(calls.load(Ordering::Relaxed), 1);
     }
 
     #[tokio::test]

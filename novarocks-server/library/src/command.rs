@@ -194,6 +194,10 @@ fn run_backend(
         build,
         &role.rpc_trust,
         &role.http,
+        &role.discovery_announce_urls,
+        role.worker_rpc_listeners
+            .as_ref()
+            .expect("prepared worker RPC listeners"),
         started_at,
         node_version,
         static_plan,
@@ -283,6 +287,10 @@ async fn run_all_in_one(
         build,
         &be.rpc_trust,
         &be.http,
+        &be.discovery_announce_urls,
+        be.worker_rpc_listeners
+            .as_ref()
+            .expect("prepared worker RPC listeners"),
         be_started_at,
         node_version,
         static_plan,

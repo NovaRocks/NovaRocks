@@ -43,7 +43,7 @@ under the License.
 
 节点外的存活探针可访问主监听的 `/v1/info`。固定非零端口的就绪检查可使用 Trino 484 的健康检查脚本。排空时 `/readyz` 返回未就绪，`/v1/info` 仍可用于观察 `SHUTTING_DOWN`。指标抓取携带 `X-Trino-User`。
 
-一个部署内分发相同的内部通信共享秘密，在各角色目录中用 `${ENV:NOVAROCKS_INTERNAL_COMMUNICATION_SHARED_SECRET}` 引用。按内部网络规划认证 h2c 或 TLS 1.3。BE 分别公布 Data 和 Control，FE 有一个接收 announce 和 report 的 RPC 入口。Trino 目录中的 `discovery.uri` 可以保留给 Trino。NovaRocks 的成员发现使用 BE 主动通告和 FE 的精确 heartbeat。
+一个部署内分发相同的内部通信共享秘密，在各角色目录中用 `${ENV:NOVAROCKS_INTERNAL_COMMUNICATION_SHARED_SECRET}` 引用。按内部网络规划认证 h2c 或 TLS 1.3。BE 分别公布 Data 和 Control。worker 通过 `discovery.uri` 在 FE 主 HTTP 登记 Control 地址，FE 拉取实际成员、状态及 catalog 后决定放置。
 
 `secrets.toml` 可声明使用 `env` provider 的命名空间。示例以 `${ENV:变量名}` 引用当前角色的环境值，凭据只注入实际使用它的进程。
 

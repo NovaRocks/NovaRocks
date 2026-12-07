@@ -19,7 +19,6 @@
 //! This does not measure queue occupancy or allocator coefficients.
 use super::*;
 use futures::FutureExt;
-use novarocks_native_adapter::FrontendRpcTransport;
 use novarocks_rpc_trust::{
     AutomaticTlsMaterial, DeploymentId, RpcCallerSubject, RpcIncomingAdapter, RpcTransportMode,
     RpcTrust, ValidatedSharedSecret,
@@ -138,7 +137,7 @@ async fn original_eager_tls_reconnect(retire_before_bracket: bool) -> Result<Out
     let runtime = FrontendDataRuntime::new_with_rpc_trust(
         tokio::runtime::Handle::current(),
         Arc::new(trust),
-        FrontendRpcTransport::automatic(material),
+        material.client_transport(),
         novarocks_task_codec::TransportBudget::DEFAULT,
     )?;
     let deadline = tokio::time::Instant::now()

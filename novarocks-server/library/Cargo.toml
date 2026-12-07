@@ -54,6 +54,7 @@ socket2.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "signal", "sync", "time"] }
 toml.workspace = true
 tracing.workspace = true
+url.workspace = true
 uuid = { workspace = true, features = ["v7"] }
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter", "time"] }
 # The process allocator; see `src/memory_observation.rs`.

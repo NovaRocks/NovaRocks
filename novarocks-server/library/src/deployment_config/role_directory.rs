@@ -50,17 +50,10 @@ const PUBLISHED_FIELDS: &[(&str, Roles)] = &[
     ("node.internal-address", Roles::Both),
     ("node.bind-ip", Roles::Both),
     ("http-server.http.port", Roles::Both),
-    ("novarocks.internal-communication.port", Roles::Both),
+    ("novarocks.internal-communication.port", Roles::Be),
     ("novarocks.internal-communication.control-port", Roles::Be),
-    ("novarocks.internal-communication.bind-ip", Roles::Both),
-    (
-        "novarocks.internal-communication.frontend-endpoint",
-        Roles::Be,
-    ),
-    (
-        "novarocks.internal-communication.advertise-port",
-        Roles::Both,
-    ),
+    ("novarocks.internal-communication.bind-ip", Roles::Be),
+    ("novarocks.internal-communication.advertise-port", Roles::Be),
     (
         "novarocks.internal-communication.advertise-control-port",
         Roles::Be,
@@ -217,6 +210,24 @@ impl RoleDirectory {
         let mut config = observe_properties(role, &config_source, true)?;
         let mut node = observe_properties(role, &node_source, false)?;
         let mut sidecar = observe_properties(role, &sidecar_source, false)?;
+        for (key, raw) in &sidecar {
+            if let Some(declaration) = registry.declaration(FilePurpose::Sidecar, key)
+                && let Policy::Unsupported(impact) = declaration.policy
+            {
+                let source = entry_source(&sidecar_source, key, raw.line);
+                return Err(diagnostic(
+                    role,
+                    &source,
+                    DiagnosticKind::Unsupported(impact),
+                    Some(
+                        declaration
+                            .recovery
+                            .map_or(declaration.description, |recovery| recovery.0),
+                    ),
+                )
+                .into());
+            }
+        }
         let secrets = read_optional(&secrets_source.path)
             .map_err(|kind| diagnostic(role, &secrets_source, kind, None))?;
         let namespaces = EnvNamespaces::parse(secrets.as_deref()).map_err(|error| {
@@ -261,7 +272,16 @@ impl RoleDirectory {
                     role,
                     &source,
                     DiagnosticKind::InvalidPublicSource,
-                    Some("Expected an exact publishable field for this role"),
+                    Some(
+                        if role == ClusterRole::Fe
+                            && published_field_roles(field) == Some(Roles::Be)
+                            && field.starts_with("novarocks.internal-communication.")
+                        {
+                            "The coordinator has no RPC listener"
+                        } else {
+                            "Expected an exact publishable field for this role"
+                        },
+                    ),
                 )
                 .into());
             }
@@ -483,7 +503,17 @@ impl RoleDirectory {
             return Err(self.error(
                 &entry.source,
                 DiagnosticKind::WrongBinding,
-                Some("Property is unavailable for this role"),
+                Some(
+                    if self.role == ClusterRole::Fe
+                        && declaration
+                            .key
+                            .starts_with("novarocks.internal-communication.")
+                    {
+                        "The coordinator has no RPC listener"
+                    } else {
+                        "Property is unavailable for this role"
+                    },
+                ),
             ));
         }
         self.resolve(declaration.key, entry, literal).map(Some)

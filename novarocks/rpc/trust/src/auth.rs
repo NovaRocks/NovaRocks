@@ -29,6 +29,8 @@ const MAX_CLOCK_SKEW_SECONDS: i64 = 5 * 60;
 const TOKEN_REFRESH_THRESHOLD_SECONDS: i64 = 5 * 60;
 /// RPC caller tokens are intentionally short-lived and have no grace after expiry.
 pub const TOKEN_LIFETIME_SECONDS: i64 = 6 * 60;
+/// HTTP header carrying a bare deployment JWT for worker announcements.
+pub const INTERNAL_ANNOUNCE_BEARER_HEADER: &str = "x-novarocks-internal-bearer";
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -313,6 +315,28 @@ impl RpcTrust {
         Ok(())
     }
 
+    /// Issue an announcement credential using this worker's bound process.
+    pub fn worker_announce_token(&self) -> Result<String, RpcTrustFailureKind> {
+        if !matches!(
+            self.local_process_identity(),
+            Some(RpcProcessIdentity::Backend(_))
+        ) {
+            return Err(RpcTrustFailureKind::InvalidClaims);
+        }
+        self.current_token()
+    }
+
+    /// Authenticate a bare announcement credential and recover its signed worker identity.
+    pub fn verify_worker_announce_token(
+        &self,
+        token: &str,
+    ) -> Result<BackendProcessId, RpcTrustFailureKind> {
+        match self.verify_token(token)?.process_identity() {
+            Some(RpcProcessIdentity::Backend(process)) => Ok(process),
+            _ => Err(RpcTrustFailureKind::InvalidClaims),
+        }
+    }
+
     pub fn verify_headers(
         &self,
         headers: &HeaderMap,
@@ -422,6 +446,10 @@ impl RpcTrust {
             .strip_prefix("Bearer ")
             .filter(|token| !token.is_empty() && token.is_ascii() && token.trim() == *token)
             .ok_or(RpcTrustFailureKind::MalformedAuthorization)?;
+        self.verify_token(token)
+    }
+
+    fn verify_token(&self, token: &str) -> Result<AuthenticatedRpcCaller, RpcTrustFailureKind> {
         if token.len() > MAX_TOKEN_BYTES {
             return Err(RpcTrustFailureKind::TokenTooLarge);
         }
@@ -789,6 +817,56 @@ mod tests {
                 .parse()
                 .expect("explicit UUIDv7 backend fixture"),
         )
+    }
+
+    #[test]
+    fn worker_announcements_authenticate_only_a_current_bound_backend() {
+        let clock = Arc::new(ManualClock::new(1_700_000_000));
+        let receiver = trust(clock.clone());
+        let worker = trust(clock.clone());
+        let RpcProcessIdentity::Backend(process) = backend_identity() else {
+            unreachable!();
+        };
+        let unbound = worker.current_token().unwrap();
+        assert_eq!(
+            receiver.verify_worker_announce_token(&unbound),
+            Err(RpcTrustFailureKind::InvalidClaims)
+        );
+        assert!(worker.worker_announce_token().is_err());
+
+        let frontend = trust(clock.clone());
+        frontend.bind_process_identity(frontend_identity()).unwrap();
+        assert!(frontend.worker_announce_token().is_err());
+        assert_eq!(
+            receiver.verify_worker_announce_token(&frontend.current_token().unwrap()),
+            Err(RpcTrustFailureKind::InvalidClaims)
+        );
+        worker.bind_process_identity(backend_identity()).unwrap();
+        let token = worker.worker_announce_token().unwrap();
+        assert_eq!(receiver.verify_worker_announce_token(&token), Ok(process));
+        assert!(
+            receiver
+                .verify_worker_announce_token(&format!("Bearer {token}"))
+                .is_err()
+        );
+
+        let another_deployment = RpcTrust::new_with_clock(
+            DeploymentId::parse("another-deployment").unwrap(),
+            ValidatedSharedSecret::new(SecretValue::new("0123456789abcdef0123456789abcdef"))
+                .unwrap(),
+            RpcCallerSubject::parse("fe").unwrap(),
+            RpcTransportMode::Disabled,
+            clock.clone(),
+        );
+        assert_eq!(
+            another_deployment.verify_worker_announce_token(&token),
+            Err(RpcTrustFailureKind::InvalidClaims)
+        );
+        clock.set_unix_seconds(1_700_000_000 + TOKEN_LIFETIME_SECONDS);
+        assert_eq!(
+            receiver.verify_worker_announce_token(&token),
+            Err(RpcTrustFailureKind::ExpiredToken)
+        );
     }
 
     fn signed_claims(trust: &RpcTrust, claims: &str) -> String {

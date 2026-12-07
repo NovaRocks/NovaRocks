@@ -6,6 +6,7 @@ status: active
 supersedes: [ADR-0013]
 superseded-by: null
 partially-superseded-by:
+  - {id: ADR-0307, scope: "Push-based descriptor registration and announce leases"}
   - id: ADR-0198
     scope: "Whole semantic replanning before ControlReady and pre-ready retries for mutating execution; external desired membership, authenticated registration, exact heartbeat and process identity remain active"
     link: "ADR-0198-one-logical-execution-owner-for-every-distributed-intent.md"

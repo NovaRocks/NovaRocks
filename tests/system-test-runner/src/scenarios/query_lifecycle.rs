@@ -1543,7 +1543,7 @@ fn await_backend_revoked_for_future_admission(
             .handle()
             .frontend_backend_topology()?
             .iter()
-            .any(|row| row.grpc_port == advertised_port && row.is_eligible_live());
+            .any(|row| row.grpc_port == Some(advertised_port) && row.is_eligible_live());
         if !still_eligible {
             return Ok(());
         }

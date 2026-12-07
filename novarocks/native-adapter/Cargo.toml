@@ -51,6 +51,9 @@ libc.workspace = true
 prost.workspace = true
 once_cell.workspace = true
 prometheus.workspace = true
+reqwest = { workspace = true, features = ["rustls-tls-manual-roots"] }
+rustls = { workspace = true, features = ["ring"] }
+rustls-native-certs = "0.8"
 serde_json.workspace = true
 sha2.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
@@ -65,6 +68,8 @@ protoc-bin-vendored.workspace = true
 tonic-build.workspace = true
 
 [dev-dependencies]
+rcgen.workspace = true
+tokio = { workspace = true, features = ["io-util", "test-util"] }
 novarocks-expression.workspace = true
 novarocks-sql-parser.workspace = true
 novarocks-test-support.workspace = true

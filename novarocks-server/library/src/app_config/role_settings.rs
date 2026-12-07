@@ -361,12 +361,6 @@ pub(crate) fn apply_runtime_and_state(
     optional_settings!("novarocks.cluster.", config.cluster, Fe, {
         "heartbeat-interval-ms" => heartbeat_interval_ms: "Milliseconds",
         "heartbeat-timeout-retries" => heartbeat_timeout_retries: "Count",
-        "backend-announce-lease-ttl-ms" => backend_announce_lease_ttl_ms: "Milliseconds",
-    });
-    optional_settings!("novarocks.cluster.", config.cluster, Be, {
-        "backend-announce-interval-ms" => backend_announce_interval_ms: "Milliseconds",
-        "backend-announce-initial-backoff-ms" => backend_announce_initial_backoff_ms: "Milliseconds",
-        "backend-announce-max-backoff-ms" => backend_announce_max_backoff_ms: "Milliseconds",
     });
     let mem_limit = input.take_sidecar(declared(
         FilePurpose::Sidecar,

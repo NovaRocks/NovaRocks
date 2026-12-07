@@ -226,11 +226,9 @@ impl Scenario for RpcTrustPositive {
         // and the task protocol cannot restate that through queries: a query
         // context is established only where the scheduler placed a task, and
         // the constant query above places tasks on one backend. Reading the
-        // frontend's own registry proves the same reach without depending on
-        // placement: a backend is eligible-live only once its authenticated
-        // announce and the FE-pull exact heartbeat agree, and both are authenticated
-        // RPCs over the transport profile under test, so a BE this fixture
-        // could not authenticate to could not appear here.
+        // frontend's registry proves this reach independently of placement.
+        // Eligibility follows authenticated HTTP registration and a successful
+        // RPC pull over the worker transport profile under test.
         let topology = context
             .handle()
             .frontend_backend_topology()
@@ -242,11 +240,7 @@ impl Scenario for RpcTrustPositive {
             self.fixture.mode()
         );
         if matches!(self.name, AUTOMATIC_ENCODED_IP | PEM_ENCODED_IP) {
-            assert_encoded_report_reference(
-                context,
-                self.fixture.advertise_host(),
-                self.fixture.mode(),
-            )?;
+            assert_encoded_worker_references(context, self.fixture.mode())?;
         }
         context.action(format!(
             "proved real 1FE+3BE topology, authenticated FE-to-BE reach on every BE, and a completed FE/BE query round trip with transport={:?}; terminal snapshots={}, participating backends={participating:?}",
@@ -275,7 +269,7 @@ impl Scenario for RpcTrustPositive {
         let evidence = serde_json::json!({
             "sql": rpc_trust_controls::BASELINE_SQL,
             "queries": queries,
-            "frontend_rpc_port": runtime.fe_grpc_port,
+            "coordinator_http_port": runtime.fe_http_port,
             "configured_backend_rpc_ports": configured_ports,
             "backends": backends,
         });
@@ -316,16 +310,15 @@ fn assert_node_environment(context: &mut ScenarioContext, expected: &str) -> Res
     Ok(())
 }
 
-fn assert_encoded_report_reference(
+fn assert_encoded_worker_references(
     context: &mut ScenarioContext,
-    host: &str,
     mode: RpcTrustFixtureMode,
 ) -> Result<()> {
-    let report = RpcEndpoint::from_host_port(host, context.handle().runtime().fe_grpc_port)
-        .map_err(anyhow::Error::msg)?;
-    let connector = context.handle().rpc_probe_connector(report.clone(), mode)?;
-    connect_probe(connector)
-        .context("connect to FE coordination report over the encoded reference")?;
+    let control = context.handle().rpc_be_control_endpoint(0)?;
+    let connector = context
+        .handle()
+        .rpc_probe_connector(control.clone(), mode)?;
+    connect_probe(connector).context("dial worker Control using the encoded reference")?;
 
     let timeout = context.remaining("read admitted encoded RPC endpoints")?;
     let response = context
@@ -355,7 +348,7 @@ fn assert_encoded_report_reference(
         announced == expected,
         "FE did not retain the encoded BE references: {announced:?}"
     );
-    context.action(format!("connected over {mode:?} TLS to FE report {report} and observed the encoded BE endpoints in the admitted topology"));
+    context.action(format!("connected over {mode:?} TLS to worker Control {control} and observed the encoded BE endpoints in the admitted topology"));
     Ok(())
 }
 

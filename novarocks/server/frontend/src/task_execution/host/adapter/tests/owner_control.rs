@@ -181,6 +181,7 @@ impl Fixture {
                 participation,
                 endpoint: novarocks_execution_contract::RuntimeEndpoint::new("127.0.0.1", 19091)
                     .unwrap(),
+                observation: None,
             })
             .collect();
         let mut registered = AttemptActor::register(

@@ -1322,7 +1322,6 @@ fn finish_prepared_iceberg_write_assembly(
     reason = "All-in-one integration fixture retains a loopback backend for frontend-only tests."
 )]
 pub(crate) struct StandaloneLoopbackTestBackend {
-    pub(crate) exchange_port: u16,
     _test_guard: TestSerializationGuard,
 }
 
@@ -1334,21 +1333,8 @@ pub(crate) struct StandaloneLoopbackTestBackend {
 pub(crate) fn install_all_in_one_loopback_backend_for_test() -> StandaloneLoopbackTestBackend {
     let test_guard = acquire_standalone_test_guard();
     StandaloneLoopbackTestBackend {
-        exchange_port: in_process_exchange_endpoint_sentinel(),
         _test_guard: test_guard,
     }
-}
-
-#[cfg(test)]
-#[allow(
-    dead_code,
-    reason = "All-in-one integration fixture retains the in-process exchange endpoint sentinel."
-)]
-const fn in_process_exchange_endpoint_sentinel() -> u16 {
-    // The test coordinator is in-process and never opens a RPC listener.
-    // The lifetime-held TestSerializationGuard keeps this nonzero topology
-    // marker isolated from concurrent standalone semantic tests.
-    1
 }
 
 // ---------------------------------------------------------------------------

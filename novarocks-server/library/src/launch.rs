@@ -228,6 +228,8 @@ pub struct RoleConfig {
     pub path: PathBuf,
     pub config: NovaRocksConfig,
     pub rpc_trust: RpcTrustSnapshot,
+    pub worker_rpc_listeners: Option<WorkerRpcListeners>,
+    pub discovery_announce_urls: Vec<url::Url>,
     pub(crate) http: RoleHttpConfig,
     pub(crate) logging: LoggingSettings,
     pub(crate) report: EffectiveReport,
@@ -235,6 +237,13 @@ pub struct RoleConfig {
     pub test_session: Option<novarocks_failpoint::liveness::PreparedRoleSession>,
     endpoints: Vec<BindEndpoint>,
     process: ProcessCompatibilityProjection,
+}
+
+#[derive(Clone, Debug)]
+pub struct WorkerRpcListeners {
+    pub bind_ip: IpAddr,
+    pub data_port: u16,
+    pub control_port: u16,
 }
 
 #[expect(
@@ -346,9 +355,18 @@ fn load_role_config(mode: ServerLaunchMode, path: PathBuf) -> Result<RoleConfig>
     let mut config = NovaRocksConfig::default();
     config.cluster.role = expected;
     let role_addresses = role_inputs::apply_endpoints(&mut input, &mut config)?;
-    let endpoints = role_bind_endpoints(expected, &config, role_addresses.http.bind_ip)?;
-    config.cluster.validate().map_err(anyhow::Error::msg)?;
+    let (worker_rpc_listeners, published_worker_rpc) = match role_addresses.worker_rpc {
+        Some(rpc) => (Some(rpc.listeners), Some(rpc.published)),
+        None => (None, None),
+    };
+    let endpoints = role_bind_endpoints(
+        expected,
+        &config,
+        role_addresses.http.bind_ip,
+        worker_rpc_listeners.as_ref(),
+    )?;
     apply_runtime_and_state(&mut input, &mut config)?;
+    config.cluster.validate().map_err(anyhow::Error::msg)?;
     let logging = LoggingSettings::prepare(&mut input)?;
     ensure_no_endpoint_overlap(&endpoints, &[])?;
     // The frozen RPC transport geometry is refused before any startup
@@ -379,8 +397,7 @@ fn load_role_config(mode: ServerLaunchMode, path: PathBuf) -> Result<RoleConfig>
             .native_trust
             .as_ref()
             .expect("prepared RPC trust inputs"),
-        &role_addresses.rpc,
-        role_addresses.control.as_ref(),
+        published_worker_rpc,
         &role_addresses.pem_sources,
     )
     .with_context(|| format!("prepare {mode:?} RPC trust for {}", path.display()))?;
@@ -393,6 +410,8 @@ fn load_role_config(mode: ServerLaunchMode, path: PathBuf) -> Result<RoleConfig>
         process,
         config,
         rpc_trust,
+        worker_rpc_listeners,
+        discovery_announce_urls: role_addresses.discovery_announce_urls,
         http: role_addresses.http,
         logging,
         report,
@@ -482,30 +501,24 @@ fn role_bind_endpoints(
     role: ClusterRole,
     config: &NovaRocksConfig,
     http_bind: IpAddr,
+    worker_rpc: Option<&WorkerRpcListeners>,
 ) -> Result<Vec<BindEndpoint>> {
-    let rpc_bind = config
-        .server
-        .host
-        .parse::<IpAddr>()
-        .context("the prepared RPC bind must be an IP literal")?;
-    let mut endpoints = vec![
-        BindEndpoint::observe(
-            role,
-            "gRPC",
-            SocketAddr::new(rpc_bind, config.server.grpc_port),
-        )?,
-        BindEndpoint::observe(
-            role,
-            "primary HTTP",
-            SocketAddr::new(http_bind, config.server.http_port),
-        )?,
-    ];
-    if let Some(port) = config.server.control_grpc_port {
-        endpoints.push(BindEndpoint::observe(
-            role,
-            "Control gRPC",
-            SocketAddr::new(rpc_bind, port),
-        )?);
+    let mut endpoints = vec![BindEndpoint::observe(
+        role,
+        "primary HTTP",
+        SocketAddr::new(http_bind, config.server.http_port),
+    )?];
+    if let Some(worker) = worker_rpc {
+        for (kind, port) in [
+            ("Data gRPC", worker.data_port),
+            ("Control gRPC", worker.control_port),
+        ] {
+            endpoints.push(BindEndpoint::observe(
+                role,
+                kind,
+                SocketAddr::new(worker.bind_ip, port),
+            )?);
+        }
     }
     if let Some(local) = &config.standalone_server {
         endpoints.push(BindEndpoint::observe(
@@ -557,6 +570,8 @@ mod tests {
     use super::*;
     use std::fs;
 
+    const DEFAULT_DISCOVERY: &str = "discovery.uri=http://localhost:18040\n";
+
     fn write_config(
         path: &Path,
         coordinator: bool,
@@ -574,19 +589,24 @@ mod tests {
             ),
         )
         .unwrap();
-        fs::write(path.join("config.properties"), format!(
-            "coordinator={coordinator}\nhttp-server.http.port={primary}\ninternal-communication.shared-secret=0123456789abcdef0123456789abcdef\n{public}"
-        )).unwrap();
-        let role = if coordinator {
-            format!("novarocks.local-client.port={secondary}")
+        let discovery = if coordinator { "" } else { DEFAULT_DISCOVERY };
+        fs::write(
+            path.join("config.properties"),
+            format!(
+                "coordinator={coordinator}\nhttp-server.http.port={primary}\ninternal-communication.shared-secret=0123456789abcdef0123456789abcdef\n{discovery}{public}"
+            ),
+        )
+        .unwrap();
+        let ports = if coordinator {
+            format!("novarocks.local-client.port={secondary}\n")
         } else {
             format!(
-                "novarocks.internal-communication.control-port={secondary}\nnovarocks.internal-communication.frontend-endpoint=localhost:19080"
+                "novarocks.internal-communication.port={rpc_port}\nnovarocks.internal-communication.control-port={secondary}\n"
             )
         };
         fs::write(
             path.join("novarocks.properties"),
-            format!("novarocks.internal-communication.port={rpc_port}\n{role}\n{sidecar}"),
+            format!("{ports}{sidecar}"),
         )
         .unwrap();
     }
@@ -674,10 +694,10 @@ mod tests {
         let fixture = tempfile::tempdir().unwrap();
         let fe = fixture.path().join("fe");
         let be = fixture.path().join("be");
-        write_config(&fe, true, "127.0.0.1", (19080, 19080, 19030), "", "");
+        write_config(&fe, true, "127.0.0.1", (19080, 19030, 19030), "", "");
         assert!(launch_error(single(ServerLaunchMode::Fe, &fe)).contains("bind endpoint conflict"));
 
-        write_config(&fe, true, "0.0.0.0", (19080, 18040, 19030), "", "");
+        write_config(&fe, true, "0.0.0.0", (19080, 19080, 19030), "", "");
         write_config(&be, false, "127.0.0.1", (19081, 18041, 19080), "", "");
         let message = launch_error(pair(&fe, &be));
         assert!(
@@ -725,13 +745,223 @@ mod tests {
         }
         fs::write(
             fixture.path().join("novarocks.properties"),
-            "novarocks.internal-communication.frontend-endpoint=localhost:19080\n",
+            "novarocks.internal-communication.port=9081\n",
         )
         .unwrap();
         let message = launch_error(single(ServerLaunchMode::Be, fixture.path()));
         assert!(
             message.contains("novarocks.internal-communication.control-port"),
             "{message}"
+        );
+    }
+
+    #[test]
+    fn worker_ports_default_independently_and_allow_distinct_nat_ports() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        write_config(root, false, "127.0.0.1", (19081, 18041, 19082), "", "");
+        let sidecar = root.join("novarocks.properties");
+        fs::remove_file(&sidecar).unwrap();
+        let role = single(ServerLaunchMode::Be, root).unwrap();
+        let listeners = role.worker_rpc_listeners.unwrap();
+        let published = role.rpc_trust.worker().unwrap();
+        assert_eq!(listeners.bind_ip, IpAddr::V4(Ipv4Addr::LOCALHOST));
+        assert_eq!((listeners.data_port, listeners.control_port), (9080, 9081));
+        assert_eq!(
+            published.advertised_endpoint().as_host_port(),
+            "localhost:9080"
+        );
+        assert_eq!(
+            published.control_advertised_endpoint().as_host_port(),
+            "localhost:9081"
+        );
+
+        fs::write(
+            &sidecar,
+            "novarocks.internal-communication.port=10080\nnovarocks.internal-communication.bind-ip=127.0.0.2\nnovarocks.internal-communication.advertise-port=29080\nnovarocks.internal-communication.advertise-control-port=29081\n",
+        ).unwrap();
+        let role = single(ServerLaunchMode::Be, root).unwrap();
+        let listeners = role.worker_rpc_listeners.unwrap();
+        let published = role.rpc_trust.worker().unwrap();
+        assert_eq!(listeners.bind_ip, "127.0.0.2".parse::<IpAddr>().unwrap());
+        assert_eq!((listeners.data_port, listeners.control_port), (10080, 9081));
+        assert_eq!(
+            published.advertised_endpoint().as_host_port(),
+            "localhost:29080"
+        );
+        assert_eq!(
+            published.control_advertised_endpoint().as_host_port(),
+            "localhost:29081"
+        );
+
+        fs::write(
+            &sidecar,
+            "novarocks.internal-communication.advertise-control-port=9080\n",
+        )
+        .unwrap();
+        assert!(
+            launch_error(single(ServerLaunchMode::Be, root))
+                .contains("advertised Control port must differ")
+        );
+        fs::write(
+            &sidecar,
+            "novarocks.internal-communication.advertise-port=0\n",
+        )
+        .unwrap();
+        assert!(
+            launch_error(single(ServerLaunchMode::Be, root)).contains("RPC port must be nonzero")
+        );
+    }
+
+    #[test]
+    fn retired_membership_settings_explain_migration_with_or_without_discovery() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        write_config(root, false, "127.0.0.1", (19081, 18041, 19082), "", "");
+        let config_path = root.join("config.properties");
+        let original = fs::read_to_string(&config_path).unwrap();
+        for discovery in [DEFAULT_DISCOVERY, ""] {
+            fs::write(&config_path, original.replace(DEFAULT_DISCOVERY, discovery)).unwrap();
+            for key in [
+                "novarocks.internal-communication.frontend-endpoint",
+                "novarocks.cluster.backend-announce-lease-ttl-ms",
+                "novarocks.cluster.backend-announce-interval-ms",
+                "novarocks.cluster.backend-announce-initial-backoff-ms",
+                "novarocks.cluster.backend-announce-max-backoff-ms",
+            ] {
+                fs::write(
+                    root.join("novarocks.properties"),
+                    format!("{key}=value-canary\n"),
+                )
+                .unwrap();
+                let diagnostic = launch_error(single(ServerLaunchMode::Be, root));
+                assert!(
+                    diagnostic.contains(key) && diagnostic.contains("Remove this key"),
+                    "{diagnostic}"
+                );
+                assert!(!diagnostic.contains("value-canary"), "{diagnostic}");
+            }
+        }
+    }
+
+    #[test]
+    fn coordinator_validates_optional_discovery_and_refuses_worker_listener_settings() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        write_config(root, true, "127.0.0.1", (19080, 18040, 19030), "", "");
+        let role = single(ServerLaunchMode::Fe, root).unwrap();
+        assert!(role.discovery_announce_urls.is_empty());
+        assert!(role.worker_rpc_listeners.is_none());
+        assert!(role.rpc_trust.worker().is_none());
+        assert_eq!(role.endpoints.len(), 2);
+        let config_path = root.join("config.properties");
+        let original = fs::read_to_string(&config_path).unwrap();
+        fs::write(&config_path, format!("{original}{DEFAULT_DISCOVERY}")).unwrap();
+        let role = single(ServerLaunchMode::Fe, root).unwrap();
+        assert!(role.discovery_announce_urls.is_empty());
+        fs::write(
+            &config_path,
+            format!("{original}discovery.uri=/not-absolute\n"),
+        )
+        .unwrap();
+        assert!(launch_error(single(ServerLaunchMode::Fe, root)).contains("discovery.uri"));
+        fs::write(&config_path, original).unwrap();
+
+        for key in [
+            "novarocks.internal-communication.port",
+            "novarocks.internal-communication.control-port",
+            "novarocks.internal-communication.bind-ip",
+            "novarocks.internal-communication.advertise-port",
+            "novarocks.internal-communication.advertise-control-port",
+            "novarocks.internal-communication.tls.certificate-chain-path",
+            "novarocks.internal-communication.tls.private-key-path",
+            "novarocks.public-source.novarocks.internal-communication.advertise-port",
+        ] {
+            fs::write(
+                root.join("novarocks.properties"),
+                format!("novarocks.local-client.port=19030\n{key}=value-canary\n"),
+            )
+            .unwrap();
+            let diagnostic = launch_error(single(ServerLaunchMode::Fe, root));
+            assert!(
+                diagnostic.contains(key) && diagnostic.contains("coordinator has no RPC listener"),
+                "{diagnostic}"
+            );
+            assert!(!diagnostic.contains("value-canary"), "{diagnostic}");
+        }
+    }
+
+    #[test]
+    fn worker_discovery_requires_a_complete_uri_list_and_https_with_rpc_tls() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        write_config(
+            root,
+            false,
+            "127.0.0.1",
+            (19081, 18041, 19082),
+            "",
+            "novarocks.internal-communication.transport=automatic\n",
+        );
+        let config_path = root.join("config.properties");
+        let original = fs::read_to_string(&config_path).unwrap();
+        fs::write(&config_path, original.replace(DEFAULT_DISCOVERY, "")).unwrap();
+        let diagnostic = launch_error(single(ServerLaunchMode::Be, root));
+        assert!(diagnostic.contains("MissingValue") && diagnostic.contains("discovery.uri"));
+        for invalid_uri in [
+            "",
+            "relative/path",
+            "https://",
+            "https:///missing-host",
+            "https://entry.test,,https://other.test",
+            "https://entry.test,",
+            "https://user:secret-canary@entry.test",
+            "https://user%3Asecret-canary@entry.test",
+            "https://user%3Asecret-canary%40entry.test",
+            "https://@entry.test",
+            "https://entry.test?password=secret-canary",
+            "https://entry.test\\#secret-canary",
+            "https://entry.test/prefix%2G",
+            "ftp://entry.test",
+            "https://entry.test,http://other.test",
+        ] {
+            fs::write(
+                &config_path,
+                original.replace(DEFAULT_DISCOVERY, &format!("discovery.uri={invalid_uri}\n")),
+            )
+            .unwrap();
+            let diagnostic = launch_error(single(ServerLaunchMode::Be, root));
+            assert!(
+                diagnostic.contains("discovery.uri"),
+                "{invalid_uri}: {diagnostic}"
+            );
+            assert!(!diagnostic.contains("secret-canary"), "{diagnostic}");
+        }
+        let sidecar_path = root.join("novarocks.properties");
+        let sidecar = fs::read_to_string(&sidecar_path).unwrap();
+        fs::write(
+            &sidecar_path,
+            sidecar.replace("transport=automatic", "transport=pem"),
+        )
+        .unwrap();
+        fs::write(&config_path, &original).unwrap();
+        let diagnostic = launch_error(single(ServerLaunchMode::Be, root));
+        assert!(diagnostic.contains("must use HTTPS"), "{diagnostic}");
+        fs::write(&sidecar_path, sidecar).unwrap();
+        fs::write(&config_path, original.replace(
+            DEFAULT_DISCOVERY,
+            "discovery.uri=https://ENTRY.test:443/analytics/, https://entry.test/analytics, https://[2001:db8::1]:8443/prefix%2Fpart/\n",
+        )).unwrap();
+        let role = single(ServerLaunchMode::Be, root).unwrap();
+        assert_eq!(
+            role.discovery_announce_urls
+                .iter()
+                .map(url::Url::as_str)
+                .collect::<Vec<_>>(),
+            [
+                "https://entry.test/analytics/novarocks/v1/announce",
+                "https://[2001:db8::1]:8443/prefix%2Fpart/novarocks/v1/announce",
+            ]
         );
     }
 

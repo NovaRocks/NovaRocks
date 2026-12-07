@@ -481,15 +481,14 @@ impl RawBackendSession {
         let rows = context.handle().frontend_backend_topology()?;
         let row = rows
             .iter()
-            .find(|row| row.grpc_port == port)
+            .find(|row| row.grpc_port == Some(port))
             .with_context(|| format!("backend topology omitted BE[{index}] at {endpoint}"))?;
         ensure!(
             row.is_eligible_live(),
             "BE[{index}] must be eligible and live, row={row:?}"
         );
         let backend = row
-            .process_id
-            .parse::<BackendProcessId>()
+            .verified_process_id()
             .context("parse the target backend process identity")?;
         ensure!(
             expected_backend.is_none_or(|expected| expected == backend),
@@ -518,13 +517,10 @@ impl RawBackendSession {
             control_connector.clone(),
             HEARTBEAT_PATH,
             &authorization,
-            proto::HeartbeatRequest {
-                expected_process_id: Some(proto::BackendProcessId {
-                    value: backend.to_bytes().to_vec(),
-                }),
-            },
+            proto::HeartbeatRequest {},
             context.deadline(),
         )?;
+        super::rpc::verify_heartbeat_process(&heartbeat, backend)?;
         let catalog_mode = heartbeat_catalog_mode(&heartbeat)?;
         let admission_epoch = heartbeat
             .admission_epoch_capability

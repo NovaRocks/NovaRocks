@@ -55,7 +55,6 @@ service NovaRocksGrpc {
       returns (novarocks.catalog.PruneCatalogsResponse);
   // Backend registration lease. The FE verifies the claimed endpoint through
   // the separate FE-pull Heartbeat path before the backend is eligible.
-  rpc AnnounceBackend(AnnounceBackendRequest) returns (AnnounceBackendResponse);
   // FE-pull cluster heartbeat (unary). Consumer: src/runtime/heartbeat_mgr.rs.
   rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
   // Authenticated FE read from the exact backend control process.
@@ -235,33 +234,6 @@ message FetchCatalogManifestPageResponse {
   uint64 offset = 3;       // actual starting byte
   bytes entries = 4;       // consecutive bytes, possibly across entry boundaries
   bool last = 5;
-}
-
-message AnnounceBackendRequest {
-  BackendProcessDescriptor descriptor = 1;
-  BackendReportedState reported_state = 2;
-}
-
-message BackendAnnounceLease {
-  uint64 lease_ttl_ms = 1;
-}
-
-enum BackendAnnounceRejectionReason {
-  BACKEND_ANNOUNCE_REJECTION_REASON_UNSPECIFIED = 0;
-  BACKEND_ANNOUNCE_REJECTION_DESCRIPTOR_CONFLICT = 1;
-  BACKEND_ANNOUNCE_REJECTION_DEPLOYMENT_MISMATCH = 2;
-}
-
-message BackendAnnounceRejected {
-  BackendAnnounceRejectionReason reason = 1;
-  string safe_detail = 2;  // at most 512 UTF-8 bytes
-}
-
-message AnnounceBackendResponse {
-  oneof outcome {
-    BackendAnnounceLease accepted = 1;
-    BackendAnnounceRejected rejected = 2;
-  }
 }
 
 message RuntimeFilterContribution {
@@ -748,11 +720,10 @@ message FetchResultResponse {
   bool eos = 5;                  // end-of-stream marker
 }
 
-// FE-pull heartbeat request. Consumer: src/runtime/heartbeat_mgr.rs.
+// Coordinator pulls a descriptor at an announced control address.
 message HeartbeatRequest {
-  reserved 1, 2;
-  reserved "assigned_be_id", "fe_epoch";
-  BackendProcessId expected_process_id = 3;
+  reserved 1, 2, 3;
+  reserved "assigned_be_id", "fe_epoch", "expected_process_id";
 }
 
 // BE heartbeat state returned to the FE poller.

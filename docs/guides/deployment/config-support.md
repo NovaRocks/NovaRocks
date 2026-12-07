@@ -413,7 +413,7 @@
 | `deprecated.regex-library` | `config.properties` | FE, BE | unsupported (delete explicit key) | result-semantics | novarocks-server-application | Query or SQL behavior |
 | `direct-trino-client.fault-tolerant-execution-enabled` | `config.properties` | FE, BE | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `discovery.type` | `config.properties` | FE, BE | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `discovery.uri` | `config.properties` | FE, BE | supported |  | novarocks-server-application | Trino discovery endpoint declared by the deployment |
+| `discovery.uri` | `config.properties` | FE, BE | supported |  | novarocks-server-application | HTTP(S) discovery URI list; required for workers, optional on the coordinator |
 | `dispatcher.forwarded-header` | `config.properties` | FE, BE | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `distributed-sort` | `config.properties` | FE, BE | unsupported (delete explicit key) | unclassified | novarocks-server-application | Optimizer property requires a per-key impact decision |
 | `driver.max-page-partitioning-buffer-size` | `config.properties` | FE, BE | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
@@ -697,7 +697,7 @@
 | `internal-communication.jwt.enabled` | `config.properties` | FE, BE | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `internal-communication.kerberos.enabled` | `config.properties` | FE, BE | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `internal-communication.kerberos.use-canonical-hostname` | `config.properties` | FE, BE | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
-| `internal-communication.shared-secret` | `config.properties` | FE, BE | required |  | novarocks-server-application | Role-local RPC trust input |
+| `internal-communication.shared-secret` | `config.properties` | FE, BE | required |  | novarocks-server-application | Role-local deployment trust input for RPC and worker announcements |
 | `iterative-optimizer-timeout` | `config.properties` | FE, BE | unsupported (delete explicit key) | unclassified | novarocks-server-application | Optimizer property requires a per-key impact decision |
 | `jetty.auth.users-file` | `config.properties` | FE, BE | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `jetty.http.enabled` | `config.properties` | FE, BE | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
@@ -1279,21 +1279,21 @@
 | `novarocks.application.state-store-policy.max-attempts` | `novarocks.properties` | FE | supported |  | novarocks-server-application | Attempts |
 | `novarocks.application.state-store-policy.operation-timeout-ms` | `novarocks.properties` | FE | supported |  | novarocks-server-application | Milliseconds |
 | `novarocks.catalog.skip-catalogs` | `novarocks.properties` | FE, BE | supported |  | novarocks-server-application | Literal catalog names skipped by NovaRocks |
-| `novarocks.cluster.backend-announce-initial-backoff-ms` | `novarocks.properties` | BE | supported |  | novarocks-server-application | Milliseconds |
-| `novarocks.cluster.backend-announce-interval-ms` | `novarocks.properties` | BE | supported |  | novarocks-server-application | Milliseconds |
-| `novarocks.cluster.backend-announce-lease-ttl-ms` | `novarocks.properties` | FE | supported |  | novarocks-server-application | Milliseconds |
-| `novarocks.cluster.backend-announce-max-backoff-ms` | `novarocks.properties` | BE | supported |  | novarocks-server-application | Milliseconds |
+| `novarocks.cluster.backend-announce-initial-backoff-ms` | `novarocks.properties` | FE, BE | unsupported (delete explicit key) | result-semantics | novarocks-server-application | Retired announcement setting |
+| `novarocks.cluster.backend-announce-interval-ms` | `novarocks.properties` | FE, BE | unsupported (delete explicit key) | result-semantics | novarocks-server-application | Retired announcement setting |
+| `novarocks.cluster.backend-announce-lease-ttl-ms` | `novarocks.properties` | FE, BE | unsupported (delete explicit key) | result-semantics | novarocks-server-application | Retired announcement setting |
+| `novarocks.cluster.backend-announce-max-backoff-ms` | `novarocks.properties` | FE, BE | unsupported (delete explicit key) | result-semantics | novarocks-server-application | Retired announcement setting |
 | `novarocks.cluster.heartbeat-interval-ms` | `novarocks.properties` | FE | supported |  | novarocks-server-application | Milliseconds |
 | `novarocks.cluster.heartbeat-timeout-retries` | `novarocks.properties` | FE | supported |  | novarocks-server-application | Count |
 | `novarocks.internal-communication.advertise-control-port` | `novarocks.properties` | BE | supported |  | novarocks-server-application | Advertised BE RPC control port |
-| `novarocks.internal-communication.advertise-port` | `novarocks.properties` | FE, BE | supported |  | novarocks-server-application | Advertised RPC port |
-| `novarocks.internal-communication.bind-ip` | `novarocks.properties` | FE, BE | supported |  | novarocks-server-application | RPC bind address |
-| `novarocks.internal-communication.control-port` | `novarocks.properties` | BE | required |  | novarocks-server-application | BE RPC control port |
-| `novarocks.internal-communication.frontend-endpoint` | `novarocks.properties` | BE | required |  | novarocks-server-application | FE endpoint for BE membership and control |
-| `novarocks.internal-communication.port` | `novarocks.properties` | FE, BE | supported |  | novarocks-server-application | RPC listen port |
-| `novarocks.internal-communication.tls.certificate-chain-path` | `novarocks.properties` | FE, BE | supported |  | novarocks-server-application | RPC TLS certificate chain path |
-| `novarocks.internal-communication.tls.private-key-path` | `novarocks.properties` | FE, BE | supported |  | novarocks-server-application | RPC TLS private key path |
-| `novarocks.internal-communication.tls.trust-roots-path` | `novarocks.properties` | FE, BE | supported |  | novarocks-server-application | RPC TLS trust roots path |
+| `novarocks.internal-communication.advertise-port` | `novarocks.properties` | BE | supported |  | novarocks-server-application | Advertised RPC port |
+| `novarocks.internal-communication.bind-ip` | `novarocks.properties` | BE | supported |  | novarocks-server-application | RPC bind address |
+| `novarocks.internal-communication.control-port` | `novarocks.properties` | BE | supported |  | novarocks-server-application | Worker RPC Control listen port, default 9081 |
+| `novarocks.internal-communication.frontend-endpoint` | `novarocks.properties` | FE, BE | unsupported (delete explicit key) | result-semantics | novarocks-server-application | Retired coordinator RPC endpoint |
+| `novarocks.internal-communication.port` | `novarocks.properties` | BE | supported |  | novarocks-server-application | Worker RPC Data listen port, default 9080 |
+| `novarocks.internal-communication.tls.certificate-chain-path` | `novarocks.properties` | BE | supported |  | novarocks-server-application | Worker RPC listener certificate chain path, required in PEM mode |
+| `novarocks.internal-communication.tls.private-key-path` | `novarocks.properties` | BE | supported |  | novarocks-server-application | Worker RPC listener private key path, required in PEM mode |
+| `novarocks.internal-communication.tls.trust-roots-path` | `novarocks.properties` | FE, BE | supported |  | novarocks-server-application | RPC client trust roots path, required in PEM mode |
 | `novarocks.internal-communication.transport` | `novarocks.properties` | FE, BE | supported |  | novarocks-server-application | RPC transport |
 | `novarocks.local-client.default-time-zone` | `novarocks.properties` | FE | supported |  | novarocks-server-application | Default SQL time zone |
 | `novarocks.local-client.port` | `novarocks.properties` | FE | required |  | novarocks-server-application | Loopback SQL port |
@@ -1303,9 +1303,9 @@
 | `novarocks.public-source.node.environment` | `novarocks.properties` | FE, BE | supported |  | novarocks-server-application | Authorize an exact whole-value reference for a published field |
 | `novarocks.public-source.node.id` | `novarocks.properties` | FE, BE | supported |  | novarocks-server-application | Authorize an exact whole-value reference for a published field |
 | `novarocks.public-source.node.internal-address` | `novarocks.properties` | FE, BE | supported |  | novarocks-server-application | Authorize an exact whole-value reference for a published field |
-| `novarocks.public-source.novarocks.internal-communication.bind-ip` | `novarocks.properties` | FE, BE | supported |  | novarocks-server-application | Authorize an exact whole-value reference for a published field |
+| `novarocks.public-source.novarocks.internal-communication.bind-ip` | `novarocks.properties` | BE | supported |  | novarocks-server-application | Authorize an exact whole-value reference for a published field |
 | `novarocks.public-source.novarocks.internal-communication.control-port` | `novarocks.properties` | BE | supported |  | novarocks-server-application | Authorize an exact whole-value reference for a published field |
-| `novarocks.public-source.novarocks.internal-communication.port` | `novarocks.properties` | FE, BE | supported |  | novarocks-server-application | Authorize an exact whole-value reference for a published field |
+| `novarocks.public-source.novarocks.internal-communication.port` | `novarocks.properties` | BE | supported |  | novarocks-server-application | Authorize an exact whole-value reference for a published field |
 | `novarocks.public-source.novarocks.local-client.port` | `novarocks.properties` | FE | supported |  | novarocks-server-application | Authorize an exact whole-value reference for a published field |
 | `novarocks.runtime.cache.page-cache-capacity` | `novarocks.properties` | BE | supported |  | novarocks-server-application | Count |
 | `novarocks.runtime.cache.page-cache-enable` | `novarocks.properties` | BE | supported |  | novarocks-server-application | Boolean |

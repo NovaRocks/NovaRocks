@@ -48,11 +48,11 @@ pub use catalog_files::{CatalogDeploymentConfig, CatalogDeploymentFiles};
 pub use catalog_scope_files::{
     ICEBERG_DATA_SCOPE_FILE, ICEBERG_METADATA_SCOPE_FILE, prepare_iceberg_ecs_scopes,
 };
+pub(crate) use declarations::{DISCOVERY_URI, declared, public_declaration, roles_include};
 pub use declarations::{
     DeclarationRegistry, DefaultPolicy, Policy, PropertyDeclaration, RegistryError, Roles,
     ValueSyntax,
 };
-pub(crate) use declarations::{declared, public_declaration, roles_include};
 pub use report::{
     DefaultSource, Diagnostic, DiagnosticKind, EffectiveReport, FilePurpose, Impact, PluginReport,
     PluginState, PropertiesFailure, PropertyDefault, PropertyReport, PropertyStatus, ReferenceUse,

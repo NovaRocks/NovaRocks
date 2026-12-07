@@ -28,6 +28,7 @@ use crate::control_runtime::{FrontendAttemptRuntime, metrics::FrontendRuntimeMet
 pub(crate) mod dml_publication;
 
 mod http;
+pub(crate) mod lifecycle_debug;
 mod management;
 mod process_memory;
 mod query_history;
@@ -60,14 +61,6 @@ static BACKEND_REGISTRY_ENTRIES: Lazy<IntGauge> = Lazy::new(|| {
         "Number of BE process descriptors retained by the FE runtime registry.",
     ))
     .expect("register novarocks_backend_registry_entries")
-});
-
-static BACKEND_ANNOUNCE_LEASE_VALID: Lazy<IntGauge> = Lazy::new(|| {
-    IntGauge::with_opts(Opts::new(
-        "novarocks_backend_announce_lease_valid",
-        "Number of BE entries with a valid self-registration lease.",
-    ))
-    .expect("register novarocks_backend_announce_lease_valid")
 });
 
 static BACKEND_IDENTITY_VERIFIED: Lazy<IntGauge> = Lazy::new(|| {
@@ -120,7 +113,7 @@ static BACKEND_ANNOUNCE_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
     IntCounterVec::new(
         Opts::new(
             "novarocks_backend_announce_total",
-            "Total BE self-registration announce outcomes observed by FE.",
+            "Worker HTTP registration outcomes observed by the coordinator.",
         ),
         &["outcome"],
     )
@@ -136,19 +129,6 @@ static BACKEND_HEARTBEAT_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
         &["outcome"],
     )
     .expect("register novarocks_backend_heartbeat_total")
-});
-
-/// Bounded, role-local RPC transport rejections. The label names the FE
-/// listener family and never contains a caller, endpoint, token, or error.
-static RPC_TRUST_TRANSPORT_REJECTIONS: Lazy<IntCounterVec> = Lazy::new(|| {
-    IntCounterVec::new(
-        Opts::new(
-            "novarocks_rpc_trust_transport_rejections_total",
-            "RPC listener connections rejected before Frontend RPC dispatch.",
-        ),
-        &["listener"],
-    )
-    .expect("register novarocks_rpc_trust_transport_rejections_total")
 });
 
 static FRONTEND_ELIGIBLE_BACKENDS: Lazy<IntGauge> = Lazy::new(|| {
@@ -189,7 +169,6 @@ impl FrontendMetricsRegistry {
             Box::new(TASK_SCHEDULED_TOTAL.clone()) as Box<dyn prometheus::core::Collector>,
             Box::new(HEARTBEAT_RTT_SECONDS.clone()),
             Box::new(BACKEND_REGISTRY_ENTRIES.clone()),
-            Box::new(BACKEND_ANNOUNCE_LEASE_VALID.clone()),
             Box::new(BACKEND_IDENTITY_VERIFIED.clone()),
             Box::new(BACKEND_REPORTED_STATE.clone()),
             Box::new(BACKEND_ENDPOINT_OWNERSHIP.clone()),
@@ -197,7 +176,6 @@ impl FrontendMetricsRegistry {
             Box::new(BACKEND_TOPOLOGY_REVISION.clone()),
             Box::new(BACKEND_ANNOUNCE_TOTAL.clone()),
             Box::new(BACKEND_HEARTBEAT_TOTAL.clone()),
-            Box::new(RPC_TRUST_TRANSPORT_REJECTIONS.clone()),
             Box::new(FRONTEND_ELIGIBLE_BACKENDS.clone()),
         ] {
             registry
@@ -272,12 +250,6 @@ pub fn observe_backend_heartbeat_rtt(duration: Duration) {
     Lazy::force(&HEARTBEAT_RTT_SECONDS).observe(duration.as_secs_f64());
 }
 
-pub(crate) fn observe_rpc_trust_transport_rejection(listener: &'static str) {
-    RPC_TRUST_TRANSPORT_REJECTIONS
-        .with_label_values(&[listener])
-        .inc();
-}
-
 pub(crate) fn record_backend_announce(outcome: &'static str) {
     BACKEND_ANNOUNCE_TOTAL.with_label_values(&[outcome]).inc();
 }
@@ -296,7 +268,6 @@ pub(crate) fn publish_backend_topology_metrics(
 ) {
     let crate::topology_metrics::BackendTopologyMetricsSnapshot {
         entries,
-        announce_lease_valid,
         identity_verified,
         reported_running,
         reported_draining,
@@ -306,7 +277,6 @@ pub(crate) fn publish_backend_topology_metrics(
         revision,
     } = snapshot;
     Lazy::force(&BACKEND_REGISTRY_ENTRIES).set(entries as i64);
-    Lazy::force(&BACKEND_ANNOUNCE_LEASE_VALID).set(announce_lease_valid as i64);
     Lazy::force(&BACKEND_IDENTITY_VERIFIED).set(identity_verified as i64);
     Lazy::force(&BACKEND_ELIGIBLE).set(eligible as i64);
     Lazy::force(&FRONTEND_ELIGIBLE_BACKENDS).set(eligible as i64);
@@ -351,7 +321,6 @@ fn refresh_frontend_gauges() {
     Lazy::force(&TASK_SCHEDULED_TOTAL);
     Lazy::force(&HEARTBEAT_RTT_SECONDS);
     Lazy::force(&BACKEND_REGISTRY_ENTRIES);
-    Lazy::force(&BACKEND_ANNOUNCE_LEASE_VALID);
     Lazy::force(&BACKEND_IDENTITY_VERIFIED);
     Lazy::force(&BACKEND_REPORTED_STATE);
     Lazy::force(&BACKEND_ENDPOINT_OWNERSHIP);
@@ -376,7 +345,15 @@ fn ensure_frontend_metric_label_families() {
     for outcome in ["accepted", "rejected"] {
         let _ = BACKEND_ANNOUNCE_TOTAL.get_metric_with_label_values(&[outcome]);
     }
-    for outcome in ["verified", "identity_mismatch", "unknown_process", "failed"] {
+    for outcome in [
+        "verified",
+        "failed",
+        "retired_responder",
+        "control_endpoint_mismatch",
+        "deployment_mismatch",
+        "descriptor_conflict",
+        "invalid_catalog_commitment",
+    ] {
         let _ = BACKEND_HEARTBEAT_TOTAL.get_metric_with_label_values(&[outcome]);
     }
 }
@@ -489,7 +466,6 @@ mod tests {
     fn backend_topology_gauges_preserve_the_last_nonzero_frontend_snapshot() {
         publish_backend_topology_metrics(crate::topology_metrics::BackendTopologyMetricsSnapshot {
             entries: 11,
-            announce_lease_valid: 7,
             identity_verified: 6,
             reported_running: 5,
             reported_draining: 4,
@@ -506,10 +482,6 @@ mod tests {
         for body in [&first, &second] {
             assert!(
                 body.contains("novarocks_backend_registry_entries 11"),
-                "{body}"
-            );
-            assert!(
-                body.contains("novarocks_backend_announce_lease_valid 7"),
                 "{body}"
             );
             assert!(

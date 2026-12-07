@@ -78,11 +78,7 @@ pub(crate) fn register_collectors(registry: &Registry) -> Result<(), String> {
         let _ = FRONTEND_RPC_LANE_CONNECTIONS.get_metric_with_label_values(&[lane.label()]);
         let _ = FRONTEND_RPC_LANE_STREAMS.get_metric_with_label_values(&[lane.label()]);
     }
-    for class in [
-        TransportClass::Data,
-        TransportClass::Control,
-        TransportClass::Membership,
-    ] {
+    for class in [TransportClass::Data, TransportClass::Control] {
         let _ = FRONTEND_RPC_TRANSPORT_REFUSED.get_metric_with_label_values(&[class.label()]);
     }
     for collector in [
@@ -123,7 +119,7 @@ impl RpcTransportObserver for FrontendRpcTransportMetrics {
     }
 
     fn lane_streams(&self, lane: RpcLane, direction: StreamDirection, delta: i64) {
-        if direction == StreamDirection::Outgoing || lane == RpcLane::Membership {
+        if direction == StreamDirection::Outgoing {
             FRONTEND_RPC_LANE_STREAMS
                 .with_label_values(&[lane.label()])
                 .add(delta);
@@ -157,17 +153,6 @@ mod tests {
             before + 1
         );
         observer.lane_streams(RpcLane::Observation, StreamDirection::Outgoing, -1);
-        let membership_before = FRONTEND_RPC_LANE_STREAMS
-            .with_label_values(&["membership"])
-            .get();
-        observer.lane_streams(RpcLane::Membership, StreamDirection::Incoming, 1);
-        assert_eq!(
-            FRONTEND_RPC_LANE_STREAMS
-                .with_label_values(&["membership"])
-                .get(),
-            membership_before + 1
-        );
-        observer.lane_streams(RpcLane::Membership, StreamDirection::Incoming, -1);
         observer.positions(TransportClass::Control, PositionKind::Handshake, 3, 32);
         let names: Vec<_> = registry
             .gather()

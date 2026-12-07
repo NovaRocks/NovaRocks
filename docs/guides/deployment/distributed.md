@@ -32,7 +32,7 @@ Trino client
   |
   v
 NovaRocks role=fe
-  |  Authenticated self-registration + FE-pull exact heartbeat verification
+  |  BE announces its Control address over HTTP; FE pulls worker facts
   v
 NovaRocks role=be  +  NovaRocks role=be  +  ...
 ```
@@ -41,14 +41,14 @@ NovaRocks role=be  +  NovaRocks role=be  +  ...
 
 | 角色 | 作用 | 对外端口 |
 | --- | --- | --- |
-| `fe` | 接收客户端语句，解析 SQL，优化计划，调度 fragment 到后端 | Trino HTTP：`novarocks.local-client.port`；协调回报 gRPC：`novarocks.internal-communication.port`；FE 主 HTTP：`http-server.http.port` |
+| `fe` | 接收客户端语句，解析 SQL，优化计划，调度 fragment 到后端 | Trino 本机 HTTP `novarocks.local-client.port`，主 HTTP `http-server.http.port` |
 | `be` | 执行 FE 下发的 fragment，处理 exchange、结果回传和 lifecycle control | Data gRPC：`novarocks.internal-communication.port`；Control gRPC：`novarocks.internal-communication.control-port`；BE 主 HTTP：`http-server.http.port` |
 
 ## 前提条件
 
 - FE 和 BE 使用同一发布版本的 NovaRocks。发布方应确保每个生产标签只对应一份发布内容。
 - FE 节点可以访问每个 BE 的 advertised Data 与 Control endpoint；BE 之间可以访问对方的 advertised Data endpoint。
-- BE 节点可以访问 FE 的 `novarocks.internal-communication.port`，用于 announce 与 coordinator report；FE 不为这些请求新增 BE Control listener。
+- BE 节点可以访问 `discovery.uri` 配置的入口，直连 FE 主 HTTP 或经同生命周期的受信代理。
 - 所有 FE/BE 配置共享同一 `node.environment`、`internal-communication.shared-secret` 和传输模式。内部通信使用 JWT，可加 TLS 1.3。
 - 所有 BE 节点都能访问相同的数据源、对象存储和 catalog。
 - 如果使用静态对象存储绑定，相关 FE/BE 节点须配置覆盖各自用途的访问域、endpoint 和 path-style；REST Catalog 的 vended 执行材料由实际签请求的 BE 按需取得：
@@ -82,6 +82,7 @@ cargo build
 ```properties
 coordinator=false
 http-server.http.port=8040
+discovery.uri=http://fe.native.example:8040
 internal-communication.shared-secret=${ENV:NOVAROCKS_INTERNAL_COMMUNICATION_SHARED_SECRET}
 catalog.management=static
 ```
@@ -96,13 +97,11 @@ node.internal-address=10.0.0.11
 node.bind-ip=0.0.0.0
 ```
 
-`be-1/novarocks.properties` 配置独立的 Data 与 Control 端口，以及
-BE 宣告使用的 FE endpoint。Control 端口须显式给出非零值。
+`be-1/novarocks.properties` 可独立配置 Data 与 Control 端口。两者缺省为 9080 和 9081，覆盖其中一个端口时另一个沿用自己的缺省值。
 
 ```properties
 novarocks.internal-communication.port=9080
 novarocks.internal-communication.control-port=9081
-novarocks.internal-communication.frontend-endpoint=fe.native.example:9080
 novarocks.runtime.internal-communication-ingress.worker-threads=8
 novarocks.runtime.internal-communication-ingress.max-blocking-threads=64
 novarocks.runtime.internal-communication-ingress.ordinary-running=8
@@ -134,8 +133,7 @@ handler 前拒绝错误域，不转发到另一条 listener：
 | Data | `ApplyTaskOperations`、`SubscribeTaskStatus`、`FetchRootResult`、`FetchTaskDynamicFilters`、`GetFinalTaskInfo`、`PruneCatalogs`、`ExchangeUnary`、`TransmitRuntimeFilterEnvelope` |
 | Control | `ApplyTaskControlOperations`、`Heartbeat` |
 
-`AnnounceBackend` 发到 FE 原有 RPC endpoint；已退役的 `FetchResult`、`FetchTaskResult` 和 `Exchange`
-不因换一个端口而恢复。FE 每个已准入 attempt 冻结完整 BE descriptor，再按具体 RPC method
+worker 在 FE 主 HTTP 公告 Control 地址。FE 每个已准入 attempt 冻结完整 BE descriptor，再按具体 RPC method
 选择其中的 Data 或 Control endpoint，不重新查询 membership，也不在 Control 缺失时拨 Data。
 消息尺寸门位于 protobuf 对象构造之前，Worker 的 Context reservation 仍是另一道
 独立门。等待资格可以设为零；`ordinary_running` 不得超过
@@ -189,7 +187,7 @@ FE 和 BE 分别解析自己的启动快照。凭据通过所选 namespace 引�
 
 ## 配置 FE 节点
 
-FE 启动 协调回报 与成员宣告监听，并通过主 HTTP 提供探针和管理读取。
+FE 通过主 HTTP 接收 worker 公告，并提供探针和管理读取。
 FE 重启后，存活的 BE 重新宣告，FE 通过精确心跳与清单验证恢复放置资格。
 
 `fe/config.properties` 包含 FE 的公共属性。
@@ -207,10 +205,9 @@ catalog.management=static
 `fe/node.properties` 使用与各 BE 相同的 `node.environment`、独立的 `node.id`，
 并按 FE 部署选择 `node.data-dir`、`node.internal-address` 与 `node.bind-ip`。
 
-`fe/novarocks.properties` 指定本机客户端、RPC 端口和本地状态库。
+`fe/novarocks.properties` 指定本机客户端和本地状态库。
 
 ```properties
-novarocks.internal-communication.port=9080
 novarocks.local-client.port=8080
 novarocks.local-client.user=root
 novarocks.state-store.cluster-id=production-cluster
@@ -223,10 +220,9 @@ novarocks.runtime.internal-communication-ingress.control-request-max-bytes=10485
 novarocks.runtime.internal-communication-ingress.control-response-max-bytes=67108864
 novarocks.cluster.heartbeat-interval-ms=1000
 novarocks.cluster.heartbeat-timeout-retries=3
-novarocks.cluster.backend-announce-lease-ttl-ms=5000
 ```
 
-RPC ingress 的 FE 设置连接 report runtime，并提供 RPC 客户端消息长度上限。
+FE 的 RPC 消息上限用于出站客户端。
 将消息上限与 BE 一起部署，结合 transport 队列、BE Task 准备和结果窗口核对实际容量。
 
 匹配的 catalog 定义和通过认证及清单验证的实际 BE 一起决定片段放置。SQLite 继续保管 FE 本地应用状态。为每个角色安装实际使用的 Iceberg 定义和本机授权，见[角色本地 catalog 部署](catalogs.md)。Iceberg 支持持久表读写。Paimon 保留 catalog 配置及投影，目录和读取能力暂停。
@@ -444,8 +440,7 @@ curl --noproxy '*' -fsS "http://<fe-host>:8040/cluster-readyz"
 curl --noproxy '*' -fsS -H 'X-Trino-User: operator' "http://<fe-host>:8040/v1/frontend/backends"
 ```
 
-使用 FE 的主监听端口 `http-server.http.port` 并提供管理读取用户。响应的 `backends` 数组包含每个 BE 的
-`process_id`、`endpoint`、`identity_verified` 与 `eligible`；`endpoint` 为 Data endpoint。
+使用 FE 的主监听端口 `http-server.http.port` 并提供管理读取用户。schema 3 的 `backends` 按 Control 地址返回一行。首次拉取核实进程前，`process_id` 与 Data `endpoint` 为 null。
 至少应有一个 BE `eligible=true` 后再执行查询。
 
 执行最小查询：
@@ -458,26 +453,19 @@ SELECT 1;
 
 ## 配置与管理 BE
 
-每个 BE 使用自己的 deployable config，并指向同一个 FE RPC endpoint：
+worker 以 `config.properties` 的 `discovery.uri` 指定一个或多个逗号分隔的 HTTP(S) 入口。每次启动生成新的 UUIDv7，向每个入口公告 Control 地址。coordinator 每次拉取核对地址、部署、完整发布版本、状态及能力，并按准确进程和清单承诺核实 catalog。
 
-```toml
-[cluster]
-role = "be"
-frontend_endpoint = "fe.native.example:9080"
-backend_announce_interval_ms = 1000
-backend_announce_initial_backoff_ms = 100
-backend_announce_max_backoff_ms = 2000
+使用反向代理时，将 worker 的 `discovery.uri` 指向含前缀的公开入口。
+
+```properties
+discovery.uri=https://coordinator-gateway.example/analytics
 ```
 
-BE 每次启动生成新的 UUIDv7 process identity，并向 `[cluster].frontend_endpoint` 指定的
-FE 原有 gRPC listener announce。不可变 descriptor 同时携带准确 Data endpoint、
-mandatory Control endpoint、deployment ID、build identity、发布版本与 preparation positions；
-BE advertised Control 不依赖可选的 bounded-root 支持字段。
+代理将 `/analytics/novarocks/v1/announce` 转发到 FE 主 HTTP 的 `/novarocks/v1/announce`，保留请求方法、`text/plain` 正文和 `X-NovaRocks-Internal-Bearer`。代理附加 `X-Forwarded-*` 时，在 FE 的 `config.properties` 设置 `http-server.process-forwarded=IGNORE`。私有代理 CA 可通过 worker 进程的 `SSL_CERT_FILE` 或 `SSL_CERT_DIR` 配置，具体校验规则见 [内部通信](internal-communication.md#worker-公告入口和-https-信任)。
 
-FE 按该 descriptor 的 Control endpoint 反向 `Heartbeat`，并比较完整 descriptor。
-Data 或 Control endpoint 漂移都不能通过 exact heartbeat verification；同一 process
-identity 的不同 descriptor announce 也会拒绝。只有确认同版本并通过 catalog 核对的 BE 可承接新查询。
-管理 API `GET /v1/frontend/backends` 展示 process identity、lease、identity verification、reported state、发布版本、版本状态和 `eligible`。`ADD BACKEND`、`DROP BACKEND`、`[cluster].backends` 均不是产品接口。
+coordinator 可以运行独立的本机 SQL 入口。中断公告满 30 秒后，既有 worker RPC 即使仍健康也会失去新放置资格。确保代理随 coordinator 同步启动和恢复。多入口均可登记，部署者负责将 SQL 调度流量交给唯一的 active coordinator。
+
+升级时用目标版本的 `--print-config` 检查每份目录。将旧 `novarocks.internal-communication.frontend-endpoint` 迁到 worker 的 `discovery.uri`，删除旧 `novarocks.cluster.backend-announce-*` 键和 coordinator 的 RPC 监听键。成组替换所有角色二进制、目录、fixture 与管理读取器。
 
 ## 启停顺序
 
@@ -504,16 +492,16 @@ identity 的不同 descriptor announce 也会拒绝。只有确认同版本并�
 
 | 现象 | 处理方式 |
 | --- | --- |
-| 管理 API 的 `backends` 数组为空 | 确认 BE 已启动、`frontend_endpoint` 指向 FE RPC listener，且所有角色的内部通信配置一致。 |
-| BE 一直不 Eligible | 确认 FE 能访问 BE 的两个 advertised endpoint，特别是 Heartbeat 的 Control 端口；检查 announce 与完整 heartbeat descriptor、process identity 和 build diagnostics。 |
+| 管理 API 的 `backends` 数组为空 | 确认 BE 已启动、`discovery.uri` 可达 FE 主 HTTP 公告路由，且所有角色的内部通信配置一致。 |
+| BE 一直不 Eligible | 确认 FE 能访问 BE 的两个 advertised endpoint，特别是 Heartbeat 的 Control 端口；核对登记控制地址、最近心跳及 catalog、进程与发布版本诊断。 |
 | `Unauthenticated` 或内部通信配置导致启动失败 | 核对每个 FE/BE 的 `node.environment`、解析后的共享秘密与传输模式。 |
 | TLS handshake / certificate failure | 所有 role 必须使用同一 TLS mode；检查 advertised IP/DNS reference 与 certificate SAN，PEM mode 还要检查显式 trust roots。 |
 | Trino 返回 HTTP 403/401 | 使用允许的本机 Host，核对 CLI `--user` 与 FE 配置用户；远程访问通过本机客户端或 SSH tunnel。 |
 | Trino 返回 `ABANDONED_QUERY` | 客户端超过 `trino_client_timeout_ms` 没有拉取或心跳；这与查询执行超时不同。 |
 | 查询报 `role=fe: no live backend available` | 当前 FE 没有可调度的 live BE；先恢复或注册 BE。 |
 | FE 启动时拒绝 catalog | 运行 `--print-config --format json` 核对角色中的 catalog 文件和引用。动态模式需要开发构建和 FE 的 `catalog.store=memory`。 |
-| BE 启动时配置校验失败 | `role=be` 必须配置 `[cluster].frontend_endpoint` 和非零独立 `novarocks.internal-communication.control-port`，且不能配置 FE heartbeat 或 lease 设置。 |
-| RPC 或 management endpoint 冲突 | 让 FE Trino、FE GRPC、FE management HTTP、BE Data gRPC、BE Control gRPC、BE management HTTP 使用不重叠的 bind endpoint；同时检查 wildcard bind。 |
+| BE 启动时配置校验失败 | 核对 `discovery.uri`、角色专用键及两条 RPC 监听的非零独立端口。 |
+| RPC 或 management endpoint 冲突 | 让 FE 本机 SQL、FE 主 HTTP、BE Data gRPC、BE Control gRPC、BE management HTTP 使用不重叠的 bind endpoint；同时检查 wildcard bind。 |
 | 启动拒绝 RPC 文件描述符基线 | 检查 BE soft `RLIMIT_NOFILE` 至少 1024、FE 至少 2048；在启动环境设置，不依赖 Server 自动提高。 |
 | `/metrics` 在 gRPC port 不可用 | 改访问对应 role 的 `http-server.http.port`；metrics 使用 role-local registry，不会跨 FE/BE 混合。 |
 

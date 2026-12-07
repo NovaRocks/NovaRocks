@@ -26,17 +26,13 @@ use crate::rpc_channel_identity::InlineRpcChannelIdentity;
 
 const GEOMETRY: ResultSupportGeometry = ResultSupportGeometry::V1;
 const BACKENDS: usize = GEOMETRY.transport_maximum_live_backends as usize;
-const FRONTENDS: usize = GEOMETRY.transport_authenticated_live_frontends_per_backend as usize;
 const ROWS: usize = BACKENDS
     * (GEOMETRY.transport_exchange_connections_per_peer
         + GEOMETRY.transport_exchange_connecting_positions_per_peer
         + GEOMETRY.transport_exchange_closing_positions_per_peer
         + GEOMETRY.transport_runtime_filter_connections_per_peer
         + GEOMETRY.transport_runtime_filter_connecting_positions_per_peer
-        + GEOMETRY.transport_runtime_filter_closing_positions_per_peer) as usize
-    + FRONTENDS
-        * (1 + GEOMETRY.transport_connecting_positions_per_lane
-            + GEOMETRY.transport_closing_positions_per_lane) as usize;
+        + GEOMETRY.transport_runtime_filter_closing_positions_per_peer) as usize;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Phase {
@@ -105,11 +101,6 @@ fn limits(key: InlineRpcChannelIdentity) -> io::Result<Limits> {
             connecting: GEOMETRY.transport_runtime_filter_connecting_positions_per_peer as usize,
             closing: GEOMETRY.transport_runtime_filter_closing_positions_per_peer as usize,
         }),
-        (None, RpcMethod::AnnounceBackend) => Ok(Limits {
-            live: 1,
-            connecting: GEOMETRY.transport_connecting_positions_per_lane as usize,
-            closing: GEOMETRY.transport_closing_positions_per_lane as usize,
-        }),
         _ => Err(invalid()),
     }
 }
@@ -119,7 +110,6 @@ fn same_lane(first: InlineRpcChannelIdentity, second: InlineRpcChannelIdentity) 
         (Some(first_peer), Some(second_peer)) => {
             first_peer == second_peer && first.method() == second.method()
         }
-        (None, None) => first == second,
         _ => false,
     }
 }
@@ -143,11 +133,7 @@ impl State {
     }
 
     fn admits_peer(&self, key: InlineRpcChannelIdentity) -> bool {
-        let same_peer = |stored: InlineRpcChannelIdentity| match (stored.peer(), key.peer()) {
-            (Some(first), Some(second)) => first == second,
-            (None, None) => stored == key,
-            _ => false,
-        };
+        let same_peer = |stored: InlineRpcChannelIdentity| stored.peer() == key.peer();
         if self.rows.iter().any(|row| row.key.is_some_and(same_peer)) {
             return true;
         }
@@ -156,28 +142,15 @@ impl State {
             let Some(stored) = row.key else {
                 continue;
             };
-            if stored.peer().is_some() != key.peer().is_some() {
-                continue;
-            }
-            let previously_seen = self.rows[..index].iter().any(|previous| {
+            if !self.rows[..index].iter().any(|previous| {
                 previous
                     .key
-                    .is_some_and(|other| match (other.peer(), stored.peer()) {
-                        (Some(first), Some(second)) => first == second,
-                        (None, None) => other == stored,
-                        _ => false,
-                    })
-            });
-            if !previously_seen {
+                    .is_some_and(|other| other.peer() == stored.peer())
+            }) {
                 count += 1;
             }
         }
-        count
-            < if key.peer().is_some() {
-                BACKENDS
-            } else {
-                FRONTENDS
-            }
+        count < BACKENDS
     }
 }
 
@@ -280,7 +253,7 @@ impl RpcConnectionKeyCapacity {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_types::{BackendProcessId, CanonicalDnsName, ReferenceHost, RpcEndpoint};
+    use novarocks_types::{BackendProcessId, RpcEndpoint};
 
     fn key(peer: Option<u8>, method: RpcMethod, port: u16) -> InlineRpcChannelIdentity {
         let peer = peer.map(|suffix| {
@@ -304,16 +277,13 @@ mod tests {
     fn filter(peer: u8, port: u16) -> InlineRpcChannelIdentity {
         key(Some(peer), RpcMethod::TransmitRuntimeFilterEnvelope, port)
     }
-    fn membership(port: u16) -> InlineRpcChannelIdentity {
-        key(None, RpcMethod::AnnounceBackend, port)
-    }
     fn blocked<T: std::fmt::Debug>(result: io::Result<T>) {
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::WouldBlock);
     }
 
     #[test]
     fn frozen_rows_and_embedded_layout_are_finite() {
-        assert_eq!(ROWS, 230);
+        assert_eq!(ROWS, 224);
     }
 
     #[test]
@@ -396,38 +366,7 @@ mod tests {
     }
 
     #[test]
-    fn two_membership_endpoints_include_reference_host_kind() {
-        let capacity = RpcConnectionKeyCapacity::new().unwrap();
-        let ip = membership(9000);
-        let dns = InlineRpcChannelIdentity::from_parts(
-            None,
-            &RpcEndpoint::new(
-                ReferenceHost::Dns(CanonicalDnsName::parse("127.0.0.1").unwrap()),
-                9000,
-            )
-            .unwrap(),
-            RpcMethod::AnnounceBackend,
-        )
-        .unwrap();
-        assert_ne!(ip, dns);
-        let first = capacity.claim(ip).unwrap();
-        capacity.install(first).unwrap();
-        let second = capacity.claim(dns).unwrap();
-        capacity.install(second).unwrap();
-        blocked(capacity.claim(membership(9001)));
-        let connecting = capacity.claim(ip).unwrap();
-        blocked(capacity.install(connecting));
-        capacity.retire(first).unwrap();
-        capacity.install(connecting).unwrap();
-        blocked(capacity.claim(membership(9001)));
-        capacity.exit(first).unwrap();
-        blocked(capacity.claim(membership(9001)));
-        capacity.exit(connecting).unwrap();
-        capacity.claim(membership(9001)).unwrap();
-    }
-
-    #[test]
-    fn all_two_hundred_thirty_physical_rows_fit_without_a_spare_position() {
+    fn all_peer_lanes_fit_without_a_spare_position() {
         let capacity = RpcConnectionKeyCapacity::new().unwrap();
         let fill_lane = |key| {
             let closing = capacity.claim(key).unwrap();
@@ -441,10 +380,12 @@ mod tests {
         };
         for peer in 1..=BACKENDS as u8 {
             fill_lane(exchange(peer, 9000));
-            fill_lane(filter(peer, 9000));
+            if peer < BACKENDS as u8 {
+                fill_lane(filter(peer, 9000));
+            }
         }
-        fill_lane(membership(9000));
-        let last = fill_lane(membership(9001));
+        let last_key = filter(BACKENDS as u8, 9000);
+        let last = fill_lane(last_key);
         assert_eq!(
             capacity
                 .lock()
@@ -457,9 +398,8 @@ mod tests {
         );
         blocked(capacity.claim(exchange(1, 9001)));
         blocked(capacity.claim(exchange(33, 9000)));
-        blocked(capacity.claim(membership(9002)));
         capacity.exit(last).unwrap();
-        let replacement = capacity.claim(membership(9001)).unwrap();
+        let replacement = capacity.claim(last_key).unwrap();
         assert_eq!(replacement.index, last.index);
         assert!(replacement.generation > last.generation);
     }

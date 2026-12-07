@@ -45,9 +45,11 @@ use crate::task_result_writer::rpc_result_writer;
 use crate::worker_node_ingress::WorkerNodeTaskIngress;
 use crate::{
     BackendDataRuntime, BackendRpcTransport, RpcListener,
-    backend_announce::BackendAnnounceSupervisor, backend_heartbeat::BackendHeartbeatResponder,
+    backend_announce::{BackendAnnounceConfig, BackendAnnounceSupervisor},
+    backend_heartbeat::BackendHeartbeatResponder,
     backend_readiness::wait_for_backend_rpc_endpoint_ready,
-    runtime_filter_rpc::BackendRuntimeFilterEnvelopeIngress, task_protocol::TaskExecutionIngress,
+    runtime_filter_rpc::BackendRuntimeFilterEnvelopeIngress,
+    task_protocol::TaskExecutionIngress,
 };
 use novarocks_execution::runtime::function_set::SealedExecutionFunctionSet;
 use novarocks_execution::runtime::task::io::{
@@ -111,11 +113,7 @@ pub struct BackendServerConfig {
     pub query_work_limit: Option<std::num::NonZeroU64>,
     pub node_query_limit: Option<std::num::NonZeroU64>,
     pub rpc_transport: BackendRpcTransport,
-    /// Exact FE RPC ingress used exclusively for authenticated membership announce.
-    pub frontend_endpoint: RpcEndpoint,
-    pub announce_interval: Duration,
-    pub announce_initial_backoff: Duration,
-    pub announce_max_backoff: Duration,
+    pub announce: BackendAnnounceConfig,
     /// Server-validated hierarchy for retained query results.
     pub result_retained_limits: WorkerResultRetainedLimits,
     /// Independent finite CPU/installation/stack resources for root encoding.
@@ -835,7 +833,7 @@ impl BackendApplicationHost {
     pub fn publish_ready(&self) -> bool {
         let published = self.worker_node.publish_ready();
         if published {
-            self.announce_task.serving_changed();
+            self.announce_task.publish_ready();
         }
         published
     }
@@ -851,7 +849,6 @@ impl BackendApplicationHost {
         self.worker_node.begin_drain().map_err(|error| {
             BackendApplicationError::new(BackendApplicationErrorKind::Shutdown, error)
         })?;
-        self.announce_task.serving_changed();
         Ok(())
     }
 
@@ -988,10 +985,7 @@ impl BackendApplicationHost {
             query_work_limit,
             node_query_limit,
             rpc_transport,
-            frontend_endpoint,
-            announce_interval,
-            announce_initial_backoff,
-            announce_max_backoff,
+            announce,
             result_retained_limits,
             root_producer_limits,
 
@@ -1038,8 +1032,8 @@ impl BackendApplicationHost {
                 "backend advertised Control and data endpoints must be distinct",
             ));
         }
-        crate::rpc_fd_capacity::verify_rpc_file_descriptor_capacity(
-            novarocks_proto_codec::rpc::RpcEndpointDomain::BackendData,
+        crate::rpc_fd_capacity::verify_rpc_file_descriptor_capacity_for_role(
+            novarocks_types::ClusterRole::Be,
         )
         .map_err(|error| {
             BackendApplicationError::new(
@@ -1405,7 +1399,7 @@ impl BackendApplicationHost {
                 &bind_host,
                 control_grpc_port,
                 service,
-                native_trust,
+                Arc::clone(&native_trust),
                 rpc_transport.incoming_adapter(),
                 "backend-control",
                 novarocks_proto_codec::rpc::RpcEndpointDomain::BackendControl,
@@ -1443,13 +1437,9 @@ impl BackendApplicationHost {
             }
 
             let announce_task = BackendAnnounceSupervisor::start(
-                readiness_runtime,
-                frontend_endpoint,
-                process_descriptor.clone(),
-                serving,
-                announce_interval.max(Duration::from_millis(100)),
-                announce_initial_backoff,
-                announce_max_backoff,
+                announce,
+                process_descriptor.control_endpoint().rpc_endpoint().clone(),
+                native_trust,
                 #[cfg(novarocks_dev_controls)]
                 test_session.as_ref().is_some_and(|session| {
                     session
@@ -1850,11 +1840,8 @@ mod tests {
             node_version: NodeVersion::try_new("novarocks-test").unwrap(),
             function_set: test_execution_function_set(),
             rpc_transport: BackendRpcTransport::Plaintext,
-            frontend_endpoint: RpcEndpoint::from_host_port("127.0.0.1", unused_port())
-                .expect("valid frontend endpoint"),
-            announce_interval: Duration::from_secs(60),
-            announce_initial_backoff: Duration::from_millis(100),
-            announce_max_backoff: Duration::from_secs(2),
+            announce: super::BackendAnnounceConfig::prepare(&[])
+                .expect("no announcement destinations"),
             result_retained_limits: WorkerResultRetainedLimits::try_new(
                 16 * 1024 * 1024,
                 novarocks_execution_contract::result_support::ResultSupportGeometry::V1
@@ -1894,13 +1881,15 @@ mod tests {
         assert!(admitted.transport_admission().is_some());
         assert!(!original.channels().same_cache(admitted.channels()));
         let endpoint = RpcEndpoint::from_host_port("127.0.0.1", unused_port()).unwrap();
-        let key = crate::rpc_client::RpcChannelKey::membership(endpoint);
+        let key = crate::rpc_channel_identity::InlineRpcChannelIdentity::from_parts(
+            Some(BackendProcessId::new_v7()),
+            &endpoint,
+            novarocks_proto_codec::rpc::RpcMethod::DeliverExchangeUnit,
+        )
+        .unwrap();
         admitted.block_on(async {
             assert!(matches!(
-                admitted
-                    .channels()
-                    .acquire(key.inline_identity().unwrap())
-                    .await,
+                admitted.channels().acquire(key).await,
                 Ok(crate::rpc_channel_cache::Election::Leader(_))
             ));
         });
@@ -2333,15 +2322,7 @@ mod tests {
 
         let mut missing_auth = NovaRocksGrpcClient::new(connect_live_channel(grpc_port).await);
         let error = missing_auth
-            .heartbeat(HeartbeatRequest {
-                expected_process_id: Some(
-                    novarocks_proto_codec::membership::BackendProcessId::from_domain(
-                        host.process_descriptor().process_id(),
-                    )
-                    .as_proto()
-                    .clone(),
-                ),
-            })
+            .heartbeat(HeartbeatRequest {})
             .await
             .expect_err("RPC without JWT must fail before domain validation");
         assert_eq!(error.code(), tonic::Code::Unauthenticated);
@@ -2381,17 +2362,9 @@ mod tests {
             connect_live_channel(host.connectable_control_rpc_endpoint().port()).await,
             frontend_caller.client_interceptor(),
         );
-        let exact_heartbeat = HeartbeatRequest {
-            expected_process_id: Some(
-                novarocks_proto_codec::membership::BackendProcessId::from_domain(
-                    host.process_descriptor().process_id(),
-                )
-                .as_proto()
-                .clone(),
-            ),
-        };
+        let exact_heartbeat = HeartbeatRequest {};
         let before_ready = authenticated
-            .heartbeat(exact_heartbeat.clone())
+            .heartbeat(exact_heartbeat)
             .await
             .expect_err("startup connections cannot attest a Running Worker");
         assert_eq!(before_ready.code(), tonic::Code::Unavailable);
@@ -2401,6 +2374,17 @@ mod tests {
             .await
             .expect("authenticated heartbeat succeeds")
             .into_inner();
+        assert_eq!(
+            heartbeat
+                .descriptor
+                .as_ref()
+                .unwrap()
+                .process_id
+                .as_ref()
+                .unwrap()
+                .value,
+            host.process_descriptor().process_id().to_bytes()
+        );
         let capability = heartbeat
             .admission_epoch_capability
             .expect("heartbeat publishes the current admission epoch capability");
@@ -2418,15 +2402,7 @@ mod tests {
             .expect("authenticated test client is ready");
         let result: Result<tonic::Response<HeartbeatResponse>, tonic::Status> = grpc
             .unary(
-                tonic::Request::new(HeartbeatRequest {
-                    expected_process_id: Some(
-                        novarocks_proto_codec::membership::BackendProcessId::from_domain(
-                            host.process_descriptor().process_id(),
-                        )
-                        .as_proto()
-                        .clone(),
-                    ),
-                }),
+                tonic::Request::new(HeartbeatRequest {}),
                 "/novarocks.NovaRocksGrpc/Unknown"
                     .parse()
                     .expect("valid unknown RPC path"),

@@ -19,12 +19,19 @@
 
 use super::distributed_writer::{assert_commit_never_invoked, publication_terminals};
 use super::sql_execution_controls::{SqlIntentOwner, StatementSpec};
+use super::static_catalog_placement::StaticRestCatalogs;
 use super::trino_protocol::require_error;
 use crate::actors::sql::{self, SqlSession, StatementFailure, StatementResult, TrinoValue};
 use crate::actors::trino_protocol::TrinoClient;
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use anyhow::{Context, Result, bail, ensure};
-use novarocks_cluster_harness::TestClusterOwner;
+use novarocks_cluster_harness::{
+    BackendTopologyRow, CrossProcessRpcFaultProxyConfig, RoleTarget, RpcTrustFixture,
+    TestClusterOwner,
+    fixture_run::RunBudget,
+    preconfigured_catalog::PreparedRoleCatalogDirectory,
+    rpc_fault_proxy::{ProxyDirection, ProxyMode},
+};
 use novarocks_failpoint::target_binding::StatementExecutionBinding;
 use novarocks_types::{BackendProcessId, FrontendProcessId};
 use serde::Deserialize;
@@ -148,6 +155,7 @@ impl Drop for RestartAfterEstablishRendezvous {
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
         Box::new(BackendSelfRegistration),
+        Box::new(BackendDiscoveryIceberg::default()),
         Box::new(drain_and_replacement::DrainAndReplacement),
         Box::new(PreReadyReplan::default()),
         Box::new(PreReadyDmlNoRecovery::default()),
@@ -174,123 +182,334 @@ impl Scenario for BackendSelfRegistration {
         "membership/self-registration"
     }
 
-    fn run(&self, context: &mut ScenarioContext) -> Result<()> {
-        ensure!(
-            context.handle().be_count() == REQUIRED_BACKENDS,
-            "membership acceptance requires exactly {REQUIRED_BACKENDS} BEs"
-        );
-        let initial_process_ids = (0..REQUIRED_BACKENDS)
-            .map(|index| context.handle().backend_process_id(index))
-            .collect::<Result<Vec<_>>>()?;
-        // A parsed process identity is valid by construction, so the fact
-        // worth asserting is that the three backends are three *different*
-        // processes — a shared identity would mean the topology is not what
-        // this acceptance claims to exercise.
-        let distinct = initial_process_ids
-            .iter()
-            .collect::<std::collections::BTreeSet<_>>();
-        ensure!(
-            distinct.len() == initial_process_ids.len(),
-            "self-registered backends share a process identity: {initial_process_ids:?}"
-        );
-        context.action(format!(
-            "observed {} eligible self-registered backend process identities",
-            initial_process_ids.len()
-        ));
+    fn launch_config(&self, _scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
+        Ok(ScenarioLaunchConfig {
+            rpc_trust_fixture: RpcTrustFixture::plaintext_ip().with_announcement_proxy(),
+            fault_proxies: CrossProcessRpcFaultProxyConfig {
+                backend_retained_byte_limits: BTreeMap::from([(0, 4 * 1024 * 1024)]),
+            },
+            ..Default::default()
+        })
+    }
 
-        let actor = membership_http_actor(context, "original")?;
-        query_one(context, "before FE restart")?;
-        drain_and_replacement::require_readiness(context, "self-registration", 200)?;
-        let original_fe = require_nodes(context, &actor, "initial", &initial_process_ids)?;
-        let deadline = context.deadline();
-        context
-            .handle()
-            .drain_be_until(REQUIRED_BACKENDS - 1, deadline)
-            .context("gracefully drain one BE through SIGTERM")?;
-        query_one(context, "while one BE is draining")?;
-        let after_drain_fe = require_nodes(
+    fn run(&self, context: &mut ScenarioContext) -> Result<()> {
+        verify_registration(context, false)
+    }
+}
+
+#[derive(Default)]
+struct BackendDiscoveryIceberg {
+    fixtures: StaticRestCatalogs,
+}
+
+impl Scenario for BackendDiscoveryIceberg {
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures {
+            primary: "backend.membership",
+            secondary: &["catalog.placement"],
+        }
+    }
+
+    fn name(&self) -> &'static str {
+        "membership/discovery-iceberg"
+    }
+
+    fn is_explicit_stage(&self) -> bool {
+        true
+    }
+
+    fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
+        crate::scenarios::declarations::for_container("backend_membership", self.name(), true)
+    }
+
+    fn launch_config_with_fixture_run(
+        &self,
+        root: &Path,
+        budget: &RunBudget,
+    ) -> Result<ScenarioLaunchConfig> {
+        let definition =
+            self.fixtures
+                .catalog(root, budget, "worker_discovery", "worker-discovery")?;
+        let directory =
+            PreparedRoleCatalogDirectory::prepare(&root.join("discovery-catalog"), &[definition])?;
+        let mut launch = BackendSelfRegistration.launch_config(root)?;
+        directory.apply_to_overlay(&mut launch.config_overlay, RoleTarget::Fe);
+        for index in 0..REQUIRED_BACKENDS {
+            directory.apply_to_overlay(&mut launch.config_overlay, RoleTarget::Be(index));
+        }
+        Ok(launch)
+    }
+
+    fn run(&self, context: &mut ScenarioContext) -> Result<()> {
+        let mut client =
+            SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
+        client.execute("CREATE SCHEMA worker_discovery.acceptance")?;
+        client.execute("CREATE TABLE worker_discovery.acceptance.known_rows (id BIGINT)")?;
+        client.execute("INSERT INTO worker_discovery.acceptance.known_rows VALUES (41), (43)")?;
+        verify_registration(context, true)
+    }
+
+    fn teardown(&self) -> Result<()> {
+        self.fixtures.shutdown()
+    }
+}
+
+fn verify_registration(context: &mut ScenarioContext, iceberg: bool) -> Result<()> {
+    ensure!(
+        context.handle().be_count() == REQUIRED_BACKENDS,
+        "membership acceptance requires exactly {REQUIRED_BACKENDS} BEs"
+    );
+    let initial_process_ids = (0..REQUIRED_BACKENDS)
+        .map(|index| context.handle().backend_process_id(index))
+        .collect::<Result<Vec<_>>>()?;
+    // A parsed process identity is valid by construction, so the fact
+    // worth asserting is that the three backends are three *different*
+    // processes — a shared identity would mean the topology is not what
+    // this acceptance claims to exercise.
+    let distinct = initial_process_ids
+        .iter()
+        .collect::<std::collections::BTreeSet<_>>();
+    ensure!(
+        distinct.len() == initial_process_ids.len(),
+        "self-registered backends share a process identity: {initial_process_ids:?}"
+    );
+    context.action(format!(
+        "observed {} eligible self-registered backend process identities",
+        initial_process_ids.len()
+    ));
+
+    let initial_registration = context.handle().worker_announcement_observations()?;
+    ensure!(
+        initial_registration
+            .values()
+            .filter(|row| row.accepted > 0)
+            .count()
+            == REQUIRED_BACKENDS,
+        "cold start must accept an announcement for each worker Control address"
+    );
+    save_membership_observation(context, "cold-start-announcements", &initial_registration)?;
+
+    let actor = membership_http_actor(context, "original")?;
+    query_membership(context, "before FE restart", iceberg)?;
+    drain_and_replacement::require_readiness(context, "self-registration", 200)?;
+    let original_fe = require_nodes(context, &actor, "initial", &initial_process_ids)?;
+    let deadline = context.deadline();
+    context
+        .handle()
+        .drain_be_until(REQUIRED_BACKENDS - 1, deadline)
+        .context("gracefully drain one BE through SIGTERM")?;
+    query_membership(context, "while one BE is draining", iceberg)?;
+    let after_drain_fe = require_nodes(
+        context,
+        &actor,
+        "after-single-drain",
+        &initial_process_ids[..REQUIRED_BACKENDS - 1],
+    )?;
+    ensure!(
+        after_drain_fe == original_fe,
+        "BE drain changed the FE identity"
+    );
+    context.action(
+        "proved SIGTERM removes a BE from future eligibility while the remaining BEs serve queries",
+    );
+    let deadline = context.deadline();
+    context
+        .handle()
+        .restart_be_until(REQUIRED_BACKENDS - 1, deadline)
+        .context("replace drained BE and wait for a new eligible process identity")?;
+    let live_process_ids = (0..REQUIRED_BACKENDS)
+        .map(|index| context.handle().backend_process_id(index))
+        .collect::<Result<Vec<_>>>()?;
+    ensure!(
+        live_process_ids[REQUIRED_BACKENDS - 1] != initial_process_ids[REQUIRED_BACKENDS - 1],
+        "replacement after drain must receive a new BackendProcessId"
+    );
+    ensure!(
+        require_nodes(
             context,
             &actor,
-            "after-single-drain",
-            &initial_process_ids[..REQUIRED_BACKENDS - 1],
-        )?;
-        ensure!(
-            after_drain_fe == original_fe,
-            "BE drain changed the FE identity"
-        );
-        context.action(
-            "proved SIGTERM removes a BE from future eligibility while the remaining BEs serve queries",
-        );
-        let deadline = context.deadline();
-        context
-            .handle()
-            .restart_be_until(REQUIRED_BACKENDS - 1, deadline)
-            .context("replace drained BE and wait for a new eligible process identity")?;
-        let live_process_ids = (0..REQUIRED_BACKENDS)
-            .map(|index| context.handle().backend_process_id(index))
-            .collect::<Result<Vec<_>>>()?;
-        ensure!(
-            live_process_ids[REQUIRED_BACKENDS - 1] != initial_process_ids[REQUIRED_BACKENDS - 1],
-            "replacement after drain must receive a new BackendProcessId"
-        );
-        ensure!(
-            require_nodes(
-                context,
-                &actor,
-                "after-drained-replacement",
-                &live_process_ids
-            )? == original_fe,
-            "BE replacement changed FE identity",
-        );
+            "after-drained-replacement",
+            &live_process_ids
+        )? == original_fe,
+        "BE replacement changed FE identity",
+    );
 
-        let deadline = context.deadline();
-        context
-            .handle()
-            .restart_fe_until(deadline)
-            .context("restart FE and wait for BE renew announce plus exact heartbeat")?;
-        let after_fe_restart = (0..REQUIRED_BACKENDS)
-            .map(|index| context.handle().backend_process_id(index))
-            .collect::<Result<Vec<_>>>()?;
+    let mut old_exit = None;
+    context
+        .handle()
+        .restart_fe_with_after_exit_hook(&mut || {
+            old_exit = Some(Instant::now());
+            Ok(())
+        })
+        .context("restart coordinator and wait for fresh registration and verified placement")?;
+    let old_exit = old_exit.context("missing actual exit of the original coordinator")?;
+    let after_restart = context.handle().worker_announcement_observations()?;
+    let rows = context.handle().launched_backend_topology()?;
+    for row in &rows {
         ensure!(
-            after_fe_restart == live_process_ids,
-            "FE restart must rebuild membership from the same live BE process identities"
+            row.last_heartbeat_result.is_some(),
+            "restart has no heartbeat result for {row:?}"
         );
-        let actor = membership_http_actor(context, "restarted")?;
-        let restarted_fe = require_nodes(context, &actor, "after-fe-restart", &after_fe_restart)?;
+        let post = after_restart
+            .get(&row.control_endpoint.to_string())
+            .context("recovered worker is missing a real HTTP announcement")?;
         ensure!(
-            restarted_fe != original_fe,
-            "FE restart reused the original process identity"
+            post.last_accepted_request_at
+                .is_some_and(|started| started >= old_exit),
+            "worker {} was not accepted by the successor coordinator",
+            row.control_endpoint
         );
-        context.action("proved FE restart rebuilds only from BE renew announce and heartbeat");
-
-        let deadline = context.deadline();
-        context
-            .handle()
-            .restart_be_until(0, deadline)
-            .context("restart BE[0] and wait for replacement identity eligibility")?;
-        let replacement_process_id = context.handle().backend_process_id(0)?;
-        ensure!(
-            replacement_process_id != initial_process_ids[0],
-            "same endpoint replacement must receive a new BackendProcessId"
-        );
-        query_one(context, "after endpoint replacement")?;
-        let live_after_same_endpoint = (0..REQUIRED_BACKENDS)
-            .map(|index| context.handle().backend_process_id(index))
-            .collect::<Result<Vec<_>>>()?;
-        ensure!(
-            require_nodes(
-                context,
-                &actor,
-                "after-endpoint-replacement",
-                &live_after_same_endpoint
-            )? == restarted_fe,
-            "same-endpoint replacement changed the current FE identity",
-        );
-        context.action(
-            "proved endpoint replacement cannot inherit the prior process identity and remains queryable only after re-verification",
-        );
-        no_available_backends(context, &actor)
     }
+    save_membership_observation(context, "coordinator-restart-announcements", &after_restart)?;
+    save_membership_observation(context, "coordinator-restart-verified-workers", &rows)?;
+    let after_fe_restart = (0..REQUIRED_BACKENDS)
+        .map(|index| context.handle().backend_process_id(index))
+        .collect::<Result<Vec<_>>>()?;
+    ensure!(
+        after_fe_restart == live_process_ids,
+        "FE restart must rebuild membership from the same live BE process identities"
+    );
+    let actor = membership_http_actor(context, "restarted")?;
+    let restarted_fe = require_nodes(context, &actor, "after-fe-restart", &after_fe_restart)?;
+    ensure!(
+        restarted_fe != original_fe,
+        "FE restart reused the original process identity"
+    );
+    query_membership(context, "after coordinator restart", iceberg)?;
+    context.action("observed authenticated POST and verified placement for all original workers after coordinator restart");
+    require_independent_membership_links(context, &actor, iceberg)?;
+
+    let deadline = context.deadline();
+    context
+        .handle()
+        .restart_be_until(0, deadline)
+        .context("restart BE[0] and wait for replacement identity eligibility")?;
+    let replacement_process_id = context.handle().backend_process_id(0)?;
+    ensure!(
+        replacement_process_id != initial_process_ids[0],
+        "same endpoint replacement must receive a new BackendProcessId"
+    );
+    query_membership(context, "after endpoint replacement", iceberg)?;
+    let live_after_same_endpoint = (0..REQUIRED_BACKENDS)
+        .map(|index| context.handle().backend_process_id(index))
+        .collect::<Result<Vec<_>>>()?;
+    ensure!(
+        require_nodes(
+            context,
+            &actor,
+            "after-endpoint-replacement",
+            &live_after_same_endpoint
+        )? == restarted_fe,
+        "same-endpoint replacement changed the current FE identity",
+    );
+    context.action(
+        "proved endpoint replacement cannot inherit the prior process identity and remains queryable only after re-verification",
+    );
+    no_available_backends(context, &actor)
+}
+
+fn save_membership_observation(
+    context: &ScenarioContext,
+    phase: &str,
+    value: &impl serde::Serialize,
+) -> Result<()> {
+    fs::write(
+        context
+            .scenario_root()
+            .join(format!("membership-{phase}.json")),
+        serde_json::to_vec_pretty(value)?,
+    )?;
+    Ok(())
+}
+
+fn wait_membership(
+    context: &mut ScenarioContext,
+    phase: &str,
+    mut predicate: impl FnMut(&[BackendTopologyRow]) -> bool,
+) -> Result<Vec<BackendTopologyRow>> {
+    loop {
+        context.remaining(phase)?;
+        let rows = context.handle().frontend_backend_topology()?;
+        if predicate(&rows) {
+            save_membership_observation(context, phase, &rows)?;
+            return Ok(rows);
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn require_independent_membership_links(
+    context: &mut ScenarioContext,
+    actor: &TrinoClient,
+    iceberg: bool,
+) -> Result<()> {
+    let original = context.handle().launched_backend_topology()?;
+    let address = original[0].control_endpoint.clone();
+    let process = original[0].verified_process_id()?;
+    let control = context.handle().rpc_control_fault_proxy(0)?;
+    let prior = context.handle().worker_announcement_observations()?[&address.to_string()].accepted;
+    control.set_mode(ProxyDirection::ClientToUpstream, ProxyMode::Drop);
+    let outage = (|| -> Result<()> {
+        wait_membership(context, "control-blocked", |rows| {
+            rows.iter().any(|row| {
+                row.control_endpoint == address
+                    && !row.is_eligible_live()
+                    && row.consecutive_heartbeat_failures > 0
+            })
+        })?;
+        loop {
+            context.remaining("verify worker continues to announce with Control blocked")?;
+            let now = context.handle().worker_announcement_observations()?;
+            if now[&address.to_string()].accepted > prior {
+                let rows = context.handle().frontend_backend_topology()?;
+                let row = rows
+                    .iter()
+                    .find(|row| row.control_endpoint == address)
+                    .context("valid announcements did not keep the worker registration")?;
+                ensure!(row.verified_process_id()? == process && !row.is_eligible_live());
+                save_membership_observation(context, "control-blocked-announcements", &now)?;
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        Ok(())
+    })();
+    control.set_mode(ProxyDirection::ClientToUpstream, ProxyMode::Forward);
+    outage?;
+    wait_membership(context, "control-recovered", |rows| {
+        rows.iter().any(|row| {
+            row.control_endpoint == address
+                && row.is_eligible_live()
+                && row.verified_process_id().ok() == Some(process)
+        })
+    })?;
+
+    context.handle().block_worker_announcements(true)?;
+    let outage = (|| -> Result<()> {
+        let healthy = context.handle().launched_backend_topology()?;
+        ensure!(healthy.iter().all(|row| row.last_announce_age_ms < 30_000));
+        save_membership_observation(context, "announcements-blocked-before-expiry", &healthy)?;
+        wait_membership(context, "announcements-expired", |rows| rows.is_empty())?;
+        ensure!(
+            actor.get(&format!("{}/v1/info", actor.base()))?.status == 200,
+            "announcement expiry unexpectedly closed the independent SQL listener"
+        );
+        drain_and_replacement::require_readiness(context, "announcements-expired", 503)?;
+        Ok(())
+    })();
+    let resume = context.handle().block_worker_announcements(false);
+    membership_cleanup(outage, resume)?;
+    wait_membership(context, "announcement-link-recovered", |rows| {
+        rows.len() == original.len()
+            && original.iter().all(|expected| {
+                rows.iter().any(|row| {
+                    row.control_endpoint == expected.control_endpoint
+                        && row.process_id == expected.process_id
+                        && row.is_eligible_live()
+                })
+            })
+    })?;
+    query_membership(context, "after announcement link recovered", iceberg)
 }
 
 fn membership_http_actor(context: &ScenarioContext, launch: &str) -> Result<TrinoClient> {
@@ -306,25 +525,19 @@ fn membership_http_actor(context: &ScenarioContext, launch: &str) -> Result<Trin
 
 #[derive(Debug, Deserialize)]
 struct ObservedBackend {
-    process_id: String,
-    node_version: String,
+    process_id: Option<String>,
+    node_version: Option<String>,
     version_status: String,
-    reported_state: String,
+    reported_state: Option<String>,
     eligible: bool,
-    lease_valid: bool,
     identity_verified: bool,
-    endpoint_owned: bool,
 }
 
 impl ObservedBackend {
     fn expected_node_state(&self) -> &str {
         if self.eligible {
             "active"
-        } else if self.reported_state == "Draining"
-            && self.lease_valid
-            && self.identity_verified
-            && self.endpoint_owned
-        {
+        } else if self.reported_state.as_deref() == Some("Draining") && self.identity_verified {
             "draining"
         } else {
             "inactive"
@@ -353,14 +566,17 @@ fn management_backends(
     );
     let document: serde_json::Value = serde_json::from_str(&response.body)?;
     ensure!(
-        document["schema_version"] == 2,
+        document["schema_version"] == 3,
         "{phase}: unexpected topology document {document}"
     );
     let rows: Vec<ObservedBackend> = serde_json::from_value(document["backends"].clone())?;
     let mut backends = BTreeMap::new();
     for row in rows {
+        let Some(process_id) = row.process_id.clone() else {
+            continue;
+        };
         ensure!(
-            backends.insert(row.process_id.clone(), row).is_none(),
+            backends.insert(process_id, row).is_none(),
             "{phase}: management reported a duplicate BE process",
         );
     }
@@ -479,7 +695,7 @@ fn require_nodes(
             let matches_management = before.get(id).into_iter().chain(after.get(id)).any(|fact| {
                 fact.version_status == "Match"
                     && version == fe_version
-                    && version == &fact.node_version
+                    && Some(version.as_str()) == fact.node_version.as_deref()
                     && state == fact.expected_node_state()
             });
             ensure!(
@@ -630,20 +846,63 @@ fn no_available_backends(context: &mut ScenarioContext, actor: &TrinoClient) -> 
     Ok(())
 }
 
-fn query_one(context: &mut ScenarioContext, phase: &str) -> Result<()> {
-    let mut connection = {
-        context.remaining(&format!("connect {phase}"))?;
-        SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?
+fn query_membership(context: &mut ScenarioContext, phase: &str, iceberg: bool) -> Result<()> {
+    let (query, expected): (&str, &[i64]) = if iceberg {
+        (
+            "SELECT id FROM worker_discovery.acceptance.known_rows ORDER BY id",
+            &[41, 43],
+        )
+    } else {
+        ("SELECT 1", &[1])
     };
+    let mut work_before = Vec::new();
+    if iceberg {
+        let rows = context.handle().frontend_backend_topology()?;
+        for index in 0..REQUIRED_BACKENDS {
+            let port = context.handle().rpc_be_endpoint(index)?.port();
+            if rows
+                .iter()
+                .any(|row| row.grpc_port == Some(port) && row.is_eligible_live())
+            {
+                work_before.push((
+                    index,
+                    context
+                        .handle()
+                        .backend_task_execution_tasks_created(index)?,
+                ));
+            }
+        }
+    }
+    context.remaining(phase)?;
+    let mut connection =
+        SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
     let rows = sql::integer_column(
         &connection
-            .execute("SELECT 1")
+            .execute(query)
             .with_context(|| format!("run distributed query {phase}"))?,
     )?;
     ensure!(
-        rows == vec![1],
+        rows == expected,
         "distributed query {phase} returned {rows:?}"
     );
+    if iceberg {
+        let work_after = work_before
+            .iter()
+            .map(|(index, _)| {
+                context
+                    .handle()
+                    .backend_task_execution_tasks_created(*index)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        ensure!(
+            work_after
+                .iter()
+                .zip(&work_before)
+                .any(|(after, (_, before))| after > before),
+            "Iceberg query {phase} did not create remote worker tasks"
+        );
+        context.action(format!("Iceberg query {phase} returned {rows:?} and created remote worker tasks ({work_before:?} → {work_after:?})"));
+    }
     Ok(())
 }
 

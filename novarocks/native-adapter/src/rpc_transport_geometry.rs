@@ -422,7 +422,6 @@ fn per_peer_connections(g: &ResultSupportGeometry, lane: RpcLane) -> io::Result<
                 g.transport_runtime_filter_closing_positions_per_peer,
             )?,
         ),
-        RpcLane::Membership => add(1, fe_tails),
     }
 }
 
@@ -446,15 +445,12 @@ fn envelope(
             (RuntimeFilter, Incoming, backends),
             (Exchange, Outgoing, backends),
             (RuntimeFilter, Outgoing, backends),
-            (Membership, Outgoing, frontends),
         ],
         TransportRole::Frontend => &[
             (ResultData, Outgoing, backends),
             (Submission, Outgoing, backends),
             (Observation, Outgoing, backends),
             (LifecycleControl, Outgoing, backends),
-            // The report listener serves every Backend's announcement.
-            (Membership, Incoming, backends),
         ],
     };
     let streams = g.transport_streams_per_connection;
@@ -492,19 +488,10 @@ fn envelope(
             structural_bytes,
         });
     }
-    let outgoing_handshake_positions = add(
+    let handshake_positions = add(
         u64::try_from(admission.data_handshakes).map_err(|_| refuse("handshakes overflow"))?,
         u64::try_from(admission.control_handshakes).map_err(|_| refuse("handshakes overflow"))?,
     )?;
-    let handshake_positions = if role == TransportRole::Frontend {
-        add(
-            outgoing_handshake_positions,
-            u64::try_from(AdmissionDimensions::frontend_membership(g)?.1)
-                .map_err(|_| refuse("membership handshakes overflow"))?,
-        )?
-    } else {
-        outgoing_handshake_positions
-    };
     Ok(RpcTransportEnvelope {
         role,
         lanes: out,

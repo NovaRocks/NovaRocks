@@ -2158,6 +2158,7 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
     let members: Arc<[FrozenMember]> = Arc::from([FrozenMember {
         participation,
         endpoint,
+        observation: None,
     }]);
     let process_source = ActorId::new(3).unwrap();
     let process = Arc::new(Mutex::new(AttemptCallSource::new(

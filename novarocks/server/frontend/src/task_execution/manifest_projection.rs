@@ -39,7 +39,7 @@ use novarocks_coordination_types::{
 };
 use novarocks_execution_contract::BackendProcessDescriptor;
 use novarocks_execution_contract::{AdmissionEpochCapability, ParticipationRef, TaskIdentity};
-use novarocks_query::api::PlanSeal;
+use novarocks_query::api::{BackendProcessObservationPort, PlanSeal};
 use novarocks_query::coordination::ReplacementWorkerAdmissionEvidence;
 use novarocks_result_types::PerKind;
 use novarocks_task_codec::TransportBudget;
@@ -105,6 +105,7 @@ impl ManifestAttemptInputs {
             members.push(FrozenMember {
                 participation: participation.participation(),
                 endpoint: descriptor.endpoint().clone(),
+                observation: None,
             });
             backends.push(descriptor.clone());
         }
@@ -120,6 +121,19 @@ impl ManifestAttemptInputs {
             members: members.into(),
             backends: backends.into(),
         })
+    }
+
+    pub(crate) fn bind_process_observations(
+        mut self,
+        port: &dyn BackendProcessObservationPort,
+    ) -> Self {
+        for member in Arc::get_mut(&mut self.members).expect("unshared projected membership") {
+            member.observation = port.bind_process_at_endpoint(
+                member.participation.backend_process_id(),
+                &member.endpoint,
+            );
+        }
+        self
     }
 
     /// Reserve the one public status and protocol-fact projections while the
