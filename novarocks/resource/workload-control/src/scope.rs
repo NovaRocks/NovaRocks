@@ -321,6 +321,7 @@ pub(crate) struct State {
     pub control_used: u64,
     pub peak_held_bytes: u64,
     pub result_capacity: Option<crate::ResultCapacityConfig>,
+    pub result_replay_bytes: Option<Arc<crate::result_window::retained_bytes::ProcessReplayBytes>>,
     pub result_windows: crate::ResultCapacitySnapshot,
     pub peak_waiting: usize,
     pub peak_waiting_records: usize,

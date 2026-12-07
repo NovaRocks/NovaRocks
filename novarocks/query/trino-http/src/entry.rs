@@ -17,7 +17,8 @@
 
 use crate::{
     error_mapping::TrinoQueryError,
-    paging::PagePipeline,
+    json_bytes::BoundedJsonBytes,
+    paging::{PAGE_ENVELOPE_RESERVE_BYTES, PagePipeline},
     request::ParsedStatementRequest,
     settlement::{Disposition, Settlement},
 };
@@ -27,7 +28,7 @@ use novarocks_query::{
     query_control::{ClientQueryRegistration, ClientQueryText},
     session_effects::SessionEffects,
 };
-use novarocks_workload_control::ResultWindowAlias;
+use novarocks_workload_control::{ResultReplayBudget, ResultWindowAlias};
 use std::{
     sync::{Arc, Mutex},
     time::Instant,
@@ -53,6 +54,9 @@ pub(crate) struct Production {
 }
 pub(crate) struct Outcome {
     pub(crate) settlement: Option<Settlement>,
+    /// Original byte capacity, including when a driver has already settled a
+    /// command and relinquished its row pipeline.
+    pub(crate) replay_budget: Option<ResultReplayBudget>,
     pub(crate) error: Option<TrinoQueryError>,
     pub(crate) disposition: Disposition,
     pub(crate) effects: SessionEffects,
@@ -61,6 +65,9 @@ pub(crate) enum Phase {
     Expired,
     Registered,
     Executing,
+    Finishing {
+        token: u64,
+    },
     Settled {
         token: u64,
         page: Arc<Page>,
@@ -101,6 +108,8 @@ pub(crate) struct QueryEntry {
     pub(crate) started: Mutex<Option<Instant>>,
     pub(crate) command: watch::Sender<Option<Disposition>>,
     pub(crate) driver: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    pub(crate) finisher: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    pub(crate) terminal_envelope: Mutex<Option<BoundedJsonBytes>>,
     pub(crate) observation: crate::observation::TrinoProtocolObservation,
     pub(crate) requests: Notify,
     pub(crate) timer: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -110,6 +119,24 @@ impl QueryEntry {
         self.registration
             .as_ref()
             .expect("a published URI has an original query registration")
+    }
+
+    /// Establish the fixed minimum response before the original settlement
+    /// can win. Optional stage bytes use a separate reservation.
+    pub(crate) fn prepare_terminal_envelope(&self) {
+        let mut envelope = self.terminal_envelope.lock().expect("terminal envelope");
+        envelope.get_or_insert_with(|| {
+            BoundedJsonBytes::new(PAGE_ENVELOPE_RESERVE_BYTES)
+                .expect("the fixed terminal envelope can be prepared")
+        });
+    }
+
+    pub(crate) fn take_terminal_envelope(&self) -> BoundedJsonBytes {
+        self.terminal_envelope
+            .lock()
+            .expect("terminal envelope")
+            .take()
+            .expect("the fixed envelope was prepared before settlement")
     }
 
     pub(crate) fn retain_external_effect(

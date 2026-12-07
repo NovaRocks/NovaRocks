@@ -31,28 +31,14 @@ pub(crate) fn exact_json_bytes<T: Serialize + ?Sized>(
         limit: max_bytes,
     };
     serde_json::to_writer(&mut count, value)?;
-    let mut bytes = Vec::new();
-    bytes.try_reserve_exact(count.bytes).map_err(|error| {
-        serde_json::Error::io(io::Error::other(format!(
-            "allocate exact JSON metadata failed: {error}"
-        )))
-    })?;
-    if bytes.capacity() > max_bytes {
-        return Err(serde_json::Error::io(io::Error::other(
-            "JSON metadata allocation exceeds its admitted limit",
-        )));
-    }
-    let mut output = Exact {
-        bytes,
-        limit: count.bytes,
-    };
+    let mut output = BoundedJsonBytes::new(count.bytes).map_err(serde_json::Error::io)?;
     serde_json::to_writer(&mut output, value)?;
     if output.bytes.len() != count.bytes {
         return Err(serde_json::Error::io(io::Error::other(
             "immutable JSON metadata differs from its counted length",
         )));
     }
-    Ok(output.bytes)
+    Ok(output.finish())
 }
 struct Count {
     bytes: usize,
@@ -72,15 +58,51 @@ impl Write for Count {
         Ok(())
     }
 }
-struct Exact {
+/// A writer whose entire backing was admitted before construction.
+pub(crate) struct BoundedJsonBytes {
     bytes: Vec<u8>,
     limit: usize,
 }
-impl Write for Exact {
+
+impl BoundedJsonBytes {
+    pub(crate) fn new(limit: usize) -> io::Result<Self> {
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(limit).map_err(|error| {
+            io::Error::other(format!("allocate bounded JSON metadata failed: {error}"))
+        })?;
+        if bytes.capacity() > limit {
+            return Err(io::Error::other(
+                "JSON metadata allocation exceeds its admitted limit",
+            ));
+        }
+        Ok(Self { bytes, limit })
+    }
+
+    /// Write a flat object, leaving its closing delimiter for the caller.
+    pub(crate) fn begin_object<T: Serialize + ?Sized>(
+        &mut self,
+        value: &T,
+    ) -> Result<(), serde_json::Error> {
+        let start = self.bytes.len();
+        serde_json::to_writer(&mut *self, value)?;
+        if self.bytes.get(start) != Some(&b'{') || self.bytes.pop() != Some(b'}') {
+            return Err(serde_json::Error::io(io::Error::other(
+                "JSON metadata is not an object",
+            )));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn finish(self) -> Vec<u8> {
+        self.bytes
+    }
+}
+
+impl Write for BoundedJsonBytes {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         if bytes.len() > self.limit - self.bytes.len() {
             return Err(io::Error::other(
-                "immutable JSON metadata exceeds its counted length",
+                "immutable JSON metadata exceeds its admitted length",
             ));
         }
         self.bytes.extend_from_slice(bytes);
@@ -156,7 +178,7 @@ mod tests {
         };
         assert!(count.write_all(b"x").is_err());
         assert_eq!(count.bytes, usize::MAX);
-        let mut output = Exact {
+        let mut output = BoundedJsonBytes {
             bytes: Vec::with_capacity(1),
             limit: 1,
         };

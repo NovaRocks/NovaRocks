@@ -15,8 +15,17 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::error_mapping::TrinoQueryError;
+use crate::{
+    error_mapping::TrinoQueryError,
+    json_bytes::{BoundedJsonBytes, exact_json_bytes},
+    paging::{PAGE_ENVELOPE_RESERVE_BYTES, StageTreeNode, StageTreeUnavailable, try_stage_tree},
+};
 use bytes::Bytes;
+use novarocks_execution_contract::status::TaskExecutionCounters;
+use novarocks_query::query_control::{
+    StatementExecutionSnapshot, StatementOutputStageGraph, StatementStageSnapshot,
+};
+use novarocks_workload_control::ResultReplayBudget;
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -26,7 +35,6 @@ pub(crate) struct Envelope<'a> {
     info_uri: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     next_uri: Option<String>,
-    pub(crate) stats: Stats<'a>,
     warnings: [(); 0],
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<&'a TrinoQueryError>,
@@ -34,28 +42,139 @@ pub(crate) struct Envelope<'a> {
     update_type: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) update_count: Option<u64>,
+    // Keep this last so the separately admitted immutable tree can be
+    // appended inside stats without copying any of the tree backing.
+    pub(crate) stats: Stats<'a>,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Stats<'a> {
     state: &'a str,
     queued: bool,
-    scheduled: bool,
-    nodes: u64,
-    total_splits: u64,
-    queued_splits: u64,
-    running_splits: u64,
-    completed_splits: u64,
-    cpu_time_millis: u64,
-    wall_time_millis: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scheduled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    nodes: Option<u64>,
+    #[serde(flatten)]
+    processed: ProcessedStats,
     pub(crate) queued_time_millis: u64,
     pub(crate) elapsed_time_millis: u64,
-    processed_rows: u64,
-    processed_bytes: u64,
-    physical_input_bytes: u64,
-    physical_written_bytes: u64,
-    peak_memory_bytes: u64,
-    spilled_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    internal_network_input_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    physical_written_bytes: Option<u64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProcessedStats {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    total_splits: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    queued_splits: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    running_splits: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    completed_splits: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    processed_rows: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    processed_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    physical_input_bytes: Option<u64>,
+}
+
+impl From<TaskExecutionCounters> for ProcessedStats {
+    fn from(counters: TaskExecutionCounters) -> Self {
+        Self {
+            total_splits: counters.total_drivers,
+            queued_splits: counters.queued_drivers,
+            running_splits: counters.running_drivers,
+            completed_splits: counters.completed_drivers,
+            processed_rows: counters.processed_rows,
+            processed_bytes: counters
+                .physical_input_bytes
+                .zip(counters.internal_network_input_bytes)
+                .and_then(|(physical, network)| physical.checked_add(network)),
+            physical_input_bytes: counters.physical_input_bytes,
+        }
+    }
+}
+
+impl Stats<'_> {
+    pub(crate) fn apply_execution(&mut self, snapshot: &StatementExecutionSnapshot) {
+        self.scheduled = snapshot.scheduled;
+        self.nodes = snapshot.nodes;
+        self.processed = snapshot.counters.into();
+        self.internal_network_input_bytes = snapshot.counters.internal_network_input_bytes;
+        self.physical_written_bytes = snapshot.counters.physical_written_bytes;
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StageFields<'a> {
+    stage_id: &'a str,
+    state: &'static str,
+    done: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    nodes: Option<u64>,
+    #[serde(flatten)]
+    processed: ProcessedStats,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failed_tasks: Option<u64>,
+    coordinator_only: bool,
+}
+
+struct ProjectedStage<'a> {
+    fields: StageFields<'a>,
+    upstream: &'a [usize],
+}
+
+impl<'a> From<&'a StatementStageSnapshot> for ProjectedStage<'a> {
+    fn from(stage: &'a StatementStageSnapshot) -> Self {
+        Self {
+            fields: StageFields {
+                stage_id: &stage.stage_id,
+                state: stage.state.as_str(),
+                done: stage.done,
+                nodes: stage.nodes,
+                processed: stage.counters.into(),
+                failed_tasks: stage.failed_tasks,
+                coordinator_only: false,
+            },
+            upstream: &stage.upstream,
+        }
+    }
+}
+
+impl<'a> StageTreeNode for ProjectedStage<'a> {
+    type Fields = StageFields<'a>;
+
+    fn fields(&self) -> &Self::Fields {
+        &self.fields
+    }
+
+    fn upstream(&self) -> &[usize] {
+        self.upstream
+    }
+
+    fn stage_id(&self) -> &str {
+        self.fields.stage_id
+    }
+}
+
+pub(crate) fn encode_root_stage(
+    graph: &StatementOutputStageGraph,
+    budget: &ResultReplayBudget,
+    protected_minimum: u64,
+) -> Result<Bytes, StageTreeUnavailable> {
+    let nodes = graph
+        .stages
+        .iter()
+        .map(ProjectedStage::from)
+        .collect::<Vec<_>>();
+    try_stage_tree(graph.root, &nodes, budget, protected_minimum)
 }
 pub(crate) fn envelope<'a>(
     id: &'a str,
@@ -74,23 +193,13 @@ pub(crate) fn envelope<'a>(
         stats: Stats {
             state,
             queued: state == "QUEUED",
-            // The original statement owner does not expose stage-scheduling telemetry.
-            scheduled: false,
-            nodes: 0,
-            total_splits: 0,
-            queued_splits: 0,
-            running_splits: 0,
-            completed_splits: 0,
-            cpu_time_millis: 0,
-            wall_time_millis: 0,
+            scheduled: None,
+            nodes: None,
+            processed: TaskExecutionCounters::default().into(),
             queued_time_millis: 0,
             elapsed_time_millis: 0,
-            processed_rows: 0,
-            processed_bytes: 0,
-            physical_input_bytes: 0,
-            physical_written_bytes: 0,
-            peak_memory_bytes: 0,
-            spilled_bytes: 0,
+            internal_network_input_bytes: None,
+            physical_written_bytes: None,
         },
         warnings: [],
         error,
@@ -104,13 +213,35 @@ pub(crate) fn page_chunks(
     envelope: Envelope<'_>,
     columns: Option<&Bytes>,
     rows: Option<Bytes>,
+    stage_tree: Option<Bytes>,
+    reserved: Option<BoundedJsonBytes>,
 ) -> Vec<Bytes> {
-    let mut prefix =
-        crate::json_bytes::exact_json_bytes(&envelope, crate::paging::PAGE_ENVELOPE_RESERVE_BYTES)
-            .expect("frozen envelope fits its admitted bound");
-    let close = prefix.pop();
-    assert_eq!(close, Some(b'}'));
-    let mut chunks = vec![Bytes::from(prefix)];
+    let compact = reserved.is_some();
+    let mut prefix = if let Some(mut prepared) = reserved {
+        prepared
+            .begin_object(&envelope)
+            .expect("minimal terminal envelope fits its reserved backing");
+        prepared.finish()
+    } else {
+        let mut prefix = exact_json_bytes(&envelope, PAGE_ENVELOPE_RESERVE_BYTES)
+            .expect("minimal running envelope fits its admitted bound");
+        assert_eq!(prefix.pop(), Some(b'}'));
+        prefix
+    };
+    if stage_tree.is_some() {
+        assert_eq!(prefix.pop(), Some(b'}'));
+    }
+    let prefix = if compact {
+        Bytes::from(prefix.into_boxed_slice())
+    } else {
+        Bytes::from(prefix)
+    };
+    let mut chunks = vec![prefix];
+    if let Some(tree) = stage_tree {
+        chunks.push(Bytes::from_static(b",\"rootStage\":"));
+        chunks.push(tree);
+        chunks.push(Bytes::from_static(b"}"));
+    }
     if let Some(columns) = columns {
         chunks.push(Bytes::from_static(b",\"columns\":"));
         chunks.push(columns.clone());
@@ -126,59 +257,4 @@ pub(crate) fn page_chunks(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn maximal_frozen_envelope_fits_reserve_without_geometric_growth_or_message_tree() {
-        let message = "x".repeat(16 * 1024 - 2); // JSON value quotes are part of the wire bound.
-        let error = TrinoQueryError {
-            message,
-            error_code: i32::MAX,
-            error_name: "GENERIC_INSUFFICIENT_RESOURCES",
-            error_type: "INSUFFICIENT_RESOURCES",
-            error_location: Some(crate::error_mapping::TrinoErrorLocation {
-                line_number: u32::MAX,
-                column_number: u32::MAX,
-            }),
-            sql_state: None,
-            failure_info: None,
-        };
-        let mut value = envelope(
-            "99991231_235959_99999_zzzzz",
-            "http://localhost:65535",
-            "ffffffffffffffffffffffffffffffff",
-            Some(u64::MAX),
-            "FINISHED",
-            Some(&error),
-            Some("ALTER MATERIALIZED VIEW REFRESH"),
-        );
-        value.update_count = Some(u64::MAX);
-        value.stats.elapsed_time_millis = u64::MAX;
-        value.stats.queued_time_millis = u64::MAX;
-        let expected = serde_json::to_vec(&value).unwrap();
-        assert!(
-            expected.len() - serde_json::to_vec(&error.message).unwrap().len()
-                <= crate::paging::PAGE_ENVELOPE_METADATA_BYTES
-        );
-        assert!(expected.len() <= crate::paging::PAGE_ENVELOPE_RESERVE_BYTES);
-        let chunks = page_chunks(value, None, None);
-        let actual = chunks
-            .iter()
-            .flat_map(|chunk| chunk.iter().copied())
-            .collect::<Vec<_>>();
-        assert_eq!(actual, expected);
-        let decoded: serde_json::Value = serde_json::from_slice(&actual).unwrap();
-        assert!(decoded.get("partialCancelUri").is_none());
-    }
-    #[test]
-    fn unknown_envelope_growth_is_refused_before_payload_allocation() {
-        let source = "x".repeat(crate::paging::PAGE_ENVELOPE_RESERVE_BYTES);
-        assert!(
-            crate::json_bytes::exact_json_bytes(
-                &source,
-                crate::paging::PAGE_ENVELOPE_RESERVE_BYTES
-            )
-            .is_err()
-        );
-    }
-}
+mod tests;

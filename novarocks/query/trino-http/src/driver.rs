@@ -122,6 +122,7 @@ fn command_outcome(query_id: &str, disposition: Disposition) -> Outcome {
 fn failed(error: TrinoQueryError) -> Outcome {
     Outcome {
         settlement: None,
+        replay_budget: None,
         error: Some(error),
         disposition: Disposition::Fail,
         effects: SessionEffects::default(),
@@ -461,6 +462,7 @@ pub(crate) async fn run(
     publish(
         &entry,
         Outcome {
+            replay_budget: owner.replay_budget(),
             settlement: Some(Settlement {
                 owner,
                 terminal,
@@ -572,10 +574,12 @@ async fn append(
                 )
                 .into());
             }
-            let row_fits = span
-                .starts_row
-                .is_none_or(|n| pipe.can_start(n.get() as usize));
-            if !retained && !pipe.ready() && row_fits && pipe.reclaim() {
+            if !retained
+                && !pipe.ready()
+                && pipe
+                    .prepare_row(span.starts_row.map(|n| n.get() as usize))
+                    .map_err(|message| internal(entry.id.as_str(), &message))?
+            {
                 pipe.append(span)
                     .map_err(|message| internal(entry.id.as_str(), &message))?;
                 entry.progress.notify_waiters();
@@ -594,6 +598,7 @@ async fn append(
 }
 
 fn finish_command(entry: &QueryEntry, settlement: Settlement, requested: Disposition) {
+    let replay_budget = settlement.owner.replay_budget();
     entry
         .production
         .lock()
@@ -611,6 +616,7 @@ fn finish_command(entry: &QueryEntry, settlement: Settlement, requested: Disposi
     let (disposition, error) =
         command_receipt(entry.id.as_str(), requested, outcome, actual_reason, effect);
     let mut result = failed(error);
+    result.replay_budget = replay_budget;
     result.disposition = disposition;
     publish(entry, result);
 }

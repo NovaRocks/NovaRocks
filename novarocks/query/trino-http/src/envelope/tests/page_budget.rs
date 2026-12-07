@@ -1,0 +1,136 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+use super::super::*;
+
+#[test]
+fn maximal_frozen_envelope_fits_reserve_without_geometric_growth_or_message_tree() {
+    let message = "x".repeat(16 * 1024 - 2); // JSON value quotes are part of the wire bound.
+    let error = TrinoQueryError {
+        message,
+        error_code: i32::MAX,
+        error_name: "GENERIC_INSUFFICIENT_RESOURCES",
+        error_type: "INSUFFICIENT_RESOURCES",
+        error_location: Some(crate::error_mapping::TrinoErrorLocation {
+            line_number: u32::MAX,
+            column_number: u32::MAX,
+        }),
+        sql_state: None,
+        failure_info: None,
+    };
+    let mut value = envelope(
+        "99991231_235959_99999_zzzzz",
+        "http://localhost:65535",
+        "ffffffffffffffffffffffffffffffff",
+        Some(u64::MAX),
+        "FINISHED",
+        Some(&error),
+        Some("ALTER MATERIALIZED VIEW REFRESH"),
+    );
+    value.update_count = Some(u64::MAX);
+    value.stats.apply_execution(&StatementExecutionSnapshot {
+        scheduled: Some(false),
+        nodes: Some(u64::MAX),
+        counters: TaskExecutionCounters {
+            total_drivers: Some(u64::MAX),
+            queued_drivers: Some(u64::MAX),
+            running_drivers: Some(u64::MAX),
+            completed_drivers: Some(u64::MAX),
+            processed_rows: Some(u64::MAX),
+            physical_input_bytes: Some(u64::MAX - 1),
+            internal_network_input_bytes: Some(1),
+            physical_written_bytes: Some(u64::MAX),
+        },
+        output_stage: None,
+    });
+    value.stats.elapsed_time_millis = u64::MAX;
+    value.stats.queued_time_millis = u64::MAX;
+    let expected = serde_json::to_vec(&value).unwrap();
+    assert!(
+        expected.len() - serde_json::to_vec(&error.message).unwrap().len()
+            <= crate::paging::PAGE_ENVELOPE_METADATA_BYTES
+    );
+    assert!(expected.len() <= crate::paging::PAGE_ENVELOPE_RESERVE_BYTES);
+    let scratch = BoundedJsonBytes::new(PAGE_ENVELOPE_RESERVE_BYTES).unwrap();
+    let chunks = page_chunks(value, None, None, None, Some(scratch));
+    let actual = chunks
+        .iter()
+        .flat_map(|chunk| chunk.iter().copied())
+        .collect::<Vec<_>>();
+    assert_eq!(actual, expected);
+    let decoded: serde_json::Value = serde_json::from_slice(&actual).unwrap();
+    assert!(decoded.get("partialCancelUri").is_none());
+}
+#[test]
+fn unknown_envelope_growth_is_refused_before_payload_allocation() {
+    let source = "x".repeat(crate::paging::PAGE_ENVELOPE_RESERVE_BYTES);
+    assert!(
+        crate::json_bytes::exact_json_bytes(&source, crate::paging::PAGE_ENVELOPE_RESERVE_BYTES)
+            .is_err()
+    );
+}
+
+#[test]
+fn admitted_tree_uses_its_original_chunk_and_omission_preserves_the_minimum_page() {
+    let tree =
+        Bytes::from_static(br#"{"stageId":"1.7","state":"RUNNING","done":false,"subStages":[]}"#);
+    let build = |tree| {
+        let mut page = envelope(
+            "query",
+            "http://localhost:80",
+            "slug",
+            Some(12),
+            "RUNNING",
+            None,
+            Some("INSERT"),
+        );
+        page.update_count = Some(5);
+        page.stats.apply_execution(&StatementExecutionSnapshot {
+            scheduled: Some(true),
+            nodes: Some(1),
+            counters: TaskExecutionCounters::default(),
+            output_stage: None,
+        });
+        page_chunks(
+            page,
+            Some(&Bytes::from_static(br#"[{"name":"rows"}]"#)),
+            Some(Bytes::from_static(b"[5]")),
+            tree,
+            None,
+        )
+    };
+    let chunks = build(Some(tree.clone()));
+    assert!(chunks.iter().any(|chunk| chunk.as_ptr() == tree.as_ptr()));
+    let decode = |chunks: &[Bytes]| {
+        let wire = chunks
+            .iter()
+            .flat_map(|chunk| chunk.iter().copied())
+            .collect::<Vec<_>>();
+        serde_json::from_slice::<serde_json::Value>(&wire).unwrap()
+    };
+    let mut with_tree = decode(&chunks);
+    let stage = with_tree["stats"]
+        .as_object_mut()
+        .unwrap()
+        .remove("rootStage")
+        .unwrap();
+    assert_eq!(stage["stageId"], "1.7");
+    assert_eq!(with_tree, decode(&build(None)));
+    assert_eq!(with_tree["updateCount"], 5);
+    assert_eq!(with_tree["data"], serde_json::json!([[5]]));
+    assert!(with_tree["stats"].get("processedRows").is_none());
+}
