@@ -4,7 +4,7 @@
 
 use super::{
     MembershipActor, REQUIRED_BACKENDS, RestartAfterEstablishRendezvous, membership_cleanup,
-    membership_http_actor, membership_statement, query_membership, require_nodes,
+    membership_http_actor, membership_statement, query_membership, require_nodes, wait_membership,
 };
 use crate::actors::sql::{SqlSession, StatementFailure};
 use crate::scenario::{
@@ -372,6 +372,16 @@ impl Scenario for WorkerDrainShutdown {
                 ),
                 "worker-drain-acquire-refusal.log",
             )?;
+
+            // Only the coordinator's own pull can withdraw a draining worker.
+            // Keep the worker alive until that independent observation arrives.
+            wait_membership(context, "worker-drain-coordinator-observed", |rows| {
+                rows.iter().any(|row| {
+                    row.reported_state.as_deref() == Some("Draining")
+                        && !row.eligible
+                        && row.verified_process_id().ok() == Some(backend)
+                })
+            })?;
 
             drop(pending_receipt);
             context.handle().clear_query_lifecycle_faults()?;
