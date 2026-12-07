@@ -52,6 +52,12 @@ pub trait OperatorFactory: Send + Sync {
         false
     }
 
+    /// Whether this source introduces input positions to the Task. Local
+    /// fan-out, replay and operator state exports do not introduce input.
+    fn counts_task_input(&self) -> bool {
+        false
+    }
+
     /// Whether this factory's sinks are bound by an exchange edge gate set.
     ///
     /// Only push exchange sinks can be, and only when a caller supplied the

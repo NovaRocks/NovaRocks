@@ -29,6 +29,13 @@ use std::ops::Bound;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
+mod execution_info;
+use execution_info::StatementExecutionInfo;
+pub use execution_info::{
+    StatementExecutionError, StatementExecutionSnapshot, StatementExecutionWriter,
+    StatementOutputStageGraph, StatementStagePlan, StatementStageSnapshot, StatementStageState,
+    StatementTaskAcceptance, StatementTaskObservation,
+};
 mod history;
 use history::{HistoryCharge, RecentClientQueries};
 
@@ -261,21 +268,66 @@ struct ClientRegistration {
     cancellation: OnceLock<ClientQueryCancellation>,
     cancellation_requested: tokio::sync::Notify,
     conclusion: OnceLock<ClientQueryConclusion>,
+    execution: Weak<StatementExecutionInfo>,
+    delivery_execution: Mutex<Option<Arc<StatementExecutionInfo>>>,
 }
 
 impl ClientQueryRegistration {
     fn new(brand: &Arc<()>, id: ClientQueryId) -> Self {
+        let execution = Arc::<StatementExecutionInfo>::default();
         Self(Arc::new(ClientRegistration {
             brand: Arc::downgrade(brand),
             id,
             cancellation: OnceLock::new(),
             cancellation_requested: tokio::sync::Notify::new(),
             conclusion: OnceLock::new(),
+            execution: Arc::downgrade(&execution),
+            delivery_execution: Mutex::new(Some(execution)),
         }))
     }
 
     pub fn id(&self) -> &ClientQueryId {
         &self.0.id
+    }
+
+    /// Take the current execution facts, or the snapshot frozen by settlement.
+    pub fn execution_snapshot(&self) -> StatementExecutionSnapshot {
+        self.0
+            .execution
+            .upgrade()
+            .map_or_else(StatementExecutionSnapshot::default, |execution| {
+                execution.snapshot()
+            })
+    }
+
+    /// Read the latest exact observation without revising any exposed page.
+    pub fn observed_task_convergence(
+        &self,
+        task: novarocks_execution_contract::TaskIdentity,
+    ) -> Option<novarocks_execution_contract::TaskConvergenceReceipt> {
+        self.0.execution.upgrade()?.observed_task_convergence(task)
+    }
+
+    /// Only an already selected success waits for outstanding observation.
+    /// Failure and cancellation use the synchronous settlement snapshot.
+    pub async fn finished_execution_snapshot(&self) -> Option<StatementExecutionSnapshot> {
+        match self.0.conclusion.get() {
+            Some(ClientQueryConclusion::Finished) => {
+                Some(self.0.execution.upgrade()?.finished_snapshot().await)
+            }
+            _ => None,
+        }
+    }
+
+    /// Once the exact terminal bytes are installed, replays own the Page.
+    /// Original execution observers independently retain the raw graph through
+    /// their actual exit and may still accept exact late facts.
+    pub fn release_execution_delivery(&self) {
+        if self.0.conclusion.get().is_none() {
+            return;
+        }
+        let delivery_execution = self.0.delivery_execution.lock().unwrap().take();
+        drop(delivery_execution);
     }
 
     pub async fn cancellation_requested(&self) {
@@ -410,6 +462,10 @@ pub trait ClientQueryLifecyclePort: Send + Sync {
         identity: SessionIdentity,
         claim: ClientQueryClaim,
     ) -> Result<SessionToken, QueryControlError>;
+    fn statement_execution_writer(
+        &self,
+        statement: StatementToken,
+    ) -> Option<StatementExecutionWriter>;
     fn touch_client_query(&self, registration: &ClientQueryRegistration, time: ClientQueryTime);
     fn request_unstarted_client_cancel(
         &self,
@@ -662,6 +718,22 @@ impl ClientQueries {
         self.active.contains_key(query) || self.history.get(query.as_str()).is_some()
     }
 
+    pub(super) fn execution_writer(
+        &self,
+        query: &ClientQueryId,
+        statement: StatementToken,
+    ) -> Option<StatementExecutionWriter> {
+        let live = self.active.get(query)?;
+        if live.statement != Some(statement) {
+            return None;
+        }
+        live.registration
+            .0
+            .execution
+            .upgrade()
+            .map(StatementExecutionWriter::new)
+    }
+
     pub(super) fn install_statement(
         &mut self,
         query: &ClientQueryId,
@@ -765,6 +837,13 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
         self.register_client_session(identity, Some(claim))
     }
 
+    fn statement_execution_writer(
+        &self,
+        statement: StatementToken,
+    ) -> Option<StatementExecutionWriter> {
+        QueryApplicationControl::statement_execution_writer(self, statement)
+    }
+
     fn touch_client_query(&self, registration: &ClientQueryRegistration, time: ClientQueryTime) {
         let mut state = self.lock();
         if let Some(query) = state.client_queries.live_for(registration)
@@ -842,6 +921,12 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
             .active
             .remove(registration.id())
             .expect("verified original registration");
+        registration
+            .0
+            .execution
+            .upgrade()
+            .expect("original execution information belongs to the active delivery")
+            .settle(matches!(conclusion, ClientQueryConclusion::Finished));
         registration
             .0
             .conclusion

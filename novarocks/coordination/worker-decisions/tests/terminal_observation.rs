@@ -323,7 +323,10 @@ fn a_grouped_success_waits_for_independent_exit_output_and_original_physical_gat
             ..
         }
     )));
-    let exited = model.apply(ParticipationInput::CompletionExited { task: task() });
+    let exited = model.apply(ParticipationInput::CompletionExited {
+        task: task(),
+        counters: novarocks_execution_contract::TaskExecutionCounters::default(),
+    });
     let record = model.core.task(task()).unwrap();
     assert_eq!(record.state, TaskState::Finished);
     assert!(record.actual_stopped && record.resources_converged);
@@ -372,7 +375,10 @@ fn final_statistics_are_sealed_while_success_is_pending_and_late_samples_cannot_
         model.core.task(task()).unwrap().operator_statistics,
         statistics(7)
     );
-    model.apply(ParticipationInput::CompletionExited { task: task() });
+    model.apply(ParticipationInput::CompletionExited {
+        task: task(),
+        counters: novarocks_execution_contract::TaskExecutionCounters::default(),
+    });
     let info = model.final_info(10);
     assert_eq!(info.operator_statistics(), statistics(7));
     assert!(info.operator_statistics_truncated());
@@ -689,7 +695,10 @@ fn cancellation_between_the_grouped_success_intent_and_exit_keeps_its_winning_co
     });
     model.apply(ParticipationInput::Adjudicate { task: task() });
     assert_eq!(model.core.task(task()).unwrap().state, TaskState::Canceling);
-    model.apply(ParticipationInput::CompletionExited { task: task() });
+    model.apply(ParticipationInput::CompletionExited {
+        task: task(),
+        counters: novarocks_execution_contract::TaskExecutionCounters::default(),
+    });
     let record = model.core.task(task()).unwrap();
     assert_eq!(record.state, TaskState::Canceled);
     assert!(matches!(

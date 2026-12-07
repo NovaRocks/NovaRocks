@@ -670,3 +670,5 @@ fn client_query_lifecycle_retired_registration_cannot_install_work_in_its_old_se
     ));
     assert_eq!(fixture.workload.snapshot().root_responsibilities, 0);
 }
+
+mod statement_execution;

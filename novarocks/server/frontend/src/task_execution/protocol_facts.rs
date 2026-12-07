@@ -23,6 +23,9 @@ use super::graph::TaskGraph;
 use novarocks_coordination_types::{AttemptActivationIdentity, SelectedTaskTermination};
 use novarocks_execution_contract::{TaskIdentity, TaskStatus};
 use novarocks_query::api::PlanSeal;
+use novarocks_query::query_control::{
+    StatementExecutionWriter, StatementTaskAcceptance, StatementTaskObservation,
+};
 use novarocks_result_types::PerKind;
 #[cfg(test)]
 use novarocks_result_types::SummaryKind;
@@ -244,6 +247,7 @@ pub(super) struct AttemptProtocolFactsPublisher {
     last_owner_revision: Option<u64>,
     last_sealed: bool,
     revisions: watch::Sender<u64>,
+    statement_execution: Option<StatementExecutionWriter>,
 }
 /// Move-only: exactly one consumer drains the bounded coalesced dirty set.
 /// It retains its real current facts/tracker outside the transfer lock.
@@ -352,6 +356,7 @@ impl AttemptProtocolFactsPublisher {
                 last_owner_revision: None,
                 last_sealed: false,
                 revisions,
+                statement_execution: None,
             },
             AttemptProtocolFactsReceiver {
                 shared,
@@ -360,6 +365,18 @@ impl AttemptProtocolFactsPublisher {
             },
         )
     }
+
+    pub(super) fn bind_statement_execution(&mut self, writer: StatementExecutionWriter) {
+        assert!(
+            self.statement_execution.replace(writer).is_none(),
+            "one observation writer for the original attempt"
+        );
+    }
+
+    pub(super) fn statement_execution(&self) -> Option<&StatementExecutionWriter> {
+        self.statement_execution.as_ref()
+    }
+
     fn bind_identity(
         &mut self,
         activation: AttemptActivationIdentity,
@@ -400,6 +417,10 @@ impl AttemptProtocolFactsPublisher {
         self.bind_identity(activation)?;
         let mut seen = BTreeSet::new();
         let mut updates = Vec::with_capacity(batch.changes.len());
+        let mut statement_updates = self
+            .statement_execution
+            .as_ref()
+            .map(|_| Vec::with_capacity(batch.changes.len()));
         for change in &batch.changes {
             let index = self.shared.frozen.index(change.identity)?;
             if !seen.insert(index) {
@@ -407,26 +428,77 @@ impl AttemptProtocolFactsPublisher {
                     "core publication repeats a frozen Task slot",
                 ));
             }
+            let status = change.status.clone().map(Arc::new);
+            if let Some(observations) = &mut statement_updates {
+                let acceptance = match (change.create_ownership_proven, change.create_rejected) {
+                    (true, false) => Some(StatementTaskAcceptance::Accepted),
+                    (false, true) => Some(StatementTaskAcceptance::Rejected),
+                    (false, false) => None,
+                    (true, true) => {
+                        return Err(protocol_error(
+                            "core publication both accepts and rejects a Task",
+                        ));
+                    }
+                };
+                observations.push(StatementTaskObservation {
+                    identity: change.identity,
+                    acceptance,
+                    status: status.clone(),
+                    convergence: change.convergence,
+                });
+            }
             updates.push(Update {
                 index,
-                status: change.status.clone().map(Arc::new),
+                status,
                 writer_witness: change.first_writer_witness.clone().map(Arc::new),
             });
         }
-        self.publish_updates(
+        let applied = self.publish_updates_with_statement(
             batch.owner_revision,
             updates,
             batch.selected_failure.as_ref(),
             batch.root_success_sealed,
-        )
+            statement_updates,
+        )?;
+        #[cfg(novarocks_dev_controls)]
+        if applied && self.statement_execution.is_some() && batch.selected_failure.is_some() {
+            for receipt in batch.changes.iter().filter_map(|change| change.convergence) {
+                let identity = receipt.identity();
+                let execution = identity.query_execution_id();
+                eprintln!(
+                    "{} execution_id={}:{}:{} stage={} task={} backend={} version={}",
+                    novarocks_failpoint::observation_marker::TASK_CONVERGENCE_OBSERVED,
+                    execution.query_id().high(),
+                    execution.query_id().low(),
+                    execution.attempt_id().get(),
+                    identity.stage_id().get(),
+                    identity.task_id().get(),
+                    identity.backend_process_id(),
+                    receipt.version().get(),
+                );
+            }
+        }
+        Ok(applied)
     }
 
+    #[cfg(test)]
     fn publish_updates(
         &mut self,
         owner_revision: u64,
         updates: Vec<Update>,
         failure: Option<&SelectedTaskTermination>,
         sealed: bool,
+    ) -> Result<bool, TaskExecutionError> {
+        self.publish_updates_with_statement(owner_revision, updates, failure, sealed, None)
+    }
+
+    fn publish_updates_with_statement(
+        &mut self,
+        owner_revision: u64,
+        updates: Vec<Update>,
+        failure: Option<&SelectedTaskTermination>,
+        sealed: bool,
+        statement_updates: Option<Vec<StatementTaskObservation>>,
     ) -> Result<bool, TaskExecutionError> {
         if self.unchanged(owner_revision, sealed) {
             return Ok(false);
@@ -473,6 +545,13 @@ impl AttemptProtocolFactsPublisher {
                 .revision
                 .checked_add(1)
                 .ok_or_else(|| protocol_error("accepted protocol revision exhausted"))?;
+            if let Some((writer, changes)) =
+                self.statement_execution.as_ref().zip(statement_updates)
+            {
+                writer
+                    .observe_tasks(changes)
+                    .map_err(|error| TaskExecutionError::Schedule(error.to_string()))?;
+            }
             for update in updates {
                 let slot = &mut store.slots[update.index];
                 slot.status = update.status;
@@ -1146,6 +1225,9 @@ mod tests {
                 .into_iter()
                 .map(|identity| ProtocolTaskChange {
                     identity,
+                    create_ownership_proven: false,
+                    create_rejected: false,
+                    convergence: None,
                     status: Some(status(identity.task_id().get(), 2)),
                     first_writer_witness: None,
                 })
@@ -1251,11 +1333,17 @@ mod tests {
             vec![
                 ProtocolTaskChange {
                     identity: identity(1),
+                    create_ownership_proven: false,
+                    create_rejected: false,
+                    convergence: None,
                     status: Some(status(1, 2)),
                     first_writer_witness: None,
                 },
                 ProtocolTaskChange {
                     identity: identity(1),
+                    create_ownership_proven: false,
+                    create_rejected: false,
+                    convergence: None,
                     status: Some(status(1, 3)),
                     first_writer_witness: None,
                 },
@@ -1263,17 +1351,26 @@ mod tests {
             vec![
                 ProtocolTaskChange {
                     identity: identity(1),
+                    create_ownership_proven: false,
+                    create_rejected: false,
+                    convergence: None,
                     status: Some(status(1, 2)),
                     first_writer_witness: None,
                 },
                 ProtocolTaskChange {
                     identity: identity(4),
+                    create_ownership_proven: false,
+                    create_rejected: false,
+                    convergence: None,
                     status: Some(status(4, 2)),
                     first_writer_witness: None,
                 },
             ],
             vec![ProtocolTaskChange {
                 identity: identity(1),
+                create_ownership_proven: false,
+                create_rejected: false,
+                convergence: None,
                 status: Some(status(2, 2)),
                 first_writer_witness: None,
             }],
@@ -1337,11 +1434,17 @@ mod tests {
                     changes: vec![
                         ProtocolTaskChange {
                             identity: identity(1),
+                            create_ownership_proven: false,
+                            create_rejected: false,
+                            convergence: None,
                             status: Some(status(1, 2)),
                             first_writer_witness: None,
                         },
                         ProtocolTaskChange {
                             identity: identity(2),
+                            create_ownership_proven: false,
+                            create_rejected: false,
+                            convergence: None,
                             status: Some(status(2, 3)),
                             first_writer_witness: Some(witness.clone()),
                         },

@@ -33,6 +33,8 @@ use serde::{Deserialize, Serialize};
 use novarocks_fs::{FsAccessHandle, FsAccessResolver, FsScheme};
 use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind, ConnectorOperationControl};
 
+use novarocks_spi::connector::ConnectorIoBytesRecorder;
+
 use crate::access_binding::IcebergReadBinding;
 
 mod managed_create;
@@ -205,6 +207,8 @@ pub struct IcebergFileSystemFactory {
     creation: Option<ManagedWriteObjects>,
     #[serde(skip, default)]
     staged_paths: Option<crate::commit::data_writer::StagedPathJournal>,
+    #[serde(skip, default)]
+    written_bytes: Option<ConnectorIoBytesRecorder>,
 }
 
 impl IcebergFileSystemFactory {
@@ -214,6 +218,7 @@ impl IcebergFileSystemFactory {
             admission: None,
             creation: None,
             staged_paths: None,
+            written_bytes: None,
         }
     }
 }
@@ -232,6 +237,7 @@ impl StorageFactory for IcebergFileSystemFactory {
             admission: self.admission.clone(),
             creation: self.creation.clone(),
             staged_paths: self.staged_paths.clone(),
+            written_bytes: self.written_bytes.clone(),
         }))
     }
 }
@@ -246,6 +252,8 @@ pub struct IcebergFsStorage {
     creation: Option<ManagedWriteObjects>,
     #[serde(skip, default)]
     staged_paths: Option<crate::commit::data_writer::StagedPathJournal>,
+    #[serde(skip, default)]
+    written_bytes: Option<ConnectorIoBytesRecorder>,
 }
 
 impl IcebergFsStorage {
@@ -255,6 +263,7 @@ impl IcebergFsStorage {
             admission: None,
             creation: None,
             staged_paths: None,
+            written_bytes: None,
         }
     }
 
@@ -440,12 +449,16 @@ impl Storage for IcebergFsStorage {
         }
         // A dispatched single PUT is awaited to actual exit. Cancellation cannot
         // drop its future and pretend that its external write stopped.
+        let written = bs.len() as u64;
         op.write(&relative_path, bs).await.map_err(|e| {
             Error::new(
                 ErrorKind::Unexpected,
                 format!("fs write({path}) through {relative_path}: {e}"),
             )
         })?;
+        if let Some(counter) = &self.written_bytes {
+            counter.record(written);
+        }
         if let Some(permit) = &permit {
             permit.complete()?;
             permit.check_active()?;
@@ -463,7 +476,9 @@ impl Storage for IcebergFsStorage {
                     "managed Iceberg storage has no admitted binding",
                 )
             })?;
-            return creation.open(binding, path).await;
+            return creation
+                .open(binding, path, self.written_bytes.clone())
+                .await;
         }
         let progress = self
             .staged_paths
@@ -577,6 +592,7 @@ impl Storage for IcebergFsStorage {
             local_closed: false,
             accepted_bytes: 0,
             progress,
+            written_bytes: self.written_bytes.clone(),
         }))
     }
 
@@ -741,6 +757,7 @@ struct IcebergFsFileWrite {
     // Only writes returned successfully to the SDK contribute to stored size.
     accepted_bytes: u64,
     progress: Option<crate::commit::data_writer::StagedWriteProgress>,
+    written_bytes: Option<ConnectorIoBytesRecorder>,
 }
 
 impl IcebergFsFileWrite {
@@ -982,6 +999,7 @@ async fn await_stream_step<T>(
 #[async_trait]
 impl FileWrite for IcebergFsFileWrite {
     async fn write(&mut self, bs: Bytes) -> Result<()> {
+        let written = bs.len() as u64;
         let accepted_bytes = u64::try_from(bs.len())
             .ok()
             .and_then(|len| self.accepted_bytes.checked_add(len))
@@ -994,6 +1012,9 @@ impl FileWrite for IcebergFsFileWrite {
                 .write(bs)
                 .await
                 .map_err(|e| Error::new(ErrorKind::Unexpected, format!("fs write: {e}")))?;
+            if let Some(counter) = &self.written_bytes {
+                counter.record(written);
+            }
             self.record_accepted(accepted_bytes);
             return Ok(());
         }
@@ -1017,6 +1038,13 @@ impl FileWrite for IcebergFsFileWrite {
             Ok(accepted_bytes)
         })
         .await;
+        // The dispatch can succeed while cancellation wins. Preserve the
+        // physical write even when the original path must abort the object.
+        if result.is_ok()
+            && let Some(counter) = &self.written_bytes
+        {
+            counter.record(written);
+        }
         match result {
             Ok((accepted_bytes, None)) => {
                 self.record_accepted(accepted_bytes);
@@ -1110,6 +1138,7 @@ pub(crate) fn build_admitted_file_io_for_location(
         admission: Some(admission),
         creation: None,
         staged_paths: None,
+        written_bytes: None,
     }))
     .build()
 }
@@ -1121,6 +1150,7 @@ pub(crate) fn build_managed_file_io(
     physical: novarocks_spi::connector::write_stack::ConnectorWriterPhysicalContext,
     format: crate::delete_file::IcebergFileFormat,
     journal: crate::commit::data_writer::StagedPathJournal,
+    written_bytes: Option<ConnectorIoBytesRecorder>,
 ) -> std::result::Result<FileIO, ConnectorError> {
     let access = binding.resolve_access(location)?;
     if !supports_managed_create(&access) {
@@ -1145,16 +1175,19 @@ pub(crate) fn build_managed_file_io(
             journal,
         }),
         staged_paths: None,
+        written_bytes,
     }))
     .build())
 }
 
-pub(crate) fn build_tracked_staged_file_io(
+pub(crate) fn build_task_writer_file_io(
     binding: IcebergReadBinding,
-    staged_paths: crate::commit::data_writer::StagedPathJournal,
+    staged_paths: Option<crate::commit::data_writer::StagedPathJournal>,
+    written_bytes: Option<ConnectorIoBytesRecorder>,
 ) -> FileIO {
     FileIOBuilder::new(Arc::new(IcebergFileSystemFactory {
-        staged_paths: Some(staged_paths),
+        staged_paths,
+        written_bytes,
         ..IcebergFileSystemFactory::new(binding)
     }))
     .build()
@@ -1546,6 +1579,7 @@ mod tests {
                 local_closed: false,
                 accepted_bytes: 0,
                 progress: None,
+                written_bytes: None,
             },
             admission,
             events,
@@ -1556,6 +1590,8 @@ mod tests {
     async fn cancelled_stream_waits_for_retry_writer_exit_then_aborts_before_permit_release() {
         use crate::iceberg::io::FileWrite;
         let (mut writer, admission, events) = governed_mock_writer(false, false).await;
+        let written = novarocks_spi::connector::ConnectorIoBytes::default();
+        writer.written_bytes = Some(written.recorder());
         let task = tokio::spawn(async move { writer.write(Bytes::from_static(b"part")).await });
         events.started.notified().await;
         admission.cancellation.cancel();
@@ -1566,12 +1602,14 @@ mod tests {
         );
         assert_eq!(admission.semaphore.available_permits(), 0);
         assert_eq!(*events.log.lock().unwrap(), ["write-start"]);
+        assert_eq!(written.snapshot(), Some(0));
         events.resume.notify_one();
         assert!(task.await.unwrap().is_err());
         assert_eq!(
             *events.log.lock().unwrap(),
             ["write-start", "write-exit", "abort-exit"]
         );
+        assert_eq!(written.snapshot(), Some(4));
         assert_eq!(admission.semaphore.available_permits(), 1);
     }
 
@@ -1579,7 +1617,10 @@ mod tests {
     async fn failed_stream_aborts_with_restored_retry_owner() {
         use crate::iceberg::io::FileWrite;
         let (mut writer, admission, events) = governed_mock_writer(false, true).await;
+        let written = novarocks_spi::connector::ConnectorIoBytes::default();
+        writer.written_bytes = Some(written.recorder());
         assert!(writer.write(Bytes::from_static(b"part")).await.is_err());
+        assert_eq!(written.snapshot(), Some(0));
         assert_eq!(*events.log.lock().unwrap(), ["write-start", "abort-exit"]);
         assert_eq!(writer.accepted_bytes, 0);
         assert!(writer.local_closed);
@@ -2046,6 +2087,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn only_the_task_writer_file_io_contributes_accepted_bytes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let data = format!("file://{}/data.parquet", dir.path().display());
+        let metadata = format!("file://{}/manifest.avro", dir.path().display());
+        let binding = local_test_binding(None, tokio::runtime::Handle::current());
+        let written = novarocks_spi::connector::ConnectorIoBytes::default();
+        let task_io =
+            super::build_task_writer_file_io(binding.clone(), None, Some(written.recorder()));
+        let mut writer = task_io.new_output(&data).unwrap().writer().await.unwrap();
+        writer.write(Bytes::from_static(b"abc")).await.unwrap();
+        assert_eq!(written.snapshot(), Some(3));
+        writer.write(Bytes::from_static(b"de")).await.unwrap();
+        assert_eq!(writer.close().await.unwrap().size, 5);
+        assert_eq!(written.snapshot(), Some(5));
+        let metadata_io = build_file_io_for_location(&metadata, binding);
+        metadata_io
+            .new_output(&metadata)
+            .unwrap()
+            .write(Bytes::from_static(b"not a task artifact"))
+            .await
+            .unwrap();
+        assert_eq!(written.snapshot(), Some(5));
+    }
+
+    #[tokio::test]
     async fn iceberg_input_range_read_succeeds() {
         let dir = tempfile::tempdir().expect("tempdir");
         let file_path = dir.path().join("data.bin");
@@ -2294,6 +2360,7 @@ pub(crate) mod manifest_stream_tests {
                 local_closed: false,
                 accepted_bytes: 0,
                 progress: None,
+                written_bytes: None,
             }))
         }
     }

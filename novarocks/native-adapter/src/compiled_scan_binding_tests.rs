@@ -415,6 +415,7 @@ fn bind_filtered(
             ),
             query_options: &options,
             stop: ConnectorStopOwner::new().view(),
+            physical_input_bytes: Default::default(),
             runtime_filters: endpoints,
         },
     )

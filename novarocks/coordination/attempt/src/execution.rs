@@ -796,6 +796,18 @@ impl QueryTaskExecution {
         std::mem::take(&mut self.accepted_protocol_dirty_tasks)
     }
 
+    pub(crate) fn accepted_task_convergence(
+        &self,
+        identity: TaskIdentity,
+    ) -> Option<TaskConvergenceReceipt> {
+        let participation = self.task_by_identity_ref(identity)?.participation();
+        self.covered_observation
+            .get(&participation)?
+            .actual_stopped
+            .get(&identity)
+            .copied()
+    }
+
     pub(crate) fn accepted_protocol_writer_witness(
         &self,
         task: TaskId,
@@ -838,7 +850,15 @@ impl QueryTaskExecution {
         {
             diagnostics.observe_terminal(status)?;
         }
-        self.accepted_protocol_dirty_tasks.insert(task_id);
+        self.note_accepted_protocol_observation(identity)
+    }
+
+    fn note_accepted_protocol_observation(
+        &mut self,
+        identity: TaskIdentity,
+    ) -> Result<(), TaskExecutionError> {
+        self.accepted_protocol_dirty_tasks
+            .insert(identity.task_id());
         self.note_accepted_protocol_change()
     }
 
@@ -1664,6 +1684,7 @@ impl QueryTaskExecution {
             OperationKind::CreateTask => {
                 let participation = task.participation();
                 let was_owned = task.create_ownership_proven();
+                let was_rejected = task.create_rejected();
                 let participation_established = self
                     .owners
                     .get(&participation)
@@ -1673,27 +1694,36 @@ impl QueryTaskExecution {
                     .get(&participation)
                     .and_then(ParticipationOwner::create_refusal_observation_horizon);
                 let previous_status = task.status().map(TaskStatus::version);
-                let settlement = if prior_create {
+                let result = if prior_create {
                     task.on_prior_create_ack(
                         ack,
                         self.now,
                         participation_established,
                         observation_horizon,
-                    )?
+                    )
                 } else {
                     task.on_create_ack(
                         ack,
                         self.now,
                         participation_established,
                         observation_horizon,
-                    )?
+                    )
                 };
+                let became_owned = !was_owned && task.create_ownership_proven();
+                let create_rejected_without_custody = task.create_rejected();
+                let became_rejected = !was_rejected && create_rejected_without_custody;
                 let accepted_status_changed =
                     previous_status != task.status().map(TaskStatus::version);
-                if !matches!(settlement, CreateSettlement::Created) {
+                if !matches!(result, Ok(CreateSettlement::Created)) {
+                    drop(task);
+                    if became_owned || became_rejected {
+                        self.note_accepted_protocol_observation(identity)?;
+                    }
+                    let settlement = result?;
                     if let CreateSettlement::FailedClosed(_) = settlement {
                         return Err(TaskExecutionError::OperationFailed {
                             task: Some(identity),
+                            create_rejected_without_custody,
                             participation,
                             operation_id: ack.operation_id(),
                             kind: OperationKind::CreateTask,
@@ -1706,10 +1736,7 @@ impl QueryTaskExecution {
                     // to be handed out again by the next pump.
                     return Ok(());
                 }
-                if !was_owned
-                    && task.create_ownership_proven()
-                    && let Some(owner) = self.owners.get_mut(&participation)
-                {
+                if became_owned && let Some(owner) = self.owners.get_mut(&participation) {
                     owner.note_create_owned();
                 }
                 drop(task);
@@ -1717,6 +1744,8 @@ impl QueryTaskExecution {
                 // this path does not contribute to StatusReport.accepted.
                 if accepted_status_changed {
                     self.note_accepted_protocol_task(identity)?;
+                } else if became_owned {
+                    self.note_accepted_protocol_observation(identity)?;
                 }
                 self.reconcile_destination_input(identity)?;
                 self.settle_task_drain(stage_id, task_id);
@@ -1726,6 +1755,7 @@ impl QueryTaskExecution {
             OperationKind::UpdateTask => match task.on_update_ack(ack)? {
                 UpdateSettlement::FailedClosed(_) => Err(TaskExecutionError::OperationFailed {
                     task: Some(identity),
+                    create_rejected_without_custody: false,
                     participation,
                     operation_id: ack.operation_id(),
                     kind: OperationKind::UpdateTask,
@@ -1845,6 +1875,7 @@ impl QueryTaskExecution {
                         ReleaseSettlement::FailedClosed(_) => {
                             Err(TaskExecutionError::OperationFailed {
                                 task: None,
+                                create_rejected_without_custody: false,
                                 participation,
                                 operation_id: ack.operation_id(),
                                 kind: OperationKind::ReleaseParticipation,
@@ -1887,6 +1918,9 @@ impl QueryTaskExecution {
             owner.note_create_owned();
         } else if fenced_out && !was_fenced_out {
             owner.note_create_fenced_out();
+        }
+        if became_owned || (fenced_out && !was_fenced_out) {
+            self.note_accepted_protocol_observation(identity)?;
         }
         Ok(())
     }
@@ -2160,6 +2194,7 @@ impl QueryTaskExecution {
                     }
                 } else {
                     state.actual_stopped.insert(receipt.identity(), receipt);
+                    self.note_accepted_protocol_observation(receipt.identity())?;
                 }
                 report.ignored += 1;
             }
@@ -4140,8 +4175,13 @@ mod bounded_drain_tests {
                 .unwrap(),
             ReleaseProgress::Done(None)
         ));
-        let stopped =
-            |task| TaskConvergenceReceipt::actual_stopped(task, TaskConvergenceVersion::FIRST);
+        let stopped = |task| {
+            TaskConvergenceReceipt::actual_stopped(
+                task,
+                TaskConvergenceVersion::FIRST,
+                novarocks_execution_contract::TaskExecutionCounters::default(),
+            )
+        };
         execution
             .covered_observation
             .get_mut(&sender)
@@ -4740,9 +4780,11 @@ mod bounded_drain_tests {
         let error = execution
             .acknowledge(&refusal_reply(op, OperationOutcome::IdentityMismatch))
             .unwrap_err();
-        assert!(
-            matches!(error, TaskExecutionError::OperationFailed { task: Some(task), .. } if task == refused)
-        );
+        assert!(matches!(error, TaskExecutionError::OperationFailed {
+                task: Some(task),
+                create_rejected_without_custody: true,
+                ..
+            } if task == refused));
         let original = execution
             .rejected_create_observation_remaining(refused, participation, op)
             .unwrap();

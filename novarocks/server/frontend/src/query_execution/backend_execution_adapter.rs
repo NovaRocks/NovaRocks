@@ -1042,6 +1042,7 @@ impl LogicalExecutionLauncher for FrontendBackendLogicalExecutionLauncher {
             );
             let factory = ProductionDormantAttemptFactory {
                 logical_binding,
+                statement: original.statement_execution(),
                 metadata_io: OriginalAttemptMetadataSource::Read(Arc::downgrade(io)),
                 runtime: self.runtime.clone(),
                 options,
@@ -1193,6 +1194,7 @@ impl LogicalExecutionLauncher for FrontendBackendLogicalExecutionLauncher {
             );
             let factory = ProductionDormantAttemptFactory {
                 logical_binding,
+                statement: original.statement_execution(),
                 metadata_io: OriginalAttemptMetadataSource::Computation(Arc::downgrade(io)),
                 runtime: self.runtime.clone(),
                 options,
@@ -1275,6 +1277,8 @@ enum OriginalAttemptMetadataSource {
 }
 
 struct ProductionManifestAttemptProjection {
+    statement: Option<super::logical_execution::StatementExecutionProjection>,
+    statement_deadline: Option<Instant>,
     logical_binding: Arc<super::logical_binding::LogicalAttemptBindingCell>,
     metadata_io: OriginalAttemptMetadataSource,
     control_binding: BackendControlBinding,
@@ -1639,6 +1643,8 @@ impl AttemptSourceInputs<'_> {
 }
 
 struct DormantManifestHost {
+    statement: Option<super::logical_execution::StatementExecutionProjection>,
+    statement_deadline: Option<Instant>,
     activation_identity: novarocks_coordination_types::AttemptActivationIdentity,
     logical_binding: Arc<super::logical_binding::LogicalAttemptBindingCell>,
     runtime: FrontendBackendLogicalExecutionRuntime,
@@ -1773,8 +1779,15 @@ impl ProjectedManifestAttempt {
         }
         let prepared = host
             .prepared
-            .take()
+            .as_mut()
             .expect("one original Backend host installation");
+        let observed = match &host.statement {
+            Some(observation) => prepared
+                .bind_statement_execution(observation, host.statement_deadline)
+                .map_err(|error| projection_message(error.to_string()))?,
+            None => false,
+        };
+        let prepared = host.prepared.take().unwrap();
         let leases = crate::task_execution::lease::RequestedLeaseDurations::DEFAULT;
         #[cfg(novarocks_dev_controls)]
         let root_observer = host
@@ -1846,7 +1859,23 @@ impl ProjectedManifestAttempt {
             #[cfg(novarocks_dev_controls)]
             root_observer,
         }
-        .install()?;
+        .install();
+        let original = match original {
+            Ok(original) => original,
+            Err(error) => {
+                // Install returns before releasing the original startup gate.
+                // This graph consequently did not issue any Worker Tasks.
+                if observed
+                    && let Some(observation) = &host.statement
+                    && let Err(detail) = observation
+                        .writer
+                        .close_unstarted_attempt(activation.execution())
+                {
+                    tracing::error!(execution = ?activation.execution(), %detail, "Unstarted statement graph observation conflicts");
+                }
+                return Err(error);
+            }
+        };
         #[cfg(all(test, novarocks_dev_controls))]
         if let Some(row) = &fixture_row {
             row.bind_actual_exit(
@@ -1913,6 +1942,7 @@ fn attempt_id_seed() -> novarocks_attempt::ids::IdSeed {
 }
 
 struct ProductionDormantAttemptFactory {
+    statement: Option<super::logical_execution::StatementExecutionProjection>,
     logical_binding: Arc<super::logical_binding::LogicalAttemptBindingCell>,
     metadata_io: OriginalAttemptMetadataSource,
     runtime: FrontendBackendLogicalExecutionRuntime,
@@ -1964,6 +1994,11 @@ impl FrontendDormantAttemptFactory for ProductionDormantAttemptFactory {
             .backend_action_authority()
             .map_err(|error| attempt_failure(QueryFailureReason::PreparationProtocol, error))?;
         self.pending_projection = Some(ProductionManifestAttemptProjection {
+            statement: self.statement.clone(),
+            statement_deadline: request
+                .cancellation()
+                .deadline()
+                .map(|deadline| deadline.into_std()),
             logical_binding: self.logical_binding.clone(),
             metadata_io: self.metadata_io.clone(),
             control_binding: BackendControlBinding::default(),
@@ -2670,6 +2705,8 @@ impl ProductionManifestAttemptProjection {
             #[cfg(all(test, novarocks_dev_controls))]
             original_root_port,
             host: DormantManifestHost {
+                statement: self.statement.clone(),
+                statement_deadline: self.statement_deadline,
                 activation_identity,
                 logical_binding: self.logical_binding.clone(),
                 runtime: self.runtime.clone(),

@@ -522,6 +522,30 @@ fn multicast_sink_edges_bind_actual_graph_ids_and_endpoint_changes_only_metadata
             .with_leaf_sink(multicast_sink(&edges, leaf_targets)),
     )
     .expect("multicast graph");
+    let statement_stages = graph.statement_stages();
+    let leaf_stage = graph
+        .tasks()
+        .find(|task| task.fragment_id() == LEAF_FRAGMENT)
+        .unwrap()
+        .stage_id();
+    let middle_stage = graph
+        .tasks()
+        .find(|task| task.fragment_id() == MIDDLE_FRAGMENT)
+        .unwrap()
+        .stage_id();
+    let root_stage = graph.root_identity().stage_id();
+    let stage = |id| {
+        statement_stages
+            .iter()
+            .find(|stage| stage.stage == id)
+            .unwrap()
+    };
+    assert!(stage(leaf_stage).table_scan);
+    assert_eq!(stage(middle_stage).upstream.as_ref(), &[leaf_stage]);
+    assert_eq!(
+        stage(root_stage).upstream.as_ref(),
+        &[middle_stage, leaf_stage]
+    );
     let leaves = graph
         .tasks()
         .filter(|task| task.fragment_id() == LEAF_FRAGMENT)

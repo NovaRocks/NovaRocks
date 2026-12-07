@@ -141,7 +141,13 @@ fn a_paid_source_prefix_and_remaining_close_slice_publish_one_real_internal_wake
         },
         None,
     );
-    f.run(ParticipationInput::CompletionExited { task }, None);
+    f.run(
+        ParticipationInput::CompletionExited {
+            task,
+            counters: novarocks_execution_contract::TaskExecutionCounters::default(),
+        },
+        None,
+    );
     for fact in [
         PhysicalFact::LoaderExited,
         PhysicalFact::PreparationBodyExited,

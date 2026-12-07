@@ -1721,6 +1721,7 @@ impl TaskHostRecord {
                 actor: self.actor,
                 pending: self.pending.clone(),
                 health: self.health.clone(),
+                measurements: self.resources.port.measurements().clone(),
             },
         );
         self.resources.statistics = Some(inbox);
@@ -2012,6 +2013,7 @@ impl TaskHostRecord {
             sender,
             self.pending.clone(),
             self.health.clone(),
+            self.resources.port.measurements().clone(),
         );
         self.resources.completion_action = Some(custody);
         Ok(notice)

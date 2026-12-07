@@ -448,6 +448,7 @@ pub enum ParticipationInput {
     /// Neither a Task terminal nor preparation whole-exit supplies this fact.
     CompletionExited {
         task: TaskIdentity,
+        counters: novarocks_execution_contract::TaskExecutionCounters,
     },
     BindTaskShape {
         task: TaskIdentity,
@@ -472,6 +473,11 @@ pub enum ParticipationInput {
         task: TaskIdentity,
         statistics: Vec<OperatorStatistics>,
         truncated: bool,
+    },
+    ExecutionCounters {
+        task: TaskIdentity,
+        counters: novarocks_execution_contract::TaskExecutionCounters,
+        operators: Option<TerminalStatistics>,
     },
     Metrics {
         task: TaskIdentity,
@@ -631,6 +637,7 @@ pub enum ParticipationEffect {
         task: TaskIdentity,
         version: u64,
         snapshot: crate::convergence::TaskConvergenceSnapshot,
+        first_actual_stop: bool,
     },
     ApplyTaskDomains {
         request: InputId,
@@ -1561,7 +1568,7 @@ impl LiveParticipationCore {
             ParticipationInput::TerminalObservation { task, observation } => {
                 self.observe_terminal(task, observation, &mut step)?;
             }
-            ParticipationInput::CompletionExited { task } => {
+            ParticipationInput::CompletionExited { task, counters } => {
                 self.flush(task, &mut step)?;
                 let record = self.tasks.get_mut(&task).ok_or(CoreError::UnknownTask)?;
                 if !record.accepted() {
@@ -1569,6 +1576,15 @@ impl LiveParticipationCore {
                 }
                 record.runtime_actual_stopped_received = true;
                 record.runtime_resources_converged_received = true;
+                if let Some(previous) = record.final_execution_counters
+                    && previous != counters
+                {
+                    return Err(CoreError::IllegalFact);
+                }
+                record.final_execution_counters = Some(counters);
+                if !record.state.is_terminal() {
+                    record.pending_execution_counters = Some(counters);
+                }
                 let before = record.convergence.snapshot().version();
                 Self::apply_runtime_exit_receipts(record, before, &mut step)?;
                 self.try_finish_completion_intent(task, &mut step)?;
@@ -1691,15 +1707,45 @@ impl LiveParticipationCore {
             } => {
                 self.flush(task, &mut step)?;
                 let record = self.tasks.get_mut(&task).ok_or(CoreError::UnknownTask)?;
-                if !record.state.is_terminal() && !record.statistics_sealed {
-                    if !record.accepted() {
-                        return Err(CoreError::IllegalFact);
+                Self::record_operator_statistics(
+                    record,
+                    TerminalStatistics {
+                        statistics,
+                        truncated,
+                    },
+                )?;
+                self.try_finish_completion_intent(task, &mut step)?;
+            }
+            ParticipationInput::ExecutionCounters {
+                task,
+                counters,
+                operators,
+            } => {
+                self.flush(task, &mut step)?;
+                let record = self.tasks.get_mut(&task).ok_or(CoreError::UnknownTask)?;
+                if !record.accepted() {
+                    return Err(CoreError::IllegalFact);
+                }
+                if let Some(operators) = operators {
+                    Self::record_operator_statistics(record, operators)?;
+                }
+                if !record.state.is_terminal()
+                    && !record.runtime_actual_stopped_received
+                    && record
+                        .pending_execution_counters
+                        .or(record.execution_counters)
+                        != Some(counters)
+                {
+                    record.pending_execution_counters = Some(counters);
+                    let due = self.metric_due.entry(task).or_insert(now);
+                    if now.has_reached(*due) {
+                        self.metric_deadlines.remove(&(*due, task));
+                        record.bump_version();
+                        Self::publish_metrics(record, &mut step)?;
+                        *due = now.saturating_add(self.config.metric_publish_interval);
+                    } else {
+                        self.metric_deadlines.insert((*due, task));
                     }
-                    if statistics.len() > FINAL_TASK_INFO_MAX_OPERATORS {
-                        return Err(CoreError::IllegalFact);
-                    }
-                    record.operator_statistics_truncated |= truncated;
-                    record.operator_statistics = statistics;
                 }
                 self.try_finish_completion_intent(task, &mut step)?;
             }
@@ -1726,15 +1772,7 @@ impl LiveParticipationCore {
                         if now.has_reached(*due) {
                             self.metric_deadlines.remove(&(*due, task));
                             record.bump_version();
-                            let snapshot = Self::compose(record)?;
-                            record.published = snapshot.clone();
-                            step.effects.push(ParticipationEffect::PublishMetrics {
-                                task,
-                                version: record.version,
-                                facts,
-                                writer: record.writer,
-                                snapshot,
-                            });
+                            Self::publish_metrics(record, &mut step)?;
                             *due = now.saturating_add(self.config.metric_publish_interval);
                         } else {
                             self.metric_deadlines.insert((*due, task));
@@ -2085,17 +2123,7 @@ impl LiveParticipationCore {
                         let record = self.tasks.get_mut(&task).ok_or(CoreError::UnknownTask)?;
                         if !record.state.is_terminal() {
                             record.bump_version();
-                            let facts = self.metrics[&task];
-                            record.resources = facts;
-                            let snapshot = Self::compose(record)?;
-                            record.published = snapshot.clone();
-                            step.effects.push(ParticipationEffect::PublishMetrics {
-                                task,
-                                version: record.version,
-                                facts,
-                                writer: record.writer,
-                                snapshot,
-                            });
+                            Self::publish_metrics(record, &mut step)?;
                             self.metric_due.insert(
                                 task,
                                 now.saturating_add(self.config.metric_publish_interval),
@@ -2436,10 +2464,40 @@ impl LiveParticipationCore {
     fn compose(task: &TaskRecord) -> Result<TaskStatus, CoreError> {
         task.compose_status()
     }
+    fn record_operator_statistics(
+        record: &mut TaskRecord,
+        snapshot: TerminalStatistics,
+    ) -> Result<(), CoreError> {
+        if !record.state.is_terminal() && !record.statistics_sealed {
+            if !record.accepted() || snapshot.statistics.len() > FINAL_TASK_INFO_MAX_OPERATORS {
+                return Err(CoreError::IllegalFact);
+            }
+            record.operator_statistics_truncated |= snapshot.truncated;
+            record.operator_statistics = snapshot.statistics;
+        }
+        Ok(())
+    }
+    fn publish_metrics(
+        record: &mut TaskRecord,
+        step: &mut ParticipationStep,
+    ) -> Result<(), CoreError> {
+        record.adopt_execution_sample();
+        let snapshot = Self::compose(record)?;
+        record.published = snapshot.clone();
+        step.effects.push(ParticipationEffect::PublishMetrics {
+            task: record.identity,
+            version: record.version,
+            facts: record.resources,
+            writer: record.writer,
+            snapshot,
+        });
+        Ok(())
+    }
     fn publish(task: &mut TaskRecord, step: &mut ParticipationStep) -> Result<(), CoreError> {
         if !task.accepted() {
             return Err(CoreError::IllegalFact);
         }
+        task.adopt_execution_sample();
         let snapshot = Self::compose(task)?;
         task.published = snapshot.clone();
         step.effects.push(ParticipationEffect::PublishTask {
@@ -3714,10 +3772,12 @@ impl LiveParticipationCore {
         before: u64,
         step: &mut ParticipationStep,
     ) -> Result<(), CoreError> {
+        let was_actually_stopped = task.convergence.snapshot().actual_stopped();
         let runtime_unheld = !task.preparation_exit_holds.iter().any(|held| *held);
         if runtime_unheld && task.runtime_actual_stopped_received {
+            let counters = task.final_execution_counters.unwrap_or_default();
             task.convergence
-                .note_actual_stopped()
+                .note_actual_stopped_with_counters(counters)
                 .map_err(|_| CoreError::IllegalFact)?;
             task.actual_stopped = true;
         }
@@ -3734,6 +3794,7 @@ impl LiveParticipationCore {
                     task: task.identity,
                     version: snapshot.version(),
                     snapshot,
+                    first_actual_stop: !was_actually_stopped && snapshot.actual_stopped(),
                 });
         }
         Ok(())

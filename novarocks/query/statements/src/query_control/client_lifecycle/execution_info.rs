@@ -1,0 +1,1180 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Statement-local execution facts collected from the original attempt observers.
+
+use novarocks_coordination_types::{AttemptConvergenceClosure, AttemptParticipationConvergence};
+use novarocks_execution_contract::{
+    FinalTaskInfo, TaskConvergenceReceipt, TaskExecutionCounters, TaskIdentity, TaskState,
+    TaskStatus,
+};
+use novarocks_types::{BackendProcessId, QueryExecutionId, StageId};
+use novarocks_workload_control::ResultPayloadBytes;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+use tokio::sync::Notify;
+
+/// One member of the original frozen graph, in original exchange edge order.
+pub struct StatementStagePlan {
+    pub stage: StageId,
+    pub tasks: Box<[TaskIdentity]>,
+    pub upstream: Box<[StageId]>,
+    pub table_scan: bool,
+}
+
+/// Original create or retained membership decision.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StatementTaskAcceptance {
+    Accepted,
+    Rejected,
+}
+
+/// One task's facts from the original atomic publication.
+pub struct StatementTaskObservation {
+    pub identity: TaskIdentity,
+    pub acceptance: Option<StatementTaskAcceptance>,
+    pub status: Option<Arc<TaskStatus>>,
+    pub convergence: Option<TaskConvergenceReceipt>,
+}
+
+/// Immutable output copy from one point in the execution observation stream.
+#[derive(Clone, Debug, Default)]
+pub struct StatementExecutionSnapshot {
+    pub scheduled: Option<bool>,
+    pub nodes: Option<u64>,
+    pub counters: TaskExecutionCounters,
+    pub output_stage: Option<StatementOutputStageGraph>,
+}
+
+impl StatementExecutionSnapshot {
+    /// The caller has established that this submission did not create work.
+    pub const fn no_work() -> Self {
+        Self {
+            scheduled: Some(false),
+            nodes: Some(0),
+            counters: TaskExecutionCounters::no_work(),
+            output_stage: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct StatementOutputStageGraph {
+    pub root: usize,
+    pub stages: Arc<[StatementStageSnapshot]>,
+    _retention: Option<Arc<Mutex<ResultPayloadBytes>>>,
+}
+
+#[derive(Clone, Debug)]
+pub struct StatementStageSnapshot {
+    pub stage_id: String,
+    pub state: StatementStageState,
+    pub done: bool,
+    pub scheduled: bool,
+    pub nodes: Option<u64>,
+    pub failed_tasks: Option<u64>,
+    pub counters: TaskExecutionCounters,
+    pub upstream: Arc<[usize]>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StatementStageState {
+    Planned,
+    Pending,
+    Running,
+    Flushing,
+    Finished,
+    Canceled,
+    Aborting,
+    Aborted,
+    Failed,
+}
+
+impl StatementStageState {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Planned => "PLANNED",
+            Self::Pending => "PENDING",
+            Self::Running => "RUNNING",
+            Self::Flushing => "FLUSHING",
+            Self::Finished => "FINISHED",
+            Self::Canceled => "CANCELED",
+            Self::Aborting => "ABORTING",
+            Self::Aborted => "ABORTED",
+            Self::Failed => "FAILED",
+        }
+    }
+
+    const fn done(self) -> bool {
+        matches!(
+            self,
+            Self::Finished | Self::Canceled | Self::Aborted | Self::Failed
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StatementExecutionError {
+    RegistrationClosed,
+    InvalidGraph,
+    DuplicateAttempt(QueryExecutionId),
+    DuplicateTask(TaskIdentity),
+    UnknownAttempt(QueryExecutionId),
+    UnknownTask(TaskIdentity),
+    ConflictingStatus(TaskIdentity),
+    ConflictingFinalTaskInfo(TaskIdentity),
+    ConflictingConvergence(TaskIdentity),
+    ConflictingCreate(TaskIdentity),
+    ConflictingClosure(QueryExecutionId),
+    RetentionCapacity,
+}
+
+impl std::fmt::Display for StatementExecutionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::RegistrationClosed => f.write_str("statement execution registration is closed"),
+            Self::InvalidGraph => f.write_str("statement execution graph has invalid membership"),
+            Self::DuplicateAttempt(attempt) => {
+                write!(f, "attempt {attempt:?} is already registered")
+            }
+            Self::DuplicateTask(task) => write!(f, "task {task:?} occurs twice in the observation"),
+            Self::UnknownAttempt(attempt) => write!(f, "attempt {attempt:?} is not registered"),
+            Self::UnknownTask(task) => {
+                write!(f, "task {task:?} is not a member of its registered attempt")
+            }
+            Self::ConflictingStatus(task) => write!(f, "conflicting status for task {task:?}"),
+            Self::ConflictingFinalTaskInfo(task) => {
+                write!(f, "conflicting final details for task {task:?}")
+            }
+            Self::ConflictingConvergence(task) => {
+                write!(f, "conflicting convergence for task {task:?}")
+            }
+            Self::ConflictingCreate(task) => {
+                write!(f, "conflicting create evidence for task {task:?}")
+            }
+            Self::RetentionCapacity => {
+                f.write_str("statement execution retention capacity is unavailable")
+            }
+            Self::ConflictingClosure(attempt) => {
+                write!(f, "conflicting observation closure for attempt {attempt:?}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for StatementExecutionError {}
+
+/// Capability obtained from the original verified claim. It carries neither
+/// the session nor permission to create, continue, or recover an attempt.
+#[derive(Clone)]
+pub struct StatementExecutionWriter(Arc<StatementExecutionInfo>);
+
+impl std::fmt::Debug for StatementExecutionWriter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StatementExecutionWriter")
+            .finish_non_exhaustive()
+    }
+}
+
+impl StatementExecutionWriter {
+    pub(super) fn new(info: Arc<StatementExecutionInfo>) -> Self {
+        Self(info)
+    }
+
+    /// The accepted original graph supplies the exact stage set and plan root.
+    /// The statement action marks the graph which produces its output. A
+    /// replacement activation has its own execution identity and graph.
+    pub fn register_retained_attempt(
+        &self,
+        root: TaskIdentity,
+        stages: Vec<StatementStagePlan>,
+        output: bool,
+        deadline: Option<Instant>,
+        retention: ResultPayloadBytes,
+    ) -> Result<(), StatementExecutionError> {
+        let bytes = Self::attempt_retention_bytes(
+            stages.len(),
+            stages
+                .iter()
+                .map(|stage| (stage.tasks.len(), stage.upstream.len())),
+        )?;
+        if retention.bytes() < bytes {
+            return Err(StatementExecutionError::RetentionCapacity);
+        }
+        self.register_attempt_inner(root, stages, output, deadline, Some(retention))
+    }
+
+    /// Conservative owned allocation geometry for this graph. The original
+    /// status publisher shares its already materialized TaskStatus values.
+    /// Include the retained rows, their stable labels, edge arrays and the
+    /// terminal snapshot's independently retained presentation view.
+    pub fn attempt_retention_bytes(
+        stages: usize,
+        membership: impl IntoIterator<Item = (usize, usize)>,
+    ) -> Result<u64, StatementExecutionError> {
+        use novarocks_type_contract::owned_resources::{btree, layout::arc_layout};
+        use std::alloc::Layout;
+        let quote = || -> Option<usize> {
+            let mut bytes = btree::node_layout::<QueryExecutionId, AttemptObservation>()
+                .ok()?
+                .size();
+            bytes = bytes.checked_add(
+                arc_layout(Layout::new::<Mutex<ResultPayloadBytes>>())
+                    .ok()?
+                    .size(),
+            )?;
+            bytes = bytes.checked_add(Layout::array::<StageObservation>(stages).ok()?.size())?;
+            bytes =
+                bytes.checked_add(Layout::array::<StatementStageSnapshot>(stages).ok()?.size())?;
+            // The usize graph ordinal and u32 stage id in decimal plus the dot.
+            bytes = bytes.checked_add(stages.checked_mul(2 * (20 + 1 + 10))?)?;
+            for (tasks, upstream) in membership {
+                let identity = Layout::array::<TaskObservation>(tasks).ok()?.size();
+                let status = arc_layout(Layout::new::<TaskStatus>())
+                    .ok()?
+                    .size()
+                    .checked_add(novarocks_execution_contract::SAFE_DETAIL_MAX_BYTES)?;
+                let status = status.checked_mul(tasks)?;
+                let upstream = arc_layout(Layout::array::<usize>(upstream).ok()?)
+                    .ok()?
+                    .size();
+                bytes = bytes
+                    .checked_add(identity)?
+                    .checked_add(status)?
+                    .checked_add(upstream.checked_mul(2)?)?;
+            }
+            Some(bytes)
+        };
+        quote()
+            .and_then(|bytes| u64::try_from(bytes).ok())
+            .ok_or(StatementExecutionError::RetentionCapacity)
+    }
+
+    #[cfg(test)]
+    pub(super) fn register_attempt(
+        &self,
+        root: TaskIdentity,
+        stages: Vec<StatementStagePlan>,
+        output: bool,
+        deadline: Option<Instant>,
+    ) -> Result<(), StatementExecutionError> {
+        self.register_attempt_inner(root, stages, output, deadline, None)
+    }
+
+    fn register_attempt_inner(
+        &self,
+        root: TaskIdentity,
+        stages: Vec<StatementStagePlan>,
+        output: bool,
+        deadline: Option<Instant>,
+        retention: Option<ResultPayloadBytes>,
+    ) -> Result<(), StatementExecutionError> {
+        let mut state = self.0.state.lock().unwrap();
+        if state.finalization.is_closed() {
+            return Err(StatementExecutionError::RegistrationClosed);
+        }
+        let attempt = root.query_execution_id();
+        if state.attempts.contains_key(&attempt) {
+            return Err(StatementExecutionError::DuplicateAttempt(attempt));
+        }
+        let graph_ordinal = state.attempts.len() + 1;
+        let graph = AttemptObservation::new(root, stages, graph_ordinal, deadline, retention)?;
+        state.attempts.insert(attempt, graph);
+        if output {
+            state.output = Some(attempt);
+        }
+        Ok(())
+    }
+
+    /// Original startup installed work whose statistics storage was refused.
+    /// Preserve that uncertainty without adding any per-Task backing.
+    pub fn note_unobserved_attempt(&self, output: bool) {
+        let mut state = self.0.state.lock().unwrap();
+        if state.finalization.is_closed() {
+            return;
+        }
+        state.unobserved_attempt = true;
+        if output {
+            state.output = None;
+        }
+    }
+
+    /// Called only on original evidence that this task never entered Worker
+    /// custody. A transport error or an absent response does not authorize it.
+    pub fn reject_create(&self, task: TaskIdentity) -> Result<(), StatementExecutionError> {
+        self.update_task(task, |record| {
+            record.observe_create(CreateEvidence::Rejected)
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn observe_status(&self, status: TaskStatus) -> Result<(), StatementExecutionError> {
+        self.update_task(status.identity(), |record| {
+            record.observe_status(Arc::new(status))
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn observe_convergence(
+        &self,
+        receipt: TaskConvergenceReceipt,
+    ) -> Result<(), StatementExecutionError> {
+        self.update_task(receipt.identity(), |record| {
+            record.observe_convergence(receipt)
+        })
+    }
+
+    /// Apply one checked batch before a concurrent client settlement can
+    /// freeze a snapshot. Conflicting facts leave the whole batch unapplied.
+    pub fn observe_tasks(
+        &self,
+        mut observations: Vec<StatementTaskObservation>,
+    ) -> Result<(), StatementExecutionError> {
+        observations.sort_unstable_by_key(|observation| observation.identity);
+        if let Some(duplicate) = observations
+            .windows(2)
+            .find(|pair| pair[0].identity == pair[1].identity)
+        {
+            return Err(StatementExecutionError::DuplicateTask(
+                duplicate[0].identity,
+            ));
+        }
+
+        let mut state = self.0.state.lock().unwrap();
+        let mut pending = Vec::with_capacity(observations.len());
+        for observation in observations {
+            let task = observation.identity;
+            let graph = state.attempt_mut(task.query_execution_id())?;
+            let mut next = graph.task_mut(task)?.clone();
+            let mut changed = false;
+            if let Some(acceptance) = observation.acceptance {
+                let evidence = match acceptance {
+                    StatementTaskAcceptance::Accepted => CreateEvidence::Accepted,
+                    StatementTaskAcceptance::Rejected => CreateEvidence::Rejected,
+                };
+                changed |= next.observe_create(evidence)?;
+            }
+            if let Some(status) = observation.status {
+                if status.identity() != task {
+                    return Err(StatementExecutionError::ConflictingStatus(task));
+                }
+                changed |= next.observe_status(status)?;
+            }
+            if let Some(receipt) = observation.convergence {
+                if receipt.identity() != task {
+                    return Err(StatementExecutionError::ConflictingConvergence(task));
+                }
+                changed |= next.observe_convergence(receipt)?;
+            }
+            if changed {
+                pending.push(next);
+            }
+        }
+        let changed = !pending.is_empty();
+        for next in pending {
+            let task = next.task;
+            *state
+                .attempt_mut(task.query_execution_id())?
+                .task_mut(task)? = next;
+        }
+        drop(state);
+        if changed {
+            self.0.changed.notify_waiters();
+        }
+        Ok(())
+    }
+
+    fn update_task(
+        &self,
+        task: TaskIdentity,
+        update: impl FnOnce(&mut TaskObservation) -> Result<bool, StatementExecutionError>,
+    ) -> Result<(), StatementExecutionError> {
+        let mut state = self.0.state.lock().unwrap();
+        let graph = state.attempt_mut(task.query_execution_id())?;
+        let changed = update(graph.task_mut(task)?)?;
+        drop(state);
+        if changed {
+            self.0.changed.notify_waiters();
+        }
+        Ok(())
+    }
+
+    /// Preserve the bounded operator evidence if the original profile Source
+    /// selected it. Its data is independent from the Task's counters and exit.
+    pub fn observe_final_task_info(
+        &self,
+        info: Arc<FinalTaskInfo>,
+    ) -> Result<(), StatementExecutionError> {
+        let task = info.final_status().identity();
+        let mut state = self.0.state.lock().unwrap();
+        let graph = state.attempt_mut(task.query_execution_id())?;
+        let row = graph.task_mut(task)?;
+        if let TaskProfileObservation::Available(original) = &row.profile {
+            if original != &info {
+                return Err(StatementExecutionError::ConflictingFinalTaskInfo(task));
+            }
+            return Ok(());
+        }
+        if matches!(row.profile, TaskProfileObservation::StorageUnavailable) {
+            return Ok(());
+        }
+        let retained = info_retention_bytes(&info).is_some_and(|bytes| {
+            graph
+                .retention
+                .as_ref()
+                .is_some_and(|retention| retention.lock().unwrap().try_grow(bytes).is_ok())
+        });
+        graph.task_mut(task)?.profile = if retained {
+            TaskProfileObservation::Available(info)
+        } else {
+            TaskProfileObservation::StorageUnavailable
+        };
+        Ok(())
+    }
+
+    /// The optional original profile selected an explicit missing row.
+    pub fn observe_missing_task_info(
+        &self,
+        task: TaskIdentity,
+    ) -> Result<(), StatementExecutionError> {
+        let mut state = self.0.state.lock().unwrap();
+        let row = state
+            .attempt_mut(task.query_execution_id())?
+            .task_mut(task)?;
+        if matches!(row.profile, TaskProfileObservation::Unobserved) {
+            row.profile = TaskProfileObservation::Missing;
+        }
+        Ok(())
+    }
+
+    /// The owned observation Source has actually drained. Metrics that never
+    /// arrived through it remain unavailable even if the Worker stopped.
+    pub fn close_local_observation(
+        &self,
+        attempt: QueryExecutionId,
+    ) -> Result<(), StatementExecutionError> {
+        let mut state = self.0.state.lock().unwrap();
+        let graph = state.attempt_mut(attempt)?;
+        graph.local_observation_closed = true;
+        drop(state);
+        self.0.changed.notify_waiters();
+        Ok(())
+    }
+
+    /// The original install refused before its startup gate was released.
+    pub fn close_unstarted_attempt(
+        &self,
+        attempt: QueryExecutionId,
+    ) -> Result<(), StatementExecutionError> {
+        let mut state = self.0.state.lock().unwrap();
+        let graph = state.attempt_mut(attempt)?;
+        if graph
+            .tasks()
+            .any(|record| record.create == CreateEvidence::Accepted)
+        {
+            return Err(StatementExecutionError::ConflictingClosure(attempt));
+        }
+        for record in graph.stages.iter_mut().flat_map(|stage| &mut stage.tasks) {
+            record.create = CreateEvidence::Rejected;
+        }
+        graph.installation_refused = true;
+        drop(state);
+        self.0.changed.notify_waiters();
+        Ok(())
+    }
+
+    /// Original observation can finish with missing Task receipts. Keep the
+    /// original reason and admit late exact facts without changing a frozen page.
+    pub fn close_attempt(
+        &self,
+        attempt: QueryExecutionId,
+        closure: Arc<AttemptConvergenceClosure>,
+    ) -> Result<(), StatementExecutionError> {
+        let mut state = self.0.state.lock().unwrap();
+        let graph = state.attempt_mut(attempt)?;
+        if let Some(original) = &graph.closure {
+            return if original == &closure {
+                Ok(())
+            } else {
+                Err(StatementExecutionError::ConflictingClosure(attempt))
+            };
+        }
+        if let AttemptConvergenceClosure::Evidence(evidence) = closure.as_ref() {
+            let never_established: BTreeSet<_> = evidence
+                .iter()
+                .filter_map(|(participation, fact)| {
+                    (*fact == AttemptParticipationConvergence::NeverEstablished)
+                        .then_some(participation.backend_process_id())
+                })
+                .collect();
+            let affected = |record: &TaskObservation| {
+                never_established.contains(&record.task.backend_process_id())
+            };
+            if graph
+                .tasks()
+                .filter(|record| affected(record))
+                .any(|record| record.create == CreateEvidence::Accepted)
+            {
+                return Err(StatementExecutionError::ConflictingClosure(attempt));
+            }
+            for record in graph.stages.iter_mut().flat_map(|stage| &mut stage.tasks) {
+                if affected(record) {
+                    record.create = CreateEvidence::Rejected;
+                }
+            }
+            graph.replaced_processes = evidence
+                .iter()
+                .filter_map(|(participation, fact)| {
+                    (*fact == AttemptParticipationConvergence::WorkerProcessReplaced)
+                        .then_some(participation.backend_process_id())
+                })
+                .collect();
+        }
+        graph.closure = Some(closure);
+        drop(state);
+        self.0.changed.notify_waiters();
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+pub(super) struct StatementExecutionInfo {
+    state: Mutex<ExecutionState>,
+    changed: Notify,
+}
+
+#[derive(Default)]
+struct ExecutionState {
+    attempts: BTreeMap<QueryExecutionId, AttemptObservation>,
+    output: Option<QueryExecutionId>,
+    unobserved_attempt: bool,
+    finalization: Finalization,
+}
+
+#[derive(Default)]
+enum Finalization {
+    #[default]
+    Open,
+    FinishedPending,
+    Frozen(StatementExecutionSnapshot),
+}
+
+impl Finalization {
+    fn is_closed(&self) -> bool {
+        !matches!(self, Self::Open)
+    }
+}
+
+impl StatementExecutionInfo {
+    /// The same Query Application settlement that publishes the client outcome
+    /// closes graph registration. A failed outcome freezes its facts immediately.
+    pub(super) fn settle(&self, finished: bool) {
+        let mut state = self.state.lock().unwrap();
+        debug_assert!(!state.finalization.is_closed());
+        state.finalization = if finished {
+            Finalization::FinishedPending
+        } else {
+            Finalization::Frozen(state.snapshot(true))
+        };
+        drop(state);
+        self.changed.notify_waiters();
+    }
+
+    pub(super) fn snapshot(&self) -> StatementExecutionSnapshot {
+        let state = self.state.lock().unwrap();
+        match &state.finalization {
+            Finalization::Frozen(snapshot) => snapshot.clone(),
+            other => state.snapshot(other.is_closed()),
+        }
+    }
+
+    async fn wait_on_original_observation(&self) -> StatementExecutionSnapshot {
+        loop {
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+
+            // The snapshot is frozen while holding the same lock as updates.
+            // No registration or observation lock lives across the wait.
+            let next_deadline = {
+                let mut state = self.state.lock().unwrap();
+                if let Finalization::Frozen(snapshot) = &state.finalization {
+                    return snapshot.clone();
+                }
+                let now = tokio::time::Instant::now().into_std();
+                let mut pending = false;
+                let mut earliest = None;
+                for attempt in state
+                    .attempts
+                    .values()
+                    .filter(|attempt| attempt.pending(now))
+                {
+                    pending = true;
+                    if let Some(deadline) = attempt.deadline {
+                        earliest =
+                            earliest.map_or(Some(deadline), |old: Instant| Some(old.min(deadline)));
+                    }
+                }
+                if !pending {
+                    let snapshot = state.snapshot(true);
+                    state.finalization = Finalization::Frozen(snapshot.clone());
+                    return snapshot;
+                }
+                earliest
+            };
+            if let Some(deadline) = next_deadline {
+                tokio::select! {
+                    () = changed => {}
+                    () = tokio::time::sleep_until(deadline.into()) => {}
+                }
+            } else {
+                changed.await;
+            }
+        }
+    }
+
+    pub(super) fn observed_task_convergence(
+        &self,
+        task: TaskIdentity,
+    ) -> Option<TaskConvergenceReceipt> {
+        let mut state = self.state.lock().unwrap();
+        let graph = state.attempt_mut(task.query_execution_id()).ok()?;
+        graph.task_mut(task).ok()?.convergence
+    }
+
+    pub(super) async fn finished_snapshot(&self) -> StatementExecutionSnapshot {
+        self.wait_on_original_observation().await
+    }
+}
+
+impl ExecutionState {
+    fn attempt_mut(
+        &mut self,
+        attempt: QueryExecutionId,
+    ) -> Result<&mut AttemptObservation, StatementExecutionError> {
+        self.attempts
+            .get_mut(&attempt)
+            .ok_or(StatementExecutionError::UnknownAttempt(attempt))
+    }
+
+    fn snapshot(&self, final_values: bool) -> StatementExecutionSnapshot {
+        if self.attempts.is_empty() && !self.unobserved_attempt {
+            return StatementExecutionSnapshot::no_work();
+        }
+
+        let mut overall = Aggregation::default();
+        let mut any_stage = false;
+        let mut all_scheduled = Some(true);
+        for graph in self
+            .attempts
+            .values()
+            .filter(|graph| !graph.installation_refused)
+        {
+            for stage in &graph.stages {
+                any_stage = true;
+                let state = stage.state(graph.observation_closed());
+                let scheduled = state.map(|state| state != StatementStageState::Planned);
+                all_scheduled = match (all_scheduled, scheduled) {
+                    (Some(false), _) | (_, Some(false)) => Some(false),
+                    (Some(true), Some(true)) => Some(true),
+                    _ => None,
+                };
+                for record in &stage.tasks {
+                    overall.accumulate(record, final_values, !final_values || stage.table_scan);
+                }
+            }
+        }
+
+        StatementExecutionSnapshot {
+            scheduled: if self.unobserved_attempt {
+                None
+            } else if any_stage {
+                all_scheduled
+            } else {
+                Some(false)
+            },
+            nodes: if self.unobserved_attempt {
+                None
+            } else {
+                overall.nodes()
+            },
+            counters: if self.unobserved_attempt {
+                TaskExecutionCounters::default()
+            } else {
+                overall.counters
+            },
+            output_stage: self
+                .output
+                .and_then(|id| self.attempts.get(&id))
+                .and_then(|graph| graph.snapshot(final_values)),
+        }
+    }
+}
+
+struct AttemptObservation {
+    root: usize,
+    stages: Box<[StageObservation]>,
+    deadline: Option<Instant>,
+    closure: Option<Arc<AttemptConvergenceClosure>>,
+    installation_refused: bool,
+    local_observation_closed: bool,
+    replaced_processes: BTreeSet<BackendProcessId>,
+    retention: Option<Arc<Mutex<ResultPayloadBytes>>>,
+}
+
+impl AttemptObservation {
+    fn new(
+        root: TaskIdentity,
+        mut plan: Vec<StatementStagePlan>,
+        ordinal: usize,
+        deadline: Option<Instant>,
+        retention: Option<ResultPayloadBytes>,
+    ) -> Result<Self, StatementExecutionError> {
+        plan.sort_unstable_by_key(|stage| stage.stage);
+        let ids: Vec<_> = plan.iter().map(|stage| stage.stage).collect();
+        if ids.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err(StatementExecutionError::InvalidGraph);
+        }
+        let root_index = ids
+            .binary_search(&root.stage_id())
+            .map_err(|_| StatementExecutionError::InvalidGraph)?;
+        let mut stages = Vec::with_capacity(plan.len());
+        for mut stage in plan {
+            stage.tasks.sort_unstable();
+            if stage.tasks.is_empty()
+                || stage.tasks.windows(2).any(|pair| pair[0] == pair[1])
+                || stage.tasks.iter().any(|task| {
+                    task.query_execution_id() != root.query_execution_id()
+                        || task.stage_id() != stage.stage
+                })
+            {
+                return Err(StatementExecutionError::InvalidGraph);
+            }
+            let upstream: Result<Arc<_>, _> = stage
+                .upstream
+                .iter()
+                .map(|id| ids.binary_search(id))
+                .collect();
+            stages.push(StageObservation {
+                id: stage.stage,
+                label: format!("{ordinal}.{}", stage.stage).into_boxed_str(),
+                upstream: upstream.map_err(|_| StatementExecutionError::InvalidGraph)?,
+                table_scan: stage.table_scan,
+                tasks: stage
+                    .tasks
+                    .into_vec()
+                    .into_iter()
+                    .map(TaskObservation::new)
+                    .collect(),
+            });
+        }
+        if stages[root_index].find_task(root).is_err() {
+            return Err(StatementExecutionError::InvalidGraph);
+        }
+        Ok(Self {
+            root: root_index,
+            stages: stages.into_boxed_slice(),
+            deadline,
+            closure: None,
+            installation_refused: false,
+            local_observation_closed: false,
+            replaced_processes: BTreeSet::new(),
+            retention: retention.map(|retention| Arc::new(Mutex::new(retention))),
+        })
+    }
+
+    fn task_mut(
+        &mut self,
+        task: TaskIdentity,
+    ) -> Result<&mut TaskObservation, StatementExecutionError> {
+        let stage = self
+            .stages
+            .binary_search_by_key(&task.stage_id(), |stage| stage.id)
+            .map_err(|_| StatementExecutionError::UnknownTask(task))?;
+        let stage = &mut self.stages[stage];
+        let index = stage.find_task(task)?;
+        Ok(&mut stage.tasks[index])
+    }
+
+    fn tasks(&self) -> impl Iterator<Item = &TaskObservation> {
+        self.stages.iter().flat_map(|stage| &stage.tasks)
+    }
+
+    fn pending(&self, now: Instant) -> bool {
+        !self.installation_refused
+            && !self.local_observation_closed
+            && !matches!(
+                self.closure.as_deref(),
+                Some(AttemptConvergenceClosure::RemoteTrackingEnded { .. })
+            )
+            && self.deadline.is_none_or(|deadline| now < deadline)
+            && self.tasks().any(|record| {
+                record.create != CreateEvidence::Rejected
+                    && record.convergence.is_none()
+                    // The Worker can prove actual stop and fencing before its
+                    // exact Task receipt is delivered to FE.
+                    && !self.replaced_processes.contains(&record.task.backend_process_id())
+            })
+    }
+
+    fn observation_closed(&self) -> bool {
+        self.local_observation_closed
+            || self.installation_refused
+            || matches!(
+                self.closure.as_deref(),
+                Some(AttemptConvergenceClosure::RemoteTrackingEnded { .. })
+            )
+    }
+
+    fn snapshot(&self, final_values: bool) -> Option<StatementOutputStageGraph> {
+        if self.installation_refused {
+            return None;
+        }
+        // Preserve all upstream relations of the reachable output graph. A
+        // stage outside this root's graph cannot suppress an otherwise valid
+        // presentation, and still contributes to the statement totals.
+        let mut selected = Vec::with_capacity(self.stages.len());
+        let mut indices = vec![None; self.stages.len()];
+        indices[self.root] = Some(0);
+        selected.push(self.root);
+        let mut cursor = 0;
+        while let Some(&index) = selected.get(cursor) {
+            cursor += 1;
+            for &upstream in self.stages[index].upstream.iter() {
+                if indices[upstream].is_none() {
+                    indices[upstream] = Some(selected.len());
+                    selected.push(upstream);
+                }
+            }
+        }
+        let stages = selected
+            .into_iter()
+            .map(|index| {
+                let stage = &self.stages[index];
+                let stages = stage
+                    .upstream
+                    .iter()
+                    .map(|&index| indices[index].expect("reachable upstream"));
+                stage.snapshot(self.observation_closed(), final_values, stages.collect())
+            })
+            .collect::<Option<Arc<[_]>>>()?;
+        Some(StatementOutputStageGraph {
+            root: 0,
+            stages,
+            _retention: self.retention.clone(),
+        })
+    }
+}
+
+struct StageObservation {
+    id: StageId,
+    label: Box<str>,
+    upstream: Arc<[usize]>,
+    table_scan: bool,
+    tasks: Box<[TaskObservation]>,
+}
+
+impl StageObservation {
+    fn find_task(&self, task: TaskIdentity) -> Result<usize, StatementExecutionError> {
+        self.tasks
+            .binary_search_by_key(&task, |record| record.task)
+            .map_err(|_| StatementExecutionError::UnknownTask(task))
+    }
+
+    fn state(&self, observation_closed: bool) -> Option<StatementStageState> {
+        let mut all_terminal = true;
+        let mut all_installed = true;
+        let mut all_flush_compatible = true;
+        let mut active = false;
+        let mut flushing = false;
+        let mut rejected = false;
+        let mut aborting = false;
+        let mut aborted = false;
+        let mut canceled = false;
+        for record in &self.tasks {
+            if record.create == CreateEvidence::Rejected {
+                rejected = true;
+                all_flush_compatible = false;
+                continue;
+            }
+            let Some(status) = record.status.as_ref() else {
+                all_terminal = false;
+                all_installed = false;
+                all_flush_compatible = false;
+                continue;
+            };
+            let state = status.state();
+            if state == TaskState::Failed {
+                // The original stage is already failed. A missing or still
+                // running peer cannot revise this terminal observation.
+                return Some(StatementStageState::Failed);
+            }
+            all_terminal &= status.is_terminal();
+            all_installed &= status.installed() || status.is_terminal();
+            all_flush_compatible &= matches!(
+                state,
+                TaskState::Flushing | TaskState::Finished | TaskState::Canceled
+            );
+            active |= state != TaskState::Planned;
+            flushing |= state == TaskState::Flushing;
+            aborting |= state == TaskState::Aborting;
+            aborted |= state == TaskState::Aborted;
+            canceled |= state == TaskState::Canceled;
+        }
+        if observation_closed && !all_terminal {
+            return None;
+        }
+        Some(if aborting || (aborted && !all_terminal) {
+            StatementStageState::Aborting
+        } else if all_terminal {
+            if aborted || rejected {
+                StatementStageState::Aborted
+            } else if canceled {
+                StatementStageState::Canceled
+            } else {
+                StatementStageState::Finished
+            }
+        } else if flushing && all_flush_compatible {
+            StatementStageState::Flushing
+        } else if active {
+            StatementStageState::Running
+        } else if all_installed {
+            StatementStageState::Pending
+        } else {
+            StatementStageState::Planned
+        })
+    }
+
+    fn snapshot(
+        &self,
+        observation_closed: bool,
+        final_values: bool,
+        upstream: Arc<[usize]>,
+    ) -> Option<StatementStageSnapshot> {
+        let state = self.state(observation_closed)?;
+        let mut aggregation = Aggregation::default();
+        let mut failed_tasks = Some(0u64);
+        for record in &self.tasks {
+            aggregation.accumulate(record, final_values, true);
+            let failed = match (record.create, record.status.as_ref()) {
+                (CreateEvidence::Rejected, _) => Some(0),
+                (_, Some(status)) if status.state() == TaskState::Failed => Some(1),
+                (_, Some(status)) if !final_values || status.is_terminal() => Some(0),
+                _ => None,
+            };
+            failed_tasks = add(failed_tasks, failed);
+        }
+        Some(StatementStageSnapshot {
+            stage_id: self.label.to_string(),
+            state,
+            done: state.done(),
+            scheduled: state != StatementStageState::Planned,
+            nodes: aggregation.nodes(),
+            failed_tasks,
+            counters: aggregation.counters,
+            upstream,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CreateEvidence {
+    Uncertain,
+    Accepted,
+    Rejected,
+}
+
+#[derive(Clone, Default)]
+enum TaskProfileObservation {
+    #[default]
+    Unobserved,
+    Missing,
+    StorageUnavailable,
+    Available(Arc<FinalTaskInfo>),
+}
+
+#[derive(Clone)]
+struct TaskObservation {
+    task: TaskIdentity,
+    create: CreateEvidence,
+    status: Option<Arc<TaskStatus>>,
+    convergence: Option<TaskConvergenceReceipt>,
+    profile: TaskProfileObservation,
+}
+
+impl TaskObservation {
+    fn new(task: TaskIdentity) -> Self {
+        Self {
+            task,
+            create: CreateEvidence::Uncertain,
+            status: None,
+            convergence: None,
+            profile: TaskProfileObservation::Unobserved,
+        }
+    }
+
+    fn observe_create(
+        &mut self,
+        evidence: CreateEvidence,
+    ) -> Result<bool, StatementExecutionError> {
+        if self.create == evidence {
+            return Ok(false);
+        }
+        if self.create != CreateEvidence::Uncertain {
+            return Err(StatementExecutionError::ConflictingCreate(self.task));
+        }
+        self.create = evidence;
+        Ok(true)
+    }
+
+    fn observe_status(&mut self, status: Arc<TaskStatus>) -> Result<bool, StatementExecutionError> {
+        if let Some(original) = &self.status {
+            match status.version().cmp(&original.version()) {
+                std::cmp::Ordering::Less => return Ok(false),
+                std::cmp::Ordering::Equal if original == &status => return Ok(false),
+                std::cmp::Ordering::Equal => {
+                    return Err(StatementExecutionError::ConflictingStatus(self.task));
+                }
+                std::cmp::Ordering::Greater => {}
+            }
+        }
+        if status.installed() || status.is_terminal() {
+            self.observe_create(CreateEvidence::Accepted)?;
+        }
+        self.status = Some(status);
+        Ok(true)
+    }
+
+    fn observe_convergence(
+        &mut self,
+        receipt: TaskConvergenceReceipt,
+    ) -> Result<bool, StatementExecutionError> {
+        if let Some(original) = self.convergence {
+            return if original == receipt {
+                Ok(false)
+            } else {
+                Err(StatementExecutionError::ConflictingConvergence(self.task))
+            };
+        }
+        self.observe_create(CreateEvidence::Accepted)?;
+        self.convergence = Some(receipt);
+        Ok(true)
+    }
+
+    fn counters(&self, final_values: bool) -> TaskExecutionCounters {
+        if self.create == CreateEvidence::Rejected {
+            return TaskExecutionCounters::no_work();
+        }
+        if let Some(receipt) = self.convergence {
+            return receipt.final_counters();
+        }
+        if final_values {
+            return TaskExecutionCounters::default();
+        }
+        self.status
+            .as_deref()
+            .and_then(TaskStatus::execution_counters)
+            .unwrap_or_default()
+    }
+}
+
+struct Aggregation {
+    confirmed: BTreeSet<BackendProcessId>,
+    possible: BTreeSet<BackendProcessId>,
+    counters: TaskExecutionCounters,
+}
+
+impl Default for Aggregation {
+    fn default() -> Self {
+        Self {
+            confirmed: BTreeSet::new(),
+            possible: BTreeSet::new(),
+            counters: TaskExecutionCounters::no_work(),
+        }
+    }
+}
+
+impl Aggregation {
+    fn accumulate(&mut self, record: &TaskObservation, final_values: bool, include_rows: bool) {
+        let backend = record.task.backend_process_id();
+        match record.create {
+            CreateEvidence::Accepted => {
+                self.confirmed.insert(backend);
+            }
+            CreateEvidence::Uncertain => {
+                self.possible.insert(backend);
+            }
+            CreateEvidence::Rejected => {}
+        }
+        let sum = &mut self.counters;
+        let task = record.counters(final_values);
+        sum.total_drivers = add(sum.total_drivers, task.total_drivers);
+        sum.queued_drivers = add(sum.queued_drivers, task.queued_drivers);
+        sum.running_drivers = add(sum.running_drivers, task.running_drivers);
+        sum.completed_drivers = add(sum.completed_drivers, task.completed_drivers);
+        sum.physical_input_bytes = add(sum.physical_input_bytes, task.physical_input_bytes);
+        sum.internal_network_input_bytes = add(
+            sum.internal_network_input_bytes,
+            task.internal_network_input_bytes,
+        );
+        sum.physical_written_bytes = add(sum.physical_written_bytes, task.physical_written_bytes);
+        if include_rows {
+            sum.processed_rows = add(sum.processed_rows, task.processed_rows);
+        }
+    }
+
+    fn nodes(&self) -> Option<u64> {
+        self.possible
+            .is_subset(&self.confirmed)
+            .then(|| u64::try_from(self.confirmed.len()).ok())
+            .flatten()
+    }
+}
+
+/// FinalTaskInfo comes from the codec's bounded, exact-count vectors.
+fn info_retention_bytes(info: &FinalTaskInfo) -> Option<u64> {
+    use novarocks_execution_contract::{
+        OperatorCounter, OperatorStatistics, SAFE_DETAIL_MAX_BYTES,
+    };
+    use novarocks_type_contract::owned_resources::layout::arc_layout;
+    use std::alloc::Layout;
+
+    let mut bytes = arc_layout(Layout::new::<FinalTaskInfo>()).ok()?.size();
+    bytes = bytes.checked_add(SAFE_DETAIL_MAX_BYTES)?;
+    bytes = bytes.checked_add(
+        Layout::array::<OperatorStatistics>(info.operator_statistics().len())
+            .ok()?
+            .size(),
+    )?;
+    for operator in info.operator_statistics() {
+        bytes = bytes.checked_add(SAFE_DETAIL_MAX_BYTES)?;
+        bytes = bytes.checked_add(
+            Layout::array::<OperatorCounter>(operator.counters().len())
+                .ok()?
+                .size(),
+        )?;
+        for counter in operator.counters() {
+            bytes = bytes.checked_add(counter.name().as_str().len())?;
+        }
+    }
+    u64::try_from(bytes).ok()
+}
+
+fn add(left: Option<u64>, right: Option<u64>) -> Option<u64> {
+    left?.checked_add(right?)
+}

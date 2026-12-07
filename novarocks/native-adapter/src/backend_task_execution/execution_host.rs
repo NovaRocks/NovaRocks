@@ -675,16 +675,18 @@ impl TaskOperatorStatisticsSink {
                 projection.unattributed_operators()
             );
         }
-        producer.submit(novarocks_worker::TaskTerminalStatistics {
+        producer.sample_execution(Some(novarocks_worker::TaskTerminalStatistics {
             statistics: projection.into_statistics(),
             truncated: false,
-        });
+        }));
     }
 
     /// Records from the profiler this sink holds, if the query asked for one.
     fn record_current(&self, producer: &novarocks_worker::TaskStatisticsProducer) {
         if let Some(profiler) = self.profiler.as_ref() {
             self.record_profile(producer, &profiler.to_tree());
+        } else {
+            producer.sample_execution(None);
         }
     }
 }
@@ -714,7 +716,11 @@ impl TaskEventSink for TaskOperatorStatisticsSink {
             // moment to read the operators' own counters.
             TaskEvent::Progress(progress) => {
                 debug_assert_eq!(progress.task_key(), self.task_key);
-                self.record_current(&producer);
+                if progress.samples_operators() {
+                    self.record_current(&producer);
+                } else {
+                    producer.sample_execution(None);
+                }
             }
             // Runtime-filter evidence answers to the participation's filter
             // participant. Folding it here would put two unrelated facts
@@ -926,6 +932,7 @@ impl RpcTaskExecutionHost {
         // and block before its first split arrives; the lease rolls it back.
         let lease = SplitQueueRegistration::held(&self.split_queues, attempt);
         let task_stop = ConnectorStopOwner::new();
+        let task_control = preparation_scope.runtime_control();
         let stop_guard = PreparationStopGuard::new(task_stop.clone());
         let read_context = Arc::new(TaskReadBindingRegistry::new());
 
@@ -1055,6 +1062,7 @@ impl RpcTaskExecutionHost {
         let scans = bind_compiled_scans(
             program,
             &CompiledScanTaskFacts {
+                physical_input_bytes: task_control.physical_input_bytes(),
                 runtime: &typed_runtime,
                 scan_sources: preparation_scope
                     .scan_sources()
@@ -1079,6 +1087,7 @@ impl RpcTaskExecutionHost {
         let mut writers = bind_compiled_writers(
             program,
             &CompiledWriteTaskFacts {
+                physical_written_bytes: task_control.physical_written_bytes(),
                 #[cfg(novarocks_dev_controls)]
                 test_controls: self.test_controls.clone(),
                 #[cfg(novarocks_dev_controls)]
@@ -1115,7 +1124,6 @@ impl RpcTaskExecutionHost {
             instance_input.pipeline_dop,
             instance_input.instance_ordinal,
         );
-        let task_control = preparation_scope.runtime_control();
         let novarocks_worker::TaskPreparationCapture {
             completion_work: admitted_work,
             start,

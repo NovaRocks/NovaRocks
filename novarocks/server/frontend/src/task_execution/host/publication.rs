@@ -886,7 +886,17 @@ impl PublicationRecord {
                         ),
                     )));
                 }
-                profile.collected.push(Arc::from(info));
+                let info = Arc::from(info);
+                if let Some(writer) = self.protocol.statement_execution() {
+                    writer
+                        .observe_final_task_info(Arc::clone(&info))
+                        .map_err(|error| {
+                            PublicationError::Protocol(Box::new(TaskExecutionError::Schedule(
+                                error.to_string(),
+                            )))
+                        })?;
+                }
+                profile.collected.push(info);
                 Ok(PublicationApplied::FinalTaskInfo)
             }
             Publication::Diagnostics(cut) => {
@@ -896,9 +906,11 @@ impl PublicationRecord {
                 let sources = sources
                     .take()
                     .ok_or(PublicationError::MissingDiagnosticSources)?;
-                self.profile
+                let profile = self
+                    .profile
                     .as_mut()
-                    .ok_or(PublicationError::MissingProfileObserver)?
+                    .ok_or(PublicationError::MissingProfileObserver)?;
+                let published = profile
                     .publish_core_cut(ready, cut, sources, |reference| {
                         self.diagnostic_records
                             .as_ref()
@@ -911,6 +923,27 @@ impl PublicationRecord {
                             .map_err(|error| TaskExecutionError::Schedule(error.to_string()))
                     })
                     .map_err(|error| PublicationError::Protocol(Box::new(error)))?;
+                if published
+                    && let Some(writer) = self.protocol.statement_execution()
+                    && let Some(snapshot) = profile.published_snapshot()
+                {
+                    use crate::task_execution::profile_diagnostics::ProfileTaskDiagnostic;
+                    for (task, diagnostic) in snapshot.tasks.iter() {
+                        let recorded = match diagnostic {
+                            ProfileTaskDiagnostic::Available(info) => {
+                                writer.observe_final_task_info(Arc::clone(info))
+                            }
+                            ProfileTaskDiagnostic::Missing(_) => {
+                                writer.observe_missing_task_info(*task)
+                            }
+                        };
+                        recorded.map_err(|error| {
+                            PublicationError::Protocol(Box::new(TaskExecutionError::Schedule(
+                                error.to_string(),
+                            )))
+                        })?;
+                    }
+                }
                 Ok(PublicationApplied::Diagnostics)
             }
             Publication::DevRootObservation { status, installed } => {

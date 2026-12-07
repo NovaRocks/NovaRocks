@@ -325,13 +325,16 @@ mod tests {
         let directory = tempfile::tempdir().expect("temporary directory");
         let path = directory.path().join("prepared.bin");
         std::fs::write(&path, b"abcdefghijkl").expect("fixture");
+        let task_bytes = novarocks_spi::connector::ConnectorIoBytes::default();
+        let scan_bytes = task_bytes.child();
         let access = FsAccessResolver::new()
             .resolve_location(
                 StorageAccessDomainId::from_bytes([17; 32]),
                 path.to_string_lossy(),
                 None,
             )
-            .expect("access");
+            .expect("access")
+            .with_physical_read_bytes(Some(&scan_bytes));
         let file = access
             .bind(0, FileIdentity::new(path.to_string_lossy(), 12, None))
             .expect("bound file");
@@ -380,6 +383,8 @@ mod tests {
         );
         assert_eq!(metrics.snapshot().read_requests, 0);
         assert_eq!(metrics.snapshot().bytes_read, 0);
+        assert_eq!(scan_bytes.snapshot(), Some(0));
+        assert_eq!(task_bytes.snapshot(), Some(0));
     }
 
     #[test]
@@ -387,13 +392,16 @@ mod tests {
         let directory = tempfile::tempdir().expect("temporary directory");
         let path = directory.path().join("prepared.bin");
         std::fs::write(&path, b"abcdefghijkl").expect("fixture");
+        let task_bytes = novarocks_spi::connector::ConnectorIoBytes::default();
+        let scan_bytes = task_bytes.child();
         let access = FsAccessResolver::new()
             .resolve_location(
                 StorageAccessDomainId::from_bytes([17; 32]),
                 path.to_string_lossy(),
                 None,
             )
-            .expect("access");
+            .expect("access")
+            .with_physical_read_bytes(Some(&scan_bytes));
         let file = access
             .bind(0, FileIdentity::new(path.to_string_lossy(), 12, None))
             .expect("bound file");
@@ -412,6 +420,19 @@ mod tests {
             handle.clone(),
         );
         let metrics = Arc::new(ReaderMetrics::default());
+        let cancellation = FileCancellation::new();
+        let mut prepared = BytesMut::zeroed(4);
+        runtime
+            .block_on(file.read_into(
+                crate::FileReadRange::Bounded {
+                    offset: 4,
+                    length: 4,
+                },
+                &mut prepared,
+                &cancellation,
+            ))
+            .expect("physical preparation read");
+        assert_eq!(task_bytes.snapshot(), Some(4));
         let reader = BoundChunkReader::new(
             file.clone(),
             FileReadContext {
@@ -430,7 +451,7 @@ mod tests {
             Arc::clone(&metrics),
         )
         .with_prepared_input(Some(
-            PreparedFileInput::new(&file, 4, BytesMut::from(&b"efgh"[..])).expect("prepared input"),
+            PreparedFileInput::new(&file, 4, prepared).expect("prepared input"),
         ))
         .expect("same file");
         assert_eq!(
@@ -440,5 +461,7 @@ mod tests {
         let snapshot = metrics.snapshot();
         assert_eq!(snapshot.bytes_read, 8);
         assert_eq!(snapshot.partial_prefetch_copy_bytes, 4);
+        assert_eq!(scan_bytes.snapshot(), Some(12));
+        assert_eq!(task_bytes.snapshot(), Some(12));
     }
 }

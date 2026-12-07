@@ -241,6 +241,8 @@ pub struct PipelineDriver {
     task_key: Option<(i64, i64)>,
     event_sink: Option<std::mem::ManuallyDrop<Arc<dyn TaskEventSink>>>,
     progress: ProgressEndpoint,
+    measurement_phase: DriverMeasurementPhase,
+    task_input_pipeline: bool,
     state: DriverState,
     blocked_since: Option<(Instant, DriverBlockedKind)>,
     closed: bool,
@@ -294,6 +296,29 @@ pub struct PipelineDriver {
     edge_mem_trackers: Vec<Option<Arc<MemTracker>>>,
 }
 
+/// The execution facts that survive transfer through the original retirement.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum DriverMeasurementPhase {
+    Prepared,
+    Queued,
+    Running,
+    Completed,
+}
+
+impl DriverMeasurementPhase {
+    pub(super) fn retire(self, control: &crate::runtime::runtime_state::RuntimeErrorState) {
+        let Some(measurements) = control.execution_measurements() else {
+            return;
+        };
+        match self {
+            Self::Prepared => {}
+            Self::Queued => measurements.driver_retired(false, false),
+            Self::Running => measurements.driver_retired(true, false),
+            Self::Completed => measurements.driver_retired(true, true),
+        }
+    }
+}
+
 struct DriverMemoryDrain {
     net_growth_bytes: i128,
     registration: Option<MemoryWaitRegistration>,
@@ -307,6 +332,7 @@ struct DriverMemoryDrain {
 pub(crate) struct PipelineDriverBindings {
     query_memory: Option<crate::runtime::query_memory::QueryMemoryBinding>,
     event_sink: Arc<dyn TaskEventSink>,
+    task_input_pipeline: bool,
 }
 
 impl PipelineDriverBindings {
@@ -314,8 +340,14 @@ impl PipelineDriverBindings {
         Self {
             event_sink,
             query_memory: None,
+            task_input_pipeline: false,
         }
     }
+    pub(crate) fn with_task_input_pipeline(mut self, task_input_pipeline: bool) -> Self {
+        self.task_input_pipeline = task_input_pipeline;
+        self
+    }
+
     pub(crate) fn with_query_memory(
         mut self,
         binding: Option<crate::runtime::query_memory::QueryMemoryBinding>,
@@ -411,6 +443,7 @@ impl PipelineDriver {
         let PipelineDriverBindings {
             query_memory,
             event_sink,
+            task_input_pipeline,
         } = bindings;
         let cleanup_memory = query_memory
             .as_ref()
@@ -520,7 +553,7 @@ impl PipelineDriver {
         for op in &mut operators {
             op.bind_poll_budget(turn_work.poll_budget());
         }
-        Self {
+        let driver = Self {
             driver_id,
             operators,
             turn_work,
@@ -539,6 +572,8 @@ impl PipelineDriver {
             task_key,
             event_sink: Some(std::mem::ManuallyDrop::new(event_sink)),
             progress,
+            measurement_phase: DriverMeasurementPhase::Prepared,
+            task_input_pipeline,
             state: DriverState::Ready,
             blocked_since: None,
             closed: false,
@@ -575,7 +610,24 @@ impl PipelineDriver {
             operator_finishing_set: vec![false; operator_count],
             retired_prefix_len: 0,
             edge_mem_trackers,
+        };
+        if let Some(measurements) = driver.runtime_state.error_state().execution_measurements() {
+            measurements.driver_created();
         }
+        driver
+    }
+
+    pub(super) fn mark_initial_queue(&mut self) {
+        if self.measurement_phase == DriverMeasurementPhase::Prepared {
+            self.measurement_phase = DriverMeasurementPhase::Queued;
+            if let Some(measurements) = self.runtime_state.error_state().execution_measurements() {
+                measurements.driver_queued();
+            }
+        }
+    }
+
+    pub(super) fn measurement_phase(&self) -> DriverMeasurementPhase {
+        self.measurement_phase
     }
 
     pub fn print_pipeline_structure(&self) {
@@ -978,6 +1030,11 @@ impl PipelineDriver {
             // A queued driver has passed executor admission. Never activate a
             // prepared driver which was rejected, failed, or cancelled first.
             self.activated = true;
+            if let Some(measurements) = self.runtime_state.error_state().execution_measurements() {
+                measurements
+                    .driver_started(self.measurement_phase == DriverMeasurementPhase::Queued);
+            }
+            self.measurement_phase = DriverMeasurementPhase::Running;
             for operator in &mut self.operators {
                 if let Err(error) = operator.activate(&self.runtime_state) {
                     return self.finish_with_state(DriverState::Failed(error));
@@ -1579,7 +1636,8 @@ impl PipelineDriver {
         if self.is_finished() {
             return;
         }
-        if !self.runtime_state.should_report_exec_state() {
+        let sample_operators = self.runtime_state.should_report_exec_state();
+        if !self.runtime_state.should_report_task_counters() && !sample_operators {
             return;
         }
         let Some((hi, lo)) = self.task_key else {
@@ -1591,7 +1649,10 @@ impl PipelineDriver {
             .expect("the driver owns its progress holder");
         self.progress.record(
             (**sink).as_ref(),
-            TaskEvent::Progress(TaskProgress::new(UniqueId::new(hi, lo), 0, 0, 0)),
+            TaskEvent::Progress(
+                TaskProgress::new(UniqueId::new(hi, lo), 0, 0, 0)
+                    .with_operator_sample(sample_operators),
+            ),
         );
     }
 
@@ -1855,6 +1916,9 @@ impl PipelineDriver {
                 self.close_operators();
             }
             _ => {}
+        }
+        if matches!(state, DriverState::Finished) {
+            self.measurement_phase = DriverMeasurementPhase::Completed;
         }
         self.state = state;
         self.state.clone()
@@ -2401,9 +2465,21 @@ impl PipelineDriver {
                 return Ok(root_yielded);
             }
             if let Some(mut chunk) = maybe {
+                // The input pipeline contributes once at its original source
+                // edge. Local continuations and subsequent operator pulls
+                // cannot add those positions again.
+                let rows = chunk.len() as u64;
+                if e == 0
+                    && self.task_input_pipeline
+                    && let Some(measurements) = control.execution_measurements()
+                {
+                    measurements.record_input_rows(rows);
+                }
                 if self.profiler.is_some() {
                     let counters = &self.operator_counters[upstream_idx];
-                    counters.pull_row_num.add(chunk.len() as i64);
+                    counters
+                        .pull_row_num
+                        .add(i64::try_from(rows).unwrap_or(i64::MAX));
                 }
                 if !self
                     .edge_root_input

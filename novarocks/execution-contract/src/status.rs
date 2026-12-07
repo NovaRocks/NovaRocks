@@ -700,6 +700,36 @@ impl fmt::Display for TaskStatusError {
 
 impl std::error::Error for TaskStatusError {}
 
+/// Measurements of this task's local execution. A missing field means that
+/// its value is unavailable. Queued and running drivers are current counts.
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+pub struct TaskExecutionCounters {
+    pub total_drivers: Option<u64>,
+    pub queued_drivers: Option<u64>,
+    pub running_drivers: Option<u64>,
+    pub completed_drivers: Option<u64>,
+    pub processed_rows: Option<u64>,
+    pub physical_input_bytes: Option<u64>,
+    pub internal_network_input_bytes: Option<u64>,
+    pub physical_written_bytes: Option<u64>,
+}
+
+impl TaskExecutionCounters {
+    /// The worker has proved that this task performed no execution work.
+    pub const fn no_work() -> Self {
+        Self {
+            total_drivers: Some(0),
+            queued_drivers: Some(0),
+            running_drivers: Some(0),
+            completed_drivers: Some(0),
+            processed_rows: Some(0),
+            physical_input_bytes: Some(0),
+            internal_network_input_bytes: Some(0),
+            physical_written_bytes: Some(0),
+        }
+    }
+}
+
 /// One immutable, complete status snapshot.
 ///
 /// A published version is bound to exactly this value. A backend may drop a
@@ -716,6 +746,7 @@ pub struct TaskStatus {
     output: TaskOutputFacts,
     resources: TaskResourceFacts,
     writer: Option<TaskWriterFacts>,
+    execution_counters: Option<TaskExecutionCounters>,
 }
 
 impl TaskStatus {
@@ -731,6 +762,7 @@ impl TaskStatus {
             output: TaskOutputFacts::default(),
             resources: TaskResourceFacts::empty(),
             writer: None,
+            execution_counters: None,
         }
     }
 
@@ -817,6 +849,7 @@ impl TaskStatus {
             output,
             resources: TaskResourceFacts::empty(),
             writer: None,
+            execution_counters: None,
         })
     }
 
@@ -838,6 +871,16 @@ impl TaskStatus {
     pub const fn with_writer(mut self, value: TaskWriterFacts) -> Self {
         self.writer = Some(value);
         self
+    }
+
+    /// A running observation, including on a logically terminal status.
+    pub const fn with_execution_counters(mut self, value: TaskExecutionCounters) -> Self {
+        self.execution_counters = Some(value);
+        self
+    }
+
+    pub const fn execution_counters(&self) -> Option<TaskExecutionCounters> {
+        self.execution_counters
     }
 
     pub const fn identity(&self) -> TaskIdentity {

@@ -28,6 +28,7 @@ use crate::{
     task_port::TaskPendingNotice,
 };
 use novarocks_execution::runtime::execution_health::ExecutionHealth;
+use novarocks_execution::runtime::task_measurements::TaskExecutionMeasurements;
 use novarocks_execution_contract::TaskIdentity;
 use novarocks_worker_decisions::{participation::ParticipationInput, proposal_summary::CutId};
 use std::{ops::Deref, sync::Arc};
@@ -50,6 +51,7 @@ impl CompletionActionCustody {
         sender: TaskCausalSender,
         pending: Arc<dyn TaskPendingNotice>,
         health: Arc<ExecutionHealth>,
+        measurements: Arc<TaskExecutionMeasurements>,
     ) -> (Self, CompletionExitNotice) {
         let (original, author) = CausalInputCustody::from_admitted(
             admitted,
@@ -66,19 +68,33 @@ impl CompletionActionCustody {
                 ),
             },
         );
-        let notice =
-            CompletionExitNotice::from_admitted_capability(task, Box::new(Exit { task, author }));
+        let notice = CompletionExitNotice::from_admitted_capability(
+            task,
+            Box::new(Exit {
+                task,
+                author,
+                measurements,
+            }),
+        );
         (Self(original), notice)
     }
 }
 struct Exit {
     task: TaskIdentity,
     author: InputAuthor,
+    measurements: Arc<TaskExecutionMeasurements>,
 }
 impl CompletionExitCapability for Exit {
     fn exited(self: Box<Self>) {
-        let Self { task, author } = *self;
-        let _reported = author.publish(ParticipationInput::CompletionExited { task });
+        let Self {
+            task,
+            author,
+            measurements,
+        } = *self;
+        let _reported = author.publish(ParticipationInput::CompletionExited {
+            task,
+            counters: measurements.snapshot(),
+        });
     }
     fn withdrawn(self: Box<Self>) {
         let _reported = self.author.withdraw();

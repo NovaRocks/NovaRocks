@@ -410,8 +410,11 @@ mod tests {
         row_group_bytes: Option<u64>,
     ) -> StagedWriteContext {
         let mut context = StagedWriteContext::from_table(table).unwrap();
-        context.file_io =
-            crate::fs_io::build_tracked_staged_file_io(local_test_binding(), journal.clone());
+        context.file_io = crate::fs_io::build_task_writer_file_io(
+            local_test_binding(),
+            Some(journal.clone()),
+            None,
+        );
         if let Some(row_group_bytes) = row_group_bytes {
             let properties = HashMap::from([(
                 PARQUET_ROW_GROUP_SIZE_BYTES_PROPERTY.to_owned(),
@@ -493,6 +496,7 @@ mod tests {
                 physical,
                 IcebergFileFormat::Parquet,
                 journal.clone(),
+                None,
             )
             .unwrap();
             let io = context.file_io().clone();

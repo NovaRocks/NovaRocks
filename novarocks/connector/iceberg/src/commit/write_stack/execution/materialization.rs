@@ -164,7 +164,12 @@ impl MaterializedDeleteWriter {
             ));
         }
         let binding = execution.binding.for_request(request.context.clone());
-        let (file_io, journal) = managed_writer_io(&binding, &handle, request.physical)?;
+        let (file_io, journal) = managed_writer_io(
+            &binding,
+            &handle,
+            request.physical,
+            request.physical_written_bytes,
+        )?;
         let cleanup = UnsealedWriterCleanup::new(
             binding.clone(),
             request.context.clone(),

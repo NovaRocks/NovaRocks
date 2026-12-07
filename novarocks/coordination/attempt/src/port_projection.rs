@@ -331,6 +331,7 @@ pub fn replacement_refusal(refusal: &AttemptFailure) -> Option<ExecutionFailureI
             operation_id,
             kind: OperationKind::CreateTask,
             rejection,
+            ..
         } if task.backend_process_id() == participation.backend_process_id()
             && task.query_execution_id() == participation.query_execution_id() =>
         {

@@ -28,7 +28,10 @@ pub use client_lifecycle::{
     ClientQueryHistoryConfig, ClientQueryHistoryStatus, ClientQueryLifecyclePort,
     ClientQueryObservation, ClientQueryRegistration, ClientQueryStart, ClientQueryState,
     ClientQueryText, ClientQueryTextBackingStatus, ClientQueryTextTracker, ClientQueryTime,
-    KillClientQueryError, ManagementCancellationCut, ManagementCancellationReceipt, USER_CANCELED,
+    KillClientQueryError, ManagementCancellationCut, ManagementCancellationReceipt,
+    StatementExecutionError, StatementExecutionSnapshot, StatementExecutionWriter,
+    StatementOutputStageGraph, StatementStagePlan, StatementStageSnapshot, StatementStageState,
+    StatementTaskAcceptance, StatementTaskObservation, USER_CANCELED,
 };
 
 use crate::cancellation::{QueryCancellationReason, QueryCancellationSource};
@@ -248,6 +251,28 @@ impl QueryApplicationControl {
             .get(key)
             .filter(|entry| !entry.unregister_pending)?;
         Some(SessionToken::new(*key))
+    }
+
+    /// Bind execution observation to the exact session installed by the
+    /// original client query claim.
+    pub fn statement_execution_writer(
+        &self,
+        statement: StatementToken,
+    ) -> Option<StatementExecutionWriter> {
+        let state = self.lock();
+        let session = statement.session();
+        let entry = state.sessions.get(&session.key())?;
+        if !entry.claimed_client_query
+            || entry.unregister_pending
+            || entry
+                .active
+                .as_ref()
+                .is_none_or(|active| active.generation != statement.generation())
+        {
+            return None;
+        }
+        let SessionOrigin::ClientStatement(query) = &entry.origin;
+        state.client_queries.execution_writer(query, statement)
     }
 
     #[cfg(novarocks_dev_controls)]

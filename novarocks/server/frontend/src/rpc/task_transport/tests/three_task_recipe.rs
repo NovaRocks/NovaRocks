@@ -104,6 +104,7 @@ impl SingleRootLifecycle {
             CoveredStatusStreamFact::TaskConvergence(TaskConvergenceReceipt::actual_stopped(
                 task,
                 TaskConvergenceVersion::FIRST,
+                novarocks_execution_contract::TaskExecutionCounters::default(),
             )),
             Some(terminal.stopped),
         ));
@@ -578,6 +579,7 @@ impl TaskWirePeer {
                             TaskConvergenceReceipt::actual_stopped(
                                 task,
                                 TaskConvergenceVersion::FIRST,
+                                novarocks_execution_contract::TaskExecutionCounters::default(),
                             ),
                         )
                     };

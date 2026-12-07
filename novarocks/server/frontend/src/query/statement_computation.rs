@@ -548,6 +548,10 @@ impl<A: StatementComputationAssembly> StatementComputation<A> {
                 .ok_or(WorkError::Conflict)?,
         )
     }
+    pub(crate) fn use_as_auxiliary(&mut self) {
+        self.original.use_as_auxiliary();
+    }
+
     pub(crate) fn install_assembly(&mut self, assembly: A) -> Result<(), QueryServiceError> {
         if self.assembly.is_some() || self.initial.is_none() {
             return Err(internal_error(
@@ -634,6 +638,7 @@ impl<A: StatementComputationAssembly> StatementComputation<A> {
         }
         if self.computation.is_some() {
             let capacity = self.admission.capacity().unwrap().clone();
+            self.original.bind_statement_execution(owner);
             let tail = self
                 .launcher
                 .start_computation_in(

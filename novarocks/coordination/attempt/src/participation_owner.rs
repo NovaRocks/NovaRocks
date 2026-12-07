@@ -653,6 +653,7 @@ impl ParticipationOwner {
         if let Some(_outcome) = ack.worker_outcome() {
             return Err(TaskExecutionError::OperationFailed {
                 task: None,
+                create_rejected_without_custody: false,
                 participation: self.participation,
                 operation_id: ack.operation_id(),
                 kind: OperationKind::QuiesceParticipation,
@@ -975,6 +976,7 @@ impl ParticipationOwner {
             };
             return Err(TaskExecutionError::OperationFailed {
                 task: None,
+                create_rejected_without_custody: false,
                 participation: self.participation,
                 operation_id: ack.operation_id(),
                 kind: OperationKind::AcquireParticipationAdmissionTicket,
@@ -994,6 +996,7 @@ impl ParticipationOwner {
             self.fail_admission();
             return Err(TaskExecutionError::OperationFailed {
                 task: None,
+                create_rejected_without_custody: false,
                 participation: self.participation,
                 operation_id: ack.operation_id(),
                 kind: OperationKind::AcquireParticipationAdmissionTicket,
@@ -1087,6 +1090,7 @@ impl ParticipationOwner {
             if lease.sequence() != released_sequence {
                 return Err(TaskExecutionError::OperationFailed {
                     task: None,
+                    create_rejected_without_custody: false,
                     participation: self.participation,
                     operation_id: ack.operation_id(),
                     kind: OperationKind::UpdateParticipation,
@@ -1120,7 +1124,7 @@ impl ParticipationOwner {
                         ParticipationTransition::Apply(state) => self.state = state,
                         ParticipationTransition::Idempotent => {}
                         _ => {
-                            return Err(TaskExecutionError::OperationFailed{task:None,participation:self.participation,operation_id:ack.operation_id(),kind:OperationKind::UpdateParticipation,rejection:novarocks_execution_contract::operation::OperationResult::Verdict{outcome:OperationOutcome::InvalidStateOrRequest,detail:ack.detail().cloned(),acknowledgement:None}});
+                            return Err(TaskExecutionError::OperationFailed{task:None,create_rejected_without_custody:false,participation:self.participation,operation_id:ack.operation_id(),kind:OperationKind::UpdateParticipation,rejection:novarocks_execution_contract::operation::OperationResult::Verdict{outcome:OperationOutcome::InvalidStateOrRequest,detail:ack.detail().cloned(),acknowledgement:None}});
                         }
                     }
                 }
@@ -1195,6 +1199,7 @@ impl ParticipationOwner {
         }
         Err(TaskExecutionError::OperationFailed {
             task: None,
+            create_rejected_without_custody: false,
             participation: self.participation,
             operation_id: ack.operation_id(),
             kind: OperationKind::UpdateParticipation,
@@ -1305,6 +1310,7 @@ impl ParticipationOwner {
     fn owner_failure_error(&self, ack: &OperationAcknowledgement) -> TaskExecutionError {
         TaskExecutionError::OperationFailed {
             task: None,
+            create_rejected_without_custody: false,
             participation: self.participation,
             operation_id: ack.operation_id(),
             kind: ack.kind(),

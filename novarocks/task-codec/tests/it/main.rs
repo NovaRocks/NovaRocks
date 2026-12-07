@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+mod task_status_stream;
+
 use novarocks_proto::result as wire;
 use novarocks_proto_codec::{FieldPath, root_result};
 use novarocks_result_types::{

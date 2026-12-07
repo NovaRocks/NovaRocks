@@ -40,6 +40,7 @@ use crate::exec::pipeline::schedule::observer::Observable;
 use crate::exec::pipeline::shape::{Source, SourceDrain, SourceKernel};
 use crate::exec::pipeline::step::{NextStep, StepResult, WaitFact, WaitReason};
 use crate::runtime::exchange::{self, ExchangeUnitPoll};
+use crate::runtime::profile::{OperatorProfiles, RuntimeProfile};
 use crate::runtime::query_memory::QueryMemoryBinding;
 use crate::runtime::runtime_state::RuntimeState;
 use crate::runtime::task::io::ExchangeReceiverKey;
@@ -49,6 +50,7 @@ use tracing::debug;
 struct ExchangeReceiverProgressState {
     receiver_observable: Option<std::sync::Weak<Observable>>,
     listeners: Vec<std::sync::Weak<Observable>>,
+    profile: Option<RuntimeProfile>,
 }
 
 /// Forward the shared receiver's progress to every driver's construction signal.
@@ -62,6 +64,7 @@ impl ExchangeReceiverProgress {
             state: Mutex::new(ExchangeReceiverProgressState {
                 receiver_observable: None,
                 listeners: Vec::new(),
+                profile: None,
             }),
         }
     }
@@ -98,6 +101,31 @@ impl ExchangeReceiverProgress {
                 progress.publish();
             }
         }));
+    }
+
+    fn bind_profile(&self, profile: RuntimeProfile) {
+        self.state
+            .lock()
+            .expect("exchange receiver progress lock")
+            .profile
+            .get_or_insert(profile);
+    }
+
+    fn project_received_bytes(&self, bytes: u128) {
+        let profile = self
+            .state
+            .lock()
+            .expect("exchange receiver progress lock")
+            .profile
+            .clone();
+        if let Some(profile) = profile {
+            // The original receiver owns the bytes. All sharing drivers
+            // update its one profile with the same absolute observation.
+            profile.counter_set_bytes(
+                "ExchangeReceivedBytes",
+                i64::try_from(bytes).unwrap_or(i64::MAX),
+            );
+        }
     }
 
     fn publish(&self) {
@@ -235,6 +263,10 @@ impl OperatorFactory for ExchangeSourceFactory {
     fn is_source(&self) -> bool {
         true
     }
+
+    fn counts_task_input(&self) -> bool {
+        true
+    }
 }
 
 struct ExchangeSourceOperator {
@@ -354,6 +386,10 @@ impl OperatorLifecycle for ExchangeSourceOperator {
             self.binding.expected_senders
         );
         Ok(())
+    }
+
+    fn set_profiles(&mut self, profiles: OperatorProfiles) {
+        self.receiver_progress.bind_profile(profiles.unique);
     }
 
     fn bind_runtime_state(&mut self, state: &RuntimeState) -> ExecutionResult<()> {
@@ -794,6 +830,8 @@ impl ExchangeSourceOperator {
             .as_ref()
             .expect("prepared receiver")
             .complete_input_consumption(self.binding.expected_senders)?;
+        self.receiver_progress
+            .project_received_bytes(stats.bytes_received);
         #[cfg(novarocks_dev_controls)]
         if let Some(observer) = self
             .test_observer

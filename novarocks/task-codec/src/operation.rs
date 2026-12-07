@@ -3242,9 +3242,17 @@ pub fn decode_covered_status_event(
                 item_path.clone().field("identity"),
             )?;
             let version = TaskConvergenceVersion::new(value.version)
-                .map_err(|error| invalid(item_path.field("version"), error.to_string()))?;
+                .map_err(|error| invalid(item_path.clone().field("version"), error.to_string()))?;
+            let counters = value.final_counters.as_ref().ok_or_else(|| {
+                missing(
+                    item_path.field("final_counters"),
+                    "task convergence requires final counters",
+                )
+            })?;
             CoveredStatusStreamFact::TaskConvergence(TaskConvergenceReceipt::actual_stopped(
-                identity, version,
+                identity,
+                version,
+                crate::status::decode_execution_counters(counters),
             ))
         }
         novarocks::task_status_stream_event::Event::Quiesce(value) => {
@@ -3354,6 +3362,9 @@ pub fn encode_covered_status_event(
             Event::TaskConvergence(novarocks::TaskConvergenceReceipt {
                 identity: Some(encode_task_identity(receipt.identity())),
                 version: receipt.version().get(),
+                final_counters: Some(crate::status::encode_execution_counters(
+                    receipt.final_counters(),
+                )),
             })
         }
         CoveredStatusStreamFact::Quiesce(receipt) => {
@@ -3409,9 +3420,6 @@ pub fn encode_covered_status_event(
 #[cfg(test)]
 mod covered_wire_tests {
     use super::*;
-    use novarocks_execution_contract::task_execution::participation_convergence::{
-        ParticipationConvergenceState, ParticipationConvergenceVersion,
-    };
     use novarocks_types::identity::{
         AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
     };
@@ -3489,97 +3497,6 @@ mod covered_wire_tests {
             decode_covered_subscribe_task_status(&wire, FieldPath::root("quiesce_mismatch"))
                 .is_err()
         );
-    }
-
-    #[test]
-    fn covered_frame_roundtrip_and_nonzero_rejections() {
-        let (participation, task) = participation_and_task();
-        let frames = [
-            CoveredStatusStreamEvent {
-                fact: CoveredStatusStreamFact::Status(TaskStatus::created(task)),
-                source_revision: Some(1),
-            },
-            CoveredStatusStreamEvent {
-                fact: CoveredStatusStreamFact::TaskConvergence(
-                    TaskConvergenceReceipt::actual_stopped(task, TaskConvergenceVersion::FIRST),
-                ),
-                source_revision: Some(2),
-            },
-            CoveredStatusStreamEvent {
-                fact: CoveredStatusStreamFact::ParticipationConvergence(
-                    ParticipationConvergenceReceipt::new(
-                        participation,
-                        ParticipationConvergenceVersion::FIRST,
-                        ParticipationConvergenceState::WorkerStoppedAndParticipationFenced,
-                    ),
-                ),
-                source_revision: Some(3),
-            },
-            CoveredStatusStreamEvent {
-                fact: CoveredStatusStreamFact::Quiesce(QuiesceParticipationReceipt::new(
-                    participation,
-                    1,
-                    vec![task],
-                    ParticipationState::Quiescing,
-                )),
-                source_revision: Some(4),
-            },
-            CoveredStatusStreamEvent {
-                fact: CoveredStatusStreamFact::StatusUnchanged(task),
-                source_revision: None,
-            },
-            CoveredStatusStreamEvent {
-                fact: CoveredStatusStreamFact::TaskConvergenceUnchanged(task),
-                source_revision: None,
-            },
-            CoveredStatusStreamEvent {
-                fact: CoveredStatusStreamFact::Unknown(task),
-                source_revision: None,
-            },
-            CoveredStatusStreamEvent {
-                fact: CoveredStatusStreamFact::Gone(task),
-                source_revision: Some(5),
-            },
-            CoveredStatusStreamEvent {
-                fact: CoveredStatusStreamFact::CatchUpComplete(CoveredCatchUpComplete {
-                    generation: 7,
-                    initial_cut: 4,
-                }),
-                source_revision: None,
-            },
-            CoveredStatusStreamEvent {
-                fact: CoveredStatusStreamFact::Bookmark(CoveredObservationBookmark {
-                    generation: 7,
-                    sequence: 1,
-                    covered_prefix: 4,
-                    source_cut: 5,
-                }),
-                source_revision: None,
-            },
-        ];
-        for frame in &frames {
-            let wire = encode_covered_status_event(frame).unwrap();
-            let decoded = decode_covered_status_event(&wire, FieldPath::root("frame")).unwrap();
-            assert_eq!(&decoded, frame);
-        }
-        let mut zero_revision = encode_covered_status_event(&frames[0]).unwrap();
-        zero_revision.source_revision = Some(0);
-        assert!(decode_covered_status_event(&zero_revision, FieldPath::root("zero_rev")).is_err());
-        let mut bad_bookmark = encode_covered_status_event(frames.last().unwrap()).unwrap();
-        bad_bookmark.source_revision = Some(6);
-        assert!(
-            decode_covered_status_event(&bad_bookmark, FieldPath::root("bad_bookmark")).is_err()
-        );
-        let bad_prefix = CoveredStatusStreamEvent {
-            fact: CoveredStatusStreamFact::Bookmark(CoveredObservationBookmark {
-                generation: 7,
-                sequence: 1,
-                covered_prefix: 6,
-                source_cut: 5,
-            }),
-            source_revision: None,
-        };
-        assert!(encode_covered_status_event(&bad_prefix).is_err());
     }
 }
 

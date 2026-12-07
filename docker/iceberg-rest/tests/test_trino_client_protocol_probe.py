@@ -160,6 +160,7 @@ class ReferenceInputTests(unittest.TestCase):
         value.env_file = Path("/original/fixture.env")
         value.image = "exact-entry-image"
         value.nova_catalog = "preset"
+        value.scope = "s3://test-bucket/probe"
         return value
 
     def test_cli_requires_both_exact_type_rejections_before_interrupt(self):
@@ -184,15 +185,18 @@ class ReferenceInputTests(unittest.TestCase):
                 value.namespace = "probe_scope"
                 value.require_catalog = Mock()
                 value.prepare_tables = Mock()
+                value.spark = Mock()
                 value.interrupt_cli = Mock()
                 value.invoke_cli = Mock(side_effect=[
                     subprocess.CompletedProcess([], 0, (b"x" * 11000 + b"\n") * 96, b""),
+                    subprocess.CompletedProcess([], 0, b"", b""),
                     subprocess.CompletedProcess([], 0, b"", b""),
                     subprocess.CompletedProcess([], 0, b"CREATE TABLE\n", b""),
                     observed_largeint,
                     observed_decimal,
                 ])
                 with patch.object(probe.runtime, "atomic_bytes"), patch.object(probe, "cli_session_observations"), \
+                        patch.object(probe, "cli_execution_observations", return_value=(b"{}", {})), \
                         patch.object(probe, "write_json") as write:
                     if failure is None:
                         value.cli()
@@ -203,6 +207,21 @@ class ReferenceInputTests(unittest.TestCase):
                             value.cli()
                         value.interrupt_cli.assert_not_called()
                         write.assert_not_called()
+
+    def test_cli_progress_is_compared_with_the_terminal_raw_page_of_the_same_query(self):
+        page = (b'{"id":"q1","stats":{"state":"FINISHED","nodes":3,"totalSplits":12,'
+                b'"completedSplits":12,"physicalInputBytes":1024,"internalNetworkInputBytes":16,'
+                b'"processedBytes":1040,"processedRows":96,"rootStage":{}}}')
+        summary = (b"Query q1, \x1b[32mFINISHED\x1b[0m, 3 nodes\n"
+                   b"Splits: \x1b[35m12\x1b[0m total, 12 done (0.00%)\n")
+        parsed, facts = probe.cli_execution_observations(
+            subprocess.CompletedProcess([], 0, b"4560\n", page + b"\n" + summary))
+        self.assertEqual(parsed, page)
+        self.assertEqual(facts, {"query_id": "q1", "nodes": 3, "total_splits": 12, "done_splits": 12})
+        for changed in (summary.replace(b"q1", b"q2"), summary.replace(b"12 done", b"11 done")):
+            with self.assertRaises(probe.ProbeFailure):
+                probe.cli_execution_observations(
+                    subprocess.CompletedProcess([], 0, b"4560\n", page + b"\n" + changed))
 
     def test_all_probe_modes_allocate_valid_distinct_scratch_names(self):
         identity = ScratchIdentity.create("s3://test-bucket/worktree")
