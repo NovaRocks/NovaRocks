@@ -323,7 +323,7 @@ async fn create_refusal(
     let rejection = raw.worker_header().unwrap();
     let original = AttemptFailure::TaskProtocol(Box::new(TaskExecutionError::OperationFailed {
         task: Some(task),
-        create_rejected_without_custody: false,
+        create_rejected_without_custody: true,
         participation,
         operation_id: create_id,
         kind: OperationKind::CreateTask,
