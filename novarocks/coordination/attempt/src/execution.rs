@@ -4140,8 +4140,13 @@ mod bounded_drain_tests {
                 .unwrap(),
             ReleaseProgress::Done(None)
         ));
-        let stopped =
-            |task| TaskConvergenceReceipt::actual_stopped(task, TaskConvergenceVersion::FIRST);
+        let stopped = |task| {
+            TaskConvergenceReceipt::actual_stopped(
+                task,
+                TaskConvergenceVersion::FIRST,
+                novarocks_execution_contract::TaskExecutionCounters::default(),
+            )
+        };
         execution
             .covered_observation
             .get_mut(&sender)

@@ -21,6 +21,7 @@ use std::fmt;
 use std::num::NonZeroU64;
 
 use crate::identity::TaskIdentity;
+use crate::status::TaskExecutionCounters;
 
 /// This version belongs to the stop observation, not to the terminal status.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -70,11 +71,20 @@ impl TaskConvergenceVersion {
 pub struct TaskConvergenceReceipt {
     identity: TaskIdentity,
     version: TaskConvergenceVersion,
+    final_counters: TaskExecutionCounters,
 }
 
 impl TaskConvergenceReceipt {
-    pub const fn actual_stopped(identity: TaskIdentity, version: TaskConvergenceVersion) -> Self {
-        Self { identity, version }
+    pub const fn actual_stopped(
+        identity: TaskIdentity,
+        version: TaskConvergenceVersion,
+        final_counters: TaskExecutionCounters,
+    ) -> Self {
+        Self {
+            identity,
+            version,
+            final_counters,
+        }
     }
 
     pub const fn identity(self) -> TaskIdentity {
@@ -83,6 +93,10 @@ impl TaskConvergenceReceipt {
 
     pub const fn version(self) -> TaskConvergenceVersion {
         self.version
+    }
+
+    pub const fn final_counters(self) -> TaskExecutionCounters {
+        self.final_counters
     }
 }
 

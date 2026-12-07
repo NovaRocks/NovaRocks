@@ -4064,8 +4064,11 @@ fn covered_reconnect_positions_validate_convergence_and_skip_known_participation
     };
     use novarocks_worker_decisions::observation::CoveredSubscriptionRequest;
     let mut source = ObservationSource::new(participation(), 8, 2, 1024, 8192);
-    let convergence =
-        TaskConvergenceReceipt::actual_stopped(task(1), TaskConvergenceVersion::FIRST);
+    let convergence = TaskConvergenceReceipt::actual_stopped(
+        task(1),
+        TaskConvergenceVersion::FIRST,
+        novarocks_execution_contract::TaskExecutionCounters::default(),
+    );
     let participation_convergence = ParticipationConvergenceReceipt::new(
         participation(),
         ParticipationConvergenceVersion::FIRST,

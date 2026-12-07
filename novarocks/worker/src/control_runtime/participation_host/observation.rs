@@ -519,6 +519,7 @@ impl ParticipationObservation {
                         TaskConvergenceVersion::new(snapshot.version()).map_err(|_| {
                             ParticipationObservationError::InvalidConvergenceVersion
                         })?,
+                        novarocks_execution_contract::TaskExecutionCounters::default(),
                     ),
                 ))
             }

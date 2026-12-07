@@ -2794,7 +2794,11 @@ fn pending_seal_recovers_only_after_exact_terminal_and_new_catch_up() {
                 negative(
                     at(1),
                     fact(ObservationFact::TaskConvergence(
-                        TaskConvergenceReceipt::actual_stopped(leaf, TaskConvergenceVersion::FIRST),
+                        TaskConvergenceReceipt::actual_stopped(
+                            leaf,
+                            TaskConvergenceVersion::FIRST,
+                            novarocks_execution_contract::TaskExecutionCounters::default(),
+                        ),
                     )),
                 ),
                 negative(at(1), complete(second.generation, 2)),
