@@ -126,7 +126,7 @@ impl Scenario for RetainedCase {
     }
 
     fn launch_config(&self, root: &Path) -> Result<ScenarioLaunchConfig> {
-        let mut config = exchange_launch_config()?;
+        let mut config = exchange_launch_config(RECEIVE_WINDOW_BYTES)?;
         // Dispatch narrow units before the producer reaches End. The signed
         // in-flight Unit must survive the actor's shorter five-second hold.
         config.config_overlay.set(
