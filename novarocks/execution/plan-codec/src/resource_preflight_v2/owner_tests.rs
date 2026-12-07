@@ -219,7 +219,10 @@ fn caller_owns_entry_and_tail_and_every_real_small_callback_preserves_first_caus
 #[test]
 fn all_original_numeric_axes_are_primary_before_late_control_and_parent_refusal() {
     let model = model();
-    let raw = ld(2, &varint(1, 9));
+    // A nested Fragment.id exercises depth and scalar counters, while the
+    // package plan identity also exercises copied and retained bytes.
+    let mut raw = ld(3, &varint(1, 9));
+    raw.extend(ld(1, &[7; 16]));
     let usage = complete(&model, &raw, limits(), &Control::default(), &mut Vec::new())
         .unwrap()
         .usage;
@@ -395,12 +398,12 @@ fn captured_unknown_group_depth_is_numeric_before_parent_snapshot_and_progress()
 fn captured_enclosing_initialization_admits_before_real_length_progress_at_256() {
     let model = model();
     let mut raw = Vec::new();
-    // Real unknown varints249 + empty Required message4 + payload loop/key2
+    // Real unknown varints249 + empty Fragment message4 + payload loop/key2
     // leave pending255 at the actual captured enclosing-init snapshot.
     for _ in 0..83 {
         raw.extend(varint(9900, 1));
     }
-    raw.extend(ld(2, &[]));
+    raw.extend(ld(3, &[]));
     raw.extend(ld(1, &[3; 16]));
     let baseline = Control::default();
     let mut work = CompileCheckpoints::try_new(&baseline, CompilePhase::Decode).unwrap();
