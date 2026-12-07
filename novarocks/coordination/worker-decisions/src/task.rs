@@ -58,6 +58,8 @@ pub struct TaskRecord {
     pub installed: bool,
     pub published: TaskStatus,
     pub resources: TaskResourceFacts,
+    pub execution_counters: Option<novarocks_execution_contract::TaskExecutionCounters>,
+    pub pending_execution_counters: Option<novarocks_execution_contract::TaskExecutionCounters>,
     pub writer: Option<TaskWriterFacts>,
     pub filter_advertisement: Option<DynamicFilterAdvertisement>,
     pub operator_statistics: Vec<OperatorStatistics>,
@@ -74,6 +76,7 @@ pub struct TaskRecord {
     pub(crate) stop_effect_issued: bool,
     pub actual_stopped: bool,
     pub runtime_actual_stopped_received: bool,
+    pub final_execution_counters: Option<novarocks_execution_contract::TaskExecutionCounters>,
     pub runtime_resources_converged_received: bool,
     /// Successful production is an intent, not an accepted result. The
     /// original completion work must actually exit before this can become a
@@ -130,6 +133,8 @@ impl TaskRecord {
             installed: false,
             published: TaskStatus::created(identity),
             resources: TaskResourceFacts::empty(),
+            execution_counters: None,
+            pending_execution_counters: None,
             writer: None,
             filter_advertisement: None,
             operator_statistics: Vec::new(),
@@ -143,6 +148,7 @@ impl TaskRecord {
             stop_effect_issued: false,
             actual_stopped: false,
             runtime_actual_stopped_received: false,
+            final_execution_counters: None,
             runtime_resources_converged_received: false,
             completion_success_pending: false,
             completion_termination_generation: None,
@@ -181,7 +187,7 @@ impl TaskRecord {
             }
             _ => None,
         };
-        compose_status(
+        let status = compose_status(
             self.identity,
             self.version,
             self.state,
@@ -191,7 +197,11 @@ impl TaskRecord {
             self.resources,
             self.writer,
             self.filter_advertisement,
-        )
+        )?;
+        Ok(match self.execution_counters {
+            Some(counters) => status.with_execution_counters(counters),
+            None => status,
+        })
     }
     pub(crate) fn into_decided(
         self,
@@ -226,6 +236,11 @@ impl TaskRecord {
     }
     pub fn bump_version(&mut self) {
         self.version = self.version.checked_add(1).expect("task version exhausted");
+    }
+    pub(crate) fn adopt_execution_sample(&mut self) {
+        if let Some(sample) = self.pending_execution_counters.take() {
+            self.execution_counters = Some(sample);
+        }
     }
 }
 

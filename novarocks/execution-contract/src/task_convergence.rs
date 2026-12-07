@@ -67,6 +67,7 @@ impl TaskConvergenceVersion {
 /// Publication requires all task-owned preparation, drivers, sends, writers,
 /// and cleanup to have exited. Terminal status and a stop request alone do
 /// not establish this fact. The observation is retained for reconnect replay.
+/// Each counter preserves its availability independently of the exit fact.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct TaskConvergenceReceipt {
     identity: TaskIdentity,

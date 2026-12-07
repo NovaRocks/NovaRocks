@@ -660,6 +660,9 @@ impl OperatorFactory for ProfiledCompiledFactory {
     fn is_source(&self) -> bool {
         self.inner.is_source()
     }
+    fn counts_task_input(&self) -> bool {
+        self.inner.counts_task_input()
+    }
     fn is_sink(&self) -> bool {
         self.inner.is_sink()
     }

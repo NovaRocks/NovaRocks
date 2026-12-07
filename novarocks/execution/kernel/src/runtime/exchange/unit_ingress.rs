@@ -711,9 +711,13 @@ impl Receiver {
                                     }
                                 }
                                 st.recv_request_count = st.recv_request_count.saturating_add(1);
+                                let payload_bytes = frame.payload.len() as u64;
                                 st.recv_payload_bytes = st
                                     .recv_payload_bytes
-                                    .saturating_add(frame.payload.len() as u128);
+                                    .saturating_add(u128::from(payload_bytes));
+                                if let Some(measurements) = owner.control.execution_measurements() {
+                                    measurements.record_exchange_bytes(payload_bytes);
+                                }
                                 st.recv_deserialize_ns = st
                                     .recv_deserialize_ns
                                     .saturating_add(start.elapsed().as_nanos());
@@ -966,7 +970,13 @@ mod tests {
             observation: Option<LaneShards>,
             work: Option<Account>,
         ) -> Self {
-            Self::with_task_and_work(registry, grantable, observation, Owner::new(), work)
+            Self::with_task_and_work(
+                registry,
+                grantable,
+                observation,
+                Owner::new_measured(),
+                work,
+            )
         }
 
         fn with_task_and_work(
@@ -1363,6 +1373,15 @@ mod tests {
         let f = Fixture::new(2);
         let first = f.frame(1, &[11, 12], false);
         let second = f.frame(2, &[21], true);
+        let expected_bytes = u64::try_from(first.payload.len() + second.payload.len()).unwrap();
+        let view = f.task.view(TaskFailurePhase::Execution);
+        let measurements = view
+            .execution_measurements()
+            .expect("fixture Task measurements");
+        assert_eq!(
+            measurements.snapshot().internal_network_input_bytes,
+            Some(0)
+        );
         f.register(&first);
         f.register(&second);
         assert_eq!(
@@ -1388,13 +1407,19 @@ mod tests {
             crate::runtime::task::io::exchange_unit::ExchangeAdmissionVerdict::Idempotent
         );
         assert_eq!(replay.facts.custody_through, 3);
+        assert_eq!(
+            measurements.snapshot().internal_network_input_bytes,
+            Some(expected_bytes)
+        );
         let receiver = f.receiver();
         assert_eq!(f.values(&receiver), [11, 12]);
         assert_eq!(f.values(&receiver), [21]);
-        assert!(matches!(
-            receiver.try_pop_next_with_stats(1).unwrap(),
-            Some(ExchangePopResult::Finished(_))
-        ));
+        let Some(ExchangePopResult::Finished(receiver_stats)) =
+            receiver.try_pop_next_with_stats(1).unwrap()
+        else {
+            panic!("the original receiver is finished");
+        };
+        assert_eq!(receiver_stats.bytes_received, u128::from(expected_bytes));
         assert_eq!(
             f.registry.stream_close_facts(f.key, &[f.stream]).unwrap()[0].disposition,
             ExchangeCloseDisposition::Withdrawn

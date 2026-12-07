@@ -755,12 +755,13 @@ impl TaskProposalIngress {
                 | ParticipationInput::Running { task }
                 | ParticipationInput::Flushing { task }
                 | ParticipationInput::CompletionIntent { task, .. }
-                | ParticipationInput::CompletionExited { task }
+                | ParticipationInput::CompletionExited { task, .. }
                 | ParticipationInput::TerminalObservation { task, .. }
                 | ParticipationInput::FinishWithOutput { task, .. }
                 | ParticipationInput::Physical { task, .. }
                 | ParticipationInput::Metrics { task, .. }
                 | ParticipationInput::OperatorStatistics { task, .. }
+                | ParticipationInput::ExecutionCounters { task, .. }
                 | ParticipationInput::DynamicFilterPublished { task, .. },
             ) => Some(*task),
             (CausalEventKind::Input, ParticipationInput::TaskUpdateApplied { task, .. }) => {
@@ -2279,7 +2280,13 @@ mod tests {
             .bind_event_work(cut, f.parent.reference())
             .unwrap();
         f.ingress
-            .register_input_event(cut, ParticipationInput::CompletionExited { task: f.task })
+            .register_input_event(
+                cut,
+                ParticipationInput::CompletionExited {
+                    task: f.task,
+                    counters: novarocks_execution_contract::TaskExecutionCounters::default(),
+                },
+            )
             .unwrap();
         assert!(matches!(
             f.ingress.take_next_event(false),
@@ -2307,7 +2314,9 @@ mod tests {
             event.prefix.summary.candidate_sources().collect::<Vec<_>>(),
             vec![SourceId(1)]
         );
-        assert!(matches!(event.event,ParticipationInput::CompletionExited{task} if task==f.task));
+        assert!(
+            matches!(event.event, ParticipationInput::CompletionExited { task, .. } if task == f.task)
+        );
         drop(f.ingress.take_source(SourceId(1)).unwrap());
         f.ingress.summary_consumed(Some(cut)).unwrap();
         f.ingress.observe_cut_exit(cut, true, true).unwrap();

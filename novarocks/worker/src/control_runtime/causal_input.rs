@@ -1055,6 +1055,7 @@ mod tests {
                 sender,
                 pending.clone(),
                 health.clone(),
+                Arc::default(),
             );
             (custody.0, Some(notice), None)
         };
@@ -1378,7 +1379,7 @@ mod tests {
         notice.bind();
         notice.completed();
         assert!(
-            matches!(f.custody.take_rejected(), Some(ParticipationInput::CompletionExited { task }) if task == f.custody.0.task)
+            matches!(f.custody.take_rejected(), Some(ParticipationInput::CompletionExited { task, .. }) if task == f.custody.0.task)
         );
         assert!(f.custody.take_rejected().is_none());
         assert_eq!(f.custody.phase(), ExitCustodyPhase::Unresolved);

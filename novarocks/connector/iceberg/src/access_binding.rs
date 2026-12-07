@@ -1009,6 +1009,10 @@ impl IcebergReadBinding {
         self.resources
             .access_resolver()
             .resolve_locations(access_domain, locations, object_store_access)
+            .map(|access| match self.request_context.as_ref() {
+                Some(request) => access.with_physical_read_bytes(request.physical_read_bytes()),
+                None => access,
+            })
             .map_err(file_error)
     }
 

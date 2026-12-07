@@ -64,7 +64,7 @@ use super::emit_page_source_marker;
 use crate::read_attempt::ReceivedReadSplit;
 #[cfg(novarocks_dev_controls)]
 use crate::typed_page_source::TypedConnectorReaderMarker;
-use crate::typed_page_source::flush_page_source_file_metrics;
+use crate::typed_page_source::{flush_page_source_file_metrics, flush_task_scan_read_bytes};
 use crate::typed_preparation_flow::StreamPreparationFlow;
 
 /// The concrete stream Box is admitted before its constructor runs. The
@@ -172,6 +172,7 @@ impl ScanStreamSource for TypedScanStreamSource {
                 flow: Arc::clone(&self.flow),
                 budget,
                 profile,
+                profiled_read_bytes: 0,
                 step: SplitStep::Idle,
                 claims: VecDeque::new(),
                 ended: false,
@@ -192,6 +193,7 @@ struct TypedConnectorScanStream {
     flow: Arc<StreamPreparationFlow>,
     budget: ConnectorPollBudget,
     profile: Option<RuntimeProfile>,
+    profiled_read_bytes: u64,
     converter: SourcePageConverter,
     construction:
         std::sync::Arc<dyn novarocks_execution::exec::pipeline::operator::InputConstructionFactory>,
@@ -514,6 +516,11 @@ impl Stream for TypedConnectorScanStream {
                         return Poll::Pending;
                     }
                     Poll::Ready(result) => {
+                        flush_task_scan_read_bytes(
+                            this.profile.as_ref(),
+                            this.shared.request.physical_read_bytes(),
+                            &mut this.profiled_read_bytes,
+                        );
                         #[cfg(novarocks_dev_controls)]
                         emit_split_close_markers(
                             closing.reader_marker.as_ref(),
@@ -545,10 +552,22 @@ impl Stream for TypedConnectorScanStream {
                 SplitStep::Reading(mut split) => {
                     this.advance_preparation(&mut split);
                     let next = split.stream.as_mut().poll_next(cx);
+                    let read_bytes = this.shared.request.physical_read_bytes();
+                    let mut file_metrics = split.stream.metrics().file;
+                    if read_bytes.is_some() {
+                        // The storage event, including speculative and drained
+                        // reads, is the shared source of bytes for this scan.
+                        file_metrics.bytes_read = 0;
+                    }
                     flush_page_source_file_metrics(
                         this.profile.as_ref(),
                         &mut split.file_metrics,
-                        split.stream.metrics().file,
+                        file_metrics,
+                    );
+                    flush_task_scan_read_bytes(
+                        this.profile.as_ref(),
+                        read_bytes,
+                        &mut this.profiled_read_bytes,
                     );
                     #[cfg(novarocks_dev_controls)]
                     if !split.first_file_batch_observed
@@ -759,6 +778,9 @@ impl ScanChunkStream for TypedConnectorScanStream {
         this.source_operations.seal();
         let task_exit = this.source_operations.exited();
         let drained = this.flow.observe_exit();
+        let read_bytes = this.shared.request.physical_read_bytes().cloned();
+        let profile = this.profile;
+        let mut profiled_read_bytes = this.profiled_read_bytes;
         #[cfg(novarocks_dev_controls)]
         let markers = (
             this.shared.test_observation.clone(),
@@ -766,28 +788,37 @@ impl ScanChunkStream for TypedConnectorScanStream {
         );
         Box::pin(InScanRuntime {
             runtime,
-            inner: Box::pin(observe_scan_close(
-                async move {
-                    if let Some(split) = split {
-                        let result = split.exit.await;
-                        #[cfg(novarocks_dev_controls)]
-                        emit_split_close_markers(
-                            split.reader_marker.as_ref(),
-                            split.reader_file_metrics,
-                            markers.0.as_deref(),
-                            markers.1,
-                        );
-                        result
-                    } else {
-                        Ok(())
-                    }
-                },
-                async move {
-                    drained.await;
-                    task_exit.await
-                },
-                failures,
-            )),
+            inner: Box::pin(async move {
+                let result = observe_scan_close(
+                    async move {
+                        if let Some(split) = split {
+                            let result = split.exit.await;
+                            #[cfg(novarocks_dev_controls)]
+                            emit_split_close_markers(
+                                split.reader_marker.as_ref(),
+                                split.reader_file_metrics,
+                                markers.0.as_deref(),
+                                markers.1,
+                            );
+                            result
+                        } else {
+                            Ok(())
+                        }
+                    },
+                    async move {
+                        drained.await;
+                        task_exit.await
+                    },
+                    failures,
+                )
+                .await;
+                flush_task_scan_read_bytes(
+                    profile.as_ref(),
+                    read_bytes.as_ref(),
+                    &mut profiled_read_bytes,
+                );
+                result
+            }),
         })
     }
 }

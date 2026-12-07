@@ -37,7 +37,7 @@ impl DecidedTask {
     pub(crate) fn compose_status(
         &self,
     ) -> Result<novarocks_execution_contract::TaskStatus, crate::participation::CoreError> {
-        crate::task::compose_status(
+        let status = crate::task::compose_status(
             self.status.identity(),
             self.status.version().get(),
             self.status.state(),
@@ -47,7 +47,11 @@ impl DecidedTask {
             self.status.resources(),
             self.status.writer(),
             self.status.dynamic_filters(),
-        )
+        )?;
+        Ok(match self.status.execution_counters() {
+            Some(counters) => status.with_execution_counters(counters),
+            None => status,
+        })
     }
     pub fn status(&self) -> &novarocks_execution_contract::TaskStatus {
         &self.status

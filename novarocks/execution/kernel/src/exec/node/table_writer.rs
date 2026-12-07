@@ -959,6 +959,7 @@ mod required_value_source_properties {
 /// A pure local program never owns any of these values.
 pub struct TableWriterRuntimeBinding {
     pub(crate) resources: Option<ConnectorExecutionResources>,
+    pub(crate) physical_written_bytes: Option<novarocks_spi::connector::ConnectorIoBytes>,
     pub(crate) position_shards: Option<Arc<PositionShardWriterSources>>,
     pub(crate) handle: ConnectorWriterHandle,
     pub(crate) execution: Arc<dyn ConnectorWriteExecution>,
@@ -989,6 +990,7 @@ impl TableWriterRuntimeBinding {
         }
         Ok(Self {
             resources: None,
+            physical_written_bytes: None,
             position_shards: None,
             handle,
             execution,
@@ -998,6 +1000,14 @@ impl TableWriterRuntimeBinding {
             #[cfg(novarocks_dev_controls)]
             aggregate_guard: Arc::new(AllowTableWriteAggregates),
         })
+    }
+
+    pub fn with_physical_written_bytes(
+        mut self,
+        bytes: novarocks_spi::connector::ConnectorIoBytes,
+    ) -> Self {
+        self.physical_written_bytes = Some(bytes);
+        self
     }
 
     pub fn with_position_shard_sources(

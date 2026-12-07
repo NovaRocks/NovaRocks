@@ -35,7 +35,10 @@ use novarocks_control_runtime_core::{
     identity::{ActorId, ConsumerId, InputId, WorkId},
 };
 use novarocks_execution::runtime::execution_health::{ExecutionExitOrigin, ExecutionHealth};
-use novarocks_execution_contract::{FINAL_TASK_INFO_MAX_OPERATORS, TaskIdentity};
+use novarocks_execution::runtime::task_measurements::TaskExecutionMeasurements;
+use novarocks_execution_contract::{
+    FINAL_TASK_INFO_MAX_OPERATORS, TaskExecutionCounters, TaskIdentity,
+};
 use novarocks_worker_decisions::participation::{ParticipationInput, TerminalStatistics};
 use std::sync::{Arc, Mutex};
 
@@ -44,6 +47,8 @@ pub(crate) const STATISTICS_INPUT_POSITIONS: usize = 1;
 struct State {
     pending: Option<Arc<TerminalStatistics>>,
     latest: Option<Arc<TerminalStatistics>>,
+    pending_counters: Option<TaskExecutionCounters>,
+    sampled_counters: Option<TaskExecutionCounters>,
     truncated: bool,
     sealed: bool,
 }
@@ -55,6 +60,7 @@ struct Custody {
     state: Mutex<State>,
     pending: Arc<dyn TaskPendingNotice>,
     health: Arc<ExecutionHealth>,
+    measurements: Arc<TaskExecutionMeasurements>,
     retained: Mutex<Option<Arc<Self>>>,
 }
 struct Producer {
@@ -103,7 +109,19 @@ impl TaskStatisticsProducer {
         self.0.custody.task
     }
     pub fn submit(&self, snapshot: TerminalStatistics) -> StatisticsSubmission {
-        let mut snapshot = normalize_statistics(snapshot);
+        self.submit_sample(Some(snapshot), false)
+    }
+    /// Sample the original Task on its existing progress cadence. The
+    /// optional operator view uses the same paid standing input.
+    pub fn sample_execution(&self, operators: Option<TerminalStatistics>) -> StatisticsSubmission {
+        self.submit_sample(operators, true)
+    }
+    fn submit_sample(
+        &self,
+        operators: Option<TerminalStatistics>,
+        sample_execution: bool,
+    ) -> StatisticsSubmission {
+        let operators = operators.map(normalize_statistics);
         let mut state = self
             .0
             .custody
@@ -113,14 +131,32 @@ impl TaskStatisticsProducer {
         if state.sealed {
             return StatisticsSubmission::Sealed;
         }
-        state.truncated |= snapshot.truncated;
-        snapshot.truncated = state.truncated;
-        let snapshot = Arc::new(snapshot);
-        let old_pending = state.pending.replace(snapshot.clone());
-        let old_latest = state.latest.replace(snapshot);
+        let counters_changed = if sample_execution {
+            let sample = self.0.custody.measurements.snapshot();
+            if state.sampled_counters != Some(sample) {
+                state.sampled_counters = Some(sample);
+                state.pending_counters = Some(sample);
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        let old_operators = operators.map(|mut snapshot| {
+            state.truncated |= snapshot.truncated;
+            snapshot.truncated = state.truncated;
+            let snapshot = Arc::new(snapshot);
+            (
+                state.pending.replace(snapshot.clone()),
+                state.latest.replace(snapshot),
+            )
+        });
         drop(state);
-        drop((old_pending, old_latest));
-        self.0.custody.pending.pending();
+        if counters_changed || old_operators.is_some() {
+            drop(old_operators);
+            self.0.custody.pending.pending();
+        }
         StatisticsSubmission::Pending
     }
     /// This is the actual terminal producer boundary. An absent final profile
@@ -136,6 +172,7 @@ impl TaskStatisticsProducer {
                 .lock()
                 .expect("original Task statistics");
             state.sealed = true;
+            state.pending_counters = None;
             let old_pending = state.pending.take();
             (old_pending, state.latest.take(), state.truncated)
         };
@@ -254,6 +291,7 @@ pub(crate) struct TaskStatisticsInbox {
 /// against an older empty-slot observation after the last submit races it.
 struct StatisticsTurn {
     snapshot: Option<Arc<TerminalStatistics>>,
+    counters: Option<TaskExecutionCounters>,
     producer_exited: bool,
 }
 pub(crate) struct StatisticsBinding {
@@ -262,6 +300,7 @@ pub(crate) struct StatisticsBinding {
     pub actor: ActorId,
     pub pending: Arc<dyn TaskPendingNotice>,
     pub health: Arc<ExecutionHealth>,
+    pub measurements: Arc<TaskExecutionMeasurements>,
 }
 impl TaskStatisticsInbox {
     pub(crate) fn from_admitted(
@@ -285,11 +324,14 @@ impl TaskStatisticsInbox {
             state: Mutex::new(State {
                 pending: None,
                 latest: None,
+                pending_counters: None,
+                sampled_counters: None,
                 truncated: false,
                 sealed: false,
             }),
             pending: binding.pending,
             health: binding.health,
+            measurements: binding.measurements,
             retained: Mutex::new(None),
         });
         *custody
@@ -363,6 +405,7 @@ impl TaskStatisticsInbox {
                 .expect("original failed statistics");
             result.progressed |= !state.sealed;
             state.sealed = true;
+            state.pending_counters = None;
             (state.pending.take(), state.latest.take())
         };
         result.progressed |= discarded.0.is_some() || discarded.1.is_some();
@@ -509,17 +552,15 @@ impl TaskStatisticsInbox {
                 Err(error) => return Err(error.into()),
             }
         }
-        let snapshot = self
-            .custody
-            .state
-            .lock()
-            .expect("original Task statistics")
-            .pending
-            .take();
+        let (snapshot, counters) = {
+            let mut state = self.custody.state.lock().expect("original Task statistics");
+            (state.pending.take(), state.pending_counters.take())
+        };
         Ok((
             progress,
             Some(StatisticsTurn {
                 snapshot,
+                counters,
                 producer_exited,
             }),
         ))
@@ -531,20 +572,30 @@ impl TaskStatisticsInbox {
     ) -> Result<StatisticsProgress, StatisticsError> {
         let StatisticsTurn {
             snapshot,
+            counters,
             producer_exited,
         } = turn;
-        if let Some(snapshot) = snapshot {
+        let command = match (snapshot, counters) {
+            (snapshot, Some(counters)) => Some(ParticipationInput::ExecutionCounters {
+                task: self.custody.task,
+                counters,
+                operators: snapshot.as_deref().cloned(),
+            }),
+            (Some(snapshot), None) => Some(ParticipationInput::OperatorStatistics {
+                task: self.custody.task,
+                statistics: snapshot.statistics.clone(),
+                truncated: snapshot.truncated,
+            }),
+            (None, None) => None,
+        };
+        if let Some(command) = command {
             let input = WorkerMessage::Participation(ParticipationMessage::Command {
                 work: novarocks_control_runtime_core::identity::ScopedWorkRef {
                     scope: self.custody.scope.id(),
                     work: self.work,
                 },
                 request: None,
-                command: ParticipationInput::OperatorStatistics {
-                    task: self.custody.task,
-                    statistics: snapshot.statistics.clone(),
-                    truncated: snapshot.truncated,
-                },
+                command,
             });
             match self.input.fill(input) {
                 Ok(input) => {

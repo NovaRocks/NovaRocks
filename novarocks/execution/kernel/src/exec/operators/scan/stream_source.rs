@@ -247,6 +247,10 @@ impl OperatorFactory for StreamScanSourceFactory {
     fn is_source(&self) -> bool {
         true
     }
+
+    fn counts_task_input(&self) -> bool {
+        true
+    }
 }
 
 enum StreamStage {

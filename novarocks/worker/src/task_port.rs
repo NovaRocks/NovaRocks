@@ -300,6 +300,7 @@ pub(crate) struct TaskRuntimePort {
     wait: Mutex<()>,
     changed: Condvar,
     execution_retired: Arc<AtomicBool>,
+    measurements: Arc<novarocks_execution::runtime::task_measurements::TaskExecutionMeasurements>,
 }
 
 /// The actual Task host/scope retains the strong port. Executing work may
@@ -311,6 +312,7 @@ pub(crate) struct TaskExecutionView {
     health: Arc<ExecutionHealth>,
     stop: Arc<Observable>,
     retired: Arc<AtomicBool>,
+    measurements: Arc<novarocks_execution::runtime::task_measurements::TaskExecutionMeasurements>,
 }
 impl TaskExecutionView {
     fn owner(&self) -> Option<Arc<TaskRuntimePort>> {
@@ -381,6 +383,7 @@ impl TaskRuntimePort {
             wait: Mutex::new(()),
             changed: Condvar::new(),
             execution_retired: Arc::new(AtomicBool::new(false)),
+            measurements: Arc::default(),
         }
     }
     pub(crate) fn identity(&self) -> TaskIdentity {
@@ -391,6 +394,11 @@ impl TaskRuntimePort {
     }
     pub(crate) fn current(&self) -> TaskStatus {
         self.published.borrow().status().clone()
+    }
+    pub(crate) fn measurements(
+        &self,
+    ) -> &Arc<novarocks_execution::runtime::task_measurements::TaskExecutionMeasurements> {
+        &self.measurements
     }
     pub(crate) fn observe_neutral(&self) -> TaskNeutralObservation {
         self.published.borrow().neutral_observation()
@@ -449,6 +457,7 @@ impl TaskRuntimePort {
             health: self.health.clone(),
             stop: self.stop.clone(),
             retired: self.execution_retired.clone(),
+            measurements: self.measurements.clone(),
         })
     }
     /// The real host closes new execution/control borrowing after its actual
@@ -637,6 +646,11 @@ impl novarocks_execution_contract::TaskConclusionPort<ExecutionFailure> for Task
 impl novarocks_execution::runtime::task_control::TaskExecutionPort for TaskExecutionView {
     fn execution_health(&self) -> Arc<ExecutionHealth> {
         self.health.clone()
+    }
+    fn execution_measurements(
+        &self,
+    ) -> Option<&novarocks_execution::runtime::task_measurements::TaskExecutionMeasurements> {
+        Some(&self.measurements)
     }
     fn report_cleanup(&self, cause: &ExecutionFailure, phase: TaskFailurePhase) {
         if let Some(owner) = self.owner() {

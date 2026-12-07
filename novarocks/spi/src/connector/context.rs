@@ -571,6 +571,7 @@ pub struct ConnectorRequestContext {
     vended_credential_lease_collection: Option<ConnectorVendedCredentialLeaseCollectionPort>,
     request_scope: ConnectorRequestScope,
     execution_source: Option<ExecutionSource>,
+    physical_read_bytes: Option<super::ConnectorIoBytes>,
     io_admission: Option<std::sync::Weak<dyn super::ConnectorIoAdmissionPort>>,
     metadata_cpu: Option<Arc<dyn super::ProviderMetadataCpuPort>>,
     io_phase: Option<super::ConnectorIoPermit>,
@@ -670,6 +671,7 @@ impl ConnectorRequestContext {
             vended_credential_lease_collection: None,
             request_scope: ConnectorRequestScope::new(),
             execution_source: None,
+            physical_read_bytes: None,
             io_admission: None,
             metadata_cpu: None,
             io_phase: None,
@@ -815,6 +817,16 @@ impl ConnectorRequestContext {
             operations,
         });
         self
+    }
+
+    /// Install the scan's observation capability alongside its I/O scope.
+    pub fn with_physical_read_bytes(mut self, bytes: super::ConnectorIoBytes) -> Self {
+        self.physical_read_bytes = Some(bytes);
+        self
+    }
+
+    pub const fn physical_read_bytes(&self) -> Option<&super::ConnectorIoBytes> {
+        self.physical_read_bytes.as_ref()
     }
 
     pub fn range_scope(&self) -> Option<ConnectorRangeScope> {

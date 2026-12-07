@@ -41,6 +41,12 @@ use std::{
 pub trait TaskExecutionPort: TaskConclusionPort<ExecutionFailure> {
     /// The exact original runtime health, with no Task acceptance authority.
     fn execution_health(&self) -> Arc<crate::runtime::execution_health::ExecutionHealth>;
+    /// Unmanaged kernel fixtures have no original Worker measurement record.
+    fn execution_measurements(
+        &self,
+    ) -> Option<&crate::runtime::task_measurements::TaskExecutionMeasurements> {
+        None
+    }
     /// Secondary cleanup never submits or refines a Task conclusion. The
     /// original rich source stays borrowed, outside the acceptance fence.
     fn report_cleanup(&self, cause: &ExecutionFailure, phase: TaskFailurePhase);
@@ -200,6 +206,21 @@ impl TaskExecutionControl {
     }
     pub const fn identity(&self) -> TaskIdentity {
         self.identity
+    }
+    pub fn execution_measurements(
+        &self,
+    ) -> Option<&crate::runtime::task_measurements::TaskExecutionMeasurements> {
+        self.owner.execution_measurements()
+    }
+    pub fn physical_input_bytes(&self) -> novarocks_spi::connector::ConnectorIoBytes {
+        self.execution_measurements()
+            .expect("original Worker Task measurements")
+            .physical_input_bytes()
+    }
+    pub fn physical_written_bytes(&self) -> novarocks_spi::connector::ConnectorIoBytes {
+        self.execution_measurements()
+            .expect("original Worker Task measurements")
+            .physical_written_bytes()
     }
     pub fn in_phase(&self, phase: TaskFailurePhase) -> Self {
         Self {
@@ -556,6 +577,7 @@ pub(crate) mod test_support {
     }
     pub(crate) struct Owner {
         health: Arc<crate::runtime::execution_health::ExecutionHealth>,
+        measurements: Option<Box<crate::runtime::task_measurements::TaskExecutionMeasurements>>,
         cleanup: Mutex<[Option<FailureFact>; 4]>,
         identity: TaskIdentity,
         #[cfg(test)]
@@ -568,6 +590,17 @@ pub(crate) mod test_support {
     }
     impl Owner {
         pub(crate) fn new() -> Arc<Self> {
+            Self::with_measurements(None)
+        }
+
+        #[cfg(test)]
+        pub(crate) fn new_measured() -> Arc<Self> {
+            Self::with_measurements(Some(Box::default()))
+        }
+
+        fn with_measurements(
+            measurements: Option<Box<crate::runtime::task_measurements::TaskExecutionMeasurements>>,
+        ) -> Arc<Self> {
             static NEXT: AtomicUsize = AtomicUsize::new(1);
             let sequence = i64::try_from(NEXT.fetch_add(1, Ordering::Relaxed)).unwrap();
             let identity = TaskIdentity::new(
@@ -579,6 +612,7 @@ pub(crate) mod test_support {
             );
             Arc::new(Self {
                 health: Arc::new(crate::runtime::execution_health::ExecutionHealth::default()),
+                measurements,
                 cleanup: Mutex::new([None; 4]),
                 identity,
                 #[cfg(test)]
@@ -728,6 +762,11 @@ pub(crate) mod test_support {
         }
     }
     impl TaskExecutionPort for Owner {
+        fn execution_measurements(
+            &self,
+        ) -> Option<&crate::runtime::task_measurements::TaskExecutionMeasurements> {
+            self.measurements.as_deref()
+        }
         fn execution_health(&self) -> Arc<crate::runtime::execution_health::ExecutionHealth> {
             self.health.clone()
         }

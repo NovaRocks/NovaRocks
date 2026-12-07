@@ -509,7 +509,10 @@ fn rollback_terminal_before_abort_cut_waits_without_selecting_success_in_both_ex
                 | ParticipationEffect::RetireTask { .. }
         )));
         if exit_before_close {
-            m.fact(ParticipationInput::CompletionExited { task: id });
+            m.fact(ParticipationInput::CompletionExited {
+                task: id,
+                counters: novarocks_execution_contract::TaskExecutionCounters::default(),
+            });
             let record = &m.core.tasks[&id];
             assert!(record.actual_stopped && record.resources_converged);
             assert!(!record.state.is_terminal());
@@ -540,7 +543,10 @@ fn rollback_terminal_before_abort_cut_waits_without_selecting_success_in_both_ex
         );
         if !exit_before_close {
             assert!(!m.core.tasks[&id].actual_stopped);
-            m.fact(ParticipationInput::CompletionExited { task: id });
+            m.fact(ParticipationInput::CompletionExited {
+                task: id,
+                counters: novarocks_execution_contract::TaskExecutionCounters::default(),
+            });
         }
         assert!(!m.core.tasks[&id].loader_exited);
         assert!(!m.core.tasks[&id].preparation_exited);
@@ -592,7 +598,10 @@ fn rollback_terminal_pending_close_keeps_the_original_generation_and_release_ver
             // below uses a fresh Core, never a resumed failed owner.
             continue;
         }
-        m.fact(ParticipationInput::CompletionExited { task: id });
+        m.fact(ParticipationInput::CompletionExited {
+            task: id,
+            counters: novarocks_execution_contract::TaskExecutionCounters::default(),
+        });
         assert!(m.core.tasks[&id].conclusion.accepted.is_none());
         m.fact(ParticipationInput::ApplyTaskClose {
             task: id,
@@ -697,7 +706,10 @@ fn rollback_terminal_without_a_real_unapplied_abort_remains_illegal() {
                     task: id,
                     completed_output: Some(TaskOutputFacts::new(true)),
                 });
-                m.fact(ParticipationInput::CompletionExited { task: id });
+                m.fact(ParticipationInput::CompletionExited {
+                    task: id,
+                    counters: novarocks_execution_contract::TaskExecutionCounters::default(),
+                });
                 assert_eq!(
                     m.core.tasks[&id].conclusion.accepted,
                     Some(TaskConclusion::Succeeded)

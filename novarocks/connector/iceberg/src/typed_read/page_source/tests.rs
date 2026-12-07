@@ -1325,7 +1325,18 @@ fn the_partition_only_fast_path_never_opens_the_data_file() {
 
 #[test]
 fn the_partition_only_fast_path_may_emit_zero_column_pages() {
-    let harness = harness(1);
+    let mut harness = harness(1);
+    let bytes = novarocks_spi::connector::ConnectorIoBytes::default();
+    let stop = novarocks_spi::connector::ConnectorStopOwner::new();
+    let request = novarocks_spi::connector::ConnectorRequestContext::try_new(
+        std::time::Instant::now() + std::time::Duration::from_secs(10),
+        stop.view(),
+        novarocks_spi::connector::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+        novarocks_spi::connector::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+    )
+    .expect("request")
+    .with_physical_read_bytes(bytes.child());
+    harness.binding = harness.binding.for_request(request);
     let schema = iceberg_schema();
     let handle = table_handle(&schema, true);
     let split = build_split(
@@ -1347,6 +1358,8 @@ fn the_partition_only_fast_path_may_emit_zero_column_pages() {
     // A stream reports its end when it is polled again.
     assert!(source.next_page().expect("end of stream").is_none());
     assert!(source.is_finished());
+    source.close().expect("close source");
+    assert_eq!(bytes.snapshot(), Some(0));
 }
 
 #[test]
