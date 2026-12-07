@@ -100,6 +100,15 @@ use ObservationAction::{
     ReaderMarker, TaskProtocol, WriterMarker,
 };
 
+// Event names carried inside the ExchangeSnapshot observation marker.
+pub const EXCHANGE_CUSTODY_COMMITTED: &str = "unit_custody_committed";
+pub const EXCHANGE_DECODE_BEGIN: &str = "unit_decode_begin";
+pub const EXCHANGE_DECODE_EXITED: &str = "unit_decode_exited";
+pub const EXCHANGE_WORK_PUBLISH_REFUSED: &str = "unit_work_publish_refused";
+pub const EXCHANGE_NODE_QUERY_PUBLISH_REFUSED: &str = "unit_node_query_publish_refused";
+pub const EXCHANGE_SOURCE_HANDOFF: &str = "source_data_handoff";
+pub const EXCHANGE_SOURCE_BATCH: &str = "source_batch_published";
+
 marker_registry! {
     NATIVE_OSS_RESPONSE => ("NOVAROCKS_NATIVE_OSS_RESPONSE", Storage, Unconditional, ["host", "method", "signing", "status", "request_id"]),
     BACKEND_FIRST_RUNNING_ANNOUNCE => ("NOVAROCKS_BACKEND_FIRST_RUNNING_ANNOUNCE", Process, FaultInjection, ["pid"]),
@@ -124,7 +133,8 @@ marker_registry! {
     CONNECTOR_UNIT_READER_OPEN => ("NOVAROCKS_CONNECTOR_UNIT_READER_OPEN", Reader, Observation(ReaderMarker), ["catalog_version", "instance", "provider", "scheduled_split_sequence_id"]),
     CONNECTOR_WRITER_OPENED => ("NOVAROCKS_CONNECTOR_WRITER_OPENED", Writer, Observation(WriterMarker), ["driver_id", "execution_id", "plan_node", "role", "task_key", "write_target", "writer_ordinal"]),
     EXACT_MYSQL_TARGET_BOUND => ("NOVAROCKS_EXACT_MYSQL_TARGET_BOUND", Frontend, Unconditional, ["connection_generation", "connection_id", "session_connection_id", "session_key", "sql_sha256", "statement_generation"]),
-    EXCHANGE_SNAPSHOT => ("NOVAROCKS_EXCHANGE_SNAPSHOT", Exchange, Observation(ExchangeSnapshot), ["attempt", "block_epoch", "blocked_generation", "close", "current_generation", "custody_through", "destination", "destination_stage", "destination_task", "destination_task_key", "driver_id", "edge", "event", "execution_id", "expected_senders", "frozen_generation", "granted_through", "node_id", "node_query_committed", "node_query_limit", "reason", "requested", "required_growth", "rows", "sender_count", "sender_ordinal", "sender_task_key", "sequence", "snapshot", "source", "source_fragment", "source_generation", "source_name", "source_stage", "source_task", "task_key", "work_account", "work_committed", "work_limit"]),
+    EXCHANGE_SNAPSHOT => ("NOVAROCKS_EXCHANGE_SNAPSHOT", Exchange, Observation(ExchangeSnapshot), ["attempt", "block_epoch", "blocked_generation", "builder_logical_bytes", "close", "codec_body_copied_bytes", "copied_value_bytes", "current_generation", "custody_through", "decode_ns", "destination", "destination_stage", "destination_task", "destination_task_key", "driver_id", "edge", "empty_polls", "event", "execution_id", "expected_senders", "frozen_generation", "granted_through", "materialized_backing_upper_bytes", "node_id", "node_query_committed", "node_query_limit", "outcome", "path", "prepare_and_commit_ns", "reason", "requested", "required_growth", "rows", "sender_count", "sender_ordinal", "sender_task_key", "sequence", "snapshot", "source", "source_fragment", "source_generation", "source_name", "source_stage", "source_task", "source_task_key", "task_key", "units", "wire_bytes", "wire_copied_bytes", "work_account", "work_committed", "work_limit"]),
+    EXCHANGE_DELIVERY_RPC => ("NOVAROCKS_EXCHANGE_DELIVERY_RPC", Exchange, Unconditional, ["destination_task_key", "node_id", "queue_ns", "sender_ordinal", "sequence", "service_ns", "source_task_key"]),
     EXCHANGE_CTE_RETAINED => ("NOVAROCKS_EXCHANGE_CTE_RETAINED", Exchange, Observation(ExchangeSnapshot), ["cursor_capacity", "directory_capacity", "edge_id", "event", "execution_id", "lane", "published_rows", "queued_batches", "queued_rows", "reader_lag", "removed_batches", "retained_columns", "segment_slots", "source_stage", "source_task"]),
     EXCHANGE_MULTICAST_DRIVER_ENQUEUED => ("NOVAROCKS_EXCHANGE_MULTICAST_DRIVER_ENQUEUED", Exchange, Observation(ExchangeSnapshot), ["backend", "destination_task", "destination_task_key", "driver_id", "edge_id", "execution_id", "node_id", "rows", "stage", "task", "task_key"]),
     EXCHANGE_GRANT_ONLY_PROBE => ("NOVAROCKS_EXCHANGE_GRANT_ONLY_PROBE", Exchange, Observation(ExchangeSnapshot), ["destination", "destination_stage", "destination_task", "event", "execution_id", "node_id", "sender_ordinal", "source", "source_stage", "source_task"]),

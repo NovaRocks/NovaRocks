@@ -15,9 +15,11 @@
 # specific language governing permissions and limitations
 # under the License.
 
+[conditions]
 explicit_only = true
-fixture_catalogs = ["ice_rest"]
-heavy = { reason = "fixture", detail = "Requires an explicitly prepared Iceberg REST object store fixture and 1FE+3BE execution." }
+real_backends = 3
+catalogs = ["ice_rest"]
+heavy = { reason = "fixture", detail = "Requires an explicitly prepared Iceberg REST object store fixture." }
 
 [functional]
 primary = "object-storage"

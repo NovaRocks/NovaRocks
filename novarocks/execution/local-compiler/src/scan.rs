@@ -67,7 +67,9 @@ pub(crate) fn admit_scan(
         Relation::Data(data) => {
             if !matches!(
                 data.read.relation.kind(),
-                ConnectorReadRelationKind::Table | ConnectorReadRelationKind::ChangeWindow
+                ConnectorReadRelationKind::Table
+                    | ConnectorReadRelationKind::ChangeWindow
+                    | ConnectorReadRelationKind::TableFunction
             ) {
                 return Err(unsupported("provider relation other than a table"));
             }

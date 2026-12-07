@@ -340,9 +340,9 @@ pub(crate) fn bind_compiled_scan(
     match draft.relation().kind() {
         ConnectorReadRelationKind::Table
         | ConnectorReadRelationKind::ChangeWindow
+        | ConnectorReadRelationKind::TableFunction
         | ConnectorReadRelationKind::SystemTable => {}
-        kind @ (ConnectorReadRelationKind::TableFunction
-        | ConnectorReadRelationKind::MergeTable) => {
+        kind @ ConnectorReadRelationKind::MergeTable => {
             return Err(CompiledScanBindingError::at_domain(
                 scan_node,
                 ScanBindingContractFailure::UnsupportedRelation(kind),

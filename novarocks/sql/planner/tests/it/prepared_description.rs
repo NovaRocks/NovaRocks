@@ -41,6 +41,34 @@ fn describe(
     describe_with_materialized_constants(sql, assignments, None)
 }
 
+#[test]
+fn table_changes_describe_refuses_an_unbound_selector() {
+    let query = novarocks_sql_testkit::parse_query(
+        "SELECT * FROM TABLE(ice.system.table_changes('fixture', 'events', ?, 2))",
+    );
+    let parameters = SqlPreparedParameters::describe_query(&query);
+    let mut session = super::fixtures::session(SqlSemanticSettings::default(), false);
+    session.current_catalog = Some("ice".into());
+    let capture = SqlCapturedCatalogPreparation::try_new_description(
+        *query,
+        &parameters,
+        &session,
+        SqlCompileControl::unbounded(),
+        super::table_changes::qualifications("iceberg"),
+    )
+    .unwrap();
+    let Err(SqlCompileError::Analyze(error)) = capture.prepare_description_table_changes(
+        &parameters,
+        builtin_sql_function_catalog().snapshot(),
+        novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        novarocks_sql_testkit::sql_fixture_constant_policy(),
+    ) else {
+        panic!("describe requires actual table_changes selectors");
+    };
+    assert_eq!(error.kind(), AnalyzeErrorKind::UnsupportedQueryShape);
+    assert_eq!(error.span(), Some(parameters.positions()[0]));
+}
+
 fn describe_with_materialized_constants(
     sql: &str,
     assignments: Option<&SqlWriteAssignments>,

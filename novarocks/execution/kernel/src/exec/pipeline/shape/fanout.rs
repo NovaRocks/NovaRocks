@@ -33,7 +33,11 @@ use crate::exec::{
     pipeline::{
         driver_step::DriverStep,
         input::{AcceptedInput, InputPreparationFailure, PreparedInput, RawInput},
-        operator::{ConstructionFailure, InputConstructionFactory, InputEncodingPolicy, Operator},
+        memory_wait::reason_priority,
+        operator::{
+            ConstructionFailure, DriverBlockDeadline, InputConstructionFactory,
+            InputEncodingPolicy, Operator,
+        },
         step::{AdmissionNext, InputResult, NextStep, StepResult, WaitFact, WaitReason},
     },
 };
@@ -114,19 +118,45 @@ struct Branch {
     wait: Option<(Arc<Observable>, ObserverSubscription)>,
 }
 impl Branch {
-    fn runnable(&self) -> bool {
+    fn wait_fact(&self) -> Option<&WaitFact> {
         match &self.next {
-            NextStep::Runnable | NextStep::Yield => true,
-            NextStep::Wait(wait) => wait.is_ready(),
-            NextStep::NeedInput => {
-                self.pending.is_some()
-                    && match &self.admission {
-                        Some(AdmissionNext::Wait(wait)) => wait.is_ready(),
-                        _ => true,
-                    }
-            }
-            NextStep::Finished => false,
+            NextStep::Wait(wait) => Some(wait),
+            NextStep::NeedInput if self.pending.is_some() => match &self.admission {
+                Some(AdmissionNext::Wait(wait)) => Some(wait),
+                _ => None,
+            },
+            _ => None,
         }
+    }
+
+    fn refresh_wait(&mut self, target: &Arc<Observable>) {
+        let source = self
+            .wait_fact()
+            .map(|wait| &wait.observable)
+            .filter(|&event| {
+                self.control_event
+                    .as_ref()
+                    .is_none_or(|control| !Arc::ptr_eq(control, event))
+            });
+        if let (Some(source), Some((old, _))) = (source, self.wait.as_ref())
+            && Arc::ptr_eq(source, old)
+        {
+            return;
+        }
+        let source = source.cloned();
+        drop(self.wait.take());
+        self.wait = source.map(|source| {
+            let subscription = subscribe(&source, target);
+            (source, subscription)
+        });
+    }
+
+    fn runnable(&self) -> bool {
+        if let Some(wait) = self.wait_fact() {
+            return wait.is_ready();
+        }
+        matches!(self.next, NextStep::Runnable | NextStep::Yield)
+            || (matches!(self.next, NextStep::NeedInput) && self.pending.is_some())
     }
 
     fn begin_exit(&mut self, control: &RuntimeErrorState) {
@@ -452,6 +482,8 @@ impl<R: FanoutRouter> Fanout<R> {
             control.report_cleanup(&error);
         }
         for branch in &mut self.branches {
+            branch.admission = None;
+            branch.wait = None;
             let result = branch
                 .exit_scope
                 .run(
@@ -482,30 +514,6 @@ impl<R: FanoutRouter> Fanout<R> {
             return Err(failure);
         }
         let branch = &mut self.branches[index];
-        match &result.next {
-            NextStep::Wait(wait) => {
-                if branch
-                    .control_event
-                    .as_ref()
-                    .is_some_and(|event| Arc::ptr_eq(event, &wait.observable))
-                {
-                    drop(branch.wait.take());
-                } else if branch
-                    .wait
-                    .as_ref()
-                    .is_none_or(|(old, _)| !Arc::ptr_eq(old, &wait.observable))
-                {
-                    drop(branch.wait.take());
-                    branch.wait = Some((
-                        wait.observable.clone(),
-                        subscribe(&wait.observable, &self.observable),
-                    ));
-                }
-            }
-            _ => {
-                drop(branch.wait.take());
-            }
-        }
         if matches!(result.next, NextStep::Finished)
             && !branch.input_closed
             && self.router.requires_branch_drain(index)
@@ -513,6 +521,7 @@ impl<R: FanoutRouter> Fanout<R> {
             return Err(fault(FanoutFailure::RequiredBranchWithdrawn));
         }
         branch.next = result.next;
+        branch.refresh_wait(&self.observable);
         Ok(())
     }
     fn child_work(&mut self, ctx: &mut DriverStep<'_>, generation: u64) -> ChildWork {
@@ -579,6 +588,7 @@ impl<R: FanoutRouter> Fanout<R> {
                         branch.operator.as_mut().finish(ctx)
                     })?;
                     branch.next = NextStep::Runnable;
+                    branch.refresh_wait(&self.observable);
                     changed = true;
                 }
             }
@@ -588,6 +598,33 @@ impl<R: FanoutRouter> Fanout<R> {
         }
         Ok(changed)
     }
+
+    fn merged_wait(&self, observed_generation: u64) -> WaitFact {
+        let mut reason = None;
+        let mut deadline: Option<DriverBlockDeadline> = None;
+        for wait in self.branches.iter().filter_map(Branch::wait_fact) {
+            if reason.is_none_or(|current| reason_priority(wait.reason) > reason_priority(current))
+            {
+                reason = Some(wait.reason);
+            }
+            if let Some(candidate) = wait.deadline
+                && deadline.is_none_or(|current| candidate.at() < current.at())
+            {
+                deadline = Some(candidate);
+            }
+        }
+        WaitFact {
+            reason: reason.unwrap_or(if self.finishing {
+                WaitReason::Finish
+            } else {
+                WaitReason::Output
+            }),
+            observable: self.observable.clone(),
+            observed_generation,
+            deadline,
+        }
+    }
+
     fn result(&mut self, observed_generation: u64, continue_work: bool) -> StepResult {
         let routing = self.receiver.is_occupied() || self.cursor.is_some();
         let pending = !routing
@@ -610,32 +647,7 @@ impl<R: FanoutRouter> Fanout<R> {
         {
             NextStep::NeedInput
         } else {
-            let deadline = self
-                .branches
-                .iter()
-                .filter_map(|branch| match &branch.next {
-                    NextStep::Wait(wait) => wait.deadline,
-                    _ => None,
-                })
-                .chain(
-                    self.branches
-                        .iter()
-                        .filter_map(|branch| match &branch.admission {
-                            Some(AdmissionNext::Wait(wait)) => wait.deadline,
-                            _ => None,
-                        }),
-                )
-                .min_by_key(|deadline| deadline.at());
-            NextStep::Wait(WaitFact {
-                reason: if self.finishing {
-                    WaitReason::Finish
-                } else {
-                    WaitReason::Output
-                },
-                observable: self.observable.clone(),
-                observed_generation,
-                deadline,
-            })
+            NextStep::Wait(self.merged_wait(observed_generation))
         };
         let rows = if !routing && !pending {
             self.pending_rows.take().unwrap_or(0)
@@ -722,28 +734,15 @@ impl<R: FanoutRouter> Fanout<R> {
                         }
                         AdmissionNext::Yield => {
                             branch.admission = Some(AdmissionNext::Yield);
+                            branch.refresh_wait(&self.observable);
                             self.next = NextStep::Yield;
                             return Ok(StepResult::new(None, NextStep::Yield, 0));
                         }
                         AdmissionNext::Wait(wait) => {
-                            if branch
-                                .control_event
-                                .as_ref()
-                                .is_none_or(|event| !Arc::ptr_eq(event, &wait.observable))
-                                && branch
-                                    .wait
-                                    .as_ref()
-                                    .is_none_or(|(old, _)| !Arc::ptr_eq(old, &wait.observable))
-                            {
-                                drop(branch.wait.take());
-                                branch.wait = Some((
-                                    wait.observable.clone(),
-                                    subscribe(&wait.observable, &self.observable),
-                                ));
-                            }
                             branch.admission = Some(AdmissionNext::Wait(wait));
                         }
                     }
+                    branch.refresh_wait(&self.observable);
                 }
                 InputResult::Rejected { input, failure } => {
                     ctx.report_failure(failure.clone());
@@ -873,6 +872,7 @@ impl<R: FanoutRouter> StepOperator for Fanout<R> {
                         ControlStep::Active => {}
                         ControlStep::Runnable => {
                             branch.next = NextStep::Runnable;
+                            branch.refresh_wait(&self.observable);
                             changed = true;
                         }
                         ControlStep::Withdrawn => {
@@ -953,12 +953,7 @@ impl<R: FanoutRouter> StepOperator for Fanout<R> {
         }) {
             return InputResult::Deferred {
                 input,
-                next: AdmissionNext::Wait(WaitFact {
-                    reason: WaitReason::Output,
-                    observable: self.observable.clone(),
-                    observed_generation: generation,
-                    deadline: None,
-                }),
+                next: AdmissionNext::Wait(self.merged_wait(generation)),
             };
         }
         let rows = input.rows() as u64;
@@ -1087,6 +1082,7 @@ impl<R: FanoutRouter> OperatorLifecycle for Fanout<R> {
             } else {
                 self.poll_unobserved_controls = true;
             }
+            branch.refresh_wait(&self.observable);
         }
         self.router.visit_demand_events(&mut |event| {
             if !self
@@ -1251,7 +1247,7 @@ pub(crate) mod test_support {
         atomic::{AtomicBool, AtomicUsize, Ordering},
     };
 
-    struct CopyRouter(usize);
+    pub(crate) struct CopyRouter(pub(crate) usize);
     impl InputEncodingPolicy for CopyRouter {}
     impl FanoutRouter for CopyRouter {
         type Cursor = (Chunk, usize);

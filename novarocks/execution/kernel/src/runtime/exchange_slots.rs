@@ -36,22 +36,37 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use novarocks_execution_contract::ordered_retained_stream::exchange::{
-    ExchangeAdmissionStart, ExchangeAdmissionVerdict, ExchangeDecodeCommit, ExchangeDecodeToken,
-    ExchangeReceiptError, ExchangeStreamFacts, ExchangeStreamReceiverState,
+    ExchangeAdmissionStart, ExchangeAdmissionVerdict, ExchangeCustodyCommit,
+    ExchangeCustodyObligation, ExchangeReceiptError, ExchangeReceiptStorage,
+    ExchangeReceiptStorageRequest, ExchangeStreamFacts, ExchangeStreamReceiverState,
     ExchangeUnitCloseDisposition, ExchangeUnitDemand, ExchangeUnitItem, ExchangeUnitSequence,
 };
 use novarocks_execution_contract::{ExchangeStreamIdentity, FragmentNodeId, TaskIdentity};
-use novarocks_memory::{Account, CapacityError, WorkPublicationError};
+use novarocks_memory::attribution::{ATTRIBUTION_THRESHOLD_BYTES, ATTRIBUTION_TOKEN_BYTES};
+use novarocks_memory::{Account, CapacityError, CoverageReceipt, WorkPublicationError};
 use novarocks_memory_failure::WorkPublicationFailure;
 use novarocks_types::{BackendProcessId, QueryExecutionId, UniqueId};
 
+use super::exchange::online_unit::{
+    ExchangeConstructionFunding, ExchangeFundingUnavailable, ExchangeRecipe, ExchangeStreamFunding,
+    ExchangeWireFunding,
+};
 use super::execution_runtime::ExchangeFlowLimits;
+use super::kernel_memory::{
+    self, KernelBackingSettlement, KernelMemoryAdmission, KernelMemoryJournal,
+};
+use super::observable::Observable;
+use super::query_memory::QueryMemoryBinding;
+use super::runtime_state::RuntimeErrorState;
 use super::task::io::exchange_receiver::ExchangeReceiverKey;
 use super::task::io::exchange_unit::{
     ExchangeStreamObservation, ExchangeUnitReceipt, ExchangeUnitStateListener,
+};
+use super::work_backing_retirement::{
+    WorkBackingRetirementObligation, WorkBackingRetirementPublisher,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -209,6 +224,8 @@ struct SlotInstance {
     identity: InstanceIdentity,
     grantable_unit_bytes: u64,
     state: Mutex<InstanceLedger>,
+    grant_policy: OnceLock<GrantPolicy>,
+    active_decoders: AtomicU64,
     observation_owner: Weak<RegistryCore>,
 }
 
@@ -227,10 +244,296 @@ impl Drop for SlotInstance {
     }
 }
 
+struct GrantPolicy {
+    binding: QueryMemoryBinding,
+    recipe: Arc<ExchangeRecipe>,
+    control: Arc<RuntimeErrorState>,
+    prefix_funding: BTreeMap<ExchangeStreamIdentity, Arc<ExchangeStreamFunding>>,
+}
+
+pub(super) struct GrantFunding {
+    pub(super) wire: ExchangeWireFunding,
+    pub(super) decode: Option<ExchangeConstructionFunding>,
+}
+
+#[derive(Clone, Copy)]
+struct GrantCandidate {
+    stream: ExchangeStreamIdentity,
+    demand: ExchangeUnitDemand,
+    generation: u64,
+    necessary: bool,
+    predecessors_funded: bool,
+    storage: Option<ExchangeReceiptStorageRequest>,
+}
+
+struct PreparedReplayStorage {
+    storage: ExchangeReceiptStorage,
+    backing: Option<ReplayBacking>,
+}
+
+struct ReplayBacking {
+    _settlement: KernelBackingSettlement,
+    charged: bool,
+}
+
+impl PreparedReplayStorage {
+    fn has_charged_backing(&self) -> bool {
+        self.backing.as_ref().is_some_and(|backing| backing.charged)
+    }
+}
+
+impl SlotInstance {
+    fn begin_backing_retirement<'a>(
+        &'a self,
+        core: &'a RegistryCore,
+        charged: bool,
+    ) -> Option<WorkBackingRetirementObligation<'a>> {
+        if !charged {
+            return None;
+        }
+        Some(
+            self.grant_policy
+                .get()?
+                .binding
+                .backing_retirements()
+                .begin(core.registry_observation.as_ref()),
+        )
+    }
+}
+
+fn prepare_replay_storage(
+    candidate: GrantCandidate,
+    policy: Option<&GrantPolicy>,
+) -> Result<Option<PreparedReplayStorage>, GrantPreparation> {
+    let Some(request) = candidate.storage else {
+        return Ok(None);
+    };
+    let allocation_failure = || {
+        GrantPreparation::Failed(ExchangeFundingUnavailable::Refused(
+            CapacityError::Invalid {
+                detail: "failed to allocate exchange replay declarations",
+            },
+        ))
+    };
+    let Some(policy) = policy else {
+        let storage = request.try_allocate().map_err(|_| allocation_failure())?;
+        return Ok(Some(PreparedReplayStorage {
+            storage,
+            backing: None,
+        }));
+    };
+    let peak = request
+        .layout()
+        .size()
+        .checked_add(ATTRIBUTION_TOKEN_BYTES)
+        .ok_or_else(allocation_failure)?;
+    let funding = match kernel_memory::request_complete_operation(Some(&policy.binding), peak) {
+        KernelMemoryAdmission::Granted(funding) => funding,
+        KernelMemoryAdmission::Refused(error) => {
+            return Err(GrantPolicy::on_funding_refusal(
+                ExchangeFundingUnavailable::Refused(error),
+                candidate.necessary,
+            ));
+        }
+        KernelMemoryAdmission::SharedShortage(receipt) => {
+            return Err(GrantPolicy::on_funding_refusal(
+                ExchangeFundingUnavailable::SharedShortage(receipt),
+                candidate.necessary,
+            ));
+        }
+        KernelMemoryAdmission::SettlementPending(receipt) => {
+            return Err(GrantPolicy::on_funding_refusal(
+                ExchangeFundingUnavailable::SettlementPending(receipt),
+                candidate.necessary,
+            ));
+        }
+        KernelMemoryAdmission::MissingQueryMemory => {
+            unreachable!("replay storage has its original Work")
+        }
+    };
+    let settlement = funding.backing_settlement();
+    let mut journal = KernelMemoryJournal::default();
+    let storage = funding
+        .run(&mut journal, || request.try_allocate())
+        .map_err(|error| GrantPreparation::Failed(ExchangeFundingUnavailable::Refused(error)))?
+        .map_err(|_| allocation_failure())?;
+    let receipt = journal
+        .settlement
+        .expect("the replay storage producer exited");
+    receipt
+        .next_step
+        .map_err(|error| GrantPreparation::Failed(ExchangeFundingUnavailable::Refused(error)))?;
+    Ok(Some(PreparedReplayStorage {
+        storage,
+        backing: Some(ReplayBacking {
+            _settlement: settlement,
+            charged: receipt.accepted_live != 0,
+        }),
+    }))
+}
+
+enum GrantPreparation {
+    Ready(Option<GrantFunding>),
+    WaitForPrefix,
+    WaitForWork(Option<SharedGrantWake>),
+    Failed(ExchangeFundingUnavailable),
+}
+
+#[derive(Clone, Copy)]
+struct GrantWait {
+    generation: u64,
+    refund_revision: Option<u64>,
+    shared: Option<SharedGrantWake>,
+}
+
+#[derive(Clone, Copy)]
+enum SharedGrantWake {
+    Shortage([u64; 4]),
+    Settlement { epoch: u64, scanned: usize },
+}
+
+impl SharedGrantWake {
+    fn capacity_revisions(receipt: &CoverageReceipt) -> [u64; 4] {
+        [
+            receipt.capacity_revision,
+            receipt.root_revision,
+            receipt.membership_revision,
+            receipt.work_revision,
+        ]
+    }
+
+    fn has_progress(self, receipt: &CoverageReceipt) -> bool {
+        match self {
+            Self::Shortage(before) => before != Self::capacity_revisions(receipt),
+            Self::Settlement { epoch, scanned } => {
+                receipt.epoch != epoch || (receipt.scanned > scanned && receipt.complete)
+            }
+        }
+    }
+}
+
+impl GrantWait {
+    fn eligible(&self, generation: u64, refund: u64, shared: Option<&CoverageReceipt>) -> bool {
+        generation != self.generation
+            || self.refund_revision.is_some_and(|before| before != refund)
+            || self
+                .shared
+                .is_some_and(|wait| shared.is_some_and(|receipt| wait.has_progress(receipt)))
+    }
+}
+
+impl GrantPolicy {
+    fn refund_revision(&self) -> u64 {
+        self.binding
+            .account()
+            .work_refund_revision()
+            .unwrap_or_default()
+    }
+
+    fn prepare(&self, candidate: GrantCandidate) -> GrantPreparation {
+        if !candidate.necessary && !candidate.predecessors_funded {
+            return GrantPreparation::WaitForPrefix;
+        }
+        let wire_bytes = candidate.demand.wire_bytes;
+        let bound = self
+            .recipe
+            .read_ahead(wire_bytes, novarocks_spi::connector::ENGINE_OUTPUT_POLICY);
+        if let Some((decode, split)) = bound {
+            let prepared = match self.prefix_funding.get(&candidate.stream) {
+                Some(prefix) => prefix.request_unit(
+                    &self.binding,
+                    candidate.demand.sequence.get(),
+                    wire_bytes,
+                    decode,
+                    split,
+                ),
+                None => ExchangeWireFunding::request_with_decode(
+                    &self.binding,
+                    wire_bytes,
+                    decode,
+                    split,
+                ),
+            };
+            match prepared {
+                Ok((wire, decode)) => {
+                    return GrantPreparation::Ready(Some(GrantFunding {
+                        wire,
+                        decode: Some(decode),
+                    }));
+                }
+                Err(error) if !candidate.necessary => {
+                    return Self::on_funding_refusal(error, false);
+                }
+                // A conservative estimate only qualifies optional read-ahead.
+                // The necessary first Unit can use the actual decode layout.
+                Err(_) => {}
+            }
+        } else if !candidate.necessary {
+            return GrantPreparation::WaitForPrefix;
+        }
+
+        match ExchangeWireFunding::request(&self.binding, wire_bytes) {
+            Ok(wire) => GrantPreparation::Ready(Some(GrantFunding { wire, decode: None })),
+            Err(error) => Self::on_funding_refusal(error, candidate.necessary),
+        }
+    }
+
+    fn on_funding_refusal(error: ExchangeFundingUnavailable, necessary: bool) -> GrantPreparation {
+        if !necessary
+            && matches!(
+                error,
+                ExchangeFundingUnavailable::Refused(CapacityError::ImpossibleRequest(_))
+            )
+        {
+            // A conservative construction quote or extra replay slot can be
+            // too large while earlier promises remain. The necessary head
+            // still gets a fresh decision using just its required backing.
+            return GrantPreparation::WaitForPrefix;
+        }
+        let permanent = match &error {
+            ExchangeFundingUnavailable::Refused(CapacityError::QueryLimit(refusal)) => {
+                necessary && refusal.required_growth > refusal.limit
+            }
+            ExchangeFundingUnavailable::Refused(CapacityError::NodeQueryLimit(refusal)) => {
+                necessary && refusal.required_growth > refusal.limit
+            }
+            ExchangeFundingUnavailable::Refused(
+                CapacityError::ImpossibleRequest(_)
+                | CapacityError::Closed { .. }
+                | CapacityError::Invalid { .. },
+            ) => true,
+            _ => false,
+        };
+        if permanent {
+            return GrantPreparation::Failed(error);
+        }
+        let shared = match error {
+            ExchangeFundingUnavailable::SettlementPending(receipt) => {
+                Some(SharedGrantWake::Settlement {
+                    epoch: receipt.epoch,
+                    scanned: receipt.scanned,
+                })
+            }
+            ExchangeFundingUnavailable::SharedShortage(receipt) => Some(SharedGrantWake::Shortage(
+                SharedGrantWake::capacity_revisions(&receipt.coverage),
+            )),
+            ExchangeFundingUnavailable::Refused(_) => None,
+        };
+        GrantPreparation::WaitForWork(shared)
+    }
+}
+
 struct InstanceLedger {
     streams: BTreeMap<ExchangeStreamIdentity, ExchangeStreamReceiverState>,
+    replay_backing: BTreeMap<ExchangeStreamIdentity, Option<ReplayBacking>>,
     demand: VecDeque<ExchangeStreamIdentity>,
     queued: HashSet<ExchangeStreamIdentity>,
+    waiting: HashMap<ExchangeStreamIdentity, GrantWait>,
+    grants: Vec<(ExchangeStreamIdentity, ExchangeUnitSequence, GrantFunding)>,
+    unfunded: Option<(ExchangeStreamIdentity, ExchangeUnitSequence)>,
+    outstanding: usize,
+    generation: u64,
+    preparing_grant: bool,
     in_use: usize,
     borrowed: usize,
     closed: bool,
@@ -242,10 +545,11 @@ impl InstanceLedger {
         if self.publication_refusal.is_none() {
             self.publication_refusal = Some(error);
             for receipt in self.streams.values_mut() {
-                receipt.seal_decode_admission();
+                receipt.seal_admission();
             }
             self.demand.clear();
             self.queued.clear();
+            self.waiting.clear();
         }
     }
 
@@ -256,6 +560,33 @@ impl InstanceLedger {
         self.streams
             .get_mut(&stream)
             .ok_or(ExchangeSlotError::UnknownStream(stream))
+    }
+
+    fn take_finished_replay_storage(
+        &mut self,
+        stream: ExchangeStreamIdentity,
+    ) -> Option<PreparedReplayStorage> {
+        let storage = self
+            .streams
+            .get_mut(&stream)?
+            .take_finished_replay_storage()?;
+        Some(PreparedReplayStorage {
+            storage,
+            backing: self.replay_backing.remove(&stream).flatten(),
+        })
+    }
+
+    fn take_finished_replay_storages(&mut self) -> Vec<PreparedReplayStorage> {
+        self.streams
+            .iter_mut()
+            .filter_map(|(stream, receipt)| {
+                let storage = receipt.take_finished_replay_storage()?;
+                Some(PreparedReplayStorage {
+                    storage,
+                    backing: self.replay_backing.remove(stream).flatten(),
+                })
+            })
+            .collect()
     }
 
     fn observation(
@@ -273,29 +604,130 @@ impl InstanceLedger {
     }
 
     fn enqueue_demand(&mut self, stream: ExchangeStreamIdentity) {
-        if self.streams[&stream].pending_demand().is_some() && self.queued.insert(stream) {
+        if self.streams[&stream].pending_demand().is_some()
+            && !self.waiting.contains_key(&stream)
+            && self.queued.insert(stream)
+        {
             self.demand.push_back(stream);
         }
     }
 
-    fn grant_one(&mut self) -> Option<ExchangeStreamObservation> {
+    fn reconsider(&mut self, refund_revision: u64, coverage: Option<&CoverageReceipt>) {
+        let generation = self.generation;
+        let mut demand = std::mem::take(&mut self.waiting);
+        demand.retain(|&stream, parked| {
+            if !parked.eligible(generation, refund_revision, coverage) {
+                true
+            } else {
+                self.enqueue_demand(stream);
+                false
+            }
+        });
+        self.waiting = demand;
+    }
+
+    fn next_candidate(&mut self, minimum_allocation: usize) -> Option<GrantCandidate> {
+        if self.closed || self.preparing_grant || self.publication_refusal.is_some() {
+            return None;
+        }
         while let Some(stream) = self.demand.pop_front() {
             self.queued.remove(&stream);
-            let granted = self
-                .streams
-                .get_mut(&stream)
-                .expect("the demand roster is frozen")
-                .grant_next()
-                .expect("instance capacity bounds every stream receipt");
-            if granted.is_some() {
-                self.in_use += 1;
-                return Some(
-                    self.observation(stream)
-                        .expect("the granted stream is frozen"),
-                );
+            if let Some(demand) = self.streams[&stream].pending_demand() {
+                self.preparing_grant = true;
+                return Some(GrantCandidate {
+                    stream,
+                    demand,
+                    generation: self.generation,
+                    necessary: self.outstanding == 0,
+                    predecessors_funded: self.unfunded.is_none(),
+                    storage: self.streams[&stream]
+                        .grant_storage_request(minimum_allocation)
+                        .expect("a live replay prefix has a representable allocation"),
+                });
             }
         }
         None
+    }
+
+    fn install_replay_storage(
+        &mut self,
+        stream: ExchangeStreamIdentity,
+        prepared: PreparedReplayStorage,
+    ) -> PreparedReplayStorage {
+        let previous = self
+            .streams
+            .get_mut(&stream)
+            .expect("frozen replay stream")
+            .install_grant_storage(prepared.storage);
+        let backing = std::mem::replace(
+            self.replay_backing
+                .get_mut(&stream)
+                .expect("frozen replay stream"),
+            prepared.backing,
+        );
+        PreparedReplayStorage {
+            storage: previous,
+            backing,
+        }
+    }
+
+    fn publish_grant(
+        &mut self,
+        candidate: GrantCandidate,
+        funding: Option<GrantFunding>,
+    ) -> ExchangeStreamObservation {
+        let stream = candidate.stream;
+        let granted = self
+            .streams
+            .get_mut(&stream)
+            .expect("the stream roster is frozen")
+            .grant_next()
+            .expect("structural slots bound the stream");
+        assert_eq!(granted, Some(candidate.demand));
+        if let Some(funding) = funding {
+            let key = (stream, candidate.demand.sequence);
+            if funding.decode.is_none() {
+                assert!(candidate.necessary && self.unfunded.is_none());
+                self.unfunded = Some(key);
+            }
+            assert!(
+                self.grants.len() < self.grants.capacity(),
+                "grant funding has an original slot"
+            );
+            self.grants
+                .push((stream, candidate.demand.sequence, funding));
+        }
+        self.outstanding += 1;
+        self.in_use += 1;
+        self.observation(stream)
+            .expect("the granted stream is frozen")
+    }
+
+    fn release_grant(
+        &mut self,
+        stream: ExchangeStreamIdentity,
+        sequence: ExchangeUnitSequence,
+    ) -> Option<GrantFunding> {
+        self.generation = self.generation.wrapping_add(1);
+        if self.outstanding != 0 {
+            self.outstanding -= 1;
+        }
+        if self.unfunded == Some((stream, sequence)) {
+            self.unfunded = None;
+        }
+        self.take_funding(stream, sequence)
+    }
+
+    fn take_funding(
+        &mut self,
+        stream: ExchangeStreamIdentity,
+        sequence: ExchangeUnitSequence,
+    ) -> Option<GrantFunding> {
+        let index = self
+            .grants
+            .iter()
+            .position(|grant| grant.0 == stream && grant.1 == sequence)?;
+        Some(self.grants.swap_remove(index).2)
     }
 }
 
@@ -366,9 +798,10 @@ impl ProcessPool {
 
 struct RegistryCore {
     limits: ExchangeFlowLimits,
-    directory_observation: Option<novarocks_memory::LaneShards>,
+    registry_observation: Option<novarocks_memory::LaneShards>,
     directory: Mutex<HashMap<ExchangeReceiverKey, Arc<SlotInstance>>>,
     pool: Mutex<ProcessPool>,
+    refund_waiters: Mutex<HashMap<InstanceIdentity, Weak<SlotInstance>>>,
     listener: Mutex<Option<Arc<dyn ExchangeUnitStateListener>>>,
     // Observation only: retired instances remain visible while real leases or
     // owners retain them. These weak references grant no routing or capacity.
@@ -378,8 +811,8 @@ struct RegistryCore {
 }
 
 impl RegistryCore {
-    fn with_directory_owner<T>(&self, step: impl FnOnce() -> T) -> T {
-        match &self.directory_observation {
+    fn with_registry_owner<T>(&self, step: impl FnOnce() -> T) -> T {
+        match &self.registry_observation {
             Some(observation) => observation.run_service(step),
             None => step(),
         }
@@ -412,7 +845,7 @@ impl RegistryCore {
         &self,
         instance: &Arc<SlotInstance>,
         state: &mut InstanceLedger,
-        changes: &mut Vec<ExchangeStreamObservation>,
+        _changes: &mut Vec<ExchangeStreamObservation>,
     ) {
         let mut pool = self.pool.lock().expect("exchange slot process pool lock");
         let borrowed = state
@@ -424,25 +857,187 @@ impl RegistryCore {
         );
         pool.floating_in_use -= state.borrowed - borrowed;
         state.borrowed = borrowed;
-        if !state.closed {
-            while state.in_use < self.limits.instance_floor_slots() && !state.demand.is_empty() {
-                if let Some(change) = state.grant_one() {
-                    changes.push(change);
-                }
-            }
-        }
+        self.queue_floating(instance, state, &mut pool);
+    }
+
+    fn queue_floating(
+        &self,
+        instance: &Arc<SlotInstance>,
+        state: &InstanceLedger,
+        pool: &mut ProcessPool,
+    ) {
         if !state.closed
+            && !state.preparing_grant
             && !state.demand.is_empty()
             && state.in_use < self.limits.instance_max_slots()
         {
-            pool.enqueue(instance);
+            // The shared indices can retain their backing after this Work
+            // exits. Attribute growth to the process registry even when the
+            // caller is publishing a grant in its original Work scope.
+            self.with_registry_owner(|| pool.enqueue(instance));
         } else {
             pool.remove(instance.identity);
         }
     }
 
+    fn grant_one(
+        &self,
+        instance: &Arc<SlotInstance>,
+        floating: bool,
+        changes: &mut Vec<ExchangeStreamObservation>,
+    ) -> bool {
+        let policy = instance.grant_policy.get();
+        let capacity = if floating {
+            self.limits.instance_max_slots()
+        } else {
+            self.limits.instance_floor_slots()
+        };
+        let candidate = {
+            let mut state = instance.state.lock().expect("exchange slot instance lock");
+            if state.in_use >= capacity {
+                return false;
+            }
+            let minimum = if policy.is_some() {
+                ATTRIBUTION_THRESHOLD_BYTES
+            } else {
+                0
+            };
+            let Some(candidate) = state.next_candidate(minimum) else {
+                return false;
+            };
+            candidate
+        };
+
+        // Qualification can settle unrelated funding domains. It must never
+        // run under the receiver instance, queue, or process floating locks.
+        let parked_refund = policy.map_or(0, GrantPolicy::refund_revision);
+        let (mut storage, mut preparation) =
+            if policy.is_some() && !candidate.necessary && !candidate.predecessors_funded {
+                (None, GrantPreparation::WaitForPrefix)
+            } else {
+                match prepare_replay_storage(candidate, policy) {
+                    Ok(storage) => (
+                        storage,
+                        match policy {
+                            Some(policy) => policy.prepare(candidate),
+                            None => GrantPreparation::Ready(None),
+                        },
+                    ),
+                    Err(preparation) => (None, preparation),
+                }
+            };
+        let mut displaced = None;
+        let mut retiring_backing = None;
+        let mut new_grant = None;
+        let mut discard_prefix = false;
+        let mut publish = || {
+            let mut state = instance.state.lock().expect("exchange slot instance lock");
+            let mut pool = self.pool.lock().expect("exchange slot process pool lock");
+            let borrowed = state.in_use >= self.limits.instance_floor_slots();
+            let valid = !state.closed
+                && state.publication_refusal.is_none()
+                && state.generation == candidate.generation
+                && state.streams[&candidate.stream].pending_demand() == Some(candidate.demand);
+            let can_publish = state.in_use < capacity
+                && (!borrowed || pool.floating_in_use < self.limits.floating_slots());
+            // A losing stream quote still owns this Unit until it is returned
+            // outside the slot transaction. Don't prepare the same quote twice.
+            discard_prefix = !(valid && can_publish)
+                && matches!(preparation, GrantPreparation::Ready(Some(_)))
+                && policy
+                    .is_some_and(|policy| policy.prefix_funding.contains_key(&candidate.stream));
+            state.preparing_grant = discard_prefix;
+            let mut failure = None;
+            if valid && can_publish {
+                if let Some(storage) = storage.take() {
+                    displaced = Some(state.install_replay_storage(candidate.stream, storage));
+                }
+                match &mut preparation {
+                    GrantPreparation::Ready(funding) => {
+                        new_grant = Some(state.publish_grant(candidate, funding.take()));
+                        if borrowed {
+                            state.borrowed += 1;
+                            pool.floating_in_use += 1;
+                        }
+                    }
+                    GrantPreparation::WaitForPrefix | GrantPreparation::WaitForWork(_) => {
+                        let (refund_revision, shared) = match preparation {
+                            GrantPreparation::WaitForWork(shared) => (Some(parked_refund), shared),
+                            _ => (None, None),
+                        };
+                        state.waiting.insert(
+                            candidate.stream,
+                            GrantWait {
+                                generation: candidate.generation,
+                                refund_revision,
+                                shared,
+                            },
+                        );
+                    }
+                    GrantPreparation::Failed(ExchangeFundingUnavailable::Refused(error)) => {
+                        let refusal = ExchangePublicationRefusal::Capacity(error.clone());
+                        state.seal_work_publication(refusal.clone());
+                        failure = Some(refusal);
+                    }
+                    GrantPreparation::Failed(_) => {
+                        unreachable!("a stable refusal has a capacity cause")
+                    }
+                }
+            } else if !state.closed {
+                state.enqueue_demand(candidate.stream);
+            }
+            self.queue_floating(instance, &state, &mut pool);
+            // The replaced or losing buffer cannot be reinstalled. Publish
+            // its independent disposal before another claim can start.
+            retiring_backing = instance.begin_backing_retirement(
+                self,
+                [&storage, &displaced]
+                    .into_iter()
+                    .flatten()
+                    .any(PreparedReplayStorage::has_charged_backing),
+            );
+            failure
+        };
+        let failure = match policy {
+            Some(policy) => match policy.binding.account().run_work_scope(&mut publish) {
+                Ok(result) => result,
+                // Once the account stops, leave no coherent new grant to publish.
+                Err(error) => {
+                    let mut state = instance.state.lock().expect("exchange slot instance lock");
+                    state.preparing_grant = false;
+                    let refusal = ExchangePublicationRefusal::from(error);
+                    state.seal_work_publication(refusal.clone());
+                    Some(refusal)
+                }
+            },
+            None => publish(),
+        };
+        // Any abandoned reservation exits here, outside every slot lock.
+        drop(preparation);
+        drop(storage);
+        drop(displaced);
+        drop(retiring_backing);
+        if discard_prefix {
+            let mut state = instance.state.lock().expect("exchange slot instance lock");
+            state.preparing_grant = false;
+            let mut pool = self.pool.lock().expect("exchange slot process pool lock");
+            self.queue_floating(instance, &state, &mut pool);
+        }
+        if let Some(grant) = new_grant {
+            changes.push(grant);
+        }
+        if let (Some(failure), Some(policy)) = (failure, policy) {
+            policy
+                .control
+                .set_error(crate::runtime::task::ExecutionFailure::from_domain(
+                    failure.into_failure(),
+                ));
+        }
+        true
+    }
+
     // No instance or directory lock is held when entering the fair drainer.
-    fn drain_floating(&self, changes: &mut Vec<ExchangeStreamObservation>) {
+    fn drain_floating(self: &Arc<Self>, changes: &mut Vec<ExchangeStreamObservation>) {
         {
             let mut pool = self.pool.lock().expect("exchange slot process pool lock");
             if pool.draining {
@@ -465,28 +1060,83 @@ impl RegistryCore {
                     }
                 }
             };
-            let mut state = instance.state.lock().expect("exchange slot instance lock");
-            let mut pool = self.pool.lock().expect("exchange slot process pool lock");
-            if state.closed || state.in_use >= self.limits.instance_max_slots() {
-                continue;
-            }
-            if let Some(change) = state.grant_one() {
-                // A concurrent handoff may have made this an unused floor slot.
-                if state.in_use > self.limits.instance_floor_slots() {
-                    state.borrowed += 1;
-                    pool.floating_in_use += 1;
-                }
-                changes.push(change);
-            }
-            if !state.demand.is_empty() && state.in_use < self.limits.instance_max_slots() {
-                pool.enqueue(&instance);
-            }
+            self.grant_one(&instance, true, changes);
+            self.watch_refunds(&instance);
         }
     }
 
-    fn finish_transition(&self, mut changes: Vec<ExchangeStreamObservation>) {
+    fn finish_transition(
+        self: &Arc<Self>,
+        instance: &Arc<SlotInstance>,
+        mut changes: Vec<ExchangeStreamObservation>,
+    ) {
+        if let Some(policy) = instance.grant_policy.get() {
+            let mut state = instance.state.lock().expect("exchange slot instance lock");
+            state.reconsider(policy.refund_revision(), None);
+            let mut pool = self.pool.lock().expect("exchange slot process pool lock");
+            self.queue_floating(instance, &state, &mut pool);
+        }
+        while self.grant_one(instance, false, &mut changes) {}
         self.drain_floating(&mut changes);
         self.publish(changes);
+        self.watch_refunds(instance);
+    }
+
+    // Allocation hooks only move the Work revision. The existing BE
+    // maintenance owner observes parked grants after servicing Work refunds.
+    fn watch_refunds(&self, instance: &Arc<SlotInstance>) {
+        let state = instance.state.lock().expect("exchange slot instance lock");
+        let mut watchers = self
+            .refund_waiters
+            .lock()
+            .expect("exchange refund wait lock");
+        if state.closed
+            || !state
+                .waiting
+                .values()
+                .any(|wait| wait.refund_revision.is_some())
+        {
+            watchers.remove(&instance.identity);
+        } else {
+            self.with_registry_owner(|| {
+                watchers.insert(instance.identity, Arc::downgrade(instance));
+            });
+        }
+    }
+
+    fn poll_waiting_refunds(self: &Arc<Self>, coverage: Option<&CoverageReceipt>) {
+        let instances = {
+            let mut watchers = self
+                .refund_waiters
+                .lock()
+                .expect("exchange refund wait lock");
+            watchers.retain(|_, instance| instance.strong_count() != 0);
+            watchers
+                .values()
+                .filter_map(Weak::upgrade)
+                .collect::<Vec<_>>()
+        };
+        for instance in instances {
+            let refund_revision = instance
+                .grant_policy
+                .get()
+                .expect("work waiter has its owner")
+                .refund_revision();
+            let changed = {
+                let mut state = instance.state.lock().expect("exchange slot instance lock");
+                let changed = state
+                    .waiting
+                    .values()
+                    .any(|wait| wait.eligible(state.generation, refund_revision, coverage));
+                if changed {
+                    state.reconsider(refund_revision, coverage);
+                }
+                changed
+            };
+            if changed {
+                self.finish_transition(&instance, Vec::new());
+            }
+        }
     }
 }
 
@@ -518,6 +1168,7 @@ pub struct ExchangeFlowSnapshot {
     pub closed_instances: usize,
     pub in_use: usize,
     pub max_instance_in_use: usize,
+    pub preparing: usize,
     pub decoding: usize,
     pub pending_demands: usize,
     pub floating_in_use: usize,
@@ -530,13 +1181,14 @@ pub struct ExchangeSlotStreamSnapshot {
     pub observed_end: Option<ExchangeUnitSequence>,
     pub handed_off_through: u64,
     pub occupied_positions: usize,
-    pub decoding_positions: usize,
+    pub preparing_positions: usize,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ExchangeSlotInstanceSnapshot {
     pub in_use: usize,
     pub borrowed: usize,
+    pub preparing: usize,
     pub decoding: usize,
     pub pending_demands: usize,
     pub closed: bool,
@@ -554,15 +1206,20 @@ impl ExchangeSlotRegistry {
         Self {
             core: Arc::new(RegistryCore {
                 limits,
-                directory_observation: observation,
+                registry_observation: observation,
                 directory: Mutex::new(HashMap::new()),
                 pool: Mutex::new(ProcessPool::default()),
+                refund_waiters: Mutex::new(HashMap::new()),
                 listener: Mutex::new(None),
                 observed_instances: Mutex::new(HashMap::new()),
                 observation_cleanup_needed: AtomicBool::new(false),
                 replayed_items: AtomicU64::new(0),
             }),
         }
+    }
+
+    pub(super) fn poll_waiting_refunds(&self, coverage: Option<&CoverageReceipt>) {
+        self.core.poll_waiting_refunds(coverage);
     }
 
     pub fn set_listener(
@@ -608,7 +1265,7 @@ impl ExchangeSlotRegistry {
         // Reserve process-held indices before creating any Task-owned stream
         // records. The directory lock serializes registration and its index
         // reservations. Observers and retired instances only remove entries.
-        self.core.with_directory_owner(|| {
+        self.core.with_registry_owner(|| {
             directory.reserve(registrations.len());
             let mut observed = self
                 .core
@@ -624,7 +1281,7 @@ impl ExchangeSlotRegistry {
                 task: registration.task,
                 key: registration.key(),
             };
-            let streams = registration
+            let streams: BTreeMap<_, _> = registration
                 .streams
                 .into_iter()
                 .map(|stream| {
@@ -635,14 +1292,25 @@ impl ExchangeSlotRegistry {
                     )
                 })
                 .collect();
+            let roster_size = streams.len();
+            let replay_backing = streams.keys().map(|stream| (*stream, None)).collect();
             let instance = Arc::new(SlotInstance {
                 identity,
                 grantable_unit_bytes: registration.grantable_unit_bytes,
                 observation_owner: Arc::downgrade(&self.core),
+                grant_policy: OnceLock::new(),
+                active_decoders: AtomicU64::new(0),
                 state: Mutex::new(InstanceLedger {
                     streams,
-                    demand: VecDeque::new(),
-                    queued: HashSet::new(),
+                    replay_backing,
+                    demand: VecDeque::with_capacity(roster_size),
+                    queued: HashSet::with_capacity(roster_size),
+                    waiting: HashMap::with_capacity(roster_size),
+                    grants: Vec::with_capacity(self.core.limits.instance_max_slots()),
+                    unfunded: None,
+                    outstanding: 0,
+                    generation: 0,
+                    preparing_grant: false,
                     in_use: 0,
                     borrowed: 0,
                     closed: false,
@@ -774,13 +1442,22 @@ impl ExchangeSlotRegistry {
             replayed_items: self.core.replayed_items.load(Ordering::Relaxed),
             ..Default::default()
         };
-        for state in &ledgers {
+        for (instance, state) in instances.iter().zip(&ledgers) {
             snapshot.closed_instances += usize::from(state.closed);
             snapshot.in_use = snapshot.in_use.checked_add(state.in_use)?;
             snapshot.max_instance_in_use = snapshot.max_instance_in_use.max(state.in_use);
-            snapshot.pending_demands = snapshot.pending_demands.checked_add(state.queued.len())?;
+            snapshot.pending_demands = snapshot
+                .pending_demands
+                .checked_add(state.queued.len())?
+                .checked_add(state.waiting.len())?
+                .checked_add(usize::from(state.preparing_grant))?;
+            snapshot.decoding = snapshot.decoding.checked_add(
+                usize::try_from(instance.active_decoders.load(Ordering::Acquire)).ok()?,
+            )?;
             for stream in state.streams.values() {
-                snapshot.decoding = snapshot.decoding.checked_add(stream.decoding_positions())?;
+                snapshot.preparing = snapshot
+                    .preparing
+                    .checked_add(stream.preparing_positions())?;
             }
         }
         Some(snapshot)
@@ -802,7 +1479,20 @@ impl fmt::Debug for ExchangeSlotInstance {
     }
 }
 
+pub(super) struct ActiveExchangeDecode<'a>(&'a AtomicU64);
+impl Drop for ActiveExchangeDecode<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 impl ExchangeSlotInstance {
+    pub(super) fn observe_decoder(&self) -> ActiveExchangeDecode<'_> {
+        let active = &self.instance.active_decoders;
+        active.fetch_add(1, Ordering::AcqRel);
+        ActiveExchangeDecode(active)
+    }
+
     pub fn key(&self) -> ExchangeReceiverKey {
         self.instance.identity.key
     }
@@ -819,12 +1509,16 @@ impl ExchangeSlotInstance {
         ExchangeSlotInstanceSnapshot {
             in_use: state.in_use,
             borrowed: state.borrowed,
-            decoding: state
+            preparing: state
                 .streams
                 .values()
-                .map(ExchangeStreamReceiverState::decoding_positions)
+                .map(ExchangeStreamReceiverState::preparing_positions)
                 .sum(),
-            pending_demands: state.queued.len(),
+            decoding: usize::try_from(self.instance.active_decoders.load(Ordering::Acquire))
+                .expect("decoder count fits process positions"),
+            pending_demands: state.queued.len()
+                + state.waiting.len()
+                + usize::from(state.preparing_grant),
             closed: state.closed,
         }
     }
@@ -860,14 +1554,93 @@ impl ExchangeSlotInstance {
             observed_end: receipt.observed_end(),
             handed_off_through: receipt.handed_off_through(),
             occupied_positions: receipt.occupied_positions(),
-            decoding_positions: receipt.decoding_positions(),
+            preparing_positions: receipt.preparing_positions(),
         })
+    }
+
+    pub(super) fn install_grant_policy(
+        &self,
+        binding: QueryMemoryBinding,
+        recipe: Arc<ExchangeRecipe>,
+        control: Arc<RuntimeErrorState>,
+    ) {
+        let prefix_funding = if recipe.proves_ordered_prefix() {
+            self.instance
+                .state
+                .lock()
+                .expect("exchange slot instance lock")
+                .streams
+                .keys()
+                .map(|&stream| (stream, Arc::new(ExchangeStreamFunding::default())))
+                .collect()
+        } else {
+            BTreeMap::new()
+        };
+        assert!(
+            self.instance
+                .grant_policy
+                .set(GrantPolicy {
+                    binding,
+                    recipe,
+                    control,
+                    prefix_funding,
+                })
+                .is_ok()
+        );
+    }
+
+    pub(super) fn begin_backing_retirement(
+        &self,
+        charged: bool,
+    ) -> Option<WorkBackingRetirementObligation<'_>> {
+        self.instance.begin_backing_retirement(&self.core, charged)
+    }
+
+    pub(super) fn wait_for_backing_retirement(
+        &self,
+        observer: &Arc<Observable>,
+        construction_unfunded: impl FnOnce() -> bool,
+    ) -> bool {
+        self.instance.grant_policy.get().is_some_and(|policy| {
+            let retirements = policy.binding.backing_retirements();
+            retirements.is_active()
+                && construction_unfunded()
+                && self.core.with_registry_owner(|| retirements.wait(observer))
+        })
+    }
+
+    pub(super) fn prepare_required_construction(
+        &self,
+        wire_bytes: u64,
+    ) -> Option<ExchangeConstructionFunding> {
+        let policy = self.instance.grant_policy.get()?;
+        let (decode, split) = policy
+            .recipe
+            .read_ahead(wire_bytes, novarocks_spi::connector::ENGINE_OUTPUT_POLICY)?;
+        ExchangeConstructionFunding::request_for_retained_wire(&policy.binding, decode, split).ok()
+    }
+
+    pub(super) fn backing_retirement_publisher(&self) -> Option<WorkBackingRetirementPublisher> {
+        let policy = self.instance.grant_policy.get()?;
+        Some(WorkBackingRetirementPublisher::new(
+            Arc::clone(policy.binding.backing_retirements()),
+            self.core.registry_observation.clone(),
+        ))
     }
 
     pub fn register_demand(
         &self,
         stream: ExchangeStreamIdentity,
         demand: ExchangeUnitDemand,
+    ) -> Result<ExchangeStreamFacts, ExchangeSlotError> {
+        self.register_demand_with(stream, demand, || {})
+    }
+
+    pub(super) fn register_demand_with(
+        &self,
+        stream: ExchangeStreamIdentity,
+        demand: ExchangeUnitDemand,
+        refine_custodied_funding: impl FnOnce(),
     ) -> Result<ExchangeStreamFacts, ExchangeSlotError> {
         let mut changes = Vec::new();
         {
@@ -883,7 +1656,8 @@ impl ExchangeSlotInstance {
             self.core
                 .settle_instance(&self.instance, &mut state, &mut changes);
         }
-        self.core.finish_transition(changes);
+        refine_custodied_funding();
+        self.core.finish_transition(&self.instance, changes);
         self.facts(stream)
     }
 
@@ -901,7 +1675,7 @@ impl ExchangeSlotInstance {
         item: ExchangeUnitItem,
         work: Option<&Account>,
     ) -> Result<ExchangeSlotAdmission, ExchangeSlotError> {
-        let (start, observation, changed) = {
+        let (start, observation, changed, funding) = {
             let mut state = self
                 .instance
                 .state
@@ -925,20 +1699,26 @@ impl ExchangeSlotInstance {
                 return Err(ExchangeSlotError::Publication(refusal.clone()));
             }
             let observation = state.observation(stream)?;
-            (start, observation, observation.facts != before)
+            let funding = if let ExchangeAdmissionStart::Prepare(_) = &start {
+                state.take_funding(stream, item.sequence())
+            } else {
+                None
+            };
+            (start, observation, observation.facts != before, funding)
         };
         if changed {
             self.core.publish(vec![observation]);
         }
         match start {
-            ExchangeAdmissionStart::Decode(token) => {
-                Ok(ExchangeSlotAdmission::Decode(ExchangeDecodeSlotPermit {
+            ExchangeAdmissionStart::Prepare(token) => Ok(ExchangeSlotAdmission::Prepare(
+                ExchangeCustodySlotObligation {
                     core: Arc::clone(&self.core),
                     instance: Arc::clone(&self.instance),
                     stream,
                     token: Some(token),
-                }))
-            }
+                    funding,
+                },
+            )),
             ExchangeAdmissionStart::Observed(verdict) => {
                 if verdict == ExchangeAdmissionVerdict::Idempotent {
                     self.core.replayed_items.fetch_add(1, Ordering::Relaxed);
@@ -962,6 +1742,7 @@ impl ExchangeSlotInstance {
     }
 
     /// Transfer where no independent producer can change the observed marker.
+    #[cfg(test)]
     pub fn consume_with<R>(
         &self,
         inspect: impl FnOnce() -> Option<(ExchangeStreamIdentity, ExchangeUnitSequence)>,
@@ -976,7 +1757,8 @@ impl ExchangeSlotInstance {
     /// an empty queue return None. The queue must use this transaction for every
     /// consumer, including concurrent drivers; neither callback may reenter it.
     /// Invalid handoff metadata is refused before `transfer` can pop anything.
-    pub(super) fn consume_with_queue<Q, R>(
+    #[cfg(test)]
+    fn consume_with_queue<Q, R>(
         &self,
         queue: impl FnOnce() -> Q,
         inspect: impl FnOnce(&Q) -> Option<(ExchangeStreamIdentity, ExchangeUnitSequence)>,
@@ -996,6 +1778,11 @@ impl ExchangeSlotInstance {
             let marker = inspect(&queue);
             if let Some((stream, sequence)) = marker {
                 state.receipt_mut(stream)?.hand_off(sequence)?;
+                let grant = state.release_grant(stream, sequence);
+                assert!(
+                    grant.is_none(),
+                    "legacy slot fixture does not install a Work grant"
+                );
             }
             let result = transfer(&mut queue);
             drop(queue);
@@ -1006,18 +1793,21 @@ impl ExchangeSlotInstance {
                 .settle_instance(&self.instance, &mut state, &mut changes);
             result
         };
-        self.core.finish_transition(changes);
+        self.core.finish_transition(&self.instance, changes);
         Ok(result)
     }
 
-    /// For queue owners whose transfer already knows its exact final-unit
-    /// marker. Multi-driver queue polling should use `consume_with_queue`.
-    pub fn hand_off_with<R>(
+    /// Claims an available prefix for one consumer, returning its structural
+    /// slot while preserving the original replay declaration until handoff.
+    pub(super) fn claim_with_queue<Q, Selection, R>(
         &self,
-        stream: ExchangeStreamIdentity,
-        sequence: ExchangeUnitSequence,
-        transfer: impl FnOnce() -> R,
-    ) -> Result<R, ExchangeSlotError> {
+        queue: impl FnOnce() -> Q,
+        inspect: impl FnOnce(
+            &mut Q,
+        )
+            -> Option<(ExchangeStreamIdentity, ExchangeUnitSequence, Selection)>,
+        transfer: impl FnOnce(&mut Q, Selection) -> R,
+    ) -> Result<Option<R>, ExchangeSlotError> {
         let mut changes = Vec::new();
         let result = {
             let mut state = self
@@ -1025,27 +1815,93 @@ impl ExchangeSlotInstance {
                 .state
                 .lock()
                 .expect("exchange slot instance lock");
-            state.receipt_mut(stream)?.hand_off(sequence)?;
-            let result = transfer();
+            if state.closed {
+                return Ok(None);
+            }
+            let mut queue = queue();
+            let Some((stream, sequence, selection)) = inspect(&mut queue) else {
+                return Ok(None);
+            };
+            state.receipt_mut(stream)?.claim_next(sequence)?;
+            let result = transfer(&mut queue, selection);
+            drop(queue);
             state.in_use -= 1;
             self.core
                 .settle_instance(&self.instance, &mut state, &mut changes);
             result
         };
-        self.core.finish_transition(changes);
-        Ok(result)
+        self.core.finish_transition(&self.instance, changes);
+        Ok(Some(result))
+    }
+
+    /// Publishes all named stream prefixes at the same execution edge. The
+    /// queue owner has unique custody and names at most one end per stream.
+    pub(super) fn publish_handoffs(
+        &self,
+        through: &[(ExchangeStreamIdentity, ExchangeUnitSequence)],
+        complete_queue: impl FnOnce(),
+    ) -> Result<(), ExchangeSlotError> {
+        let mut changes = Vec::new();
+        {
+            let mut state = self
+                .instance
+                .state
+                .lock()
+                .expect("exchange slot instance lock");
+            if state.closed {
+                return Err(ExchangeReceiptError::HandoffGap.into());
+            }
+            for &(stream, sequence) in through {
+                state
+                    .receipt_mut(stream)?
+                    .validate_handoff_through(sequence)?;
+            }
+            for &(stream, sequence) in through {
+                let receipt = state.receipt_mut(stream)?;
+                let previous = receipt.handed_off_through();
+                receipt
+                    .hand_off_through(sequence)
+                    .expect("every handoff was validated in this instance transaction");
+                let count = usize::try_from(sequence.get() - previous)
+                    .expect("the active consumed prefix fits the process");
+                state.outstanding -= count;
+                if state
+                    .unfunded
+                    .is_some_and(|(owner, key)| owner == stream && key <= sequence)
+                {
+                    state.unfunded = None;
+                }
+                state.generation = state.generation.wrapping_add(1);
+                state.enqueue_demand(stream);
+            }
+            complete_queue();
+            self.core
+                .settle_instance(&self.instance, &mut state, &mut changes);
+        }
+        self.core.finish_transition(&self.instance, changes);
+        Ok(())
     }
 
     pub fn complete_input_consumption(
         &self,
         stream: ExchangeStreamIdentity,
     ) -> Result<(), ExchangeSlotError> {
-        self.instance
-            .state
-            .lock()
-            .expect("exchange slot instance lock")
-            .receipt_mut(stream)?
-            .complete_input_consumption()?;
+        let retired = {
+            let mut state = self
+                .instance
+                .state
+                .lock()
+                .expect("exchange slot instance lock");
+            state.receipt_mut(stream)?.complete_input_consumption()?;
+            state.take_finished_replay_storage(stream)
+        };
+        let release = self.begin_backing_retirement(
+            retired
+                .as_ref()
+                .is_some_and(PreparedReplayStorage::has_charged_backing),
+        );
+        drop(retired);
+        drop(release);
         Ok(())
     }
 
@@ -1079,6 +1935,15 @@ impl ExchangeSlotInstance {
         for receipt in state.streams.values_mut() {
             receipt.complete_input_consumption()?;
         }
+        let retired = state.take_finished_replay_storages();
+        let release = self.begin_backing_retirement(
+            retired
+                .iter()
+                .any(PreparedReplayStorage::has_charged_backing),
+        );
+        drop(state);
+        drop(retired);
+        drop(release);
         Ok(true)
     }
 
@@ -1087,6 +1952,7 @@ impl ExchangeSlotInstance {
         stream: ExchangeStreamIdentity,
     ) -> Result<ExchangeStreamFacts, ExchangeSlotError> {
         let mut changes = Vec::new();
+        let grants;
         {
             let mut state = self
                 .instance
@@ -1094,10 +1960,15 @@ impl ExchangeSlotInstance {
                 .lock()
                 .expect("exchange slot instance lock");
             let before = state.observation(stream)?.facts;
-            let released = state.receipt_mut(stream)?.stop_sender().len();
-            state.in_use -= released;
+            let released = state.receipt_mut(stream)?.stop_sender();
+            state.in_use -= released.len();
+            grants = released
+                .into_iter()
+                .filter_map(|demand| state.release_grant(stream, demand.sequence))
+                .collect::<Vec<_>>();
             state.demand.retain(|candidate| *candidate != stream);
             state.queued.remove(&stream);
+            state.waiting.remove(&stream);
             let observation = state.observation(stream)?;
             if observation.facts != before {
                 changes.push(observation);
@@ -1105,31 +1976,39 @@ impl ExchangeSlotInstance {
             self.core
                 .settle_instance(&self.instance, &mut state, &mut changes);
         }
-        self.core.finish_transition(changes);
+        drop(grants);
+        self.core.finish_transition(&self.instance, changes);
         self.facts(stream)
     }
 
     /// `close` is authored by the consuming input. This operation does not infer
     /// Consumed from queue deletion or Task status. It removes the directory
     /// entry only after closing every stream, while leases pin real decode work.
-    pub fn retire_with(
+    pub fn retire_with<Detached>(
         &self,
         closes: &[(ExchangeStreamIdentity, ExchangeUnitCloseDisposition)],
-        clear_queue: impl FnOnce(),
+        clear_queue: impl FnOnce() -> Detached,
     ) -> Result<(), ExchangeSlotError> {
         self.retire_receivers(Some(closes), clear_queue)
     }
 
-    pub fn retire_failed_with(&self, clear_queue: impl FnOnce()) -> Result<(), ExchangeSlotError> {
+    pub fn retire_failed_with<Detached>(
+        &self,
+        clear_queue: impl FnOnce() -> Detached,
+    ) -> Result<(), ExchangeSlotError> {
         self.retire_receivers(None, clear_queue)
     }
 
-    fn retire_receivers(
+    fn retire_receivers<Detached>(
         &self,
         closes: Option<&[(ExchangeStreamIdentity, ExchangeUnitCloseDisposition)]>,
-        clear_queue: impl FnOnce(),
+        clear_queue: impl FnOnce() -> Detached,
     ) -> Result<(), ExchangeSlotError> {
         let mut changes = Vec::new();
+        let grants;
+        let retired;
+        let detached;
+        let release;
         {
             let mut state = self
                 .instance
@@ -1189,13 +2068,28 @@ impl ExchangeSlotInstance {
             state.closed = true;
             state.demand.clear();
             state.queued.clear();
-            clear_queue();
+            state.waiting.clear();
+            grants = std::mem::take(&mut state.grants);
+            state.unfunded = None;
+            state.outstanding = 0;
+            detached = clear_queue();
+            retired = state.take_finished_replay_storages();
+            release = self.begin_backing_retirement(
+                retired
+                    .iter()
+                    .any(PreparedReplayStorage::has_charged_backing),
+            );
             self.core
                 .settle_instance(&self.instance, &mut state, &mut changes);
         }
+        // The detached owner exits before grant scheduling or callbacks.
+        drop(detached);
+        drop(grants);
+        drop(retired);
+        drop(release);
         // Hand off the final cumulative close facts before removing this
         // authoritative entry. The listener keeps values, never retired keys.
-        self.core.finish_transition(changes);
+        self.core.finish_transition(&self.instance, changes);
         {
             let mut directory = self
                 .core
@@ -1214,24 +2108,29 @@ impl ExchangeSlotInstance {
 }
 
 #[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Admission transfers the original custody obligation by value without an allocation on the receive path."
+)]
 pub enum ExchangeSlotAdmission {
-    Decode(ExchangeDecodeSlotPermit),
+    Prepare(ExchangeCustodySlotObligation),
     Observed(ExchangeUnitReceipt),
 }
 
 /// The exact instance and stream are private, so a pure token from stream A
 /// cannot accidentally complete stream B. The lease also survives directory
 /// removal and returns a decoding slot when its actual work owner exits.
-pub struct ExchangeDecodeSlotPermit {
+pub struct ExchangeCustodySlotObligation {
     core: Arc<RegistryCore>,
     instance: Arc<SlotInstance>,
     stream: ExchangeStreamIdentity,
-    token: Option<ExchangeDecodeToken>,
+    token: Option<ExchangeCustodyObligation>,
+    funding: Option<GrantFunding>,
 }
 
-impl fmt::Debug for ExchangeDecodeSlotPermit {
+impl fmt::Debug for ExchangeCustodySlotObligation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ExchangeDecodeSlotPermit")
+        f.debug_struct("ExchangeCustodySlotObligation")
             .field("stream", &self.stream)
             .field("sequence", &self.sequence())
             .finish()
@@ -1239,12 +2138,16 @@ impl fmt::Debug for ExchangeDecodeSlotPermit {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ExchangeSlotDecodeResult {
-    pub disposition: ExchangeDecodeCommit,
+pub struct ExchangeSlotCustodyResult {
+    pub disposition: ExchangeCustodyCommit,
     pub receipt: ExchangeUnitReceipt,
 }
 
-impl ExchangeDecodeSlotPermit {
+impl ExchangeCustodySlotObligation {
+    pub(super) fn take_funding(&mut self) -> Option<GrantFunding> {
+        self.funding.take()
+    }
+
     pub const fn stream(&self) -> ExchangeStreamIdentity {
         self.stream
     }
@@ -1259,7 +2162,7 @@ impl ExchangeDecodeSlotPermit {
     /// composing queue in this same instance critical section.
     pub fn finish_with<R>(
         self,
-        commit_queue: impl FnOnce(ExchangeSlotDecodeResult) -> R,
+        commit_queue: impl FnOnce(ExchangeSlotCustodyResult) -> R,
     ) -> Result<R, ExchangeSlotError> {
         self.finish_publication(|| Ok(()), commit_queue)
     }
@@ -1269,9 +2172,10 @@ impl ExchangeDecodeSlotPermit {
     pub(super) fn finish_publication<R>(
         mut self,
         authorize: impl FnOnce() -> Result<(), WorkPublicationError>,
-        commit_queue: impl FnOnce(ExchangeSlotDecodeResult) -> R,
+        commit_queue: impl FnOnce(ExchangeSlotCustodyResult) -> R,
     ) -> Result<R, ExchangeSlotError> {
         let mut changes = Vec::new();
+        let retired;
         let result = {
             let mut state = self
                 .instance
@@ -1280,10 +2184,8 @@ impl ExchangeDecodeSlotPermit {
                 .expect("exchange slot instance lock");
             let before = state.observation(self.stream)?.facts;
             let token = self.token.as_ref().expect("a decode lease completes once");
-            let eligibility = state
-                .receipt_mut(self.stream)?
-                .validate_decode_completion(token)?;
-            let refusal = if eligibility == ExchangeDecodeCommit::Committed {
+            let eligibility = state.receipt_mut(self.stream)?.validate_custody(token)?;
+            let refusal = if eligibility == ExchangeCustodyCommit::Committed {
                 state
                     .publication_refusal
                     .clone()
@@ -1295,29 +2197,31 @@ impl ExchangeDecodeSlotPermit {
                 .token
                 .take()
                 .expect("the validated lease owns its token");
+            let sequence = token.sequence();
             let result = if let Some(refusal) = refusal {
                 // Seal every sender before this lease frees its real position.
                 state.seal_work_publication(refusal.clone());
                 state
                     .receipt_mut(self.stream)?
-                    .reject_decode(token)
+                    .reject_custody(token)
                     .expect("the validated token remained live under the instance lock");
                 state.in_use -= 1;
+                assert!(state.release_grant(self.stream, sequence).is_none());
                 Err(ExchangeSlotError::Publication(refusal))
             } else {
                 let disposition = state
                     .receipt_mut(self.stream)?
-                    .finish_decode(token)
+                    .commit_custody(token)
                     .expect("the validated token remained live under the instance lock");
                 let observation = state.observation(self.stream)?;
-                let result = commit_queue(ExchangeSlotDecodeResult {
+                let result = commit_queue(ExchangeSlotCustodyResult {
                     disposition,
                     receipt: ExchangeUnitReceipt {
                         verdict: ExchangeAdmissionVerdict::Applied,
                         facts: observation.facts,
                     },
                 });
-                if disposition == ExchangeDecodeCommit::Discarded {
+                if disposition == ExchangeCustodyCommit::Discarded {
                     state.in_use -= 1;
                 }
                 Ok(result)
@@ -1326,11 +2230,20 @@ impl ExchangeDecodeSlotPermit {
             if observation.facts != before {
                 changes.push(observation);
             }
+            retired = state.take_finished_replay_storage(self.stream);
             self.core
                 .settle_instance(&self.instance, &mut state, &mut changes);
             result
         };
-        self.core.finish_transition(changes);
+        let release = self.instance.begin_backing_retirement(
+            &self.core,
+            retired
+                .as_ref()
+                .is_some_and(PreparedReplayStorage::has_charged_backing),
+        );
+        drop(retired);
+        drop(release);
+        self.core.finish_transition(&self.instance, changes);
         result
     }
 
@@ -1341,12 +2254,13 @@ impl ExchangeDecodeSlotPermit {
     }
 }
 
-impl Drop for ExchangeDecodeSlotPermit {
+impl Drop for ExchangeCustodySlotObligation {
     fn drop(&mut self) {
         let Some(token) = self.token.take() else {
             return;
         };
         let mut changes = Vec::new();
+        let retired;
         {
             let mut state = self
                 .instance
@@ -1357,11 +2271,16 @@ impl Drop for ExchangeDecodeSlotPermit {
                 .observation(self.stream)
                 .expect("the stream is pinned")
                 .facts;
-            state
+            let abandoned = state
                 .receipt_mut(self.stream)
-                .expect("a decode lease pins its frozen stream")
-                .abandon_decode(token)
-                .expect("the lease owns its unique decode claim");
+                .expect("a custody obligation pins its frozen stream")
+                .abandon_custody(token)
+                .expect("the obligation owns its unique custody claim");
+            let grant = state.release_grant(self.stream, abandoned.sequence);
+            assert!(
+                grant.is_none(),
+                "the original custody obligation owns its funding"
+            );
             state.in_use -= 1;
             let observation = state
                 .observation(self.stream)
@@ -1369,10 +2288,19 @@ impl Drop for ExchangeDecodeSlotPermit {
             if observation.facts != before {
                 changes.push(observation);
             }
+            retired = state.take_finished_replay_storage(self.stream);
             self.core
                 .settle_instance(&self.instance, &mut state, &mut changes);
         }
-        self.core.finish_transition(changes);
+        let release = self.instance.begin_backing_retirement(
+            &self.core,
+            retired
+                .as_ref()
+                .is_some_and(PreparedReplayStorage::has_charged_backing),
+        );
+        drop(retired);
+        drop(release);
+        self.core.finish_transition(&self.instance, changes);
     }
 }
 

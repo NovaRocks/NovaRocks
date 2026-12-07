@@ -2837,8 +2837,8 @@ mod source_custody_resources;
 #[cfg(test)]
 mod source_custody_resources_tests;
 pub use arrow_result_custody::{
-    PreparedSourceCustody, SourceBackingOwner, preflight_buffer_adoption_structure,
-    retain_source_backing,
+    PreparedSourceCustody, SourceBackingOwner, custody_type_metadata_upper_bound,
+    preflight_buffer_adoption_structure, retain_source_backing,
 };
 pub use source_custody_resources::{
     SourceCustodyAllocationFacts, SourceCustodyPrefixFacts, SourceCustodyRequestFacts,

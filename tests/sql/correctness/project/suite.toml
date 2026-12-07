@@ -15,8 +15,15 @@
 # specific language governing permissions and limitations
 # under the License.
 
+[conditions]
 explicit_only = false
-fixture_catalogs = ["ice_rest"]
+catalogs = ["ice_rest"]
+
+[case_conditions.trc5e_deep_nesting]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.trc5e_trino_lexical_semantics]
+sequential_reason = { kind = "none" }
 
 [functional]
 primary = "projection"

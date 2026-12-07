@@ -85,25 +85,18 @@ fn without_heap_calls<R>(operation: impl FnOnce() -> R) -> R {
 }
 
 #[test]
-fn stock_hit_miss_threshold_and_over_authorization_hooks_do_not_touch_heap_or_root() {
+fn stock_and_over_authorization_hooks_do_not_touch_heap_or_root() {
     let a = authority(32_768);
     let q = work(&a);
     let domain = q.create_domain(1_024).unwrap();
     let root_before = a.root().interactions();
-    let mut scope = domain.activate(128, 32).unwrap();
+    let mut scope = domain.activate(128).unwrap();
     let first = without_heap_calls(|| scope.record_allocation(64));
     assert_eq!(scope.stock_bytes(), 64);
-    assert!(!scope.threshold_triggered());
     let second = without_heap_calls(|| scope.record_allocation(96));
     assert_eq!(scope.stock_bytes(), 0);
-    assert!(!scope.threshold_triggered());
     let third = without_heap_calls(|| scope.record_allocation(1_024));
-    assert!(scope.threshold_triggered());
     without_heap_calls(|| free(second, 96));
-    assert!(
-        scope.threshold_triggered(),
-        "remote release does not erase a boundary signal"
-    );
     assert_eq!(
         a.root().interactions(),
         root_before,
@@ -123,7 +116,7 @@ fn remote_and_post_teardown_late_free_do_not_allocate_or_destroy_record_in_hook(
     let a = authority(32_768);
     let q = work(&a);
     let domain = q.create_domain(512).unwrap();
-    let mut scope = domain.activate(512, 0).unwrap();
+    let mut scope = domain.activate(512).unwrap();
     let early = scope.record_allocation(256);
     let late = scope.record_allocation(256);
     scope.finish();
@@ -152,7 +145,7 @@ fn zero_byte_publication_and_final_free_use_no_heap_calls_and_retain_an_origin()
     let a = authority(16_384);
     let q = work(&a);
     let domain = q.create_domain(64).unwrap();
-    let mut scope = domain.activate(64, 0).unwrap();
+    let mut scope = domain.activate(64).unwrap();
     let origin = without_heap_calls(|| scope.record_allocation(0));
     scope.finish();
     q.retire(&exited()).unwrap();

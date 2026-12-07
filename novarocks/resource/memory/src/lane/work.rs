@@ -18,8 +18,10 @@
 //! Work-owned comparison amount. Backing refund retains only these facts.
 use crate::error::{CapacityError, NodeQueryRefusal};
 use crate::ids::AccountId;
+use crate::lane::RecordRef;
 use crate::node_query::{NodeQueryMemoryLimit, NodeQueryQuota};
 use crate::sync::{Arc, AtomicU64, Mutex, Ordering};
+use std::collections::BTreeMap;
 
 const CLOSED: u64 = 1 << 63;
 const CLEANUP_SEALED: u64 = 1 << 62;
@@ -37,7 +39,10 @@ const RETURN_MULTIPLIER: u64 = 2;
 #[derive(Debug)]
 pub(crate) enum RecordAccounting {
     Work(WorkCommitmentRef),
-    Funding(FundingOrigin),
+    Funding {
+        observer: WorkCommitmentRef,
+        origin: Option<FundingOrigin>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -92,17 +97,80 @@ impl FundingOrigin {
 /// Shared identity only. Surviving backing cannot retain the authority,
 /// membership graph, or query execution state.
 #[derive(Clone, Debug)]
-pub(crate) struct WorkAuthority(Arc<AtomicU64>);
+pub(crate) struct WorkAuthority(Arc<ObservationVersions>);
+
+impl PartialEq for WorkAuthority {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for WorkAuthority {}
+
+#[derive(Debug, Default)]
+struct ObservationVersions {
+    revision: AtomicU64,
+    activity: AtomicU64,
+    activity_epoch: AtomicU64,
+    // One count covers synchronous scopes as well as cross-thread updates.
+    // A completed empty turn cannot wake itself while its blocker remains.
+    in_flight: AtomicU64,
+    // The source can outlive its account, but this index retains no record
+    // owner, backing, or account. Reclamation removes the exact generation.
+    sources: Mutex<BTreeMap<u32, RecordRef>>,
+}
 
 impl Default for WorkAuthority {
     fn default() -> Self {
-        Self(Arc::new(AtomicU64::new(0)))
+        Self(Arc::new(ObservationVersions::default()))
     }
 }
 
 impl WorkAuthority {
     pub(crate) fn revision(&self) -> u64 {
-        self.0.load(Ordering::Acquire)
+        self.0.revision.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn note_change(&self) {
+        self.0.revision.fetch_add(1, Ordering::Release);
+    }
+
+    pub(crate) fn activity_version(&self) -> u64 {
+        self.0.activity.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn activity_epoch(&self) -> u64 {
+        self.0.activity_epoch.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn observation_idle(&self) -> bool {
+        self.0.in_flight.load(Ordering::Acquire) == 0
+    }
+
+    pub(crate) fn source_count(&self) -> usize {
+        self.0.sources.lock().unwrap().len()
+    }
+
+    pub(crate) fn next_source(&self, start: u32) -> Option<RecordRef> {
+        self.0
+            .sources
+            .lock()
+            .unwrap()
+            .range(start..)
+            .next()
+            .map(|(_, reference)| *reference)
+    }
+
+    fn begin_activity(&self) {
+        self.0.in_flight.fetch_add(1, Ordering::AcqRel);
+        self.0.activity_epoch.fetch_add(1, Ordering::Release);
+    }
+
+    fn finish_activity(&self) {
+        self.0.activity_epoch.fetch_add(1, Ordering::Release);
+        if self.0.in_flight.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.0.activity.fetch_add(1, Ordering::Release);
+        }
     }
 }
 
@@ -115,8 +183,10 @@ pub(crate) struct WorkCommitment {
     wide_delta: AtomicU64,
     peak: AtomicU64,
     independent_funding: AtomicU64,
+    refund_revision: AtomicU64,
     coverage_faults: AtomicU64,
     authority: Option<WorkAuthority>,
+    observer_only: bool,
     published: AtomicU64,
     scopes: AtomicU64,
     direct_events: AtomicU64,
@@ -177,6 +247,17 @@ impl Reservation {
 }
 
 impl WorkCommitmentRef {
+    /// The funding lane already retains a record observer. A single shared
+    /// observer per authority supplies sequence freshness, without issuing
+    /// a Work source or doing any Work commitment accounting.
+    pub(crate) fn observation_only(authority: &WorkAuthority) -> Self {
+        Self(Arc::new(WorkCommitment {
+            authority: Some(authority.clone()),
+            observer_only: true,
+            ..WorkCommitment::default()
+        }))
+    }
+
     pub(crate) fn governed_with_reservations(
         authority: &WorkAuthority,
         limit: u64,
@@ -216,6 +297,18 @@ impl WorkCommitment {
         self.query.as_ref().map(|query| query.quota.limit())
     }
 
+    pub(crate) fn begin_funding_fact(&self) -> Option<FundingFact<'_>> {
+        if !self.observer_only {
+            return None;
+        }
+        let authority = self
+            .authority
+            .as_ref()
+            .expect("funding observer has an authority");
+        authority.0.in_flight.fetch_add(1, Ordering::AcqRel);
+        Some(FundingFact(authority))
+    }
+
     pub(crate) fn committed_bytes(&self) -> u64 {
         let state = self.bytes.load(Ordering::Acquire);
         let base = state & COMPACT_BYTES;
@@ -238,14 +331,45 @@ impl WorkCommitment {
                 .is_some_and(|original| Arc::ptr_eq(&original.0, &authority.0))
     }
 
-    pub(crate) fn publish(&self) {
+    pub(crate) fn publish_source(&self, reference: RecordRef) {
+        let authority = self
+            .authority
+            .as_ref()
+            .expect("Work source has an authority");
+        let previous = authority
+            .0
+            .sources
+            .lock()
+            .unwrap()
+            .insert(reference.index, reference);
+        assert!(
+            previous.is_none(),
+            "Work sources require an unindexed generation"
+        );
         self.published.store(1, Ordering::Release);
+        self.note_observation();
+    }
+
+    pub(crate) fn forget_source(&self, reference: RecordRef) {
+        if self.published.load(Ordering::Acquire) == 0 {
+            return;
+        }
+        let authority = self
+            .authority
+            .as_ref()
+            .expect("Work source has an authority");
+        let current = authority.0.sources.lock().unwrap().remove(&reference.index);
+        assert_eq!(
+            current,
+            Some(reference),
+            "reclaim must remove the exact Work source"
+        );
         self.note_observation();
     }
 
     pub(crate) fn note_observation(&self) {
         if let Some(authority) = &self.authority {
-            authority.0.fetch_add(1, Ordering::Release);
+            authority.note_change();
         }
     }
 
@@ -255,12 +379,18 @@ impl WorkCommitment {
     }
 
     pub(crate) fn begin_direct_event(&self) {
+        if let Some(authority) = &self.authority {
+            authority.begin_activity();
+        }
         self.direct_events.fetch_add(1, Ordering::AcqRel);
     }
 
     pub(crate) fn finish_direct_event(&self) {
         self.note_observation();
         self.direct_events.fetch_sub(1, Ordering::Release);
+        if let Some(authority) = &self.authority {
+            authority.finish_activity();
+        }
     }
 
     pub(crate) fn charge(
@@ -271,6 +401,59 @@ impl WorkCommitment {
         requested: u64,
     ) -> Result<u64, WorkChargeRefusal> {
         self.charge_checked(bytes, limit, false, request_account, requested)
+    }
+
+    pub(crate) fn check_growth(
+        &self,
+        bytes: u64,
+        limit: u64,
+        request_account: AccountId,
+        requested: u64,
+    ) -> Result<(), WorkChargeRefusal> {
+        if let Some(query) = &self.query {
+            let ledger = query
+                .quota
+                .ledger
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            self.check_node_query_growth(
+                query,
+                ledger.committed,
+                bytes,
+                limit,
+                request_account,
+                requested,
+            )?;
+        }
+        Self::checked_charge(self.committed_bytes(), bytes, limit)
+            .map(|_| ())
+            .map_err(WorkChargeRefusal::PrivateLimit)
+    }
+
+    fn check_node_query_growth(
+        &self,
+        query: &QueryWork,
+        committed: u64,
+        bytes: u64,
+        limit: u64,
+        request_account: AccountId,
+        requested: u64,
+    ) -> Result<(), WorkChargeRefusal> {
+        let query_room = query
+            .quota
+            .limit()
+            .effective_bytes()
+            .saturating_sub(committed);
+        let work_room = limit.saturating_sub(self.committed_bytes());
+        if bytes > query_room && query_room <= work_room {
+            return Err(WorkChargeRefusal::NodeQuery(query.quota.refusal(
+                request_account,
+                requested,
+                bytes,
+                committed,
+            )));
+        }
+        Ok(())
     }
 
     fn charge_checked(
@@ -291,20 +474,14 @@ impl WorkCommitment {
             .ledger
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let query_room = query
-            .quota
-            .limit()
-            .effective_bytes()
-            .saturating_sub(ledger.committed);
-        let work_room = limit.saturating_sub(self.committed_bytes());
-        if bytes > query_room && query_room <= work_room {
-            return Err(WorkChargeRefusal::NodeQuery(query.quota.refusal(
-                request_account,
-                requested,
-                bytes,
-                ledger.committed,
-            )));
-        }
+        self.check_node_query_growth(
+            query,
+            ledger.committed,
+            bytes,
+            limit,
+            request_account,
+            requested,
+        )?;
         let amount = self
             .charge_inner(bytes, limit, refill)
             .map_err(WorkChargeRefusal::PrivateLimit)?;
@@ -437,7 +614,7 @@ impl WorkCommitment {
         loop {
             if state & WIDE != 0 {
                 self.wide_delta.fetch_sub(bytes, Ordering::AcqRel);
-                return;
+                break;
             }
             match self.bytes.compare_exchange_weak(
                 state,
@@ -445,10 +622,17 @@ impl WorkCommitment {
                 Ordering::AcqRel,
                 Ordering::Acquire,
             ) {
-                Ok(_) => return,
+                Ok(_) => break,
                 Err(current) => state = current,
             }
         }
+        // Hook paths publish a passive fact only. Waiting and rechecking the
+        // original request belong to the consumer of this generation.
+        self.refund_revision.fetch_add(1, Ordering::Release);
+    }
+
+    pub(crate) fn refund_revision(&self) -> u64 {
+        self.refund_revision.load(Ordering::Acquire)
     }
 
     pub(crate) fn add_independent_funding(&self, bytes: u64) {
@@ -493,7 +677,12 @@ impl WorkCommitment {
                     .then(|| state + 1)
             })
             .ok()
-            .map(|_| WorkScope(&self.scopes))?;
+            .map(|_| {
+                if let Some(authority) = &self.authority {
+                    authority.begin_activity();
+                }
+                WorkScope(self)
+            })?;
         (cleanup || !self.is_closed()).then_some(entered)
     }
 
@@ -612,11 +801,22 @@ impl WorkCommitment {
     }
 }
 
-pub(crate) struct WorkScope<'a>(&'a AtomicU64);
+pub(crate) struct WorkScope<'a>(&'a WorkCommitment);
 
 impl Drop for WorkScope<'_> {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Release);
+        self.0.scopes.fetch_sub(1, Ordering::Release);
+        if let Some(authority) = &self.0.authority {
+            authority.finish_activity();
+        }
+    }
+}
+
+pub(crate) struct FundingFact<'a>(&'a WorkAuthority);
+
+impl Drop for FundingFact<'_> {
+    fn drop(&mut self) {
+        self.0.0.in_flight.fetch_sub(1, Ordering::Release);
     }
 }
 

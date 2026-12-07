@@ -26,11 +26,9 @@ use arrow::{
     buffer::Buffer,
     datatypes::DataType,
 };
-use novarocks_execution::runtime::scalar_memory::{
-    RuntimeScalarMemoryRefusal,
-    test_support::{RuntimeScalarFrameForTest, RuntimeScalarWrapperForTest},
+use novarocks_execution::runtime::scalar_memory::test_support::{
+    RuntimeScalarFrameForTest, RuntimeScalarWrapperForTest,
 };
-use novarocks_expression::ScalarCallFailure;
 use novarocks_functions::{ConstantPool, EvaluatedArgument, SelectedValues, Selection};
 use novarocks_memory::lane::global_store;
 use novarocks_type_contract::{
@@ -154,8 +152,8 @@ fn original_bitwise_frames_and_nullable_wrappers_keep_each_backing_in_both_drop_
                         .iter()
                         .map(EvaluatedArgument::Column)
                         .collect::<Vec<_>>();
-                    let (result, receipt) = wrapper.evaluate(Selection::all(4096), &args);
-                    assert_settled(&receipt);
+                    let result =
+                        attributed(&binding, || wrapper.evaluate(Selection::all(4096), &args));
                     let (_, values, errors) = result.unwrap().into_parts();
                     assert!(errors.is_empty());
                     (values, None, Some(wrapper))
@@ -168,7 +166,7 @@ fn original_bitwise_frames_and_nullable_wrappers_keep_each_backing_in_both_drop_
                         Some(binding.clone()),
                     )
                     .unwrap();
-                    let values = frame.evaluate(&input).unwrap();
+                    let values = attributed(&binding, || frame.evaluate(&input).unwrap());
                     (values, Some(frame), None)
                 };
                 assert_eq!(output.data_type(), &DataType::Int64);
@@ -252,7 +250,7 @@ fn original_bitwise_frames_and_nullable_wrappers_keep_each_backing_in_both_drop_
     }
 }
 #[test]
-fn original_bitwise_small_empty_and_rounding_wrappers_keep_missing_binding_nominal() {
+fn original_bitwise_small_empty_and_rounding_wrappers_need_no_binding() {
     let _ = novarocks_server_application::memory_observation::snapshot();
     for name in BITWISE {
         for n in [0, 3, 63, 64, 65, 127, 128, 129, 511, 512, 513] {
@@ -273,14 +271,11 @@ fn original_bitwise_small_empty_and_rounding_wrappers_keep_missing_binding_nomin
                 Some(binding.clone()),
             )
             .unwrap();
-            let (result, receipt) = wrapper.evaluate(Selection::all(n), &args);
+            let result = attributed(&binding, || wrapper.evaluate(Selection::all(n), &args));
             let (_, output, errors) = result.unwrap().into_parts();
             assert!(errors.is_empty());
             assert_eq!(rows(&output), vec![Some(expected(name)); n]);
             assert_eq!(output.data_type(), &DataType::Int64);
-            let settlement = receipt.body.settlement.as_ref().unwrap();
-            assert_eq!(settlement.debt, 0);
-            assert_eq!(settlement.next_step, Ok(()));
             let (values, bitmap) = backings(&output);
             for backing in std::iter::once(&values).chain(bitmap.as_ref()) {
                 if backing.capacity() >= 512 {
@@ -291,7 +286,6 @@ fn original_bitwise_small_empty_and_rounding_wrappers_keep_missing_binding_nomin
             }
             if n <= 3 {
                 assert!(values.capacity() < 512);
-                assert_eq!(settlement.accepted_live, 0);
             }
             let mut missing = RuntimeScalarWrapperForTest::try_new(
                 &program,
@@ -301,17 +295,12 @@ fn original_bitwise_small_empty_and_rounding_wrappers_keep_missing_binding_nomin
                 None,
             )
             .unwrap();
-            let (result, refusal) = missing.evaluate(Selection::all(n), &args);
-            assert_eq!(
-                result.unwrap_err(),
-                ScalarCallFailure::Host(RuntimeScalarMemoryRefusal::MissingQueryMemory)
-            );
-            assert!(refusal.body.settlement.is_none());
-            eprintln!(
-                "Bitwise rounding source={name} rows={n} values_capacity={} bitmap_capacity={:?} settlement={settlement:?}",
-                values.capacity(),
-                bitmap.as_ref().map(Buffer::capacity)
-            );
+            let (_, unbound_values, errors) = missing
+                .evaluate(Selection::all(n), &args)
+                .unwrap()
+                .into_parts();
+            assert!(errors.is_empty());
+            assert_eq!(unbound_values.to_data(), output.to_data());
             drop(wrapper);
             drop(missing);
             drop(output);
@@ -389,8 +378,7 @@ fn original_bitwise_sparse_scalar_and_compact_wrappers_keep_actual_arity_and_sel
                 Some(binding.clone()),
             )
             .unwrap();
-            let (result, receipt) = wrapper.evaluate(selection, &args);
-            assert_settled(&receipt);
+            let result = attributed(&binding, || wrapper.evaluate(selection, &args));
             let (returned, output, errors) = result.unwrap().into_parts();
             assert_eq!(returned, selection);
             assert!(errors.is_empty());
@@ -452,7 +440,7 @@ fn shared_original_shift_wrappers_keep_their_exact_fixture_contract() {
         Some(binding.clone()),
     )
     .unwrap();
-    let output = frame.evaluate(&input).unwrap();
+    let output = attributed(&binding, || frame.evaluate(&input).unwrap());
     assert_eq!(rows(&output), vec![Some(-14); 4096]);
     let (values, _) = backings(&output);
     // SAFETY: original standard shift output under the sole shipping GLOBAL.

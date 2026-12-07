@@ -25,11 +25,12 @@ use crate::{
 use arrow::{
     array::{
         Array, ArrayRef, DictionaryArray, Int64Array, RecordBatch, RecordBatchOptions, StringArray,
-        StructArray, new_empty_array, types::Int32Type,
+        StringViewArray, StructArray, new_empty_array, types::Int32Type,
     },
-    buffer::Buffer,
+    buffer::{Buffer, NullBuffer, ScalarBuffer},
     datatypes::{DataType, Field, FieldRef, Schema},
 };
+use arrow_data::ByteView;
 use novarocks_type_contract::{
     CarrierNullabilityPolicy, CompileControlError, FunctionValueType, ValueTypeError,
 };
@@ -82,6 +83,8 @@ struct Observed {
     source_occurrences: usize,
     source_bytes: usize,
     decode_calls: usize,
+    remap_views: bool,
+    remap_calls: usize,
     cancel: bool,
     refuse_allocations: bool,
     max_source: Option<usize>,
@@ -187,6 +190,11 @@ impl UnitObserver for Observed {
         }
         Ok(())
     }
+    fn before_flat_view_remap(&mut self, _: &Schema) -> Result<bool, Refusal> {
+        self.checkpoint()?;
+        self.remap_calls += usize::from(self.remap_views);
+        Ok(self.remap_views)
+    }
 }
 impl GeometryWork for Observed {
     type Error = Refusal;
@@ -248,6 +256,93 @@ fn exact(fields: &[FieldRef], observer: &mut Observed) -> BatchRecipe {
 }
 fn batch(fields: Vec<FieldRef>, columns: Vec<ArrayRef>) -> RecordBatch {
     RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).unwrap()
+}
+
+#[test]
+#[cfg(target_endian = "little")]
+fn flat_view_remap_preserves_original_values_and_validation() {
+    let first = b"one referenced string";
+    let second = b"another referenced string";
+    let mut inline = [0_u8; 16];
+    inline[0] = 2;
+    inline[4..6].copy_from_slice(b"ok");
+    let first_view = ByteView::new(first.len() as u32, &first[..4])
+        .with_offset(2)
+        .as_u128();
+    let second_view = ByteView::new(second.len() as u32, &second[..4])
+        .with_buffer_index(1)
+        .as_u128();
+    let input_text = StringViewArray::try_new(
+        ScalarBuffer::from(vec![
+            first_view,
+            second_view,
+            u128::from_le_bytes(inline),
+            0,
+            first_view,
+        ]),
+        vec![
+            Buffer::from_vec([b"xx", first.as_slice()].concat()),
+            Buffer::from_slice_ref(second),
+            Buffer::from_slice_ref(b"unused"),
+        ],
+        Some(NullBuffer::from(vec![true, true, true, false, true])),
+    )
+    .unwrap();
+    let fields = vec![
+        Arc::new(Field::new("id", DataType::Int64, true)),
+        Arc::new(Field::new("text", DataType::Utf8View, true)),
+    ];
+    let input = batch(
+        fields.clone(),
+        vec![
+            Arc::new(Int64Array::from(vec![
+                Some(1),
+                None,
+                Some(3),
+                Some(4),
+                Some(5),
+            ])),
+            Arc::new(input_text),
+        ],
+    );
+    let mut original = Observed::default();
+    let recipe = exact(&fields, &mut original);
+    let wire = encode_unit(&recipe, &input, &mut original).unwrap();
+    let original_result = decode_unit(&recipe, &wire, &mut original).unwrap();
+    let mut compact = Observed {
+        remap_views: true,
+        ..Default::default()
+    };
+    let compact_result = decode_unit(&recipe, &wire, &mut compact).unwrap();
+    assert_eq!(original.decode_calls, 1);
+    assert_eq!(compact.remap_calls, 1);
+    assert_eq!(compact.decode_calls, 0);
+    assert_eq!(compact_result, original_result);
+    let text = compact_result
+        .column(1)
+        .as_any()
+        .downcast_ref::<StringViewArray>()
+        .unwrap();
+    let buffers = text.data_buffers();
+    assert_eq!(buffers.len(), 1);
+    assert_eq!(buffers[0].as_ptr(), compact.copied_bodies[0].as_ptr());
+
+    let start = wire
+        .windows(second.len())
+        .position(|values| values == second)
+        .unwrap();
+    for byte in [start, start + 4] {
+        let mut invalid = wire.clone();
+        invalid[byte] = 0xff;
+        assert!(matches!(
+            decode_unit(&recipe, &invalid, &mut original),
+            Err(CodecError::Arrow(_))
+        ));
+        assert!(matches!(
+            decode_unit(&recipe, &invalid, &mut compact),
+            Err(CodecError::Arrow(_))
+        ));
+    }
 }
 
 #[test]

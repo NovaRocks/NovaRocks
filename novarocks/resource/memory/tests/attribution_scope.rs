@@ -93,7 +93,7 @@ fn funding_writer_and_observation_steps_share_facts_without_refusing_nesting() {
     let authority = authority(65_536);
     let q = work(&authority);
     let d = q.create_domain(1024).unwrap();
-    let scope = d.activate(1024, 0).unwrap();
+    let scope = d.activate(1024).unwrap();
     let a = AttributingAllocator::new(System);
     let p = d.lane().run(|| allocate(&a));
     assert_eq!(source(p), d.lane().reference());

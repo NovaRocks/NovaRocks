@@ -141,6 +141,18 @@ impl OperatorLifecycle for LocalExchangeSourceOperator {
 }
 
 impl SourceKernel for LocalExchangeSourceOperator {
+    fn source_drain(&mut self) -> ExecutionResult<crate::exec::pipeline::shape::SourceDrain> {
+        use crate::exec::pipeline::shape::SourceDrain;
+        if self.finished {
+            return Ok(SourceDrain::Finished);
+        }
+        let drain = self.exchanger.observe_partition_drain(self.partition);
+        if matches!(drain, SourceDrain::Finished) {
+            self.finish();
+        }
+        Ok(drain)
+    }
+
     fn poll_output(
         &mut self,
         _ctx: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,

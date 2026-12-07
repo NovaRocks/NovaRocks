@@ -20,7 +20,7 @@ mod work;
 pub use work::WorkBackingCredit;
 use work::WorkBudget;
 #[cfg(not(loom))]
-pub use work::{WorkCleanupBinding, WorkPublicationError};
+pub use work::{ScopeGrowth, WorkCleanupBinding, WorkPublicationError};
 
 use crate::sync::{
     Arc, AtomicU64, Mutex, MutexGuard, Ordering, RwLock, RwLockReadGuard, RwLockWriteGuard,
@@ -40,117 +40,6 @@ pub(crate) const ROOT_ACCOUNT_METADATA_BYTES: u64 =
 pub const ACCOUNT_METADATA_BYTES: u64 = (std::mem::size_of::<AccountState>()
     + std::mem::size_of::<crate::membership::MemberNode>()
     + 4 * std::mem::size_of::<usize>()) as u64;
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TopUpPolicy {
-    small_threshold_bytes: u64,
-    small_step_bytes: u64,
-    medium_threshold_bytes: u64,
-    medium_step_bytes: u64,
-    large_step_bytes: u64,
-}
-
-impl TopUpPolicy {
-    /// The default step table: 1 MiB below 16 MiB of commitment, 4 MiB below
-    /// 64 MiB, 8 MiB above that.
-    pub const DEFAULT: Self = Self {
-        small_threshold_bytes: 16 * 1024 * 1024,
-        small_step_bytes: 1024 * 1024,
-        medium_threshold_bytes: 64 * 1024 * 1024,
-        medium_step_bytes: 4 * 1024 * 1024,
-        large_step_bytes: 8 * 1024 * 1024,
-    };
-
-    /// A table with one uniform step, used by tests that want predictable
-    /// top-up arithmetic.
-    pub const fn uniform(step_bytes: u64) -> Self {
-        let step = if step_bytes == 0 { 1 } else { step_bytes };
-        Self {
-            small_threshold_bytes: 0,
-            small_step_bytes: step,
-            medium_threshold_bytes: 0,
-            medium_step_bytes: step,
-            large_step_bytes: step,
-        }
-    }
-
-    /// Builds a step table. Zero steps are raised to one byte so a top-up
-    /// always makes progress.
-    pub const fn new(
-        small_threshold_bytes: u64,
-        small_step_bytes: u64,
-        medium_threshold_bytes: u64,
-        medium_step_bytes: u64,
-        large_step_bytes: u64,
-    ) -> Self {
-        Self {
-            small_threshold_bytes,
-            small_step_bytes: if small_step_bytes == 0 {
-                1
-            } else {
-                small_step_bytes
-            },
-            medium_threshold_bytes,
-            medium_step_bytes: if medium_step_bytes == 0 {
-                1
-            } else {
-                medium_step_bytes
-            },
-            large_step_bytes: if large_step_bytes == 0 {
-                1
-            } else {
-                large_step_bytes
-            },
-        }
-    }
-
-    /// Returns the step size for an account at the given commitment.
-    pub const fn step_for(&self, committed_bytes: u64) -> u64 {
-        if committed_bytes < self.small_threshold_bytes {
-            self.small_step_bytes
-        } else if committed_bytes < self.medium_threshold_bytes {
-            self.medium_step_bytes
-        } else {
-            self.large_step_bytes
-        }
-    }
-
-    /// Largest quantum retained by the adaptive idle target.
-    pub const fn max_step(&self) -> u64 {
-        let first = if self.small_step_bytes > self.medium_step_bytes {
-            self.small_step_bytes
-        } else {
-            self.medium_step_bytes
-        };
-        if first > self.large_step_bytes {
-            first
-        } else {
-            self.large_step_bytes
-        }
-    }
-
-    /// Returns how much to ask the parent for, given the shortfall and the
-    /// account's current commitment.
-    ///
-    /// The result is at least the shortfall: quantisation may take more than
-    /// needed, never less.
-    pub const fn amount_for(&self, shortfall_bytes: u64, committed_bytes: u64) -> u64 {
-        let step = self.step_for(committed_bytes);
-        match shortfall_bytes.div_ceil(step).checked_mul(step) {
-            Some(rounded) => rounded,
-            // A shortfall this close to the address space cannot be satisfied
-            // anyway; asking for the exact amount lets the refusal come from
-            // the capacity check rather than from an overflow.
-            None => shortfall_bytes,
-        }
-    }
-}
-
-impl Default for TopUpPolicy {
-    fn default() -> Self {
-        Self::DEFAULT
-    }
-}
-
 #[derive(Debug, Default)]
 pub(crate) struct Ledger {
     pub committed: u64,
@@ -173,6 +62,7 @@ pub(crate) struct AccountState {
     pub kind: AccountKind,
     pub external: ExternalRef,
     pub parent: Option<Account>,
+    pub path_len: usize,
     pub shared: Arc<Shared>,
     pub gate: RwLock<()>,
     pub ledger: Mutex<Ledger>,
@@ -385,6 +275,7 @@ impl Account {
             kind: AccountKind::Process,
             external: ExternalRef::NONE,
             parent: None,
+            path_len: 1,
             shared,
             gate: RwLock::new(()),
             ledger: Mutex::new(Ledger::default()),
@@ -441,7 +332,7 @@ impl Account {
         external: ExternalRef,
         work: Option<work::WorkBudgetConfig>,
     ) -> Result<Self, CapacityError> {
-        if kind == AccountKind::Process || Path::new(self).len == MAX_DEPTH {
+        if kind == AccountKind::Process || self.0.path_len == MAX_DEPTH {
             return Err(CapacityError::Invalid {
                 detail: "invalid account kind or tree depth",
             });
@@ -461,6 +352,7 @@ impl Account {
             kind,
             external,
             parent: Some(self.clone()),
+            path_len: self.0.path_len + 1,
             shared: self.0.shared.clone(),
             gate: RwLock::new(()),
             ledger: Mutex::new(Ledger::default()),
@@ -579,7 +471,10 @@ impl Account {
             let path = Path::new(account);
             let _gates = path.exclusive_gates();
             let mut s = account.0.ledger.lock().unwrap();
-            s.closed = true;
+            if !s.closed {
+                s.closed = true;
+                s.revision += 1;
+            }
             if let Some(work) = &account.0.work {
                 work.close(account);
             }
@@ -654,6 +549,7 @@ impl Account {
             committed: s.committed,
             policy_revision: s.version,
             capacity_revision: self.0.shared.capacity_revision.load(Ordering::Acquire),
+            constraint_slot: node.0.slot.load(Ordering::Acquire) as usize,
         };
         if bytes > if root { self.0.shared.ceiling } else { limit } {
             CapacityError::ImpossibleRequest(refusal)
@@ -671,7 +567,14 @@ impl Account {
         let _gates = path.shared_gates();
         qualify(self, &path, bytes, spare)?;
         let mut states = path.growth_locks(bytes);
-        grow_locked(self, &path, &mut states, bytes, spare, false)
+        grow_locked(
+            self,
+            &path,
+            &mut states,
+            bytes,
+            spare,
+            WorkPressure::Excluded,
+        )
     }
     pub fn return_slack(&self, bytes: u64) -> u64 {
         // The control treasury contains only prepaid floor backing. Uncovered
@@ -693,13 +596,22 @@ impl Account {
 }
 
 // Design: ADR-0166 (docs/adr/ADR-0166-hierarchical-funding-and-stable-allocation-origins.md)
+#[derive(Clone, Copy)]
+pub(crate) enum WorkPressure<'a> {
+    Excluded,
+    Node {
+        sample: Option<crate::lane::store::WorkMemorySample>,
+        observation_pending: &'a std::cell::Cell<bool>,
+    },
+}
+
 pub(crate) fn grow_locked(
     request: &Account,
     path: &Path,
     states: &mut [Option<LedgerGuard<'_>>; MAX_DEPTH],
     bytes: u64,
     spare: bool,
-    check_work_pressure: bool,
+    work_pressure: WorkPressure<'_>,
 ) -> Result<(), CapacityError> {
     let mut demand = bytes;
     let mut increments = [0; MAX_DEPTH];
@@ -721,21 +633,35 @@ pub(crate) fn grow_locked(
         }
         increments[i] = demand;
         let mut committed = s.committed;
-        if root && check_work_pressure && demand != 0 {
-            let shared = &node.0.shared;
-            let sample = shared
-                .record_store
-                .store()
-                .sample_work(&shared.work_authority);
-            // Covered records give exact additional bytes. An unfinished
-            // observation may be low even when positive; the sum of limit
-            // comparisons is conservative because it includes all funding and stock.
-            let extra = sample
-                .covered_extra()
-                .map_or(sample.upper_comparison, |(query, residual)| {
-                    query.saturating_add(residual)
+        if let WorkPressure::Node {
+            sample,
+            observation_pending,
+        } = work_pressure
+        {
+            if let Some(work) = &node.0.work {
+                work.check_funded_attempt(node, request.id(), bytes, demand)?;
+            }
+            if root && demand != 0 {
+                let shared = &node.0.shared;
+                let extra = sample.and_then(|sample| {
+                    if sample.revision != shared.work_authority.revision() {
+                        return None;
+                    }
+                    shared.covered_work(sample).or_else(|| {
+                        // Active work uses the existing conservative sum,
+                        // including already funded amounts and thread stock.
+                        sample.conservative_extra(shared.work_authority.activity_epoch())
+                    })
                 });
-            committed = committed.saturating_add(extra);
+                let Some(extra) = extra else {
+                    let decision = request.refusal(node, s, bytes, false);
+                    if matches!(decision, CapacityError::ShortageCandidate(_)) {
+                        observation_pending.set(true);
+                    }
+                    return Err(decision);
+                };
+                committed = committed.saturating_add(extra);
+            }
         }
         if demand > target.saturating_sub(committed) {
             let mut error = request.refusal(node, s, bytes, false);
@@ -775,6 +701,9 @@ pub(crate) fn grow_locked(
         .slack
         .checked_add(bytes)
         .expect("validated slack arithmetic");
+    if bytes != 0 {
+        request.0.shared.funding_authority.note_change();
+    }
     Ok(())
 }
 
@@ -783,6 +712,9 @@ pub(crate) fn release_locked(
     states: &mut [Option<LedgerGuard<'_>>; MAX_DEPTH],
     bytes: u64,
 ) {
+    if bytes == 0 {
+        return;
+    }
     // Returning backing never manufactures root slack. The configured target
     // remains an independent ceiling even after unbacked allocation is freed.
     states[0].as_mut().unwrap().slack -= bytes;
@@ -800,6 +732,9 @@ pub(crate) fn release_locked(
 
 pub(crate) fn node_publish(node: &Account, committed: u64) {
     node.0.committed.store(committed, Ordering::Release);
+    if node.0.parent.is_none() {
+        node.0.shared.publish_root_balance(committed, None, false);
+    }
 }
 pub(crate) fn qualify(
     request: &Account,

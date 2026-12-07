@@ -15,8 +15,33 @@
 # specific language governing permissions and limitations
 # under the License.
 
+[conditions]
 explicit_only = false
-fixture_catalogs = ["ice_rest"]
+catalogs = ["ice_rest"]
+
+[case_conditions.runtime_filter_active_same_be_partial_coverage]
+real_backends = 3
+
+[case_conditions.runtime_filter_complete_only_cross_process]
+real_backends = 3
+
+[case_conditions.runtime_filter_distributed_bilateral_probe]
+real_backends = 3
+
+[case_conditions.runtime_filter_distributed_broadcast_anyof]
+runner_cross_process = true
+
+[case_conditions.runtime_filter_distributed_cross_process]
+real_backends = 3
+
+[case_conditions.runtime_filter_distributed_partitioned_probe]
+real_backends = 3
+
+[case_conditions.runtime_filter_low_cardinality_value_domain]
+real_backends = 3
+
+[case_conditions.runtime_filter_topn_planner_generated]
+runner_cross_process = true
 
 [functional]
 primary = "runtime-filter"

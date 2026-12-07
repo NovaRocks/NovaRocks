@@ -21,12 +21,9 @@
 use super::{RuntimeKernelControl, evaluate_all};
 use crate::runtime::{
     execution_runtime::ExecutionRuntime,
-    kernel_memory::KernelMemoryJournal,
     query_memory::QueryMemoryBinding,
     runtime_state::RuntimeState,
-    scalar_memory::{
-        RuntimeScalarMemoryJournal, RuntimeScalarMemoryRefusal, RuntimeScalarMemoryScope,
-    },
+    scalar_memory::RuntimeScalarMemoryScope,
     task::{
         ExecutionResult,
         runtime_state::{RuntimeStateInputs, build_runtime_state},
@@ -37,13 +34,10 @@ use novarocks_execution_contract::TaskIdentity;
 use novarocks_expression::CompiledExpressionInstance;
 use novarocks_expression::ScalarCallFailure;
 use novarocks_expression::evaluator_view::{UnitStateTemplate, state_template};
-use novarocks_expression::testkit::{call_invocation, call_scalar};
-use novarocks_functions::{
-    AggregateStateAllocator, EvaluatedArgument, InvocationScalarEvaluationInstance,
-    ScalarEvaluationInstance, ScalarInvocationActivation, SelectedValues, Selection,
-};
+use novarocks_expression::testkit::call_scalar;
+use novarocks_functions::{EvaluatedArgument, ScalarEvaluationInstance, SelectedValues, Selection};
 use novarocks_local_program::{LocalProgram, ProgramRootRef};
-use std::sync::Arc;
+use std::{convert::Infallible, sync::Arc};
 
 fn task_state(
     runtime: Arc<ExecutionRuntime>,
@@ -138,112 +132,6 @@ impl RuntimeScalarFrameForTest {
     }
 }
 
-/// Fixed actual receipts of the two original synchronous operations. These
-/// describe the complete wrapper, excluding Frame gathers and instance birth.
-pub struct RuntimeInvocationWrapperReceiptForTest {
-    pub preparation_workset_bytes: Option<usize>,
-    pub preparation: Option<KernelMemoryJournal>,
-    pub workset_bytes: Option<usize>,
-    pub body: KernelMemoryJournal,
-}
-
-/// The installed whole-invocation occurrence and its original task-owned
-/// allocation host. This borrows the production scope, not a test evaluator.
-pub struct RuntimeInvocationWrapperForTest {
-    instance: InvocationScalarEvaluationInstance,
-    control: RuntimeKernelControl,
-    host: Arc<dyn AggregateStateAllocator>,
-    _state: Arc<RuntimeState>,
-}
-impl RuntimeInvocationWrapperForTest {
-    pub fn try_new(
-        program: &LocalProgram,
-        site: ProgramRootRef,
-        runtime: Arc<ExecutionRuntime>,
-        task: TaskIdentity,
-        memory: Option<QueryMemoryBinding>,
-    ) -> ExecutionResult<Self> {
-        let state = task_state(runtime, task, memory)?;
-        let mut control = control(&state);
-        control.bind_mem_tracker(
-            state
-                .mem_tracker()
-                .ok_or_else(|| fixture_failure("task state has no actual allocation tracker"))?,
-        );
-        let unit = program
-            .unit(site.unit)
-            .ok_or_else(|| fixture_failure("wrapper fixture has no whole-invocation occurrence"))?;
-        let mut selected = None;
-        for &occurrence in unit.calls().keys() {
-            if let Some(UnitStateTemplate::ScalarInvocation { scope, kernel }) =
-                state_template(unit, occurrence)
-                && scope.root == site.root
-                && selected.replace(Arc::clone(kernel)).is_some()
-            {
-                return Err(fixture_failure(
-                    "wrapper fixture requires one exact whole-invocation occurrence",
-                ));
-            }
-        }
-        let prepared = selected
-            .ok_or_else(|| fixture_failure("wrapper fixture has no whole-invocation occurrence"))?;
-        if prepared.invocation_resource_profile().is_none() {
-            return Err(fixture_failure(
-                "wrapper fixture whole-invocation source is uncovered",
-            ));
-        }
-        let host = control
-            .allocator()
-            .ok_or_else(|| fixture_failure("task state has no actual allocation host"))?;
-        let instance = InvocationScalarEvaluationInstance::instantiate_with_allocator(
-            prepared,
-            Some(host.clone()),
-        )?;
-        Ok(Self {
-            instance,
-            control,
-            host,
-            _state: state,
-        })
-    }
-    pub fn evaluate<'a>(
-        &mut self,
-        selection: Selection<'a>,
-        arguments: &'a [EvaluatedArgument<'a>],
-        activation: ScalarInvocationActivation,
-    ) -> (
-        Result<SelectedValues<'a>, ScalarCallFailure<RuntimeScalarMemoryRefusal>>,
-        RuntimeInvocationWrapperReceiptForTest,
-    ) {
-        let mut journal = RuntimeScalarMemoryJournal::default();
-        let result = call_invocation(
-            &mut RuntimeScalarMemoryScope::new(&self.control, &mut journal),
-            &mut self.instance,
-            selection,
-            arguments,
-            activation,
-            Some(&self.host),
-            &self.control,
-        );
-        (
-            result,
-            RuntimeInvocationWrapperReceiptForTest {
-                preparation_workset_bytes: journal.preparation_workset_bytes,
-                preparation: journal.preparation,
-                workset_bytes: journal.workset_bytes,
-                body: journal.body,
-            },
-        )
-    }
-}
-
-/// Fixed receipt from the original complete-wrapper scope. It does not
-/// describe the Frame's child gathers, NULL restoration or root metadata.
-pub struct RuntimeScalarWrapperReceiptForTest {
-    pub workset_bytes: Option<usize>,
-    pub body: KernelMemoryJournal,
-}
-
 /// The original prepared ScalarV1 and concrete task host, without Frame's
 /// strict-NULL pruning. This is a complete-wrapper contract witness, not a
 /// production Frame bitmap witness or an alternate expression evaluator.
@@ -324,24 +212,13 @@ impl RuntimeScalarWrapperForTest {
         &mut self,
         selection: Selection<'a>,
         arguments: &'a [EvaluatedArgument<'a>],
-    ) -> (
-        Result<SelectedValues<'a>, ScalarCallFailure<RuntimeScalarMemoryRefusal>>,
-        RuntimeScalarWrapperReceiptForTest,
-    ) {
-        let mut journal = RuntimeScalarMemoryJournal::default();
-        let result = call_scalar(
-            &mut RuntimeScalarMemoryScope::new(&self.control, &mut journal),
+    ) -> Result<SelectedValues<'a>, ScalarCallFailure<Infallible>> {
+        call_scalar(
+            &mut RuntimeScalarMemoryScope::new(&self.control),
             &mut self.instance,
             selection,
             arguments,
             &self.control,
-        );
-        (
-            result,
-            RuntimeScalarWrapperReceiptForTest {
-                workset_bytes: journal.workset_bytes,
-                body: journal.body,
-            },
         )
     }
 }

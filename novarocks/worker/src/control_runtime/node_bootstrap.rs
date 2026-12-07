@@ -89,7 +89,6 @@ pub(crate) struct NodeBootstrapConfig {
     pub tickets: AdmissionTicketConfig,
     pub geometry: NodeGeometry,
     pub workers: NodeWorkers,
-    pub cadence: Duration,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -398,7 +397,6 @@ impl OwnedNodeRuntime {
             || state.config.participation.max_preparing == 0
             || state.config.participation.max_preparing > state.config.participation.max_tasks
             || state.config.next_actor.get() <= state.config.root_actor.get()
-            || state.config.cadence.is_zero()
         {
             Some("Node configuration differs from its checked geometry")
         } else {
@@ -596,7 +594,6 @@ impl OwnedNodeRuntime {
             loading: Some(state.loading.as_ref().unwrap().handle()),
             preparation: Some(state.preparation.as_ref().unwrap().handle()),
             lifecycle: Some(state.lifecycle.as_ref().unwrap().handle()),
-            cadence: state.config.cadence,
             capacity: Some(signal),
         };
         let node = WorkerNodeHost::from_started(
@@ -761,7 +758,6 @@ pub struct WorkerNodeConfig {
     pub tickets: NodeAdmissionTicketConfig,
     pub geometry: NodeGeometry,
     pub workers: NodeWorkers,
-    pub cadence: Duration,
 }
 
 struct NodeClock(Arc<dyn crate::WorkerMonotonicClock>);
@@ -914,7 +910,6 @@ impl WorkerNodeRuntime {
             tickets: config.tickets,
             geometry,
             workers: config.workers,
-            cadence: config.cadence,
         })
         .map_err(|original| WorkerNodeStartRefusal {
             original: ManuallyDrop::new(WorkerNodeStartOriginal::Startup(original)),

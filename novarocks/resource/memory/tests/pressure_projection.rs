@@ -30,7 +30,7 @@ fn query_handoff_reclassifies_payload_and_metadata_lowers_u_while_preserving_roo
         .create_child(AccountKind::Work, ExternalRef::NONE)
         .unwrap();
     let domain = q.create_domain(1_024).unwrap();
-    let mut scope = domain.activate(1_024, 0).unwrap();
+    let mut scope = domain.activate(1_024).unwrap();
     let origin = scope.record_allocation(1_024);
     scope.finish();
     let before = a.pressure_projection();
@@ -80,10 +80,10 @@ fn service_residual_is_disjoint_from_query_origin_subset() {
     let q = work(&a);
     let service_domain = service.create_domain(256).unwrap();
     let query_domain = q.create_domain(512).unwrap();
-    let mut service_scope = service_domain.activate(256, 0).unwrap();
+    let mut service_scope = service_domain.activate(256).unwrap();
     let service_origin = service_scope.record_allocation(256);
     service_scope.finish();
-    let mut query_scope = query_domain.activate(512, 0).unwrap();
+    let mut query_scope = query_domain.activate(512).unwrap();
     let query_origin = query_scope.record_allocation(512);
     query_scope.finish();
     let before = a.pressure_projection();
@@ -115,7 +115,7 @@ fn ordinary_and_independent_backing_join_tree_commitment_once_through_retirement
             .unwrap();
         work.prefund(80 * MIB + OWNER_METADATA_BYTES).unwrap();
         let domain = work.create_domain(80 * MIB).unwrap();
-        let mut scope = domain.activate(80 * MIB, 0).unwrap();
+        let mut scope = domain.activate(80 * MIB).unwrap();
         let first = scope.record_allocation(60 * MIB);
         let remaining = redeem_all.then(|| scope.record_allocation(20 * MIB));
         scope.finish();

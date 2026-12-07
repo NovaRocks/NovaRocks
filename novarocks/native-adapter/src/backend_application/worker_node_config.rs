@@ -34,7 +34,7 @@ use novarocks_worker::{
     RequestHorizon, TaskPreparationLimits,
     control_runtime_policy::{ControlRuntimePolicy, IngressPositionLimits, PolicyError},
 };
-use std::{fmt, num::NonZeroUsize, time::Duration};
+use std::{fmt, num::NonZeroUsize};
 
 #[derive(Debug)]
 pub(super) enum WorkerNodeConfigError {
@@ -65,7 +65,6 @@ pub(super) struct ResolvedWorkerNodeConfig {
     pub tickets: NodeAdmissionTicketConfig,
     pub geometry: NodeGeometry,
     pub workers: NodeWorkers,
-    pub cadence: Duration,
 }
 
 impl ResolvedWorkerNodeConfig {
@@ -161,9 +160,6 @@ impl ResolvedWorkerNodeConfig {
             tickets,
             geometry,
             workers,
-            // Same existing preparation stop-observation cadence; the Common
-            // protocol timer remains deadline-driven rather than a sweep.
-            cadence: Duration::from_millis(50),
         })
     }
 }

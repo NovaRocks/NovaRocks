@@ -125,6 +125,74 @@ fn refund_before_the_first_check_leaves_an_equal_limit_publishable() {
 }
 
 #[test]
+fn refund_revision_observes_ordinary_free_and_only_settled_funded_release() {
+    let authority = common::authority(65_536);
+    let work = governed(&authority, 20_000);
+    let sibling = governed(&authority, 20_000);
+    let initial = work.work_refund_revision().unwrap();
+    let sibling_initial = sibling.work_refund_revision().unwrap();
+    let allocator = AttributingAllocator::new(System);
+    let layout = Layout::from_size_align(1_024, 8).unwrap();
+    let ordinary = work
+        .run_work_scope(|| unsafe { allocator.alloc(layout) })
+        .unwrap();
+    assert!(!ordinary.is_null());
+    assert_eq!(work.work_refund_revision(), Some(initial));
+    // The exact last ordinary allocation owner really exits before the
+    // release generation is visible.
+    unsafe { allocator.dealloc(ordinary, layout) };
+    assert_eq!(work.work_refund_revision(), Some(initial + 1));
+
+    let domain = work.create_domain(1_024).unwrap();
+    let mut scope = domain.activate(1_024).unwrap();
+    let funded = scope.record_allocation(1_024);
+    assert_eq!(scope.finish().accepted_live, 1_024);
+    assert_eq!(work.work_refund_revision(), Some(initial + 1));
+    common::free(funded, 1_024);
+    // The funded release only provides reusable Work capacity once the
+    // original domain settles it, distinct from the allocator dropping it.
+    assert_eq!(work.work_refund_revision(), Some(initial + 1));
+    assert_eq!(domain.trim_idle_to(0), 1_024);
+    assert_eq!(work.work_refund_revision(), Some(initial + 2));
+    assert_eq!(sibling.work_refund_revision(), Some(sibling_initial));
+}
+
+#[test]
+fn funded_continuation_keeps_idle_rights_across_a_real_maintenance_request() {
+    let authority = common::authority(65_536);
+    let work = governed(&authority, 20_000);
+    let RequestOutcome::Granted(domain) = authority.request_domain_for_scope(&work, 2_048, 64)
+    else {
+        panic!("the original Work can fund both phases together");
+    };
+    let initial = work.work_committed_bytes();
+    let revision = work.work_refund_revision();
+
+    let mut first = domain.activate(1_024).unwrap();
+    let wire = first.record_allocation(1_024);
+    authority.request_maintenance(MaintenanceReason::ExplicitLocalReclaim);
+    authority.maintain(authority.maintenance_scan_bound().unwrap());
+    assert!(first.finish_retaining_unused().next_step.is_ok());
+    // An existing drain request and an idle sweep cannot withdraw the paid
+    // second phase between synchronous writers.
+    assert_eq!(domain.trim_idle_to(0), 0);
+    assert_eq!(work.work_committed_bytes(), initial);
+    assert_eq!(work.work_refund_revision(), revision);
+
+    let mut second = domain.activate(1_024).unwrap();
+    let decoded = second.record_allocation(1_024);
+    let finish = second.finish();
+    assert_eq!((finish.accepted_live, finish.debt), (2_048, 0));
+    domain.stop_producing().unwrap();
+    common::free(wire, 1_024);
+    assert_eq!(domain.trim_idle_to(0), 1_024);
+    assert_eq!(work.work_refund_revision(), revision.map(|r| r + 1));
+    common::free(decoded, 1_024);
+    assert_eq!(domain.trim_idle_to(0), 1_024);
+    assert_eq!(work.work_refund_revision(), revision.map(|r| r + 2));
+}
+
+#[test]
 fn ordinary_resize_refunds_the_old_work_and_rejects_the_foreign_publisher() {
     for retire in [false, true] {
         let authority = common::authority(160 * MIB);
@@ -304,7 +372,7 @@ fn shared_pressure_refuses_new_funding_but_preserves_work_publication() {
                 && refusal.constraint_kind == ConstraintKind::GrowthFrozen
     ));
     assert_eq!(work.work_terminal_failure(), None);
-    domain.activate(1_024, 0).unwrap().finish();
+    domain.activate(1_024).unwrap().finish();
 
     let allocator = AttributingAllocator::new(System);
     let layout = Layout::from_size_align(512, 8).unwrap();
@@ -330,7 +398,7 @@ fn actual_funded_overrun_is_retained_and_release_does_not_reopen_the_work() {
         work.work_committed_bytes(),
         Some(2_048 + OWNER_METADATA_BYTES)
     );
-    let mut scope = domain.activate(2_048, 0).unwrap();
+    let mut scope = domain.activate(2_048).unwrap();
     let backing = scope.record_allocation(3_072);
     let receipt = scope.finish();
     assert_eq!(receipt.accepted_live, 3_072);

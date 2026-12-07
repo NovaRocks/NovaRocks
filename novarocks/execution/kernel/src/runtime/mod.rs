@@ -13,6 +13,7 @@ pub mod kernel_memory;
 #[cfg(test)]
 pub(crate) mod local_completion;
 pub mod mem_tracker;
+pub mod node_memory;
 pub mod observable;
 pub mod operator_statistics;
 pub mod preparation_memory;
@@ -29,15 +30,13 @@ pub mod task;
 pub mod task_control;
 pub mod task_measurements;
 pub(crate) mod tracked_state_allocator;
+mod work_backing_retirement;
 #[cfg(novarocks_dev_controls)]
 pub(crate) mod writer_diagnostics;
 
 pub use execution_runtime::{
     ExecutionRuntime, ExecutionRuntimeConfig, ExecutionRuntimeConfigError,
 };
-
-#[cfg(test)]
-mod kernel_memory_observation_tests;
 
 pub mod function_set;
 

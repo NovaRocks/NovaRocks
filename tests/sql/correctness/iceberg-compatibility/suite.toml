@@ -15,19 +15,165 @@
 # specific language governing permissions and limitations
 # under the License.
 
+[conditions]
 explicit_only = false
-fixture_catalogs = ["ice_rest_add_files"]
+catalogs = ["ice_rest_add_files"]
 
-[fixture_case_catalogs]
-connector_data_mutation_add_files = ["ice_rest"]
-iceberg_read_block_output_policy = ["ice_rest_parquet_session", "ice_rest_parquet_output"]
-novarocks_mv_recursive_schema = ["ice_rest_mv"]
-novarocks_mv_visible_content_encodings = ["ice_rest_mv"]
-novarocks_rest_minio_mv_table_read_by_spark = ["ice_rest_mv"]
-spark_mv_pending_external_maintenance = ["ice_rest_mv"]
-spark_rest_minio_v3_mv_direct_read = ["ice_rest_mv"]
-spark_rest_minio_v3_mv_refresh = ["ice_rest_mv"]
-spark_v2_upgrade_lineage_mor = ["ice_rest_mv"]
+[case_conditions.connector_data_mutation_add_files]
+catalogs = ["ice_rest_add_files", "ice_rest"]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.connector_data_mutation_add_files_nested]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.iceberg_read_block_output_policy]
+catalogs = ["ice_rest_add_files", "ice_rest_parquet_session", "ice_rest_parquet_output"]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.java_timestamptz_write_adaptation]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.java_uuid_write_rejected]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.java_variant_bounds_hint]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.java_variant_dv_delete]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.java_variant_nested_projection]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.java_variant_shredded_read]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.java_variant_timestamp_render]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.java_variant_unshredded_read]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.java_variant_write_rejected]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.novarocks_affine_write_read_by_spark]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.novarocks_mor_lineage_spark_read]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.novarocks_mv_recursive_schema]
+catalogs = ["ice_rest_add_files", "ice_rest_mv"]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.novarocks_mv_visible_content_encodings]
+catalogs = ["ice_rest_add_files", "ice_rest_mv"]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.novarocks_rest_minio_mv_table_read_by_spark]
+catalogs = ["ice_rest_add_files", "ice_rest_mv"]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.novarocks_rest_minio_v2_position_delete_read_by_spark]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.rwm16_append_manifests_read_by_spark]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.rwm16_row_delta_manifests_read_by_spark]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.rwm18_metadata_delete_read_by_spark]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.spark_fixed_width_writes]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.spark_multi_dv_puffin_novarocks_dml]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.spark_mv_pending_external_maintenance]
+catalogs = ["ice_rest_add_files", "ice_rest_mv"]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.spark_rest_delete_applicability]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.spark_rest_delete_materialization]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.spark_rest_manifest_historical_encoding]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.spark_rest_manifest_lineage_mixed]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.spark_rest_minio_composite_scan_units]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.spark_rest_minio_row_group_scan_units]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.spark_rest_minio_v3_complex_nested]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.spark_rest_minio_v3_metadata_tables]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.spark_rest_minio_v3_mv_direct_read]
+catalogs = ["ice_rest_add_files", "ice_rest_mv"]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.spark_rest_minio_v3_mv_refresh]
+catalogs = ["ice_rest_add_files", "ice_rest_mv"]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.spark_rest_minio_v3_partition_evolution]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.spark_rest_minio_v3_partition_read]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.spark_rest_minio_v3_primitive_types]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.spark_rest_minio_v3_read]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.spark_rest_minio_v3_refs_time_travel]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.spark_rest_minio_v3_row_level_delete]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.spark_rest_minio_v3_schema_evolution]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.spark_rest_minio_v3_schema_readd]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.spark_rest_minio_v3_timestamp_ns]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.spark_rest_minio_v3_update_merge]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.spark_v2_upgrade_first_novarocks_write]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.spark_v2_upgrade_lineage_mor]
+catalogs = ["ice_rest_add_files", "ice_rest_mv"]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.spark_v2_upgrade_optimize_unnumbered_history]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.spark_v3_optimize_preserves_row_ids]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.writer_wide_page]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [fixture_case_add_files_targets]
 connector_data_mutation_add_files = [{ catalog = "ice_rest", table = "rwm17c_main_${uuid0}" }]

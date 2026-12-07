@@ -20,7 +20,10 @@
 use super::{input::RawInput, operator::DriverBlockDeadline, schedule::observer::Observable};
 use crate::{
     exec::chunk::Chunk,
-    runtime::task::{ExecutionFailure, ExecutionResult},
+    runtime::{
+        exchange::ExchangeHandoffObligation,
+        task::{ExecutionFailure, ExecutionResult},
+    },
 };
 use std::sync::Arc;
 
@@ -30,6 +33,8 @@ pub enum WaitReason {
     Output,
     Dependency,
     Finish,
+    /// Memory itself is event-driven. A composite fact may retain a sibling's deadline.
+    Memory,
 }
 
 /// The worker samples generation before inspecting the condition, then
@@ -101,6 +106,10 @@ pub enum UpstreamPull {
 /// No output can coexist with unpublished workspace under the same grant.
 /// A completed call lets the driver destroy scratch before moving its output
 /// and grant together, or returning an unused grant.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Completed Root steps transfer the original output and handoff by value without a heap allocation per pull."
+)]
 pub enum RootStep {
     Complete(StepResult),
     Pending(RootPending),
@@ -128,6 +137,7 @@ pub struct StepResult {
     pub output: Option<Chunk>,
     pub next: NextStep,
     pub committed_rows: u64,
+    pub(crate) exchange_handoff: Option<ExchangeHandoffObligation>,
 }
 impl StepResult {
     pub fn new(output: Option<Chunk>, next: NextStep, committed_rows: u64) -> Self {
@@ -135,6 +145,14 @@ impl StepResult {
             output,
             next,
             committed_rows,
+            exchange_handoff: None,
         }
+    }
+
+    /// The driver settles this prefix only when its edge accepts the output.
+    /// Empty exchange units use the same checked step without a data batch.
+    pub(crate) fn with_exchange_handoff(mut self, handoff: ExchangeHandoffObligation) -> Self {
+        self.exchange_handoff = Some(handoff);
+        self
     }
 }

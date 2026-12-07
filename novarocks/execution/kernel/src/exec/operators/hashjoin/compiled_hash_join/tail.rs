@@ -321,6 +321,33 @@ impl SourceKernel for JoinTail {
             Ok(ControlStep::Active)
         }
     }
+    fn source_drain(&mut self) -> ExecutionResult<crate::exec::pipeline::shape::SourceDrain> {
+        use crate::exec::pipeline::shape::SourceDrain;
+        if self.done {
+            return Ok(SourceDrain::Finished);
+        }
+        let frame = self.frame()?;
+        let cancelled = frame.completion.remaining_demand()? == RemainingDemand::Released;
+        if !cancelled && self.obligation.is_none() && frame.tails_drained()? {
+            self.done = true;
+            return Ok(SourceDrain::Finished);
+        }
+        Ok(
+            if cancelled
+                || self
+                    .obligation
+                    .as_ref()
+                    .is_some_and(|lease| self.position == lease.rows().end)
+            {
+                SourceDrain::Settle
+            } else if self.obligation.is_some() {
+                SourceDrain::Ready
+            } else {
+                SourceDrain::Intake
+            },
+        )
+    }
+
     fn poll_output(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
         let result = (|| -> ExecutionResult<StepResult> {
             if self.done {
@@ -350,6 +377,9 @@ impl SourceKernel for JoinTail {
                     .expect("original pending range")
                     .complete_after_output()?;
                 self.obligation = None;
+            }
+            if ctx.drains_source() && self.obligation.is_none() {
+                return Ok(StepResult::new(None, NextStep::Runnable, 0));
             }
             if frame.completion.published()?.is_none() {
                 return Ok(self.wait(observable, generation));

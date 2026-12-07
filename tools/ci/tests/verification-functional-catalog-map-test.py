@@ -45,7 +45,9 @@ def suite(name, cases, primary=None):
 
 def case(name, primary, *secondary):
     return {'case': name, 'features': {'primary': primary, 'secondary': list(secondary)},
-            'owned_inputs': [{'path': f'sql/{name}.sql', 'kind': 'member'}]}
+            'owned_inputs': [{'path': f'sql/{name}.sql', 'kind': 'member'}],
+            'id': f'sql-case:fixture/{name}', 'disabled_reason': None,
+            'tier': 'admission', 'explicit_only': False, 'conditions': {}}
 
 
 def scenario(name, primary, *secondary):
@@ -114,8 +116,12 @@ class FunctionalCatalogMapTest(unittest.TestCase):
         self.generate('--check')
 
     def test_preserves_paused_reasons_and_execution_prerequisites(self):
-        self.suites[0].update(tier='full', explicit_only=True, disabled_reason='unsupported input',
-                              heavy={'reason': 'fixture', 'detail': 'requires a prepared dataset'})
+        self.suites[0].update(disabled_reason='unsupported input')
+        for case in self.suites[0]['cases']:
+            case.update(
+                tier='full', explicit_only=True, disabled_reason='unsupported input',
+                conditions={'heavy': {'reason': 'fixture', 'detail': 'requires a prepared dataset'}},
+            )
         self.scenarios[0]['paused_reason'] = 'unavailable reference'
         self.save_inputs()
         self.generate()

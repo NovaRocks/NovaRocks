@@ -680,6 +680,10 @@ Iceberg metadata and data compatibility across engines
 - `sql-case:iceberg-compatibility/writer_wide_page`
 - `sql-case:iceberg-hms/iceberg_hms_read_only_compatibility`
 
+**SQL secondary**
+
+- `sql-case:trino-reference/iceberg_table_changes_window`
+
 ### `iceberg.metadata`
 
 Iceberg metadata projections and snapshot or manifest inspection
@@ -1927,6 +1931,10 @@ Statistics collection, publication, visibility, and cardinality estimation
 - `sql-case:statistics/show_stats_for_contract`
 - `sql-case:trino-reference/trino_rest_puffin_show_stats`
 
+**SQL secondary**
+
+- `sql-case:trino-reference/iceberg_table_changes_window`
+
 **System primary**
 
 - `system-scenario:statistics/aggregate-and-collect-on-write`
@@ -1959,6 +1967,12 @@ Table function binding, output rows, and use as a relation
 - `sql-case:table-function/table_function_unnest_multi_array_zip`
 - `sql-case:table-function/table_function_unnest_outer_if`
 - `sql-case:table-function/trino_unnest_column_naming`
+- `sql-case:trino-reference/iceberg_table_changes_window`
+
+**System secondary**
+
+- `system-scenario:connector/static-catalog-placement`
+- `system-scenario:uea4/iceberg-range-functional`
 
 ### `table-maintenance`
 

@@ -497,10 +497,7 @@ pub mod test_support {
             std::sync::Arc::new(|| Ok(None)),
             std::sync::Arc::new(TaskReadBindingRegistry::new()),
             std::sync::Arc::new(NoVendedStorageResolver),
-            novarocks_worker::ScanStreamHost::new(
-                novarocks_worker::ScanPreparationConfig::default(),
-                crate::backend_test_support::test_scan_stream_runtime(),
-            ),
+            crate::backend_test_support::test_scan_stream_host(),
         )
     }
 
@@ -1227,10 +1224,7 @@ mod tests {
             live_dynamic_filter_factory(),
             #[cfg(novarocks_dev_controls)]
             None,
-            novarocks_worker::ScanStreamHost::new(
-                novarocks_worker::ScanPreparationConfig::default(),
-                crate::backend_test_support::test_scan_stream_runtime(),
-            ),
+            crate::backend_test_support::test_scan_stream_host(),
         )
     }
 

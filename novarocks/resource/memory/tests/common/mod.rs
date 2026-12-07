@@ -22,7 +22,6 @@ pub fn authority(bytes: u64) -> MemoryAuthority {
     config.max_accounts = 32;
     config.metadata_budget_bytes = 16 * 1024;
     config.max_active_owners = 4;
-    config.top_up = TopUpPolicy::uniform(1024);
     MemoryAuthority::new(config).unwrap()
 }
 pub fn work(a: &MemoryAuthority) -> Account {

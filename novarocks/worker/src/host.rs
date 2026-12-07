@@ -76,14 +76,12 @@ impl fmt::Debug for TaskPreparationCapture {
 pub struct TaskPreparationView {
     owner: std::sync::Weak<dyn novarocks_execution::runtime::task_control::TaskExecutionPort>,
     identity: novarocks_execution_contract::TaskIdentity,
-    cadence: std::time::Duration,
     admission: Option<novarocks_control_runtime::obligation::AdmissionProof>,
 }
 
 impl TaskPreparationView {
     pub(crate) fn from_execution_port(
         owner: &Arc<dyn novarocks_execution::runtime::task_control::TaskExecutionPort>,
-        cadence: std::time::Duration,
         admission: Result<
             novarocks_control_runtime::obligation::AdmissionProof,
             novarocks_control_runtime::transaction::RuntimeError,
@@ -92,7 +90,6 @@ impl TaskPreparationView {
         Self {
             owner: Arc::downgrade(owner),
             identity: owner.identity(),
-            cadence,
             admission: admission.ok(),
         }
     }
@@ -105,11 +102,8 @@ impl TaskPreparationView {
 
     pub(crate) fn control(
         &self,
-    ) -> (
-        Option<Arc<dyn novarocks_execution::runtime::task_control::TaskExecutionPort>>,
-        std::time::Duration,
-    ) {
-        (self.owner.upgrade(), self.cadence)
+    ) -> Option<Arc<dyn novarocks_execution::runtime::task_control::TaskExecutionPort>> {
+        self.owner.upgrade()
     }
 }
 
@@ -119,7 +113,6 @@ impl TaskPreparationView {
 pub struct TaskPreparationContext<'a> {
     owner: Arc<dyn novarocks_execution::runtime::task_control::TaskExecutionPort>,
     children: &'a Arc<crate::task_preparation::TaskPreparationScope>,
-    cadence: std::time::Duration,
     readiness_waker: std::task::Waker,
     preparation_capture: Option<TaskPreparationCapture>,
     admission: novarocks_control_runtime::obligation::AdmissionProof,
@@ -129,7 +122,6 @@ impl<'a> TaskPreparationContext<'a> {
     pub(crate) fn from_admitted(
         owner: Arc<dyn novarocks_execution::runtime::task_control::TaskExecutionPort>,
         children: &'a Arc<crate::task_preparation::TaskPreparationScope>,
-        cadence: std::time::Duration,
         capture: TaskPreparationCapture,
         readiness_waker: std::task::Waker,
         admission: novarocks_control_runtime::obligation::AdmissionProof,
@@ -150,7 +142,6 @@ impl<'a> TaskPreparationContext<'a> {
         Ok(Self {
             owner,
             children,
-            cadence,
             readiness_waker,
             preparation_capture: Some(capture),
             admission,
@@ -177,11 +168,7 @@ impl<'a> TaskPreparationContext<'a> {
         self.children.register(child)
     }
     pub fn view(&self) -> crate::TaskPreparationView {
-        crate::TaskPreparationView::from_execution_port(
-            &self.owner,
-            self.cadence,
-            Ok(self.admission.clone()),
-        )
+        crate::TaskPreparationView::from_execution_port(&self.owner, Ok(self.admission.clone()))
     }
     pub fn runtime_control(
         &self,
@@ -381,11 +368,9 @@ impl FailureProjection for TaskPreparationCaptureTaken {
 }
 
 /// One operation's short lease on the exact accepted Task. Immutable metadata
-/// keeps only a weak observer; this loan alone pins the owner while work or a
-/// bounded wait is in progress. It grants no account, capacity or retry right.
+/// keeps only a weak observer; this loan alone pins the owner while work is in progress. It grants no account, capacity or retry right.
 pub struct PreparationControlLoan<'a> {
     control: Option<novarocks_execution::runtime::task_control::TaskExecutionControl>,
-    cadence: std::time::Duration,
     _borrow: std::marker::PhantomData<&'a crate::TaskPreparationView>,
 }
 
@@ -408,8 +393,8 @@ impl novarocks_execution_contract::failure::FailureProjection for PreparationOwn
 }
 impl<'a> PreparationControlLoan<'a> {
     pub(crate) fn from_view(view: &'a crate::TaskPreparationView) -> Self {
-        let (owner, cadence) = view.control();
-        let control = owner
+        let control = view
+            .control()
             .zip(view.admission.as_ref())
             .and_then(|(owner, admission)| {
                 novarocks_execution::runtime::task_control::TaskExecutionControl::new(
@@ -422,7 +407,6 @@ impl<'a> PreparationControlLoan<'a> {
             });
         Self {
             control,
-            cadence,
             _borrow: std::marker::PhantomData,
         }
     }
@@ -443,15 +427,6 @@ impl<'a> PreparationControlLoan<'a> {
             }));
         }
         Ok(())
-    }
-    pub fn wait(&self) -> novarocks_execution::runtime::task::ExecutionResult<()> {
-        self.checkpoint()?;
-        let control = self
-            .control
-            .as_ref()
-            .expect("checkpoint qualified the live Task");
-        control.wait_until_stopped(self.cadence);
-        self.checkpoint()
     }
 }
 

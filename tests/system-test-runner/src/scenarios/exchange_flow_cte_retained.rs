@@ -23,8 +23,8 @@ use crate::scenario::ScenarioFeatures;
 use novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan;
 use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use novarocks_failpoint::observation_marker::{
-    EXCHANGE_CTE_RETAINED, EXCHANGE_MULTICAST_DRIVER_ENQUEUED, EXCHANGE_SNAPSHOT,
-    ObservationAction, QUERY_WORK_RETIREMENT, TASK_PREPARED_DOP,
+    EXCHANGE_CTE_RETAINED, EXCHANGE_MULTICAST_DRIVER_ENQUEUED, EXCHANGE_NODE_QUERY_PUBLISH_REFUSED,
+    EXCHANGE_SNAPSHOT, ObservationAction, QUERY_WORK_RETIREMENT, TASK_PREPARED_DOP,
 };
 
 const RETAINED_TABLE: &str = "retained_rows";
@@ -722,7 +722,7 @@ fn branch_end_receipts(
             }
             let count: usize = scalar(line, "expected_senders")?;
             let finished: usize = number_after(line, "finished_senders: ")?;
-            let queued: usize = number_after(line, "queued_chunks: ")?;
+            let queued: usize = number_after(line, "queued_units: ")?;
             ensure!(
                 count > 0 && finished == count && queued == 0 && line.contains("canceled: false"),
                 "the receiver did not exhaust its original sender roster and queue: {line}"
@@ -1104,7 +1104,9 @@ fn retain_ingress_publication_refusal(
         .context("node query growth")?;
     for line in log.lines().filter(|line| {
         line.contains(EXCHANGE_SNAPSHOT)
-            && line.contains("event=unit_node_query_publish_refused ")
+            && line.split_whitespace().any(|field| {
+                field.strip_prefix("event=") == Some(EXCHANGE_NODE_QUERY_PUBLISH_REFUSED)
+            })
             && line.split_whitespace().any(|field| field == execution)
     }) {
         if scalar::<u64>(line, "destination_stage").ok() == Some(stage)

@@ -44,6 +44,7 @@ use novarocks_type_contract::{ValueKind, ValueLogicalType, ValueTypeStorageLifet
 
 mod absorption;
 mod deployment_config_redaction;
+mod table_changes;
 mod temporal_projection;
 
 #[test]

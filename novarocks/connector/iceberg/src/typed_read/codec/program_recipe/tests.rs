@@ -48,8 +48,8 @@ use crate::typed_read::{
     HiveTransactionHandle, IcebergChangeWindowHandle, IcebergChangeWindowHandleParams,
     IcebergColumnHandle, IcebergInsertTableHandle, IcebergInsertTableHandleParams,
     IcebergMergeTableHandle, IcebergSystemTableReference, IcebergSystemTableReferenceParams,
-    IcebergSystemTableType, IcebergTableHandle, TableChangesFunctionHandle,
-    TableChangesFunctionHandleParams, change_op_column_handle,
+    IcebergSystemTableType, IcebergTableHandle, TableChangesColumnRole, TableChangesFunctionHandle,
+    TableChangesFunctionHandleParams, TableChangesReadIdentity, change_op_column_handle,
 };
 
 #[derive(Clone)]
@@ -612,19 +612,144 @@ fn complete_change_window_retains_exact_required_change_sign_and_endpoint_facts(
 }
 
 #[test]
-fn codec_legal_table_function_and_merge_remain_unsupported_as_complete_static_reads() {
+fn table_changes_recipe_preserves_roles_projection_and_window_identity() {
+    let schema = Schema::builder()
+        .with_fields(vec![Arc::new(NestedField::required(
+            1,
+            "_change_type",
+            Type::Primitive(PrimitiveType::String),
+        ))])
+        .build()
+        .unwrap();
+    let data_column = IcebergColumnHandle::base_column_of(&schema, 1).unwrap();
+    let function = |table_id, digest, end| {
+        IcebergRuntimeRelation::TableFunction(
+            TableChangesFunctionHandle::try_new(TableChangesFunctionHandleParams {
+                schema_table_name: SchemaTableName::try_new("db", "orders").unwrap(),
+                table_schema_json: serde_json::to_string(&schema).unwrap(),
+                name_mapping_json: None,
+                read_identity: TableChangesReadIdentity::try_new(
+                    uuid::Uuid::from_u128(table_id),
+                    digest,
+                    100,
+                    end,
+                )
+                .unwrap(),
+            })
+            .unwrap(),
+        )
+    };
+    let relation = function(1, [42; 32], 90);
+    let [change_type, version, timestamp, ordinal] = TableChangesColumnRole::ALL
+        .map(|role| IcebergColumnHandle::table_changes_column(role).unwrap());
+    let fixture = published(&Fixture {
+        source: source_for(&relation),
+        columns: vec![
+            ordinal,
+            data_column.clone(),
+            timestamp,
+            version,
+            change_type.clone(),
+            data_column,
+        ],
+        relation,
+        fields: vec![],
+        domains: BTreeMap::new(),
+        published_source: None,
+        published_bindings: None,
+        metadata: None,
+    });
+    let public = fixture.published_source.as_ref().unwrap();
+    assert_eq!(public.field_fact(&[1]).unwrap().field_id(), Some(1));
+    assert_eq!(public.field_fact(&[4]).unwrap().field_id(), None);
+    assert_eq!(fixture.fields[1].name(), fixture.fields[4].name());
+    assert_eq!(fixture.fields[1].data_type(), fixture.fields[4].data_type());
+    assert_eq!(
+        fixture.published_bindings.as_ref().unwrap()[2]
+            .value_type()
+            .temporal(),
+        Some(
+            novarocks_type_contract::TemporalType::TimestampWithTimeZone(
+                novarocks_type_contract::TemporalPrecision::new(3).unwrap(),
+            )
+        )
+    );
+    assert_unchanged(&fixture.build());
+
+    let mut swapped = fixture.clone();
+    // Names, types and nullability match. The source occurrence still owns
+    // the physical field at this assignment.
+    swapped.columns[1] = change_type;
+    assert_provider(
+        &swapped.build(),
+        ConnectorCodecErrorKind::InconsistentFields,
+    );
+    for foreign in [
+        function(2, [42; 32], 90),
+        function(1, [43; 32], 90),
+        function(1, [42; 32], 80),
+        IcebergRuntimeRelation::Table(
+            crate::typed_boundary::final_static_facts_tests::table_handle(),
+        ),
+    ] {
+        let mut borrowed = fixture.clone();
+        borrowed.source = source_for(&foreign);
+        assert_provider(
+            &borrowed.build(),
+            ConnectorCodecErrorKind::InconsistentFields,
+        );
+    }
+}
+
+#[test]
+fn table_changes_wide_schema_only_freezes_one_requested_assignment() {
+    let schema = Schema::builder()
+        .with_fields((1..=4093).map(|id| {
+            Arc::new(NestedField::required(
+                id,
+                format!("c{id}"),
+                Type::Primitive(PrimitiveType::Long),
+            ))
+        }))
+        .build()
+        .unwrap();
+    let relation = IcebergRuntimeRelation::TableFunction(
+        TableChangesFunctionHandle::try_new(TableChangesFunctionHandleParams {
+            schema_table_name: SchemaTableName::try_new("db", "wide").unwrap(),
+            table_schema_json: serde_json::to_string(&schema).unwrap(),
+            name_mapping_json: None,
+            read_identity: TableChangesReadIdentity::try_new(
+                uuid::Uuid::from_u128(1),
+                [42; 32],
+                100,
+                90,
+            )
+            .unwrap(),
+        })
+        .unwrap(),
+    );
+    let fixture = published(&Fixture {
+        source: source_for(&relation),
+        columns: vec![
+            IcebergColumnHandle::table_changes_column(TableChangesColumnRole::Ordinal).unwrap(),
+        ],
+        fields: vec![],
+        relation,
+        domains: BTreeMap::new(),
+        published_source: None,
+        published_bindings: None,
+        metadata: None,
+    });
+    let frozen = fixture.build();
+    assert_eq!(frozen.scan().recipe().columns().len(), 1);
+    assert_unchanged(&frozen);
+}
+
+#[test]
+fn codec_legal_merge_remains_unsupported_as_a_complete_static_read() {
     let base = crate::typed_boundary::final_static_facts_tests::table_handle();
     let schema = base.parse_table_schema().unwrap();
     let column = IcebergColumnHandle::base_column_of(&schema, 1).unwrap();
-    let function = TableChangesFunctionHandle::try_new(TableChangesFunctionHandleParams {
-        schema_table_name: base.schema_table_name().clone(),
-        table_schema_json: base.table_schema_json().into(),
-        columns: vec![column.clone()],
-        name_mapping_json: None,
-        start_snapshot_id: 40,
-        end_snapshot_id: 41,
-    })
-    .unwrap();
     let insert = IcebergInsertTableHandle::try_new(IcebergInsertTableHandleParams {
         schema_table_name: base.schema_table_name().clone(),
         table_schema_json: base.table_schema_json().into(),
@@ -634,52 +759,47 @@ fn codec_legal_table_function_and_merge_remain_unsupported_as_complete_static_re
     })
     .unwrap();
     let merge = IcebergMergeTableHandle::try_new(base.clone(), insert).unwrap();
-    for relation in [
-        IcebergRuntimeRelation::TableFunction(function),
-        IcebergRuntimeRelation::MergeTable(merge),
-    ] {
-        let codecs = IcebergReadTypes::wire_codecs();
-        let bytes = codecs.encode_table(&relation, Default::default()).unwrap();
-        // The DTO and private domain are legal. Borrowing real Table facts
-        // here is intentionally a negative probe: there is no source author
-        // for these two final-read variants, so no synthetic success is claimed.
-        let fixture = Fixture {
-            relation,
-            columns: vec![column.clone()],
-            fields: vec![column_field(&column)],
-            source: source_for(&IcebergRuntimeRelation::Table(base.clone())),
-            domains: BTreeMap::new(),
-            published_source: None,
-            published_bindings: None,
-            metadata: None,
-        };
-        assert!(!bytes.is_empty());
-        use novarocks_failure_types::{FailureClass, FailureProjection, SharedFailureCause};
-        let original = iceberg_final_static_facts(&fixture.relation).unwrap_err();
-        assert_eq!(original.kind(), ConnectorErrorKind::Unsupported);
-        let Err(ConnectorReadProgramCompileError::Provider(actual)) =
-            ConnectorReadProgramRecipe::try_compile_with_provider(
-                &fixture.build(),
-                &IcebergReadRecipeCompiler,
-                &Control::accept(),
-            )
-        else {
-            panic!("the actual source capability author must refuse");
-        };
-        assert!(matches!(actual.kind(), ConnectorCodecErrorKind::Domain(_)));
-        assert_eq!(actual.path().to_string(), "iceberg_read.source");
-        assert_eq!(actual.failure_fact(), original.failure_fact());
-        assert_eq!(actual.failure_fact().class(), FailureClass::Unsupported);
-        assert_eq!(actual.failure_fact().reason().code(), 4);
-        let source = std::error::Error::source(&actual)
-            .unwrap()
-            .downcast_ref::<SharedFailureCause>()
-            .unwrap();
-        assert_eq!(
-            source.downcast_ref::<novarocks_spi::connector::ConnectorError>(),
-            Some(&original)
-        );
-    }
+    let relation = IcebergRuntimeRelation::MergeTable(merge);
+    let codecs = IcebergReadTypes::wire_codecs();
+    let bytes = codecs.encode_table(&relation, Default::default()).unwrap();
+    // The DTO and private domain are legal. Borrowing real Table facts
+    // here verifies that MergeTable still has no final-read source author.
+    let fixture = Fixture {
+        relation,
+        columns: vec![column.clone()],
+        fields: vec![column_field(&column)],
+        source: source_for(&IcebergRuntimeRelation::Table(base.clone())),
+        domains: BTreeMap::new(),
+        published_source: None,
+        published_bindings: None,
+        metadata: None,
+    };
+    assert!(!bytes.is_empty());
+    use novarocks_failure_types::{FailureClass, FailureProjection, SharedFailureCause};
+    let original = iceberg_final_static_facts(&fixture.relation).unwrap_err();
+    assert_eq!(original.kind(), ConnectorErrorKind::Unsupported);
+    let Err(ConnectorReadProgramCompileError::Provider(actual)) =
+        ConnectorReadProgramRecipe::try_compile_with_provider(
+            &fixture.build(),
+            &IcebergReadRecipeCompiler,
+            &Control::accept(),
+        )
+    else {
+        panic!("the actual source capability author must refuse");
+    };
+    assert!(matches!(actual.kind(), ConnectorCodecErrorKind::Domain(_)));
+    assert_eq!(actual.path().to_string(), "iceberg_read.source");
+    assert_eq!(actual.failure_fact(), original.failure_fact());
+    assert_eq!(actual.failure_fact().class(), FailureClass::Unsupported);
+    assert_eq!(actual.failure_fact().reason().code(), 4);
+    let source = std::error::Error::source(&actual)
+        .unwrap()
+        .downcast_ref::<SharedFailureCause>()
+        .unwrap();
+    assert_eq!(
+        source.downcast_ref::<novarocks_spi::connector::ConnectorError>(),
+        Some(&original)
+    );
 }
 
 fn changed_source(
@@ -1408,15 +1528,6 @@ fn relations_without_a_public_field_author_refuse_explicitly() {
     let base = crate::typed_boundary::final_static_facts_tests::table_handle();
     let schema = base.parse_table_schema().unwrap();
     let column = IcebergColumnHandle::base_column_of(&schema, 1).unwrap();
-    let function = TableChangesFunctionHandle::try_new(TableChangesFunctionHandleParams {
-        schema_table_name: base.schema_table_name().clone(),
-        table_schema_json: base.table_schema_json().into(),
-        columns: vec![column.clone()],
-        name_mapping_json: None,
-        start_snapshot_id: 40,
-        end_snapshot_id: 41,
-    })
-    .unwrap();
     let insert = IcebergInsertTableHandle::try_new(IcebergInsertTableHandleParams {
         schema_table_name: base.schema_table_name().clone(),
         table_schema_json: base.table_schema_json().into(),
@@ -1428,11 +1539,7 @@ fn relations_without_a_public_field_author_refuse_explicitly() {
     let merge = IcebergMergeTableHandle::try_new(base.clone(), insert).unwrap();
     let system = system_fixture(IcebergSystemTableType::Snapshots).relation;
     // A metadata relation is authored from its frozen system schema only.
-    for relation in [
-        IcebergRuntimeRelation::TableFunction(function),
-        IcebergRuntimeRelation::MergeTable(merge),
-        system,
-    ] {
+    for relation in [IcebergRuntimeRelation::MergeTable(merge), system] {
         let error =
             fixture_public_read_schema(&relation, std::slice::from_ref(&column)).unwrap_err();
         assert_eq!(

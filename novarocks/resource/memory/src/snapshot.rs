@@ -492,7 +492,6 @@ mod tests {
     use super::*;
     use crate::{
         AuthorityConfig, ExternalRef, MemoryAuthority, OWNER_METADATA_BYTES, TeardownEvidence,
-        TopUpPolicy,
     };
     use std::sync::{Arc as StdArc, Barrier};
 
@@ -501,7 +500,6 @@ mod tests {
         config.max_accounts = 16;
         config.max_active_owners = 4;
         config.metadata_budget_bytes = 8_192;
-        config.top_up = TopUpPolicy::uniform(1);
         MemoryAuthority::new(config).unwrap()
     }
 
@@ -543,7 +541,7 @@ mod tests {
             .create_account(AccountKind::Work, ExternalRef::NONE)
             .unwrap();
         let domain = query.create_domain(512).unwrap();
-        let mut scope = domain.activate(512, 0).unwrap();
+        let mut scope = domain.activate(512).unwrap();
         let origin = scope.record_allocation(256);
         let (before, pressure) = a.accounting_snapshot();
         assert_eq!(before.root.settled_payload_live_bytes, 0);
@@ -584,7 +582,7 @@ mod tests {
             .unwrap();
         let debtor = query.create_domain(512).unwrap();
         let untouched = query.create_domain(512).unwrap();
-        let mut scope = debtor.activate(512, 0).unwrap();
+        let mut scope = debtor.activate(512).unwrap();
         let origin = scope.record_allocation(768);
         let sampled = query.snapshot();
         assert_eq!(sampled.sampled_debt_bytes, 256);

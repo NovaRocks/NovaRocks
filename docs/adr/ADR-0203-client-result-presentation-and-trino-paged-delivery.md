@@ -5,10 +5,10 @@ domain: [distributed-query-lifecycle, runtime-role, sql-language]
 status: active
 supersedes: []
 superseded-by: null
-partially-superseded-by: [ADR-0217, ADR-0306]
+partially-superseded-by: [ADR-0217, ADR-0308]
 partially-superseded-scope:
   ADR-0217: "The dual MySQL/Trino transition and connection-index model are retired; command-result projection is completed by ADR-0217. Explicit Trino facts, root framing, replay/acknowledgement, settlement, session effects, security and actual-exit rules remain active."
-  ADR-0306: "Statement statistics replace the placeholder values. Optional stage tree backing retains its original charge through replay and response aliases."
+  ADR-0308: "Statement statistics replace the placeholder values. Optional stage tree backing retains its original charge through replay and response aliases."
 date: 2026-10-28
 implementation-status: implemented
 provenance:

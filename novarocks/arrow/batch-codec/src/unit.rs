@@ -39,8 +39,70 @@ use crate::{
     recipe::{UnitRecipe, reserve},
 };
 
+mod flat_view;
+
 const MAGIC: &[u8; 4] = b"NRU1";
 const HEADER_BYTES: usize = 36;
+
+/// A bounded snapshot can refine a funding upper bound after wire custody.
+pub const FLAT_VIEW_FUNDING_PREFIX_BYTES: usize = 512;
+
+/// Witness a canonical record that needs no value-vector alignment repair.
+/// Failure to prove the layout leaves the caller's original upper bound in
+/// force. Full geometry and content validation remain with `decode_unit`.
+pub fn aligned_flat_view_body_bytes(
+    recipe: &BatchRecipe,
+    prefix: &[u8],
+    wire_bytes: usize,
+) -> Option<usize> {
+    use arrow::datatypes::DataType;
+
+    let [id, text] = recipe.schema().fields().as_ref() else {
+        return None;
+    };
+    if id.data_type() != &DataType::Int64
+        || text.data_type() != &DataType::Utf8View
+        || prefix.len() > FLAT_VIEW_FUNDING_PREFIX_BYTES
+        || prefix.len() > wire_bytes
+        || prefix.get(..4)? != MAGIC
+        || prefix.get(4..HEADER_BYTES)? != recipe.digest()
+        || prefix.get(HEADER_BYTES..HEADER_BYTES + 2)? != [0, 0]
+    {
+        return None;
+    }
+    let ContinuationPrefix::Metadata { start, len } =
+        novarocks_arrow_ipc_frame::continuation_prefix(prefix, HEADER_BYTES + 2).ok()?
+    else {
+        return None;
+    };
+    let metadata = novarocks_arrow_ipc_frame::metadata_slice(prefix, start, len).ok()?;
+    let message =
+        novarocks_arrow_ipc_frame::verified_message(metadata, &VerifierOptions::default()).ok()?;
+    let body = novarocks_arrow_ipc_frame::nonnegative_length(message.bodyLength()).ok()?;
+    if start.checked_add(len)?.checked_add(body)? != wire_bytes {
+        return None;
+    }
+    let batch = message.header_as_record_batch()?;
+    let variadic = batch.variadicBufferCounts()?;
+    if variadic.len() != 1 || !matches!(variadic.get(0), 0 | 1) || batch.compression().is_some() {
+        return None;
+    }
+    let descriptors = batch.buffers()?;
+    if descriptors.len() != 4 + usize::try_from(variadic.get(0)).ok()? {
+        return None;
+    }
+    let leading = crate::construction::flat_int64_utf8_body_prefix(
+        recipe.schema(),
+        batch,
+        DecodeKind::RecordBatch,
+    )
+    .ok()?;
+    let views = usize::try_from(descriptors.get(3).offset()).ok()?;
+    views
+        .checked_add(leading)?
+        .is_multiple_of(std::mem::align_of::<u128>())
+        .then_some(body)
+}
 
 #[derive(Debug)]
 pub enum CodecError<E> {
@@ -110,9 +172,20 @@ pub trait UnitObserver {
     fn before_allocation(&mut self, layout: Layout) -> Result<(), Self::Error>;
     fn before_metadata_verification(&mut self, metadata: &[u8]) -> Result<(), Self::Error>;
     /// The original role creates the body and attaches retained capacity to its
-    /// actual aliases. Implementations must use the pinned Arrow alignment and
-    /// preserve the custody until the last returned-buffer alias really exits.
+    /// actual aliases. The backing uses the pinned Arrow allocation alignment
+    /// and stays in custody until the last returned-buffer alias exits.
     fn copy_body(&mut self, body: &[u8]) -> Result<Buffer, Self::Error>;
+    /// The actual body owner may align a verified descriptor by adding prefix
+    /// padding. The returned slice must still represent the exact input body.
+    fn copy_verified_body(
+        &mut self,
+        body: &[u8],
+        _schema: &Schema,
+        _batch: arrow::ipc::RecordBatch<'_>,
+        _kind: DecodeKind,
+    ) -> Result<Buffer, Self::Error> {
+        self.copy_body(body)
+    }
     fn before_arrow_decode(
         &mut self,
         schema: &Schema,
@@ -121,6 +194,11 @@ pub trait UnitObserver {
         dictionaries: &HashMap<i64, ArrayRef>,
         kind: DecodeKind,
     ) -> Result<(), Self::Error>;
+    /// Observe the fixed array headers before remapping the flat view. An
+    /// owner with no model for this construction uses the original reader.
+    fn before_flat_view_remap(&mut self, _schema: &Schema) -> Result<bool, Self::Error> {
+        Ok(false)
+    }
     fn before_recipe(&mut self, fields: &[RecipeField<'_>]) -> Result<(), Self::Error>;
     fn before_unit_recipe(&mut self, recipe: &BatchRecipe, tags: &[u8]) -> Result<(), Self::Error>;
     /// The actual role's existing metadata projection author. This cannot
@@ -364,25 +442,21 @@ pub fn decode_unit<O: UnitObserver>(
     for _ in &unit.dictionaries {
         observer.checkpoint().map_err(CodecError::Observer)?;
         let parsed = read_message(bytes, offset, observer)?;
-        let buffer = observer
-            .copy_body(parsed.body)
-            .map_err(CodecError::Observer)?;
         let dictionary = parsed
             .message
             .header_as_dictionary_batch()
             .ok_or(CodecError::Invalid("Arrow unit dictionary header changed"))?;
+        let batch = dictionary
+            .data()
+            .ok_or(CodecError::Invalid("unit dictionary batch changed"))?;
+        let kind = DecodeKind::Dictionary {
+            id: dictionary.id(),
+        };
+        let buffer = observer
+            .copy_verified_body(parsed.body, &unit.schema, batch, kind)
+            .map_err(CodecError::Observer)?;
         observer
-            .before_arrow_decode(
-                &unit.schema,
-                dictionary
-                    .data()
-                    .ok_or(CodecError::Invalid("unit dictionary batch changed"))?,
-                &buffer,
-                &dictionaries,
-                DecodeKind::Dictionary {
-                    id: dictionary.id(),
-                },
-            )
+            .before_arrow_decode(&unit.schema, batch, &buffer, &dictionaries, kind)
             .map_err(CodecError::Observer)?;
         read_dictionary(
             &buffer,
@@ -396,33 +470,41 @@ pub fn decode_unit<O: UnitObserver>(
         offset = parsed.next;
     }
     let parsed = read_message(bytes, offset, observer)?;
-    let buffer = observer
-        .copy_body(parsed.body)
-        .map_err(CodecError::Observer)?;
     let batch = parsed
         .message
         .header_as_record_batch()
         .ok_or(CodecError::Invalid("Arrow unit batch header changed"))?;
-    observer
-        .before_arrow_decode(
-            &unit.schema,
-            batch,
-            &buffer,
-            &dictionaries,
-            DecodeKind::RecordBatch,
-        )
+    let buffer = observer
+        .copy_verified_body(parsed.body, &unit.schema, batch, DecodeKind::RecordBatch)
         .map_err(CodecError::Observer)?;
-    let output = RecordBatchDecoder::try_new(
-        &buffer,
-        batch,
-        Arc::clone(&unit.schema),
-        &dictionaries,
-        &MetadataVersion::V5,
-    )
-    .map_err(CodecError::Arrow)?
-    .with_require_alignment(false)
-    .read_record_batch()
-    .map_err(CodecError::Arrow)?;
+    let output = if flat_view::can_remap(&unit.schema, batch, buffer.len())
+        && observer
+            .before_flat_view_remap(&unit.schema)
+            .map_err(CodecError::Observer)?
+    {
+        flat_view::decode(unit.schema, batch, &buffer, observer)?
+    } else {
+        observer
+            .before_arrow_decode(
+                &unit.schema,
+                batch,
+                &buffer,
+                &dictionaries,
+                DecodeKind::RecordBatch,
+            )
+            .map_err(CodecError::Observer)?;
+        RecordBatchDecoder::try_new(
+            &buffer,
+            batch,
+            unit.schema,
+            &dictionaries,
+            &MetadataVersion::V5,
+        )
+        .map_err(CodecError::Arrow)?
+        .with_require_alignment(false)
+        .read_record_batch()
+        .map_err(CodecError::Arrow)?
+    };
     observer.checkpoint().map_err(CodecError::Observer)?;
     Ok(output)
 }

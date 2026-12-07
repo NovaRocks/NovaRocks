@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub const DECLARATION_VERSION: u32 = 1;
-pub const MAX_DECLARATION_BYTES: usize = 64 * 1024;
+pub const MAX_DECLARATION_BYTES: usize = 512 * 1024;
 pub const MAX_LIVENESS_FRAME_BYTES: usize = 4096;
 pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
 pub const HEARTBEAT_LOSS: Duration = Duration::from_secs(30);
@@ -301,10 +301,15 @@ mod capacity_tests {
     #[test]
     fn declaration_capacity_does_not_relax_the_total_byte_bound() {
         let mut oversized = declaration(1);
-        oversized.domain_grants[0].parameters =
-            serde_json::json!({"action":"observe","payload":"x".repeat(64 * 1024)});
+        oversized.domain_grants[0].parameters["request"] = "".into();
+        let overhead = serde_json::to_vec(&oversized).unwrap().len();
+        oversized.domain_grants[0].parameters["request"] =
+            "x".repeat(MAX_DECLARATION_BYTES + 1 - overhead).into();
         oversized.validate_envelope().unwrap();
-        assert!(serde_json::to_vec(&oversized).unwrap().len() > MAX_DECLARATION_BYTES);
+        assert_eq!(
+            serde_json::to_vec(&oversized).unwrap().len(),
+            MAX_DECLARATION_BYTES + 1
+        );
         // Serialization must reject before opening this path. No role or test
         // transport is created by this envelope boundary check.
         let error = oversized.write_private(Path::new("/")).unwrap_err();

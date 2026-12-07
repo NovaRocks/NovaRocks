@@ -27,7 +27,7 @@ pub struct ExplicitGrant {
 impl Account {
     pub fn request_explicit(&self, bytes: u64) -> Result<ExplicitGrant, CapacityError> {
         let lane = self.create_explicit_scope_domain(bytes)?;
-        let scope = match lane.activate(bytes, 0) {
+        let scope = match lane.activate(bytes) {
             Ok(scope) => scope,
             Err(error) => {
                 lane.stop_producing()

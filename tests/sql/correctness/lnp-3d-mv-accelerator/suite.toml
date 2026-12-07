@@ -1,9 +1,34 @@
 # LNP-3D is a product-topology acceptance suite. It owns a destructive
 # Accelerator wipe and an FE restart, so all-in-one must never select it.
+
+[conditions]
 explicit_only = true
-fixture_catalogs = ["ice_rest"]
-heavy = { reason = "fixture", detail = "Requires private REST Catalog and MinIO, Accelerator wipe/restart/isolation, 1FE+3BE and serial execution." }
+real_backends = 3
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 env_inputs = []
+heavy = { reason = "fixture", detail = "Accelerator wipe, restart and isolation against a private REST Catalog and MinIO." }
+
+[case_conditions.mv_atomic_repartition]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.mv_catalog_discovery_isolation]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.mv_catalog_isolation]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.mv_known_committed_crash]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.mv_retain_restart]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.mv_runtime_forget_and_fifo]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.mv_wipe_restart]
+sequential_reason = { kind = "derived" }
 
 [functional]
 primary = "mv.recovery"

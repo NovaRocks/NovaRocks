@@ -25,7 +25,7 @@ fn independent_free_rights_do_not_offset_another_domains_debt() {
     let base = a.root().committed_bytes();
     let d1 = q.create_domain(1_024).unwrap();
     let d2 = q.create_domain(1_024).unwrap();
-    let mut l = d1.activate(1_024, 0).unwrap();
+    let mut l = d1.activate(1_024).unwrap();
     let p = l.record_allocation(2_048);
     l.finish();
     assert_eq!(d1.snapshot().debt, 1_024);

@@ -24,22 +24,22 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA IF NOT EXISTS ice_rest.nr_replaced_${suite_uuid0};
+CREATE SCHEMA IF NOT EXISTS ice_rest.nr_replaced_${uuid0};
 
 -- query 2
 -- @skip_result_check=true
-CREATE TABLE ice_rest.nr_replaced_${suite_uuid0}.same_name_${uuid0} (
+CREATE TABLE ice_rest.nr_replaced_${uuid0}.same_name_${uuid0} (
     k BIGINT NOT NULL
 ) WITH (statistics_collect_on_write = false);
 
 -- query 3
 -- @skip_result_check=true
-INSERT INTO ice_rest.nr_replaced_${suite_uuid0}.same_name_${uuid0} VALUES
+INSERT INTO ice_rest.nr_replaced_${uuid0}.same_name_${uuid0} VALUES
     ROW(37);
 
 -- query 4
 -- @skip_result_check=true
-ANALYZE ice_rest.nr_replaced_${suite_uuid0}.same_name_${uuid0} WITH (columns = ARRAY['k']);
+ANALYZE ice_rest.nr_replaced_${uuid0}.same_name_${uuid0} WITH (columns = ARRAY['k']);
 
 -- query 5
 -- The REST ANALYZE has published before the next statement can read NDV.
@@ -49,28 +49,28 @@ ANALYZE ice_rest.nr_replaced_${suite_uuid0}.same_name_${uuid0} WITH (columns = A
 -- @result_rows_expect=low_value=37
 -- @result_rows_expect=high_value=37
 -- @skip_result_check=true
-SHOW STATS FOR ice_rest.nr_replaced_${suite_uuid0}.same_name_${uuid0};
+SHOW STATS FOR ice_rest.nr_replaced_${uuid0}.same_name_${uuid0};
 
 -- query 6
 -- @skip_result_check=true
-DROP TABLE ice_rest.nr_replaced_${suite_uuid0}.same_name_${uuid0} ;
+DROP TABLE ice_rest.nr_replaced_${uuid0}.same_name_${uuid0} ;
 
 -- query 7
 -- @skip_result_check=true
-CREATE TABLE ice_rest.nr_replaced_${suite_uuid0}.same_name_${uuid0} (
+CREATE TABLE ice_rest.nr_replaced_${uuid0}.same_name_${uuid0} (
     k BIGINT NOT NULL
 ) WITH (statistics_collect_on_write = false);
 
 -- query 8
 -- @skip_result_check=true
-INSERT INTO ice_rest.nr_replaced_${suite_uuid0}.same_name_${uuid0} VALUES
+INSERT INTO ice_rest.nr_replaced_${uuid0}.same_name_${uuid0} VALUES
     ROW(99);
 
 -- query 9
 -- The current table has a new physical identity. It must not inherit the
 -- predecessor's NDV or bounds for the former value 37.
-SHOW STATS FOR ice_rest.nr_replaced_${suite_uuid0}.same_name_${uuid0};
+SHOW STATS FOR ice_rest.nr_replaced_${uuid0}.same_name_${uuid0};
 
 -- query 10
 -- @skip_result_check=true
-DROP TABLE ice_rest.nr_replaced_${suite_uuid0}.same_name_${uuid0};
+DROP TABLE ice_rest.nr_replaced_${uuid0}.same_name_${uuid0};

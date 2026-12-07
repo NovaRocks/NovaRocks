@@ -17,6 +17,7 @@
 
 //! Frozen runner intent, derived once from selected parsed metadata.
 use crate::PreparedSqlInputs;
+use crate::case_schedule::{CaseKey, CaseSchedule};
 use crate::statement_controls::{self, MvDocumentDemand, PlannedSubmission};
 use crate::types::*;
 use anyhow::{Context, Result, bail, ensure};
@@ -140,6 +141,17 @@ fn budget(
             )?;
         }
         for case in &input.cases {
+            let timeout = input
+                .case_defaults
+                .get(&case.case_id)
+                .map_or(input.query_timeout, |defaults| defaults.query_timeout);
+            ensure!(
+                timeout > 0,
+                "controlled SQL cannot have an unbounded query timeout"
+            );
+            let query = timeout
+                .checked_mul(1000)
+                .context("SQL query timeout overflow")?;
             // Base context + selected session statements + original create/drop database helpers.
             sum(
                 &mut total,
@@ -380,37 +392,48 @@ fn ensure_single_submitted_statement(step: &SqlStep) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn requires_meta(meta: &QueryMeta) -> bool {
+    meta.kill_fe_after_mv_known_committed_before_projector_cas
+        || meta
+            .restart_be_after_establish_participation_index
+            .is_some()
+        || meta.query_lifecycle_fault.is_some()
+        || !meta.query_lifecycle_faults.is_empty()
+        || meta.query_lifecycle_structured_assertion.is_some()
+        || meta.execution_observation_attempts.is_some()
+        || meta.iceberg_dictionary_output.is_some()
+        || meta.task_update_replay_barrier == Some(true)
+        || meta.imv_stateless_rebuild.is_some()
+        || meta.imv_accelerator_wipe_restart.is_some()
+        || meta
+            .tags
+            .iter()
+            .any(|tag| tag == crate::parser::MV_DOCUMENT_OBSERVATION_TAG)
+        || !marker_actions(meta).is_ok_and(|actions| actions.is_empty())
+}
+
 pub(crate) fn required(inputs: &[PreparedSqlInputs]) -> bool {
     inputs
         .iter()
         .flat_map(|input| &input.cases)
         .flat_map(|case| &case.steps)
-        .any(|step| {
-            step.meta
-                .kill_fe_after_mv_known_committed_before_projector_cas
-                || step
-                    .meta
-                    .restart_be_after_establish_participation_index
-                    .is_some()
-                || step.meta.query_lifecycle_fault.is_some()
-                || !step.meta.query_lifecycle_faults.is_empty()
-                || step.meta.query_lifecycle_structured_assertion.is_some()
-                || step.meta.execution_observation_attempts.is_some()
-                || step.meta.iceberg_dictionary_output.is_some()
-                || step.meta.task_update_replay_barrier == Some(true)
-                || step.meta.imv_stateless_rebuild.is_some()
-                || step.meta.imv_accelerator_wipe_restart.is_some()
-                || step
-                    .meta
-                    .tags
-                    .iter()
-                    .any(|tag| tag == crate::parser::MV_DOCUMENT_OBSERVATION_TAG)
-                || !marker_actions(&step.meta).is_ok_and(|actions| actions.is_empty())
+        .any(|step| requires_meta(&step.meta))
+}
+
+pub(crate) fn schedule(inputs: &[PreparedSqlInputs]) -> CaseSchedule {
+    CaseSchedule::new(inputs.iter().flat_map(|input| {
+        input.cases.iter().map(|case| {
+            (
+                CaseKey::new(&input.suite_name, &case.case_id),
+                case.sequential,
+            )
         })
+    }))
 }
 
 pub(crate) fn build(
     inputs: &[PreparedSqlInputs],
+    schedule: &CaseSchedule,
     cluster_size: usize,
     startup: Duration,
     auto_case_db: &BTreeMap<String, bool>,
@@ -479,312 +502,325 @@ pub(crate) fn build(
         #[cfg(test)]
         planned_launches: Vec::new(),
     };
+    let by_case = inputs
+        .iter()
+        .flat_map(|input| {
+            input.cases.iter().map(move |case| {
+                (
+                    (input.suite_name.as_str(), case.case_id.as_str()),
+                    (input, case),
+                )
+            })
+        })
+        .collect::<BTreeMap<_, _>>();
     let mut sequence = 0usize;
-    for input in inputs {
-        // Match run_suite's existing order: parallel cases finish before the
-        // serial restart group. No consumer is moved across a cluster boundary.
-        for case in input
-            .cases
-            .iter()
-            .filter(|case| !case.sequential)
-            .chain(input.cases.iter().filter(|case| case.sequential))
-        {
-            let mut context = SqlContext {
-                catalog: input.suite_catalog_override.clone(),
-                namespace: case
-                    .case_dbs
-                    .first()
-                    .cloned()
-                    .or_else(|| {
-                        auto_case_db
-                            .get(&input.suite_name)
-                            .copied()
-                            .unwrap_or(false)
-                            .then(|| case.auto_db.clone())
-                    })
-                    .or_else(|| {
-                        (!input.target_db_default.is_empty())
-                            .then(|| input.target_db_default.clone())
-                    }),
-            };
-            for sql in session_sql {
-                context.apply(sql);
-            }
-            for step in &case.steps {
-                let meta = &step.meta;
-                // This external restart occurs in apply_pre_query, before this
-                // step's nomination. Its observation must target the successor.
-                if let Some(index) = meta.restart_be_delay_ms.and(meta.kill_be_index) {
-                    ensure!(
-                        index < cluster_size,
-                        "pre-query BE restart label outside actual topology"
-                    );
-                    let role = RoleSlot::Backend(index);
-                    let next = generation.get_mut(&role).unwrap();
-                    *next = next
-                        .checked_add(1)
-                        .context("pre-query role generation overflow")?;
-                    let reference = plan.reserve_launch(role)?;
-                    execution
-                        .step_role_launches
-                        .entry((
-                            input.suite_name.clone(),
-                            case.case_id.clone(),
-                            step.query_number,
-                        ))
-                        .or_default()
-                        .push((role, reference.clone()));
-                    refs.insert(
-                        (role, *next),
-                        Launch {
-                            reference,
-                            grants: vec![],
-                        },
-                    );
-                }
-                let fe_key = (RoleSlot::Frontend, generation[&RoleSlot::Frontend]);
-                let mut step_context = context.clone();
-                if let Some(db) = &meta.db {
-                    match db.split_once('.') {
-                        Some((catalog, namespace)) => {
-                            step_context.catalog = Some(catalog.into());
-                            step_context.namespace = Some(namespace.into());
-                        }
-                        None => step_context.namespace = Some(db.clone()),
-                    }
-                }
-                step_context.apply(&step.sql);
-                let tagged = statement_controls::tagged_mv_document_demands(&meta.tags, &step.sql)?;
-                let observation_attempts = crate::results::step_retry_count(step)
-                    .checked_mul(2)
-                    .context("MV observation retry allocation overflow")?;
-                let mut documents = Vec::new();
+    for key in schedule.keys() {
+        let (input, case) = by_case[&(key.suite.as_str(), key.stem.as_str())];
+        let defaults = input.case_defaults.get(&case.case_id);
+        let catalog = defaults.map_or_else(
+            || input.suite_catalog_override.clone(),
+            |defaults| defaults.catalog.clone(),
+        );
+        let database = defaults.map_or(input.target_db_default.as_str(), |defaults| &defaults.db);
+        let auto_db = defaults.map_or_else(
+            || {
+                auto_case_db
+                    .get(&input.suite_name)
+                    .copied()
+                    .unwrap_or(false)
+            },
+            |defaults| defaults.auto_case_db,
+        );
+        let mut context = SqlContext {
+            catalog,
+            namespace: case
+                .case_dbs
+                .first()
+                .cloned()
+                .or_else(|| auto_db.then(|| case.auto_db.clone()))
+                .or_else(|| (!database.is_empty()).then(|| database.to_owned())),
+        };
+        for sql in session_sql {
+            context.apply(sql);
+        }
+        for step in &case.steps {
+            let meta = &step.meta;
+            // This external restart occurs in apply_pre_query, before this
+            // step's nomination. Its observation must target the successor.
+            if let Some(index) = meta.restart_be_delay_ms.and(meta.kill_be_index) {
                 ensure!(
-                    tagged
-                        .len()
-                        .checked_mul(observation_attempts)
-                        .context("MV observation count overflow")?
-                        <= 64,
-                    "tagged MV observation retries exceed the finite role grant bound"
+                    index < cluster_size,
+                    "pre-query BE restart label outside actual topology"
                 );
-                for _ in 0..observation_attempts {
-                    documents.extend(tagged.iter().cloned());
+                let role = RoleSlot::Backend(index);
+                let next = generation.get_mut(&role).unwrap();
+                *next = next
+                    .checked_add(1)
+                    .context("pre-query role generation overflow")?;
+                let reference = plan.reserve_launch(role)?;
+                execution
+                    .step_role_launches
+                    .entry((
+                        input.suite_name.clone(),
+                        case.case_id.clone(),
+                        step.query_number,
+                    ))
+                    .or_default()
+                    .push((role, reference.clone()));
+                refs.insert(
+                    (role, *next),
+                    Launch {
+                        reference,
+                        grants: vec![],
+                    },
+                );
+            }
+            let fe_key = (RoleSlot::Frontend, generation[&RoleSlot::Frontend]);
+            let mut step_context = context.clone();
+            if let Some(db) = &meta.db {
+                match db.split_once('.') {
+                    Some((catalog, namespace)) => {
+                        step_context.catalog = Some(catalog.into());
+                        step_context.namespace = Some(namespace.into());
+                    }
+                    None => step_context.namespace = Some(db.clone()),
                 }
-                if let Some(directive) = &meta.imv_stateless_rebuild {
-                    let mut target = step_context.target(
-                        &directive.mv,
-                        Some(directive.catalog.as_deref().unwrap_or("ice")),
-                    )?;
-                    target.level = directive.level.as_sql().into();
-                    documents.extend([target.clone(), target]);
-                }
-                for target in documents {
-                    add(
-                        refs.get_mut(&fe_key).unwrap(),
-                        "mv",
-                        mv_parameters("document-observation", &target),
+            }
+            step_context.apply(&step.sql);
+            let tagged = statement_controls::tagged_mv_document_demands(&meta.tags, &step.sql)?;
+            let observation_attempts = crate::results::step_retry_count(step)
+                .checked_mul(2)
+                .context("MV observation retry allocation overflow")?;
+            let mut documents = Vec::new();
+            ensure!(
+                tagged
+                    .len()
+                    .checked_mul(observation_attempts)
+                    .context("MV observation count overflow")?
+                    <= 64,
+                "tagged MV observation retries exceed the finite role grant bound"
+            );
+            for _ in 0..observation_attempts {
+                documents.extend(tagged.iter().cloned());
+            }
+            if let Some(directive) = &meta.imv_stateless_rebuild {
+                let mut target = step_context.target(
+                    &directive.mv,
+                    Some(directive.catalog.as_deref().unwrap_or("ice")),
+                )?;
+                target.level = directive.level.as_sql().into();
+                documents.extend([target.clone(), target]);
+            }
+            for target in documents {
+                add(
+                    refs.get_mut(&fe_key).unwrap(),
+                    "mv",
+                    mv_parameters("document-observation", &target),
+                );
+            }
+            if meta.imv_accelerator_wipe_restart.is_some() {
+                add(
+                    refs.get_mut(&fe_key).unwrap(),
+                    "mv",
+                    json!({"action":"accelerator-wipe","family":"novarocks/frontend/mv/accelerator/v4"}),
+                );
+            }
+            if meta.kill_fe_after_mv_known_committed_before_projector_cas {
+                let target = step_context.refresh_target(&step.sql)?;
+                add(
+                    refs.get_mut(&fe_key).unwrap(),
+                    "mv",
+                    json!({"action":"known-committed-hold","catalog":target.catalog,"namespace":target.namespace,"mv":target.mv,"directory":transport}),
+                );
+            }
+            let configured = crate::fault_injection::configured_query_lifecycle_faults(meta);
+            let mut faults = Vec::new();
+            for fault in &configured {
+                if fault.kind
+                    == novarocks_failpoint::QueryLifecycleFaultKind::MvContentTargetEnumerationClose
+                {
+                    ensure!(
+                        configured.len() == 1,
+                        "the exact FE content-target fault must own the step"
                     );
-                }
-                if meta.imv_accelerator_wipe_restart.is_some() {
-                    add(
-                        refs.get_mut(&fe_key).unwrap(),
-                        "mv",
-                        json!({"action":"accelerator-wipe","family":"novarocks/frontend/mv/accelerator/v4"}),
-                    );
-                }
-                if meta.kill_fe_after_mv_known_committed_before_projector_cas {
+                    ensure_single_submitted_statement(step)?;
                     let target = step_context.refresh_target(&step.sql)?;
                     add(
                         refs.get_mut(&fe_key).unwrap(),
                         "mv",
-                        json!({"action":"known-committed-hold","catalog":target.catalog,"namespace":target.namespace,"mv":target.mv,"directory":transport}),
+                        json!({
+                            "action":fault.kind.as_str(),
+                            "catalog":target.catalog,
+                            "namespace":target.namespace,
+                            "mv":target.mv,
+                            "token":format!("sql-content-target-close-{sequence}")
+                        }),
+                    );
+                } else {
+                    faults.push((fault.be_index, fault.kind.as_str()));
+                }
+            }
+            if let Some(index) = meta.restart_be_after_establish_participation_index {
+                faults.push((index, "restart-after-establish-participation"));
+            }
+            ensure!(
+                meta.terminal_snapshot_conflict_be_index.is_none(),
+                "retired terminal snapshot fault has no current product owner"
+            );
+            ensure!(
+                meta.task_update_replay_barrier != Some(true)
+                    || (faults.len() == 1 && faults[0].1 == "task-update-terminal-ack-drop"),
+                "task_update_replay_barrier requires exactly one task-update-terminal-ack-drop fault"
+            );
+            let observations = marker_actions(meta)?;
+            let observation_attempts = observation_attempt_slots(meta)?;
+            ensure!(
+                meta.execution_observation_attempts.is_none() || !observations.is_empty(),
+                "native_observation_attempts requires a selected execution observation marker"
+            );
+            let iceberg_dictionary = meta.iceberg_dictionary_output;
+            let needs_nomination = iceberg_dictionary.is_some()
+                || !faults.is_empty()
+                || !observations.is_empty()
+                || meta.query_lifecycle_structured_assertion.is_some();
+            if needs_nomination {
+                ensure!(
+                    !crate::shell::is_shell_step(&step.sql),
+                    "internal controls cannot target a shell step"
+                );
+                let submissions = statement_controls::plan_submissions(
+                    &format!("sql-{sequence}"),
+                    &step.sql,
+                    meta.expect_trino_error.as_ref(),
+                    crate::results::step_retry_count(step),
+                )?;
+                if !faults.is_empty() {
+                    ensure_single_submitted_statement(step)?;
+                }
+                let fe = refs.get_mut(&fe_key).unwrap();
+                if !fe
+                    .grants
+                    .iter()
+                    .any(|grant| grant.domain == "statement-observation")
+                {
+                    let secret = plan.fresh_domain_secret()?;
+                    add(
+                        fe,
+                        "statement-observation",
+                        json!({"action":"observe","bearer_secret":secret}),
                     );
                 }
-                let configured = crate::fault_injection::configured_query_lifecycle_faults(meta);
-                let mut faults = Vec::new();
-                for fault in &configured {
-                    if fault.kind == novarocks_failpoint::QueryLifecycleFaultKind::MvContentTargetEnumerationClose
-                    {
-                        ensure!(configured.len() == 1, "the exact FE content-target fault must own the step");
-                        ensure_single_submitted_statement(step)?;
-                        let target = step_context.refresh_target(&step.sql)?;
+                for (index, kind) in &faults {
+                    ensure!(
+                        *index < cluster_size,
+                        "selected BE label exceeds the actual topology"
+                    );
+                    let parsed = novarocks_failpoint::QueryLifecycleFaultKind::parse(kind)
+                        .context("unsupported selected Fault")?;
+                    ensure!(!matches!(parsed,novarocks_failpoint::QueryLifecycleFaultKind::TerminalAckDrop|novarocks_failpoint::QueryLifecycleFaultKind::TerminalSnapshotConflict),"retired Fault has no current owner");
+                    let be_key = (
+                        RoleSlot::Backend(*index),
+                        generation[&RoleSlot::Backend(*index)],
+                    );
+                    let target = refs[&be_key].reference.clone();
+                    let token = &submissions[0].run_token;
+                    let mut bind = json!({"action":format!("bind-{kind}"),"root":transport,"backend_index":index,"statement_run_token":token,"target_session_id":target.session_id,"target_process_receipt":target.process_receipt});
+                    let mut apply = json!({"action":kind,"root":transport,"backend_index":index,"statement_run_token":token,"target_session_id":target.session_id});
+                    if meta.task_update_replay_barrier == Some(true) {
+                        bind["hold_split_consumption_until_replay"] = json!(true);
+                        apply["hold_split_consumption_until_replay"] = json!(true);
+                    }
+                    add(refs.get_mut(&fe_key).unwrap(), "native", bind);
+                    add(refs.get_mut(&be_key).unwrap(), "native", apply);
+                }
+                for submission in &submissions {
+                    if let Some(dictionary_output) = iceberg_dictionary {
                         add(
                             refs.get_mut(&fe_key).unwrap(),
-                            "mv",
+                            "iceberg-observation",
                             json!({
-                                "action":fault.kind.as_str(),
-                                "catalog":target.catalog,
-                                "namespace":target.namespace,
-                                "mv":target.mv,
-                                "token":format!("sql-content-target-close-{sequence}")
+                                "action": "read-dictionary",
+                                "statement_run_token": submission.run_token,
+                                "dictionary_output": dictionary_output,
                             }),
                         );
-                    } else {
-                        faults.push((fault.be_index, fault.kind.as_str()));
                     }
-                }
-                if let Some(index) = meta.restart_be_after_establish_participation_index {
-                    faults.push((index, "restart-after-establish-participation"));
-                }
-                ensure!(
-                    meta.terminal_snapshot_conflict_be_index.is_none(),
-                    "retired terminal snapshot fault has no current product owner"
-                );
-                ensure!(
-                    meta.task_update_replay_barrier != Some(true)
-                        || (faults.len() == 1 && faults[0].1 == "task-update-terminal-ack-drop"),
-                    "task_update_replay_barrier requires exactly one task-update-terminal-ack-drop fault"
-                );
-                let observations = marker_actions(meta)?;
-                let observation_attempts = observation_attempt_slots(meta)?;
-                ensure!(
-                    meta.execution_observation_attempts.is_none() || !observations.is_empty(),
-                    "native_observation_attempts requires a selected execution observation marker"
-                );
-                let iceberg_dictionary = meta.iceberg_dictionary_output;
-                let needs_nomination = iceberg_dictionary.is_some()
-                    || !faults.is_empty()
-                    || !observations.is_empty()
-                    || meta.query_lifecycle_structured_assertion.is_some();
-                if needs_nomination {
-                    ensure!(
-                        !crate::shell::is_shell_step(&step.sql),
-                        "internal controls cannot target a shell step"
-                    );
-                    let submissions = statement_controls::plan_submissions(
-                        &format!("sql-{sequence}"),
-                        &step.sql,
-                        meta.expect_trino_error.as_ref(),
-                        crate::results::step_retry_count(step),
-                    )?;
-                    if !faults.is_empty() {
-                        ensure_single_submitted_statement(step)?;
-                    }
-                    let fe = refs.get_mut(&fe_key).unwrap();
-                    if !fe
-                        .grants
-                        .iter()
-                        .any(|grant| grant.domain == "statement-observation")
-                    {
-                        let secret = plan.fresh_domain_secret()?;
-                        add(
-                            fe,
-                            "statement-observation",
-                            json!({"action":"observe","bearer_secret":secret}),
-                        );
-                    }
-                    for (index, kind) in &faults {
-                        ensure!(
-                            *index < cluster_size,
-                            "selected BE label exceeds the actual topology"
-                        );
-                        let parsed = novarocks_failpoint::QueryLifecycleFaultKind::parse(kind)
-                            .context("unsupported selected Fault")?;
-                        ensure!(!matches!(parsed,novarocks_failpoint::QueryLifecycleFaultKind::TerminalAckDrop|novarocks_failpoint::QueryLifecycleFaultKind::TerminalSnapshotConflict),"retired Fault has no current owner");
-                        let be_key = (
-                            RoleSlot::Backend(*index),
-                            generation[&RoleSlot::Backend(*index)],
-                        );
-                        let target = refs[&be_key].reference.clone();
-                        let token = &submissions[0].run_token;
-                        let mut bind = json!({"action":format!("bind-{kind}"),"root":transport,"backend_index":index,"statement_run_token":token,"target_session_id":target.session_id,"target_process_receipt":target.process_receipt});
-                        let mut apply = json!({"action":kind,"root":transport,"backend_index":index,"statement_run_token":token,"target_session_id":target.session_id});
-                        if meta.task_update_replay_barrier == Some(true) {
-                            bind["hold_split_consumption_until_replay"] = json!(true);
-                            apply["hold_split_consumption_until_replay"] = json!(true);
-                        }
-                        add(refs.get_mut(&fe_key).unwrap(), "native", bind);
-                        add(refs.get_mut(&be_key).unwrap(), "native", apply);
-                    }
-                    for submission in &submissions {
-                        if let Some(dictionary_output) = iceberg_dictionary {
-                            add(
-                                refs.get_mut(&fe_key).unwrap(),
-                                "iceberg-observation",
-                                json!({
-                                    "action": "read-dictionary",
-                                    "statement_run_token": submission.run_token,
-                                    "dictionary_output": dictionary_output,
-                                }),
+                    for action in &observations {
+                        for index in 0..cluster_size {
+                            let be_key = (
+                                RoleSlot::Backend(index),
+                                generation[&RoleSlot::Backend(index)],
                             );
-                        }
-                        for action in &observations {
-                            for index in 0..cluster_size {
-                                let be_key = (
-                                    RoleSlot::Backend(index),
-                                    generation[&RoleSlot::Backend(index)],
+                            let target = refs[&be_key].reference.clone();
+                            for &attempt in &observation_attempts {
+                                let (bind, observe) = execution_observation_grants(
+                                    action,
+                                    &transport,
+                                    index,
+                                    &submission.run_token,
+                                    &target,
+                                    attempt,
                                 );
-                                let target = refs[&be_key].reference.clone();
-                                for &attempt in &observation_attempts {
-                                    let (bind, observe) = execution_observation_grants(
-                                        action,
-                                        &transport,
-                                        index,
-                                        &submission.run_token,
-                                        &target,
-                                        attempt,
-                                    );
-                                    add(
-                                        refs.get_mut(&fe_key).unwrap(),
-                                        "execution-observation",
-                                        bind,
-                                    );
-                                    add(
-                                        refs.get_mut(&be_key).unwrap(),
-                                        "execution-observation",
-                                        observe,
-                                    );
-                                }
+                                add(
+                                    refs.get_mut(&fe_key).unwrap(),
+                                    "execution-observation",
+                                    bind,
+                                );
+                                add(
+                                    refs.get_mut(&be_key).unwrap(),
+                                    "execution-observation",
+                                    observe,
+                                );
                             }
                         }
                     }
-                    execution.steps.insert(
-                        (
-                            input.suite_name.clone(),
-                            case.case_id.clone(),
-                            step.query_number,
-                        ),
-                        StepControl {
-                            submissions,
-                            needs_nomination,
-                            #[cfg(test)]
-                            rpc_faults: faults,
-                        },
-                    );
                 }
-                context = step_context;
-                for role in std::iter::once(RoleSlot::Frontend)
-                    .filter(|_| step_restarts_fe(meta))
-                    .chain(step_restarts_be(meta).map(RoleSlot::Backend))
-                {
-                    ensure!(
-                        !matches!(role,RoleSlot::Backend(index) if index>=cluster_size),
-                        "restart BE label outside actual topology"
-                    );
-                    let next = generation.get_mut(&role).context("unknown restart role")?;
-                    *next = next.checked_add(1).context("role generation overflow")?;
-                    let reference = plan.reserve_launch(role)?;
-                    execution
-                        .step_role_launches
-                        .entry((
-                            input.suite_name.clone(),
-                            case.case_id.clone(),
-                            step.query_number,
-                        ))
-                        .or_default()
-                        .push((role, reference.clone()));
-                    refs.insert(
-                        (role, *next),
-                        Launch {
-                            reference,
-                            grants: vec![],
-                        },
-                    );
-                }
-                sequence = sequence
-                    .checked_add(1)
-                    .context("SQL target sequence overflow")?;
+                execution.steps.insert(
+                    (
+                        input.suite_name.clone(),
+                        case.case_id.clone(),
+                        step.query_number,
+                    ),
+                    StepControl {
+                        submissions,
+                        needs_nomination,
+                        #[cfg(test)]
+                        rpc_faults: faults,
+                    },
+                );
             }
+            context = step_context;
+            for role in std::iter::once(RoleSlot::Frontend)
+                .filter(|_| step_restarts_fe(meta))
+                .chain(step_restarts_be(meta).map(RoleSlot::Backend))
+            {
+                ensure!(
+                    !matches!(role,RoleSlot::Backend(index) if index>=cluster_size),
+                    "restart BE label outside actual topology"
+                );
+                let next = generation.get_mut(&role).context("unknown restart role")?;
+                *next = next.checked_add(1).context("role generation overflow")?;
+                let reference = plan.reserve_launch(role)?;
+                execution
+                    .step_role_launches
+                    .entry((
+                        input.suite_name.clone(),
+                        case.case_id.clone(),
+                        step.query_number,
+                    ))
+                    .or_default()
+                    .push((role, reference.clone()));
+                refs.insert(
+                    (role, *next),
+                    Launch {
+                        reference,
+                        grants: vec![],
+                    },
+                );
+            }
+            sequence = sequence
+                .checked_add(1)
+                .context("SQL target sequence overflow")?;
         }
     }
     for ((role, _generation), launch) in refs {
@@ -817,6 +853,26 @@ pub(crate) fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn build(
+        inputs: &[PreparedSqlInputs],
+        cluster_size: usize,
+        startup: Duration,
+        auto_case_db: &BTreeMap<String, bool>,
+        session_sql: &[String],
+        absolute_limit: Option<Instant>,
+    ) -> Result<Option<(ClusterTestSessionPlan, SqlControlExecution)>> {
+        super::build(
+            inputs,
+            &schedule(inputs),
+            cluster_size,
+            startup,
+            auto_case_db,
+            session_sql,
+            absolute_limit,
+        )
+    }
+
     fn inputs(steps: Vec<SqlStep>) -> Vec<PreparedSqlInputs> {
         vec![PreparedSqlInputs {
             suite_name: "selected".into(),
@@ -827,6 +883,7 @@ mod tests {
             target_db_default: "db".into(),
             verify_enabled: true,
             query_timeout: 30,
+            case_defaults: BTreeMap::new(),
             cases: vec![SqlCase {
                 expected_variables: Default::default(),
                 namespace_rewrites: Default::default(),
@@ -1560,6 +1617,8 @@ mod tests {
         let mut b = input[0].cases[0].clone();
         b.case_id = "b".into();
         b.steps[0].query_number = 7;
+        b.steps[0].meta.restart_fe_after_step = false;
+        b.steps[0].meta.kill_fe_after_step = true;
         input[0].cases.push(b);
         let (_, execution) = plan(&input).unwrap();
         let a = &execution.step_role_launches[&("selected".into(), "a".into(), 4)][0].1;

@@ -21,29 +21,29 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA IF NOT EXISTS ice_rest.nr_collect_on_write_${suite_uuid0};
+CREATE SCHEMA IF NOT EXISTS ice_rest.nr_collect_on_write_${uuid0};
 
 -- query 2
 -- Start with maintenance disabled so this nonempty parent deliberately has no
 -- Puffin. Enabling it for the second append must not publish an NDV that only
 -- describes the second row.
 -- @skip_result_check=true
-CREATE TABLE ice_rest.nr_collect_on_write_${suite_uuid0}.cow_missing_parent_${uuid0} (
+CREATE TABLE ice_rest.nr_collect_on_write_${uuid0}.cow_missing_parent_${uuid0} (
     id BIGINT,
     k BIGINT
 ) WITH (statistics_collect_on_write = false);
 
 -- query 3
 -- @skip_result_check=true
-INSERT INTO ice_rest.nr_collect_on_write_${suite_uuid0}.cow_missing_parent_${uuid0} VALUES ROW(1, 10);
+INSERT INTO ice_rest.nr_collect_on_write_${uuid0}.cow_missing_parent_${uuid0} VALUES ROW(1, 10);
 
 -- query 4
 -- @skip_result_check=true
-ALTER TABLE ice_rest.nr_collect_on_write_${suite_uuid0}.cow_missing_parent_${uuid0} SET PROPERTIES statistics_collect_on_write = true;
+ALTER TABLE ice_rest.nr_collect_on_write_${uuid0}.cow_missing_parent_${uuid0} SET PROPERTIES statistics_collect_on_write = true;
 
 -- query 5
 -- @skip_result_check=true
-INSERT INTO ice_rest.nr_collect_on_write_${suite_uuid0}.cow_missing_parent_${uuid0} VALUES ROW(2, 20);
+INSERT INTO ice_rest.nr_collect_on_write_${uuid0}.cow_missing_parent_${uuid0} VALUES ROW(2, 20);
 
 -- query 6
 -- @result_contains=COLLECT_ON_WRITE_MISSING_PARENT_OK
@@ -54,7 +54,7 @@ cat > "$tmp_scala" <<'SPARK_SCALA'
 import scala.jdk.CollectionConverters._
 import org.apache.iceberg.spark.Spark3Util
 
-val table = Spark3Util.loadIcebergTable(spark, "ice_rest.nr_collect_on_write_${suite_uuid0}.cow_missing_parent_${uuid0}")
+val table = Spark3Util.loadIcebergTable(spark, "ice_rest.nr_collect_on_write_${uuid0}.cow_missing_parent_${uuid0}")
 val current = table.currentSnapshot().snapshotId()
 require(table.statisticsFiles().asScala.forall(_.snapshotId() != current), "nonempty parent without statistics gained a partial current-snapshot StatisticsFile")
 println("COLLECT_ON_WRITE_MISSING_PARENT_OK")
@@ -68,7 +68,7 @@ printf '%s\n' "$spark_out" | grep -F "COLLECT_ON_WRITE_MISSING_PARENT_OK"
 -- Spark replaces it below with an independently produced standard Puffin
 -- parent before Nova performs the incremental union.
 -- @skip_result_check=true
-ANALYZE ice_rest.nr_collect_on_write_${suite_uuid0}.cow_missing_parent_${uuid0};
+ANALYZE ice_rest.nr_collect_on_write_${uuid0}.cow_missing_parent_${uuid0};
 
 -- query 8
 -- Replace the Nova-produced parent with a Spark-produced standard Puffin file
@@ -87,7 +87,7 @@ import org.apache.iceberg.puffin.{Blob, Puffin, PuffinCompressionCodec, Standard
 import org.apache.iceberg.spark.Spark3Util
 import org.apache.iceberg.shaded.org.apache.datasketches.theta.UpdateSketch
 
-val table = Spark3Util.loadIcebergTable(spark, "ice_rest.nr_collect_on_write_${suite_uuid0}.cow_missing_parent_${uuid0}")
+val table = Spark3Util.loadIcebergTable(spark, "ice_rest.nr_collect_on_write_${uuid0}.cow_missing_parent_${uuid0}")
 val snapshot = table.currentSnapshot()
 val path = table.location() + "/metadata/spark-parent-" + UUID.randomUUID().toString + ".stats"
 val writer = Puffin.write(table.io().newOutputFile(path)).createdBy("ncp-8-spark-parent").build()
@@ -130,7 +130,7 @@ printf '%s\n' "$spark_out" | grep -F "SPARK_CROSS_ENGINE_PARENT_OK"
 -- the same newly committed snapshot. Duplicate values exercise Theta union
 -- instead of making the expected NDV equal to the number of written rows.
 -- @skip_result_check=true
-INSERT INTO ice_rest.nr_collect_on_write_${suite_uuid0}.cow_missing_parent_${uuid0}
+INSERT INTO ice_rest.nr_collect_on_write_${uuid0}.cow_missing_parent_${uuid0}
 VALUES ROW(2, 20), ROW(3, 30);
 
 -- query 10
@@ -143,7 +143,7 @@ import scala.jdk.CollectionConverters._
 import org.apache.iceberg.puffin.StandardBlobTypes
 import org.apache.iceberg.spark.Spark3Util
 
-val table = Spark3Util.loadIcebergTable(spark, "ice_rest.nr_collect_on_write_${suite_uuid0}.cow_missing_parent_${uuid0}")
+val table = Spark3Util.loadIcebergTable(spark, "ice_rest.nr_collect_on_write_${uuid0}.cow_missing_parent_${uuid0}")
 val current = table.currentSnapshot().snapshotId()
 val currentStatistics = table.statisticsFiles().asScala.filter(_.snapshotId() == current).toSeq
 require(currentStatistics.size == 1, "collect-on-write did not publish exactly one current-snapshot StatisticsFile")
@@ -162,11 +162,11 @@ printf '%s\n' "$spark_out" | grep -F "COLLECT_ON_WRITE_INCREMENTAL_OK"
 -- Repair from the full table and then append again. This alternation exercises
 -- both producers without changing the published Puffin contract.
 -- @skip_result_check=true
-ANALYZE ice_rest.nr_collect_on_write_${suite_uuid0}.cow_missing_parent_${uuid0};
+ANALYZE ice_rest.nr_collect_on_write_${uuid0}.cow_missing_parent_${uuid0};
 
 -- query 12
 -- @skip_result_check=true
-INSERT INTO ice_rest.nr_collect_on_write_${suite_uuid0}.cow_missing_parent_${uuid0}
+INSERT INTO ice_rest.nr_collect_on_write_${uuid0}.cow_missing_parent_${uuid0}
 VALUES ROW(4, 40);
 
 -- query 13
@@ -179,7 +179,7 @@ import scala.jdk.CollectionConverters._
 import org.apache.iceberg.puffin.StandardBlobTypes
 import org.apache.iceberg.spark.Spark3Util
 
-val table = Spark3Util.loadIcebergTable(spark, "ice_rest.nr_collect_on_write_${suite_uuid0}.cow_missing_parent_${uuid0}")
+val table = Spark3Util.loadIcebergTable(spark, "ice_rest.nr_collect_on_write_${uuid0}.cow_missing_parent_${uuid0}")
 val current = table.currentSnapshot().snapshotId()
 val theta = table.statisticsFiles().asScala
   .filter(_.snapshotId() == current)
@@ -197,7 +197,7 @@ printf '%s\n' "$spark_out" | grep -F "COLLECT_ON_WRITE_ALTERNATING_OK"
 -- query 14
 -- DELETE must not reseat this current StatisticsFile onto its new snapshot.
 -- @skip_result_check=true
-DELETE FROM ice_rest.nr_collect_on_write_${suite_uuid0}.cow_missing_parent_${uuid0} WHERE id = 1;
+DELETE FROM ice_rest.nr_collect_on_write_${uuid0}.cow_missing_parent_${uuid0} WHERE id = 1;
 
 -- query 15
 -- @result_contains=COLLECT_ON_WRITE_DELETE_BASIS_OK
@@ -208,7 +208,7 @@ cat > "$tmp_scala" <<'SPARK_SCALA'
 import scala.jdk.CollectionConverters._
 import org.apache.iceberg.spark.Spark3Util
 
-val table = Spark3Util.loadIcebergTable(spark, "ice_rest.nr_collect_on_write_${suite_uuid0}.cow_missing_parent_${uuid0}")
+val table = Spark3Util.loadIcebergTable(spark, "ice_rest.nr_collect_on_write_${uuid0}.cow_missing_parent_${uuid0}")
 val current = table.currentSnapshot().snapshotId()
 require(table.statisticsFiles().asScala.forall(_.snapshotId() != current), "DELETE reseated a StatisticsFile onto the new snapshot")
 require(table.statisticsFiles().asScala.exists(_.snapshotId() != current), "DELETE discarded the ancestor StatisticsFile")
@@ -222,7 +222,7 @@ printf '%s\n' "$spark_out" | grep -F "COLLECT_ON_WRITE_DELETE_BASIS_OK"
 -- A full ANALYZE after an ineligible mutation must restore exact evidence for
 -- the mutation snapshot instead of leaving the optimizer on ancestor data.
 -- @skip_result_check=true
-ANALYZE ice_rest.nr_collect_on_write_${suite_uuid0}.cow_missing_parent_${uuid0};
+ANALYZE ice_rest.nr_collect_on_write_${uuid0}.cow_missing_parent_${uuid0};
 
 -- query 17
 -- @result_contains=COLLECT_ON_WRITE_MUTATION_REPAIR_OK
@@ -234,7 +234,7 @@ import scala.jdk.CollectionConverters._
 import org.apache.iceberg.puffin.StandardBlobTypes
 import org.apache.iceberg.spark.Spark3Util
 
-val table = Spark3Util.loadIcebergTable(spark, "ice_rest.nr_collect_on_write_${suite_uuid0}.cow_missing_parent_${uuid0}")
+val table = Spark3Util.loadIcebergTable(spark, "ice_rest.nr_collect_on_write_${uuid0}.cow_missing_parent_${uuid0}")
 val current = table.currentSnapshot().snapshotId()
 val theta = table.statisticsFiles().asScala
   .filter(_.snapshotId() == current)
@@ -251,4 +251,4 @@ printf '%s\n' "$spark_out" | grep -F "COLLECT_ON_WRITE_MUTATION_REPAIR_OK"
 
 -- query 18
 -- @skip_result_check=true
-DROP TABLE ice_rest.nr_collect_on_write_${suite_uuid0}.cow_missing_parent_${uuid0} ;
+DROP TABLE ice_rest.nr_collect_on_write_${uuid0}.cow_missing_parent_${uuid0} ;

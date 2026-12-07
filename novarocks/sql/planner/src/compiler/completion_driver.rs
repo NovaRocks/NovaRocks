@@ -580,6 +580,48 @@ fn analyze_completed_catalog(
     state: SqlCatalogCompletionState,
     control: &SqlCompileControl,
 ) -> Result<CompilerStep, SqlCompileError> {
+    if !state.catalog.has_table_changes() {
+        return analyze_catalog_relations(state, control);
+    }
+    let semantics = if state.common.root_session_admitted {
+        state.common.session.sql_semantics.clone()
+    } else {
+        crate::sql_mode::query_sql_semantics(
+            &state.common.session.sql_semantics,
+            state.catalog.query(),
+        )?
+    };
+    let needs = state.catalog.prepare_table_changes(
+        Arc::clone(&state.common.functions),
+        Arc::clone(&state.common.sealed_functions),
+        &semantics,
+        state.common.constant_policy,
+        state.common.prepared_parameters.as_deref(),
+        control,
+    )?;
+    if !needs.is_empty() {
+        return Ok(CompilerStep::need(
+            SqlNeedBatch::TableChanges(needs),
+            CompilerContinuation::TableChanges(Box::new(state)),
+        ));
+    }
+    analyze_catalog_relations(state, control)
+}
+
+pub(super) fn resume_table_changes(
+    mut state: SqlCatalogCompletionState,
+    facts: Box<[super::TableChangesFact]>,
+    control: &SqlCompileControl,
+) -> Result<CompilerStep, SqlCompileError> {
+    control.check()?;
+    state.catalog.install_table_changes(facts)?;
+    analyze_catalog_relations(state, control)
+}
+
+fn analyze_catalog_relations(
+    state: SqlCatalogCompletionState,
+    control: &SqlCompileControl,
+) -> Result<CompilerStep, SqlCompileError> {
     let pass = TableSequencePass::request(
         Arc::clone(&state.common.sealed_functions),
         state.catalog.next_need_ordinal(),
@@ -801,6 +843,12 @@ fn insert_statistics_table(
     table: TableDef,
 ) -> Result<(), SqlCompileError> {
     let ScanSource::Sql(source) = &table.source;
+    if matches!(
+        source.kind,
+        crate::planner::table::SqlScanKind::TableChanges { .. }
+    ) {
+        return Ok(());
+    }
     match output.get(&source.binding) {
         Some(existing) if !same_statistics_table(existing, &table) => {
             Err(SqlCompileError::Compilation(format!(
@@ -1240,7 +1288,11 @@ fn collect_provider_needs_with_next(
                 )
                 .map_err(|error| SqlCompileError::Compilation(error.to_string()))?;
                 let (columns, predicate_columns) = provider_columns(&output_columns, &scan, work)?;
-                let predicates = if let Some(effects) = predicate_effects {
+                let predicates = if let Some(effects) = predicate_effects
+                    && !matches!(
+                        source.kind,
+                        crate::planner::table::SqlScanKind::TableChanges { .. }
+                    ) {
                     lower_provider_predicates(
                         &scan,
                         &predicate_columns,
@@ -1345,34 +1397,41 @@ pub(super) fn provider_columns(
     scan: &crate::planner::payload::PlanScanNode,
     work: &mut novarocks_type_contract::CompileCheckpoints<'_>,
 ) -> Result<ProviderColumnProjection, SqlCompileError> {
+    let ScanSource::Sql(source) = &scan.table.source;
+    let table_changes = matches!(
+        source.kind,
+        crate::planner::table::SqlScanKind::TableChanges { .. }
+    );
     let source_columns = scan
         .table
         .columns
         .iter()
         .chain(&scan.table.iceberg_row_lineage_metadata_columns);
     let mut source_scan_columns = BTreeMap::<_, Vec<_>>::new();
-    for column in &scan.columns {
+    for (index, column) in scan.columns.iter().enumerate() {
         work.step()?;
         source_scan_columns
             .entry(column.column_id)
             .or_default()
-            .push(column);
+            .push((index, column));
     }
     // A scan names the provider fields it reads, which need not be all of
     // them: a statement rewritten onto a materialized view reads the columns
     // that view was matched for. So each one is found by the name it carries
     // rather than by standing at the field's position.
     let mut source_by_name = BTreeMap::new();
-    for column in source_columns {
-        work.step()?;
-        if source_by_name
-            .insert(column.name.as_str(), column)
-            .is_some()
-        {
-            return Err(SqlCompileError::Compilation(format!(
-                "provider schema repeats the column name '{}'",
-                column.name
-            )));
+    if !table_changes {
+        for column in source_columns {
+            work.step()?;
+            if source_by_name
+                .insert(column.name.as_str(), column)
+                .is_some()
+            {
+                return Err(SqlCompileError::Compilation(format!(
+                    "provider schema repeats the column name '{}'",
+                    column.name
+                )));
+            }
         }
     }
     let mut columns = Vec::new();
@@ -1391,8 +1450,13 @@ pub(super) fn provider_columns(
                 output.column_id,
             )));
         }
-        let logical = matches[0];
-        let source = source_by_name.get(logical.name.as_str()).ok_or_else(|| {
+        let (index, logical) = matches[0];
+        let source = if table_changes {
+            scan.table.columns.get(index)
+        } else {
+            source_by_name.get(logical.name.as_str()).copied()
+        }
+        .ok_or_else(|| {
             SqlCompileError::Compilation(format!(
                 "scan source column '{}' is not a field of the provider schema",
                 logical.name
@@ -1439,15 +1503,20 @@ pub(super) fn provider_columns(
         let ordinal = u32::try_from(columns.len()).map_err(|_| {
             SqlCompileError::Compilation("provider projection exceeds u32".to_string())
         })?;
-        columns.push(
-            ProviderReadColumnNeed::try_new(
-                ordinal,
-                source.name.clone(),
-                source_value_type,
-                connector_type,
-            )
-            .map_err(|error| SqlCompileError::Compilation(error.to_string()))?,
-        );
+        let mut need = ProviderReadColumnNeed::try_new(
+            ordinal,
+            source.name.clone(),
+            source_value_type,
+            connector_type,
+        )
+        .map_err(|error| SqlCompileError::Compilation(error.to_string()))?;
+        if table_changes {
+            let index = u32::try_from(index).map_err(|_| {
+                SqlCompileError::Compilation("table_changes column index exceeds u32".into())
+            })?;
+            need = need.with_relation_column_index(index);
+        }
+        columns.push(need);
         if predicate_columns
             .insert(
                 output.column_id,
@@ -2544,7 +2613,7 @@ mod tests {
                         SqlNeedBatch::ProviderInputs { .. } => {
                             panic!("root intrinsic fixture has no system tables")
                         }
-                        SqlNeedBatch::TableSequenceArguments(_) => {
+                        SqlNeedBatch::TableSequenceArguments(_) | SqlNeedBatch::TableChanges(_) => {
                             panic!("root intrinsic fixture has no table arguments")
                         }
                     };
@@ -2805,7 +2874,7 @@ mod tests {
                 SqlNeedBatch::ProviderInputs { .. } => {
                     panic!("base query fixture has no system tables")
                 }
-                SqlNeedBatch::TableSequenceArguments(_) => {
+                SqlNeedBatch::TableSequenceArguments(_) | SqlNeedBatch::TableChanges(_) => {
                     panic!("base query fixture has no table arguments")
                 }
             };

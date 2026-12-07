@@ -61,6 +61,7 @@ impl Drop for PrivateRoot {
 
 #[test]
 fn declaration_is_bounded_private_and_debug_redacted() {
+    use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
     let root = PrivateRoot::new();
     let declaration = root.declaration(1000);
@@ -83,9 +84,23 @@ fn declaration_is_bounded_private_and_debug_redacted() {
         .domain_grants
         .push(duplicate.domain_grants[0].clone());
     assert!(duplicate.validate_envelope().is_err());
+    let mut at_limit = declaration.clone();
+    at_limit.domain_grants[0].parameters["request"] = "".into();
+    let overhead = serde_json::to_vec(&at_limit).unwrap().len();
+    at_limit.domain_grants[0].parameters["request"] =
+        "x".repeat(MAX_DECLARATION_BYTES - overhead).into();
     let large = root.0.join("large.json");
-    std::fs::write(&large, vec![b' '; MAX_DECLARATION_BYTES + 1]).unwrap();
-    std::fs::set_permissions(&large, std::fs::Permissions::from_mode(0o600)).unwrap();
+    at_limit.write_private(&large).unwrap();
+    assert_eq!(
+        std::fs::metadata(&large).unwrap().len(),
+        MAX_DECLARATION_BYTES as u64
+    );
+    SessionDeclaration::read_bounded(&large).unwrap();
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&large)
+        .unwrap();
+    file.write_all(b" ").unwrap();
     assert!(
         SessionDeclaration::read_bounded(&large)
             .unwrap_err()

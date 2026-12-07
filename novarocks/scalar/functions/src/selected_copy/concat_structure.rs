@@ -18,12 +18,13 @@
 //! Structural ports for the ONE pinned Arrow concat kernel. The caller keeps
 //! its existing payload/accounting and independently verified complete types.
 use super::{
-    CopyConstructionError, CopyError, CopyObservation, CopyOperationFacts, ScratchCoverage,
-    WorkObservation, add, preflight_original_concat_with_observation, take_host,
+    Block, CopyConstructionError, CopyError, CopyObservation, CopyOperationFacts, ScratchCoverage,
+    WorkObservation, add, mul, preflight_original_concat_with_observation, take_host,
 };
 use arrow_array::{Array, ArrayRef};
-use novarocks_type_contract::ValueSchemaCreation;
-use std::alloc::Layout;
+use arrow_schema::DataType;
+use novarocks_type_contract::{ValueSchemaCreation, owned_resources::vec::original_resize_growth};
+use std::{alloc::Layout, ops::Range};
 
 #[derive(Debug)]
 pub enum ConcatStructureFailure<H> {
@@ -51,6 +52,82 @@ impl<H> From<CopyError> for ConcatStructureFailure<H> {
     fn from(error: CopyError) -> Self {
         Self::Construction(error.into())
     }
+}
+
+/// Bounds the live scratch requested by this module's flat concat preflight.
+/// Use zero to include every layout, or the caller's allocation band minimum
+/// to include only layouts at or above that size. The caller supplies any
+/// allocator overhead and separate reference tables, scopes and output costs.
+/// An unsupported layout returns None, without classifying the actual concat.
+pub fn flat_concat_preflight_scratch_upper(
+    carrier: &DataType,
+    source_count: usize,
+    min_allocation_bytes: usize,
+) -> Result<Option<usize>, CopyError> {
+    let dictionary = match carrier {
+        DataType::Dictionary(keys, values)
+            if keys.as_ref() == &DataType::Int32 && values.as_ref() == &DataType::Utf8 =>
+        {
+            true
+        }
+        DataType::Null | DataType::Boolean | DataType::Binary | DataType::Utf8View => false,
+        other if other.primitive_width().is_some() => false,
+        _ => return Ok(None),
+    };
+    if source_count < 2 {
+        return Ok(Some(0));
+    }
+    let in_band = |layout: Layout| {
+        if layout.size() >= min_allocation_bytes {
+            layout.size()
+        } else {
+            0
+        }
+    };
+    // preflight_concat_structure_construction builds the exact borrowed
+    // reference table. full_child_selection keeps one exact Block table and
+    // at most one fresh single-range Vec per source.
+    let references = in_band(
+        Layout::array::<&dyn Array>(source_count)
+            .map_err(|cause| CopyError::layout::<&dyn Array>(source_count, cause))?,
+    );
+    let blocks = in_band(
+        Layout::array::<Block>(source_count)
+            .map_err(|cause| CopyError::layout::<Block>(source_count, cause))?,
+    );
+    let range = next_scratch_growth::<Range<usize>>(0)?;
+    let selection = add(blocks, mul(source_count, in_band(range.1))?)?;
+    let root = add(references, selection)?;
+    if !dictionary {
+        return Ok(Some(root));
+    }
+
+    // The dictionary path builds child_sources while the root tables remain
+    // live. Only the final child reference table overlaps the second
+    // full_child_selection for Utf8 values.
+    let mut capacity = 0;
+    let mut child_refs = 0;
+    let mut growth_peak = 0;
+    while capacity < source_count {
+        let (requested_capacity, layout) = next_scratch_growth::<&dyn Array>(capacity)?;
+        let next = in_band(layout);
+        growth_peak = growth_peak.max(add(child_refs, next)?);
+        child_refs = next;
+        capacity = requested_capacity;
+    }
+    Ok(Some(add(
+        root,
+        growth_peak.max(add(child_refs, selection)?),
+    )?))
+}
+
+fn next_scratch_growth<T>(capacity: usize) -> Result<(usize, Layout), CopyError> {
+    let growth = original_resize_growth::<T>(capacity, capacity, add(capacity, 1)?)
+        .map_err(|cause| CopyError::Control(crate::KernelFailure::from_domain(cause)))?;
+    let layout = growth.requested_backing.ok_or(CopyError::Invalid(
+        "concat scratch growth did not request an allocation",
+    ))?;
+    Ok((growth.requested_capacity, layout))
 }
 
 /// Inputs must already have the same fully checked execution declaration and
@@ -184,9 +261,81 @@ pub fn preflight_concat_structure_construction<H>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use arrow_array::Int64Array;
+    use arrow_array::types::Int32Type;
+    use arrow_array::{
+        BinaryArray, DictionaryArray, Int32Array, Int64Array, StringArray, StringViewArray,
+    };
     use novarocks_type_contract::ValueTypeStorageLifetime;
-    use std::cell::Cell;
+    use std::{cell::Cell, sync::Arc};
+
+    #[test]
+    fn flat_concat_preflight_scratch_covers_original_allocations() {
+        use crate::source_custody_resources_tests::measured;
+
+        let packed: ArrayRef = Arc::new(BinaryArray::from(vec![Some(&b"first"[..]), None]));
+        let view: ArrayRef = Arc::new(StringViewArray::from(vec![
+            Some("a value in the original external buffer"),
+            None,
+        ]));
+        let dictionary: ArrayRef = Arc::new(
+            DictionaryArray::<Int32Type>::try_new(
+                Int32Array::from(vec![Some(0), None]),
+                Arc::new(StringArray::from(vec![Some("the original value"), None])),
+            )
+            .unwrap(),
+        );
+        let number: ArrayRef = Arc::new(Int64Array::from(vec![Some(1), None]));
+        for array in [&packed, &view, &dictionary, &number] {
+            for count in [2, 9, 33, 65] {
+                let sources = std::iter::repeat_n(array, count).collect::<Vec<_>>();
+                let mut request = |_| Ok::<_, &'static str>(());
+                let mut opaque = |_| Ok::<_, &'static str>(());
+                let mut temporary = ValueSchemaCreation::new(
+                    ValueTypeStorageLifetime::pure(),
+                    &mut request,
+                    &mut opaque,
+                );
+                let mut request = |_| Ok::<_, &'static str>(());
+                let mut opaque = |_| Ok::<_, &'static str>(());
+                let mut retained = ValueSchemaCreation::new(
+                    ValueTypeStorageLifetime::pure(),
+                    &mut request,
+                    &mut opaque,
+                );
+                let (bound, quote) = measured(|| {
+                    flat_concat_preflight_scratch_upper(array.data_type(), count, 0)
+                        .unwrap()
+                        .unwrap()
+                });
+                assert_eq!(quote, (0, 0, 0, 0));
+                let (facts, actual) = measured(|| {
+                    preflight_concat_structure_construction(
+                        &sources,
+                        &mut temporary,
+                        &mut retained,
+                        &mut |_| Ok(()),
+                    )
+                });
+                facts.unwrap();
+                assert!(
+                    actual.2 <= bound,
+                    "{:?}: {} > {bound}",
+                    array.data_type(),
+                    actual.2
+                );
+                assert_eq!(actual.3, 0, "preflight returned only its numeric facts");
+            }
+        }
+        assert_eq!(
+            flat_concat_preflight_scratch_upper(&DataType::Int64, 2, 512).unwrap(),
+            Some(0)
+        );
+        assert_eq!(
+            flat_concat_preflight_scratch_upper(&DataType::FixedSizeBinary(4), 2, 0).unwrap(),
+            None
+        );
+        assert!(flat_concat_preflight_scratch_upper(&DataType::Utf8View, usize::MAX, 0).is_err());
+    }
 
     #[test]
     fn same_original_concat_values_and_source_refusal_preserve_paired_header_ports() {

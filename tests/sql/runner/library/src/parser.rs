@@ -574,14 +574,18 @@ fn structured_assertion_mut(meta: &mut QueryMeta) -> &mut QueryLifecycleStructur
         })
 }
 
+fn is_sequential_metadata(line: &str, meta_re: &Regex) -> bool {
+    parse_meta_line(line.trim(), meta_re)
+        .is_some_and(|(key, value)| key == "sequential" && parse_bool(&value).unwrap_or(false))
+}
+
 fn detect_case_sequential(lines: &[String], file_meta_lines: &[String], meta_re: &Regex) -> bool {
-    file_meta_lines.iter().any(|line| {
-        parse_meta_line(line, meta_re)
-            .map(|(k, v)| k == "sequential" && parse_bool(&v).unwrap_or(false))
-            .unwrap_or(false)
-    }) || lines
+    file_meta_lines
         .iter()
-        .any(|line| legacy_name_line_has_sequential_tag(line))
+        .any(|line| is_sequential_metadata(line, meta_re))
+        || lines
+            .iter()
+            .any(|line| legacy_name_line_has_sequential_tag(line))
 }
 
 pub fn parse_meta(lines: &[String], meta_re: &Regex) -> Result<QueryMeta> {
@@ -1623,6 +1627,7 @@ pub(crate) fn frame_case_source(source: &str, marker_re: &Regex) -> Result<CaseS
 pub struct CaseSourceDefinition {
     pub file_preface: std::ops::Range<usize>,
     pub file_meta: QueryMeta,
+    pub sequential_line: Option<usize>,
     pub steps: Vec<CaseSourceStep>,
 }
 
@@ -1676,15 +1681,42 @@ pub fn extract_case_source_definition(
             meta: merge_meta(&file_meta, &section_meta),
         });
     }
+    let sequential_line = source
+        .split_inclusive('\n')
+        .enumerate()
+        .scan(0, |offset, (index, line)| {
+            let start = *offset;
+            *offset += line.len();
+            Some((index + 1, start, line))
+        })
+        .find_map(|(line_number, start, line)| {
+            (legacy_name_line_has_sequential_tag(line)
+                || (frames.file_preface.contains(&start) && is_sequential_metadata(line, meta_re)))
+            .then_some(line_number)
+        });
     Ok(CaseSourceDefinition {
+        sequential_line,
         file_preface: frames.file_preface,
         file_meta,
         steps,
     })
 }
 
+#[cfg(test)]
 pub fn load_sql_case_from_file(
     sql_path: &Path,
+    meta_re: &Regex,
+    marker_re: &Regex,
+    variables: &HashMap<String, String>,
+) -> Result<Option<SqlCase>> {
+    let source = fs::read_to_string(sql_path)
+        .with_context(|| format!("read SQL case {}", sql_path.display()))?;
+    load_sql_case_from_source(sql_path, &source, meta_re, marker_re, variables)
+}
+
+pub(crate) fn load_sql_case_from_source(
+    sql_path: &Path,
+    source: &str,
     meta_re: &Regex,
     marker_re: &Regex,
     variables: &HashMap<String, String>,
@@ -1694,8 +1726,9 @@ pub fn load_sql_case_from_file(
         .and_then(|stem| stem.to_str())
         .ok_or_else(|| anyhow::anyhow!("invalid SQL file name: {}", sql_path.display()))?;
     let case_variables = case_placeholder_variables(variables, case_id)?;
-    load_sql_case_from_file_with_variables(
+    prepare_sql_case(
         sql_path,
+        source,
         meta_re,
         marker_re,
         &case_variables,

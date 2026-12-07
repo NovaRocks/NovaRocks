@@ -16,7 +16,7 @@
 // under the License.
 
 //! Append-only execution facts. Interpretation belongs to the verification consumer.
-use crate::suite_manifest::{EnvInputKind, SuiteManifest};
+use crate::suite_manifest::{EnvInput, EnvInputKind};
 use crate::types::{SqlCase, SqlStep, SuiteConfig};
 use anyhow::{Context, Result};
 use novarocks_cluster_harness::role_template_digest;
@@ -58,14 +58,16 @@ pub(crate) fn hash_file(path: &Path) -> Result<String> {
 pub(crate) fn optional_hash(path: Option<&Path>) -> Result<Option<String>> {
     path.filter(|p| p.exists()).map(hash_file).transpose()
 }
-pub(crate) fn environment(manifest: &SuiteManifest) -> Result<Value> {
+pub(crate) fn environment_for_inputs(inputs: &[EnvInput]) -> Result<Value> {
     let mut env = BTreeMap::new();
-    for input in manifest.env_inputs.iter().flatten() {
+    for input in inputs {
         let value = match std::env::var_os(&input.name) {
             None => "unset".to_owned(),
             Some(value) => match input.kind {
                 EnvInputKind::Value => digest(value.as_encoded_bytes()),
-                EnvInputKind::FileContent => hash_file(Path::new(&value))?,
+                EnvInputKind::FileContent => hash_file(Path::new(&value)).with_context(|| {
+                    format!("read file-content environment input {}", input.name)
+                })?,
             },
         };
         env.insert(input.name.clone(), value);
@@ -136,6 +138,7 @@ impl InputKind {
 struct TrackedInput {
     kind: InputKind,
     sha256: String,
+    batch: u64,
 }
 
 pub(crate) struct ResultsWriter {
@@ -284,18 +287,23 @@ impl ResultsWriter {
     fn track_input(&self, path: &Path, kind: InputKind) -> Result<String> {
         let sha256 = kind.hash(path)?;
         let mut inputs = self.inputs.lock().unwrap();
-        if let Some(previous) = inputs.get(path) {
+        let batch = self.batch.load(Ordering::Relaxed);
+        if let Some(previous) = inputs.get_mut(path) {
             anyhow::ensure!(
                 previous.kind == kind && previous.sha256 == sha256,
                 "execution input {} changed before launch",
                 path.display()
             );
+            if previous.batch != 0 {
+                previous.batch = batch;
+            }
         } else {
             inputs.insert(
                 path.to_path_buf(),
                 TrackedInput {
                     kind,
                     sha256: sha256.clone(),
+                    batch,
                 },
             );
         }
@@ -303,11 +311,13 @@ impl ResultsWriter {
     }
 
     fn inputs_stable(&self) -> bool {
+        let batch = self.batch.load(Ordering::Relaxed);
         self.inputs.lock().unwrap().iter().all(|(path, tracked)| {
-            tracked
-                .kind
-                .hash(path)
-                .is_ok_and(|value| value == tracked.sha256)
+            (tracked.batch != 0 && tracked.batch != batch)
+                || tracked
+                    .kind
+                    .hash(path)
+                    .is_ok_and(|value| value == tracked.sha256)
         })
     }
     pub fn select_batch(&self, batch: u64) {
@@ -360,6 +370,7 @@ impl ResultsWriter {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn suite_inputs(suite: &SuiteConfig) -> Result<Value> {
     suite_inputs_for_cases(suite, None)
 }
@@ -373,25 +384,61 @@ pub(crate) fn suite_inputs_for_cases(
         .parent()
         .context("suite directory has no parent")?
         .join("suite.toml");
-    let cases = crate::config::list_sql_files(&suite.sql_dir, &suite.sql_glob)?.into_iter().filter(|source| {
-        selected.is_none_or(|cases| source.file_stem().and_then(|stem| stem.to_str()).is_some_and(|stem| cases.contains(stem)))
-    }).map(|source| {
-        let id = source.file_stem().and_then(|s| s.to_str()).context("invalid SQL case name")?.to_owned();
-        let expected = suite.result_dir.as_ref().map(|dir| crate::results::case_result_path(dir, &id));
-        Ok(json!({"case":id,"source":source,"source_sha256":hash_file(&source).ok(),"expected":expected,
-            "expected_sha256":optional_hash(expected.as_deref())?}))
-    }).collect::<Result<Vec<Value>>>()?;
-    let mut facts = json!({"manifest_sha256":optional_hash(Some(&manifest_path))?,
-        "init_sha256":optional_hash(suite.init_sql.as_deref())?, "cleanup_sha256":optional_hash(suite.cleanup_sql.as_deref())?,
-        "env":environment(&suite.manifest)?,"cases":cases});
-    if let Some(inputs) = &suite.manifest.env_inputs {
-        facts["env_inputs"] = json!(inputs);
+    let mut cases = Vec::new();
+    let mut environment_by_member = BTreeMap::new();
+    let mut environment_inputs = BTreeMap::<String, EnvInput>::new();
+    for source in crate::config::list_sql_files(&suite.sql_dir, &suite.sql_glob)? {
+        let id = source
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .context("invalid SQL case name")?;
+        if selected.is_some_and(|selected| !selected.contains(id)) {
+            continue;
+        }
+        let expected = suite
+            .result_dir
+            .as_ref()
+            .map(|dir| crate::results::case_result_path(dir, id));
+        let conditions = suite.manifest.requirements(&manifest_path, id).conditions;
+        if let Some(inputs) = conditions.env_inputs {
+            for input in &inputs {
+                let merged = environment_inputs
+                    .entry(input.name.clone())
+                    .or_insert_with(|| input.clone());
+                anyhow::ensure!(
+                    merged == input,
+                    "conflicting selected environment declarations for {}",
+                    input.name
+                );
+            }
+            environment_by_member.insert(id.to_owned(), inputs);
+        }
+        let mut member = json!({
+            "case": id,
+            "source": source,
+            "source_sha256": hash_file(&source).ok(),
+            "expected": expected,
+            "expected_sha256": optional_hash(expected.as_deref())?
+        });
+        if let Some(session) = conditions.session {
+            member["session"] = json!(session);
+        }
+        cases.push(member);
+    }
+    let environment_inputs = environment_inputs.into_values().collect::<Vec<_>>();
+    let mut facts = json!({
+        "manifest_sha256": optional_hash(Some(&manifest_path))?,
+        "init_sha256": optional_hash(suite.init_sql.as_deref())?,
+        "cleanup_sha256": optional_hash(suite.cleanup_sql.as_deref())?,
+        "env": environment_for_inputs(&environment_inputs)?,
+        "cases": cases
+    });
+    if !environment_by_member.is_empty() {
+        facts["env_inputs"] = json!(environment_inputs);
+        facts["env_inputs_by_member"] = json!(environment_by_member);
     }
     if let Some(cases) = selected {
         facts["input_cases"] = json!(cases);
-    }
-    if !suite.manifest.session.is_empty() {
-        facts["session"] = json!(suite.manifest.session);
     }
     let mut value = facts.clone();
     value["inputs_sha256"] = json!(digest(&serde_json::to_vec(&facts)?));
@@ -420,75 +467,147 @@ pub(crate) fn declarations(
     root: &Path,
     suites: &BTreeMap<String, SuiteConfig>,
     members: &crate::suite_manifest::FunctionalMembers<'_>,
-    selection: Option<&crate::suite_manifest::FeatureSelection>,
+    feature_selection: Option<&crate::suite_manifest::FeatureSelection>,
+    selected: Option<&crate::fixture_context::SelectedSources>,
+    profile: Option<novarocks_cluster_harness::LaunchProfile>,
+    meta_re: &regex::Regex,
+    marker_re: &regex::Regex,
 ) -> Result<Value> {
-    let entries = suites
-        .values()
-        .filter(|suite| selection.is_none_or(|selected| selected.cases.contains_key(&suite.name)))
-        .map(|suite| {
-            let suite_dir = suite
-                .sql_dir
-                .parent()
-                .context("SQL suite directory has no parent")?;
-            let containers = ["suite.toml", "init.sql", "cleanup.sql"]
-                .into_iter()
-                .map(|name| owned_input(root, &suite_dir.join(name), OwnedInputKind::Container))
-                .collect::<Result<Vec<_>>>()?;
-            let mut cases = Vec::new();
-            for source in crate::config::list_sql_files(&suite.sql_dir, &suite.sql_glob)? {
-                let case = source
-                    .file_stem()
-                    .and_then(|stem| stem.to_str())
-                    .context("invalid SQL case name")?;
-                if selection.is_some_and(|selected| !selected.cases[&suite.name].contains(case)) {
-                    continue;
-                }
-                let features = members[suite.name.as_str()]
-                    .get(case)
-                    .with_context(|| format!("undeclared SQL case {}/{case}", suite.name))?;
-                let expected = suite
-                    .result_dir
-                    .as_ref()
-                    .map(|dir| crate::results::case_result_path(dir, case));
-                let mut inputs = vec![owned_input(root, &source, OwnedInputKind::Member)?];
-                if let Some(path) = &expected {
-                    inputs.push(owned_input(root, path, OwnedInputKind::Member)?);
-                }
-                inputs.extend(containers.iter().cloned());
-                cases.push(json!({
-                    "case": case,
-                    "id": format!("sql-case:{}/{case}", suite.name),
-                    "source": source,
-                    "expected": expected,
-                    "owned_inputs": inputs,
-                    "features": features
-                }));
+    use crate::run_variant::{default_profile, fixture_by_storage, offline_fixture_label};
+    if let Some(selection) = selected {
+        let errors = selection.load_errors();
+        anyhow::ensure!(
+            errors.is_empty(),
+            "cannot list SQL members whose conditions could not be resolved\n{}",
+            errors.join("\n")
+        );
+    }
+    let mut entries = Vec::new();
+    let mut batches = BTreeMap::<_, Vec<_>>::new();
+    for suite in suites.values() {
+        if selected.is_some_and(|selection| !selection.files.contains_key(&suite.name))
+            || feature_selection.is_some_and(|selection| !selection.cases.contains_key(&suite.name))
+        {
+            continue;
+        }
+        let suite_dir = suite
+            .sql_dir
+            .parent()
+            .context("SQL suite directory has no parent")?;
+        let containers = ["suite.toml", "init.sql", "cleanup.sql"]
+            .into_iter()
+            .map(|name| owned_input(root, &suite_dir.join(name), OwnedInputKind::Container))
+            .collect::<Result<Vec<_>>>()?;
+        let sources = if let Some(selection) = selected {
+            selection.files[&suite.name].clone()
+        } else {
+            crate::config::list_sql_files(&suite.sql_dir, &suite.sql_glob)?
+        };
+        let mut cases = Vec::new();
+        for source in sources {
+            let case = source
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .context("invalid SQL case name")?;
+            if feature_selection
+                .is_some_and(|selection| !selection.cases[&suite.name].contains(case))
+            {
+                continue;
             }
-            let mut facts = json!({
-                "name": suite.name,
-                "cases": cases,
-                "functional": suite.manifest.functional,
-                "explicit_only": suite.manifest.explicit_only,
-                "disabled_reason": suite.manifest.disabled_reason,
-                "heavy": suite.manifest.heavy,
-                "prepared_dataset": suite.manifest.prepared_dataset,
-                "tier": if suite.manifest.explicit_only { "full" } else { "admission" }
+            let features = members[suite.name.as_str()]
+                .get(case)
+                .with_context(|| format!("undeclared SQL case {}/{case}", suite.name))?;
+            let expected = suite
+                .result_dir
+                .as_ref()
+                .map(|dir| crate::results::case_result_path(dir, case));
+            let mut inputs = vec![owned_input(root, &source, OwnedInputKind::Member)?];
+            if let Some(path) = &expected {
+                inputs.push(owned_input(root, path, OwnedInputKind::Member)?);
+            }
+            inputs.extend(containers.iter().cloned());
+            let manifest = &suite.manifest;
+            let explicit_only = manifest.case_is_explicit(case);
+            let mut value = json!({
+                "case": case,
+                "id": format!("sql-case:{}/{case}", suite.name),
+                "source": source,
+                "expected": expected,
+                "owned_inputs": inputs,
+                "features": features,
+                "explicit_only": explicit_only,
+                "disabled_reason": manifest.disabled_reason,
+                "tier": if explicit_only { "full" } else { "admission" }
             });
-            if !suite.manifest.reference_inputs.is_empty() {
-                facts["reference_inputs"] = json!(suite.manifest.reference_inputs);
+            let owned_requirements;
+            let requirements = if let Some(selection) = selected {
+                &selection.requirements[&suite.name][case]
+            } else {
+                owned_requirements = crate::fixture_context::case_requirements(
+                    suite, case, &source, meta_re, marker_re,
+                )
+                .with_context(|| format!("resolve SQL member {}/{case}", suite.name))?
+                .0;
+                &owned_requirements
+            };
+            value["conditions"] = json!(requirements);
+            if selected.is_some() && manifest.disabled_reason.is_none() {
+                let key = (
+                    suite.name.clone(),
+                    crate::launch_profile_name(
+                        profile.unwrap_or_else(|| default_profile(requirements)),
+                    ),
+                    offline_fixture_label(requirements),
+                    fixture_by_storage(requirements),
+                );
+                batches.entry(key).or_default().push(case.to_owned());
             }
-            if !suite.manifest.session.is_empty() {
-                facts["session"] = json!(suite.manifest.session);
-            }
-            if let Some(inputs) = &suite.manifest.env_inputs {
-                facts["env_inputs"] = json!(inputs);
-            }
-            Ok(facts)
-        })
-        .collect::<Result<Vec<Value>>>()?;
+            cases.push(value);
+        }
+        if selected.is_some() && cases.is_empty() {
+            continue;
+        }
+        let declarations = &suite.manifest.conditions;
+        let all_explicit =
+            !cases.is_empty() && cases.iter().all(|case| case["explicit_only"] == true);
+        let mut facts = json!({
+            "name": suite.name,
+            "cases": cases,
+            "functional": suite.manifest.functional,
+            "explicit_only": all_explicit,
+            "disabled_reason": suite.manifest.disabled_reason,
+            "heavy": declarations.heavy,
+            "prepared_dataset": declarations.prepared_dataset,
+            "tier": if all_explicit { "full" } else { "admission" }
+        });
+        if let Some(inputs) = &declarations.reference_inputs {
+            facts["reference_inputs"] = json!(inputs);
+        }
+        if let Some(session) = &declarations.session {
+            facts["session"] = json!(session);
+        }
+        if let Some(inputs) = &declarations.env_inputs {
+            facts["env_inputs"] = json!(inputs);
+        }
+        entries.push(facts);
+    }
     let mut result = json!({"schema":1,"suites":entries});
-    if let Some(selected) = selection {
-        result["selection"] = json!(selected.report);
+    if let Some(feature_selection) = feature_selection {
+        result["selection"] = json!(feature_selection.report);
+    }
+    if let Some(selection) = selected {
+        result["batch_requirements"] = json!(
+            batches
+                .into_iter()
+                .map(|((suite, profile, fixture, storage), cases)| json!({
+                    "suite": suite, "profile": profile, "fixture": fixture,
+                    "cases": cases, "fixture_by_storage": storage,
+                }))
+                .collect::<Vec<_>>()
+        );
+        if entries.is_empty() && !selection.files.is_empty() {
+            result["empty_reason"] = json!(selection.empty_reason());
+        }
     }
     Ok(result)
 }
@@ -550,6 +669,7 @@ pub(crate) fn required(step: &SqlStep) -> Vec<&'static str> {
 
 #[derive(Default)]
 pub(crate) struct CaseEvidence {
+    pub schedule: Option<crate::case_schedule::ScheduleEvidence>,
     pub artifacts: Vec<PathBuf>,
     pub diagnostics: Vec<Value>,
     pub executed: Vec<Value>,
@@ -707,6 +827,7 @@ impl SuiteRecorder {
             evidence.failure.clone(),
             &evidence.diagnostics,
             reason,
+            evidence.schedule.as_ref(),
         );
     }
     fn write_case(
@@ -716,6 +837,7 @@ impl SuiteRecorder {
         failure: Option<Value>,
         diagnostics: &[Value],
         reason: Option<&str>,
+        schedule: Option<&crate::case_schedule::ScheduleEvidence>,
     ) {
         if !self.seen.lock().unwrap().insert(outcome.case_id.clone()) {
             return;
@@ -736,7 +858,7 @@ impl SuiteRecorder {
         };
         self.writer.observe(json!({"kind":"case","suite":self.config.name,"case":outcome.case_id,
             "lifecycle_id":self.lifecycle,"status":status,"reason":reason,"elapsed_ms":outcome.elapsed.as_millis(),
-            "oracle":oracle,"failure":failure,"artifacts":artifacts,"diagnostics":diagnostics}));
+            "oracle":oracle,"failure":failure,"artifacts":artifacts,"diagnostics":diagnostics,"schedule":schedule}));
     }
     pub fn load_failure(&self, failure: &crate::CaseLoadFailure) {
         let outcome = crate::CaseOutcome {
@@ -745,7 +867,7 @@ impl SuiteRecorder {
             elapsed: Default::default(),
             log: String::new(),
         };
-        self.write_case(&outcome,json!({"required":[],"executed":[],"expected_source":null}),Some(json!({"class":"load","error_code":null,"statement_index":null,"actual_digest":null,"error":failure.error})),&[],Some("load_failed"));
+        self.write_case(&outcome,json!({"required":[],"executed":[],"expected_source":null}),Some(json!({"class":"load","error_code":null,"statement_index":null,"actual_digest":null,"error":failure.error})),&[],Some("load_failed"),None);
     }
     pub fn init_failed(&self, cases: &[SqlCase]) {
         for case in cases {
@@ -766,6 +888,7 @@ impl SuiteRecorder {
                 None,
                 &[],
                 Some("suite_init_failed"),
+                None,
             );
         }
     }
@@ -778,7 +901,7 @@ impl SuiteRecorder {
     ) {
         for item in &outcome.outcomes {
             if let Some(load) = ps.load_failures.iter().find(|f| f.case_id == item.case_id) {
-                self.write_case(item,json!({"required":[],"executed":[],"expected_source":null}),Some(json!({"class":"load","error_code":null,"statement_index":null,"actual_digest":null,"error":load.error})),&[],Some("load_failed"));
+                self.write_case(item,json!({"required":[],"executed":[],"expected_source":null}),Some(json!({"class":"load","error_code":null,"statement_index":null,"actual_digest":null,"error":load.error})),&[],Some("load_failed"),None);
             } else if let Some(case) = ps.cases.iter().find(|c| c.case_id == item.case_id) {
                 let expected = self
                     .config
@@ -791,6 +914,7 @@ impl SuiteRecorder {
                     None,
                     &[],
                     (!init_errors.is_empty()).then_some("suite_init_failed"),
+                    None,
                 );
             }
         }
@@ -831,6 +955,27 @@ impl SuiteRecorder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tracked_inputs_follow_the_lifetime_of_their_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("results.jsonl");
+        let writer = ResultsWriter::create(dir.path(), output.to_str()).unwrap();
+        let shared = dir.path().join("shared.conf");
+        let private = dir.path().join("private.conf");
+        fs::write(&shared, "shared").unwrap();
+        fs::write(&private, "private").unwrap();
+        writer.track_file(&shared).unwrap();
+        writer.select_batch(1);
+        writer.track_file(&private).unwrap();
+        assert!(writer.inputs_stable());
+        fs::remove_file(&private).unwrap();
+        assert!(!writer.inputs_stable());
+        writer.select_batch(2);
+        assert!(writer.inputs_stable());
+        fs::write(&shared, "changed").unwrap();
+        assert!(!writer.inputs_stable());
+    }
+
     #[test]
     fn writer_is_exclusive_and_parallel_lines_are_complete() {
         let dir = tempfile::tempdir().unwrap();
@@ -1170,7 +1315,6 @@ mod lifecycle_tests {
             result_dir: Some(result_dir.clone()),
             sql_glob: "*.sql".into(),
             default_catalog: "default_catalog".into(),
-            default_db: String::new(),
             auto_case_db: false,
             verify_default: true,
             init_sql: None,
@@ -1251,6 +1395,8 @@ mod lifecycle_tests {
         (
             PreparedSuite {
                 ctx,
+                case_defaults: Default::default(),
+                case_references: Default::default(),
                 cases: vec![case],
                 load_failures: vec![],
                 init_hook: None,
@@ -1334,12 +1480,16 @@ mod lifecycle_tests {
         let (prepared, _) = prepared(dir.path());
         let mut suite = prepared.ctx.results.as_ref().unwrap().config.clone();
         let absent = suite_inputs(&suite).unwrap();
-        assert!(absent.get("session").is_none());
-        suite.manifest.session.pipeline_dop = Some(5);
+        assert!(absent["cases"][0].get("session").is_none());
+        suite.manifest.conditions.session = Some(crate::suite_manifest::SuiteSessionDefaults {
+            pipeline_dop: Some(5),
+        });
         let five = suite_inputs(&suite).unwrap();
-        assert_eq!(five["session"]["pipeline_dop"], 5);
+        assert_eq!(five["cases"][0]["session"]["pipeline_dop"], 5);
         assert_ne!(absent["inputs_sha256"], five["inputs_sha256"]);
-        suite.manifest.session.pipeline_dop = Some(6);
+        suite.manifest.conditions.session = Some(crate::suite_manifest::SuiteSessionDefaults {
+            pipeline_dop: Some(6),
+        });
         let six = suite_inputs(&suite).unwrap();
         assert_ne!(five["inputs_sha256"], six["inputs_sha256"]);
         assert_eq!(five["manifest_sha256"], six["manifest_sha256"]);
@@ -1353,7 +1503,7 @@ mod lifecycle_tests {
             ("regular", ""),
             (
                 "heavy",
-                "explicit_only = true\nprepared_dataset = { dataset = 'ssb', scale = '1' }\nheavy = { reason = 'dataset', detail = 'Prepared input' }\nenv_inputs = []\n",
+                "[conditions]\nexplicit_only = true\nprepared_dataset = { dataset = 'ssb', scale = '1' }\nheavy = { reason = 'dataset', detail = 'Prepared input' }\nenv_inputs = []\n",
             ),
             ("paused", "disabled_reason = 'Temporarily paused'\n"),
         ] {
@@ -1368,19 +1518,41 @@ mod lifecycle_tests {
         }
         let suites = crate::config::build_suite_configs(dir.path()).unwrap();
         let members = crate::suite_manifest::functional_members(&suites).unwrap();
-        let declared = declarations(dir.path(), &suites, &members, None).unwrap();
+        let meta = regex::Regex::new(r"^--\s*@([a-zA-Z0-9_]+)\s*=\s*(.+?)\s*$").unwrap();
+        let marker = regex::Regex::new(r"(?i)^--\s*query\s+(\d+)(?:\s+.*)?$").unwrap();
+        let declared = declarations(
+            dir.path(),
+            &suites,
+            &members,
+            None,
+            None,
+            None,
+            &meta,
+            &marker,
+        )
+        .unwrap();
         assert!(declared.get("selection").is_none());
         assert_eq!(declared["suites"].as_array().unwrap().len(), suites.len());
         for entry in declared["suites"].as_array().unwrap() {
             let name = entry["name"].as_str().unwrap();
             let manifest = &suites[name].manifest;
-            assert_eq!(entry["explicit_only"], json!(manifest.explicit_only));
-            assert_eq!(entry["heavy"], json!(manifest.heavy));
-            assert_eq!(entry["prepared_dataset"], json!(manifest.prepared_dataset));
+            assert_eq!(
+                entry["explicit_only"],
+                json!(manifest.case_is_explicit("one"))
+            );
+            assert_eq!(entry["heavy"], json!(manifest.conditions.heavy));
+            assert_eq!(
+                entry["prepared_dataset"],
+                json!(manifest.conditions.prepared_dataset)
+            );
             assert_eq!(entry["disabled_reason"], json!(manifest.disabled_reason));
             assert_eq!(
                 entry.get("env_inputs"),
-                manifest.env_inputs.as_ref().map(|_| &entry["env_inputs"])
+                manifest
+                    .conditions
+                    .env_inputs
+                    .as_ref()
+                    .map(|_| &entry["env_inputs"])
             );
             if name == "heavy" {
                 assert_eq!(entry["env_inputs"], json!([]));
@@ -1389,6 +1561,18 @@ mod lifecycle_tests {
             let case = &entry["cases"][0];
             assert_eq!(case["features"], json!({"primary":"limit","secondary":[]}));
             assert_eq!(case["id"], format!("sql-case:{name}/one"));
+            assert_eq!(
+                case["explicit_only"],
+                json!(manifest.case_is_explicit("one"))
+            );
+            assert_eq!(case["disabled_reason"], json!(manifest.disabled_reason));
+            if name == "heavy" {
+                assert_eq!(case["conditions"]["env_inputs"], json!([]));
+                assert_eq!(
+                    case["conditions"]["sources"]["env_inputs"][0]["key"],
+                    "conditions.env_inputs"
+                );
+            }
             let prefix = format!("tests/sql/correctness/{name}");
             assert_eq!(
                 case["owned_inputs"],
@@ -1411,7 +1595,17 @@ mod lifecycle_tests {
             .functional
             .primary = Some("limit".into());
         let members = crate::suite_manifest::functional_members(&suites).unwrap();
-        let after = declarations(dir.path(), &suites, &members, None).unwrap();
+        let after = declarations(
+            dir.path(),
+            &suites,
+            &members,
+            None,
+            None,
+            None,
+            &meta,
+            &marker,
+        )
+        .unwrap();
         let regular = &after["suites"][2];
         assert_eq!(regular["name"], "regular");
         for case in regular["cases"].as_array().unwrap() {
@@ -1426,25 +1620,43 @@ mod lifecycle_tests {
     fn selected_inputs_hash_only_the_native_union_members() {
         let dir = tempfile::tempdir().unwrap();
         let (prepared, _) = prepared(dir.path());
-        let config = &prepared.ctx.results.as_ref().unwrap().config;
+        let mut config = prepared.ctx.results.as_ref().unwrap().config.clone();
+        config.manifest.conditions.env_inputs = Some(Vec::new());
         let selected = BTreeSet::from(["one".into()]);
-        let original = suite_inputs_for_cases(config, Some(&selected)).unwrap();
+        let original = suite_inputs_for_cases(&config, Some(&selected)).unwrap();
         assert_eq!(original["input_cases"], json!(["one"]));
+        assert_eq!(original["env_inputs"], json!([]));
+        assert_eq!(original["env_inputs_by_member"], json!({"one": []}));
         fs::write(config.sql_dir.join("unselected.sql"), "SELECT 2;").unwrap();
+        let unselected_input = format!("NOVAROCKS_UNSELECTED_{}", now());
+        config.manifest.case_conditions.insert(
+            "unselected".into(),
+            crate::case_conditions::CaseConditions {
+                env_inputs: Some(vec![EnvInput {
+                    name: unselected_input.clone(),
+                    kind: EnvInputKind::FileContent,
+                }]),
+                ..Default::default()
+            },
+        );
         assert_eq!(
-            suite_inputs_for_cases(config, Some(&selected)).unwrap(),
+            suite_inputs_for_cases(&config, Some(&selected)).unwrap(),
             original
         );
         fs::remove_file(config.result_dir.as_ref().unwrap().join("one.result")).unwrap();
-        let changed = suite_inputs_for_cases(config, Some(&selected)).unwrap();
+        let changed = suite_inputs_for_cases(&config, Some(&selected)).unwrap();
         assert!(changed["cases"][0]["expected_sha256"].is_null());
         assert_ne!(changed["inputs_sha256"], original["inputs_sha256"]);
         assert_eq!(
-            suite_inputs(config).unwrap()["cases"]
+            suite_inputs(&config).unwrap()["cases"]
                 .as_array()
                 .unwrap()
                 .len(),
             2
+        );
+        assert_eq!(
+            suite_inputs(&config).unwrap()["env"][&unselected_input],
+            "unset"
         );
     }
 
@@ -1776,9 +1988,9 @@ mod lifecycle_tests {
     }
 
     #[test]
-    fn selection_precedes_a_policy_failure_without_a_launched_server() {
+    fn incompatible_profile_is_reported_before_any_run_output() {
         in_cli_test_process(
-            "results_record::lifecycle_tests::selection_precedes_a_policy_failure_without_a_launched_server",
+            "results_record::lifecycle_tests::incompatible_profile_is_reported_before_any_run_output",
             |root| {
                 use clap::Parser;
                 let (config, sql_dir, result_dir) = local_cli_inputs(
@@ -1786,7 +1998,7 @@ mod lifecycle_tests {
                     "-- query 1\n-- @query_lifecycle_fault=runtime-filter-contribution-ack-drop,0\nSELECT 1;\n",
                 );
                 let path = root.join("results.jsonl");
-                let cli = crate::Cli::try_parse_from([
+                let args = [
                     "sql-test",
                     "--suite",
                     "session",
@@ -1804,29 +2016,22 @@ mod lifecycle_tests {
                     "3",
                     "--cluster-launch-profile",
                     "performance",
-                    "-j",
-                    "1",
-                ])
-                .unwrap();
-                let error = crate::run_cli(cli).unwrap_err();
+                ];
+                let run = crate::run_cli(crate::Cli::try_parse_from(args).unwrap()).unwrap_err();
+                let check = crate::run_cli(
+                    crate::Cli::try_parse_from(args.into_iter().chain(["--check-run-inputs"]))
+                        .unwrap(),
+                )
+                .unwrap_err();
+                let diagnostic = format!("{run:#}");
+                assert_eq!(diagnostic, format!("{check:#}"));
+                assert!(diagnostic.contains("sql-case:session/one"), "{diagnostic}");
                 assert!(
-                    format!("{error:#}").contains("performance launch profile refuses"),
-                    "{error:#}"
+                    diagnostic
+                        .contains("development controls require the fault-scenario launch profile"),
+                    "{diagnostic}"
                 );
-                let records = rows(root);
-                assert_eq!(
-                    records
-                        .iter()
-                        .map(|row| row["kind"].as_str().unwrap())
-                        .collect::<Vec<_>>(),
-                    ["run", "selection", "server", "fixture", "end"]
-                );
-                assert_eq!(records[1]["suites"][0]["cases"][0]["case"], "one");
-                assert_eq!(
-                    records[2]["cleanup"],
-                    json!({"status":"not_launched","error":null,"residual_pids":[]})
-                );
-                assert_eq!(records[4]["exit_code"], 1);
+                assert!(!path.exists());
             },
         );
     }
@@ -1985,7 +2190,15 @@ mod lifecycle_tests {
         let ps = prepared_conversion(root.path(), &peer, &["SELECT 1 AS id"]);
         let path = root.path().join("result/one.result");
         fs::remove_file(&path).unwrap();
-        let outcome = crate::run_case(&ps.ctx, &ps.cases[0], &AtomicBool::new(false));
+        let outcome = crate::run_case(
+            &ps.ctx,
+            &ps.cases[0],
+            &AtomicBool::new(false),
+            crate::case_schedule::Dispatch::started(
+                std::time::Instant::now(),
+                crate::case_schedule::ScheduleSegment::Ordinary,
+            ),
+        );
         assert_eq!(outcome.status, CaseStatus::Fail);
         assert!(
             outcome
@@ -2017,7 +2230,15 @@ mod lifecycle_tests {
         let path = root.path().join("result/one.result");
         let original = "-- query 1\n-- legacy\nid\n9\n\n-- query 2\n-- legacy\nid\n1\n";
         fs::write(&path, original).unwrap();
-        let outcome = crate::run_case(&ps.ctx, &ps.cases[0], &AtomicBool::new(false));
+        let outcome = crate::run_case(
+            &ps.ctx,
+            &ps.cases[0],
+            &AtomicBool::new(false),
+            crate::case_schedule::Dispatch::started(
+                std::time::Instant::now(),
+                crate::case_schedule::ScheduleSegment::Ordinary,
+            ),
+        );
         assert_eq!(
             outcome.status,
             CaseStatus::Fail,
@@ -2056,7 +2277,15 @@ mod lifecycle_tests {
         let path = root.path().join("result/one.result");
         let original = "-- query 1\n-- legacy\nid\n9\n\n-- query 2\n-- legacy\nid\n1\n";
         fs::write(&path, original).unwrap();
-        let outcome = crate::run_case(&ps.ctx, &ps.cases[0], &AtomicBool::new(false));
+        let outcome = crate::run_case(
+            &ps.ctx,
+            &ps.cases[0],
+            &AtomicBool::new(false),
+            crate::case_schedule::Dispatch::started(
+                std::time::Instant::now(),
+                crate::case_schedule::ScheduleSegment::Ordinary,
+            ),
+        );
         assert_eq!(outcome.status, CaseStatus::Fail);
         let submitted = peer.finish();
         assert_eq!(
@@ -2094,7 +2323,15 @@ mod lifecycle_tests {
             let path = root.path().join("result/one.result");
             let original = "-- query 1\n-- legacy\nid\n1.0\n";
             fs::write(&path, original).unwrap();
-            let outcome = crate::run_case(&ps.ctx, &ps.cases[0], &AtomicBool::new(false));
+            let outcome = crate::run_case(
+                &ps.ctx,
+                &ps.cases[0],
+                &AtomicBool::new(false),
+                crate::case_schedule::Dispatch::started(
+                    std::time::Instant::now(),
+                    crate::case_schedule::ScheduleSegment::Ordinary,
+                ),
+            );
             assert_eq!(
                 outcome.status,
                 if passes {
@@ -2129,7 +2366,15 @@ mod lifecycle_tests {
         let path = root.path().join("result/one.result");
         let original = "-- query 1\n-- legacy\nid\n1\n";
         fs::write(&path, original).unwrap();
-        let outcome = crate::run_case(&ps.ctx, &ps.cases[0], &AtomicBool::new(false));
+        let outcome = crate::run_case(
+            &ps.ctx,
+            &ps.cases[0],
+            &AtomicBool::new(false),
+            crate::case_schedule::Dispatch::started(
+                std::time::Instant::now(),
+                crate::case_schedule::ScheduleSegment::Ordinary,
+            ),
+        );
         assert_eq!(outcome.status, CaseStatus::Fail);
         assert_eq!(peer.finish().len(), 1);
         let record = &rows(root.path())[0];
@@ -2537,15 +2782,12 @@ mod lifecycle_tests {
 
     #[test]
     fn declared_environment_distinguishes_unset_and_empty_without_mutating_process_env() {
-        let manifest = SuiteManifest {
-            env_inputs: Some(vec![crate::suite_manifest::EnvInput {
-                name: format!("NOVAROCKS_UNSET_{}", now()),
-                kind: EnvInputKind::Value,
-            }]),
-            ..SuiteManifest::default()
-        };
+        let inputs = [EnvInput {
+            name: format!("NOVAROCKS_UNSET_{}", now()),
+            kind: EnvInputKind::Value,
+        }];
         assert_eq!(
-            environment(&manifest)
+            environment_for_inputs(&inputs)
                 .unwrap()
                 .as_object()
                 .unwrap()

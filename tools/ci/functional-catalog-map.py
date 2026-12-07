@@ -89,7 +89,7 @@ def collect_members(features, suites, scenarios):
         for case in suite['cases']:
             member_id = f"sql-case:{suite['name']}/{case['case']}"
             require_owned_inputs(member_id, case)
-            add('SQL', member_id, case['features'], suite.get('disabled_reason'))
+            add('SQL', member_id, case['features'], case['disabled_reason'])
     for scenario in scenarios:
         member_id = f"system-scenario:{scenario['name']}"
         if {'impact', 'basis', 'initial_state'} & scenario.get('declaration', {}).keys():
@@ -124,12 +124,32 @@ def render_sql_table(suites, features):
         primary = suite['functional']['primary']
         if primary is not None and primary not in features:
             raise ValueError(f'unknown default primary feature {primary!r} for SQL suite {name}')
-        requirements = [suite['tier']]
-        heavy = suite.get('heavy')
-        if suite['explicit_only'] and not heavy:
-            raise ValueError(f'explicit SQL suite has no heavy declaration: {name}')
-        if heavy:
-            requirements.append(heavy['reason'] + ': ' + heavy['detail'])
+        tiers = sorted({case['tier'] for case in suite['cases']})
+        requirements = [' / '.join(tiers)]
+        topology = set()
+        fixtures = set()
+        heavy_reasons = set()
+        for case in suite['cases']:
+            conditions = case['conditions']
+            if 'real_backends' in conditions:
+                topology.add(f"{conditions['real_backends']} real BEs")
+            elif conditions.get('runner_cross_process'):
+                topology.add('runner-owned cross-process')
+            if 'prepared_dataset' in conditions:
+                dataset = conditions['prepared_dataset']
+                fixtures.add(f"{dataset['dataset']} scale {dataset['scale']} READY")
+            elif conditions.get('rest_isolation') == 'mv':
+                fixtures.add('private MV REST')
+            elif conditions.get('catalogs'):
+                fixtures.add('catalogs: ' + ', '.join(conditions['catalogs']))
+            heavy = conditions.get('heavy')
+            if case['explicit_only'] and not heavy:
+                raise ValueError(f"explicit SQL case has no heavy declaration: {case['id']}")
+            if heavy:
+                heavy_reasons.add(heavy['reason'] + ': ' + heavy['detail'])
+        requirements.extend(sorted(topology))
+        requirements.extend(sorted(fixtures))
+        requirements.extend(sorted(heavy_reasons))
         if suite.get('disabled_reason'):
             requirements.append('DISABLED: ' + suite['disabled_reason'])
         rows.append('| `{}` | {} | {} |'.format(

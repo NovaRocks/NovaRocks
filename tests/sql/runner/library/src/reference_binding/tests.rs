@@ -39,10 +39,10 @@ fn only_final_nonempty_selection_requests_the_union_and_retains_per_suite_facts(
     let bound = bind_selected(
         false,
         [
-            ("empty".into(), false, vec![ReferenceInput::TrinoJdbcDriver]),
-            ("ordinary".into(), true, vec![]),
-            ("first".into(), true, vec![ReferenceInput::TrinoImage]),
-            ("second".into(), true, vec![ReferenceInput::TrinoImage]),
+            ("empty", false, vec![ReferenceInput::TrinoJdbcDriver]),
+            ("ordinary", true, vec![]),
+            ("first", true, vec![ReferenceInput::TrinoImage]),
+            ("second", true, vec![ReferenceInput::TrinoImage]),
         ],
         |needed| {
             assert_eq!(needed, &BTreeSet::from([ReferenceInput::TrinoImage]));
@@ -67,7 +67,7 @@ fn dry_run_empty_selection_and_ordinary_selection_never_resolve() {
         (false, true, vec![]),
     ] {
         assert!(
-            bind_selected(dry_run, [("suite".into(), selected, inputs)], |_| panic!(
+            bind_selected(dry_run, [("suite", selected, inputs)], |_| panic!(
                 "must not resolve"
             ))
             .unwrap()
@@ -80,7 +80,7 @@ fn dry_run_empty_selection_and_ordinary_selection_never_resolve() {
 fn builder_failure_prevents_binding_any_suite() {
     let failure = bind_selected(
         false,
-        [("suite".into(), true, vec![ReferenceInput::TrinoImage])],
+        [("suite", true, vec![ReferenceInput::TrinoImage])],
         |_| anyhow::bail!("original builder failure"),
     );
     assert_eq!(failure.unwrap_err().to_string(), "original builder failure");

@@ -24,17 +24,26 @@ use super::{
     input::RawInput,
     operator::{ExitObservation, Operator},
     operator_exit::{ExitAction, OperatorExitScope, OwnedOperator},
-    shape::StepOperator,
+    shape::{SourceDrain, StepOperator},
     step::{AdmissionNext, InputResult, NextStep, RootPending, RootStep, StepResult, UpstreamPull},
 };
 use crate::runtime::{
     mem_tracker::MemTracker,
-    task::{ExecutionResult, PipelineOperation},
+    task::{ExecutionFailure, ExecutionResult, PipelineOperation, io::RootInputPermit},
 };
 use std::{
     ops::{Deref, DerefMut},
     sync::Arc,
 };
+
+pub(super) enum EdgePull {
+    Complete(StepResult),
+    Pending(RootPending),
+    PublicationRefused {
+        step: StepResult,
+        failure: ExecutionFailure,
+    },
+}
 
 pub(crate) struct OperatorInstance {
     ordinal: usize,
@@ -241,6 +250,20 @@ impl OperatorInstance {
     pub(crate) fn is_finished(&self) -> bool {
         matches!(self.next, NextStep::Finished)
     }
+    pub(crate) fn source_drain(&mut self) -> ExecutionResult<Option<SourceDrain>> {
+        if self.exit_started {
+            return Ok(None);
+        }
+        let drain = self
+            .inner
+            .source_drain()
+            .map_err(|cause| cause.at_operator(self.ordinal, PipelineOperation::Pull))?;
+        if matches!(drain, Some(SourceDrain::Finished)) {
+            self.next = NextStep::Finished;
+        }
+        Ok(drain)
+    }
+
     pub(crate) fn need_input(&self) -> bool {
         !self.finishing && matches!(self.next, NextStep::NeedInput)
     }
@@ -282,30 +305,50 @@ impl OperatorInstance {
             self.inner.release_root_workspace();
         }
     }
-    pub(crate) fn drive_precovered(
+    pub(super) fn drive_edge(
         &mut self,
         ctx: &mut DriverStep<'_>,
-        input: &crate::runtime::task::io::RootInputPermit,
-    ) -> ExecutionResult<RootStep> {
+        input: Option<&RootInputPermit>,
+    ) -> ExecutionResult<EdgePull> {
         let mut ctx = ctx.operator_step(self.ordinal, PipelineOperation::Pull);
         ctx.checkpoint()?;
         self.admission_next = None;
-        if let NextStep::Wait(wait) = &self.next
+        if input.is_some()
+            && let NextStep::Wait(wait) = &self.next
             && !wait.is_ready()
         {
-            return Ok(RootStep::Pending(RootPending::Wait(wait.clone())));
+            return Ok(EdgePull::Pending(RootPending::Wait(wait.clone())));
         }
-        let result = self
-            .inner
-            .drive_with_root_input(&mut ctx, input)
-            .inspect_err(|error| ctx.report_failure(error.clone()))?;
-        ctx.check_publication()
-            .inspect_err(|error| ctx.report_failure(error.clone()))?;
-        self.next = match &result {
-            RootStep::Complete(step) => step.next.clone(),
-            RootStep::Pending(pending) => pending.next(),
+        let result = match input {
+            Some(input) => self.inner.drive_with_root_input(&mut ctx, input),
+            None => self.inner.drive(&mut ctx).map(RootStep::Complete),
+        }
+        .inspect_err(|error| ctx.report_failure(error.clone()))?;
+        let exchange_candidate =
+            matches!(&result, RootStep::Complete(step) if step.exchange_handoff.is_some());
+        let publication = if exchange_candidate {
+            ctx.checkpoint().and_then(|()| ctx.check_publication())
+        } else {
+            ctx.check_publication()
         };
-        Ok(result)
+        if let Err(failure) = publication {
+            if exchange_candidate && let RootStep::Complete(step) = result {
+                // The driver installs custody before reporting the failure.
+                return Ok(EdgePull::PublicationRefused { step, failure });
+            }
+            ctx.report_failure(failure.clone());
+            return Err(failure);
+        }
+        Ok(match result {
+            RootStep::Complete(step) => {
+                self.next = step.next.clone();
+                EdgePull::Complete(step)
+            }
+            RootStep::Pending(pending) => {
+                self.next = pending.next();
+                EdgePull::Pending(pending)
+            }
+        })
     }
 }
 impl Deref for OperatorInstance {
@@ -354,17 +397,14 @@ impl StepOperator for OperatorInstance {
         result
     }
     fn drive(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
-        let mut ctx = ctx.operator_step(self.ordinal, PipelineOperation::Pull);
-        ctx.checkpoint()?;
-        self.admission_next = None;
-        let step = self
-            .inner
-            .drive(&mut ctx)
-            .inspect_err(|error| ctx.report_failure(error.clone()))?;
-        ctx.check_publication()
-            .inspect_err(|error| ctx.report_failure(error.clone()))?;
-        self.next = step.next.clone();
-        Ok(step)
+        match self.drive_edge(ctx, None)? {
+            EdgePull::Complete(step) => Ok(step),
+            EdgePull::PublicationRefused { failure, .. } => {
+                ctx.report_failure(failure.clone());
+                Err(failure)
+            }
+            EdgePull::Pending(_) => unreachable!("ordinary pull cannot retain Root input"),
+        }
     }
     fn finish(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<()> {
         if self.finishing {

@@ -52,6 +52,11 @@ pub use compiled_package::{
     CompiledPackageCompiler, CompiledPackageError, CompiledPackageInterpreter, CompiledTaskOptions,
     CompiledTaskProgram, CompiledTypeScope, CompiledTypeScopes, TypeConstructionError,
 };
+#[cfg(novarocks_dev_controls)]
+#[doc(hidden)]
+pub use execution_host::ordinary_preparation_test_support::{
+    NativePreparationMemoryObservation, observe_original_native_preparation,
+};
 pub use execution_host::{RpcTaskExecutionHost, TaskParticipationFacts};
 pub use participation_host::{RpcParticipationHost, RpcQueryExecutionResourceSnapshot};
 
@@ -88,7 +93,7 @@ pub use window_metadata_test_support::{
 };
 
 #[cfg(any(test, novarocks_dev_controls))]
-pub use compiled_package::compile_rpc_package_with_funding_for_test;
+pub use compiled_package::compile_rpc_package_with_metadata_hosts_for_test;
 
 #[cfg(any(test, novarocks_dev_controls))]
 pub use compiled_package::with_type_construction_for_test;

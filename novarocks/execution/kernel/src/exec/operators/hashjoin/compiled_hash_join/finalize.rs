@@ -393,6 +393,11 @@ impl SourceKernel for JoinFinalizeSource {
             Ok(ControlStep::Active)
         }
     }
+    fn source_drain(&mut self) -> ExecutionResult<crate::exec::pipeline::shape::SourceDrain> {
+        // Finalization consumes the original shared build and produces no input.
+        Ok(crate::exec::pipeline::shape::SourceDrain::Settle)
+    }
+
     fn poll_output(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
         let frame = Arc::clone(self.frame()?);
         let observable = frame.completion.observable();

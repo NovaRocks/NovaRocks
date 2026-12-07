@@ -1,10 +1,9 @@
+[conditions]
 explicit_only = true
-fixture_catalogs = ["ice_tpch"]
-heavy = { reason = "dataset", detail = "Requires a READY scale 1 TPC-H dataset, 1FE+3BE, serial execution and a clean performance launch." }
-
-[prepared_dataset]
-dataset = "tpc-h"
-scale = "1"
+real_backends = 3
+catalogs = ["ice_tpch"]
+prepared_dataset = { dataset = "tpc-h", scale = "1" }
+heavy = { reason = "dataset", detail = "Requires a READY scale 1 TPC-H dataset." }
 
 [functional]
 primary = "workload-query"

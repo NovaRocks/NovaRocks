@@ -56,6 +56,7 @@ pub struct Refusal {
     pub committed: u64,
     pub policy_revision: PolicyVersion,
     pub capacity_revision: u64,
+    pub(crate) constraint_slot: usize,
 }
 /// The node-local constraint over the original logical query's Works.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

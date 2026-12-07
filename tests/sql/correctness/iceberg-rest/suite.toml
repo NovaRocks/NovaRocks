@@ -15,15 +15,33 @@
 # specific language governing permissions and limitations
 # under the License.
 
+[conditions]
 explicit_only = false
-fixture_catalogs = ["ice_rest"]
+catalogs = ["ice_rest"]
 
-[fixture_case_catalogs]
-iceberg_rest_ivm_change_op_delta_source = ["ice_rest_mv"]
-iceberg_rest_view_materialized_view_guard = ["ice_rest_mv"]
-iceberg_rest_mv_target_catalog = ["ice_rest_mv"]
-iceberg_rest_mv_storage_capability_required = ["ice_rest_stock"]
-iceberg_rest_mv_ddl_errors = ["ice_rest_mv", "ice_rest_stock"]
+[case_conditions.iceberg_rest_ivm_change_op_delta_source]
+catalogs = ["ice_rest", "ice_rest_mv"]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.iceberg_rest_mv_ddl_errors]
+catalogs = ["ice_rest", "ice_rest_mv", "ice_rest_stock"]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.iceberg_rest_mv_storage_capability_required]
+catalogs = ["ice_rest", "ice_rest_stock"]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.iceberg_rest_mv_target_catalog]
+catalogs = ["ice_rest", "ice_rest_mv"]
+
+[case_conditions.iceberg_rest_view_materialized_view_guard]
+catalogs = ["ice_rest", "ice_rest_mv"]
+
+[case_conditions.pir8_iceberg_write_sink_shape]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.time_travel_unreferenced_snapshot_schema]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [fixture_case_local_views]
 iceberg_rest_mv_target_catalog = [

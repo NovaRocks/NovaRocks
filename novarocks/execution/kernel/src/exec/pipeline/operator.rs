@@ -59,6 +59,8 @@ pub enum BlockedReason {
     InputEmpty,
     /// Downstream cannot accept more output at the moment.
     OutputFull,
+    /// At least one operation in the blocked frontier needs memory.
+    Memory,
     /// Blocked on a dependency object (e.g. build-side ready).
     Dependency(DependencyHandle),
 }
