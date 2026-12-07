@@ -1928,7 +1928,7 @@ fn hold_parked(
     fault: &RootReplyFaultControl,
     candidate: &ExchangeFaultCandidate,
     minimum_duration: Duration,
-) -> Result<Park> {
+) -> Result<(Park, FlowSnapshot)> {
     let mut stable: Option<(Park, Instant)> = None;
     loop {
         context.remaining("observe the original Exchange source's actual park")?;
@@ -1944,13 +1944,20 @@ fn hold_parked(
             }
             if let Some((park, since)) = &stable
                 && since.elapsed() >= minimum_duration
+                && let Some(snapshots) = flow_snapshots(context)?
+                && let Some(receiver_window) = snapshots.into_iter().find(|snapshot| {
+                    snapshot.backend_index == candidate.backend_index
+                        && snapshot.granted_not_received_bytes > 0
+                        && snapshot.max_instance_window_used_bytes > 0
+                })
             {
-                return Ok(park.clone());
+                // The held Unit occupies funded byte credit even when the
+                // remaining backlog has already fit the receive window.
+                return Ok((park.clone(), receiver_window));
             }
         } else {
             stable = None;
         }
-        let _ = flow_snapshots(context)?;
         thread::park_timeout(POLL);
     }
 }
@@ -2304,7 +2311,7 @@ impl ExchangeFlow {
             // The held batch can use the empty-window floor. Prove pressure via
             // the actual receiver wait and independent query completion even
             // when the window cannot grant a separate same-stream successor.
-            let park = hold_parked(context, fault, &candidate, Duration::ZERO)?;
+            let (park, _) = hold_parked(context, fault, &candidate, Duration::ZERO)?;
             let same_stream_successor_applied = applied_successor(&fault.exchange_observation());
             fault.release_exchange();
             let rows = jobs[target].finish(context, Outcome::Rows)?;
@@ -2349,7 +2356,7 @@ impl ExchangeFlow {
             settings(true, 120),
         )?);
         let candidate = bind_candidate(context, fault, &jobs[0], &receiver)?;
-        let pressure = await_pressure(context, fault, &candidate)?;
+        let (park, receiver_window) = hold_parked(context, fault, &candidate, Duration::ZERO)?;
         jobs.push(QueryJob::start(
             context,
             self.intent.take(1)?,
@@ -2365,7 +2372,8 @@ impl ExchangeFlow {
         let first = jobs[0].finish(context, Outcome::Rows)?;
         phase(
             evidence,
-            json!({"candidate":candidate,"pressure":pressure,"second_query_finished_before_release":healthy,"first_query":first}),
+            json!({"candidate":candidate,"receiver_window":receiver_window,"actual_park":park,
+                "second_query_finished_before_release":healthy,"first_query":first}),
         );
         Ok(())
     }
@@ -2594,8 +2602,7 @@ impl ExchangeFlow {
             settings(true, 120),
         )?);
         let candidate = bind_candidate(context, fault, &jobs[0], &receiver)?;
-        let pressure = await_pressure(context, fault, &candidate)?;
-        let park = hold_parked(context, fault, &candidate, HOLD)?;
+        let (park, receiver_window) = hold_parked(context, fault, &candidate, HOLD)?;
         ensure!(
             HOLD.as_millis() > u128::from(TRANSPORT_MILLIS),
             "long-wait interval does not exceed actual transport deadline"
@@ -2607,7 +2614,7 @@ impl ExchangeFlow {
         let first_idle = await_flow_idle(context)?;
         phase(
             evidence,
-            json!({"candidate":candidate,"pressure":pressure,"actual_park":park,"continuous_park_millis":HOLD.as_millis(),
+            json!({"candidate":candidate,"receiver_window":receiver_window,"actual_park":park,"continuous_park_millis":HOLD.as_millis(),
             "transport_millis":TRANSPORT_MILLIS,"result":success,"actual_wake_same_epoch":true,"fault":first_fault,"idle":first_idle}),
         );
 
@@ -2666,7 +2673,7 @@ impl ExchangeFlow {
             settings(true, 120),
         )?);
         let candidate = bind_candidate(context, fault, &jobs[0], &receiver)?;
-        let pressure = await_pressure(context, fault, &candidate)?;
+        let (park, receiver_window) = hold_parked(context, fault, &candidate, Duration::ZERO)?;
         short_query(context)?;
         jobs.push(QueryJob::start(
             context,
@@ -2691,7 +2698,7 @@ impl ExchangeFlow {
         short_query(context)?;
         phase(
             evidence,
-            json!({"candidate":candidate,"actual_pressure":pressure,"short_query_before_release":true,
+            json!({"candidate":candidate,"receiver_window":receiver_window,"actual_park":park,"short_query_before_release":true,
             "healthy_query":other,"client_cancel_query_owner":cancelled,"actual_rpc_exits_before_rule_release":exited}),
         );
         Ok(())

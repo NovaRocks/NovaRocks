@@ -287,6 +287,15 @@ fn facts(c: u64, g: u64) -> ExchangeStreamFacts {
         ..Default::default()
     }
 }
+fn consumed_facts(final_sequence: u64, credit_end_offset: u64) -> ExchangeStreamFacts {
+    let final_sequence = ExchangeUnitSequence::try_new(final_sequence).unwrap();
+    ExchangeStreamFacts {
+        observed_end_sequence: Some(final_sequence),
+        sender_stopped: true,
+        receiver_closed: Some(ExchangeUnitCloseDisposition::Consumed { final_sequence }),
+        ..facts(final_sequence.get(), credit_end_offset)
+    }
+}
 fn unit_range(sequence: u64, start_offset: u64, wire_bytes: u64) -> ExchangeUnitRange {
     ExchangeUnitRange {
         sequence: ExchangeUnitSequence::try_new(sequence).unwrap(),
@@ -493,13 +502,7 @@ async fn pending_facts_survive_a_slow_subscriber_and_retirement_without_rebuild(
         port.observe(sibling(base, node), facts(0, 1));
     }
     let retired = sibling(base, stream_count - 1);
-    let terminal = ExchangeStreamFacts {
-        sender_stopped: true,
-        receiver_closed: Some(ExchangeUnitCloseDisposition::Consumed {
-            final_sequence: ExchangeUnitSequence::try_new(2).unwrap(),
-        }),
-        ..facts(2, 1)
-    };
+    let terminal = consumed_facts(2, 64);
     port.retire(retired, terminal);
     port.observe(retired, facts(0, 1));
     {
@@ -532,13 +535,7 @@ async fn delta_pages_rotate_past_continuously_refreshed_lower_streams() {
     let publisher = ExchangeGrantPublisher::install(port.clone(), None).unwrap();
     let mut stream = publisher.subscribe(subscription(base, 1)).unwrap();
     let retired = sibling(base, PAGE);
-    let terminal = ExchangeStreamFacts {
-        sender_stopped: true,
-        receiver_closed: Some(ExchangeUnitCloseDisposition::Consumed {
-            final_sequence: ExchangeUnitSequence::try_new(2).unwrap(),
-        }),
-        ..facts(2, 1)
-    };
+    let terminal = consumed_facts(2, 64);
     port.retire(retired, terminal);
     let snapshot = stream.next().await.unwrap().unwrap();
     assert!(snapshot.snapshot && snapshot.snapshot_complete);
@@ -588,22 +585,23 @@ fn observation_peer_metadata_uses_lifecycles_without_a_second_peer_quota() {
 
 #[test]
 fn out_of_order_full_observations_merge_watermarks_and_sticky_termination() {
-    let terminal = ExchangeStreamFacts {
-        sender_stopped: true,
-        receiver_closed: Some(ExchangeUnitCloseDisposition::Consumed {
-            final_sequence: ExchangeUnitSequence::try_new(4).unwrap(),
-        }),
-        ..facts(4, 3)
-    };
-    assert_eq!(merge_facts(terminal, facts(2, 3)).unwrap(), terminal);
-    assert_eq!(merge_facts(facts(2, 2), facts(1, 3)).unwrap(), facts(2, 3));
-    assert!(merge_facts(terminal, facts(3, 4)).is_err());
+    let terminal = consumed_facts(4, 64);
+    assert_eq!(merge_facts(terminal, facts(2, 64)).unwrap(), terminal);
+    assert_eq!(
+        merge_facts(facts(2, 32), facts(1, 64)).unwrap(),
+        facts(2, 64)
+    );
+    assert_eq!(
+        merge_facts(terminal, facts(3, 96)).unwrap(),
+        consumed_facts(4, 96)
+    );
+    assert!(merge_facts(terminal, facts(5, 64)).is_err());
     assert!(
         merge_facts(
             terminal,
             ExchangeStreamFacts {
                 receiver_closed: Some(ExchangeUnitCloseDisposition::Withdrawn),
-                ..facts(4, 3)
+                ..facts(4, 64)
             }
         )
         .is_err()
@@ -613,9 +611,9 @@ fn out_of_order_full_observations_merge_watermarks_and_sticky_termination() {
             facts(0, 0),
             ExchangeStreamFacts {
                 receiver_closed: Some(ExchangeUnitCloseDisposition::Consumed {
-                    final_sequence: ExchangeUnitSequence::try_new(u64::MAX).unwrap()
+                    final_sequence: ExchangeUnitSequence::try_new(4).unwrap()
                 }),
-                ..facts(u64::MAX, u64::MAX)
+                ..facts(4, 64)
             }
         )
         .is_err()
@@ -628,16 +626,8 @@ async fn contradictory_final_change_is_typed_refusal_not_reconnect() {
     let port = Arc::new(TestPort::default());
     let publisher = ExchangeGrantPublisher::install(port.clone(), None).unwrap();
     let mut stream = publisher.subscribe(subscription(base, 1)).unwrap();
-    port.observe(
-        base,
-        ExchangeStreamFacts {
-            receiver_closed: Some(ExchangeUnitCloseDisposition::Consumed {
-                final_sequence: ExchangeUnitSequence::try_new(2).unwrap(),
-            }),
-            ..facts(2, 1)
-        },
-    );
-    port.observe(base, facts(2, 2));
+    port.observe(base, consumed_facts(2, 32));
+    port.observe(base, consumed_facts(3, 64));
     let error = stream.next().await.unwrap().unwrap_err();
     assert_eq!(
         status_failure(&error),

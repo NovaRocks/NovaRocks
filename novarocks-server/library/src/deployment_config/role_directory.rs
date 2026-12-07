@@ -865,7 +865,11 @@ impl RoleDirectory {
                 return Err(self.error(
                     &entry.source,
                     DiagnosticKind::Unsupported(impact),
-                    Some(declaration.description),
+                    Some(
+                        declaration
+                            .recovery
+                            .map_or(declaration.description, |recovery| recovery.0),
+                    ),
                 ));
             }
             return Err(self.error(
