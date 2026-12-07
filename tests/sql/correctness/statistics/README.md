@@ -27,8 +27,7 @@ Root 和 query permit 验证分布式采集、发布及实际资源退出。
 隔离时，存储权限来自 runner 真正启动的 fixture handle：其 `RestStorageBinding` 原样绑定到
 NamespaceGuard，端点、凭证与 fixture 环境同步投影给 NovaRocks、Spark 和 Trino 消费者，
 最后由同一 fixture owner 清理。外部私有 Stock publication 的 URI 本身不授予存储权限；
-这里复用现有隔离 fixture 路径，不关闭共享存储检查。此 suite 与依赖共享环境的 suite
-不能放在同一次 runner 调用中；分别运行各 suite。
+这里复用现有隔离 fixture 路径，不关闭共享存储检查。runner 按实际环境要求分批。
 
 The suite deliberately uses small tables. Its purpose is statistics collection
 and plan visibility, not aggregate or low-cardinality runtime behavior.
@@ -42,3 +41,13 @@ Puffin metadata.
 Trino 参照的 Puffin 父表与 collect-on-write 独立读取验收已迁入显式
 [`trino-reference`](../trino-reference/README.md) suite。运行该 suite 时由入口按需创建并解析参照；
 默认 `statistics` suite 不再需要 Trino。
+
+## Runtime state after FE restart
+
+Run the explicit `sql-case:statistics/runtime_state_cut` member with
+`--cluster-mode cross-process --cluster-size 3`, using the bound REST Catalog
+and MinIO fixture. It publishes statistics through three independent Iceberg
+writes and restarts the FE. The test verifies that the process-local job is
+gone, the provider artifact remains readable, and a maintenance manifest
+rewrite preserves the lake state across another FE restart. Focused StateStore
+tests cover accelerator safety for garbage collection.

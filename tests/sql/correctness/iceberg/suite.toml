@@ -17,43 +17,149 @@
 
 [conditions]
 explicit_only = false
+
+[case_conditions.branch_write]
+catalogs = ["ice_rest"]
+
+[case_conditions.group_by_aggregate]
+catalogs = ["ice_rest"]
+
+[case_conditions.iceberg_branch_tag_ddl]
+catalogs = ["ice_rest"]
+
+[case_conditions.iceberg_in_list_predicate]
+catalogs = ["ice_rest"]
+
+[case_conditions.iceberg_metadata_entries]
+catalogs = ["ice_rest"]
+
+[case_conditions.iceberg_metadata_files]
+catalogs = ["ice_rest"]
+
+[case_conditions.iceberg_metadata_history]
+catalogs = ["ice_rest"]
+
+[case_conditions.iceberg_metadata_manifests]
+catalogs = ["ice_rest"]
+
+[case_conditions.iceberg_metadata_partitions]
+catalogs = ["ice_rest"]
+
+[case_conditions.iceberg_metadata_refs]
+catalogs = ["ice_rest"]
+
+[case_conditions.iceberg_metadata_snapshots]
+catalogs = ["ice_rest"]
+
+[case_conditions.iceberg_min_max_opt]
+catalogs = ["ice_rest"]
+
+[case_conditions.iceberg_read_block_output_policy]
+catalogs = ["ice_rest_add_files", "ice_rest_parquet_session", "ice_rest_parquet_output"]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.iceberg_read_semantics_equality_partition]
+catalogs = ["ice_rest"]
+
+[case_conditions.iceberg_read_semantics_row_lineage_evolution]
+catalogs = ["ice_rest"]
+
+[case_conditions.iceberg_rest_branch_tag_ddl]
+catalogs = ["ice_rest"]
+
+[case_conditions.iceberg_rest_cardinality]
+catalogs = ["ice_rest"]
+
+[case_conditions.iceberg_rest_time_travel]
+catalogs = ["ice_rest"]
+
+[case_conditions.iceberg_scan_pruning_correctness]
+catalogs = ["ice_rest"]
+
+[case_conditions.iceberg_snapshot_summary_totals]
 catalogs = ["ice_rest"]
 
 [case_conditions.iceberg_spark_procedures_basic]
+catalogs = ["ice_rest"]
 sequential_reason = { kind = "derived" }
 
 [case_conditions.iceberg_spark_procedures_errors]
+catalogs = ["ice_rest"]
 sequential_reason = { kind = "derived" }
 
+[case_conditions.iceberg_time_travel_select]
+catalogs = ["ice_rest"]
+
 [case_conditions.iceberg_v3_branch_row_lineage]
+catalogs = ["ice_rest"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
+[case_conditions.iceberg_v3_expire_snapshots]
+catalogs = ["ice_rest"]
+
 [case_conditions.iceberg_v3_optimize_compact_data_files]
+catalogs = ["ice_rest"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_v3_optimize_row_lineage]
+catalogs = ["ice_rest"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
+[case_conditions.iceberg_v3_remove_orphan_files]
+catalogs = ["ice_rest"]
+
+[case_conditions.iceberg_v3_rewrite_manifests]
+catalogs = ["ice_rest"]
+
 [case_conditions.iceberg_v3_row_lineage_uniqueness]
+catalogs = ["ice_rest"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.novarocks_full_metadata_depth64]
+catalogs = ["ice_rest"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.novarocks_history_future_partition_source]
+catalogs = ["ice_rest"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
-[case_conditions.optimize_retains_statistics]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+[case_conditions.optimize_parameters]
+catalogs = ["ice_rest"]
 
 [case_conditions.optimize_trino_selection]
+catalogs = ["ice_rest"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.runtime_file_pruning]
+catalogs = ["ice_rest"]
+
+[case_conditions.temporal_predicate_pruning]
+catalogs = ["ice_rest"]
+
+[case_conditions.time_travel_unreferenced_snapshot_schema]
+catalogs = ["ice_rest"]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.two_part_name_select]
+catalogs = ["ice_rest"]
+
+[case_conditions.update_branch_sequence]
+catalogs = ["ice_rest"]
+
+[case_conditions.variant_get]
+catalogs = ["ice_rest"]
+
+[case_conditions.variant_relational_keys]
+catalogs = ["ice_rest"]
 
 [functional]
 primary = "iceberg.metadata"
 
-[case_functions.analyze_ndv_join]
-primary = "statistics"
+[case_functions.branch_write]
+primary = "iceberg.refs"
+
+[case_functions.group_by_aggregate]
+primary = "iceberg.read"
 
 [case_functions.iceberg_branch_tag_ddl]
 primary = "iceberg.refs"
@@ -64,11 +170,23 @@ primary = "iceberg.read"
 [case_functions.iceberg_min_max_opt]
 primary = "iceberg.pruning"
 
+[case_functions.iceberg_read_block_output_policy]
+primary = "iceberg.read"
+
 [case_functions.iceberg_read_semantics_equality_partition]
 primary = "iceberg.read"
 
 [case_functions.iceberg_read_semantics_row_lineage_evolution]
 primary = "iceberg.read"
+
+[case_functions.iceberg_rest_branch_tag_ddl]
+primary = "iceberg.refs"
+
+[case_functions.iceberg_rest_cardinality]
+primary = "iceberg.read"
+
+[case_functions.iceberg_rest_time_travel]
+primary = "iceberg.refs"
 
 [case_functions.iceberg_scan_pruning_correctness]
 primary = "iceberg.pruning"
@@ -106,11 +224,32 @@ primary = "iceberg.read"
 [case_functions.optimize_parameters]
 primary = "table-maintenance"
 
-[case_functions.optimize_retains_statistics]
-primary = "statistics"
-
 [case_functions.optimize_trino_selection]
 primary = "table-maintenance"
 
 [case_functions.runtime_file_pruning]
 primary = "iceberg.pruning"
+
+[case_functions.temporal_predicate_pruning]
+primary = "iceberg.read"
+
+[case_functions.time_travel_unreferenced_snapshot_schema]
+primary = "iceberg.refs"
+
+[case_functions.two_part_name_select]
+primary = "iceberg.read"
+
+[case_functions.update_branch_sequence]
+primary = "iceberg.refs"
+
+[case_functions.variant_get]
+primary = "iceberg.read"
+
+[case_functions.variant_relational_keys]
+primary = "iceberg.read"
+
+[case_selection_groups]
+iceberg_rest_branch_tag_ddl = ["targeted", "cross-process-core"]
+iceberg_rest_cardinality = ["targeted", "cross-process-core"]
+iceberg_rest_time_travel = ["targeted", "cross-process-core"]
+time_travel_unreferenced_snapshot_schema = ["targeted", "cross-process-core"]

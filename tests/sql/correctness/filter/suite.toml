@@ -15,12 +15,11 @@
 # specific language governing permissions and limitations
 # under the License.
 
+selection_groups = ["smoke", "cross-process-core"]
+
 [conditions]
 explicit_only = false
 catalogs = ["ice_rest"]
 
 [functional]
 primary = "filter"
-
-[case_functions.filter_project_sort_limit_combo]
-primary = "sort"

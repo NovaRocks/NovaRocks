@@ -110,16 +110,28 @@ reclassify_existing_run >"$test_root/reclassify.log"
 grep -F '| s | PASS |' "$test_root/reclassify/summary.md" >/dev/null
 test "$raw_before" = "$(shasum -a 256 "$test_root/reclassify/sql/s.results.jsonl")"
 
-# The default tier delegates to native default discovery.
+# Native discovery distinguishes the requested group from full-suite eligibility.
 cat >"$test_root/sql-runner" <<'RUNNER'
 #!/usr/bin/env bash
+set -e
+if [ -n "${DISCOVERY_ARGV:-}" ]; then
+  printf '%s\n' "$@" >"$DISCOVERY_ARGV"
+fi
 [ "$1" = --list-suites ] && [ "$2" = --suite ] && [ "$3" = all ] || exit 2
-printf '%s\n' analytic decimal materialized-view mv-rewrite runtime-filter-distributed sql-reject subquery
+shift 3
+case "$*" in
+  '') printf '%s\n' analytic decimal materialized-view mv-rewrite runtime-filter sql-reject subquery ;;
+  --include-explicit) printf '%s\n' filter ssb ;;
+  '--selection-group smoke') printf '%s\n' sort ;;
+  '--selection-group targeted') printf '%s\n' optimizer ;;
+  '--selection-group cross-process-core') printf '%s\n' runtime-filter ;;
+  *) exit 2 ;;
+esac
 RUNNER
 chmod +x "$test_root/sql-runner"
 ci_bound_binary() { printf '%s\n' "$test_root/sql-runner"; }
-defaults="$(ci_tier_suites full "$REPO_ROOT")"
-for name in decimal materialized-view mv-rewrite runtime-filter-distributed sql-reject subquery; do
+defaults="$(ci_discover_sql_suites "$REPO_ROOT" default)"
+for name in decimal materialized-view mv-rewrite runtime-filter sql-reject subquery; do
   grep -Fx "$name" <<<"$defaults" >/dev/null
 done
 
@@ -392,7 +404,13 @@ done
   NOVAROCKS_FE_ETC_DIR=fixture-fe
   NOVAROCKS_BE_ETC_DIR=fixture-be
   ci_novarocks_binary_path() { printf '/fixture/novarocks\n'; }
-  ci_bound_binary() { printf '/fixture/%s\n' "$1"; }
+  ci_bound_binary() {
+    case "$1" in
+      novarocks-sql-test) printf '%s\n' "$test_root/sql-runner" ;;
+      *) printf '/fixture/%s\n' "$1" ;;
+    esac
+  }
+  export DISCOVERY_ARGV="$CI_RUN_DIR/discovery.argv"
   ci_run_recorded_logged() {
     shift 4
     printf '%s\n' "$@" >> "$CI_RUN_DIR/native.argv"
@@ -405,38 +423,105 @@ done
   ci_record_stage() { :; }
   ci_render_summary() { :; }
   ci_mark_failure_tail() { :; }
+  arg_value() { awk -v option="$2" '$0 == option { getline; print }' "$1"; }
   RUN_MODE=explicit
-  REQUESTED_SUITES=(optimizer-dist)
+  CI_TIER=smoke
+  REQUESTED_SUITES=(optimizer)
   SQL_CLUSTER_MODE=cross-process
   SQL_CLUSTER_SIZE=5
   unset SQL_QUERY_TIMEOUT_SECONDS
   run_sql_suites
-  grep -Fx -- --include-explicit "$CI_RUN_DIR/native.argv"
-  [ "$(awk '/^--cluster-size$/ { getline; print }' "$CI_RUN_DIR/native.argv")" = 5 ]
+  grep -Fqx -- --include-explicit "$CI_RUN_DIR/native.argv"
+  [ "$(arg_value "$CI_RUN_DIR/native.argv" --suite)" = optimizer ]
+  [ "$(arg_value "$CI_RUN_DIR/native.argv" --cluster-size)" = 5 ]
+  [ "$(arg_value "$CI_RUN_DIR/native.argv" --mode)" = verify ]
+  [ ! -e "$DISCOVERY_ARGV" ]
+  if grep -Fqx -- --selection-group "$CI_RUN_DIR/native.argv"; then exit 1; fi
   if grep -Fqx -- -j "$CI_RUN_DIR/native.argv"; then exit 1; fi
   if grep -Fqx -- --query-timeout "$CI_RUN_DIR/native.argv"; then exit 1; fi
+  mv "$CI_RUN_DIR/native.argv" "$CI_RUN_DIR/explicit.argv"
 
-  mv "$CI_RUN_DIR/native.argv" "$CI_RUN_DIR/main.argv"
+  RUN_MODE=all-discovered
+  run_sql_suites
+  grep -Fqx -- --include-explicit "$DISCOVERY_ARGV"
+  grep -Fqx -- --include-explicit "$CI_RUN_DIR/native.argv"
+  if grep -Fqx -- --selection-group "$CI_RUN_DIR/native.argv"; then exit 1; fi
+  mv "$CI_RUN_DIR/native.argv" "$CI_RUN_DIR/all-discovered.argv"
+
+  RUN_MODE=stable
+  CI_TIER=full
+  run_sql_suites
+  [ "$(arg_value "$DISCOVERY_ARGV" --suite)" = all ]
+  if grep -Eq '^--(selection-group|include-explicit)$' "$CI_RUN_DIR/native.argv"; then exit 1; fi
+  mv "$CI_RUN_DIR/native.argv" "$CI_RUN_DIR/full.argv"
+
+  for CI_TIER in smoke targeted; do
+    run_sql_suites
+    [ "$(arg_value "$DISCOVERY_ARGV" --suite)" = all ]
+    [ "$(arg_value "$DISCOVERY_ARGV" --selection-group)" = "$CI_TIER" ]
+    [ "$(arg_value "$CI_RUN_DIR/native.argv" --selection-group)" = "$CI_TIER" ]
+    [ "$(arg_value "$CI_RUN_DIR/native.argv" --cluster-mode)" = cross-process ]
+    [ "$(arg_value "$CI_RUN_DIR/native.argv" --cluster-size)" = 5 ]
+    [ "$(arg_value "$CI_RUN_DIR/native.argv" --mode)" = verify ]
+    if grep -Fqx -- --include-explicit "$CI_RUN_DIR/native.argv"; then exit 1; fi
+    mv "$CI_RUN_DIR/native.argv" "$CI_RUN_DIR/$CI_TIER.argv"
+  done
+  [ "$(arg_value "$CI_RUN_DIR/smoke.argv" --suite)" = sort ]
+  [ "$(arg_value "$CI_RUN_DIR/targeted.argv" --suite)" = optimizer ]
+
   NOVA_CI_NATIVE_CROSS_PROCESS_CORE=1
-  ci_cross_process_suites() { printf 'optimizer-dist\n'; }
+  NOVA_CI_NATIVE_CROSS_PROCESS_FULL=0
   SQL_QUERY_TIMEOUT_SECONDS=42
   run_cross_process_sql_suites
-  [ "$(awk '/^--cluster-size$/ { getline; print }' "$CI_RUN_DIR/native.argv")" = 3 ]
-  [ "$(awk '/^--query-timeout$/ { getline; print }' "$CI_RUN_DIR/native.argv")" = 42 ]
+  [ "$(arg_value "$DISCOVERY_ARGV" --suite)" = all ]
+  [ "$(arg_value "$DISCOVERY_ARGV" --selection-group)" = cross-process-core ]
+  [ "$(arg_value "$CI_RUN_DIR/native.argv" --selection-group)" = cross-process-core ]
+  [ "$(arg_value "$CI_RUN_DIR/native.argv" --suite)" = runtime-filter ]
+  [ "$(arg_value "$CI_RUN_DIR/native.argv" --cluster-mode)" = cross-process ]
+  [ "$(arg_value "$CI_RUN_DIR/native.argv" --cluster-size)" = 3 ]
+  [ "$(arg_value "$CI_RUN_DIR/native.argv" --mode)" = verify ]
+  [ "$(arg_value "$CI_RUN_DIR/native.argv" --query-timeout)" = 42 ]
   if grep -Fqx -- -j "$CI_RUN_DIR/native.argv"; then exit 1; fi
   if grep -Fqx -- --include-explicit "$CI_RUN_DIR/native.argv"; then exit 1; fi
-
   mv "$CI_RUN_DIR/native.argv" "$CI_RUN_DIR/core.argv"
+
+  NOVA_CI_NATIVE_CROSS_PROCESS_FULL=1
+  run_cross_process_sql_suites
+  if grep -Eq '^--(selection-group|include-explicit)$' "$DISCOVERY_ARGV" "$CI_RUN_DIR/native.argv"; then exit 1; fi
+  mv "$CI_RUN_DIR/native.argv" "$CI_RUN_DIR/cross-process-full.argv"
+
   ci_start_external_sql_fixture() {
     printf '%s\n' "$@" > "$CI_RUN_DIR/external-check.argv"
-    return 75
+    CI_EXTERNAL_RUN_CONTEXT=context
+    CI_EXTERNAL_PROOF=proof
+    return "$external_status"
   }
+  ci_run_recorded_external_sql() {
+    shift 3
+    printf '%s\n' "$@" > "$CI_RUN_DIR/native.argv"
+    CI_EXTERNAL_STOP_FAILED=0
+  }
+  CI_TIER=smoke
   SQL_CLUSTER_MODE=all-in-one
   SQL_CLUSTER_SIZE=1
+  CI_SERVER_PORT=8080
+  external_status=0
+  run_sql_suites
+  [ "$(arg_value "$DISCOVERY_ARGV" --selection-group)" = smoke ]
+  for argv in "$CI_RUN_DIR/external-check.argv" "$CI_RUN_DIR/native.argv"; do
+    [ "$(arg_value "$argv" --suite)" = sort ]
+    [ "$(arg_value "$argv" --mode)" = verify ]
+    [ "$(arg_value "$argv" --selection-group)" = smoke ]
+    [ "$(arg_value "$argv" --cluster-mode)" = all-in-one ]
+    [ "$(arg_value "$argv" --cluster-size)" = 1 ]
+  done
+  [ "$(arg_value "$CI_RUN_DIR/native.argv" --external-fixture-proof)" = proof ]
+  mv "$CI_RUN_DIR/native.argv" "$CI_RUN_DIR/external-run.argv"
+
+  external_status=75
   code=0
   run_sql_suites || code=$?
   [ "$code" = 75 ]
-  [ "$(awk '/^--cluster-mode$/ { getline; print }' "$CI_RUN_DIR/external-check.argv")" = all-in-one ]
   [ ! -e "$CI_RUN_DIR/native.argv" ]
 )
 

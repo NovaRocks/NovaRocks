@@ -17,326 +17,475 @@
 
 [conditions]
 explicit_only = false
-catalogs = ["ice_rest"]
-rest_isolation = "mv"
 
 [case_conditions.iceberg_backed_mv_aggregate_avg_min_max]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
-
-[case_conditions.iceberg_backed_mv_base_recreate_and_rewrite]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
-
-[case_conditions.iceberg_backed_mv_basic_lifecycle]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_backed_mv_merge_mor]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
-
-[case_conditions.iceberg_backed_mv_pk_invalid]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_backed_mv_projection_filter]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_backed_mv_projection_hidden_pk_delete]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_backed_mv_projection_partition_evolution_delete]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_backed_mv_refresh_strategy]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_a11_base_add_unrelated_column]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_a11_base_drop_add_same_name]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_a11_base_drop_referenced]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_a11_base_drop_unreferenced]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_a11_base_rename_referenced]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_a11_base_rename_unreferenced]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_a11_base_reorder_columns]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_a11_base_type_change_referenced]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_a11_base_uuid_changed]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_a11_full_rebuild_after_evolution]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_a11_target_field_id_mismatch]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_a1_large_delta_mixed]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_a1_update_only]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_aggregate_a11_base_nullability_change_referenced]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_aggregate_a11_base_rename_group_key]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_aggregate_a11_base_rename_measure]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_aggregate_base_partition_evolution]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_aggregate_bool_and]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_aggregate_bool_or]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_aggregate_count_distinct_scope]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_aggregate_count_only_delete_boundary]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_aggregate_cross_join]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_aggregate_cross_join_bag_delta]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_aggregate_filter_join]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_aggregate_min_max_bool]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_aggregate_min_max_date]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_aggregate_min_max_decimal128]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_aggregate_min_max_delete_boundary]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_aggregate_min_max_delete_non_boundary]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_aggregate_min_max_float]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_aggregate_min_max_insert_only]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_aggregate_min_max_partitioned]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_aggregate_min_max_string]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_aggregate_min_max_timestamp]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_aggregate_nested_join]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
-
-[case_conditions.iceberg_ivm_aggregate_target]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_base_delete_row_lineage]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_branch_union_aggregate]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_content_apply_bag]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_cost_explain]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_delete_applicability]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
-
-[case_conditions.iceberg_ivm_drop_base_with_mv]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
-
-[case_conditions.iceberg_ivm_empty_delta_metadata_only]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_fan_in_aggregate_union]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_fan_in_aggregate_union_calibrated]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_full_after_repartition]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_join_a11_base_drop_referenced]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_join_a11_base_type_change_referenced]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_join_aggregate]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_join_aggregate_a11_base_rename_group_key]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_join_aggregate_a11_base_rename_join_key]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_join_aggregate_base_partition_evolution]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_join_aggregate_min_max]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_join_content_apply]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_join_full_refresh_runtime_filter]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_join_key_update_multiplicity]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_join_refresh_logical_plan]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
-
-[case_conditions.iceberg_ivm_join_reject_unsupported]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_join_two_base_delta]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
-
-[case_conditions.iceberg_ivm_mv_dependency_graph]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_noop_and_stale_refresh]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_optimize_replace_refresh]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_optimize_truncate_projection_refresh]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_partition_replace]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_partitioned_aggregate_day_transform]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
-
-[case_conditions.iceberg_ivm_partitioned_aggregate_target]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_partitioned_join_aggregate_dim_move]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_projection_repartition]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
-
-[case_conditions.iceberg_ivm_refresh_policy_metadata]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
-
-[case_conditions.iceberg_ivm_rejects_non_v3_base]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
-
-[case_conditions.iceberg_ivm_source_v2_admission]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_strategy_explain]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
-
-[case_conditions.iceberg_ivm_target_visibility_and_drop]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_union_of_aggregate_over_join]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_union_projection_filter]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
-
-[case_conditions.iceberg_ivm_union_shape_rejects_unsupported]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_whole_file_delete_matches_row_delete]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "derived" }
+
+[case_conditions.iceberg_mv_aggregate_change_stream_apply]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+env_inputs = []
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.iceberg_mv_delete_verification_insufficient]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+env_inputs = []
+sequential_reason = { kind = "derived" }
+
+[case_conditions.iceberg_mv_demand_filter]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+env_inputs = []
+sequential_reason = { kind = "derived" }
+
+[case_conditions.iceberg_mv_join_incremental_delete]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+env_inputs = []
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.iceberg_mv_target_enumeration_incomplete]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+env_inputs = []
+sequential_reason = { kind = "derived" }
+
+[case_conditions.iceberg_rest_ivm_change_op_delta_source]
+catalogs = ["ice_rest", "ice_rest_mv"]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.imv_aggregate_filter_join_logical]
+catalogs = ["ice_rest", "ice_rest_mv"]
+session = { pipeline_dop = 5 }
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.imv_aggregate_logical_cutover]
+catalogs = ["ice_rest", "ice_rest_mv"]
+session = { pipeline_dop = 5 }
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.imv_aggregate_nested_join_logical]
+catalogs = ["ice_rest", "ice_rest_mv"]
+session = { pipeline_dop = 5 }
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.imv_join_aggregate_logical_cutover]
+catalogs = ["ice_rest", "ice_rest_mv"]
+session = { pipeline_dop = 5 }
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.imv_projection_filter_cutover_basic]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
-[case_conditions.rwm18_ivm_refresh_after_metadata_delete]
+[case_conditions.imv_projection_filter_logical_cutover]
+catalogs = ["ice_rest", "ice_rest_mv"]
+session = { pipeline_dop = 5 }
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.incremental_refresh_plan_shape]
+catalogs = ["ice_rest", "ice_rest_mv"]
+session = { pipeline_dop = 5 }
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.mv_external_view_definition_reset]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+env_inputs = []
+query_timeout_secs = 300
+auto_case_db = true
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.mv_refresh_policy_rest]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+env_inputs = []
+query_timeout_secs = 300
+auto_case_db = true
 sequential_reason = { kind = "derived" }
 
-[case_conditions.trino_mv_aggregate_admission]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+[case_conditions.rwm18_ivm_refresh_after_metadata_delete]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+sequential_reason = { kind = "derived" }
 
-[case_conditions.trino_mv_column_names]
+[case_conditions.spark_rest_minio_v3_mv_refresh]
+catalogs = ["ice_rest_add_files", "ice_rest_mv"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [functional]
 primary = "mv.refresh"
 
-[case_functions.iceberg_backed_mv_base_recreate_and_rewrite]
-primary = "mv.rewrite"
-
-[case_functions.iceberg_backed_mv_basic_lifecycle]
-primary = "mv.lifecycle"
-
-[case_functions.iceberg_backed_mv_pk_invalid]
-primary = "mv.admission"
-
-[case_functions.iceberg_ivm_aggregate_target]
-primary = "mv.storage"
-
-[case_functions.iceberg_ivm_drop_base_with_mv]
-primary = "mv.lifecycle"
-
-[case_functions.iceberg_ivm_empty_delta_metadata_only]
+[case_functions.iceberg_mv_delete_verification_insufficient]
 primary = "mv.publication"
 
-[case_functions.iceberg_ivm_join_reject_unsupported]
-primary = "mv.admission"
-
-[case_functions.iceberg_ivm_mv_dependency_graph]
-primary = "mv.lifecycle"
-
-[case_functions.iceberg_ivm_partitioned_aggregate_target]
-primary = "mv.storage"
-
-[case_functions.iceberg_ivm_refresh_policy_metadata]
+[case_functions.iceberg_mv_target_enumeration_incomplete]
 primary = "mv.publication"
 
-[case_functions.iceberg_ivm_rejects_non_v3_base]
-primary = "mv.admission"
-
-[case_functions.iceberg_ivm_source_v2_admission]
-primary = "mv.admission"
-
-[case_functions.iceberg_ivm_target_visibility_and_drop]
-primary = "mv.storage"
-
-[case_functions.iceberg_ivm_union_shape_rejects_unsupported]
-primary = "mv.admission"
-
-[case_functions.trino_mv_aggregate_admission]
-primary = "mv.admission"
-
-[case_functions.trino_mv_column_names]
-primary = "mv.storage"
+[case_selection_groups]
+iceberg_rest_ivm_change_op_delta_source = ["targeted", "cross-process-core"]
+imv_aggregate_filter_join_logical = ["smoke", "targeted"]
+imv_aggregate_logical_cutover = ["smoke", "targeted"]
+imv_aggregate_nested_join_logical = ["smoke", "targeted"]
+imv_join_aggregate_logical_cutover = ["smoke", "targeted"]
+imv_projection_filter_logical_cutover = ["smoke", "targeted"]
+incremental_refresh_plan_shape = ["smoke", "targeted"]

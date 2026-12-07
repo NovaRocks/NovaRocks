@@ -17,39 +17,205 @@
 
 [conditions]
 explicit_only = false
+
+[case_conditions.add_column_count_star]
+catalogs = ["ice_rest"]
+
+[case_conditions.add_drop_field_array]
+catalogs = ["ice_rest"]
+
+[case_conditions.add_drop_field_struct]
+catalogs = ["ice_rest"]
+
+[case_conditions.alter_column_comment]
+catalogs = ["ice_rest"]
+
+[case_conditions.alter_table_comment]
+catalogs = ["ice_rest"]
+
+[case_conditions.b7a_iceberg_row_schema]
+catalogs = ["ice_rest"]
+
+[case_conditions.catalog_complex_type]
+catalogs = ["ice_rest"]
+
+[case_conditions.catalog_time_type]
+catalogs = ["ice_rest"]
+
+[case_conditions.create_database]
+catalogs = ["ice_rest"]
+
+[case_conditions.create_table_like]
+catalogs = ["ice_rest"]
+
+[case_conditions.default_boolean]
+catalogs = ["ice_rest"]
+
+[case_conditions.default_date]
+catalogs = ["ice_rest"]
+
+[case_conditions.default_decimal]
+catalogs = ["ice_rest"]
+
+[case_conditions.default_json]
+catalogs = ["ice_rest"]
+
+[case_conditions.default_json_strict_validation]
+catalogs = ["ice_rest"]
+
+[case_conditions.default_numeric]
+catalogs = ["ice_rest"]
+
+[case_conditions.default_string]
+catalogs = ["ice_rest"]
+
+[case_conditions.default_varbinary]
+catalogs = ["ice_rest"]
+
+[case_conditions.drop_add_same_name_field]
+catalogs = ["ice_rest"]
+
+[case_conditions.drop_database_force_needs_view_enumeration]
+catalogs = ["ice_rest"]
+
+[case_conditions.drop_last_field]
+catalogs = ["ice_rest"]
+
+[case_conditions.iceberg_rest_namespace_ddl]
+catalogs = ["ice_rest"]
+
+[case_conditions.iceberg_rest_schema_evolution]
+catalogs = ["ice_rest"]
+
+[case_conditions.iceberg_rest_table_ddl]
+catalogs = ["ice_rest"]
+
+[case_conditions.iceberg_rest_v3_default_columns]
+catalogs = ["ice_rest"]
+
+[case_conditions.partition_evolution_basic]
+catalogs = ["ice_rest"]
+
+[case_conditions.partition_evolution_replace]
+catalogs = ["ice_rest"]
+
+[case_conditions.partition_evolution_unsupported]
+catalogs = ["ice_rest"]
+
+[case_conditions.pkfk_property]
+catalogs = ["ice_rest"]
+
+[case_conditions.schema_evolution_array_map_widen]
+catalogs = ["ice_rest"]
+
+[case_conditions.schema_evolution_date_to_timestamp_widen]
+catalogs = ["ice_rest"]
+
+[case_conditions.schema_evolution_decimal_widen]
+catalogs = ["ice_rest"]
+
+[case_conditions.schema_evolution_local]
+catalogs = ["ice_rest"]
+
+[case_conditions.schema_evolution_nested]
+catalogs = ["ice_rest"]
+
+[case_conditions.schema_evolution_nullability]
+catalogs = ["ice_rest"]
+
+[case_conditions.schema_evolution_reorder]
+catalogs = ["ice_rest"]
+
+[case_conditions.schema_evolution_s3]
+catalogs = ["ice_rest"]
+
+[case_conditions.schema_evolution_widen_reject]
+catalogs = ["ice_rest"]
+
+[case_conditions.table_properties_combined_reject]
 catalogs = ["ice_rest"]
 
 [case_conditions.table_properties_reject_document_prefix]
+catalogs = ["ice_rest"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.table_properties_reject_reserved]
+catalogs = ["ice_rest"]
+
+[case_conditions.table_properties_set_unset]
+catalogs = ["ice_rest"]
+
+[case_conditions.table_properties_unset_if_exists]
+catalogs = ["ice_rest"]
+
+[case_conditions.trc6c_temporal_storage]
+catalogs = ["ice_rest"]
 
 [case_conditions.trc7_jdbc_metadata]
+catalogs = ["ice_rest"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
+[case_conditions.trc7_jdbc_predicate_order]
+catalogs = ["ice_rest"]
+
 [case_conditions.trino_definition_column_names]
+catalogs = ["ice_rest"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.trino_information_schema_views]
+catalogs = ["ice_rest"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.trino_reject_provider_contract]
+catalogs = ["ice_rest"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.trino_view_schema_contract]
 catalogs = ["ice_rest", "ice_rest_mv"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
+[case_conditions.v3_default_add_column_existing_data]
+catalogs = ["ice_rest"]
+
+[case_conditions.v3_default_alter_v2_rejected]
+catalogs = ["ice_rest"]
+
+[case_conditions.v3_default_bounded_character]
+catalogs = ["ice_rest"]
+
+[case_conditions.v3_default_complex_type_rejected]
+catalogs = ["ice_rest"]
+
+[case_conditions.v3_default_create_table]
+catalogs = ["ice_rest"]
+
+[case_conditions.v3_default_decimal_scale_mismatch]
+catalogs = ["ice_rest"]
+
+[case_conditions.v3_default_insert_select]
+catalogs = ["ice_rest"]
+
+[case_conditions.v3_default_null_on_v2]
+catalogs = ["ice_rest"]
+
+[case_conditions.v3_default_positional_count_mismatch]
+catalogs = ["ice_rest"]
+
+[case_conditions.v3_default_primitive_types]
+catalogs = ["ice_rest"]
+
+[case_conditions.v3_default_v2_rejected]
+catalogs = ["ice_rest"]
+
+[case_conditions.variant_nested_rejected]
+catalogs = ["ice_rest"]
+
+[case_conditions.variant_requires_v3]
+catalogs = ["ice_rest"]
+
 [fixture_case_local_views]
-trino_definition_column_names = [
-    { schema = "default", view = "trc_names_case_${uuid0}" },
-    { schema = "default", view = "trc_names_public_${uuid0}" },
-]
-trino_view_schema_contract = [
-    { schema = "default", view = "trc_local_header_${uuid0}" },
-    { schema = "default", view = "trc_local_context_${uuid0}" },
-    { schema = "default", view = "trc_local_exists_${uuid0}" },
-    { schema = "default", view = "trc_local_recursive_${uuid0}" },
-    { schema = "default", view = "trc_local_nested_recursive_${uuid0}" },
-]
+trino_definition_column_names = [{ schema = "default", view = "trc_names_case_${uuid0}" }, { schema = "default", view = "trc_names_public_${uuid0}" }]
+trino_view_schema_contract = [{ schema = "default", view = "trc_local_header_${uuid0}" }, { schema = "default", view = "trc_local_context_${uuid0}" }, { schema = "default", view = "trc_local_exists_${uuid0}" }, { schema = "default", view = "trc_local_recursive_${uuid0}" }, { schema = "default", view = "trc_local_nested_recursive_${uuid0}" }]
 
 [functional]
 primary = "iceberg.ddl"
@@ -95,6 +261,12 @@ primary = "catalog.view"
 
 [case_functions.drop_last_field]
 primary = "iceberg.schema"
+
+[case_functions.iceberg_rest_schema_evolution]
+primary = "iceberg.schema"
+
+[case_functions.iceberg_rest_v3_default_columns]
+primary = "iceberg.defaults"
 
 [case_functions.partition_evolution_basic]
 primary = "iceberg.partitioning"
@@ -147,9 +319,6 @@ primary = "catalog.listing"
 [case_functions.trino_view_schema_contract]
 primary = "catalog.view"
 
-[case_functions.truncate]
-primary = "iceberg.dml"
-
 [case_functions.v3_default_add_column_existing_data]
 primary = "iceberg.defaults"
 
@@ -188,3 +357,9 @@ primary = "variant"
 
 [case_functions.variant_requires_v3]
 primary = "variant"
+
+[case_selection_groups]
+iceberg_rest_namespace_ddl = ["targeted", "cross-process-core"]
+iceberg_rest_schema_evolution = ["targeted", "cross-process-core"]
+iceberg_rest_table_ddl = ["targeted", "cross-process-core"]
+iceberg_rest_v3_default_columns = ["targeted", "cross-process-core"]

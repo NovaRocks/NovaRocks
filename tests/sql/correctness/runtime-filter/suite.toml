@@ -19,5 +19,97 @@
 explicit_only = false
 catalogs = ["ice_rest"]
 
+[case_conditions.cross_fragment_runtime_filter_shape]
+session = { pipeline_dop = 5 }
+
+[case_conditions.runtime_filter_active_same_be_partial_coverage]
+real_backends = 3
+
+[case_conditions.runtime_filter_complete_only_cross_process]
+real_backends = 3
+
+[case_conditions.runtime_filter_cross_exchange]
+session = { pipeline_dop = 5 }
+
+[case_conditions.runtime_filter_cross_fragment_shuffle]
+session = { pipeline_dop = 5 }
+
+[case_conditions.runtime_filter_distributed_bilateral_probe]
+real_backends = 3
+
+[case_conditions.runtime_filter_distributed_broadcast_anyof]
+runner_cross_process = true
+
+[case_conditions.runtime_filter_distributed_cross_process]
+real_backends = 3
+
+[case_conditions.runtime_filter_distributed_partitioned_probe]
+real_backends = 3
+
+[case_conditions.runtime_filter_equivalence]
+session = { pipeline_dop = 5 }
+
+[case_conditions.runtime_filter_inner_join]
+session = { pipeline_dop = 5 }
+
+[case_conditions.runtime_filter_low_cardinality_value_domain]
+real_backends = 3
+
+[case_conditions.runtime_filter_project_setop_remap]
+session = { pipeline_dop = 5 }
+
+[case_conditions.runtime_filter_semi_anti_orientation]
+session = { pipeline_dop = 5 }
+
+[case_conditions.runtime_filter_topn_planner_generated]
+runner_cross_process = true
+
 [functional]
 primary = "runtime-filter"
+
+[case_selection_groups]
+cross_fragment_runtime_filter_shape = ["smoke", "targeted"]
+runtime_filter_active_same_be_partial_coverage = ["cross-process-core"]
+runtime_filter_anti_join_not_exists = ["targeted"]
+runtime_filter_bitset = ["targeted"]
+runtime_filter_bitset_decimal_width = ["targeted"]
+runtime_filter_bitset_with_or = ["targeted"]
+runtime_filter_complete_only_cross_process = ["cross-process-core"]
+runtime_filter_complete_only_inner_join = ["targeted"]
+runtime_filter_complete_only_semi_join = ["targeted"]
+runtime_filter_cross_exchange = ["smoke", "targeted"]
+runtime_filter_cross_fragment_shuffle = ["smoke", "targeted"]
+runtime_filter_distributed_bilateral_probe = ["cross-process-core"]
+runtime_filter_distributed_broadcast_anyof = ["cross-process-core"]
+runtime_filter_distributed_cross_process = ["cross-process-core"]
+runtime_filter_distributed_partitioned_probe = ["cross-process-core"]
+runtime_filter_equivalence = ["smoke", "targeted"]
+runtime_filter_global_exceed_limit = ["targeted"]
+runtime_filter_in_subquery = ["targeted"]
+runtime_filter_inner_join = ["smoke", "targeted"]
+runtime_filter_inner_join_build_predicate = ["targeted"]
+runtime_filter_inner_join_mixed_null_safe_composite_key = ["targeted"]
+runtime_filter_inner_join_null_key_semantics = ["targeted"]
+runtime_filter_inner_join_null_safe_equal = ["targeted"]
+runtime_filter_inner_join_null_safe_string_key = ["targeted"]
+runtime_filter_inner_join_selective = ["targeted"]
+runtime_filter_left_join_preserve = ["targeted"]
+runtime_filter_left_semi_null_probe = ["targeted"]
+runtime_filter_low_cardinality_value_domain = ["cross-process-core"]
+runtime_filter_membership_binary_key = ["targeted"]
+runtime_filter_multi_columns = ["targeted"]
+runtime_filter_ordered_nested_payload = ["targeted"]
+runtime_filter_ordered_timestamp_zone_key = ["targeted"]
+runtime_filter_outer_cross_exchange_guard = ["targeted"]
+runtime_filter_partial_exceed = ["targeted"]
+runtime_filter_partition_crash = ["targeted"]
+runtime_filter_project_setop_remap = ["smoke", "targeted"]
+runtime_filter_push_down_grf_broadcast = ["targeted"]
+runtime_filter_push_down_on_left_join = ["targeted"]
+runtime_filter_right_join_preserve = ["targeted"]
+runtime_filter_right_semi_residual_predicate = ["targeted"]
+runtime_filter_row_group_prune = ["targeted"]
+runtime_filter_semi_anti_orientation = ["smoke", "targeted"]
+runtime_filter_semi_join_exists = ["targeted"]
+runtime_filter_three_table_chain = ["targeted"]
+runtime_filter_topn_planner_generated = ["cross-process-core"]

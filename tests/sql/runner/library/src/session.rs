@@ -2279,6 +2279,7 @@ mod session_tests {
                 },
             )),
             publication_catalog_control: None,
+            private_mv_rest_uri: None,
             publication_service_control: None,
             results: None,
         };
@@ -3868,7 +3869,7 @@ mod session_tests {
                 1,
                 "SELECT 7",
                 crate::types::QueryMeta {
-                    mv_rest_document_graph: Some("not-an-exact-expectation".into()),
+                    mv_rest_document_graph: Some("owned.table,publications=0".into()),
                     ..Default::default()
                 },
             ),
@@ -3884,10 +3885,15 @@ mod session_tests {
             steps,
             Some(initial),
             (Box::new(BoundaryServer), |ctx| {
-                ctx.suite_name = "mv-publication-v11".into();
+                ctx.suite_name = "mv-storage".into();
             }),
         );
         assert!(matches!(outcome.status, crate::CaseStatus::Fail));
+        assert!(
+            outcome
+                .log
+                .contains("requires the runner-owned private MV REST fixture")
+        );
         assert!(evidence.executed.iter().any(|e| e["step"] == 1
             && e["kind"] == "mv_rest_document_graph"
             && e["policy"]["failure_origin"] == "unclassified"
@@ -3898,6 +3904,73 @@ mod session_tests {
         let requests = peer.finish();
         assert_eq!(posted_requests(&requests), ["SELECT 7", "SELECT 99"]);
         assert_eq!(requests.iter().filter(|r| r.method == "GET").count(), 2);
+    }
+
+    #[test]
+    fn graph_directive_reads_only_the_selected_batches_bound_endpoint() {
+        for (has_directive, has_proxy) in [(true, false), (false, true), (true, true)] {
+            let sql = Peer::start(boundary_success_replies(1));
+            let rest = Peer::start(vec![Reply::json(
+                "GET",
+                "/v1/namespaces/owned/tables/table",
+                "{}",
+            )]);
+            let rest_uri = format!("http://127.0.0.1:{}", rest.port);
+            let proxy = has_proxy.then(|| {
+                crate::publication_catalog::PublicationCatalogFixture::start(rest_uri.clone())
+                    .unwrap()
+            });
+            let control = proxy.as_ref().map(|proxy| proxy.control().unwrap());
+            let temp = tempfile::tempdir().unwrap();
+            let step = boundary_step(
+                1,
+                "SELECT 7",
+                crate::types::QueryMeta {
+                    mv_rest_document_graph: has_directive
+                        .then(|| "owned.table,publications=0".to_owned()),
+                    ..Default::default()
+                },
+            );
+            let (outcome, evidence, _) = run_boundary_steps_configured(
+                &sql,
+                &temp,
+                crate::Mode::Verify,
+                false,
+                vec![step],
+                Some("-- query 1\n-- types\tbigint\nv\n7\n"),
+                (Box::new(BoundaryServer), |ctx| {
+                    ctx.suite_name = "mv-storage".into();
+                    ctx.private_mv_rest_uri = Some(rest_uri);
+                    ctx.publication_catalog_control = control;
+                }),
+            );
+            assert_eq!(posted_requests(&sql.finish()), ["SELECT 7"]);
+            assert_eq!(rest.finish().len(), usize::from(has_directive && has_proxy));
+            if has_directive {
+                assert!(matches!(outcome.status, crate::CaseStatus::Fail));
+                let expected = if has_proxy {
+                    "REST response lacks metadata"
+                } else {
+                    "requires the runner-owned publication catalog proxy"
+                };
+                assert!(outcome.log.contains(expected), "{}", outcome.log);
+            } else {
+                assert!(
+                    matches!(outcome.status, crate::CaseStatus::Pass),
+                    "{}",
+                    outcome.log
+                );
+                assert!(
+                    evidence
+                        .executed
+                        .iter()
+                        .all(|entry| entry["kind"] != "mv_rest_document_graph")
+                );
+            }
+            if let Some(mut proxy) = proxy {
+                proxy.shutdown().unwrap();
+            }
+        }
     }
 
     #[test]

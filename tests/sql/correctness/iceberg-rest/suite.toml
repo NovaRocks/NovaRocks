@@ -15,77 +15,56 @@
 # specific language governing permissions and limitations
 # under the License.
 
+selection_groups = ["targeted", "cross-process-core"]
+
 [conditions]
 explicit_only = false
+
+[case_conditions.iceberg_rest_ctas_many_files]
 catalogs = ["ice_rest"]
 
-[case_conditions.iceberg_rest_ivm_change_op_delta_source]
-catalogs = ["ice_rest", "ice_rest_mv"]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+[case_conditions.iceberg_rest_distributed_insert_append]
+catalogs = ["ice_rest"]
 
-[case_conditions.iceberg_rest_mv_ddl_errors]
-catalogs = ["ice_rest", "ice_rest_mv", "ice_rest_stock"]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+[case_conditions.iceberg_rest_insert_select]
+catalogs = ["ice_rest"]
 
-[case_conditions.iceberg_rest_mv_storage_capability_required]
-catalogs = ["ice_rest", "ice_rest_stock"]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+[case_conditions.iceberg_rest_standard_ctas]
+catalogs = ["ice_rest"]
 
-[case_conditions.iceberg_rest_mv_target_catalog]
-catalogs = ["ice_rest", "ice_rest_mv"]
+[case_conditions.iceberg_rest_update_merge]
+catalogs = ["ice_rest"]
 
 [case_conditions.iceberg_rest_view_materialized_view_guard]
 catalogs = ["ice_rest", "ice_rest_mv"]
 
+[case_conditions.iceberg_rest_view_replace]
+catalogs = ["ice_rest"]
+
 [case_conditions.pir8_iceberg_write_sink_shape]
+catalogs = ["ice_rest"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
-[case_conditions.time_travel_unreferenced_snapshot_schema]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+[case_conditions.timestamp_ns_roundtrip]
+catalogs = ["ice_rest"]
 
-[fixture_case_local_views]
-iceberg_rest_mv_target_catalog = [
-    { schema = "default", view = "mv_bad_${uuid0}", operation = "create-materialized-view" },
-]
+[case_conditions.trc6c_temporal_ctas]
+catalogs = ["ice_rest"]
+
+[case_conditions.trino_prepared_write]
+catalogs = ["ice_rest"]
+
+[case_conditions.writer_hot_partition]
+catalogs = ["ice_rest"]
+
+[case_conditions.writer_partition_affinity]
+catalogs = ["ice_rest"]
+
+[case_conditions.writer_target_size]
+catalogs = ["ice_rest"]
 
 [functional]
 primary = "iceberg.dml"
-
-[case_functions.iceberg_rest_branch_tag_ddl]
-primary = "iceberg.refs"
-
-[case_functions.iceberg_rest_cardinality]
-primary = "iceberg.read"
-
-[case_functions.iceberg_rest_distributed_delete]
-primary = "iceberg.delete"
-
-[case_functions.iceberg_rest_ivm_change_op_delta_source]
-primary = "mv.refresh"
-
-[case_functions.iceberg_rest_mv_ddl_errors]
-primary = "mv.admission"
-
-[case_functions.iceberg_rest_mv_storage_capability_required]
-primary = "mv.admission"
-
-[case_functions.iceberg_rest_mv_target_catalog]
-primary = "mv.storage"
-
-[case_functions.iceberg_rest_namespace_ddl]
-primary = "iceberg.ddl"
-
-[case_functions.iceberg_rest_schema_evolution]
-primary = "iceberg.schema"
-
-[case_functions.iceberg_rest_table_ddl]
-primary = "iceberg.ddl"
-
-[case_functions.iceberg_rest_time_travel]
-primary = "iceberg.refs"
-
-[case_functions.iceberg_rest_v3_default_columns]
-primary = "iceberg.defaults"
 
 [case_functions.iceberg_rest_view_materialized_view_guard]
 primary = "catalog.view"
@@ -95,9 +74,6 @@ primary = "catalog.view"
 
 [case_functions.pir8_iceberg_write_sink_shape]
 primary = "distributed-writer"
-
-[case_functions.time_travel_unreferenced_snapshot_schema]
-primary = "iceberg.refs"
 
 [case_functions.writer_hot_partition]
 primary = "distributed-writer"

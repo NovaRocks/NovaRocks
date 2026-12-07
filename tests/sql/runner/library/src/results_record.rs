@@ -535,6 +535,7 @@ pub(crate) fn declarations(
                 "expected": expected,
                 "owned_inputs": inputs,
                 "features": features,
+                "selection_groups": manifest.selection_groups_for_case(case),
                 "explicit_only": explicit_only,
                 "disabled_reason": manifest.disabled_reason,
                 "tier": if explicit_only { "full" } else { "admission" }
@@ -1255,7 +1256,7 @@ pub(crate) fn run_record(
         "verification":{"verify_enabled":!cli.no_verify,"update_expected":cli.update_expected,"float_epsilon":cli.float_epsilon,
             "order_sensitive_default":cli.order_sensitive_default,"rewrite_explain_contains_as_not_contains":cli.rewrite_explain_contains_as_not_contains,
             "target_session_sql":cli.target_session_sql.iter().map(|sql|json!({"sha256":digest(sql.as_bytes())})).collect::<Vec<_>>(),"dry_run":cli.dry_run,"query_timeout_secs":cli.query_timeout},
-        "selection":{"suites":suites,"only":cli.only.as_deref().unwrap_or("").split(',').filter(|s|!s.is_empty()).collect::<Vec<_>>(),"skip":cli.skip.as_deref().unwrap_or("").split(',').filter(|s|!s.is_empty()).collect::<Vec<_>>(),"sql_glob":cli.sql_glob,"limit":cli.limit,"fail_fast":cli.fail_fast,"jobs":cli.jobs}}),
+        "selection":{"suites":suites,"group":cli.selection_group,"only":cli.only.as_deref().unwrap_or("").split(',').filter(|s|!s.is_empty()).collect::<Vec<_>>(),"skip":cli.skip.as_deref().unwrap_or("").split(',').filter(|s|!s.is_empty()).collect::<Vec<_>>(),"sql_glob":cli.sql_glob,"limit":cli.limit,"fail_fast":cli.fail_fast,"jobs":cli.jobs}}),
     )
 }
 
@@ -1375,6 +1376,7 @@ mod lifecycle_tests {
             cluster_owner: Arc::new(Mutex::new(Box::new(NoServer))),
             failure_artifacts: artifacts,
             publication_catalog_control: None,
+            private_mv_rest_uri: None,
             publication_service_control: None,
             results: Some(recorder),
         };

@@ -43,47 +43,38 @@ authoritative current list.
 | Suite | Default primary feature | Tier and prerequisites |
 |---|---|---|
 | `aggregate` | `aggregate` | admission<br>runner-owned cross-process<br>catalogs: ice_rest |
-| `analytic` | `window` | admission<br>runner-owned cross-process<br>catalogs: ice_rest |
-| `analytic-exhaustive` | `window` | full<br>3 real BEs<br>catalogs: ice_rest<br>cost: Two exhaustive window frame matrices. |
+| `analytic` | `window` | admission / full<br>3 real BEs<br>runner-owned cross-process<br>catalogs: ice_rest<br>cost: Two exhaustive window frame matrices. |
 | `complex-type` | `collection.array` | admission<br>runner-owned cross-process<br>catalogs: ice_rest |
 | `cte` | `cte` | admission<br>runner-owned cross-process<br>catalogs: ice_rest |
 | `decimal` | `decimal` | admission<br>catalogs: ice_rest |
-| `distributed-resilience` | `task.lifecycle` | admission<br>3 real BEs<br>catalogs: ice_rest |
 | `filter` | `filter` | admission<br>catalogs: ice_rest |
 | `function` | `scalar-function` | admission<br>runner-owned cross-process<br>catalogs: ice_rest |
-| `iceberg` | `iceberg.metadata` | admission<br>runner-owned cross-process<br>catalogs: ice_rest |
-| `iceberg-compatibility` | `iceberg.interop` | admission<br>runner-owned cross-process<br>catalogs: ice_rest_add_files<br>catalogs: ice_rest_add_files, ice_rest<br>catalogs: ice_rest_add_files, ice_rest_mv<br>catalogs: ice_rest_add_files, ice_rest_parquet_session, ice_rest_parquet_output |
-| `iceberg-ddl` | `iceberg.ddl` | admission<br>runner-owned cross-process<br>catalogs: ice_rest<br>catalogs: ice_rest, ice_rest_mv |
-| `iceberg-dml` | `iceberg.dml` | admission<br>runner-owned cross-process<br>catalogs: ice_rest<br>catalogs: ice_rest, ice_rest_large_writer |
+| `iceberg` | `iceberg.metadata` | admission<br>runner-owned cross-process<br>catalogs: ice_rest<br>catalogs: ice_rest_add_files, ice_rest_parquet_session, ice_rest_parquet_output |
+| `iceberg-compatibility` | `iceberg.interop` | admission<br>runner-owned cross-process<br>catalogs: ice_rest_add_files<br>catalogs: ice_rest_add_files, ice_rest_mv |
+| `iceberg-ddl` | `iceberg.ddl` | admission<br>catalogs: ice_rest<br>catalogs: ice_rest, ice_rest_mv |
+| `iceberg-dml` | `iceberg.dml` | admission<br>runner-owned cross-process<br>catalogs: ice_rest<br>catalogs: ice_rest, ice_rest_large_writer<br>catalogs: ice_rest_add_files<br>catalogs: ice_rest_add_files, ice_rest |
 | `iceberg-hms` | `iceberg.interop` | full<br>3 real BEs<br>catalogs: ice_hms<br>fixture: Requires docker/iceberg-hive and Spark-authored HMS inputs; Spark owns writes and cleanup. |
-| `iceberg-ivm` | `mv.refresh` | admission<br>runner-owned cross-process<br>private MV REST |
-| `iceberg-mv-apply` | `mv.refresh` | admission<br>runner-owned cross-process<br>private MV REST |
-| `iceberg-rest` | `iceberg.dml` | admission<br>catalogs: ice_rest<br>catalogs: ice_rest, ice_rest_mv<br>catalogs: ice_rest, ice_rest_mv, ice_rest_stock<br>catalogs: ice_rest, ice_rest_stock |
+| `iceberg-ivm` | `mv.refresh` | admission<br>runner-owned cross-process<br>catalogs: ice_rest, ice_rest_mv<br>catalogs: ice_rest_add_files, ice_rest_mv<br>private MV REST |
+| `iceberg-publication` | `iceberg.publication` | full<br>3 real BEs<br>catalogs: ice_rest<br>catalogs: ice_rest, ice_rest_no_warehouse<br>fixture: Exercises publication decisions with controlled Catalog faults. |
+| `iceberg-rest` | `iceberg.dml` | admission<br>catalogs: ice_rest<br>catalogs: ice_rest, ice_rest_mv |
 | `iceberg-rest-object-store` | `object-storage` | full<br>3 real BEs<br>catalogs: ice_rest<br>fixture: Requires an explicitly prepared Iceberg REST object store fixture. |
 | `join` | `join` | admission<br>runner-owned cross-process<br>catalogs: ice_rest |
-| `lake-publication` | `iceberg.publication` | full<br>3 real BEs<br>catalogs: ice_rest<br>catalogs: ice_rest, ice_rest_no_warehouse<br>fixture: Exercises publication decisions with controlled Catalog faults. |
 | `limit` | `limit` | admission<br>catalogs: ice_rest |
-| `lnp-3a-mv-rebuild` | `mv.recovery` | full<br>3 real BEs<br>private MV REST<br>fixture: Destructive lake wipe and rebuild against a private REST Catalog and MinIO. |
-| `lnp-3c-runtime-cut` | `state.lifecycle` | full<br>3 real BEs<br>catalogs: ice_rest<br>cost: Acceptance of runtime-state cut across an FE restart. |
-| `lnp-3d-mv-accelerator` | `mv.recovery` | full<br>3 real BEs<br>private MV REST<br>fixture: Accelerator wipe, restart and isolation against a private REST Catalog and MinIO. |
 | `low-cardinality` | `dictionary` | admission<br>runner-owned cross-process<br>catalogs: ice_rest |
-| `materialized-view` | `mv.lifecycle` | admission<br>runner-owned cross-process<br>private MV REST |
-| `mv-publication-v11` | `mv.publication` | full<br>3 real BEs<br>private MV REST<br>fixture: Builds the checked-in REST publication-hook image on provisioned base inputs. |
+| `materialized-view` | `mv.lifecycle` | admission<br>catalogs: ice_rest, ice_rest_mv, ice_rest_stock<br>catalogs: ice_rest, ice_rest_stock<br>private MV REST |
 | `mv-rewrite` | `mv.rewrite` | admission<br>private MV REST |
-| `mv-storage-contract` | `mv.storage` | full<br>3 real BEs<br>private MV REST<br>fixture: Private REST Catalog and MinIO cover MV document and storage recovery and operator continuation. |
-| `mv-storage-physical-occ` | `mv.publication` | full<br>3 real BEs<br>private MV REST<br>fixture: Requires a private REST Catalog and MinIO with an external target writer. |
-| `optimizer` | `optimizer.plan` | admission<br>catalogs: ice_rest<br>catalogs: ice_rest, ice_rest_mv |
-| `optimizer-dist` | `optimizer.distribution` | admission<br>3 real BEs<br>catalogs: ice_rest |
+| `mv-storage` | `mv.storage` | admission / full<br>3 real BEs<br>runner-owned cross-process<br>catalogs: ice_rest, ice_rest_mv<br>catalogs: ice_rest_add_files, ice_rest_mv<br>private MV REST<br>fixture: Accelerator wipe, restart and isolation against a private REST Catalog and MinIO.<br>fixture: Builds the checked-in REST publication-hook image on provisioned base inputs.<br>fixture: Destructive lake wipe and rebuild against a private REST Catalog and MinIO.<br>fixture: Private REST Catalog and MinIO cover MV document and storage recovery and operator continuation.<br>fixture: Requires a private REST Catalog and MinIO with an external target writer. |
+| `optimizer` | `optimizer.plan` | admission<br>3 real BEs<br>catalogs: ice_rest |
 | `paimon` | `paimon` | full<br>catalogs: ice_rest<br>fixture: Requires external Spark/Paimon-authored append-only and primary-key fixtures; provider suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14.<br>DISABLED: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14 |
 | `project` | `projection` | admission<br>catalogs: ice_rest |
-| `runtime-filter` | `runtime-filter` | admission<br>catalogs: ice_rest |
-| `runtime-filter-distributed` | `runtime-filter` | admission<br>3 real BEs<br>runner-owned cross-process<br>catalogs: ice_rest |
+| `query-lifecycle` | `task.lifecycle` | admission<br>3 real BEs<br>catalogs: ice_rest |
+| `runtime-filter` | `runtime-filter` | admission<br>3 real BEs<br>runner-owned cross-process<br>catalogs: ice_rest |
 | `session` | `sql.session` | admission<br>catalogs: ice_rest<br>catalogs: ice_rest_parquet_session |
 | `set-op` | `set-operation` | admission<br>catalogs: ice_rest |
 | `sort` | `sort` | admission<br>catalogs: ice_rest |
-| `sql-reject` | `sql.syntax` | admission<br>catalogs: ice_rest |
+| `sql-reject` | `sql.syntax` | admission |
 | `ssb` | `workload-query` | full<br>3 real BEs<br>ssb scale 1 READY<br>dataset: Requires a READY scale 1 SSB dataset. |
-| `statistics` | `statistics` | admission<br>runner-owned cross-process<br>catalogs: ice_rest |
+| `statistics` | `statistics` | admission / full<br>3 real BEs<br>runner-owned cross-process<br>catalogs: ice_rest<br>cost: Acceptance of runtime-state cut across an FE restart. |
 | `subquery` | `subquery` | admission<br>catalogs: ice_rest |
 | `table-function` | `table-function` | admission<br>catalogs: ice_rest |
 | `tpc-ds` | `workload-query` | full<br>3 real BEs<br>tpc-ds scale 1GB READY<br>dataset: Requires a READY scale 1GB TPC-DS dataset. |
@@ -107,8 +98,8 @@ Development can pick exact native members across suites and expects one
 complete SQL invocation with actual oracle execution and cleanup.
 [SQL evidence](../README.md#开发选择与逐-case-证据)
 
-`analytic-exhaustive` owns the two exhaustive window-frame matrices formerly
-in `analytic`; its SQL and expected results are unchanged.
+The two exhaustive window-frame matrices are explicit members of `analytic`.
+Use the exact member identities or `--suite analytic --include-explicit` to select them.
 `iceberg-compatibility/spark_rest_delete_applicability` protects same-commit
 position/DV/equality sequence boundaries with independent Java row bags and
 a real writer/manifest closure on 1FE+3BE.
@@ -122,9 +113,9 @@ declarations. Prepare the shared fixture with `docker/iceberg-rest/up.sh`.
 
 ### MV 受控过渡与后续迁移
 
-LNP-3A/LNP-3D、`mv-storage-contract` 及现有 system MV 场景保留原 SQL、`.result`、独立 graph 与隔离串行要求；不扩展旧 CALL、`@imv_stateless_rebuild` 或 `@imv_accelerator_wipe_restart`。当前测试擦除是一次实际 FE launch 与整个 MV Accelerator family 的授权，先由 MV owner 停止 admission 并 actual join 后台，不是逐 MV 或 whole-StateStore 删除接口。正常 `mv/state-store-restart` 的保留缓存对照不等同冷恢复。
+`mv-storage` 中的 LNP-3A、LNP-3D、文档存储契约成员及现有 system MV 场景保留原 SQL、`.result`、独立 graph 与隔离串行要求；不扩展旧 CALL、`@imv_stateless_rebuild` 或 `@imv_accelerator_wipe_restart`。当前测试擦除是一次实际 FE launch 与整个 MV Accelerator family 的授权，先由 MV owner 停止 admission 并 actual join 后台，不是逐 MV 或 whole-StateStore 删除接口。正常 `mv/state-store-restart` 的保留缓存对照不等同冷恢复。
 
-文档图指令 `@mv_rest_document_graph=<namespace>.<table>,publications=N,slot-changes=M` 分别计数保留的唯一发布与明确槽变更；REST 成功提交默认 `1+N+M`，外部过期后显式给累计 `table-commits`。每次检查递归 LIST 表目录 `metadata/novarocks-documents/` 与私有仓库 `_novarocks/document-staging/`，拒绝文档对象与 LIST 失败，不读历史 metadata。`logical-rows`、`total-records` 和 `delete-files-min` 用于 DV 的逻辑行数断言；旧 `deferred-sidecars-min` 不再接受。用例与 runner 由 MV owner 维护，publication/配置/持久格式变更必跑；显式串行 suite 在 1FE+3BE 私有 fixture 上 verify，故障 shell 负责临时文件退出，runner 负责角色与 fixture 收尾。单元测试手写冻结格式向量，不依赖产品 codec 或 recording。
+文档图指令 `@mv_rest_document_graph=<namespace>.<table>,publications=N,slot-changes=M` 分别计数保留的唯一发布与明确槽变更；REST 成功提交默认 `1+N+M`，外部过期后显式给累计 `table-commits`。每次检查递归 LIST 表目录 `metadata/novarocks-documents/` 与私有仓库 `_novarocks/document-staging/`，拒绝文档对象与 LIST 失败，不读历史 metadata。`logical-rows`、`total-records` 和 `delete-files-min` 用于 DV 的逻辑行数断言；旧 `deferred-sidecars-min` 不再接受。用例与 runner 由 MV owner 维护，publication/配置/持久格式变更必跑；显式独占成员在 1FE+3BE 私有 fixture 上 verify，故障 shell 负责临时文件退出，runner 负责角色与 fixture 收尾。单元测试手写冻结格式向量，不依赖产品 codec 或 recording。
 
 `mv_storage_contract_shared_document_revisions.sql` 的 package/provenance CALL 由独立 REST oracle 承接：CREATE 验证当前 D/L/B 闭包与配置槽，两次发布验证紧凑 P 严格布局及共享同一 B/D/L，历史解释也从当前属性池解析。只服务旧图形的两个 CALL、对应 result_contains 和两处观察授权 tag 成对退出；spine 与 LNP-3A/LNP-3D 的实际 wipe/restart 性质继续保留。测试入口本身、system 的普通产物拒绝与恢复消费者由各自 owner 维护。历史 G2 收据见 [G2 验证记录](../../../docs/guides/development/tst-g2-validation-status.md)，不代表新格式 SQL 已运行。
 
@@ -137,7 +128,7 @@ LNP-3A/LNP-3D、`mv-storage-contract` 及现有 system MV 场景保留原 SQL、
 
 每个 owner 按自己的 accepted spec/approved plan 取得替代保护后逐项退役，最后消费者退出再删共享载体；不统一推迟到 7B5。G2 只收敛当前控制边界，不新增启动期缓存缺失或管理/擦除 API，不表示这些产品任务已完成。历史私有 exact/held/HMS 完整矩阵缺原输入时标 `NOT_RUN`，不得伪造历史资格；领域变更必跑当前必要保护、显式高成本组由维护者每周手工轮次，默认 dataset/performance 策略保持原有选择。
 
-RWM-10c 的非聚合用例保留 1FE+3BE。`iceberg-ivm` 用关闭改写的全量查询核对可见行袋，`iceberg-mv-apply` 通过原运行时过滤发布载体注入不可用结果，并验证同一源窗口上的行袋相同。`lnp-3a-mv-rebuild`、`lnp-3d-mv-accelerator` 与 `mv-storage-contract` 的非聚合重启路径直接验证重新规划和刷新。
+RWM-10c 的非聚合用例保留 1FE+3BE。`iceberg-ivm` 用关闭改写的全量查询核对可见行袋，同目录的 `iceberg_mv_*` 成员通过原运行时过滤发布载体注入不可用结果，并验证同一源窗口上的行袋相同。`mv-storage` 中的非聚合重启路径直接验证重新规划和刷新。
 
 UEA-7B6 的独立 REST oracle 从 S 快照读取标准 `refresh-state` 与私有 P，
 按 P 的 B5 解释历史 L5，并区分扫描快照与纯整理之前的发布载体。System 另核私有 T 的计算版本，
@@ -159,7 +150,7 @@ MinIO 上使用 REST 的用例按目录声明进入私有 REST 批次。普通�
 
 `@iceberg_view_fixture_unchanged` 在该步骤后通过 REST GET 核对 view UUID、当前版本号与存储表标识。存在多个 fixture 时用 `@iceberg_view_fixture_unchanged=<[catalog.]namespace.view>` 指明目标，或与该步骤的安装指令同用。runner 在 `@cleanup=true` 的 SQL 和自动 namespace 清理前经 REST 删除 view，安装或 SQL 失败也走同一清理路径。
 
-`mv-publication-v11` 在创建前从本机 provisioned base 构建 checked-in hook image，以 publication-hook profile 启动私有 REST，并发布 loopback control URI；不会在 stock 就绪后替换容器。hook 只修改 `rest`，同栈的 `rest-mv` 保持普通服务定义。runner 记录 profile、实际镜像身份与 control URI，结束后删除其私有项目。hook 镜像的供给快照统一仍属于后续工作。
+`mv-storage` 中的 `mv_publication_*` 成员在创建前从本机 provisioned base 构建 checked-in hook image，以 publication-hook profile 启动私有 REST，并发布 loopback control URI；不会在 stock 就绪后替换容器。hook 只修改 `rest`，同栈的 `rest-mv` 保持普通服务定义。runner 记录 profile、实际镜像身份与 control URI，结束后删除其私有项目。hook 镜像的供给快照统一仍属于后续工作。
 
 共享套件固定一次publication中的实际端点与 `[env].fixture_env_file`，先准入原run identity和完整预算，namespace及实际数据location位于原scratch root；stable runtime仅保存运行数据。默认预算3600秒，嵌套/重启不续期，清理使用原完整期限的reserve。机器维护由显式start/upgrade执行，普通up只附着，HMS/私有栈各由原owner退出。新对象存储需要输入owner显式供给准确READY，已有消费仍check-only；旧项目/卷不自动迁移或删除。
 

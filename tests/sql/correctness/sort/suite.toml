@@ -15,6 +15,8 @@
 # specific language governing permissions and limitations
 # under the License.
 
+selection_groups = ["cross-process-core"]
+
 [conditions]
 explicit_only = false
 catalogs = ["ice_rest"]
@@ -28,14 +30,5 @@ primary = "sort"
 [case_functions.canonical_view_retention]
 primary = "catalog.view"
 
-[case_functions.ranking_window_topn_correctness]
-primary = "window"
-
-[case_functions.topn_dense_rank_filter_tie_expand]
-primary = "window"
-
-[case_functions.topn_rank_filter_tie_expand]
-primary = "window"
-
-[case_functions.topn_rank_partition_filter_tie_expand]
-primary = "window"
+[case_selection_groups]
+filter_project_sort_limit_combo = ["smoke", "cross-process-core"]

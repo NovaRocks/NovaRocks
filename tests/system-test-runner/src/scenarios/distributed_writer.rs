@@ -859,7 +859,7 @@ fn seed_bound_source_files(
 /// rather than on whether an aborted attempt can commit. One row per file
 /// gives one sleeping row per split, so the delay is bounded by the sleep
 /// rather than multiplied by the row count -- the same shape
-/// `distributed-resilience`'s cancellation cases use.
+/// `query-lifecycle`'s cancellation cases use.
 ///
 /// Written with one statement per row so each row lands in its own file, and
 /// therefore its own split: a single statement would leave one file, one
@@ -2536,7 +2536,7 @@ impl Scenario for DistributedWriterRowLevel {
 /// And its property is one the task protocol deliberately inverts. A lost
 /// terminal acknowledgement is *recovered* here, by replaying the exact
 /// request -- which is precisely what
-/// `tests/sql/correctness/distributed-resilience/sql/task-update-ack-loss.sql`
+/// `tests/sql/correctness/query-lifecycle/sql/task-update-ack-loss.sql`
 /// asserts. "Suppress the terminal and the write must fail" would therefore
 /// assert the opposite of the design.
 ///

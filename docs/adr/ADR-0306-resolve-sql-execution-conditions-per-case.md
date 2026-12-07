@@ -49,6 +49,7 @@ code-anchors:
 3. **按实际资源分批。** 相容批次共享一次启动和所选 catalog 的并集。普通 REST 在 MinIO 上用私有 REST，在 OSS 上用共享 REST。专用 MV、准备数据集、代理和服务 hook 按实际需要区分。代理只覆盖引擎通往 REST 的地址，外部 producer 保留物理地址。原 Iceberg 写入与发布语义见 [ADR-0303](ADR-0303-iceberg-writes-through-rest-catalogs.md)。
 4. **独占覆盖实际收束。** 普通成员以稳定顺序进入同一 worker 池。已启动成员及其清理退出后，逐个执行要求整集群独占的用例。角色换代、有限故障槽和全进程观察窗需要独占。已按语句归属的观察保持原作用域。取消停止派发并等待已启动工作退出。
 5. **证据跟随实际调用。** 批次共享同一调用预算。CI 按成员和实际存储核对唯一的 profile、fixture 与批次，并保留真实断言、退出和清理。功能词表和同侧一次调用的义务沿用 [ADR-0300](ADR-0300-declare-functional-test-membership-at-native-owners.md) 与 [ADR-0304](ADR-0304-verify-declared-features-in-development.md)。
+6. **具名 CI 组跟随用例。** 原生 manifest 为用例声明组归属。CI 传入组选项，原生选择取组、请求目录和实际资格的交集。发现、准备、执行及调用记录使用同一组选项。目录或文件移动后，当前版本使用新成员身份，历史材料按记录的源码版本解释。
 
 ## 接受的妥协
 

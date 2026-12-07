@@ -26,6 +26,10 @@ discovered="$(ci_discover_sql_suites "$REPO_ROOT")"
 
 grep -qx 'filter' <<<"$discovered"
 defaults="$(ci_discover_sql_suites "$REPO_ROOT" default)"
+smoke="$(ci_discover_sql_suites "$REPO_ROOT" default smoke)"
+cross_process_core="$(ci_discover_sql_suites "$REPO_ROOT" default cross-process-core)"
+grep -qx 'sort' <<<"$smoke"
+grep -qx 'runtime-filter' <<<"$cross_process_core"
 for suite in ssb tpc-h tpc-ds; do
   grep -qx "$suite" <<<"$discovered"
   if grep -qx "$suite" <<<"$defaults"; then
