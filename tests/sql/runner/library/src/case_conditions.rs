@@ -572,7 +572,10 @@ mod tests {
             "-- query 1\n-- @mv_rest_document_graph=example.view,publications=1\nSELECT 1;",
             None,
         );
-        assert_eq!(requirements.conditions.rest_isolation, Some(RestIsolation::Mv));
+        assert_eq!(
+            requirements.conditions.rest_isolation,
+            Some(RestIsolation::Mv)
+        );
         assert!(requirements.publication_proxy);
         assert!(!requirements.mv_hook);
         assert!(!requirements.exclusive);
