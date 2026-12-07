@@ -28,7 +28,7 @@ CREATE SCHEMA ice_rest.history_schema_${uuid0};
 -- @result_contains=SPARK_UNREFERENCED_HISTORY_READY
 shell: set -eu
 repo="${NOVAROCKS_WORKSPACE_ROOT:-.}"
-tmp_scala="$(mktemp "${TMPDIR:-/tmp}/novarocks-unreferenced-history-XXXXXX.scala")"
+tmp_scala="$(mktemp "${TMPDIR:-/tmp}/novarocks-unreferenced-history-XXXXXX")"
 trap 'rm -f "$tmp_scala"' EXIT
 cat "$repo/tests/sql/fixtures/iru5-commit-interop/SparkCommitInterop.scala" > "$tmp_scala"
 cat >> "$tmp_scala" <<'SPARK_SCALA'

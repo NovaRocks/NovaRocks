@@ -26,7 +26,7 @@ CREATE SCHEMA IF NOT EXISTS ice_rest_mv.${case_db};
 -- query 2
 -- @result_contains=SPARK_SQL_OK
 shell: set -eu
-tmp_sql="$(mktemp "${TMPDIR:-/tmp}/novarocks-spark-v3-mv-refresh-XXXXXX.sql")"
+tmp_sql="$(mktemp "${TMPDIR:-/tmp}/novarocks-spark-v3-mv-refresh-XXXXXX")"
 trap 'rm -f "$tmp_sql"' EXIT
 cat > "$tmp_sql" <<'SPARK_SQL'
 DROP TABLE IF EXISTS ice_rest_mv.${case_db}.spark_v3_mv_base_${uuid0};
@@ -68,7 +68,7 @@ ORDER BY id;
 -- query 6
 -- @result_contains=SPARK_SQL_OK
 shell: set -eu
-tmp_sql="$(mktemp "${TMPDIR:-/tmp}/novarocks-spark-v3-mv-refresh-append-XXXXXX.sql")"
+tmp_sql="$(mktemp "${TMPDIR:-/tmp}/novarocks-spark-v3-mv-refresh-append-XXXXXX")"
 trap 'rm -f "$tmp_sql"' EXIT
 cat > "$tmp_sql" <<'SPARK_SQL'
 INSERT INTO ice_rest_mv.${case_db}.spark_v3_mv_base_${uuid0} VALUES

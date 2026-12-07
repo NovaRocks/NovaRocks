@@ -106,7 +106,7 @@ INSERT INTO ice_rest.ns_${uuid0}.concurrent_append_mutation VALUES
 -- to observe an actual OCC conflict and build a fresh eager attempt from the
 -- mutation snapshot while reusing its already-written file and sketch body.
 -- @publication_catalog_fault=table-commit,before-dispatch-hold-for-concurrent-shell
--- @publication_catalog_concurrent_shell=tmp_sql=$(mktemp "${TMPDIR:-/tmp}/novarocks-concurrent-mutation-XXXXXX.sql"); trap 'rm -f "$tmp_sql"' EXIT; printf '%s\n' "DELETE FROM ice_rest.ns_${uuid0}.concurrent_append_mutation WHERE id = 1;" > "$tmp_sql"; "${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql"
+-- @publication_catalog_concurrent_shell=tmp_sql=$(mktemp "${TMPDIR:-/tmp}/novarocks-concurrent-mutation-XXXXXX"); trap 'rm -f "$tmp_sql"' EXIT; printf '%s\n' "DELETE FROM ice_rest.ns_${uuid0}.concurrent_append_mutation WHERE id = 1;" > "$tmp_sql"; "${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql"
 -- @skip_result_check=true
 INSERT INTO ice_rest.ns_${uuid0}.concurrent_append_mutation VALUES
   (3, 30);
@@ -125,7 +125,7 @@ ORDER BY id;
 -- statistics remain readable with their original basis.
 -- @result_contains=CONCURRENT_APPEND_MUTATION_OK
 shell: set -eu
-tmp_scala="$(mktemp "${TMPDIR:-/tmp}/novarocks-concurrent-append-mutation-XXXXXX.scala")"
+tmp_scala="$(mktemp "${TMPDIR:-/tmp}/novarocks-concurrent-append-mutation-XXXXXX")"
 trap 'rm -f "$tmp_scala"' EXIT
 cat > "$tmp_scala" <<'SPARK_SCALA'
 import scala.jdk.CollectionConverters._
@@ -161,7 +161,7 @@ printf '%s\n' "$spark_out" | grep -F "CONCURRENT_APPEND_MUTATION_OK"
 -- preserved. Spark checks both tables through the actual REST Catalog.
 -- @result_contains=CTAS_FORMAT_LINEAGE_PROPERTIES_OK
 shell: set -eu
-tmp_scala="$(mktemp "${TMPDIR:-/tmp}/novarocks-ctas-lineage-properties-XXXXXX.scala")"
+tmp_scala="$(mktemp "${TMPDIR:-/tmp}/novarocks-ctas-lineage-properties-XXXXXX")"
 trap 'rm -f "$tmp_scala"' EXIT
 cat "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iru5-commit-interop/SparkCommitInterop.scala" > "$tmp_scala"
 cat >> "$tmp_scala" <<'SPARK_SCALA'

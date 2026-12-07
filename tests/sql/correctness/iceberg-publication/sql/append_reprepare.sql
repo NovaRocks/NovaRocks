@@ -47,7 +47,7 @@ PYTHON
 -- Spark uses the physical fixture's downstream REST endpoint. The runner
 -- waits for the exact Nova request to enter before running this shell.
 -- @publication_catalog_fault=table-commit,before-requirement-check-hold-for-concurrent-shell
--- @publication_catalog_concurrent_shell=set -eu; tmp_sql=$(mktemp "${TMPDIR:-/tmp}/iru5-append-companion-XXXXXX.sql"); trap 'rm -f "$tmp_sql"' EXIT; printf '%s\n' "INSERT INTO ice_rest.ns_${uuid0}.append_rows VALUES (2, 'spark');" > "$tmp_sql"; "${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql"
+-- @publication_catalog_concurrent_shell=set -eu; tmp_sql=$(mktemp "${TMPDIR:-/tmp}/iru5-append-companion-XXXXXX"); trap 'rm -f "$tmp_sql"' EXIT; printf '%s\n' "INSERT INTO ice_rest.ns_${uuid0}.append_rows VALUES (2, 'spark');" > "$tmp_sql"; "${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql"
 -- @skip_result_check=true
 INSERT INTO ice_rest.ns_${uuid0}.append_rows VALUES
   ROW(3, 'nova'), ROW(4, 'nova'), ROW(5, 'nova'), ROW(6, 'nova'), ROW(7, 'nova'), ROW(8, 'nova'), ROW(9, 'nova'), ROW(10, 'nova'),
@@ -66,7 +66,7 @@ SELECT id, writer FROM ice_rest.ns_${uuid0}.append_rows ORDER BY id;
 shell: set -eu
 artifact_dir="${NOVAROCKS_WORKSPACE_ROOT:-.}/logs/iru-5/native-lake-${uuid0}"
 traffic_file="$artifact_dir/traffic-before.json"
-tmp_scala=$(mktemp "${TMPDIR:-/tmp}/iru5-append-readback-XXXXXX.scala")
+tmp_scala=$(mktemp "${TMPDIR:-/tmp}/iru5-append-readback-XXXXXX")
 trap 'rm -f "$tmp_scala"' EXIT
 python3 - '${iceberg_rest_uri}' "$traffic_file" "$artifact_dir/traffic-after.json" <<'PYTHON'
 import json, sys, urllib.request

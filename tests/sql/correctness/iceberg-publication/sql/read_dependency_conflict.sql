@@ -50,7 +50,7 @@ PYTHON
 
 -- query 3
 -- @publication_catalog_fault=table-commit,before-requirement-check-hold-for-concurrent-shell
--- @publication_catalog_concurrent_shell=set -eu; tmp_sql=$(mktemp "${TMPDIR:-/tmp}/iru5-delete-companion-XXXXXX.sql"); trap 'rm -f "$tmp_sql"' EXIT; printf '%s\n' "INSERT INTO ice_rest.ns_${uuid0}.delete_rows VALUES (3, 30);" > "$tmp_sql"; "${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql"
+-- @publication_catalog_concurrent_shell=set -eu; tmp_sql=$(mktemp "${TMPDIR:-/tmp}/iru5-delete-companion-XXXXXX"); trap 'rm -f "$tmp_sql"' EXIT; printf '%s\n' "INSERT INTO ice_rest.ns_${uuid0}.delete_rows VALUES (3, 30);" > "$tmp_sql"; "${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql"
 -- @skip_result_check=true
 DELETE FROM ice_rest.ns_${uuid0}.delete_rows WHERE id = 1;
 
@@ -61,7 +61,7 @@ SELECT id, value FROM ice_rest.ns_${uuid0}.delete_rows ORDER BY id;
 -- query 5
 -- Two seed files ensure this is an actual rewrite, not a no-op.
 -- @publication_catalog_fault=table-commit,before-requirement-check-hold-for-concurrent-shell
--- @publication_catalog_concurrent_shell=set -eu; tmp_sql=$(mktemp "${TMPDIR:-/tmp}/iru5-optimize-companion-XXXXXX.sql"); trap 'rm -f "$tmp_sql"' EXIT; printf '%s\n' "INSERT INTO ice_rest.ns_${uuid0}.optimize_rows VALUES (3, 30);" > "$tmp_sql"; "${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql"
+-- @publication_catalog_concurrent_shell=set -eu; tmp_sql=$(mktemp "${TMPDIR:-/tmp}/iru5-optimize-companion-XXXXXX"); trap 'rm -f "$tmp_sql"' EXIT; printf '%s\n' "INSERT INTO ice_rest.ns_${uuid0}.optimize_rows VALUES (3, 30);" > "$tmp_sql"; "${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql"
 -- @skip_result_check=true
 ALTER TABLE ice_rest.ns_${uuid0}.optimize_rows EXECUTE optimize;
 
@@ -73,7 +73,7 @@ SELECT id, value FROM ice_rest.ns_${uuid0}.optimize_rows ORDER BY id;
 shell: set -eu
 artifact_dir="${NOVAROCKS_WORKSPACE_ROOT:-.}/logs/iru-5/native-lake-${uuid0}"
 traffic_file="$artifact_dir/traffic-before.json"
-tmp_scala=$(mktemp "${TMPDIR:-/tmp}/iru5-read-conflict-XXXXXX.scala")
+tmp_scala=$(mktemp "${TMPDIR:-/tmp}/iru5-read-conflict-XXXXXX")
 trap 'rm -f "$tmp_scala"' EXIT
 python3 - '${iceberg_rest_uri}' "$traffic_file" "$artifact_dir/traffic-after.json" <<'PYTHON'
 import json, sys, urllib.request

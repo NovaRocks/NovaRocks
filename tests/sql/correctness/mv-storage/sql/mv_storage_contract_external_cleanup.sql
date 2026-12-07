@@ -39,7 +39,7 @@ ALTER MATERIALIZED VIEW cleanup_mv SET PROPERTIES partitioning = ARRAY['truncate
 -- shell's process status alone is insufficient, so require a completion marker.
 -- @result_contains=MV_EXTERNAL_CLEANUP_OK
 shell: set -eu
-tmp_scala="$(mktemp "${TMPDIR:-/tmp}/novarocks-mv-cleanup-XXXXXX.scala")"
+tmp_scala="$(mktemp "${TMPDIR:-/tmp}/novarocks-mv-cleanup-XXXXXX")"
 trap 'rm -f "$tmp_scala"' EXIT
 s_name="$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" '${iceberg_rest_uri}' 'ns_${uuid0}' 'cleanup_mv' --name)"
 sed "s/__NR_PRIVATE_RESULT__/$s_name/" > "$tmp_scala" <<'SPARK_SCALA'
@@ -114,7 +114,7 @@ RESET SESSION "ice_rest".incremental_refresh_enabled;
 -- query 11
 -- @result_contains=MV_EXTERNAL_REWRITE_NO_RECORD
 shell: set -eu
-tmp_scala="$(mktemp "${TMPDIR:-/tmp}/novarocks-mv-rewrite-XXXXXX.scala")"
+tmp_scala="$(mktemp "${TMPDIR:-/tmp}/novarocks-mv-rewrite-XXXXXX")"
 trap 'rm -f "$tmp_scala"' EXIT
 s_name="$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" '${iceberg_rest_uri}' 'ns_${uuid0}' 'rewrite_mv' --name)"
 sed "s/__NR_PRIVATE_RESULT__/$s_name/" > "$tmp_scala" <<'SPARK_SCALA'

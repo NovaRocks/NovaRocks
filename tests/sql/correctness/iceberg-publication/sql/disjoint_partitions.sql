@@ -36,7 +36,7 @@ shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/iceberg-pub
 
 -- query 3
 -- @publication_catalog_fault=table-commit,before-requirement-check-hold-for-concurrent-shell
--- @publication_catalog_concurrent_shell=set -eu; tmp_sql=$(mktemp "${TMPDIR:-/tmp}/rwm12-companion-XXXXXX.sql"); trap 'rm -f "$tmp_sql"' EXIT; printf '%s\n' 'MERGE INTO ice_rest.ns_${uuid0}.rows_under_test t USING (SELECT 3L AS id, '"'"'west'"'"' AS part) s ON t.id = s.id AND t.part = s.part WHEN MATCHED AND t.part = '"'"'west'"'"' THEN UPDATE SET value = 31;' 'INSERT INTO ice_rest.ns_${uuid0}.rows_under_test VALUES (5, 50, '"'"'north'"'"');' > "$tmp_sql"; "${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql"
+-- @publication_catalog_concurrent_shell=set -eu; tmp_sql=$(mktemp "${TMPDIR:-/tmp}/rwm12-companion-XXXXXX"); trap 'rm -f "$tmp_sql"' EXIT; printf '%s\n' 'MERGE INTO ice_rest.ns_${uuid0}.rows_under_test t USING (SELECT 3L AS id, '"'"'west'"'"' AS part) s ON t.id = s.id AND t.part = s.part WHEN MATCHED AND t.part = '"'"'west'"'"' THEN UPDATE SET value = 31;' 'INSERT INTO ice_rest.ns_${uuid0}.rows_under_test VALUES (5, 50, '"'"'north'"'"');' > "$tmp_sql"; "${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql"
 -- @skip_result_check=true
 UPDATE ice_rest.ns_${uuid0}.rows_under_test SET value = 11 WHERE part = 'east' AND id = 1;
 

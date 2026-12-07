@@ -59,7 +59,7 @@ ORDER BY customer;
 -- query 5
 -- @result_contains=SPARK_BASE_OVERWRITE_OK
 shell: set -eu
-tmp_sql="$(mktemp "${TMPDIR:-/tmp}/novarocks-ivm-overwrite-XXXXXX.sql")"
+tmp_sql="$(mktemp "${TMPDIR:-/tmp}/novarocks-ivm-overwrite-XXXXXX")"
 trap 'rm -f "$tmp_sql"' EXIT
 cat > "$tmp_sql" <<'SPARK_SQL'
 INSERT OVERWRITE TABLE ice_rest_mv.ivm_${uuid0}.orders_${uuid0}
@@ -91,7 +91,7 @@ ORDER BY customer;
 -- query 10
 -- @result_contains=SPARK_BASE_OVERWRITE_OK
 shell: set -eu
-tmp_sql="$(mktemp "${TMPDIR:-/tmp}/novarocks-ivm-overwrite-XXXXXX.sql")"
+tmp_sql="$(mktemp "${TMPDIR:-/tmp}/novarocks-ivm-overwrite-XXXXXX")"
 trap 'rm -f "$tmp_sql"' EXIT
 cat > "$tmp_sql" <<'SPARK_SQL'
 INSERT OVERWRITE TABLE ice_rest_mv.ivm_${uuid0}.orders_${uuid0}

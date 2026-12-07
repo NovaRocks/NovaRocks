@@ -58,7 +58,7 @@ ORDER BY id;
 shell: set -eu
 workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
 storage="$(python3 "$workspace/tests/sql/fixtures/mv_view_storage.py" '${iceberg_rest_mv_uri}' '${case_db}' 'mv_nr_interop_${uuid0}' --name)"
-tmp_sql="$(mktemp "${TMPDIR:-/tmp}/novarocks-spark-mv-table-read-XXXXXX.sql")"
+tmp_sql="$(mktemp "${TMPDIR:-/tmp}/novarocks-spark-mv-table-read-XXXXXX")"
 trap 'rm -f "$tmp_sql"' EXIT
 cat > "$tmp_sql" <<SPARK_SQL
 SELECT id, amount
@@ -81,7 +81,7 @@ printf 'SPARK_MV_TABLE_READ_OK\n'
 shell: set -eu
 workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
 storage="$(python3 "$workspace/tests/sql/fixtures/mv_view_storage.py" '${iceberg_rest_mv_uri}' '${case_db}' 'mv_nr_interop_${uuid0}' --name)"
-tmp_sql="$(mktemp "${TMPDIR:-/tmp}/novarocks-spark-mv-schema-XXXXXX.sql")"
+tmp_sql="$(mktemp "${TMPDIR:-/tmp}/novarocks-spark-mv-schema-XXXXXX")"
 trap 'rm -f "$tmp_sql"' EXIT
 cat > "$tmp_sql" <<SPARK_SQL
 DESCRIBE ice_rest_mv.${case_db}.$storage;

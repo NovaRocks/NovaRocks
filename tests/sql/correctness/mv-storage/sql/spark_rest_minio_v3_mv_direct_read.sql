@@ -43,8 +43,8 @@ REFRESH MATERIALIZED VIEW mv_direct_read_${uuid0};
 shell: set -eu
 workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
 storage="$(python3 "$workspace/tests/sql/fixtures/mv_view_storage.py" '${iceberg_rest_mv_uri}' '${case_db}' 'mv_direct_read_${uuid0}' --name)"
-describe_sql="$(mktemp "${TMPDIR:-/tmp}/novarocks-spark-v3-mv-direct-read-describe-XXXXXX.sql")"
-select_sql="$(mktemp "${TMPDIR:-/tmp}/novarocks-spark-v3-mv-direct-read-select-XXXXXX.sql")"
+describe_sql="$(mktemp "${TMPDIR:-/tmp}/novarocks-spark-v3-mv-direct-read-describe-XXXXXX")"
+select_sql="$(mktemp "${TMPDIR:-/tmp}/novarocks-spark-v3-mv-direct-read-select-XXXXXX")"
 trap 'rm -f "$describe_sql" "$select_sql"' EXIT
 
 cat > "$describe_sql" <<SPARK_SQL

@@ -71,7 +71,7 @@ print(UUID(metadata["table-uuid"]), snapshot)
 ')"
 table_uuid="${identity%% *}"
 snapshot="${identity#* }"
-script="$(mktemp "${TMPDIR:-/tmp}/novarocks-mv-apply-storage-XXXXXX.scala")"
+script="$(mktemp "${TMPDIR:-/tmp}/novarocks-mv-apply-storage-XXXXXX")"
 trap 'rm -f "$script"' EXIT
 cat >"$script" <<SPARK_SCALA
 try {

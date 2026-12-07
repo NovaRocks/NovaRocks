@@ -48,7 +48,7 @@ print("AFFINITY_DATA_FILE_COUNT_OK")
 -- query 4
 -- @result_contains=AFFINITY_PARTITION_COUNT_OK
 shell: set -eu
-script="$(mktemp "${TMPDIR:-/tmp}/novarocks-partition-affinity-XXXXXX.scala")"
+script="$(mktemp "${TMPDIR:-/tmp}/novarocks-partition-affinity-XXXXXX")"
 trap 'rm -f "$script"' EXIT
 storage="$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" '${iceberg_rest_uri}' '${case_db}' 'rwm13_mv_${uuid0}' --name)"
 snapshot="$(curl --silent --show-error --fail "${iceberg_rest_uri}/v1/namespaces/${case_db}/tables/$storage" | python3 -c 'import json, sys; print(json.load(sys.stdin)["metadata"]["current-snapshot-id"])')"

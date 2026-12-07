@@ -31,7 +31,7 @@ REFRESH MATERIALIZED VIEW purge_mv;
 -- query 2
 -- @result_contains=MV_PURGE_FILES_EXIST
 shell: set -eu
-script="$(mktemp "${TMPDIR:-/tmp}/novarocks-purge-before-XXXXXX.scala")"
+script="$(mktemp "${TMPDIR:-/tmp}/novarocks-purge-before-XXXXXX")"
 trap 'rm -f "$script"' EXIT
 paths="${TMPDIR:-/tmp}/novarocks-purge-files-${uuid0}.txt"
 : > "$paths"
@@ -85,7 +85,7 @@ DROP MATERIALIZED VIEW purge_mv;
 -- query 4
 -- @result_contains=MV_PURGE_FILES_GONE_CONTROL_EXISTS
 shell: set -eu
-script="$(mktemp "${TMPDIR:-/tmp}/novarocks-purge-after-XXXXXX.scala")"
+script="$(mktemp "${TMPDIR:-/tmp}/novarocks-purge-after-XXXXXX")"
 trap 'rm -f "$script"' EXIT
 paths="${TMPDIR:-/tmp}/novarocks-purge-files-${uuid0}.txt"
 python3 - "$paths" '${case_db}' > "$script" <<'PYTHON'

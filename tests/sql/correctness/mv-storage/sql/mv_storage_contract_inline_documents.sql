@@ -205,7 +205,7 @@ CREATE MATERIALIZED VIEW oversized_mv AS ((((((((SELECT k AS k, k AS c01, k AS c
 -- query 11
 -- @result_contains=OVERSIZED_MV_VISIBLE
 shell: set -eu
-response_file="$(mktemp "${TMPDIR:-/tmp}/novarocks-oversized-XXXXXX.json")"
+response_file="$(mktemp "${TMPDIR:-/tmp}/novarocks-oversized-XXXXXX")"
 trap 'rm -f "$response_file"' EXIT
 target="$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" '${iceberg_rest_uri}' 'ns_${uuid0}' oversized_mv)"
 status="$(curl --silent --show-error --output "$response_file" --write-out '%{http_code}' "$target")"

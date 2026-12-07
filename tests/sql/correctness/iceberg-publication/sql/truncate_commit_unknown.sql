@@ -45,7 +45,7 @@ FROM ice_rest.ns_${uuid0}.rows_under_test;
 -- remained usable after the statement returned unknown.
 -- @result_contains=RWM17B_TRUNCATE_COMMIT_UNKNOWN_OK
 shell: set -eu
-tmp_scala="$(mktemp "${TMPDIR:-/tmp}/rwm17b-truncate-commit-unknown-XXXXXX.scala")"
+tmp_scala="$(mktemp "${TMPDIR:-/tmp}/rwm17b-truncate-commit-unknown-XXXXXX")"
 trap 'rm -f "$tmp_scala"' EXIT
 cat "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iru5-commit-interop/SparkCommitInterop.scala" > "$tmp_scala"
 cat >> "$tmp_scala" <<'SPARK_SCALA'

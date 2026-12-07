@@ -238,7 +238,7 @@ assert len(raw) == 25 and raw[0] == 3 and int.from_bytes(raw[17:], "big") == 7
 assert int(view["file_totals"]["total-records"]) == 7
 print("MV_PARTITION_REPLACE_PAIRED_REST_OK")
 PYTHON
-tmp_scala="$(mktemp "${TMPDIR:-/tmp}/novarocks-mv-result-rows-XXXXXX.scala")"
+tmp_scala="$(mktemp "${TMPDIR:-/tmp}/novarocks-mv-result-rows-XXXXXX")"
 trap 'rm -f "$tmp_scala"' EXIT
 s_name="$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" '${iceberg_rest_uri}' 'ns_${uuid0}' 'rows_mv' --name)"
 p_name="$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" '${iceberg_rest_uri}' 'ns_${uuid0}' 'partitioned_rows_mv' --name)"
