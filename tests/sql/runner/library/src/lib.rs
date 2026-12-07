@@ -10702,7 +10702,10 @@ mod tests {
                 .find(|line| line.contains("--cluster-size 3"))
                 .expect("per-member exact topology diagnostic");
             assert!(topology_line.contains(selected));
-            assert!(topology_line.contains("conditions.real_backends"));
+            assert!(
+                topology_line
+                    .contains("case_conditions.broadcast_risk_small_build_kept_dist.real_backends")
+            );
             diagnostics.push(
                 topology_line
                     .split("; effective invocation")
