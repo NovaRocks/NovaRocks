@@ -19,7 +19,7 @@ under the License.
 
 # Linux 开发环境
 
-每个开发子任务独占一台临时阿里云 ECS。SQL 环境默认使用 Ubuntu 24.04 amd64、两个 Iceberg REST catalog、Spark 和同地域 OSS。本机编辑，目标机验证准确的候选提交。同一子任务在实例存续期间可复用编译结果。Rust 全批次已有[按需申请、执行和回收入口](../ci/aliyun_ci/README.md)。SQL 在具备 fixture 的实例上走下文的准备入口。
+日常开发与验证默认在本机 macOS 上原生进行，见 [AGENTS.md §7.3](../../AGENTS.md#73-local-test-environment-iceberg-rest--minio--spark)。本文只服务于获批 plan 明确列出的 Linux 加测点，操作入口是 workbench 的 [`novarocks-aliyun-ecs-dev`](../../.agents/skills/workbench/skills/novarocks-aliyun-ecs-dev/SKILL.md)。加测时每个子任务独占一台临时阿里云 ECS。SQL 环境默认使用 Ubuntu 24.04 amd64、两个 Iceberg REST catalog、Spark 和同地域 OSS。本机编辑，加测机只验证准确候选提交上列出的测试点。同一子任务在实例存续期间可复用编译结果。Rust 全批次已有[按需申请、执行和回收入口](../ci/aliyun_ci/README.md)。SQL 在具备 fixture 的实例上走下文的准备入口。
 
 ## 从基础系统开始
 
