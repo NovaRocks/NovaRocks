@@ -32,7 +32,7 @@ use novarocks_sql_parser::ast::{Literal, LiteralKind};
 use regex::Regex;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const CAPACITY: usize = 36 * 36 * 36;
 #[derive(Debug, Clone)]
