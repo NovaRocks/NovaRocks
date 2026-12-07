@@ -29,7 +29,6 @@ use tokio_util::sync::CancellationToken;
 /// Each test owns this exact Task, runtime and scripted transport. No runner
 /// isolation or thread reuse can substitute another test's terminal state.
 pub(super) struct Fixture {
-    runtime: Arc<ExecutionRuntime>,
     error: Arc<RuntimeErrorState>,
     state: RuntimeState,
     transport: Arc<UnitTransport>,
@@ -66,11 +65,10 @@ impl Fixture {
             Some(UniqueId::new(1, 2)),
             Some(0),
             None,
-            Some(runtime.clone()),
+            Some(runtime),
             error.clone(),
         );
         Self {
-            runtime,
             error,
             state,
             transport: Arc::new(UnitTransport::default()),

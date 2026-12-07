@@ -565,7 +565,7 @@ fn unknown_retains_bytes_but_actual_exit_unblocks_a_healthy_peer() {
 }
 
 #[test]
-fn admitted_but_not_custody_covered_waits_for_subscription_facts() {
+fn out_of_order_admission_waits_for_the_custody_prefix_without_replay() {
     let transport = Scripted::granting();
     let scheduler = scheduler(16);
     let sender = sender(
@@ -575,19 +575,36 @@ fn admitted_but_not_custody_covered_waits_for_subscription_facts() {
         ExchangeDeliveryRequirement::DemandDriven,
     );
     publish(&sender, b"one", false);
-    transport.take().complete(0);
-    assert_eq!(scheduler.snapshot().bytes, 0);
-    assert_eq!(sender.snapshot().retention.data_positions, 1);
+    let first = transport.take();
+    assert_eq!(first.frame.receiver.request_range().unwrap().first.get(), 1);
+    publish(&sender, b"two", false);
+    let later = transport.take();
+    assert_eq!(later.frame.receiver.request_range().unwrap().first.get(), 2);
+    assert_eq!(scheduler.snapshot().calls, 2);
+
+    // The first request stays in flight while the receiver accepts Unit 2.
+    later.complete(0);
+    assert_eq!(scheduler.snapshot().calls, 1);
+    assert_eq!(scheduler.snapshot().bytes, 3);
+    assert_eq!(sender.snapshot().retention.consumed_through, 0);
+    assert_eq!(sender.snapshot().retention.data_positions, 2);
+    assert_eq!(sender.snapshot().retention.payload_bytes, 6);
+    assert!(transport.retries.lock().unwrap().is_empty());
+    assert_eq!(transport.queued(), 0);
     assert!(sender.snapshot().watching);
+
     transport.notice(
         sender.config.stream,
         ExchangeGrantNotice::Facts(ExchangeStreamFacts {
-            custody_through: 1,
-            credit_end_offset: 3,
+            custody_through: 2,
+            credit_end_offset: 6,
             ..Default::default()
         }),
     );
     assert_eq!(sender.snapshot().retention.data_positions, 0);
+    first.complete(2);
+    assert_eq!(scheduler.snapshot().calls, 0);
+    assert!(transport.retries.lock().unwrap().is_empty());
     sender.stop();
 }
 
@@ -911,7 +928,15 @@ fn byte_credit_sends_the_longest_complete_message_and_replays_only_the_unacknowl
     assert_eq!(first.frame.receiver.units[1].range.start_offset, 3);
     assert!(first.frame.receiver.terminal_end.is_none());
     let unreleased = first.frame.receiver.units[1].payload.as_ptr();
-    first.complete(1);
+    transport.notice(
+        sender.config.stream,
+        ExchangeGrantNotice::Facts(ExchangeStreamFacts {
+            custody_through: 1,
+            ..Default::default()
+        }),
+    );
+    (first.done)(ExchangeCallOutcome::Unknown("lost batch reply".into()));
+    drop(first.activity);
     assert_eq!(sender.snapshot().retention.payload_bytes, 6);
     transport.retry();
     let last = transport.take();

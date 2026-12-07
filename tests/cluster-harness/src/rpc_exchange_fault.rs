@@ -1074,7 +1074,10 @@ fn non_target_grant_headers(
                     }
                 }
                 Some(_) => Err(GrantCancelRejection::InvalidCandidateKind),
-                None => Err(GrantCancelRejection::UnknownCandidate),
+                // The actor has not selected a Unit whose custody this
+                // subscription could hold. A verified peer can still
+                // cancel a subscription left by an earlier statement.
+                None => Ok(()),
             }
         }
         // Protect both the original subscription and every same-pair generation,
@@ -3859,6 +3862,7 @@ mod tests {
     enum GrantHeaderCase {
         HeldUnit,
         HeldReply,
+        AwaitingReplayUnit,
         Custody,
         SelectedSubscription,
         Rebuild,
@@ -3900,7 +3904,9 @@ mod tests {
         control.bind_exchange_peers(peers(stream), Instant::now() + Duration::from_secs(5))?;
         let action = match case {
             GrantHeaderCase::HeldReply => ExchangeFaultAction::HoldReplyAfterAdmission,
-            GrantHeaderCase::Custody => ExchangeFaultAction::DropAcceptedReply,
+            GrantHeaderCase::AwaitingReplayUnit | GrantHeaderCase::Custody => {
+                ExchangeFaultAction::DropAcceptedReply
+            }
             GrantHeaderCase::SelectedSubscription
             | GrantHeaderCase::Rebuild
             | GrantHeaderCase::UnknownSubscription => ExchangeFaultAction::CutGrantSubscription,
@@ -3919,7 +3925,10 @@ mod tests {
         // This fixture controls the actor's target register. The request,
         // authentication, unary decoder, both H2 peers and reset remain real;
         // this is not qualification of a Receiver's custody semantics.
-        if case != GrantHeaderCase::UnknownSubscription {
+        if !matches!(
+            case,
+            GrantHeaderCase::AwaitingReplayUnit | GrantHeaderCase::UnknownSubscription
+        ) {
             let candidate = ExchangeFaultCandidate {
                 target: if matches!(
                     case,
@@ -3966,8 +3975,12 @@ mod tests {
             control.arm_exchange_exact(&candidate)?;
             assert!(control.exchange_observation().armed);
         }
-        let should_recover = matches!(case, GrantHeaderCase::HeldUnit | GrantHeaderCase::HeldReply)
-            && reason == h2::Reason::CANCEL;
+        let should_recover = matches!(
+            case,
+            GrantHeaderCase::HeldUnit
+                | GrantHeaderCase::HeldReply
+                | GrantHeaderCase::AwaitingReplayUnit
+        ) && reason == h2::Reason::CANCEL;
         grant_reset_wire(
             core,
             stream,
@@ -4324,6 +4337,22 @@ mod tests {
     #[tokio::test]
     async fn grant_cancel_remains_observable_after_failed_response_headers() -> Result<()> {
         grant_pre_headers_reset_case(GrantHeaderCase::HeldUnit, h2::Reason::CANCEL, true).await
+    }
+
+    #[tokio::test]
+    async fn grant_peer_cancel_before_replay_unit_selection_retires_only_the_rpc() -> Result<()> {
+        for phase in [
+            GrantResetPhase::Headers(true),
+            GrantResetPhase::Body(GrantBodyPart::Message),
+        ] {
+            grant_reset_case(
+                GrantHeaderCase::AwaitingReplayUnit,
+                h2::Reason::CANCEL,
+                phase,
+            )
+            .await?;
+        }
+        Ok(())
     }
 
     #[tokio::test]

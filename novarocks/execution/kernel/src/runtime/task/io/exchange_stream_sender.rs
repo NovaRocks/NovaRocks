@@ -1823,8 +1823,9 @@ impl ExchangeStreamSender {
                     self.fail(contract_failure());
                     return;
                 }
+                // Admission can succeed above a gap. Retained payloads stay
+                // with the sender until the receiver advances its prefix.
                 self.observe(ExchangeGrantNotice::Facts(receipt.facts));
-                self.retry_uncustodied(range, had_end);
             }
             ExchangeCallOutcome::Refused(failure) if failure == EXCHANGE_ROUTE_FAILURE_STOP => {
                 self.observe_failure_stop();
