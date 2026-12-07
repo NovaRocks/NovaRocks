@@ -2530,6 +2530,7 @@ async fn unary_two_bodies_hold_two_read_positions_before_first_poll() {
     drop(second);
     drop(replacement);
     fixture.seal();
+    fixture.released();
     assert!(fixture.root.physical_idle());
 }
 

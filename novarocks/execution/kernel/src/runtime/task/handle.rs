@@ -2096,6 +2096,10 @@ mod owner_tests {
 
     #[test]
     fn unknown_result_holder_does_not_block_healthy_receiver_port_holder_or_revoke_body_fact() {
+        use crate::runtime::{
+            local_completion::LocalCompletionPoller, runtime_state::RuntimeErrorState,
+        };
+
         let id = UniqueId::new(98_602, 1);
         let query = original_query_resources(
             novarocks_types::QueryExecutionId::new(
@@ -2116,7 +2120,10 @@ mod owner_tests {
             crate::runtime::mem_tracker::MemTracker::new_root("unresolved fragment holder");
         let result_drops = Arc::new(AtomicUsize::new(0));
         let payload_drops = Arc::new(AtomicUsize::new(0));
+        let (completion_work, poller) =
+            LocalCompletionPoller::admit(RuntimeErrorState::default().exit_health_reporter());
         let context = LocalTaskPrepareContext::default()
+            .with_completion_work(completion_work)
             .with_exchange_receiver_port(Arc::new(GatedReceiverPort {
                 inner: crate::runtime::task::io::exchange::in_process_test_exchange_receiver_port(),
                 gate: Arc::clone(&gate),
@@ -2162,7 +2169,16 @@ mod owner_tests {
             novarocks_functions::KernelFailure::DeadlineExceeded,
         );
         let running = dormant.start_failed(original.clone());
+        // Drive the original local completion after start returns, so its
+        // inline or asynchronous driver exit does not order the test's gate.
         let deadline = Instant::now() + Duration::from_secs(2);
+        let completion_gate = Arc::clone(&gate);
+        let settle = std::thread::spawn(move || {
+            while !completion_gate.entered.load(Ordering::Acquire) && Instant::now() < deadline {
+                poller.run();
+                std::thread::yield_now();
+            }
+        });
         while !gate.entered.load(Ordering::Acquire) && Instant::now() < deadline {
             std::thread::yield_now();
         }
@@ -2174,6 +2190,7 @@ mod owner_tests {
         let tasks_while_held = query.active_tasks();
         *gate.released.lock().unwrap() = true;
         gate.cv.notify_all();
+        settle.join().unwrap();
         running
             .inner
             .pipeline
