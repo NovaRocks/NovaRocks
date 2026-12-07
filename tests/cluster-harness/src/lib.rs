@@ -5038,10 +5038,10 @@ impl CrossProcessCluster {
             }
         }
         self.fault_proxies.stop();
-        if let Some(mut proxy) = self.announcement_proxy.take() {
-            if let Err(error) = proxy.stop() {
-                failures.push(format!("stop announcement TLS proxy: {error:#}"));
-            }
+        if let Some(mut proxy) = self.announcement_proxy.take()
+            && let Err(error) = proxy.stop()
+        {
+            failures.push(format!("stop announcement TLS proxy: {error:#}"));
         }
         if failures.is_empty()
             && !self.retain_runtime_artifacts

@@ -124,6 +124,7 @@ tempfile = "3"
 tikv-jemalloc-ctl = { version = "0.7", features = ["stats"] }
 tikv-jemallocator = { version = "0.7", features = ["stats"] }
 tokio = "1"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 tokio-stream = "0.1"
 tokio-util = "0.7.17"
 toml = "0.8"

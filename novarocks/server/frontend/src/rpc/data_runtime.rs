@@ -621,7 +621,7 @@ impl FrontendDataRuntime {
                     row.generation().retired.store(true, Ordering::Release);
                 }
             }
-            std::mem::take(&mut channels.pools)
+            std::mem::take(&mut channels.pools).into_values()
         };
         // Actual channel teardown and observer callbacks stay outside the lock.
         let close = self.transport_admission.close_frontend_outgoing();
