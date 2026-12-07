@@ -1028,9 +1028,31 @@ mod tests {
 
     #[test]
     fn declaration_byte_overflow_fails_before_owner_publication() {
+        use novarocks_failpoint::QueryLifecycleFaultKind::{
+            CreateTaskAckDrop, EstablishParticipationAckDrop, RootTaskExecutionFailureBeforeData,
+            RuntimeFilterContributionAckDrop, RuntimeFilterFeedbackContractDigestCorrupt,
+            TaskStatusSubscriptionDrop,
+        };
+
         let owner = Owner::default();
+        let observations = [READER, GRPC, MATERIAL, LIFECYCLE, HOLD, FAILURE];
+        let faults = [
+            CreateTaskAckDrop,
+            EstablishParticipationAckDrop,
+            RootTaskExecutionFailureBeforeData,
+            RuntimeFilterContributionAckDrop,
+            RuntimeFilterFeedbackContractDigestCorrupt,
+            TaskStatusSubscriptionDrop,
+        ];
+        // Stay within the statement limit and exceed the encoded role declaration limit.
         let too_large = (0..64)
-            .map(|_| Spec::observed("SELECT 1".into(), &[READER, GRPC]))
+            .map(|_| {
+                let mut spec = Spec::observed("SELECT 1".into(), &observations);
+                spec.faults = (0..3)
+                    .flat_map(|backend| faults.map(|fault| (backend, fault.as_str())))
+                    .collect();
+                spec
+            })
             .collect();
         let error = owner
             .freeze(
