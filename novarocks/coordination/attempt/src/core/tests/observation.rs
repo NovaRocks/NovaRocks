@@ -2335,7 +2335,7 @@ fn create_identity_mismatch_asks_qa_about_original_process_replacement() {
         };
         let refusal = AttemptFailure::TaskProtocol(Box::new(TaskExecutionError::OperationFailed {
             task: Some(task),
-            create_rejected_without_custody: false,
+            create_rejected_without_custody: true,
             participation,
             operation_id,
             kind: OperationKind::CreateTask,

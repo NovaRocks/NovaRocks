@@ -119,7 +119,9 @@ fn exact_create_refusal_is_visible_before_the_same_failure_handoff_is_consumed()
         ClientQueryConclusion, ClientQueryStart, ClientQueryTime, QueryApplicationControl,
         StatementExecutionWriter, StatementStagePlan, USER_CANCELED,
     };
-    use novarocks_query::session_control::{QueryControlService, SessionIdentity};
+    use novarocks_query::session_control::{
+        GovernedStatementFinishOutcome, QueryControlService, SessionIdentity,
+    };
     use novarocks_types::{BackendProcessId, FrontendProcessId, StageId, TaskId};
     use novarocks_workload_control::{
         ResultCapacityConfig, ResultWindowAlias, WorkClass, WorkloadConfig, WorkloadControl,
@@ -268,6 +270,14 @@ fn exact_create_refusal_is_visible_before_the_same_failure_handoff_is_consumed()
         drop(position);
         f.runtime.effect_completed(ticket).unwrap();
         finish(f, &bank);
+        drop(snapshot);
+        registration.release_execution_delivery();
+        drop(bank);
+        drop(root_window);
+        assert_eq!(
+            statement.protocol_fail(),
+            GovernedStatementFinishOutcome::ProtocolFailed
+        );
     }
 }
 
