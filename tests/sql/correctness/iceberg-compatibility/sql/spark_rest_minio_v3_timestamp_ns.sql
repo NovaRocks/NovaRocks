@@ -50,7 +50,7 @@ if [ "$http_code" != "200" ] && [ "$http_code" != "409" ]; then
     printf 'FAIL: namespace create returned HTTP %s\n' "$http_code" >&2
     exit 1
 fi
-printf 'NAMESPACE_OK ns=nr_compat_%s\n' "${suite_uuid0}"
+printf 'NAMESPACE_OK ns=%s\n' "${case_db}"
 
 -- query 2
 -- NovaRocks creates the TIMESTAMP(9) table in the shared REST catalog.

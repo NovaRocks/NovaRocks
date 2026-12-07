@@ -55,8 +55,9 @@ ci_cross_process_suites() {
 ci_discover_sql_suites() {
   local repo_root="$1"
   local -a selection_args=()
-  if [ "${2:-all}" = default ]; then
-    selection_args=(--suite all)
+  selection_args=(--suite all)
+  if [ "${2:-all}" = all ]; then
+    selection_args+=(--include-explicit)
   fi
 
   local runner

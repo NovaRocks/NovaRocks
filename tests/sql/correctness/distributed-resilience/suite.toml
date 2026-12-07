@@ -1,5 +1,40 @@
+[conditions]
 explicit_only = false
-fixture_catalogs = ["ice_rest"]
+real_backends = 3
+catalogs = ["ice_rest"]
+
+[case_conditions.be-restart-rejoin]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.fragment-execution-failure]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.kill-be-during-query]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.query-control-be-restart]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.sqlx1-timeout-cleanup]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.sqlx2-profile-timeout-cleanup]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.task-cancel-query]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.task-context-establish-ack-loss]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.task-create-ack-loss]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.task-lease-renewal-ack-loss]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.task-update-ack-loss]
+sequential_reason = { kind = "derived" }
 
 [functional]
 primary = "task.lifecycle"

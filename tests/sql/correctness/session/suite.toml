@@ -15,11 +15,23 @@
 # specific language governing permissions and limitations
 # under the License.
 
+[conditions]
 explicit_only = false
+default_catalog = "default_catalog"
 
-[fixture_case_catalogs]
-iceberg_read_block_session_properties = ["ice_rest_parquet_session"]
-trc5e_trino_session_semantics = ["ice_rest"]
+[case_conditions.iceberg_read_block_session_properties]
+catalogs = ["ice_rest_parquet_session"]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.session_client_compat_statements]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.session_property_registry]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.trc5e_trino_session_semantics]
+catalogs = ["ice_rest"]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [functional]
 primary = "sql.session"

@@ -46,7 +46,7 @@ how to bring it up):
 source docker/iceberg-rest/runtime/current/env.sh
 cargo run --manifest-path tests/sql/runner/Cargo.toml -- \
   --config "$NOVAROCKS_SQL_TEST_CONFIG" \
-  --suite iceberg-compatibility --mode verify
+  --suite iceberg-compatibility --include-explicit --mode verify
 ```
 
 ## IRU-9 Variant and write-boundary coverage

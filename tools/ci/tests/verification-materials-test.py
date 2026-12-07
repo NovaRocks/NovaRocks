@@ -86,13 +86,20 @@ class Materials(unittest.TestCase):
         identity = dict(run_id='now', attempt_id='now', invocation_id='one')
         rows = self.sql(verification_run=identity)
         members = ['sql-case:s/a', 'sql-case:s/b']
-        batch = {'profile': 'fault-scenario', 'fixture': 'shared-rest', 'members': members}
-        rows[0]['selection'] = {'batches': [batch]}
-        rows.insert(1, {'kind': 'batch_start', 'planned': batch})
+        batch = {'index': 1, 'storage': 'minio', 'profile': 'fault-scenario',
+                 'fixture': 'private-rest', 'members': members}
+        rows[0]['selection'] = {'storage': 'minio', 'batches': [batch]}
+        for row in rows[1:-1]:
+            row['batch'] = 1
+        rows.insert(1, {'kind': 'batch_start', 'planned': batch, 'batch': 1})
+        rows.insert(-1, {'kind': 'batch_end', 'index': 1, 'batch': 1, 'exit_code': 0})
         rows[-1]['scratch_cleanup'] = {'status': 'ok'}
         invocation = {**identity, 'kind': 'functional-sql', 'units': members,
                       'batch_requirements': [{'suite': 's', 'cases': ['a', 'b'],
-                                              'profile': 'fault-scenario', 'fixture': 'shared-rest'}],
+                                              'profile': 'fault-scenario',
+                                              'fixture': 'private-rest-on-minio',
+                                              'fixture_by_storage': {'minio': 'private-rest',
+                                                                     'aliyun-oss': 'shared-rest'}}],
                       'exit': {'code': 0}, 'ended_at': 'now'}
         scope = Scope('functional:sql', tuple(members))
 
@@ -110,6 +117,12 @@ class Materials(unittest.TestCase):
         self.assertFalse(result['layer_ok'])
         self.assertIn('frozen native batches', errors[0])
         rows[1]['planned'] = batch
+        batch['fixture'] = 'shared-rest'
+        self.assertIn('frozen native batches', inspect()[2][0])
+        batch['fixture'] = 'private-rest'
+        terminal = rows.pop(-2)
+        self.assertIn('frozen native batches', inspect()[2][0])
+        rows.insert(-1, terminal)
         rows.pop()
         observations, result, _ = inspect()
         self.assertEqual([obs.result for obs in observations], ['pass', 'pass'])

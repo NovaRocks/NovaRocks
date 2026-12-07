@@ -15,10 +15,24 @@
 # specific language governing permissions and limitations
 # under the License.
 
+[conditions]
 explicit_only = false
+default_catalog = "default_catalog"
 
-[fixture_case_catalogs]
-sqlp5_dml_capability = ["ice_rest"]
+[case_conditions.legacy_statements_retired]
+sequential_reason = { kind = "none" }
+
+[case_conditions.metadata_retired_syntax]
+sequential_reason = { kind = "none" }
+
+[case_conditions.session_retired_syntax]
+sequential_reason = { kind = "none" }
+
+[case_conditions.sqlp5_dml_capability]
+catalogs = ["ice_rest"]
+
+[case_conditions.system_catalog_contract]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [functional]
 primary = "sql.syntax"

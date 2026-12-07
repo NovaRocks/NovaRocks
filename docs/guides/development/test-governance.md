@@ -210,6 +210,12 @@ PY_CREATE
 
 ## 构建选择与控制授权
 
+SQL 的有效条件由原生列举逐例发布。`--suite` 默认选普通成员，`--include-explicit` 扩大 suite 选集。
+`--feature` 与 `--member` 可以直接匹配显式成员。运行和只读预检使用同一选集，条件不相容时在获取资源前逐例拒绝。
+一次调用固定拓扑、存储和预算，按实际 fixture 与启动配置分批。每批先用默认 worker 池派发普通成员，
+等它们及其清理结束后才逐个派发独占成员。结果按实际存储、profile、fixture 和批次核对成员归属及清理。
+见 [ADR-0306](../../adr/ADR-0306-resolve-sql-execution-conditions-per-case.md)。
+
 日常开发只有一个 `dev` 主测试图。规范入口是 [dev-test.sh](../../../tools/ci/dev-test.sh)：`prepare <receipt>` 同次 `cargo build --workspace --tests --bins --profile dev --locked --target-dir "$PWD/target"`，从开始包含 dev-dependencies 和真实程序；`test` 使用原生 nextest 逐测试进程执行，`list` 保存/显示原生发现，`doc` 单独运行 Cargo doctest。选择用 `-E 'package(...) & test(...)'` 等原生 filter，不把运行选择翻译成 Cargo 选包或另一份 feature 图。clippy 的 `--all-targets` 是额外静态检查范围，不扩大行为测试到暂停项、bench 或 example。窄 `cargo test -p <owner>` 适合内循环，选包会改变依赖统一和必要链接，甚至暴露窄图缺少的 feature 前置；原始失败保留，不能冒称完整规范图。
 
 标准 `dev` 的 workspace 与非 workspace 普通目标均使用 `opt-level=1`，保留 debug assertions、增量编译、256 codegen units 和关闭 LTO；第一方使用 line tables，非 workspace 依赖不生成 debug symbols。host build-script/proc-macro 按 Cargo profile override 优先级处理：`package."*"` 覆盖非 workspace 成员及其 host 单元，workspace build script 仍遵循默认 build override；实际值以 Cargo 产物记录为准。该集合不能等同语义上的全部第三方。这个唯一默认组合由 G2a 的有界应用成本观察选择；成本观察不替代 分布式正确性验收，原失败和未完成项单独保留。

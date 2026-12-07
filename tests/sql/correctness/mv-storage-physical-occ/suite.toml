@@ -1,10 +1,16 @@
 # The external physical writer leaves an MV output without a new P attachment.
 # This destructive scenario owns its private REST Catalog for the whole run.
-explicit_only = true
-heavy = { reason = "fixture", detail = "Requires private REST Catalog and MinIO with an external target writer, 1FE+3BE and serial execution." }
 
-[fixture_case_catalogs]
-mv_storage_contract_physical_occ_conflict = ["ice_rest"]
+[conditions]
+explicit_only = true
+real_backends = 3
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+heavy = { reason = "fixture", detail = "Requires a private REST Catalog and MinIO with an external target writer." }
+default_catalog = "default_catalog"
+
+[case_conditions.mv_storage_contract_physical_occ_conflict]
+sequential_reason = { kind = "derived" }
 
 [functional]
 primary = "mv.publication"

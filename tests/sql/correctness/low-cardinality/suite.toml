@@ -15,8 +15,15 @@
 # specific language governing permissions and limitations
 # under the License.
 
+[conditions]
 explicit_only = false
-fixture_catalogs = ["ice_rest"]
+catalogs = ["ice_rest"]
+
+[case_conditions.iceberg_dictionary_output_entry]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.ordinary_view_cutover_oracle]
+sequential_reason = { kind = "derived" }
 
 [functional]
 primary = "dictionary"

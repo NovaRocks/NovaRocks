@@ -29,16 +29,16 @@ shell: set -eu
 tmp_sql="$(mktemp "${TMPDIR:-/tmp}/novarocks-spark-statistics-source-XXXXXX.sql")"
 trap 'rm -f "$tmp_sql"' EXIT
 cat > "$tmp_sql" <<'SPARK_SQL'
-CREATE NAMESPACE IF NOT EXISTS ice_rest.${suite_uuid0};
-DROP TABLE IF EXISTS ice_rest.${suite_uuid0}.puffin_spark_${uuid0};
-CREATE TABLE ice_rest.${suite_uuid0}.puffin_spark_${uuid0} (
+CREATE NAMESPACE IF NOT EXISTS ice_rest.${uuid0};
+DROP TABLE IF EXISTS ice_rest.${uuid0}.puffin_spark_${uuid0};
+CREATE TABLE ice_rest.${uuid0}.puffin_spark_${uuid0} (
   id BIGINT,
   value BIGINT
 ) USING iceberg
 TBLPROPERTIES ('format-version' = '3');
-INSERT INTO ice_rest.${suite_uuid0}.puffin_spark_${uuid0} VALUES (1, 10);
-INSERT INTO ice_rest.${suite_uuid0}.puffin_spark_${uuid0} VALUES (2, 20);
-INSERT INTO ice_rest.${suite_uuid0}.puffin_spark_${uuid0} VALUES (3, 30);
+INSERT INTO ice_rest.${uuid0}.puffin_spark_${uuid0} VALUES (1, 10);
+INSERT INTO ice_rest.${uuid0}.puffin_spark_${uuid0} VALUES (2, 20);
+INSERT INTO ice_rest.${uuid0}.puffin_spark_${uuid0} VALUES (3, 30);
 SPARK_SQL
 "${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql" >/dev/null
 printf 'SPARK_STATISTICS_SOURCE_READY\n'
@@ -48,7 +48,7 @@ printf 'SPARK_STATISTICS_SOURCE_READY\n'
 -- and independent Spark read below cover execution and the durable artifact.
 -- @be_log_be_count_at_least=NOVAROCKS_TASK_CREATE_APPLIED,3
 -- @skip_result_check=true
-ANALYZE ice_rest.${suite_uuid0}.puffin_spark_${uuid0};
+ANALYZE ice_rest.${uuid0}.puffin_spark_${uuid0};
 
 -- query 3
 -- @result_contains=SPARK_PUFFIN_STATISTICS_OK
@@ -62,7 +62,7 @@ import org.apache.iceberg.spark.Spark3Util
 
 val table = Spark3Util.loadIcebergTable(
   spark,
-  "ice_rest.${suite_uuid0}.puffin_spark_${uuid0}"
+  "ice_rest.${uuid0}.puffin_spark_${uuid0}"
 )
 val statisticsFiles = table.statisticsFiles().asScala.toSeq
 require(statisticsFiles.nonEmpty, "Spark did not observe an Iceberg StatisticsFile")
@@ -82,7 +82,7 @@ shell: set -eu
 tmp_sql="$(mktemp "${TMPDIR:-/tmp}/novarocks-spark-statistics-drop-XXXXXX.sql")"
 trap 'rm -f "$tmp_sql"' EXIT
 cat > "$tmp_sql" <<'SPARK_SQL'
-DROP TABLE ice_rest.${suite_uuid0}.puffin_spark_${uuid0};
+DROP TABLE ice_rest.${uuid0}.puffin_spark_${uuid0};
 SPARK_SQL
 "${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql" >/dev/null
 printf 'SPARK_STATISTICS_SOURCE_DROPPED\n'

@@ -40,7 +40,7 @@ export NOVAROCKS_BIN="$(ci_bound_binary novarocks)"
 sql_runner="$(ci_bound_binary novarocks-sql-test)"
 "$sql_runner" \
   --config "$NOVAROCKS_SQL_TEST_CONFIG" --suite filter --mode verify \
-  --cluster-mode cross-process --cluster-size 3 -j 1 \
+  --cluster-mode cross-process --cluster-size 3 \
   --results-file logs/sql-attempt/filter.results.jsonl
 ```
 
@@ -48,7 +48,9 @@ sql_runner="$(ci_bound_binary novarocks-sql-test)"
 
 SQL 结果旁的 `*.effective-config.json` 记录角色模板目录摘要，以及 runner 配置与 SQL corpus 输入的摘要。
 
-普通 suite 在 `suite.toml` 声明 `fixture_catalogs`，用 `fixture_case_catalogs` 声明某个 case 的附加来源。runner 按实际选集把 alias、物理 endpoint、warehouse 和角色凭据引用写入 FE 启动快照。每个 case 用原 run 和 ordinal 分配 schema，清理入口先检查 catalog 与 schema 再枚举对象。目录故障带独占物理发现域。FE 重启复用本批快照。READY 基准套件在私有 REST 中登记既有数据集，沿用原 MinIO 和固定 schema。
+用 `--list-declarations` 查看成员的有效条件、来源与批次要求。`--suite` 与 `--suite all` 默认选择普通成员，`--include-explicit` 扩大该范围；`--feature` 和 `--member` 可直接选择显式成员。`--check-run-inputs` 使用实际调用参数，只读检查完整选集。运行先按默认 worker 池执行普通成员，等它们及其清理退出后逐个执行整集群独占成员。`-j` 可调整普通段的 worker 数。
+
+suite 在 `suite.toml` 的 `[conditions]` 声明默认条件，在 `[case_conditions.<stem>]` 写逐例覆盖。声明的 `catalogs` 是该成员完整的用途集合。runner 按批次选集把用途、物理端点、warehouse 和角色凭据引用写入启动快照。每个成员用原 run 和 ordinal 分配 schema。清理入口按准确 catalog 与 schema 核对资源，FE 重启复用本批快照。
 
 `fixture_case_local_views` 声明该 case 在内置 `default_catalog` 中实际需要的 schema、视图名与操作。runner 在绑定 case 变量后只允许对应视图操作。普通视图支持创建、替换和删除。明确声明的 `create-materialized-view` 让原负例到达 FE 做产品准入。这些声明只授予对象级操作，原 schema 清理仍受 catalog 和 schema 归属检查约束。
 
@@ -62,7 +64,7 @@ HMS 的 `iceberg-hms` suite 以封闭的 `hms-read-only-compatibility-v1` case �
 
 `--list-suites` 列出注册套件，包括 explicit-only。`--list-declarations` 输出 schema 1，包含成员及其功能、自有输入、环境输入、重项依据和暂停原因。列举不启动集群。`--suite all` 按原生 manifest 排除 explicit-only 和 DISABLED，构成常规 SQL 集合。`--list-extensions` 列出 runner 指令。执行前提供选中套件所需配置与 fixture，隔离 REST 套件仍由 runner 启停私有 fixture。 [SQL 文法扩展](../../docs/adr/ADR-0241-sole-trino-sql-dialect-and-closed-syntax-extensions.md) · [fixture 操作](../../docker/iceberg-rest/README.md)
 
-MinIO 模式下，runner 按选中用例的 `fixture_catalogs` 和 `fixture_case_catalogs` 声明编排批次。使用 REST 的批次启动私有 REST fixture，普通写入批次同时使用该 fixture 的私有 MinIO。READY 基准批次在各自的私有 REST 服务中登记已检查的表元数据地址，继续从原共享 MinIO 读取数据。需要 MV 元数据的批次选择 `rest-mv`；`lake-publication` 通过原 publication proxy 请求物理 downstream。OSS 任务机的普通 REST 批次使用机器级 REST 服务，基准登记和要求私有 MV fixture 的套件在准备阶段拒绝。一次调用可以选择多个批次，runner 确认上一批角色、代理及 fixture 退出后启动下一批。角色配置、Spark、Trino 和 runner 分别使用本批实际 publication 的端点与凭据。
+一次调用固定拓扑和对象存储。同一实际 fixture 变体和启动配置的成员共享一批，上一批角色、代理及 fixture 真正退出后才启动下一批。MinIO 普通 REST 使用私有 REST 和私有 MinIO。READY 批次在私有 REST 登记已核对的表并继续读原共享 MinIO。声明私有 MV 隔离的成员使用专用 REST。发布代理只替换引擎的 REST 端点，Spark 等同批 producer 沿用物理端点。OSS 的普通 REST 使用机器级服务，要求 READY 或私有 MV 的成员在预检时给出准确拒绝。
 
 能力需求来自 merge/过滤后真正选中的有限步骤、已有指令与原生 capability tag；普通 SQL 仍使用同一主产物，内部断言不能因缺测试产物而跳过。feature 编入、profile、suite 名或旧环境不授予控制，裸测试 CALL 也没有自动权限。`test-capability:mv-document-observation` 只声明非破坏观察，不授予 wipe；未知 `test-capability:` 值明确拒绝。`mv_storage_contract_shared_document_revisions.sql` query 5/6 已就近声明此 tag，并保留原六个普通标签；两步只请求非破坏观察，SQL/expected/oracle 不变。G2 的完整 storage-contract 十个 case 已通过，验证范围与未运行项见 [G2 验证记录](../../docs/guides/development/tst-g2-validation-status.md)。
 
@@ -193,10 +195,10 @@ U 只在迁移账中标 `NOT_EXECUTED`，保留 authoring 的完整实际结果�
 "$sql_runner" --config "$NOVAROCKS_SQL_TEST_CONFIG" --suite join \
   --mode record --convert-legacy \
   --legacy-variant-offset-seconds "$baseline_variant_offset_seconds" \
-  --cluster-mode cross-process --cluster-size 3 -j 1
+  --cluster-mode cross-process --cluster-size 3
 
 "$sql_runner" --config "$NOVAROCKS_SQL_TEST_CONFIG" --suite join \
-  --mode verify --cluster-mode cross-process --cluster-size 3 -j 1
+  --mode verify --cluster-mode cross-process --cluster-size 3
 
 "$sql_runner" --suite all --list-legacy-goldens
 ```
@@ -240,7 +242,7 @@ split 绑定，适用于开发构建的 cross-process 1FE+3BE。
 
 ## SSB/TPC 数据正确性
 
-`ssb`、`tpc-h`、`tpc-ds` 与其他 suite 共用正常 case discovery、suite init/cleanup、结果比对和 server cleanup；分别消费 scale `1`、`1`、`1GB` 的共享 READY 数据。仅以完整 suite manifest 的 `prepared_dataset` 绑定输入，不读取旧测量 scenario/window 定义。
+`ssb`、`tpc-h`、`tpc-ds` 与其他 suite 共用正常成员发现、结果比对和真实退出检查；分别消费 scale `1`、`1`、`1GB` 的共享 READY 数据。仅以完整 成员的 `prepared_dataset` 绑定输入，不读取旧测量 scenario/window 定义。
 
 输入 owner 先显式准备。下例变量需要替换成仓库外独占尝试目录和真实 suite/scale，不在 verify 的错误恢复路径自动供给：
 
@@ -255,8 +257,8 @@ tests/sql/fixtures/benchmarks/bootstrap_benchmark_data.sh \
 
 ```bash
 "$sql_runner" \
-  --config "$NOVAROCKS_SQL_TEST_CONFIG" --suite ssb,tpc-h,tpc-ds --mode verify \
-  --cluster-mode cross-process --cluster-size 3 -j 1 --cluster-launch-profile performance
+  --config "$NOVAROCKS_SQL_TEST_CONFIG" --suite ssb,tpc-h,tpc-ds --include-explicit --mode verify \
+  --cluster-mode cross-process --cluster-size 3 --cluster-launch-profile performance
 ```
 
 `performance` 是 clean harness 启动配置，支持 release binary、拒绝 fault 注入。三套数据正确性 suite 是 explicit-only，维护者每周执行完整轮次。只改选择、相容批次或证据时，用 TPC-H `q2` 验证混合批次。改动触及 READY 解析、publication/ETag、物理 warehouse/fixture 或原输入绑定作者时，使用对应 READY 配置完整执行三套，保存各套的原生结果和清理。 [SSB](correctness/ssb/README.md) · [TPC-H](correctness/tpc-h/README.md) · [TPC-DS](correctness/tpc-ds/README.md)

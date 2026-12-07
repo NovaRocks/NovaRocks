@@ -157,6 +157,15 @@ pub(crate) enum FixtureStorageKind {
     NodeLocal,
 }
 
+impl FixtureStorageKind {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Minio => "minio",
+            Self::NodeLocal => "aliyun-oss",
+        }
+    }
+}
+
 /// One endpoint projection for generated configurations and private fixtures.
 /// Secrets deliberately have no Debug implementation.
 pub(crate) struct FixtureEndpoints {
@@ -460,44 +469,32 @@ impl FixtureEndpoints {
         }
     }
 
-    pub(crate) fn preflight_cloud(config: &RunnerConfig, suites: &[String]) -> Result<()> {
-        match Self::storage_kind(config)? {
-            FixtureStorageKind::NodeLocal => {
-                Self::from_runner_config(config)?.reject_unsupported_suites(suites)
-            }
-            FixtureStorageKind::Minio => Ok(()),
+    pub(crate) fn check_source_storage(storage: FixtureStorageKind, source: &Path) -> Result<()> {
+        if storage != FixtureStorageKind::NodeLocal {
+            return Ok(());
         }
+        static VENDED: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+            Regex::new(
+                r#"(?i)["']credential\.(?:object-store-data|data-credential-vending)\.mode["']\s*=\s*["']vended["']"#,
+            ).expect("vended-credential fixture pattern")
+        });
+        let text = fs::read_to_string(source)?;
+        anyhow::ensure!(
+            !VENDED.is_match(&text),
+            "OSS node-local fixtures cannot run vended-credential scenario {}",
+            source.display()
+        );
+        Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn reject_unsupported_sources(
         config: &RunnerConfig,
         sources: &BTreeMap<String, Vec<PathBuf>>,
     ) -> Result<()> {
-        if Self::storage_kind(config)? != FixtureStorageKind::NodeLocal {
-            return Ok(());
-        }
-        let vended = Regex::new(
-            r#"(?i)["']credential\.(?:object-store-data|data-credential-vending)\.mode["']\s*=\s*["']vended["']"#,
-        )?;
+        let storage = Self::storage_kind(config)?;
         for source in sources.values().flatten() {
-            let text = fs::read_to_string(source)?;
-            anyhow::ensure!(
-                !vended.is_match(&text),
-                "OSS node-local fixtures cannot run vended-credential scenario {}",
-                source.display()
-            );
-        }
-        Ok(())
-    }
-
-    pub(crate) fn reject_unsupported_suites(&self, suites: &[String]) -> Result<()> {
-        if self.is_node_local() {
-            for suite in suites {
-                anyhow::ensure!(
-                    !crate::isolated_rest_catalog_suite(suite) && suite != "paimon",
-                    "OSS node-local fixtures do not support private MinIO, IAM or vended-credential suite {suite}"
-                );
-            }
+            Self::check_source_storage(storage, source)?;
         }
         Ok(())
     }
@@ -661,7 +658,7 @@ pub(crate) fn insert_placeholder_default(
     }
 }
 
-pub fn apply_suite_placeholder_defaults(variables: &mut HashMap<String, String>, suite_name: &str) {
+pub(crate) fn apply_fixture_placeholder_defaults(variables: &mut HashMap<String, String>) {
     // These are the original local fixture constants. Cloud publications must
     // explicitly declare their source facts and never inherit local defaults.
     if variables
@@ -686,19 +683,6 @@ pub fn apply_suite_placeholder_defaults(variables: &mut HashMap<String, String>,
             insert_placeholder_default(variables, key, value);
         }
     }
-    match suite_name {
-        "iceberg-hms" | "iceberg-hms-compatibility" => {
-            for (key, environment) in [
-                ("iceberg_hms_uris", "NOVAROCKS_ICEBERG_HMS_URI"),
-                ("iceberg_hms_warehouse", "NOVA_ENV_SHARED_HMS_WAREHOUSE_URI"),
-            ] {
-                if let Some(value) = env_optional(environment) {
-                    insert_placeholder_default(variables, key, value);
-                }
-            }
-        }
-        _ => {}
-    }
 }
 
 pub fn placeholder_variables(
@@ -706,7 +690,7 @@ pub fn placeholder_variables(
     suite_name: &str,
 ) -> Result<HashMap<String, String>> {
     let mut variables = runner_config.values.clone();
-    apply_suite_placeholder_defaults(&mut variables, suite_name);
+    apply_fixture_placeholder_defaults(&mut variables);
     runner_config
         .fixture_names
         .as_ref()
@@ -879,48 +863,6 @@ pub fn parse_bool(raw: &str) -> Result<bool> {
     }
 }
 
-pub fn suite_sql_glob(suite_name: &str) -> String {
-    if suite_name == "tpc-h" || suite_name == "tpc-ds" {
-        "q*.sql".to_string()
-    } else {
-        "*.sql".to_string()
-    }
-}
-
-pub fn suite_default_db(suite_name: &str) -> String {
-    match suite_name {
-        "ssb" => "ssb".to_string(),
-        "tpc-h" => "tpch".to_string(),
-        "tpc-ds" => "tpcds".to_string(),
-        _ => String::new(),
-    }
-}
-
-pub fn suite_default_catalog(suite_name: &str) -> String {
-    match suite_name {
-        // The optimizer suite uses iceberg base tables so that ANALYZE-derived
-        // NDV (Puffin statistics) reaches the cost-based optimizer. Engine-owned
-        // internal tables do not exist. The
-        // `iceberg_opt` catalog is created by `tests/sql/correctness/optimizer/init.sql`. A
-        // stable catalog name is safe: each worktree's standalone has its
-        // own in-memory catalog registry, and per-case `${case_db}` reset
-        // isolates data between cases.
-        "optimizer" | "optimizer-dist" => "iceberg_opt".to_string(),
-        _ => "default_catalog".to_string(),
-    }
-}
-
-pub fn suite_auto_case_db(suite_name: &str) -> bool {
-    matches!(suite_name, "materialized-view")
-}
-
-pub fn suite_default_query_timeout(suite_name: &str) -> u64 {
-    match suite_name {
-        "materialized-view" => 300,
-        _ => 120,
-    }
-}
-
 pub fn build_suite_configs(base_dir: &Path) -> Result<BTreeMap<String, SuiteConfig>> {
     let suites_dir = base_dir.join("tests/sql/correctness");
     let entries = fs::read_dir(&suites_dir)
@@ -948,10 +890,9 @@ pub fn build_suite_configs(base_dir: &Path) -> Result<BTreeMap<String, SuiteConf
             name: name.clone(),
             sql_dir,
             result_dir: Some(path.join("result")),
-            sql_glob: suite_sql_glob(&name),
-            default_catalog: suite_default_catalog(&name),
-            default_db: suite_default_db(&name),
-            auto_case_db: suite_auto_case_db(&name),
+            sql_glob: "*.sql".into(),
+            default_catalog: "default_catalog".into(),
+            auto_case_db: false,
             verify_default: true,
             init_sql: path
                 .join("init.sql")
@@ -1012,11 +953,6 @@ mod tests {
     use super::*;
     use std::fs;
     use tempfile::tempdir;
-
-    #[test]
-    fn iceberg_dml_default_timeout_covers_expensive_boundary_cases() {
-        assert_eq!(suite_default_query_timeout("iceberg-dml"), 120);
-    }
 
     #[test]
     fn suite_discovery_uses_only_the_correctness_root() {
@@ -1199,19 +1135,11 @@ oss_endpoint = "http://127.0.0.1:9000"
         );
     }
     #[test]
-    fn suite_defaults_never_invent_fixture_endpoints_or_credentials() {
-        for suite in [
-            "iceberg",
-            "iceberg-compatibility",
-            "statistics",
-            "iceberg-hms",
-            "iceberg-mv-apply",
-        ] {
-            let mut variables = HashMap::new();
-            apply_suite_placeholder_defaults(&mut variables, suite);
-            for key in FIXTURE_ENDPOINT_KEYS.into_iter().chain(NATIVE_OSS_KEYS) {
-                assert!(!variables.contains_key(key), "{suite} invented {key}");
-            }
+    fn fixture_defaults_never_invent_endpoints_or_credentials() {
+        let mut variables = HashMap::new();
+        apply_fixture_placeholder_defaults(&mut variables);
+        for key in FIXTURE_ENDPOINT_KEYS.into_iter().chain(NATIVE_OSS_KEYS) {
+            assert!(!variables.contains_key(key), "invented {key}");
         }
     }
 
@@ -1645,27 +1573,20 @@ paimon_object_store_credential_generation = "v1"
     }
 
     #[test]
-    fn cloud_fixture_rejects_minio_and_vended_scenarios_before_launch() {
+    fn cloud_fixture_rejects_vended_scenarios_before_launch() {
         let (directory, config) = node_local_config();
-        assert!(FixtureEndpoints::preflight_cloud(&config, &["iceberg-rest".into()]).is_ok());
         let (_local_directory, local_path) = configured_fixture();
         let local_config = load_runner_config(Some(&local_path)).unwrap();
-        assert!(!crate::uses_private_rest(&config, "iceberg-rest", true).unwrap());
-        assert!(crate::uses_private_rest(&local_config, "iceberg-rest", true).unwrap());
-        assert!(!crate::uses_private_rest(&local_config, "without-fixture", false).unwrap());
-        for suite in ["iceberg-ivm", "mv-publication-v11", "paimon"] {
-            assert!(FixtureEndpoints::preflight_cloud(&config, &[suite.into()]).is_err());
-        }
         for invalid in ["", "unknown"] {
             let mut changed = local_config.clone();
             project_fixture_value(&mut changed, "fixture_object_store_kind", invalid);
-            assert!(crate::uses_private_rest(&changed, "iceberg-rest", true).is_err());
+            assert!(FixtureEndpoints::storage_kind(&changed).is_err());
         }
         let mut mixed = config.clone();
         mixed
             .values
             .insert("env.oss.fixture_object_store_kind".into(), "minio".into());
-        assert!(crate::uses_private_rest(&mixed, "iceberg-rest", true).is_err());
+        assert!(FixtureEndpoints::storage_kind(&mixed).is_err());
         let source = directory.path().join("vended.sql");
         fs::write(&source, r#"CREATE EXTERNAL CATALOG c PROPERTIES ("credential.object-store-data.mode" = "vended");"#).unwrap();
         assert!(

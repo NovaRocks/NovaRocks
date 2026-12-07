@@ -20,15 +20,15 @@ use anyhow::Result;
 use novarocks_cluster_harness::reference_inputs::{ReferenceInput, ResolvedReference};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(crate) fn bind_selected<F>(
+pub(crate) fn bind_selected<K: Ord, F>(
     dry_run: bool,
-    suites: impl IntoIterator<Item = (String, bool, Vec<ReferenceInput>)>,
+    members: impl IntoIterator<Item = (K, bool, Vec<ReferenceInput>)>,
     resolve: F,
-) -> Result<BTreeMap<String, ResolvedReference>>
+) -> Result<BTreeMap<K, ResolvedReference>>
 where
     F: FnOnce(&BTreeSet<ReferenceInput>) -> Result<ResolvedReference>,
 {
-    let selected = suites
+    let selected = members
         .into_iter()
         .filter(|(_, has_cases, inputs)| *has_cases && !inputs.is_empty())
         .collect::<Vec<_>>();
