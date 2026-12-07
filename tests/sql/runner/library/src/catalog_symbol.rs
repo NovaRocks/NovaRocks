@@ -1616,8 +1616,8 @@ SET SESSION external.owned = 'owned';"#
             .get_mut(crate::hms_case_input::SUITE)
             .unwrap()
             .manifest
-            .fixture_catalogs
-            .clear();
+            .conditions
+            .catalogs = Some(Vec::new());
         let directory = tempfile::tempdir().unwrap();
         let path = directory
             .path()
@@ -1671,10 +1671,21 @@ SET SESSION external.owned = 'owned';"#
         )
         .unwrap();
         let original_names = crate::fixture_context::RunNames::prepare(&budget, &sources).unwrap();
-        let case_inputs = suites
+        let case_inputs = sources
             .iter()
-            .filter(|(_, suite)| suite.manifest.case_input.is_some())
-            .map(|(name, _)| (name.clone(), crate::hms_case_input::CASE.to_string()))
+            .flat_map(|(name, files)| {
+                let suite = &suites[name];
+                let manifest_path = suite.sql_dir.with_file_name("suite.toml");
+                files.iter().filter_map(move |file| {
+                    let stem = file.file_stem().and_then(|stem| stem.to_str()).unwrap();
+                    suite
+                        .manifest
+                        .requirements(&manifest_path, stem)
+                        .conditions
+                        .case_input
+                        .map(|_| (name.clone(), stem.to_owned()))
+                })
+            })
             .collect();
         let mut names = crate::fixture_context::RunNames::prepare_with_case_inputs(
             &budget,

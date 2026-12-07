@@ -496,6 +496,34 @@ impl LocalExchanger {
         Ok(())
     }
 
+    pub(crate) fn observe_partition_drain(
+        &self,
+        partition: usize,
+    ) -> crate::exec::pipeline::shape::SourceDrain {
+        use crate::exec::pipeline::{
+            shape::SourceDrain,
+            step::{WaitFact, WaitReason},
+        };
+        let observable = self.source_observable();
+        let observed_generation = observable.generation();
+        let guard = self.inner.lock().expect("local exchanger lock");
+        if !guard.partitions[partition].is_empty() {
+            return SourceDrain::Intake;
+        }
+        if self.remaining_producers.load(Ordering::Acquire) == 0 {
+            return SourceDrain::Finished;
+        }
+        SourceDrain::Wait {
+            fact: WaitFact {
+                reason: WaitReason::Input,
+                observable,
+                observed_generation,
+                deadline: None,
+            },
+            retained_work: false,
+        }
+    }
+
     pub(crate) fn next_chunk(&self, partition: usize) -> crate::exec::pipeline::shape::SourceRead {
         self.read_chunk_from_partition(partition)
     }

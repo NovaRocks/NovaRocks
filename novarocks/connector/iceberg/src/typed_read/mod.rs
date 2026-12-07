@@ -26,8 +26,8 @@
 //!
 //! * every fact is frozen at planning time -- a worker never re-resolves the
 //!   catalog, re-reads a manifest, or picks a later snapshot;
-//! * every identity is an Iceberg field ID -- never an ordinal, a name, or a
-//!   digest of a payload;
+//! * data columns carry Iceberg field IDs and file-event metadata columns
+//!   carry an explicit event role;
 //! * anything this stack cannot prove fails closed -- there is no fallback
 //!   format, no inferred default, and no partially supported read.
 
@@ -54,6 +54,8 @@ pub mod split;
 pub mod split_source;
 pub mod system_page_source;
 pub mod system_table;
+pub(crate) mod table_changes_relation;
+pub(crate) mod table_changes_split_source;
 pub mod table_handle;
 #[cfg(test)]
 mod test_spawners;
@@ -66,7 +68,7 @@ pub use change_window::{
     IcebergChangeWindowPlan, IcebergDeletedDataFileRows, IcebergVisibilityDifferenceRows,
     MAX_RESTRICTED_ROW_IDS, TABLE_CHANGES_METADATA_COLUMNS, TableChangesChangeType,
     TableChangesFileChange, TableChangesFunctionHandle, TableChangesFunctionHandleParams,
-    TableChangesSplit, TableChangesSplitParams, change_op_column_handle,
+    TableChangesReadIdentity, TableChangesSplit, TableChangesSplitParams, change_op_column_handle,
 };
 pub use change_window_page_source::{
     IcebergChangeWindowPageSourceRequest, create_iceberg_change_window_page_stream,
@@ -74,7 +76,7 @@ pub use change_window_page_source::{
 pub use codec::IcebergConnectorReadWireAdapter;
 pub use column_handle::{
     ColumnIdentity, ColumnIdentityCategory, IcebergColumnHandle, IcebergColumnHandleParams,
-    decode_tuple_domain, encode_tuple_domain,
+    TableChangesColumnRole, decode_tuple_domain, encode_tuple_domain,
 };
 pub use delete_manager::{DeleteEvaluationMode, DeleteManager, SplitDeleteFilter};
 pub use merge::{

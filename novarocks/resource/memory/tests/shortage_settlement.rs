@@ -23,7 +23,7 @@ fn shortage_consumes_previously_published_free_before_rechecking() {
     let a = authority(16_384);
     let q = work(&a);
     let d = q.create_domain(10_240).unwrap();
-    let mut l = d.activate(10_240, 0).unwrap();
+    let mut l = d.activate(10_240).unwrap();
     let p = l.record_allocation(10_240);
     l.finish();
     free(p, 10_240);
@@ -38,7 +38,7 @@ fn incomplete_coverage_only_returns_pending_and_foreign_receipts_are_refused() {
     let a = authority(16_384);
     let q = work(&a);
     let d = q.create_domain(10_240).unwrap();
-    let mut l = d.activate(10_240, 0).unwrap();
+    let mut l = d.activate(10_240).unwrap();
     let p = l.record_allocation(10_240);
     l.finish();
     let other = work(&a);
@@ -86,7 +86,7 @@ fn first_scope_handoff_holds_its_actual_stock_until_entry_or_cancellation() {
         assert_eq!(domain.snapshot().authorized, 2_048);
         assert!(domain.split_free(512).is_err());
         if enter {
-            let scope = domain.activate(2_048, 0).unwrap();
+            let scope = domain.activate(2_048).unwrap();
             assert_eq!(scope.stock_bytes(), 2_048);
             scope.finish();
             a.maintain(a.maintenance_scan_bound().unwrap());
@@ -102,7 +102,7 @@ fn actionable_receipt_expires_after_late_free_capacity_policy_or_membership_chan
     let a = authority(16384);
     let q = work(&a);
     let d = q.create_domain(10240).unwrap();
-    let mut scope = d.activate(10240, 0).unwrap();
+    let mut scope = d.activate(10240).unwrap();
     let origin = scope.record_allocation(10240);
     scope.finish();
     let other = work(&a);

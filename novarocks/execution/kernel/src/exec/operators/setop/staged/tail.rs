@@ -205,6 +205,33 @@ impl SourceKernel for TailSource {
         result.map_err(|cause| self.report(ctx, cause))
     }
 
+    fn source_drain(&mut self) -> ExecutionResult<crate::exec::pipeline::shape::SourceDrain> {
+        use crate::exec::pipeline::shape::SourceDrain;
+        if self.done {
+            return Ok(SourceDrain::Finished);
+        }
+        let frame = &self.ports.prepared()?.frame;
+        let cancelled = frame.completion.remaining_demand()? == RemainingDemand::Released;
+        if !cancelled && self.range.is_none() && frame.tails_drained()? {
+            self.done = true;
+            return Ok(SourceDrain::Finished);
+        }
+        Ok(
+            if cancelled
+                || self
+                    .range
+                    .as_ref()
+                    .is_some_and(|range| self.position == range.rows().end)
+            {
+                SourceDrain::Settle
+            } else if self.range.is_some() {
+                SourceDrain::Ready
+            } else {
+                SourceDrain::Intake
+            },
+        )
+    }
+
     fn poll_output(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
         let result = self.output(ctx);
         result.map_err(|cause| self.report(ctx, cause))
@@ -230,6 +257,9 @@ impl TailSource {
             // Re-entry proves the preceding page was accepted by the Handoff.
             range.complete_after_output()?;
             self.range = None;
+        }
+        if ctx.drains_source() && self.range.is_none() {
+            return Ok(StepResult::new(None, NextStep::Runnable, 0));
         }
         let owner = self.ports.control.construction_owner(&prepared.schema)?;
         let work = self.ports.work(owner.as_ref())?;

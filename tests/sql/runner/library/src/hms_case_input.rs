@@ -29,6 +29,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[cfg(test)]
 pub(crate) const SUITE: &str = "iceberg-hms";
 pub(crate) const CATALOG: &str = "ice_hms";
 pub(crate) const CASE: &str = "iceberg_hms_read_only_compatibility";
@@ -39,6 +40,17 @@ const ID: &str = "hms_first_snapshot_id";
 const RECEIPT: &str = "hms_prepared_input_receipt";
 const BOUND_NAMESPACE: &str = "__hms_input_namespace";
 const BOUND_SIBLING: &str = "__hms_input_new_namespace";
+
+pub(crate) fn apply_placeholder_defaults(variables: &mut HashMap<String, String>) {
+    for (key, environment) in [
+        ("iceberg_hms_uris", "NOVAROCKS_ICEBERG_HMS_URI"),
+        ("iceberg_hms_warehouse", "NOVA_ENV_SHARED_HMS_WAREHOUSE_URI"),
+    ] {
+        if let Some(value) = crate::config::env_optional(environment) {
+            crate::config::insert_placeholder_default(variables, key, value);
+        }
+    }
+}
 
 /// The original registration owns this pair. Receipt data cannot allocate names.
 pub(crate) fn bound_namespace_mapping(
@@ -114,6 +126,9 @@ impl CatalogDefinitionProjection {
 impl Definition {
     pub(crate) fn case_id(&self) -> &str {
         CASE
+    }
+    pub(crate) fn source_digest(&self) -> &str {
+        &self.source_sha256
     }
     pub(crate) fn catalog_definition_projection(&self) -> Result<CatalogDefinitionProjection> {
         ensure!(
@@ -197,17 +212,23 @@ impl Definition {
             "actual_sdk_v2": v2,
             "frozen_hms_warehouse": frozen_warehouse,
         });
-        let case = crate::parser::load_sql_case_from_file(&self.path, meta, marker, &vars)
-            .or_else(|error| {
-                if let Some(refusal) = error.downcast_ref::<HmsUriMismatch>() {
-                    attempt["q40_source_sha256"] = json!(refusal.source_sha256);
-                    attempt["actual_uri"] = json!(refusal.actual_uri);
-                    attempt["parse_error"] = json!(refusal.to_string());
-                    write_once(&directory.join("input.binding-attempt.json"), &attempt)?;
-                }
-                Err(error)
-            })?
-            .context("bound HMS input has no executable case")?;
+        let source = fs::read_to_string(&self.path)?;
+        ensure!(
+            crate::results_record::digest(source.as_bytes()) == self.source_sha256,
+            "HMS definition changed before binding"
+        );
+        let case =
+            crate::parser::load_sql_case_from_source(&self.path, &source, meta, marker, &vars)
+                .or_else(|error| {
+                    if let Some(refusal) = error.downcast_ref::<HmsUriMismatch>() {
+                        attempt["q40_source_sha256"] = json!(refusal.source_sha256);
+                        attempt["actual_uri"] = json!(refusal.actual_uri);
+                        attempt["parse_error"] = json!(refusal.to_string());
+                        write_once(&directory.join("input.binding-attempt.json"), &attempt)?;
+                    }
+                    Err(error)
+                })?
+                .context("bound HMS input has no executable case")?;
         ensure!(case.steps.len() == 58, "bound HMS case changed step count");
         // The existing loader above rewrites/parses the complete real SQL with
         // the sealed owned catalog. The declaration projection never reaches here.
@@ -497,6 +518,7 @@ fn quote(s: &str) -> String {
 }
 
 pub(crate) struct Registration<'a> {
+    pub suite: &'a str,
     pub manifest: PathBuf,
     pub expected: PathBuf,
     pub budget: &'a RunBudget,
@@ -515,6 +537,7 @@ pub(crate) fn capture_unwind(
 pub(crate) struct Custody<'a> {
     repo: PathBuf,
     definition: Definition,
+    unit: String,
     directory: PathBuf,
     namespace: String,
     sibling: String,
@@ -533,6 +556,7 @@ impl<'a> Custody<'a> {
         registration: Registration<'a>,
     ) -> Result<Self> {
         let Registration {
+            suite,
             manifest,
             expected,
             budget,
@@ -543,6 +567,7 @@ impl<'a> Custody<'a> {
             storage.identity() == budget.identity(),
             "HMS input storage differs from original run"
         );
+        let unit = format!("sql-case:{suite}/{}", definition.case_id());
         let mut vars = crate::config::case_placeholder_variables(variables, CASE)?;
         vars.insert("__hms_case_input_kind".into(), KIND.into());
         let declared = definition.catalog_definition_projection()?;
@@ -619,13 +644,14 @@ impl<'a> Custody<'a> {
         write_once(
             &directory.join("input.intent.json"),
             &json!({"schema":"hms-case-input-intent-v1",
-            "kind":KIND,"unit":format!("sql-case:{SUITE}/{CASE}"),"context":context,
+            "kind":KIND,"unit":unit,"context":context,
             "storage_sha256":digest(&store)?,"namespace":namespace,"new_namespace":sibling,
             "sources":sources,"publications":publications,"invocation":invocation}),
         )?;
         Ok(Self {
             repo: repo.into(),
             definition,
+            unit,
             directory,
             namespace,
             sibling,
@@ -707,8 +733,10 @@ impl<'a> Custody<'a> {
             "HMS template changed after definition"
         );
         let intent_path = self.directory.join("input.intent.json");
-        writer.write(json!({"kind":"prepared_input","phase":"registered","unit":format!("sql-case:{SUITE}/{CASE}"),
-            "intent":intent_path,"sha256":writer.track_file(&intent_path)?}))?;
+        writer.write(
+            json!({"kind":"prepared_input","phase":"registered","unit":self.unit,
+            "intent":intent_path,"sha256":writer.track_file(&intent_path)?}),
+        )?;
         ensure!(
             std::time::Instant::now() < self.budget.work_deadline(),
             "original HMS preparation work deadline expired"
@@ -796,10 +824,8 @@ impl<'a> Custody<'a> {
         ] {
             let path = self.directory.join(name);
             let sha = writer.track_file(&path)?;
-            writer.write(
-                json!({"kind":"prepared_input","unit":format!("sql-case:{SUITE}/{CASE}"),
-                "phase":name,"path":path,"sha256":sha}),
-            )?;
+            writer.write(json!({"kind":"prepared_input","unit":self.unit,
+                "phase":name,"path":path,"sha256":sha}))?;
         }
         Ok(case)
     }
@@ -1087,23 +1113,27 @@ mod tests {
     #[test]
     fn hms_case_input_manifest_is_closed_and_resource_free() {
         let m = crate::suite_manifest::SuiteManifest::parse(
-            "explicit_only=true\ncase_input='hms-read-only-compatibility-v1'\nheavy={reason='fixture',detail='fixed HMS fixture input'}",
+            "[conditions]\nexplicit_only=true\ncase_input='hms-read-only-compatibility-v1'\nheavy={reason='fixture',detail='fixed HMS fixture input'}",
         )
         .unwrap();
         assert_eq!(
-            m.case_input,
+            m.conditions.case_input,
             Some(crate::suite_manifest::CaseInputRecipe::HmsReadOnlyCompatibilityV1)
         );
         assert!(
             crate::suite_manifest::SuiteManifest::parse(
-                "explicit_only=true\ncase_input='capture-shell'\nheavy={reason='fixture',detail='fixed HMS fixture input'}"
+                "[conditions]\nexplicit_only=true\ncase_input='capture-shell'\nheavy={reason='fixture',detail='fixed HMS fixture input'}"
             )
             .is_err()
         );
         assert!(
             crate::suite_manifest::SuiteManifest::parse(
-                "case_input='hms-read-only-compatibility-v1'"
+                "[conditions]\ncase_input='hms-read-only-compatibility-v1'"
             )
+            .unwrap()
+            .conditions
+            .resolve(None, Path::new("suite.toml"), CASE)
+            .validate_declarations()
             .is_err()
         );
     }
@@ -1665,7 +1695,6 @@ else:
                     result_dir: Some(expected.parent().unwrap().into()),
                     sql_glob: "*.sql".into(),
                     default_catalog: "default_catalog".into(),
-                    default_db: String::new(),
                     auto_case_db: false,
                     verify_default: true,
                     init_sql: None,
@@ -1736,6 +1765,7 @@ else:
                     definition,
                     &self.variables,
                     Registration {
+                        suite: SUITE,
                         manifest: self
                             .sql
                             .parent()

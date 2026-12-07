@@ -180,7 +180,6 @@ pub struct SuiteConfig {
     pub result_dir: Option<PathBuf>,
     pub sql_glob: String,
     pub default_catalog: String,
-    pub default_db: String,
     pub auto_case_db: bool,
     pub verify_default: bool,
     pub init_sql: Option<PathBuf>,

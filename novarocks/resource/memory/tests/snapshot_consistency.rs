@@ -23,7 +23,7 @@ fn hierarchy_snapshot_decomposes_each_byte_once() {
     let q = work(&a);
     q.prefund(8_192).unwrap();
     let d = q.create_domain(2_048).unwrap();
-    let mut l = d.activate(2_048, 0).unwrap();
+    let mut l = d.activate(2_048).unwrap();
     let p = l.record_allocation(1_024);
     l.finish();
     assert!(q.snapshot().is_internally_consistent());

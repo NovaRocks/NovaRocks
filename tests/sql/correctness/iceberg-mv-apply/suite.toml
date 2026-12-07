@@ -15,9 +15,26 @@
 # specific language governing permissions and limitations
 # under the License.
 
+[conditions]
 explicit_only = false
-fixture_catalogs = ["ice_rest"]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
 env_inputs = []
+
+[case_conditions.iceberg_mv_aggregate_change_stream_apply]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.iceberg_mv_delete_verification_insufficient]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.iceberg_mv_demand_filter]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.iceberg_mv_join_incremental_delete]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.iceberg_mv_target_enumeration_incomplete]
+sequential_reason = { kind = "derived" }
 
 [functional]
 primary = "mv.refresh"

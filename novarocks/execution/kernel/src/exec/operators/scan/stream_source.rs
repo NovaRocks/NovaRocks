@@ -209,6 +209,7 @@ impl OperatorFactory for StreamScanSourceFactory {
             op: Arc::clone(&self.op),
             source: Arc::clone(&self.source),
             stage: StreamStage::Unclaimed,
+            page_in_progress: false,
             closing: None,
             close_phase: ExitFuturePhase::NotStarted,
             close_result: None,
@@ -434,6 +435,7 @@ struct StreamScanSourceOperator {
     op: Arc<dyn ScanOp>,
     source: Arc<dyn ScanStreamSource>,
     stage: StreamStage,
+    page_in_progress: bool,
     /// The exit observation of an ended stream, until it resolves.
     closing: Option<BoxFuture<'static, crate::runtime::task::ExecutionResult<()>>>,
     close_phase: ExitFuturePhase,
@@ -751,6 +753,15 @@ impl SourceKernel for StreamScanSourceOperator {
         ctx.checkpoint()?;
         Ok(crate::exec::pipeline::shape::ControlStep::Active)
     }
+    fn source_drain(&mut self) -> ExecutionResult<crate::exec::pipeline::shape::SourceDrain> {
+        use crate::exec::pipeline::shape::SourceDrain;
+        Ok(match self.stage {
+            StreamStage::Ended => SourceDrain::Finished,
+            StreamStage::Open(_) if self.page_in_progress => SourceDrain::Ready,
+            StreamStage::Unclaimed | StreamStage::Open(_) => SourceDrain::Intake,
+        })
+    }
+
     fn poll_output(
         &mut self,
         ctx: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
@@ -837,7 +848,10 @@ impl SourceKernel for StreamScanSourceOperator {
             .as_ref()
             .ok_or(crate::exec::pipeline::operator::ConstructionFailure::MissingOwner)?;
         let yields_before = observation.yields();
-        match stream.as_mut().poll_next(&mut context) {
+        self.page_in_progress = true;
+        let result = stream.as_mut().poll_next(&mut context);
+        self.page_in_progress = result.is_pending();
+        match result {
             Poll::Pending => {
                 let yielded = observation.yields() != yields_before;
                 observe_scan_stream_pending(if yielded {

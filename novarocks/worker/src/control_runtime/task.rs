@@ -472,7 +472,6 @@ pub(crate) struct TaskPreparationJob {
 struct HostPreparationBinding {
     port: Arc<TaskRuntimePort>,
     children: Arc<crate::task_preparation::TaskPreparationScope>,
-    cadence: std::time::Duration,
     preparation_capture: crate::TaskPreparationCapture,
     pending: Arc<dyn TaskPendingNotice>,
     health: Arc<ExecutionHealth>,
@@ -2046,7 +2045,6 @@ impl TaskHostRecord {
         &self,
         job: &mut TaskPreparationJob,
         preparation_capture: crate::TaskPreparationCapture,
-        cadence: std::time::Duration,
     ) -> Result<(), crate::TaskPreparationCapture> {
         if !preparation_capture.matches(self.task)
             || job.host.is_some()
@@ -2070,7 +2068,6 @@ impl TaskHostRecord {
         job.host = Some(HostPreparationBinding {
             port: self.resources.port.clone(),
             children,
-            cadence,
             preparation_capture,
             pending: self.pending.clone(),
             health: self.health.clone(),
@@ -2639,7 +2636,6 @@ impl TaskPreparationJob {
                 let preparation = crate::TaskPreparationContext::from_admitted(
                     binding.port.execution_port(),
                     &binding.children,
-                    binding.cadence,
                     binding.preparation_capture,
                     std::task::Waker::from(
                         owner

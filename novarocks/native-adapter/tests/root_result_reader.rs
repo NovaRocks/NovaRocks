@@ -1011,7 +1011,6 @@ fn start_node(
             preparation: nz(1),
             lifecycle: nz(1),
         },
-        cadence: Duration::from_millis(1),
     };
     let owner = match history {
         Some(history) => WorkerNodeRuntime::start_with_history(config, history),
@@ -2531,6 +2530,7 @@ async fn unary_two_bodies_hold_two_read_positions_before_first_poll() {
     drop(second);
     drop(replacement);
     fixture.seal();
+    fixture.released();
     assert!(fixture.root.physical_idle());
 }
 

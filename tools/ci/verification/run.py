@@ -114,16 +114,15 @@ def selection(repo, base, native, declaration):
     chosen['declaration'] = declaration
     sql_members = {row['id'] for row in sides['sql']['members'] if row['active']}
     system_members = {row['id'] for row in sides['system']['members'] if row['active']}
-    chosen['sql_suites'] = [suite for suite in native['sql']['suites']
-                            if any(f"sql-case:{suite['name']}/{case['case']}" in sql_members
-                                   for case in suite['cases'])]
+    chosen['sql_cases'] = [case for suite in native['sql']['suites'] for case in suite['cases']
+                           if case['id'] in sql_members]
     chosen['system_scenarios'] = [scene for scene in native['system']['scenarios']
                                   if f"system-scenario:{scene['name']}" in system_members]
     chosen['base'] = {'argument': base, 'commit': resolved, 'merge_base': merge_base}
     return chosen
 
 
-FROZEN_SELECTION_SCHEMA = 4
+FROZEN_SELECTION_SCHEMA = 5
 DEFAULT_SYSTEM_ROLE_TEMPLATE_DIR = 'tools/ci/fixtures/system-scenarios-base'
 
 
@@ -146,7 +145,7 @@ def freeze_selection(repo, inputs, base, declaration, *, sql_config=None, system
         'nextest_profile': prepared['profile'],
         'sql_config': config(sql_config or os.environ.get('NOVAROCKS_SQL_TEST_CONFIG')),
         'sql_arguments': ['--mode', 'verify', '--cluster-mode', 'cross-process',
-                          '--cluster-size', '3', '-j', '1'],
+                          '--cluster-size', '3'],
         'system_role_template_dir': role_template,
         'system_role_template_sha256': identity_snapshot.role_template_digest(role_template),
         'system_arguments': ['--cluster-size', '3', '--timeout-secs', '900'],
@@ -248,12 +247,16 @@ def rust_scopes(native, chosen):
 def sql_scopes(declarations, selected):
     result = []
     for suite in declarations['suites']:
-        units = tuple(UnitKey('sql-case',suite['name']+'/'+case['case']) for case in suite['cases'])
-        if not units:
-            continue
-        result.append(Scope('sql-suite:'+suite['name'], units, selected=suite['name'] in selected,
-            tier='heavy' if suite.get('explicit_only') else 'regular',
-            suspended=bool(suite.get('disabled_reason'))))
+        groups = {'regular': [], 'heavy': []}
+        for case in suite['cases']:
+            tier = 'heavy' if case['explicit_only'] else 'regular'
+            groups[tier].append(UnitKey.parse(case['id']))
+        key = 'sql-suite:' + suite['name']
+        for tier, units in groups.items():
+            if units:
+                suffix = ':explicit' if tier == 'heavy' and groups['regular'] else ''
+                result.append(Scope(key + suffix, tuple(units), selected=suite['name'] in selected,
+                                    tier=tier, suspended=bool(suite.get('disabled_reason'))))
     return result
 
 
@@ -326,17 +329,12 @@ def functional_argv(native, chosen, side, *, output=None):
 
 def functional_spec(native, chosen, side):
     if side == 'sql':
-        declared = {suite['name']: suite.get('env_inputs') for suite in chosen['sql_suites']}
+        declared = {case['id']: case['conditions'].get('env_inputs')
+                    for case in chosen['sql_cases']}
     else:
         declared = {item['name']: item['declaration'].get('env_inputs')
                     for item in chosen['system_scenarios']}
-    environment = {}
-    for inputs in declared.values():
-        for entry in inputs or []:
-            previous = environment.setdefault(entry['name'], entry)
-            if previous != entry:
-                raise ValueError(f"conflicting {side} environment declarations for {entry['name']}")
-    spec = {'env_inputs': list(environment.values()), 'env_inputs_by_owner': declared,
+    spec = {'env_inputs': invocation_record.merge_env_inputs(declared), 'env_inputs_by_owner': declared,
             'batch_requirements': chosen['functional_verification'][side]['batch_requirements']}
     if side == 'system':
         settings = native['settings']

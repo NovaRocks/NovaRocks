@@ -15,8 +15,11 @@
 # specific language governing permissions and limitations
 # under the License.
 
+[conditions]
 explicit_only = false
-fixture_catalogs = ["ice_rest"]
+real_backends = 3
+catalogs = ["ice_rest"]
+query_timeout_secs = 300
 
 [functional]
 primary = "optimizer.distribution"

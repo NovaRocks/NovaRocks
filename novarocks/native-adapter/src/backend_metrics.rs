@@ -79,7 +79,7 @@ impl ExchangeFlowMetrics {
         )).map_err(|error| format!("construct exchange observation availability: {error}"))?;
         let positions = IntGaugeVec::new(Opts::new(
             "novarocks_backend_exchange_flow_positions",
-            "Receiver grant/Unit positions from the original ledgers, including retired instances held by real decode work. These are not payload-byte or memory bounds.",
+            "Receiver grant positions, custody preparation and active consumer decoders from their original owners.",
         ), &["state"]).map_err(|error| format!("construct exchange position observations: {error}"))?;
         let limits = IntGaugeVec::new(Opts::new(
             "novarocks_backend_exchange_flow_limits",
@@ -91,7 +91,7 @@ impl ExchangeFlowMetrics {
         ), &["resource"]).map_err(|error| format!("construct exchange sender observations: {error}"))?;
         let replays = IntCounter::with_opts(Opts::new(
             "novarocks_backend_exchange_unit_replays_total",
-            "Idempotent Unit/End admissions observed by the original receiver receipt owner, including replay during decoding.",
+            "Idempotent Unit/End admissions observed by the original receiver receipt owner, including replay during retained custody preparation and consumption.",
         )).map_err(|error| format!("construct exchange replay observation: {error}"))?;
         for collector in [
             Box::new(available.clone()) as Box<dyn prometheus::core::Collector>,
@@ -132,6 +132,7 @@ impl ExchangeFlowMetrics {
             ("closed_instances", receivers.closed_instances),
             ("in_use", receivers.in_use),
             ("max_instance_in_use", receivers.max_instance_in_use),
+            ("preparing", receivers.preparing),
             ("decoding", receivers.decoding),
             ("pending_demands", receivers.pending_demands),
             ("floating_in_use", receivers.floating_in_use),
@@ -2602,19 +2603,17 @@ mod tests {
         sample.record_high_water = UNATTRIBUTED_RECORDS + 45;
         sample.draining_records = 3;
         sample.record_segment_requested_bytes = 262144;
-        sample.work_memory = Some(novarocks_memory::lane::store::WorkMemorySample {
-            query_ordinary: 420,
-            residual_ordinary: 120,
-            query_independent: 44,
-            residual_independent: 12,
-            upper_comparison: 704,
-            limit_peaks: 822,
-            active_records: 2,
-            residual_records: 1,
-            incomplete_records: 0,
-            revision: 5,
-            revision_stable: true,
-        });
+        let work = sample.work_memory.insert(Default::default());
+        work.query_ordinary = 420;
+        work.residual_ordinary = 120;
+        work.query_independent = 44;
+        work.residual_independent = 12;
+        work.upper_comparison = 704;
+        work.limit_peaks = 822;
+        work.active_records = 2;
+        work.residual_records = 1;
+        work.revision = 5;
+        work.revision_stable = true;
         sample.observation_metadata_bytes = Some(2048);
         sample.faults.binding_failures = 1;
         sample.faults.record_exhaustions = 2;

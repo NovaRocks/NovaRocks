@@ -83,6 +83,17 @@ pub struct QuotedMetadataTable {
 /// must return the neutral schema and planner binding from one authoritative
 /// resolution.
 pub trait PlannerTableProvider {
+    fn resolve_table_changes(
+        &self,
+        invocation: &ast::TableFunctionInvocation,
+        _catalog: Option<&str>,
+        _stored_view: Option<&TableIdentity>,
+    ) -> Result<ResolvedAnalyzerTable, crate::analyze_error::AnalyzeError> {
+        Err(crate::compiler::table_changes::function_not_found(
+            &invocation.name,
+        ))
+    }
+
     fn resolve_table_for_analysis(
         &self,
         catalog: Option<&str>,

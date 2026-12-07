@@ -280,6 +280,76 @@ fn peer(stream: ExchangeStreamIdentity) -> Arc<ClientPeer> {
     })
 }
 
+fn tagged_allocation_origin() -> novarocks_memory::lane::RecordRef {
+    use novarocks_memory::attribution::AttributingAllocator;
+    use std::alloc::{GlobalAlloc, Layout, System};
+
+    let allocator = AttributingAllocator::new(System);
+    let layout = Layout::from_size_align(1024, 8).unwrap();
+    // SAFETY: this nonzero allocation is released below with this exact layout.
+    let block = unsafe { allocator.alloc(layout) };
+    assert!(!block.is_null());
+    // SAFETY: the allocator initialized the tag after the requested bytes.
+    let origin = unsafe { novarocks_memory::lane::RecordRef::read(block.add(layout.size())) };
+    // SAFETY: release this one original block through the same allocator.
+    unsafe { allocator.dealloc(block, layout) };
+    origin
+}
+
+#[test]
+fn feed_publication_uses_the_service_origin_inside_query_work() {
+    use novarocks_memory::{AccountKind, ExternalRef, lane::RecordRef};
+    use std::sync::OnceLock;
+    use std::task::{Wake, Waker};
+    use tokio_stream::Stream;
+
+    #[derive(Default)]
+    struct FeedWake(OnceLock<RecordRef>);
+    impl Wake for FeedWake {
+        fn wake(self: Arc<Self>) {
+            self.0.set(tagged_allocation_origin()).unwrap();
+        }
+    }
+
+    let authority = crate::backend_test_support::test_memory_authority();
+    let service = authority
+        .create_account(AccountKind::Service, ExternalRef::NONE)
+        .unwrap();
+    let owner = service.create_lane_shards();
+    let expected = owner.explicit_owner().reference().unwrap();
+    let work = authority
+        .create_governed_work(ExternalRef::NONE, NonZeroU64::new(32_768).unwrap())
+        .unwrap();
+    let base = base_stream();
+    let port = Arc::new(TestPort::default());
+    let publisher = ExchangeGrantPublisher::install(port.clone(), Some(&owner)).unwrap();
+    let mut stream = publisher.subscribe(subscription(base, 1), None).unwrap();
+    let wake = Arc::new(FeedWake::default());
+    let waker = Waker::from(wake.clone());
+    let mut cx = Context::from_waker(&waker);
+    assert!(matches!(
+        Pin::new(&mut stream).poll_next(&mut cx),
+        Poll::Ready(Some(Ok(batch))) if batch.snapshot_complete
+    ));
+    assert!(Pin::new(&mut stream).poll_next(&mut cx).is_pending());
+
+    work.run_work_scope(|| {
+        let caller = tagged_allocation_origin();
+        assert_ne!(caller, expected);
+        port.observe(base, facts(1, 1));
+        assert_eq!(wake.0.get().copied(), Some(expected));
+        assert_eq!(tagged_allocation_origin(), caller);
+    })
+    .unwrap();
+    let Poll::Ready(Some(Ok(delta))) = Pin::new(&mut stream).poll_next(&mut cx) else {
+        panic!("the original peer feed did not receive the update");
+    };
+    let decoded =
+        codec::decode_grant_batch(&delta, subscription(base, 1), FieldPath::root("test")).unwrap();
+    assert_eq!(decoded.states[0].stream, base);
+    assert_eq!(decoded.states[0].facts, facts(1, 1));
+}
+
 #[tokio::test]
 async fn snapshot_pages_complete_before_retirement_and_coalesced_live_deltas() {
     let base = base_stream();
@@ -917,7 +987,6 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
     };
     use novarocks_proto_codec::rpc::RpcEndpointDomain;
     use novarocks_rpc_trust::{RpcIncomingAdapter, RpcProcessIdentity};
-    use std::alloc::{GlobalAlloc, Layout, System};
 
     let authority = crate::backend_test_support::test_memory_authority();
     let peer_service = authority
@@ -1035,16 +1104,7 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
                 if let ExchangeGrantNotice::Facts(facts) = notice
                     && let Some(sender) = notice_tx.lock().unwrap().take()
                 {
-                    let allocator = novarocks_memory::attribution::AttributingAllocator::new(System);
-                    let layout = Layout::from_size_align(1024, 8).unwrap();
-                    // SAFETY: use the exact same allocator and layout to release below.
-                    let block = unsafe { allocator.alloc(layout) };
-                    assert!(!block.is_null());
-                    // SAFETY: the tagged allocation contains the initialized source tail.
-                    let source = unsafe { novarocks_memory::lane::RecordRef::read(block.add(layout.size())) };
-                    // SAFETY: release that one original block with its original layout.
-                    unsafe { allocator.dealloc(block, layout) };
-                    let _ = sender.send((facts, source));
+                    let _ = sender.send((facts, tagged_allocation_origin()));
                 }
             })).unwrap();
             let (facts, source) = notice_rx.await.unwrap();
@@ -1194,11 +1254,12 @@ fn all_three_unit_methods_share_one_frozen_exchange_connection_quota() {
     capacity.exit(first).unwrap();
 }
 
-/// This observer holds the actual receiver only after its unique decode lease
-/// exists. It never supplies a decoder result or an exchange acknowledgement.
+/// The two rendezvous observe custody before the RPC reply and driver decode
+/// after a consumer actually claims the retained Unit.
 #[cfg(novarocks_dev_controls)]
 #[derive(Default)]
 struct RealUnitDecodeObservation {
+    custody: Arc<DeliveryHold>,
     hold: Arc<DeliveryHold>,
     starts: AtomicU64,
     exits: AtomicU64,
@@ -1217,11 +1278,21 @@ impl novarocks_execution::runtime::exchange::TestEventObserver for RealUnitDecod
         true
     }
     fn observe(&self, event: &str) {
-        if event.contains("event=unit_decode_begin ") {
+        use novarocks_failpoint::observation_marker::{
+            EXCHANGE_CUSTODY_COMMITTED, EXCHANGE_DECODE_BEGIN, EXCHANGE_DECODE_EXITED,
+        };
+        let named = |kind: &str| {
+            event
+                .split_ascii_whitespace()
+                .any(|field| field.strip_prefix("event=") == Some(kind))
+        };
+        if named(EXCHANGE_CUSTODY_COMMITTED) {
+            self.custody.block();
+        } else if named(EXCHANGE_DECODE_BEGIN) {
             let previous = self.starts.fetch_add(1, Ordering::AcqRel);
             assert_eq!(previous, 0, "replay must not enter a second decoder");
             self.hold.block();
-        } else if event.contains("event=unit_decode_exited ") {
+        } else if named(EXCHANGE_DECODE_EXITED) {
             self.exits.fetch_add(1, Ordering::AcqRel);
             self.exited.notify_one();
         }
@@ -1477,7 +1548,7 @@ fn start_real_unit_receiver_service(
 
 #[cfg(novarocks_dev_controls)]
 #[tokio::test]
-async fn authenticated_tonic_unknown_reply_and_decoding_replay_preserve_real_decoder_failure() {
+async fn authenticated_tonic_unknown_reply_preserves_custody_and_consumer_decoder_failure() {
     use crate::backend_task_execution::execution_host::tests::{
         declared_exchange_recipe, encode_declared_exchange_unit,
     };
@@ -1551,6 +1622,7 @@ async fn authenticated_tonic_unknown_reply_and_decoding_replay_preserve_real_dec
     let (mut server, client, _capabilities) =
         start_real_unit_receiver_service(stream, port.clone(), descriptor);
     let release_on_exit = ReleaseDecode(observation.hold.clone());
+    let release_custody_on_exit = ReleaseDecode(observation.custody.clone());
     let result = tokio::time::timeout(Duration::from_secs(8), async {
         let reply = client.register_exchange_demand_async(codec::encode_demand_request(&[
             codec::DecodedExchangeDemandEntry { stream, operation: codec::ExchangeDemandOperation::Demand(demand) },
@@ -1561,19 +1633,28 @@ async fn authenticated_tonic_unknown_reply_and_decoding_replay_preserve_real_dec
         let first = tokio::spawn(async move {
             first_client.deliver_exchange_unit_async(first_frame, Duration::from_millis(150), CancellationToken::new()).await
         });
-        observation.hold.entered.notified().await;
+        observation.custody.entered.notified().await;
         assert!(matches!(first.await.unwrap(), Err(crate::rpc_client::ExchangeRpcFailure::Unknown(_))));
+        assert_eq!(observation.starts.load(Ordering::Acquire), 0);
         assert!(owner.accepted().is_none());
-        // This request must return while the original still owns Decoding.
-        // Its response is custody0, rather than a false admission/consumption.
+
+        let replay = client.deliver_exchange_unit_async(frame.clone(), Duration::from_secs(2), CancellationToken::new()).await.unwrap();
+        assert!(matches!(codec::decode_delivery_response(&replay, stream, demand.sequence, FieldPath::root("real_test")).unwrap(),
+            codec::DecodedExchangeDeliveryOutcome::Observed { verdict: ExchangeAdmissionVerdict::Idempotent, facts: state } if state == facts(1, 1)));
+        assert_eq!(observation.starts.load(Ordering::Acquire), 0);
+        observation.custody.release();
+
+        let consumer = tokio::task::spawn_blocking(move || receiver.consume_unit_for_fixture(1));
+        observation.hold.entered.notified().await;
         let replay = client.deliver_exchange_unit_async(frame, Duration::from_secs(2), CancellationToken::new()).await.unwrap();
         assert!(matches!(codec::decode_delivery_response(&replay, stream, demand.sequence, FieldPath::root("real_test")).unwrap(),
-            codec::DecodedExchangeDeliveryOutcome::Observed { verdict: ExchangeAdmissionVerdict::Idempotent, facts: state } if state == facts(0, 1)));
+            codec::DecodedExchangeDeliveryOutcome::Observed { verdict: ExchangeAdmissionVerdict::Idempotent, facts: state } if state == facts(1, 1)));
         assert_eq!(observation.starts.load(Ordering::Acquire), 1);
         assert_eq!(observation.exits.load(Ordering::Acquire), 0);
         assert!(owner.accepted().is_none());
         observation.hold.release();
         observation.exited.notified().await;
+        assert!(consumer.await.unwrap().is_err());
         // The decoder submits to the real Context core. Its physical exit and
         // that core's acceptance are separate facts, so observe the original
         // stop publication before borrowing the accepted originating source.
@@ -1585,11 +1666,11 @@ async fn authenticated_tonic_unknown_reply_and_decoding_replay_preserve_real_dec
         assert!(original.detail().contains("IPC fixed-width values are too short"), "the original unit body geometry guard must author the failure: {original}");
         assert!(!original.detail().contains("recipe digest or version differs"), "the valid receiver header must reach body validation: {original}");
         assert_eq!(observation.exits.load(Ordering::Acquire), 1);
-        assert!(receiver.try_pop_next_with_stats(1).unwrap().is_none());
-        assert_eq!(registry.unit_sender_states(stream.source().task().backend_process_id(), None, 1)[0].facts.custody_through, 0);
+        assert_eq!(registry.unit_sender_states(stream.source().task().backend_process_id(), None, 1)[0].facts.custody_through, 1);
         assert_eq!(port.stream_close_facts(key, &[stream]).unwrap()[0].disposition, ExchangeCloseDisposition::Withdrawn);
     }).await;
     drop(release_on_exit);
+    drop(release_custody_on_exit);
     port.cancel(key);
     server.stop().unwrap();
     result.expect("real decoder regression exceeded its failure watchdog");
@@ -1683,9 +1764,9 @@ async fn authenticated_tonic_stop_before_first_demand_fences_the_real_frozen_rec
         assert_eq!(flow.live_instances, 1);
         assert_eq!((flow.in_use, flow.decoding, flow.pending_demands, flow.floating_in_use, flow.max_instance_in_use), (0, 0, 0, 0, 0));
         let queue = fixture.port.snapshot(fixture.key).unwrap();
-        assert_eq!((queue.queued_chunks, queue.queued_rows, queue.finished_senders), (0, 0, 0));
+        assert_eq!((queue.queued_units, queue.queued_rows, queue.finished_senders), (0, Some(0), 0));
         assert!(!queue.canceled);
-        assert!(receiver.try_pop_next_with_stats(1).unwrap().is_none());
+        assert!(receiver.consume_unit_for_fixture(1).unwrap().is_none());
         assert!(receiver.complete_input_consumption(1).is_err());
         assert_eq!(fixture.port.stream_close_facts(fixture.key, &[stream]).unwrap()[0].disposition, ExchangeCloseDisposition::Withdrawn);
         assert!(fixture.owner.accepted().is_none());

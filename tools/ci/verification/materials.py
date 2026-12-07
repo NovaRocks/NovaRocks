@@ -242,27 +242,59 @@ def sql_obligation(run, case, suite=None):
 
 def _sql_functional_batches(run, records, invocation):
     """Check the actual batch plan and entry facts against the frozen owners."""
+    selection = run.get("selection", {})
+    storage = selection.get("storage")
     expected = {}
+    storage_bound = False
     for row in invocation["batch_requirements"]:
+        label = row["fixture"]
+        if "fixture_by_storage" in row:
+            storage_bound = True
+            label = row["fixture_by_storage"].get(storage)
+            if label is None:
+                return False
         for case in row["cases"]:
-            expected[f"sql-case:{row['suite']}/{case}"] = (row["profile"], row["fixture"])
-    batches = run.get("selection", {}).get("batches", [])
+            member = f"sql-case:{row['suite']}/{case}"
+            if member in expected:
+                return False
+            expected[member] = (row["profile"], label)
+    batches = selection.get("batches", [])
     actual = {}
+    membership = {}
     for batch in batches:
+        if storage_bound and batch.get("storage") != storage:
+            return False
         for member in batch["members"]:
             if member in actual:
                 return False
             actual[member] = (batch["profile"], batch["fixture"])
-    if set(actual) != set(expected) or set(actual) != set(invocation["units"]):
+            if storage_bound:
+                membership[member] = batch.get("index")
+                if type(membership[member]) is not int or membership[member] < 1:
+                    return False
+    if actual != expected or set(actual) != set(invocation["units"]):
         return False
-    for member, (profile, fixture) in expected.items():
-        effective_profile, effective_fixture = actual[member]
-        if profile != effective_profile:
+    if storage_bound:
+        observed = {}
+        selected = {}
+        for record in records:
+            if record.get("kind") == "case":
+                member = f"sql-case:{record['suite']}/{record['case']}"
+                if member in observed:
+                    return False
+                observed[member] = record.get("batch")
+            elif record.get("kind") == "selection":
+                for suite in record["suites"]:
+                    for case in suite["cases"]:
+                        member = f"sql-case:{suite['suite']}/{case['case']}"
+                        if member in selected:
+                            return False
+                        selected[member] = record.get("batch")
+        if observed != membership or selected != membership:
             return False
-        if fixture == "private-rest-on-minio":
-            if effective_fixture not in {"shared-rest", "private-rest"}:
-                return False
-        elif fixture != effective_fixture:
+        settled = [record for record in records if record.get("kind") == "batch_end"]
+        if ([record.get("index") for record in settled] != [batch["index"] for batch in batches]
+                or any(record.get("exit_code") != 0 for record in settled)):
             return False
     return [record["planned"] for record in records if record.get("kind") == "batch_start"] == batches
 
@@ -380,6 +412,12 @@ def read_sql(path, attempt_id, declarations=(), invocation=None, *, run_id=None)
                 invocation["invocation_id"], run_id,
                 "not_run", False, False, cleanup, "invalid", None, str(path),
                 {"reason": "selection was not reached", "raw": records}))
+    if (invocation is not None and not functional_side and "batch_requirements" in invocation
+            and run_end.get("completed") is True and run_end.get("exit_code") == 0
+            and not _sql_functional_batches(run, records, invocation)):
+        errors.append("completed SQL invocation does not match the frozen native batches")
+        for observation in observations:
+            observation.complete = False
     # Fixture startup may fail before selection. The caller's saved selection
     # still defines required units; no phantom execution is invented here.
     if functional_side:

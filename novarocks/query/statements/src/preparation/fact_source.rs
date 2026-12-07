@@ -108,6 +108,15 @@ pub trait TableSequenceArgumentFactPort: Send + Sync {
     ) -> Result<Vec<TableSequenceArgumentFact>, SqlCompileError>;
 }
 
+/// Evaluates and describes a catalog-qualified, data-dependent table relation.
+#[async_trait]
+pub trait TableChangesFactPort: Send + Sync {
+    async fn resolve_table_changes(
+        &self,
+        needs: &[novarocks_sql::compiler::TableChangesNeed],
+    ) -> Result<Vec<novarocks_sql::compiler::TableChangesFact>, SqlCompileError>;
+}
+
 /// The one place that knows which owner answers which kind of question.
 pub struct QueryCompletionFactSource<A> {
     catalog: Arc<dyn CatalogFactPort>,
@@ -116,6 +125,7 @@ pub struct QueryCompletionFactSource<A> {
     provider_reads: Arc<dyn ProviderReadFactPort<Access = A>>,
     system_tables: Arc<dyn SystemTableSnapshotFactPort>,
     table_sequence: Option<Arc<dyn TableSequenceArgumentFactPort>>,
+    table_changes: Option<Arc<dyn TableChangesFactPort>>,
 }
 
 impl<A> QueryCompletionFactSource<A> {
@@ -133,11 +143,17 @@ impl<A> QueryCompletionFactSource<A> {
             provider_reads,
             system_tables,
             table_sequence: None,
+            table_changes: None,
         }
     }
 
     pub fn with_table_sequence(mut self, owner: Arc<dyn TableSequenceArgumentFactPort>) -> Self {
         self.table_sequence = Some(owner);
+        self
+    }
+
+    pub fn with_table_changes(mut self, owner: Arc<dyn TableChangesFactPort>) -> Self {
+        self.table_changes = Some(owner);
         self
     }
 }
@@ -168,6 +184,19 @@ impl<A: Send + Sync> SqlCompletionFactSource for QueryCompletionFactSource<A> {
         taken: &ReadAccessSink<A>,
     ) -> Result<SqlFactBatch, SqlCompileError> {
         match needs {
+            SqlNeedBatch::TableChanges(needs) => {
+                let owner = self.table_changes.as_ref().ok_or_else(|| {
+                    SqlCompileError::InvalidRequest(
+                        "table_changes has no original statement fact owner".into(),
+                    )
+                })?;
+                let facts = expect_one_answer_each(
+                    "table_changes",
+                    needs.len(),
+                    owner.resolve_table_changes(needs).await?,
+                )?;
+                Ok(SqlFactBatch::TableChanges(facts.into_boxed_slice()))
+            }
             SqlNeedBatch::TableSequenceArguments(needs) => {
                 let owner = self.table_sequence.as_ref().ok_or_else(|| {
                     SqlCompileError::InvalidRequest("Missing table sequence argument owner".into())

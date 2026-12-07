@@ -157,6 +157,14 @@ pub(super) struct SetOpFrame {
 }
 
 impl SetOpFrame {
+    pub(super) fn tails_drained(&self) -> ExecutionResult<bool> {
+        match self.tails.get() {
+            Some(Ok(ranges)) => ranges.drained(),
+            Some(Err(cause)) => Err(cause.clone()),
+            None => Ok(false),
+        }
+    }
+
     pub(super) fn claim_tail(
         &self,
         range_rows: NonZeroUsize,

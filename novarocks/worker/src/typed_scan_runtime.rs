@@ -361,10 +361,14 @@ pub struct ScanStreamHost {
 impl ScanStreamHost {
     /// Starts the host's preparation timer; the caller keeps one host per BE
     /// application.
-    pub fn new(preparation: ScanPreparationConfig, runtime: tokio::runtime::Handle) -> Self {
+    pub fn new(
+        preparation: ScanPreparationConfig,
+        runtime: tokio::runtime::Handle,
+        timer_observation: novarocks_memory::LaneShards,
+    ) -> Self {
         Self {
             preparation,
-            timer: crate::ScanPreparationTimer::new(),
+            timer: crate::ScanPreparationTimer::new(timer_observation),
             runtime,
         }
     }

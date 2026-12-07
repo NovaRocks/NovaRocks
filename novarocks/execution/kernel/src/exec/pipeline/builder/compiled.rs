@@ -1113,7 +1113,11 @@ fn build_recursive_node(
                 _ => None,
             };
             let source = ExchangeSourceFactory::new_compiled(node_id, binding)
-                .with_position_shards(position_shards);
+                .with_position_shards(position_shards)
+                .with_output_policy(novarocks_spi::connector::ScanOutputPolicy {
+                    max_rows: ctx.output_batch_rows,
+                    ..novarocks_spi::connector::ENGINE_OUTPUT_POLICY
+                });
             #[cfg(novarocks_dev_controls)]
             let source = {
                 // receiver_node_id already checked that this node has a

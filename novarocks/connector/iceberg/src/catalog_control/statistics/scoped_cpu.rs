@@ -99,6 +99,11 @@ enum CpuBody {
     ),
     PreparedSource(Box<scoped_prepared_source::Work>),
     PreparedSplit(Box<scoped_prepared_split::Work>),
+    EventManifestList {
+        input: bytes::Bytes,
+        version: crate::iceberg::spec::FormatVersion,
+        result: Option<Result<crate::iceberg::spec::ManifestList, ConnectorError>>,
+    },
     ReadSnapshot(scoped_snapshot::SnapshotBody),
     Read(Box<scoped_read::ReadBody>),
     MetadataBinding {
@@ -480,6 +485,31 @@ impl IcebergMetadataCpuOriginal {
             },
         )
     }
+    pub(crate) async fn decode_event_manifest_list(
+        descriptor: novarocks_spi::connector::ConnectorInstanceDescriptor,
+        incarnation: novarocks_spi::connector::ProviderBindingEpoch,
+        cpu: &Arc<dyn novarocks_spi::connector::ProviderMetadataCpuPort>,
+        input: bytes::Bytes,
+        version: crate::iceberg::spec::FormatVersion,
+    ) -> Result<crate::iceberg::spec::ManifestList, ConnectorError> {
+        let source = Self::new(
+            descriptor,
+            incarnation,
+            CpuBody::EventManifestList {
+                input,
+                version,
+                result: None,
+            },
+        );
+        run_provider_metadata(cpu, &source).await?;
+        let mut loan = BodyLoan::take(&source);
+        let CpuBody::EventManifestList { result, .. } = &mut loan.body.as_mut().unwrap().body
+        else {
+            unreachable!("same original event manifest-list body")
+        };
+        result.take().expect("event manifest-list decode completed")
+    }
+
     fn run(&self) {
         let mut loan = BodyLoan::take(self);
         let original = loan.body.as_mut().expect("same original CPU body");
@@ -494,6 +524,16 @@ impl IcebergMetadataCpuOriginal {
             CpuBody::RetainedPartitionSpecs(work) => work.run(),
             CpuBody::PreparedSource(body) => body.run(),
             CpuBody::PreparedSplit(body) => body.run(),
+            CpuBody::EventManifestList {
+                input,
+                version,
+                result,
+            } => {
+                *result = Some(
+                    crate::iceberg::spec::ManifestList::parse_with_version(input, *version)
+                        .map_err(scoped_snapshot::raw_read_failure),
+                );
+            }
             CpuBody::Read(body) => body.run(),
             CpuBody::ReadSnapshot(body) => body.run(),
             CpuBody::MetadataBinding {
@@ -836,6 +876,7 @@ impl novarocks_spi::connector::ProviderMetadataCpuSource for IcebergMetadataCpuO
                         | CpuBody::Discovery(_)
                         | CpuBody::PreparedSource(_)
                         | CpuBody::PreparedSplit(_)
+                        | CpuBody::EventManifestList { .. }
                         | CpuBody::ReadSnapshot(_)
                         | CpuBody::Compaction(_)
                         | CpuBody::OrphanDecode(_)

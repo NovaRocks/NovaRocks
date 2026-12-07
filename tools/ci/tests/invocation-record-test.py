@@ -133,9 +133,19 @@ class Records(unittest.TestCase):
 
     def test_sql_selection_uses_native_cases_and_actual_environment(self):
         runner=self.root/'runner'
-        declaration={'schema':1,'suites':[{'name':'fixture','cases':[{'case':'a'},{'case':'b'}],
-            'env_inputs':[{'name':'FLAG','kind':'value'}]}]}
-        runner.write_text('#!/usr/bin/env python3\nimport json\nprint('+repr(json.dumps(declaration))+')\n')
+        declaration = {
+            'schema': 1,
+            'suites': [{'name': 'fixture', 'cases': [{
+                'case': 'a', 'id': 'sql-case:fixture/a', 'disabled_reason': None,
+                'conditions': {'env_inputs': [{'name': 'FLAG', 'kind': 'value'}]},
+            }]}],
+            'batch_requirements': [{'suite': 'fixture', 'cases': ['a'],
+                                    'profile': 'fault-scenario', 'fixture': 'shared-rest'}],
+        }
+        runner.write_text('#!/usr/bin/env python3\nimport os, sys\n'
+                          'assert sys.argv[1:] == ["--skip", "b", "--suite", "fixture", "--list-declarations"]\n'
+                          'assert os.environ["FLAG"] == "actual"\n'
+                          f'print({json.dumps(declaration)!r})\n')
         runner.chmod(0o755)
         argv=['env','FLAG=actual',str(runner),'--skip','b','--suite','fixture']
         units,spec=record.sql_selection(self.root,'fixture',argv,record.command_inputs(argv))

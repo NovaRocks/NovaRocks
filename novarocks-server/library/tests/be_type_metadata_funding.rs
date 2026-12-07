@@ -26,28 +26,23 @@
 
 use arrow::array::{ArrayRef, Int64Array, StructArray};
 use novarocks_execution::runtime::query_memory::QueryMemoryBinding;
-use novarocks_memory::attribution::scope::{AmbientEntryObservation, AmbientExitObservation};
 use novarocks_memory::lane::{RecordRef, global_store};
-use novarocks_memory::{
-    AccountKind, AuthorityConfig, ExternalRef, MemoryAuthority, TeardownEvidence, TopUpPolicy,
-};
+use novarocks_memory::{AuthorityConfig, ExternalRef, MemoryAuthority, WorkPublicationError};
 use novarocks_native_adapter::backend_task_execution::node_test_support::{
     PreparationStop, RpcNodePreparation,
 };
 use novarocks_native_adapter::backend_task_execution::{
-    TypeMaterializationHost, TypeMaterializationJournal, TypeMaterializationRefusal,
-    materialize_package_types_for_test,
+    TypeMaterializationJournal, TypeMaterializationRefusal, materialize_package_types_for_test,
 };
 use novarocks_plan_codec::host_projection_v2::ProjectionFailure;
 use novarocks_plan_codec::physical_package_v2::test_support::types_projection_limits;
-use novarocks_plan_codec::physical_type_v2::{PackageTypeMaterializationScope, TypeCodecError};
 use novarocks_proto::{physical_package_v2 as package, physical_type_v2 as wire, plan};
 use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
 use novarocks_types::{
     QueryId,
     identity::{AttemptId, QueryExecutionId},
 };
-use std::{sync::Arc, time::Duration};
+use std::{num::NonZeroU64, sync::Arc};
 
 struct Control;
 impl PureCompileControl for Control {
@@ -55,15 +50,15 @@ impl PureCompileControl for Control {
         Ok(())
     }
 }
-fn binding(bytes: u64) -> QueryMemoryBinding {
+fn binding(work_limit: u64) -> QueryMemoryBinding {
+    let bytes = 64 << 20;
     let mut cfg = AuthorityConfig::new(bytes, bytes * 3 / 4, bytes / 4);
     cfg.max_accounts = 8;
     cfg.max_active_owners = 16;
     cfg.metadata_budget_bytes = 1 << 20;
-    cfg.top_up = TopUpPolicy::uniform(1);
     let authority = Arc::new(MemoryAuthority::new(cfg).unwrap());
     let account = authority
-        .create_account(AccountKind::Work, ExternalRef::NONE)
+        .create_governed_work(ExternalRef::NONE, NonZeroU64::new(work_limit).unwrap())
         .unwrap();
     QueryMemoryBinding::try_new(
         QueryExecutionId::new(QueryId::new(37, 1), AttemptId::new(1).unwrap()).unwrap(),
@@ -153,14 +148,14 @@ fn token(value: &String) -> RecordRef {
     assert!(value.capacity() >= 512);
     // SAFETY: this target links Server's GLOBAL. The live Rust String has an
     // initialized eight-byte tag immediately after its original capacity.
-    unsafe { RecordRef::read(value.as_ptr().add(value.capacity())) }
+    unsafe { RecordRef::read_allocation_owner(value.as_ptr().add(value.capacity())) }
 }
 
 #[test]
 fn original_large_field_alias_keeps_real_origin_to_cross_thread_last_free() {
     // Reference the Server library, which installs the only GLOBAL wrapper.
     let _ = novarocks_server_application::memory_observation::snapshot();
-    let binding = binding(64 << 20);
+    let binding = binding(16 << 20);
     let source = source();
     let source_token = token(
         &source
@@ -175,37 +170,23 @@ fn original_large_field_alias_keeps_real_origin_to_cross_thread_last_free() {
     );
     let owner = RpcNodePreparation::new(preparation_identity(binding.execution()));
     let mut journal = TypeMaterializationJournal::default();
-    let table = materialize_package_types_for_test(
-        &source,
-        SOURCE_INVOICE,
-        types_projection_limits(),
-        &Control,
-        &binding,
-        &owner.loan(),
-        &mut journal,
-    )
-    .unwrap();
-    let facts = journal.facts.unwrap();
-    assert_eq!(
-        journal.workset_bytes,
-        Some(
-            facts.allocation_request_bytes_upper_bound
-                + facts.allocation_requests_upper_bound
-                    * novarocks_memory::attribution::ATTRIBUTION_TOKEN_BYTES
-        )
-    );
-    assert_eq!(
-        journal.body.observation.entry(),
-        AmbientEntryObservation::Bound
-    );
-    assert_eq!(
-        journal.body.observation.exit(),
-        AmbientExitObservation::Restored
-    );
-    let receipt = journal.body.settlement.as_ref().unwrap();
-    assert!(receipt.accepted_live > 0 && receipt.debt == 0);
-    assert_eq!(receipt.next_step, Ok(()));
-    assert_eq!(journal.body.stopped, Some(Ok(())));
+    let minted = binding.authority().funding_domains_created();
+    let table = binding
+        .run_attributed(|| {
+            materialize_package_types_for_test(
+                &source,
+                SOURCE_INVOICE,
+                types_projection_limits(),
+                &Control,
+                &owner.loan(),
+                &mut journal,
+            )
+        })
+        .unwrap()
+        .unwrap();
+    binding.check_publication().unwrap();
+    assert!(journal.facts.is_some());
+    assert_eq!(binding.authority().funding_domains_created(), minted);
     let field = Arc::clone(table.source_field(2).unwrap());
     let reference = token(field.name());
     assert_ne!(reference, source_token);
@@ -243,188 +224,82 @@ fn original_large_field_alias_keeps_real_origin_to_cross_thread_last_free() {
     drop(source);
     let retained = global_store().snapshot_ref(reference).unwrap();
     assert!(retained.outstanding > 64 && retained.tagged_bytes > 0);
-    // Explicit MEM protocol evidence after the real producer and consumer
-    // exit. This is deliberately not production query retirement wiring.
-    let root_c = binding.authority().root().committed_bytes();
-    let transfer = binding
-        .account()
-        .retire(&TeardownEvidence {
-            tasks_exited: true,
-            operators_destroyed: true,
-            io: &[],
-            now_ns: 1,
-        })
-        .unwrap();
-    // The independent execution table has already been destroyed. Its real
-    // idle backing may return while source-field aliases retain responsibility.
-    let retained_c = root_c.checked_sub(transfer.returned_idle).unwrap();
-    assert!(retained_c > 0);
-    assert_eq!(binding.authority().root().committed_bytes(), retained_c);
-    assert_eq!(
-        global_store().snapshot_ref(reference).unwrap().outstanding,
-        retained.outstanding
-    );
+    binding.account().retire_after_owner_exit().unwrap();
+    assert!(binding.account().work_committed_bytes().unwrap() > 0);
     let worker = std::thread::spawn(move || drop(alias));
     worker.join().unwrap();
-    let freed = global_store().snapshot_ref(reference).unwrap();
-    assert_eq!((freed.outstanding, freed.tagged_bytes), (0, 0));
-    binding
-        .authority()
-        .request_maintenance(novarocks_memory::MaintenanceReason::ExplicitLocalReclaim);
-    binding
-        .authority()
-        .maintain(binding.authority().maintenance_scan_bound().unwrap());
-    assert!(binding.authority().root().committed_bytes() < retained_c);
+    assert_eq!(binding.account().work_committed_bytes(), Some(0));
+    assert!(
+        global_store()
+            .snapshot_ref(reference)
+            .is_none_or(|record| record.outstanding == 0 && record.tagged_bytes == 0)
+    );
 }
 
 #[test]
-fn original_type_host_keeps_real_capacity_and_stop_refusals_before_body() {
+fn materialized_type_metadata_hits_original_work_limit_before_publication() {
     let _ = novarocks_server_application::memory_observation::snapshot();
     let source = source();
-    let binding = binding(64 << 20);
-    binding
-        .account()
-        .install_policy(0, novarocks_memory::LimitDimension::Work);
+    let binding = binding(16 << 10);
     let owner = RpcNodePreparation::new(preparation_identity(binding.execution()));
     let mut journal = TypeMaterializationJournal::default();
+    let minted = binding.authority().funding_domains_created();
+    let table = binding
+        .run_attributed(|| {
+            materialize_package_types_for_test(
+                &source,
+                SOURCE_INVOICE,
+                types_projection_limits(),
+                &Control,
+                &owner.loan(),
+                &mut journal,
+            )
+        })
+        .unwrap()
+        .unwrap();
+    // The original type host produced real retained field metadata in the
+    // same Work. The native receiver uses this publication check once after
+    // preparing the complete package and dormant execution.
+    let committed = binding.account().work_committed_bytes().unwrap();
+    assert!(committed > binding.account().work_limit_bytes().unwrap());
+    let before = binding.check_publication().unwrap_err();
     assert!(matches!(
-        materialize_package_types_for_test(
-            &source,
-            SOURCE_INVOICE,
-            types_projection_limits(),
-            &Control,
-            &binding,
-            &owner.loan(),
-            &mut journal
-        ),
-        Err(ProjectionFailure::Host(
-            TypeMaterializationRefusal::Capacity(_)
-        ))
+        before,
+        WorkPublicationError::Capacity(novarocks_memory::CapacityError::QueryLimit(_))
     ));
-    assert!(journal.body.settlement.is_none());
-    assert!(journal.capacity.is_some());
-    assert_eq!(binding.account().snapshot().granted_bytes, 0);
+    assert!(journal.facts.is_some());
+    assert_eq!(binding.authority().funding_domains_created(), minted);
+    drop(table);
+    assert_eq!(binding.account().work_committed_bytes(), Some(0));
+}
+
+#[test]
+fn original_type_host_preserves_original_worker_stop() {
+    let _ = novarocks_server_application::memory_observation::snapshot();
+    let source = source();
+    let binding = binding(16 << 20);
+    let owner = RpcNodePreparation::new(preparation_identity(binding.execution()));
     assert!(owner.stop(PreparationStop::Abort(
         novarocks_execution_contract::AbortCause::QueryFailed
     )));
     let loan = owner.loan();
-    let accepted = loan
-        .checkpoint()
-        .expect_err("original Worker accepted abort");
-    let mut stopped = TypeMaterializationJournal::default();
+    let accepted = loan.checkpoint().unwrap_err();
+    let mut journal = TypeMaterializationJournal::default();
     let error = materialize_package_types_for_test(
         &source,
         SOURCE_INVOICE,
         types_projection_limits(),
         &Control,
-        &binding,
         &loan,
-        &mut stopped,
+        &mut journal,
     )
     .err()
-    .expect("original Worker stop precedes another admission");
+    .unwrap();
     let ProjectionFailure::Host(TypeMaterializationRefusal::Interrupted(original)) = error else {
         panic!("expected original Worker interruption: {error:?}");
     };
     assert!(std::ptr::eq(original.cause(), accepted.cause()));
-    assert!(stopped.body.settlement.is_none());
-    assert!(
-        stopped.capacity.is_none(),
-        "original stop precedes another admission attempt"
-    );
-}
-
-#[test]
-fn original_type_host_preserves_a_qualified_shared_shortage_without_running_body() {
-    let _ = novarocks_server_application::memory_observation::snapshot();
-    let binding = binding(2 << 20);
-    // A known real Rust request holds capacity independently of the pending
-    // metadata operation. Its own tag is published exactly once by GLOBAL.
-    // Leave enough room for the small execution namespace, while the source
-    // request still exceeds remaining elastic capacity after its rollback.
-    const PAYLOAD: usize = 1_450_000;
-    let ready = match novarocks_execution::runtime::kernel_memory::request_complete_operation(
-        Some(&binding),
-        PAYLOAD + 8,
-    ) {
-        novarocks_execution::runtime::kernel_memory::KernelMemoryAdmission::Granted(ready) => ready,
-        other => panic!("explicit filler must be funded: {other:?}"),
-    };
-    let mut filler_journal =
-        novarocks_execution::runtime::kernel_memory::KernelMemoryJournal::default();
-    let filler = ready
-        .run(&mut filler_journal, || vec![0u8; PAYLOAD])
-        .unwrap();
-    assert_eq!(
-        filler_journal.settlement.as_ref().unwrap().accepted_live,
-        (PAYLOAD + 8) as u64
-    );
-    let source = source();
-    let owner = RpcNodePreparation::new(preparation_identity(binding.execution()));
-    let mut journal = TypeMaterializationJournal::default();
-    let result = materialize_package_types_for_test(
-        &source,
-        SOURCE_INVOICE,
-        types_projection_limits(),
-        &Control,
-        &binding,
-        &owner.loan(),
-        &mut journal,
-    );
-    let Err(ProjectionFailure::Host(TypeMaterializationRefusal::SharedShortage(receipt))) = result
-    else {
-        panic!("qualified shortage must remain nominal")
-    };
-    assert_eq!(journal.shortage, Some(receipt.clone()));
-    assert!(receipt.coverage.complete);
-    assert_eq!(
-        journal.current_namespace,
-        Some(novarocks_plan_codec::physical_type_v2::TypeMaterializationNamespace::Source)
-    );
-    let execution = journal.completed_execution.as_ref().unwrap();
-    assert_eq!(execution.body.settlement.as_ref().unwrap().debt, 0);
-    assert_eq!(execution.body.stopped, Some(Ok(())));
-    // Source refusal unwinds the already materialized execution table. Those
-    // actual frees invalidate the original qualified receipt after publication.
-    assert!(
-        !binding
-            .authority()
-            .shortage_is_fresh(&receipt, Duration::from_secs(1))
-    );
-    // Requalify the exact same request against the remaining live filler.
-    // The stale receipt is preserved, never reused as an admission verdict.
-    let loan = owner.loan();
-    let mut rechecked_journal = TypeMaterializationJournal::default();
-    let mut host = TypeMaterializationHost::new(&binding, &loan, &mut rechecked_journal);
-    let result = host.materialize(&journal.facts.unwrap(), || -> Result<_, TypeCodecError> {
-        panic!("the unchanged source request must refuse before its body")
-    });
-    let Err(ProjectionFailure::Host(TypeMaterializationRefusal::SharedShortage(rechecked))) =
-        result
-    else {
-        panic!(
-            "the unchanged source request must still have a qualified shortage: {:?}",
-            result.err()
-        )
-    };
-    assert_eq!(rechecked_journal.shortage.as_ref(), Some(&rechecked));
-    assert_eq!(rechecked_journal.workset_bytes, journal.workset_bytes);
-    assert!(rechecked_journal.body.settlement.is_none());
-    assert!(rechecked.coverage.complete);
-    assert_eq!(rechecked.refusal.requested, receipt.refusal.requested);
-    assert!(
-        binding
-            .authority()
-            .shortage_is_fresh(&rechecked, Duration::from_secs(1))
-    );
-    assert_eq!(
-        receipt.refusal.requested,
-        journal.workset_bytes.unwrap() as u64
-    );
-    assert!(journal.body.settlement.is_none());
-    assert!(journal.capacity.is_none());
-    drop(filler);
-    drop(ready);
+    assert_eq!(binding.account().work_committed_bytes(), Some(0));
 }
 
 fn preparation_identity(

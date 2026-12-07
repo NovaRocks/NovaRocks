@@ -506,6 +506,67 @@ impl IcebergTypedBoundary {
         Ok((physical, schema))
     }
 
+    fn pin_table_changes_observation(
+        &self,
+        name: &SchemaTableName,
+        original: &novarocks_spi::connector::read_stack::ConnectorReadOriginalTableObservation,
+    ) -> Result<IcebergPhysicalTable, ConnectorError> {
+        let (original, _) = self.validate_original_write_target(
+            Some(name),
+            &original.table,
+            &original.source,
+            OriginalTargetSnapshot::Current,
+        )?;
+        let context = self.prepared_source_request_context()?;
+        self.check_request_active()?;
+        let tables = self
+            .request_pinned_physical_tables
+            .as_ref()
+            .ok_or_else(|| invalid("iceberg table_changes has no request inventory"))?;
+        let exact = |physical: &IcebergPhysicalTable| {
+            physical.table.metadata() == original.access.metadata()
+                && physical.table.metadata_location() == original.access.metadata_location()
+        };
+        let cached = tables
+            .lock()
+            .map_err(|_| corrupt("request physical inventory poisoned"))?
+            .get(name)
+            .cloned();
+        if let Some(cached) = cached {
+            return if exact(&cached) {
+                Ok(cached)
+            } else {
+                Err(invalid(
+                    "iceberg table_changes differs from the original table observation",
+                ))
+            };
+        }
+        let physical = original.access.reacquired_request_scoped(
+            self.runtime
+                .resources()
+                .planning_binding()
+                .for_request(context),
+            self.runtime
+                .resources()
+                .catalog_runtime()
+                .iceberg_runtime()
+                .clone(),
+        )?;
+        self.check_request_active()?;
+        let selected = tables
+            .lock()
+            .map_err(|_| corrupt("request physical inventory poisoned"))?
+            .entry(name.clone())
+            .or_insert_with(|| physical.clone())
+            .clone();
+        if !exact(&selected) {
+            return Err(invalid(
+                "iceberg table_changes differs from the original table observation",
+            ));
+        }
+        Ok(selected)
+    }
+
     fn prepared_source_access(
         &self,
         relation: &crate::typed_read::IcebergRuntimeRelation,
@@ -1176,15 +1237,37 @@ impl ConnectorReadAttemptAccessSealer for IcebergAttemptAccessSealer {
     ) -> Result<ConnectorReadAttemptAccessSource, ConnectorError> {
         let relation = self.adapter.table(frozen)?;
         let name = relation.schema_table_name().clone();
-        let access = match self.boundary.prepared_source_access(relation)? {
-            Some(receipt) => IcebergAttemptAccessRecipe::PreparedSource(receipt),
-            None => IcebergAttemptAccessRecipe::Original(IcebergAttemptTableAccess::freeze(
-                self.boundary.pinned_table_for_attempt(&name)?,
-            )),
+        let (access, table_changes_metadata) = match relation {
+            crate::typed_read::IcebergRuntimeRelation::TableFunction(handle) => {
+                let physical = self.boundary.pinned_table_for_attempt(&name)?;
+                let identity = handle.read_identity();
+                crate::typed_read::table_changes_relation::validate_table_changes_observation(
+                    physical.table.metadata(),
+                    identity,
+                )?;
+                (
+                    IcebergAttemptAccessRecipe::Original(IcebergAttemptTableAccess::freeze(
+                        physical,
+                    )),
+                    Some(identity.metadata_digest()),
+                )
+            }
+            _ => {
+                let access = match self.boundary.prepared_source_access(relation)? {
+                    Some(receipt) => IcebergAttemptAccessRecipe::PreparedSource(receipt),
+                    None => {
+                        IcebergAttemptAccessRecipe::Original(IcebergAttemptTableAccess::freeze(
+                            self.boundary.pinned_table_for_attempt(&name)?,
+                        ))
+                    }
+                };
+                (access, None)
+            }
         };
         Ok(mint.seal(Arc::new(IcebergAttemptAccessReacquirer {
             template: Arc::clone(&self.template),
             name,
+            table_changes_metadata,
             access,
         })))
     }
@@ -1421,6 +1504,7 @@ impl IcebergAttemptAccessRecipe {
 struct IcebergAttemptAccessReacquirer {
     template: Arc<IcebergTypedBoundary>,
     name: SchemaTableName,
+    table_changes_metadata: Option<[u8; 32]>,
     access: IcebergAttemptAccessRecipe,
 }
 
@@ -1435,6 +1519,9 @@ struct AttemptReacquiredTableKey {
     catalog: novarocks_spi::connector::CatalogHandle,
     table: SchemaTableName,
     metadata_identity: String,
+    // A reference-only observation can name the same metadata object as
+    // a complete changelog observation.
+    table_changes_metadata: Option<[u8; 32]>,
 }
 
 /// Provider-private, resource-free access facts for one admitted attempt.
@@ -1484,7 +1571,8 @@ impl AttemptReacquiredTableCache {
 
 impl ConnectorReadAttemptAccessReacquirer for IcebergAttemptAccessReacquirer {
     fn requires_metadata_split_preparation(&self) -> bool {
-        matches!(self.access, IcebergAttemptAccessRecipe::PreparedSource(_))
+        self.table_changes_metadata.is_some()
+            || matches!(self.access, IcebergAttemptAccessRecipe::PreparedSource(_))
     }
 
     fn for_attempt<'a>(
@@ -1514,6 +1602,7 @@ impl ConnectorReadAttemptAccessReacquirer for IcebergAttemptAccessReacquirer {
                 catalog: self.template.catalog_handle.clone(),
                 table: self.name.clone(),
                 metadata_identity: self.access.access().request_cache_identity(),
+                table_changes_metadata: self.table_changes_metadata,
             };
             let access = cache
                 .get_or_reacquire(key, async {
@@ -1844,7 +1933,12 @@ impl novarocks_spi::connector::read_stack::adapter::ProviderReadMetadata for Ice
                     request: request.clone(),
                 }));
             }
-            let physical = if let Some(original) = request.original_table() {
+            let physical = if matches!(request.kind(), K::TableChanges { .. }) {
+                let original = request.original_table().ok_or_else(|| {
+                    invalid("iceberg table_changes requires an original complete table observation")
+                })?;
+                Some(self.pin_table_changes_observation(name, original)?)
+            } else if let Some(original) = request.original_table() {
                 let selector = match request.kind() {
                     K::Table {
                         version: ConnectorReadRelationVersion::Reference,
@@ -2265,6 +2359,19 @@ impl novarocks_spi::connector::read_stack::adapter::ProviderReadMetadata for Ice
                 pinned_change_window_handle(name, physical.table.metadata(), *window)?
                     .map(crate::typed_read::IcebergRuntimeRelation::ChangeWindow)
             }
+            K::TableChanges { window } => {
+                let metadata = physical.table.metadata();
+                let handle = crate::typed_read::table_changes_relation::bind_table_changes(
+                    name,
+                    metadata,
+                    *window,
+                    metadata.properties().get(NAME_MAPPING_PROPERTY).cloned(),
+                    || self.check_request_active(),
+                )?;
+                Some(crate::typed_read::IcebergRuntimeRelation::TableFunction(
+                    handle,
+                ))
+            }
             K::Metadata { .. } => {
                 let (base_table, relation) =
                     system_relation_of(name.table_name()).ok_or_else(|| {
@@ -2523,10 +2630,31 @@ impl novarocks_spi::connector::read_stack::adapter::ProviderReadMetadata for Ice
 
                 columns
             }
-            crate::typed_read::IcebergRuntimeRelation::TableFunction(_) => {
-                return Err(unsupported(
-                    "an iceberg table-function relation has no data table handle",
-                ));
+            crate::typed_read::IcebergRuntimeRelation::TableFunction(handle) => {
+                use crate::typed_read::TableChangesColumnRole;
+
+                let schema = handle.parse_table_schema()?;
+                let fields = schema.as_struct().fields();
+                let mut columns =
+                    Vec::with_capacity(fields.len() + TableChangesColumnRole::ALL.len());
+                for field in fields {
+                    self.check_request_active()?;
+                    let column = IcebergColumnHandle::base_column(field)?;
+                    let domain = handle.scalar_integer_domains().get(&field.id).copied();
+                    columns.push((
+                        field.name.clone(),
+                        column.with_scalar_integer_domain(domain)?,
+                        false,
+                    ));
+                }
+                for role in TableChangesColumnRole::ALL {
+                    columns.push((
+                        role.name().to_string(),
+                        IcebergColumnHandle::table_changes_column(role)?,
+                        false,
+                    ));
+                }
+                columns
             }
             crate::typed_read::IcebergRuntimeRelation::MergeTable(_) => {
                 return Err(unsupported(
@@ -2812,6 +2940,29 @@ impl novarocks_spi::connector::read_stack::adapter::ProviderReadSplitManager
     > {
         if original_owner.is_some() {
             return Err(invalid("split opening owner is occupied"));
+        }
+        if let crate::typed_read::IcebergRuntimeRelation::TableFunction(handle) =
+            request.table.as_ref()
+        {
+            let preparation = request.preparation.ok_or_else(|| {
+                invalid("iceberg table_changes requires original split preparation")
+            })?;
+            let context = self.prepared_source_request_context()?.clone();
+            let handle = handle.clone();
+            return Ok(Box::pin(async move {
+                let frozen = self.pinned_table_for_attempt(handle.schema_table_name())?;
+                let source =
+                    crate::typed_read::table_changes_split_source::TableChangesSplitSource::open(
+                        frozen.table,
+                        &handle,
+                        context,
+                        self.split_source_options,
+                        preparation,
+                        self.as_ref(),
+                    )
+                    .await?;
+                Ok(Box::new(source) as Box<dyn ProviderReadSplitSource<Self>>)
+            }));
         }
         if request.enumeration_coverage
             && let crate::typed_read::IcebergRuntimeRelation::Table(handle) = request.table.as_ref()
@@ -5634,19 +5785,18 @@ mod public_read_schema_tests {
         let base = final_static_facts_tests::table_handle();
         let schema = base.parse_table_schema().expect("schema");
         let column = IcebergColumnHandle::base_column_of(&schema, 1).expect("id");
-        let function = crate::typed_read::TableChangesFunctionHandle::try_new(
-            crate::typed_read::TableChangesFunctionHandleParams {
+        let insert = crate::typed_read::IcebergInsertTableHandle::try_new(
+            crate::typed_read::IcebergInsertTableHandleParams {
                 schema_table_name: base.schema_table_name().clone(),
-                table_schema_json: base.table_schema_json().into(),
-                columns: vec![column.clone()],
-                name_mapping_json: None,
-                start_snapshot_id: 40,
-                end_snapshot_id: 41,
+                table_schema_json: base.table_schema_json().to_string(),
+                table_location: base.table_location().to_string(),
+                format_version: base.format_version(),
+                spec_id: None,
             },
         )
-        .expect("table function");
-        let table = adapter.wrap_table(crate::typed_read::IcebergRuntimeRelation::TableFunction(
-            function,
+        .unwrap();
+        let table = adapter.wrap_table(crate::typed_read::IcebergRuntimeRelation::MergeTable(
+            crate::typed_read::IcebergMergeTableHandle::try_new(base, insert).unwrap(),
         ));
         let error = with_creation(|creation| {
             ConnectorReadMetadata::read_public_schema(
@@ -5657,7 +5807,7 @@ mod public_read_schema_tests {
                 creation,
             )
         })
-        .expect_err("a table-function relation has no public read schema");
+        .expect_err("a merge relation has no public read schema");
         assert!(
             matches!(error,novarocks_connector_contract::PureProviderCompileError::Provider(cause) if cause.kind()==ConnectorErrorKind::Unsupported)
         );
@@ -6081,6 +6231,7 @@ mod attempt_access_tests {
             catalog: template.catalog_handle.clone(),
             table: name.clone(),
             metadata_identity: access.request_cache_identity(),
+            table_changes_metadata: None,
         };
         let calls = AtomicUsize::new(0);
         let _first_cached = runtime

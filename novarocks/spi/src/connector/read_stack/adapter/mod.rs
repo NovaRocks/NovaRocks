@@ -459,8 +459,21 @@ pub trait ProviderReadSplitSource<P: ProviderReadRuntime>: Send {
         dynamic_filter: &DynamicFilterSnapshot<P::Column>,
     ) -> Result<ConnectorSplitBatch<P::Split>, ConnectorError>;
 
+    fn poll_next_batch(
+        &mut self,
+        _context: &mut Context<'_>,
+        max_size: usize,
+        dynamic_filter: &DynamicFilterSnapshot<P::Column>,
+    ) -> Poll<Result<ConnectorSplitBatch<P::Split>, ConnectorError>> {
+        Poll::Ready(self.next_batch(max_size, dynamic_filter))
+    }
+
     fn is_finished(&self) -> bool;
     fn close(&mut self) -> Result<(), ConnectorError>;
+
+    fn poll_close(&mut self, _context: &mut Context<'_>) -> Poll<Result<(), ConnectorError>> {
+        Poll::Ready(self.close())
+    }
 }
 
 /// Original owned split inputs. Sharing an opaque table keeps its actual
@@ -1386,6 +1399,21 @@ struct AdapterSplitSource<P: ProviderReadRuntime> {
     adapter: ReadRuntimeAdapter<P>,
 }
 
+impl<P: ProviderReadRuntime> AdapterSplitSource<P> {
+    fn provider_filter(
+        &self,
+        filter: &ConnectorReadDynamicFilterSnapshot,
+    ) -> Result<DynamicFilterSnapshot<P::Column>, ConnectorError> {
+        if filter.is_empty_content_demand() {
+            return Ok(DynamicFilterSnapshot::empty_content_demand());
+        }
+        let domain = map_tuple_domain(filter.current_predicate(), |column| {
+            self.adapter.column(column).cloned()
+        })?;
+        Ok(DynamicFilterSnapshot::new(domain, filter.is_complete()))
+    }
+}
+
 impl<P: ProviderReadRuntime> ConnectorReadSplitSource for AdapterSplitSource<P> {
     fn profile_snapshot(&self) -> super::SplitSourceProfile {
         self.source.profile_snapshot()
@@ -1400,17 +1428,22 @@ impl<P: ProviderReadRuntime> ConnectorReadSplitSource for AdapterSplitSource<P> 
         max_size: usize,
         dynamic_filter: &ConnectorReadDynamicFilterSnapshot,
     ) -> Result<ConnectorSplitBatch<ConnectorReadSplit>, ConnectorError> {
-        let dynamic_filter = if dynamic_filter.is_empty_content_demand() {
-            DynamicFilterSnapshot::empty_content_demand()
-        } else {
-            let domain = map_tuple_domain(dynamic_filter.current_predicate(), |column| {
-                self.adapter.column(column).cloned()
-            })?;
-            DynamicFilterSnapshot::new(domain, dynamic_filter.is_complete())
-        };
+        let dynamic_filter = self.provider_filter(dynamic_filter)?;
         self.source
             .next_batch(max_size, &dynamic_filter)
             .map(|batch| batch.map_splits(|split| self.adapter.wrap_split(split)))
+    }
+
+    fn poll_next_batch(
+        &mut self,
+        context: &mut Context<'_>,
+        max_size: usize,
+        dynamic_filter: &ConnectorReadDynamicFilterSnapshot,
+    ) -> Poll<Result<ConnectorSplitBatch<ConnectorReadSplit>, ConnectorError>> {
+        let dynamic_filter = self.provider_filter(dynamic_filter)?;
+        self.source
+            .poll_next_batch(context, max_size, &dynamic_filter)
+            .map_ok(|batch| batch.map_splits(|split| self.adapter.wrap_split(split)))
     }
 
     fn is_finished(&self) -> bool {
@@ -1419,6 +1452,10 @@ impl<P: ProviderReadRuntime> ConnectorReadSplitSource for AdapterSplitSource<P> 
 
     fn close(&mut self) -> Result<(), ConnectorError> {
         self.source.close()
+    }
+
+    fn poll_close(&mut self, context: &mut Context<'_>) -> Poll<Result<(), ConnectorError>> {
+        self.source.poll_close(context)
     }
 }
 
@@ -2023,6 +2060,10 @@ mod tests {
                     K::Delta { window } => self
                         .get_change_window_plan(session, name, *window)
                         .map(|v| v.map(|v| (v, None))),
+                    K::TableChanges { .. } => Err(crate::connector::ConnectorError::new(
+                        crate::connector::ConnectorErrorKind::Unsupported,
+                        "fixture has no file event relation",
+                    )),
                     K::RowMutationCurrent(_)
                     | K::RowMutationMatch { .. }
                     | K::FrozenMvTarget { .. }

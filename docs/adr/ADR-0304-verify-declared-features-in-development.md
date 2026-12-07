@@ -5,6 +5,10 @@ domain: [test-capabilities]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0306
+    scope: "Suite-level SQL fixture preparation and the granularity of batch confirmation."
+    link: "ADR-0306-resolve-sql-execution-conditions-per-case.md"
 partially-supersedes:
   - id: ADR-0186
     scope: "Decisions 2 and 4 for development SQL and System selection and evidence"

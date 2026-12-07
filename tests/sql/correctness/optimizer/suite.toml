@@ -15,20 +15,37 @@
 # specific language governing permissions and limitations
 # under the License.
 
-explicit_only = false
-fixture_catalogs = ["ice_rest"]
 
 # EXPLAIN snapshots declare their driver domain independently of host CPU count.
-[session]
-pipeline_dop = 5
 
-[fixture_case_catalogs]
-imv_aggregate_filter_join_logical = ["ice_rest_mv"]
-imv_aggregate_logical_cutover = ["ice_rest_mv"]
-imv_aggregate_nested_join_logical = ["ice_rest_mv"]
-imv_join_aggregate_logical_cutover = ["ice_rest_mv"]
-imv_projection_filter_logical_cutover = ["ice_rest_mv"]
-pir8_mv_refresh_shape = ["ice_rest_mv"]
+[conditions]
+explicit_only = false
+catalogs = ["ice_rest"]
+session = { pipeline_dop = 5 }
+
+[case_conditions.imv_aggregate_filter_join_logical]
+catalogs = ["ice_rest", "ice_rest_mv"]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.imv_aggregate_logical_cutover]
+catalogs = ["ice_rest", "ice_rest_mv"]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.imv_aggregate_nested_join_logical]
+catalogs = ["ice_rest", "ice_rest_mv"]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.imv_join_aggregate_logical_cutover]
+catalogs = ["ice_rest", "ice_rest_mv"]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.imv_projection_filter_logical_cutover]
+catalogs = ["ice_rest", "ice_rest_mv"]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.pir8_mv_refresh_shape]
+catalogs = ["ice_rest", "ice_rest_mv"]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [functional]
 primary = "optimizer.plan"

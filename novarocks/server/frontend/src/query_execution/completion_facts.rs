@@ -31,10 +31,11 @@
 mod planning_cpu;
 mod provider_source;
 mod system_source;
+mod table_changes;
 pub(crate) mod view_storage;
 pub(crate) use planning_cpu::{
     CompletedReadCpuInput, FrontendPlanningCpuSource, LogicalFinishInput, ReadEncodingInput,
-    ReadEncodingPurpose,
+    ReadEncodingPurpose, TableChangesPreparationInput, TableChangesPreparationTarget,
 };
 pub(crate) use system_source::{PreparedShowQuery, ShowInput};
 use view_storage::authorization::MvReadAuthorization;
@@ -421,6 +422,21 @@ impl FrontendCatalogFacts {
         .with_local_views(self.local_views.clone()?)
         .with_system_relations(self.owners.system_relations().clone()))
     }
+
+    pub(crate) async fn resolve_table_changes(
+        &self,
+        session: ConnectorSession,
+        needs: &[novarocks_sql::compiler::TableChangesNeed],
+    ) -> Result<Vec<novarocks_sql::compiler::TableChangesFact>, SqlCompileError> {
+        use novarocks_query::preparation::TableChangesFactPort;
+        table_changes::FrontendTableChangesFacts {
+            owners: self.owners.clone(),
+            scope: self.scope.clone(),
+            session,
+        }
+        .resolve_table_changes(needs)
+        .await
+    }
 }
 
 #[async_trait]
@@ -655,6 +671,11 @@ pub(crate) fn install_frontend_fact_source(
         input.cpu = Some(Arc::clone(&cpu));
         Some(cpu)
     });
+    let table_changes = Arc::new(table_changes::FrontendTableChangesFacts {
+        owners: owners.clone(),
+        scope: scope.clone(),
+        session: session.clone(),
+    });
     let provider = Arc::new(
         FrontendProviderReadFacts::binding_only(
             Arc::clone(&owners.connector_control),
@@ -670,12 +691,10 @@ pub(crate) fn install_frontend_fact_source(
     );
     let system = system_source::FrontendSystemTableFacts::new(owners.clone(), scope.clone())
         .map_err(|error| error.to_string())?;
-    let facts = Arc::new(statement_fact_source(
-        owners,
-        scope,
-        provider.clone(),
-        system.clone(),
-    ));
+    let facts = Arc::new(
+        statement_fact_source(owners, scope, provider.clone(), system.clone())
+            .with_table_changes(table_changes),
+    );
     custody
         .install(facts, provider, owned_catalog_cpu, system)
         .map_err(|original| {

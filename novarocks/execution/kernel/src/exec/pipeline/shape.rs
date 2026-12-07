@@ -43,6 +43,19 @@ pub enum ControlStep {
     Withdrawn,
 }
 
+/// The source owner determines what can advance without claiming new input.
+#[derive(Clone, Debug)]
+pub enum SourceDrain {
+    Intake,
+    Ready,
+    Settle,
+    Wait {
+        fact: super::step::WaitFact,
+        retained_work: bool,
+    },
+    Finished,
+}
+
 pub trait StepOperator: Send {
     #[cfg(novarocks_dev_controls)]
     fn is_mark_join_probe(&self) -> bool {
@@ -78,6 +91,11 @@ pub trait StepOperator: Send {
     /// Per-operation dependencies instead travel in their reported WaitFact.
     fn control_observable(&self) -> Option<std::sync::Arc<super::schedule::observer::Observable>> {
         None
+    }
+    /// Inspect only already owned work and EOF. A processor keeps its normal
+    /// accepted-input protocol; a source supplies its own intake boundary.
+    fn source_drain(&mut self) -> ExecutionResult<Option<SourceDrain>> {
+        Ok(None)
     }
     /// Ordinary outputs have their own allocation owner. A root receiver
     /// overrides this to acquire its finite input overlap before production.

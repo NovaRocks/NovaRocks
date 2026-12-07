@@ -148,6 +148,14 @@ message ColumnIdentity {
   repeated ColumnIdentity children = 4;
 }
 
+enum TableChangesColumnRole {
+  TABLE_CHANGES_COLUMN_ROLE_UNSPECIFIED = 0;
+  TABLE_CHANGES_COLUMN_ROLE_CHANGE_TYPE = 1;
+  TABLE_CHANGES_COLUMN_ROLE_VERSION_ID = 2;
+  TABLE_CHANGES_COLUMN_ROLE_TIMESTAMP = 3;
+  TABLE_CHANGES_COLUMN_ROLE_ORDINAL = 4;
+}
+
 message IcebergColumnHandle {
   ColumnIdentity base_column_identity = 1;
   string base_type_json = 2;
@@ -156,6 +164,7 @@ message IcebergColumnHandle {
   bool nullable = 5;
   optional string comment = 6;
   optional string scalar_integer_domain = 7;
+  TableChangesColumnRole table_changes_role = 8;
 }
 
 message HiveTransactionHandle {
@@ -215,10 +224,21 @@ message IcebergTableHandle {
 message TableChangesFunctionHandle {
   SchemaTableName schema_table_name = 1;
   string table_schema_json = 2;
-  repeated IcebergColumnHandle columns = 3;
+  reserved 3;
+  reserved "columns";
   optional string name_mapping_json = 4;
-  int64 start_snapshot_id = 5;
-  int64 end_snapshot_id = 6;
+  reserved 5, 6;
+  reserved "start_snapshot_id", "end_snapshot_id";
+  TableChangesReadIdentity read_identity = 7;
+  map<int32, string> scalar_integer_domains = 8;
+  map<int32, string> nominal_declarations = 9;
+}
+
+message TableChangesReadIdentity {
+  bytes table_uuid = 1;
+  bytes metadata_digest = 2;
+  int64 start_snapshot_id = 3;
+  int64 end_snapshot_id = 4;
 }
 
 message IcebergChangeWindowHandle {
@@ -373,6 +393,9 @@ message TableChangesSplit {
   int32 partition_spec_id = 11;
   string partition_data_json = 12;
   optional ParquetFileDecryptionData decryption_data = 13;
+  TableChangesReadIdentity read_identity = 14;
+  string manifest_schema_json = 15;
+  string manifest_partition_spec_json = 16;
 }
 
 message IcebergAddedRows {

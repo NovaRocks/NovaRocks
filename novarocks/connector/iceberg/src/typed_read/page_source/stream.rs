@@ -44,7 +44,6 @@ use novarocks_spi::connector::read_stack::{
     FileReaderFirstBatch, OwnedConnectorPageStream, PageSourceMetrics, SourcePage,
 };
 
-use super::super::delete_manager::DeleteEvaluationMode;
 use super::super::preparation::SuccessorPreparationGroup;
 use super::{
     AdmittedSplit, IcebergPageSourceRequest, IcebergParquetPageSource,
@@ -62,14 +61,33 @@ pub fn create_iceberg_page_stream(
 ) -> Result<OwnedConnectorPageStream, ConnectorError> {
     let admitted = admit_split(&request)?;
     if let Some(fast_path) = partition_only_source(&request, &admitted)? {
-        return Ok(Box::pin(IcebergPartitionOnlyPageStream {
-            source: fast_path,
-            turn: turn.clone(),
-            cooperation: None,
-            pending_preparation_control: request.pending_preparation_control,
-        }));
+        return Ok(partition_only_page_stream(
+            fast_path,
+            turn,
+            request.pending_preparation_control,
+        ));
     }
-    let (mut request, delete_mode) = ParquetSplitRequest::of(request);
+    parquet_page_stream(ParquetSplitRequest::of(request), admitted, turn)
+}
+
+pub(super) fn partition_only_page_stream(
+    source: IcebergPartitionOnlyPageSource,
+    turn: &ConnectorTurn,
+    pending_preparation_control: Option<Arc<dyn ConnectorPreparationControl>>,
+) -> OwnedConnectorPageStream {
+    Box::pin(IcebergPartitionOnlyPageStream {
+        source,
+        turn: turn.clone(),
+        cooperation: None,
+        pending_preparation_control,
+    })
+}
+
+pub(super) fn parquet_page_stream(
+    mut request: ParquetSplitRequest,
+    admitted: AdmittedSplit,
+    turn: &ConnectorTurn,
+) -> Result<OwnedConnectorPageStream, ConnectorError> {
     let operations = SplitOperations::bind(&mut request.context)?;
     let reader_turn = turn.clone();
     request.context.turn = Some(Arc::new(move || {
@@ -82,7 +100,6 @@ pub fn create_iceberg_page_stream(
         pending_preparation_control: request.pending_preparation_control.clone(),
         step: StreamStep::Unopened(Box::new(ParquetStreamInit {
             request,
-            delete_mode,
             admitted,
             successor_control: Arc::clone(&successor_control),
         })),
@@ -98,28 +115,31 @@ pub fn create_iceberg_page_stream(
 /// What the first poll opens the split from.
 struct ParquetStreamInit {
     request: ParquetSplitRequest,
-    delete_mode: DeleteEvaluationMode,
     admitted: AdmittedSplit,
     successor_control: Arc<SuccessorPreparationGroup>,
 }
 
 impl ParquetStreamInit {
     async fn open(self) -> Result<Box<IcebergParquetPageSource>, ConnectorError> {
-        let delete_filter = self
-            .request
-            .delete_manager
-            .open_split_sized(
-                &self.request.split,
-                &self.admitted.table_schema,
-                &self.request.delete_domains,
-                self.delete_mode.clone(),
-                self.request.budget,
+        let delete_filter = if let Some(snapshot) = &self.request.snapshot {
+            Some(
+                snapshot
+                    .manager
+                    .open_split_sized(
+                        &snapshot.split,
+                        &self.admitted.table_schema,
+                        &snapshot.domains,
+                        snapshot.mode.clone(),
+                        self.request.budget,
+                    )
+                    .await?,
             )
-            .await?;
+        } else {
+            None
+        };
         Ok(Box::new(self.request.into_source(
             self.admitted,
             delete_filter,
-            self.delete_mode,
             self.successor_control,
         )))
     }

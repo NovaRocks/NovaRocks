@@ -377,6 +377,13 @@ struct RetainedSource {
     exiting: bool,
 }
 impl SourceKernel for RetainedSource {
+    fn source_drain(&mut self) -> ExecutionResult<crate::exec::pipeline::shape::SourceDrain> {
+        if self.pending.is_some() {
+            return Ok(crate::exec::pipeline::shape::SourceDrain::Settle);
+        }
+        self.lane.observe_drain(self.reader)
+    }
+
     fn poll_output(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
         ctx.checkpoint()?;
         // The previous output has cleared the local edge, including any
@@ -385,6 +392,13 @@ impl SourceKernel for RetainedSource {
             self.lane.acknowledge(self.reader, position)?;
         }
         let cleanup = self.diagnostics.cleanup_turn(&self.lane);
+        if ctx.drains_source() {
+            let next = match cleanup.progress {
+                CleanupProgress::Runnable => NextStep::Runnable,
+                _ => NextStep::Runnable,
+            };
+            return Ok(StepResult::new(None, next, 0));
+        }
         Ok(match self.lane.read(self.reader)? {
             RetainedRead::Batch { position, chunk } => {
                 self.pending = Some(position);

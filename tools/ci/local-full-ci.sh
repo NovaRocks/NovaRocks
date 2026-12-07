@@ -113,8 +113,8 @@ usage() {
 Usage: tools/ci/local-full-ci.sh [options]
 
 Runs NovaRocks local full CI with local logs under logs/ci-full/<timestamp>/.
-SQL suites are executed with novarocks-sql-test -j 1 because parallel case execution is
-not stable in the current local environment.
+SQL uses the native runner's default worker pool and per-case conditions.
+Explicit suite requests and --all-discovered include explicitly eligible SQL cases.
 Rust tests use native nextest's four slots and configured resource groups;
 Cargo doctests run as a separate execution domain.
 Cargo check/clippy/build/test/run stages use NOVA_CI_CARGO_PROFILE, defaulting to dev.
@@ -845,10 +845,6 @@ validate_explicit_suites_early() {
   fi
 
   for suite in "${REQUESTED_SUITES[@]}"; do
-    if [ "$suite" = "paimon" ]; then
-      echo "error: SQL suite paimon is disabled: provider suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14" >&2
-      exit 2
-    fi
     if ! ci_suite_exists "$REPO_ROOT" "$suite"; then
       log_path="$CI_RUN_DIR/validation.log"
       echo "error: correctness SQL suite does not exist: $suite; benchmark workloads use tools/benchmark/run-sql-benchmark.sh" | tee "$log_path" >&2
@@ -857,47 +853,26 @@ validate_explicit_suites_early() {
       ci_render_summary "FAIL"
       exit 2
     fi
+    local disabled_reason
+    disabled_reason="$(python3 - "$REPO_ROOT/tests/sql/correctness/$suite/suite.toml" <<'PY_DISABLED'
+from pathlib import Path
+import sys
+import tomllib
+
+manifest = Path(sys.argv[1])
+if manifest.is_file():
+    print(tomllib.loads(manifest.read_text()).get("disabled_reason", ""))
+PY_DISABLED
+)" || return $?
+    if [ -n "$disabled_reason" ]; then
+      echo "error: SQL suite $suite is disabled: $disabled_reason" >&2
+      exit 2
+    fi
   done
-}
-
-ci_suite_cluster_mode() {
-  local suite="$1"
-
-  case "$suite" in
-    optimizer-dist)
-      printf "cross-process\n"
-      ;;
-    *)
-      printf "%s\n" "$SQL_CLUSTER_MODE"
-      ;;
-  esac
-}
-
-ci_suite_cluster_size() {
-  local suite="$1"
-
-  case "$suite" in
-    optimizer-dist)
-      printf "3\n"
-      ;;
-    *)
-      printf "%s\n" "$SQL_CLUSTER_SIZE"
-      ;;
-  esac
 }
 
 ci_cross_process_enabled() {
   [ "$NOVA_CI_NATIVE_CROSS_PROCESS_CORE" = "1" ] || [ "$NOVA_CI_NATIVE_CROSS_PROCESS_FULL" = "1" ]
-}
-
-ci_cross_process_suite_cluster_mode() {
-  local suite="$1"
-  printf "cross-process\n"
-}
-
-ci_cross_process_suite_cluster_size() {
-  local suite="$1"
-  printf "3\n"
 }
 
 ci_classify_sql_results() {
@@ -953,7 +928,6 @@ run_sql_suites() {
   local -a suite_args runner_command
   local -a suite_query_timeout_args
   local -a suite_launch_profile_args
-  local query_timeout
   local novarocks_bin
   local suite_cluster_mode
   local suite_cluster_size
@@ -977,23 +951,19 @@ run_sql_suites() {
     if [ -n "$SQL_CLUSTER_LAUNCH_PROFILE" ]; then
       suite_launch_profile_args=(--cluster-launch-profile "$SQL_CLUSTER_LAUNCH_PROFILE")
     fi
-    query_timeout="${SQL_QUERY_TIMEOUT_SECONDS:-60}"
-    suite_cluster_mode="$(ci_suite_cluster_mode "$suite")"
-    suite_cluster_size="$(ci_suite_cluster_size "$suite")"
-    case "$suite" in
-      complex-type)
-        query_timeout="${SQL_QUERY_TIMEOUT_SECONDS:-120}"
-        ;;
-      optimizer-dist)
-        query_timeout="${SQL_QUERY_TIMEOUT_SECONDS:-300}"
-        ;;
-    esac
-    suite_query_timeout_args=(--query-timeout "$query_timeout")
+    if [ -n "${SQL_QUERY_TIMEOUT_SECONDS:-}" ]; then
+      suite_query_timeout_args=(--query-timeout "$SQL_QUERY_TIMEOUT_SECONDS")
+    fi
+    suite_cluster_mode="$SQL_CLUSTER_MODE"
+    suite_cluster_size="$SQL_CLUSTER_SIZE"
     novarocks_bin="$(ci_bound_binary novarocks)" || return $?
     sql_runner="$(ci_bound_binary novarocks-sql-test)" || return $?
     local results_file="${log_path%.log}.results.jsonl" sql_materials external_dir=""
     suite_args=(--config "$NOVAROCKS_SQL_TEST_CONFIG" --suite "$suite" --mode verify
-      "${suite_query_timeout_args[@]}" "${suite_launch_profile_args[@]}" -j 1)
+      "${suite_query_timeout_args[@]}" "${suite_launch_profile_args[@]}")
+    if [ "$RUN_MODE" = explicit ] || [ "$RUN_MODE" = all-discovered ]; then
+      suite_args+=(--include-explicit)
+    fi
     if [ "$suite_cluster_mode" = "all-in-one" ]; then
       external_dir="${log_path%.log}.external"
       code=0
@@ -1004,11 +974,6 @@ run_sql_suites() {
         0)
           runner_command+=(-u NOVA_FIXTURE_RUN_STORAGE NOVA_FIXTURE_RUN_CONTEXT="$CI_EXTERNAL_RUN_CONTEXT")
           suite_args+=(--host 127.0.0.1 --trino-port "$CI_SERVER_PORT" --external-fixture-proof "$CI_EXTERNAL_PROOF")
-          ;;
-        75)
-          suite_cluster_mode=cross-process
-          suite_cluster_size=3
-          external_dir=""
           ;;
         *)
           ci_record_stage "all-in-one $suite" "FAIL" "$(($(ci_epoch) - start))" "$external_dir/prepare.log"
@@ -1082,7 +1047,6 @@ run_cross_process_sql_suites() {
   local start
   local code
   local duration
-  local query_timeout
   local novarocks_bin
   local suite_cluster_mode
   local suite_cluster_size
@@ -1128,18 +1092,11 @@ run_cross_process_sql_suites() {
     if [ -n "$SQL_CLUSTER_LAUNCH_PROFILE" ]; then
       suite_launch_profile_args=(--cluster-launch-profile "$SQL_CLUSTER_LAUNCH_PROFILE")
     fi
-    query_timeout="${SQL_QUERY_TIMEOUT_SECONDS:-60}"
-    suite_cluster_mode="$(ci_cross_process_suite_cluster_mode "$suite")"
-    suite_cluster_size="$(ci_cross_process_suite_cluster_size "$suite")"
-    case "$suite" in
-      complex-type)
-        query_timeout="${SQL_QUERY_TIMEOUT_SECONDS:-120}"
-        ;;
-      optimizer-dist)
-        query_timeout="${SQL_QUERY_TIMEOUT_SECONDS:-300}"
-        ;;
-    esac
-    suite_query_timeout_args=(--query-timeout "$query_timeout")
+    if [ -n "${SQL_QUERY_TIMEOUT_SECONDS:-}" ]; then
+      suite_query_timeout_args=(--query-timeout "$SQL_QUERY_TIMEOUT_SECONDS")
+    fi
+    suite_cluster_mode=cross-process
+    suite_cluster_size=3
 
     novarocks_bin="$(ci_bound_binary novarocks)" || return $?
     sql_runner="$(ci_bound_binary novarocks-sql-test)" || return $?
@@ -1162,8 +1119,7 @@ MATERIALS
         "${suite_query_timeout_args[@]}" \
         --cluster-mode "$suite_cluster_mode" \
         --cluster-size "$suite_cluster_size" \
-        "${suite_launch_profile_args[@]}" \
-        -j 1
+        "${suite_launch_profile_args[@]}"
     code=$?
     duration=$(($(ci_epoch) - start))
 

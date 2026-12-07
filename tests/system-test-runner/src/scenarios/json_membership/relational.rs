@@ -36,8 +36,8 @@ use novarocks_cluster_harness::{
 };
 use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use novarocks_failpoint::observation_marker::{
-    EXCHANGE_SNAPSHOT, ObservationAction, QUERY_WORK_RETIREMENT, ROOT_ASYNC_WORK_COMPLETED,
-    TASK_CREATE_APPLIED, WRITER_DIAGNOSTIC,
+    EXCHANGE_SNAPSHOT, EXCHANGE_SOURCE_HANDOFF, ObservationAction, QUERY_WORK_RETIREMENT,
+    ROOT_ASYNC_WORK_COMPLETED, TASK_CREATE_APPLIED, WRITER_DIAGNOSTIC,
 };
 use novarocks_functions::{
     KernelFailure,
@@ -752,7 +752,7 @@ impl Observed {
                         after_committed_bytes: number(line, "after_committed")?,
                     });
                 } else if line.contains(EXCHANGE_SNAPSHOT)
-                    && value(line, "event") == Some("source_data_handoff")
+                    && value(line, "event") == Some(EXCHANGE_SOURCE_HANDOFF)
                 {
                     let source = Task::read(line, "source", "source_stage", "source_task")?;
                     let destination =

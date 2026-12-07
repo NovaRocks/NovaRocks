@@ -17,11 +17,12 @@
 
 //! Receiver transitions for the ordered Exchange unit domain.
 //!
-//! The composing receiver owns slots, decoded batches and actual work. A
-//! decoding token authorizes one decode; neither a stop nor a close forges its
-//! exit. Custody retires sender metadata, while handoff returns receiver slots.
+//! The composing receiver owns slots and storage. Custody authorizes the
+//! sender to retire replay storage. Claim returns a queue position, while
+//! handoff records that a source actually published the complete unit.
 
-use std::collections::BTreeMap;
+use std::alloc::Layout;
+use std::collections::VecDeque;
 use std::fmt;
 use std::num::{NonZeroU64, NonZeroUsize};
 
@@ -106,15 +107,15 @@ pub enum ExchangeAdmissionVerdict {
     Idempotent,
 }
 
-/// This value is neither Clone nor Copy: the receiver work owns one completion
-/// obligation. Its fields cannot be constructed by a transport adapter.
+/// The preparing owner must complete or abandon this obligation exactly once.
+/// Its private generation is checked at settlement. It has no Drop check.
 #[derive(Debug, Eq, PartialEq)]
-pub struct ExchangeDecodeToken {
+pub struct ExchangeCustodyObligation {
     sequence: ExchangeUnitSequence,
     generation: u64,
 }
 
-impl ExchangeDecodeToken {
+impl ExchangeCustodyObligation {
     pub const fn sequence(&self) -> ExchangeUnitSequence {
         self.sequence
     }
@@ -122,24 +123,24 @@ impl ExchangeDecodeToken {
 
 #[derive(Debug, Eq, PartialEq)]
 pub enum ExchangeAdmissionStart {
-    Decode(ExchangeDecodeToken),
+    Prepare(ExchangeCustodyObligation),
     Observed(ExchangeAdmissionVerdict),
     Rejected,
     Closed,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ExchangeDecodeCommit {
+pub enum ExchangeCustodyCommit {
     Committed,
-    /// The receiver closed while work was outside its lock. The work's actual
-    /// exit, not the close request, returns this unit's slot.
+    /// The receiver retired while storage preparation was outside its lock.
+    /// The preparing owner returns the queue position when it settles.
     Discarded,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum UnitPhase {
     Reserved,
-    Decoding(u64),
+    Preparing(u64),
     Admitted,
     Rejected,
 }
@@ -149,6 +150,37 @@ struct UnitRecord {
     demand: ExchangeUnitDemand,
     end_after_unit: Option<bool>,
     phase: UnitPhase,
+}
+
+/// The new allocation needed to insert one more replay record. The existing
+/// backing can still be live while the caller funds and prepares this one.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ExchangeReceiptStorageRequest {
+    capacity: usize,
+    layout: Layout,
+}
+
+impl ExchangeReceiptStorageRequest {
+    pub const fn layout(self) -> Layout {
+        self.layout
+    }
+
+    pub fn try_allocate(self) -> Result<ExchangeReceiptStorage, ExchangeReceiptError> {
+        let mut records = VecDeque::new();
+        records.try_reserve_exact(self.capacity).map_err(|_| {
+            ExchangeReceiptError::RecordStorageAllocation {
+                bytes: self.layout.size() as u64,
+            }
+        })?;
+        Ok(ExchangeReceiptStorage { records })
+    }
+}
+
+/// New or displaced backing for one stream's replay records. The instance
+/// installs a funded replacement and returns the old allocation to its owner.
+#[derive(Debug)]
+pub struct ExchangeReceiptStorage {
+    records: VecDeque<UnitRecord>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -164,11 +196,14 @@ pub enum ExchangeReceiptError {
     MissingGrant,
     UnitConflict,
     EndConflict,
-    InvalidDecodeToken,
+    InvalidCustodyObligation,
     HandoffGap,
     NotAdmitted,
     InputNotConsumed,
     CloseConflict,
+    RecordStorageLayout,
+    RecordStorageAllocation { bytes: u64 },
+    RecordStorageNotPrepared,
 }
 
 impl fmt::Display for ExchangeReceiptError {
@@ -196,16 +231,30 @@ impl fmt::Display for ExchangeReceiptError {
             Self::EndConflict => {
                 f.write_str("exchange End conflicts with the data prefix or existing End")
             }
-            Self::InvalidDecodeToken => {
-                f.write_str("exchange decode completion has no matching claim")
+            Self::InvalidCustodyObligation => {
+                f.write_str("exchange custody completion has no matching preparation")
             }
             Self::HandoffGap => f.write_str("exchange handoff crosses an unconsumed unit"),
-            Self::NotAdmitted => f.write_str("exchange unit has not entered the admitted prefix"),
+            Self::NotAdmitted => {
+                f.write_str("exchange unit has not entered the required receiver prefix")
+            }
             Self::InputNotConsumed => {
                 f.write_str("exchange input has not actually consumed its End")
             }
             Self::CloseConflict => {
                 f.write_str("exchange receiver close conflicts with its first close")
+            }
+            Self::RecordStorageLayout => {
+                f.write_str("exchange replay record allocation is not representable")
+            }
+            Self::RecordStorageAllocation { bytes } => {
+                write!(
+                    f,
+                    "could not allocate {bytes} bytes of exchange replay storage"
+                )
+            }
+            Self::RecordStorageNotPrepared => {
+                f.write_str("exchange grant has no prepared replay record position")
             }
         }
     }
@@ -215,7 +264,7 @@ impl std::error::Error for ExchangeReceiptError {}
 impl novarocks_failure_types::FailureProjection for ExchangeReceiptError {
     fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
         use novarocks_failure_types::*;
-        // Exchange receipt transitions own 200..=215 in the Exchange domain.
+        // Exchange receipt transitions own 200..=218 in the Exchange domain.
         // A full owner position is control, never authorization to fail a
         // legitimate backpressured query as a resource or capability error.
         let (class, code) = match self {
@@ -230,11 +279,14 @@ impl novarocks_failure_types::FailureProjection for ExchangeReceiptError {
             Self::MissingGrant => (FailureClass::Data, 208),
             Self::UnitConflict => (FailureClass::Data, 209),
             Self::EndConflict => (FailureClass::Data, 210),
-            Self::InvalidDecodeToken => (FailureClass::Invariant, 211),
+            Self::InvalidCustodyObligation => (FailureClass::Invariant, 211),
             Self::HandoffGap => (FailureClass::Invariant, 212),
             Self::NotAdmitted => (FailureClass::Invariant, 213),
             Self::InputNotConsumed => (FailureClass::Invariant, 214),
             Self::CloseConflict => (FailureClass::Invariant, 215),
+            Self::RecordStorageLayout => (FailureClass::Representation, 216),
+            Self::RecordStorageAllocation { .. } => (FailureClass::Resource, 217),
+            Self::RecordStorageNotPrepared => (FailureClass::Invariant, 218),
         };
         let fact = FailureFact::new(
             class,
@@ -248,6 +300,16 @@ impl novarocks_failure_types::FailureProjection for ExchangeReceiptError {
                 requested: Some(*requested),
                 required_growth: None,
                 limit: Some(*limit),
+                live: None,
+                committed: None,
+            }),
+            Self::RecordStorageAllocation { bytes } => fact.with_resource(ResourceFacts {
+                request_scope: Some(ResourceScope::Request),
+                constraint_scope: None,
+                dimension: ResourceDimension::Bytes,
+                requested: Some(*bytes),
+                required_growth: Some(*bytes),
+                limit: None,
                 live: None,
                 committed: None,
             }),
@@ -266,21 +328,23 @@ impl novarocks_failure_types::FailureProjection for ExchangeReceiptError {
     }
 }
 
-/// Pure, bounded metadata for one exact stream. The caller serializes every
-/// transition with the containing instance's slot and queue transition.
+/// Pure metadata for one exact stream. The caller serializes transitions with
+/// the instance's slot and queue changes. A record stays in the same owner
+/// from grant through handoff; claimed records no longer occupy queue positions.
 #[derive(Debug)]
 pub struct ExchangeStreamReceiverState {
     custody: u64,
+    claimed: u64,
     handed_off: u64,
     granted: u64,
-    units: BTreeMap<u64, UnitRecord>,
+    units: VecDeque<UnitRecord>,
     demand: Option<ExchangeUnitDemand>,
     end: Option<ExchangeUnitSequence>,
     sender_stopped: bool,
     receiver_closed: Option<ExchangeUnitCloseDisposition>,
     receiver_failed: bool,
-    decode_admission_sealed: bool,
-    next_decode_generation: u64,
+    admission_sealed: bool,
+    next_admission_generation: u64,
     position_limit: NonZeroUsize,
 }
 
@@ -288,16 +352,17 @@ impl ExchangeStreamReceiverState {
     pub fn try_new(position_limit: usize) -> Result<Self, ExchangeReceiptError> {
         Ok(Self {
             custody: 0,
+            claimed: 0,
             handed_off: 0,
             granted: 0,
-            units: BTreeMap::new(),
+            units: VecDeque::new(),
             demand: None,
             end: None,
             sender_stopped: false,
             receiver_closed: None,
             receiver_failed: false,
-            decode_admission_sealed: false,
-            next_decode_generation: 0,
+            admission_sealed: false,
+            next_admission_generation: 0,
             position_limit: NonZeroUsize::new(position_limit)
                 .ok_or(ExchangeReceiptError::InvalidPositionLimit)?,
         })
@@ -316,6 +381,10 @@ impl ExchangeStreamReceiverState {
         self.handed_off
     }
 
+    pub const fn claimed_through(&self) -> u64 {
+        self.claimed
+    }
+
     pub const fn observed_end(&self) -> Option<ExchangeUnitSequence> {
         self.end
     }
@@ -326,20 +395,42 @@ impl ExchangeStreamReceiverState {
 
     pub fn occupied_positions(&self) -> usize {
         self.units
-            .values()
+            .iter()
+            .rev()
+            .take_while(|record| record.demand.sequence.get() > self.claimed)
             .filter(|record| record.phase != UnitPhase::Rejected)
             .count()
     }
 
-    pub fn decoding_positions(&self) -> usize {
+    pub fn preparing_positions(&self) -> usize {
         self.units
-            .values()
-            .filter(|record| matches!(record.phase, UnitPhase::Decoding(_)))
+            .iter()
+            .rev()
+            .take_while(|record| record.demand.sequence.get() > self.claimed)
+            .filter(|record| matches!(record.phase, UnitPhase::Preparing(_)))
             .count()
     }
 
+    /// The granted data prefix still owed to the source, in sequence order.
+    pub fn outstanding_demands(&self) -> impl Iterator<Item = ExchangeUnitDemand> + '_ {
+        self.units
+            .iter()
+            .filter(|record| record.phase != UnitPhase::Rejected)
+            .map(|record| record.demand)
+    }
+
+    fn unit_index(&self, sequence: u64) -> Option<usize> {
+        self.units
+            .binary_search_by_key(&sequence, |record| record.demand.sequence.get())
+            .ok()
+    }
+
+    fn unit(&self, sequence: u64) -> Option<&UnitRecord> {
+        self.unit_index(sequence).map(|index| &self.units[index])
+    }
+
     fn accepts_new_work(&self) -> bool {
-        !self.sender_stopped && !self.receiver_retired() && !self.decode_admission_sealed
+        !self.sender_stopped && !self.receiver_retired() && !self.admission_sealed
     }
 
     fn receiver_retired(&self) -> bool {
@@ -364,7 +455,7 @@ impl ExchangeStreamReceiverState {
                 limit: grantable_wire_bytes,
             });
         }
-        if let Some(record) = self.units.get(&demand.sequence.get()) {
+        if let Some(record) = self.unit(demand.sequence.get()) {
             return if record.demand == demand {
                 Ok(ExchangeDemandOutcome::Idempotent)
             } else {
@@ -393,24 +484,75 @@ impl ExchangeStreamReceiverState {
         Ok(ExchangeDemandOutcome::Registered)
     }
 
-    /// The instance first decides that it can reserve a slot. A successful
-    /// transition consumes that exact reservation; None consumes nothing.
+    /// Describe the fresh allocation required for the next grant. The caller
+    /// can supply the allocator's minimum attributed allocation size.
+    pub fn grant_storage_request(
+        &self,
+        minimum_allocation_bytes: usize,
+    ) -> Result<Option<ExchangeReceiptStorageRequest>, ExchangeReceiptError> {
+        if self.units.len() < self.units.capacity() {
+            return Ok(None);
+        }
+        let minimum_capacity = minimum_allocation_bytes.div_ceil(size_of::<UnitRecord>());
+        let capacity = self
+            .units
+            .capacity()
+            .checked_mul(2)
+            .ok_or(ExchangeReceiptError::RecordStorageLayout)?
+            .max(1)
+            .max(minimum_capacity);
+        let layout = Layout::array::<UnitRecord>(capacity)
+            .map_err(|_| ExchangeReceiptError::RecordStorageLayout)?;
+        Ok(Some(ExchangeReceiptStorageRequest { capacity, layout }))
+    }
+
+    /// Install the new backing after validating the proposed grant under the
+    /// instance lock. Keep the returned allocation until that lock is released.
+    pub fn install_grant_storage(
+        &mut self,
+        mut replacement: ExchangeReceiptStorage,
+    ) -> ExchangeReceiptStorage {
+        assert!(replacement.records.is_empty());
+        assert!(replacement.records.capacity() > self.units.len());
+        replacement.records.append(&mut self.units);
+        std::mem::swap(&mut replacement.records, &mut self.units);
+        replacement
+    }
+
+    /// Return the allocation when this stream can no longer prepare data.
+    /// The cumulative receipt remains available to late observers. A live
+    /// custody obligation still needs its original record and backing.
+    pub fn take_finished_replay_storage(&mut self) -> Option<ExchangeReceiptStorage> {
+        if self.units.capacity() == 0
+            || !self.units.is_empty()
+            || !(self.receiver_retired()
+                || self.end.is_some_and(|end| self.handed_off == end.get()))
+        {
+            return None;
+        }
+        Some(ExchangeReceiptStorage {
+            records: std::mem::take(&mut self.units),
+        })
+    }
+
+    /// Consume the exact slot and previously prepared replay record position.
+    /// This transition performs no allocation.
     pub fn grant_next(&mut self) -> Result<Option<ExchangeUnitDemand>, ExchangeReceiptError> {
         if !self.accepts_new_work() || self.demand.is_none() {
             return Ok(None);
         }
-        if self.units.len() == self.position_limit.get() {
+        if self.occupied_positions() >= self.position_limit.get() {
             return Err(ExchangeReceiptError::PositionLimit);
         }
+        if self.units.len() == self.units.capacity() {
+            return Err(ExchangeReceiptError::RecordStorageNotPrepared);
+        }
         let demand = self.demand.take().expect("demand checked above");
-        self.units.insert(
-            demand.sequence.get(),
-            UnitRecord {
-                demand,
-                end_after_unit: None,
-                phase: UnitPhase::Reserved,
-            },
-        );
+        self.units.push_back(UnitRecord {
+            demand,
+            end_after_unit: None,
+            phase: UnitPhase::Reserved,
+        });
         self.granted = demand.sequence.get();
         Ok(Some(demand))
     }
@@ -452,8 +594,8 @@ impl ExchangeStreamReceiverState {
         ExchangeAdmissionVerdict::Applied
     }
 
-    /// No decode may begin before this transition returns its unique token.
-    /// Observing an in-progress original never waits for that original.
+    /// Only the unique preparing owner may create backing for the unit.
+    /// Replays can observe the in-progress original without waiting for it.
     pub fn begin_admission(
         &mut self,
         item: ExchangeUnitItem,
@@ -472,7 +614,8 @@ impl ExchangeStreamReceiverState {
         };
         self.check_data_boundary(demand.sequence)?;
         let n = demand.sequence.get();
-        let record = self.units.get(&n).copied();
+        let record_index = self.unit_index(n);
+        let record = record_index.map(|index| self.units[index]);
         if let Some(record) = record {
             if record.demand != demand
                 || record
@@ -491,120 +634,111 @@ impl ExchangeStreamReceiverState {
         } else {
             None
         };
-        if self.decode_admission_sealed {
+        if self.admission_sealed {
             return Ok(match record.map(|record| record.phase) {
                 Some(UnitPhase::Rejected) => ExchangeAdmissionStart::Rejected,
                 Some(UnitPhase::Reserved) => ExchangeAdmissionStart::Closed,
                 _ => ExchangeAdmissionStart::Observed(ExchangeAdmissionVerdict::Idempotent),
             });
         }
-        // Check token exhaustion before changing End or record state.
+        // Check generation exhaustion before changing End or record state.
         let new_generation = if record.is_some_and(|r| r.phase == UnitPhase::Reserved) {
             Some(
-                self.next_decode_generation
+                self.next_admission_generation
                     .checked_add(1)
                     .ok_or(ExchangeReceiptError::SequenceOverflow)?,
             )
         } else {
             None
         };
-        if let Some(end) = end {
-            self.observe_end(end);
-        }
         let Some(generation) = new_generation else {
             return Ok(ExchangeAdmissionStart::Observed(
                 ExchangeAdmissionVerdict::Idempotent,
             ));
         };
-        self.next_decode_generation = generation;
-        let record = self.units.get_mut(&n).expect("reserved unit checked above");
+        if let Some(end) = end {
+            self.observe_end(end);
+        }
+        self.next_admission_generation = generation;
+        let record = &mut self.units[record_index.expect("reserved unit checked above")];
         record.end_after_unit = Some(end_after_unit);
-        record.phase = UnitPhase::Decoding(generation);
-        Ok(ExchangeAdmissionStart::Decode(ExchangeDecodeToken {
+        record.phase = UnitPhase::Preparing(generation);
+        Ok(ExchangeAdmissionStart::Prepare(ExchangeCustodyObligation {
             sequence: demand.sequence,
             generation,
         }))
     }
 
-    fn validate_token(&self, token: &ExchangeDecodeToken) -> Result<(), ExchangeReceiptError> {
-        if self
-            .units
-            .get(&token.sequence.get())
-            .is_some_and(|record| record.phase == UnitPhase::Decoding(token.generation))
-        {
-            Ok(())
-        } else {
-            Err(ExchangeReceiptError::InvalidDecodeToken)
-        }
+    fn preparation_index(
+        &self,
+        token: &ExchangeCustodyObligation,
+    ) -> Result<usize, ExchangeReceiptError> {
+        self.unit_index(token.sequence.get())
+            .filter(|&index| self.units[index].phase == UnitPhase::Preparing(token.generation))
+            .ok_or(ExchangeReceiptError::InvalidCustodyObligation)
     }
 
-    /// Borrows the exact claim before a composing queue publishes its backing.
-    /// The caller continues to serialize through finish_decode or reject_decode.
-    pub fn validate_decode_completion(
+    /// Checks the exact preparation before the queue publishes its backing.
+    /// The caller serializes through commit_custody or reject_custody.
+    pub fn validate_custody(
         &self,
-        token: &ExchangeDecodeToken,
-    ) -> Result<ExchangeDecodeCommit, ExchangeReceiptError> {
-        self.validate_token(token)?;
+        token: &ExchangeCustodyObligation,
+    ) -> Result<ExchangeCustodyCommit, ExchangeReceiptError> {
+        self.preparation_index(token)?;
         Ok(if self.receiver_retired() {
-            ExchangeDecodeCommit::Discarded
+            ExchangeCustodyCommit::Discarded
         } else {
-            ExchangeDecodeCommit::Committed
+            ExchangeCustodyCommit::Committed
         })
     }
 
-    /// Stop issuance without authoring close or dropping live decode claims.
-    pub fn seal_decode_admission(&mut self) {
-        self.decode_admission_sealed = true;
+    /// Stop issuance without authoring close or dropping live preparations.
+    pub fn seal_admission(&mut self) {
+        self.admission_sealed = true;
         self.demand = None;
     }
 
-    /// Return this actual decode slot and retain its immutable replay evidence
+    /// Return this queue position and retain its immutable replay evidence
     /// in the already reserved record until receiver retirement.
-    pub fn reject_decode(
+    pub fn reject_custody(
         &mut self,
-        token: ExchangeDecodeToken,
+        token: ExchangeCustodyObligation,
     ) -> Result<(), ExchangeReceiptError> {
-        self.validate_token(&token)?;
-        if self.receiver_retired() || !self.decode_admission_sealed {
-            return Err(ExchangeReceiptError::InvalidDecodeToken);
+        let index = self.preparation_index(&token)?;
+        if self.receiver_retired() || !self.admission_sealed {
+            return Err(ExchangeReceiptError::InvalidCustodyObligation);
         }
-        self.units
-            .get_mut(&token.sequence.get())
-            .expect("token validated")
-            .phase = UnitPhase::Rejected;
+        self.units[index].phase = UnitPhase::Rejected;
         Ok(())
     }
 
-    /// Call only after this token's decode has actually returned. The receiver
-    /// queue commit must be serialized with this transition by the caller.
-    pub fn finish_decode(
+    /// Call after backing preparation has returned. The receiver queue commit
+    /// must be serialized with this transition by the caller.
+    pub fn commit_custody(
         &mut self,
-        token: ExchangeDecodeToken,
-    ) -> Result<ExchangeDecodeCommit, ExchangeReceiptError> {
-        self.validate_token(&token)?;
+        token: ExchangeCustodyObligation,
+    ) -> Result<ExchangeCustodyCommit, ExchangeReceiptError> {
+        let index = self.preparation_index(&token)?;
         if self.receiver_retired() {
-            self.units.remove(&token.sequence.get());
-            return Ok(ExchangeDecodeCommit::Discarded);
+            self.units.remove(index);
+            return Ok(ExchangeCustodyCommit::Discarded);
         }
-        self.units
-            .get_mut(&token.sequence.get())
-            .expect("token validated")
-            .phase = UnitPhase::Admitted;
+        self.units[index].phase = UnitPhase::Admitted;
         self.advance_custody();
-        Ok(ExchangeDecodeCommit::Committed)
+        Ok(ExchangeCustodyCommit::Committed)
     }
 
     /// Failed/cancelled work returns its slot only on real exit. The composing
     /// owner reports the original failure; this operation invents no EOS.
-    pub fn abandon_decode(
+    pub fn abandon_custody(
         &mut self,
-        token: ExchangeDecodeToken,
+        token: ExchangeCustodyObligation,
     ) -> Result<ExchangeUnitDemand, ExchangeReceiptError> {
-        self.validate_token(&token)?;
+        let index = self.preparation_index(&token)?;
         Ok(self
             .units
-            .remove(&token.sequence.get())
-            .expect("token validated")
+            .remove(index)
+            .expect("preparation validated")
             .demand)
     }
 
@@ -615,8 +749,7 @@ impl ExchangeStreamReceiverState {
                 break;
             }
             if self
-                .units
-                .get(&next)
+                .unit(next)
                 .is_some_and(|record| record.phase == UnitPhase::Admitted)
             {
                 self.custody = next;
@@ -626,24 +759,70 @@ impl ExchangeStreamReceiverState {
         }
     }
 
-    pub fn hand_off(
+    /// Transfer the next contiguous unit to the source and return its queue
+    /// position. Its replay declaration stays live through actual publication.
+    pub fn claim_next(
         &mut self,
         sequence: ExchangeUnitSequence,
     ) -> Result<ExchangeUnitDemand, ExchangeReceiptError> {
         let n = sequence.get();
-        if self.receiver_retired() || self.handed_off.checked_add(1) != Some(n) {
+        if self.receiver_retired() || self.claimed.checked_add(1) != Some(n) {
             return Err(ExchangeReceiptError::HandoffGap);
         }
-        if n > self.custody
-            || !self
-                .units
-                .get(&n)
-                .is_some_and(|record| record.phase == UnitPhase::Admitted)
-        {
+        let demand = self
+            .unit(n)
+            .filter(|record| n <= self.custody && record.phase == UnitPhase::Admitted)
+            .ok_or(ExchangeReceiptError::NotAdmitted)?
+            .demand;
+        self.claimed = n;
+        Ok(demand)
+    }
+
+    /// A coalesced output can validate each contributing stream's complete
+    /// prefix under the instance lock before committing any of them.
+    pub fn validate_handoff_through(
+        &self,
+        sequence: ExchangeUnitSequence,
+    ) -> Result<(), ExchangeReceiptError> {
+        let n = sequence.get();
+        if self.receiver_retired() || self.handed_off >= n {
+            return Err(ExchangeReceiptError::HandoffGap);
+        }
+        if self.claimed < n {
             return Err(ExchangeReceiptError::NotAdmitted);
         }
+        Ok(())
+    }
+
+    /// Retire a claimed prefix only after that entire prefix was published.
+    pub fn hand_off_through(
+        &mut self,
+        sequence: ExchangeUnitSequence,
+    ) -> Result<(), ExchangeReceiptError> {
+        self.validate_handoff_through(sequence)?;
+        let n = sequence.get();
+        while self
+            .units
+            .front()
+            .is_some_and(|record| record.demand.sequence.get() <= n)
+        {
+            self.units.pop_front();
+        }
         self.handed_off = n;
-        Ok(self.units.remove(&n).expect("admitted unit checked").demand)
+        Ok(())
+    }
+
+    /// Transfer for the existing single-unit queue consumer.
+    pub fn hand_off(
+        &mut self,
+        sequence: ExchangeUnitSequence,
+    ) -> Result<ExchangeUnitDemand, ExchangeReceiptError> {
+        if self.handed_off.checked_add(1) != Some(sequence.get()) {
+            return Err(ExchangeReceiptError::HandoffGap);
+        }
+        let demand = self.claim_next(sequence)?;
+        self.hand_off_through(sequence)?;
+        Ok(demand)
     }
 
     /// The source calls this only when its input actually returns Finished.
@@ -669,8 +848,8 @@ impl ExchangeStreamReceiverState {
         Ok(())
     }
 
-    /// Return only never-started reservations. Previously issued decode tokens
-    /// and admitted units retain responsibility through handoff or real cleanup.
+    /// Return only never-started reservations. An outstanding preparation or
+    /// admitted unit retains responsibility through its real settlement.
     pub fn stop_sender(&mut self) -> Vec<ExchangeUnitDemand> {
         if self.sender_stopped {
             return Vec::new();
@@ -678,7 +857,7 @@ impl ExchangeStreamReceiverState {
         self.sender_stopped = true;
         self.demand = None;
         let mut released = Vec::new();
-        self.units.retain(|_, record| {
+        self.units.retain(|record| {
             if record.phase == UnitPhase::Reserved {
                 released.push(record.demand);
                 false
@@ -690,7 +869,7 @@ impl ExchangeStreamReceiverState {
     }
 
     /// The receiver's lifecycle owner supplies its independently authored close.
-    /// Decoding work stays pinned until finish_decode/abandon_decode observes exit.
+    /// Storage preparation stays pinned until commit_custody or abandon_custody.
     pub fn close_receiver(
         &mut self,
         disposition: ExchangeUnitCloseDisposition,
@@ -714,7 +893,7 @@ impl ExchangeStreamReceiverState {
         Ok(self.discard_receiver_queue())
     }
 
-    /// Release unused work while retaining real decode leases and cumulative
+    /// Release unused work while retaining live preparations and cumulative
     /// facts. Failure retirement does not author a normal stream disposition.
     pub fn fail_receiver(&mut self) -> Vec<ExchangeUnitDemand> {
         self.receiver_failed = true;
@@ -724,11 +903,12 @@ impl ExchangeStreamReceiverState {
     fn discard_receiver_queue(&mut self) -> Vec<ExchangeUnitDemand> {
         self.demand = None;
         let mut released = Vec::new();
-        self.units.retain(|_, record| {
-            if matches!(record.phase, UnitPhase::Decoding(_)) {
+        let claimed = self.claimed;
+        self.units.retain(|record| {
+            if matches!(record.phase, UnitPhase::Preparing(_)) {
                 true
             } else {
-                if record.phase != UnitPhase::Rejected {
+                if record.demand.sequence.get() > claimed && record.phase != UnitPhase::Rejected {
                     released.push(record.demand);
                 }
                 false

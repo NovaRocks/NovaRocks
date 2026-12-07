@@ -31,19 +31,18 @@ use arrow::{
 };
 use novarocks_execution::runtime::{
     execution_runtime::ExecutionRuntime, query_memory::QueryMemoryBinding,
-    scalar_memory::test_support::RuntimeScalarWrapperReceiptForTest,
 };
 use novarocks_functions::FunctionValueType;
 use novarocks_local_program::{LocalProgram, ProgramNodeKind};
 use novarocks_memory::{
-    AccountKind, AuthorityConfig, ExternalRef, MemoryAuthority, TeardownEvidence, TopUpPolicy,
+    AuthorityConfig, ExternalRef, MemoryAuthority,
     lane::{RecordRef, global_store},
 };
 use novarocks_types::{
     QueryId,
     identity::{AttemptId, QueryExecutionId},
 };
-use std::sync::Arc;
+use std::{num::NonZeroU64, sync::Arc};
 
 pub(super) const NAMES: [&str; 3] = [
     "bitwise_left_shift",
@@ -57,10 +56,9 @@ pub(super) fn binding() -> QueryMemoryBinding {
     cfg.max_accounts = 8;
     cfg.max_active_owners = 16;
     cfg.metadata_budget_bytes = 1 << 20;
-    cfg.top_up = TopUpPolicy::uniform(1);
     let authority = Arc::new(MemoryAuthority::new(cfg).unwrap());
     let account = authority
-        .create_account(AccountKind::Work, ExternalRef::NONE)
+        .create_governed_work(ExternalRef::NONE, NonZeroU64::new(BYTES / 2).unwrap())
         .unwrap();
     QueryMemoryBinding::try_new(
         QueryExecutionId::new(QueryId::new(37, 303), AttemptId::new(1).unwrap()).unwrap(),
@@ -154,7 +152,7 @@ pub(super) unsafe fn original_primitive_tag(buffer: &Buffer) -> RecordRef {
     // SAFETY: caller supplies live original primitive shift output or original
     // Vec input from this GLOBAL-only target. The standard producer requests
     // capacity bytes; GLOBAL initializes its 8-byte tail at the SAME base.
-    unsafe { RecordRef::read(buffer.data_ptr().as_ptr().add(buffer.capacity())) }
+    unsafe { RecordRef::read_allocation_owner(buffer.data_ptr().as_ptr().add(buffer.capacity())) }
 }
 
 pub(super) fn assert_origin(reference: RecordRef, binding: &QueryMemoryBinding) {
@@ -163,22 +161,15 @@ pub(super) fn assert_origin(reference: RecordRef, binding: &QueryMemoryBinding) 
     assert!(snapshot.outstanding > 0 && snapshot.tagged_bytes > 0);
 }
 
-pub(super) fn assert_settled(receipt: &RuntimeScalarWrapperReceiptForTest) {
-    use novarocks_memory::attribution::scope::{AmbientEntryObservation, AmbientExitObservation};
-    assert!(receipt.workset_bytes.unwrap() > 0);
+pub(super) fn attributed<T>(binding: &QueryMemoryBinding, run: impl FnOnce() -> T) -> T {
+    let funding_before = binding.authority().funding_domains_created();
+    let result = binding.run_attributed(run).unwrap();
+    binding.check_publication().unwrap();
     assert_eq!(
-        receipt.body.observation.entry(),
-        AmbientEntryObservation::Bound
+        binding.authority().funding_domains_created(),
+        funding_before
     );
-    assert_eq!(
-        receipt.body.observation.exit(),
-        AmbientExitObservation::Restored
-    );
-    let settlement = receipt.body.settlement.as_ref().unwrap();
-    assert!(settlement.accepted_live > 0);
-    assert_eq!(settlement.debt, 0);
-    assert_eq!(settlement.next_step, Ok(()));
-    assert_eq!(receipt.body.stopped, Some(Ok(())));
+    result
 }
 
 pub(super) fn last_free(
@@ -186,54 +177,29 @@ pub(super) fn last_free(
     aliases: Vec<Buffer>,
     references: Vec<RecordRef>,
 ) {
-    let before = binding.authority().root().committed_bytes();
-    let transfer = binding
-        .account()
-        .retire(&TeardownEvidence {
-            tasks_exited: true,
-            operators_destroyed: true,
-            io: &[],
-            now_ns: 1,
-        })
-        .unwrap();
-    let retained = before.checked_sub(transfer.returned_idle).unwrap();
+    binding.account().retire_after_owner_exit().unwrap();
+    let retained = binding.account().work_committed_bytes().unwrap();
     assert!(retained > 0);
-    assert_eq!(binding.authority().root().committed_bytes(), retained);
-    for &reference in &references {
-        assert_origin(reference, binding);
-    }
     assert_eq!(aliases.len(), references.len());
-    for (alias, reference) in aliases.into_iter().zip(&references) {
-        let before_free = global_store().snapshot_ref(*reference).unwrap();
-        let requested = i64::try_from(alias.capacity()).unwrap() + 8;
+    for (alias, reference) in aliases.into_iter().zip(references) {
+        assert_origin(reference, binding);
+        let before_free = global_store().snapshot_ref(reference).unwrap();
+        let before_bytes = binding.account().work_committed_bytes().unwrap();
+        let expected_bytes = i64::try_from(alias.capacity()).unwrap() + 8;
         std::thread::spawn(move || drop(alias)).join().unwrap();
-        let after_free = global_store().snapshot_ref(*reference).unwrap();
-        assert_eq!(after_free.outstanding, before_free.outstanding - 1);
+        if let Some(after_free) = global_store().snapshot_ref(reference) {
+            assert_eq!(after_free.outstanding, before_free.outstanding - 1);
+            assert_eq!(
+                after_free.tagged_bytes,
+                before_free.tagged_bytes - expected_bytes
+            );
+        } else {
+            assert_eq!(before_free.outstanding, 1);
+        }
         assert_eq!(
-            after_free.tagged_bytes,
-            before_free.tagged_bytes - requested
-        );
-        eprintln!(
-            "Physical free record={reference:?} request={requested} outstanding={}->{} tagged_bytes={}->{}",
-            before_free.outstanding,
-            after_free.outstanding,
-            before_free.tagged_bytes,
-            after_free.tagged_bytes
+            before_bytes - binding.account().work_committed_bytes().unwrap(),
+            expected_bytes as u64
         );
     }
-    for reference in references {
-        let freed = global_store().snapshot_ref(reference).unwrap();
-        assert_eq!((freed.outstanding, freed.tagged_bytes), (0, 0));
-        eprintln!(
-            "Last physical free record={reference:?} outstanding={} tagged_bytes={}",
-            freed.outstanding, freed.tagged_bytes
-        );
-    }
-    binding
-        .authority()
-        .request_maintenance(novarocks_memory::MaintenanceReason::ExplicitLocalReclaim);
-    binding
-        .authority()
-        .maintain(binding.authority().maintenance_scan_bound().unwrap());
-    assert!(binding.authority().root().committed_bytes() < retained);
+    assert_eq!(binding.account().work_committed_bytes(), Some(0));
 }

@@ -31,6 +31,16 @@ use novarocks_value_arrays::decode::ValueConversionContext;
 use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 use std::time::{Duration, Instant};
 
+use crate::runtime::node_memory::{FundingOperation, FundingRequest};
+
+use funding::DriverFundingTurn;
+pub use funding::FundingPoll;
+pub(super) use funding::memory_wait;
+
+mod funding;
+
+const FUNDING_RECORD_VISITS: u32 = 64;
+
 /// Work page sizes derived from the output policy frozen by Task preparation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct WorkPages(ScanOutputPolicy);
@@ -90,8 +100,13 @@ pub struct DriverTurn {
     started_at: Instant,
     slice: Duration,
     steps: usize,
+    pub(super) funding: DriverFundingTurn,
 }
 impl DriverTurn {
+    pub(super) fn begin_funding_turn(&mut self) {
+        self.funding.begin(FUNDING_RECORD_VISITS);
+    }
+
     pub(crate) fn step_count(&self) -> usize {
         self.steps
     }
@@ -120,6 +135,7 @@ impl DriverTurn {
             started_at: Instant::now(),
             slice: Duration::ZERO,
             steps: 0,
+            funding: DriverFundingTurn::new(FUNDING_RECORD_VISITS),
         }
     }
     pub(crate) fn connector_binding(&self) -> (ConnectorTurn, ConnectorTurnObservation) {
@@ -246,6 +262,7 @@ pub struct DriverStep<'a> {
     site: Option<OperatorFailureSite>,
     delivery_account: Option<&'a novarocks_memory::Account>,
     control_page_allowed: bool,
+    draining_source: bool,
 }
 impl<'a> DriverStep<'a> {
     pub(crate) fn new(
@@ -261,6 +278,7 @@ impl<'a> DriverStep<'a> {
             site: None,
             delivery_account: None,
             control_page_allowed: true,
+            draining_source: false,
         }
     }
 
@@ -286,12 +304,73 @@ impl<'a> DriverStep<'a> {
         self
     }
 
+    pub(in crate::exec) fn with_source_drain(mut self, draining: bool) -> Self {
+        self.draining_source = draining;
+        self
+    }
+
+    /// A source may advance an original continuation, but may not start a
+    /// new intake operation while the driver drains.
+    pub fn drains_source(&self) -> bool {
+        self.draining_source
+    }
+
     pub(crate) fn delivery_account(&self) -> Option<&'a novarocks_memory::Account> {
         self.delivery_account
     }
 
     pub(crate) fn check_publication(&self) -> ExecutionResult<()> {
         check_work(self.delivery_account).map_err(|error| self.locate(error))
+    }
+
+    /// Bind a new request to this operator and its original Work.
+    pub fn bind_funding_request<O: FundingOperation>(
+        &self,
+        operation: O,
+    ) -> ExecutionResult<FundingRequest<O>> {
+        let node = self
+            .work
+            .funding
+            .node()
+            .ok_or_else(missing_funding_context)?;
+        let account = self.delivery_account.ok_or_else(missing_funding_context)?;
+        let holder = self
+            .site
+            .and_then(|site| self.work.funding.holder(site.operator_ordinal))
+            .ok_or_else(missing_funding_context)?;
+        FundingRequest::new(node.clone(), account.clone(), holder, operation)
+            .map_err(|cause| work_failure(cause.into()))
+    }
+
+    /// Further attempts are driven by the original driver outside its Work
+    /// scope. The operator still owns custody of its input and result.
+    pub fn poll_funding_request<O: FundingOperation>(
+        &mut self,
+        request: &FundingRequest<O>,
+    ) -> ExecutionResult<FundingPoll<O::Authorization>> {
+        let node = self
+            .work
+            .funding
+            .node()
+            .ok_or_else(missing_funding_context)?;
+        let holder = self
+            .site
+            .and_then(|site| self.work.funding.holder(site.operator_ordinal));
+        if self.delivery_account.map(novarocks_memory::Account::id)
+            != Some(request.original_work().id())
+            || holder != Some(request.holder())
+            || !request.belongs_to(node)
+        {
+            return Err(self.locate(missing_funding_context()));
+        }
+        self.work.funding.poll(request).ok_or_else(|| {
+            self.locate(
+                KernelFailure::Internal(novarocks_functions::KernelDiagnostic::new(
+                    "original funding request was already consumed or withdrawn",
+                ))
+                .into(),
+            )
+        })
     }
 
     /// Current-call metadata is a short reborrow, never an indexed capability
@@ -307,6 +386,7 @@ impl<'a> DriverStep<'a> {
             value_conversions: &mut *self.value_conversions,
             delivery_account: self.delivery_account,
             control_page_allowed: self.control_page_allowed,
+            draining_source: self.draining_source,
             site: Some(OperatorFailureSite {
                 operator_ordinal,
                 operation,
@@ -326,6 +406,7 @@ impl<'a> DriverStep<'a> {
             value_conversions: &mut *self.value_conversions,
             delivery_account: self.delivery_account,
             control_page_allowed: self.control_page_allowed,
+            draining_source: self.draining_source,
             site: self
                 .site
                 .map(|site| OperatorFailureSite { operation, ..site }),
@@ -383,6 +464,13 @@ impl<'a> DriverStep<'a> {
             None => Ok(()),
         }
     }
+}
+
+fn missing_funding_context() -> ExecutionFailure {
+    KernelFailure::Internal(novarocks_functions::KernelDiagnostic::new(
+        "funding request does not belong to the current operator and Work",
+    ))
+    .into()
 }
 
 /// Test callers get a real turn and the complete call result. Tests

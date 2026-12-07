@@ -26,47 +26,47 @@
 
 -- query 1
 -- @skip_result_check=true
-CREATE SCHEMA IF NOT EXISTS ice_rest.nr_ancestor_${suite_uuid0};
+CREATE SCHEMA IF NOT EXISTS ice_rest.nr_ancestor_${uuid0};
 
 -- query 2
 -- @skip_result_check=true
-CREATE TABLE ice_rest.nr_ancestor_${suite_uuid0}.advance_${uuid0} (
+CREATE TABLE ice_rest.nr_ancestor_${uuid0}.advance_${uuid0} (
     id BIGINT,
     k BIGINT
 ) WITH (statistics_collect_on_write = false);
 
 -- query 3
 -- @skip_result_check=true
-INSERT INTO ice_rest.nr_ancestor_${suite_uuid0}.advance_${uuid0} VALUES
+INSERT INTO ice_rest.nr_ancestor_${uuid0}.advance_${uuid0} VALUES
     ROW(1, 10), ROW(2, 20), ROW(3, 30), ROW(4, 40);
 
 -- query 4
 -- Measure snapshot S.
 -- @skip_result_check=true
-ANALYZE ice_rest.nr_ancestor_${suite_uuid0}.advance_${uuid0};
+ANALYZE ice_rest.nr_ancestor_${uuid0}.advance_${uuid0};
 
 -- query 5
 -- On S itself the sketch is published against the queried snapshot, so its
 -- NDV is four and its manifest row count is four.
-SHOW STATS FOR ice_rest.nr_ancestor_${suite_uuid0}.advance_${uuid0};
+SHOW STATS FOR ice_rest.nr_ancestor_${uuid0}.advance_${uuid0};
 
 -- query 6
 -- Advance the table to S'. Nothing re-analyzes it.
 -- @skip_result_check=true
-INSERT INTO ice_rest.nr_ancestor_${suite_uuid0}.advance_${uuid0} VALUES
+INSERT INTO ice_rest.nr_ancestor_${uuid0}.advance_${uuid0} VALUES
     ROW(5, 50), ROW(6, 60);
 
 -- query 7
 -- The ancestor NDV remains four while current bounds and row count advance.
-SHOW STATS FOR ice_rest.nr_ancestor_${suite_uuid0}.advance_${uuid0};
+SHOW STATS FOR ice_rest.nr_ancestor_${uuid0}.advance_${uuid0};
 
 -- query 8
 -- The row count is not carried along with it. It comes from the queried
 -- snapshot's own manifest, so it reports six rows rather than the four the
 -- sketch was measured over.
 -- @result_contains=6
-SELECT COUNT(*) FROM ice_rest.nr_ancestor_${suite_uuid0}.advance_${uuid0};
+SELECT COUNT(*) FROM ice_rest.nr_ancestor_${uuid0}.advance_${uuid0};
 
 -- query 9
 -- @skip_result_check=true
-DROP TABLE ice_rest.nr_ancestor_${suite_uuid0}.advance_${uuid0};
+DROP TABLE ice_rest.nr_ancestor_${uuid0}.advance_${uuid0};

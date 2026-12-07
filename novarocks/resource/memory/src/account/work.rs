@@ -110,6 +110,7 @@ impl WorkBudget {
             committed: checked,
             policy_revision: PolicyVersion::new(1),
             capacity_revision: owner.0.shared.capacity_revision.load(Ordering::Acquire),
+            constraint_slot: owner.0.slot.load(Ordering::Acquire) as usize,
         })
     }
 
@@ -152,7 +153,7 @@ impl WorkBudget {
     }
 
     pub(crate) fn publish_source(&self) {
-        self.commitment.get().publish();
+        self.commitment.get().publish_source(self.ordinary_ref);
     }
 
     pub(crate) fn node_query_origin(&self) -> Option<WorkCommitmentRef> {
@@ -165,7 +166,6 @@ impl WorkBudget {
     pub(crate) fn mark_retired(&self) {
         if let Some(ordinary) = self.ordinary.lock().unwrap().take() {
             ordinary.record().set_class(ResponsibilityClass::Residual);
-            self.commitment.get().note_observation();
         }
     }
 
@@ -180,6 +180,28 @@ impl WorkBudget {
     ) -> Result<(), CapacityError> {
         let mut leaf = self.commitment.get().decision.lock().unwrap();
         self.authorize_growth(owner, request, requested, growth, &mut leaf)
+    }
+
+    pub(crate) fn check_funded_attempt(
+        &self,
+        owner: &Account,
+        request: AccountId,
+        requested: u64,
+        growth: u64,
+    ) -> Result<(), CapacityError> {
+        let work = self.commitment.get();
+        let mut leaf = work.decision.lock().unwrap();
+        self.can_produce(owner, &mut leaf)?;
+        if growth == 0 {
+            return Ok(());
+        }
+        work.check_growth(growth, self.limit.get(), request, requested)
+            .map_err(|error| match error {
+                WorkChargeRefusal::PrivateLimit(checked) => {
+                    self.refusal(owner, request, &leaf, checked, requested, growth)
+                }
+                WorkChargeRefusal::NodeQuery(refusal) => CapacityError::NodeQueryLimit(refusal),
+            })
     }
 
     fn authorize_growth(
@@ -454,6 +476,15 @@ impl Account {
         self.0.work.as_ref().map(WorkBudget::committed_bytes)
     }
 
+    /// Passive progress fact for a parked request. An advanced generation
+    /// allows a fresh admission attempt and does not grant capacity.
+    pub fn work_refund_revision(&self) -> Option<u64> {
+        self.0
+            .work
+            .as_ref()
+            .map(|work| work.commitment.get().refund_revision())
+    }
+
     pub fn work_peak_committed_bytes(&self) -> Option<u64> {
         self.0.work.as_ref().map(WorkBudget::peak_committed_bytes)
     }
@@ -519,6 +550,17 @@ impl Account {
 
     #[cfg(not(loom))]
     pub fn run_work_scope<T>(&self, run: impl FnOnce() -> T) -> Result<T, WorkPublicationError> {
+        self.run_work_scope_with_growth(run)
+            .map(|(result, _)| result)
+    }
+
+    /// Runs with the original Work binding and reports the signed ordinary
+    /// allocation delta attributable to this synchronous scope.
+    #[cfg(not(loom))]
+    pub fn run_work_scope_with_growth<T>(
+        &self,
+        run: impl FnOnce() -> T,
+    ) -> Result<(T, ScopeGrowth), WorkPublicationError> {
         let work = self.require_work_budget()?;
         work.can_produce(self, &mut work.commitment.get().decision.lock().unwrap())?;
         let _scope = work.commitment.get().enter_scope(false).ok_or_else(|| {
@@ -527,7 +569,7 @@ impl Account {
         })?;
         // The claim above keeps retirement from releasing this source until
         // the synchronous TLS binding and all its pending facts have left.
-        let result = crate::attribution::tls::with_work(
+        let result = crate::attribution::tls::with_work_growth(
             work.ordinary_ref,
             work.commitment.get(),
             false,
@@ -548,5 +590,20 @@ impl Account {
         let work = self.require_work_budget()?;
         work.can_produce(self, &mut work.commitment.get().decision.lock().unwrap())?;
         Ok(WorkCleanupBinding(self.clone()))
+    }
+}
+
+#[cfg(not(loom))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScopeGrowth(i128);
+
+#[cfg(not(loom))]
+impl ScopeGrowth {
+    pub(crate) const fn new(net_bytes: i128) -> Self {
+        Self(net_bytes)
+    }
+
+    pub const fn net_bytes(self) -> i128 {
+        self.0
     }
 }

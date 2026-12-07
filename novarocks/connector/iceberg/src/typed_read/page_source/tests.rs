@@ -50,6 +50,73 @@ use crate::typed_read::test_streams::{DrivenStream, begin_test_turn, connector_t
 
 const ROWS_PER_GROUP: usize = 4;
 
+#[test]
+fn table_changes_uses_the_manifest_tuple_when_the_end_schema_promotes_or_drops_a_field() {
+    use crate::delete_semantics::TypedPartition;
+    use crate::iceberg::spec::PrimitiveLiteral;
+    use crate::typed_read::{
+        TableChangesChangeType, TableChangesReadIdentity, TableChangesSplitParams,
+    };
+
+    let id = NestedField::required(1, "id", Type::Primitive(PrimitiveType::Long));
+    let region = |ty| NestedField::optional(3, "region", Type::Primitive(ty));
+    let writer = IcebergSchema::builder()
+        .with_fields(vec![id.clone().into(), region(PrimitiveType::Int).into()])
+        .build()
+        .unwrap();
+    let spec: PartitionSpec = serde_json::from_str(
+        r#"{"spec-id":2,"fields":[{"source-id":3,"field-id":1000,"name":"region","transform":"identity"}]}"#,
+    )
+    .unwrap();
+    let tuple = [Some(Literal::Primitive(PrimitiveLiteral::Int(-7)))]
+        .into_iter()
+        .collect::<Struct>();
+    let encoded = TypedPartition::bind(&spec, &writer, &tuple)
+        .unwrap()
+        .to_json_string();
+    let split = TableChangesSplit::try_new(TableChangesSplitParams {
+        read_identity: TableChangesReadIdentity::try_new(
+            uuid::Uuid::from_u128(1),
+            [42; 32],
+            10,
+            20,
+        )
+        .unwrap(),
+        change_type: TableChangesChangeType::DeletedFile,
+        snapshot_id: 20,
+        snapshot_timestamp_millis: 0,
+        change_ordinal: 0,
+        path: "historical.parquet".into(),
+        start: 0,
+        length: 12,
+        file_size: 12,
+        file_record_count: 1,
+        file_format: IcebergFileFormat::Parquet,
+        partition_spec_id: 2,
+        partition_data_json: encoded,
+        manifest_schema_json: Arc::from(serde_json::to_string(&writer).unwrap()),
+        manifest_partition_spec_json: Arc::from(serde_json::to_string(&spec).unwrap()),
+        decryption_data: None,
+        split_weight: SplitWeight::STANDARD,
+    })
+    .unwrap();
+    let promoted = IcebergSchema::builder()
+        .with_fields(vec![id.clone().into(), region(PrimitiveType::Long).into()])
+        .build()
+        .unwrap();
+    let dropped = IcebergSchema::builder()
+        .with_fields(vec![id.into()])
+        .build()
+        .unwrap();
+    let (_, promoted_tuple) = event_partition(&split, &promoted).unwrap();
+    let (_, dropped_tuple) = event_partition(&split, &dropped).unwrap();
+    assert_eq!(
+        promoted_tuple.iter().next().flatten(),
+        Some(&Literal::Primitive(PrimitiveLiteral::Long(-7)))
+    );
+    assert_eq!(dropped_tuple, tuple);
+}
+
 fn tokio_runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Runtime::new().expect("build Tokio runtime")
 }

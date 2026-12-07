@@ -59,7 +59,7 @@ pub fn prepare_project_metadata_for_test<'a>(
                 "GLOBAL fixture requires the actual compiled package interpreter output",
             ),
         ))?;
-    let mut host = CompiledProjectMetadataHost::new(source, binding, preparation, control, journal);
+    let mut host = CompiledProjectMetadataHost::new(source, preparation, control, journal);
     let error = Arc::new(RuntimeErrorState::default());
     let node = match site {
         CompiledSchemaSite::Project(node) => Some(node),
@@ -86,7 +86,13 @@ pub fn prepare_project_metadata_for_test<'a>(
         tracker, error,
     )?;
     operator.set_construction_factory(construction);
-    prepare_operator_schema_for_test(operator.as_mut(), &mut host)?;
+    binding
+        .run_attributed(|| prepare_operator_schema_for_test(operator.as_mut(), &mut host))
+        .map_err(|cause| {
+            novarocks_execution::runtime::task::ExecutionFailure::from_domain(
+                novarocks_memory_failure::WorkPublicationFailure(cause),
+            )
+        })??;
     let schema = operator
         .prepared_schema_for_test()
         .expect("actual Project schema prepared");

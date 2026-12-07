@@ -78,6 +78,7 @@ static STEP_DURATION: Lazy<Histogram> = Lazy::new(|| {
 #[derive(Clone, Copy)]
 pub(crate) enum DriverTurnEnd {
     Slice,
+    Funding,
     Wait,
     PendingFinish,
     Finished,
@@ -85,8 +86,9 @@ pub(crate) enum DriverTurnEnd {
 }
 
 impl DriverTurnEnd {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Slice,
+        Self::Funding,
         Self::Wait,
         Self::PendingFinish,
         Self::Finished,
@@ -96,6 +98,7 @@ impl DriverTurnEnd {
     const fn label(self) -> &'static str {
         match self {
             Self::Slice => "slice",
+            Self::Funding => "funding",
             Self::Wait => "wait",
             Self::PendingFinish => "pending_finish",
             Self::Finished => "finished",

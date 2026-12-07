@@ -321,22 +321,33 @@ def command_inputs(argv, environment=None):
     return files
 
 
+def merge_env_inputs(by_owner):
+    environment = {}
+    for inputs in by_owner.values():
+        for entry in inputs or []:
+            previous = environment.setdefault(entry['name'], entry)
+            if previous != entry:
+                raise ValueError(f"conflicting environment declarations for {entry['name']}")
+    return list(environment.values())
+
+
 def sql_selection(repo, name, argv, files):
-    result = subprocess.run([files['executor'], '--list-declarations'], cwd=repo, capture_output=True, text=True, check=True)
+    command, environment = env_command(argv, os.environ)
+    result = subprocess.run(
+        [files['executor'], *command[1:], '--list-declarations'],
+        cwd=repo, env=environment, capture_output=True, text=True, check=True,
+    )
     document = json.loads(result.stdout)
-    suites = [value for value in document['suites'] if value['name'] == name]
-    if len(suites) != 1:
-        raise ValueError('SQL declaration must identify one selected suite')
-    suite = suites[0]
-    def option(name, default=None):
-        return argv[argv.index(name)+1] if name in argv else default
-    only = set(filter(None, option('--only', '').split(',')))
-    skip = set(filter(None, option('--skip', '').split(',')))
-    cases = [case['case'] for case in suite['cases'] if (not only or case['case'] in only) and case['case'] not in skip]
-    if '--limit' in argv:
-        cases = cases[:int(option('--limit'))]
-    spec = {'env_inputs': suite.get('env_inputs') or []}
-    return ['sql-case:'+name+'/'+case for case in cases], spec
+    declared = {}
+    for suite in document['suites']:
+        for case in suite['cases']:
+            if not case['disabled_reason']:
+                declared[case['id']] = case['conditions'].get('env_inputs')
+    return list(declared), {
+        'env_inputs': merge_env_inputs(declared),
+        'env_inputs_by_owner': declared,
+        'batch_requirements': document['batch_requirements'],
+    }
 
 
 def main():
@@ -368,9 +379,10 @@ def main():
         spec = json.loads(Path(options.spec).read_text()) if options.spec else {}
         if options.kind == 'sql-suite':
             selected, sql_spec = sql_selection(options.repo, options.name, argv, command_inputs(argv))
-            if not options.unit:
-                options.unit = selected
-            spec.setdefault('env_inputs', sql_spec['env_inputs'])
+            if options.unit and set(options.unit) != set(selected):
+                raise ValueError('explicit invocation units differ from the native SQL selection')
+            options.unit = selected
+            spec.update(sql_spec)
         print(start(options.root, options.repo, options.kind, options.name, options.unit, argv, spec))
     else:
         print(finish(options.record, options.code, options.log, json.loads(options.materials)))

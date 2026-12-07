@@ -1,0 +1,636 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+use crate::parser::CaseSourceDefinition;
+use crate::preconfigured_catalogs::CatalogPurpose;
+use crate::suite_manifest::{
+    CaseInputRecipe, EnvInput, HeavyDeclaration, PreparedDatasetRequirement, SuiteSessionDefaults,
+};
+use anyhow::{Result, ensure};
+use novarocks_cluster_harness::reference_inputs::ReferenceInput;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+pub(crate) const DEFAULT_QUERY_TIMEOUT_SECS: u64 = 120;
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct CaseConditions {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub real_backends: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runner_cross_process: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub catalogs: Option<Vec<CatalogPurpose>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rest_isolation: Option<RestIsolation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prepared_dataset: Option<PreparedDatasetRequirement>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub case_input: Option<CaseInputRecipe>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reference_inputs: Option<Vec<ReferenceInput>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub env_inputs: Option<Vec<EnvInput>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub explicit_only: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub heavy: Option<HeavyDeclaration>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sequential_reason: Option<SequentialReason>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub query_timeout_secs: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_catalog: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_db: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_case_db: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<SuiteSessionDefaults>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum RestIsolation {
+    Mv,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, tag = "kind", rename_all = "kebab-case")]
+pub enum SequentialReason {
+    Derived,
+    Cluster { detail: String },
+    None,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub(crate) enum ConditionSource {
+    Manifest {
+        path: String,
+        key: String,
+    },
+    Step {
+        path: String,
+        query: usize,
+        line: usize,
+        fact: &'static str,
+    },
+    RunnerDefault {
+        rule: &'static str,
+    },
+    LegacyTag {
+        path: String,
+        line: usize,
+    },
+}
+
+// Design: ADR-0306 (docs/adr/ADR-0306-resolve-sql-execution-conditions-per-case.md)
+#[derive(Debug, Clone, Default, Serialize)]
+pub(crate) struct CaseRequirements {
+    #[serde(flatten)]
+    pub conditions: CaseConditions,
+    pub exclusive: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub minimum_backends: Option<usize>,
+    pub fault_profile: bool,
+    pub publication_proxy: bool,
+    pub mv_hook: bool,
+    pub requires_minio_static_credentials: bool,
+    pub sources: BTreeMap<&'static str, Vec<ConditionSource>>,
+}
+
+impl CaseConditions {
+    pub(crate) fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+
+    pub(crate) fn resolve(
+        &self,
+        case: Option<&Self>,
+        manifest_path: &Path,
+        stem: &str,
+    ) -> CaseRequirements {
+        let mut resolved = CaseRequirements::default();
+        let path = manifest_path.display().to_string();
+        macro_rules! inherit {
+            ($($field:ident),+ $(,)?) => {
+                $(
+                    let name = stringify!($field);
+                    let (value, key) = match case.and_then(|case| case.$field.as_ref()) {
+                        Some(value) => (Some(value), format!("case_conditions.{stem}.{name}")),
+                        None => (self.$field.as_ref(), format!("conditions.{name}")),
+                    };
+                    if let Some(value) = value {
+                        resolved.conditions.$field = Some(value.clone());
+                        resolved.sources.insert(name, vec![ConditionSource::Manifest {
+                            path: path.clone(),
+                            key,
+                        }]);
+                    }
+                )+
+            };
+        }
+        inherit!(
+            real_backends,
+            runner_cross_process,
+            catalogs,
+            rest_isolation,
+            prepared_dataset,
+            case_input,
+            reference_inputs,
+            env_inputs,
+            explicit_only,
+            heavy,
+            sequential_reason,
+            query_timeout_secs,
+            default_catalog,
+            default_db,
+            auto_case_db,
+            session,
+        );
+        if case.is_some_and(|case| case.explicit_only == Some(false) && case.heavy.is_none()) {
+            resolved.conditions.heavy = None;
+            resolved.sources.remove("heavy");
+        }
+        resolved
+    }
+}
+
+impl CaseRequirements {
+    pub(crate) fn explicit_only(&self) -> bool {
+        self.conditions.explicit_only == Some(true)
+    }
+
+    pub(crate) fn catalogs(&self) -> &[CatalogPurpose] {
+        self.conditions.catalogs.as_deref().unwrap_or_default()
+    }
+
+    pub(crate) fn validate_declarations(&self) -> Result<()> {
+        let c = &self.conditions;
+        ensure!(c.real_backends != Some(0), "real_backends must be positive");
+        ensure!(
+            c.query_timeout_secs != Some(0),
+            "query_timeout_secs must be positive"
+        );
+        ensure!(
+            c.real_backends.is_none() || c.runner_cross_process != Some(false),
+            "real_backends requires runner_cross_process"
+        );
+        ensure!(
+            c.heavy.is_none() || self.explicit_only(),
+            "heavy requires explicit_only"
+        );
+        ensure!(
+            !self.explicit_only() || c.heavy.is_some(),
+            "explicit_only requires a heavy declaration"
+        );
+        if let Some(heavy) = &c.heavy {
+            ensure!(!heavy.detail.trim().is_empty(), "heavy requires detail");
+        }
+        if let Some(session) = &c.session {
+            session.validate()?;
+        }
+        if let Some(dataset) = &c.prepared_dataset {
+            ensure!(
+                self.explicit_only(),
+                "prepared_dataset requires explicit_only"
+            );
+            ensure!(
+                dataset.scale == dataset.dataset.golden_scale(),
+                "dataset {} scale {} does not match checked-in golden scale {}",
+                dataset.dataset.as_str(),
+                dataset.scale,
+                dataset.dataset.golden_scale(),
+            );
+        }
+        ensure!(
+            self.explicit_only()
+                || (c.case_input.is_none()
+                    && c.reference_inputs.as_ref().is_none_or(Vec::is_empty)),
+            "case_input and reference_inputs require explicit_only"
+        );
+        let catalogs = self.catalogs();
+        ensure!(
+            catalogs.iter().collect::<BTreeSet<_>>().len() == catalogs.len(),
+            "duplicate catalog purpose"
+        );
+        if let Some(SequentialReason::Cluster { detail }) = &c.sequential_reason {
+            ensure!(
+                !detail.trim().is_empty(),
+                "cluster sequencing requires detail"
+            );
+        }
+        Ok(())
+    }
+
+    fn source(&mut self, field: &'static str, source: &ConditionSource) {
+        self.sources.entry(field).or_default().push(source.clone());
+    }
+
+    fn complete_defaults(&mut self) {
+        let c = &mut self.conditions;
+        let fallback = ConditionSource::RunnerDefault {
+            rule: "SQL runner defaults",
+        };
+        if c.default_catalog.is_none() {
+            let (catalog, inherited) = if let Some(dataset) = &c.prepared_dataset {
+                (
+                    dataset.dataset.catalog_and_namespace().0,
+                    "prepared_dataset",
+                )
+            } else if let Some(purpose) = c.catalogs.as_ref().and_then(|list| list.first()) {
+                (purpose.name(), "catalogs")
+            } else {
+                ("default_catalog", "")
+            };
+            c.default_catalog = Some(catalog.into());
+            let sources = self
+                .sources
+                .get(inherited)
+                .cloned()
+                .unwrap_or_else(|| vec![fallback.clone()]);
+            self.sources.insert("default_catalog", sources);
+        }
+        if c.default_db.is_none() {
+            let (db, sources) = if let Some(dataset) = &c.prepared_dataset {
+                (
+                    dataset.dataset.catalog_and_namespace().1,
+                    self.sources.get("prepared_dataset").cloned(),
+                )
+            } else {
+                ("", None)
+            };
+            c.default_db = Some(db.into());
+            self.sources.insert(
+                "default_db",
+                sources.unwrap_or_else(|| vec![fallback.clone()]),
+            );
+        }
+        macro_rules! use_default {
+            ($field:ident, $value:expr) => {
+                if c.$field.is_none() {
+                    c.$field = Some($value);
+                    self.sources
+                        .insert(stringify!($field), vec![fallback.clone()]);
+                }
+            };
+        }
+        use_default!(query_timeout_secs, DEFAULT_QUERY_TIMEOUT_SECS);
+        use_default!(auto_case_db, false);
+        use_default!(explicit_only, false);
+        use_default!(session, SuiteSessionDefaults::default());
+    }
+
+    pub(crate) fn derive_from_source(
+        &mut self,
+        path: &Path,
+        source: &str,
+        definition: &CaseSourceDefinition,
+    ) -> Result<()> {
+        self.validate_declarations()?;
+        let path = path.display().to_string();
+        for step in &definition.steps {
+            let at = |fact| ConditionSource::Step {
+                path: path.clone(),
+                query: step.query_number,
+                line: source[..step.source_range.start]
+                    .bytes()
+                    .filter(|byte| *byte == b'\n')
+                    .count()
+                    + 1,
+                fact,
+            };
+            let meta = &step.meta;
+            ensure!(
+                meta.cleanup_fault.is_none()
+                    && meta.kill_query_at_lifecycle_phase.is_none()
+                    && meta.kill_be_at_lifecycle_phase.is_none()
+                    && meta.terminal_snapshot_conflict_be_index.is_none(),
+                "query {} requests an internal fault with no current product owner",
+                step.query_number,
+            );
+
+            ensure!(
+                !meta.kill_fe_after_step
+                    || (!meta.restart_fe_after_step && meta.imv_accelerator_wipe_restart.is_none()),
+                "query {}: kill_fe_after_step already restarts the frontend",
+                step.query_number,
+            );
+            ensure!(
+                meta.restart_be_delay_ms.is_none() || meta.kill_be_index.is_some(),
+                "query {}: restart_be_delay_ms requires kill_be_index",
+                step.query_number,
+            );
+            let fault_indexes = crate::fault_injection::configured_query_lifecycle_faults(meta)
+                .into_iter()
+                .map(|fault| fault.be_index);
+            let be_index = [
+                meta.kill_be_index,
+                meta.restart_be_after_establish_participation_index,
+                meta.terminal_snapshot_conflict_be_index,
+                meta.kill_be_at_lifecycle_phase
+                    .as_ref()
+                    .map(|fault| fault.be_index),
+                meta.kill_be_after_be_log_contains
+                    .as_ref()
+                    .map(|fault| fault.be_index),
+            ]
+            .into_iter()
+            .flatten()
+            .chain(fault_indexes)
+            .max();
+            if let Some(index) = be_index {
+                let count = index.checked_add(1).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "query {}: BE index cannot be represented in the actual topology",
+                        step.query_number,
+                    )
+                })?;
+                self.minimum_backends = self.minimum_backends.max(Some(count));
+                self.source("minimum_backends", &at("referenced BE index"));
+            }
+            if let Some(count) = meta
+                .be_log_be_count_at_least
+                .iter()
+                .map(|(_, count)| *count)
+                .max()
+            {
+                self.minimum_backends = self.minimum_backends.max(Some(count));
+                self.source("minimum_backends", &at("distinct BE log count"));
+            }
+
+            let process_action = crate::fault_injection::has_fault(meta)
+                || meta.restart_fe_after_step
+                || meta.kill_fe_after_step
+                || meta.imv_accelerator_wipe_restart.is_some();
+            let process_log = crate::be_log_directive::has_directives(meta);
+            if process_action || process_log || crate::control_plan::requires_meta(meta) {
+                self.source(
+                    "runner_cross_process",
+                    &at("runner-owned action or observation"),
+                );
+            }
+            if process_action || process_log {
+                self.exclusive = true;
+                self.source(
+                    "exclusive",
+                    &at(if process_action {
+                        "runner-owned action"
+                    } else {
+                        "process log window"
+                    }),
+                );
+            }
+            if crate::fault_injection::has_fault(meta)
+                || crate::selected_meta_requires_lifecycle(meta)
+                || meta.iceberg_dictionary_output.is_some()
+            {
+                self.fault_profile = true;
+                self.source("fault_profile", &at("development control"));
+            }
+            if meta.publication_catalog_fault.is_some() {
+                self.publication_proxy = true;
+                self.exclusive = true;
+                self.source("publication_proxy", &at("publication catalog fault"));
+                self.source("exclusive", &at("publication catalog fault slot"));
+                self.source("runner_cross_process", &at("publication catalog fault"));
+            }
+            if meta.publication_service_hold.is_some() {
+                self.mv_hook = true;
+                self.conditions.rest_isolation = Some(RestIsolation::Mv);
+                self.source("rest_isolation", &at("publication service hold"));
+                self.exclusive = true;
+                self.source("mv_hook", &at("publication service hold"));
+                self.source("exclusive", &at("publication service hold slot"));
+                self.source("runner_cross_process", &at("publication service hold"));
+            }
+            if meta.mv_rest_document_graph.is_some() {
+                self.conditions.rest_isolation = Some(RestIsolation::Mv);
+                self.source("rest_isolation", &at("MV document graph"));
+                self.publication_proxy = true;
+                self.source("publication_proxy", &at("MV REST mutation counts"));
+            }
+            if meta.iceberg_orphan_fixture.is_some() {
+                self.requires_minio_static_credentials = true;
+                self.source(
+                    "requires_minio_static_credentials",
+                    &at("Iceberg orphan fixture"),
+                );
+            }
+        }
+        if let (Some(exact), Some(minimum)) = (self.conditions.real_backends, self.minimum_backends)
+        {
+            ensure!(
+                exact >= minimum,
+                "declared real_backends {exact} cannot satisfy the parsed minimum {minimum}"
+            );
+        }
+        if let Some(line) = definition.sequential_line {
+            self.source(
+                "sequential_reason",
+                &ConditionSource::LegacyTag { path, line },
+            );
+            match self.conditions.sequential_reason.as_ref() {
+                Some(SequentialReason::Derived) => {
+                    ensure!(
+                        self.exclusive,
+                        "derived sequencing requires a typed exclusion"
+                    );
+                }
+                Some(SequentialReason::Cluster { .. }) => {
+                    self.exclusive = true;
+                    if let Some(sources) = self.sources.get("sequential_reason").cloned() {
+                        self.sources.entry("exclusive").or_default().extend(sources);
+                    }
+                }
+                Some(SequentialReason::None) => {}
+                None => ensure!(
+                    self.exclusive,
+                    "legacy sequential tag requires a declared reason"
+                ),
+            }
+        } else {
+            ensure!(
+                self.conditions.sequential_reason.is_none(),
+                "sequential_reason requires a legacy sequential tag"
+            );
+        }
+
+        if let Some(sources) = self.sources.get("real_backends").cloned() {
+            self.sources
+                .entry("runner_cross_process")
+                .or_default()
+                .extend(sources);
+        }
+        if self.conditions.prepared_dataset.is_some() {
+            ensure!(
+                !self.fault_profile
+                    && !self.exclusive
+                    && !self.publication_proxy
+                    && !self.mv_hook
+                    && self.conditions.rest_isolation.is_none(),
+                "prepared_dataset requires a clean read-only fixture"
+            );
+            if let Some(sources) = self.sources.get("prepared_dataset").cloned() {
+                self.sources
+                    .entry("runner_cross_process")
+                    .or_default()
+                    .extend(sources);
+            }
+        }
+        if self.sources.get("runner_cross_process").is_some_and(|sources| {
+            sources.iter().any(|source| !matches!(source, ConditionSource::Manifest { key, .. } if key.ends_with(".runner_cross_process")))
+        }) {
+            ensure!(
+                self.conditions.runner_cross_process != Some(false),
+                "runner_cross_process=false conflicts with a required runner-owned process"
+            );
+            self.conditions.runner_cross_process = Some(true);
+        }
+        self.complete_defaults();
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn derive(sql: &str, sequential_reason: Option<SequentialReason>) -> CaseRequirements {
+        let meta = regex::Regex::new(r"^--\s*@([a-zA-Z0-9_]+)\s*=\s*(.+?)\s*$").unwrap();
+        let marker = regex::Regex::new(r"(?i)^--\s*query\s+(\d+)(?:\s+.*)?$").unwrap();
+        let definition =
+            crate::parser::extract_case_source_definition(sql, &meta, &marker).unwrap();
+        let mut result = CaseRequirements::default();
+        result.conditions.sequential_reason = sequential_reason;
+        result
+            .derive_from_source(Path::new("case.sql"), sql, &definition)
+            .unwrap();
+        result
+    }
+
+    #[test]
+    fn scheduling_uses_actions_and_observation_scope_instead_of_sql_text() {
+        let ordinary = derive(
+            "-- @sequential is only explanatory text\n-- query 1\nINSERT INTO own_table VALUES 1;",
+            None,
+        );
+        assert!(!ordinary.exclusive);
+        assert_eq!(ordinary.conditions.runner_cross_process, None);
+        let legacy = derive(
+            "-- name: a @sequential\n-- query 1\nSELECT 1;",
+            Some(SequentialReason::None),
+        );
+        assert!(!legacy.exclusive);
+        assert_eq!(
+            legacy.sources["sequential_reason"],
+            [ConditionSource::LegacyTag {
+                path: "case.sql".into(),
+                line: 1,
+            }]
+        );
+        let scoped = derive(
+            "-- query 1\n-- @expect_runtime_filter_available=available\nSELECT 1;",
+            None,
+        );
+        assert!(!scoped.exclusive);
+        assert_eq!(scoped.conditions.runner_cross_process, Some(true));
+        let marker = novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED;
+        let global = derive(
+            &format!("-- query 1\n-- @be_log_not_contains={marker}\nSELECT 1;"),
+            None,
+        );
+        assert!(global.exclusive);
+        let fault = derive(
+            "-- @sequential=true\n-- query 1\n-- @kill_be_index=1\nSELECT 1;",
+            Some(SequentialReason::Derived),
+        );
+        assert!(fault.exclusive);
+        assert_eq!(fault.minimum_backends, Some(2));
+    }
+
+    #[test]
+    fn mv_document_graph_needs_table_scoped_proxy_observation_without_exclusive_dispatch() {
+        let requirements = derive(
+            "-- query 1\n-- @mv_rest_document_graph=example.view,publications=1\nSELECT 1;",
+            None,
+        );
+        assert_eq!(
+            requirements.conditions.rest_isolation,
+            Some(RestIsolation::Mv)
+        );
+        assert!(requirements.publication_proxy);
+        assert!(!requirements.mv_hook);
+        assert!(!requirements.exclusive);
+    }
+
+    #[test]
+    fn case_overrides_replace_present_fields_and_clear_inherited_heavy() {
+        let defaults: CaseConditions = toml::from_str(
+            r#"
+            explicit_only = true
+            auto_case_db = true
+            heavy = { reason = "cost", detail = "long verification" }
+            env_inputs = [{ name = "FIXTURE", kind = "value" }]
+            session = { pipeline_dop = 5 }
+            "#,
+        )
+        .unwrap();
+        let case = toml::from_str(
+            r#"
+            explicit_only = false
+            auto_case_db = false
+            env_inputs = []
+            session = {}
+            "#,
+        )
+        .unwrap();
+        let resolved = defaults.resolve(Some(&case), Path::new("suite.toml"), "plain");
+        resolved.validate_declarations().unwrap();
+        assert!(!resolved.explicit_only());
+        assert_eq!(resolved.conditions.auto_case_db, Some(false));
+        assert_eq!(resolved.conditions.heavy, None);
+        assert_eq!(resolved.conditions.env_inputs, Some(vec![]));
+        assert_eq!(
+            resolved.conditions.session,
+            Some(SuiteSessionDefaults::default())
+        );
+        assert_eq!(
+            resolved.sources["env_inputs"],
+            vec![ConditionSource::Manifest {
+                path: "suite.toml".into(),
+                key: "case_conditions.plain.env_inputs".into(),
+            }],
+        );
+    }
+
+    #[test]
+    fn precise_backend_count_requires_runner_owned_processes() {
+        let defaults: CaseConditions =
+            toml::from_str("real_backends = 3\nrunner_cross_process = false").unwrap();
+        assert!(
+            defaults
+                .resolve(None, Path::new("suite.toml"), "distributed")
+                .validate_declarations()
+                .is_err()
+        );
+        assert!(toml::from_str::<CaseConditions>("cluster_size = 3").is_err());
+    }
+}

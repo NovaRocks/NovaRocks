@@ -677,7 +677,7 @@ impl BundleFixture {
         if let Some(window) = activation_window {
             window.arm(preparation);
         }
-        let (owner, cadence) = preparation.view().control();
+        let owner = preparation.view().control();
         let owner = owner.expect("same original execution port");
         let waker = preparation.readiness_waker();
         let (admission, task_key) = preparation.admission_for_test();
@@ -696,7 +696,6 @@ impl BundleFixture {
         let (_, returned) = match TaskPreparationContext::from_admitted(
             owner.clone(),
             &wrong,
-            cadence,
             roles,
             waker.clone(),
             admission.clone(),
@@ -713,7 +712,7 @@ impl BundleFixture {
         );
         self.whole_refusals.fetch_add(1, Ordering::SeqCst);
         let mut rebound = TaskPreparationContext::from_admitted(
-            owner, &children, cadence, returned, waker, admission, task_key,
+            owner, &children, returned, waker, admission, task_key,
         )
         .unwrap_or_else(|_| panic!("the returned whole bundle binds to its original children"));
         assert_eq!(
@@ -1255,7 +1254,6 @@ fn start_tasks_with_lifecycle_gate(
         loading: Some(loading.handle()),
         preparation: Some(preparation.handle()),
         lifecycle: Some(lifecycle.handle()),
-        cadence: Duration::from_millis(1),
         capacity: Some(capacity),
     };
     Ok((

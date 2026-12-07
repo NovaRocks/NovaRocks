@@ -16,11 +16,14 @@
 // under the License.
 
 //! One independently redeemable authorization domain.
-use crate::sync::{Arc, AtomicU64, Mutex, Ordering};
+use crate::sync::{Arc, Mutex, Ordering};
 use crate::{
     account::{Account, Path, grow_locked, qualify},
     error::{CapacityError, MetadataRegistryLabel},
-    lane::Lane,
+    lane::{
+        Lane,
+        work::{FundingOrigin, RecordAccounting},
+    },
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,7 +48,9 @@ pub(crate) struct FundingState {
     pub committed: u64,
     pub active: bool,
     pub registered_active: bool,
-    pub awaiting_first_scope: bool,
+    // Awaiting an already-paid first scope or an explicit paid continuation.
+    // Ordinary reactivation does not hold idle backing across maintenance.
+    pub awaiting_funded_scope: bool,
     pub generation: u64,
     pub blocked: Option<CapacityError>,
     pub drain_requested: bool,
@@ -54,8 +59,6 @@ pub(crate) struct FundingState {
 pub(crate) struct Domain {
     pub id: u64,
     pub lane: Lane,
-    pub covered_sequence: AtomicU64,
-    pub covered_epoch: AtomicU64,
     pub state: Mutex<FundingState>,
     pub metadata: u64,
 }
@@ -71,10 +74,14 @@ pub const OWNER_METADATA_BYTES: u64 = (std::mem::size_of::<Domain>()
     + 64) as u64;
 
 #[derive(Clone, Copy)]
-enum DomainAdmission {
+enum DomainAdmission<'a> {
     Reusable,
     ExplicitScope,
-    NodeRequest { first_scope: bool },
+    NodeRequest {
+        first_scope: bool,
+        sample: Option<crate::lane::store::WorkMemorySample>,
+        observation_pending: &'a std::cell::Cell<bool>,
+    },
 }
 
 impl Account {
@@ -93,19 +100,31 @@ impl Account {
         &self,
         authorized: u64,
         first_scope: bool,
-    ) -> Result<FundingDomain, CapacityError> {
-        self.create_domain_from(
+        sample: Option<crate::lane::store::WorkMemorySample>,
+    ) -> Result<Option<FundingDomain>, CapacityError> {
+        let observation_pending = std::cell::Cell::new(false);
+        let result = self.create_domain_from(
             authorized,
             None,
-            DomainAdmission::NodeRequest { first_scope },
-        )
-        .map_err(|e| e.with_requested(authorized))
+            DomainAdmission::NodeRequest {
+                first_scope,
+                sample,
+                observation_pending: &observation_pending,
+            },
+        );
+        if observation_pending.get() {
+            Ok(None)
+        } else {
+            result
+                .map(Some)
+                .map_err(|error| error.with_requested(authorized))
+        }
     }
     fn create_domain_from(
         &self,
         authorized: u64,
         source: Option<&FundingDomain>,
-        admission: DomainAdmission,
+        admission: DomainAdmission<'_>,
     ) -> Result<FundingDomain, CapacityError> {
         let shared = &self.0.shared;
         let record = Arc::new(Domain {
@@ -125,8 +144,6 @@ impl Account {
                     },
                 },
             )?,
-            covered_sequence: AtomicU64::new(0),
-            covered_epoch: AtomicU64::new(0),
             metadata: OWNER_METADATA_BYTES,
             state: Mutex::new(FundingState {
                 authorized,
@@ -136,22 +153,31 @@ impl Account {
                 committed: authorized,
                 active: false,
                 registered_active: true,
-                awaiting_first_scope: matches!(
+                awaiting_funded_scope: matches!(
                     admission,
                     DomainAdmission::ExplicitScope
-                        | DomainAdmission::NodeRequest { first_scope: true }
+                        | DomainAdmission::NodeRequest {
+                            first_scope: true,
+                            ..
+                        }
                 ),
                 generation: 0,
                 blocked: None,
                 drain_requested: false,
             }),
         });
-        if let Some((_, _, work)) = Path::new(self).work()
-            && let Some(origin) = work.node_query_origin()
+        let accounting = match Path::new(self)
+            .work()
+            .and_then(|(_, _, work)| work.node_query_origin())
         {
-            // SAFETY: this funding domain has not exposed its record.
-            unsafe { record.lane.record().install_funding(origin) };
-        }
+            Some(origin) => Arc::new(RecordAccounting::Funding {
+                observer: shared.funding_observer.clone(),
+                origin: Some(FundingOrigin::new(origin)),
+            }),
+            None => shared.unbound_funding_accounting.clone(),
+        };
+        // SAFETY: this funding domain has not exposed its record.
+        unsafe { record.lane.record().install_accounting(accounting) };
         let member = crate::membership::MemberNode::lane(&record.lane.0, Some(&record));
         let path = Path::new(self);
         let _gates = path.shared_gates();
@@ -159,7 +185,7 @@ impl Account {
         if let Some(s) = &source_state {
             if source.unwrap().affiliation().id() != self.id()
                 || s.active
-                || s.awaiting_first_scope
+                || s.awaiting_funded_scope
                 || source.unwrap().lane().production_state()
                     != crate::lane::ProductionState::Producing
             {
@@ -217,8 +243,18 @@ impl Account {
         // A concurrent sibling cannot change this account's slack while the
         // ledger is held; prefix locks are sufficient for the exact demand.
         if growth != 0 {
-            let check_work_pressure = matches!(admission, DomainAdmission::NodeRequest { .. });
-            grow_locked(self, &path, &mut states, growth, true, check_work_pressure)?;
+            let work_pressure = match admission {
+                DomainAdmission::NodeRequest {
+                    sample,
+                    observation_pending,
+                    ..
+                } => crate::account::WorkPressure::Node {
+                    sample,
+                    observation_pending,
+                },
+                _ => crate::account::WorkPressure::Excluded,
+            };
+            grow_locked(self, &path, &mut states, growth, true, work_pressure)?;
         } else if let Some((_, owner, work)) = path.work() {
             work.authorize_funded(owner, self.id(), authorized, 0)?;
         }
@@ -232,6 +268,7 @@ impl Account {
         }
         registry.metadata += OWNER_METADATA_BYTES;
         registry.active += 1;
+        registry.created += 1;
         let slot = registry
             .free_slots
             .pop()
@@ -252,6 +289,82 @@ impl FundingDomain {
             .create_domain_from(bytes, Some(self), DomainAdmission::Reusable)
             .map_err(|e| e.with_requested(bytes))
     }
+    /// Transfer only the unspent rights of an inactive domain within its
+    /// original account. Both domain identities already exist. Neither
+    /// allocations nor the ancestor commitment change.
+    pub fn transfer_free_to(&self, target: &Self, bytes: u64) -> Result<(), CapacityError> {
+        let account = self.affiliation();
+        if !account.is_same_account(&target.affiliation()) || self.id() == target.id() {
+            return Err(CapacityError::Invalid {
+                detail: "a funding transfer needs distinct domains in the same account",
+            });
+        }
+        let path = Path::new(&account);
+        let _gates = path.shared_gates();
+        qualify(&account, &path, bytes, false)?;
+        let (mut source, mut destination) = if self.id() < target.id() {
+            let source = self.0.state.lock().unwrap();
+            let destination = target.0.state.lock().unwrap();
+            (source, destination)
+        } else {
+            let destination = target.0.state.lock().unwrap();
+            let source = self.0.state.lock().unwrap();
+            (source, destination)
+        };
+        if !account.is_same_account(&self.affiliation())
+            || !account.is_same_account(&target.affiliation())
+        {
+            return Err(CapacityError::Invalid {
+                detail: "a funding transfer domain changed its account",
+            });
+        }
+        let available = self.transferable_free(&source)?;
+        target.transferable_free(&destination)?;
+        if bytes > available {
+            return Err(CapacityError::Invalid {
+                detail: "a funding transfer exceeds the source's unspent rights",
+            });
+        }
+        let new_destination =
+            destination
+                .authorized
+                .checked_add(bytes)
+                .ok_or(CapacityError::Invalid {
+                    detail: "a funding transfer exceeds the destination's width",
+                })?;
+        if let Some((_, owner, work)) = path.work() {
+            work.authorize_funded(owner, account.id(), bytes, 0)?;
+        }
+        source.authorized -= bytes;
+        source.committed -= bytes;
+        destination.authorized = new_destination;
+        destination.committed = new_destination;
+        if bytes != 0 {
+            self.0.lane.bump_sequence();
+            target.0.lane.bump_sequence();
+        }
+        Ok(())
+    }
+
+    fn transferable_free(&self, state: &FundingState) -> Result<u64, CapacityError> {
+        if state.active
+            || state.drain_requested
+            || state.authorized != state.committed
+            || self.0.lane.production_state() != crate::lane::ProductionState::Producing
+        {
+            return Err(CapacityError::Invalid {
+                detail: "a funding transfer needs inactive, fully backed domains",
+            });
+        }
+        let obligation = self.0.lane.live_bytes().saturating_add(state.external);
+        state
+            .authorized
+            .checked_sub(obligation)
+            .ok_or(CapacityError::Invalid {
+                detail: "a funding transfer cannot move rights while backing is uncovered",
+            })
+    }
+
     pub fn id(&self) -> u64 {
         self.0.id
     }
@@ -288,6 +401,7 @@ pub(crate) struct DomainRegistry {
     pub records: Vec<Option<Arc<Domain>>>,
     pub free_slots: Vec<usize>,
     pub active: u32,
+    pub created: u64,
     pub metadata: u64,
     pub upper: usize,
 }

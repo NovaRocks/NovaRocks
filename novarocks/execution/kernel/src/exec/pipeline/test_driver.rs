@@ -232,6 +232,13 @@ impl<'a, O: Operator + ?Sized> TestDriver<'a, O> {
             if let Some(chunk) = step.output {
                 output.push(chunk);
             }
+            // The caller-owned collection has now accepted the source
+            // candidate. A raw drive still exposes uncommitted handoff.
+            if let Some(handoff) = step.exchange_handoff
+                && let Err(failure) = handoff.publish()
+            {
+                return Err(self.stop_failed(failure));
+            }
             match step.next {
                 NextStep::Finished => return Ok(output),
                 NextStep::Runnable => {}

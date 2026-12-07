@@ -87,6 +87,13 @@ impl<A> TailRanges<A> {
             },
         )
     }
+    pub(crate) fn drained(&self) -> ExecutionResult<bool> {
+        self.completion.check()?;
+        self.ranges
+            .barrier()
+            .map_err(|cause| self.completion.fail(cause))
+    }
+
     pub(crate) fn claim(self: &Arc<Self>) -> ExecutionResult<TailClaim<A>> {
         self.ranges
             .check()

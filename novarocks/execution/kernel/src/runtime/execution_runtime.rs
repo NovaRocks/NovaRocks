@@ -3,11 +3,13 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
 
+pub use crate::exec::pipeline::global_driver_executor::DriverActivitySnapshot;
 use crate::exec::pipeline::global_driver_executor::GlobalDriverExecutor;
 use crate::runtime::exchange::ExecutionExchangeRegistry;
 use crate::runtime::execution_services::ExecutionServices;
 use crate::runtime::function_set::SealedExecutionFunctionSet;
 use crate::runtime::mem_tracker::{MemTracker, process_mem_tracker};
+use crate::runtime::node_memory::NodeMemory;
 use crate::runtime::task::io::exchange_stream_sender::ExchangeUnitSendScheduler;
 use novarocks_memory::MemoryAuthority;
 
@@ -186,6 +188,7 @@ pub struct ExecutionRuntime {
     /// creating one, because a second authority over the same address space
     /// would govern a budget nobody else can see.
     memory_authority: Arc<MemoryAuthority>,
+    node_memory: Arc<NodeMemory>,
     services: Arc<ExecutionServices>,
     mem_root: Arc<MemTracker>,
     exchange_registry: Arc<ExecutionExchangeRegistry>,
@@ -260,6 +263,7 @@ impl ExecutionRuntime {
             config,
             exchange_flow_limits,
             function_set,
+            node_memory: Arc::new(NodeMemory::new(Arc::clone(&memory_authority))),
             memory_authority,
             services: Arc::new(services),
             // The execution runtime owns a named branch of the process
@@ -306,6 +310,14 @@ impl ExecutionRuntime {
     /// Returns this process's memory capacity authority.
     pub fn memory_authority(&self) -> &Arc<MemoryAuthority> {
         &self.memory_authority
+    }
+
+    pub fn driver_activity(&self) -> DriverActivitySnapshot {
+        self.driver_executor.activity_snapshot()
+    }
+
+    pub fn node_memory(&self) -> &Arc<NodeMemory> {
+        &self.node_memory
     }
 
     pub fn exchange_registry(&self) -> Arc<ExecutionExchangeRegistry> {

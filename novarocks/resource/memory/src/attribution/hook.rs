@@ -86,7 +86,7 @@ impl<A: GlobalAlloc> AttributingAllocator<A> {
             // owner or immortal unattributed record is held through publication.
             unsafe {
                 owner.write(p.add(layout.size()));
-                if tls::redeem_prepaid_allocation(owner, layout) {
+                if tls::redeem_prepaid_allocation(owner, layout, extended.size()) {
                     tls::add_transfer(owner.split_footer().0, extended.size() as i64, 0, 1);
                 } else {
                     tls::add_tagged(owner, extended.size() as i64, 1);

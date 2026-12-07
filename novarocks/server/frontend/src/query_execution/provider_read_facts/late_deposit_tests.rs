@@ -302,6 +302,10 @@ impl ProviderReadMetadata for LateProvider {
                 K::Delta { window } => self
                     .get_change_window_plan(session, name, *window)
                     .map(|v| v.map(|v| (v, None))),
+                K::TableChanges { .. } => Err(ConnectorError::new(
+                    ConnectorErrorKind::Unsupported,
+                    "tiny source fixture does not produce table changes",
+                )),
                 K::RowMutationCurrent(_)
                 | K::RowMutationMatch { .. }
                 | K::FrozenMvTarget { .. }

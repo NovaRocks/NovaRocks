@@ -15,8 +15,28 @@
 # specific language governing permissions and limitations
 # under the License.
 
+[conditions]
 explicit_only = false
-fixture_catalogs = ["ice_rest"]
+catalogs = ["ice_rest"]
+
+[case_conditions.table_properties_reject_document_prefix]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.trc7_jdbc_metadata]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.trino_definition_column_names]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.trino_information_schema_views]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.trino_reject_provider_contract]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.trino_view_schema_contract]
+catalogs = ["ice_rest", "ice_rest_mv"]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [fixture_case_local_views]
 trino_definition_column_names = [
@@ -30,13 +50,6 @@ trino_view_schema_contract = [
     { schema = "default", view = "trc_local_recursive_${uuid0}" },
     { schema = "default", view = "trc_local_nested_recursive_${uuid0}" },
 ]
-
-[fixture_case_catalogs]
-b7a_iceberg_row_schema = ["ice_rest"]
-trc7_jdbc_metadata = ["ice_rest"]
-trino_definition_column_names = ["ice_rest"]
-trino_information_schema_views = ["ice_rest"]
-trino_view_schema_contract = ["ice_rest", "ice_rest_mv"]
 
 [functional]
 primary = "iceberg.ddl"

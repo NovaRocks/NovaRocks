@@ -255,6 +255,14 @@ impl JoinBuildFrame {
             },
         )
     }
+    pub(crate) fn tails_drained(&self) -> ExecutionResult<bool> {
+        match self.tail_ranges.get() {
+            Some(Ok(ranges)) => ranges.drained(),
+            Some(Err(cause)) => Err(cause.clone()),
+            None => Ok(false),
+        }
+    }
+
     pub(crate) fn tails(
         &self,
         width: NonZeroUsize,

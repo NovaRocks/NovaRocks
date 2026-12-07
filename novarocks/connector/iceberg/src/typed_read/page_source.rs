@@ -62,7 +62,9 @@ use crate::iceberg::spec::{
     Literal, NameMapping, PartitionSpec, PrimitiveType, Schema, Struct, Type,
 };
 
-use super::change_window::IcebergChangeWindowHandle;
+use super::change_window::{
+    IcebergChangeWindowHandle, TableChangesFunctionHandle, TableChangesSplit,
+};
 use super::column_handle::{IcebergColumnHandle, corrupt, invalid, parse_type, unsupported};
 use super::delete_manager::{DeleteEvaluationMode, DeleteManager, SplitDeleteFilter};
 use super::preparation::{PlannedInput, PreparedRangeCandidate, SuccessorPreparationGroup};
@@ -921,6 +923,144 @@ pub struct IcebergPageSourceRequest<'a> {
     pub(crate) output_projection: Option<super::output::OutputProjection>,
 }
 
+pub(super) struct TableChangesPageSourceRequest<'a> {
+    pub(super) handle: &'a TableChangesFunctionHandle,
+    pub(super) split: &'a TableChangesSplit,
+    pub(super) columns: &'a [IcebergColumnHandle],
+    pub(super) footers: Arc<ParquetFooterCache>,
+    pub(super) access_binding: IcebergReadBinding,
+    pub(super) context: FileReadContext,
+    pub(super) cache: Option<novarocks_fs::DataCachePolicy>,
+    pub(super) budget: ReaderSizing,
+    pub(super) reader_options: FileReaderOptions,
+    pub(super) parquet_policy: novarocks_fs::ParquetInterpretationPolicy,
+    pub(super) scheduled_split_sequence_id: u64,
+}
+
+pub(super) fn create_table_changes_page_stream(
+    request: TableChangesPageSourceRequest<'_>,
+    turn: &ConnectorTurn,
+) -> Result<novarocks_spi::connector::read_stack::OwnedConnectorPageStream, ConnectorError> {
+    let split = request.split;
+    if request.handle.read_identity() != split.read_identity() {
+        return Err(invalid(
+            "iceberg table_changes split belongs to a different read window",
+        ));
+    }
+    request.context.check_active().map_err(map_file_error)?;
+    admit_file_format(split.file_format())?;
+    reject_encryption_material(split.decryption_data(), split.path())?;
+    let table_schema: Arc<Schema> = Arc::new(
+        crate::metadata_json::from_str(request.handle.table_schema_json())
+            .map_err(|error| corrupt(format!("iceberg table_changes end schema: {error}")))?,
+    );
+    let (partition_spec, partition_values) = event_partition(split, &table_schema)?;
+    let name_mapping = parse_name_mapping(request.handle.name_mapping_json())?;
+    let file = ParquetFileRange::of_event(split);
+    let (columns, output_projection) =
+        super::output::table_changes_projection(request.columns, split)?;
+    let nominals = Arc::new(request.handle.nominal_declarations().clone());
+    let read_projection = IcebergReadProjection::Sql;
+    if file.is_whole_file()
+        && let Some(source) = partition_constants_source(
+            &file,
+            &columns,
+            PartitionOnlyLayout {
+                schema: &table_schema,
+                spec: &partition_spec,
+                values: &partition_values,
+                read_projection,
+                nominals: &nominals,
+            },
+            request.context.clone(),
+            Some(output_projection.clone()),
+        )?
+    {
+        return Ok(stream::partition_only_page_stream(source, turn, None));
+    }
+    stream::parquet_page_stream(
+        ParquetSplitRequest {
+            file,
+            snapshot: None,
+            read_projection,
+            nominals,
+            name_mapping,
+            columns,
+            footers: request.footers,
+            access_binding: request.access_binding,
+            context: request.context,
+            cache: request.cache,
+            budget: request.budget,
+            reader_options: request.reader_options,
+            parquet_policy: request.parquet_policy,
+            scheduled_split_sequence_id: request.scheduled_split_sequence_id,
+            dynamic_filter: Arc::new(
+                novarocks_spi::connector::read_stack::CompleteAllDynamicFilter::new(
+                    Default::default(),
+                ),
+            ),
+            prepared_input: None,
+            pending_preparation_control: None,
+            output_projection: Some(output_projection),
+        },
+        AdmittedSplit {
+            table_schema,
+            partition_spec,
+            partition_values,
+            effective_predicate: TupleDomain::all(),
+        },
+        turn,
+    )
+}
+
+fn event_partition(
+    split: &TableChangesSplit,
+    table_schema: &Schema,
+) -> Result<(PartitionSpec, Struct), ConnectorError> {
+    let writer_schema: Schema = crate::metadata_json::from_str(split.manifest_schema_json())
+        .map_err(|error| corrupt(format!("iceberg event manifest schema: {error}")))?;
+    let spec: PartitionSpec = crate::metadata_json::from_str(split.manifest_partition_spec_json())
+        .map_err(|error| corrupt(format!("iceberg event manifest partition spec: {error}")))?;
+    if spec.spec_id() != split.partition_spec_id() {
+        return Err(corrupt(
+            "iceberg event partition spec ID differs from its manifest",
+        ));
+    }
+    let values = crate::delete_semantics::decode_partition_data_json(
+        &spec,
+        &writer_schema,
+        split.partition_data_json(),
+    )
+    .map_err(|error| corrupt(format!("iceberg event manifest partition tuple: {error}")))?;
+    // The original tuple has already been checked against its writer schema.
+    // Identity values can supply surviving columns under the same field ID.
+    let promoted = spec
+        .fields()
+        .iter()
+        .zip(values.iter())
+        .map(|(field, value)| {
+            let value = value.cloned();
+            match (value, table_schema.field_by_id(field.source_id)) {
+                (Some(Literal::Primitive(value)), Some(target))
+                    if field.transform == crate::iceberg::spec::Transform::Identity =>
+                {
+                    let Type::Primitive(target) = target.field_type.as_ref() else {
+                        return Some(Literal::Primitive(value));
+                    };
+                    Some(Literal::Primitive(
+                        crate::manifest::partition_types::resolved_partition_primitive(
+                            &value, target,
+                        )
+                        .into_owned(),
+                    ))
+                }
+                (value, _) => value,
+            }
+        })
+        .collect();
+    Ok((spec, promoted))
+}
+
 /// A split's facts once its format, encryption material and partition spec
 /// are admitted. Admission reads nothing.
 struct AdmittedSplit {
@@ -1008,14 +1148,62 @@ fn partition_only_source(
 
 /// Everything one data split's reader is built from, owned so that a page
 /// stream can build it in its first poll.
-struct ParquetSplitRequest {
+#[derive(Clone)]
+struct ParquetFileRange {
+    path: Arc<str>,
+    start: i64,
+    length: i64,
+    file_size: i64,
+    file_record_count: i64,
+    retained_bytes: u64,
+}
+
+impl ParquetFileRange {
+    fn of_split(split: &IcebergSplit) -> Self {
+        Self {
+            path: split.path_arc(),
+            start: split.start(),
+            length: split.length(),
+            file_size: split.file_size(),
+            file_record_count: split.file_record_count(),
+            retained_bytes: split.retained_size_in_bytes(),
+        }
+    }
+
+    fn of_event(split: &TableChangesSplit) -> Self {
+        Self {
+            path: split.path_arc(),
+            start: split.start(),
+            length: split.length(),
+            file_size: split.file_size(),
+            file_record_count: split.file_record_count(),
+            retained_bytes: split.retained_size_in_bytes(),
+        }
+    }
+
+    fn path(&self) -> &str {
+        &self.path
+    }
+
+    fn is_whole_file(&self) -> bool {
+        self.start == 0 && self.length == self.file_size
+    }
+}
+
+struct SnapshotParquetRead {
     split: IcebergSplit,
+    manager: Arc<DeleteManager>,
+    domains: super::delete_manager::DeleteDomainBindings,
+    mode: DeleteEvaluationMode,
+}
+
+struct ParquetSplitRequest {
+    file: ParquetFileRange,
+    snapshot: Option<SnapshotParquetRead>,
     read_projection: IcebergReadProjection,
     nominals: Arc<crate::schema_mapping::nominal_declaration::NominalSourceDeclarations>,
     name_mapping: Option<Arc<NameMapping>>,
     columns: Vec<IcebergColumnHandle>,
-    delete_manager: Arc<DeleteManager>,
-    delete_domains: super::delete_manager::DeleteDomainBindings,
     footers: Arc<ParquetFooterCache>,
     access_binding: IcebergReadBinding,
     context: FileReadContext,
@@ -1031,31 +1219,32 @@ struct ParquetSplitRequest {
 }
 
 impl ParquetSplitRequest {
-    fn of(request: IcebergPageSourceRequest<'_>) -> (Self, DeleteEvaluationMode) {
-        (
-            Self {
+    fn of(request: IcebergPageSourceRequest<'_>) -> Self {
+        Self {
+            file: ParquetFileRange::of_split(request.split),
+            snapshot: Some(SnapshotParquetRead {
                 split: request.split.clone(),
-                read_projection: request.relation.read_projection,
-                nominals: request.relation.nominals.clone(),
-                name_mapping: request.relation.name_mapping.clone(),
-                columns: request.columns.to_vec(),
-                delete_manager: request.delete_manager,
-                delete_domains: request.relation.delete_domains.clone(),
-                footers: request.footers,
-                access_binding: request.access_binding,
-                context: request.context,
-                cache: request.cache,
-                budget: request.budget,
-                reader_options: request.reader_options,
-                parquet_policy: request.parquet_policy,
-                scheduled_split_sequence_id: request.scheduled_split_sequence_id,
-                dynamic_filter: request.dynamic_filter,
-                prepared_input: request.prepared_input,
-                pending_preparation_control: request.pending_preparation_control,
-                output_projection: request.output_projection,
-            },
-            request.delete_mode,
-        )
+                manager: request.delete_manager,
+                domains: request.relation.delete_domains.clone(),
+                mode: request.delete_mode,
+            }),
+            read_projection: request.relation.read_projection,
+            nominals: request.relation.nominals.clone(),
+            name_mapping: request.relation.name_mapping.clone(),
+            columns: request.columns.to_vec(),
+            footers: request.footers,
+            access_binding: request.access_binding,
+            context: request.context,
+            cache: request.cache,
+            budget: request.budget,
+            reader_options: request.reader_options,
+            parquet_policy: request.parquet_policy,
+            scheduled_split_sequence_id: request.scheduled_split_sequence_id,
+            dynamic_filter: request.dynamic_filter,
+            prepared_input: request.prepared_input,
+            pending_preparation_control: request.pending_preparation_control,
+            output_projection: request.output_projection,
+        }
     }
 
     /// The prepared input's backing capacity, held from creation until the
@@ -1069,23 +1258,23 @@ impl ParquetSplitRequest {
     /// What the split retains before a reader is open; the page source built
     /// from it reports the same.
     fn retained_base_bytes(&self) -> u64 {
-        self.split
-            .retained_size_in_bytes()
+        self.file
+            .retained_bytes
             .saturating_add(self.prepared_retained_capacity())
     }
 
     fn into_source(
         self,
         admitted: AdmittedSplit,
-        delete_filter: SplitDeleteFilter,
-        delete_mode: DeleteEvaluationMode,
+        delete_filter: Option<SplitDeleteFilter>,
         successor_control: Arc<SuccessorPreparationGroup>,
     ) -> IcebergParquetPageSource {
-        let hidden_columns = delete_filter.required_hidden_columns().to_vec();
+        let hidden_columns = delete_filter
+            .as_ref()
+            .map_or_else(Vec::new, |filter| filter.required_hidden_columns().to_vec());
         let prepared_retained_capacity = self.prepared_retained_capacity();
         IcebergParquetPageSource {
-            delete_domains: self.delete_domains,
-            delete_mode,
+            snapshot: self.snapshot,
             table_schema: admitted.table_schema,
             read_projection: self.read_projection,
             nominals: self.nominals,
@@ -1125,8 +1314,8 @@ impl ParquetSplitRequest {
             pending_output: None,
             output_projection: self.output_projection,
             read_time_nanos: 0,
-            retained_bytes: self.split.retained_size_in_bytes(),
-            split: self.split,
+            retained_bytes: self.file.retained_bytes,
+            file: self.file,
             finished: false,
         }
     }
@@ -1359,14 +1548,44 @@ fn try_partition_only_page_source(
     {
         return Ok(None);
     }
+    partition_constants_source(
+        &ParquetFileRange::of_split(split),
+        columns,
+        PartitionOnlyLayout {
+            schema: &relation.table_schema,
+            spec: &relation.partition_spec,
+            values: partition_values,
+            read_projection: relation.read_projection,
+            nominals: &relation.nominals,
+        },
+        context,
+        output_projection,
+    )
+}
+
+struct PartitionOnlyLayout<'a> {
+    schema: &'a Schema,
+    spec: &'a PartitionSpec,
+    values: &'a Struct,
+    read_projection: IcebergReadProjection,
+    nominals: &'a crate::schema_mapping::nominal_declaration::NominalSourceDeclarations,
+}
+
+fn partition_constants_source(
+    file: &ParquetFileRange,
+    columns: &[IcebergColumnHandle],
+    layout: PartitionOnlyLayout<'_>,
+    context: FileReadContext,
+    output_projection: Option<super::output::OutputProjection>,
+) -> Result<Option<IcebergPartitionOnlyPageSource>, ConnectorError> {
     let binding = bind_scan_columns(IcebergSchemaBindingRequest {
-        table_schema: &relation.table_schema,
+        table_schema: layout.schema,
         // An empty file schema forces every column onto a non-physical source,
         // so a column that would need the file cannot slip into this path.
         file_schema: &Arc::new(ArrowSchema::empty()),
         name_mapping: None,
-        partition_spec: Some(&relation.partition_spec),
-        partition_values: Some(partition_values),
+        partition_spec: Some(layout.spec),
+        partition_values: Some(layout.values),
         columns,
     });
     // A binding failure here only proves the fast path does not apply. The
@@ -1382,9 +1601,9 @@ fn try_partition_only_page_source(
                 let array = constant_column(value.as_ref(), column.target(), 1)?;
                 let target = output_carrier(
                     column.target(),
-                    relation.read_projection,
-                    &relation.nominals,
-                    &relation.table_schema,
+                    layout.read_projection,
+                    layout.nominals,
+                    layout.schema,
                 )?;
                 constants.push((array, target));
             }
@@ -1397,15 +1616,15 @@ fn try_partition_only_page_source(
             | IcebergColumnSource::StoredRowLineage(_) => return Ok(None),
         }
     }
-    let total_rows = u64::try_from(split.file_record_count()).map_err(|_| {
+    let total_rows = u64::try_from(file.file_record_count).map_err(|_| {
         corrupt(format!(
             "iceberg data file {} declares a negative record count",
-            split.path()
+            file.path()
         ))
     })?;
     Ok(Some(IcebergPartitionOnlyPageSource {
         constants,
-        read_projection: relation.read_projection,
+        read_projection: layout.read_projection,
         total_rows,
         emitted_rows: 0,
         context,
@@ -1414,7 +1633,7 @@ fn try_partition_only_page_source(
             output_projection.as_ref(),
         )?,
         output_projection,
-        retained_bytes: split.retained_size_in_bytes(),
+        retained_bytes: file.retained_bytes,
     }))
 }
 
@@ -1600,7 +1819,7 @@ struct PredicateCheck {
 pub struct IcebergParquetPageSource {
     output_projection: Option<super::output::OutputProjection>,
     pending_output: Option<super::output::OutputCursor>,
-    split: IcebergSplit,
+    file: ParquetFileRange,
     table_schema: Arc<Schema>,
     read_projection: IcebergReadProjection,
     nominals: Arc<crate::schema_mapping::nominal_declaration::NominalSourceDeclarations>,
@@ -1611,9 +1830,8 @@ pub struct IcebergParquetPageSource {
     prefix_len: usize,
     /// The ordered output columns followed by the delete filter's hidden suffix.
     bound_handles: Vec<IcebergColumnHandle>,
-    delete_filter: SplitDeleteFilter,
-    delete_domains: super::delete_manager::DeleteDomainBindings,
-    delete_mode: DeleteEvaluationMode,
+    delete_filter: Option<SplitDeleteFilter>,
+    snapshot: Option<SnapshotParquetRead>,
     effective_predicate: TupleDomain<IcebergColumnHandle>,
     access_binding: IcebergReadBinding,
     context: FileReadContext,
@@ -1661,7 +1879,7 @@ impl IcebergParquetPageSource {
     async fn open(&mut self) -> Result<(), ConnectorError> {
         let access = self
             .access_binding
-            .resolve_access_for_locations_async([self.split.path()], &self.context)
+            .resolve_access_for_locations_async([self.file.path()], &self.context)
             .await?;
         let file_size = self.file_size()?;
         let footer = self
@@ -1669,7 +1887,7 @@ impl IcebergParquetPageSource {
             .footer_async(
                 &access,
                 &self.context,
-                self.split.path(),
+                self.file.path(),
                 file_size,
                 self.parquet_policy,
             )
@@ -1678,10 +1896,10 @@ impl IcebergParquetPageSource {
     }
 
     fn file_size(&self) -> Result<u64, ConnectorError> {
-        u64::try_from(self.split.file_size()).map_err(|_| {
+        u64::try_from(self.file.file_size).map_err(|_| {
             corrupt(format!(
                 "iceberg data file {} declares a negative size",
-                self.split.path()
+                self.file.path()
             ))
         })
     }
@@ -1716,8 +1934,11 @@ impl IcebergParquetPageSource {
         // A bounded split is defined by a row range, so its rows can only be
         // named by their file-level absolute positions. Deletes and row
         // lineage need them for the same reason.
-        let positions_required = !self.split.is_whole_file()
-            || !self.delete_filter.is_empty()
+        let positions_required = !self.file.is_whole_file()
+            || self
+                .delete_filter
+                .as_ref()
+                .is_some_and(|filter| !filter.is_empty())
             || binding.requires_row_positions();
 
         let page_schema = Arc::new(ArrowSchema::new(
@@ -1752,7 +1973,7 @@ impl IcebergParquetPageSource {
         // split cannot name its own row groups -- the reader selects them by
         // byte offset and the footer facts published here carry no offset --
         // so it consults once and hands the surviving set to the reader.
-        let plan = if self.split.is_whole_file() {
+        let plan = if self.file.is_whole_file() {
             RowGroupPlan::PerRowGroup {
                 remaining: footer
                     .row_groups()
@@ -1851,7 +2072,7 @@ impl IcebergParquetPageSource {
             if decoder_binding.root_projection() != binding.root_projection() {
                 return Err(corrupt(format!(
                     "iceberg data file {} changed its bound Parquet root projection",
-                    self.split.path()
+                    self.file.path()
                 )));
             }
             **binding = decoder_binding;
@@ -1979,7 +2200,7 @@ impl IcebergParquetPageSource {
     ) -> Result<SplitReader, ConnectorError> {
         let access = self
             .access_binding
-            .resolve_access_for_locations_async([self.split.path()], &self.context)
+            .resolve_access_for_locations_async([self.file.path()], &self.context)
             .await?;
         let request = self.reader_request(&access, row_groups)?;
         novarocks_fs::open_file_reader_async(request, self.footer.as_ref())
@@ -2001,19 +2222,19 @@ impl IcebergParquetPageSource {
             ));
         };
         let projection = FileProjection::RootIndices(binding.root_projection().to_vec());
-        let range = if self.split.is_whole_file() {
+        let range = if self.file.is_whole_file() {
             FileReadRange::WholeFile
         } else {
-            let start = u64::try_from(self.split.start())
+            let start = u64::try_from(self.file.start)
                 .map_err(|_| corrupt("iceberg split start offset is negative".to_owned()))?;
-            let length = u64::try_from(self.split.length())
+            let length = u64::try_from(self.file.length)
                 .map_err(|_| corrupt("iceberg split length is negative".to_owned()))?;
             FileReadRange::bounded(start, length).map_err(map_file_error)?
         };
         let file = access
             .bind_location(
-                self.split.path(),
-                FileIdentity::new(self.split.path(), file_size, None),
+                self.file.path(),
+                FileIdentity::new(self.file.path(), file_size, None),
             )
             .map_err(map_file_error)?;
         Ok(FileReadRequest {
@@ -2089,9 +2310,9 @@ impl IcebergParquetPageSource {
         remaining_input_bytes: u64,
         remaining_candidates: usize,
     ) -> Result<ConnectorPreparationProgress, ConnectorError> {
-        if self.finished {
+        let Some(snapshot) = self.snapshot.as_ref().filter(|_| !self.finished) else {
             return Ok(ConnectorPreparationProgress::Deferred);
-        }
+        };
         let next_ordinal = match &self.state {
             ReaderState::Open {
                 reader: Some(_),
@@ -2131,11 +2352,11 @@ impl IcebergParquetPageSource {
                             .map(|domain| (column.base_field_id(), domain))
                     })
                     .collect(),
-                delete_domains: self.delete_domains.clone(),
+                delete_domains: snapshot.domains.clone(),
             };
-            let split = self.split.clone();
+            let split = snapshot.split.clone();
             let columns = self.bound_handles[..self.prefix_len].to_vec();
-            let delete_mode = self.delete_mode.clone();
+            let delete_mode = snapshot.mode.clone();
             let Some(footer) = self.footer.clone() else {
                 return Ok(ConnectorPreparationProgress::Deferred);
             };
@@ -2374,27 +2595,33 @@ impl IcebergParquetPageSource {
         if *positions_required && positions.is_none() {
             return Err(corrupt(format!(
                 "iceberg data file {} did not report the absolute row position of the split's first row group",
-                self.split.path()
+                self.file.path()
             )));
         }
         if let Some(positions) = positions.as_ref() {
-            self.row_window.observe(positions, self.split.path())?;
+            self.row_window.observe(positions, self.file.path())?;
             if let Some(end) = self.row_window.end_row_position()
-                && end > self.split.file_record_count() as u64
+                && end > self.file.file_record_count as u64
             {
                 return Err(corrupt(format!(
                     "iceberg data file {} produced absolute row position {} beyond its {} records",
-                    self.split.path(),
+                    self.file.path(),
                     end - 1,
-                    self.split.file_record_count()
+                    self.file.file_record_count
                 )));
             }
         }
 
         let facts = IcebergSplitFacts {
-            path: self.split.path(),
-            file_first_row_id: self.split.file_first_row_id(),
-            data_sequence_number: self.split.data_sequence_number(),
+            path: self.file.path(),
+            file_first_row_id: self
+                .snapshot
+                .as_ref()
+                .and_then(|read| read.split.file_first_row_id()),
+            data_sequence_number: self
+                .snapshot
+                .as_ref()
+                .and_then(|read| read.split.data_sequence_number()),
         };
         let rows = file_batch.batch.num_rows();
         if rows == 0 {
@@ -2410,13 +2637,15 @@ impl IcebergParquetPageSource {
 
         // Deletes and the remaining predicate both judge the complete page,
         // hidden suffix included, before the suffix is dropped.
-        let mut keep = if self.delete_filter.is_empty() {
-            None
-        } else {
+        let mut keep = if let Some(delete_filter) = self
+            .delete_filter
+            .as_ref()
+            .filter(|filter| !filter.is_empty())
+        {
             let positions = positions.as_ref().ok_or_else(|| {
                 corrupt(format!(
                     "iceberg deletes for {} need absolute row positions",
-                    self.split.path()
+                    self.file.path()
                 ))
             })?;
             // Equality keys bind against their unique internal projection.
@@ -2432,11 +2661,13 @@ impl IcebergParquetPageSource {
                 &arrow::record_batch::RecordBatchOptions::new().with_row_count(Some(rows)),
             )
             .map_err(|error| corrupt(format!("iceberg delete projection failed: {error}")))?;
-            Some(self.delete_filter.evaluate(&delete_batch, positions)?)
+            Some(delete_filter.evaluate(&delete_batch, positions)?)
+        } else {
+            None
         };
         for check in checks.iter() {
             let column = &columns[check.channel];
-            let mask = evaluate_domain(&column.array, &check.domain, self.split.path())?;
+            let mask = evaluate_domain(&column.array, &check.domain, self.file.path())?;
             let mask = if column.constant {
                 BooleanArray::from(vec![mask.value(0); rows])
             } else {

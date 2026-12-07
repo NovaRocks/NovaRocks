@@ -54,7 +54,8 @@ use super::column_handle::{IcebergColumnHandle, invalid};
 use super::delete_manager::{DeleteEvaluationMode, DeleteManager};
 use super::page_source::{
     IcebergPageSourceRequest, IcebergReadRelation, ParquetFooterCache, PreparedInputRequest,
-    create_iceberg_page_stream, plan_iceberg_prepared_input,
+    TableChangesPageSourceRequest, create_iceberg_page_stream, create_table_changes_page_stream,
+    plan_iceberg_prepared_input,
 };
 use super::preparation::PreparedRangeCandidate;
 use super::preparation::{PlannedInput, SuccessorPreparationGroup};
@@ -639,6 +640,27 @@ where
             .map(|assignment| assignment.column().clone())
             .collect::<Vec<_>>();
         match (table, split) {
+            (
+                IcebergRuntimeRelation::TableFunction(handle),
+                IcebergReadSplit::TableChanges(split),
+            ) => create_table_changes_page_stream(
+                TableChangesPageSourceRequest {
+                    handle,
+                    split,
+                    columns: &columns,
+                    footers: Arc::clone(&self.footers),
+                    access_binding: self.access_binding.clone(),
+                    context: self.context.clone(),
+                    cache: Some(DataCachePolicy::external(
+                        self.options.cache_options.clone(),
+                    )),
+                    budget: settings.sizing,
+                    reader_options: self.options.reader_options,
+                    parquet_policy: settings.parquet_policy,
+                    scheduled_split_sequence_id,
+                },
+                turn,
+            ),
             (
                 IcebergRuntimeRelation::SystemTable(scan),
                 IcebergReadSplit::SystemManifest(_) | IcebergReadSplit::SystemRelation(_),

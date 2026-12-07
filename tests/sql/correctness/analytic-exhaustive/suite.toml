@@ -15,9 +15,11 @@
 # specific language governing permissions and limitations
 # under the License.
 
+[conditions]
 explicit_only = true
-fixture_catalogs = ["ice_rest"]
-heavy = { reason = "cost", detail = "Two exhaustive window frame matrices; run serially on 1FE+3BE." }
+real_backends = 3
+catalogs = ["ice_rest"]
+heavy = { reason = "cost", detail = "Two exhaustive window frame matrices." }
 
 [functional]
 primary = "window"

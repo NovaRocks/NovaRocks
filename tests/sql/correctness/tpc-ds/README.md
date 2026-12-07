@@ -25,7 +25,7 @@ under the License.
 
 ```bash
 cargo run --locked --profile dev-opt --manifest-path tests/sql/runner/Cargo.toml --bin novarocks-sql-test -- \
-  --config "$NOVAROCKS_SQL_TEST_CONFIG" --suite tpc-ds --mode verify \
+  --config "$NOVAROCKS_SQL_TEST_CONFIG" --suite tpc-ds --include-explicit --mode verify \
   --cluster-mode cross-process --cluster-size 3 -j 1 --cluster-launch-profile performance
 ```
 

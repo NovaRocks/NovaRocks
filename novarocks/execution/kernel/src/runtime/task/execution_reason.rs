@@ -25,8 +25,7 @@ use std::num::NonZeroU16;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u16)]
 pub(crate) enum ExecutionReason {
-    ScalarMissingQueryMemory = 1,
-    PreparationMissingQueryMemory = 2,
+    // 1 and 2 were the retired scalar and preparation missing-memory reasons.
     PreparationStopped = 3,
     WriterMissingOutcome = 10,
     WriterPanicked = 11,

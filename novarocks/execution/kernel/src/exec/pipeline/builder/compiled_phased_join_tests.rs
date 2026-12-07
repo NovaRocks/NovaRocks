@@ -836,3 +836,187 @@ fn b3_independent_t_sources_wait_for_q_and_last_page_handoff_with_partial_consum
         assert!(runtime.error().is_none());
     }
 }
+
+#[test]
+fn join_tail_drains_the_held_range_before_another_driver_claims_fresh_rows() {
+    use crate::exec::operators::{
+        LocalExchangeSinkFactory, LocalExchangeSourceFactory,
+        hashjoin::compiled_hash_join::CompiledJoinTailSourceFactory,
+        local_exchanger::LocalExchanger,
+    };
+    use crate::exec::pipeline::{shape::SourceDrain, step::StepResult};
+
+    let build_rows: Vec<Row> = (0..2048)
+        .map(|row| (Some(i64::from(row)), Some(-i64::from(row))))
+        .collect();
+    let spec = Spec::hash(JoinKind::RightOuter, true);
+    let mut packages = packages(&single_plan(spec, &[], &RIGHT_ROWS[..1]));
+    let program = compile(packages.remove(&SINGLE).unwrap(), 1, true);
+    let handoff = LocalExchanger::new_handoff(3, 1, 1);
+    let declaration = Arc::new(CompiledJoinFrame::new(
+        program.clone(),
+        Arc::new(CompiledHashJoinPlan::try_new(&program, program.graph().root()).unwrap()),
+        JoinParticipants {
+            inputs: 1,
+            finalizers: NonZeroUsize::MIN,
+            probes: 1,
+            tails: 2,
+        },
+        Some(handoff.clone()),
+    ));
+    let runtime = RuntimeState::default().with_test_query_memory();
+    let error = runtime.error_state();
+    let tracker = MemTracker::new_root("Join tail drain range fixture");
+    let construction = super::super::aggregate_fixture::runtime_construction_factory(
+        tracker.clone(),
+        error.clone(),
+    );
+    let mut build =
+        CompiledJoinInputSinkFactory::new(declaration.clone(), error.clone(), None).create(1, 0);
+    let mut finalizers =
+        [CompiledJoinFinalizeSourceFactory::new(declaration.clone(), error.clone()).create(1, 0)];
+    let mut probe =
+        CompiledJoinProbeProcessorFactory::new(declaration.clone(), error.clone()).create(1, 0);
+    let factory = CompiledJoinTailSourceFactory::new(declaration.clone(), error.clone());
+    let mut tails = [factory.create(2, 0), factory.create(2, 1)];
+    let sink = LocalExchangeSinkFactory::new(0, handoff.clone());
+    let mut sinks = [sink.create(3, 0), sink.create(3, 1), sink.create(3, 2)];
+    let mut consumer = LocalExchangeSourceFactory::new(0, 1, handoff.clone()).create(1, 0);
+    for operator in [&mut build, &mut finalizers[0], &mut probe]
+        .into_iter()
+        .chain(tails.iter_mut())
+        .chain(sinks.iter_mut())
+        .chain(std::iter::once(&mut consumer))
+    {
+        bind(operator.as_mut(), &runtime, &tracker, &construction);
+    }
+
+    let mut input_driver = TestDriver::new(build.as_mut(), &runtime);
+    input_driver
+        .input_without_output(input(&program, &construction, false, &build_rows))
+        .unwrap();
+    input_driver.signal_eos().unwrap();
+    assert!(matches!(
+        input_driver.advance_to_boundary().unwrap().next,
+        NextStep::Finished
+    ));
+    finalize(&mut finalizers, &runtime);
+    let mut probe_driver = TestDriver::new(probe.as_mut(), &runtime);
+    probe_driver.signal_eos().unwrap();
+    assert!(matches!(
+        probe_driver.advance_to_boundary().unwrap().next,
+        NextStep::Finished
+    ));
+
+    let pages = WorkPages::new(ScanOutputPolicy {
+        max_rows: NonZeroU32::new(512).unwrap(),
+        ..ENGINE_OUTPUT_POLICY
+    });
+    let drive = |tail: &mut dyn Operator, draining| -> StepResult {
+        let mut turn = DriverTurn::with_pages(NonZeroU64::MIN, pages);
+        let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
+        tail.drive(
+            &mut DriverStep::new(&error, &mut turn, &mut conversions).with_source_drain(draining),
+        )
+        .unwrap()
+    };
+    let frame = declaration.prepared().unwrap();
+    let ranges_changed = frame.completion.observable();
+    let mut output = Vec::new();
+    let mut deliver = |tail: usize, page| {
+        TestDriver::new(sinks[1 + tail].as_mut(), &runtime)
+            .input_without_output(page)
+            .unwrap();
+        output.push(
+            TestDriver::new(consumer.as_mut(), &runtime)
+                .advance_to_boundary()
+                .unwrap()
+                .output
+                .expect("the original handoff delivered the page"),
+        );
+    };
+    let generation = ranges_changed.generation();
+    let first = drive(tails[0].as_mut(), false);
+    deliver(0, first.output.expect("the first driver owns a range"));
+    assert!(matches!(first.next, NextStep::Runnable));
+    assert_eq!(
+        ranges_changed.generation(),
+        generation,
+        "producing the last page alone does not settle the range"
+    );
+    assert!(matches!(
+        tails[0].source_drain().unwrap(),
+        Some(SourceDrain::Settle)
+    ));
+    let settled = drive(tails[0].as_mut(), true);
+    assert!(settled.output.is_none());
+    assert_eq!(ranges_changed.generation(), generation + 1);
+    assert!(matches!(
+        tails[0].source_drain().unwrap(),
+        Some(SourceDrain::Intake)
+    ));
+    let gated = drive(tails[0].as_mut(), true);
+    assert!(gated.output.is_none());
+    assert_eq!(ranges_changed.generation(), generation + 1);
+
+    let sibling = drive(tails[1].as_mut(), false);
+    deliver(
+        1,
+        sibling
+            .output
+            .expect("the sibling can claim the next range"),
+    );
+    let resumed = drive(tails[0].as_mut(), false);
+    deliver(
+        0,
+        resumed
+            .output
+            .expect("the first driver can claim after the gate opens"),
+    );
+
+    let mut finished = [false; 2];
+    for _ in 0..16 {
+        for (id, (tail, done)) in tails.iter_mut().zip(&mut finished).enumerate() {
+            if *done {
+                continue;
+            }
+            let step = drive(tail.as_mut(), false);
+            if let Some(page) = step.output {
+                deliver(id, page);
+            }
+            *done = matches!(step.next, NextStep::Finished);
+        }
+        if finished.iter().all(|done| *done) {
+            break;
+        }
+    }
+    assert_eq!(finished, [true; 2]);
+    assert!(frame.tails_drained().unwrap());
+    for sink in &mut sinks {
+        let mut driver = TestDriver::new(sink.as_mut(), &runtime);
+        driver.signal_eos().unwrap();
+        driver.advance_to_boundary().unwrap();
+    }
+    assert_eq!(handoff.remaining_producers(), 0);
+    assert!(matches!(
+        TestDriver::new(consumer.as_mut(), &runtime)
+            .advance_to_boundary()
+            .unwrap()
+            .next,
+        NextStep::Finished
+    ));
+    assert_eq!(
+        sorted(int64_rows(&output)),
+        sorted(oracle(spec, &[], &build_rows))
+    );
+    for operator in [&mut build, &mut finalizers[0], &mut probe]
+        .into_iter()
+        .chain(tails.iter_mut())
+        .chain(sinks.iter_mut())
+        .chain(std::iter::once(&mut consumer))
+    {
+        operator.begin_exit().unwrap();
+        operator.close().unwrap();
+    }
+    assert!(runtime.error().is_none());
+}

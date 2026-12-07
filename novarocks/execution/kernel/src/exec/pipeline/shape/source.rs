@@ -17,7 +17,9 @@
 
 //! Source protocol: one reported output and next action per actual poll.
 
-use super::{ControlStep, DriverStep, InputResult, NextStep, RawInput, StepOperator, StepResult};
+use super::{
+    ControlStep, DriverStep, InputResult, NextStep, RawInput, SourceDrain, StepOperator, StepResult,
+};
 #[cfg(test)]
 use crate::exec::pipeline::operator::ExitProgress;
 use crate::exec::pipeline::operator::OperatorLifecycle;
@@ -41,6 +43,10 @@ pub trait SourceKernel: Send {
         SourceStart::Ready
     }
     fn poll_output(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult>;
+
+    fn source_drain(&mut self) -> ExecutionResult<SourceDrain> {
+        Ok(SourceDrain::Intake)
+    }
     fn on_downstream_backpressure(&mut self, _paused: bool) {}
 }
 
@@ -159,6 +165,26 @@ impl<K: SourceKernel> StepOperator for Source<K> {
                 .unwrap_or_else(|| source_contract_failure(SourceContractFailure::InputEdge)),
         }
     }
+    fn source_drain(&mut self) -> ExecutionResult<Option<SourceDrain>> {
+        if matches!(self.next, NextStep::Finished) {
+            return Ok(Some(SourceDrain::Finished));
+        }
+        let mut drain = self.kernel.source_drain()?;
+        if matches!(drain, SourceDrain::Ready | SourceDrain::Settle)
+            && let NextStep::Wait(wait) = &self.next
+            && !wait.is_ready()
+        {
+            drain = SourceDrain::Wait {
+                fact: wait.clone(),
+                retained_work: true,
+            };
+        }
+        if matches!(drain, SourceDrain::Finished) {
+            self.next = NextStep::Finished;
+        }
+        Ok(Some(drain))
+    }
+
     fn drive(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
         if let Some(failure) = &self.failure {
             return Err(failure.clone());

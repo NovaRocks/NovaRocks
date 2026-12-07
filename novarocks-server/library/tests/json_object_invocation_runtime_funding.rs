@@ -20,12 +20,12 @@
     reason = "Integration tests own and join their threads and runtime tasks; see ADR-0218."
 )]
 
-//! Verify physical ownership and the original Task's funding for selected JSON.
+//! Verify physical ownership of selected JSON and membership backing.
 #[path = "support/shift_runtime_funding.rs"]
 mod support;
 
 use arrow::{
-    array::{Array, ArrayRef, LargeBinaryArray, StringArray, StringViewArray},
+    array::{Array, ArrayRef, BooleanArray, LargeBinaryArray, StringArray, StringViewArray},
     datatypes::{DataType, Field},
 };
 use novarocks_execution::runtime::{
@@ -40,7 +40,7 @@ use novarocks_functions::{
 };
 use novarocks_local_program::{LocalProgram, ProgramRootRef};
 use novarocks_memory::attribution::ATTRIBUTION_THRESHOLD_BYTES;
-use novarocks_memory::{AccountKind, AuthorityConfig, ExternalRef, MemoryAuthority, TopUpPolicy};
+use novarocks_memory::{AccountKind, AuthorityConfig, ExternalRef, MemoryAuthority};
 use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
 use std::{
     num::NonZeroU64,
@@ -55,15 +55,18 @@ fn binding(query: i64) -> QueryMemoryBinding {
 }
 
 fn binding_with_work_limit(query: i64, governed: bool) -> QueryMemoryBinding {
+    binding_with_limit(query, governed.then_some(12 << 20))
+}
+
+fn binding_with_limit(query: i64, work_limit: Option<u64>) -> QueryMemoryBinding {
     let bytes = 16u64 << 20;
     let mut cfg = AuthorityConfig::new(bytes, bytes * 3 / 4, bytes / 4);
     cfg.max_accounts = 8;
     cfg.max_active_owners = 16;
     cfg.metadata_budget_bytes = 1 << 20;
-    cfg.top_up = TopUpPolicy::uniform(1);
     let authority = Arc::new(MemoryAuthority::new(cfg).unwrap());
-    let account = if governed {
-        authority.create_governed_work(ExternalRef::NONE, NonZeroU64::new(bytes * 3 / 4).unwrap())
+    let account = if let Some(limit) = work_limit {
+        authority.create_governed_work(ExternalRef::NONE, NonZeroU64::new(limit).unwrap())
     } else {
         authority.create_account(AccountKind::Work, ExternalRef::NONE)
     }
@@ -77,7 +80,7 @@ fn binding_with_work_limit(query: i64, governed: bool) -> QueryMemoryBinding {
 }
 
 #[test]
-fn json_value_task_keeps_original_grant_until_last_backing_alias_on_another_thread() {
+fn native_json_task_keeps_original_tracker_until_last_backing_alias_on_another_thread() {
     let _isolated = JSON_TEST_OWNER
         .lock()
         .unwrap_or_else(|error| error.into_inner());
@@ -218,7 +221,7 @@ fn query_and_residual_tagged_bytes() -> i128 {
 }
 
 #[test]
-fn selected_json_text_releases_each_backing_and_keeps_original_funding() {
+fn selected_json_text_releases_each_ordinary_backing() {
     let _isolated = JSON_TEST_OWNER
         .lock()
         .unwrap_or_else(|error| error.into_inner());
@@ -328,8 +331,7 @@ fn selected_json_text_releases_each_backing_and_keeps_original_funding() {
                 assert!(physical_drop >= i128::from(bytes));
             }
             live_bytes -= bytes;
-            // Byte views share the original structural grant until the last
-            // backing alias exits. Their backing releases can arrive earlier.
+            // Backings release independently while their other aliases remain charged.
             let committed = binding.account().work_committed_bytes().unwrap();
             assert!(committed >= live_bytes && committed <= before_commitment);
         }
@@ -346,21 +348,25 @@ fn compile_json_path_root(
         installed_builtin_owner_catalogue, sql_source_with_declared_fields,
     };
     use novarocks_test_compile_to_execute::{
-        compiler_results::compiler_results, programs::compiled_roots,
+        compiler_results::compiler_results_with_declared_read_fields, programs::compiled_roots,
     };
 
     let source = sql_source_with_declared_fields(sql, fields);
-    compiler_results(&source, &installed_builtin_owner_catalogue())
-        .into_values()
-        .map(Result::unwrap)
-        .find_map(|program| {
-            let site = compiled_roots(&program).find_map(|(site, unit, root)| {
-                let call = unit.calls().get(&root.use_id)?.call_contract();
-                (call.function_id().as_str() == function).then_some(site)
-            })?;
-            Some((Arc::new(program), site))
-        })
-        .expect("real SQL/JSON path program")
+    compiler_results_with_declared_read_fields(
+        &source,
+        fields,
+        &installed_builtin_owner_catalogue(),
+    )
+    .into_values()
+    .map(Result::unwrap)
+    .find_map(|program| {
+        let site = compiled_roots(&program).find_map(|(site, unit, root)| {
+            let call = unit.calls().get(&root.use_id)?.call_contract();
+            (call.function_id().as_str() == function).then_some(site)
+        })?;
+        Some((Arc::new(program), site))
+    })
+    .expect("real SQL/JSON path program")
 }
 
 fn path_text_input(ty: &DataType, inputs: Vec<Option<&str>>) -> ArrayRef {
@@ -521,7 +527,6 @@ fn selected_json_parse_keeps_sparse_data_rows_and_the_shared_diagnostic_backing(
     let selected = publish_driver_step(&binding, || {
         wrapper
             .evaluate(Selection::try_sparse(256, &rows).unwrap(), &arguments)
-            .0
             .unwrap()
     });
     let (selection, values, errors) = selected.into_parts();
@@ -557,4 +562,336 @@ fn selected_json_parse_keeps_sparse_data_rows_and_the_shared_diagnostic_backing(
     .unwrap();
     assert!(retained - query_and_residual_tagged_bytes() >= i128::from(committed));
     assert_eq!(binding.account().work_committed_bytes(), Some(0));
+}
+
+#[test]
+fn nonterminal_json_wildcard_peaks_in_original_work_and_refunds_before_publication() {
+    let _isolated = JSON_TEST_OWNER
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let _allocator = novarocks_server_application::memory_observation::snapshot();
+
+    const WORK_LIMIT: u64 = 64 << 10;
+    let binding = binding_with_limit(413, Some(WORK_LIMIT));
+    let runtime = runtime_for_names(&binding, &["__json_path_exists"]);
+    let (program, site) = compile_json_path_root(
+        "SELECT JSON_EXISTS(doc, 'strict $[*].x' ERROR ON ERROR) FROM t",
+        &[Field::new("doc", DataType::Utf8, false)],
+        "builtin.scalar/__json_path_exists/v1",
+    );
+    let schema = program.unit(site.unit).unwrap().scopes()[0]
+        .schema()
+        .clone();
+    let items = vec![r#"{"x":1}"#; 16_384];
+    let document = format!("[{}]", items.join(","));
+    let input = arrow::record_batch::RecordBatch::try_new(
+        schema.clone(),
+        vec![path_text_input(
+            schema.field(0).data_type(),
+            vec![Some(&document)],
+        )],
+    )
+    .unwrap();
+    let mut frame = RuntimeScalarFrameForTest::try_new_with_allocation_host(
+        program,
+        site,
+        Arc::clone(&runtime),
+        task(&binding),
+        Some(binding.clone()),
+    )
+    .unwrap();
+    let warm = arrow::record_batch::RecordBatch::try_new(
+        input.schema(),
+        vec![path_text_input(
+            input.schema().field(0).data_type(),
+            vec![Some(r#"[{"x":1}]"#)],
+        )],
+    )
+    .unwrap();
+    // Produce any persistent invocation state before sampling the original
+    // Work. The measured call still receives and evaluates the full array.
+    drop(frame.evaluate(&warm).unwrap());
+    let work = binding.account();
+    let baseline = work.work_committed_bytes().unwrap();
+    let prior_peak = work.work_peak_committed_bytes().unwrap();
+    let domains = binding.authority().funding_domains_created();
+    assert!(prior_peak < WORK_LIMIT);
+    let output = binding
+        .run_attributed(|| frame.evaluate(&input))
+        .unwrap()
+        .unwrap();
+    let peak = work.work_peak_committed_bytes().unwrap();
+    assert!(peak > WORK_LIMIT && peak - prior_peak >= ATTRIBUTION_THRESHOLD_BYTES as u64);
+    let output = output.as_any().downcast_ref::<BooleanArray>().unwrap();
+    assert_eq!(output.iter().collect::<Vec<_>>(), vec![Some(true)]);
+    assert_eq!(work.work_committed_bytes(), Some(baseline));
+    assert_eq!(binding.authority().funding_domains_created(), domains);
+    binding.check_publication().unwrap();
+    runtime.shutdown_driver_execution().unwrap();
+}
+
+#[test]
+fn runtime_in_releases_dynamic_candidate_batches_before_requesting_the_next() {
+    use arrow::{array::Int64Array, record_batch::RecordBatch};
+    use novarocks_sql_testkit::{installed_builtin_owner_catalogue, signed_inlist_source};
+    use novarocks_test_compile_to_execute::programs::compiled_signed_inlist_root;
+
+    let _isolated = JSON_TEST_OWNER
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let _allocator = novarocks_server_application::memory_observation::snapshot();
+    const ROWS: usize = 256;
+    const CANDIDATES: usize = 512;
+    let candidates = (1..=CANDIDATES)
+        .map(|offset| format!("k + BIGINT '{offset}'"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let sql = format!("SELECT k IN ({candidates}) FROM t0");
+    let (program, site) = compiled_signed_inlist_root(
+        &signed_inlist_source(&sql, DataType::Int64),
+        &installed_builtin_owner_catalogue(),
+    );
+    let unit = program.unit(site.unit).unwrap();
+    let root = unit.root(site.root).unwrap();
+    let schema = unit.scope(root.scope).unwrap().schema().clone();
+    let input = RecordBatch::try_new(
+        schema,
+        vec![Arc::new(Int64Array::from_iter_values(0..ROWS as i64))],
+    )
+    .unwrap();
+    let binding = binding_with_limit(415, Some(512 << 10));
+    let runtime = runtime_for_names(&binding, &["__operator_add"]);
+    let mut frame = RuntimeScalarFrameForTest::try_new_with_allocation_host(
+        program,
+        site,
+        Arc::clone(&runtime),
+        task(&binding),
+        Some(binding.clone()),
+    )
+    .unwrap();
+
+    let work = binding.account();
+    let baseline = work.work_committed_bytes().unwrap();
+    let prior_peak = work.work_peak_committed_bytes().unwrap();
+    let domains = binding.authority().funding_domains_created();
+    let output = binding
+        .run_attributed(|| frame.evaluate(&input))
+        .unwrap()
+        .unwrap();
+    let actual = output.as_any().downcast_ref::<BooleanArray>().unwrap();
+    assert_eq!(actual.len(), ROWS);
+    assert!(actual.iter().all(|value| value == Some(false)));
+
+    // Every candidate evaluates to a distinct BIGINT array with a real
+    // backing above the allocator's attribution threshold. Retaining all
+    // candidate batches would push the original Work peak past this bound.
+    let candidate_bytes = (ROWS * size_of::<i64>()) as u64;
+    let peak = work.work_peak_committed_bytes().unwrap();
+    assert!(peak >= prior_peak + candidate_bytes, "Work peak was {peak}");
+    assert!(peak < baseline + candidate_bytes * CANDIDATES as u64);
+    binding.check_publication().unwrap();
+    drop(output);
+    drop(frame);
+    assert_eq!(work.work_committed_bytes(), Some(baseline));
+    assert_eq!(binding.authority().funding_domains_created(), domains);
+    runtime.shutdown_driver_execution().unwrap();
+}
+
+struct PlanControl;
+
+impl novarocks_type_contract::PureCompileControl for PlanControl {
+    fn checkpoint(
+        &self,
+        _: novarocks_type_contract::CompilePhase,
+        _: u32,
+    ) -> Result<(), novarocks_type_contract::CompileControlError> {
+        Ok(())
+    }
+}
+
+fn static_path_package(
+    sql: &str,
+    execution: novarocks_types::identity::QueryExecutionId,
+) -> (Vec<u8>, novarocks_execution_contract::ExchangeTopology) {
+    use novarocks_execution_contract::task_execution::descriptor::{
+        DataStreamPartitionType, ExchangeDestination, ExchangeEdge, ExchangeTopology,
+        RuntimeEndpoint,
+    };
+    use novarocks_execution_contract::{ExchangeEdgeId, FragmentNodeId, TaskIdentity};
+    use novarocks_physical_plan::{Distribution, FragmentSink, NodeKind};
+    use novarocks_plan_codec::physical_package_v2::encode_fragment_package;
+    use novarocks_test_compile_to_execute::compiler_results::source_packages;
+    use novarocks_types::{
+        UniqueId,
+        identity::{BackendProcessId, StageId, TaskId},
+    };
+    use prost::Message;
+
+    let source = novarocks_sql_testkit::sql_source(sql, DataType::Utf8);
+    let candidate = source_packages(&source)
+        .into_values()
+        .find(|package| {
+            let fragment = package.fragment();
+            let expression = fragment.nodes().values().any(|node| {
+                node.expressions.as_ref().is_some_and(|unit| {
+                    unit.requests()
+                        .values()
+                        .any(|request| request.json_path.is_some())
+                })
+            });
+            expression
+                && matches!(fragment.sink(), FragmentSink::Stream { .. })
+                && fragment.nodes().values().all(|node| {
+                    !matches!(
+                        node.kind,
+                        NodeKind::ExchangeSource { .. } | NodeKind::Scan { .. }
+                    )
+                })
+        })
+        .expect("a locally computable original SQL fragment");
+    let [cut] = candidate.cuts().outbound.as_ref() else {
+        panic!("the original SQL fragment must have one output cut");
+    };
+    assert_eq!(cut.partitioning.source, Distribution::Singleton);
+    let destination_node = FragmentNodeId::new(i32::try_from(cut.destination_node.get()).unwrap());
+    let destination = ExchangeDestination::new(
+        TaskIdentity::new(
+            execution,
+            StageId::new(2).unwrap(),
+            TaskId::new(2).unwrap(),
+            BackendProcessId::new_v7(),
+        ),
+        UniqueId::new(1, 3),
+        RuntimeEndpoint::new("127.0.0.1", 1).unwrap(),
+        destination_node,
+    );
+    let edge = ExchangeEdge::try_new(
+        ExchangeEdgeId::new(1).unwrap(),
+        destination_node,
+        DataStreamPartitionType::Unpartitioned,
+        vec![destination],
+        0,
+        std::num::NonZeroU32::MIN,
+    )
+    .unwrap();
+    let topology = ExchangeTopology::try_new(vec![edge], vec![]).unwrap();
+    let bytes = encode_fragment_package(&candidate, &PlanControl)
+        .unwrap()
+        .encode_to_vec();
+    (bytes, topology)
+}
+
+fn observe_preparation(
+    binding: &QueryMemoryBinding,
+    package: Vec<u8>,
+    topology: novarocks_execution_contract::ExchangeTopology,
+    functions: &[&str],
+) -> novarocks_native_adapter::backend_task_execution::NativePreparationMemoryObservation {
+    use novarocks_native_adapter::backend_task_execution::{
+        CompiledPackageInterpreter, observe_original_native_preparation,
+    };
+    use novarocks_plan_codec::{
+        physical_package_v2::test_support::decode_limits,
+        resource_preflight_v2::FragmentDecodeResourceModel,
+    };
+    let control = PlanControl;
+    let providers = novarocks_connector_contract::PureProviderProgramCatalog::<
+        std::convert::Infallible,
+    >::try_new(&[], vec![], &control)
+    .unwrap();
+    let compiler = Arc::new(CompiledPackageInterpreter::new(
+        FragmentDecodeResourceModel::try_new(&control).unwrap(),
+        decode_limits(),
+        novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        Arc::new(providers),
+    ));
+    let runtime = runtime_for_names(binding, functions);
+    let minted = binding.authority().funding_domains_created();
+    let observation =
+        observe_original_native_preparation(binding, runtime.clone(), compiler, package, topology);
+    assert_eq!(binding.authority().funding_domains_created(), minted);
+    runtime.shutdown_driver_execution().unwrap();
+    observation
+}
+
+#[test]
+fn static_json_regex_is_installed_under_work_and_released_by_last_program_alias() {
+    let _isolated = JSON_TEST_OWNER
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let _allocator = novarocks_server_application::memory_observation::snapshot();
+    let binding = binding_with_work_limit(414, true);
+    let pattern = "a".repeat(1024);
+    let sql = format!(
+        r#"SELECT JSON_EXISTS(doc, 'strict $.x ? (@ like_regex "^{pattern}$")' ERROR ON ERROR)
+        FROM (VALUES ('{{"x":"a"}}'), ('{{"x":"b"}}')) AS t(doc)"#
+    );
+    let (package, topology) = static_path_package(&sql, binding.execution());
+    let result = observe_preparation(&binding, package, topology, &["__json_path_exists"]);
+    assert!(result.installed);
+    assert!(result.refusal.is_none());
+    let program = result
+        .program
+        .expect("the original operator's published compiled program");
+    let work = binding.account();
+    assert!(result.committed_at_return >= (pattern.len() * size_of::<char>()) as u64);
+    let retained = work.work_committed_bytes().unwrap();
+    assert!(retained >= (pattern.len() * size_of::<char>()) as u64);
+    let site = novarocks_test_compile_to_execute::programs::compiled_roots(&program)
+        .find_map(|(site, unit, root)| {
+            (unit
+                .calls()
+                .get(&root.use_id)?
+                .call_contract()
+                .function_id()
+                .as_str()
+                == "builtin.scalar/__json_path_exists/v1")
+                .then_some(site)
+        })
+        .expect("the actual installed path expression");
+    let path_unit = Arc::clone(program.unit(site.unit).unwrap());
+    let schema = path_unit.scopes()[0].schema().clone();
+    let matches = format!(r#"{{"x":"{pattern}"}}"#);
+    let input = arrow::record_batch::RecordBatch::try_new(
+        schema.clone(),
+        vec![path_text_input(
+            schema.field(0).data_type(),
+            vec![Some(&matches), Some(r#"{"x":"b"}"#)],
+        )],
+    )
+    .unwrap();
+    let runtime = runtime_for_names(&binding, &["__json_path_exists"]);
+    let mut frame = RuntimeScalarFrameForTest::try_new_with_allocation_host(
+        program.clone(),
+        site,
+        runtime.clone(),
+        task(&binding),
+        Some(binding.clone()),
+    )
+    .unwrap();
+    let output = publish_driver_step(&binding, || frame.evaluate(&input).unwrap());
+    assert_eq!(
+        output
+            .as_any()
+            .downcast_ref::<BooleanArray>()
+            .unwrap()
+            .iter()
+            .collect::<Vec<_>>(),
+        vec![Some(true), Some(false)]
+    );
+    drop(output);
+    drop(frame);
+    drop(input);
+    drop(schema);
+    runtime.shutdown_driver_execution().unwrap();
+    let alias = Arc::clone(&program);
+    drop(program);
+    binding.account().retire_after_owner_exit().unwrap();
+    assert!(work.work_committed_bytes().unwrap() >= (pattern.len() * size_of::<char>()) as u64);
+    std::thread::spawn(move || drop(alias)).join().unwrap();
+    // The expression unit retains the compiled path and regex after the
+    // entire program and all other compiled operators have been destroyed.
+    assert!(work.work_committed_bytes().unwrap() >= (pattern.len() * size_of::<char>()) as u64);
+    std::thread::spawn(move || drop(path_unit)).join().unwrap();
+    assert_eq!(work.work_committed_bytes(), Some(0));
 }

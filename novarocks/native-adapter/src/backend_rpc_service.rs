@@ -217,8 +217,30 @@ impl NovaRocksGrpc for BackendRpcService {
         let raw = request.into_inner();
         let queued_at = Instant::now();
         let response = serve_blocking(self.observation.clone(), move || {
-            crate::backend_metrics::rpc_blocking_queue_wait("exchange_unit", queued_at.elapsed());
+            let queue_wait = queued_at.elapsed();
+            crate::backend_metrics::rpc_blocking_queue_wait("exchange_unit", queue_wait);
             let _ownership = ownership;
+            #[cfg(novarocks_dev_controls)]
+            if tracing::enabled!(target: "novarocks::exchange_delivery", tracing::Level::TRACE) {
+                let started = Instant::now();
+                let source_task_key =
+                    novarocks_types::UniqueId::new(raw.source_task_key_hi, raw.source_task_key_lo);
+                let destination_task_key = novarocks_types::UniqueId::new(raw.task_key_hi, raw.task_key_lo);
+                let sender_ordinal = raw.sender_ordinal;
+                let node_id = raw.node_id;
+                let response = kernel.deliver_unit(raw, caller);
+                if let Ok(response) = &response {
+                    tracing::trace!(
+                        target: "novarocks::exchange_delivery",
+                        "{} source_task_key={source_task_key} destination_task_key={destination_task_key} sender_ordinal={sender_ordinal} node_id={node_id} sequence={} queue_ns={} service_ns={}",
+                        novarocks_failpoint::observation_marker::EXCHANGE_DELIVERY_RPC,
+                        response.item_sequence,
+                        queue_wait.as_nanos(),
+                        started.elapsed().as_nanos(),
+                    );
+                }
+                return response;
+            }
             kernel.deliver_unit(raw, caller)
         })
         .await

@@ -29,6 +29,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{Debug, Formatter};
 use std::marker::PhantomData;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 
 use crate::connector::read_stack::ConnectorMvTargetPartitionSelection;
 use crate::connector::read_stack::page_source::ConnectorPreparationStart;
@@ -519,6 +520,10 @@ pub enum ConnectorReadRelationPreparationKind {
         request: Option<super::ConnectorReadMetadataRequest>,
     },
     Delta {
+        window: ConnectorReadChangeWindow,
+    },
+    /// File events within a strict snapshot window.
+    TableChanges {
         window: ConnectorReadChangeWindow,
     },
     MvTarget {
@@ -1324,9 +1329,25 @@ pub trait ConnectorReadSplitSource: Send {
         dynamic_filter: &ConnectorReadDynamicFilterSnapshot,
     ) -> Result<ConnectorSplitBatch<ConnectorReadSplit>, ConnectorError>;
 
+    /// Register for readiness when this source cannot return its next batch.
+    /// The source owns any in-flight work across calls.
+    fn poll_next_batch(
+        &mut self,
+        _context: &mut Context<'_>,
+        max_size: usize,
+        dynamic_filter: &ConnectorReadDynamicFilterSnapshot,
+    ) -> Poll<Result<ConnectorSplitBatch<ConnectorReadSplit>, ConnectorError>> {
+        Poll::Ready(self.next_batch(max_size, dynamic_filter))
+    }
+
     fn is_finished(&self) -> bool;
 
     fn close(&mut self) -> Result<(), ConnectorError>;
+
+    /// Stop delivery, then drive any already-started work to actual exit.
+    fn poll_close(&mut self, _context: &mut Context<'_>) -> Poll<Result<(), ConnectorError>> {
+        Poll::Ready(self.close())
+    }
 }
 
 /// Owned original open input. The stable initializer retains the returned F;

@@ -195,11 +195,19 @@ impl LogicalRewriteRule for PruneScanColumns {
         // carries an ordered assignment per column and a provider has nothing
         // to return rows from without one. So a read that needs no value still
         // names one, chosen here rather than left to whoever notices the gap.
-        // Keeping the first is deliberate and not a fallback to everything -
-        // the old behaviour, which read the whole relation to count it.
+        // Event scans can count using the final event ordinal column, which
+        // does not require an Iceberg data value.
         let required_columns = if required_columns.is_empty() {
-            node.columns
-                .first()
+            let crate::planner::table::ScanSource::Sql(source) = &node.table.source;
+            let column = if matches!(
+                source.kind,
+                crate::planner::table::SqlScanKind::TableChanges { .. }
+            ) {
+                node.columns.last()
+            } else {
+                node.columns.first()
+            };
+            column
                 .map(|column| vec![column.column_id])
                 .unwrap_or_default()
         } else {

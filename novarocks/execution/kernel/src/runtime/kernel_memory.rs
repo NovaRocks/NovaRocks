@@ -16,23 +16,18 @@
 // under the License.
 
 //! Task-owned funding capability and one synchronous Ready continuation.
-//! Observation is not admission. The caller supplies a source-proven workset,
-//! stock, threshold and maintenance budget; this module invents none of them.
+//! Exchange callers provide the complete coexistence peak for the funded
+//! operation. The actual backing can outlive its synchronous writer.
 use crate::runtime::query_memory::QueryMemoryBinding;
 use novarocks_memory::attribution::scope::AmbientStepObservation;
 use novarocks_memory::{
     CapacityError, CoverageReceipt, FundingDomain, FundingScope, RequestOutcome, ShortageReceipt,
     StepReceipt, TeardownError,
 };
-use std::cell::Cell;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct KernelMemoryRequest {
-    pub workset_bytes: u64,
-    pub stock_bytes: u64,
-    pub threshold_bytes: u64,
-    pub maintenance_budget: usize,
-}
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 /// Admission precedes the body. Pending and shortage retain their original
 /// nominal receipts, and cannot run or replay the supplied continuation.
@@ -45,29 +40,32 @@ pub enum KernelMemoryAdmission {
     Refused(CapacityError),
 }
 
-pub fn request(
+/// Requests the full coexistence peak for an exchange operation.
+pub(crate) fn request_complete_operation(
     binding: Option<&QueryMemoryBinding>,
-    request: KernelMemoryRequest,
+    actual_peak: usize,
 ) -> KernelMemoryAdmission {
     let Some(binding) = binding else {
         return KernelMemoryAdmission::MissingQueryMemory;
     };
-    if request.stock_bytes > request.workset_bytes {
+    let Ok(bytes) = u64::try_from(actual_peak) else {
         return KernelMemoryAdmission::Refused(CapacityError::Invalid {
-            detail: "kernel stock exceeds its explicit source workset",
+            detail: "complete kernel operation workset exceeds funding width",
         });
-    }
-    match binding.authority().request_domain_for_scope(
-        binding.account(),
-        request.workset_bytes,
-        request.maintenance_budget,
-    ) {
+    };
+    let maintenance_budget = match binding.authority().maintenance_scan_bound() {
+        Ok(budget) => budget,
+        Err(cause) => return KernelMemoryAdmission::Refused(cause),
+    };
+    match binding
+        .authority()
+        .request_domain_for_scope(binding.account(), bytes, maintenance_budget)
+    {
         RequestOutcome::Granted(domain) => KernelMemoryAdmission::Granted(ReadyKernelMemory {
             domain,
             governed: binding.delivery_account().is_some(),
-            stock_bytes: request.stock_bytes,
-            threshold_bytes: request.threshold_bytes,
-            stopped: Cell::new(false),
+            stock_bytes: bytes,
+            stopped: AtomicBool::new(false),
         }),
         RequestOutcome::SettlementPending(receipt) => {
             KernelMemoryAdmission::SettlementPending(receipt)
@@ -75,43 +73,6 @@ pub fn request(
         RequestOutcome::SharedShortage(receipt) => KernelMemoryAdmission::SharedShortage(receipt),
         RequestOutcome::Refused(cause) => KernelMemoryAdmission::Refused(cause),
     }
-}
-
-/// Compose the strict complete-operation policy from the SAME bound authority.
-/// The caller supplies a proven full coexistence peak; observation does not
-/// consume ScopeLease stock and cannot provide intermediate threshold safety.
-/// Its entire admitted workset is available before the body, and its actual
-/// next-step receipt is checked only after that bounded synchronous body.
-/// Registry lengths bound one sweep, not concurrent busy/stale qualification:
-/// the original Pending and SharedShortage outcomes remain nominal.
-pub fn request_complete_operation(
-    binding: Option<&QueryMemoryBinding>,
-    actual_peak: usize,
-) -> KernelMemoryAdmission {
-    let Some(binding) = binding else {
-        return KernelMemoryAdmission::MissingQueryMemory;
-    };
-    let workset_bytes = match u64::try_from(actual_peak) {
-        Ok(bytes) => bytes,
-        Err(_) => {
-            return KernelMemoryAdmission::Refused(CapacityError::Invalid {
-                detail: "complete kernel operation workset exceeds funding width",
-            });
-        }
-    };
-    let maintenance_budget = match binding.authority().maintenance_scan_bound() {
-        Ok(budget) => budget,
-        Err(cause) => return KernelMemoryAdmission::Refused(cause),
-    };
-    request(
-        Some(binding),
-        KernelMemoryRequest {
-            workset_bytes,
-            stock_bytes: workset_bytes,
-            threshold_bytes: 0,
-            maintenance_budget,
-        },
-    )
 }
 
 /// Caller-owned fixed storage; no allocation, string formatting or fallible
@@ -129,34 +90,85 @@ pub struct ReadyKernelMemory {
     domain: FundingDomain,
     governed: bool,
     stock_bytes: u64,
-    threshold_bytes: u64,
-    stopped: Cell<bool>,
+    stopped: AtomicBool,
+}
+
+/// Keeps only the exact funding origin until the last real backing owner
+/// exits. Refund is settled outside the allocator hook.
+pub(crate) struct KernelBackingSettlement(FundingDomain);
+
+impl KernelBackingSettlement {
+    pub(crate) fn producer_stopped(&self) -> bool {
+        self.0.lane().production_state() == novarocks_memory::lane::ProductionState::Stopped
+    }
+}
+
+impl novarocks_type_contract::ValueTypeStorageHold for KernelBackingSettlement {}
+
+impl Drop for KernelBackingSettlement {
+    fn drop(&mut self) {
+        novarocks_memory::attribution::binding::flush_current();
+        self.0.trim_idle_to(0);
+    }
 }
 
 struct SettleReady<'a> {
     funding: Option<FundingScope>,
     domain: &'a FundingDomain,
     journal: &'a mut KernelMemoryJournal,
-    stopped: &'a Cell<bool>,
+    stopped: &'a AtomicBool,
+    retain_for_next_scope: bool,
 }
 impl Drop for SettleReady<'_> {
     fn drop(&mut self) {
+        let funding = self.funding.take().expect("one active writer");
+        if self.retain_for_next_scope {
+            self.journal.settlement = Some(funding.finish_retaining_unused());
+            return;
+        }
         // Complete the same synchronous writer after restoration/flush. This
         // stops this producer, not the query account or surviving allocations.
-        self.journal.settlement = Some(self.funding.take().expect("one active writer").finish());
+        self.journal.settlement = Some(funding.finish());
         let stopped = self.domain.stop_producing();
-        self.stopped.set(stopped.is_ok());
+        self.stopped.store(stopped.is_ok(), Ordering::Release);
         self.journal.stopped = Some(stopped);
     }
 }
 impl ReadyKernelMemory {
-    #[cfg(test)]
-    pub(crate) fn stock_bytes(&self) -> u64 {
-        self.stock_bytes
+    /// Retained backing can settle its original funding on a later owner
+    /// boundary, after the synchronous writer has stopped.
+    pub(crate) fn backing_settlement(&self) -> KernelBackingSettlement {
+        KernelBackingSettlement(self.domain.clone())
     }
-    #[cfg(test)]
-    pub(crate) fn threshold_bytes(&self) -> u64 {
-        self.threshold_bytes
+
+    pub(crate) fn trim_continuation_stock(&self, retained_free: u64) -> u64 {
+        novarocks_memory::attribution::binding::flush_current();
+        self.domain.trim_funded_continuation_to(retained_free)
+    }
+
+    pub(crate) fn grow_stock(&self, bytes: u64) -> Result<(), CapacityError> {
+        self.domain.refill(bytes)
+    }
+
+    pub(crate) fn move_stock_to(&self, target: &Self, bytes: u64) -> Result<(), CapacityError> {
+        self.domain.transfer_free_to(&target.domain, bytes)
+    }
+
+    pub(crate) fn return_free_stock_to(&self, target: &Self) -> Result<u64, CapacityError> {
+        novarocks_memory::attribution::binding::flush_current();
+        let before = self.domain.snapshot();
+        if before.free != 0 {
+            self.move_stock_to(target, before.free)?;
+        }
+        Ok(before.authorized - before.free)
+    }
+
+    pub(crate) fn available_stock(&self) -> u64 {
+        self.domain.snapshot().free
+    }
+
+    pub(crate) fn backing_storage(&self) -> novarocks_type_contract::ValueTypeStorageLifetime {
+        novarocks_type_contract::ValueTypeStorageLifetime::held(Arc::new(self.backing_settlement()))
     }
 
     #[cfg(test)]
@@ -178,15 +190,26 @@ impl ReadyKernelMemory {
         journal: &mut KernelMemoryJournal,
         body: impl FnOnce() -> T,
     ) -> Result<T, CapacityError> {
-        let funding = self
-            .domain
-            .activate(self.stock_bytes, self.threshold_bytes)?;
+        self.run_phase(self.stock_bytes, false, journal, body)
+    }
+
+    /// Run one synchronous writer using a portion of the already-paid stock.
+    /// The caller retains the unique continuation between phases.
+    pub(crate) fn run_phase<T>(
+        &self,
+        stock_bytes: u64,
+        retain_for_next_scope: bool,
+        journal: &mut KernelMemoryJournal,
+        body: impl FnOnce() -> T,
+    ) -> Result<T, CapacityError> {
+        let funding = self.domain.activate(stock_bytes)?;
         *journal = KernelMemoryJournal::default();
         let guard = SettleReady {
             funding: Some(funding),
             domain: &self.domain,
             journal,
             stopped: &self.stopped,
+            retain_for_next_scope,
         };
         let lane = self.domain.lane();
         let value = if self.governed {
@@ -201,7 +224,7 @@ impl ReadyKernelMemory {
 
 impl Drop for ReadyKernelMemory {
     fn drop(&mut self) {
-        if !self.stopped.get() {
+        if !*self.stopped.get_mut() {
             // The private Ready owner cannot expose a writer or ExternalBound.
             // Cancellation before run therefore returns unused real rights.
             self.domain
@@ -210,3 +233,6 @@ impl Drop for ReadyKernelMemory {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

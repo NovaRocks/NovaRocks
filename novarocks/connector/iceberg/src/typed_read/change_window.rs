@@ -63,10 +63,10 @@ use super::table_handle::validate_name_mapping_carrier;
 
 /// The exact metadata columns Trino's `table_changes` appends.
 pub const TABLE_CHANGES_METADATA_COLUMNS: [&str; 4] = [
-    "_change_type",
-    "_change_version_id",
-    "_change_timestamp",
-    "_change_ordinal",
+    super::TableChangesColumnRole::ALL[0].name(),
+    super::TableChangesColumnRole::ALL[1].name(),
+    super::TableChangesColumnRole::ALL[2].name(),
+    super::TableChangesColumnRole::ALL[3].name(),
 ];
 
 /// Maximum number of row IDs one added-rows split may be narrowed to.
@@ -174,15 +174,81 @@ impl TableChangesFileChange {
 }
 
 /// The exact facts one `table_changes` invocation is frozen from.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TableChangesReadIdentity {
+    table_uuid: uuid::Uuid,
+    metadata_digest: [u8; 32],
+    start_snapshot_id: i64,
+    end_snapshot_id: i64,
+}
+
+impl TableChangesReadIdentity {
+    pub fn try_new(
+        table_uuid: uuid::Uuid,
+        metadata_digest: [u8; 32],
+        start_snapshot_id: i64,
+        end_snapshot_id: i64,
+    ) -> Result<Self, ConnectorError> {
+        if start_snapshot_id == end_snapshot_id {
+            return Err(invalid(
+                "iceberg table_changes requires two distinct snapshot ids",
+            ));
+        }
+        Ok(Self {
+            table_uuid,
+            metadata_digest,
+            start_snapshot_id,
+            end_snapshot_id,
+        })
+    }
+
+    pub const fn table_uuid(self) -> uuid::Uuid {
+        self.table_uuid
+    }
+
+    pub const fn metadata_digest(self) -> [u8; 32] {
+        self.metadata_digest
+    }
+
+    pub const fn start_snapshot_id(self) -> i64 {
+        self.start_snapshot_id
+    }
+
+    pub const fn end_snapshot_id(self) -> i64 {
+        self.end_snapshot_id
+    }
+
+    pub(crate) fn to_proto(self) -> dto::TableChangesReadIdentity {
+        dto::TableChangesReadIdentity {
+            table_uuid: self.table_uuid.as_bytes().to_vec(),
+            metadata_digest: self.metadata_digest.to_vec(),
+            start_snapshot_id: self.start_snapshot_id,
+            end_snapshot_id: self.end_snapshot_id,
+        }
+    }
+
+    pub(crate) fn from_proto(
+        raw: Option<&dto::TableChangesReadIdentity>,
+    ) -> Result<Self, ConnectorError> {
+        let raw = raw.ok_or_else(|| invalid("iceberg table_changes requires a read identity"))?;
+        Self::try_new(
+            uuid::Uuid::from_slice(&raw.table_uuid)
+                .map_err(|_| invalid("iceberg table_changes table UUID must contain 16 bytes"))?,
+            raw.metadata_digest.as_slice().try_into().map_err(|_| {
+                invalid("iceberg table_changes metadata digest must contain 32 bytes")
+            })?,
+            raw.start_snapshot_id,
+            raw.end_snapshot_id,
+        )
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct TableChangesFunctionHandleParams {
     pub schema_table_name: SchemaTableName,
     pub table_schema_json: String,
-    /// Ordered output columns. Order is the function's output contract.
-    pub columns: Vec<IcebergColumnHandle>,
     pub name_mapping_json: Option<String>,
-    pub start_snapshot_id: i64,
-    pub end_snapshot_id: i64,
+    pub read_identity: TableChangesReadIdentity,
 }
 
 /// Trino's `table_changes` table-function handle.
@@ -190,10 +256,10 @@ pub struct TableChangesFunctionHandleParams {
 pub struct TableChangesFunctionHandle {
     schema_table_name: SchemaTableName,
     table_schema_json: Arc<str>,
-    columns: Vec<IcebergColumnHandle>,
     name_mapping_json: Option<Arc<str>>,
-    start_snapshot_id: i64,
-    end_snapshot_id: i64,
+    read_identity: TableChangesReadIdentity,
+    scalar_integer_domains: crate::scalar_integer_domain::ScalarIntegerDomains,
+    nominal_declarations: crate::schema_mapping::nominal_declaration::NominalSourceDeclarations,
 }
 
 impl TableChangesFunctionHandle {
@@ -201,26 +267,19 @@ impl TableChangesFunctionHandle {
         let TableChangesFunctionHandleParams {
             schema_table_name,
             table_schema_json,
-            columns,
             name_mapping_json,
-            start_snapshot_id,
-            end_snapshot_id,
+            read_identity,
         } = params;
 
-        validate_change_columns(&table_schema_json, &columns, name_mapping_json.as_deref())?;
-        if start_snapshot_id == end_snapshot_id {
-            return Err(invalid(
-                "iceberg table_changes requires two distinct snapshot ids",
-            ));
-        }
+        validate_change_schema(&table_schema_json, name_mapping_json.as_deref())?;
 
         Ok(Self {
             schema_table_name,
             table_schema_json: Arc::from(table_schema_json.as_str()),
-            columns,
             name_mapping_json: name_mapping_json.map(|value| Arc::from(value.as_str())),
-            start_snapshot_id,
-            end_snapshot_id,
+            read_identity,
+            scalar_integer_domains: BTreeMap::new(),
+            nominal_declarations: BTreeMap::new(),
         })
     }
 
@@ -232,20 +291,67 @@ impl TableChangesFunctionHandle {
         &self.table_schema_json
     }
 
-    pub fn columns(&self) -> &[IcebergColumnHandle] {
-        &self.columns
-    }
-
     pub fn name_mapping_json(&self) -> Option<&str> {
         self.name_mapping_json.as_deref()
     }
 
     pub const fn start_snapshot_id(&self) -> i64 {
-        self.start_snapshot_id
+        self.read_identity.start_snapshot_id()
     }
 
     pub const fn end_snapshot_id(&self) -> i64 {
-        self.end_snapshot_id
+        self.read_identity.end_snapshot_id()
+    }
+
+    pub const fn read_identity(&self) -> TableChangesReadIdentity {
+        self.read_identity
+    }
+
+    pub fn parse_table_schema(&self) -> Result<Schema, ConnectorError> {
+        crate::metadata_json::from_str(&self.table_schema_json)
+            .map_err(|error| invalid(format!("iceberg table_changes schema is invalid: {error}")))
+    }
+
+    pub(crate) fn with_scalar_integer_domains(
+        mut self,
+        domains: crate::scalar_integer_domain::ScalarIntegerDomains,
+    ) -> Result<Self, ConnectorError> {
+        if !domains.is_empty()
+            && crate::scalar_integer_domain::of_schema(&self.parse_table_schema()?, &domains)?
+                != domains
+        {
+            return Err(invalid(
+                "iceberg table_changes integer domain names an absent field",
+            ));
+        }
+        self.scalar_integer_domains = domains;
+        Ok(self)
+    }
+
+    pub(crate) fn scalar_integer_domains(
+        &self,
+    ) -> &crate::scalar_integer_domain::ScalarIntegerDomains {
+        &self.scalar_integer_domains
+    }
+
+    pub(crate) fn with_nominal_declarations(
+        mut self,
+        declarations: crate::schema_mapping::nominal_declaration::NominalSourceDeclarations,
+    ) -> Result<Self, ConnectorError> {
+        if !declarations.is_empty() {
+            crate::schema_mapping::nominal_declaration::validate_frozen_schema(
+                &self.parse_table_schema()?,
+                &declarations,
+            )?;
+        }
+        self.nominal_declarations = declarations;
+        Ok(self)
+    }
+
+    pub(crate) fn nominal_declarations(
+        &self,
+    ) -> &crate::schema_mapping::nominal_declaration::NominalSourceDeclarations {
+        &self.nominal_declarations
     }
 
     pub fn to_proto(&self) -> dto::TableChangesFunctionHandle {
@@ -255,17 +361,21 @@ impl TableChangesFunctionHandle {
                 table_name: self.schema_table_name.table_name().to_string(),
             }),
             table_schema_json: self.table_schema_json.to_string(),
-            columns: self
-                .columns
-                .iter()
-                .map(IcebergColumnHandle::to_proto)
-                .collect(),
             name_mapping_json: self
                 .name_mapping_json
                 .as_ref()
                 .map(|value| value.to_string()),
-            start_snapshot_id: self.start_snapshot_id,
-            end_snapshot_id: self.end_snapshot_id,
+            read_identity: Some(self.read_identity.to_proto()),
+            scalar_integer_domains: self
+                .scalar_integer_domains
+                .iter()
+                .map(|(id, domain)| (*id, domain.name().to_string()))
+                .collect(),
+            nominal_declarations: self
+                .nominal_declarations
+                .iter()
+                .map(|(id, domain)| (*id, domain.name().to_string()))
+                .collect(),
         }
     }
 
@@ -280,11 +390,33 @@ impl TableChangesFunctionHandle {
                 &schema_table_name.table_name,
             )?,
             table_schema_json: raw.table_schema_json.clone(),
-            columns: decode_columns(&raw.columns)?,
             name_mapping_json: raw.name_mapping_json.clone(),
-            start_snapshot_id: raw.start_snapshot_id,
-            end_snapshot_id: raw.end_snapshot_id,
-        })
+            read_identity: TableChangesReadIdentity::from_proto(raw.read_identity.as_ref())?,
+        })?
+        .with_scalar_integer_domains(
+            raw.scalar_integer_domains
+                .iter()
+                .map(|(id, name)| {
+                    Ok((
+                        *id,
+                        crate::scalar_integer_domain::ScalarIntegerDomain::parse(name)?,
+                    ))
+                })
+                .collect::<Result<_, ConnectorError>>()?,
+        )?
+        .with_nominal_declarations(
+            raw.nominal_declarations
+                .iter()
+                .map(|(id, name)| {
+                    Ok((
+                        *id,
+                        crate::schema_mapping::nominal_declaration::NominalSourceDomain::parse(
+                            name,
+                        )?,
+                    ))
+                })
+                .collect::<Result<_, ConnectorError>>()?,
+        )
     }
 }
 
@@ -293,6 +425,7 @@ impl ConnectorTableFunctionHandle for TableChangesFunctionHandle {}
 /// The exact facts one `table_changes` split carries.
 #[derive(Clone, Debug)]
 pub struct TableChangesSplitParams {
+    pub read_identity: TableChangesReadIdentity,
     pub change_type: TableChangesChangeType,
     pub snapshot_id: i64,
     pub snapshot_timestamp_millis: i64,
@@ -306,6 +439,8 @@ pub struct TableChangesSplitParams {
     pub file_format: IcebergFileFormat,
     pub partition_spec_id: i32,
     pub partition_data_json: String,
+    pub manifest_schema_json: Arc<str>,
+    pub manifest_partition_spec_json: Arc<str>,
     pub decryption_data: Option<ParquetFileDecryptionData>,
     pub split_weight: SplitWeight,
 }
@@ -313,6 +448,7 @@ pub struct TableChangesSplitParams {
 /// One byte range of one file that entered or left the table in one snapshot.
 #[derive(Clone, Debug)]
 pub struct TableChangesSplit {
+    read_identity: TableChangesReadIdentity,
     change_type: TableChangesChangeType,
     snapshot_id: i64,
     snapshot_timestamp_millis: i64,
@@ -325,14 +461,18 @@ pub struct TableChangesSplit {
     file_format: IcebergFileFormat,
     partition_spec_id: i32,
     partition_data_json: Arc<str>,
+    manifest_schema_json: Arc<str>,
+    manifest_partition_spec_json: Arc<str>,
     decryption_data: Option<ParquetFileDecryptionData>,
     split_weight: SplitWeight,
     retained_size_in_bytes: u64,
+    retention: Option<novarocks_spi::connector::ConnectorPayloadRetentionGuard>,
 }
 
 impl TableChangesSplit {
     pub fn try_new(params: TableChangesSplitParams) -> Result<Self, ConnectorError> {
         let TableChangesSplitParams {
+            read_identity,
             change_type,
             snapshot_id,
             snapshot_timestamp_millis,
@@ -345,6 +485,8 @@ impl TableChangesSplit {
             file_format,
             partition_spec_id,
             partition_data_json,
+            manifest_schema_json,
+            manifest_partition_spec_json,
             decryption_data,
             split_weight,
         } = params;
@@ -358,13 +500,26 @@ impl TableChangesSplit {
             file_format,
             &partition_data_json,
         )?;
-        if change_ordinal < 0 {
+        if !(0..=i64::from(i32::MAX)).contains(&change_ordinal) {
             return Err(invalid(
-                "iceberg table_changes change ordinal must be nonnegative",
+                "iceberg table_changes ordinal must be a nonnegative SQL INTEGER",
+            ));
+        }
+        if snapshot_id == read_identity.start_snapshot_id() {
+            return Err(invalid(
+                "iceberg table_changes split belongs to the excluded start snapshot",
+            ));
+        }
+        if manifest_schema_json.len() > MAX_JSON_BYTES
+            || manifest_partition_spec_json.len() > MAX_JSON_BYTES
+        {
+            return Err(invalid(
+                "iceberg table_changes manifest schema or spec exceeds the byte limit",
             ));
         }
 
         let mut split = Self {
+            read_identity,
             change_type,
             snapshot_id,
             snapshot_timestamp_millis,
@@ -377,19 +532,28 @@ impl TableChangesSplit {
             file_format,
             partition_spec_id,
             partition_data_json: Arc::from(partition_data_json.as_str()),
+            manifest_schema_json,
+            manifest_partition_spec_json,
             decryption_data,
             split_weight,
             retained_size_in_bytes: 0,
+            retention: None,
         };
         split.retained_size_in_bytes = (size_of::<Self>()
             + split.path.len()
             + split.partition_data_json.len()
+            + split.manifest_schema_json.len()
+            + split.manifest_partition_spec_json.len()
             + split
                 .decryption_data
                 .as_ref()
                 .map_or(0, retained_decryption_bytes))
             as u64;
         Ok(split)
+    }
+
+    pub const fn read_identity(&self) -> TableChangesReadIdentity {
+        self.read_identity
     }
 
     pub const fn change_type(&self) -> TableChangesChangeType {
@@ -406,6 +570,18 @@ impl TableChangesSplit {
 
     pub const fn change_ordinal(&self) -> i64 {
         self.change_ordinal
+    }
+
+    pub(super) fn path_arc(&self) -> Arc<str> {
+        Arc::clone(&self.path)
+    }
+
+    pub(crate) fn with_retention(
+        mut self,
+        retention: novarocks_spi::connector::ConnectorPayloadRetentionGuard,
+    ) -> Self {
+        self.retention = Some(retention);
+        self
     }
 
     pub fn path(&self) -> &str {
@@ -440,6 +616,14 @@ impl TableChangesSplit {
         &self.partition_data_json
     }
 
+    pub fn manifest_schema_json(&self) -> &str {
+        &self.manifest_schema_json
+    }
+
+    pub fn manifest_partition_spec_json(&self) -> &str {
+        &self.manifest_partition_spec_json
+    }
+
     pub const fn decryption_data(&self) -> Option<&ParquetFileDecryptionData> {
         self.decryption_data.as_ref()
     }
@@ -459,6 +643,9 @@ impl TableChangesSplit {
             partition_spec_id: self.partition_spec_id,
             partition_data_json: self.partition_data_json.to_string(),
             decryption_data: self.decryption_data.as_ref().map(decryption_to_proto),
+            read_identity: Some(self.read_identity.to_proto()),
+            manifest_schema_json: self.manifest_schema_json.to_string(),
+            manifest_partition_spec_json: self.manifest_partition_spec_json.to_string(),
         }
     }
 
@@ -467,6 +654,7 @@ impl TableChangesSplit {
         split_weight: SplitWeight,
     ) -> Result<Self, ConnectorError> {
         Self::try_new(TableChangesSplitParams {
+            read_identity: TableChangesReadIdentity::from_proto(raw.read_identity.as_ref())?,
             change_type: TableChangesChangeType::from_proto(raw.change_type)?,
             snapshot_id: raw.snapshot_id,
             snapshot_timestamp_millis: raw.snapshot_timestamp_millis,
@@ -479,6 +667,8 @@ impl TableChangesSplit {
             file_format: file_format_from_proto(raw.file_format)?,
             partition_spec_id: raw.partition_spec_id,
             partition_data_json: raw.partition_data_json.clone(),
+            manifest_schema_json: Arc::from(raw.manifest_schema_json.as_str()),
+            manifest_partition_spec_json: Arc::from(raw.manifest_partition_spec_json.as_str()),
             decryption_data: raw
                 .decryption_data
                 .as_ref()
@@ -1211,13 +1401,7 @@ fn validate_change_columns(
     columns: &[IcebergColumnHandle],
     name_mapping_json: Option<&str>,
 ) -> Result<(), ConnectorError> {
-    if table_schema_json.is_empty() || table_schema_json.len() > MAX_JSON_BYTES {
-        return Err(invalid(
-            "iceberg table schema json must be non-empty and bounded",
-        ));
-    }
-    crate::metadata_json::from_str::<Schema>(table_schema_json)
-        .map_err(|error| invalid(format!("iceberg table schema json is invalid: {error}")))?;
+    validate_change_schema(table_schema_json, name_mapping_json)?;
     if columns.is_empty() {
         return Err(invalid(
             "an iceberg change relation requires at least one output column",
@@ -1233,12 +1417,31 @@ fn validate_change_columns(
     // bind one physical field to two outputs with no way to tell them apart.
     let mut seen = std::collections::BTreeSet::new();
     for column in columns {
+        if column.table_changes_role().is_some() {
+            return Err(invalid(
+                "iceberg net change window cannot contain table_changes event columns",
+            ));
+        }
         if !seen.insert(column.clone()) {
             return Err(invalid(
                 "iceberg change relation output columns must be unique",
             ));
         }
     }
+    Ok(())
+}
+
+fn validate_change_schema(
+    table_schema_json: &str,
+    name_mapping_json: Option<&str>,
+) -> Result<(), ConnectorError> {
+    if table_schema_json.is_empty() || table_schema_json.len() > MAX_JSON_BYTES {
+        return Err(invalid(
+            "iceberg table schema json must be non-empty and bounded",
+        ));
+    }
+    crate::metadata_json::from_str::<Schema>(table_schema_json)
+        .map_err(|error| invalid(format!("iceberg table schema json is invalid: {error}")))?;
     if let Some(name_mapping_json) = name_mapping_json {
         validate_name_mapping_carrier(name_mapping_json)?;
     }
@@ -1569,10 +1772,15 @@ mod tests {
         let function = TableChangesFunctionHandle::try_new(TableChangesFunctionHandleParams {
             schema_table_name: SchemaTableName::try_new("db", "t").expect("name"),
             table_schema_json: serde_json::to_string(&partitioned_schema()).expect("schema json"),
-            columns: vec![column(1), column(2)],
+
             name_mapping_json: None,
-            start_snapshot_id: 10,
-            end_snapshot_id: 20,
+            read_identity: crate::typed_read::TableChangesReadIdentity::try_new(
+                uuid::Uuid::from_u128(1),
+                [42; 32],
+                10,
+                20,
+            )
+            .unwrap(),
         })
         .expect("function handle");
         let decoded = TableChangesFunctionHandle::from_proto(&function.to_proto())
@@ -1647,6 +1855,13 @@ mod tests {
     #[test]
     fn a_table_changes_split_round_trips_and_rejects_a_delete_artifact_format() {
         let split = TableChangesSplit::try_new(TableChangesSplitParams {
+            read_identity: TableChangesReadIdentity::try_new(
+                uuid::Uuid::from_u128(1),
+                [42; 32],
+                10,
+                20,
+            )
+            .unwrap(),
             change_type: TableChangesChangeType::AddedFile,
             snapshot_id: 20,
             snapshot_timestamp_millis: 1_700_000_000_000,
@@ -1659,6 +1874,10 @@ mod tests {
             file_format: IcebergFileFormat::Parquet,
             partition_spec_id: 0,
             partition_data_json: "{}".to_string(),
+            manifest_schema_json: Arc::from(serde_json::to_string(&partitioned_schema()).unwrap()),
+            manifest_partition_spec_json: Arc::from(
+                serde_json::to_string(&PartitionSpec::unpartition_spec()).unwrap(),
+            ),
             decryption_data: None,
             split_weight: SplitWeight::STANDARD,
         })
@@ -1672,6 +1891,13 @@ mod tests {
 
         assert!(
             TableChangesSplit::try_new(TableChangesSplitParams {
+                read_identity: TableChangesReadIdentity::try_new(
+                    uuid::Uuid::from_u128(1),
+                    [42; 32],
+                    10,
+                    20
+                )
+                .unwrap(),
                 change_type: TableChangesChangeType::AddedFile,
                 snapshot_id: 20,
                 snapshot_timestamp_millis: 0,
@@ -1684,6 +1910,12 @@ mod tests {
                 file_format: IcebergFileFormat::Puffin,
                 partition_spec_id: 0,
                 partition_data_json: "{}".to_string(),
+                manifest_schema_json: Arc::from(
+                    serde_json::to_string(&partitioned_schema()).unwrap()
+                ),
+                manifest_partition_spec_json: Arc::from(
+                    serde_json::to_string(&PartitionSpec::unpartition_spec()).unwrap()
+                ),
                 decryption_data: None,
                 split_weight: SplitWeight::STANDARD,
             })

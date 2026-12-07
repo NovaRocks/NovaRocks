@@ -382,4 +382,62 @@ done
 )
 [ "$(cat "$test_root/cargo-only")" = cargo ]
 
+# Capture both SQL lanes through the actual shell entry points.
+(
+  CI_RUN_DIR="$test_root/sql-commands"
+  mkdir -p "$CI_RUN_DIR"
+  CI_COLLECT_ALL=false
+  NOVAROCKS_SQL_TEST_CONFIG=fixture.toml
+  NOVA_ENV_REST_ENV_FILE=fixture.env
+  NOVAROCKS_FE_ETC_DIR=fixture-fe
+  NOVAROCKS_BE_ETC_DIR=fixture-be
+  ci_novarocks_binary_path() { printf '/fixture/novarocks\n'; }
+  ci_bound_binary() { printf '/fixture/%s\n' "$1"; }
+  ci_run_recorded_logged() {
+    shift 4
+    printf '%s\n' "$@" >> "$CI_RUN_DIR/native.argv"
+  }
+  ci_classify_sql_results() {
+    CI_SQL_RESULT_STATUS=PASS
+    CI_SQL_RECORDED_EXIT_CODE=0
+  }
+  ci_record_sql_suite() { :; }
+  ci_record_stage() { :; }
+  ci_render_summary() { :; }
+  ci_mark_failure_tail() { :; }
+  RUN_MODE=explicit
+  REQUESTED_SUITES=(optimizer-dist)
+  SQL_CLUSTER_MODE=cross-process
+  SQL_CLUSTER_SIZE=5
+  unset SQL_QUERY_TIMEOUT_SECONDS
+  run_sql_suites
+  grep -Fx -- --include-explicit "$CI_RUN_DIR/native.argv"
+  [ "$(awk '/^--cluster-size$/ { getline; print }' "$CI_RUN_DIR/native.argv")" = 5 ]
+  if grep -Fqx -- -j "$CI_RUN_DIR/native.argv"; then exit 1; fi
+  if grep -Fqx -- --query-timeout "$CI_RUN_DIR/native.argv"; then exit 1; fi
+
+  mv "$CI_RUN_DIR/native.argv" "$CI_RUN_DIR/main.argv"
+  NOVA_CI_NATIVE_CROSS_PROCESS_CORE=1
+  ci_cross_process_suites() { printf 'optimizer-dist\n'; }
+  SQL_QUERY_TIMEOUT_SECONDS=42
+  run_cross_process_sql_suites
+  [ "$(awk '/^--cluster-size$/ { getline; print }' "$CI_RUN_DIR/native.argv")" = 3 ]
+  [ "$(awk '/^--query-timeout$/ { getline; print }' "$CI_RUN_DIR/native.argv")" = 42 ]
+  if grep -Fqx -- -j "$CI_RUN_DIR/native.argv"; then exit 1; fi
+  if grep -Fqx -- --include-explicit "$CI_RUN_DIR/native.argv"; then exit 1; fi
+
+  mv "$CI_RUN_DIR/native.argv" "$CI_RUN_DIR/core.argv"
+  ci_start_external_sql_fixture() {
+    printf '%s\n' "$@" > "$CI_RUN_DIR/external-check.argv"
+    return 75
+  }
+  SQL_CLUSTER_MODE=all-in-one
+  SQL_CLUSTER_SIZE=1
+  code=0
+  run_sql_suites || code=$?
+  [ "$code" = 75 ]
+  [ "$(awk '/^--cluster-mode$/ { getline; print }' "$CI_RUN_DIR/external-check.argv")" = all-in-one ]
+  [ ! -e "$CI_RUN_DIR/native.argv" ]
+)
+
 echo 'local-full-ci-classification-test: PASS'

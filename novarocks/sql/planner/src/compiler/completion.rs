@@ -53,7 +53,10 @@ use crate::planning::dml::DmlStatisticsEvidence;
 
 /// UEA-4 completion limits shared by every physical-plan producer.
 pub const DEFAULT_COMPLETION_LIMITS: CompletionLimits = CompletionLimits {
-    max_rounds: 4,
+    // A query can use all six fixed phases: MV discovery, initial catalog,
+    // table changes, sequence arguments, statistics, and provider inputs.
+    // Catalog follow-ups that discover new dependencies are counted separately.
+    max_rounds: 6,
     max_distinct_needs: 4096,
     max_exchange_bytes: 32 * 1024 * 1024,
 };
@@ -115,6 +118,7 @@ impl CompileNeedId {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NeedKind {
     TableSequenceArgument,
+    TableChanges,
     CatalogRelation,
     Statistics,
     MaterializedView,
@@ -415,6 +419,7 @@ impl ProviderPredicateOccurrenceId {
 #[derive(Clone, PartialEq)]
 pub struct ProviderReadColumnNeed {
     ordinal: u32,
+    relation_column_index: Option<u32>,
     name: Box<str>,
     engine_type: ValueType,
     connector_type: ConnectorValueType,
@@ -439,6 +444,7 @@ impl ProviderReadColumnNeed {
         }
         Ok(Self {
             ordinal,
+            relation_column_index: None,
             name,
             engine_type,
             connector_type,
@@ -447,6 +453,16 @@ impl ProviderReadColumnNeed {
 
     pub const fn ordinal(&self) -> u32 {
         self.ordinal
+    }
+
+    /// Position in the original relation, before projection or output aliasing.
+    pub const fn relation_column_index(&self) -> Option<u32> {
+        self.relation_column_index
+    }
+
+    pub(super) const fn with_relation_column_index(mut self, index: u32) -> Self {
+        self.relation_column_index = Some(index);
+        self
     }
 
     pub fn name(&self) -> &str {
@@ -511,6 +527,12 @@ pub enum ProviderReadRelationNeed {
         from_snapshot_id: i64,
         to_snapshot_id: i64,
     },
+    TableChanges {
+        relation: TableIdentity,
+        occurrence: novarocks_sql_parser::Span,
+        start_snapshot_id: i64,
+        end_snapshot_id: i64,
+    },
     MvTarget {
         relation: TableIdentity,
         target_table_uuid: String,
@@ -553,6 +575,7 @@ impl ProviderReadRelationNeed {
             | Self::FrozenInputSet { relation, .. }
             | Self::Metadata { relation, .. }
             | Self::Delta { relation, .. }
+            | Self::TableChanges { relation, .. }
             | Self::MvTarget { relation, .. }
             | Self::MvContentTarget { relation, .. }
             | Self::PinnedFileSet { relation } => relation,
@@ -568,6 +591,7 @@ impl ProviderReadRelationNeed {
             | Self::MvContentTarget { .. } => ConnectorReadRelationKind::Table,
             Self::Metadata { .. } => ConnectorReadRelationKind::SystemTable,
             Self::Delta { .. } => ConnectorReadRelationKind::ChangeWindow,
+            Self::TableChanges { .. } => ConnectorReadRelationKind::TableFunction,
         }
     }
 }
@@ -596,6 +620,17 @@ impl fmt::Debug for ProviderReadRelationNeed {
                 debug
                     .field("from_snapshot_id", from_snapshot_id)
                     .field("to_snapshot_id", to_snapshot_id);
+            }
+            Self::TableChanges {
+                occurrence,
+                start_snapshot_id,
+                end_snapshot_id,
+                ..
+            } => {
+                debug
+                    .field("occurrence", occurrence)
+                    .field("start_snapshot_id", start_snapshot_id)
+                    .field("end_snapshot_id", end_snapshot_id);
             }
             Self::MvTarget {
                 target_snapshot_id,
@@ -908,7 +943,16 @@ fn validate_provider_relation(
     id: CompileNeedId,
     relation: &ProviderReadRelationNeed,
 ) -> Result<(), CompletionProtocolError> {
-    validate_relation_identity(relation.relation())?;
+    if let ProviderReadRelationNeed::TableChanges { relation, .. } = relation {
+        if relation.catalog.is_empty() || relation.namespace.is_empty() || relation.table.is_empty()
+        {
+            return Err(CompletionProtocolError::InvalidRelationIdentity(Box::new(
+                relation.clone(),
+            )));
+        }
+    } else {
+        validate_relation_identity(relation.relation())?;
+    }
     let invalid_snapshot = match relation {
         ProviderReadRelationNeed::Data { version, .. }
         | ProviderReadRelationNeed::FrozenInputSet { version, .. }
@@ -926,7 +970,8 @@ fn validate_provider_relation(
         ProviderReadRelationNeed::MvContentTarget {
             target_snapshot_id, ..
         } => *target_snapshot_id < 0,
-        ProviderReadRelationNeed::PinnedFileSet { .. } => false,
+        ProviderReadRelationNeed::TableChanges { .. }
+        | ProviderReadRelationNeed::PinnedFileSet { .. } => false,
     };
     if invalid_snapshot {
         return Err(CompletionProtocolError::InvalidNeed {
@@ -942,7 +987,6 @@ pub(super) fn provider_relation_need_from_sql_scan(
     relation: TableIdentity,
     scan_kind: &SqlScanKind,
 ) -> Result<ProviderReadRelationNeed, CompletionProtocolError> {
-    validate_relation_identity(&relation)?;
     let need = match scan_kind {
         SqlScanKind::Data { version } => ProviderReadRelationNeed::Data {
             relation,
@@ -964,6 +1008,16 @@ pub(super) fn provider_relation_need_from_sql_scan(
             relation,
             from_snapshot_id: *from_snapshot_id,
             to_snapshot_id: *to_snapshot_id,
+        },
+        SqlScanKind::TableChanges {
+            occurrence,
+            start_snapshot_id,
+            end_snapshot_id,
+        } => ProviderReadRelationNeed::TableChanges {
+            relation,
+            occurrence: *occurrence,
+            start_snapshot_id: *start_snapshot_id,
+            end_snapshot_id: *end_snapshot_id,
         },
         SqlScanKind::PinnedFileSet => ProviderReadRelationNeed::PinnedFileSet { relation },
         SqlScanKind::MvContentTarget {
@@ -1161,6 +1215,7 @@ impl SystemTableSnapshotFact {
 #[derive(Clone, Debug, PartialEq)]
 pub enum SqlNeedBatch {
     TableSequenceArguments(Box<[super::TableSequenceArgumentNeed]>),
+    TableChanges(Box<[super::TableChangesNeed]>),
     CatalogRelations(Box<[CatalogRelationNeed]>),
     Statistics(Box<[StatisticsNeed]>),
     MaterializedViews(Box<[MaterializedViewNeed]>),
@@ -1175,6 +1230,7 @@ impl SqlNeedBatch {
     pub const fn kind(&self) -> NeedKind {
         match self {
             Self::TableSequenceArguments(_) => NeedKind::TableSequenceArgument,
+            Self::TableChanges(_) => NeedKind::TableChanges,
             Self::CatalogRelations(_) => NeedKind::CatalogRelation,
             Self::Statistics(_) => NeedKind::Statistics,
             Self::MaterializedViews(_) => NeedKind::MaterializedView,
@@ -1186,6 +1242,7 @@ impl SqlNeedBatch {
     pub fn len(&self) -> usize {
         match self {
             Self::TableSequenceArguments(needs) => needs.len(),
+            Self::TableChanges(needs) => needs.len(),
             Self::CatalogRelations(needs) => needs.len(),
             Self::Statistics(needs) => needs.len(),
             Self::MaterializedViews(needs) => needs.len(),
@@ -1206,6 +1263,7 @@ impl SqlNeedBatch {
             Self::TableSequenceArguments(needs) => {
                 Box::new(needs.iter().map(super::TableSequenceArgumentNeed::id))
             }
+            Self::TableChanges(needs) => Box::new(needs.iter().map(super::TableChangesNeed::id)),
             Self::CatalogRelations(needs) => Box::new(needs.iter().map(CatalogRelationNeed::id)),
             Self::Statistics(needs) => Box::new(needs.iter().map(StatisticsNeed::id)),
             Self::MaterializedViews(needs) => Box::new(needs.iter().map(MaterializedViewNeed::id)),
@@ -1229,6 +1287,9 @@ impl SqlNeedBatch {
                 needs.len(),
                 std::mem::size_of::<super::TableSequenceArgumentNeed>(),
             ),
+            Self::TableChanges(needs) => {
+                checked_mul(needs.len(), std::mem::size_of::<super::TableChangesNeed>())
+            }
             Self::CatalogRelations(needs) => checked_sum([
                 checked_mul(needs.len(), std::mem::size_of::<CatalogRelationNeed>()),
                 checked_sum(needs.iter().map(catalog_relation_need_bytes)),
@@ -2096,6 +2157,7 @@ impl ProviderReadFact {
 #[derive(Debug)]
 pub enum SqlFactBatch {
     TableSequenceArguments(Box<[super::TableSequenceArgumentFact]>),
+    TableChanges(Box<[super::TableChangesFact]>),
     CatalogRelations(Box<[CatalogRelationFact]>),
     Statistics(Box<[StatisticsFact]>),
     MaterializedViews(Box<[MaterializedViewFact]>),
@@ -2110,6 +2172,7 @@ impl SqlFactBatch {
     pub const fn kind(&self) -> NeedKind {
         match self {
             Self::TableSequenceArguments(_) => NeedKind::TableSequenceArgument,
+            Self::TableChanges(_) => NeedKind::TableChanges,
             Self::CatalogRelations(_) => NeedKind::CatalogRelation,
             Self::Statistics(_) => NeedKind::Statistics,
             Self::MaterializedViews(_) => NeedKind::MaterializedView,
@@ -2121,6 +2184,7 @@ impl SqlFactBatch {
     fn len(&self) -> usize {
         match self {
             Self::TableSequenceArguments(facts) => facts.len(),
+            Self::TableChanges(facts) => facts.len(),
             Self::CatalogRelations(facts) => facts.len(),
             Self::Statistics(facts) => facts.len(),
             Self::MaterializedViews(facts) => facts.len(),
@@ -2137,6 +2201,7 @@ impl SqlFactBatch {
             Self::TableSequenceArguments(facts) => {
                 Box::new(facts.iter().map(super::TableSequenceArgumentFact::id))
             }
+            Self::TableChanges(facts) => Box::new(facts.iter().map(super::TableChangesFact::id)),
             Self::CatalogRelations(facts) => Box::new(facts.iter().map(CatalogRelationFact::id)),
             Self::Statistics(facts) => Box::new(facts.iter().map(StatisticsFact::id)),
             Self::MaterializedViews(facts) => Box::new(facts.iter().map(MaterializedViewFact::id)),
@@ -2159,6 +2224,10 @@ impl SqlFactBatch {
                 facts.len(),
                 std::mem::size_of::<super::TableSequenceArgumentFact>(),
             )?),
+            Self::TableChanges(facts) => {
+                let bytes = checked_sum(facts.iter().map(|fact| Ok(fact.retained_bytes())))?;
+                Ok(bytes)
+            }
             Self::CatalogRelations(facts) => Ok(checked_sum(facts.iter().map(catalog_fact_bytes))?),
             Self::Statistics(facts) => Ok(checked_sum(facts.iter().map(statistics_fact_bytes))?),
             Self::MaterializedViews(facts) => materialized_view_facts_bytes(facts),
@@ -2291,6 +2360,7 @@ impl CatalogExchangeBudget {
 /// capability or is visible to an application.
 pub(crate) enum CompilerContinuation {
     TableSequence(Box<super::completion_driver::SqlTableSequenceCompletionState>),
+    TableChanges(Box<super::SqlCatalogCompletionState>),
     Catalog(Box<super::SqlCatalogCompletionState>),
     Statistics(Box<super::SqlStatisticsCompletionState>),
     MaterializedView(Box<super::SqlMaterializedViewCompletionState>),
@@ -2563,6 +2633,9 @@ impl SqlCompiler {
                 CompilerContinuation::TableSequence(state),
                 SqlFactBatch::TableSequenceArguments(facts),
             ) => super::completion_driver::resume_table_sequence(*state, facts, control)?,
+            (CompilerContinuation::TableChanges(state), SqlFactBatch::TableChanges(facts)) => {
+                super::completion_driver::resume_table_changes(*state, facts, control)?
+            }
             (CompilerContinuation::Catalog(state), SqlFactBatch::CatalogRelations(facts)) => {
                 super::resume_catalog(*state, facts, control)?
             }
@@ -2608,6 +2681,7 @@ impl CompilerContinuation {
     const fn kind(&self) -> NeedKind {
         match self {
             Self::TableSequence(_) => NeedKind::TableSequenceArgument,
+            Self::TableChanges(_) => NeedKind::TableChanges,
             Self::Catalog(_) => NeedKind::CatalogRelation,
             Self::Statistics(_) => NeedKind::Statistics,
             Self::MaterializedView(_) => NeedKind::MaterializedView,
@@ -3286,6 +3360,20 @@ fn validate_fact_semantics(
     facts: &SqlFactBatch,
 ) -> Result<(), CompletionProtocolError> {
     match (needs, facts) {
+        (SqlNeedBatch::TableChanges(needs), SqlFactBatch::TableChanges(facts)) => {
+            let expected = needs
+                .iter()
+                .map(|need| (need.id(), need))
+                .collect::<BTreeMap<_, _>>();
+            for fact in facts {
+                if !fact.matches(expected[&fact.id()]) {
+                    return Err(CompletionProtocolError::InvalidFact {
+                        id: fact.id(),
+                        reason: "table_changes relation fact differs from its invocation",
+                    });
+                }
+            }
+        }
         (
             SqlNeedBatch::TableSequenceArguments(needs),
             SqlFactBatch::TableSequenceArguments(facts),
@@ -3762,6 +3850,7 @@ fn provider_relation_dynamic_bytes(
         | ProviderReadRelationNeed::FrozenInputSet { .. }
         | ProviderReadRelationNeed::Metadata { .. }
         | ProviderReadRelationNeed::Delta { .. }
+        | ProviderReadRelationNeed::TableChanges { .. }
         | ProviderReadRelationNeed::PinnedFileSet { .. } => 0,
         ProviderReadRelationNeed::MvTarget {
             target_table_uuid, ..

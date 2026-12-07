@@ -30,7 +30,10 @@ pub use nominal_binary_cells::{
     NominalBinaryCellObserver, NominalBinaryValue, visit_nominal_binary_cells,
 };
 pub use recipe::{BatchRecipe, DictionarySlot, RecipeField, RepresentationPolicy};
-pub use unit::{CodecError, DecodeKind, DecodeMessage, UnitObserver, decode_unit, encode_unit};
+pub use unit::{
+    CodecError, DecodeKind, DecodeMessage, FLAT_VIEW_FUNDING_PREFIX_BYTES, UnitObserver,
+    aligned_flat_view_body_bytes, decode_unit, encode_unit,
+};
 
 #[cfg(test)]
 mod tests;

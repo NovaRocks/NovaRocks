@@ -23,6 +23,10 @@ use crate::{
     authority::{MemoryAuthority, Shared},
     domain::FundingDomain,
     error::{CapacityError, MetadataRegistryLabel, Refusal},
+    lane::{
+        store::{WorkMemorySample, WorkScan},
+        work::WorkAuthority,
+    },
     sync::{Arc, Ordering},
 };
 use std::time::{Duration, Instant};
@@ -32,6 +36,109 @@ pub enum MaintenanceReason {
     ShortageCandidate,
     ExplicitLocalReclaim,
     FundingRecordPressure,
+}
+
+/// The caller shares this counter across every request advanced in one round.
+#[derive(Debug)]
+pub struct RecordVisitBudget {
+    remaining: usize,
+    visited: usize,
+}
+
+impl RecordVisitBudget {
+    pub const fn new(remaining: usize) -> Self {
+        Self {
+            remaining,
+            visited: 0,
+        }
+    }
+
+    pub const fn remaining(&self) -> usize {
+        self.remaining
+    }
+
+    pub const fn visited(&self) -> usize {
+        self.visited
+    }
+
+    /// Charge visits made by the original host outside a ledger call.
+    pub fn try_visit(&mut self, visits: usize) -> bool {
+        self.spend(visits)
+    }
+
+    /// Leave some of this turn's allowance for the host's next observation.
+    pub fn with_reserved<T>(
+        &mut self,
+        reserve: usize,
+        operation: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let mut available = Self::new(self.remaining.saturating_sub(reserve));
+        let result = operation(&mut available);
+        assert!(self.spend(available.visited()));
+        result
+    }
+
+    pub(crate) fn spend(&mut self, visits: usize) -> bool {
+        let Some(remaining) = self.remaining.checked_sub(visits) else {
+            return false;
+        };
+        self.remaining = remaining;
+        self.visited += visits;
+        true
+    }
+}
+
+/// Unfinished observation and settlement owned by one original request.
+#[derive(Debug, Default)]
+pub struct DomainRequestProgress {
+    original: Option<(WorkAuthority, crate::AccountId, u64, bool)>,
+    granted: bool,
+    work_scan: WorkScan,
+    sample: Option<WorkMemorySample>,
+    coverage: Option<CoverageReceipt>,
+    refusal: Option<Refusal>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct LegacyWorkObservation {
+    scan: WorkScan,
+    sample: Option<WorkMemorySample>,
+    coverage: Option<CoverageReceipt>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettlementNext {
+    /// The owner can advance the request in a subsequent bounded round.
+    Scan,
+    /// Only currently active Work remains to be observed at a safe point.
+    Activity { observed: u64 },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettlementProgress {
+    pub coverage: CoverageReceipt,
+    pub refusal: Option<Refusal>,
+    pub next: SettlementNext,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DomainRequestStep {
+    Granted(FundingDomain),
+    Pending(SettlementProgress),
+    SharedShortage(ShortageReceipt),
+    Refused(CapacityError),
+}
+
+enum RequestHost {
+    Legacy { first_scope: bool },
+    Begin,
+    Advance,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConstraintVersion {
+    pub policy_revision: crate::PolicyVersion,
+    pub ledger_revision: u64,
 }
 #[derive(Debug, Default)]
 pub(crate) struct MaintenanceState {
@@ -43,6 +150,10 @@ pub(crate) struct MaintenanceState {
     pub pending: bool,
     pub deferred_active: u64,
     pub membership_revision: u64,
+    funding_revision: u64,
+    observation_visits: usize,
+    draining_visits: Option<usize>,
+    work_scan: WorkScan,
     pub started_at: Option<Instant>,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,12 +169,96 @@ pub struct CoverageReceipt {
     pub work_revision: u64,
     pub started_at: Instant,
     pub observed_at: Instant,
+    funding_revision: u64,
+    records_complete: bool,
+    waiting_for_work: bool,
+}
+
+impl MaintenanceState {
+    fn receipt(&self) -> CoverageReceipt {
+        let now = Instant::now();
+        CoverageReceipt {
+            epoch: self.epoch,
+            scanned: self.cursor,
+            upper: self.upper,
+            complete: false,
+            deferred_active: self.deferred_active,
+            capacity_revision: 0,
+            root_revision: 0,
+            membership_revision: self.membership_revision,
+            work_revision: 0,
+            started_at: self.started_at.unwrap_or(now),
+            observed_at: now,
+            funding_revision: self.funding_revision,
+            records_complete: !self.busy
+                && self.cursor == self.upper
+                && self.observation_visits == 0
+                && self.draining_visits == Some(0),
+            waiting_for_work: false,
+        }
+    }
+
+    fn take_sweep(&mut self) -> Self {
+        Self {
+            busy: false,
+            work_scan: std::mem::take(&mut self.work_scan),
+            ..*self
+        }
+    }
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShortageReceipt {
     pub refusal: Refusal,
     pub coverage: CoverageReceipt,
     pub rechecked_at: Instant,
+    issuer: WorkAuthority,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Availability {
+    sample: Option<WorkMemorySample>,
+    balance: Option<u64>,
+    version: u64,
+}
+
+impl Shared {
+    pub(crate) fn covered_work(&self, sample: WorkMemorySample) -> Option<u64> {
+        let (query, residual) = sample.quiescent_extra()?;
+        (self.work_authority.observation_idle()
+            && self.work_authority.revision() == sample.revision)
+            .then(|| query.saturating_add(residual))
+    }
+
+    pub(crate) fn publish_root_balance(
+        &self,
+        committed: u64,
+        sample: Option<WorkMemorySample>,
+        target_increased: bool,
+    ) {
+        // Callers hold the root ledger or its exclusive gate. Work changes
+        // are sampled independently and never take the ledger on a hook.
+        let mut availability = self.availability.lock().unwrap();
+        let mut improved = target_increased;
+        if let Some(sample) = sample
+            && self.covered_work(sample).is_some()
+        {
+            availability.sample = Some(sample);
+        }
+        if let Some(extra) = availability
+            .sample
+            .and_then(|sample| self.covered_work(sample))
+        {
+            let balance = self
+                .target
+                .load(Ordering::Acquire)
+                .saturating_sub(committed.saturating_add(extra));
+            improved |= availability
+                .balance
+                .is_some_and(|previous| balance > previous);
+            availability.balance = Some(balance);
+        }
+        availability.version += u64::from(improved);
+    }
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RequestOutcome {
@@ -85,11 +280,14 @@ pub(crate) fn request(shared: &Shared, _reason: MaintenanceReason) -> u64 {
     if !m.pending {
         m.epoch += 1;
         m.cursor = 0;
+        m.membership_revision = shared.membership_revision.load(Ordering::Acquire);
+        m.funding_revision = shared.funding_authority.revision();
         m.domain_upper = shared.domains.lock().unwrap().upper;
         m.upper = m.domain_upper + shared.accounts.lock().unwrap().upper;
         m.pending = true;
         m.deferred_active = 0;
-        m.membership_revision = shared.membership_revision.load(Ordering::Acquire);
+        m.observation_visits = shared.observation_lanes.lock().unwrap().span();
+        m.draining_visits = None;
         m.started_at = Some(Instant::now());
     }
     m.epoch
@@ -99,54 +297,47 @@ impl MemoryAuthority {
         request(&self.shared, reason)
     }
     pub fn maintain(&self, budget: usize) -> CoverageReceipt {
-        // Independently driven maintenance starts a successor sweep after a
-        // completed one, so late releases do not require the producer to wake.
+        self.maintain_with_budget(&mut RecordVisitBudget::new(budget), None)
+    }
+
+    fn maintain_with_budget(
+        &self,
+        budget: &mut RecordVisitBudget,
+        work: Option<WorkMemorySample>,
+    ) -> CoverageReceipt {
         request(&self.shared, MaintenanceReason::ExplicitLocalReclaim);
-        let (epoch, mut cursor, upper, domain_upper, mut deferred) = {
+        let mut sweep = {
             let mut m = self.shared.maintenance.lock().unwrap();
             if m.busy {
-                return self.coverage(&m, false);
+                let mut receipt = m.receipt();
+                drop(m);
+                self.finish_coverage(&mut receipt, None);
+                return receipt;
             }
+            // Preserve visible progress while the owner performs visits
+            // outside the coordinator lock.
             m.busy = true;
-            (
-                m.epoch,
-                m.cursor,
-                m.upper,
-                m.domain_upper,
-                m.deferred_active,
-            )
+            m.take_sweep()
         };
-        let mut scanned = 0;
-        while cursor < upper && scanned < budget {
-            if cursor < domain_upper {
+        while sweep.cursor < sweep.upper && budget.spend(1) {
+            let cursor = sweep.cursor;
+            if cursor < sweep.domain_upper {
                 let record = self.shared.domains.lock().unwrap().records[cursor].clone();
                 if let Some(record) = record {
                     let domain = FundingDomain(record);
-                    // Capture before accepting facts: anything published after
-                    // this cutoff invalidates actionable coverage until recheck.
-                    let cutoff = domain.0.lane.record().sequence.load(Ordering::Acquire);
                     domain.settle();
-                    let deferred_to_writer = {
-                        let mut state = domain.0.state.lock().unwrap();
-                        // Record the request while this writer still owns its detach.
-                        if state.active {
-                            state.drain_requested = true;
-                        }
-                        state.active
-                    };
-                    if deferred_to_writer {
-                        deferred += 1;
-                        domain.0.covered_sequence.store(cutoff, Ordering::Relaxed);
-                        domain.0.covered_epoch.store(epoch, Ordering::Release);
+                    let mut state = domain.0.state.lock().unwrap();
+                    if state.active {
+                        state.drain_requested = true;
+                        sweep.deferred_active += 1;
                     } else {
+                        drop(state);
                         domain.drain_idle();
-                        domain.0.covered_sequence.store(cutoff, Ordering::Relaxed);
-                        domain.0.covered_epoch.store(epoch, Ordering::Release);
                         self.reclaim_record(domain, cursor);
                     }
                 }
             } else {
-                let index = cursor - domain_upper;
+                let index = cursor - sweep.domain_upper;
                 let account = self.shared.accounts.lock().unwrap().records[index]
                     .as_ref()
                     .and_then(|a| a.upgrade())
@@ -155,21 +346,42 @@ impl MemoryAuthority {
                     account.return_slack(u64::MAX);
                 }
             }
-            cursor += 1;
-            scanned += 1;
+            sweep.cursor += 1;
         }
-        self.shared.prune_observations(budget);
-        self.shared.record_store.store().reclaim(budget);
-        let mut m = self.shared.maintenance.lock().unwrap();
-        assert_eq!(
-            m.epoch, epoch,
-            "coalesced epoch remains owned until batch commit"
-        );
-        m.cursor = cursor;
-        m.deferred_active = deferred;
-        m.busy = false;
-        m.pending = cursor != upper;
-        self.coverage(&m, !m.pending)
+        let store = self.shared.record_store.store();
+        let mut observed_work = None;
+        if sweep.cursor == sweep.upper {
+            let visits = self
+                .shared
+                .prune_observations(sweep.observation_visits.min(budget.remaining()));
+            assert!(budget.spend(visits));
+            sweep.observation_visits -= visits;
+            if sweep.observation_visits == 0 {
+                let pending = sweep
+                    .draining_visits
+                    .get_or_insert_with(|| store.draining_len());
+                let batch = (*pending).min(budget.remaining());
+                let (visited, _) = store.reclaim_visits(batch);
+                assert!(budget.spend(visited));
+                *pending = if visited < batch {
+                    0
+                } else {
+                    *pending - visited
+                };
+                if *pending == 0 {
+                    observed_work = work.filter(|s| self.work_sample_current(*s)).or_else(|| {
+                        sweep
+                            .work_scan
+                            .complete(store, &self.shared.work_authority, budget)
+                    });
+                }
+            }
+        }
+        sweep.pending = observed_work.is_none();
+        let mut receipt = sweep.receipt();
+        self.finish_coverage(&mut receipt, observed_work);
+        *self.shared.maintenance.lock().unwrap() = sweep;
+        receipt
     }
     fn reclaim_record(&self, domain: FundingDomain, index: usize) {
         loop {
@@ -247,77 +459,157 @@ impl MemoryAuthority {
             return;
         }
     }
-    fn coverage(&self, m: &MaintenanceState, complete: bool) -> CoverageReceipt {
-        let work = self
-            .shared
-            .record_store
-            .store()
-            .sample_work(&self.shared.work_authority);
-        CoverageReceipt {
-            epoch: m.epoch,
-            scanned: m.cursor,
-            upper: m.upper,
-            complete: complete && work.covered_extra().is_some(),
-            deferred_active: m.deferred_active,
-            capacity_revision: self.shared.capacity_revision.load(Ordering::Acquire),
-            root_revision: self.root().0.ledger.lock().unwrap().revision,
-            membership_revision: m.membership_revision,
-            work_revision: work.revision,
-            started_at: m.started_at.unwrap_or_else(Instant::now),
-            observed_at: Instant::now(),
-        }
+    fn work_sample_current(&self, sample: WorkMemorySample) -> bool {
+        sample.revision_stable && sample.revision == self.shared.work_authority.revision()
     }
-    /// Validate an observation interval before using shortage as a control fact.
-    /// A newer publication, membership change, policy/ledger revision or age
-    /// expiry requires another bounded settlement and exact request recheck.
-    /// Decisions still recheck at their own commit boundary; no snapshot pins
-    /// future allocation/free events.
-    pub fn shortage_is_fresh(&self, receipt: &ShortageReceipt, max_age: Duration) -> bool {
-        let accounts = self.shared.account_list();
-        let _gate = self.root().0.gate.read().unwrap();
-        let coverage = &receipt.coverage;
-        let work = self
-            .shared
-            .record_store
-            .store()
-            .sample_work(&self.shared.work_authority);
-        if !coverage.complete
-            || receipt.rechecked_at.elapsed() > max_age
-            || coverage.capacity_revision != self.shared.capacity_revision.load(Ordering::Acquire)
-            || coverage.membership_revision
-                != self.shared.membership_revision.load(Ordering::Acquire)
-            || coverage.root_revision != self.root().0.ledger.lock().unwrap().revision
-            || work.covered_extra().is_none()
-            || coverage.work_revision != work.revision
-        {
-            return false;
-        }
-        let Some(constraint) = accounts
-            .iter()
-            .find(|a| a.id() == receipt.refusal.constraint_account)
-        else {
-            return false;
-        };
-        let state = constraint.0.ledger.lock().unwrap();
-        if state.version != receipt.refusal.policy_revision
-            || state.revision != receipt.refusal.ledger_revision
-        {
-            return false;
-        }
-        drop(state);
-        let upper = self.shared.domains.lock().unwrap().upper;
-        for index in 0..upper {
-            let domain = self.shared.domains.lock().unwrap().records[index].clone();
-            if let Some(domain) = domain
-                && (domain.covered_epoch.load(Ordering::Acquire) != coverage.epoch
-                    || domain.covered_sequence.load(Ordering::Acquire)
-                        != domain.lane.record().sequence.load(Ordering::Acquire))
-            {
-                return false;
+
+    fn work_sample_usable(&self, sample: WorkMemorySample) -> bool {
+        self.work_sample_current(sample) && self.shared.work_authority.observation_idle()
+    }
+
+    fn finish_coverage(&self, receipt: &mut CoverageReceipt, work: Option<WorkMemorySample>) {
+        receipt.capacity_revision = self.shared.capacity_revision.load(Ordering::Acquire);
+        receipt.work_revision = self.shared.work_authority.revision();
+        if let Some(work) = work {
+            let root = self.root().0.ledger.lock().unwrap();
+            receipt.root_revision = root.revision;
+            receipt.complete = receipt.records_complete && self.shared.covered_work(work).is_some();
+            receipt.waiting_for_work =
+                self.work_sample_current(work) && !self.shared.work_authority.observation_idle();
+            if receipt.complete && self.record_coverage_current(receipt) {
+                self.shared
+                    .publish_root_balance(root.committed, Some(work), false);
             }
         }
-        true
     }
+
+    fn record_coverage_current(&self, coverage: &CoverageReceipt) -> bool {
+        coverage.records_complete
+            && coverage.capacity_revision == self.shared.capacity_revision.load(Ordering::Acquire)
+            && coverage.membership_revision
+                == self.shared.membership_revision.load(Ordering::Acquire)
+            && self.shared.funding_authority.observation_idle()
+            && coverage.funding_revision == self.shared.funding_authority.revision()
+    }
+
+    fn preserved_coverage(&self, coverage: &CoverageReceipt) -> bool {
+        self.record_coverage_current(coverage)
+            && coverage.root_revision == self.root().0.ledger.lock().unwrap().revision
+    }
+
+    pub fn availability_version(&self) -> u64 {
+        self.shared.availability.lock().unwrap().version
+    }
+
+    pub fn activity_version(&self) -> u64 {
+        self.shared.work_authority.activity_version()
+    }
+
+    fn request_constraint(
+        &self,
+        account: &crate::Account,
+        constraint: crate::AccountId,
+    ) -> Option<crate::Account> {
+        if self.validate_account(account).is_err() {
+            return None;
+        }
+        let mut current = Some(account);
+        while let Some(node) = current {
+            if node.id() == constraint {
+                return Some(node.clone());
+            }
+            current = node.0.parent.as_ref();
+        }
+        None
+    }
+
+    /// Reads the exact original constraint from the requesting ancestry.
+    pub fn constraint_version(
+        &self,
+        account: &crate::Account,
+        constraint: crate::AccountId,
+    ) -> Option<ConstraintVersion> {
+        let account = self.request_constraint(account, constraint)?;
+        let state = account.0.ledger.lock().unwrap();
+        Some(ConstraintVersion {
+            policy_revision: state.version,
+            ledger_revision: state.revision,
+        })
+    }
+
+    pub fn constraint_version_for_refusal(
+        &self,
+        account: &crate::Account,
+        refusal: &Refusal,
+    ) -> Option<ConstraintVersion> {
+        self.validate_account(account).ok()?;
+        if account.id() != refusal.request_account {
+            return None;
+        }
+        let account = self.constraint_from_refusal(refusal)?;
+        let state = account.0.ledger.lock().unwrap();
+        Some(ConstraintVersion {
+            policy_revision: state.version,
+            ledger_revision: state.revision,
+        })
+    }
+
+    fn constraint_from_refusal(&self, refusal: &Refusal) -> Option<crate::Account> {
+        let accounts = self.shared.accounts.lock().unwrap();
+        accounts
+            .records
+            .get(refusal.constraint_slot)
+            .and_then(Option::as_ref)
+            .and_then(|account| account.upgrade())
+            .map(crate::Account)
+            .filter(|account| account.id() == refusal.constraint_account)
+    }
+
+    /// Validate the exact epoch and constraint without traversing the
+    /// registries. The slot lookup is generation-checked against AccountId.
+    pub fn shortage_is_fresh(&self, receipt: &ShortageReceipt, max_age: Duration) -> bool {
+        let mut budget = RecordVisitBudget::new(2);
+        self.shortage_is_fresh_with_budget(receipt, max_age, &mut budget)
+    }
+
+    fn shortage_is_fresh_with_budget(
+        &self,
+        receipt: &ShortageReceipt,
+        max_age: Duration,
+        budget: &mut RecordVisitBudget,
+    ) -> bool {
+        let visits = if receipt.refusal.constraint_slot == 0 {
+            1
+        } else {
+            2
+        };
+        if receipt.issuer != self.shared.work_authority || !budget.spend(visits) {
+            return false;
+        }
+        let account = self.constraint_from_refusal(&receipt.refusal);
+        let gate = self.root().0.gate.write().unwrap();
+        let coverage = &receipt.coverage;
+        if !coverage.complete
+            || receipt.rechecked_at.elapsed() > max_age
+            || !self.preserved_coverage(coverage)
+            || !self.shared.work_authority.observation_idle()
+            || coverage.work_revision != self.shared.work_authority.revision()
+        {
+            return false;
+        }
+        let Some(account) = account else { return false };
+        let state = account.0.ledger.lock().unwrap();
+        let usable = state.version == receipt.refusal.policy_revision
+            && state.revision == receipt.refusal.ledger_revision
+            && self.shared.work_authority.observation_idle()
+            && coverage.work_revision == self.shared.work_authority.revision()
+            && self.shared.funding_authority.observation_idle()
+            && coverage.funding_revision == self.shared.funding_authority.revision();
+        drop(state);
+        drop(gate);
+        usable
+    }
+
     /// Checks capability ownership only. This grants no funding domain.
     pub fn validate_account(&self, account: &crate::Account) -> Result<(), CapacityError> {
         if !Arc::ptr_eq(&self.shared, &account.0.shared) {
@@ -327,8 +619,7 @@ impl MemoryAuthority {
         }
         Ok(())
     }
-    /// No actionable shared shortage can escape before a bounded sweep and
-    /// exact recheck under current target/policy qualification.
+
     pub fn request_domain(
         &self,
         account: &crate::Account,
@@ -338,9 +629,8 @@ impl MemoryAuthority {
         self.request_domain_inner(account, bytes, budget, false)
     }
 
-    /// Reserves the admitted workset through the caller's first synchronous
-    /// scope entry. The caller must stop the original producer if entry is
-    /// abandoned, so idle backing can return to the shared ledger.
+    /// Hold original rights through first scope entry. Abandoned entry must
+    /// stop the producer and return those still-unconsumed rights.
     pub fn request_domain_for_scope(
         &self,
         account: &crate::Account,
@@ -357,49 +647,246 @@ impl MemoryAuthority {
         budget: usize,
         first_scope: bool,
     ) -> RequestOutcome {
-        if let Err(error) = self.validate_account(account) {
-            return RequestOutcome::Refused(error);
+        // The pre-existing caller API retains no request-local cursor. Keep
+        // its Work observation reusable without retaining any original request.
+        let mut previous = self.shared.legacy_work_observation.lock().unwrap();
+        let mut progress = DomainRequestProgress {
+            work_scan: std::mem::take(&mut previous.scan),
+            sample: previous.sample,
+            coverage: previous.coverage.take(),
+            ..DomainRequestProgress::default()
+        };
+        let outcome = self.domain_request_step(
+            account,
+            bytes,
+            &mut progress,
+            &mut RecordVisitBudget::new(budget),
+            RequestHost::Legacy { first_scope },
+        );
+        *previous = LegacyWorkObservation {
+            scan: progress.work_scan,
+            sample: progress.sample,
+            // A returned terminal decision ends the old owner's attempt.
+            // New attempts must give newly dropped record handles a sweep.
+            coverage: if matches!(outcome, DomainRequestStep::Pending(_)) {
+                progress.coverage
+            } else {
+                None
+            },
+        };
+        match outcome {
+            DomainRequestStep::Granted(domain) => RequestOutcome::Granted(domain),
+            DomainRequestStep::Pending(pending) => {
+                RequestOutcome::SettlementPending(pending.coverage)
+            }
+            DomainRequestStep::SharedShortage(receipt) => RequestOutcome::SharedShortage(receipt),
+            DomainRequestStep::Refused(error) => RequestOutcome::Refused(error),
         }
-        let reason = match account.create_requested_domain(bytes, first_scope) {
-            Ok(domain) => return RequestOutcome::Granted(domain),
-            Err(CapacityError::ShortageCandidate(_)) => MaintenanceReason::ShortageCandidate,
+    }
+
+    /// The initial in-scope submission may decide admission but never settles
+    /// other producers. The original caller retains progress on deferral.
+    pub fn begin_domain_request_for_scope(
+        &self,
+        account: &crate::Account,
+        bytes: u64,
+        progress: &mut DomainRequestProgress,
+        budget: &mut RecordVisitBudget,
+    ) -> DomainRequestStep {
+        self.domain_request_step(account, bytes, progress, budget, RequestHost::Begin)
+    }
+
+    /// Advance the same request outside its synchronous Work scope.
+    pub fn advance_domain_request_for_scope(
+        &self,
+        account: &crate::Account,
+        bytes: u64,
+        progress: &mut DomainRequestProgress,
+        budget: &mut RecordVisitBudget,
+    ) -> DomainRequestStep {
+        self.domain_request_step(account, bytes, progress, budget, RequestHost::Advance)
+    }
+
+    fn domain_request_step(
+        &self,
+        account: &crate::Account,
+        bytes: u64,
+        progress: &mut DomainRequestProgress,
+        budget: &mut RecordVisitBudget,
+        host: RequestHost,
+    ) -> DomainRequestStep {
+        if let Err(error) = self.validate_account(account) {
+            return DomainRequestStep::Refused(error);
+        }
+        if progress.granted {
+            return DomainRequestStep::Refused(CapacityError::Invalid {
+                detail: "the original request has already received funding",
+            });
+        }
+        let first_scope = !matches!(host, RequestHost::Legacy { first_scope: false });
+        let settle = !matches!(host, RequestHost::Begin);
+        // Every atomic attempt reaches along the original linked ancestry.
+        // Its whole path must fit before opening any of those records.
+        let admission_visits = if matches!(host, RequestHost::Legacy { .. }) {
+            0
+        } else {
+            account.0.path_len
+        };
+        if !budget.spend(admission_visits) {
+            let mut coverage = progress
+                .coverage
+                .clone()
+                .unwrap_or_else(|| self.shared.maintenance.lock().unwrap().receipt());
+            coverage.complete = false;
+            return pending(progress, coverage, SettlementNext::Scan);
+        }
+        let observed_activity = self.activity_version();
+        let store = self.shared.record_store.store();
+        let work_authority = &self.shared.work_authority;
+        let original = (work_authority.clone(), account.id(), bytes, first_scope);
+        if progress.original.get_or_insert_with(|| original.clone()) != &original {
+            return DomainRequestStep::Refused(CapacityError::Invalid {
+                detail: "settlement progress belongs to a different original request",
+            });
+        }
+        let cached_sample = self.shared.availability.lock().unwrap().sample;
+        progress.sample = progress
+            .sample
+            .filter(|sample| self.work_sample_usable(*sample))
+            .or_else(|| cached_sample.filter(|sample| self.work_sample_usable(*sample)))
+            .or_else(|| progress.work_scan.complete(store, work_authority, budget))
+            .or_else(|| {
+                progress
+                    .sample
+                    .filter(|sample| self.work_sample_current(*sample))
+            });
+
+        let initial = account.create_requested_domain(bytes, first_scope, progress.sample);
+        let reason = match initial {
+            Ok(Some(domain)) => {
+                progress.granted = true;
+                return DomainRequestStep::Granted(domain);
+            }
+            Ok(None) => MaintenanceReason::ShortageCandidate,
+            Err(CapacityError::ShortageCandidate(ref refusal)) => {
+                progress.refusal = Some(refusal.clone());
+                MaintenanceReason::ShortageCandidate
+            }
             Err(CapacityError::MetadataExhausted {
                 registry: MetadataRegistryLabel::FundingRecords,
                 ..
             }) => MaintenanceReason::FundingRecordPressure,
-            Err(error) => return RequestOutcome::Refused(error),
+            Err(error) => return DomainRequestStep::Refused(error),
         };
-        // Stopping a producer leaves its registry entry and stable record in
-        // place until maintenance can verify that no facts or handles survive.
+
         self.request_maintenance(reason);
-        let mut coverage = self.maintain(budget);
-        if !coverage.complete {
-            return RequestOutcome::SettlementPending(coverage);
+        let use_prior = progress
+            .coverage
+            .as_ref()
+            .is_some_and(|coverage| self.preserved_coverage(coverage));
+        let visited_before = budget.visited();
+        let mut coverage = if settle && !use_prior {
+            self.maintain_with_budget(budget, progress.sample)
+        } else if let Some(coverage) = &progress.coverage {
+            let mut coverage = coverage.clone();
+            coverage.complete = false;
+            coverage.waiting_for_work = false;
+            self.finish_coverage(&mut coverage, progress.sample);
+            coverage
+        } else {
+            let mut receipt = self.shared.maintenance.lock().unwrap().receipt();
+            self.finish_coverage(&mut receipt, None);
+            receipt
+        };
+        progress.coverage = Some(coverage.clone());
+        if !settle
+            || (!coverage.records_complete && budget.visited() == visited_before)
+            || (!use_prior && !budget.spend(admission_visits))
+        {
+            return pending(progress, coverage, SettlementNext::Scan);
         }
-        match account.create_requested_domain(bytes, first_scope) {
-            Ok(domain) => RequestOutcome::Granted(domain),
-            Err(CapacityError::ShortageCandidate(mut refusal)) => {
-                refusal.requested = bytes;
-                if refusal.capacity_revision != coverage.capacity_revision {
-                    self.request_maintenance(MaintenanceReason::ShortageCandidate);
-                    return RequestOutcome::SettlementPending(coverage);
+
+        // The sweep can return backing even if all Work are still active.
+        // Recheck the original admission before asking for precise evidence.
+        let await_observation = || {
+            if coverage.waiting_for_work && self.preserved_coverage(&coverage) {
+                SettlementNext::Activity {
+                    observed: observed_activity,
                 }
-                coverage.root_revision = self.root().0.ledger.lock().unwrap().revision;
+            } else {
+                SettlementNext::Scan
+            }
+        };
+        let attempt = if use_prior {
+            initial
+        } else {
+            account.create_requested_domain(bytes, first_scope, progress.sample)
+        };
+        match attempt {
+            Ok(Some(domain)) => {
+                progress.granted = true;
+                DomainRequestStep::Granted(domain)
+            }
+            Ok(None) => {
+                let next = await_observation();
+                pending(progress, coverage, next)
+            }
+            Err(CapacityError::ShortageCandidate(refusal)) => {
+                if !coverage.complete {
+                    progress.refusal = Some(refusal);
+                    let next = await_observation();
+                    return pending(progress, coverage, next);
+                }
                 let receipt = ShortageReceipt {
                     refusal,
-                    coverage,
+                    coverage: coverage.clone(),
                     rechecked_at: Instant::now(),
+                    issuer: work_authority.clone(),
                 };
-                if !self.shortage_is_fresh(&receipt, Duration::from_secs(1)) {
-                    self.request_maintenance(MaintenanceReason::ShortageCandidate);
-                    return RequestOutcome::SettlementPending(receipt.coverage);
+                let freshness_visits = if receipt.refusal.constraint_slot == 0 {
+                    1
+                } else {
+                    2
+                };
+                if budget.remaining() < freshness_visits {
+                    progress.refusal = Some(receipt.refusal);
+                    return pending(progress, coverage, SettlementNext::Scan);
                 }
-                RequestOutcome::SharedShortage(receipt)
+                if self.shortage_is_fresh_with_budget(&receipt, Duration::MAX, budget) {
+                    DomainRequestStep::SharedShortage(receipt)
+                } else {
+                    progress.refusal = Some(receipt.refusal);
+                    progress.coverage = None;
+                    coverage.complete = false;
+                    pending(progress, coverage, SettlementNext::Scan)
+                }
             }
-            Err(error) => RequestOutcome::Refused(error),
+            Err(CapacityError::MetadataExhausted {
+                registry: MetadataRegistryLabel::FundingRecords,
+                ..
+            }) if !self.record_coverage_current(&coverage) => {
+                // Registry retirement raced the final check. A successor
+                // sweep must cover the current records before exhaustion.
+                progress.coverage = None;
+                pending(progress, coverage, SettlementNext::Scan)
+            }
+            Err(error) => DomainRequestStep::Refused(error),
         }
     }
 }
+
+fn pending(
+    progress: &DomainRequestProgress,
+    coverage: CoverageReceipt,
+    next: SettlementNext,
+) -> DomainRequestStep {
+    DomainRequestStep::Pending(SettlementProgress {
+        coverage,
+        refusal: progress.refusal.clone(),
+        next,
+    })
+}
+
 impl FundingDomain {
     pub(crate) fn drain_idle(&self) -> u64 {
         self.trim_idle_to(0)
@@ -408,6 +895,16 @@ impl FundingDomain {
     /// Floor-funded rights return to their protected pool. An active lane's
     /// stock is never touched by this caller-owned control operation.
     pub fn trim_idle_to(&self, retained_free: u64) -> u64 {
+        self.trim_inactive_to(retained_free, false)
+    }
+
+    /// The owner of a funded continuation can release excess stock after the
+    /// previous phase ends. Active scopes and ordinary idle lanes are ignored.
+    pub fn trim_funded_continuation_to(&self, retained_free: u64) -> u64 {
+        self.trim_inactive_to(retained_free, true)
+    }
+
+    fn trim_inactive_to(&self, retained_free: u64, funded_continuation: bool) -> u64 {
         loop {
             let account = self.affiliation();
             let path = Path::new(&account);
@@ -416,7 +913,7 @@ impl FundingDomain {
             if self.affiliation().id() != account.id() {
                 continue;
             }
-            if s.active || s.awaiting_first_scope {
+            if s.active || s.awaiting_funded_scope != funded_continuation {
                 return 0;
             }
             // Floor-backed lanes return idle to the protected account pool;

@@ -26,7 +26,7 @@ fn funded_steps_and_parent_slack_do_not_touch_root_ledger() {
     let d = q.create_domain(4_096).unwrap();
     assert_eq!(a.root().interactions(), before);
     for _ in 0..32 {
-        let mut l = d.activate(1_024, 32).unwrap();
+        let mut l = d.activate(1_024).unwrap();
         let o = l.record_allocation(1_024);
         free(o, 1_024);
         l.finish();

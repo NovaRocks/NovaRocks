@@ -34,7 +34,9 @@ use crate::{
         },
     },
     runtime::{
-        exchange::{ExchangeReceiverPin, SourcedExchangePopResult},
+        exchange::{
+            ExchangeHandoffObligation, ExchangeInputUnit, ExchangeReceiverPin, ExchangeUnitPoll,
+        },
         mem_tracker::{MemTracker, TrackedBytes},
         observable::Observable,
         task::{ExecutionFailure, ExecutionReason, ExecutionResult},
@@ -714,8 +716,16 @@ pub(crate) struct SourceBoundSummary {
     source: ExchangeSource,
     value: SummaryValue,
 }
+
+/// A validated row still owes its wire unit's actual handoff. Coverage errors
+/// leave that handoff unfulfilled and follow the original Task failure path.
+pub(crate) struct ReceivedSummary {
+    summary: SourceBoundSummary,
+    handoff: ExchangeHandoffObligation,
+}
+
 pub(crate) enum SummaryRead {
-    Summary(SourceBoundSummary),
+    Summary(ReceivedSummary),
     Pending(WaitFact),
     End,
 }
@@ -888,26 +898,26 @@ impl SourceBoundSummaryInput {
         }
         let event = self.receiver.observable();
         let generation = event.generation();
-        match self
+        let input = self
             .receiver
-            .try_pop_sourced_with_stats(self.expected.len())
-            .map_err(|e| e.into_execution())?
-        {
-            Some(SourcedExchangePopResult::Chunk(item)) => {
-                let (source, chunk) = item.into_parts();
-                let summary = self.read_summary(source, &chunk)?;
-                #[cfg(novarocks_dev_controls)]
-                if let Some(scope) = &self.diagnostics {
-                    scope.emit("summary_input_handoff", || {
-                        format!(
-                            "source={:?} value={:?} expected={:?}",
-                            summary.source, summary.value, self.expected
-                        )
-                    });
-                }
-                Ok(SummaryRead::Summary(summary))
+            .poll_unit(self.expected.len(), None, &ctx.kernel_control())
+            .map_err(|e| e.into_execution())?;
+        match input {
+            ExchangeUnitPoll::Unit(ExchangeInputUnit {
+                stream,
+                sequence,
+                chunk,
+                ..
+            }) => {
+                let summary = self.read_summary(Some(stream.source()), &chunk)?;
+                let handoff = self
+                    .receiver
+                    .handoff(vec![(stream, sequence)])
+                    .map_err(|e| e.into_execution())?;
+                Ok(SummaryRead::Summary(ReceivedSummary { summary, handoff }))
             }
-            Some(SourcedExchangePopResult::Finished(_)) => {
+            ExchangeUnitPoll::Finished(_) => {
+                ctx.checkpoint()?;
                 self.receiver
                     .complete_input_consumption(self.expected.len())
                     .map_err(|e| e.into_execution())?;
@@ -920,7 +930,7 @@ impl SourceBoundSummaryInput {
                 }
                 Ok(SummaryRead::End)
             }
-            None => {
+            ExchangeUnitPoll::Pending => {
                 #[cfg(novarocks_dev_controls)]
                 if let Some(scope) = &self.diagnostics {
                     scope.emit("summary_input_wait", || {
@@ -938,6 +948,31 @@ impl SourceBoundSummaryInput {
                 }))
             }
         }
+    }
+
+    pub(crate) fn accept_received(
+        &self,
+        received: ReceivedSummary,
+        coverage: &mut SummaryCoverage,
+        ctx: &DriverStep<'_>,
+    ) -> ExecutionResult<()> {
+        let ReceivedSummary { summary, handoff } = received;
+        #[cfg(novarocks_dev_controls)]
+        let (source, value) = (summary.source, summary.value);
+        coverage.accept(summary)?;
+        ctx.checkpoint()?;
+        ctx.check_publication()?;
+        handoff.publish()?;
+        #[cfg(novarocks_dev_controls)]
+        if let Some(scope) = &self.diagnostics {
+            scope.emit("summary_input_handoff", || {
+                format!(
+                    "source={source:?} value={value:?} expected={:?}",
+                    self.expected
+                )
+            });
+        }
+        Ok(())
     }
 }
 fn decode_summary_fields(
@@ -1631,13 +1666,11 @@ pub(crate) mod tests {
             let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
             for _ in 0..2 {
                 work.begin_turn().unwrap();
-                let SummaryRead::Summary(value) = input
-                    .poll(&mut DriverStep::new(&errors, &mut work, &mut conversions))
-                    .unwrap()
-                else {
+                let mut ctx = DriverStep::new(&errors, &mut work, &mut conversions);
+                let SummaryRead::Summary(summary) = input.poll(&mut ctx).unwrap() else {
                     panic!("one row per original source")
                 };
-                coverage.accept(value).unwrap();
+                input.accept_received(summary, &mut coverage, &ctx).unwrap();
             }
             work.begin_turn().unwrap();
             assert!(matches!(
@@ -1828,8 +1861,8 @@ pub(crate) mod tests {
         let SummaryRead::Summary(summary) = input.poll(&mut ctx).unwrap() else {
             panic!("actual summary DATA")
         };
-        assert_eq!(summary.source, fixture.streams[0].source());
-        coverage.accept(summary).unwrap();
+        assert_eq!(summary.summary.source, fixture.streams[0].source());
+        input.accept_received(summary, &mut coverage, &ctx).unwrap();
         assert_eq!(
             match coverage.finish().unwrap() {
                 SummaryValue::WriteCounts(counts) => counts.affected_rows(),
@@ -1922,7 +1955,7 @@ pub(crate) mod tests {
         let SummaryRead::Summary(summary) = input.poll(&mut ctx).unwrap() else {
             panic!("actual sourced DATA")
         };
-        coverage.accept(summary).unwrap();
+        input.accept_received(summary, &mut coverage, &ctx).unwrap();
         assert!(coverage.finish().is_err());
         assert!(matches!(
             input.poll(&mut ctx).unwrap(),
@@ -1932,7 +1965,7 @@ pub(crate) mod tests {
         let SummaryRead::Summary(summary) = input.poll(&mut ctx).unwrap() else {
             panic!("zero sourced DATA")
         };
-        coverage.accept(summary).unwrap();
+        input.accept_received(summary, &mut coverage, &ctx).unwrap();
         assert_eq!(
             match coverage.finish().unwrap() {
                 SummaryValue::WriteCounts(counts) => counts.affected_rows(),
@@ -2340,6 +2373,53 @@ mod source_failure_tests {
     }
 
     #[test]
+    fn rejected_summary_row_cannot_hand_off_its_wire_unit_or_finish_input() {
+        for kind in SummaryKind::ALL {
+            let runtime = IngressFixture::task_state(&RuntimeState::default());
+            let fixture = IngressFixture::new_kind(1, &runtime, kind);
+            let mut input = fixture.input();
+            input
+                .prepare(
+                    fixture.factory.as_ref(),
+                    MemTracker::new_root("summary handoff input"),
+                )
+                .unwrap();
+            let mut coverage = SummaryCoverage::new(
+                input.sources().unwrap(),
+                MemTracker::new_root("summary handoff coverage"),
+            )
+            .unwrap();
+            let errors = runtime.error_state();
+            let mut work = DriverTurn::new(std::num::NonZeroU64::MIN);
+            let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
+            let mut ctx = DriverStep::new(&errors, &mut work, &mut conversions);
+
+            fixture.send_value(0, 1, Some(SummaryValue::zero(kind)), false);
+            let SummaryRead::Summary(first) = input.poll(&mut ctx).unwrap() else {
+                panic!("first record from the exact source")
+            };
+            input.accept_received(first, &mut coverage, &ctx).unwrap();
+            assert_eq!(coverage.finish().unwrap(), SummaryValue::zero(kind));
+
+            fixture.send_value(0, 2, Some(SummaryValue::zero(kind)), true);
+            let SummaryRead::Summary(duplicate) = input.poll(&mut ctx).unwrap() else {
+                panic!("decoded second record from the same exact source")
+            };
+            let error = input
+                .accept_received(duplicate, &mut coverage, &ctx)
+                .unwrap_err();
+            assert!(
+                matches!(original(context(&error)), SummaryFailure::DuplicateSource(actual) if *actual == kind)
+            );
+            assert!(matches!(
+                input.poll(&mut ctx).unwrap(),
+                SummaryRead::Pending(_)
+            ));
+            assert!(input.receiver.complete_input_consumption(1).is_err());
+        }
+    }
+
+    #[test]
     fn summary_normal_end_missing_witness_is_expected_minus_seen_not_the_whole_roster() {
         for kind in SummaryKind::ALL {
             let runtime = IngressFixture::task_state(&RuntimeState::default());
@@ -2365,7 +2445,7 @@ mod source_failure_tests {
             let SummaryRead::Summary(summary) = input.poll(&mut ctx).unwrap() else {
                 panic!("actual first contribution")
             };
-            coverage.accept(summary).unwrap();
+            input.accept_received(summary, &mut coverage, &ctx).unwrap();
             assert!(matches!(
                 input.poll(&mut ctx).unwrap(),
                 SummaryRead::Pending(_)
