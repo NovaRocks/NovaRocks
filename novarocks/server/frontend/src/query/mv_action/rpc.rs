@@ -57,6 +57,11 @@ pub(super) struct MvPhase {
     delete_verification: Option<novarocks_result_types::DeleteVerificationCounts>,
 }
 impl MvPhase {
+    pub(super) fn use_as_auxiliary(mut self) -> Self {
+        self.computation.use_as_auxiliary();
+        self
+    }
+
     pub(super) fn poll_supervision_failure(
         &mut self,
         cx: &mut Context<'_>,

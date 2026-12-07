@@ -1,0 +1,448 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+use super::*;
+use novarocks_coordination_types::{AttemptConvergenceClosure, AttemptParticipationConvergence};
+use novarocks_execution_contract::{
+    ParticipationRef, TaskConvergenceReceipt, TaskConvergenceVersion, TaskExecutionCounters,
+    TaskIdentity, TaskOutputFacts, TaskState, TaskStatus, TaskStatusVersion,
+};
+use novarocks_types::{
+    AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+};
+
+fn task(attempt: u64, stage: u32, task: u32, backend: BackendProcessId) -> TaskIdentity {
+    TaskIdentity::new(
+        QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(attempt).unwrap()).unwrap(),
+        StageId::new(stage).unwrap(),
+        TaskId::new(task).unwrap(),
+        backend,
+    )
+}
+
+fn terminal(task: TaskIdentity, counters: TaskExecutionCounters) -> TaskStatus {
+    TaskStatus::try_new(
+        task,
+        TaskStatusVersion::new(2).unwrap(),
+        TaskState::Finished,
+        None,
+        TaskOutputFacts::new(true),
+    )
+    .unwrap()
+    .with_execution_counters(counters)
+}
+
+fn convergence(task: TaskIdentity, counters: TaskExecutionCounters) -> TaskConvergenceReceipt {
+    TaskConvergenceReceipt::actual_stopped(task, TaskConvergenceVersion::FIRST, counters)
+}
+
+fn counters(input_mib: u64, rows: u64) -> TaskExecutionCounters {
+    TaskExecutionCounters {
+        completed_drivers: Some(1),
+        total_drivers: Some(1),
+        physical_input_bytes: Some(input_mib << 20),
+        processed_rows: Some(rows),
+        ..TaskExecutionCounters::no_work()
+    }
+}
+
+fn one_stage(tasks: &[TaskIdentity], table_scan: bool) -> Vec<StatementStagePlan> {
+    vec![StatementStagePlan {
+        stage: tasks[0].stage_id(),
+        tasks: tasks.into(),
+        upstream: Box::new([]),
+        table_scan,
+    }]
+}
+
+#[tokio::test]
+async fn success_waits_for_receipt_and_combines_actual_replacement_work_once() {
+    let fixture = Fixture::new(None);
+    let registration = fixture.post(None);
+    let session = fixture.session(&registration);
+    let statement = fixture.begin(session.token()).unwrap();
+    let writer = fixture
+        .service
+        .statement_execution_writer(statement.token())
+        .unwrap();
+    let backend = BackendProcessId::new_v7();
+    let first = task(1, 1, 1, backend);
+    let replacement = task(2, 1, 1, backend);
+    writer
+        .register_attempt(first, one_stage(&[first], true), true, None)
+        .unwrap();
+    writer
+        .observe_status(terminal(first, counters(10, 100)))
+        .unwrap();
+    let old_final = convergence(first, counters(10, 100));
+    writer.observe_convergence(old_final).unwrap();
+    writer.observe_convergence(old_final).unwrap();
+
+    writer
+        .register_attempt(replacement, one_stage(&[replacement], false), true, None)
+        .unwrap();
+    writer
+        .observe_status(terminal(replacement, counters(11, 220)))
+        .unwrap();
+    // Original Worker stop/fencing can reach FE before its retained Task
+    // receipt. The original observation still has a publisher.
+    writer
+        .close_attempt(
+            replacement.query_execution_id(),
+            Arc::new(AttemptConvergenceClosure::Evidence(vec![(
+                ParticipationRef::new(
+                    replacement.query_execution_id(),
+                    FrontendProcessId::new_v7(),
+                    backend,
+                ),
+                AttemptParticipationConvergence::WorkerStoppedAndParticipationFenced,
+            )])),
+        )
+        .unwrap();
+    let running = registration.execution_snapshot();
+    assert_eq!(running.nodes, Some(1));
+    assert_eq!(running.counters.processed_rows, Some(320));
+    assert_eq!(running.counters.physical_input_bytes, Some(21 << 20));
+
+    assert_eq!(
+        fixture.service.settle_client_query(
+            &registration,
+            ClientQueryConclusion::Finished,
+            fixture.at(4)
+        ),
+        Some(ClientQueryConclusion::Finished)
+    );
+    let page = registration.finished_execution_snapshot();
+    tokio::pin!(page);
+    assert!(
+        futures::poll!(page.as_mut()).is_pending(),
+        "terminal TaskStatus does not seal counters"
+    );
+
+    writer
+        .observe_convergence(convergence(replacement, counters(12, 220)))
+        .unwrap();
+    let page = page.await.unwrap();
+    assert_eq!(page.nodes, Some(1));
+    assert_eq!(page.counters.total_drivers, Some(2));
+    assert_eq!(page.counters.physical_input_bytes, Some(22 << 20));
+    assert_eq!(
+        page.counters.processed_rows,
+        Some(100),
+        "terminal query rows come from scan stages"
+    );
+    assert_eq!(page.scheduled, Some(true));
+    let stage = page.output_stage.unwrap();
+    assert_eq!(stage.stages[stage.root].stage_id, "2.1");
+    assert_eq!(stage.stages[stage.root].counters.processed_rows, Some(220));
+    assert_eq!(
+        writer.register_attempt(
+            task(3, 1, 1, backend),
+            one_stage(&[task(3, 1, 1, backend)], true),
+            true,
+            None
+        ),
+        Err(StatementExecutionError::RegistrationClosed)
+    );
+}
+
+#[tokio::test]
+async fn error_snapshot_preserves_exact_nodes_without_waiting_for_writer_exit() {
+    let fixture = Fixture::new(None);
+    let registration = fixture.post(None);
+    let session = fixture.session(&registration);
+    let statement = fixture.begin(session.token()).unwrap();
+    let writer = fixture
+        .service
+        .statement_execution_writer(statement.token())
+        .unwrap();
+    let backend = BackendProcessId::new_v7();
+    let writing = task(1, 1, 1, backend);
+    let unresolved = task(1, 1, 2, backend);
+    writer
+        .register_attempt(writing, one_stage(&[writing, unresolved], true), true, None)
+        .unwrap();
+    writer
+        .observe_status(terminal(writing, counters(5, 15)))
+        .unwrap();
+
+    let original = ClientQueryConclusion::Failed(ABANDONED_QUERY);
+    assert_eq!(
+        fixture
+            .service
+            .settle_client_query(&registration, original.clone(), fixture.at(4)),
+        Some(original)
+    );
+    let page = registration.execution_snapshot();
+    assert_eq!(
+        page.nodes,
+        Some(1),
+        "uncertainty on a known BE cannot increase nodes"
+    );
+    assert_eq!(page.counters.physical_input_bytes, None);
+    assert!(registration.finished_execution_snapshot().await.is_none());
+    registration.release_execution_delivery();
+
+    writer.reject_create(unresolved).unwrap();
+    let late = convergence(writing, counters(6, 15));
+    writer.observe_convergence(late).unwrap();
+    assert_eq!(registration.observed_task_convergence(writing), Some(late));
+    let unchanged = registration.execution_snapshot();
+    assert_eq!(unchanged.nodes, page.nodes);
+    assert_eq!(unchanged.counters, page.counters);
+    assert_eq!(
+        unchanged.output_stage.unwrap().stages[0]
+            .counters
+            .physical_input_bytes,
+        None
+    );
+    drop(writer);
+    assert_eq!(registration.observed_task_convergence(writing), None);
+}
+
+#[tokio::test]
+async fn successful_observation_closure_preserves_missing_fields_and_known_zero() {
+    let fixture = Fixture::new(None);
+    let registration = fixture.post(None);
+    let session = fixture.session(&registration);
+    let statement = fixture.begin(session.token()).unwrap();
+    let writer = fixture
+        .service
+        .statement_execution_writer(statement.token())
+        .unwrap();
+    let prepared = task(1, 1, 1, BackendProcessId::new_v7());
+    let rejected = task(1, 1, 2, BackendProcessId::new_v7());
+    let without_io_measurement = task(1, 1, 3, BackendProcessId::new_v7());
+    writer
+        .register_attempt(
+            prepared,
+            one_stage(&[prepared, rejected, without_io_measurement], true),
+            true,
+            None,
+        )
+        .unwrap();
+    assert_eq!(registration.execution_snapshot().nodes, None);
+    writer.reject_create(rejected).unwrap();
+    writer
+        .observe_convergence(convergence(prepared, TaskExecutionCounters::no_work()))
+        .unwrap();
+    writer
+        .observe_convergence(convergence(
+            without_io_measurement,
+            TaskExecutionCounters {
+                physical_input_bytes: None,
+                ..TaskExecutionCounters::no_work()
+            },
+        ))
+        .unwrap();
+    writer
+        .close_attempt(
+            prepared.query_execution_id(),
+            Arc::new(AttemptConvergenceClosure::RemoteTrackingEnded {
+                exact_participations: Arc::from([]),
+            }),
+        )
+        .unwrap();
+    fixture.service.settle_client_query(
+        &registration,
+        ClientQueryConclusion::Finished,
+        fixture.at(4),
+    );
+
+    let page = registration.finished_execution_snapshot().await.unwrap();
+    assert_eq!(page.nodes, Some(2));
+    assert_eq!(page.counters.total_drivers, Some(0));
+    assert_eq!(page.counters.physical_input_bytes, None);
+    assert_eq!(page.counters.physical_written_bytes, Some(0));
+    assert_eq!(page.scheduled, None);
+    assert!(
+        page.output_stage.is_none(),
+        "receipt alone carried no stage status"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn expiry_uses_the_existing_observation_deadline_after_success_settlement() {
+    let fixture = Fixture::new(None);
+    let registration = fixture.post(None);
+    let session = fixture.session(&registration);
+    let statement = fixture.begin(session.token()).unwrap();
+    let writer = fixture
+        .service
+        .statement_execution_writer(statement.token())
+        .unwrap();
+    let lost = task(1, 1, 1, BackendProcessId::new_v7());
+    let original_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    writer
+        .register_attempt(
+            lost,
+            one_stage(&[lost], true),
+            true,
+            Some(original_deadline.into_std()),
+        )
+        .unwrap();
+    writer
+        .observe_status(terminal(lost, counters(2, 16)))
+        .unwrap();
+
+    tokio::time::advance(Duration::from_secs(4)).await;
+    fixture.service.settle_client_query(
+        &registration,
+        ClientQueryConclusion::Finished,
+        fixture.at(4),
+    );
+    let page = registration.finished_execution_snapshot();
+    tokio::pin!(page);
+    assert!(futures::poll!(page.as_mut()).is_pending());
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let snapshot = page.await.unwrap();
+    assert_eq!(tokio::time::Instant::now(), original_deadline);
+    assert_eq!(snapshot.nodes, Some(1));
+    assert_eq!(snapshot.counters.physical_input_bytes, None);
+}
+
+#[tokio::test]
+async fn installed_attempt_without_retention_keeps_success_and_omits_unavailable_stats() {
+    let fixture = Fixture::new(None);
+    let registration = fixture.post(None);
+    let session = fixture.session(&registration);
+    let statement = fixture.begin(session.token()).unwrap();
+    let writer = fixture
+        .service
+        .statement_execution_writer(statement.token())
+        .unwrap();
+    let earlier = task(1, 1, 1, BackendProcessId::new_v7());
+    writer
+        .register_attempt(earlier, one_stage(&[earlier], true), true, None)
+        .unwrap();
+    writer
+        .observe_status(terminal(earlier, counters(10, 100)))
+        .unwrap();
+    writer
+        .observe_convergence(convergence(earlier, counters(10, 100)))
+        .unwrap();
+    assert!(registration.execution_snapshot().output_stage.is_some());
+
+    // The final output graph installed despite declining the observed backing.
+    writer.note_unobserved_attempt(true);
+    assert_eq!(
+        fixture.service.settle_client_query(
+            &registration,
+            ClientQueryConclusion::Finished,
+            fixture.at(4)
+        ),
+        Some(ClientQueryConclusion::Finished)
+    );
+    let snapshot = registration.finished_execution_snapshot();
+    tokio::pin!(snapshot);
+    let std::task::Poll::Ready(Some(snapshot)) = futures::poll!(snapshot.as_mut()) else {
+        panic!("unavailable statistics must not add a wait to successful delivery");
+    };
+    assert_eq!(snapshot.nodes, None);
+    assert_eq!(snapshot.scheduled, None);
+    assert_eq!(snapshot.counters, TaskExecutionCounters::default());
+    assert!(snapshot.output_stage.is_none());
+}
+
+#[tokio::test]
+async fn administrator_can_win_before_client_success_and_read_the_original_error_cut() {
+    let fixture = Fixture::new(None);
+    let registration = fixture.post(None);
+    let session = fixture.session(&registration);
+    let statement = fixture.begin(session.token()).unwrap();
+    let writer = fixture
+        .service
+        .statement_execution_writer(statement.token())
+        .unwrap();
+    let writing = task(1, 1, 1, BackendProcessId::new_v7());
+    writer
+        .register_attempt(writing, one_stage(&[writing], true), true, None)
+        .unwrap();
+    writer
+        .observe_status(terminal(writing, counters(8, 64)))
+        .unwrap();
+
+    let receipt = fixture
+        .service
+        .kill_client_query(
+            fixture.requester("root"),
+            registration.id().as_str(),
+            Some("original administrative cancellation"),
+            fixture.at(3),
+        )
+        .unwrap();
+    assert_eq!(
+        receipt.cut(),
+        ManagementCancellationCut::Statement(statement.token())
+    );
+    assert_eq!(
+        fixture.service.settle_client_query(
+            &registration,
+            ClientQueryConclusion::Finished,
+            fixture.at(4)
+        ),
+        Some(ClientQueryConclusion::AdministrativelyKilled(receipt))
+    );
+    assert!(registration.finished_execution_snapshot().await.is_none());
+    let page = registration.execution_snapshot();
+    assert_eq!(page.nodes, Some(1));
+    assert_eq!(page.counters.physical_written_bytes, None);
+
+    let last = convergence(
+        writing,
+        TaskExecutionCounters {
+            physical_written_bytes: Some(32_768),
+            ..counters(8, 64)
+        },
+    );
+    writer.observe_convergence(last).unwrap();
+    assert_eq!(registration.observed_task_convergence(writing), Some(last));
+    assert_eq!(
+        registration
+            .execution_snapshot()
+            .counters
+            .physical_written_bytes,
+        None
+    );
+}
+
+#[test]
+fn refusal_before_original_startup_release_proves_no_worker_work() {
+    let fixture = Fixture::new(None);
+    let registration = fixture.post(None);
+    let session = fixture.session(&registration);
+    let statement = fixture.begin(session.token()).unwrap();
+    let writer = fixture
+        .service
+        .statement_execution_writer(statement.token())
+        .unwrap();
+    let task = task(1, 1, 1, BackendProcessId::new_v7());
+    writer
+        .register_attempt(task, one_stage(&[task], true), true, None)
+        .unwrap();
+    writer
+        .close_unstarted_attempt(task.query_execution_id())
+        .unwrap();
+    fixture
+        .service
+        .settle_client_query(&registration, user_canceled(), fixture.at(3));
+    let page = registration.execution_snapshot();
+    assert_eq!(page.nodes, Some(0));
+    assert_eq!(page.scheduled, Some(false));
+    assert_eq!(page.counters, TaskExecutionCounters::no_work());
+    assert!(page.output_stage.is_none());
+}

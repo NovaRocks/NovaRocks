@@ -529,6 +529,7 @@ impl Aborts {
                 if reply.worker_outcome() == Some(OperationOutcome::OwnerFailed) {
                     TaskExecutionError::OperationFailed {
                         task: None,
+                        create_rejected_without_custody: false,
                         participation,
                         operation_id: operation,
                         kind: OperationKind::AbortParticipation,

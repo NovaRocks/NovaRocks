@@ -402,6 +402,16 @@ impl RemoteTask {
         self.create_ownership_proven
     }
 
+    /// Exact rejection of creation, independently of terminal status or any
+    /// still-unresolved delivery from an earlier send.
+    pub(crate) fn create_rejected(&self) -> bool {
+        !self.create_ownership_proven
+            && (self.fenced_out
+                || (self.is_terminal()
+                    && self.create_in_flight.is_none()
+                    && !self.create_remote_unknown))
+    }
+
     pub(crate) fn rejected_create_observation_remaining(
         &self,
         operation_id: TaskOperationId,
@@ -1513,6 +1523,7 @@ impl RemoteTask {
             self.stand_down_after_owner_failure();
             return Err(TaskExecutionError::OperationFailed {
                 task: Some(self.identity),
+                create_rejected_without_custody: false,
                 participation: self.participation,
                 operation_id: ack.operation_id(),
                 kind: OperationKind::CancelTask,

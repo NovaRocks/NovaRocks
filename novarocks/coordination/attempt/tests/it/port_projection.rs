@@ -82,6 +82,7 @@ fn replacement_keeps_the_original_establish_or_create_refusal() {
             OperationKind::CreateTask,
             TaskExecutionError::OperationFailed {
                 task: Some(task),
+                create_rejected_without_custody: false,
                 participation: original,
                 operation_id,
                 kind: OperationKind::CreateTask,

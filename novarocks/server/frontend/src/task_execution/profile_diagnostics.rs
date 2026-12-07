@@ -361,6 +361,10 @@ impl TaskFinalInfoCollector {
             .is_some_and(|publication| publication.snapshot.borrow().is_some())
     }
 
+    pub(crate) fn published_snapshot(&self) -> Option<Arc<ProfileDiagnosticSnapshot>> {
+        self.publication.as_ref()?.snapshot.borrow().clone()
+    }
+
     /// Publish the already selected immutable core cut. Observation-window
     /// policy and final-info validation belong to the core, not this owner seam.
     /// RF/split were selected at the core boundary and resolved exclusively

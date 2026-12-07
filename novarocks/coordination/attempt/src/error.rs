@@ -139,6 +139,9 @@ pub enum TaskExecutionError {
         /// Exact Task owner, when this is a Task operation. Lifecycle failures
         /// have no Task; callers must not reconstruct one by scanning a graph.
         task: Option<TaskIdentity>,
+        /// The original Create ACK rejected this Task and no earlier send
+        /// could already have put it in Worker custody.
+        create_rejected_without_custody: bool,
         participation: ParticipationRef,
         operation_id: TaskOperationId,
         kind: OperationKind,

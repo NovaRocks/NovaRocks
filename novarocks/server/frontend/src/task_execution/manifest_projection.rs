@@ -139,6 +139,7 @@ impl ManifestAttemptInputs {
             publications: ManifestPublications {
                 protocol,
                 protocol_facts: Some(protocol_facts),
+                unobserved_statement: None,
             },
         })
     }
@@ -147,6 +148,10 @@ impl ManifestAttemptInputs {
 pub(crate) struct ManifestPublications {
     pub(in crate::task_execution) protocol: AttemptProtocolFactsPublisher,
     pub(crate) protocol_facts: Option<AttemptProtocolFactsReceiver>,
+    pub(in crate::task_execution) unobserved_statement: Option<(
+        novarocks_query::query_control::StatementExecutionWriter,
+        bool,
+    )>,
 }
 
 pub(crate) struct PreparedManifestAttempt {
@@ -161,6 +166,62 @@ impl PreparedManifestAttempt {
 
     pub(crate) fn graph(&self) -> &TaskGraph {
         &self.inputs.graph
+    }
+
+    /// Try to retain optional statistics backing before the host issues work.
+    /// On ordinary capacity refusal the host commits a compact unavailable
+    /// observation at the original startup gate, without refusing the graph.
+    pub(crate) fn bind_statement_execution(
+        &mut self,
+        observation: &crate::query_execution::logical_execution::StatementExecutionProjection,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<bool, novarocks_query::query_control::StatementExecutionError> {
+        use novarocks_query::query_control::{StatementExecutionError, StatementExecutionWriter};
+
+        let graph = self.graph();
+        let root = graph.root_identity();
+        let result = (|| {
+            let retention = observation
+                .retention
+                .as_ref()
+                .ok_or(StatementExecutionError::RetentionCapacity)?;
+            let stages = graph.statement_stages();
+            let bytes = StatementExecutionWriter::attempt_retention_bytes(
+                stages.len(),
+                stages
+                    .iter()
+                    .map(|stage| (stage.tasks.len(), stage.upstream.len())),
+            )?;
+            let retention = retention
+                .reserve_payload_bytes(bytes)
+                .map_err(|_| StatementExecutionError::RetentionCapacity)?;
+            observation.writer.register_retained_attempt(
+                root,
+                stages,
+                observation.output,
+                deadline,
+                retention,
+            )
+        })();
+        match result {
+            Ok(()) => {
+                self.publications
+                    .protocol
+                    .bind_statement_execution(observation.writer.clone());
+                Ok(true)
+            }
+            Err(StatementExecutionError::RetentionCapacity) => {
+                self.publications.unobserved_statement =
+                    Some((observation.writer.clone(), observation.output));
+                tracing::debug!(
+                    ?root,
+                    "Original statement execution statistics could not retain graph backing"
+                );
+                Ok(false)
+            }
+            Err(StatementExecutionError::RegistrationClosed) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 }
 

@@ -655,6 +655,7 @@ impl ReadStatementAction {
                 }
             }
             if self.error.is_none() {
+                self.original.bind_statement_execution(owner);
                 match self.launcher.start_read_in(
                     &mut self.read,
                     tail.read_stage.stage.owner_slot(),
