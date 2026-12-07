@@ -355,3 +355,118 @@ fn required_and_optional_credit_use_the_same_original_work_balance() {
     assert_eq!(other.snapshot().granted_not_received_bytes, 0);
     assert_eq!(other.owner.facts(other.a).unwrap().credit_end_offset, 0);
 }
+
+#[test]
+fn the_last_claim_retries_a_concurrent_optional_funding_refusal() {
+    use novarocks_memory::ExternalRef;
+    use std::num::NonZeroU64;
+
+    let authority = crate::runtime::execution_runtime::test_memory_authority();
+    let account = authority
+        .create_governed_work(ExternalRef::NONE, NonZeroU64::new(64 * 1024).unwrap())
+        .unwrap();
+    let f = Fixture::with_work(
+        96 * 1024,
+        ExchangeInputOrder::Unordered,
+        1,
+        Some((Arc::clone(&authority), account.clone())),
+    );
+    let held = Fixture::with_work(
+        96 * 1024,
+        ExchangeInputOrder::Unordered,
+        2,
+        Some((authority, account)),
+    );
+    const UNIT: u64 = 40 * 1024;
+    assert_eq!(
+        held.backlog(held.a, 1, 0, UNIT, &[UNIT]).credit_end_offset,
+        UNIT
+    );
+    assert_eq!(f.backlog(f.a, 1, 0, 3, &[3]).credit_end_offset, 3);
+    f.deliver(f.a, 1, 0, 3);
+    assert_eq!(f.snapshot().received_not_claimed_bytes, 3);
+    let advertise = ExchangeBacklog {
+        next_sequence: sequence(1),
+        start_offset: 0,
+        pending_wire_bytes: UNIT,
+        head_wire_bytes: UNIT,
+        following_wire_lengths: Vec::new(),
+    };
+    f.owner
+        .state()
+        .streams
+        .get_mut(&f.b)
+        .unwrap()
+        .register(&advertise, 1024 * 1024)
+        .unwrap();
+
+    let mut funding_attempts = 0;
+    f.owner
+        .refill_with(
+            |range| {
+                let result = f.owner.funding(range);
+                funding_attempts += 1;
+                if funding_attempts == 1 {
+                    assert!(
+                        matches!(result, Err(ExchangeFundingUnavailable::Refused(_))),
+                        "{result:?}"
+                    );
+                    let claimed = f.owner.claim(1, None).unwrap().unwrap();
+                    assert_eq!(claimed.stream, f.a);
+                    f.owner.publish_handoffs(1, &[(f.a, sequence(1))]).unwrap();
+                    drop(claimed);
+                    held.owner.stop_sender(held.a).unwrap();
+                }
+                result
+            },
+            |capacity| f.owner.prepare_records(capacity),
+        )
+        .unwrap();
+    assert_eq!(funding_attempts, 2);
+    assert_eq!(f.owner.facts(f.b).unwrap().credit_end_offset, UNIT);
+    assert_eq!(f.snapshot().floor_grants, 2);
+}
+
+#[test]
+fn the_last_claim_retries_a_concurrent_optional_record_storage_refusal() {
+    let f = Fixture::new(16, ExchangeInputOrder::OrderedPerStream);
+    assert_eq!(f.backlog(f.a, 1, 0, 3, &[3]).credit_end_offset, 3);
+    f.deliver(f.a, 1, 0, 3);
+    let advertise = ExchangeBacklog {
+        next_sequence: sequence(1),
+        start_offset: 0,
+        pending_wire_bytes: 5,
+        head_wire_bytes: 5,
+        following_wire_lengths: Vec::new(),
+    };
+    f.owner
+        .state()
+        .streams
+        .get_mut(&f.b)
+        .unwrap()
+        .register(&advertise, 1024 * 1024)
+        .unwrap();
+
+    let mut record_attempts = 0;
+    f.owner
+        .refill_with(
+            |range| f.owner.funding(range),
+            |capacity| {
+                record_attempts += 1;
+                if record_attempts == 1 {
+                    let claimed = f.owner.claim(1, None).unwrap().unwrap();
+                    assert_eq!(claimed.stream, f.a);
+                    f.owner.publish_handoffs(1, &[(f.a, sequence(1))]).unwrap();
+                    return Err(ExchangeSlotError::Receipt(
+                        ExchangeReceiptError::RecordStorageAllocation { bytes: 1 },
+                    )
+                    .into());
+                }
+                f.owner.prepare_records(capacity)
+            },
+        )
+        .unwrap();
+    assert_eq!(record_attempts, 2);
+    assert_eq!(f.owner.facts(f.b).unwrap().credit_end_offset, 5);
+    assert_eq!(f.snapshot().floor_grants, 2);
+}

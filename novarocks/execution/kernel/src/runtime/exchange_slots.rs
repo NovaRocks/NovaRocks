@@ -427,13 +427,18 @@ struct Candidate {
     stream: ExchangeStreamIdentity,
     ranges: Vec<ExchangeUnitRange>,
     necessary: bool,
+    occupied_bytes: u64,
 }
 
 impl Window {
+    fn occupied_bytes(&self) -> u64 {
+        self.funded_bytes + self.queued_bytes
+    }
+
     fn candidate(&mut self, cap: u64, policy: &WindowPolicy) -> Option<Candidate> {
-        let used = self.funded_bytes + self.queued_bytes;
-        let available = cap.saturating_sub(used);
-        let necessary = policy.floor_eligible(used);
+        let occupied_bytes = self.occupied_bytes();
+        let available = cap.saturating_sub(occupied_bytes);
+        let necessary = policy.floor_eligible(occupied_bytes);
         let active = self
             .streams
             .values()
@@ -463,7 +468,7 @@ impl Window {
             return None;
         }
         let budget = (available / active).max(head.wire_bytes);
-        let mut used = 0_u64;
+        let mut prefix_bytes = 0_u64;
         let mut end = head.start_offset;
         let mut next = head.sequence.get();
         let ranges = flow
@@ -473,11 +478,11 @@ impl Window {
             .take_while(|range| {
                 if range.sequence.get() != next
                     || range.start_offset != end
-                    || range.wire_bytes > budget - used
+                    || range.wire_bytes > budget - prefix_bytes
                 {
                     return false;
                 }
-                used += range.wire_bytes;
+                prefix_bytes += range.wire_bytes;
                 end += range.wire_bytes;
                 next += 1;
                 true
@@ -487,6 +492,7 @@ impl Window {
             stream,
             ranges,
             necessary,
+            occupied_bytes,
         })
     }
 
@@ -934,6 +940,19 @@ impl ExchangeSlotInstance {
     }
 
     fn refill(&self) -> Result<(), ExchangeFailure> {
+        self.refill_with(
+            |range| self.funding(range),
+            |capacity| self.prepare_records(capacity),
+        )
+    }
+
+    fn refill_with(
+        &self,
+        mut fund: impl FnMut(
+            ExchangeUnitRange,
+        ) -> Result<Option<AlignedWireFunding>, ExchangeFundingUnavailable>,
+        mut prepare_records: impl FnMut(usize) -> Result<VecDeque<Unit>, ExchangeFailure>,
+    ) -> Result<(), ExchangeFailure> {
         {
             let mut state = self.state();
             if state.closed
@@ -968,7 +987,7 @@ impl ExchangeSlotInstance {
             let mut granted = VecDeque::new();
             let mut error = None;
             for range in candidate.ranges {
-                match self.funding(range) {
+                match fund(range) {
                     Ok(funding) => {
                         granted.push_back(Unit {
                             range,
@@ -992,6 +1011,12 @@ impl ExchangeSlotInstance {
                 continue;
             }
             if granted.is_empty() {
+                // A concurrent claim or Stop could not start a second refill.
+                // Recheck after it freed the window before handling this refusal.
+                if state.occupied_bytes() < candidate.occupied_bytes {
+                    drop(state);
+                    continue;
+                }
                 state.granting = false;
                 if candidate.necessary {
                     let error = error.expect("necessary candidate has at least one range");
@@ -1030,9 +1055,9 @@ impl ExchangeSlotInstance {
                     break Ok(None);
                 }
                 let preferred = needed.max(capacity.saturating_mul(2));
-                let mut prepared = self.prepare_records(preferred);
+                let mut prepared = prepare_records(preferred);
                 if prepared.is_err() && preferred > needed {
-                    prepared = self.prepare_records(needed);
+                    prepared = prepare_records(needed);
                 }
                 match prepared {
                     Ok(replacement) => break Ok(Some(replacement)),
@@ -1056,8 +1081,15 @@ impl ExchangeSlotInstance {
             let mut replacement = match prepared {
                 Ok(replacement) => replacement,
                 Err(failure) => {
-                    state.granting = false;
                     self.core.work_refused.fetch_add(1, Ordering::Relaxed);
+                    if state.occupied_bytes() < candidate.occupied_bytes
+                        || state.streams[&candidate.stream].units.len() < records
+                    {
+                        drop(state);
+                        drop(granted);
+                        continue;
+                    }
+                    state.granting = false;
                     if candidate.necessary {
                         let failure = failure.into_execution();
                         state.refused = Some(failure.clone());
