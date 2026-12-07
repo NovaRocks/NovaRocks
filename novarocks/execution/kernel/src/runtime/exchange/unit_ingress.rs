@@ -54,6 +54,12 @@ impl UnitReceiverOwner {
     pub(super) fn failed(&self) -> bool {
         self.control.error().is_some()
     }
+
+    pub(super) fn report_failure(&self, failure: ExchangeFailure) -> ExchangeFailure {
+        let failure = failure.into_execution();
+        self.control.set_error(failure.clone());
+        ExchangeFailure::Execution(failure)
+    }
 }
 
 impl Receiver {
@@ -460,11 +466,7 @@ impl ExecutionExchangeRegistry {
             }
             Ok((verdict, bytes))
         };
-        let (verdict, bytes) = received().map_err(|failure| {
-            let failure = failure.into_execution();
-            owner.control.set_error(failure.clone());
-            ExchangeFailure::Execution(failure)
-        })?;
+        let (verdict, bytes) = received().map_err(|failure| owner.report_failure(failure))?;
         {
             let mut state = receiver.mu.lock().expect("exchange receiver");
             state.recv_request_count = state
