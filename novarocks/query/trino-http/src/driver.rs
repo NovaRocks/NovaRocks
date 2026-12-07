@@ -598,6 +598,7 @@ async fn append(
 }
 
 fn finish_command(entry: &QueryEntry, settlement: Settlement, requested: Disposition) {
+    entry.prepare_terminal_envelope();
     let replay_budget = settlement.owner.replay_budget();
     entry
         .production

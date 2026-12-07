@@ -385,7 +385,6 @@ impl TrinoQueryRegistry {
                 .take()
                 .expect("first GET owns the original request");
             drop(unclaimed);
-            entry.prepare_terminal_envelope();
             state.phase = Phase::Executing;
             entry.observation.start();
             *entry.started.lock().expect("query start clock") = Some(Instant::now());
@@ -579,6 +578,7 @@ fn settle_outcome(
     columns: Option<Bytes>,
     mut outcome: Outcome,
 ) -> TerminalPage {
+    entry.prepare_terminal_envelope();
     let headers = if outcome.error.is_none() {
         session_effect_headers(&outcome.effects).unwrap_or_else(|error| {
             outcome.disposition = Disposition::Fail;
