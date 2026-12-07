@@ -2511,17 +2511,18 @@ mod tests {
     }
 
     #[test]
-    fn impossible_optional_quote_does_not_refuse_a_valid_necessary_unit() {
+    fn optional_quote_above_work_limit_does_not_refuse_a_valid_necessary_unit() {
         use crate::runtime::exchange::online_unit::{
             ExchangeFundingUnavailable, ExchangeWireFunding,
         };
         use novarocks_memory::{AuthorityConfig, MemoryAuthority};
         use novarocks_spi::connector::ENGINE_OUTPUT_POLICY;
 
+        let work_limit = 12 << 20;
         let authority = Arc::new(
-            MemoryAuthority::new(AuthorityConfig::new(24 << 20, 12 << 20, 12 << 20)).unwrap(),
+            MemoryAuthority::new(AuthorityConfig::new(24 << 20, work_limit, 12 << 20)).unwrap(),
         );
-        let (fixture, work) = governed_fixture_with(&authority, 12 << 20);
+        let (fixture, work) = governed_fixture_with(&authority, work_limit);
         let receiver = fixture.receiver();
         let owner = receiver.consumer_owner().unwrap();
         let binding = QueryMemoryBinding::try_new(
@@ -2547,10 +2548,11 @@ mod tests {
         let quoted = ExchangeWireFunding::request_with_decode(&binding, wire, decode, split);
         assert!(
             matches!(
-                quoted,
-                Err(ExchangeFundingUnavailable::Refused(
-                    CapacityError::ImpossibleRequest(_)
-                ))
+                &quoted,
+                Err(ExchangeFundingUnavailable::Refused(CapacityError::QueryLimit(refusal)))
+                    if refusal.constraint_account == work.id()
+                        && refusal.limit == work_limit
+                        && refusal.requested > work_limit
             ),
             "{quoted:?}"
         );
