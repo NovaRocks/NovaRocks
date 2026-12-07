@@ -182,7 +182,6 @@ fn package_input(
     crate::FragmentPackageInput {
         constants,
         version: crate::PlanVersionId::try_new([91; 16]).unwrap(),
-        required: crate::RequiredContracts::default(),
         fragment,
 
         pruning,

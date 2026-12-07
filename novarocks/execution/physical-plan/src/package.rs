@@ -33,8 +33,7 @@ use novarocks_type_contract::{
 use crate::{
     AnnotationSubject, Fragment, FragmentCuts, FragmentId, FrozenCallError, FrozenFragmentCalls,
     FrozenFragmentPruning, FrozenPruningError, NodeId, PhysicalPlan, PlanAnnotation, PlanVersionId,
-    ProviderReadOccurrenceId, RequiredContracts, ResultPort, ValidationErrors,
-    derive_fragment_cuts,
+    ProviderReadOccurrenceId, ResultPort, ValidationErrors, derive_fragment_cuts,
 };
 
 /// An owned input for the same checked constructor on FE and BE. It contains
@@ -44,7 +43,6 @@ pub struct FragmentPackageInput {
     pub constants: crate::ConstantPools,
 
     pub version: PlanVersionId,
-    pub required: RequiredContracts,
     pub fragment: Fragment,
     /// Explicit derived-domain declarations. Structure never grants pruning
     /// authority; the FE still proves semantics and complete consumer coverage.
@@ -494,10 +492,6 @@ impl FragmentPackage {
 
     pub const fn version(&self) -> PlanVersionId {
         self.0.version
-    }
-
-    pub const fn required(&self) -> RequiredContracts {
-        self.0.required
     }
 
     pub fn constants(&self) -> &crate::ConstantPools {
@@ -1047,7 +1041,6 @@ fn extract_fragment_packages_observed(
                 constants: projected,
 
                 version: plan.version(),
-                required: plan.required(),
                 fragment: fragment.clone(),
                 pruning: pruning
                     .get(&fragment.id())
@@ -1326,7 +1319,6 @@ mod parameter_preallocation_review_tests {
                 constants: ConstantPools::empty(),
 
                 version: PlanVersionId::try_new([29; 16]).unwrap(),
-                required: RequiredContracts::default(),
                 fragment: fragment.clone(),
                 pruning: pruning.clone(),
                 cuts: FragmentCuts::default(),

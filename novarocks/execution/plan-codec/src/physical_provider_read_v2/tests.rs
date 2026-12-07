@@ -23,9 +23,9 @@ use crate::physical_provider_binding_v2::{
     ProviderBindingProjectionLimits, decode_provider_bindings, encode_provider_bindings,
 };
 use novarocks_connector_contract::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorCodecRevision,
-    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorErrorKind,
-    ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ConnectorReadBinding,
+    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId,
+    ConnectorProviderId, ConnectorReadBinding,
 };
 use std::sync::Mutex;
 const PRIOR_SOURCE: usize = 64 * 1024;
@@ -114,7 +114,6 @@ fn payload(category: ConnectorCodecCategory, body: &[u8]) -> ConnectorEncodedPay
                 CatalogVersion::from_bytes([0; 32]),
             ),
             category,
-            ConnectorCodecRevision::try_new(u32::MAX).unwrap(),
         ),
         body.to_vec().into(),
     )

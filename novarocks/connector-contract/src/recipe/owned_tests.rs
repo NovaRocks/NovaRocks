@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use crate::{ConnectorCodecRevision, ConnectorEnvelopeHeader, ConnectorReadRelationKind};
+use crate::{ConnectorEnvelopeHeader, ConnectorReadRelationKind};
 use bytes::Bytes;
 use novarocks_type_contract::{CompilePhase, PureCompileControl};
 use std::{alloc::Layout, sync::Mutex};
@@ -188,9 +188,8 @@ fn observed_read_recipe_retains_original_header_and_limit_errors_without_string_
     let wrong = ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
             binding.descriptor().provider_id.clone(),
-            binding.catalog_handle().clone(),
+            super::tests::binding(2).catalog_handle().clone(),
             ConnectorCodecCategory::ReadColumn,
-            ConnectorCodecRevision::try_new(2).unwrap(),
         ),
         Bytes::new(),
     );
@@ -205,7 +204,7 @@ fn observed_read_recipe_retains_original_header_and_limit_errors_without_string_
         ),
         Err(PureProviderCompileError::Provider(
             ReadRecipeOwnedError::Contract(ConnectorReadRelationRecipeError::Header(
-                ConnectorCodecContractError::RevisionMismatch
+                ConnectorCodecContractError::CatalogMismatch
             ))
         ))
     ));

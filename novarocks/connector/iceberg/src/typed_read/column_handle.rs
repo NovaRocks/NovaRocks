@@ -1321,10 +1321,10 @@ pub(super) mod tests {
     fn private_column_codec_admits_logical_depth_with_envelope_position() {
         use crate::wire::read::IcebergReadWireCodec;
         use novarocks_spi::connector::{
-            CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorCodecRevision,
-            ConnectorDecodeContext, ConnectorDecodeLedger, ConnectorDecodeLimits,
-            ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorPrivateDecoder,
-            ConnectorPrivateEncoder, ConnectorProviderId, MAX_CONNECTOR_CODEC_FIELD_PATH_DEPTH,
+            CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorDecodeContext,
+            ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorEnvelopeHeader,
+            ConnectorInstanceId, ConnectorPrivateDecoder, ConnectorPrivateEncoder,
+            ConnectorProviderId, MAX_CONNECTOR_CODEC_FIELD_PATH_DEPTH,
         };
         let depth = novarocks_type_contract::MAX_VALUE_TYPE_DEPTH;
         let mut field = NestedField::optional(
@@ -1348,8 +1348,6 @@ pub(super) mod tests {
                 CatalogVersion::from_bytes([7; 32]),
             ),
             ConnectorCodecCategory::ReadColumn,
-            ConnectorCodecRevision::try_new(crate::contract_revision::ICEBERG_CONTRACT_REVISION)
-                .unwrap(),
         );
         let limits = ConnectorDecodeLimits::try_new(
             1 << 20,

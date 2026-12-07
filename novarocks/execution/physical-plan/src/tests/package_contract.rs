@@ -83,7 +83,6 @@ fn fixture_parameter_input(plan: &PhysicalPlan, parameters: SemanticParameters) 
         edges: plan.edges().clone(),
         runtime_filters: plan.runtime_filters().clone(),
         result_port: plan.result_port().cloned(),
-        required: plan.required(),
         annotations: plan.annotations().to_vec().into_boxed_slice(),
         write_layouts: Default::default(),
     }
@@ -122,7 +121,6 @@ fn package_input(
         constants: fixture_constants.for_fragment(&fragment),
 
         version: version(),
-        required: RequiredContracts::default(),
         pruning,
         fragment,
         cuts: FragmentCuts::default(),
@@ -1169,7 +1167,6 @@ fn assert_no_constant_package_equal(left: &FragmentPackage, right: &FragmentPack
         assert_eq!(pool.value_type(), other.value_type());
     }
     assert_eq!(left.version(), right.version());
-    assert_eq!(left.required(), right.required());
     assert_eq!(left.fragment(), right.fragment());
     assert_eq!(left.calls(), right.calls());
     assert_eq!(left.pruning(), right.pruning());

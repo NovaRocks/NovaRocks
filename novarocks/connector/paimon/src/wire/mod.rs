@@ -17,9 +17,6 @@
 
 //! Paimon-owned connector wire format.
 
-pub const FILE_DESCRIPTOR_SET: &[u8] =
-    include_bytes!(concat!(env!("OUT_DIR"), "/paimon_connector_descriptor.bin"));
-
 pub(crate) mod dto {
     include!(concat!(env!("OUT_DIR"), "/novarocks.connector.paimon.rs"));
 }

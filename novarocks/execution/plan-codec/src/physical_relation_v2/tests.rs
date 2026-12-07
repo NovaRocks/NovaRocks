@@ -30,10 +30,10 @@ use crate::{
 };
 use arrow::datatypes::{DataType, Field};
 use novarocks_connector_contract::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorCodecRevision,
-    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor,
-    ConnectorInstanceId, ConnectorProviderId, ConnectorReadBinding, ConnectorReadInputVersion,
-    ConnectorReadRelationKind, ConnectorReadRelationPayload,
+    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
+    ConnectorReadBinding, ConnectorReadInputVersion, ConnectorReadRelationKind,
+    ConnectorReadRelationPayload,
 };
 use novarocks_type_contract::{FunctionValueType, ValueLogicalType};
 use std::sync::{Arc, Mutex};
@@ -153,7 +153,6 @@ fn payload(kind: ConnectorCodecCategory, body: &[u8]) -> ConnectorEncodedPayload
                 CatalogVersion::from_bytes([0; 32]),
             ),
             kind,
-            ConnectorCodecRevision::try_new(1).unwrap(),
         ),
         body.to_vec().into(),
     )

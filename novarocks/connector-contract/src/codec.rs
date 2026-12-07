@@ -34,51 +34,25 @@ pub enum ConnectorCodecCategory {
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum ConnectorCodecContractError {
-    RevisionMustBeNonZero,
     ProviderMismatch,
     CatalogMismatch,
     CategoryMismatch,
-    RevisionMismatch,
 }
 
 impl fmt::Display for ConnectorCodecContractError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
-            Self::RevisionMustBeNonZero => "connector codec revision must be non-zero",
-            Self::ProviderMismatch | Self::CatalogMismatch | Self::CategoryMismatch => {
-                "connector envelope header does not match the installed binding"
-            }
-            Self::RevisionMismatch => {
-                "connector codec revision does not match the installed definition"
-            }
-        })
+        formatter.write_str("connector envelope header does not match the installed binding")
     }
 }
 
 impl Error for ConnectorCodecContractError {}
 
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct ConnectorCodecRevision(u32);
-
-impl ConnectorCodecRevision {
-    pub fn try_new(value: u32) -> Result<Self, ConnectorCodecContractError> {
-        if value == 0 {
-            return Err(ConnectorCodecContractError::RevisionMustBeNonZero);
-        }
-        Ok(Self(value))
-    }
-
-    pub const fn get(self) -> u32 {
-        self.0
-    }
-}
-
+// Design: ADR-0308 (docs/adr/ADR-0308-scope-native-execution-formats-to-the-release.md)
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct ConnectorEnvelopeHeader {
     provider_id: ConnectorProviderId,
     catalog: CatalogHandle,
     category: ConnectorCodecCategory,
-    codec_revision: ConnectorCodecRevision,
 }
 
 impl ConnectorEnvelopeHeader {
@@ -86,13 +60,11 @@ impl ConnectorEnvelopeHeader {
         provider_id: ConnectorProviderId,
         catalog: CatalogHandle,
         category: ConnectorCodecCategory,
-        codec_revision: ConnectorCodecRevision,
     ) -> Self {
         Self {
             provider_id,
             catalog,
             category,
-            codec_revision,
         }
     }
 
@@ -108,16 +80,11 @@ impl ConnectorEnvelopeHeader {
         self.category
     }
 
-    pub const fn codec_revision(&self) -> ConnectorCodecRevision {
-        self.codec_revision
-    }
-
     pub fn validate_expected<E>(
         &self,
         provider_id: &ConnectorProviderId,
         catalog: &CatalogHandle,
         category: ConnectorCodecCategory,
-        codec_revision: ConnectorCodecRevision,
     ) -> Result<(), E>
     where
         E: From<ConnectorCodecContractError>,
@@ -130,9 +97,6 @@ impl ConnectorEnvelopeHeader {
         }
         if self.category != category {
             return Err(ConnectorCodecContractError::CategoryMismatch.into());
-        }
-        if self.codec_revision != codec_revision {
-            return Err(ConnectorCodecContractError::RevisionMismatch.into());
         }
         Ok(())
     }
@@ -203,19 +167,16 @@ mod tests {
             ConnectorInstanceId::try_from_canonical("lake").unwrap(),
             CatalogVersion::from_bytes([1; 32]),
         );
-        let revision = ConnectorCodecRevision::try_new(1).unwrap();
         let header = ConnectorEnvelopeHeader::new(
             provider.clone(),
             catalog.clone(),
             ConnectorCodecCategory::ReadTable,
-            revision,
         );
         assert_eq!(
             header.validate_expected::<ConnectorCodecContractError>(
                 &provider,
                 &catalog,
                 ConnectorCodecCategory::ReadView,
-                revision,
             ),
             Err(ConnectorCodecContractError::CategoryMismatch)
         );

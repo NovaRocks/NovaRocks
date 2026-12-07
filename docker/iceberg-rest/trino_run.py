@@ -53,7 +53,12 @@ def start(env_file, image, name, config_directory, backend=None):
         fixture_run.startup_sweep(env_file, budget=budget)
     with tempfile.TemporaryDirectory(prefix="novarocks-trino-env-") as directory:
         env = Path(directory) / "container.env"
-        credentials = {"NOVA_TRINO_REST_WAREHOUSE": values["NOVA_ENV_REST_WAREHOUSE_URI"],
+        rest_uri = values["NOVAROCKS_SPARK_REST_URI"]
+        warehouse_key = "NOVA_ENV_REST_WAREHOUSE_URI"
+        if rest_uri == values.get("NOVAROCKS_SPARK_REST_MV_URI"):
+            warehouse_key = "NOVAROCKS_ICEBERG_REST_MV_WAREHOUSE"
+        credentials = {"NOVA_TRINO_REST_URI": rest_uri,
+                       "NOVA_TRINO_REST_WAREHOUSE": values[warehouse_key],
                        "NOVA_TRINO_S3_ACCESS_KEY": values["AWS_S3_ACCESS_KEY_ID"],
                        "NOVA_TRINO_S3_SECRET_KEY": values["AWS_S3_SECRET_ACCESS_KEY"]}
         if any("\n" in value or "\r" in value for value in credentials.values()):

@@ -114,8 +114,8 @@ impl AsRef<[u8]> for RetainedProviderPayload {
 mod tests {
     use bytes::Bytes;
     use novarocks_spi::connector::{
-        CatalogHandle, CatalogVersion, ConnectorCodecRevision, ConnectorEnvelopeHeader,
-        ConnectorInstanceId, ConnectorProviderId,
+        CatalogHandle, CatalogVersion, ConnectorEnvelopeHeader, ConnectorInstanceId,
+        ConnectorProviderId,
     };
 
     use super::*;
@@ -127,7 +127,6 @@ mod tests {
                 ConnectorProviderId::parse("test").unwrap(),
                 CatalogHandle::new(catalog, CatalogVersion::from_bytes([9; 32])),
                 category,
-                ConnectorCodecRevision::try_new(1).unwrap(),
             ),
             Bytes::from_static(b"artifact"),
         );

@@ -96,7 +96,6 @@ fn draft_with_types(declared: [FunctionValueType; 2]) -> ConnectorWriteRecipeDra
             binding.descriptor().provider_id.clone(),
             binding.catalog_handle().clone(),
             ConnectorCodecCategory::WriteHandle,
-            ConnectorCodecRevision::try_new(1).unwrap(),
         ),
         Bytes::from_static(b"writer-handle"),
     );

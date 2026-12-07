@@ -17,10 +17,10 @@
 
 use super::*;
 use crate::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorCodecRevision,
-    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor,
-    ConnectorInstanceId, ConnectorProviderId, ConnectorWriteBinding, ConnectorWriteFieldBinding,
-    ConnectorWriteFieldToken, ConnectorWriteInputShape, ConnectorWriteRecipeDraft,
+    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
+    ConnectorWriteBinding, ConnectorWriteFieldBinding, ConnectorWriteFieldToken,
+    ConnectorWriteInputShape, ConnectorWriteRecipeDraft,
 };
 use arrow_schema::{IntervalUnit, TimeUnit, UnionFields, UnionMode};
 use bytes::Bytes;
@@ -130,7 +130,6 @@ fn draft(field: Field) -> ConnectorWriteRecipeDraft {
             descriptor.provider_id,
             catalog,
             ConnectorCodecCategory::WriteHandle,
-            ConnectorCodecRevision::try_new(1).unwrap(),
         ),
         Bytes::from_static(b"write-private"),
     );

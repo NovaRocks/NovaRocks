@@ -23,10 +23,9 @@ use super::*;
 use novarocks_connector_contract::{ConnectorWriteBinding, ConnectorWriteRecipeDraft};
 use novarocks_query::preparation::CatalogFactPort;
 use novarocks_spi::connector::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorCodecRevision,
-    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor,
-    ConnectorInstanceId, ConnectorProviderId, ConnectorWriteFieldBinding, ConnectorWriteFieldToken,
-    ConnectorWriteInputShape,
+    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
+    ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape,
 };
 use novarocks_sql::{compiler::*, planning::dml::*};
 use std::collections::BTreeMap;
@@ -83,12 +82,7 @@ fn target() -> (ConnectorEncodedPayload, ConnectorWriteRecipeDraft) {
         catalog.clone(),
     );
     let handle = ConnectorEncodedPayload::new(
-        ConnectorEnvelopeHeader::new(
-            provider,
-            catalog,
-            ConnectorCodecCategory::WriteHandle,
-            ConnectorCodecRevision::try_new(1).unwrap(),
-        ),
+        ConnectorEnvelopeHeader::new(provider, catalog, ConnectorCodecCategory::WriteHandle),
         bytes::Bytes::from_static(b"owned-system-snapshot-test-target"),
     );
     let recipe = ConnectorWriteRecipeDraft::try_new(

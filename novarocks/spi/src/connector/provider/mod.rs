@@ -16,19 +16,12 @@
 // under the License.
 
 mod activity;
-mod definition;
-mod registry;
 mod role;
 mod types;
 
-pub use definition::{
-    ConnectorCodecDeclaration, ProviderContractDefinition, ProviderReadCodecDefinitions,
-    ProviderReadContractDefinition, ProviderWriteCodecDefinitions, ProviderWriteContractDefinition,
-};
-pub use registry::SealedProviderRegistry;
 pub use role::{
     CatalogScopeIdentity, ProviderCatalogControlFactory, ProviderControlRoleFactory,
-    ProviderExecutionRoleFactory, ProviderRoleDefinition, SealedProviderRoleRegistry,
+    ProviderExecutionRoleFactory,
 };
 pub use types::{ProviderReadTypes, ProviderWriteTypes};
 

@@ -2064,7 +2064,6 @@ mod tests {
                 descriptor.provider_id.clone(),
                 catalog.clone(),
                 spi::ConnectorCodecCategory::ReadSplit,
-                spi::ConnectorCodecRevision::try_new(1).unwrap(),
             ),
             vec![42u8].into(),
         );

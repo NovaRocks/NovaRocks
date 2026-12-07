@@ -128,12 +128,7 @@ pub(in crate::physical_package_v2) fn checked_read(metadata: bool) -> p::Fragmen
     );
     let payload = |category, byte| {
         c::ConnectorEncodedPayload::new(
-            c::ConnectorEnvelopeHeader::new(
-                provider.clone(),
-                catalog.clone(),
-                category,
-                c::ConnectorCodecRevision::try_new(1).unwrap(),
-            ),
+            c::ConnectorEnvelopeHeader::new(provider.clone(), catalog.clone(), category),
             vec![byte].into(),
         )
     };
@@ -358,9 +353,6 @@ pub(in crate::physical_package_v2) fn checked_read(metadata: bool) -> p::Fragmen
         p::FragmentPackageInput {
             constants: p::ConstantPools::empty(),
             version: p::PlanVersionId::try_new([7; 16]).unwrap(),
-            required: p::RequiredContracts {
-                plan_contract_revision: p::PLAN_CONTRACT_REVISION,
-            },
             fragment,
             cuts: p::FragmentCuts {
                 inbound: Box::default(),
@@ -393,12 +385,7 @@ pub(in crate::physical_package_v2) fn checked_writer() -> p::FragmentPackage {
         catalog.clone(),
     );
     let payload = c::ConnectorEncodedPayload::new(
-        c::ConnectorEnvelopeHeader::new(
-            provider,
-            catalog,
-            c::ConnectorCodecCategory::WriteHandle,
-            c::ConnectorCodecRevision::try_new(1).unwrap(),
-        ),
+        c::ConnectorEnvelopeHeader::new(provider, catalog, c::ConnectorCodecCategory::WriteHandle),
         vec![7].into(),
     );
     let recipe = c::ConnectorWriteRecipeDraft::try_new(

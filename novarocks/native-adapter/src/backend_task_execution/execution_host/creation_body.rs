@@ -208,7 +208,6 @@ fn finish(
         FragmentPackageInput {
             constants,
             version: PlanVersionId::try_new([1; 16]).unwrap(),
-            required: RequiredContracts::default(),
             pruning: FrozenFragmentPruning::try_new(fragment.id(), vec![], &Control).unwrap(),
             fragment,
 

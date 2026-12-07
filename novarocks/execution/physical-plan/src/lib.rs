@@ -145,50 +145,6 @@ pub fn supports_result_content_key(data_type: &arrow_schema::DataType) -> bool {
     }
 }
 
-/// Exact revision of the semantic plan contract implemented by this crate.
-///
-/// The compiled package receiver checks this revision before admitting a plan.
-/// Revision 34 declares each hash key match relation and retires the
-/// decimal-to-double promotion parameter.
-/// Revision 35 retires the TableExecute connector relation.
-/// Revision 36 freezes Trino cast modes, guarded TRY, and bounded character types.
-/// Revision 37 adds an optional per-call aggregate FILTER root.
-/// Revision 38 adds exact temporal declarations, statement-time facts, and
-/// capability-dependent temporal result schemas.
-/// Revision 39 admits composite predicate LeftMark over the full right relation.
-/// Revision 40 freezes ordered regexp argument demand and pattern conversion,
-/// and reserves the retired regexp and Base64 source claim fields.
-/// Revision 41 reserves the retired string-aggregate semantic parameters.
-/// Revision 42 freezes NULLIF's guarded comparison and left-value selection.
-/// Revision 43 freezes MAP-key exchange, ordered NULL argument demand and
-/// exact named and anonymous ROW calls.
-/// Revision 44 admits CTE multicast packages and binds their ordered physical
-/// edges to the original exchange identities.
-/// Revision 45 executes collection lambda claims and requires the original
-/// higher-order overload to own NULL control.
-/// Revision 46 replaces the SQL JSON UTF-8 carrier with JSON value v1.
-/// Revision 47 retires package and call-request constant quota fields.
-/// Revision 48 installs content application and its demand filter placement
-/// on main. The earlier F9 branch used revisions 48 and 49 for its own formats.
-/// Revision 50 combines content application with single-message RecordBatch
-/// constants and the explicit ordered aggregate Single contract.
-/// Revision 51 freezes positioned argument demand, lexical Let and ordered
-/// candidate groups, and reserves the six retired expression kinds.
-/// Revision 52 publishes ordinary strings and binary values as views in the
-/// plan, with exact public scan layouts and matching Root contracts.
-/// Revision 53 freezes retained CTE multicast delivery on main.
-/// Revision 54 combines retained CTE multicast with JSON value v2, Variant
-/// join, partition and DISTINCT keys, and the retirement of derived Scan values.
-/// Revision 55 freezes canonical JSON join placement and admits checked
-/// group representatives over independently declared JSON comparison keys.
-/// Revision 56 adds definition-owned SQL/JSON paths and guarded defaults.
-/// Revision 57 adds fieldless complete join-build presence and required
-/// activation for every original scan in an exclusive probe subtree.
-/// Revision 58 adds the nominal NUMBER declaration and its canonical carrier.
-/// Revision 59 freezes single and directly paired partial/final LIMIT phases.
-/// Revision 60 adds the recursion-depth probe to row-count assertions.
-pub const PLAN_CONTRACT_REVISION: u32 = 60;
-
 #[cfg(test)]
 mod tests;
 

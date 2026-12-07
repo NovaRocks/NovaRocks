@@ -1,5 +1,5 @@
 ---
-id: ADR-0309
+id: ADR-0310
 title: "Workers register addresses and coordinators pull membership"
 domain: [cluster-membership, runtime-role, configuration]
 status: active

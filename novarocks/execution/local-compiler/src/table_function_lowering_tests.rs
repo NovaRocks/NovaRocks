@@ -43,8 +43,8 @@ use novarocks_physical_plan::{
     FragmentPackageInput, FragmentSink, FrozenFragmentPruning, FrozenPhysicalCall,
     FunctionArgumentType, NodeId, NodeKind, OutputPort, PhysicalCallSite, PhysicalNode,
     PhysicalProperties, PipelineDopDomain, PlanLimits, PlanVersionId,
-    PropertyProofProjectionLimits, RequiredContracts, ResultField, ResultPort, TableFunctionOutput,
-    ValueId, ValueOrigin, passthrough_requirement,
+    PropertyProofProjectionLimits, ResultField, ResultPort, TableFunctionOutput, ValueId,
+    ValueOrigin, passthrough_requirement,
 };
 use novarocks_type_contract::{
     CallProofScope, CompileCheckpoints, CompileControlError, CompilePhase, DecimalOverflowPolicy,
@@ -627,7 +627,6 @@ fn package(
                 constants,
 
                 version: PlanVersionId::try_new([83; 16]).unwrap(),
-                required: RequiredContracts::default(),
                 fragment,
                 pruning: FrozenFragmentPruning::try_new(id, vec![], &Control).unwrap(),
                 cuts: FragmentCuts::default(),

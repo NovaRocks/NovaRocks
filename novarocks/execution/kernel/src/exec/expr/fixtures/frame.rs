@@ -28,7 +28,7 @@ use novarocks_local_compiler::{compile_fragment, validate_fragment_providers};
 use novarocks_local_program::LocalProgram;
 use novarocks_physical_plan::{
     FragmentBuilder, FragmentCuts, FragmentPackage, FragmentPackageInput, FragmentSink,
-    FrozenFragmentPruning, NodeId, PipelineDopDomain, PlanVersionId, RequiredContracts, ResultPort,
+    FrozenFragmentPruning, NodeId, PipelineDopDomain, PlanVersionId, ResultPort,
 };
 use novarocks_type_contract::{CompileCheckpoints, CompilePhase, ControlShape, SemanticParameters};
 use std::{collections::BTreeMap, sync::Arc};
@@ -144,7 +144,6 @@ pub(crate) fn compile_checked_fragment_with_parameters(
         FragmentPackage::try_new(
             FragmentPackageInput {
                 version: PlanVersionId::try_new([193; 16]).unwrap(),
-                required: RequiredContracts::default(),
                 constants,
                 fragment,
 

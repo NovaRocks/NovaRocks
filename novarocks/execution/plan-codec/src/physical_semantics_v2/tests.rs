@@ -19,7 +19,7 @@ use super::*;
 use novarocks_physical_plan::{
     Distribution, FragmentBuilder, FragmentCuts, FragmentId, FragmentPackageError,
     FragmentPackageInput, FragmentSink, NodeId, NodeKind, OutputPort, PhysicalNode,
-    PhysicalProperties, PipelineDopDomain, PlanVersionId, RequiredContracts, RowMultiplicity,
+    PhysicalProperties, PipelineDopDomain, PlanVersionId, RowMultiplicity,
 };
 use novarocks_type_contract::{SemanticParameterId, SemanticParameterValue};
 use std::{collections::BTreeMap, sync::Mutex};
@@ -86,7 +86,6 @@ fn input() -> FragmentPackageInput {
     let pruning = FrozenFragmentPruning::try_new(fragment.id(), vec![], &control).unwrap();
     FragmentPackageInput {
         version: PlanVersionId::try_new([1; 16]).unwrap(),
-        required: RequiredContracts::default(),
         fragment,
         pruning,
         cuts: FragmentCuts::default(),
@@ -133,7 +132,6 @@ fn public_semantics_projection_preserves_explicit_empty_components_and_same_pack
     )
     .unwrap();
     assert_eq!(reconstructed.version(), package.version());
-    assert_eq!(reconstructed.required(), package.required());
     assert_eq!(reconstructed.fragment(), package.fragment());
     assert_eq!(reconstructed.parameters(), package.parameters());
     assert_eq!(reconstructed.cuts(), package.cuts());

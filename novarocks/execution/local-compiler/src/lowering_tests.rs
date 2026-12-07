@@ -31,8 +31,8 @@ use novarocks_local_program::{
 };
 use novarocks_physical_plan::{
     FragmentBuilder, FragmentCuts, FragmentId, FragmentPackageInput, FragmentSink,
-    FrozenFragmentPruning, NodeId, PipelineDopDomain, PlanVersionId, RequiredContracts,
-    ResultField, ResultPort, ValueOrigin,
+    FrozenFragmentPruning, NodeId, PipelineDopDomain, PlanVersionId, ResultField, ResultPort,
+    ValueOrigin,
 };
 use novarocks_type_contract::{
     CompileControlError, CompilePhase, ControlShape, DecimalOverflowPolicy, EvaluationDemand,
@@ -436,7 +436,6 @@ fn package_with_case(
         FragmentPackage::try_new(
             FragmentPackageInput {
                 version: PlanVersionId::try_new([27; 16]).unwrap(),
-                required: RequiredContracts::default(),
                 constants,
                 fragment,
 

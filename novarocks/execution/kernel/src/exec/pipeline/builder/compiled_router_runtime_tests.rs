@@ -314,7 +314,6 @@ mod router_runtime_tests {
             p::FragmentPackageInput {
                 constants,
                 version: p::PlanVersionId::try_new([61; 16]).unwrap(),
-                required: p::RequiredContracts::default(),
                 fragment,
 
                 pruning: p::FrozenFragmentPruning::try_new(fragment_id, vec![], &FixtureControl)
@@ -444,7 +443,6 @@ mod router_runtime_tests {
             p::FragmentPackageInput {
                 constants,
                 version: p::PlanVersionId::try_new([60; 16]).unwrap(),
-                required: p::RequiredContracts::default(),
                 fragment,
 
                 pruning: p::FrozenFragmentPruning::try_new(fragment_id, vec![], &FixtureControl)

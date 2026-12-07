@@ -25,9 +25,8 @@ use crate::{
     physical_binding_v2::BindingCodecError,
 };
 use novarocks_connector_contract::{
-    CatalogHandle, CatalogVersion, ConnectorCodecContractError, ConnectorCodecRevision,
-    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorIdentityError, ConnectorInstanceId,
-    ConnectorProviderId,
+    CatalogHandle, CatalogVersion, ConnectorEncodedPayload, ConnectorEnvelopeHeader,
+    ConnectorIdentityError, ConnectorInstanceId, ConnectorProviderId,
 };
 use novarocks_proto::{catalog, connector_common as dto, physical_package_v2 as wire};
 use novarocks_type_contract::{
@@ -57,7 +56,6 @@ pub struct ConnectorPayloadProjectionFacts {
 pub enum ConnectorPayloadCodecError {
     Control(CompileControlError),
     Identity(ConnectorIdentityError),
-    Contract(ConnectorCodecContractError),
     InvalidShape(&'static str),
 }
 impl From<CompileControlError> for ConnectorPayloadCodecError {
@@ -78,7 +76,6 @@ impl fmt::Display for ConnectorPayloadCodecError {
         match self {
             Self::Control(e) => e.fmt(f),
             Self::Identity(e) => e.fmt(f),
-            Self::Contract(e) => e.fmt(f),
             Self::InvalidShape(s) => f.write_str(s),
         }
     }
@@ -88,7 +85,6 @@ impl std::error::Error for ConnectorPayloadCodecError {
         match self {
             Self::Control(source) => Some(source),
             Self::Identity(source) => Some(source),
-            Self::Contract(source) => Some(source),
             _ => None,
         }
     }
@@ -401,7 +397,6 @@ fn check_header(
     let category =
         novarocks_proto_codec::connector_common::decode_connector_category(header.category);
     let version = catalog.version.len() == 32;
-    let revision = ConnectorCodecRevision::try_new(header.codec_revision);
     work.step()?;
     category.ok_or_else(|| invalid("connector payload category is unknown or unspecified"))?;
     if !version {
@@ -409,7 +404,6 @@ fn check_header(
             "connector payload catalog version is not exactly 32 bytes",
         ));
     }
-    revision.map_err(Error::Contract)?;
     Ok(())
 }
 
@@ -793,7 +787,6 @@ fn encode_core<'source, 'control>(
                     category: novarocks_proto_codec::connector_common::encode_connector_category(
                         header.category(),
                     ),
-                    codec_revision: header.codec_revision().get(),
                 }),
                 payload,
             }),
@@ -984,14 +977,8 @@ fn decode_core<'wire, 'control>(
         let category =
             novarocks_proto_codec::connector_common::decode_connector_category(header.category)
                 .ok_or_else(|| invalid("connector payload category is unknown or unspecified"))?;
-        let revision =
-            ConnectorCodecRevision::try_new(header.codec_revision).map_err(Error::Contract)?;
-        let header = ConnectorEnvelopeHeader::new(
-            provider,
-            CatalogHandle::new(name, version),
-            category,
-            revision,
-        );
+        let header =
+            ConnectorEnvelopeHeader::new(provider, CatalogHandle::new(name, version), category);
         let body = copy(&value.payload, work)?;
         work.flush()?;
         let value = ConnectorEncodedPayload::new(header, body.into());

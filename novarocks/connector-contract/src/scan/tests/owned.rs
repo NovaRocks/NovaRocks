@@ -18,10 +18,10 @@
 use super::super::*;
 use crate::ConnectorReadRelationKind;
 use crate::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorCodecRevision,
-    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorFunctionName,
-    ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ConnectorReadBinding,
-    ConnectorReadRelationPayload, ConnectorValue, Domain,
+    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorFunctionName, ConnectorInstanceDescriptor,
+    ConnectorInstanceId, ConnectorProviderId, ConnectorReadBinding, ConnectorReadRelationPayload,
+    ConnectorValue, Domain,
 };
 use bytes::Bytes;
 use novarocks_type_contract::owned_resources::layout;
@@ -73,7 +73,6 @@ fn recipe(columns: usize) -> ConnectorReadRelationRecipeDraft {
                 binding.descriptor().provider_id.clone(),
                 binding.catalog_handle().clone(),
                 category,
-                ConnectorCodecRevision::try_new(1).unwrap(),
             ),
             Bytes::from_static(b"actual scan fixture"),
         )

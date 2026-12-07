@@ -3143,9 +3143,8 @@ mod tests {
     use super::*;
     use novarocks_spi::connector::read_stack::ConnectorReadSplitFacts;
     use novarocks_spi::connector::{
-        CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorCodecRevision,
-        ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorInstanceId,
-        ConnectorProviderId,
+        CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorDecodeLedger,
+        ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId,
     };
 
     fn header(category: ConnectorCodecCategory) -> ConnectorEnvelopeHeader {
@@ -3156,8 +3155,6 @@ mod tests {
                 CatalogVersion::from_bytes([7; 32]),
             ),
             category,
-            ConnectorCodecRevision::try_new(crate::contract_revision::ICEBERG_CONTRACT_REVISION)
-                .unwrap(),
         )
     }
 
@@ -3919,9 +3916,8 @@ mod tests {
 mod change_window_wire_tests {
     use super::*;
     use novarocks_spi::connector::{
-        CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorCodecRevision,
-        ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorInstanceId,
-        ConnectorProviderId,
+        CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorDecodeLedger,
+        ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId,
     };
 
     fn scan<T: Message + Default>(bytes: &[u8], schema: Schema) -> Result<T, ConnectorCodecError> {
@@ -3932,8 +3928,6 @@ mod change_window_wire_tests {
                 CatalogVersion::from_bytes([7; 32]),
             ),
             ConnectorCodecCategory::ReadSplit,
-            ConnectorCodecRevision::try_new(crate::contract_revision::ICEBERG_CONTRACT_REVISION)
-                .unwrap(),
         );
         let mut ledger = ConnectorDecodeLedger::new(
             ConnectorDecodeLimits::try_new(1 << 20, 1 << 20, 1 << 20, 100_000, 64).unwrap(),
@@ -4003,9 +3997,8 @@ mod compile_control_tests {
     use std::sync::Mutex;
 
     use novarocks_spi::connector::{
-        CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorCodecRevision,
-        ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorInstanceId,
-        ConnectorProviderId,
+        CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorDecodeLedger,
+        ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId,
     };
     use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
 
@@ -4041,8 +4034,6 @@ mod compile_control_tests {
                 CatalogVersion::from_bytes([7; 32]),
             ),
             category,
-            ConnectorCodecRevision::try_new(crate::contract_revision::ICEBERG_CONTRACT_REVISION)
-                .unwrap(),
         )
     }
     fn ledger() -> ConnectorDecodeLedger {

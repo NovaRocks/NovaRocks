@@ -819,7 +819,6 @@ fn encode_fragment_package_structural_in<'s>(
     let output = wire::FragmentPackage {
         public_source_schemas,
         plan_version: metadata.plan_version,
-        required: Some(metadata.required),
         fragment: Some(wire::Fragment {
             id: envelope.id,
             root_node_id: Some(envelope.root_node_id),

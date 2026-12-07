@@ -30,8 +30,8 @@ use novarocks_connector_contract::{
 };
 use novarocks_spi::connector::write_stack::ConnectorWriteLayoutPreference;
 use novarocks_spi::connector::{
-    ConnectorCodecCategory, ConnectorCodecError, ConnectorCodecErrorKind, ConnectorCodecRevision,
-    ConnectorError, ConnectorErrorKind, ConnectorFieldPath, ConnectorPartitionKeyEvaluator,
+    ConnectorCodecCategory, ConnectorCodecError, ConnectorCodecErrorKind, ConnectorError,
+    ConnectorErrorKind, ConnectorFieldPath, ConnectorPartitionKeyEvaluator,
     ConnectorWriteLayoutExecution,
 };
 
@@ -123,7 +123,6 @@ pub(crate) fn partition_layout(
         binding.descriptor().provider_id.clone(),
         binding.catalog_handle().clone(),
         ConnectorCodecCategory::WriteLayout,
-        write_revision(),
     );
     let payload = ConnectorEncodedPayload::new(header, encode_write_layout(&projected, &spec)?);
     let recipe =
@@ -132,11 +131,6 @@ pub(crate) fn partition_layout(
         inputs: tokens,
         recipe,
     }))
-}
-
-pub(super) fn write_revision() -> ConnectorCodecRevision {
-    ConnectorCodecRevision::try_new(crate::contract_revision::ICEBERG_CONTRACT_REVISION)
-        .expect("Iceberg revision is nonzero")
 }
 
 pub(super) fn bad_recipe(message: impl AsRef<str>) -> ConnectorCodecError {
@@ -162,7 +156,6 @@ pub(crate) fn layout_facts(
             identity,
             binding.catalog_handle(),
             ConnectorCodecCategory::WriteLayout,
-            write_revision(),
         )?;
     let (schema, spec) = decode_write_layout(draft.payload())?;
     let fields = schema.as_struct().fields();

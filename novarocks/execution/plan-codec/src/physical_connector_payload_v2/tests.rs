@@ -65,7 +65,6 @@ fn payload(category: ConnectorCodecCategory, body: &[u8]) -> ConnectorEncodedPay
                 CatalogVersion::from_bytes([0; 32]),
             ),
             category,
-            ConnectorCodecRevision::try_new(u32::MAX).unwrap(),
         ),
         body.to_vec().into(),
     )
@@ -81,7 +80,6 @@ fn expected(id: u32, category: i32, body: &[u8]) -> wire::ConnectorPayloadDefini
                     version: vec![0; 32],
                 }),
                 category,
-                codec_revision: u32::MAX,
             }),
             payload: body.to_vec(),
         }),
@@ -209,16 +207,6 @@ fn payload_namespace_receiving_uses_sole_identity_grammar_and_rejects_required_h
     for category in [0, -1, 8, i32::MAX] {
         invalids.push(expected(0, category, &[]));
     }
-    let mut value = expected(0, 1, &[]);
-    value
-        .payload
-        .as_mut()
-        .unwrap()
-        .header
-        .as_mut()
-        .unwrap()
-        .codec_revision = 0;
-    invalids.push(value);
     for n in [0, 31, 33] {
         let mut value = expected(0, 1, &[]);
         value

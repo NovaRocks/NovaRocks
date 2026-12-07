@@ -17,14 +17,12 @@ fn main() {
         env::set_var("PROTOC", protoc);
     }
 
-    let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
     let proto_paths = PROTO_FILES
         .iter()
         .map(|file| Path::new(IDL_DIR).join(file))
         .collect::<Vec<_>>();
     let mut config = prost_build::Config::new();
     config.btree_map(["."]);
-    config.file_descriptor_set_path(out_dir.join("paimon_connector_descriptor.bin"));
     config
         .compile_protos(&proto_paths, &[PathBuf::from(IDL_DIR)])
         .expect("compile Paimon connector private protobuf DTOs");

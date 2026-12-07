@@ -228,7 +228,6 @@ impl ConnectorReadRecipeSplit {
                     &binding.descriptor().provider_id,
                     binding.catalog_handle(),
                     ConnectorCodecCategory::ReadSplit,
-                    draft.payload.header().codec_revision(),
                 )
                 .map_err(ConnectorReadRelationRecipeError::Header)?;
             if candidate.payload.payload().len() > MAX_CONNECTOR_RECIPE_PAYLOAD_BYTES {
@@ -461,7 +460,6 @@ fn validate_read_recipe_payloads<E>(
     columns: &[ConnectorEncodedPayload],
     observe: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<(usize, usize), ReadRecipeValidationError<E>> {
-    let revision = relation.table().header().codec_revision();
     let mut payload_bytes = 0usize;
     // The fixed charge covers the binding's bounded identity allocation.
     // Element sizes include each embedded header; its variable string
@@ -497,7 +495,6 @@ fn validate_read_recipe_payloads<E>(
                 &binding.descriptor().provider_id,
                 binding.catalog_handle(),
                 category,
-                revision,
             )
             .map_err(ConnectorReadRelationRecipeError::Header);
         observe().map_err(ReadRecipeValidationError::Observer)?;
@@ -805,9 +802,8 @@ mod tests {
 
     use super::*;
     use crate::{
-        CatalogHandle, CatalogVersion, ConnectorCodecRevision, ConnectorEnvelopeHeader,
-        ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
-        ConnectorReadRelationKind,
+        CatalogHandle, CatalogVersion, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor,
+        ConnectorInstanceId, ConnectorProviderId, ConnectorReadRelationKind,
     };
 
     pub(super) fn binding(version: u8) -> ConnectorReadBinding {
@@ -831,7 +827,6 @@ mod tests {
                 binding.descriptor().provider_id.clone(),
                 binding.catalog_handle().clone(),
                 category,
-                ConnectorCodecRevision::try_new(1).unwrap(),
             ),
             bytes,
         )

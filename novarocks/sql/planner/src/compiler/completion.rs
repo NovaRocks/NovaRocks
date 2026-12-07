@@ -4667,11 +4667,11 @@ mod tests {
         ConnectorReadBinding, ConnectorValue, Domain, TupleDomain,
     };
     use novarocks_spi::connector::{
-        CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorCodecRevision,
-        ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor,
-        ConnectorInstanceId, ConnectorProviderId, ConnectorReadRelationPayload,
-        StatisticsDataVersion, StatisticsEvidence, StatisticsEvidenceRevision,
-        StatisticsMetricState, StatisticsMissing, StatisticsMissingKind, StatisticsRowCoverage,
+        CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+        ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId,
+        ConnectorProviderId, ConnectorReadRelationPayload, StatisticsDataVersion,
+        StatisticsEvidence, StatisticsEvidenceRevision, StatisticsMetricState, StatisticsMissing,
+        StatisticsMissingKind, StatisticsRowCoverage,
     };
 
     use super::*;
@@ -4914,7 +4914,6 @@ mod tests {
                 binding.descriptor().provider_id.clone(),
                 binding.catalog_handle().clone(),
                 category,
-                ConnectorCodecRevision::try_new(1).unwrap(),
             ),
             payload.to_vec().into(),
         )

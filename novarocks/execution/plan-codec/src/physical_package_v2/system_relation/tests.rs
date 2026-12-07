@@ -79,7 +79,6 @@ fn package_data(fields: Arc<[FieldRef]>, data: p::SystemRelationData) -> p::Frag
     p::FragmentPackage::try_new(
         p::FragmentPackageInput {
             version: p::PlanVersionId::try_new([71; 16]).unwrap(),
-            required: p::RequiredContracts::default(),
             fragment,
             pruning,
             constants: p::ConstantPools::empty(),

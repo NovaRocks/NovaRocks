@@ -953,8 +953,6 @@ mod tests {
                     ConnectorProviderId::parse("iceberg").expect("provider id"),
                     catalog_handle(),
                     novarocks_spi::connector::ConnectorCodecCategory::CommitFragment,
-                    novarocks_spi::connector::ConnectorCodecRevision::try_new(1)
-                        .expect("codec revision"),
                 ),
                 bytes::Bytes::from(value),
             ))
@@ -973,8 +971,6 @@ mod tests {
                 ConnectorProviderId::parse("iceberg").expect("provider id"),
                 catalog_handle(),
                 novarocks_spi::connector::ConnectorCodecCategory::CommitFragment,
-                novarocks_spi::connector::ConnectorCodecRevision::try_new(1)
-                    .expect("codec revision"),
             ),
             bytes::Bytes::copy_from_slice(path.as_bytes()),
         );

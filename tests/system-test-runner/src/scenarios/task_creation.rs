@@ -1043,7 +1043,6 @@ pub(super) fn compiled_fragment(
         FragmentPackageInput {
             constants,
             version: PlanVersionId::try_new([0x5b; 16]).expect("version"),
-            required: RequiredContracts::default(),
             pruning: FrozenFragmentPruning::try_new(fragment.id(), vec![], &Control)
                 .expect("empty pruning"),
             fragment,

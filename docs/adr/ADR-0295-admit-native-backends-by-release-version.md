@@ -5,6 +5,10 @@ domain: [cluster-membership, distributed-query-lifecycle, runtime-role]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0309
+    scope: "Retention of the execution codec revision and physical package contract revision"
+    link: "ADR-0309-scope-native-execution-formats-to-the-release.md"
 partially-supersedes:
   - id: ADR-0124
     scope: "Compatibility derivation, compatibility islands, ingress identity comparison, mismatch replanning, and island readiness"

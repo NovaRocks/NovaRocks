@@ -1602,7 +1602,6 @@ fn decode_fragment_package_factory_core<
         p::FragmentPackageInput {
             constants: pools,
             version: metadata.version,
-            required: metadata.required,
             fragment,
             pruning,
             cuts,

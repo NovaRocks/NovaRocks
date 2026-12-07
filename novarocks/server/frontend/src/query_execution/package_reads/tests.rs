@@ -24,12 +24,12 @@ use std::sync::Arc;
 
 use arrow::datatypes::{DataType, Field, Schema};
 use novarocks_connector_contract::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorCodecRevision,
-    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor,
-    ConnectorInstanceId, ConnectorProviderId, ConnectorReadArtifactCoverage, ConnectorReadBinding,
-    ConnectorReadDistribution, ConnectorReadExecutionSchema, ConnectorReadInputVersion,
-    ConnectorReadProperties, ConnectorReadRelationKind, ConnectorReadRelationPayload,
-    ConnectorReadStaticFacts, ConnectorSourceSchemaFacts, ConnectorSourceSchemaShape, TupleDomain,
+    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
+    ConnectorReadArtifactCoverage, ConnectorReadBinding, ConnectorReadDistribution,
+    ConnectorReadExecutionSchema, ConnectorReadInputVersion, ConnectorReadProperties,
+    ConnectorReadRelationKind, ConnectorReadRelationPayload, ConnectorReadStaticFacts,
+    ConnectorSourceSchemaFacts, ConnectorSourceSchemaShape, TupleDomain,
 };
 use novarocks_physical_plan::{
     DataRelation, Distribution, FragmentBuilder, FragmentId, FragmentSink, NodeKind, PhysicalPlan,
@@ -96,7 +96,6 @@ fn encoded(
             binding.descriptor().provider_id.clone(),
             binding.catalog_handle().clone(),
             category,
-            ConnectorCodecRevision::try_new(1).unwrap(),
         ),
         vec![byte].into(),
     )

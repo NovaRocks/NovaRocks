@@ -42,8 +42,8 @@ use novarocks_local_program::{KernelAbiVersion, LocalProgram};
 use novarocks_physical_plan::{
     ConstantPools, FragmentCuts, FragmentId, FragmentPackage, FragmentPackageAdmission,
     FragmentPackageInput, FragmentSink, FrozenFragmentPruning, NodeId, PipelineDopDomain,
-    PlanLimits, PlanVersionId, PropertyProofProjectionLimits, RequiredContracts, ResultField,
-    ResultPort, ValueId, ValueOrigin,
+    PlanLimits, PlanVersionId, PropertyProofProjectionLimits, ResultField, ResultPort, ValueId,
+    ValueOrigin,
 };
 use novarocks_type_contract::{
     CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, FunctionValueType,
@@ -441,7 +441,6 @@ pub(crate) fn package_with_sink_and_names(
             FragmentPackageInput {
                 constants,
                 version: PlanVersionId::try_new([91; 16]).unwrap(),
-                required: RequiredContracts::default(),
                 fragment,
 
                 pruning: FrozenFragmentPruning::try_new(id, vec![], &FixtureControl).unwrap(),

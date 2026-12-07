@@ -96,12 +96,7 @@ pub(super) fn draft(input: c::ConnectorWriteInputShape) -> c::ConnectorWriteReci
         catalog.clone(),
     );
     let payload = c::ConnectorEncodedPayload::new(
-        c::ConnectorEnvelopeHeader::new(
-            provider,
-            catalog,
-            c::ConnectorCodecCategory::WriteHandle,
-            c::ConnectorCodecRevision::try_new(1).unwrap(),
-        ),
+        c::ConnectorEnvelopeHeader::new(provider, catalog, c::ConnectorCodecCategory::WriteHandle),
         vec![7u8].into(),
     );
     c::ConnectorWriteRecipeDraft::try_new(binding, payload, input).unwrap()

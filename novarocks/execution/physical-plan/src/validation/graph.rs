@@ -986,7 +986,6 @@ pub(crate) fn validate_edge(
                 let imports = ValueMappingIndex::from_pairs(&edge.destination.receive_mapping);
                 header.provider_id() == &recipe.binding().descriptor().provider_id
                     && header.catalog() == recipe.binding().catalog_handle()
-                    && header.codec_revision() == recipe.payload().header().codec_revision()
                     && recipe.inputs().len() == key_inputs.len()
                     && recipe.inputs().iter().zip(key_inputs).all(|(token, key)| {
                         fields

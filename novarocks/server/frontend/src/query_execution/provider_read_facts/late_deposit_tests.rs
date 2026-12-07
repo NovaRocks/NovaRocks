@@ -639,7 +639,6 @@ impl ConnectorReadWireEncoder for LateEncoder {
                     ConnectorProviderId::parse("iceberg").unwrap(),
                     self.catalog.clone(),
                     category,
-                    ConnectorCodecRevision::try_new(1).unwrap(),
                 ),
                 Bytes::from_static(body),
             )
@@ -659,7 +658,6 @@ impl ConnectorReadWireEncoder for LateEncoder {
                 ConnectorProviderId::parse("iceberg").unwrap(),
                 self.catalog.clone(),
                 ConnectorCodecCategory::ReadColumn,
-                ConnectorCodecRevision::try_new(1).unwrap(),
             ),
             Bytes::from_static(b"fixture-column-k"),
         ))

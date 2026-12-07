@@ -6,7 +6,7 @@ status: active
 supersedes: [ADR-0108]
 superseded-by: null
 partially-superseded-by:
-  - {id: ADR-0309, scope: "Inbound coordinator RPC, frontend_endpoint, and announce transport"}
+  - {id: ADR-0310, scope: "Inbound coordinator RPC, frontend_endpoint, and announce transport"}
 date: 2026-08-26
 provenance:
   - "implementation: native FE/BE dual-config launch with backend self-registration"

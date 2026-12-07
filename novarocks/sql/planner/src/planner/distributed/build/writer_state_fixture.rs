@@ -101,7 +101,6 @@ fn write_handle() -> ConnectorEncodedPayload {
             provider,
             CatalogHandle::new(instance, CatalogVersion::from_bytes([9; 32])),
             ConnectorCodecCategory::WriteHandle,
-            ConnectorCodecRevision::try_new(1).unwrap(),
         ),
         vec![7].into(),
     )

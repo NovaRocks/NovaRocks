@@ -130,12 +130,7 @@ fn draft() -> ConnectorReadRelationRecipeDraft {
     );
     let payload = |category| {
         ConnectorEncodedPayload::new(
-            ConnectorEnvelopeHeader::new(
-                provider.clone(),
-                catalog.clone(),
-                category,
-                ConnectorCodecRevision::try_new(1).unwrap(),
-            ),
+            ConnectorEnvelopeHeader::new(provider.clone(), catalog.clone(), category),
             Bytes::from_static(b"original-private"),
         )
     };
