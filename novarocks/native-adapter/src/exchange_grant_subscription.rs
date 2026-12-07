@@ -93,7 +93,6 @@ fn merge_facts(
         observed_end_sequence: old.observed_end_sequence.or(new.observed_end_sequence),
         sender_stopped: old.sender_stopped || new.sender_stopped,
         receiver_closed: old.receiver_closed.or(new.receiver_closed),
-        ..Default::default()
     };
     if merged
         .observed_end_sequence

@@ -921,10 +921,12 @@ mod owner_tests {
             )
             .unwrap();
             if consumed {
-                port.receiver_pin(key, 1)
-                    .unwrap()
-                    .complete_input_consumption(1)
-                    .unwrap();
+                let pin = port.receiver_pin(key, 1).unwrap();
+                assert!(matches!(
+                    pin.consume_unit_for_fixture(1).unwrap(),
+                    Some(crate::runtime::exchange::ExchangePopResult::Finished(_))
+                ));
+                pin.complete_input_consumption(1).unwrap();
             }
             let original: super::super::ExecutionFailure =
                 novarocks_functions::KernelFailure::InvalidProgram(

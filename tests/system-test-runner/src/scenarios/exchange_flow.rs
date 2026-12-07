@@ -2869,7 +2869,7 @@ mod tests {
         );
         assert_eq!(
             properties.remove("exchange.max-buffer-size"),
-            Some(Some("32768B"))
+            Some(Some("16384B"))
         );
         assert_eq!(
             properties.remove("sink.max-buffer-size"),

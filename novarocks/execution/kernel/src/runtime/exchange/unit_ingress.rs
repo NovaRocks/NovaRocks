@@ -28,7 +28,9 @@ use crate::runtime::task::io::exchange_unit::{
 use novarocks_execution_contract::ordered_retained_stream::exchange::{
     ExchangeAdmissionVerdict, ExchangeBatchRange, ExchangeUnitSequence,
 };
-use novarocks_execution_contract::{ExchangeInputOrder, FragmentNodeId};
+use novarocks_execution_contract::{
+    CancelReason, ExchangeInputOrder, FragmentNodeId, TaskConclusion, TerminationDetail,
+};
 #[cfg(novarocks_dev_controls)]
 use novarocks_memory::CapacityError;
 use novarocks_memory::{Account, WorkPublicationError, lane::LaneShards};
@@ -53,6 +55,29 @@ fn publication_failure(error: impl Into<WorkPublicationError>) -> ExchangeFailur
 impl UnitReceiverOwner {
     pub(super) fn failed(&self) -> bool {
         self.control.error().is_some()
+    }
+
+    fn check_ingress(&self) -> Result<(), ExchangeFailure> {
+        let Some(error) = self.control.error() else {
+            return Ok(());
+        };
+        if self.control.task_conclusion().is_some_and(|accepted| {
+            matches!(
+                accepted.neutral().conclusion(),
+                TaskConclusion::Terminated(TerminationDetail::Canceled(
+                    CancelReason::UpstreamNoLongerNeeded
+                ))
+            )
+        }) {
+            // A normal cancellation stops the driver. The registration's
+            // own signal still governs ingress and observes any later abort.
+            return self
+                .expected
+                .creation_factory
+                .observe_input_work(0)
+                .map_err(ExchangeFailure::from);
+        }
+        Err(ExchangeFailure::Execution(error))
     }
 
     pub(super) fn report_failure(&self, failure: ExchangeFailure) -> ExchangeFailure {
@@ -377,10 +402,8 @@ impl ExecutionExchangeRegistry {
         entry: ExchangeDemandEntry,
     ) -> Result<ExchangeStreamObservation, ExchangeFailure> {
         let (_, owner) = self.receiver_for_unit(key)?;
-        if !matches!(entry.operation, ExchangeDemandOperation::StopSender)
-            && let Some(error) = owner.control.error()
-        {
-            return Err(ExchangeFailure::Execution(error));
+        if !matches!(entry.operation, ExchangeDemandOperation::StopSender) {
+            owner.check_ingress()?;
         }
         let result = match entry.operation {
             ExchangeDemandOperation::Register(backlog) => {
@@ -426,10 +449,8 @@ impl ExecutionExchangeRegistry {
                 .map(|unit| unit.payload.len() as u64)
                 .sum(),
         );
-        if last.get() > before.custody_through
-            && let Some(error) = owner.control.error()
-        {
-            return Err(ExchangeFailure::Execution(error));
+        if last.get() > before.custody_through {
+            owner.check_ingress()?;
         }
         let received = || -> Result<_, ExchangeFailure> {
             if let Some(end) = frame.terminal_end {
