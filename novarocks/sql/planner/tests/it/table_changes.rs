@@ -222,8 +222,8 @@ fn table_changes_reports_typed_argument_binding_errors() {
 
 #[test]
 fn table_changes_types_selectors_from_the_original_execute_bindings() {
-    use novarocks_parser::parser::{parse_expression, parse_statement};
     use novarocks_sql::compiler::{SqlCompileIntent, SqlPreparedParameters, SqlStatementInput};
+    use novarocks_sql_parser::parser::{parse_expression, parse_statement};
     use std::sync::Arc;
 
     let sql = "SELECT * FROM TABLE(ice.system.table_changes('fixture', 'events', ?, 9))";

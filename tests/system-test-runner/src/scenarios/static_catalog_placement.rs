@@ -4,14 +4,14 @@ use crate::actors::sql::{self, SqlSession, StatementFailure};
 use crate::scenario::{
     Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures, ScenarioLaunchConfig,
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::RoleTarget;
 use novarocks_cluster_harness::fixture_run::RunBudget;
 use novarocks_cluster_harness::isolated_iceberg_rest::LocalWarehouseRestFixture;
 use novarocks_cluster_harness::preconfigured_catalog::{
     PreparedRoleCatalogDirectory, RoleCatalogFixture,
 };
-use novarocks_cluster_harness::{BackendTopologyRow, CrossProcessCluster, TestClusterOwner};
+use novarocks_cluster_harness::{CrossProcessCluster, TestClusterOwner};
 use std::{collections::BTreeMap, path::Path, sync::Mutex};
 
 #[derive(Default)]
@@ -23,7 +23,10 @@ const CLUSTER_SIZE: usize = 3;
 
 impl Scenario for StaticCatalogPlacement {
     fn features(&self) -> ScenarioFeatures {
-        ScenarioFeatures::primary("catalog.placement")
+        ScenarioFeatures {
+            primary: "catalog.placement",
+            secondary: &["table-function"],
+        }
     }
 
     fn name(&self) -> &'static str {

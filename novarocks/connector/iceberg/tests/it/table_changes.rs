@@ -18,7 +18,7 @@
 use super::*;
 
 use arrow::datatypes::TimeUnit;
-use novarocks_connector_iceberg::typed_read::{
+use novarocks_iceberg::typed_read::{
     TableChangesFunctionHandle, TableChangesFunctionHandleParams, TableChangesReadIdentity,
 };
 use novarocks_type_contract::{TemporalPrecision, TemporalType};
@@ -52,8 +52,7 @@ fn table_changes_describes_wide_ordered_columns_and_reads_a_narrow_projection() 
     let adapter = Arc::new(IcebergTypedBoundary::new(
         ConnectorInstanceDescriptor {
             instance_id: instance_id.clone(),
-            provider_id: ConnectorProviderId::parse(novarocks_connector_iceberg::PROVIDER_ID)
-                .unwrap(),
+            provider_id: ConnectorProviderId::parse(novarocks_iceberg::PROVIDER_ID).unwrap(),
         },
         ProviderBindingEpoch::new(),
         CatalogHandle::new(instance_id, CatalogVersion::from_bytes([1; 32])),

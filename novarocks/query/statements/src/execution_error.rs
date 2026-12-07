@@ -1042,7 +1042,7 @@ mod boundary_tests {
         let table_function = ExecutionFailureInput::new(
             FailureFact::new(
                 FailureClass::Data,
-                novarocks_failure_contract::connector_reason::TABLE_FUNCTION_ARGUMENT_INVALID,
+                novarocks_failure_types::connector_reason::TABLE_FUNCTION_ARGUMENT_INVALID,
             ),
             SafeDetail::truncating("snapshot has expired"),
             ExecutionFailureSite::Coordinator,

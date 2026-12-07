@@ -529,7 +529,7 @@ pub enum ProviderReadRelationNeed {
     },
     TableChanges {
         relation: TableIdentity,
-        occurrence: novarocks_parser::Span,
+        occurrence: novarocks_sql_parser::Span,
         start_snapshot_id: i64,
         end_snapshot_id: i64,
     },

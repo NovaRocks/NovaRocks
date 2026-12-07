@@ -79,7 +79,7 @@ pub enum QueryFrozenReadInput {
 pub enum QueryTableBindingSelector {
     StrictBaseTable,
     TableChanges {
-        occurrence: novarocks_parser::Span,
+        occurrence: novarocks_sql_parser::Span,
         stored_view: Option<novarocks_types::naming::TableIdentity>,
         start_snapshot_id: i64,
         end_snapshot_id: i64,
@@ -970,7 +970,7 @@ impl QueryTableBindingStore {
     pub(crate) fn acquire_table_changes_pin(
         &self,
         binding: &novarocks_spi::connector::ConnectorProviderBindingKey,
-        catalogs: &dyn novarocks_catalog_application::CatalogApplicationPort,
+        catalogs: &dyn novarocks_catalog::CatalogApplicationPort,
         controls: &dyn novarocks_spi::connector::ConnectorControlResolver,
     ) -> CatalogResolutionResult<ConnectorControlPlanningPin> {
         use super::quoted_metadata_qualification::CatalogReadFenceError;
@@ -989,7 +989,7 @@ impl QueryTableBindingStore {
     pub(crate) fn verify_table_changes_pin(
         &self,
         binding: &novarocks_spi::connector::ConnectorProviderBindingKey,
-        catalogs: &dyn novarocks_catalog_application::CatalogApplicationPort,
+        catalogs: &dyn novarocks_catalog::CatalogApplicationPort,
         pin: &ConnectorControlPlanningPin,
     ) -> CatalogResolutionResult<()> {
         let selection = self.qualified_catalog_read(binding)?;

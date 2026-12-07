@@ -231,7 +231,14 @@ struct RangeFunctional {
 
 impl Scenario for RangeFunctional {
     fn features(&self) -> ScenarioFeatures {
-        ScenarioFeatures::primary("iceberg.read")
+        if self.short {
+            ScenarioFeatures::primary("iceberg.read")
+        } else {
+            ScenarioFeatures {
+                primary: "iceberg.read",
+                secondary: &["table-function"],
+            }
+        }
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {

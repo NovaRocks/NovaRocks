@@ -428,7 +428,7 @@ impl FrontendCatalogFacts {
         session: ConnectorSession,
         needs: &[novarocks_sql::compiler::TableChangesNeed],
     ) -> Result<Vec<novarocks_sql::compiler::TableChangesFact>, SqlCompileError> {
-        use novarocks_query_application::preparation::TableChangesFactPort;
+        use novarocks_query::preparation::TableChangesFactPort;
         table_changes::FrontendTableChangesFacts {
             owners: self.owners.clone(),
             scope: self.scope.clone(),

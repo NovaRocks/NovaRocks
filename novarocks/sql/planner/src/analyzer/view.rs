@@ -592,7 +592,7 @@ struct SavedViewCatalog<'a> {
 impl PlannerTableProvider for SavedViewCatalog<'_> {
     fn resolve_table_changes(
         &self,
-        invocation: &novarocks_parser::ast::TableFunctionInvocation,
+        invocation: &novarocks_sql_parser::ast::TableFunctionInvocation,
         catalog: Option<&str>,
         stored_view: Option<&novarocks_types::naming::TableIdentity>,
     ) -> Result<ResolvedAnalyzerTable, AnalyzeError> {

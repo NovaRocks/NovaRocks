@@ -213,7 +213,7 @@ impl TableSequenceArgumentsInput {
 
 struct TableChangesArgumentsInput {
     interpreter: Arc<crate::RequiredConstantInterpreter>,
-    capacity: novarocks_query_application::admitted_query_context::QueryResultCapacityBinding,
+    capacity: novarocks_query::admitted_query_context::QueryResultCapacityBinding,
     need: novarocks_sql::compiler::TableChangesNeed,
 }
 
@@ -1296,11 +1296,11 @@ impl FrontendPlanningCpuSource {
     pub(super) async fn table_changes_arguments(
         &self,
         interpreter: Arc<crate::RequiredConstantInterpreter>,
-        capacity: novarocks_query_application::admitted_query_context::QueryResultCapacityBinding,
+        capacity: novarocks_query::admitted_query_context::QueryResultCapacityBinding,
         need: novarocks_sql::compiler::TableChangesNeed,
     ) -> Result<
         Result<novarocks_sql::compiler::TableChangesSelectors, SqlCompileError>,
-        StatementNativeHealthFailure,
+        StatementBackendHealthFailure,
     > {
         self.install(PlanningCpuInput::TableChangesArguments(Box::new(
             TableChangesArgumentsInput {
@@ -1320,7 +1320,7 @@ impl FrontendPlanningCpuSource {
         input: TableChangesPreparationInput,
     ) -> Result<
         Result<(TableChangesPreparationTarget, Box<[TableChangesNeed]>), SqlCompileError>,
-        StatementNativeHealthFailure,
+        StatementBackendHealthFailure,
     > {
         self.install(PlanningCpuInput::TableChangesPreparation(Box::new(input)));
         let PlanningCpuOutput::TableChangesPreparation(result) = self.receive().await? else {
@@ -1334,7 +1334,7 @@ impl FrontendPlanningCpuSource {
         input: super::table_changes::TableChangesDescriptionInput,
     ) -> Result<
         Result<Vec<novarocks_types::schema::ColumnDef>, SqlCompileError>,
-        StatementNativeHealthFailure,
+        StatementBackendHealthFailure,
     > {
         self.install(PlanningCpuInput::TableChangesDescription(Box::new(input)));
         let PlanningCpuOutput::TableChangesDescription(result) = self.receive().await? else {

@@ -264,7 +264,7 @@ impl CatalogCompletionState {
         let mut views = self.discovered_views.values().collect::<Vec<_>>();
         views.sort_by_cached_key(|view| view.identity.fqn());
         for view in views {
-            let Ok(query) = novarocks_parser::parser::parse_query(&view.raw_sql) else {
+            let Ok(query) = novarocks_sql_parser::parser::parse_query(&view.raw_sql) else {
                 continue;
             };
             let Ok(query) = crate::analyzer::query_prepass::preanalyze(query) else {

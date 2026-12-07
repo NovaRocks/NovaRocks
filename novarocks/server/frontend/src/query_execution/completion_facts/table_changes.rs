@@ -22,8 +22,8 @@ use crate::catalog_application::query_bindings::{
     QueryScanMaterialization, QueryTableBinding, QueryTableBindingAdmission, QueryTableBindingKey,
 };
 use crate::connector::schema_creation;
-use novarocks_failure_contract::SharedFailureCause;
-use novarocks_query_application::preparation::TableChangesFactPort;
+use novarocks_failure_types::SharedFailureCause;
+use novarocks_query::preparation::TableChangesFactPort;
 use novarocks_spi::connector::{
     ConnectorError, ConnectorErrorKind, ConnectorReadSelector, ConnectorTableIdentity,
     ConnectorTableRequest, ConnectorTableResolution,

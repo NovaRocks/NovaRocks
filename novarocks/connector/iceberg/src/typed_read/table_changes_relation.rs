@@ -103,9 +103,9 @@ impl std::fmt::Display for InvalidWindow {
 
 impl std::error::Error for InvalidWindow {}
 
-impl novarocks_failure_contract::FailureProjection for InvalidWindow {
-    fn failure_fact(&self) -> novarocks_failure_contract::FailureFact {
-        use novarocks_failure_contract::{FailureClass, FailureFact, connector_reason};
+impl novarocks_failure_types::FailureProjection for InvalidWindow {
+    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
+        use novarocks_failure_types::{FailureClass, FailureFact, connector_reason};
         FailureFact::new(
             FailureClass::Data,
             connector_reason::TABLE_FUNCTION_ARGUMENT_INVALID,
