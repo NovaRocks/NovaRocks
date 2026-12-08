@@ -3943,13 +3943,13 @@ mod tests {
             let observed = step(core, sources.actor, 201, AttemptInput::Timer);
             let Some(AttemptEffect {
                 id: effect,
-                body: EffectBody::Publish(Publication::DevRootObservation { status, .. }),
+                body: EffectBody::Publish(Publication::DevRootObservation { task, .. }),
                 ..
             }) = observed.effect
             else {
                 panic!("expected original development root observer effect");
             };
-            assert_eq!(status.identity(), root);
+            assert_eq!(task, root);
             assert_eq!(
                 observed.selection,
                 InputSelection::Only(sources.publication)

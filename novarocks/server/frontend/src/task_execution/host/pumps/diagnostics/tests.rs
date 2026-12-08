@@ -288,7 +288,7 @@ impl Fixture {
         let count = retired.len();
         drop(retired);
         self.ledger.reap_scope_ready(self.scope.id(), 32).unwrap();
-        let projection = self.seen.lock().unwrap().last().unwrap().clone();
+        let projection = *self.seen.lock().unwrap().last().unwrap();
         (projection, count, actual_exit)
     }
     fn finish(mut self) {
@@ -826,6 +826,15 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
     );
     assert_eq!(graph.fragments, vec![1, 2, 3]);
     let root = graph.root;
+    let mut siblings = graph
+        .tasks
+        .iter()
+        .map(|task| task.identity())
+        .filter(|&task| task != root);
+    let stopped_sibling = siblings
+        .next()
+        .expect("sibling with an actual-stop receipt");
+    let status_only_sibling = siblings.next().expect("sibling with terminal status only");
     let participants = graph.participations.clone();
     assert_eq!(participants.len(), 1);
     let participation = participants[0];
@@ -1088,13 +1097,13 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
                     .iter()
                     .cloned()
                     .map(ObservationFact::Status)
-                    .chain(std::iter::once(ObservationFact::TaskConvergence(
-                        TaskConvergenceReceipt::actual_stopped(
-                            root,
+                    .chain([root, stopped_sibling].into_iter().map(|task| {
+                        ObservationFact::TaskConvergence(TaskConvergenceReceipt::actual_stopped(
+                            task,
                             TaskConvergenceVersion::FIRST,
                             TaskExecutionCounters::no_work(),
-                        ),
-                    )))
+                        ))
+                    }))
                     .map(|fact| ReceivedObservation {
                         participation,
                         generation: covered_generation,
@@ -1208,6 +1217,7 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
     else {
         panic!("expected the original diagnostic effect");
     };
+    assert_eq!((task, stop_version), (root, TaskConvergenceVersion::FIRST));
     assert_eq!(deadline, Some(ready.diagnostic_deadline()));
     let effect_id = read.id;
     let read = AttemptEffectEnvelope::new(AttemptEffect {
@@ -1372,20 +1382,23 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
     assert_eq!(snapshot.fragments.as_ref(), expected_fragments.as_slice());
     assert!(!snapshot.runtime_filters.is_complete());
     assert!(snapshot.runtime_filters.contributions().is_empty());
-    assert!(
-        snapshot
-            .tasks
-            .iter()
-            .any(|(identity, fact)| *identity == task
-                && matches!(
-                    fact,
-                    ProfileTaskDiagnostic::Missing(ProfileDiagnosticMissing::ReadPending)
-                ))
-    );
-    assert!(snapshot.tasks.iter().any(|(_, fact)| matches!(
-        fact,
-        ProfileTaskDiagnostic::Missing(ProfileDiagnosticMissing::NotRead)
-    )));
+    assert_eq!(snapshot.tasks.len(), 3);
+    for (expected_task, expected_missing) in [
+        (root, ProfileDiagnosticMissing::ReadPending),
+        (stopped_sibling, ProfileDiagnosticMissing::NotRead),
+        (
+            status_only_sibling,
+            ProfileDiagnosticMissing::TaskNotTerminal,
+        ),
+    ] {
+        assert!(
+            snapshot.tasks.iter().any(|(identity, fact)| {
+                *identity == expected_task
+                    && matches!(fact, ProfileTaskDiagnostic::Missing(missing) if *missing == expected_missing)
+            }),
+            "expected {expected_missing:?} for {expected_task:?}"
+        );
+    }
     assert_eq!(exited.load(Ordering::SeqCst), 0);
     assert!(!retirement.is_empty());
     drive_host(&mut pump, &mut retirement, false);

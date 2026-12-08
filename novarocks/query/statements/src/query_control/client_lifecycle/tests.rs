@@ -663,6 +663,11 @@ fn recent_query_history_shrink_reports_only_capacity_refunded_by_its_release() {
             .released_bytes,
         0
     );
+    println!(
+        "History shrink refunded {} bytes immediately and {} bytes after the last GET alias",
+        reclaimed.released_bytes,
+        after - domain_metadata
+    );
 }
 
 #[test]

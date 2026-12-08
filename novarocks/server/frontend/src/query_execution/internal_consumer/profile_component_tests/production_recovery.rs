@@ -219,7 +219,7 @@ impl Drop for RetainOriginalRecovery {
         if let Some(original) = self.0.take() {
             // Assertion unwind preserves SAME unresolved originals, without
             // asynchronous cleanup, forgotten owners or any claimed exit.
-            #[expect(
+            #[allow(
                 clippy::vec_box,
                 reason = "Retain the same allocated whole-run owner after unproven teardown"
             )]

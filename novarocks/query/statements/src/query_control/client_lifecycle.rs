@@ -444,6 +444,10 @@ pub struct ClientQueryDetail {
 }
 
 #[derive(Debug)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "the fixed-size lookup stays on the stack before the response reservation"
+)]
 pub enum ClientQueryDetailLookup {
     Found(ClientQueryDetail),
     Forbidden,

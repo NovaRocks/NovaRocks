@@ -7157,7 +7157,10 @@ pub(crate) mod tests {
         let fixture = OwnerFixture::profiled(42);
         let task = fixture.identity(1);
         let descriptor = consistent_descriptor(task, UniqueId::new(271, 272));
-        let reply = fixture.create(&descriptor, &Body::values(1));
+        let reply = fixture.create(
+            &descriptor,
+            &Body::bounded_root(novarocks_result_types::FrozenRootOutput::CountOnly, &[1]),
+        );
         assert_eq!(reply.outcome(), OperationOutcome::Accepted);
         wait_bounded_root_finished(&fixture, task);
         let final_info = fixture.final_info(task);
@@ -7179,7 +7182,10 @@ pub(crate) mod tests {
         let fixture = OwnerFixture::new(43);
         let task = fixture.identity(1);
         let descriptor = consistent_descriptor(task, UniqueId::new(281, 282));
-        let reply = fixture.create(&descriptor, &Body::values(1));
+        let reply = fixture.create(
+            &descriptor,
+            &Body::bounded_root(novarocks_result_types::FrozenRootOutput::CountOnly, &[1]),
+        );
         assert_eq!(reply.outcome(), OperationOutcome::Accepted);
         wait_bounded_root_finished(&fixture, task);
         let final_info = fixture.final_info(task);

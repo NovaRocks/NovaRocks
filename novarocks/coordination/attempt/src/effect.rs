@@ -29,7 +29,7 @@ use novarocks_execution_contract::{
     ContentFingerprint, CredentialDomainId, CredentialEpoch, DomainVersion, EdgeOpenVersion,
     ExchangeEdgeId, LeaseSequence, LeaseValidFor, OperationEnvelope, ParticipationRef, PlanNodeId,
     QuiesceParticipation, ReleaseParticipation, RenewParticipationLease, SplitOffer, TaskIdentity,
-    TaskOperationId, TaskStatus,
+    TaskOperationId, TaskStatusVersion,
 };
 use novarocks_types::BackendProcessId;
 use std::num::NonZeroU64;
@@ -155,7 +155,11 @@ pub enum Publication {
     FinalTaskInfo(crate::input::FinalTaskInfoRef),
     TaskSummary(TaskSummaryPublication),
     Diagnostics(crate::publication::DiagnosticPublication),
-    DevRootObservation { status: TaskStatus, installed: bool },
+    DevRootObservation {
+        task: TaskIdentity,
+        status_version: TaskStatusVersion,
+        installed: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug)]

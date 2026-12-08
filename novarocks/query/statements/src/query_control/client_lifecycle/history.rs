@@ -383,6 +383,10 @@ impl HistoricalQuery {
     }
 }
 
+#[allow(
+    clippy::large_enum_variant,
+    reason = "move a detached row out of the lock without allocating a box during reclaim"
+)]
 pub(super) enum HistoryRelease {
     Row {
         _row: HistoricalQuery,

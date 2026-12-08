@@ -1393,7 +1393,7 @@ fn fail_running_statement(
                     "pending history compacted or reached its minimum age before release: {pending}"
                 );
             }
-            release_selected_faults(context, &selected.token, &mut armed)?;
+            release_selected_faults(context, &selected.token, armed.drain(..))?;
             while !observed_here(&context.handle().fe_log_contents()?) {
                 thread::sleep(
                     POLL.min(context.remaining("observe the same late Task receipt in FE")?),
@@ -1443,15 +1443,15 @@ fn fail_running_statement(
                         );
                         break;
                     }
-                } else if let Some((_, task)) = task.find(&late) {
-                    if task["observation"]["state"] == "settled" {
-                        ensure!(
-                            task["exitCounters"]["version"] == version
-                                && task["operatorSummaries"].is_array(),
-                            "late original Task omitted its final counters or operator summaries: {task}"
-                        );
-                        break;
-                    }
+                } else if let Some((_, task)) = task.find(&late)
+                    && task["observation"]["state"] == "settled"
+                {
+                    ensure!(
+                        task["exitCounters"]["version"] == version
+                            && task["operatorSummaries"].is_array(),
+                        "late original Task omitted its final counters or operator summaries: {task}"
+                    );
+                    break;
                 }
                 thread::sleep(POLL);
             }
@@ -1466,7 +1466,7 @@ fn fail_running_statement(
             return Ok(());
         }
     })();
-    let releases = release_selected_faults(context, &selected.token, &mut armed);
+    let releases = release_selected_faults(context, &selected.token, armed.drain(..));
     combine(finish_raw_registered(actor, cleanup_uri, result), releases)
 }
 
@@ -1561,16 +1561,18 @@ impl<'a> MarkedTask<'a> {
 fn release_selected_faults(
     context: &mut ScenarioContext,
     token: &str,
-    armed: &mut Vec<(usize, &'static str)>,
+    armed: impl IntoIterator<Item = (usize, &'static str)>,
 ) -> Result<()> {
-    armed.drain(..).fold(Ok(()), |result, (index, action)| {
-        super::writer_statement_actor::combine(
+    let mut result = Ok(());
+    for (index, action) in armed {
+        result = super::writer_statement_actor::combine(
             result,
             context
                 .handle()
                 .end_selected_query_lifecycle_fault(index, action, token),
-        )
-    })
+        );
+    }
+    result
 }
 
 fn original_reader_close_details(
@@ -1704,30 +1706,30 @@ fn original_reader_close_details(
             details.id(),
             task.task
         ));
-        release_selected_faults(context, &selected.token, &mut armed)?;
+        release_selected_faults(context, &selected.token, armed.drain(..))?;
         loop {
             context.remaining("observe original reader counters after close release")?;
             let late = require_detail_error(&details, &error)?;
-            if let Some((_, task)) = task.find(&late) {
-                if task["observation"]["state"] == "settled" {
-                    let scan = task["operatorSummaries"]
-                        .as_array()
-                        .and_then(|operators| {
-                            operators.iter().find(|operator| {
-                                operator["operatorKind"] == "scan" && operator["planNodeId"] == node
-                            })
+            if let Some((_, task)) = task.find(&late)
+                && task["observation"]["state"] == "settled"
+            {
+                let scan = task["operatorSummaries"]
+                    .as_array()
+                    .and_then(|operators| {
+                        operators.iter().find(|operator| {
+                            operator["operatorKind"] == "scan" && operator["planNodeId"] == node
                         })
-                        .context("actual Task exit omitted the original held scan node")?;
-                    let opens = scan["metrics"]["readerOpens"].as_u64();
-                    let closes = scan["metrics"]["readerCloses"].as_u64();
-                    ensure!(
-                        task["exitCounters"]["version"].as_u64().is_some()
-                            && opens.is_some_and(|count| count > 0)
-                            && closes == opens,
-                        "reader close release did not settle original reader counters: {scan}"
-                    );
-                    break;
-                }
+                    })
+                    .context("actual Task exit omitted the original held scan node")?;
+                let opens = scan["metrics"]["readerOpens"].as_u64();
+                let closes = scan["metrics"]["readerCloses"].as_u64();
+                ensure!(
+                    task["exitCounters"]["version"].as_u64().is_some()
+                        && opens.is_some_and(|count| count > 0)
+                        && closes == opens,
+                    "reader close release did not settle original reader counters: {scan}"
+                );
+                break;
             }
             thread::sleep(POLL);
         }
@@ -1742,7 +1744,7 @@ fn original_reader_close_details(
         ));
         Ok(())
     })();
-    let released = release_selected_faults(context, &selected.token, &mut armed);
+    let released = release_selected_faults(context, &selected.token, armed.drain(..));
     combine(finish_raw_registered(actor, cleanup_uri, result), released)
 }
 
@@ -2645,19 +2647,7 @@ fn concurrent_delete_statistics(
         .next_uri()?
         .context("row-level DELETE omitted its first GET")?;
     let release = |context: &mut ScenarioContext| {
-        selected
-            .faults
-            .iter()
-            .fold(Ok(()), |result, &(backend, action)| {
-                combine(
-                    result,
-                    context.handle().end_selected_query_lifecycle_fault(
-                        backend,
-                        action,
-                        &selected.token,
-                    ),
-                )
-            })
+        release_selected_faults(context, &selected.token, selected.faults.iter().copied())
     };
     if let Err(error) = selected.arm_client_query(context, id, ROW_DELETE) {
         return combine(

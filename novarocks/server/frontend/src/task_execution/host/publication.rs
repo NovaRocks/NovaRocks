@@ -966,19 +966,23 @@ impl PublicationRecord {
                     .map_err(|error| PublicationError::Protocol(Box::new(error)))?;
                 Ok(PublicationApplied::Diagnostics)
             }
-            Publication::DevRootObservation { status, installed } => {
+            Publication::DevRootObservation {
+                task,
+                status_version,
+                installed,
+            } => {
                 #[cfg(novarocks_dev_controls)]
                 if let Some(observer) = &self.root_observer {
                     observer.publish_root_status(
                         crate::preparation_diagnostics::StatementRootStatusObservation {
-                            root: status.identity(),
+                            root: *task,
                             installed: *installed,
-                            status_version: status.version(),
+                            status_version: *status_version,
                         },
                     );
                 }
                 #[cfg(not(novarocks_dev_controls))]
-                let _ = (status, installed);
+                let _ = (task, status_version, installed);
                 Ok(PublicationApplied::DevRootObservation)
             }
         }

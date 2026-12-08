@@ -940,93 +940,6 @@ impl DeclarationRegistry {
     }
 }
 
-#[cfg(test)]
-mod binding_tests {
-    use super::*;
-
-    #[test]
-    fn verifies_every_server_declaration_and_rejects_duplicate_and_invalid_contributions() {
-        let upstream = DeclarationRegistry::trino_484().unwrap().upstream;
-        let duplicate = DeclarationRegistry::compose(upstream, &[DECLARATIONS, DECLARATIONS], &[]);
-        assert!(matches!(
-            duplicate,
-            Err(RegistryError::DuplicateDeclaration(_))
-        ));
-
-        const WRONG_DOMAIN: DeclarationSet = DeclarationSet {
-            owner: SERVER,
-            properties: &[PropertyDeclaration {
-                purpose: Server,
-                ..DECLARATIONS.properties[0]
-            }],
-        };
-        assert!(matches!(
-            DeclarationRegistry::compose(upstream, &[WRONG_DOMAIN], &[]),
-            Err(RegistryError::InvalidDeclaration("node.data-dir"))
-        ));
-
-        const MISSING_RECOVERY: DeclarationSet = DeclarationSet {
-            owner: SERVER,
-            properties: &[PropertyDeclaration {
-                policy: Policy::Unsupported(Impact::Security),
-                recovery: None,
-                ..DECLARATIONS.properties[0]
-            }],
-        };
-        assert!(matches!(
-            DeclarationRegistry::compose(upstream, &[MISSING_RECOVERY], &[]),
-            Err(RegistryError::InvalidDeclaration("node.data-dir"))
-        ));
-    }
-
-    #[test]
-    fn a_provider_cannot_make_upstream_sensitive_material_public() {
-        const INSECURE: CatalogDeclarationSet = CatalogDeclarationSet {
-            connector: "iceberg",
-            owner: SERVER,
-            properties: &[CatalogPropertyDeclaration {
-                key: "s3.aws-secret-key",
-                catalog_kinds: &[],
-                policy: Policy::Supported(Text),
-                default: DefaultPolicy::Unavailable,
-                sensitive: false,
-                owner: SERVER,
-                recovery: None,
-                description: "Test the upstream sensitivity floor",
-            }],
-        };
-        let upstream = DeclarationRegistry::trino_484().unwrap().upstream;
-        assert!(matches!(
-            DeclarationRegistry::compose(upstream, &[DECLARATIONS], &[INSECURE]),
-            Err(RegistryError::InvalidDeclaration("s3.aws-secret-key"))
-        ));
-    }
-
-    #[test]
-    fn hms_legacy_timeout_cannot_select_only_one_of_its_two_bindings() {
-        let registry = DeclarationRegistry::trino_484().unwrap();
-        let profile = "iceberg-hms-coordinator";
-        assert!(matches!(
-            registry.bind_key(
-                FilePurpose::Catalog,
-                profile,
-                true,
-                "hive.metastore-timeout"
-            ),
-            Err(DiagnosticKind::AliasConflict)
-        ));
-        for key in [
-            "hive.metastore.thrift.client.connect-timeout",
-            "hive.metastore.thrift.client.read-timeout",
-        ] {
-            assert!(matches!(
-                registry.bind_key(FilePurpose::Catalog, profile, true, key),
-                Ok(Some(binding)) if binding.kind == KeyKind::Canonical
-            ));
-        }
-    }
-}
-
 /// Deployment property spellings retired when the launcher adopted coordinator / worker.
 pub(super) const RETIRED_ROLE_KEYS: &[(&str, &str)] = &[
     (
@@ -1152,4 +1065,91 @@ pub(super) fn retired_role_key(key: &str) -> Option<&'static str> {
         .binary_search_by_key(&key, |(retired, _)| retired)
         .ok()
         .map(|index| RETIRED_ROLE_KEYS[index].1)
+}
+
+#[cfg(test)]
+mod binding_tests {
+    use super::*;
+
+    #[test]
+    fn verifies_every_server_declaration_and_rejects_duplicate_and_invalid_contributions() {
+        let upstream = DeclarationRegistry::trino_484().unwrap().upstream;
+        let duplicate = DeclarationRegistry::compose(upstream, &[DECLARATIONS, DECLARATIONS], &[]);
+        assert!(matches!(
+            duplicate,
+            Err(RegistryError::DuplicateDeclaration(_))
+        ));
+
+        const WRONG_DOMAIN: DeclarationSet = DeclarationSet {
+            owner: SERVER,
+            properties: &[PropertyDeclaration {
+                purpose: Server,
+                ..DECLARATIONS.properties[0]
+            }],
+        };
+        assert!(matches!(
+            DeclarationRegistry::compose(upstream, &[WRONG_DOMAIN], &[]),
+            Err(RegistryError::InvalidDeclaration("node.data-dir"))
+        ));
+
+        const MISSING_RECOVERY: DeclarationSet = DeclarationSet {
+            owner: SERVER,
+            properties: &[PropertyDeclaration {
+                policy: Policy::Unsupported(Impact::Security),
+                recovery: None,
+                ..DECLARATIONS.properties[0]
+            }],
+        };
+        assert!(matches!(
+            DeclarationRegistry::compose(upstream, &[MISSING_RECOVERY], &[]),
+            Err(RegistryError::InvalidDeclaration("node.data-dir"))
+        ));
+    }
+
+    #[test]
+    fn a_provider_cannot_make_upstream_sensitive_material_public() {
+        const INSECURE: CatalogDeclarationSet = CatalogDeclarationSet {
+            connector: "iceberg",
+            owner: SERVER,
+            properties: &[CatalogPropertyDeclaration {
+                key: "s3.aws-secret-key",
+                catalog_kinds: &[],
+                policy: Policy::Supported(Text),
+                default: DefaultPolicy::Unavailable,
+                sensitive: false,
+                owner: SERVER,
+                recovery: None,
+                description: "Test the upstream sensitivity floor",
+            }],
+        };
+        let upstream = DeclarationRegistry::trino_484().unwrap().upstream;
+        assert!(matches!(
+            DeclarationRegistry::compose(upstream, &[DECLARATIONS], &[INSECURE]),
+            Err(RegistryError::InvalidDeclaration("s3.aws-secret-key"))
+        ));
+    }
+
+    #[test]
+    fn hms_legacy_timeout_cannot_select_only_one_of_its_two_bindings() {
+        let registry = DeclarationRegistry::trino_484().unwrap();
+        let profile = "iceberg-hms-coordinator";
+        assert!(matches!(
+            registry.bind_key(
+                FilePurpose::Catalog,
+                profile,
+                true,
+                "hive.metastore-timeout"
+            ),
+            Err(DiagnosticKind::AliasConflict)
+        ));
+        for key in [
+            "hive.metastore.thrift.client.connect-timeout",
+            "hive.metastore.thrift.client.read-timeout",
+        ] {
+            assert!(matches!(
+                registry.bind_key(FilePurpose::Catalog, profile, true, key),
+                Ok(Some(binding)) if binding.kind == KeyKind::Canonical
+            ));
+        }
+    }
 }
