@@ -26,6 +26,7 @@ use novarocks_failpoint::observation_marker::{
     EXCHANGE_CTE_RETAINED, EXCHANGE_MULTICAST_DRIVER_ENQUEUED, EXCHANGE_NODE_QUERY_PUBLISH_REFUSED,
     EXCHANGE_SNAPSHOT, ObservationAction, QUERY_WORK_RETIREMENT, TASK_PREPARED_DOP,
 };
+use novarocks_spi::connector::ENGINE_OUTPUT_POLICY;
 
 const RETAINED_TABLE: &str = "retained_rows";
 const PARTITIONS_PER_INSERT: i64 = 72;
@@ -820,7 +821,7 @@ fn verify_stopped_cleanup(
     let log = context.handle().be_log_contents(backlog.backend)?;
     let mut cleanup = Vec::new();
     let mut stopped_rows = None;
-    let mut saw_pending = false;
+    let mut removed_at_rows = Vec::new();
     let mut final_rows = None;
     for line in log.lines().filter(|line| {
         line.contains(EXCHANGE_CTE_RETAINED)
@@ -837,13 +838,21 @@ fn verify_stopped_cleanup(
             "cleanup" => {
                 let queued: usize = scalar(line, "queued_batches")?;
                 let removed: usize = scalar(line, "removed_batches")?;
+                let published: u128 = scalar(line, "published_rows")?;
+                let page_rows = ENGINE_OUTPUT_POLICY.max_rows.get() as usize;
+                ensure!(
+                    removed <= page_rows,
+                    "one retained-lane cleanup removed {removed} batches with a page of {page_rows}"
+                );
+                if removed != 0 {
+                    removed_at_rows.push(published);
+                }
                 if queued == 0
                     && scalar::<usize>(line, "directory_capacity")? == 0
                     && scalar::<usize>(line, "cursor_capacity")? == 0
                 {
-                    final_rows = Some(scalar::<u128>(line, "published_rows")?);
+                    final_rows = Some(published);
                 }
-                saw_pending |= queued > 0 && removed > 0;
             }
             _ => continue,
         }
@@ -852,12 +861,13 @@ fn verify_stopped_cleanup(
     retain(context, artifact, &cleanup)?;
     // These states refer to the same lane. Different drivers can append log
     // lines in either order, so chronology is not inferred from file order.
+    let stopped_rows = stopped_rows.context("the paused producer lane did not observe stop")?;
     ensure!(
-        stopped_rows.is_some() && saw_pending && final_rows.is_some(),
+        removed_at_rows.contains(&stopped_rows) && final_rows.is_some(),
         "the paused producer lane did not observe stop, bounded cleanup and its actual empty state"
     );
     ensure!(
-        stopped_rows == final_rows,
+        final_rows == Some(stopped_rows),
         "the paused producer published new rows between stop and actual cleanup"
     );
     Ok(())
