@@ -27,7 +27,6 @@ use std::sync::{
 use std::time::Duration;
 
 use novarocks_rpc_trust::{INTERNAL_ANNOUNCE_BEARER_HEADER, RpcTrust};
-use novarocks_types::RpcEndpoint;
 use reqwest::{
     Client, StatusCode, Url,
     dns::{Name, Resolve, Resolving},
@@ -317,9 +316,9 @@ impl BackendAnnounceSupervisor {
         clippy::disallowed_methods,
         reason = "The worker owns and joins the HTTP announcement runtime; see ADR-0218."
     )]
-    pub fn start(
+    pub(crate) fn start(
         config: BackendAnnounceConfig,
-        endpoint: RpcEndpoint,
+        endpoint: Arc<str>,
         trust: Arc<RpcTrust>,
         #[cfg(novarocks_dev_controls)] observe_startup: bool,
     ) -> std::io::Result<Self> {
@@ -349,7 +348,6 @@ impl BackendAnnounceSupervisor {
                         );
                     }
                     let first_tick = Instant::now();
-                    let endpoint: Arc<str> = endpoint.to_string().into();
                     let mut tasks = tokio::task::JoinSet::new();
                     for destination in config.destinations {
                         tasks.spawn(destination.run(
@@ -568,7 +566,7 @@ mod tests {
         let server = tokio::spawn(async move {
             let (mut socket, _) = origin.accept().await.unwrap();
             let mut raw = Vec::new();
-            let expected_body = "worker.example:9081";
+            let expected_body = "[::1]:19081";
             loop {
                 let mut received = [0u8; 2048];
                 let count = socket.read(&mut received).await.unwrap();
@@ -588,16 +586,18 @@ mod tests {
             String::from_utf8(raw).unwrap()
         });
         let destination = AnnounceDestination::new(target.parse().unwrap(), None).unwrap();
-        let status =
-            tokio::time::timeout(DEADLINE, destination.send(&trust, "worker.example:9081"))
-                .await
-                .unwrap()
-                .unwrap();
+        let authority = novarocks_types::RpcEndpoint::from_host_port("0:0:0:0:0:0:0:1", 19081)
+            .unwrap()
+            .to_string();
+        let status = tokio::time::timeout(DEADLINE, destination.send(&trust, &authority))
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(status, StatusCode::TEMPORARY_REDIRECT);
         let request = server.await.unwrap();
         let (headers, body) = request.split_once("\r\n\r\n").unwrap();
         assert!(headers.starts_with("POST /analytics/novarocks/v1/announce HTTP/1.1"));
-        assert_eq!(body, "worker.example:9081");
+        assert_eq!(body, "[::1]:19081");
         let headers: std::collections::HashMap<_, _> = headers
             .lines()
             .skip(1)

@@ -371,7 +371,10 @@ struct ExternalRoleInput {
 
 impl ExternalRoleInput {
     fn slot_name(index: Option<usize>) -> String {
-        index.map_or_else(|| "fe".to_owned(), |index| format!("be-{index}"))
+        index.map_or_else(
+            || "coordinator".to_owned(),
+            |index| format!("worker-{index}"),
+        )
     }
 }
 
@@ -383,14 +386,21 @@ pub(crate) struct ExternalFixtureProof {
     port: u16,
     pid: u32,
     node_id: String,
+    process_id: String,
     main_http_port: u16,
     installation_id: String,
 }
 
 impl ExternalFixtureProof {
     pub fn load(path: &Path) -> Result<Self> {
-        serde_json::from_slice(&std::fs::read(path)?)
-            .context("decode external fixture launch proof")
+        let proof: Self = serde_json::from_slice(&std::fs::read(path)?)
+            .context("decode external fixture launch proof")?;
+        let id: novarocks_types::FrontendProcessId = proof.process_id.parse()?;
+        ensure!(
+            id.to_string() == proof.process_id && proof.node_id == proof.process_id,
+            "External fixture SQL node ID differs from its canonical READY process ID"
+        );
+        Ok(proof)
     }
 
     pub fn require_prepared(
@@ -403,7 +413,7 @@ impl ExternalFixtureProof {
         let prepared: PreparedExternalFixture =
             serde_json::from_slice(&std::fs::read(&self.prepared)?)?;
         ensure!(
-            prepared.version == 3
+            prepared.version == 4
                 && serde_json::to_value(&prepared.run_context)?
                     == serde_json::to_value(budget.context())?
                 && prepared.selection_sha256 == selection_sha256
@@ -420,7 +430,11 @@ impl ExternalFixtureProof {
             .iter()
             .zip(std::iter::once(None).chain((0..backends).map(Some)))
         {
-            let expected_role = if index.is_some() { "be" } else { "fe" };
+            let expected_role = if index.is_some() {
+                "worker"
+            } else {
+                "coordinator"
+            };
             let expected_directory = root.join("roles").join(ExternalRoleInput::slot_name(index));
             ensure!(
                 role.role == expected_role
@@ -471,7 +485,7 @@ impl ExternalFixtureProof {
         ensure!(ok, "external fixture coordinator probe failed: {error}");
         let query = query.context("external fixture coordinator identity absent")?;
         ensure!(
-            query.rows.as_slice() == [vec![self.node_id.clone()]],
+            query.rows.as_slice() == [vec![self.process_id.clone()]],
             "external fixture coordinator differs from the launcher READY identity"
         );
         session.finish()
@@ -559,14 +573,19 @@ pub(crate) fn prepare_external_fixture(
             )?;
         }
         roles.push(ExternalRoleInput {
-            role: if index.is_some() { "be" } else { "fe" }.to_owned(),
+            role: if index.is_some() {
+                "worker"
+            } else {
+                "coordinator"
+            }
+            .to_owned(),
             backend_index: index,
             sha256: role_directory_digest(&destination)?,
             etc_dir: destination,
         });
     }
     let prepared = PreparedExternalFixture {
-        version: 3,
+        version: 4,
         run_context: budget.context().clone(),
         selection_sha256,
         roles,
@@ -629,7 +648,12 @@ mod external_binding_tests {
                 )
                 .unwrap();
                 ExternalRoleInput {
-                    role: if index.is_some() { "be" } else { "fe" }.to_owned(),
+                    role: if index.is_some() {
+                        "worker"
+                    } else {
+                        "coordinator"
+                    }
+                    .to_owned(),
                     backend_index: index,
                     sha256: role_directory_digest(&directory).unwrap(),
                     etc_dir: directory,
@@ -638,7 +662,7 @@ mod external_binding_tests {
             .collect::<Vec<_>>();
         assert_eq!(roles[1].sha256, roles[2].sha256);
         let mut prepared = PreparedExternalFixture {
-            version: 3,
+            version: 4,
             run_context: budget.context().clone(),
             selection_sha256: "selected-suite".to_owned(),
             roles,
@@ -648,7 +672,8 @@ mod external_binding_tests {
             host: "127.0.0.1".to_owned(),
             port: 31000,
             pid: 123,
-            node_id: "process".to_owned(),
+            node_id: "installation".to_owned(),
+            process_id: "01900000-0000-7000-8000-000000000001".to_owned(),
             main_http_port: 32000,
             installation_id: "installation".to_owned(),
         };

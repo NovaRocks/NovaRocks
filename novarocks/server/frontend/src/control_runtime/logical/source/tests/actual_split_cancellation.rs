@@ -373,7 +373,7 @@ async fn actual_split_call_cancellation_stops_its_own_ap_and_waits_for_the_origi
     let input_metrics = metrics_registry
         .gather()
         .into_iter()
-        .find(|family| family.get_name() == "novarocks_frontend_control_runtime_inputs")
+        .find(|family| family.get_name() == "novarocks_control_runtime_inputs")
         .unwrap();
     assert!(input_metrics.get_metric().iter().any(|metric| {
         metric

@@ -35,6 +35,19 @@ pub enum ExplainLevel {
     Contract,
 }
 
+fn runtime_filter_purpose(filter: &novarocks_physical_plan::RuntimeFilter) -> &'static str {
+    use novarocks_physical_plan::RuntimeFilterProducerTarget;
+
+    // A finalized channel requires a producer. Presence and content demand
+    // have one producer, and the reduction separates TopN from join key domains.
+    match filter.producers[0].target {
+        RuntimeFilterProducerTarget::JoinBuildKey { .. } => "dynamic filter",
+        RuntimeFilterProducerTarget::AggregateTopNKey { .. } => "top-N ordered bound",
+        RuntimeFilterProducerTarget::JoinBuildPresence => "join build presence filter",
+        RuntimeFilterProducerTarget::ContentDemand { .. } => "content demand filter",
+    }
+}
+
 /// Render a logical tree without materializing an unbounded intermediate line.
 #[allow(dead_code)]
 pub(crate) fn explain_plan_checked(

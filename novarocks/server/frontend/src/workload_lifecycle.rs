@@ -150,7 +150,7 @@ pub struct FrontendDrainServingSnapshot {
     pub elapsed_ms: u64,
 }
 
-/// The exact sanitized document returned by `/v1/frontend/state`.
+/// The sanitized coordinator workload observation included in `/novarocks/v1/cluster`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct FrontendServingSnapshot {
     pub schema_version: u8,

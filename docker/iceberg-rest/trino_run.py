@@ -198,9 +198,9 @@ def migrated_role_mounts(manifest_path, receipt_path, mounts, node_hashes, budge
         raise runtime.RuntimeFailure("InvalidConfiguration", "unreadable migrated Trino role manifest") from error
     budget.check()
     if (not isinstance(manifest, dict) or set(manifest) != {"schema_version", "roles"}
-            or type(manifest["schema_version"]) is not int or manifest["schema_version"] != 1
+            or type(manifest["schema_version"]) is not int or manifest["schema_version"] != 2
             or not isinstance(manifest["roles"], dict) or set(manifest["roles"]) != set(mounts)):
-        raise runtime.RuntimeFailure("InvalidConfiguration", "migrated Trino manifest requires schema 1 and four exact roles")
+        raise runtime.RuntimeFailure("InvalidConfiguration", "migrated Trino manifest requires schema 2 and four exact roles")
     directories = {Path(mount["etc_dir"]) for mount in mounts.values()}
     if any(directory in path.parents for directory in directories):
         raise runtime.RuntimeFailure("RuntimeIdentityMismatch", "migrated Trino manifest overlaps the publication")
@@ -239,7 +239,7 @@ def stock_environment(values, names, coordinator_port, instance):
         raise runtime.RuntimeFailure(
             "FixturePrerequisiteMissing", "stock Trino environment requires " + ", ".join(sorted(missing)))
     settings = {
-        "NOVA_TRINO_DISCOVERY_URI": f"http://{names['fe']}:{coordinator_port}",
+        "NOVA_TRINO_DISCOVERY_URI": f"http://{names['coordinator']}:{coordinator_port}",
         "NOVA_TRINO_NODE_ADDRESS": names[instance],
         "NOVAROCKS_ICEBERG_REST_URI": values["NOVAROCKS_SPARK_REST_URI"],
         "AWS_S3_ENDPOINT": values["NOVAROCKS_SPARK_S3_ENDPOINT"],
@@ -313,7 +313,7 @@ def start_cluster(env_file, image, name, receipt_path, backend=None, *, migrated
         for instance, alias in names.items():
             mount = mounts[instance]
             mount["network_host"] = alias
-            published = ["--publish", f"127.0.0.1::{coordinator_port}"] if instance == "fe" else []
+            published = ["--publish", f"127.0.0.1::{coordinator_port}"] if instance == "coordinator" else []
             with tempfile.TemporaryDirectory(prefix="novarocks-trino-env-") as directory:
                 env = Path(directory) / "container.env"
                 cid = Path(directory) / "container.id"
@@ -349,7 +349,7 @@ def start_cluster(env_file, image, name, receipt_path, backend=None, *, migrated
                     or inputs.get("RW") is not False or data.get("Type") != "tmpfs"
                     or data.get("RW") is not True):
                 raise runtime.RuntimeFailure("RuntimeIdentityMismatch", "Trino container has an unexpected role mount")
-            if instance == "fe":
+            if instance == "coordinator":
                 ports = actual["NetworkSettings"]["Ports"].get(f"{coordinator_port}/tcp") or []
                 if len(ports) != 1 or ports[0].get("HostIp") != "127.0.0.1":
                     raise runtime.RuntimeFailure("RuntimeIdentityMismatch", "Trino coordinator requires one loopback endpoint")

@@ -18,6 +18,8 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use novarocks_native_adapter::node_metrics::register_node_info;
+use novarocks_types::ClusterRole;
 use once_cell::sync::Lazy;
 use prometheus::{
     Histogram, HistogramOpts, IntCounter, IntCounterVec, IntGauge, IntGaugeVec, Opts, Registry,
@@ -42,7 +44,7 @@ pub use process_memory::FrontendProcessMemoryObservation;
 static TASK_SCHEDULED_TOTAL: Lazy<IntCounter> = Lazy::new(|| {
     IntCounter::with_opts(Opts::new(
         "novarocks_task_scheduled_total",
-        "Total number of plan fragment instances scheduled to backends.",
+        "Total number of plan fragment instances scheduled to workers.",
     ))
     .expect("register novarocks_task_scheduled_total")
 });
@@ -50,93 +52,85 @@ static TASK_SCHEDULED_TOTAL: Lazy<IntCounter> = Lazy::new(|| {
 static HEARTBEAT_RTT_SECONDS: Lazy<Histogram> = Lazy::new(|| {
     Histogram::with_opts(HistogramOpts::new(
         "novarocks_heartbeat_rtt_seconds",
-        "Backend heartbeat round-trip time in seconds.",
+        "Worker heartbeat round-trip time in seconds.",
     ))
     .expect("register novarocks_heartbeat_rtt_seconds")
 });
 
 static BACKEND_REGISTRY_ENTRIES: Lazy<IntGauge> = Lazy::new(|| {
     IntGauge::with_opts(Opts::new(
-        "novarocks_backend_registry_entries",
-        "Number of BE process descriptors retained by the FE runtime registry.",
+        "novarocks_worker_registrations",
+        "Number of registered worker Control addresses, including addresses with no observed process.",
     ))
-    .expect("register novarocks_backend_registry_entries")
+    .expect("register novarocks_worker_registrations")
 });
 
 static BACKEND_IDENTITY_VERIFIED: Lazy<IntGauge> = Lazy::new(|| {
     IntGauge::with_opts(Opts::new(
-        "novarocks_backend_identity_verified",
-        "Number of BE entries whose exact descriptor was verified by FE pull heartbeat.",
+        "novarocks_worker_identity_verified",
+        "Number of worker processes whose identity was verified through a coordinator heartbeat.",
     ))
-    .expect("register novarocks_backend_identity_verified")
+    .expect("register novarocks_worker_identity_verified")
 });
 
 static BACKEND_REPORTED_STATE: Lazy<IntGaugeVec> = Lazy::new(|| {
     IntGaugeVec::new(
         Opts::new(
-            "novarocks_backend_reported_state",
-            "Number of BE entries by self-reported process state.",
+            "novarocks_worker_reported_state",
+            "Number of worker processes by self-reported process state.",
         ),
         &["state"],
     )
-    .expect("register novarocks_backend_reported_state")
+    .expect("register novarocks_worker_reported_state")
 });
 
 static BACKEND_ENDPOINT_OWNERSHIP: Lazy<IntGaugeVec> = Lazy::new(|| {
     IntGaugeVec::new(
         Opts::new(
-            "novarocks_backend_endpoint_ownership",
-            "Number of BE entries by verified endpoint ownership.",
+            "novarocks_worker_endpoint_ownership",
+            "Number of worker processes by verified Data endpoint ownership.",
         ),
         &["state"],
     )
-    .expect("register novarocks_backend_endpoint_ownership")
+    .expect("register novarocks_worker_endpoint_ownership")
 });
 
 static BACKEND_ELIGIBLE: Lazy<IntGauge> = Lazy::new(|| {
     IntGauge::with_opts(Opts::new(
-        "novarocks_backend_eligible",
-        "Number of BE entries eligible for new query admission.",
+        "novarocks_eligible_workers",
+        "Number of workers eligible for placement in new queries.",
     ))
-    .expect("register novarocks_backend_eligible")
+    .expect("register novarocks_eligible_workers")
 });
 
 static BACKEND_TOPOLOGY_REVISION: Lazy<IntGauge> = Lazy::new(|| {
     IntGauge::with_opts(Opts::new(
-        "novarocks_backend_topology_revision",
-        "Latest FE topology revision for the eligible BE set.",
+        "novarocks_worker_topology_revision",
+        "Current revision of the eligible worker process and endpoint set.",
     ))
-    .expect("register novarocks_backend_topology_revision")
+    .expect("register novarocks_worker_topology_revision")
 });
 
 static BACKEND_ANNOUNCE_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
     IntCounterVec::new(
         Opts::new(
-            "novarocks_backend_announce_total",
-            "Worker HTTP registration outcomes observed by the coordinator.",
+            "novarocks_worker_announce_total",
+            "Cumulative outcomes of worker announcements handled by the coordinator registry.",
         ),
         &["outcome"],
     )
-    .expect("register novarocks_backend_announce_total")
+    .expect("register novarocks_worker_announce_total")
 });
 
 static BACKEND_HEARTBEAT_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
     IntCounterVec::new(
         Opts::new(
-            "novarocks_backend_heartbeat_total",
-            "Total FE-pull BE heartbeat outcomes.",
+            "novarocks_worker_heartbeat_total",
+            "Cumulative outcomes of coordinator heartbeat probes to workers.",
         ),
         &["outcome"],
     )
-    .expect("register novarocks_backend_heartbeat_total")
-});
-
-static FRONTEND_ELIGIBLE_BACKENDS: Lazy<IntGauge> = Lazy::new(|| {
-    IntGauge::with_opts(Opts::new(
-        "novarocks_frontend_eligible_backends",
-        "Number of Backends eligible for placement by this Frontend.",
-    ))
-    .expect("register novarocks_frontend_eligible_backends")
+    .expect("register novarocks_worker_heartbeat_total")
 });
 
 /// Explicit collector registry owned by one Frontend management host.
@@ -165,6 +159,7 @@ impl FrontendMetricsRegistry {
     ) -> Result<Arc<Self>, String> {
         refresh_frontend_gauges();
         let registry = Registry::new();
+        register_node_info(&registry, ClusterRole::Fe)?;
         for collector in [
             Box::new(TASK_SCHEDULED_TOTAL.clone()) as Box<dyn prometheus::core::Collector>,
             Box::new(HEARTBEAT_RTT_SECONDS.clone()),
@@ -176,7 +171,6 @@ impl FrontendMetricsRegistry {
             Box::new(BACKEND_TOPOLOGY_REVISION.clone()),
             Box::new(BACKEND_ANNOUNCE_TOTAL.clone()),
             Box::new(BACKEND_HEARTBEAT_TOTAL.clone()),
-            Box::new(FRONTEND_ELIGIBLE_BACKENDS.clone()),
         ] {
             registry
                 .register(collector)
@@ -279,7 +273,6 @@ pub(crate) fn publish_backend_topology_metrics(
     Lazy::force(&BACKEND_REGISTRY_ENTRIES).set(entries as i64);
     Lazy::force(&BACKEND_IDENTITY_VERIFIED).set(identity_verified as i64);
     Lazy::force(&BACKEND_ELIGIBLE).set(eligible as i64);
-    Lazy::force(&FRONTEND_ELIGIBLE_BACKENDS).set(eligible as i64);
     Lazy::force(&BACKEND_TOPOLOGY_REVISION).set(revision as i64);
     for (metric, states) in [
         (
@@ -328,7 +321,6 @@ fn refresh_frontend_gauges() {
     Lazy::force(&BACKEND_TOPOLOGY_REVISION);
     Lazy::force(&BACKEND_ANNOUNCE_TOTAL);
     Lazy::force(&BACKEND_HEARTBEAT_TOTAL);
-    Lazy::force(&FRONTEND_ELIGIBLE_BACKENDS);
     dml_publication::ensure_label_families();
     ensure_frontend_metric_label_families();
 }
@@ -388,28 +380,26 @@ mod tests {
         )
         .expect("create frontend metrics registry");
         let body = render_metrics(registry.as_ref()).expect("render metrics");
+        assert!(body.contains(r#"novarocks_process_allocator_info{allocator="jemalloc"} 1"#));
         assert!(
-            body.contains(r#"novarocks_frontend_process_allocator_info{allocator="jemalloc"} 1"#)
+            body.contains(r#"novarocks_process_allocator_memory_bytes{statistic="allocated"} 100"#)
+        );
+        assert!(
+            body.contains(r#"novarocks_process_allocator_memory_bytes{statistic="resident"} 300"#)
         );
         assert!(body.contains(
-            r#"novarocks_frontend_process_allocator_memory_bytes{statistic="allocated"} 100"#
-        ));
-        assert!(body.contains(
-            r#"novarocks_frontend_process_allocator_memory_bytes{statistic="resident"} 300"#
-        ));
-        assert!(body.contains(
-            r#"novarocks_frontend_process_physical_memory_bytes{source="process_resident"} 4096"#
+            r#"novarocks_process_physical_memory_bytes{source="process_resident"} 4096"#
         ));
         assert!(!body.contains(r#"source="cgroup_anonymous""#));
         resident.store(8192, Ordering::SeqCst);
         let body = render_metrics(registry.as_ref()).expect("render metrics");
         assert!(body.contains(
-            r#"novarocks_frontend_process_physical_memory_bytes{source="process_resident"} 8192"#
+            r#"novarocks_process_physical_memory_bytes{source="process_resident"} 8192"#
         ));
         assert!(
             !render_metrics(frontend_registry().as_ref())
                 .expect("render metrics")
-                .contains("novarocks_frontend_process_allocator_info")
+                .contains("novarocks_process_allocator_info")
         );
     }
 
@@ -422,10 +412,18 @@ mod tests {
         let body = render_metrics(registry.as_ref()).expect("render metrics");
         assert!(body.contains("novarocks_task_scheduled_total"));
         assert!(body.contains("novarocks_heartbeat_rtt_seconds"));
-        assert!(body.contains("novarocks_backend_registry_entries"));
-        assert!(body.contains("novarocks_backend_eligible"));
-        assert!(body.contains("novarocks_backend_announce_total"));
-        assert!(body.contains("novarocks_backend_heartbeat_total"));
+        assert!(body.contains("novarocks_worker_registrations"));
+        assert!(body.contains("novarocks_eligible_workers"));
+        assert!(body.contains("novarocks_worker_announce_total"));
+        assert!(body.contains("novarocks_worker_heartbeat_total"));
+        let node_samples = body
+            .lines()
+            .filter(|line| line.starts_with("novarocks_node_info{"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            node_samples,
+            [r#"novarocks_node_info{role="coordinator"} 1"#]
+        );
     }
 
     #[test]
@@ -480,29 +478,22 @@ mod tests {
         let second = render_metrics(registry.as_ref()).expect("render second metrics snapshot");
 
         for body in [&first, &second] {
+            assert!(body.contains("novarocks_worker_registrations 11"), "{body}");
             assert!(
-                body.contains("novarocks_backend_registry_entries 11"),
+                body.contains("novarocks_worker_identity_verified 6"),
                 "{body}"
             );
             assert!(
-                body.contains("novarocks_backend_identity_verified 6"),
+                body.contains("novarocks_worker_reported_state{state=\"running\"} 5"),
+                "{body}"
+            );
+            assert!(body.contains("novarocks_eligible_workers 5"), "{body}");
+            assert!(
+                body.contains("novarocks_worker_endpoint_ownership{state=\"owned\"} 9"),
                 "{body}"
             );
             assert!(
-                body.contains("novarocks_backend_reported_state{state=\"running\"} 5"),
-                "{body}"
-            );
-            assert!(
-                body.contains("novarocks_frontend_eligible_backends 5"),
-                "{body}"
-            );
-            assert!(
-                body.contains("novarocks_backend_endpoint_ownership{state=\"owned\"} 9"),
-                "{body}"
-            );
-            assert!(body.contains("novarocks_backend_eligible 5"), "{body}");
-            assert!(
-                body.contains("novarocks_backend_topology_revision 42"),
+                body.contains("novarocks_worker_topology_revision 42"),
                 "{body}"
             );
         }

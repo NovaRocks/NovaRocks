@@ -53,6 +53,7 @@ pub use declarations::{
     DeclarationRegistry, DefaultPolicy, Policy, PropertyDeclaration, RegistryError, Roles,
     ValueSyntax,
 };
+pub(crate) use report::LauncherOverride;
 pub use report::{
     DefaultSource, Diagnostic, DiagnosticKind, EffectiveReport, FilePurpose, Impact, PluginReport,
     PluginState, PropertiesFailure, PropertyDefault, PropertyReport, PropertyStatus, ReferenceUse,
@@ -64,4 +65,7 @@ pub use resource::{
 };
 
 pub use references::WholeReferenceIdentity;
-pub(crate) use role_directory::{RoleDirectory, RoleValue};
+pub(crate) use role_directory::{
+    DEFAULT_COORDINATOR_HINT, RoleDirectory, RoleObservation, RoleValue, cli_source,
+    process_data_dir,
+};

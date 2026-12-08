@@ -2039,6 +2039,9 @@ mod lifecycle_tests {
     }
 
     #[cfg(unix)]
+    const SETUP_PROCESS_ID: &str = "01900000-0000-7000-8000-000000000001";
+
+    #[cfg(unix)]
     struct TrinoSetupPeer {
         port: u16,
         stop: Arc<AtomicBool>,
@@ -2116,7 +2119,7 @@ mod lifecycle_tests {
                             } else if query
                                 == "SELECT node_id FROM system.runtime.nodes WHERE coordinator"
                             {
-                                ("200 OK", r#"{"id":"setup","columns":[{"name":"node_id","type":"varchar","typeSignature":{"rawType":"varchar","arguments":[{"kind":"LONG","value":2147483647}]}}],"data":[["unit-coordinator"]]}"#.into())
+                                ("200 OK", r#"{"id":"setup","columns":[{"name":"node_id","type":"varchar","typeSignature":{"rawType":"varchar","arguments":[{"kind":"LONG","value":2147483647}]}}],"data":[["01900000-0000-7000-8000-000000000001"]]}"#.into())
                             } else if query.to_ascii_uppercase().starts_with("SELECT") {
                                 let (ty, value) = if query.contains("1.05") {
                                     ("double", "1.05")
@@ -2392,13 +2395,14 @@ mod lifecycle_tests {
         let root = tempfile::tempdir().unwrap();
         let peer = TrinoSetupPeer::start();
         let proof_path = root.path().join("proof.json");
-        let load = |node_id| {
+        let load = |process_id| {
             fs::write(
                 &proof_path,
                 json!({
                     "prepared":root.path().join("prepared.json"), "host":"127.0.0.1",
-                    "port":peer.port, "pid":std::process::id(), "node_id":node_id,
+                    "port":peer.port, "pid":std::process::id(), "node_id":process_id,
                     "main_http_port":8080, "installation_id":"the-same-installed-role",
+                    "process_id":process_id,
                 })
                 .to_string(),
             )
@@ -2414,8 +2418,8 @@ mod lifecycle_tests {
             db: None,
         };
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        let stale = load("old-coordinator-process");
-        let replacement = load("unit-coordinator");
+        let stale = load("01900000-0000-7000-8000-000000000002");
+        let replacement = load(SETUP_PROCESS_ID);
         assert!(
             stale
                 .require_serving(&conn, deadline)
@@ -2479,9 +2483,9 @@ mod lifecycle_tests {
                     let cli = crate::Cli::try_parse_from(common.into_iter().chain([
                         "--prepare-fixture-catalogs",
                         launch_dir.to_str().unwrap(),
-                        "--external-fe-etc-dir",
+                        "--external-coordinator-etc-dir",
                         base_fe.to_str().unwrap(),
-                        "--external-be-etc-dir",
+                        "--external-worker-etc-dir",
                         base_be.to_str().unwrap(),
                         "--results-file",
                         prepare_output.to_str().unwrap(),
@@ -2510,8 +2514,9 @@ mod lifecycle_tests {
                         &proof,
                         json!({
                             "prepared":prepared, "host":"127.0.0.1", "port":peer.port,
-                            "pid":std::process::id(), "node_id":"unit-coordinator",
-                            "main_http_port":8080, "installation_id":"test-fe"
+                            "pid":std::process::id(), "node_id":SETUP_PROCESS_ID,
+                            "main_http_port":8080, "installation_id":"test-fe",
+                            "process_id":SETUP_PROCESS_ID
                         })
                         .to_string(),
                     )

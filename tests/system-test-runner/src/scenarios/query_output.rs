@@ -2054,7 +2054,7 @@ fn deep_exchange_metrics(
                 Ok(value)
             };
             Ok((
-                sample("novarocks_backend_task_result_terminals_total{terminal=\"finished\"} ")?,
+                sample("novarocks_task_result_terminals_total{terminal=\"finished\"} ")?,
                 sample("novarocks_exchange_shuffle_bytes_total ")?,
             ))
         })

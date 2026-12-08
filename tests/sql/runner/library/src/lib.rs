@@ -560,15 +560,15 @@ pub(crate) struct Cli {
     verified_step_output: Option<PathBuf>,
 
     /// Freeze the external invocation and write each role directory.
-    #[arg(long, requires_all = ["external_fe_etc_dir", "external_be_etc_dir"], conflicts_with_all = ["external_fixture_proof", "dry_run"])]
+    #[arg(long, requires_all = ["external_coordinator_etc_dir", "external_worker_etc_dir"], conflicts_with_all = ["external_fixture_proof", "dry_run"])]
     prepare_fixture_catalogs: Option<PathBuf>,
 
     /// Launcher-owned base FE role directory for --prepare-fixture-catalogs.
     #[arg(long, requires = "prepare_fixture_catalogs")]
-    external_fe_etc_dir: Option<PathBuf>,
+    external_coordinator_etc_dir: Option<PathBuf>,
     /// Base BE role directories, one option per backend in index order.
     #[arg(long, requires = "prepare_fixture_catalogs")]
-    external_be_etc_dir: Vec<PathBuf>,
+    external_worker_etc_dir: Vec<PathBuf>,
 
     /// Launcher receipt binding this invocation to its live FE coordinator.
     #[arg(long, conflicts_with = "dry_run")]
@@ -7608,10 +7608,10 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                 if let Some(directory) = prepare_external {
                     preconfigured_catalogs::prepare_external_fixture(
                         directory,
-                        cli.external_fe_etc_dir
+                        cli.external_coordinator_etc_dir
                             .as_deref()
                             .context("external base FE role directory absent")?,
-                        &cli.external_be_etc_dir,
+                        &cli.external_worker_etc_dir,
                         &fixture_budget,
                         external_selection
                             .clone()
@@ -10686,9 +10686,9 @@ mod tests {
             &[
                 "--prepare-fixture-catalogs",
                 proof.to_str().unwrap(),
-                "--external-fe-etc-dir",
+                "--external-coordinator-etc-dir",
                 roles.to_str().unwrap(),
-                "--external-be-etc-dir",
+                "--external-worker-etc-dir",
                 roles.to_str().unwrap(),
             ][..],
         ] {
@@ -11147,7 +11147,6 @@ mod tests {
     fn cross_process_command_keeps_network_fixture_and_scrubs_ambient_test_authority() {
         let command = build_novarocks_command(
             PathBuf::from("ignored-binary").as_path(),
-            "fe",
             PathBuf::from("runtime/roles/fe").as_path(),
         );
         assert!(

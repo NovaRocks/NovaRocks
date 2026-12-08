@@ -39,7 +39,7 @@ PLAN FRAGMENT 2
 -- types	varchar
 Explain String
 RUNTIME FILTER GRAPH
-  runtime filter channel 1
+  dynamic filter channel 1
     producer binding 1, fragment = 1, node = 2, expr = (r.k)
     consumer binding 1, fragment = 1, node = 3, expr = (l.k), activation = BlockingSnapshot
 PLAN FRAGMENT 0

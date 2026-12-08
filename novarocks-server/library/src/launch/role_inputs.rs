@@ -437,6 +437,12 @@ fn discovery_announce_urls(
         }
     }
     if input.role() == ClusterRole::Fe {
+        if input.defaulted_coordinator() {
+            input.warn(format!(
+                "discovery.uri has no runtime effect on a coordinator. {}.",
+                crate::deployment_config::DEFAULT_COORDINATOR_HINT
+            ));
+        }
         input.record_value(
             DISCOVERY_URI,
             &value,
@@ -738,13 +744,18 @@ fn http_policy(input: &mut RoleDirectory) -> Result<(ForwardedPolicy, bool)> {
     if let Some(value) =
         input.take_public(public_declaration("node-scheduler.include-coordinator"))?
     {
-        parse_boolean(value.as_str())
+        let include = parse_boolean(value.as_str())
             .map_err(|_| invalid(input, &value, "Expected true or false"))?;
+        if include && input.role() == ClusterRole::Fe {
+            input.warn(
+                "node-scheduler.include-coordinator=true has no effect. Deploy an independent worker to execute fragments.",
+            );
+        }
         input.record_value(
             "node-scheduler.include-coordinator",
             &value,
             RuntimeState::AcceptedNoEffect,
-            "FE does not execute fragments",
+            "The coordinator does not execute fragments",
         );
     }
     Ok((forwarded, management_read_enabled))

@@ -788,7 +788,7 @@ pub(crate) fn effective_property<'a>(
 ) -> Result<&'a serde_json::Value> {
     let config = &role["effective_config"];
     anyhow::ensure!(
-        config["schema_version"] == 1 && config["outcome"] == "prepared",
+        config["schema_version"] == 2 && config["outcome"] == "prepared",
         "invalid prepared configuration for {}",
         role["role"],
     );
@@ -844,7 +844,32 @@ pub(crate) fn override_values(
 
 #[cfg(test)]
 mod tests {
-    use super::source_tree_sha256;
+    use super::{effective_unsigned, source_tree_sha256};
+
+    #[test]
+    fn effective_property_reads_only_a_matching_v2_role_report() {
+        let mut role = serde_json::json!({
+            "role": "worker",
+            "effective_config": {
+                "schema_version": 2,
+                "outcome": "prepared",
+                "roles": [{
+                    "role": "worker",
+                    "properties": [{
+                        "key": "http-server.http.port",
+                        "value": {"state": "effective", "text": "8081"}
+                    }]
+                }]
+            }
+        });
+        let port = "http-server.http.port";
+        assert_eq!(effective_unsigned(&role, port).unwrap(), 8081);
+        role["role"] = serde_json::json!("coordinator");
+        assert!(effective_unsigned(&role, port).is_err());
+        role["role"] = serde_json::json!("worker");
+        role["effective_config"]["schema_version"] = serde_json::json!(1);
+        assert!(effective_unsigned(&role, port).is_err());
+    }
 
     #[test]
     fn source_tree_identity_changes_with_each_git_input() {

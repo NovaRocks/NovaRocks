@@ -91,13 +91,13 @@ impl Scenario for ManagementResponseDrain {
                 overlay.set(
                     RoleTarget::Fe,
                     RoleFile::Sidecar,
-                    "novarocks.server.frontend-drain-timeout-ms",
+                    "novarocks.server.coordinator-drain-timeout-ms",
                     FE_DRAIN.as_millis().to_string(),
                 );
                 overlay.set(
                     RoleTarget::Fe,
                     RoleFile::Sidecar,
-                    "novarocks.server.frontend-cleanup-timeout-ms",
+                    "novarocks.server.coordinator-cleanup-timeout-ms",
                     FE_CLEANUP.as_millis().to_string(),
                 );
                 overlay
@@ -330,7 +330,7 @@ fn main_probes(port: u16, frontend: bool, draining: bool) -> Result<Value> {
         .as_u16();
     ensure!(live == 200 && ready == if draining { 503 } else { 200 });
     let detail: Value = client
-        .get(format!("{url}/v1/frontend/state"))
+        .get(format!("{url}/novarocks/v1/cluster"))
         .header("X-Trino-User", "observer")
         .send()?
         .error_for_status()?

@@ -79,18 +79,18 @@ pub(super) fn require_effective_config(context: &mut ScenarioContext) -> Result<
         .context("small-slots writer has no effective role inventory")?;
     let backends = roles
         .iter()
-        .filter(|role| role["role"] == "be")
+        .filter(|role| role["role"] == "worker")
         .collect::<Vec<_>>();
     anyhow::ensure!(
         backends.len() == context.handle().be_count(),
-        "small-slots effective BE inventory differs from the actual server"
+        "small-slots effective worker inventory differs from the actual server"
     );
     for backend in backends {
         for &(key, expected) in LIMITS {
             let actual = crate::scenario::effective_unsigned(backend, key)?;
             anyhow::ensure!(
                 actual == expected,
-                "small-slots writer effective BE {key} must be exactly {expected}, got {actual}"
+                "small-slots writer effective worker {key} must be exactly {expected}, got {actual}"
             );
         }
     }

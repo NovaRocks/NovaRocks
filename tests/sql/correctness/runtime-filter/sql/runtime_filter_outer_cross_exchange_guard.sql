@@ -47,6 +47,8 @@ INSERT INTO ${case_db}.rf_outer_dim VALUES ROW(10), ROW(30), ROW(40);
 SET SESSION novarocks_disable_optimizer_rules = '';
 -- @explain_contains=HASH JOIN (PARTITIONED, FULL OUTER
 -- @explain_not_contains=RUNTIME FILTER GRAPH
+-- @explain_not_contains=runtime filter channel
+-- @explain_not_contains=dynamic filter channel
 WITH x AS (
     SELECT l.id, l.k, r.k AS rk
     FROM ${case_db}.rf_outer_l l

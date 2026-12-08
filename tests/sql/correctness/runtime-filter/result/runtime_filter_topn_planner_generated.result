@@ -21,3 +21,10 @@ k	total
 k	total
 5	30
 20	3
+
+-- query 18
+-- types	integer	bigint
+k	total
+5	30
+20	3
+100	6

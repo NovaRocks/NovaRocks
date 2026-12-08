@@ -18,7 +18,7 @@
 use novarocks_execution_contract::membership::NodeVersion;
 use novarocks_http_access::{ForwardedPolicy, HttpAccess, HttpRole, NodeInfo, NodeInfoLifecycle};
 use novarocks_rpc_trust::RpcTrust;
-use novarocks_types::{ReferenceHost, RpcEndpoint};
+use novarocks_types::{FrontendProcessId, ReferenceHost, RpcEndpoint};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 #[cfg(test)]
@@ -1107,7 +1107,12 @@ async fn run_client_listeners_with_supervision(
             management_server.begin_final_cleanup(host, shutdown, cleanup_timeout);
             return Ok(());
         }
-        emit_frontend_trino_ready(trino_server.bound_addr(), &trino_listener.user, management_server);
+        emit_frontend_trino_ready(
+            trino_server.bound_addr(),
+            &trino_listener.user,
+            management_server,
+            host.frontend_process_id(),
+        );
         tokio::select! {
             biased;
             _ = shutdown.wait() => {
@@ -1164,13 +1169,14 @@ fn emit_frontend_trino_ready(
     bind_addr: std::net::SocketAddr,
     user: &str,
     management: &FrontendManagementServer,
+    process_id: FrontendProcessId,
 ) {
     info!(
-        "standalone Trino server listening on {} (user={})",
+        "Coordinator Trino listener bound to {} (user={})",
         bind_addr, user
     );
     println!(
-        "{} role=fe trino_port={} pid={} http_port={} node_id={} environment={}",
+        "{} role=coordinator trino_port={} pid={} http_port={} node_id={} environment={} process_id={process_id}",
         novarocks_failpoint::observation_marker::READY,
         bind_addr.port(),
         std::process::id(),

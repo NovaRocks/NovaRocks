@@ -18,7 +18,7 @@
 use std::{fs, path::Path};
 
 use novarocks_server_application::launch::{
-    ResolvedServerLaunch, parse_standalone_launch_args, resolve_server_launch,
+    ResolvedServerLaunch, parse_launch_args, resolve_server_launch,
 };
 
 const REST_DEFINITION: &str = concat!(
@@ -58,14 +58,13 @@ fn write_role(etc: &Path, data: &Path, role: &str, config: &str, private: &str) 
     .unwrap();
 }
 
-fn resolve_role(role: &str, etc: &Path) -> anyhow::Result<ResolvedServerLaunch> {
+fn resolve_role(_role: &str, etc: &Path) -> anyhow::Result<ResolvedServerLaunch> {
     let command = vec![
-        "--role".into(),
-        role.into(),
+        "run".into(),
         "--etc-dir".into(),
         etc.to_str().unwrap().into(),
     ];
-    let args = parse_standalone_launch_args(&command).unwrap().unwrap();
+    let args = parse_launch_args(&command).unwrap().unwrap();
     resolve_server_launch(args)
 }
 

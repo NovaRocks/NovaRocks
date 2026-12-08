@@ -312,7 +312,15 @@ fn selected_publication_pins_sidecar_catalog_root_and_level_file() {
         first.join("log.properties")
     );
 
-    let mut next = RoleDirectory::read(&active, &cwd, &cwd, ClusterRole::Fe).unwrap();
+    let mut next = RoleDirectory::read_with_env(
+        &active,
+        &cwd,
+        &cwd,
+        ClusterRole::Fe,
+        cfg!(novarocks_dev_controls),
+        |key| std::env::var_os(key),
+    )
+    .unwrap();
     assert_eq!(next.etc_dir(), second);
     assert!(next.loader_path("etc/catalog/second.properties").is_file());
     assert_eq!(
@@ -414,7 +422,15 @@ fn consumed_public_winner_remains_available_for_later_diagnostics() {
         "# Winning source follows\nhttp-server.http.enabled=false\n",
     )
     .unwrap();
-    let mut role = RoleDirectory::read(&cwd, &cwd, &cwd, ClusterRole::Fe).unwrap();
+    let mut role = RoleDirectory::read_with_env(
+        &cwd,
+        &cwd,
+        &cwd,
+        ClusterRole::Fe,
+        cfg!(novarocks_dev_controls),
+        |key| std::env::var_os(key),
+    )
+    .unwrap();
     let key = "http-server.http.enabled";
     let winner = role.take_public(public_declaration(key)).unwrap().unwrap();
     role.record_value(
@@ -439,17 +455,32 @@ fn alias_conflicts_and_sidecar_wrong_domain_are_rejected() {
     )
     .unwrap();
     fs::write(cwd.join("node.properties"), "log.output-file=console\n").unwrap();
-    let refusal = RoleDirectory::read(&cwd, &cwd, &cwd, ClusterRole::Fe)
-        .err()
-        .unwrap()
-        .downcast::<Diagnostic>()
-        .unwrap();
+    let refusal = RoleDirectory::read_with_env(
+        &cwd,
+        &cwd,
+        &cwd,
+        ClusterRole::Fe,
+        cfg!(novarocks_dev_controls),
+        |key| std::env::var_os(key),
+    )
+    .err()
+    .unwrap()
+    .downcast::<Diagnostic>()
+    .unwrap();
     assert_eq!(refusal.kind, DiagnosticKind::AliasConflict);
 
     fs::write(cwd.join("node.properties"), "").unwrap();
     fs::write(cwd.join("config.properties"), "").unwrap();
     fs::write(cwd.join("novarocks.properties"), "coordinator=false\n").unwrap();
-    let role = RoleDirectory::read(&cwd, &cwd, &cwd, ClusterRole::Fe).unwrap();
+    let role = RoleDirectory::read_with_env(
+        &cwd,
+        &cwd,
+        &cwd,
+        ClusterRole::Fe,
+        cfg!(novarocks_dev_controls),
+        |key| std::env::var_os(key),
+    )
+    .unwrap();
     let refusal = role.finish().unwrap_err();
     assert_eq!(refusal.kind, DiagnosticKind::UnknownKey);
     assert_eq!(refusal.source.purpose, FilePurpose::Sidecar);

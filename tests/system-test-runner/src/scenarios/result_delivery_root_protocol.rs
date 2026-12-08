@@ -581,7 +581,7 @@ mod tests {
     #[test]
     fn task_candidates_preserve_the_first_appended_stdout_marker_and_order() {
         let ready = &*format!(
-            "{} role=be grpc_port=23000\n",
+            "{} role=worker grpc_port=23000\n",
             novarocks_failpoint::observation_marker::READY
         );
         let earlier = marker().replace("-7:23:2", "-7:22:2");
@@ -601,7 +601,7 @@ mod tests {
     #[test]
     fn task_candidates_reject_shrunk_or_replaced_stdout_prefixes() {
         let baseline = &*format!(
-            "{} role=be\n",
+            "{} role=worker\n",
             novarocks_failpoint::observation_marker::READY
         );
         let same_size_replacement = baseline.replace("READY", "OTHER");

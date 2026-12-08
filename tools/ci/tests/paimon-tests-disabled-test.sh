@@ -58,8 +58,8 @@ grep -F 'SQL suite paimon is disabled' "$test_root/selection.log" >/dev/null
   }
   ci_record_stage() { return 0; }
   ci_render_summary() { return 0; }
-  NOVAROCKS_FE_ETC_DIR=retained-fe
-  NOVAROCKS_BE_ETC_DIR=retained-be
+  NOVAROCKS_COORDINATOR_ETC_DIR=retained-fe
+  NOVAROCKS_WORKER_ETC_DIR=retained-be
   NOVAROCKS_SQL_TEST_CONFIG=retained-sql
   NOVA_ENV_REST_ENV_FILE=retained-env
   NOVA_ENV_RUNTIME_DIR=retained-runtime

@@ -14,8 +14,8 @@ from prometheus_client import parser as prometheus
 from prometheus_client.openmetrics import parser as openmetrics
 
 
-WRITER = "novarocks_backend_connector_write_writer_totals"
-OPENS = "novarocks_backend_connector_write_writer_opens_total"
+WRITER = "novarocks_connector_write_writer_totals"
+OPENS = "novarocks_connector_write_writer_opens_total"
 EXPECTED_ROWS = 6 * 2_000
 CONTENT_TYPES = {
     "openmetrics": "application/openmetrics-text; version=1.0.0; charset=utf-8",

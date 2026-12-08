@@ -92,6 +92,7 @@ SET SESSION novarocks_disable_optimizer_rules = '';
 -- @explain_contains=HASH JOIN (PARTITIONED
 -- @explain_contains=HASH_PARTITIONED (p.k)
 -- @explain_contains=HASH_PARTITIONED (b.k)
+-- @explain_contains=dynamic filter channel
 -- @explain_contains=producer binding
 -- @explain_contains=consumer binding
 -- @expect_runtime_filter_available=available
@@ -112,6 +113,7 @@ WHERE b.flag = 'Y';
 -- @skip_result_check=true
 -- @normalize_explain_timing=true
 -- @result_contains=RuntimeFilterApply: input_rows=2000 output_rows=1000
+-- @result_contains=dynamic filter channel
 -- @result_contains=Profile: tasks=
 -- @result_contains=HASH JOIN (PARTITIONED
 EXPLAIN ANALYZE
@@ -157,6 +159,7 @@ SET SESSION novarocks_disable_optimizer_rules = '';
 -- @explain_contains=HASH JOIN (PARTITIONED
 -- @explain_contains=HASH_PARTITIONED (p.k)
 -- @explain_contains=HASH_PARTITIONED (b.k)
+-- @explain_contains=dynamic filter channel
 -- @explain_contains=producer binding
 -- @explain_contains=consumer binding
 -- @expect_runtime_filter_available=available

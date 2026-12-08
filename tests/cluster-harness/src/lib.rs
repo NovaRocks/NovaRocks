@@ -2019,6 +2019,7 @@ pub struct BackendTopologyRow {
     pub last_heartbeat_result: Option<String>,
     pub consecutive_heartbeat_failures: u32,
     pub process_id: Option<String>,
+    pub identity_verified: bool,
     pub grpc_port: Option<u16>,
     pub state: String,
     pub alive: bool,
@@ -2032,6 +2033,7 @@ pub struct BackendTopologyRow {
 impl BackendTopologyRow {
     pub fn is_eligible_live(&self) -> bool {
         self.alive
+            && self.identity_verified
             && self.grpc_port.is_some()
             && self.process_id.is_some()
             && self
@@ -2057,7 +2059,7 @@ impl BackendTopologyRow {
 #[derive(serde::Deserialize)]
 struct FrontendBackendTopologyWire {
     schema_version: u8,
-    backends: Vec<FrontendBackendRowWire>,
+    workers: Vec<FrontendBackendRowWire>,
 }
 
 #[derive(serde::Deserialize)]
@@ -2070,6 +2072,7 @@ struct FrontendBackendRowWire {
     last_heartbeat_result: Option<String>,
     consecutive_heartbeat_failures: u32,
     process_id: Option<String>,
+    identity_verified: bool,
     endpoint: Option<String>,
     eligible: bool,
     scheduled_fragments: u64,
@@ -2087,7 +2090,7 @@ fn decode_frontend_backend_topology(
         wire.schema_version == 3,
         "unsupported frontend backend topology schema"
     );
-    wire.backends
+    wire.workers
         .into_iter()
         .map(|row| {
             let control_endpoint = row
@@ -2114,6 +2117,7 @@ fn decode_frontend_backend_topology(
                 last_heartbeat_result: row.last_heartbeat_result,
                 consecutive_heartbeat_failures: row.consecutive_heartbeat_failures,
                 process_id: row.process_id,
+                identity_verified: row.identity_verified,
                 grpc_port,
                 state: row.diagnostic_status,
                 alive: row.eligible,
@@ -2138,7 +2142,7 @@ fn query_frontend_backend_topology(
         .no_proxy()
         .build()
         .context("build frontend backend topology client")?
-        .get(format!("http://{host}:{http_port}/v1/frontend/backends"))
+        .get(format!("http://{host}:{http_port}/novarocks/v1/workers"))
         .header("X-Trino-User", "novarocks-test")
         .send()
         .context("read frontend backend topology projection")?;
@@ -2158,9 +2162,8 @@ const TOPOLOGY_IO_TIMEOUT_CAP: Duration = Duration::from_secs(2);
 const TOPOLOGY_IO_TIMEOUT_MIN: Duration = Duration::from_millis(1);
 const RESOURCE_CONVERGENCE_POLL_INTERVAL: Duration = Duration::from_millis(100);
 const LIFECYCLE_CONVERGENCE_POLL_INTERVAL: Duration = Duration::from_millis(25);
-const QUERY_EXECUTION_RESOURCE_METRIC: &str = "novarocks_backend_query_execution_resources";
-const TASK_EXECUTION_TASKS_CREATED_METRIC: &str =
-    "novarocks_backend_task_execution_tasks_created_total";
+const QUERY_EXECUTION_RESOURCE_METRIC: &str = "novarocks_query_execution_resources";
+const TASK_EXECUTION_TASKS_CREATED_METRIC: &str = "novarocks_task_execution_tasks_created_total";
 const SCAN_STREAM_PENDING_METRIC: &str = "novarocks_scan_stream_pending_total";
 const DML_PUBLICATION_TERMINAL_METRIC: &str = "novarocks_dml_publication_terminal_total";
 
@@ -2342,6 +2345,7 @@ where
 struct LiveBackendTopologyWait<'a> {
     runtime: &'a CrossProcessRuntime,
     expected_ports: &'a [u16],
+    launches: &'a [process_resources::ProcessLaunchIdentity],
     drained_backends: &'a BTreeSet<usize>,
     fe_config_path: &'a Path,
     be_config_paths: &'a [PathBuf],
@@ -2369,7 +2373,30 @@ fn wait_for_live_backend_topology(
                 wait.drained_backends,
             )
         },
-        |io_timeout| query_frontend_backend_topology(host, port, io_timeout),
+        |io_timeout| {
+            let rows = query_frontend_backend_topology(host, port, io_timeout)?;
+            for (index, launch) in wait.launches.iter().enumerate() {
+                if wait.drained_backends.contains(&index) {
+                    continue;
+                }
+                let ready = launch
+                    .ready
+                    .as_ref()
+                    .context("Worker omitted READY evidence")?;
+                let endpoint = ready
+                    .control_endpoint
+                    .as_ref()
+                    .context("Worker READY omitted its Control endpoint")?;
+                let row = rows
+                    .iter()
+                    .find(|row| &row.control_endpoint == endpoint)
+                    .with_context(|| {
+                        format!("Worker {} has no registration at {endpoint}", launch.role)
+                    })?;
+                verify_worker_ready_identity(ready, row)?;
+            }
+            Ok(rows)
+        },
         thread::sleep,
     )?;
     let diagnostics = process_runtime_diagnostics_with_drained_backends(
@@ -2480,21 +2507,20 @@ fn get_frontend_management(
     })
 }
 
-const FRONTEND_METRIC_FAMILIES: [&str; 9] = [
+const FRONTEND_METRIC_FAMILIES: [&str; 8] = [
     "novarocks_task_scheduled_total",
     "novarocks_heartbeat_rtt_seconds",
-    "novarocks_backend_registry_entries",
-    "novarocks_backend_identity_verified",
-    "novarocks_backend_reported_state",
-    "novarocks_frontend_eligible_backends",
-    "novarocks_backend_endpoint_ownership",
-    "novarocks_backend_eligible",
-    "novarocks_backend_topology_revision",
+    "novarocks_worker_registrations",
+    "novarocks_worker_identity_verified",
+    "novarocks_worker_reported_state",
+    "novarocks_worker_endpoint_ownership",
+    "novarocks_eligible_workers",
+    "novarocks_worker_topology_revision",
 ];
 
 const BACKEND_METRIC_FAMILIES: [&str; 2] = [
-    "novarocks_backend_query_execution_resources",
-    "novarocks_backend_task_execution_tasks_created_total",
+    "novarocks_query_execution_resources",
+    "novarocks_task_execution_tasks_created_total",
 ];
 
 fn assert_contains_metric_families(body: &str, families: &[&str], endpoint: &str) -> Result<()> {
@@ -4157,11 +4183,11 @@ impl CrossProcessCluster {
             let (fe_process, fe_launch_identity) = spawn_novarocks_process(ProcessLaunch {
                 binary: &binary,
                 role: "fe",
-                identity_role: "fe",
+                identity_role: "coordinator",
                 config_path: &fe_config_path,
                 working_directory: role_working_directory.as_deref(),
                 marker: &format!(
-                    "{} role=fe trino_port=",
+                    "{} role=coordinator trino_port=",
                     novarocks_failpoint::observation_marker::READY
                 ),
                 startup_timeout: capped_role_startup_timeout(
@@ -4216,14 +4242,17 @@ impl CrossProcessCluster {
                     let _ = reserved_be.grpc.release();
                     let _ = reserved_be.control_grpc.release();
                 }
-                let identity_role = format!("be-{i}");
+                let identity_role = format!("worker-{i}");
                 let (be_process, be_launch_identity) = spawn_novarocks_process(ProcessLaunch {
                     binary: &binary,
                     role: "be",
                     identity_role: &identity_role,
                     config_path: be_config_path,
                     working_directory: role_working_directory.as_deref(),
-                    marker: &format!("{} role=be", novarocks_failpoint::observation_marker::READY),
+                    marker: &format!(
+                        "{} role=worker",
+                        novarocks_failpoint::observation_marker::READY
+                    ),
                     startup_timeout: capped_role_startup_timeout(
                         startup_timeout,
                         test_sessions.as_ref(),
@@ -4265,6 +4294,7 @@ impl CrossProcessCluster {
                 LiveBackendTopologyWait {
                     runtime: &runtime,
                     expected_ports: &be_grpc_ports,
+                    launches: &be_launch_identities,
                     drained_backends: &BTreeSet::new(),
                     fe_config_path: &fe_config_path,
                     be_config_paths: &be_config_paths,
@@ -4716,7 +4746,7 @@ impl CrossProcessCluster {
         let metrics = self.backend_prometheus_text(index)?;
         prometheus_labeled_sample(
             &metrics,
-            "novarocks_backend_memory_lane_record_region",
+            "novarocks_memory_lane_record_region",
             &[("region", "funding"), ("state", "residual_retained")],
         )
         .with_context(|| format!("read BE[{index}] retained funding records"))
@@ -5224,12 +5254,11 @@ impl CrossProcessCluster {
                 .context("after the original frontend exit, before its successor launch")?;
         }
         let marker = &format!(
-            "{} role=fe trino_port=",
+            "{} role=coordinator trino_port=",
             novarocks_failpoint::observation_marker::READY
         );
         let mut command = build_novarocks_command_with_profile(
             &self.binary,
-            "fe",
             &self.fe_config_path,
             self.launch_profile,
         );
@@ -5270,7 +5299,7 @@ impl CrossProcessCluster {
             .context("restart cross-process FE")?;
         self.unconfirmed_role_launch = previous_unconfirmed_launch;
         self.fe_launch_identity =
-            observe_role_launch(&self.fe_process, "fe", "fe", &self.fe_config_path)
+            observe_role_launch(&self.fe_process, "fe", "coordinator", &self.fe_config_path)
                 .context("capture FE process identity after restart")?;
         verify_launched_role_ports(
             &self.fe_launch_identity,
@@ -5288,6 +5317,7 @@ impl CrossProcessCluster {
             LiveBackendTopologyWait {
                 runtime: &self.runtime,
                 expected_ports: &self.expected_eligible_backend_ports(),
+                launches: &self.be_launch_identities,
                 drained_backends: &self.drained_backends,
                 fe_config_path: &self.fe_config_path,
                 be_config_paths: &self.be_config_paths,
@@ -6127,13 +6157,12 @@ impl TestClusterOwner for CrossProcessCluster {
                 anyhow::anyhow!("missing config path for cross-process BE[{index}] during restart")
             })?
             .clone();
-        let marker = &*format!("{} role=be", novarocks_failpoint::observation_marker::READY);
-        let mut command = build_novarocks_command_with_profile(
-            &self.binary,
-            "be",
-            &config_path,
-            self.launch_profile,
+        let marker = &*format!(
+            "{} role=worker",
+            novarocks_failpoint::observation_marker::READY
         );
+        let mut command =
+            build_novarocks_command_with_profile(&self.binary, &config_path, self.launch_profile);
         if let Some(directory) = &self.role_working_directory {
             command.current_dir(directory);
         }
@@ -6176,7 +6205,7 @@ impl TestClusterOwner for CrossProcessCluster {
             .with_context(|| format!("restart cross-process BE[{index}]"))?;
         self.unconfirmed_role_launch = previous_unconfirmed_launch;
         let launch_identity =
-            observe_role_launch(be_process, "be", &format!("be-{index}"), &config_path)
+            observe_role_launch(be_process, "be", &format!("worker-{index}"), &config_path)
                 .with_context(|| format!("capture BE[{index}] process identity after restart"))?;
         let ports = self.runtime.be[index];
         verify_launched_role_ports(
@@ -6196,6 +6225,7 @@ impl TestClusterOwner for CrossProcessCluster {
             LiveBackendTopologyWait {
                 runtime: &self.runtime,
                 expected_ports: &self.expected_eligible_backend_ports(),
+                launches: &self.be_launch_identities,
                 drained_backends: &self.drained_backends,
                 fe_config_path: &self.fe_config_path,
                 be_config_paths: &self.be_config_paths,
@@ -6218,12 +6248,13 @@ impl TestClusterOwner for CrossProcessCluster {
                     row.grpc_port == Some(self.be_grpc_ports[index]) && row.is_eligible_live()
                 })
             });
+            let successor = self.be_launch_identities[index]
+                .ready
+                .as_ref()
+                .context("Replacement worker omitted READY")?;
             if observed.as_ref().is_some_and(|row| {
-                row.alive
-                    && row
-                        .process_id
-                        .as_deref()
-                        .is_some_and(|id| id != old_process_id.to_string())
+                verify_worker_ready_identity(successor, row).is_ok()
+                    && row.process_id.as_deref() != Some(old_process_id.to_string().as_str())
             }) {
                 println!(
                     "cross-process BE[{index}] process-identity barrier PASS: old_process_id={old_process_id} new_process_id={}",
@@ -6415,13 +6446,12 @@ fn process_runtime_diagnostics_with_drained_backends(
     Ok(diagnostics)
 }
 
-pub fn build_novarocks_command(binary: &Path, role: &str, config_path: &Path) -> ManagedCommand {
-    build_novarocks_command_with_profile(binary, role, config_path, LaunchProfile::FaultScenario)
+pub fn build_novarocks_command(binary: &Path, config_path: &Path) -> ManagedCommand {
+    build_novarocks_command_with_profile(binary, config_path, LaunchProfile::FaultScenario)
 }
 
 pub(crate) fn build_novarocks_command_with_profile(
     binary: &Path,
-    role: &str,
     config_path: &Path,
     launch_profile: LaunchProfile,
 ) -> ManagedCommand {
@@ -6432,9 +6462,7 @@ pub(crate) fn build_novarocks_command_with_profile(
         command.env_clear();
     }
     command
-        .arg("standalone")
-        .arg("--role")
-        .arg(role)
+        .arg("run")
         .arg("--etc-dir")
         .arg(config_path)
         .env("NO_PROXY", "127.0.0.1,localhost");
@@ -6505,8 +6533,7 @@ fn spawn_novarocks_process(
         child_environment,
         launch_profile,
     } = launch;
-    let mut command =
-        build_novarocks_command_with_profile(binary, role, config_path, launch_profile);
+    let mut command = build_novarocks_command_with_profile(binary, config_path, launch_profile);
     if let Some(directory) = working_directory {
         command.current_dir(directory);
     }
@@ -6595,55 +6622,110 @@ fn read_role_ready(
                     else {
                         continue;
                     };
-                    let values = fields
-                        .split_ascii_whitespace()
-                        .filter_map(|field| field.split_once('='))
-                        .collect::<BTreeMap<_, _>>();
-                    let required = |name| {
-                        values
-                            .get(name)
-                            .copied()
-                            .with_context(|| format!("READY missing {name}"))
-                    };
-                    ensure!(
-                        required("role")? == role
-                            && required("pid")?.parse::<u32>()? == process.pid(),
-                        "READY identifies a different role or PID"
-                    );
-                    let http_port = required("http_port")?.parse::<u16>()?;
-                    let local_sql_port = if role == "fe" {
-                        Some(required("trino_port")?.parse::<u16>()?)
-                    } else {
-                        None
-                    };
-                    ensure!(
-                        http_port != 0 && local_sql_port != Some(0),
-                        "READY must publish bound HTTP ports"
-                    );
-                    return Ok(process_resources::RoleDirectoryLaunch {
-                        etc_dir: etc_dir.to_owned(),
-                        configuration_sha256: preconfigured_catalog::role_directory_digest(
-                            etc_dir,
-                        )?,
-                        environment: required("environment")?.to_owned(),
-                        installation_node_id: required("node_id")?.to_owned(),
-                        http_port,
-                        local_sql_port,
-                        native_data_port: (role == "be")
-                            .then(|| required("grpc_port")?.parse().context("BE Data READY port"))
-                            .transpose()?,
-                        native_control_port: (role == "be")
-                            .then(|| {
-                                required("control_grpc_port")?
-                                    .parse()
-                                    .context("BE Control READY port")
-                            })
-                            .transpose()?,
-                    });
+                    return parse_ready_fields(fields, role, process.pid(), etc_dir);
                 }
                 bail!("no READY record in the actual role stdout")
             })?;
     Ok(ready)
+}
+
+fn parse_ready_fields(
+    fields: &str,
+    role: &str,
+    pid: u32,
+    etc_dir: &Path,
+) -> Result<process_resources::RoleDirectoryLaunch> {
+    let public_role = match role {
+        "fe" => "coordinator",
+        "be" => "worker",
+        _ => bail!("Unknown managed role {role}"),
+    };
+    let mut values = BTreeMap::new();
+    for field in fields.split_ascii_whitespace() {
+        let (name, value) = field.split_once('=').context("Malformed READY field")?;
+        ensure!(
+            values.insert(name, value).is_none(),
+            "Duplicate READY field {name}"
+        );
+    }
+    let required = |name| {
+        values
+            .get(name)
+            .copied()
+            .filter(|value| !value.is_empty())
+            .with_context(|| format!("READY missing {name}"))
+    };
+    let port = |name| -> Result<u16> {
+        let port = required(name)?.parse::<u16>()?;
+        ensure!(port != 0, "READY {name} must report the bound port");
+        Ok(port)
+    };
+    ensure!(
+        required("role")? == public_role && required("pid")?.parse::<u32>()? == pid,
+        "READY identifies a different role or PID"
+    );
+    let process_id = required("process_id")?;
+    let (local_sql_port, native_data_port, native_control_port, control_endpoint) =
+        if public_role == "coordinator" {
+            let identity: novarocks_types::FrontendProcessId = process_id.parse()?;
+            ensure!(
+                identity.to_string() == process_id,
+                "READY process_id is not canonical"
+            );
+            (Some(port("trino_port")?), None, None, None)
+        } else {
+            let identity: novarocks_types::BackendProcessId = process_id.parse()?;
+            ensure!(
+                identity.to_string() == process_id,
+                "READY process_id is not canonical"
+            );
+            let authority = required("control_endpoint")?;
+            let endpoint = authority
+                .parse::<RpcEndpoint>()
+                .map_err(anyhow::Error::msg)?;
+            let host = required("advertise_host")?;
+            ensure!(
+                endpoint.to_string() == authority
+                    && endpoint
+                        == RpcEndpoint::from_host_port(host, endpoint.port())
+                            .map_err(anyhow::Error::msg)?,
+                "Worker READY Control authority disagrees with its advertised host"
+            );
+            (
+                None,
+                Some(port("grpc_port")?),
+                Some(port("control_grpc_port")?),
+                Some(endpoint),
+            )
+        };
+    Ok(process_resources::RoleDirectoryLaunch {
+        etc_dir: etc_dir.to_owned(),
+        configuration_sha256: preconfigured_catalog::role_directory_digest(etc_dir)?,
+        environment: required("environment")?.to_owned(),
+        installation_node_id: required("node_id")?.to_owned(),
+        process_id: process_id.to_owned(),
+        http_port: port("http_port")?,
+        local_sql_port,
+        native_data_port,
+        native_control_port,
+        control_endpoint,
+    })
+}
+
+fn verify_worker_ready_identity(
+    ready: &process_resources::RoleDirectoryLaunch,
+    row: &BackendTopologyRow,
+) -> Result<()> {
+    ensure!(
+        ready.control_endpoint.as_ref() == Some(&row.control_endpoint)
+            && row.identity_verified
+            && row.process_id.as_deref() == Some(ready.process_id.as_str()),
+        "Worker READY process {} differs from the verified worker registration at {} (observed {:?})",
+        ready.process_id,
+        row.control_endpoint,
+        row.process_id
+    );
+    Ok(())
 }
 
 fn role_payload_lifetime(
@@ -7312,7 +7394,6 @@ mod tests {
     fn ordinary_command_scrubs_connector_markers_without_implicit_build_activation() {
         let command = build_novarocks_command(
             Path::new("/tmp/novarocks"),
-            "fe",
             Path::new("/tmp/novarocks-fe.toml"),
         );
         for marker in [
@@ -7337,7 +7418,6 @@ mod tests {
     fn performance_command_removes_every_fault_and_test_environment() {
         let mut command = build_novarocks_command_with_profile(
             Path::new("/tmp/novarocks"),
-            "fe",
             Path::new("/tmp/novarocks-fe.toml"),
             LaunchProfile::Performance,
         );
@@ -8201,6 +8281,7 @@ mod tests {
             last_heartbeat_result: Some("Success".to_owned()),
             consecutive_heartbeat_failures: 0,
             process_id: Some(process_id),
+            identity_verified: true,
             grpc_port: Some(grpc_port),
             state: state.to_string(),
             alive,
@@ -8213,10 +8294,54 @@ mod tests {
     }
 
     #[test]
+    fn worker_ready_retains_published_authority_and_requires_the_same_verified_generation() {
+        let etc = tempfile::tempdir().unwrap();
+        std::fs::write(etc.path().join("config.properties"), "coordinator=false").unwrap();
+        let process = "01900000-0000-7000-8000-000000000001";
+        let fields = format!(
+            "pid=42 role=worker http_port=8082 process_id={process} node_id=unit environment=rust grpc_port=9080 control_grpc_port=9081 advertise_host=2001:db8::1 control_endpoint=[2001:db8::1]:10081"
+        );
+        let ready = parse_ready_fields(&fields, "be", 42, etc.path()).unwrap();
+        assert_eq!(ready.native_control_port, Some(9081));
+        assert_eq!(ready.control_endpoint.as_ref().unwrap().port(), 10081);
+        assert!(parse_ready_fields(&fields, "be", 43, etc.path()).is_err());
+        assert!(parse_ready_fields(&fields, "fe", 42, etc.path()).is_err());
+        assert!(parse_ready_fields(&fields.replace(process, "bad"), "be", 42, etc.path()).is_err());
+        assert!(
+            parse_ready_fields(
+                &fields.replace("control_endpoint=", "unexpected="),
+                "be",
+                42,
+                etc.path()
+            )
+            .is_err()
+        );
+        assert!(
+            parse_ready_fields(
+                &fields.replace("[2001:db8::1]", "[2001:db8::2]"),
+                "be",
+                42,
+                etc.path()
+            )
+            .is_err()
+        );
+
+        let mut row = backend_row(9080, "Live", true);
+        row.control_endpoint = ready.control_endpoint.clone().unwrap();
+        row.process_id = Some(process.to_owned());
+        verify_worker_ready_identity(&ready, &row).unwrap();
+        row.identity_verified = false;
+        assert!(verify_worker_ready_identity(&ready, &row).is_err());
+        row.identity_verified = true;
+        row.process_id = Some("01900000-0000-7000-8000-000000000002".to_owned());
+        assert!(verify_worker_ready_identity(&ready, &row).is_err());
+    }
+
+    #[test]
     fn frontend_backend_projection_parses_membership_diagnostics_by_name() {
         let wire = serde_json::from_value(serde_json::json!({
             "schema_version": 3,
-            "backends": [{
+            "workers": [{
                 "process_id": "01900000-0000-7000-8000-000000000001",
                 "endpoint": "127.0.0.1:19070",
                 "control_endpoint": "127.0.0.1:19071", "last_announce_age_ms": 5,
@@ -8283,9 +8408,9 @@ mod tests {
             assert!(
                 String::from_utf8(request)
                     .unwrap()
-                    .starts_with("GET /v1/frontend/backends HTTP/1.1\r\n")
+                    .starts_with("GET /novarocks/v1/workers HTTP/1.1\r\n")
             );
-            let body = r#"{"schema_version":3,"backends":[]}"#;
+            let body = r#"{"schema_version":3,"workers":[]}"#;
             write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
         });
         let rows = query_frontend_backend_topology("127.0.0.1", port, Duration::from_secs(3));
@@ -8297,11 +8422,11 @@ mod tests {
     fn backend_topology_projection_rejects_unknown_schema_and_untyped_eligibility() {
         let schema = FrontendBackendTopologyWire {
             schema_version: 1,
-            backends: vec![],
+            workers: vec![],
         };
         assert!(decode_frontend_backend_topology(schema).is_err());
         assert!(serde_json::from_value::<FrontendBackendTopologyWire>(serde_json::json!({
-            "schema_version":3,"backends":[{"process_id":"p","endpoint":"127.0.0.1:1",
+            "schema_version":3,"workers":[{"process_id":"p","endpoint":"127.0.0.1:1",
             "eligible":"true","scheduled_fragments":0,"build_identity":"b","node_version":"v","version_status":"Match",
             "diagnostic_status":"Live","status_detail":""}]
         })).is_err());
@@ -8869,9 +8994,9 @@ mod tests {
     #[test]
     fn prometheus_labeled_gauge_requires_one_exact_sample() {
         let metrics = concat!(
-            "novarocks_backend_query_execution_resources{resource=\"stage_active_builders\"} 7\n",
-            "novarocks_backend_query_execution_resources{resource=\"stage_encoded_bytes\"} 11\n",
-            "novarocks_backend_query_execution_resources{resource=\"native_query_active_tasks\"} 3\n",
+            "novarocks_query_execution_resources{resource=\"stage_active_builders\"} 7\n",
+            "novarocks_query_execution_resources{resource=\"stage_encoded_bytes\"} 11\n",
+            "novarocks_query_execution_resources{resource=\"native_query_active_tasks\"} 3\n",
         );
         assert_eq!(
             prometheus_labeled_gauge(

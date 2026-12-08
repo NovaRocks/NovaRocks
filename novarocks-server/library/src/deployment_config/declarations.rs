@@ -663,53 +663,53 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Count";
     Sidecar, "novarocks.runtime.execution-services.sink-io-worker-threads", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
-    Sidecar, "novarocks.runtime.frontend-workload.capacity-wait-timeout-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+    Sidecar, "novarocks.runtime.coordinator-workload.capacity-wait-timeout-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Milliseconds";
-    Sidecar, "novarocks.runtime.frontend-workload.client-result-all-objects-bytes", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+    Sidecar, "novarocks.runtime.coordinator-workload.client-result-all-objects-bytes", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Bytes";
-    Sidecar, "novarocks.runtime.frontend-workload.concurrency-limit", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+    Sidecar, "novarocks.runtime.coordinator-workload.concurrency-limit", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
-    Sidecar, "novarocks.runtime.frontend-workload.control-inflight-limit", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+    Sidecar, "novarocks.runtime.coordinator-workload.control-inflight-limit", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
-    Sidecar, "novarocks.runtime.frontend-workload.control-ready-limit", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+    Sidecar, "novarocks.runtime.coordinator-workload.control-ready-limit", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
-    Sidecar, "novarocks.runtime.frontend-workload.internal-result-all-objects-bytes", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+    Sidecar, "novarocks.runtime.coordinator-workload.internal-result-all-objects-bytes", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Bytes";
-    Sidecar, "novarocks.runtime.frontend-workload.internal-result-positions", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+    Sidecar, "novarocks.runtime.coordinator-workload.internal-result-positions", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
-    Sidecar, "novarocks.runtime.frontend-workload.joint-progress-turn-budget", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+    Sidecar, "novarocks.runtime.coordinator-workload.joint-progress-turn-budget", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
-    Sidecar, "novarocks.runtime.frontend-workload.logical-participation-admission-issue-capacity", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+    Sidecar, "novarocks.runtime.coordinator-workload.logical-participation-admission-issue-capacity", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
-    Sidecar, "novarocks.runtime.frontend-workload.logical-participation-establish-capacity", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+    Sidecar, "novarocks.runtime.coordinator-workload.logical-participation-establish-capacity", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
-    Sidecar, "novarocks.runtime.frontend-workload.logical-remote-cleanup-timeout-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+    Sidecar, "novarocks.runtime.coordinator-workload.logical-remote-cleanup-timeout-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Milliseconds";
-    Sidecar, "novarocks.runtime.frontend-workload.logical-replacement-reservation-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+    Sidecar, "novarocks.runtime.coordinator-workload.logical-replacement-reservation-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Milliseconds";
-    Sidecar, "novarocks.runtime.frontend-workload.logical-rows-delivery-capacity", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+    Sidecar, "novarocks.runtime.coordinator-workload.logical-rows-delivery-capacity", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
-    Sidecar, "novarocks.runtime.frontend-workload.obligation-records-limit", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+    Sidecar, "novarocks.runtime.coordinator-workload.obligation-records-limit", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
-    Sidecar, "novarocks.runtime.frontend-workload.old-attempts-limit", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+    Sidecar, "novarocks.runtime.coordinator-workload.old-attempts-limit", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
-    Sidecar, "novarocks.runtime.frontend-workload.old-attempts-per-work", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+    Sidecar, "novarocks.runtime.coordinator-workload.old-attempts-per-work", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
-    Sidecar, "novarocks.runtime.frontend-workload.planning-idle-keepalive-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+    Sidecar, "novarocks.runtime.coordinator-workload.planning-idle-keepalive-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Milliseconds";
-    Sidecar, "novarocks.runtime.frontend-workload.query-history.max-age-ms", Fe, Supported(Text), Unavailable,
+    Sidecar, "novarocks.runtime.coordinator-workload.query-history.max-age-ms", Fe, Supported(Text), Unavailable,
         "Milliseconds of client query history";
-    Sidecar, "novarocks.runtime.frontend-workload.query-history.max-bytes", Fe, Supported(Text), Unavailable,
+    Sidecar, "novarocks.runtime.coordinator-workload.query-history.max-bytes", Fe, Supported(Text), Unavailable,
         "Bytes of client query history";
-    Sidecar, "novarocks.runtime.frontend-workload.restarts-per-work", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+    Sidecar, "novarocks.runtime.coordinator-workload.restarts-per-work", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
-    Sidecar, "novarocks.runtime.frontend-workload.retired-backing-recheck-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+    Sidecar, "novarocks.runtime.coordinator-workload.retired-backing-recheck-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Milliseconds";
-    Sidecar, "novarocks.runtime.frontend-workload.scope-records-limit", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+    Sidecar, "novarocks.runtime.coordinator-workload.scope-records-limit", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
-    Sidecar, "novarocks.runtime.frontend-workload.unknown-creates-limit", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+    Sidecar, "novarocks.runtime.coordinator-workload.unknown-creates-limit", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
-    Sidecar, "novarocks.runtime.frontend-workload.waiting-limit", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+    Sidecar, "novarocks.runtime.coordinator-workload.waiting-limit", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
     Sidecar, "novarocks.runtime.internal-communication-ingress.control-request-max-bytes", Both, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Bytes";
@@ -807,9 +807,9 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Count";
     Sidecar, "novarocks.runtime.scan-range-source-window", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
-    Sidecar, "novarocks.runtime.task-backend-max-queued-bytes", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+    Sidecar, "novarocks.runtime.task-worker-max-queued-bytes", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Bytes";
-    Sidecar, "novarocks.runtime.task-backend-max-queued-operations", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+    Sidecar, "novarocks.runtime.task-worker-max-queued-operations", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
     Sidecar, "novarocks.runtime.task-dispatch-control-permits", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
@@ -819,7 +819,7 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Count";
     Sidecar, "novarocks.runtime.task-dispatch-update-permits", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
-    Sidecar, "novarocks.runtime.task-max-active-tasks-per-backend", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+    Sidecar, "novarocks.runtime.task-max-active-tasks-per-worker", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
     Sidecar, "novarocks.runtime.task-max-tasks-per-participation", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
@@ -841,15 +841,15 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Count";
     Sidecar, "novarocks.runtime.task-preparation-max-workers", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
-    Sidecar, "novarocks.runtime.task-query-backend-max-queued-bytes", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+    Sidecar, "novarocks.runtime.task-query-worker-max-queued-bytes", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Bytes";
-    Sidecar, "novarocks.runtime.task-query-backend-max-queued-operations", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+    Sidecar, "novarocks.runtime.task-query-worker-max-queued-operations", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
     Sidecar, "novarocks.runtime.task-status-subscription-error-budget", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
-    Sidecar, "novarocks.server.frontend-cleanup-timeout-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+    Sidecar, "novarocks.server.coordinator-cleanup-timeout-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Milliseconds";
-    Sidecar, "novarocks.server.frontend-drain-timeout-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+    Sidecar, "novarocks.server.coordinator-drain-timeout-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Milliseconds";
     Sidecar, "novarocks.state-store.cluster-id", Fe, Supported(Text), Fixed("default"),
         "SQLite cluster ID";
@@ -1013,4 +1013,139 @@ mod binding_tests {
             ));
         }
     }
+}
+
+/// Deployment property spellings retired when the launcher adopted coordinator / worker.
+pub(super) const RETIRED_ROLE_KEYS: &[(&str, &str)] = &[
+    (
+        "novarocks.runtime.frontend-workload.capacity-wait-timeout-ms",
+        "novarocks.runtime.coordinator-workload.capacity-wait-timeout-ms",
+    ),
+    (
+        "novarocks.runtime.frontend-workload.client-result-all-objects-bytes",
+        "novarocks.runtime.coordinator-workload.client-result-all-objects-bytes",
+    ),
+    (
+        "novarocks.runtime.frontend-workload.concurrency-limit",
+        "novarocks.runtime.coordinator-workload.concurrency-limit",
+    ),
+    (
+        "novarocks.runtime.frontend-workload.control-inflight-limit",
+        "novarocks.runtime.coordinator-workload.control-inflight-limit",
+    ),
+    (
+        "novarocks.runtime.frontend-workload.control-ready-limit",
+        "novarocks.runtime.coordinator-workload.control-ready-limit",
+    ),
+    (
+        "novarocks.runtime.frontend-workload.internal-result-all-objects-bytes",
+        "novarocks.runtime.coordinator-workload.internal-result-all-objects-bytes",
+    ),
+    (
+        "novarocks.runtime.frontend-workload.internal-result-positions",
+        "novarocks.runtime.coordinator-workload.internal-result-positions",
+    ),
+    (
+        "novarocks.runtime.frontend-workload.joint-progress-turn-budget",
+        "novarocks.runtime.coordinator-workload.joint-progress-turn-budget",
+    ),
+    (
+        "novarocks.runtime.frontend-workload.logical-participation-admission-issue-capacity",
+        "novarocks.runtime.coordinator-workload.logical-participation-admission-issue-capacity",
+    ),
+    (
+        "novarocks.runtime.frontend-workload.logical-participation-establish-capacity",
+        "novarocks.runtime.coordinator-workload.logical-participation-establish-capacity",
+    ),
+    (
+        "novarocks.runtime.frontend-workload.logical-remote-cleanup-timeout-ms",
+        "novarocks.runtime.coordinator-workload.logical-remote-cleanup-timeout-ms",
+    ),
+    (
+        "novarocks.runtime.frontend-workload.logical-replacement-reservation-ms",
+        "novarocks.runtime.coordinator-workload.logical-replacement-reservation-ms",
+    ),
+    (
+        "novarocks.runtime.frontend-workload.logical-rows-delivery-capacity",
+        "novarocks.runtime.coordinator-workload.logical-rows-delivery-capacity",
+    ),
+    (
+        "novarocks.runtime.frontend-workload.obligation-records-limit",
+        "novarocks.runtime.coordinator-workload.obligation-records-limit",
+    ),
+    (
+        "novarocks.runtime.frontend-workload.old-attempts-limit",
+        "novarocks.runtime.coordinator-workload.old-attempts-limit",
+    ),
+    (
+        "novarocks.runtime.frontend-workload.old-attempts-per-work",
+        "novarocks.runtime.coordinator-workload.old-attempts-per-work",
+    ),
+    (
+        "novarocks.runtime.frontend-workload.planning-idle-keepalive-ms",
+        "novarocks.runtime.coordinator-workload.planning-idle-keepalive-ms",
+    ),
+    (
+        "novarocks.runtime.frontend-workload.query-history.max-age-ms",
+        "novarocks.runtime.coordinator-workload.query-history.max-age-ms",
+    ),
+    (
+        "novarocks.runtime.frontend-workload.query-history.max-bytes",
+        "novarocks.runtime.coordinator-workload.query-history.max-bytes",
+    ),
+    (
+        "novarocks.runtime.frontend-workload.restarts-per-work",
+        "novarocks.runtime.coordinator-workload.restarts-per-work",
+    ),
+    (
+        "novarocks.runtime.frontend-workload.retired-backing-recheck-ms",
+        "novarocks.runtime.coordinator-workload.retired-backing-recheck-ms",
+    ),
+    (
+        "novarocks.runtime.frontend-workload.scope-records-limit",
+        "novarocks.runtime.coordinator-workload.scope-records-limit",
+    ),
+    (
+        "novarocks.runtime.frontend-workload.unknown-creates-limit",
+        "novarocks.runtime.coordinator-workload.unknown-creates-limit",
+    ),
+    (
+        "novarocks.runtime.frontend-workload.waiting-limit",
+        "novarocks.runtime.coordinator-workload.waiting-limit",
+    ),
+    (
+        "novarocks.runtime.task-backend-max-queued-bytes",
+        "novarocks.runtime.task-worker-max-queued-bytes",
+    ),
+    (
+        "novarocks.runtime.task-backend-max-queued-operations",
+        "novarocks.runtime.task-worker-max-queued-operations",
+    ),
+    (
+        "novarocks.runtime.task-max-active-tasks-per-backend",
+        "novarocks.runtime.task-max-active-tasks-per-worker",
+    ),
+    (
+        "novarocks.runtime.task-query-backend-max-queued-bytes",
+        "novarocks.runtime.task-query-worker-max-queued-bytes",
+    ),
+    (
+        "novarocks.runtime.task-query-backend-max-queued-operations",
+        "novarocks.runtime.task-query-worker-max-queued-operations",
+    ),
+    (
+        "novarocks.server.frontend-cleanup-timeout-ms",
+        "novarocks.server.coordinator-cleanup-timeout-ms",
+    ),
+    (
+        "novarocks.server.frontend-drain-timeout-ms",
+        "novarocks.server.coordinator-drain-timeout-ms",
+    ),
+];
+
+pub(super) fn retired_role_key(key: &str) -> Option<&'static str> {
+    RETIRED_ROLE_KEYS
+        .binary_search_by_key(&key, |(retired, _)| retired)
+        .ok()
+        .map(|index| RETIRED_ROLE_KEYS[index].1)
 }

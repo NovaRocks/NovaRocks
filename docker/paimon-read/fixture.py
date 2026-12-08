@@ -263,7 +263,7 @@ def load_runtime(env_file: Path) -> Runtime:
         credential_generation=values.get(
             "iceberg_object_store_credential_generation", "v1"
         ),
-        fe_etc_dir=Path(require_value(values, "NOVAROCKS_FE_ETC_DIR")).resolve(),
+        fe_etc_dir=Path(require_value(values, "NOVAROCKS_COORDINATOR_ETC_DIR")).resolve(),
         sql_config=Path(require_value(values, "NOVAROCKS_SQL_TEST_CONFIG")).resolve(),
         env_file=env_file.resolve(),
         run_budget=budget,

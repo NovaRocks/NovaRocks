@@ -30,7 +30,7 @@
 //!
 //! Two published families carry almost everything asserted here.
 //!
-//! The backend's `novarocks_backend_connector_write_*` family says who wrote.
+//! Each worker's `novarocks_connector_write_*` metrics record its writes.
 //! Its writer counters are cumulative, so a delta across one statement is
 //! exact. Its root prepared-set gauge is a process-wide high-water mark, so a
 //! delta across one statement is *not*: a smaller later write leaves it
@@ -85,12 +85,12 @@ use super::connector::{
     require_three_backends, resource_baseline,
 };
 
-const WRITER_OPENS: &str = "novarocks_backend_connector_write_writer_opens_total";
-const WRITER_TOTALS: &str = "novarocks_backend_connector_write_writer_totals";
-const WRITER_ABORTS: &str = "novarocks_backend_connector_write_writer_aborts_total";
-const WRITE_DEBUG_FAULTS: &str = "novarocks_backend_connector_write_debug_faults_total";
-const ROOT_PEAK: &str = "novarocks_backend_connector_write_root_prepared_set_peak";
-const RESULT_TERMINALS: &str = "novarocks_backend_task_result_terminals_total";
+const WRITER_OPENS: &str = "novarocks_connector_write_writer_opens_total";
+const WRITER_TOTALS: &str = "novarocks_connector_write_writer_totals";
+const WRITER_ABORTS: &str = "novarocks_connector_write_writer_aborts_total";
+const WRITE_DEBUG_FAULTS: &str = "novarocks_connector_write_debug_faults_total";
+const ROOT_PEAK: &str = "novarocks_connector_write_root_prepared_set_peak";
+const RESULT_TERMINALS: &str = "novarocks_task_result_terminals_total";
 const WRITER_PARTIAL_TOTALS: &str = "novarocks_table_writer_partial_totals";
 const DATAFLOW_CATALOG: &str = "distributed_writer";
 const WARMUP_CATALOGS: [&str; 3] = [
@@ -902,29 +902,29 @@ const CONCURRENT_FE_PROPERTIES: &[(&str, u64)] = &[
         50331648,
     ),
     (
-        "novarocks.runtime.task-query-backend-max-queued-operations",
+        "novarocks.runtime.task-query-worker-max-queued-operations",
         4096,
     ),
     (
-        "novarocks.runtime.task-query-backend-max-queued-bytes",
+        "novarocks.runtime.task-query-worker-max-queued-bytes",
         268435456,
     ),
+    ("novarocks.runtime.task-worker-max-queued-operations", 16384),
+    ("novarocks.runtime.task-worker-max-queued-bytes", 536870912),
     (
-        "novarocks.runtime.task-backend-max-queued-operations",
-        16384,
-    ),
-    ("novarocks.runtime.task-backend-max-queued-bytes", 536870912),
-    ("novarocks.runtime.frontend-workload.concurrency-limit", 3),
-    (
-        "novarocks.runtime.frontend-workload.internal-result-positions",
+        "novarocks.runtime.coordinator-workload.concurrency-limit",
         3,
     ),
     (
-        "novarocks.runtime.frontend-workload.internal-result-all-objects-bytes",
+        "novarocks.runtime.coordinator-workload.internal-result-positions",
+        3,
+    ),
+    (
+        "novarocks.runtime.coordinator-workload.internal-result-all-objects-bytes",
         1073741824,
     ),
     (
-        "novarocks.runtime.frontend-workload.scope-records-limit",
+        "novarocks.runtime.coordinator-workload.scope-records-limit",
         8192,
     ),
 ];
@@ -974,11 +974,11 @@ fn require_concurrent_effective_config(context: &ScenarioContext) -> Result<usiz
         .context("missing effective roles for concurrent writer scenario")?;
     let frontend = roles
         .iter()
-        .filter(|role| role["role"] == "fe")
+        .filter(|role| role["role"] == "coordinator")
         .collect::<Vec<_>>();
     anyhow::ensure!(
         frontend.len() == 1,
-        "concurrent writer scenario requires one effective FE config"
+        "concurrent writer scenario requires one effective coordinator config"
     );
     let require_values = |role: &serde_json::Value, expected: &[(&str, u64)]| -> Result<()> {
         for &(key, value) in expected {
@@ -994,11 +994,11 @@ fn require_concurrent_effective_config(context: &ScenarioContext) -> Result<usiz
     require_values(frontend[0], CONCURRENT_FE_PROPERTIES)?;
     let backends = roles
         .iter()
-        .filter(|role| role["role"] == "be")
+        .filter(|role| role["role"] == "worker")
         .collect::<Vec<_>>();
     anyhow::ensure!(
         backends.len() == CONCURRENT_WRITERS,
-        "concurrent writer scenario requires three effective BE configs"
+        "concurrent writer scenario requires three effective worker configs"
     );
     for backend in backends {
         require_values(backend, CONCURRENT_BE_PROPERTIES)?;

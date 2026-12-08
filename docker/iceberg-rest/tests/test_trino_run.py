@@ -142,10 +142,10 @@ class TrinoTests(unittest.TestCase):
                 "export NOVAROCKS_INTERNAL_COMMUNICATION_SHARED_SECRET=private-native-secret\n"
                 "export NOVA_ENV_FE_HTTP_PORT=18888\n"
             )
-        for instance in ("fe", "be0", "be1", "be2"):
+        for instance in ("coordinator", "worker0", "worker1", "worker2"):
             place = root / "roles" / instance
             place.mkdir(parents=True)
-            files = {"config.properties": f"coordinator={str(instance == 'fe').lower()}\n",
+            files = {"config.properties": f"coordinator={str(instance == 'coordinator').lower()}\n",
                      "node.properties": f"node.id={instance}\nnode.data-dir={root / 'data' / instance}\n"}
             for name, content in files.items():
                 path = place / name
@@ -176,7 +176,7 @@ class TrinoTests(unittest.TestCase):
                 "files": {path.relative_to(directory).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
                           for path in directory.rglob("*") if path.is_file()},
             }
-        manifest = {"schema_version": 1, "roles": roles}
+        manifest = {"schema_version": 2, "roles": roles}
         path = root / "migrated.json"
         path.write_text(json.dumps(manifest))
         return path, manifest
@@ -214,14 +214,14 @@ class TrinoTests(unittest.TestCase):
                 test.assertEqual(env_file.stat().st_mode & 0o777, 0o600)
                 private = dict(line.split("=", 1) for line in env_file.read_text().splitlines())
                 test.assertEqual(private["NOVA_TRINO_NODE_ADDRESS"], name)
-                test.assertEqual(private["NOVA_TRINO_DISCOVERY_URI"], "http://cluster-fe:18888")
+                test.assertEqual(private["NOVA_TRINO_DISCOVERY_URI"], "http://cluster-coordinator:18888")
                 test.assertEqual(private["NOVAROCKS_ICEBERG_REST_URI"], "http://rest:8181")
                 test.assertEqual(private["NOVAROCKS_ICEBERG_REST_MV_URI"], "http://rest-mv:8181")
                 test.assertEqual(private["AWS_S3_ENDPOINT"], "http://minio:9000")
                 test.assertEqual(private["AWS_S3_ACCESS_KEY_ID"], "private-key")
                 test.assertEqual(private["AWS_S3_SECRET_ACCESS_KEY"], "private-secret")
-                test.assertEqual("--publish" in args, instance == "fe")
-                if instance == "fe":
+                test.assertEqual("--publish" in args, instance == "coordinator")
+                if instance == "coordinator":
                     test.assertIn("127.0.0.1::18888", args)
                 evidence[instance] = env_file
                 live[identity] = {
@@ -258,7 +258,7 @@ class TrinoTests(unittest.TestCase):
                          [identity for event, identity in reversed(events) if event == "launch"])
 
     def test_stock_cluster_refuses_wrong_mount_and_waits_for_each_created_container(self):
-        backend, events, live, _, _, _ = self.stock_backend(unavailable_mount_at="be1")
+        backend, events, live, _, _, _ = self.stock_backend(unavailable_mount_at="worker1")
         path = self.root / "cluster.json"
         with patch.dict(os.environ, {}, clear=True), self.assertRaisesRegex(
                 fixture_runtime.RuntimeFailure, "unexpected role mount"):
@@ -268,8 +268,8 @@ class TrinoTests(unittest.TestCase):
                                   ("exit", "3" * 64), ("exit", "2" * 64), ("exit", "1" * 64)])
         self.assertFalse(live)
         self.assertFalse(receipt["started"])
-        self.assertTrue(receipt["instances"]["be1"]["exited"])
-        self.assertNotIn("container_id", receipt["instances"]["be2"])
+        self.assertTrue(receipt["instances"]["worker1"]["exited"])
+        self.assertNotIn("container_id", receipt["instances"]["worker2"])
 
     def test_stock_cluster_uses_migrated_inputs_and_stops_by_exact_ids(self):
         backend, events, live, _, manifest_path, manifest = self.stock_backend(migrated=True)
@@ -299,7 +299,7 @@ class TrinoTests(unittest.TestCase):
     def test_migrated_cluster_rejects_changed_publication_before_alternate_inputs(self):
         etc, _ = self.publish_cluster_inputs()
         alternate, _ = self.migrated_inputs(etc)
-        (Path(etc["be2"]) / "config.properties").write_text("changed")
+        (Path(etc["worker2"]) / "config.properties").write_text("changed")
         backend = Mock()
         path = alternate.with_name("cluster.json")
         with patch.dict(os.environ, {}, clear=True), self.assertRaisesRegex(
@@ -314,7 +314,7 @@ class TrinoTests(unittest.TestCase):
         alternate, valid = self.migrated_inputs(etc)
         original_json = alternate.read_text()
         path = alternate.with_name("cluster.json")
-        fe = Path(valid["roles"]["fe"]["etc_dir"])
+        fe = Path(valid["roles"]["coordinator"]["etc_dir"])
         fe_file = fe / "config.properties"
         old_content = fe_file.read_bytes()
         backend = Mock()
@@ -354,21 +354,23 @@ class TrinoTests(unittest.TestCase):
         rejects("canonical under", alias)
         rejects("canonical under", self.root.resolve() / "files.json")
         rejects("canonical under", str(alternate.parent) + "/./migrated.json")
-        alternate.write_text(original_json.replace('"schema_version": 1', '"schema_version": 1, "schema_version": 1'))
+        alternate.write_text(original_json.replace('"schema_version": 2', '"schema_version": 2, "schema_version": 2'))
         rejects("unreadable migrated")
-        row = valid["roles"]["fe"]
+        alternate.write_text(original_json.replace('"schema_version": 2', '"schema_version": 1'))
+        rejects("requires schema 2")
+        row = valid["roles"]["coordinator"]
         node = fe / "node.properties"
         node.write_text("node.id=wrong\n")
         row["files"]["node.properties"] = hashlib.sha256(node.read_bytes()).hexdigest()
         alternate.write_text(json.dumps(valid))
         rejects("node.properties differs")
         valid = json.loads(original_json)
-        node.write_bytes((Path(etc["fe"]) / "node.properties").read_bytes())
-        valid["roles"]["be0"]["etc_dir"] = str(fe)
+        node.write_bytes((Path(etc["coordinator"]) / "node.properties").read_bytes())
+        valid["roles"]["worker0"]["etc_dir"] = str(fe)
         alternate.write_text(json.dumps(valid))
         rejects("disjoint bind sources")
         valid = json.loads(original_json)
-        del valid["roles"]["be2"]
+        del valid["roles"]["worker2"]
         alternate.write_text(json.dumps(valid))
         rejects("four exact roles")
 
@@ -387,7 +389,7 @@ class TrinoTests(unittest.TestCase):
 
     def test_migrated_cluster_settles_owned_ids_when_inputs_change_during_start(self):
         def mutate(instance, etc):
-            if instance == "be0":
+            if instance == "worker0":
                 (etc / "config.properties").write_text("changed during start")
         backend, events, live, _, manifest_path, _ = self.stock_backend(migrated=True, on_launch=mutate)
         path = manifest_path.with_name("cluster.json")

@@ -416,12 +416,12 @@ class ReferenceInputTests(unittest.TestCase):
 
         def no_waiter(*args, **kwargs):
             stop.set()
-            return 200, b"", b'{"workload":{"active":{"statement":2},"governance":{"admitted_queries":1,"waiting_records":0}}}'
+            return 200, b"", b'{"schema_version":4,"workload":{"active":{"statement":2},"governance":{"admitted_queries":1,"waiting_records":0}}}'
 
         value.request = Mock(side_effect=no_waiter)
         with self.assertRaisesRegex(probe.ProbeFailure, "without an observed FE admission waiter"):
             value.wait_jdbc_workload((2, 1, 1), stop=stop)
-        self.assertEqual(value.request.call_args.args[2], "http://127.0.0.1:9090/v1/frontend/state")
+        self.assertEqual(value.request.call_args.args[2], "http://127.0.0.1:9090/novarocks/v1/cluster")
 
     def test_entry_image_argument_is_forwarded_unchanged(self):
         value = self.probe()

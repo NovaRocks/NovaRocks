@@ -17,19 +17,15 @@
 
 //! Project original control-runtime observations; never drive protocol work.
 
-use novarocks_worker::{
-    WorkerRuntimeInputClass, WorkerRuntimeInventory, WorkerRuntimeObservationSnapshot,
-    WorkerTaskControl,
-};
+use novarocks_worker::{WorkerRuntimeInventory, WorkerTaskControl};
+
+use crate::node_metrics::ControlRuntimeMetrics;
 use prometheus::{IntGaugeVec, Opts, Registry};
 
 pub(super) struct RuntimeControlMetrics {
-    inputs: IntGaugeVec,
-    ledger: IntGaugeVec,
-    refusals: IntGaugeVec,
+    common: ControlRuntimeMetrics,
     inventory: IntGaugeVec,
     work_labels: IntGaugeVec,
-    available: IntGaugeVec,
     errors: IntGaugeVec,
 }
 fn gauge(
@@ -48,74 +44,33 @@ fn gauge(
 impl RuntimeControlMetrics {
     pub(super) fn new(registry: &Registry) -> Result<Self, String> {
         Ok(Self {
-            inputs: gauge(
-                registry,
-                "novarocks_backend_control_runtime_inputs",
-                "Independently sampled original cumulative input/step diagnostics. Duration samples use the injected monotonic clock; handoff-to-step includes pre-lock handoff waiting, elapsed is not CPU time. Missing timing is omitted. Counts grant no resources or exit proof.",
-                &["class", "resource"],
-            )?,
-            ledger: gauge(
-                registry,
-                "novarocks_backend_control_runtime_ledger",
-                "Original cumulative ledger contention, capacity operations and Scope failure observations; ordinary capacity backpressure remains distinct from invariants. Inventory page progress is bounded diagnostic traversal, not protocol work.",
-                &["resource"],
-            )?,
-            refusals: gauge(
-                registry,
-                "novarocks_backend_control_runtime_capacity_refusals",
-                "Original cumulative capacity transaction refusals by typed category. Exhausted is ordinary backpressure; none of these counters creates a failure, retry or capacity decision.",
-                &["reason"],
-            )?,
+            common: ControlRuntimeMetrics::register(registry)?,
             inventory: gauge(
                 registry,
-                "novarocks_backend_control_runtime_inventory",
+                "novarocks_control_runtime_inventory",
                 "Freshly completed bounded traversal over canonical ledger records, covering an observation interval rather than a coherent instant. Work phases are lease phases, not physical executor queues. Missing/incomplete intervals are omitted; no cached or default zero inventory is exported.",
                 &["resource"],
             )?,
             work_labels: gauge(
                 registry,
-                "novarocks_backend_control_runtime_work_labels",
+                "novarocks_control_runtime_work_labels",
                 "Original Work headers by fixed label over a freshly completed inventory interval. Live and unresolved counts are diagnostic, never exit receipts or capacity.",
                 &["label", "state"],
             )?,
-            available: gauge(
-                registry,
-                "novarocks_backend_control_runtime_observation_available",
-                "Whether this scrape obtained representable original counters, a nonblocking inventory page or a freshly completed inventory interval. Unavailable observations omit their usage families.",
-                &["source"],
-            )?,
             errors: gauge(
                 registry,
-                "novarocks_backend_control_runtime_observation_errors",
+                "novarocks_control_runtime_observation_errors",
                 "Typed diagnostic errors in this scrape. A failed optional inventory observation omits its interval without suppressing other original metric owners.",
                 &["source", "reason"],
             )?,
         })
     }
     pub(super) fn sample(&self, owner: Option<&WorkerTaskControl>) {
-        self.inputs.reset();
-        self.ledger.reset();
-        self.refusals.reset();
         self.inventory.reset();
         self.work_labels.reset();
         self.errors.reset();
-        let counters = owner
-            .and_then(WorkerTaskControl::runtime_observation_snapshot)
-            .and_then(counter_values);
-        self.available
-            .with_label_values(&["counters"])
-            .set(i64::from(counters.is_some()));
-        if let Some((inputs, ledger, refusals)) = counters {
-            for (class, resource, value) in inputs {
-                self.inputs.with_label_values(&[class, resource]).set(value);
-            }
-            for (resource, value) in ledger {
-                self.ledger.with_label_values(&[resource]).set(value);
-            }
-            for (reason, value) in refusals {
-                self.refusals.with_label_values(&[reason]).set(value);
-            }
-        }
+        self.common
+            .publish_counters(owner.and_then(WorkerTaskControl::runtime_observation_snapshot));
         // One scrape visits at most this many original records, irrespective
         // of live/retained Context population. Busy never blocks on the ledger.
         let page = match owner
@@ -141,16 +96,13 @@ impl RuntimeControlMetrics {
                 i64::try_from(page.cumulative_visited).ok()?,
             ))
         });
-        self.available
-            .with_label_values(&["inventory_page"])
-            .set(i64::from(progress.is_some()));
+        self.common
+            .publish_availability("inventory_page", progress.is_some());
         if let Some((visited, cumulative)) = progress {
-            self.ledger
-                .with_label_values(&["inventory_page_records_visited"])
-                .set(visited);
-            self.ledger
-                .with_label_values(&["inventory_interval_records_visited"])
-                .set(cumulative);
+            self.common
+                .publish_ledger("inventory_page_records_visited", visited);
+            self.common
+                .publish_ledger("inventory_interval_records_visited", cumulative);
         }
         let completed = page.and_then(|page| page.completed);
         if let Some(sample) = completed.as_ref() {
@@ -168,9 +120,8 @@ impl RuntimeControlMetrics {
             }
         }
         let inventory = completed.and_then(inventory_values);
-        self.available
-            .with_label_values(&["inventory_interval"])
-            .set(i64::from(inventory.is_some()));
+        self.common
+            .publish_availability("inventory_interval", inventory.is_some());
         if let Some(inventory) = inventory {
             for (resource, value) in inventory {
                 self.inventory.with_label_values(&[resource]).set(value);
@@ -180,82 +131,6 @@ impl RuntimeControlMetrics {
 }
 
 type ScalarValues = Vec<(&'static str, i64)>;
-type InputValues = Vec<(&'static str, &'static str, i64)>;
-fn counter_values(
-    sample: WorkerRuntimeObservationSnapshot,
-) -> Option<(InputValues, ScalarValues, ScalarValues)> {
-    let mut inputs = Vec::new();
-    for input in sample.inputs {
-        let class = match input.class {
-            WorkerRuntimeInputClass::Lifecycle => "lifecycle",
-            WorkerRuntimeInputClass::Control => "control",
-            WorkerRuntimeInputClass::Ordinary => "ordinary",
-            WorkerRuntimeInputClass::Timer => "timer",
-        };
-        for (resource, value) in [
-            ("steps", input.steps),
-            ("input_credits_held", input.input_credits_held),
-            ("charged_work", input.charged_work),
-            ("maximum_step_work", input.maximum_step_work),
-            ("panicked_steps", input.panicked_steps),
-        ] {
-            inputs.push((class, resource, i64::try_from(value).ok()?));
-        }
-        if let Some(duration) = input.handoff_to_step {
-            for (resource, value) in [
-                ("handoff_to_step_samples", duration.samples),
-                ("handoff_to_step_total_ns", duration.total_ns),
-                ("handoff_to_step_maximum_ns", duration.maximum_ns),
-            ] {
-                inputs.push((class, resource, i64::try_from(value).ok()?));
-            }
-        }
-        if let Some(duration) = input.step_elapsed {
-            for (resource, value) in [
-                ("step_elapsed_samples", duration.samples),
-                ("step_elapsed_total_ns", duration.total_ns),
-                ("step_elapsed_maximum_ns", duration.maximum_ns),
-            ] {
-                inputs.push((class, resource, i64::try_from(value).ok()?));
-            }
-        }
-    }
-    let ledger = [
-        ("blocking_lock_attempts", sample.ledger.lock_attempts),
-        ("contended_locks", sample.ledger.contended_locks),
-        ("poisoned_locks", sample.ledger.poisoned_locks),
-        ("unavailable_try_locks", sample.ledger.unavailable_try_locks),
-        ("capacity_operations", sample.capacity_operations),
-        ("scope_failures", sample.scope_failures),
-        (
-            "invalid_clock_observations",
-            sample.invalid_clock_observations,
-        ),
-    ]
-    .into_iter()
-    .map(|(key, value)| Some((key, i64::try_from(value).ok()?)))
-    .collect::<Option<Vec<_>>>()?;
-    // The fixed categories follow the actual Common refusal vocabulary.
-    use novarocks_worker::WorkerCapacityRefusalKind as Kind;
-    let mut refusals = Vec::new();
-    for kind in Kind::ALL {
-        let reason = match kind {
-            Kind::Exhausted => "exhausted",
-            Kind::ScopeClosed => "scope_closed",
-            Kind::ScopeStopped => "scope_stopped",
-            Kind::ScopeFailed => "scope_failed",
-            Kind::GenerationMismatch => "generation_mismatch",
-            Kind::IdentityOrArithmetic => "identity_or_arithmetic",
-            Kind::WrongOwnerOrState => "wrong_owner_or_state",
-            Kind::OwnedStorage => "owned_storage",
-        };
-        refusals.push((
-            reason,
-            i64::try_from(sample.capacity_refusals[kind as usize]).ok()?,
-        ));
-    }
-    Some((inputs, ledger, refusals))
-}
 fn inventory_values(sample: WorkerRuntimeInventory) -> Option<ScalarValues> {
     let mut values = [
         ("records_visited", sample.records_visited),

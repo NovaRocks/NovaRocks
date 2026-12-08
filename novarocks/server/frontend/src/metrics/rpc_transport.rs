@@ -20,114 +20,45 @@
 
 use std::sync::Arc;
 
+use novarocks_native_adapter::node_metrics::RpcTransportMetrics;
 use novarocks_native_adapter::rpc_lane::{
     PositionKind, RpcLane, RpcTransportObserver, StreamDirection,
 };
 use novarocks_native_adapter::rpc_transport_admission::TransportClass;
 use once_cell::sync::Lazy;
-use prometheus::{IntCounterVec, IntGaugeVec, Opts, Registry};
+use prometheus::Registry;
 
-static FRONTEND_RPC_TRANSPORT_POSITIONS: Lazy<IntGaugeVec> = Lazy::new(|| {
-    IntGaugeVec::new(
-        Opts::new(
-            "novarocks_frontend_rpc_transport_positions",
-            "Process RPC connection admission positions by class and kind: live \
-             connections (until their IO is dropped) and dials still connecting, used and limit.",
-        ),
-        &["class", "kind", "dimension"],
-    )
-    .expect("construct Frontend RPC transport position gauge")
-});
-
-static FRONTEND_RPC_TRANSPORT_REFUSED: Lazy<IntCounterVec> = Lazy::new(|| {
-    IntCounterVec::new(
-        Opts::new(
-            "novarocks_frontend_rpc_transport_refused_connections_total",
-            "RPC connections refused for lack of a connection or handshake position.",
-        ),
-        &["class"],
-    )
-    .expect("construct Frontend RPC transport refusal counter")
-});
-
-static FRONTEND_RPC_LANE_CONNECTIONS: Lazy<IntGaugeVec> = Lazy::new(|| {
-    IntGaugeVec::new(
-        Opts::new(
-            "novarocks_frontend_rpc_lane_connections",
-            "Established RPC connections by lane, until their IO is dropped.",
-        ),
-        &["lane"],
-    )
-    .expect("construct Frontend RPC lane connection gauge")
-});
-
-static FRONTEND_RPC_LANE_STREAMS: Lazy<IntGaugeVec> = Lazy::new(|| {
-    IntGaugeVec::new(
-        Opts::new(
-            "novarocks_frontend_rpc_lane_streams",
-            "Outgoing lane and incoming Membership stream positions in use by lane, held until the response body \
-             ends or is dropped.",
-        ),
-        &["lane"],
-    )
-    .expect("construct Frontend RPC lane stream gauge")
-});
+static RPC_TRANSPORT: Lazy<RpcTransportMetrics> =
+    Lazy::new(|| RpcTransportMetrics::new().expect("construct coordinator RPC transport metrics"));
 
 pub(crate) fn register_collectors(registry: &Registry) -> Result<(), String> {
-    for lane in RpcLane::ALL {
-        let _ = FRONTEND_RPC_LANE_CONNECTIONS.get_metric_with_label_values(&[lane.label()]);
-        let _ = FRONTEND_RPC_LANE_STREAMS.get_metric_with_label_values(&[lane.label()]);
-    }
-    for class in [TransportClass::Data, TransportClass::Control] {
-        let _ = FRONTEND_RPC_TRANSPORT_REFUSED.get_metric_with_label_values(&[class.label()]);
-    }
-    for collector in [
-        Box::new(FRONTEND_RPC_TRANSPORT_POSITIONS.clone()) as Box<dyn prometheus::core::Collector>,
-        Box::new(FRONTEND_RPC_TRANSPORT_REFUSED.clone()),
-        Box::new(FRONTEND_RPC_LANE_CONNECTIONS.clone()),
-        Box::new(FRONTEND_RPC_LANE_STREAMS.clone()),
-    ] {
-        registry
-            .register(collector)
-            .map_err(|error| format!("register frontend RPC lane collector failed: {error}"))?;
-    }
-    Ok(())
+    RPC_TRANSPORT.register(registry)
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct FrontendRpcTransportMetrics;
 
 impl RpcTransportObserver for FrontendRpcTransportMetrics {
     fn positions(&self, class: TransportClass, kind: PositionKind, used: usize, limit: usize) {
-        for (dimension, value) in [("used", used), ("limit", limit)] {
-            FRONTEND_RPC_TRANSPORT_POSITIONS
-                .with_label_values(&[class.label(), kind.label(), dimension])
-                .set(i64::try_from(value).unwrap_or(i64::MAX));
-        }
+        RPC_TRANSPORT.positions(class, kind, used, limit);
     }
 
     fn refused(&self, class: TransportClass) {
-        FRONTEND_RPC_TRANSPORT_REFUSED
-            .with_label_values(&[class.label()])
-            .inc();
+        RPC_TRANSPORT.refused(class);
     }
 
     fn lane_connections(&self, lane: RpcLane, delta: i64) {
-        FRONTEND_RPC_LANE_CONNECTIONS
-            .with_label_values(&[lane.label()])
-            .add(delta);
+        RPC_TRANSPORT.lane_connections(lane, delta);
     }
 
     fn lane_streams(&self, lane: RpcLane, direction: StreamDirection, delta: i64) {
         if direction == StreamDirection::Outgoing {
-            FRONTEND_RPC_LANE_STREAMS
-                .with_label_values(&[lane.label()])
-                .add(delta);
+            RPC_TRANSPORT.lane_streams(lane, direction, delta);
         }
     }
 }
 
-/// The observer a Frontend installs on its process-scoped transport admission.
+/// The observer a coordinator installs on its process-scoped transport admission.
 pub(crate) fn frontend_rpc_transport_observer() -> Arc<dyn RpcTransportObserver> {
     Arc::new(FrontendRpcTransportMetrics)
 }
@@ -141,31 +72,36 @@ mod tests {
         let registry = Registry::new();
         register_collectors(&registry).unwrap();
         let observer = frontend_rpc_transport_observer();
-        let before = FRONTEND_RPC_LANE_STREAMS
-            .with_label_values(&["observation"])
-            .get();
+        observer.lane_connections(RpcLane::Observation, 1);
         observer.lane_streams(RpcLane::Observation, StreamDirection::Outgoing, 1);
         observer.lane_streams(RpcLane::Observation, StreamDirection::Incoming, 1);
-        assert_eq!(
-            FRONTEND_RPC_LANE_STREAMS
-                .with_label_values(&["observation"])
-                .get(),
-            before + 1
-        );
-        observer.lane_streams(RpcLane::Observation, StreamDirection::Outgoing, -1);
+        observer.lane_stream_limit(RpcLane::Observation, StreamDirection::Outgoing, 32);
         observer.positions(TransportClass::Control, PositionKind::Handshake, 3, 32);
-        let names: Vec<_> = registry
-            .gather()
+        let families = registry.gather();
+        let streams = families
             .iter()
-            .map(|family| family.get_name().to_owned())
-            .collect();
-        for name in [
-            "novarocks_frontend_rpc_transport_positions",
-            "novarocks_frontend_rpc_transport_refused_connections_total",
-            "novarocks_frontend_rpc_lane_connections",
-            "novarocks_frontend_rpc_lane_streams",
-        ] {
-            assert!(names.iter().any(|family| family == name), "{name}");
+            .find(|family| family.get_name() == "novarocks_rpc_lane_streams")
+            .unwrap();
+        for sample in streams.get_metric() {
+            let labels: std::collections::BTreeMap<_, _> = sample
+                .get_label()
+                .iter()
+                .map(|label| (label.get_name(), label.get_value()))
+                .collect();
+            assert_eq!(labels["direction"], "outgoing");
+            assert_eq!(labels["dimension"], "used");
         }
+        for name in [
+            "novarocks_rpc_transport_positions",
+            "novarocks_rpc_transport_refused_connections_total",
+            "novarocks_rpc_lane_connections",
+        ] {
+            assert!(
+                families.iter().any(|family| family.get_name() == name),
+                "{name}"
+            );
+        }
+        observer.lane_streams(RpcLane::Observation, StreamDirection::Outgoing, -1);
+        observer.lane_connections(RpcLane::Observation, -1);
     }
 }

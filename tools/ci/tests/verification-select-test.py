@@ -130,7 +130,7 @@ class Selection(unittest.TestCase):
         repository = Path(__file__).resolve().parents[3]
         rules = json.loads((repository / 'tools/ci/verification/impact-rules.json').read_text())
         self.rules = rules
-        chosen = self.choose(['novarocks-fe.example/config.properties', 'novarocks-be.example/node.properties'])
+        chosen = self.choose(['novarocks-coordinator.example/config.properties', 'novarocks-worker.example/node.properties'])
         self.assertFalse(chosen['broad'])
         self.assertEqual(chosen['gaps'], [])
         self.assertEqual(chosen['packages'], [])

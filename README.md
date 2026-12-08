@@ -85,19 +85,19 @@ Application ownership, dependency direction, logical-execution lifecycle and
 the separation between responsibility, output, and resource release are
 described in the [application domains guide](docs/guides/architecture/application-domains.md).
 
-### FE/BE Roles
+### Coordinator and Worker Roles
 
 ```text
 SQL client / Trino CLI
   `- Trino HTTP protocol
        v
-  NovaRocks role=fe
+  NovaRocks coordinator
        v
   frontend coordinator + SQL compiler
        v
   gRPC fragment submission
        v
-  NovaRocks role=be
+  NovaRocks worker
        v
   Arrow execution pipeline + external connectors
 ```
@@ -140,7 +140,7 @@ Build artifacts:
 
 ## Configuration
 
-Use the [FE example](novarocks-fe.example) and [BE example](novarocks-be.example)
+Use the [coordinator example](novarocks-coordinator.example) and [worker example](novarocks-worker.example)
 as starting points. Each role reads `config.properties`, `node.properties`,
 and the optional NovaRocks settings in `novarocks.properties` from its own
 directory. Install static Iceberg catalogs under each role's `catalog/` and
@@ -148,7 +148,7 @@ supply each process with its own credentials. Catalog versions and verified
 BE membership determine where the FE can place fragments.
 
 The FE uses SQLite for local application state. Its default path is
-`novarocks/frontend-state.sqlite` under the role's `node.data-dir`. The
+`novarocks/frontend-state.sqlite` under the launcher's selected data directory. The
 application policy and physical SQLite transaction limits have separate keys
 under `novarocks.application.state-store-policy.*` and
 `novarocks.state-store.limits.*`. Configure RPC trust with the same
@@ -158,18 +158,19 @@ under `novarocks.application.state-store-policy.*` and
 
 ## Run
 
-### FE/BE roles
+### Coordinator and workers
 
-The only server command is `standalone`:
+A role directory's `coordinator` property selects the role. Installations
+provide `bin/launcher` and `bin/novarocks` as entry points to the same program.
 
 ```bash
-novarocks standalone --role fe --etc-dir ./novarocks-fe.example
-novarocks standalone --role be --etc-dir ./novarocks-be.example
-novarocks standalone --role all-in-one --fe-etc-dir ./novarocks-fe.example --be-etc-dir ./novarocks-be.example
+bin/launcher run --etc-dir /etc/trino
+bin/launcher status --etc-dir /etc/trino
 ```
 
-`--help` and `-h` show the command contract. Historical daemon commands
-(`run`, `start`, `stop`, and `restart`) are not supported.
+Use `--print-config --format json` with `run` to inspect a directory before launch.
+The [deployment guide](docs/guides/deployment/README.md) covers packaging,
+background management and both log destinations.
 
 For the local examples, provide one random shared secret to both roles.
 
@@ -177,12 +178,12 @@ For the local examples, provide one random shared secret to both roles.
 export NOVAROCKS_INTERNAL_COMMUNICATION_SHARED_SECRET="$(openssl rand -hex 32)"
 
 # One process that supervises the normal FE and BE role runners.
-cargo run -p novarocks-server -- standalone --role all-in-one \
-  --fe-etc-dir ./novarocks-fe.example --be-etc-dir ./novarocks-be.example
+cargo run -p novarocks-server -- all-in-one \
+  --coordinator-etc-dir ./novarocks-coordinator.example --worker-etc-dir ./novarocks-worker.example
 
-# Split FE/BE deployment.
-cargo run -p novarocks-server -- standalone --role be --etc-dir ./novarocks-be.example
-cargo run -p novarocks-server -- standalone --role fe --etc-dir ./novarocks-fe.example
+# In separate terminals, run the coordinator and worker.
+cargo run -p novarocks-server -- run --etc-dir ./novarocks-coordinator.example
+cargo run -p novarocks-server -- run --etc-dir ./novarocks-worker.example
 ```
 
 Connect with the Trino CLI:
@@ -219,12 +220,12 @@ Codex setup 的 `up.sh --prepare-only` 不调用 Docker；有保存的 ready 记
 
 启动前可用 `--print-config --format json` 检查角色目录和必改项。完整流程见[部署指南](docs/guides/deployment/README.md)及[配置支持矩阵](docs/guides/deployment/config-support.md)。
 
-常用输出是 `NOVA_ENV_OBJECT_STORE_RUNTIME`、`NOVA_ENV_CATALOG_RUNTIME`、`NOVA_ENV_COMPOSE_PROJECT`、`AWS_S3_ENDPOINT`、`NOVAROCKS_ICEBERG_REST_URI`、`NOVAROCKS_FE_ETC_DIR`、`NOVAROCKS_BE_ETC_DIR`、`NOVAROCKS_SQL_TEST_CONFIG` 和 `NOVAROCKS_SPARK_DEFAULTS`。Spark 容器使用生成的网络端点，NovaRocks 使用生成的 host 端点。
+常用输出是 `NOVA_ENV_OBJECT_STORE_RUNTIME`、`NOVA_ENV_CATALOG_RUNTIME`、`NOVA_ENV_COMPOSE_PROJECT`、`AWS_S3_ENDPOINT`、`NOVAROCKS_ICEBERG_REST_URI`、`NOVAROCKS_COORDINATOR_ETC_DIR`、`NOVAROCKS_WORKER_ETC_DIR`、`NOVAROCKS_SQL_TEST_CONFIG` 和 `NOVAROCKS_SPARK_DEFAULTS`。Spark 容器使用生成的网络端点，NovaRocks 使用生成的 host 端点。
 
 ```bash
 NO_PROXY=127.0.0.1,localhost \
-cargo run -p novarocks-server -- standalone --role all-in-one \
-  --fe-etc-dir "$NOVAROCKS_FE_ETC_DIR" --be-etc-dir "$NOVAROCKS_BE_ETC_DIR"
+cargo run -p novarocks-server -- all-in-one \
+  --coordinator-etc-dir "$NOVAROCKS_COORDINATOR_ETC_DIR" --worker-etc-dir "$NOVAROCKS_WORKER_ETC_DIR"
 
 NOVA_ENV_REST_ENV_FILE="$NOVA_ENV_REST_ENV_FILE" \
   docker/iceberg-rest/spark-sql.sh "$NOVAROCKS_SPARK_V3_SMOKE_SQL"

@@ -53,6 +53,8 @@ LIMIT 2;
 -- Keep SplitTopN enabled and disable only the earlier local pruning rewrite.
 -- The original ordered-filter producer/consumer and runtime assertions remain.
 SET SESSION novarocks_disable_optimizer_rules = 'PushDownTopNToPreAgg';
+-- @explain_contains=top-N ordered bound channel 1
+-- @explain_not_contains=dynamic filter channel
 -- @explain_contains=domain = OrderedBound(key=Int32 ASC NULLS LAST, inclusive=true)
 -- @explain_contains=producer binding 1
 -- @explain_contains=activation = NonBlockingLive(Batch)
@@ -71,6 +73,8 @@ LIMIT 2;
 -- @skip_result_check=true
 -- @normalize_explain_timing=true
 -- @result_contains=Profile: tasks=
+-- @result_contains=top-N ordered bound channel
+-- @result_not_contains=dynamic filter channel
 -- @result_contains=AggregateTopNKey
 EXPLAIN ANALYZE
 SELECT k, SUM(v) AS total
@@ -88,3 +92,27 @@ ORDER BY k ASC NULLS LAST
 LIMIT 2;
 
 SET SESSION novarocks_disable_optimizer_rules = '';
+
+-- Exercise both channel purposes in one plan with independent UNION ALL branches.
+SET SESSION novarocks_disable_optimizer_rules = 'PushDownTopNToPreAgg';
+SET SESSION novarocks_global_runtime_filter_build_min_size = 0;
+SET SESSION novarocks_global_runtime_filter_probe_min_size = 0;
+SET SESSION novarocks_global_runtime_filter_probe_min_selectivity = 0.0;
+-- @explain_contains=top-N ordered bound channel
+-- @explain_contains=dynamic filter channel
+-- @explain_contains=expr = (p.k)
+-- @explain_contains=expr = (b.k)
+WITH top_groups AS (
+    SELECT k, SUM(v) AS total
+    FROM ${case_db}.rf_topn_source
+    GROUP BY k
+    ORDER BY k ASC NULLS LAST
+    LIMIT 2
+)
+SELECT k, total FROM top_groups
+UNION ALL
+SELECT p.k, CAST(p.v AS BIGINT) AS total
+FROM ${case_db}.rf_topn_source p
+JOIN ${case_db}.rf_topn_source b ON p.k = b.k
+WHERE b.v = 6
+ORDER BY k;

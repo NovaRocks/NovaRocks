@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 
 use novarocks_server_application::deployment_config::{Diagnostic, DiagnosticKind, Impact};
 use novarocks_server_application::launch::{
-    ResolvedServerLaunch, parse_standalone_launch_args, resolve_server_launch,
+    ResolvedServerLaunch, parse_launch_args, resolve_server_launch,
 };
 
 struct Directory {
@@ -74,14 +74,13 @@ impl Directory {
         );
     }
 
-    fn prepare(&self, role: &str) -> anyhow::Result<ResolvedServerLaunch> {
+    fn prepare(&self, _role: &str) -> anyhow::Result<ResolvedServerLaunch> {
         let options = vec![
-            "--role".to_owned(),
-            role.to_owned(),
+            "run".to_owned(),
             "--etc-dir".to_owned(),
             self.path().display().to_string(),
         ];
-        let args = parse_standalone_launch_args(&options).unwrap().unwrap();
+        let args = parse_launch_args(&options).unwrap().unwrap();
         resolve_server_launch(args)
     }
 

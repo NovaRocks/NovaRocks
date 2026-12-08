@@ -491,8 +491,8 @@ prepare_runtime() {
     docker/iceberg-rest/up.sh &&
       echo "+ resolve and source fixture publication" &&
       load_fixture_publication docker/iceberg-rest/runtime/current/env.sh &&
-      require_runtime_var NOVAROCKS_FE_ETC_DIR &&
-      require_runtime_var NOVAROCKS_BE_ETC_DIR &&
+      require_runtime_var NOVAROCKS_COORDINATOR_ETC_DIR &&
+      require_runtime_var NOVAROCKS_WORKER_ETC_DIR &&
       require_runtime_var NOVAROCKS_SQL_TEST_CONFIG &&
       require_runtime_var NOVA_ENV_RUNTIME_DIR &&
       require_runtime_var NOVA_ENV_TRINO_PORT &&
@@ -507,8 +507,8 @@ prepare_runtime() {
     code=$?
     if [ "$code" -eq 0 ]; then
       echo "PAIMON_TESTS=DISABLED (pending detailed connector design; fixtures are not prepared)"
-      echo "NOVAROCKS_FE_ETC_DIR=$NOVAROCKS_FE_ETC_DIR"
-      echo "NOVAROCKS_BE_ETC_DIR=$NOVAROCKS_BE_ETC_DIR"
+      echo "NOVAROCKS_COORDINATOR_ETC_DIR=$NOVAROCKS_COORDINATOR_ETC_DIR"
+      echo "NOVAROCKS_WORKER_ETC_DIR=$NOVAROCKS_WORKER_ETC_DIR"
       echo "NOVAROCKS_SQL_TEST_CONFIG=$NOVAROCKS_SQL_TEST_CONFIG"
       echo "NOVA_ENV_RUNTIME_DIR=$NOVA_ENV_RUNTIME_DIR"
       echo "NOVA_ENV_TRINO_PORT=$NOVA_ENV_TRINO_PORT"
@@ -534,7 +534,7 @@ prepare_runtime() {
   fi
 
   CI_RUNTIME_PREPARED="true"
-  ci_set_runtime_context "$NOVAROCKS_FE_ETC_DIR" "$NOVAROCKS_SQL_TEST_CONFIG" "$NOVA_ENV_TRINO_PORT"
+  ci_set_runtime_context "$NOVAROCKS_COORDINATOR_ETC_DIR" "$NOVAROCKS_SQL_TEST_CONFIG" "$NOVA_ENV_TRINO_PORT"
   ci_record_stage "prepare runtime" "PASS" "$duration" "$log_path"
   ci_render_summary "RUNNING"
 }
@@ -976,7 +976,7 @@ run_sql_suites() {
       external_dir="${log_path%.log}.external"
       code=0
       ci_start_external_sql_fixture "$external_dir" "$sql_runner" \
-        "$NOVAROCKS_FE_ETC_DIR" "$NOVAROCKS_BE_ETC_DIR" "$NOVA_ENV_REST_ENV_FILE" \
+        "$NOVAROCKS_COORDINATOR_ETC_DIR" "$NOVAROCKS_WORKER_ETC_DIR" "$NOVA_ENV_REST_ENV_FILE" \
         "${suite_args[@]}" --cluster-mode "$suite_cluster_mode" --cluster-size "$suite_cluster_size" || code=$?
       case "$code" in
         0)

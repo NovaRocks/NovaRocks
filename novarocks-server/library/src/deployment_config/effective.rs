@@ -24,7 +24,9 @@ use novarocks_types::ClusterRole;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::launch::{PrintConfigFormat, ResolvedServerLaunch, RoleConfig, StandaloneLaunchArgs};
+use crate::launch::{
+    LaunchArgs, LaunchLocation, PrintConfigFormat, ResolvedServerLaunch, RoleConfig, role_name,
+};
 
 use super::declarations::{DeclarationRegistry, SERVER};
 use super::report::{
@@ -45,7 +47,10 @@ struct Document {
 
 #[derive(Serialize)]
 pub(crate) struct EffectiveRole {
-    role: &'static str,
+    role: Option<&'static str>,
+    expected_role: Option<&'static str>,
+    pid_file: Option<PathBuf>,
+    pid_file_origin: Option<&'static str>,
     etc_dir: PathBuf,
     node: Option<String>,
     properties: Vec<EffectiveProperty>,
@@ -61,6 +66,7 @@ struct EffectiveProperty {
     key: String,
     line: Option<usize>,
     origin: &'static str,
+    configured_origin: Option<&'static str>,
     default: EffectiveDefault,
     value: EffectiveValue,
     reference: Option<&'static str>,
@@ -100,7 +106,7 @@ impl Document {
             }
         };
         Self {
-            schema_version: 1,
+            schema_version: 2,
             outcome: "prepared",
             development_controls: cfg!(novarocks_dev_controls),
             roles,
@@ -110,7 +116,7 @@ impl Document {
 
     fn rejected(roles: Vec<EffectiveRole>, diagnostic: Value) -> Self {
         Self {
-            schema_version: 1,
+            schema_version: 2,
             outcome: "rejected",
             development_controls: cfg!(novarocks_dev_controls),
             roles,
@@ -138,8 +144,16 @@ impl Document {
 
 impl EffectiveRole {
     fn prepared(role: &RoleConfig, registry: &DeclarationRegistry) -> Self {
-        let mut effective = Self::new(role.role, role.path.clone());
+        let mut effective = Self::new(Some(role.role), None, role.path.clone());
         effective.node = Some(role.report.node.clone());
+        if let Some(pid_file) = &role.pid_file {
+            effective.pid_file = Some(pid_file.path.clone());
+            effective.pid_file_origin = Some(if pid_file.explicit {
+                "command-line"
+            } else {
+                "launcher-default"
+            });
+        }
         effective.properties = role
             .report
             .properties
@@ -197,9 +211,12 @@ impl EffectiveRole {
         effective
     }
 
-    fn new(role: ClusterRole, etc_dir: PathBuf) -> Self {
+    fn new(role: Option<ClusterRole>, expected: Option<ClusterRole>, etc_dir: PathBuf) -> Self {
         Self {
-            role: role_name(role),
+            role: role.map(role_name),
+            expected_role: expected.map(role_name),
+            pid_file: None,
+            pid_file_origin: None,
             etc_dir,
             node: None,
             properties: Vec::new(),
@@ -211,9 +228,19 @@ impl EffectiveRole {
 
     fn table_lines(&self) -> Vec<String> {
         let mut lines = vec![
-            format!("Role {} ({})", self.role, self.etc_dir.display()),
+            format!(
+                "Role {} ({})",
+                self.role.unwrap_or("unknown"),
+                self.etc_dir.display()
+            ),
             "Key | File | Default | Actual | Origin | Status | Impact | Owner".to_owned(),
         ];
+        if let (Some(path), Some(origin)) = (&self.pid_file, self.pid_file_origin) {
+            lines.insert(1, format!("PID file {} ({origin})", path.display()));
+        }
+        if let Some(expected) = self.expected_role {
+            lines.insert(1, format!("Expected role {expected}"));
+        }
         let mut current_catalog = None;
         for property in &self.properties {
             if current_catalog != property.catalog.as_deref() {
@@ -269,14 +296,19 @@ impl EffectiveRole {
 
 impl EffectiveProperty {
     fn from_report(base: &Path, row: &PropertyReport, registry: &DeclarationRegistry) -> Self {
-        let declaration = if matches!(row.source.purpose, FilePurpose::Node | FilePurpose::Server) {
+        let declaration = if matches!(
+            row.source.purpose,
+            FilePurpose::Node | FilePurpose::Server | FilePurpose::CommandLine
+        ) {
             registry.public_declaration(&row.property)
         } else {
             registry.declaration(row.source.purpose, &row.property)
         };
         let sensitive = declaration.is_some_and(|declaration| declaration.sensitive)
             || row.runtime == RuntimeState::Redacted;
-        let origin = if row.source.line.is_some() {
+        let origin = if row.source.purpose == FilePurpose::CommandLine {
+            "command-line"
+        } else if row.source.line.is_some() {
             "explicit"
         } else {
             "default"
@@ -289,7 +321,9 @@ impl EffectiveProperty {
                 .clone()
                 .or_else(|| row.default.reference.clone())
         };
-        let (state, text) = if sensitive {
+        let (state, text) = if let Some(applied) = &row.launcher_override {
+            ("effective", Some(applied.value.clone()))
+        } else if sensitive {
             ("redacted", None)
         } else {
             match &row.runtime {
@@ -336,7 +370,14 @@ impl EffectiveProperty {
             catalog: None,
             key: row.property.clone(),
             line: row.source.line,
-            origin,
+            origin: row.launcher_override.as_ref().map_or(origin, |applied| {
+                if applied.explicit {
+                    "command-line"
+                } else {
+                    "launcher-default"
+                }
+            }),
+            configured_origin: row.launcher_override.as_ref().map(|_| origin),
             default: EffectiveDefault {
                 value: default_value,
                 source: match row.default.source {
@@ -399,13 +440,6 @@ fn constraint(value: ProtectionConstraint) -> Value {
     })
 }
 
-fn role_name(role: ClusterRole) -> &'static str {
-    match role {
-        ClusterRole::Fe => "fe",
-        ClusterRole::Be => "be",
-    }
-}
-
 fn role_relative(base: &Path, file: &Path) -> PathBuf {
     if !file.is_absolute() {
         return file.to_owned();
@@ -442,74 +476,72 @@ pub(crate) fn log_role(role: &RoleConfig, registry: &DeclarationRegistry) {
     }
 }
 
-pub(crate) fn print_config(args: StandaloneLaunchArgs) -> Result<bool> {
-    use crate::launch::{ServerLaunchMode, resolve_server_launch};
+pub(crate) fn print_config(args: LaunchArgs) -> Result<bool> {
+    use crate::launch::{prepare_launch, print_warnings, role_observations};
 
     let registry = DeclarationRegistry::trino_484()?;
     let format = args
         .print_config
         .expect("Configuration output was requested");
-    let directories = match args.mode {
-        ServerLaunchMode::Fe => vec![(ClusterRole::Fe, args.etc_dir.clone())],
-        ServerLaunchMode::Be => vec![(ClusterRole::Be, args.etc_dir.clone())],
-        ServerLaunchMode::AllInOne => vec![
-            (ClusterRole::Fe, args.fe_etc_dir.clone()),
-            (ClusterRole::Be, args.be_etc_dir.clone()),
-        ],
-    };
-    let result = resolve_server_launch(args);
+    let location = LaunchLocation::observe()?;
+    crate::launcher::log_action(&args, &location);
+    let mut observations = role_observations(&args, &location);
+    let result = prepare_launch(args, &location, &mut observations);
+    print_warnings(&observations);
     let (document, success) = match result {
         Ok(launch) => (Document::prepared(&launch, registry), true),
         Err(error) => {
-            let mut roles = Vec::new();
-            for (role, dir) in directories {
-                let dir = dir.expect("The role directory was validated by CLI parsing");
-                let dir = dir.canonicalize().unwrap_or(dir);
-                let mut role_document = EffectiveRole::new(role, dir);
-                role_document.required_changes =
-                    required_changes(&role_document.etc_dir, role, registry);
-                if let Some(diagnostic) = error
-                    .downcast_ref::<Diagnostic>()
-                    .filter(|diag| diag.role == role)
-                {
-                    if !diagnostic.node.is_empty() {
-                        role_document.node = Some(diagnostic.node.clone());
+            let failure = error.downcast_ref::<Diagnostic>();
+            let mut roles = Vec::with_capacity(observations.len());
+            for slot in observations {
+                let changes = slot
+                    .actual
+                    .map_or_else(Vec::new, |role| required_changes(&slot, role, registry));
+                let mut document = EffectiveRole::new(slot.actual, slot.expected, slot.etc_dir);
+                document.required_changes = changes;
+                if let Some(failure) = failure.filter(|failure| {
+                    failure.source.path.starts_with(&document.etc_dir)
+                        || (slot.expected.is_none() && failure.role == slot.actual)
+                }) {
+                    if !failure.node.is_empty() {
+                        document.node = Some(failure.node.clone());
                     }
-                    if needs_key_removal(diagnostic.kind)
-                        && let Some(key) = diagnostic.source.key.as_deref()
+                    if needs_key_removal(failure.kind)
+                        && let Some(key) = failure.source.key.as_deref()
                     {
-                        let file = role_relative(&role_document.etc_dir, &diagnostic.source.path);
-                        let exists = role_document.required_changes.iter().any(|change| {
+                        let file = role_relative(&document.etc_dir, &failure.source.path);
+                        let exists = document.required_changes.iter().any(|change| {
                             change["key"] == key
                                 && change["file"] == file.to_string_lossy().as_ref()
                         });
                         if !exists {
-                            role_document.required_changes.push(json!({
+                            document.required_changes.push(json!({
                                 "action": "delete-key", "file": file, "catalog": null,
-                                "key": key, "line": diagnostic.source.line,
-                                "reason": diagnostic_code(diagnostic.kind), "owner": SERVER.name,
-                                "recovery": diagnostic.basis,
+                                "key": key, "line": failure.source.line,
+                                "reason": diagnostic_code(failure.kind), "owner": SERVER.name,
+                                "recovery": failure.basis,
                             }));
                         }
                     }
                 }
-                roles.push(role_document);
+                roles.push(document);
             }
-            let diagnostic = if let Some(diagnostic) = error.downcast_ref::<Diagnostic>() {
+            let diagnostic = if let Some(failure) = failure {
                 let base = roles
                     .iter()
-                    .find(|role| role.role == role_name(diagnostic.role))
+                    .filter(|role| failure.source.path.starts_with(&role.etc_dir))
+                    .max_by_key(|role| role.etc_dir.components().count())
                     .map_or(Path::new(""), |role| &role.etc_dir);
-                let declaration = registry
-                    .public_declaration(diagnostic.source.key.as_deref().unwrap_or_default());
+                let declaration =
+                    registry.public_declaration(failure.source.key.as_deref().unwrap_or_default());
                 json!({
-                    "role": role_name(diagnostic.role), "node": diagnostic.node,
-                    "file": role_relative(base, &diagnostic.source.path),
-                    "key": diagnostic.source.key, "line": diagnostic.source.line,
-                    "kind": diagnostic_code(diagnostic.kind), "message": diagnostic.to_string(),
+                    "role": failure.role.map(role_name), "node": failure.role.map(|_| &failure.node),
+                    "file": role_relative(base, &failure.source.path),
+                    "key": failure.source.key, "line": failure.source.line,
+                    "kind": diagnostic_code(failure.kind), "message": format!("{error:#}"),
                     "owner": declaration.map_or(SERVER.name, |declaration| declaration.owner.name),
                     "recovery": declaration.and_then(|declaration| declaration.recovery).map(|recovery| recovery.0)
-                        .or(diagnostic.basis),
+                        .or(failure.basis),
                 })
             } else {
                 json!({
@@ -570,35 +602,34 @@ fn diagnostic_code(kind: DiagnosticKind) -> &'static str {
 }
 
 fn required_changes(
-    etc_dir: &Path,
+    slot: &super::RoleObservation,
     role: ClusterRole,
     registry: &DeclarationRegistry,
 ) -> Vec<Value> {
     use std::collections::BTreeSet;
     use std::fs;
 
-    use super::declarations::{Domain, KeyKind};
-    use super::{DISCOVERY_URI, DefaultPolicy, Policy, node_properties, properties, roles_include};
+    use super::declarations::{Domain, KeyKind, retired_role_key};
+    use super::{DISCOVERY_URI, DefaultPolicy, Policy, properties, roles_include};
 
+    let etc_dir = &slot.etc_dir;
+    let Some(observed) = &slot.properties else {
+        return Vec::new();
+    };
     let mut changes = Vec::new();
     let mut present = BTreeSet::new();
     let mut skipped = BTreeSet::new();
     let mut catalog_directory = etc_dir.join("catalog");
     let mut static_catalogs = true;
-    for (file, purpose) in [
-        ("node.properties", FilePurpose::Node),
-        ("config.properties", FilePurpose::Server),
-        ("novarocks.properties", FilePurpose::Sidecar),
+    for (file, purpose, entries) in [
+        ("node.properties", FilePurpose::Node, &observed.node),
+        ("config.properties", FilePurpose::Server, &observed.public),
+        (
+            "novarocks.properties",
+            FilePurpose::Sidecar,
+            &observed.sidecar,
+        ),
     ] {
-        let Ok(bytes) = fs::read(etc_dir.join(file)) else {
-            continue;
-        };
-        let parsed = if purpose == FilePurpose::Node {
-            node_properties::read(&bytes)
-        } else {
-            properties::read(&bytes)
-        };
-        let Ok(entries) = parsed else { continue };
         if purpose == FilePurpose::Sidecar {
             if let Some(value) = entries.get("novarocks.catalog.skip-catalogs")
                 && let Ok(names) = serde_json::from_slice::<Vec<String>>(&value.value)
@@ -629,8 +660,8 @@ fn required_changes(
         for (spelling, raw) in entries {
             let inventory = registry
                 .upstream
-                .keys_for(Domain::Node, &spelling)
-                .chain(registry.upstream.keys_for(Domain::Server, &spelling))
+                .keys_for(Domain::Node, spelling)
+                .chain(registry.upstream.keys_for(Domain::Server, spelling))
                 .min_by_key(|key| match key.kind {
                     KeyKind::Canonical => 0,
                     KeyKind::Legacy => 1,
@@ -638,7 +669,7 @@ fn required_changes(
                 });
             let canonical = inventory
                 .and_then(|key| key.canonical.as_deref())
-                .unwrap_or(&spelling);
+                .unwrap_or(spelling);
             present.insert(canonical.to_owned());
             let declaration = if purpose == FilePurpose::Sidecar {
                 registry.declaration(FilePurpose::Sidecar, canonical)
@@ -649,7 +680,12 @@ fn required_changes(
                 Policy::Resource(request) => super::resource::default_host_gap(role, request),
                 _ => None,
             });
-            let reason = if gap.is_some() {
+            let replacement = (purpose == FilePurpose::Sidecar)
+                .then(|| retired_role_key(canonical))
+                .flatten();
+            let reason = if replacement.is_some() {
+                Some("Retired deployment role property")
+            } else if gap.is_some() {
                 Some("Requested memory protection is unavailable for this role")
             } else if inventory.is_some_and(|entry| {
                 entry.kind == KeyKind::Defunct || entry.legacy_setter.is_some()
@@ -678,10 +714,11 @@ fn required_changes(
             };
             if let Some(reason) = reason {
                 changes.push(json!({
-                    "action": "delete-key", "file": file, "catalog": null, "key": spelling,
+                    "action": if replacement.is_some() { "rename-key" } else { "delete-key" },
+                    "file": file, "catalog": null, "key": spelling,
                     "line": raw.line, "reason": reason,
                     "owner": if gap.is_some() { novarocks_memory::protection::COMPONENT } else { declaration.map_or(SERVER.name, |entry| entry.owner.name) },
-                    "recovery": gap.or_else(|| declaration.and_then(|entry| entry.recovery).map(|recovery| recovery.0)),
+                    "recovery": replacement.or(gap).or_else(|| declaration.and_then(|entry| entry.recovery).map(|recovery| recovery.0)),
                 }));
             }
         }
@@ -705,7 +742,7 @@ fn required_changes(
             "recovery": declaration.recovery.map(|recovery| recovery.0),
         }));
     }
-    if static_catalogs {
+    if static_catalogs && !slot.catalog_preparation_started {
         for (directory, public) in [
             (catalog_directory, true),
             (etc_dir.join("novarocks/catalog"), false),
@@ -828,6 +865,7 @@ pub(crate) fn render_support_matrix() -> Result<String> {
             FilePurpose::Catalog => "catalog/*.properties",
             FilePurpose::Secrets => "secrets.toml",
             FilePurpose::Plugin => "plugin properties",
+            FilePurpose::CommandLine => "command line",
         };
         rows.insert(
             (file, declaration.key, ""),
@@ -845,6 +883,22 @@ pub(crate) fn render_support_matrix() -> Result<String> {
                 note: declaration
                     .recovery
                     .map_or(declaration.description, |recovery| recovery.0),
+            },
+        );
+    }
+
+    for &(old, replacement) in super::declarations::RETIRED_ROLE_KEYS {
+        let declaration = registry
+            .declaration(FilePurpose::Sidecar, replacement)
+            .expect("a retired deployment property names its declared replacement");
+        rows.insert(
+            ("novarocks.properties", old, ""),
+            MatrixRow {
+                roles: matrix_roles(declaration.roles),
+                status: "retired (rename explicit key)",
+                impact: "",
+                owner: SERVER.name,
+                note: replacement,
             },
         );
     }
@@ -966,9 +1020,9 @@ fn iceberg_matrix_roles(key: &str) -> super::Roles {
 fn matrix_roles(role: super::Roles) -> &'static str {
     use super::Roles;
     match role {
-        Roles::Fe => "FE",
-        Roles::Be => "BE",
-        Roles::Both => "FE, BE",
+        Roles::Fe => "coordinator",
+        Roles::Be => "worker",
+        Roles::Both => "coordinator, worker",
     }
 }
 

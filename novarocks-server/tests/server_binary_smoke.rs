@@ -29,6 +29,7 @@ use std::process::{Command, Output};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use novarocks_failpoint::observation_marker::READY;
 use novarocks_test_support::{ManagedCommand, ManagedProcess, ReadyMarker, ReservedTcpPort};
 use tempfile::TempDir;
 
@@ -69,7 +70,7 @@ fn write_config(
         .prefix(name)
         .tempdir_in(dir)
         .expect("role etc");
-    let data = dir.canonicalize().unwrap().join("data");
+    let data = dir.canonicalize().unwrap().join("data").join(name);
     std::fs::write(root.path().join("node.properties"), format!(
         "node.environment=server_binary_smoke\nnode.id={name}\nnode.internal-address=127.0.0.1\nnode.bind-ip=127.0.0.1\nnode.data-dir={}\n",
         data.display(),
@@ -194,27 +195,25 @@ impl ConfigPair {
     }
 }
 
-fn spawn_novarocks(
-    role: &str,
-    config_path: &Path,
-    ready_marker: &str,
-    debug_env: &[(&str, &Path)],
-) -> ManagedProcess {
+fn spawn_novarocks(role: &str, config_path: &Path, debug_env: &[(&str, &Path)]) -> ManagedProcess {
     let mut command = ManagedCommand::new(env!("CARGO_BIN_EXE_novarocks"));
     command
-        .arg("standalone")
-        .arg("--role")
-        .arg(role)
+        .arg("run")
         .arg("--etc-dir")
         .arg(config_path)
         .env("NO_PROXY", "127.0.0.1,localhost");
     for (name, value) in debug_env {
         command.env(name, value);
     }
+    let role = match role {
+        "fe" => "coordinator",
+        "be" => "worker",
+        _ => panic!("invalid fixture role: {role}"),
+    };
     ManagedProcess::spawn(
         format!("novarocks role={role} config={}", config_path.display()),
         command,
-        ReadyMarker::StdoutContains(ready_marker.to_string()),
+        ReadyMarker::StdoutContains(format!("{READY} role={role} ")),
         PROCESS_READY_TIMEOUT,
         config_path.with_extension(format!("{role}.process.log")),
     )
@@ -224,12 +223,10 @@ fn spawn_novarocks(
 fn spawn_all_in_one(pair: &ConfigPair, debug_env: &[(&str, &Path)]) -> ManagedProcess {
     let mut command = ManagedCommand::new(env!("CARGO_BIN_EXE_novarocks"));
     command
-        .arg("standalone")
-        .arg("--role")
         .arg("all-in-one")
-        .arg("--fe-etc-dir")
+        .arg("--coordinator-etc-dir")
         .arg(pair.fe_config.path())
-        .arg("--be-etc-dir")
+        .arg("--worker-etc-dir")
         .arg(pair.be_config.path())
         .env("NO_PROXY", "127.0.0.1,localhost");
     for (name, value) in debug_env {
@@ -242,7 +239,7 @@ fn spawn_all_in_one(pair: &ConfigPair, debug_env: &[(&str, &Path)]) -> ManagedPr
             pair.be_config.path().display()
         ),
         command,
-        ReadyMarker::StdoutContains("NOVAROCKS_READY role=fe trino_port=".to_string()),
+        ReadyMarker::StdoutContains(format!("{READY} role=coordinator ")),
         PROCESS_READY_TIMEOUT,
         pair.fe_config
             .path()
@@ -334,11 +331,11 @@ fn assert_rejects_management(port: u16, path: &str) {
 /// so a BE that has just bound its management port already publishes it at
 /// zero. That keeps "absent from the BE port" a real failure rather than an
 /// idle process, and "present on the FE port" a real leak. Its FE counterpart
-/// `novarocks_backend_registry_entries` is the FE's own view of BE membership,
+/// `novarocks_worker_registrations` is the FE's own view of BE membership,
 /// which the FE publishes for the same reason.
 fn assert_role_scoped_surfaces(pair: &ConfigPair) {
-    const BE_OWNED_FAMILY: &str = "novarocks_backend_task_execution_tasks_created_total";
-    const FE_OWNED_FAMILY: &str = "novarocks_backend_registry_entries";
+    const BE_OWNED_FAMILY: &str = "novarocks_task_execution_tasks_created_total";
+    const FE_OWNED_FAMILY: &str = "novarocks_worker_registrations";
 
     let info = http_request(pair.fe_trino_port, "GET", "/v1/info");
     assert!(
@@ -475,14 +472,9 @@ fn same_config_pair_has_cross_process_and_all_in_one_listener_parity_without_sta
     )];
 
     pair.release_be();
-    let mut backend = spawn_novarocks("be", pair.be_config.path(), "NOVAROCKS_READY role=be", &[]);
+    let mut backend = spawn_novarocks("be", pair.be_config.path(), &[]);
     pair.release_fe();
-    let mut frontend = spawn_novarocks(
-        "fe",
-        pair.fe_config.path(),
-        "NOVAROCKS_READY role=fe trino_port=",
-        &frontend_debug_env,
-    );
+    let mut frontend = spawn_novarocks("fe", pair.fe_config.path(), &frontend_debug_env);
     assert_role_scoped_surfaces(&pair);
     frontend
         .interrupt_and_wait(Duration::from_secs(10))
@@ -535,62 +527,55 @@ fn binary_rejects_removed_and_ambiguous_launch_shapes() {
     assert!(binary.is_file(), "Cargo-built Server binary must exist");
     let _lock = lock_server_binary_smoke();
     let pair = ConfigPair::new();
-    assert_rejected(&["standalone"], "missing required --role");
+    assert_rejected(&["standalone", "--role", "fe"], "was retired");
     if !cfg!(debug_assertions) {
         assert_rejected(
-            &[
-                "standalone",
-                "--role",
-                "fe",
-                "--test-session",
-                "unread-declaration.json",
-            ],
-            "unknown standalone arg: --test-session",
+            &["run", "--test-session", "unread-declaration.json"],
+            "Unknown launcher argument: --test-session",
         );
     }
     assert_rejected(
-        &["standalone", "--role", "fe", "--port", "9030"],
-        "--port is not supported",
+        &["run", "--port", "9030"],
+        "Unknown launcher argument: --port",
     );
-    for old_flag in ["--config", "--fe-config", "--be-config"] {
-        assert_rejected(
-            &["standalone", "--role", "fe", old_flag, "fe.toml"],
-            "unknown standalone arg",
-        );
+    for flag in [
+        "--config",
+        "--node-config",
+        "--secrets-config",
+        "--log-levels-file",
+    ] {
+        assert_rejected(&["run", flag, "old.properties"], "use --etc-dir");
     }
+    assert_rejected(&["run", "-Dcoordinator=false"], "-D only supports node.id");
+    assert_rejected(&["run", "--jvm-dir", "java"], "native launcher");
+    assert_rejected(&["run", "-J-Xmx2G"], "JVM options");
     let fe = pair.fe_config.path().to_str().unwrap();
     assert_rejected(
-        &["standalone", "--role", "all-in-one", "--etc-dir", fe],
-        "does not accept --etc-dir",
+        &["all-in-one", "--etc-dir", fe],
+        "requires --coordinator-etc-dir",
     );
     assert_rejected(
-        &["standalone", "--role", "all-in-one", "--fe-etc-dir", fe],
-        "requires both --fe-etc-dir",
+        &["all-in-one", "--coordinator-etc-dir", fe],
+        "requires --coordinator-etc-dir",
     );
     assert_rejected(
-        &["standalone", "--role", "be", "--etc-dir", fe],
-        "coordinator",
+        &[
+            "all-in-one",
+            "--coordinator-etc-dir",
+            fe,
+            "--worker-etc-dir",
+            fe,
+        ],
+        "Expected worker",
     );
     let missing = tempfile::tempdir_in(pair.runtime.path()).unwrap();
     assert_rejected(
-        &[
-            "standalone",
-            "--role",
-            "fe",
-            "--etc-dir",
-            missing.path().to_str().unwrap(),
-        ],
+        &["run", "--etc-dir", missing.path().to_str().unwrap()],
         "config.properties",
     );
     let file = tempfile::NamedTempFile::new_in(pair.runtime.path()).unwrap();
     assert_rejected(
-        &[
-            "standalone",
-            "--role",
-            "fe",
-            "--etc-dir",
-            file.path().to_str().unwrap(),
-        ],
+        &["run", "--etc-dir", file.path().to_str().unwrap()],
         "UnreadableFile(NotADirectory)",
     );
     assert!(!pair.runtime.path().join("logs").exists());
@@ -647,12 +632,10 @@ fn all_in_one_preflight_conflict_has_no_startup_side_effects() {
     );
     pair.release_all();
     let output = run_binary(&[
-        "standalone",
-        "--role",
         "all-in-one",
-        "--fe-etc-dir",
+        "--coordinator-etc-dir",
         conflicting_fe.path().to_str().expect("utf8 config path"),
-        "--be-etc-dir",
+        "--worker-etc-dir",
         conflicting_be.path().to_str().expect("utf8 config path"),
     ]);
     assert!(
@@ -694,15 +677,9 @@ fn ephemeral_http_ports_are_observed_and_failed_second_bind_releases_primary() {
         "",
     );
     drop(primary);
-    let result = run_binary(&[
-        "standalone",
-        "--role",
-        "fe",
-        "--etc-dir",
-        configured.path().to_str().unwrap(),
-    ]);
+    let result = run_binary(&["run", "--etc-dir", configured.path().to_str().unwrap()]);
     assert!(!result.status.success(), "second bind was occupied");
-    assert!(!String::from_utf8_lossy(&result.stdout).contains("NOVAROCKS_READY"));
+    assert!(!String::from_utf8_lossy(&result.stdout).contains(READY));
     assert!(String::from_utf8_lossy(&result.stderr).contains("Address already in use"));
     drop(
         TcpListener::bind(("127.0.0.1", primary_port)).expect("primary must have actually exited"),
@@ -719,14 +696,9 @@ fn ephemeral_http_ports_are_observed_and_failed_second_bind_releases_primary() {
         "",
         "",
     );
-    let mut frontend = spawn_novarocks(
-        "fe",
-        configured.path(),
-        "NOVAROCKS_READY role=fe trino_port=",
-        &[],
-    );
+    let mut frontend = spawn_novarocks("fe", configured.path(), &[]);
     let ready = frontend
-        .live_log_line(&|line| line.starts_with("NOVAROCKS_READY role=fe"))
+        .live_log_line(&|line| line.starts_with(&format!("{READY} role=coordinator ")))
         .unwrap()
         .unwrap();
     let port = |name: &str| {
@@ -768,18 +740,16 @@ fn insufficient_fd_baseline_refuses_before_role_startup_side_effects() {
     );
     // SAFETY: the successful call initialized both members.
     let parent_limits = unsafe { parent_limits.assume_init() };
-    for (role, config, threshold) in [
-        ("be", pair.be_config.path(), 1024_u64),
-        ("fe", pair.fe_config.path(), 2048_u64),
+    for (config, threshold) in [
+        (pair.be_config.path(), 1024_u64),
+        (pair.fe_config.path(), 2048_u64),
     ] {
         let child_limits = libc::rlimit {
             rlim_cur: (threshold - 1).min(parent_limits.rlim_cur),
             rlim_max: parent_limits.rlim_max,
         };
         let mut command = Command::new(env!("CARGO_BIN_EXE_novarocks"));
-        command
-            .args(["standalone", "--role", role, "--etc-dir"])
-            .arg(config);
+        command.args(["run", "--etc-dir"]).arg(config);
         // SAFETY: the child-only callback performs a single async-signal-safe
         // syscall. It neither allocates nor reads process-shared locks/state.
         unsafe {
@@ -800,7 +770,7 @@ fn insufficient_fd_baseline_refuses_before_role_startup_side_effects() {
             diagnostic.contains("RPC file descriptor baseline"),
             "{diagnostic}"
         );
-        assert!(!String::from_utf8_lossy(&output.stdout).contains("NOVAROCKS_READY"));
+        assert!(!String::from_utf8_lossy(&output.stdout).contains(READY));
         assert!(!pair.runtime.path().join("logs").exists());
         assert!(!pair.runtime.path().join("frontend-state.sqlite").exists());
         for port in [
@@ -832,7 +802,7 @@ fn print_config_uses_the_launch_preparation_and_never_initializes_the_role() {
     let _lock = lock_server_binary_smoke();
     let mut pair = ConfigPair::new();
     let fe = pair.fe_config.path().to_str().unwrap();
-    let base = ["standalone", "--role", "fe", "--etc-dir", fe];
+    let base = ["run", "--etc-dir", fe];
     let run = |tail: &[&str]| {
         let mut args = base.to_vec();
         args.extend_from_slice(tail);
@@ -870,10 +840,10 @@ fn print_config_uses_the_launch_preparation_and_never_initializes_the_role() {
     assert!(output.status.success(), "{:?}", output);
     assert!(table.status.success(), "{:?}", table);
     let document: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(document["schema_version"], 1);
+    assert_eq!(document["schema_version"], 2);
     assert_eq!(document["outcome"], "prepared");
     let role = &document["roles"][0];
-    assert_eq!(role["role"], "fe");
+    assert_eq!(role["role"], "coordinator");
     assert_eq!(role["node"], "fe");
     let properties = role["properties"].as_array().unwrap();
     let secret = properties
@@ -922,12 +892,7 @@ fn print_config_uses_the_launch_preparation_and_never_initializes_the_role() {
     std::fs::write(config, original).unwrap();
 
     pair.release_fe();
-    let mut process = spawn_novarocks(
-        "fe",
-        pair.fe_config.path(),
-        "NOVAROCKS_READY role=fe trino_port=",
-        &[],
-    );
+    let mut process = spawn_novarocks("fe", pair.fe_config.path(), &[]);
     let log = process.log_contents().unwrap();
     for expected in table.lines() {
         assert!(
@@ -937,6 +902,159 @@ fn print_config_uses_the_launch_preparation_and_never_initializes_the_role() {
     }
     assert!(!log.contains(SECRET));
     process.stop().unwrap();
+}
+
+#[test]
+fn preview_reports_configured_role_and_path_sources_without_startup() {
+    let _lock = lock_server_binary_smoke();
+    let pair = ConfigPair::new();
+    let root = pair.runtime.path().canonicalize().unwrap();
+    let worker = pair.be_config.path().canonicalize().unwrap();
+    let caller = root.join("caller");
+    std::fs::create_dir(&caller).unwrap();
+    let config = worker.join("config.properties");
+    let properties = std::fs::read_to_string(&config).unwrap();
+    let invoke = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_novarocks"))
+            .current_dir(&caller)
+            .args([
+                "--etc-dir",
+                worker.to_str().unwrap(),
+                "run",
+                "--print-config",
+                "--format=json",
+            ])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let preview = invoke(&[
+        "--verbose",
+        "--data-dir=override",
+        "--pid-file=managed/pid",
+        "-D",
+        "node.id=from-cli",
+    ]);
+    assert!(preview.status.success(), "{preview:?}");
+    let report: serde_json::Value = serde_json::from_slice(&preview.stdout).unwrap();
+    let role = &report["roles"][0];
+    assert_eq!(role["role"], "worker");
+    assert_eq!(role["node"], "from-cli");
+    assert_eq!(
+        role["pid_file"],
+        caller.join("managed/pid").to_str().unwrap()
+    );
+    assert_eq!(role["pid_file_origin"], "command-line");
+    assert!(!caller.join("managed").exists());
+    let property = |key| {
+        role["properties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["key"] == key)
+            .unwrap()
+    };
+    assert_eq!(property("node.id")["origin"], "command-line");
+    assert_eq!(property("node.id")["value"]["text"], "from-cli");
+    assert_eq!(property("node.data-dir")["origin"], "command-line");
+    assert_eq!(
+        property("node.data-dir")["value"]["text"],
+        caller.join("override").to_str().unwrap()
+    );
+    assert!(!caller.join("override").exists());
+
+    let invalid = invoke(&["-Dnode.id=bad value"]);
+    assert_eq!(invalid.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&invalid.stdout).unwrap();
+    assert_eq!(report["roles"][0]["role"], "worker");
+    assert_eq!(report["diagnostics"][0]["key"], "-Dnode.id");
+    assert_eq!(report["diagnostics"][0]["file"], "command line");
+
+    for raw in ["perhaps", "${ENV:NOVAROCKS_CFG_TEST_MISSING_ROLE}"] {
+        std::fs::write(
+            &config,
+            properties.replace("coordinator=false", &format!("coordinator={raw}")),
+        )
+        .unwrap();
+        let invalid = invoke(&[]);
+        assert_eq!(invalid.status.code(), Some(1));
+        let report: serde_json::Value = serde_json::from_slice(&invalid.stdout).unwrap();
+        assert_eq!(report["schema_version"], 2);
+        assert!(report["roles"][0]["role"].is_null());
+        assert_eq!(report["diagnostics"][0]["key"], "coordinator");
+        assert_eq!(report["diagnostics"][0]["line"], 1);
+    }
+    std::fs::remove_file(worker.join("novarocks.properties")).unwrap();
+    std::fs::write(&config, properties.replace("coordinator=false\n", "")).unwrap();
+    let mistaken = invoke(&[]);
+    assert_eq!(mistaken.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&mistaken.stdout).unwrap();
+    assert_eq!(report["roles"][0]["role"], "coordinator");
+    assert_eq!(
+        report["diagnostics"][0]["key"],
+        "novarocks.local-client.port"
+    );
+    assert!(
+        report["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("coordinator=false")
+    );
+    std::fs::write(
+        worker.join("novarocks.properties"),
+        "novarocks.local-client.port=0\n",
+    )
+    .unwrap();
+    let warning = invoke(&[]);
+    assert!(warning.status.success(), "{warning:?}");
+    assert!(
+        String::from_utf8_lossy(&warning.stderr)
+            .contains("worker directories must set coordinator=false")
+    );
+    let report: serde_json::Value = serde_json::from_slice(&warning.stdout).unwrap();
+    assert_eq!(report["roles"][0]["role"], "coordinator");
+    assert_eq!(report["roles"][0]["pid_file_origin"], "launcher-default");
+    assert!(!root.join("data").exists());
+}
+
+#[test]
+fn launcher_refuses_aliases_between_logs_and_instance_records() {
+    let _lock = lock_server_binary_smoke();
+    let pair = ConfigPair::new();
+    let etc = pair.fe_config.path().to_str().unwrap();
+    let root = pair.runtime.path().canonicalize().unwrap();
+    let configured = root.join("logs/server.log");
+    assert_rejected(
+        &[
+            "run",
+            "--etc-dir",
+            etc,
+            "--pid-file",
+            configured.to_str().unwrap(),
+        ],
+        "conflicts with the PID file",
+    );
+    assert!(!configured.exists());
+    assert!(!root.join("logs").exists());
+
+    let launcher = root.join("launcher.log");
+    let server = root.join("server.log");
+    std::fs::write(&launcher, []).unwrap();
+    std::fs::hard_link(&launcher, &server).unwrap();
+    assert_rejected(
+        &[
+            "start",
+            "--etc-dir",
+            etc,
+            "--launcher-log-file",
+            launcher.to_str().unwrap(),
+            "--server-log-file",
+            server.to_str().unwrap(),
+        ],
+        "conflicts with the launcher log",
+    );
+    assert_eq!(std::fs::metadata(&launcher).unwrap().len(), 0);
+    assert!(!root.join("data").exists());
 }
 
 #[test]

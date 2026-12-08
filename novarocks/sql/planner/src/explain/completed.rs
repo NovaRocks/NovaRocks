@@ -2053,6 +2053,13 @@ fn render_runtime_filter(
     filter: &novarocks_physical_plan::RuntimeFilter,
     lines: &mut ExplainRenderOutput,
 ) -> Result<(), SqlCompileError> {
+    if context.level == ExplainLevel::Analyze {
+        lines.push(format_args!(
+            "  {} channel {}",
+            super::runtime_filter_purpose(filter),
+            filter.id.get(),
+        ))?;
+    }
     lines.push(format_args!(
         "  RF{} kind={}, lifecycle={}, reduction={}",
         filter.id.get(),
@@ -4977,6 +4984,21 @@ mod tests {
             rendered.contains("activation = NonBlockingLive(batch)"),
             "{rendered}"
         );
+        assert!(
+            !rendered.contains("top-N ordered bound channel"),
+            "{rendered}"
+        );
+
+        let analyze = RenderContext::new(completed.plan(), ExplainLevel::Analyze, None)
+            .expect("analyze render context");
+        let mut lines = ExplainRenderOutput::new(ExplainRenderBudget::default());
+        render_runtime_filter(&analyze, &filter, &mut lines).expect("runtime filter");
+        let analyzed = lines.finish().join("\n");
+        assert!(
+            analyzed.contains("top-N ordered bound channel 7"),
+            "{analyzed}"
+        );
+        assert!(analyzed.contains(&rendered), "{analyzed}");
     }
 
     #[test]
@@ -5017,6 +5039,22 @@ mod tests {
             rendered.contains("consumer binding fragment="),
             "{rendered}"
         );
+
+        let tree = super::super::completed_tree::render_completed_plan_tree(
+            completed.plan(),
+            ExplainLevel::Verbose,
+            &SqlCompileControl::unbounded(),
+        )
+        .expect("operator tree");
+        for filter in completed.plan().runtime_filters().values() {
+            assert!(tree.contains(&format!("  dynamic filter channel {}", filter.id.get())));
+            assert!(tree.iter().any(|line| {
+                line.starts_with(&format!("    producer binding {},", filter.id.get()))
+            }));
+            assert!(tree.iter().any(|line| {
+                line.starts_with(&format!("    consumer binding {},", filter.id.get()))
+            }));
+        }
     }
 
     #[test]

@@ -105,7 +105,7 @@ fn image_only_does_not_request_driver_and_empty_inputs_never_spawn() {
 #[test]
 fn role_directories_are_bound_from_the_builder_result() {
     let script = r#"mkdir "$PWD/fe" "$PWD/be"
-printf '{"derived_directories":{"trino-helm-directories":{"frontend":"%s/fe","backend":"%s/be","chart":"example.tgz","chart_sha256":"chart-digest","helm_image_id":"sha256:helm","helm_version":"helm-version","rendered_sha256":"render-digest"}}}' "$PWD" "$PWD" > "$4""#;
+printf '{"derived_directories":{"trino-helm-directories":{"coordinator":"%s/fe","worker":"%s/be","chart":"example.tgz","chart_sha256":"chart-digest","helm_image_id":"sha256:helm","helm_version":"helm-version","rendered_sha256":"render-digest"}}}' "$PWD" "$PWD" > "$4""#;
     let needed = BTreeSet::from([ReferenceInput::TrinoHelmDirectories]);
     let (directory, resolved) = check(script, needed.clone());
     let resolved = resolved.unwrap();
@@ -116,11 +116,11 @@ printf '{"derived_directories":{"trino-helm-directories":{"frontend":"%s/fe","ba
     );
     let roles = resolved.trino_helm_directories.unwrap();
     assert_eq!(
-        roles.frontend,
+        roles.coordinator,
         directory.path().join("fe").canonicalize().unwrap()
     );
     assert_eq!(
-        roles.backend,
+        roles.worker,
         directory.path().join("be").canonicalize().unwrap()
     );
     assert_eq!(roles.chart_sha256, "chart-digest");

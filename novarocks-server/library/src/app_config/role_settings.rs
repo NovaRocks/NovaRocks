@@ -235,12 +235,12 @@ pub(crate) fn apply_runtime_and_state(
         "task-dispatch-control-permits" => task_dispatch_control_permits: "Count",
         "task-operation-max-batch-items" => task_operation_max_batch_items: "Count",
         "task-operation-batch-target-encoded-bytes" => task_operation_batch_target_encoded_bytes: "Bytes",
-        "task-query-backend-max-queued-operations" => task_query_backend_max_queued_operations: "Count",
-        "task-query-backend-max-queued-bytes" => task_query_backend_max_queued_bytes: "Bytes",
-        "task-backend-max-queued-operations" => task_backend_max_queued_operations: "Count",
-        "task-backend-max-queued-bytes" => task_backend_max_queued_bytes: "Bytes",
+        "task-query-worker-max-queued-operations" => task_query_backend_max_queued_operations: "Count",
+        "task-query-worker-max-queued-bytes" => task_query_backend_max_queued_bytes: "Bytes",
+        "task-worker-max-queued-operations" => task_backend_max_queued_operations: "Count",
+        "task-worker-max-queued-bytes" => task_backend_max_queued_bytes: "Bytes",
         "task-max-tasks-per-participation" => task_max_tasks_per_participation: "Count",
-        "task-max-active-tasks-per-backend" => task_max_active_tasks_per_backend: "Count",
+        "task-max-active-tasks-per-worker" => task_max_active_tasks_per_backend: "Count",
         "task-operation-queue-residence-ms" => task_operation_queue_residence_ms: "Milliseconds",
         "task-operation-create-wait-cap-ms" => task_operation_create_wait_cap_ms: "Milliseconds",
         "task-operation-update-wait-cap-ms" => task_operation_update_wait_cap_ms: "Milliseconds",
@@ -308,7 +308,7 @@ pub(crate) fn apply_runtime_and_state(
         "control-running" => control_running: "Count",
         "control-waiting" => control_waiting: "Count",
     });
-    settings!("novarocks.runtime.frontend-workload.", runtime.frontend_workload, Fe, {
+    settings!("novarocks.runtime.coordinator-workload.", runtime.frontend_workload, Fe, {
         "concurrency-limit" => concurrency_limit: "Count",
         "client-result-all-objects-bytes" => client_result_all_objects_bytes: "Bytes",
         "internal-result-positions" => internal_result_positions: "Count",
@@ -348,8 +348,8 @@ pub(crate) fn apply_runtime_and_state(
         "control-bytes" => control_bytes: "Bytes",
     });
     settings!("novarocks.server.", config.server, Fe, {
-        "frontend-drain-timeout-ms" => frontend_drain_timeout_ms: "Milliseconds",
-        "frontend-cleanup-timeout-ms" => frontend_cleanup_timeout_ms: "Milliseconds",
+        "coordinator-drain-timeout-ms" => frontend_drain_timeout_ms: "Milliseconds",
+        "coordinator-cleanup-timeout-ms" => frontend_cleanup_timeout_ms: "Milliseconds",
     });
     optional_settings!("novarocks.runtime.", runtime, Be, {
         "runtime-filter-scan-wait-time-ms-override" => runtime_filter_scan_wait_time_ms_override: "Milliseconds",
@@ -406,13 +406,13 @@ pub(crate) fn apply_runtime_and_state(
 
     let max_bytes = number(
         input,
-        "novarocks.runtime.frontend-workload.query-history.max-bytes",
+        "novarocks.runtime.coordinator-workload.query-history.max-bytes",
         None,
         "Bytes of client query history",
     )?;
     let max_age_ms = number(
         input,
-        "novarocks.runtime.frontend-workload.query-history.max-age-ms",
+        "novarocks.runtime.coordinator-workload.query-history.max-age-ms",
         None,
         "Milliseconds of client query history",
     )?;
@@ -423,7 +423,7 @@ pub(crate) fn apply_runtime_and_state(
             max_age_ms,
         }),
         _ => anyhow::bail!(
-            "Query history requires both novarocks.runtime.frontend-workload.query-history.max-bytes and max-age-ms"
+            "Query history requires both novarocks.runtime.coordinator-workload.query-history.max-bytes and max-age-ms"
         ),
     };
 

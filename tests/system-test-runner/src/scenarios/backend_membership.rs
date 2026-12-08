@@ -560,7 +560,7 @@ fn management_backends(
     context.remaining("read management topology")?;
     let response = context
         .handle()
-        .frontend_management_get("/v1/frontend/backends", Duration::from_secs(1))?;
+        .frontend_management_get("/novarocks/v1/workers", Duration::from_secs(1))?;
     fs::write(
         context
             .scenario_root()
@@ -577,7 +577,7 @@ fn management_backends(
         document["schema_version"] == 3,
         "{phase}: unexpected topology document {document}"
     );
-    let rows: Vec<ObservedBackend> = serde_json::from_value(document["backends"].clone())?;
+    let rows: Vec<ObservedBackend> = serde_json::from_value(document["workers"].clone())?;
     let mut backends = BTreeMap::new();
     for row in rows {
         let Some(process_id) = row.process_id.clone() else {

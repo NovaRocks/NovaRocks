@@ -62,10 +62,10 @@ workspace = true
 runtime-inputs = ["tests/sql/correctness/**", "tools/ci/fixtures/system-scenarios-base/**", "target/debug/build/novarocks-test-support-*/out/novarocks-test-monitor"]
 env-inputs = [
   { name = "NOVAROCKS_BIN", kind = "value" },
-  { name = "NOVAROCKS_FE_ETC_DIR", kind = "value" },
-  { name = "NOVAROCKS_BE_ETC_DIR", kind = "value" },
-  { name = "NOVAROCKS_BE1_ETC_DIR", kind = "value" },
-  { name = "NOVAROCKS_BE2_ETC_DIR", kind = "value" },
+  { name = "NOVAROCKS_COORDINATOR_ETC_DIR", kind = "value" },
+  { name = "NOVAROCKS_WORKER_ETC_DIR", kind = "value" },
+  { name = "NOVAROCKS_WORKER1_ETC_DIR", kind = "value" },
+  { name = "NOVAROCKS_WORKER2_ETC_DIR", kind = "value" },
   { name = "NOVAROCKS_SQL_TEST_CONFIG", kind = "file-content" },
   { name = "NOVAROCKS_STARTUP_TIMEOUT_SECS", kind = "value" },
   { name = "NOVAROCKS_SQL_TEST_TIMEOUT", kind = "value" },

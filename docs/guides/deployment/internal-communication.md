@@ -145,7 +145,7 @@ HTTPS 公告使用平台信任根并校验入口主机名。为私有代理 CA �
    两条 NAT 映射和防火墙路径均可达。若使用 TLS，所有 FE/BE peer endpoint 都必须采用精确
    IP/DNS reference；automatic 必须能生成该 SAN，PEM 的 explicit roots 必须验证它。
 4. 停止所有 FE/BE 角色进程，替换配置和受保护的 secret/PEM material，然后启动全部 BE，最后启动 FE。
-5. 可在启动前运行 `--print-config --format json`，核对角色的 `node.environment`、传输模式和脱敏后的共享秘密行。启动后通过 FE 主 HTTP 端口携带 `X-Trino-User` 访问 `GET /v1/frontend/backends`，检查 `identity_verified`、`eligible`，再执行分布式查询。
+5. 可在启动前运行 `bin/launcher run --etc-dir DIR --print-config --format json`，核对角色的 `node.environment`、传输模式和脱敏后的共享秘密行。启动后通过 FE 主 HTTP 端口携带 `X-Trino-User` 访问 `GET /novarocks/v1/workers`，检查 `identity_verified`、`eligible`，再执行分布式查询。
 
 secret、环境名、transport mode 或 PEM material 的变更都是 **restart-only**。当前版本没有
 secret/certificate hot reload、old/new secret overlap、rolling upgrade 或 per-node transport revocation。轮换时
