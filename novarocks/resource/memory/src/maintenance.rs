@@ -628,6 +628,14 @@ impl MemoryAuthority {
         self.shared.availability.lock().unwrap().version
     }
 
+    /// Observe the activity generation used to validate conservative admission.
+    /// Unlike the quiescence notification version, it advances on every
+    /// outer Work activity transition even if other Work remains active.
+    #[doc(hidden)]
+    pub fn activity_epoch(&self) -> u64 {
+        self.shared.work_authority.activity_epoch()
+    }
+
     pub fn activity_version(&self) -> u64 {
         self.shared.work_authority.activity_version()
     }
