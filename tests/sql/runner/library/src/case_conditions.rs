@@ -416,7 +416,6 @@ impl CaseRequirements {
             }
             if crate::fault_injection::has_fault(meta)
                 || crate::selected_meta_requires_lifecycle(meta)
-                || meta.iceberg_dictionary_output.is_some()
             {
                 self.fault_profile = true;
                 self.source("fault_profile", &at("development control"));

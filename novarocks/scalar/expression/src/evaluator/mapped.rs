@@ -19,7 +19,10 @@
 
 use super::{Work, gather, internal};
 use arrow::{
-    array::{Array, ArrayRef, BooleanArray, UInt64Array, new_empty_array, new_null_array},
+    array::{
+        Array, ArrayRef, BooleanArray, DictionaryArray, UInt64Array, new_empty_array,
+        new_null_array, types::Int32Type,
+    },
     buffer::{BooleanBuffer, Buffer, NullBuffer, ScalarBuffer},
     compute::concat,
     datatypes::DataType,
@@ -29,7 +32,59 @@ use novarocks_functions::{
     opaque_memory::{OpaqueReservation, OpaqueRetainedCharge},
     selected_copy::{CopyIndices, CopyOperationError, concat_copy_in, slice_copy_in, take_copy_in},
 };
-use std::{alloc::Layout, collections::HashMap, hash::Hash, sync::Arc};
+use std::{
+    alloc::Layout,
+    collections::HashMap,
+    hash::Hash,
+    sync::{Arc, Weak},
+};
+
+pub(super) struct StringDictionary<'a>(&'a DictionaryArray<Int32Type>);
+
+impl<'a> StringDictionary<'a> {
+    pub(super) fn from_array(
+        layout: &DataType,
+        array: &'a ArrayRef,
+    ) -> Result<Option<Self>, KernelFailure> {
+        if !super::input::is_direct_string_dictionary(layout, array.data_type()) {
+            return Ok(None);
+        }
+        array
+            .as_any()
+            .downcast_ref::<DictionaryArray<Int32Type>>()
+            .map(Self)
+            .map(Some)
+            .ok_or_else(|| internal("checked string dictionary is not an Int32 array"))
+    }
+
+    pub(super) fn source(&self) -> Weak<dyn Array> {
+        Arc::downgrade(self.0.values())
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.0.values().len()
+    }
+
+    pub(super) fn keys(&self) -> &arrow::array::Int32Array {
+        self.0.keys()
+    }
+
+    pub(super) fn key(&self, row: usize) -> Result<Option<usize>, KernelFailure> {
+        let keys = self.0.keys();
+        if row >= keys.len() {
+            return Err(internal("demanded dictionary key is outside its carrier"));
+        }
+        if keys.is_null(row) {
+            return Ok(None);
+        }
+        let key = usize::try_from(keys.value(row))
+            .map_err(|_| internal("negative dictionary bottom address"))?;
+        if key >= self.len() {
+            return Err(internal("dictionary key is outside its checked bottom"));
+        }
+        Ok(Some(key))
+    }
+}
 
 pub(super) struct MappedValues {
     ty: DataType,
@@ -152,34 +207,16 @@ impl MappedValues {
         allocator: Option<&Arc<dyn AggregateStateAllocator>>,
         work: &mut Work<'_, '_, impl Sized>,
     ) -> Result<Self, KernelFailure> {
-        use arrow::array::{DictionaryArray, types::Int32Type};
-        if !super::input::is_direct_string_dictionary(layout, array.data_type()) {
-            return Err(internal("string dictionary differs from its frozen layout"));
-        }
-        let dictionary = array
-            .as_any()
-            .downcast_ref::<DictionaryArray<Int32Type>>()
-            .ok_or_else(|| internal("checked string dictionary is not an Int32 array"))?;
-        let keys = dictionary.keys();
-        let capacity = rows.len().min(dictionary.values().len());
+        let dictionary = StringDictionary::from_array(layout, array)?
+            .ok_or_else(|| internal("string dictionary differs from its frozen layout"))?;
+        let capacity = rows.len().min(dictionary.len());
         let _bottom_reservation = reserve(allocator, bytes::<usize>(capacity)?)?;
         let mut bottom = buffer::<usize>(capacity)?;
         let mut by_key = ScopedMap::<usize, usize>::new();
         let mut result = Self::new(layout, 1, rows.len(), allocator)?;
         for row in rows {
             work.step()?;
-            let row = row?;
-            if row >= keys.len() {
-                return Err(internal("demanded dictionary key is outside its carrier"));
-            }
-            let mapped = if keys.is_null(row) {
-                None
-            } else {
-                let key = usize::try_from(keys.value(row))
-                    .map_err(|_| internal("negative dictionary bottom address"))?;
-                if key >= dictionary.values().len() {
-                    return Err(internal("dictionary key is outside its checked bottom"));
-                }
+            let mapped = if let Some(key) = dictionary.key(row?)? {
                 let ordinal = if let Some(&ordinal) = by_key.get(&key) {
                     ordinal
                 } else {
@@ -189,6 +226,8 @@ impl MappedValues {
                     ordinal
                 };
                 Some((0, ordinal))
+            } else {
+                None
             };
             // The private result already reserved exactly the demand length.
             // The compact source is installed below after discovering its rows.
@@ -197,14 +236,14 @@ impl MappedValues {
         work.flush()?;
         let source = if layout == &DataType::Utf8View {
             novarocks_functions::selected_copy::selected_utf8_offsets_as_view(
-                dictionary.values(),
+                dictionary.0.values(),
                 bottom.iter().copied(),
                 allocator,
                 work.control,
             )?
         } else {
             take_rows(
-                dictionary.values(),
+                dictionary.0.values(),
                 bottom.iter().copied().map(Some),
                 allocator,
                 work,

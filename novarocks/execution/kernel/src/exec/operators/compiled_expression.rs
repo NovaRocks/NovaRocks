@@ -18,13 +18,12 @@
 //! Processors that evaluate compiled LocalProgram expression roots.
 //!
 //! Each driver owns one `CompiledExpressionInstance` per actual root. The
-//! input batch is the child's frozen output port; the output batch is exactly
-//! the node's frozen output layout. Row data errors of a required root and
-//! kernel failures stay typed. There is no legacy ExprArena or name dispatch.
+//! input batch is the child's frozen output port. The output uses the node's
+//! frozen value layout and may carry a checked string dictionary accepted by
+//! that layout. Required row data errors and kernel failures stay typed.
 //!
-//! The kernel control observes the fragment's runtime error state. A unified
-//! absolute evaluation deadline and memory admission are not yet loaned to
-//! this host; they remain open host obligations, not implied by this control.
+//! Kernel control observes the fragment's runtime error state. Optional
+//! dictionary retention uses the Work bound to this actual operator.
 
 use crate::exec::fragment::error::{
     FragmentBindingErrorKind as PlanBindingKind, program_binding_failure,
@@ -506,7 +505,10 @@ fn evaluate_selection(
     control: &RuntimeKernelControl,
 ) -> ExecutionResult<ArrayRef> {
     let batch = novarocks_expression::EvaluationBatch::new(input);
-    evaluate_batch_selection(instance, site, &batch, selection, activation, control)
+    evaluate_batch_selection(
+        instance, site, &batch, selection, activation, false, control,
+    )
+    .map(|(array, _)| array)
 }
 
 fn evaluate_batch_selection(
@@ -515,28 +517,36 @@ fn evaluate_batch_selection(
     batch: &novarocks_expression::EvaluationBatch<'_>,
     selection: Selection<'_>,
     activation: novarocks_functions::ScalarInvocationActivation,
+    allow_dictionary: bool,
     control: &RuntimeKernelControl,
-) -> ExecutionResult<ArrayRef> {
+) -> ExecutionResult<(ArrayRef, Option<usize>)> {
     // Required callers supply their actual row-demand policy. Direct Frame
     // callers may activate an empty invocation (e.g. the original IF else).
     let mut scope = crate::runtime::scalar_memory::RuntimeScalarMemoryScope::new(control);
-    let result = instance
-        .evaluate_on_batch(
-            batch,
-            ScalarInvocationScope::new(selection, selection),
-            activation,
-            control,
-            &mut scope,
-        )
-        .map_err(ExecutionFailure::from)
-        .map_err(|cause| control.project_required_failure(cause))?;
+    let invocation = ScalarInvocationScope::new(selection, selection);
+    let result = if allow_dictionary {
+        instance.evaluate_projection_on_batch(batch, invocation, activation, control, &mut scope)
+    } else {
+        instance
+            .evaluate_on_batch(batch, invocation, activation, control, &mut scope)
+            .map(novarocks_expression::EvaluatedProjection::Ordinary)
+    }
+    .map_err(ExecutionFailure::from)
+    .map_err(|cause| control.project_required_failure(cause))?;
+    let result = match result {
+        novarocks_expression::EvaluatedProjection::Dictionary(array) => return Ok((array, None)),
+        novarocks_expression::EvaluatedProjection::ForwardedDictionary { ordinal, array } => {
+            return Ok((array, Some(ordinal)));
+        }
+        novarocks_expression::EvaluatedProjection::Ordinary(result) => result,
+    };
     let (selection, values, errors) = result.into_parts();
     if let Some(error) = errors.into_vec().into_iter().next() {
         return Err(control.project_required_failure(
             RequiredExpressionRowError::try_new(site.root, selection, error)?.into(),
         ));
     }
-    Ok(values)
+    Ok((values, None))
 }
 
 /// Lazily create one instance per root on the driver's first batch, so a
@@ -645,6 +655,19 @@ fn borrowed_project_root_value_type(
     }
 }
 
+fn project_input_ordinal(program: &LocalProgram, site: ProgramRootRef) -> Option<usize> {
+    let unit = program.unit(site.unit)?;
+    let root = unit.root(site.root)?;
+    if !matches!(
+        unit.definitions().node(root.definition)?.kind(),
+        novarocks_expression::StaticExprKind::Input
+    ) {
+        return None;
+    }
+    let binding = unit.input(root.use_id)?;
+    (binding.scope == root.scope).then_some(binding.ordinal as usize)
+}
+
 /// Project one compiled node: each output column is one ProjectOutput root.
 pub struct CompiledProjectProcessorFactory {
     name: String,
@@ -740,25 +763,14 @@ impl CompiledProjectProcessorFactory {
                     .iter()
                     .zip(expr_slot_ids)
                     .map(|(expr, output)| {
-                        let source = program.unit(expr.unit).and_then(|unit| {
-                            let root = unit.root(expr.root)?;
-                            if !matches!(
-                                unit.definitions().node(root.definition)?.kind(),
-                                novarocks_expression::StaticExprKind::Input
-                            ) {
-                                return None;
-                            }
-                            let binding = unit.input(root.use_id)?;
-                            if binding.scope != root.scope {
-                                return None;
-                            }
+                        let source = project_input_ordinal(&program, *expr).and_then(|ordinal| {
                             program
                                 .graph()
                                 .nodes()
                                 .get(input.index())?
                                 .output_layout()
                                 .slots()
-                                .get(binding.ordinal as usize)
+                                .get(ordinal)
                                 .copied()
                         });
                         source.map(|source| (source, *output)).ok_or_else(|| {
@@ -809,6 +821,7 @@ impl OperatorFactory for CompiledProjectProcessorFactory {
             control: RuntimeKernelControl::new(Arc::clone(&self.error))
                 .at_expression_node(self.layout_node),
             instances: None,
+            root_rows: None,
         }))
     }
 }
@@ -823,6 +836,7 @@ struct CompiledProjectProcessor {
     construction: Option<Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>>,
     control: RuntimeKernelControl,
     instances: Option<Vec<CompiledExpressionInstance>>,
+    root_rows: Option<(Chunk, usize)>,
 }
 #[cfg(test)]
 pub(crate) fn project_chunk_with_source_observer(
@@ -846,6 +860,7 @@ pub(crate) fn project_chunk_with_source_observer(
         construction: None,
         control: RuntimeKernelControl::new(factory.error),
         instances: None,
+        root_rows: None,
     };
     let tracker =
         crate::runtime::mem_tracker::MemTracker::new_root("slot source fixture construction");
@@ -886,6 +901,20 @@ pub(crate) fn project_chunk_with_source_observer(
         })
 }
 impl OperatorLifecycle for CompiledProjectProcessor {
+    fn begin_exit(&mut self) -> ExecutionResult<()> {
+        self.discard_retained_rows();
+        Ok(())
+    }
+    fn close(&mut self) -> ExecutionResult<()> {
+        self.discard_retained_rows();
+        Ok(())
+    }
+    fn cancel(&mut self) {
+        self.discard_retained_rows();
+    }
+    fn on_driver_failure(&mut self) {
+        self.discard_retained_rows();
+    }
     #[cfg(any(test, novarocks_dev_controls))]
     fn prepared_schema_for_test(&self) -> Option<ChunkSchemaRef> {
         self.output.clone()
@@ -944,24 +973,23 @@ impl OperatorLifecycle for CompiledProjectProcessor {
     }
 }
 impl CompiledProjectProcessor {
-    fn prepare_root_view_output(&self, original: Chunk) -> ExecutionResult<Chunk> {
-        use super::retained_views::{Retention, compact_selected_views, contains_views};
+    fn discard_retained_rows(&mut self) {
+        self.root_rows = None;
+        self.instances = None;
+    }
+
+    fn root_output_prefix(
+        &self,
+        original: &Chunk,
+        start: usize,
+    ) -> ExecutionResult<(Chunk, usize)> {
+        use super::retained_views::contains_retained_bytes;
         use crate::exec::chunk::{
             RootArrayStorageError, RootArrayStorageLimits, borrowed_root_chunk_storage,
-            selected_window::SelectedWindow,
         };
         use novarocks_execution_contract::result_support::ResultSupportGeometry;
         use novarocks_result_types::RootProfileV1;
-        use novarocks_value_arrays::storage::OwnerFacts;
 
-        let schema = original.chunk_schema();
-        if !schema
-            .slots()
-            .iter()
-            .any(|slot| contains_views(slot.data_type()))
-        {
-            return Ok(original);
-        }
         // Use the original Root input geometry at the producer. The sink
         // subsequently admits the actual publication under its own grant.
         let limits = RootArrayStorageLimits {
@@ -969,47 +997,132 @@ impl CompiledProjectProcessor {
             nodes: 2 * RootProfileV1::SCHEMA_TYPE_NODES,
             depth: RootProfileV1::MAX_DEPTH,
         };
-        if borrowed_root_chunk_storage(&original, limits)
-            != Err(RootArrayStorageError::CapacityExceeded)
-        {
-            return Ok(original);
+        if start == 0 {
+            if !original
+                .columns()
+                .iter()
+                .any(|column| contains_retained_bytes(column.data_type()))
+            {
+                return Ok((original.clone(), original.len()));
+            }
+            match borrowed_root_chunk_storage(original, limits) {
+                Ok(_) => return Ok((original.clone(), original.len())),
+                Err(RootArrayStorageError::CapacityExceeded) => {}
+                Err(cause) => return Err(ExecutionFailure::from_domain(cause)),
+            }
         }
+        let mut length = original.len() - start;
+        loop {
+            self.control.checkpoint_execution()?;
+            if let Some(window) = self
+                .compact_root_window(original, start, length, limits.bytes)
+                .map_err(|cause| self.control.project_required_failure(cause))?
+            {
+                match borrowed_root_chunk_storage(&window, limits) {
+                    Ok(_) => return Ok((window, start + length)),
+                    Err(RootArrayStorageError::CapacityExceeded) => {}
+                    Err(cause) => return Err(ExecutionFailure::from_domain(cause)),
+                }
+            }
+            if length <= 1 {
+                return Err(ExecutionFailure::from_domain(
+                    RootArrayStorageError::CapacityExceeded,
+                ));
+            }
+            length = length.div_ceil(2);
+        }
+    }
+
+    fn compact_root_window(
+        &self,
+        original: &Chunk,
+        start: usize,
+        length: usize,
+        maximum_bytes: usize,
+    ) -> ExecutionResult<Option<Chunk>> {
+        use super::retained_views::{
+            BoundedCompaction, compact_selected_views_bounded, contains_retained_bytes,
+        };
+        use crate::exec::{
+            chunk::selected_window::SelectedWindow, pipeline::operator::ConstructionFailure,
+        };
+        use novarocks_value_arrays::storage::OwnerFacts;
+
+        let schema = original.chunk_schema();
         let owner = self.control.construction_owner(schema)?;
         let scratch = self.control.construction_owner(schema)?;
+        let window = if start == 0 && length == original.len() {
+            original.clone()
+        } else {
+            original.slice_typed_observed::<ConstructionFailure, _>(
+                start,
+                length,
+                scratch.storage_lifetime(),
+                |step| scratch.observe(0, &[], step),
+            )?
+        };
         let mut columns =
             super::project_processor::project_reserve(schema.slots().len(), owner.as_ref())?;
-        for (column, (source, slot)) in original.columns().iter().zip(schema.slots()).enumerate() {
-            let selected =
-                if source.data_type() == slot.data_type() && contains_views(slot.data_type()) {
-                    // The joint compactor already projects nested selected paths.
-                    source.clone()
-                } else {
-                    SelectedWindow {
-                        retained: owner.as_ref(),
-                        scratch: scratch.as_ref(),
-                        control: &self.control,
-                        column,
-                        copy_view_backing: false,
-                    }
-                    .project_column(source, slot.data_type())?
-                };
-            columns.push(selected);
-        }
-        compact_selected_views(
+        columns.extend(window.columns().iter().cloned());
+        if let BoundedCompaction::TooLarge = compact_selected_views_bounded(
             &mut columns,
-            Retention::Growing,
+            maximum_bytes,
             |_| OwnerFacts::default(),
             owner.as_ref(),
             scratch.as_ref(),
             &self.control,
-        )?;
+        )? {
+            return Ok(None);
+        }
+        for (column, source) in window.columns().iter().enumerate() {
+            if !contains_retained_bytes(source.data_type()) {
+                columns[column] = SelectedWindow {
+                    retained: owner.as_ref(),
+                    scratch: scratch.as_ref(),
+                    control: &self.control,
+                    column,
+                    copy_view_backing: false,
+                }
+                .copy_column(source)?;
+            }
+        }
+        let storage = if window.columns().iter().any(|column| {
+            use arrow::datatypes::DataType;
+            let ty = column.data_type();
+            contains_retained_bytes(ty)
+                && !matches!(ty, DataType::Utf8View | DataType::BinaryView)
+                && !checked_string_dictionary_carrier(ty)
+        }) {
+            window.source_storage_lifetime_observed(owner.storage_lifetime(), |layout| {
+                owner.request(layout)
+            })?
+        } else {
+            owner.storage_lifetime()
+        };
         Chunk::try_new_typed_with_columns_owned_observed(
             original.chunk_schema_ref(),
             columns,
-            original.len(),
-            owner.storage_lifetime(),
+            length,
+            storage,
             |step| owner.observe(0, &[], step).map_err(ExecutionFailure::from),
         )
+        .map(Some)
+    }
+
+    fn publish_root_prefix(
+        &mut self,
+        original: Chunk,
+        start: usize,
+        input_rows: u64,
+    ) -> ExecutionResult<StepResult> {
+        let (prefix, next_row) = self.root_output_prefix(&original, start)?;
+        let next = if next_row == original.len() {
+            NextStep::NeedInput
+        } else {
+            self.root_rows = Some((original, next_row));
+            NextStep::Runnable
+        };
+        Ok(StepResult::new(Some(prefix), next, input_rows))
     }
 }
 impl InputEncodingPolicy for CompiledProjectProcessor {
@@ -1031,9 +1144,23 @@ impl TransformKernel for CompiledProjectProcessor {
         &mut self,
         _ctx: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
     ) -> ExecutionResult<crate::exec::pipeline::shape::TransformInputEnd> {
-        // Every accepted input has already emitted its sole result. This
-        // computing boundary owns no EOS payload or further materialization.
+        debug_assert!(self.root_rows.is_none());
+        self.instances = None;
         Ok(crate::exec::pipeline::shape::TransformInputEnd::Finished)
+    }
+
+    fn drive(
+        &mut self,
+        _ctx: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
+    ) -> ExecutionResult<StepResult> {
+        let (original, start) = self.root_rows.take().ok_or_else(|| {
+            novarocks_functions::KernelFailure::Internal(
+                novarocks_functions::KernelDiagnostic::new(
+                    "missing original Root prefix continuation",
+                ),
+            )
+        })?;
+        self.publish_root_prefix(original, start, 0)
     }
 
     fn apply(
@@ -1053,14 +1180,14 @@ impl TransformKernel for CompiledProjectProcessor {
             .ok_or(ConstructionFailure::MissingOwner)?
             .clone();
         let owner = self.control.construction_owner(&output)?;
-        let storage = if output.slots().is_empty() {
-            owner.storage_lifetime()
-        } else {
-            chunk.source_storage_lifetime_observed(owner.storage_lifetime(), |layout| {
-                owner.request(layout)
-            })?
-        };
         if let Some(pairs) = &self.final_identity_slots {
+            let storage = if output.slots().is_empty() {
+                owner.storage_lifetime()
+            } else {
+                chunk.source_storage_lifetime_observed(owner.storage_lifetime(), |layout| {
+                    owner.request(layout)
+                })?
+            };
             super::project_processor::validate_final_result_identity_input_source(
                 &chunk,
                 &output,
@@ -1093,14 +1220,12 @@ impl TransformKernel for CompiledProjectProcessor {
                 storage,
                 owner.as_ref(),
             )?;
-            let projected = if matches!(
+            if matches!(
                 self.preparation_site,
                 crate::runtime::preparation_metadata::CompiledSchemaSite::FinalResult
             ) {
-                self.prepare_root_view_output(projected)?
-            } else {
-                projected
-            };
+                return self.publish_root_prefix(projected, 0, rows);
+            }
             return Ok(StepResult::new(Some(projected), NextStep::NeedInput, rows));
         }
         instances(
@@ -1121,16 +1246,48 @@ impl TransformKernel for CompiledProjectProcessor {
         } else {
             novarocks_functions::ScalarInvocationActivation::Activated
         };
-        for (instance, site) in instances.iter_mut().zip(&self.sites) {
-            columns.push(evaluate_batch_selection(
+        let mut encodings = project_reserve(self.sites.len(), owner.as_ref())?;
+        for ((instance, site), slot) in instances.iter_mut().zip(&self.sites).zip(output.slots()) {
+            let dictionary = matches!(
+                slot.data_type(),
+                arrow::datatypes::DataType::Utf8
+                    | arrow::datatypes::DataType::LargeUtf8
+                    | arrow::datatypes::DataType::Utf8View
+            );
+            let (column, original_dictionary) = evaluate_batch_selection(
                 instance,
                 *site,
                 &batch,
                 selection,
                 activation,
+                dictionary,
                 &self.control,
-            )?);
+            )?;
+            // A checked exact Slot keeps the original keys and encoding
+            // declaration together with their finite source lifetime.
+            let encoding = if let Some(ordinal) = original_dictionary {
+                ProjectEncodingSource::OriginalField(chunk.chunk_schema().slots()[ordinal].field())
+            } else if checked_string_dictionary_carrier(column.data_type()) {
+                ProjectEncodingSource::ComputedStringDictionary
+            } else {
+                ProjectEncodingSource::Plain
+            };
+            columns.push(column);
+            encodings.push(encoding);
         }
+        // An encoded computed column rebuilt both the keys and the complete
+        // values. Its actual storage is already carried by its Arrow buffers.
+        // Ordinary columns continue to carry their acquired source lifetimes.
+        let storage = if encodings
+            .iter()
+            .all(|encoding| matches!(encoding, ProjectEncodingSource::ComputedStringDictionary))
+        {
+            owner.storage_lifetime()
+        } else {
+            chunk.source_storage_lifetime_observed(owner.storage_lifetime(), |layout| {
+                owner.request(layout)
+            })?
+        };
         let projected = materialize_project_output_owned(
             columns,
             chunk.record_batch().num_rows(),
@@ -1141,7 +1298,7 @@ impl TransformKernel for CompiledProjectProcessor {
                         .typed_binding(),
                 )
             },
-            |_| Ok(ProjectEncodingSource::Plain),
+            |ordinal| Ok(encodings[ordinal]),
             storage,
             owner.as_ref(),
         )?;
@@ -1312,6 +1469,20 @@ struct CompiledFilterProcessor {
     control: RuntimeKernelControl,
 }
 impl OperatorLifecycle for CompiledFilterProcessor {
+    fn begin_exit(&mut self) -> ExecutionResult<()> {
+        self.body.instance = None;
+        Ok(())
+    }
+    fn close(&mut self) -> ExecutionResult<()> {
+        self.body.instance = None;
+        Ok(())
+    }
+    fn cancel(&mut self) {
+        self.body.instance = None;
+    }
+    fn on_driver_failure(&mut self) {
+        self.body.instance = None;
+    }
     fn bind_runtime_state(&mut self, state: &RuntimeState) -> ExecutionResult<()> {
         self.control.bind_runtime_memory(state);
         Ok(())
@@ -1343,8 +1514,7 @@ impl crate::exec::pipeline::shape::TransformKernel for CompiledFilterProcessor {
         &mut self,
         _ctx: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
     ) -> ExecutionResult<crate::exec::pipeline::shape::TransformInputEnd> {
-        // Every accepted input has already emitted its sole result. This
-        // computing boundary owns no EOS payload or further materialization.
+        self.body.instance = None;
         Ok(crate::exec::pipeline::shape::TransformInputEnd::Finished)
     }
 

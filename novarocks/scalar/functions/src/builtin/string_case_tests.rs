@@ -149,9 +149,11 @@ fn string_case_actual_profiles_preserve_independent_unicode_context_and_expansio
             ] {
                 let prepared =
                     prepared_for_test_with_policy(name, &source(nullable), policy).unwrap();
+                assert!(prepared.permits_selected_row_reuse());
                 assert_eq!(prepared.contract().result_type(), &source(nullable));
                 assert_eq!(prepared.contract().decimal_overflow_policy(), policy);
                 let mut kernel = ScalarEvaluationInstance::instantiate(prepared).unwrap();
+                assert!(kernel.permits_selected_row_reuse());
                 let arguments = [EvaluatedArgument::Column(&array)];
                 let result = kernel
                     .evaluate(Selection::all(array.len()), &arguments, &Control::default())

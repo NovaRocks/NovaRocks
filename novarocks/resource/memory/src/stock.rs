@@ -17,7 +17,10 @@
 
 //! Thread-local stock. A lease must leave before await or thread migration.
 use crate::{
-    domain::FundingDomain, error::CapacityError, lane::FactToken, settlement::StepReceipt,
+    domain::{FundingDomain, FundingState},
+    error::CapacityError,
+    lane::FactToken,
+    settlement::StepReceipt,
 };
 use std::{marker::PhantomData, rc::Rc};
 #[derive(Debug)]
@@ -30,6 +33,14 @@ pub struct FundingScope {
 impl FundingDomain {
     pub fn activate(&self, stock_bytes: u64) -> Result<FundingScope, CapacityError> {
         let mut s = self.0.state.lock().unwrap();
+        self.activate_locked(&mut s, stock_bytes)
+    }
+
+    pub(crate) fn activate_locked(
+        &self,
+        s: &mut FundingState,
+        stock_bytes: u64,
+    ) -> Result<FundingScope, CapacityError> {
         if self.0.lane.production_state() != crate::lane::ProductionState::Producing {
             return Err(CapacityError::Closed {
                 account: self.affiliation().id(),

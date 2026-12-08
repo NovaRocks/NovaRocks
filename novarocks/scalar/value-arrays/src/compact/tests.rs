@@ -357,6 +357,84 @@ fn joint_compaction_copies_same_source_range_once_across_all_leaves() {
 }
 
 #[test]
+fn joint_compaction_shares_selected_dictionary_bottom_across_columns() {
+    use crate::{
+        control::{global_growth, uncontrolled},
+        storage::OwnerFacts,
+    };
+    use arrow_array::{DictionaryArray, Int32Array, StringArray, types::Int32Type};
+    use arrow_buffer::OffsetBuffer;
+
+    let body = Buffer::from_vec(vec![b'x'; 256]);
+    let bottom = Arc::new(StringArray::new(
+        OffsetBuffer::new(vec![0, 96, 96, 128, 256].into()),
+        body.clone(),
+        Some(NullBuffer::from(vec![true, false, true, true])),
+    )) as ArrayRef;
+    let make = |keys| {
+        Arc::new(DictionaryArray::<Int32Type>::new(
+            Int32Array::from(keys),
+            bottom.clone(),
+        )) as ArrayRef
+    };
+    let left = make(vec![Some(2), None, Some(2)]);
+    let right = make(vec![Some(1), Some(2), Some(1)]);
+    let overlapping = view(&[(0, 112, 16)], vec![body.clone()], None);
+    let input = [left, overlapping, right];
+    let plan = CompactViewLeaves::plan_observed(
+        &input,
+        |region| OwnerFacts {
+            source: Some("fixture"),
+            full_capacity: Some(region.capacity()),
+        },
+        &mut global_growth,
+        &mut uncontrolled,
+    )
+    .unwrap();
+    assert_eq!(plan.geometry().backing_capacity, Some(256));
+    assert_eq!(plan.geometry().referenced_bytes, 32);
+    assert_eq!(plan.copied_body_bytes(), 32);
+    let output = plan
+        .execute_observed(
+            ViewBackingRetention::CopyReferenced,
+            &mut global_growth,
+            &mut uncontrolled,
+        )
+        .unwrap();
+    let left = output[0]
+        .as_any()
+        .downcast_ref::<DictionaryArray<Int32Type>>()
+        .unwrap();
+    let right = output[2]
+        .as_any()
+        .downcast_ref::<DictionaryArray<Int32Type>>()
+        .unwrap();
+    assert!(Arc::ptr_eq(left.values(), right.values()));
+    assert_eq!(
+        left.keys_iter().collect::<Vec<_>>(),
+        [Some(1), None, Some(1)]
+    );
+    assert_eq!(
+        right.keys_iter().collect::<Vec<_>>(),
+        [Some(0), Some(1), Some(0)]
+    );
+    assert_eq!(values(left.values()), [None, Some(vec![b'x'; 32])]);
+    let new_body = left
+        .values()
+        .as_any()
+        .downcast_ref::<StringArray>()
+        .unwrap()
+        .values();
+    assert_eq!(new_body.len(), 32);
+    assert_ne!(body.data_ptr(), new_body.data_ptr());
+    assert_eq!(values(&input[1]), values(&output[1]));
+    assert_eq!(
+        arrow_raw::view_parts(output[1].as_ref()).unwrap().1[0].data_ptr(),
+        new_body.data_ptr(),
+    );
+}
+
+#[test]
 fn joint_compaction_merges_overlaps_and_trims_unused_rows_and_buffer_tables() {
     use super::{CompactViewLeaves, ViewBackingRetention};
 

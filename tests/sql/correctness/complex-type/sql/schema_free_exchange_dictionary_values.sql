@@ -17,7 +17,7 @@
 
 -- Test Objective:
 -- Preserve repeated non-inline strings and SQL NULL in both join placements.
--- The partitioned query requests a real Iceberg dictionary at scan output.
+-- The partitioned query consumes the dictionary selected by the Iceberg scan.
 -- The sender/decoder regression checks wire tags, dictionary IDs and replay.
 
 -- query 1
@@ -29,7 +29,7 @@ INSERT INTO ${case_db}.dictionary_seed VALUES
 SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = 0;
 
 -- query 2
--- @iceberg_dictionary_output=true
+-- @statement_stats=nodes>=1,processedRows>0
 -- @order_sensitive=true
 -- @explain_contains=HASH JOIN (PARTITIONED, INNER
 SELECT l.id, r.label
@@ -41,6 +41,7 @@ ORDER BY l.id;
 SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = 1073741824;
 
 -- query 4
+-- @statement_stats=nodes>=1,processedRows>0
 -- @order_sensitive=true
 -- @explain_contains=HASH JOIN (BROADCAST, INNER
 SELECT l.id, r.label

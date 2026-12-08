@@ -249,6 +249,37 @@ fn phased_funding_cannot_lose_its_already_paid_continuation_to_a_drain() {
 }
 
 #[test]
+fn maintenance_and_detach_do_not_leave_a_late_drain() {
+    model(|| {
+        let authority = authority(2);
+        let account = authority
+            .create_account(AccountKind::Work, ExternalRef::NONE)
+            .unwrap();
+        let domain = account.create_domain(1).unwrap();
+        let (entered, await_entry) = loom::sync::mpsc::channel();
+        let (finish, await_finish) = loom::sync::mpsc::channel();
+
+        let writer = domain.clone();
+        let active_scope = thread::spawn(move || {
+            let scope = writer.activate(1).unwrap();
+            entered.send(()).unwrap();
+            await_finish.recv().unwrap();
+            scope.finish();
+        });
+
+        await_entry.recv().unwrap();
+        finish.send(()).unwrap();
+        authority.maintain(1);
+        active_scope.join().unwrap();
+
+        // Both owners have finished. The next writer must not require a
+        // second maintenance pass to clear a drain from the previous scope.
+        domain.activate(0).unwrap().finish();
+        assert_eq!(domain.snapshot().authorized, 0);
+    });
+}
+
+#[test]
 fn seal_and_activation_share_the_production_local_handshake() {
     model(|| {
         let authority = authority(2);

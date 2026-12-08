@@ -22,7 +22,10 @@ use crate::{
     SourceBackingOwner, kernel_control::invalid, opaque_memory::OpaqueRetainedCharge,
     retain_source_backing,
 };
-use arrow_array::{Array, ArrayRef, BinaryViewArray, StringViewArray};
+use arrow_array::{
+    Array, ArrayRef, BinaryArray, BinaryViewArray, LargeBinaryArray, LargeStringArray, StringArray,
+    StringViewArray,
+};
 use arrow_schema::DataType;
 use novarocks_value_arrays::{
     ByteLayout, ValueFailure,
@@ -93,7 +96,7 @@ impl ByteViewOutputCharge {
     ) -> Result<ArrayRef, KernelFailure> {
         let mut live = if self.host.is_some() {
             output
-                .owned_view_backing_bytes_observed(&mut |units| observe_byte_view_work(work, units))
+                .owned_backing_bytes_observed(&mut |units| observe_byte_view_work(work, units))
                 .map_err(failure)?
         } else {
             0
@@ -144,13 +147,12 @@ fn view_structure_bytes(event: ValueStructure) -> Result<usize, KernelFailure> {
         .checked_mul(new_buffer_owners)
         .ok_or(KernelFailure::ResourceExhausted)?;
     let payload = match layout {
+        ByteLayout::Utf8 => Layout::new::<StringArray>(),
+        ByteLayout::LargeUtf8 => Layout::new::<LargeStringArray>(),
         ByteLayout::Utf8View => Layout::new::<StringViewArray>(),
+        ByteLayout::Binary => Layout::new::<BinaryArray>(),
+        ByteLayout::LargeBinary => Layout::new::<LargeBinaryArray>(),
         ByteLayout::BinaryView => Layout::new::<BinaryViewArray>(),
-        _ => {
-            return Err(invalid(
-                "byte view publication requires an exact view layout",
-            ));
-        }
     };
     let array = novarocks_type_contract::owned_resources::layout::arc_layout(payload)
         .map_err(|_| KernelFailure::ResourceExhausted)?;
@@ -158,6 +160,64 @@ fn view_structure_bytes(event: ValueStructure) -> Result<usize, KernelFailure> {
         .size()
         .checked_add(headers)
         .ok_or(KernelFailure::ResourceExhausted)
+}
+
+/// Borrowed values for an independently owned byte-array copy. Text borrows a
+/// valid string; arbitrary bytes require a binary result layout.
+#[derive(Clone, Copy)]
+pub enum ByteCopyValue<'a> {
+    Null,
+    Text(&'a str),
+    Binary(&'a [u8]),
+}
+
+/// Copy exactly the supplied rows through the original result author and Work
+/// scope. Large values use the same bounded builder as ordinary scalar calls.
+pub fn copy_owned_byte_rows_in<'a>(
+    carrier: &DataType,
+    rows: impl ExactSizeIterator<Item = ByteCopyValue<'a>> + Clone,
+    host: Option<&Arc<dyn AggregateStateAllocator>>,
+    control: &dyn KernelEvaluationControl,
+) -> Result<ArrayRef, KernelFailure> {
+    let layout = ByteLayout::from_data_type(carrier)
+        .ok_or_else(|| invalid("independent byte copy requires a byte carrier"))?;
+    let mut work = EvaluationCheckpoints::new(control);
+    work.flush()?;
+    let payload = if layout.is_view() {
+        0
+    } else {
+        let mut total = 0usize;
+        for row in rows.clone() {
+            let len = match row {
+                ByteCopyValue::Text(value) => value.len(),
+                ByteCopyValue::Binary(value) => value.len(),
+                ByteCopyValue::Null => 0,
+            };
+            total = total
+                .checked_add(len)
+                .ok_or(KernelFailure::ResourceExhausted)?;
+            work.step()?;
+        }
+        total
+    };
+    let charge = ByteViewOutputCharge::new(host)?;
+    let mut output = ValueBuilder::new(layout);
+    let mut growth = |layout| charge.grow(layout);
+    let mut observe = |units| observe_byte_view_work(&mut work, units);
+    output
+        .reserve_planned_observed(rows.len(), payload, 0, &mut growth, &mut observe)
+        .map_err(failure)?;
+    for row in rows {
+        observe(1)?;
+        match row {
+            ByteCopyValue::Text(value) => output.append_str(value, &mut growth, &mut observe),
+            ByteCopyValue::Binary(value) => output.append_bytes(value, &mut growth, &mut observe),
+            ByteCopyValue::Null => output.append_null(&mut growth, &mut observe),
+        }
+        .map_err(byte_view_write_failure)?;
+    }
+    let result = charge.finish(output, &mut work);
+    work.finish_result(result)
 }
 
 pub(crate) fn observe_byte_view_work(

@@ -125,38 +125,15 @@ fn decoder_budget_exhaustion_is_local_to_the_polling_source() {
     });
 }
 
-#[cfg(all(novarocks_dev_controls, unix))]
 #[test]
-fn mixed_page_output_keeps_utf8_and_binary_views_without_partial_dictionary() {
-    use crate::catalog_config::{PARQUET_MAX_READ_BLOCK_ROW_COUNT, parse_catalog_configuration};
-    use crate::catalog_control::IcebergCatalogControlState;
-    use crate::metadata_context::IcebergMetadataContext;
-    use crate::resources::IcebergMetadataResources;
-    use crate::test_observation::IcebergObservationSlot;
-    use crate::testkit::rest_catalog::RestTestCatalog;
-    use crate::typed_boundary::{IcebergTypedBoundary, IcebergTypedRequestControlFactory};
+fn ordinary_provider_preserves_only_proven_full_dictionaries() {
     use crate::typed_read::reader_test_fixture::fixture_table_split;
-    use crate::typed_read::{
-        HiveTransactionHandle, IcebergPageSourceProvider, IcebergReadSplit, IcebergRuntimeRelation,
-    };
+    use crate::typed_read::runtime::{IcebergExecutionReadRuntime, IcebergReadExecution};
+    use crate::typed_read::{IcebergPageSourceProvider, IcebergReadSplit, IcebergRuntimeRelation};
     use arrow::array::{BinaryArray, BinaryViewArray};
-    use novarocks_failpoint::{
-        liveness::{PreparedRoleSession, RunnerSession},
-        scope::ProcessBinding,
-        session::{DECLARATION_VERSION, DomainGrant, SessionDeclaration, SessionRole},
-        target_binding::{StatementInputNomination, StatementWorkNomination},
-    };
-    use novarocks_spi::connector::read_stack::adapter::{
-        ProviderReadPageSourceProvider, ReadRuntimeAdapter,
-    };
     use novarocks_spi::connector::read_stack::{
-        Assignment, CompleteAllDynamicFilter, ConnectorReadRelationKind,
-        ConnectorReadRequestControlFactory, ConnectorSession,
-    };
-    use novarocks_spi::connector::{
-        CatalogHandle, CatalogVersion, ConnectorInstanceDescriptor, ConnectorInstanceId,
-        ConnectorPlanningContext, ConnectorProviderId, ConnectorRequestContext, ConnectorStopOwner,
-        ProviderBindingEpoch,
+        Assignment, CompleteAllDynamicFilter, ConnectorSession,
+        adapter::ProviderReadPageSourceProvider,
     };
     use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
     use parquet::basic::Encoding;
@@ -164,100 +141,7 @@ fn mixed_page_output_keeps_utf8_and_binary_views_without_partial_dictionary() {
     use std::time::SystemTime;
 
     let runtime = tokio_runtime();
-    let fixture = RestTestCatalog::start();
-    let liveness = tempfile::Builder::new()
-        .prefix("s4e-dict-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    let instance_id = ConnectorInstanceId::parse("ice").unwrap();
-    let configuration = parse_catalog_configuration(
-        "ice",
-        &fixture
-            .catalog_properties()
-            .into_iter()
-            .chain([(
-                PARQUET_MAX_READ_BLOCK_ROW_COUNT.to_owned(),
-                "128".to_owned(),
-            )])
-            .collect::<Vec<_>>(),
-    )
-    .unwrap();
-    let slot = IcebergObservationSlot::default();
-    let resources = IcebergMetadataResources::new(read_binding(&runtime), runtime.handle().clone())
-        .with_test_observation(slot.clone());
-    let metadata =
-        IcebergMetadataContext::try_new(IcebergCatalogControlState::new(configuration), resources)
-            .expect("local REST control generation");
-    let boundary = Arc::new(IcebergTypedBoundary::new(
-        ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-            instance_id: instance_id.clone(),
-        },
-        ProviderBindingEpoch::new(),
-        CatalogHandle::new(instance_id, CatalogVersion::from_bytes([1; 32])),
-        HiveTransactionHandle::new(true, [2; 16]),
-        Arc::new(metadata),
-    ));
-    let adapter = ReadRuntimeAdapter::new(boundary.clone());
-    let control_factory = IcebergTypedRequestControlFactory::new(boundary);
-
-    let declaration = SessionDeclaration {
-        schema_version: DECLARATION_VERSION,
-        session_id: "dictionary-session".into(),
-        launch_id: "dictionary-launch".into(),
-        role: SessionRole::Fe,
-        lifetime_millis: 30_000,
-        liveness_socket: liveness.path().join("live.sock"),
-        handshake_secret: "abcdefghijklmnopqrstuvwxyz0123456789".into(),
-        domain_grants: [("enable-dictionary", true), ("disable-dictionary", false)]
-            .into_iter()
-            .map(|(token, selected)| DomainGrant {
-                domain: IcebergObservationSlot::DOMAIN.into(),
-                grant_id: token.into(),
-                parameters: serde_json::json!({
-                    "action": "read-dictionary",
-                    "statement_run_token": token,
-                    "dictionary_output": selected,
-                }),
-            })
-            .collect(),
-    };
-    let path = liveness.path().join("declaration.json");
-    declaration.write_private(&path).unwrap();
-    let prepared = PreparedRoleSession::read_and_claim(&path, SessionRole::Fe).unwrap();
-    let mut runner = RunnerSession::start(declaration).unwrap();
-    let frontend = novarocks_types::FrontendProcessId::new_v7();
-    let mut role = prepared.bind(ProcessBinding::Frontend(frontend)).unwrap();
-    slot.activate(role.scope().grants_for(IcebergObservationSlot::DOMAIN))
-        .unwrap();
-
-    let nomination = |token: &str| {
-        let input = StatementInputNomination {
-            target_session_id: "dictionary-session".to_owned(),
-            target_launch_id: "dictionary-launch".to_owned(),
-            statement_run_token: token.to_owned(),
-            frontend_process_id: frontend.to_string(),
-            session_key: 1,
-            sql_sha256: [1; 32],
-        };
-        let selected = StatementWorkNomination {
-            target_session_id: input.target_session_id.clone(),
-            statement_run_token: input.statement_run_token.clone(),
-            frontend_process_id: input.frontend_process_id.clone(),
-            session_key: input.session_key,
-            statement_generation: 3,
-        };
-        slot.pin_statement_input(&input).unwrap();
-        slot.nominate_writer_statement(&input, &selected).unwrap();
-        selected
-    };
-    let enabled = nomination("enable-dictionary");
-    let disabled = nomination("disable-dictionary");
-    let sibling = StatementWorkNomination {
-        statement_generation: 4,
-        ..enabled.clone()
-    };
-
+    let fixture = tempfile::tempdir().unwrap();
     let schema = IcebergSchema::builder()
         .with_fields(vec![
             NestedField::optional(1, "label", Type::Primitive(PrimitiveType::String)).into(),
@@ -292,8 +176,8 @@ fn mixed_page_output_keeps_utf8_and_binary_views_without_partial_dictionary() {
         Some(b"\xff\x00".as_slice()),
         Some(b"".as_slice()),
     ];
-    let write = |path: &Path, labels: &[Option<String>], mixed: bool| {
-        let mut props = WriterProperties::builder();
+    let write = |path: &Path, labels: &[Option<String>], dictionary: bool, mixed: bool| {
+        let mut props = WriterProperties::builder().set_dictionary_enabled(dictionary);
         if mixed {
             // The FS oracle uses these limits to put both dictionary and
             // plain data pages in the same Parquet column chunk.
@@ -334,14 +218,24 @@ fn mixed_page_output_keeps_utf8_and_binary_views_without_partial_dictionary() {
             .column(0)
             .page_encoding_stats_mask()
             .unwrap();
-        assert!(encodings.is_set(Encoding::RLE_DICTIONARY));
-        assert_eq!(encodings.is_set(Encoding::PLAIN), mixed);
+        assert_eq!(encodings.is_set(Encoding::RLE_DICTIONARY), dictionary);
+        assert_eq!(encodings.is_set(Encoding::PLAIN), !dictionary || mixed);
         fixture_table_split(path, &schema, labels.len() as i64)
     };
-    let (dictionary_table, dictionary_split) =
-        write(&fixture.path().join("dictionary.parquet"), &labels, false);
-    let (mixed_table, mixed_split) =
-        write(&fixture.path().join("mixed.parquet"), &mixed_labels, true);
+    let (dictionary_table, dictionary_split) = write(
+        &fixture.path().join("dictionary.parquet"),
+        &labels,
+        true,
+        false,
+    );
+    let (mixed_table, mixed_split) = write(
+        &fixture.path().join("mixed.parquet"),
+        &mixed_labels,
+        true,
+        true,
+    );
+    let (plain_table, plain_split) =
+        write(&fixture.path().join("plain.parquet"), &labels, false, false);
 
     let provider = IcebergPageSourceProvider::new(
         read_binding(&runtime),
@@ -367,85 +261,33 @@ fn mixed_page_output_keeps_utf8_and_binary_views_without_partial_dictionary() {
     let filter: Arc<dyn DynamicFilter<IcebergColumnHandle>> =
         Arc::new(CompleteAllDynamicFilter::new(Default::default()));
 
-    for (statement, table, split, expected, dictionary) in [
+    let provider: &dyn ProviderReadPageSourceProvider<IcebergExecutionReadRuntime> = &provider;
+    let mut execution = IcebergReadExecution::default();
+    execution.sizing.max_read_rows = 128;
+    for (table, split, expected, dictionary) in [
         (
-            None,
-            &dictionary_table,
-            &dictionary_split,
-            labels.as_slice(),
-            false,
-        ),
-        (
-            Some(&sibling),
-            &dictionary_table,
-            &dictionary_split,
-            labels.as_slice(),
-            false,
-        ),
-        (
-            Some(&disabled),
-            &dictionary_table,
-            &dictionary_split,
-            labels.as_slice(),
-            false,
-        ),
-        (
-            Some(&enabled),
             &dictionary_table,
             &dictionary_split,
             labels.as_slice(),
             true,
         ),
-        (
-            Some(&enabled),
-            &mixed_table,
-            &mixed_split,
-            mixed_labels.as_slice(),
-            false,
-        ),
+        (&mixed_table, &mixed_split, mixed_labels.as_slice(), false),
+        (&plain_table, &plain_split, labels.as_slice(), false),
     ] {
-        let request = ConnectorRequestContext::try_new(
-            Instant::now() + Duration::from_secs(15),
-            ConnectorStopOwner::new().view(),
-            1 << 20,
-            1 << 22,
-        )
-        .unwrap();
-        if let Some(statement) = statement {
-            request.request_scope_extension_or_insert_with(|| statement.clone());
-        }
-        let control = control_factory
-            .for_planning(&ConnectorPlanningContext::try_from_request(request).unwrap())
-            .unwrap();
         let relation = IcebergRuntimeRelation::Table(table.clone());
-        let opaque = control
-            .metadata()
-            .relation(
+        let budget = ConnectorPollBudget::new();
+        let mut stream = provider
+            .create_page_stream(
                 &session,
-                ConnectorReadRelationKind::Table,
-                adapter.wrap_table(relation.clone()),
+                &relation,
+                Some(&execution),
+                &IcebergReadSplit::Data(split.clone()),
+                1,
+                &columns,
+                &filter,
+                &budget,
             )
             .unwrap();
-        let execution = adapter.read_execution(&opaque).unwrap().unwrap();
-        assert_eq!(
-            execution.preserve_top_level_dictionary,
-            statement == Some(&enabled)
-        );
-        let budget = ConnectorPollBudget::new();
-        let mut stream = <IcebergPageSourceProvider as ProviderReadPageSourceProvider<
-            IcebergTypedBoundary,
-        >>::create_page_stream(
-            &provider,
-            &session,
-            &relation,
-            Some(execution),
-            &IcebergReadSplit::Data(split.clone()),
-            1,
-            &columns,
-            &filter,
-            &budget,
-        )
-        .unwrap();
         runtime.block_on(async {
             let mut offset = 0;
             loop {
@@ -491,16 +333,4 @@ fn mixed_page_output_keeps_utf8_and_binary_views_without_partial_dictionary() {
             stream.close().await.unwrap();
         });
     }
-    assert_eq!(
-        role.scope()
-            .observations()
-            .iter()
-            .filter(|event| event.event == "hit")
-            .map(|event| event.grant_id.as_str())
-            .collect::<Vec<_>>(),
-        ["disable-dictionary", "enable-dictionary"],
-    );
-    role.close_and_join().unwrap();
-    slot.close();
-    runner.end_and_join().unwrap();
 }

@@ -6,13 +6,6 @@ Brighton Marina	2
 NULL	1
 
 -- query 4
--- types	varchar	bigint
-label	n
-Björk Harbour	1
-Brighton Marina	2
-NULL	1
-
--- query 5
 -- types	varbinary	varchar
 payload	label
 AAECAwQFBgcICQoLDA==	Brighton Marina
@@ -20,15 +13,7 @@ AAECAwQFBgcICQoLDA==	Brighton Marina
 ""	Björk Harbour
 NULL	NULL
 
--- query 6
--- types	varbinary	varchar
-payload	label
-AAECAwQFBgcICQoLDA==	Brighton Marina
-/wA=	Brighton Marina
-""	Björk Harbour
-NULL	NULL
-
--- query 9
+-- query 7
 -- types	bigint	bigint
 n	total
 512	8388608

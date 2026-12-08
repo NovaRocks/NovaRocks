@@ -32,7 +32,10 @@ use novarocks_memory::Account;
 use crate::{
     exec::{
         chunk::Chunk,
-        pipeline::driver_step::{DriverStep, check_work, run_work},
+        pipeline::{
+            driver_step::{DriverStep, check_work, run_work},
+            operator::InputConstructionFactory,
+        },
     },
     runtime::{
         observable::Observable,
@@ -336,6 +339,7 @@ impl RetainedLane {
         &self,
         source: &Chunk,
         root_ordinals: &[usize],
+        factory: Option<&dyn InputConstructionFactory>,
         step: &mut DriverStep<'_>,
     ) -> ExecutionResult<bool> {
         step.checkpoint()?;
@@ -344,7 +348,8 @@ impl RetainedLane {
         }
         let account = step.delivery_account();
         let chunk = run_work(account, || {
-            source.try_retained_projection(root_ordinals, || step.checkpoint())
+            let projected = source.try_retained_projection(root_ordinals, || step.checkpoint())?;
+            super::retained_views::compact_growing_chunk(projected, factory, &step.kernel_control())
         })
         .map_err(|error| step.locate(error))?;
         self.append_prepared(chunk, account)

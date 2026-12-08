@@ -159,6 +159,16 @@ impl<'call, 'a> ScalarCallInput<'call, 'a> {
 /// Dispatch is once per selected batch, not once per row.
 pub trait PreparedScalarKernel: Send + Sync + fmt::Debug {
     fn contract(&self) -> &Arc<ScalarCallContract>;
+    /// Each demanded row depends only on its selected arguments and the
+    /// frozen call environment. Equal rows may share a result or row
+    /// diagnostic. The implementation observes no selection-wide semantics
+    /// and has no input-dependent whole-invocation failure.
+    ///
+    /// This is a local implementation proof. The caller must still check the
+    /// bound effects, control domain, and equivalence of every argument.
+    fn permits_selected_row_reuse(&self) -> bool {
+        false
+    }
     /// Scalar (one borrowed Arrow row) and Column are equivalent at this
     /// selected argument position. Callers still prove per-row independence
     /// and preserve the original invocation's effects and source custody.
@@ -458,6 +468,9 @@ impl ScalarEvaluationInstance {
     }
     pub fn invocation_resource_profile(&self) -> Option<crate::ScalarInvocationResourceProfile> {
         self._prepared.invocation_resource_profile()
+    }
+    pub fn permits_selected_row_reuse(&self) -> bool {
+        self._prepared.permits_selected_row_reuse()
     }
     pub fn supports_scalar_broadcast(&self, ordinal: usize) -> bool {
         self._prepared.supports_scalar_broadcast(ordinal)

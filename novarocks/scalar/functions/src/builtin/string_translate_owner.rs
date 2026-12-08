@@ -260,6 +260,10 @@ impl PreparedScalarKernel for PreparedStringTranslate {
         &self.contract
     }
 
+    fn permits_selected_row_reuse(&self) -> bool {
+        true
+    }
+
     fn instance_retained_upper_bound(&self) -> usize {
         // The immutable discriminator is the instance's only owned state.
         // This representational bound is not a formal Account/grant receipt.

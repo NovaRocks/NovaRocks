@@ -551,7 +551,9 @@ fn append_reference_range<'a, E>(
     Ok(())
 }
 
+mod dictionary;
 mod joint;
+pub use dictionary::is_string_dictionary;
 pub use joint::{CompactViewLeaves, RetainedViewGeometry, ViewBackingRetention};
 
 #[cfg(test)]

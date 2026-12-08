@@ -63,6 +63,34 @@ pub struct CompiledExpressionInstance {
     #[cfg(test)]
     slot_source_observer: Option<Arc<input_source::SlotSourceObserver>>,
     allocator: Option<Arc<dyn novarocks_functions::AggregateStateAllocator>>,
+    dictionary_cache: dictionary_cache::DictionaryCache,
+    dictionary_dependencies:
+        Option<BTreeMap<ExpressionUseId, dictionary_reuse::DictionaryDependency>>,
+}
+
+/// The result of a projection whose installed output port accepts dictionary
+/// strings. A dictionary result has already passed requiredness and has no
+/// row-error journal.
+pub enum EvaluatedProjection<'a> {
+    Ordinary(SelectedValues<'a>),
+    /// A computed result whose Arrow buffers carry all required storage.
+    Dictionary(ArrayRef),
+    /// An exact source Slot. Its original field and storage must stay live.
+    ForwardedDictionary {
+        ordinal: usize,
+        array: ArrayRef,
+    },
+}
+
+impl<'a> EvaluatedProjection<'a> {
+    fn ordinary<R>(self) -> Result<SelectedValues<'a>, ExprEvaluationFailure<R>> {
+        match self {
+            Self::Ordinary(values) => Ok(values),
+            Self::Dictionary(_) | Self::ForwardedDictionary { .. } => {
+                Err(internal("ordinary root published an encoded result").into())
+            }
+        }
+    }
 }
 
 fn invalid(message: &str) -> KernelFailure {
@@ -535,6 +563,8 @@ impl CompiledExpressionInstance {
             #[cfg(test)]
             slot_source_observer: None,
             allocator: None,
+            dictionary_cache: Default::default(),
+            dictionary_dependencies: None,
         })
     }
     /// Evaluate a checked root in the actual domain authored by its caller.
@@ -554,7 +584,9 @@ impl CompiledExpressionInstance {
             activation,
             control,
             host,
-        )
+            false,
+        )?
+        .ordinary()
     }
     /// Evaluate another root against this synchronous batch's checked port.
     pub fn evaluate_on_batch<'a, R>(
@@ -572,6 +604,29 @@ impl CompiledExpressionInstance {
             activation,
             control,
             host,
+            false,
+        )?
+        .ordinary()
+    }
+
+    /// Use the same checked root under an output port that accepts a string
+    /// dictionary. Existing row demand and failure behavior still apply.
+    pub fn evaluate_projection_on_batch<'a, R>(
+        &mut self,
+        batch: &EvaluationBatch<'_>,
+        invocation: ScalarInvocationScope<'a>,
+        activation: novarocks_functions::ScalarInvocationActivation,
+        control: &dyn KernelEvaluationControl,
+        host: &mut dyn ScalarCallHost<Refusal = R>,
+    ) -> Result<EvaluatedProjection<'a>, ExprEvaluationFailure<R>> {
+        self.evaluate_input_controlled(
+            FrameInput::shared(batch),
+            invocation.actual_domain(),
+            invocation.demand(),
+            activation,
+            control,
+            host,
+            true,
         )
     }
     #[cfg(test)]
@@ -586,13 +641,15 @@ impl CompiledExpressionInstance {
         activation: novarocks_functions::ScalarInvocationActivation,
         control: &dyn KernelEvaluationControl,
         host: &mut dyn ScalarCallHost<Refusal = R>,
-    ) -> Result<SelectedValues<'a>, ExprEvaluationFailure<R>> {
+        allow_dictionary: bool,
+    ) -> Result<EvaluatedProjection<'a>, ExprEvaluationFailure<R>> {
         use novarocks_functions::ScalarInvocationActivation;
         if self.failed {
             return Err(KernelFailure::InstanceFailed.into());
         }
         if activation == ScalarInvocationActivation::ValidateOnly && !selection.is_empty() {
             self.failed = true;
+            self.clear_dictionary_cache();
             return Err(invalid("nonempty root demand cannot be validation-only").into());
         }
         #[cfg(test)]
@@ -615,7 +672,14 @@ impl CompiledExpressionInstance {
         };
         let result = (|| {
             observed.checkpoint(0)?;
-            self.evaluate_once::<R>(input, actual_domain, selection, activation, &mut work)
+            self.evaluate_once::<R>(
+                input,
+                actual_domain,
+                selection,
+                activation,
+                allow_dictionary,
+                &mut work,
+            )
         })();
         // A positively installed whole-invocation root preserves every first
         // failure, including entry validation before any leaf is created.
@@ -626,8 +690,15 @@ impl CompiledExpressionInstance {
         };
         if result.is_err() {
             self.failed = true;
+            self.clear_dictionary_cache();
         }
         result
+    }
+
+    /// Release private entries at an operator safe point. Published data
+    /// continues to hold its own allocation until its last reader exits.
+    pub fn clear_dictionary_cache(&mut self) {
+        self.dictionary_cache.clear();
     }
     fn evaluate_once<'a, R>(
         &mut self,
@@ -635,8 +706,9 @@ impl CompiledExpressionInstance {
         actual_domain: Selection<'a>,
         selection: Selection<'a>,
         activation: novarocks_functions::ScalarInvocationActivation,
+        allow_dictionary: bool,
         work: &mut Work<'_, '_, R>,
-    ) -> Result<SelectedValues<'a>, ExprEvaluationFailure<R>> {
+    ) -> Result<EvaluatedProjection<'a>, ExprEvaluationFailure<R>> {
         if input.num_rows() != selection.batch_rows() {
             return Err(invalid("selection differs from actual input batch rows").into());
         }
@@ -656,7 +728,14 @@ impl CompiledExpressionInstance {
                     invalid("actual input differs from the root's empty one-row port").into(),
                 );
             }
-            return self.evaluate_root::<R>(input, actual_domain, selection, activation, work);
+            return self.evaluate_root::<R>(
+                input,
+                actual_domain,
+                selection,
+                activation,
+                allow_dictionary,
+                work,
+            );
         }
         let frozen = layout.schema();
         let shared = input.shared_structure();
@@ -718,7 +797,46 @@ impl CompiledExpressionInstance {
             }
             work.step()?;
         }
-        self.evaluate_root::<R>(input, actual_domain, selection, activation, work)
+        if allow_dictionary
+            && activation == novarocks_functions::ScalarInvocationActivation::Activated
+            && !selection.is_empty()
+            && selection.is_all()
+            && actual_domain.is_all()
+            && selection.batch_rows() == actual_domain.batch_rows()
+            && let Some(root) = self.program.root(self.root)
+            && matches!(
+                self.program
+                    .definitions()
+                    .node(root.definition)
+                    .map(|node| node.kind()),
+                Some(StaticExprKind::Input)
+            )
+            && let Some(source) = self.program.input(root.use_id)
+            && source.scope == self.input
+        {
+            let ordinal = source.ordinal as usize;
+            let ty = layout
+                .ordinal_type(ordinal)
+                .ok_or_else(|| invalid("missing exact incoming scope type"))?;
+            let column = input
+                .checked_column(ordinal)
+                .ok_or_else(|| invalid("slot source ordinal is absent"))?;
+            let (array, _) = column.into_parts();
+            if self::input::is_direct_string_dictionary(ty.data_type(), array.data_type()) {
+                return Ok(EvaluatedProjection::ForwardedDictionary {
+                    ordinal,
+                    array: array.clone(),
+                });
+            }
+        }
+        self.evaluate_root::<R>(
+            input,
+            actual_domain,
+            selection,
+            activation,
+            allow_dictionary,
+            work,
+        )
     }
     /// Original checked lexical Slot facts for this actual root. Repeated
     /// occurrences may name one ordinal; consumers deduplicate coordinates.
@@ -737,8 +855,48 @@ impl CompiledExpressionInstance {
         actual_domain: Selection<'a>,
         selection: Selection<'a>,
         activation: novarocks_functions::ScalarInvocationActivation,
+        allow_dictionary: bool,
         work: &mut Work<'_, '_, R>,
-    ) -> Result<SelectedValues<'a>, ExprEvaluationFailure<R>> {
+    ) -> Result<EvaluatedProjection<'a>, ExprEvaluationFailure<R>> {
+        self.dictionary_cache.release_inactive();
+        let dictionary_batch = input.shared_structure().filter(|_| {
+            !selection.is_empty()
+                && input
+                    .columns_with_ordinals()
+                    .any(|(_, array)| matches!(array.data_type(), DataType::Dictionary(..)))
+        });
+        if dictionary_batch.is_some() && !self.dictionary_cache.has_allocator() {
+            work.flush()?;
+            if let Some(host) = work.scalar_host.as_deref_mut()
+                && let Some(allocator) = host.open_retention()?
+            {
+                self.dictionary_cache.install(allocator);
+            }
+        }
+        let dictionary = if let Some(batch) = dictionary_batch
+            && self.dictionary_cache.has_allocator()
+        {
+            if self.dictionary_dependencies.is_none() {
+                let root = self
+                    .program
+                    .root(self.root)
+                    .ok_or_else(|| invalid("missing actual compiled expression root"))?;
+                self.dictionary_dependencies = Some(dictionary_reuse::classify(
+                    &self.program,
+                    root.use_id,
+                    self.input,
+                    work,
+                )?);
+            }
+            Some(guarded::DictionaryBatch {
+                identity: batch.identity(),
+                dependencies: self.dictionary_dependencies.as_ref().unwrap(),
+                cache: &mut self.dictionary_cache,
+                publish_at_root: allow_dictionary,
+            })
+        } else {
+            None
+        };
         let result = guarded::evaluate_tree::<R>(
             &self.program,
             self.root,
@@ -750,8 +908,15 @@ impl CompiledExpressionInstance {
             &mut self.instances,
             &mut self.json_constants,
             self.allocator.as_ref(),
+            dictionary,
             work,
         )?;
+        let result = match result {
+            guarded::TreeOutput::Value(value) => value,
+            guarded::TreeOutput::Dictionary(array) => {
+                return Ok(EvaluatedProjection::Dictionary(array));
+            }
+        };
         let root = self
             .program
             .root(self.root)
@@ -764,7 +929,9 @@ impl CompiledExpressionInstance {
         else {
             return Err(invalid("actual root is not a value").into());
         };
-        finish_root_value(result, ty, selection, self.allocator.as_ref(), work).map_err(Into::into)
+        finish_root_value(result, ty, selection, self.allocator.as_ref(), work)
+            .map(EvaluatedProjection::Ordinary)
+            .map_err(Into::into)
     }
 }
 
@@ -1190,7 +1357,10 @@ mod input;
 mod input_container;
 
 pub use failure::{ExprEvaluationFailure, RequiredExpressionRowError, ScalarCallFailure};
-pub use host::{ScalarCallHost, ScalarCallPhase, ScalarCallRequestFacts};
+pub use host::{
+    ScalarCallHost, ScalarCallPhase, ScalarCallRequestFacts, ScalarRetentionAllocation,
+    ScalarRetentionAllocator,
+};
 pub use input::{
     EvaluationBatch, EvaluationInput, InputColumnProjection, InputSourceStorage,
     InputStorageFailure,
@@ -1198,6 +1368,8 @@ pub use input::{
 
 mod boolean_region;
 mod constant_projection;
+mod dictionary_cache;
+mod dictionary_reuse;
 mod filter_conjunction;
 mod guarded;
 mod input_source;

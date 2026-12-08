@@ -636,14 +636,11 @@ impl ScalarRowsOwner {
 }
 
 #[cfg(test)]
-#[test]
-fn split_to_map_view_publishes_exact_children_and_selected_row_errors() {
-    use crate::builtin::array_invocation_test_support::Control;
-    use crate::{
-        EvaluatedArgument, FunctionArgument, FunctionValueType, ScalarEvaluationInstance,
-        ScopedExpressionEffects, Selection, specialize_scalar,
-    };
-    use arrow_array::{Array, ArrayRef, MapArray, StringViewArray};
+fn prepare_test_row_owner(
+    name: &str,
+    arguments: &[crate::FunctionArgument],
+) -> Arc<dyn PreparedScalarKernel> {
+    use crate::{ScopedExpressionEffects, specialize_scalar};
     use novarocks_type_contract::{
         DecimalOverflowPolicy, EvaluationDemand, EvaluationRegionId, ExpressionEffectContext,
         ExpressionUseId, SemanticParameters,
@@ -651,21 +648,13 @@ fn split_to_map_view_publishes_exact_children_and_selected_row_errors() {
 
     let (_, signatures) = super::registry::builtin_scalar_declarations()
         .into_iter()
-        .find(|(name, _)| name == "split_to_map")
+        .find(|(candidate, _)| name == *candidate)
         .unwrap();
-    let (declaration, resolver) = super::catalogue::scalar_definition_parts(
-        "split_to_map",
-        &signatures,
-        FunctionKind::Scalar,
-    )
-    .unwrap();
-    let owner = ScalarRowsOwner::new("split_to_map", declaration, resolver).unwrap();
-    let arguments = std::array::from_fn::<_, 3, _>(|_| FunctionArgument::Value {
-        value_type: FunctionValueType::new(DataType::Utf8View, true),
-        constant: None,
-    });
+    let (declaration, resolver) =
+        super::catalogue::scalar_definition_parts(name, &signatures, FunctionKind::Scalar).unwrap();
+    let owner = ScalarRowsOwner::new(name, declaration, resolver).unwrap();
     let request = FunctionBindingRequest {
-        arguments: &arguments,
+        arguments,
         logical_argument_count: arguments.len(),
         expected_result_type: None,
     };
@@ -676,9 +665,11 @@ fn split_to_map_view_publishes_exact_children_and_selected_row_errors() {
         region: EvaluationRegionId::new(7),
         demand: EvaluationDemand::Value,
     };
-    let uses = [42, 43, 44].map(|id| Some(ExpressionUseId::new(id)));
+    let uses = (0..arguments.len())
+        .map(|ordinal| Some(ExpressionUseId::new(42 + ordinal as u32)))
+        .collect::<Vec<_>>();
     let parameters = SemanticParameters::try_new([]).unwrap();
-    let prepared = specialize_scalar(
+    specialize_scalar(
         &owner,
         CallEffectInput {
             context: context.into(),
@@ -697,7 +688,69 @@ fn split_to_map_view_publishes_exact_children_and_selected_row_errors() {
         compile,
     )
     .unwrap()
-    .into_prepared();
+    .into_prepared()
+}
+
+#[cfg(test)]
+#[test]
+fn assert_true_preserves_the_whole_selected_message_domain() {
+    use crate::builtin::array_invocation_test_support::Control;
+    use crate::{
+        EvaluatedArgument, FunctionArgument, FunctionValueType, ScalarEvaluationInstance, Selection,
+    };
+    use arrow_array::{ArrayRef, BooleanArray, StringArray};
+
+    let arguments = [DataType::Boolean, DataType::Utf8].map(|carrier| FunctionArgument::Value {
+        value_type: FunctionValueType::new(carrier, true),
+        constant: None,
+    });
+    let prepared = prepare_test_row_owner("assert_true", &arguments);
+    assert!(!prepared.permits_selected_row_reuse());
+    let mut kernel = ScalarEvaluationInstance::instantiate(prepared).unwrap();
+    assert!(!kernel.permits_selected_row_reuse());
+
+    let conditions: ArrayRef = Arc::new(BooleanArray::from(vec![true, false, true, false]));
+    let messages: ArrayRef = Arc::new(StringArray::from(vec![
+        Some("undemanded"),
+        None,
+        Some("first selected message"),
+        Some("last selected message"),
+    ]));
+    let arguments = [
+        EvaluatedArgument::Column(&conditions),
+        EvaluatedArgument::Column(&messages),
+    ];
+    let result = kernel
+        .evaluate(
+            Selection::try_sparse(4, &[1, 2, 3]).unwrap(),
+            &arguments,
+            &Control::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        result
+            .errors()
+            .iter()
+            .map(|error| (error.selected_ordinal(), error.message()))
+            .collect::<Vec<_>>(),
+        [(0, "first selected message"), (2, "first selected message")]
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn split_to_map_view_publishes_exact_children_and_selected_row_errors() {
+    use crate::builtin::array_invocation_test_support::Control;
+    use crate::{
+        EvaluatedArgument, FunctionArgument, FunctionValueType, ScalarEvaluationInstance, Selection,
+    };
+    use arrow_array::{Array, ArrayRef, MapArray, StringViewArray};
+
+    let arguments = std::array::from_fn::<_, 3, _>(|_| FunctionArgument::Value {
+        value_type: FunctionValueType::new(DataType::Utf8View, true),
+        constant: None,
+    });
+    let prepared = prepare_test_row_owner("split_to_map", &arguments);
     let mut kernel = ScalarEvaluationInstance::instantiate(prepared).unwrap();
     let text: ArrayRef = Arc::new(StringViewArray::from(vec![
         Some("long selected key=;b=long selected value"),

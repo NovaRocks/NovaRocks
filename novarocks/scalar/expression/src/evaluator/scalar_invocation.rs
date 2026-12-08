@@ -49,6 +49,22 @@ impl PreparedCall<'_> {
     pub(super) fn is_invocation(self) -> bool {
         matches!(self, Self::Invocation(_))
     }
+    pub(super) fn permits_selected_row_reuse(self) -> bool {
+        use novarocks_type_contract::{ArgumentControl, FunctionInstanceState};
+
+        let Self::Kernel(prepared) = self else {
+            return false;
+        };
+        let effects = prepared.contract().effects();
+        prepared.permits_selected_row_reuse()
+            && matches!(
+                effects.argument_control,
+                ArgumentControl::Eager | ArgumentControl::OrderedNull
+            )
+            && !effects.value_stability.is_volatile()
+            && effects.instance_state == FunctionInstanceState::None
+            && effects.observable_effects.is_empty()
+    }
     pub(super) fn instantiate(
         self,
         allocator: Option<Arc<dyn AggregateStateAllocator>>,

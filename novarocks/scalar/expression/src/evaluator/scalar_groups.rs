@@ -29,7 +29,6 @@ use novarocks_functions::{
     AggregateStateAllocator, EvaluatedArgument, KernelFailure, RowDataError,
     ScalarInvocationActivation, SelectedValues, Selection, opaque_memory::OpaqueReservation,
 };
-use novarocks_type_contract::{ArgumentControl, FunctionInstanceState};
 use std::{
     collections::BTreeMap,
     hash::{DefaultHasher, Hash, Hasher},
@@ -65,15 +64,7 @@ impl Groups {
         else {
             return Ok(None);
         };
-        let effects = prepared.contract().effects();
-        if !matches!(
-            effects.argument_control,
-            ArgumentControl::Eager | ArgumentControl::OrderedNull
-        ) || effects.value_stability.is_volatile()
-            || effects.instance_state != FunctionInstanceState::None
-            || !effects.observable_effects.is_empty()
-            || active.len() < 2
-        {
+        if active.len() < 2 || !prepared.permits_selected_row_reuse() {
             return Ok(None);
         }
 
@@ -442,28 +433,14 @@ impl EqualMappedRows {
         allocator: Option<&Arc<dyn AggregateStateAllocator>>,
         work: &mut Work<'_, '_, impl Sized>,
     ) -> Result<Option<Self>, KernelFailure> {
-        let scalar_invocation::PreparedCall::Kernel(kernel) = prepared else {
-            return Ok(None);
-        };
-        let effects = prepared.contract().effects();
-        if active.len() < 2
-            || effects.value_stability.is_volatile()
-            || effects.instance_state != FunctionInstanceState::None
-            || !effects.observable_effects.is_empty()
-            || !matches!(
-                effects.argument_control,
-                ArgumentControl::Eager | ArgumentControl::OrderedNull
-            )
-        {
+        if active.len() < 2 || !prepared.permits_selected_row_reuse() {
             return Ok(None);
         }
         let mut mapped_argument = false;
-        for (argument, child) in children.iter().enumerate() {
+        for child in children {
             work.step()?;
             match child.uncontinued() {
-                Value::Mapped(_) if kernel.supports_scalar_broadcast(argument) => {
-                    mapped_argument = true;
-                }
+                Value::Mapped(_) => mapped_argument = true,
                 Value::Constant(_) | Value::ConstantView(_) => {}
                 // A different logical column can change both the value and the
                 // first failing call. Keep the original per-row selection.

@@ -20,7 +20,8 @@ use crate::sync::Ordering;
 use crate::{
     account::{MAX_DEPTH, Path, node_publish},
     domain::{FundingDomain, FundingState},
-    error::CapacityError,
+    error::{CapacityError, FundingAdmissionError},
+    stock::FundingScope,
 };
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StepReceipt {
@@ -30,6 +31,14 @@ pub struct StepReceipt {
     pub committed: u64,
     pub next_step: Result<(), CapacityError>,
 }
+
+#[derive(Clone, Copy)]
+enum RefillKind {
+    Ordinary,
+    External,
+    OptionalScope,
+}
+
 impl FundingDomain {
     /// Accepts facts even if the next step is denied. A funded conversion is
     /// local; debt and a real commitment reduction are hierarchical events.
@@ -149,16 +158,45 @@ impl FundingDomain {
     /// Issue new local rights under all ancestor qualifications. The amount
     /// transferred from account slack has exactly one redeeming domain.
     pub fn refill(&self, bytes: u64) -> Result<(), CapacityError> {
-        self.refill_rights(bytes, false)
+        self.refill_rights(bytes, RefillKind::Ordinary, |_| Ok(()))
+            .map_err(|error| error.into_cause().with_requested(bytes))
+    }
+
+    /// Refill and protect optional backing from the same ledger transaction.
+    /// A prospective decline never enters or settles a production scope.
+    pub fn activate_optional(&self, bytes: u64) -> Result<FundingScope, FundingAdmissionError> {
+        let owner = self.affiliation();
+        owner.check_optional_funding()?;
+        self.refill_rights(bytes, RefillKind::OptionalScope, |state| {
+            self.activate_locked(state, 0)
+                .map_err(FundingAdmissionError::Failed)
+        })
+        .map_err(|error| {
+            if matches!(error, FundingAdmissionError::Failed(_)) {
+                // A real lifecycle failure may occur after the positive
+                // qualification and before the exact writer can enter.
+                self.trim_idle_to(0);
+            }
+            owner
+                .check_optional_funding()
+                .err()
+                .unwrap_or_else(|| error.with_requested(bytes))
+        })
     }
 
     /// Fund an increment and immediately bind it to existing external backing
     /// under the same domain lock. Idle reclamation cannot separate the two.
     pub(crate) fn refill_external(&self, bytes: u64) -> Result<(), CapacityError> {
-        self.refill_rights(bytes, true)
+        self.refill_rights(bytes, RefillKind::External, |_| Ok(()))
+            .map_err(|error| error.into_cause().with_requested(bytes))
     }
 
-    fn refill_rights(&self, bytes: u64, external: bool) -> Result<(), CapacityError> {
+    fn refill_rights<T>(
+        &self,
+        bytes: u64,
+        kind: RefillKind,
+        ready: impl FnOnce(&mut FundingState) -> Result<T, FundingAdmissionError>,
+    ) -> Result<T, FundingAdmissionError> {
         loop {
             let account = self.affiliation();
             let path = Path::new(&account);
@@ -171,32 +209,29 @@ impl FundingDomain {
                 continue;
             }
             if self.0.lane.production_state() != crate::lane::ProductionState::Producing {
-                return Err(CapacityError::Closed {
+                return Err(FundingAdmissionError::Failed(CapacityError::Closed {
                     account: account.id(),
-                });
+                }));
             }
+            let external = matches!(kind, RefillKind::External);
             if external && (s.active || s.external_handles == 0) {
-                return Err(CapacityError::Invalid {
+                return Err(FundingAdmissionError::Failed(CapacityError::Invalid {
                     detail: "external growth needs its original inactive backing domain",
-                });
+                }));
             }
             let debt = s.committed.saturating_sub(s.authorized);
             if debt != 0 {
-                return Err(CapacityError::Invalid {
+                return Err(FundingAdmissionError::Failed(CapacityError::Invalid {
                     detail: "settle and cover existing debt before requesting spare rights",
-                });
+                }));
             }
             let mut states = path.requirement_locks(bytes);
             let growth = bytes.saturating_sub(states[0].as_ref().unwrap().slack);
-            crate::account::grow_locked(
-                &account,
-                &path,
-                &mut states,
-                growth,
-                true,
-                crate::account::WorkPressure::Excluded,
-            )
-            .map_err(|e| e.with_requested(bytes))?;
+            let work_pressure = match kind {
+                RefillKind::OptionalScope => crate::account::WorkPressure::Optional,
+                _ => crate::account::WorkPressure::Excluded,
+            };
+            crate::account::grow_locked(&account, &path, &mut states, growth, true, work_pressure)?;
             states[0].as_mut().unwrap().slack -= bytes;
             s.authorized = s
                 .authorized
@@ -209,7 +244,7 @@ impl FundingDomain {
             if bytes != 0 {
                 self.0.lane.bump_sequence();
             }
-            return Ok(());
+            return ready(&mut s);
         }
     }
 }

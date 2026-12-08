@@ -262,6 +262,115 @@ fn ordinary_commitment_does_not_consume_shared_funding_and_prefund_refusal_is_lo
 }
 
 #[test]
+fn optional_funding_distinguishes_prospective_work_refusal_from_held_first_cause() {
+    let authority = common::authority(160 * MIB);
+    let work = governed(&authority, 100 * MIB);
+    let existing = work.create_domain(90 * MIB - OWNER_METADATA_BYTES).unwrap();
+    let before = work.work_committed_bytes();
+    let peak = work.work_peak_committed_bytes();
+    let shared = authority.root().committed_bytes();
+
+    for decision in [
+        work.create_optional_domain(20 * MIB).unwrap_err(),
+        existing.activate_optional(20 * MIB).unwrap_err(),
+    ] {
+        assert!(
+            matches!(decision, FundingAdmissionError::Declined(CapacityError::QueryLimit(refusal))
+            if refusal.requested == 20 * MIB)
+        );
+        assert_eq!(work.work_committed_bytes(), before);
+        assert_eq!(work.work_peak_committed_bytes(), peak);
+        assert_eq!(authority.root().committed_bytes(), shared);
+        assert_eq!(work.work_terminal_failure(), None);
+        assert!(!existing.snapshot().active);
+    }
+    work.check_work_publication().unwrap();
+
+    let allocator = AttributingAllocator::new(System);
+    let required = Layout::from_size_align((20 * MIB - 8) as usize, 8).unwrap();
+    let pointer = work
+        .run_work_scope(|| unsafe { allocator.alloc(required) })
+        .unwrap();
+    assert!(!pointer.is_null());
+    let first = work.check_work_publication().unwrap_err();
+    assert!(matches!(&first, CapacityError::QueryLimit(refusal)
+        if refusal.requested == 0 && refusal.committed == 110 * MIB));
+    unsafe { allocator.dealloc(pointer, required) };
+    assert_eq!(work.work_committed_bytes(), before);
+    for decision in [
+        work.create_optional_domain(20 * MIB).unwrap_err(),
+        existing.activate_optional(20 * MIB).unwrap_err(),
+    ] {
+        assert_eq!(decision, FundingAdmissionError::Failed(first.clone()));
+    }
+    assert_eq!(work.check_work_publication(), Err(first));
+}
+
+#[test]
+fn optional_funding_shared_decline_leaves_existing_backing_publishable() {
+    let authority = common::authority(100 * MIB);
+    let work = governed(&authority, 100 * MIB);
+    let sibling = governed(&authority, 100 * MIB);
+    let existing = work.create_domain(1).unwrap();
+    let shared_before = authority.root().committed_bytes();
+    sibling.prefund(100 * MIB - shared_before).unwrap();
+    let before = work.work_committed_bytes();
+    let peak = work.work_peak_committed_bytes();
+    assert!(matches!(
+        existing.activate_optional(16),
+        Err(FundingAdmissionError::Declined(
+            CapacityError::ShortageCandidate(_)
+        ))
+    ));
+    assert_eq!(work.work_committed_bytes(), before);
+    assert_eq!(work.work_peak_committed_bytes(), peak);
+    assert!(!existing.snapshot().active);
+    work.check_work_publication().unwrap();
+    assert_eq!(sibling.return_slack(16), 16);
+    assert_eq!(
+        existing.activate_optional(16).unwrap().finish().next_step,
+        Ok(())
+    );
+}
+
+#[test]
+fn optional_funding_qualifies_against_shared_pressure_from_a_sibling_work() {
+    let authority = common::authority(100 * MIB);
+    let work = governed(&authority, 100 * MIB);
+    let sibling = governed(&authority, 100 * MIB);
+    let existing = work.create_domain(1).unwrap();
+    let shared = authority.root().committed_bytes();
+    sibling.prefund(80 * MIB - shared).unwrap();
+    let allocator = AttributingAllocator::new(System);
+    let layout = Layout::from_size_align((20 * MIB - 8) as usize, 8).unwrap();
+    let pointer = sibling
+        .run_work_scope(|| unsafe { allocator.alloc(layout) })
+        .unwrap();
+    assert!(!pointer.is_null());
+    sibling.check_work_publication().unwrap();
+    assert_eq!(authority.root().committed_bytes(), 80 * MIB);
+
+    assert!(matches!(
+        work.create_optional_domain(16),
+        Err(FundingAdmissionError::Declined(
+            CapacityError::ShortageCandidate(_)
+        ))
+    ));
+    assert!(matches!(
+        existing.activate_optional(16),
+        Err(FundingAdmissionError::Declined(
+            CapacityError::ShortageCandidate(_)
+        ))
+    ));
+    work.check_work_publication().unwrap();
+    unsafe { allocator.dealloc(pointer, layout) };
+    assert_eq!(
+        existing.activate_optional(16).unwrap().finish().next_step,
+        Ok(())
+    );
+}
+
+#[test]
 fn sibling_unused_stock_bounds_prefund_refusal_and_guaranteed_success() {
     const KIB: u64 = 1024;
     const LIVE_PER_THREAD: u64 = 32 * KIB;
@@ -621,6 +730,57 @@ fn query_work(
             NodeQueryMemoryLimit::new(node_limit, request),
         )
         .unwrap()
+}
+
+#[test]
+fn optional_funding_distinguishes_node_query_decline_from_a_held_node_query_stop() {
+    let authority = common::authority(16 * MIB);
+    let query = ExternalRef::from_u128(9);
+    let sibling = query_work(&authority, query, 2 * MIB, MIB, None);
+    let _credit = sibling.reserve_already_funded(3 * MIB / 4).unwrap();
+    let work = query_work(&authority, query, 2 * MIB, MIB, None);
+    let existing = work.create_optional_domain(0).unwrap();
+    existing.activate(0).unwrap().finish();
+    let before = work.work_committed_bytes();
+    let peak = work.work_peak_committed_bytes();
+    let request = MIB / 2;
+
+    for decision in [
+        work.create_optional_domain(request).unwrap_err(),
+        existing.activate_optional(request).unwrap_err(),
+    ] {
+        assert!(matches!(
+            decision,
+            FundingAdmissionError::Declined(CapacityError::NodeQueryLimit(refusal))
+                if refusal.requested == request
+        ));
+        assert_eq!(work.work_committed_bytes(), before);
+        assert_eq!(work.work_peak_committed_bytes(), peak);
+        work.check_work_publication().unwrap();
+    }
+
+    let allocator = AttributingAllocator::new(System);
+    let layout = Layout::from_size_align((request - 8) as usize, 8).unwrap();
+    let Err(WorkPublicationError::Capacity(first @ CapacityError::NodeQueryLimit(_))) = work
+        .run_work_scope(|| {
+            // SAFETY: the valid backing is uniquely owned until its sole free.
+            unsafe {
+                let backing = allocator.alloc(layout);
+                assert!(!backing.is_null());
+                allocator.dealloc(backing, layout);
+            }
+        })
+    else {
+        panic!("actual ordinary backing must stop the original Work");
+    };
+    assert_eq!(work.work_committed_bytes(), before);
+    assert_eq!(work.work_terminal_failure(), Some(first.clone()));
+    for decision in [
+        work.create_optional_domain(1).unwrap_err(),
+        existing.activate_optional(1).unwrap_err(),
+    ] {
+        assert_eq!(decision, FundingAdmissionError::Failed(first.clone()));
+    }
 }
 
 #[test]

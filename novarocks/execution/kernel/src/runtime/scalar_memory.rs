@@ -17,9 +17,11 @@
 
 //! Runtime scalar calls execute in the driver's original Work scope.
 
+use super::query_memory::QueryMemoryBinding;
 use crate::exec::operators::compiled_expression::RuntimeKernelControl;
 use novarocks_expression::{
     ScalarCallFailure, ScalarCallHost, ScalarCallPhase, ScalarCallRequestFacts,
+    ScalarRetentionAllocator,
 };
 use novarocks_functions::{
     AggregateStateAllocator, KernelDiagnostic, KernelEvaluationControl, KernelFailure,
@@ -46,6 +48,22 @@ impl ScalarCallHost for RuntimeScalarMemoryScope<'_> {
     type Refusal = Infallible;
 
     fn begin_call(&mut self) {}
+
+    fn open_retention(
+        &mut self,
+    ) -> Result<Option<Arc<dyn ScalarRetentionAllocator>>, ScalarMemoryCallFailure> {
+        self.control.checkpoint(0)?;
+        let Some(work) = self
+            .control
+            .query_memory()
+            .and_then(QueryMemoryBinding::delivery_account)
+        else {
+            return Ok(None);
+        };
+        Ok(Some(Arc::new(
+            super::tracked_state_allocator::RetainedScalarAllocator::new(work.clone()),
+        )))
+    }
 
     fn run_admitted(
         &mut self,

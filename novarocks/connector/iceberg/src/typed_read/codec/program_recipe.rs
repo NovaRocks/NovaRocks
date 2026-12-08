@@ -65,7 +65,7 @@ fn compile(
     }
     work.step()?;
     let codecs = IcebergReadTypes::wire_codecs();
-    let (relation, execution) = decode(
+    let (relation, _execution) = decode(
         frozen,
         draft.relation().table(),
         ConnectorCodecCategory::ReadTable,
@@ -201,12 +201,6 @@ fn compile(
         })?;
         columns.push(column);
         work.step()?;
-    }
-    if execution.preserve_top_level_dictionary && !relation.permits_dictionary_output() {
-        return Err(invalid(
-            "execution",
-            "Dictionary output requires an ordinary data relation",
-        ));
     }
     super::program_fields::validate_program_columns(&relation, &columns, public, work)?;
     // Assignments, negotiated predicates, remaining expressions and RF hints

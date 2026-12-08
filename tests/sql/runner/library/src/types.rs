@@ -451,7 +451,6 @@ pub struct QueryMeta {
     /// neither authorize faults nor change the query's recovery policy/budget.
     pub execution_observation_attempts: Option<Vec<u64>>,
     /// Require a substring to occur in at least one runner-owned BE log.
-    pub iceberg_dictionary_output: Option<bool>,
     pub be_log_contains: Vec<String>,
     /// Reject a substring if it occurs in any runner-owned BE log after this step began.
     pub be_log_not_contains: Vec<String>,

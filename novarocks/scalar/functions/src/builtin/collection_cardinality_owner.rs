@@ -323,6 +323,10 @@ impl PreparedScalarKernel for PreparedCollectionCardinality {
         &self.contract
     }
 
+    fn permits_selected_row_reuse(&self) -> bool {
+        true
+    }
+
     fn supports_scalar_broadcast(&self, ordinal: usize) -> bool {
         ordinal == 0
     }

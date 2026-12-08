@@ -17,7 +17,7 @@
 
 //! Pure Iceberg-private read codecs.
 //!
-//! Public provider/catalog/category/revision and split scheduling facts are
+//! Public provider/catalog/category and split scheduling facts are
 //! validated by the common carrier before these functions run. This module
 //! owns only Iceberg's frozen table, view, column and atomic split payloads.
 
@@ -72,7 +72,6 @@ impl IcebergReadWireCodec {
         raw.execution = Some(dto::IcebergReadExecution {
             max_read_rows: Some(execution.sizing.max_read_rows),
             max_read_bytes: Some(execution.sizing.max_read_bytes),
-            preserve_top_level_dictionary: Some(execution.preserve_top_level_dictionary),
             parquet_use_column_index: execution.parquet_use_column_index,
         });
         decode_execution(&raw)?;
@@ -517,7 +516,7 @@ fn field_rule(schema: Schema, field: u32) -> Option<FieldRule> {
             _ => return None,
         },
         ReadExecution => match field {
-            1 | 2 | 4 | 5 => singular(Varint),
+            1 | 2 | 5 => singular(Varint),
             _ => return None,
         },
         Decryption => match field {
@@ -2320,15 +2319,11 @@ fn decode_execution(
             "Iceberg reader size must be nonnegative",
         ));
     }
-    let preserve_top_level_dictionary = execution
-        .preserve_top_level_dictionary
-        .ok_or_else(|| missing("iceberg_read_table.execution.preserve_top_level_dictionary"))?;
     Ok(IcebergReadExecution {
         sizing: crate::catalog_config::IcebergCatalogReadConfig {
             max_read_rows,
             max_read_bytes,
         },
-        preserve_top_level_dictionary,
         parquet_use_column_index: execution.parquet_use_column_index,
     })
 }

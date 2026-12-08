@@ -17,7 +17,9 @@
 
 //! The original Work decision over ordinary and funded commitment.
 use super::Account;
-use crate::error::{CapacityError, ConstraintKind, MetadataRegistryLabel, Refusal};
+use crate::error::{
+    CapacityError, ConstraintKind, FundingAdmissionError, MetadataRegistryLabel, Refusal,
+};
 use crate::ids::{AccountId, PolicyVersion};
 use crate::lane::work::{WorkChargeRefusal, WorkCommitmentRef, WorkDecision};
 use crate::lane::{RecordOwner, RecordRef, RecordRegion, RecordStorePin, ResponsibilityClass};
@@ -177,7 +179,7 @@ impl WorkBudget {
         request: AccountId,
         requested: u64,
         growth: u64,
-    ) -> Result<(), CapacityError> {
+    ) -> Result<(), FundingAdmissionError> {
         let mut leaf = self.commitment.get().decision.lock().unwrap();
         self.authorize_growth(owner, request, requested, growth, &mut leaf)
     }
@@ -188,19 +190,22 @@ impl WorkBudget {
         request: AccountId,
         requested: u64,
         growth: u64,
-    ) -> Result<(), CapacityError> {
+    ) -> Result<(), FundingAdmissionError> {
         let work = self.commitment.get();
         let mut leaf = work.decision.lock().unwrap();
-        self.can_produce(owner, &mut leaf)?;
+        self.can_produce(owner, &mut leaf)
+            .map_err(FundingAdmissionError::Failed)?;
         if growth == 0 {
             return Ok(());
         }
         work.check_growth(growth, self.limit.get(), request, requested)
-            .map_err(|error| match error {
-                WorkChargeRefusal::PrivateLimit(checked) => {
-                    self.refusal(owner, request, &leaf, checked, requested, growth)
-                }
-                WorkChargeRefusal::NodeQuery(refusal) => CapacityError::NodeQueryLimit(refusal),
+            .map_err(|error| {
+                FundingAdmissionError::Declined(match error {
+                    WorkChargeRefusal::PrivateLimit(checked) => {
+                        self.refusal(owner, request, &leaf, checked, requested, growth)
+                    }
+                    WorkChargeRefusal::NodeQuery(refusal) => CapacityError::NodeQueryLimit(refusal),
+                })
             })
     }
 
@@ -211,17 +216,22 @@ impl WorkBudget {
         requested: u64,
         growth: u64,
         leaf: &mut WorkDecision,
-    ) -> Result<(), CapacityError> {
-        self.can_produce(owner, leaf)?;
+    ) -> Result<(), FundingAdmissionError> {
+        self.can_produce(owner, leaf)
+            .map_err(FundingAdmissionError::Failed)?;
         if growth != 0 {
             self.commitment
                 .get()
                 .charge(growth, self.limit.get(), request, requested)
-                .map_err(|error| match error {
-                    WorkChargeRefusal::PrivateLimit(checked) => {
-                        self.refusal(owner, request, leaf, checked, requested, growth)
-                    }
-                    WorkChargeRefusal::NodeQuery(refusal) => CapacityError::NodeQueryLimit(refusal),
+                .map_err(|error| {
+                    FundingAdmissionError::Declined(match error {
+                        WorkChargeRefusal::PrivateLimit(checked) => {
+                            self.refusal(owner, request, leaf, checked, requested, growth)
+                        }
+                        WorkChargeRefusal::NodeQuery(refusal) => {
+                            CapacityError::NodeQueryLimit(refusal)
+                        }
+                    })
                 })?;
             leaf.revision += 1;
         }
@@ -256,7 +266,7 @@ impl WorkBudget {
             record.adjust_work_credit_pin(i64::from(first_backing));
         }
         commitment.finish_direct_event();
-        authorized
+        authorized.map_err(FundingAdmissionError::into_cause)
     }
 
     /// Successful physical work is accounted before deciding whether another
@@ -449,6 +459,15 @@ impl WorkCleanupBinding {
 }
 
 impl Account {
+    pub(crate) fn check_optional_funding(&self) -> Result<(), FundingAdmissionError> {
+        let work = self
+            .require_work_budget()
+            .map_err(FundingAdmissionError::Failed)?;
+        let mut leaf = work.commitment.get().decision.lock().unwrap();
+        work.can_produce(self, &mut leaf)
+            .map_err(FundingAdmissionError::Failed)
+    }
+
     /// Checks the frozen Work limit after the original backing authority has
     /// prepared its own credit. Neither parent's pool nor ledger is locked.
     pub fn reserve_already_funded(&self, bytes: u64) -> Result<WorkBackingCredit, CapacityError> {
@@ -543,7 +562,10 @@ impl Account {
             work.commitment.get(),
             layout,
             bytes,
-            || work.authorize_funded(self, self.id(), bytes, bytes),
+            || {
+                work.authorize_funded(self, self.id(), bytes, bytes)
+                    .map_err(FundingAdmissionError::into_cause)
+            },
             allocate,
         )
     }

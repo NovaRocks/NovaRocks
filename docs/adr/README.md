@@ -186,7 +186,7 @@ code-anchors:
 
 - [ADR-0284](ADR-0284-freeze-ordinary-byte-values-as-views.md) — 普通字符与变长二进制为何冻结为 view，布局、来源、在线单元与外部格式由谁负责（active，部分替代 ADR-0247/0248）
 - [ADR-0247](ADR-0247-footer-derived-parquet-reader-representation.md) — 读取为何只从可信 footer 导出局部解码表示，顶层整列块字典如何保留值身份（active，使用 supplied schema 的边界部分替代 ADR-0213，开发布局选择与默认 offsets 由 ADR-0284 替代）
-- [ADR-0005](ADR-0005-low-cardinality-runtime-carrier-first.md) — 低基数编码为何运行时载体优先，并按实际消费能力展开（active，Iceberg 默认平铺和受控字典保持的当前边界见 ADR-0247）
+- [ADR-0005](ADR-0005-low-cardinality-runtime-carrier-first.md) — 低基数编码为何运行时载体优先，并按实际消费能力展开（active，Iceberg 按绑定用途与 footer 证据选择载体的边界见 ADR-0247）
 - [ADR-0195](ADR-0195-public-value-access-and-construction.md) — 公共值算法为何分离解码计算与存储、保持原始坐标，并由实际调用 owner 掌握转换生命周期和资源控制（active）
 
 ### provider-spi

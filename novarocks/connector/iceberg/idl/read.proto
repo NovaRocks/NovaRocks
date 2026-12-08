@@ -23,7 +23,7 @@ import "value_type.proto";
 package novarocks.connector.iceberg;
 
 // Iceberg owns this complete private read format. The public connector
-// envelope carries provider, catalog generation, category and revision. Split
+// envelope carries provider, catalog generation and category. Split
 // scheduling facts (weight, reachability, addresses, affinity and retained
 // estimate) stay in the public split carrier and are deliberately absent here.
 
@@ -313,9 +313,8 @@ message IcebergReadTablePayload {
 message IcebergReadExecution {
   optional uint32 max_read_rows = 1;
   optional int64 max_read_bytes = 2;
-  reserved 3;
-  reserved "layout";
-  optional bool preserve_top_level_dictionary = 4;
+  reserved 3, 4;
+  reserved "layout", "preserve_top_level_dictionary";
   optional bool parquet_use_column_index = 5;
 }
 

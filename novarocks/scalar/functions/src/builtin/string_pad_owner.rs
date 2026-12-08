@@ -328,6 +328,10 @@ impl PreparedScalarKernel for PreparedStringPad {
         &self.contract
     }
 
+    fn permits_selected_row_reuse(&self) -> bool {
+        true
+    }
+
     fn instance_retained_upper_bound(&self) -> usize {
         if self.has_view_result() {
             std::mem::size_of::<StringPadViewInstance>()
