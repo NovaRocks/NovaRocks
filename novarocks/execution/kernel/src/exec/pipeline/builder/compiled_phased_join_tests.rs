@@ -248,6 +248,132 @@ fn b3_phased_e2_f2_q4_preserves_compiled_hash_and_nl_multisets() {
         assert!(runtime.error().is_none());
     }
 }
+#[test]
+fn time_slice_hot_hash_probe_drains_rejected_candidates_within_one_long_turn() {
+    use super::super::family_fixture::delivery::{DeliveryBuffer, RecordingSink};
+    use crate::exec::{
+        operators::{
+            LocalExchangeSourceFactory,
+            local_exchanger::{LocalExchangePartitionSpec, LocalExchanger},
+        },
+        pipeline::{
+            OperatorInstance,
+            driver::{DriverState, PipelineDriver, PipelineDriverBindings},
+        },
+    };
+    use crate::runtime::task::io::NoopTaskEventSink;
+    use std::time::Duration;
+
+    const WORK_PAGE_ROWS: u32 = 4;
+    const CANDIDATES: usize = 129;
+    let spec = Spec::hash(JoinKind::Inner, true);
+    // All build rows share the probe hash key. Every original x < y
+    // predicate is false, so neither a key miss nor a short-circuit can
+    // explain the empty result.
+    let probe_rows = [(Some(11), Some(CANDIDATES as i64))];
+    let build_rows = (0..CANDIDATES as i64)
+        .map(|value| (Some(11), Some(value)))
+        .collect::<Vec<Row>>();
+    assert!(oracle(spec, &probe_rows, &build_rows).is_empty());
+    let mut packages = packages(&single_plan(spec, &probe_rows, &build_rows));
+    let program = compile(packages.remove(&SINGLE).unwrap(), 1, true);
+    let pages = WorkPages::new(ScanOutputPolicy {
+        max_rows: NonZeroU32::new(WORK_PAGE_ROWS).unwrap(),
+        ..ENGINE_OUTPUT_POLICY
+    });
+
+    for slice in [Duration::ZERO, Duration::from_secs(30)] {
+        let declaration = declaration(
+            &program,
+            JoinParticipants {
+                inputs: 1,
+                finalizers: NonZeroUsize::MIN,
+                probes: 1,
+                tails: 0,
+            },
+        );
+        let runtime = Arc::new(RuntimeState::default().with_test_query_memory());
+        let error = runtime.error_state();
+        let tracker = MemTracker::new_root("time slice hot hash probe");
+        let construction = super::super::aggregate_fixture::runtime_construction_factory(
+            tracker.clone(),
+            error.clone(),
+        );
+        let mut build = CompiledJoinInputSinkFactory::new(declaration.clone(), error.clone(), None)
+            .create(1, 0);
+        let mut finalizers =
+            [
+                CompiledJoinFinalizeSourceFactory::new(declaration.clone(), error.clone())
+                    .create(1, 0),
+            ];
+        bind(build.as_mut(), &runtime, &tracker, &construction);
+        bind(finalizers[0].as_mut(), &runtime, &tracker, &construction);
+        let mut build_driver = TestDriver::new(build.as_mut(), &runtime);
+        build_driver
+            .input_without_output(input(&program, &construction, false, &build_rows))
+            .unwrap();
+        build_driver.signal_eos().unwrap();
+        assert!(matches!(
+            build_driver.advance_to_boundary().unwrap().next,
+            NextStep::Finished,
+        ));
+        finalize(&mut finalizers, &runtime);
+
+        let exchange =
+            LocalExchanger::new_with_limits(1, 1, LocalExchangePartitionSpec::Single, 1 << 20, 128);
+        exchange
+            .accept(None, input(&program, &construction, true, &probe_rows))
+            .unwrap();
+        assert!(exchange.finish_producer());
+        let source = LocalExchangeSourceFactory::new(1, 1, exchange).create(1, 0);
+        let output = DeliveryBuffer::default();
+        let sink = RecordingSink::new(output.clone()).create(1, 0);
+        let probe = CompiledJoinProbeProcessorFactory::new(declaration, error.clone()).create(1, 0);
+        let operators = [source, probe, sink]
+            .into_iter()
+            .enumerate()
+            .map(|(ordinal, mut operator)| {
+                operator.set_mem_tracker(tracker.clone());
+                operator.set_construction_factory(construction.clone());
+                operator.prepare().unwrap();
+                operator.bind_runtime_state(&runtime).unwrap();
+                OperatorInstance::new(ordinal, operator, None, error.clone())
+            })
+            .collect();
+        let bindings = PipelineDriverBindings::new(Arc::new(NoopTaskEventSink))
+            .with_work_pages(pages)
+            .with_query_memory(runtime.query_memory().cloned());
+        let mut driver =
+            PipelineDriver::from_prepared(0, operators, None, vec![], runtime, None, bindings);
+
+        let mut state = driver.process(slice);
+        if slice.is_zero() {
+            let minimum_probe_pages = CANDIDATES.div_ceil(WORK_PAGE_ROWS as usize);
+            let mut requeues = 0;
+            while state == DriverState::Ready {
+                assert_eq!(output.eof_count(), 0);
+                assert!(output.take_chunks().is_empty());
+                requeues += 1;
+                assert!(requeues <= CANDIDATES + 16, "hot probe made no progress");
+                state = driver.process(slice);
+            }
+            assert!(requeues >= minimum_probe_pages);
+        }
+        // The compiled probe rejects EOS while its candidate cursor is
+        // live. Reaching final EOF proves every page ran before this return.
+        assert_eq!(state, DriverState::Finished, "slice {slice:?}");
+        let delivered = output.take();
+        assert!(delivered.chunks.is_empty());
+        assert_eq!(delivered.eof, 1);
+        drop(driver);
+        let [finalizer] = finalizers;
+        for mut operator in [build, finalizer] {
+            operator.begin_exit().unwrap();
+            operator.close().unwrap();
+        }
+    }
+}
+
 fn empty_build_probe(
     program: &Arc<LocalProgram>,
 ) -> (
