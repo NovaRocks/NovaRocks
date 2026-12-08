@@ -601,7 +601,8 @@ fn worker_process_memory_observation(
             (
                 crate::memory_observation::attribution_snapshot()
                     .with_observation_metadata_bytes(memory_authority.observation_metadata_bytes())
-                    .with_work_memory(memory_authority.work_memory_sample()),
+                    .with_work_memory(memory_authority.work_memory_sample())
+                    .with_settlement(memory_authority.settlement_snapshot()),
                 crate::memory_observation::sample_physical(),
             )
         }),

@@ -286,4 +286,5 @@ impl AlignedExchangeUnit {
 }
 
 #[cfg(test)]
+#[path = "unit_funding/tests.rs"]
 mod tests;

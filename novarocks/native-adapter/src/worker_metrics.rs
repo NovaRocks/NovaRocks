@@ -30,7 +30,9 @@ use novarocks_memory::observe::PhysicalMemoryReading;
 use novarocks_types::ClusterRole;
 use once_cell::sync::Lazy;
 use prometheus::{
-    HistogramOpts, HistogramVec, IntCounter, IntCounterVec, IntGauge, IntGaugeVec, Opts, Registry,
+    CounterVec, HistogramOpts, HistogramVec, IntCounter, IntCounterVec, IntGauge, IntGaugeVec,
+    Opts, Registry,
+    core::{Atomic, GenericCounterVec},
 };
 
 /// Explicitly-owned Backend metric registry.  It is intentionally separate
@@ -372,6 +374,10 @@ struct AttributionGauges {
     slot_estimate: IntGaugeVec,
     sampled_at: IntGaugeVec,
     sequence: IntGaugeVec,
+    settlement_pages: IntCounterVec,
+    settlement_seconds: CounterVec,
+    settlement_record_visits: IntCounterVec,
+    settlement_activity_changes: IntCounterVec,
 }
 impl AttributionGauges {
     fn new(registry: &Registry) -> Result<Self, String> {
@@ -388,13 +394,13 @@ impl AttributionGauges {
                 .map_err(|e| format!("register {name}: {e}"))?;
             Ok(value)
         }
-        fn counter(
+        fn counter<P: Atomic + 'static>(
             registry: &Registry,
             name: &str,
             help: &str,
             labels: &[&str],
-        ) -> Result<IntCounterVec, String> {
-            let value = IntCounterVec::new(Opts::new(name, help), labels)
+        ) -> Result<GenericCounterVec<P>, String> {
+            let value = GenericCounterVec::<P>::new(Opts::new(name, help), labels)
                 .map_err(|e| format!("construct {name}: {e}"))?;
             registry
                 .register(Box::new(value.clone()))
@@ -546,10 +552,34 @@ impl AttributionGauges {
                 "Wrapping sum of independently sampled lane publication sequences; not a settlement or freshness proof.",
                 &[],
             )?,
+            settlement_pages: counter(
+                registry,
+                "novarocks_memory_settlement_pages_total",
+                "Cumulative settlement pages by step or legacy path.",
+                &["path"],
+            )?,
+            settlement_seconds: counter(
+                registry,
+                "novarocks_memory_settlement_page_seconds_total",
+                "Cumulative elapsed seconds spent advancing settlement pages by path.",
+                &["path"],
+            )?,
+            settlement_record_visits: counter(
+                registry,
+                "novarocks_memory_settlement_record_visits_total",
+                "Cumulative memory records visited by settlement path.",
+                &["path"],
+            )?,
+            settlement_activity_changes: counter(
+                registry,
+                "novarocks_memory_settlement_activity_changes_total",
+                "Cumulative settlement pages whose conservative observation was invalidated by an activity change, by path.",
+                &["path"],
+            )?,
         })
     }
     fn publish(&self, sample: AttributionSnapshot) {
-        fn absolute(counter: &IntCounterVec, labels: &[&str], value: u64) {
+        fn absolute<P: Atomic>(counter: &GenericCounterVec<P>, labels: &[&str], value: P::T) {
             // These collectors are private to this registry. Its scrape lock
             // covers reset, absolute publication and collection as one operation.
             let metric = counter.with_label_values(labels);
@@ -608,6 +638,22 @@ impl AttributionGauges {
                 self.records
                     .with_label_values(&[CLASS_LABELS[class], PRODUCTION_LABELS[production]])
                     .set(gauge_value(*count));
+            }
+        }
+        if let Some(settlement) = sample.settlement {
+            for (path, facts) in [("step", settlement.step), ("legacy", settlement.legacy)] {
+                absolute(&self.settlement_pages, &[path], facts.pages);
+                absolute(
+                    &self.settlement_seconds,
+                    &[path],
+                    std::time::Duration::from_nanos(facts.elapsed_nanos).as_secs_f64(),
+                );
+                absolute(&self.settlement_record_visits, &[path], facts.record_visits);
+                absolute(
+                    &self.settlement_activity_changes,
+                    &[path],
+                    facts.activity_changes,
+                );
             }
         }
         let faults = sample.faults;
@@ -3093,7 +3139,8 @@ mod tests {
     #[test]
     fn driver_turn_and_step_metric_families_render() {
         use novarocks_execution::runtime::dispatch_metrics::{
-            DRIVER_STEP_DURATION_SECONDS, DRIVER_TURN_DURATION_SECONDS, DRIVER_TURN_STEPS,
+            DRIVER_READY_ENQUEUES_TOTAL, DRIVER_STEP_DURATION_SECONDS,
+            DRIVER_TURN_DURATION_SECONDS, DRIVER_TURN_STEPS,
         };
 
         let backend = BackendMetricsRegistry::new().expect("construct Backend registry");
@@ -3117,6 +3164,76 @@ mod tests {
             assert!(prometheus.contains(&format!(
                 r#"{DRIVER_TURN_DURATION_SECONDS}_count{{end="{end}"}}"#
             )));
+        }
+        assert!(!prometheus.contains(r#"end="funding""#));
+        for kind in ["operator", "inline_settlement", "settlement_page"] {
+            assert!(prometheus.contains(&format!(
+                r#"{DRIVER_STEP_DURATION_SECONDS}_count{{kind="{kind}"}}"#
+            )));
+        }
+        assert!(prometheus.contains(&format!("# TYPE {DRIVER_READY_ENQUEUES_TOTAL} counter")));
+        assert!(json.contains(DRIVER_READY_ENQUEUES_TOTAL));
+        for cause in ["first_dispatch", "notify", "deadline_recheck", "yield"] {
+            assert!(prometheus.contains(&format!(
+                r#"{DRIVER_READY_ENQUEUES_TOTAL}{{cause="{cause}"}}"#
+            )));
+        }
+    }
+
+    #[test]
+    fn settlement_metrics_publish_absolute_counts_and_fractional_seconds_by_path() {
+        use novarocks_memory::{SettlementPageFacts, SettlementSnapshot};
+
+        let backend = attribution_backend(|| {
+            AttributionSnapshot::default().with_settlement(SettlementSnapshot {
+                step: SettlementPageFacts {
+                    pages: 2,
+                    elapsed_nanos: 125_000_000,
+                    record_visits: 17,
+                    activity_changes: 0,
+                },
+                legacy: SettlementPageFacts {
+                    pages: 1,
+                    elapsed_nanos: 250_000_000,
+                    record_visits: 5,
+                    activity_changes: 1,
+                },
+            })
+        });
+        let expected = [
+            ("pages", [2.0, 1.0]),
+            ("page_seconds", [0.125, 0.25]),
+            ("record_visits", [17.0, 5.0]),
+            ("activity_changes", [0.0, 1.0]),
+        ];
+        for _ in 0..2 {
+            let families = backend.gather_metrics().unwrap();
+            for (suffix, values) in expected {
+                let family = families
+                    .iter()
+                    .find(|family| {
+                        family.get_name() == format!("novarocks_memory_settlement_{suffix}_total")
+                    })
+                    .unwrap();
+                assert_eq!(
+                    family.get_field_type(),
+                    prometheus::proto::MetricType::COUNTER
+                );
+                assert_eq!(family.get_metric().len(), 2);
+                for (path, expected) in ["step", "legacy"].into_iter().zip(values) {
+                    let counter = family
+                        .get_metric()
+                        .iter()
+                        .find(|metric| {
+                            let labels = metric.get_label();
+                            labels.len() == 1
+                                && labels[0].get_name() == "path"
+                                && labels[0].get_value() == path
+                        })
+                        .expect("counter for the declared path");
+                    assert_eq!(counter.get_counter().get_value(), expected);
+                }
+            }
         }
     }
 

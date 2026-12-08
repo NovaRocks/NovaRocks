@@ -93,20 +93,26 @@ impl StepOperator for RetainingSink {
 
     fn try_push(&mut self, _ctx: &mut DriverStep<'_>, input: RawInput) -> InputResult {
         if let Some(credit) = self.credit.as_ref() {
-            let observed_generation = credit.event.generation();
-            if self.rows.load(Ordering::Relaxed) != 0 && !credit.writable.load(Ordering::Acquire) {
-                return InputResult::Deferred {
-                    input,
-                    next: AdmissionNext::Wait(WaitFact {
-                        reason: WaitReason::Output,
-                        observable: credit.event.clone(),
-                        observed_generation,
-                        deadline: None,
-                    }),
-                };
+            if self.rows.load(Ordering::Relaxed) != 0 {
+                // Open the drain gate on the second offer, with that raw
+                // input already on its original edge and still unaccepted.
+                self.block.get_or_insert_with(RetainedBlock::allocate);
+                let observed_generation = credit.event.generation();
+                if !credit.writable.load(Ordering::Acquire) {
+                    return InputResult::Deferred {
+                        input,
+                        next: AdmissionNext::Wait(WaitFact {
+                            reason: WaitReason::Output,
+                            observable: credit.event.clone(),
+                            observed_generation,
+                            deadline: None,
+                        }),
+                    };
+                }
             }
+        } else {
+            self.block.get_or_insert_with(RetainedBlock::allocate);
         }
-        self.block.get_or_insert_with(RetainedBlock::allocate);
         let rows = input.rows();
         self.rows.fetch_add(rows, Ordering::Relaxed);
         drop(input);
@@ -210,13 +216,13 @@ fn local_exchange_observes_empty_eof_without_dequeuing_while_gated() {
         } = attributed_exchange_driver(query_id, None);
         let authority = runtime.memory_authority();
         let node = runtime.node_memory();
-        assert_eq!(driver.process(TURN), DriverState::Ready);
-        let before = exchange.stats_snapshot().partitions[0].popped_chunks;
-        assert_eq!(before, 1);
         assert_eq!(
             driver.process(TURN),
             DriverState::Blocked(BlockedReason::Memory)
         );
+        let before = exchange.stats_snapshot().partitions[0].popped_chunks;
+        assert_eq!(before, 1);
+        assert_eq!(rows.load(Ordering::Relaxed), 1);
         let (frontier, generation, _) = driver.blocked_observable_snapshot().unwrap();
         assert!(node.waits().iter().any(|wait| wait.work == work.id()
             && matches!(wait.phase, MemoryWaitPhase::Gate { net_growth_bytes, .. } if net_growth_bytes > 0)));
@@ -270,7 +276,6 @@ fn sink_credit_alone_drains_the_original_edge_while_source_intake_is_closed() {
     } = attributed_exchange_driver(QueryId::new(17, 16), Some(credit.clone()));
     exchange.accept(None, chunk(2)).unwrap();
     exchange.accept(None, chunk(3)).unwrap();
-    assert_eq!(driver.process(TURN), DriverState::Ready);
     assert_eq!(
         driver.process(TURN),
         DriverState::Blocked(BlockedReason::Memory)

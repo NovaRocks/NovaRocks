@@ -530,7 +530,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   一个 scan Driver 直接 poll 同一条 Connector 流，每步最多消费一个输入块。
   宿主按轮次提供不透明的 `ConnectorTurn`，close 观察原 owner 的实际退出。
   Driver 在有可执行的下一步时按时间片让出，真实等待保留原事件与代次。
-  见 [ADR-0306](docs/adr/ADR-0306-driver-owns-time-slices-and-bounded-work-pages.md) 与 [ADR-0159](docs/adr/ADR-0159-driver-polled-connector-scan-streams.md)。
+  见 [ADR-0313](docs/adr/ADR-0313-driver-owns-time-slices-and-bounded-work-pages.md) 与 [ADR-0159](docs/adr/ADR-0159-driver-polled-connector-scan-streams.md)。
 
 ### 4.6 Exchange and Runtime
 
@@ -1511,7 +1511,7 @@ the guide differ.
   后继预备及退出。 `novarocks/execution/kernel/src/exec/operators/scan/stream_source.rs`
   使用宿主观察区分协作与外部等待。每个 scan Driver poll 一条流，fan-out 由 builder
   在 scan 分支内装配，原 close 观察真正退出。
-  见 [ADR-0306](docs/adr/ADR-0306-driver-owns-time-slices-and-bounded-work-pages.md) 与 [ADR-0159](docs/adr/ADR-0159-driver-polled-connector-scan-streams.md)。
+  见 [ADR-0313](docs/adr/ADR-0313-driver-owns-time-slices-and-bounded-work-pages.md) 与 [ADR-0159](docs/adr/ADR-0159-driver-polled-connector-scan-streams.md)。
 - **FE/BE interface behavior**: inspect `novarocks/server/coordinator/src/**`,
   `novarocks/query/statements/src/**`, `novarocks/worker/src/**`,
   `novarocks/native-adapter/src/**`, and the neutral contracts under `novarocks/spi/**`

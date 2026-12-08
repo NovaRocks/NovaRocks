@@ -44,7 +44,9 @@ use super::operator::{BlockedReason, DriverBlockDeadline};
 use super::schedule::event_scheduler::EventDispatcher;
 use super::task_context::TaskContext;
 use crate::exec::pipeline::schedule::observer::Observable;
-use crate::runtime::dispatch_metrics::{DispatchTransition, observe_dispatch};
+use crate::runtime::dispatch_metrics::{
+    DispatchTransition, ReadyEnqueueCause, observe_dispatch, observe_ready_enqueue,
+};
 use tracing::error;
 
 #[path = "completion_custody.rs"]
@@ -443,7 +445,7 @@ impl DriverRunner {
     }
 
     /// Stamps the task entering the ready queue.
-    pub(crate) fn mark_queued(&mut self) {
+    fn mark_queued(&mut self) {
         self.driver.mark_initial_queue();
         self.queued_at = Some(Instant::now());
         self.driver.observe_memory_activity_state(
@@ -673,6 +675,17 @@ impl ExecutorShared {
             #[cfg(test)]
             live_workers: AtomicUsize::new(0),
         }
+    }
+
+    pub(crate) fn push_ready(
+        queue: &mut VecDeque<DriverRunner>,
+        mut runner: DriverRunner,
+        cause: ReadyEnqueueCause,
+    ) {
+        debug_assert!(queue.len() < queue.capacity(), "reserve ready queue first");
+        runner.mark_queued();
+        queue.push_back(runner);
+        observe_ready_enqueue(cause);
     }
 
     pub(crate) fn reserve_queue(&self, queue: &mut VecDeque<DriverRunner>, additional: usize) {
@@ -1262,10 +1275,9 @@ fn worker_loop(shared: Arc<ExecutorShared>) {
                     }
                     continue;
                 }
-                task.mark_queued();
                 let mut queue = shared.queue.lock().expect("global executor queue lock");
                 shared.reserve_queue(&mut queue, 1);
-                queue.push_back(task);
+                ExecutorShared::push_ready(&mut queue, task, ReadyEnqueueCause::Yield);
                 shared.cv.notify_one();
             }
             DriverState::Blocked(reason) => {

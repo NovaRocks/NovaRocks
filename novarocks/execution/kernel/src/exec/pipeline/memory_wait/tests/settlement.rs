@@ -184,24 +184,41 @@ fn a_deferred_push_keeps_its_input_while_the_original_sweep_advances_another_edg
     ];
     let mut driver = PipelineDriver::new(0, operators, None, Vec::new(), Arc::new(state), None);
 
-    assert_eq!(driver.process(TURN), DriverState::Ready);
-    assert_eq!(upstream_accepted.load(Ordering::Relaxed), 1);
-    assert_eq!(offers.load(Ordering::Relaxed), 1);
-    let waits = node.waits();
-    assert_eq!(waits.len(), 1);
-    assert_eq!(waits[0].work, work.id());
-    assert!(matches!(waits[0].phase, MemoryWaitPhase::Settling { .. }));
+    let sibling = authority
+        .create_governed_work(ExternalRef::NONE, NonZeroU64::new(16 * MIB).unwrap())
+        .unwrap();
+    let entered = Barrier::new(2);
+    let leave = Barrier::new(2);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            sibling
+                .run_work_scope(|| {
+                    entered.wait();
+                    leave.wait();
+                })
+                .unwrap();
+            node.publish();
+        });
+        entered.wait();
+        let state = driver.process(TURN);
+        let waits = node.waits();
+        let original_accepted = upstream_accepted.load(Ordering::Relaxed);
+        let original_offers = offers.load(Ordering::Relaxed);
+        leave.wait();
+        assert_eq!(state, DriverState::Blocked(BlockedReason::Memory));
+        assert_eq!(original_accepted, 1);
+        assert_eq!(original_offers, 1);
+        assert_eq!(waits.len(), 1);
+        assert_eq!(waits[0].work, work.id());
+        assert!(matches!(waits[0].phase, MemoryWaitPhase::Settling { .. }));
+    });
 
     protected.stop_producing().unwrap();
-    for _ in 0..128 {
-        if offers.load(Ordering::Relaxed) == 2 {
-            break;
-        }
-        assert!(matches!(
-            driver.process(TURN),
-            DriverState::Ready | DriverState::Blocked(BlockedReason::InputEmpty)
-        ));
-    }
+    node.publish();
+    assert_eq!(
+        driver.process(TURN),
+        DriverState::Blocked(BlockedReason::InputEmpty)
+    );
     assert_eq!(offers.load(Ordering::Relaxed), 2);
     assert_eq!(upstream_accepted.load(Ordering::Relaxed), 1);
     assert!(node.waits().is_empty());
@@ -215,7 +232,7 @@ fn driver_waits_for_an_original_sibling_scope_without_self_waking() {
 }
 
 #[test]
-fn driver_settlement_spans_bounded_turns_and_waits_for_other_active_work() {
+fn driver_settlement_observes_one_page_and_waits_for_other_active_work() {
     settle_after_original_activity(false);
 }
 
@@ -242,9 +259,9 @@ fn settle_after_original_activity(same_work: bool) {
     else {
         panic!("fixture requires other rights to remain held");
     };
-    // More than one driver turn is necessary even after the original scope
-    // exits. These Work records remain live throughout the partial scan.
-    let _other_records = (0..96).map(|_| make_work()).collect::<Vec<_>>();
+    // More live records than the retired 64-visit turn credit. Their
+    // complete observation must fit in the Memory-owned page.
+    let _other_records = (0..=64).map(|_| make_work()).collect::<Vec<_>>();
     let query_id = QueryId::new(21, 1);
     let execution = QueryExecutionId::new(query_id, AttemptId::new(1).unwrap()).unwrap();
     let binding = QueryMemoryBinding::try_new(execution, authority.clone(), work.clone()).unwrap();
@@ -284,15 +301,9 @@ fn settle_after_original_activity(same_work: bool) {
             node.publish();
         });
         entered.wait();
-        let mut observed = DriverState::Ready;
-        let mut turns = 0;
-        for _ in 0..128 {
-            observed = driver.process(TURN);
-            turns += 1;
-            if observed != DriverState::Ready {
-                break;
-            }
-        }
+        let pages_before = authority.settlement_snapshot().step.pages;
+        let observed = driver.process(TURN);
+        let pages_after = authority.settlement_snapshot().step.pages;
         let wait_snapshot = node.waits();
         let frontier = driver.blocked_observable_snapshot();
         // Always let the fixture exit before asserting, including on a failure.
@@ -300,7 +311,7 @@ fn settle_after_original_activity(same_work: bool) {
             .as_ref()
             .is_some_and(|(endpoint, generation, _)| endpoint.generation() == *generation);
         leave.wait();
-        assert!(turns > 1);
+        assert_eq!(pages_after - pages_before, 1);
         assert_eq!(observed, DriverState::Blocked(BlockedReason::Memory));
         assert_eq!(offers.load(Ordering::Relaxed), 1);
         assert!(
@@ -316,29 +327,220 @@ fn settle_after_original_activity(same_work: bool) {
         ));
     });
 
-    let mut concluded = false;
-    for _ in 0..128 {
-        match driver.process(TURN) {
-            DriverState::Ready => continue,
-            DriverState::Failed(cause) => {
-                let domain = std::error::Error::source(&cause).unwrap();
-                let receipt = domain.source().and_then(|source| {
-                    source.downcast_ref::<crate::runtime::node_memory::FundingRequestFailure>()
-                });
-                assert!(matches!(
-                    receipt,
-                    Some(crate::runtime::node_memory::FundingRequestFailure::SharedShortage(receipt))
-                        if receipt.coverage.complete
-                ));
-                concluded = true;
-                break;
-            }
-            state => panic!("unexpected settlement conclusion: {state:?}"),
-        }
-    }
-    assert!(concluded, "original funding request did not conclude");
+    let DriverState::Failed(cause) = driver.process(TURN) else {
+        panic!("the original funding request must conclude in the resumed time slice");
+    };
+    let domain = std::error::Error::source(&cause).unwrap();
+    let receipt = domain.source().and_then(|source| {
+        source.downcast_ref::<crate::runtime::node_memory::FundingRequestFailure>()
+    });
+    assert!(matches!(
+        receipt,
+        Some(crate::runtime::node_memory::FundingRequestFailure::SharedShortage(receipt))
+            if receipt.coverage.complete
+    ));
     assert!(node.waits().is_empty());
     assert_eq!(offers.load(Ordering::Relaxed), 2);
     protected.stop_producing().unwrap();
+    runtime.shutdown_driver_execution().unwrap();
+}
+
+#[test]
+fn zero_slice_rotates_settlement_pages_through_the_original_dataflow() {
+    use crate::runtime::node_memory::{FundingAttempt, FundingAttemptPhase, FundingOperation};
+    use novarocks_memory::{
+        Account, CoverageReceipt, MemoryAuthority, RecordVisitBudget, SettlementNext,
+        SettlementProgress,
+    };
+    use std::{sync::Mutex, time::Duration};
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum Event {
+        Initial,
+        Page { accepted_upstream: usize },
+        Consumed,
+    }
+
+    struct PhasedRequest {
+        coverage: CoverageReceipt,
+        events: Arc<Mutex<Vec<Event>>>,
+        accepted_upstream: Arc<AtomicUsize>,
+        remaining: u8,
+    }
+
+    impl FundingOperation for PhasedRequest {
+        type Authorization = ();
+
+        fn requested_growth(&self) -> u64 {
+            1
+        }
+
+        fn attempt(
+            &mut self,
+            _: &MemoryAuthority,
+            _: &Account,
+            _: &mut RecordVisitBudget,
+            phase: FundingAttemptPhase,
+        ) -> FundingAttempt<()> {
+            let mut events = self.events.lock().unwrap();
+            match phase {
+                FundingAttemptPhase::Initial => events.push(Event::Initial),
+                FundingAttemptPhase::Settlement => {
+                    events.push(Event::Page {
+                        accepted_upstream: self.accepted_upstream.load(Ordering::Relaxed),
+                    });
+                    self.remaining -= 1;
+                    if self.remaining == 0 {
+                        return FundingAttempt::Granted(());
+                    }
+                }
+            }
+            FundingAttempt::Pending(SettlementProgress {
+                coverage: self.coverage.clone(),
+                refusal: None,
+                next: SettlementNext::Scan,
+            })
+        }
+    }
+
+    struct Sink {
+        operation: Option<PhasedRequest>,
+        pending: Option<FundingRequest<PhasedRequest>>,
+        events: Arc<Mutex<Vec<Event>>>,
+    }
+
+    impl OperatorLifecycle for Sink {
+        fn name(&self) -> &str {
+            "PHASED_FUNDING_SINK"
+        }
+    }
+
+    impl StepOperator for Sink {
+        fn initial_step(&self) -> NextStep {
+            NextStep::NeedInput
+        }
+
+        fn try_push(&mut self, ctx: &mut DriverStep<'_>, input: RawInput) -> InputResult {
+            if self.pending.is_none() {
+                self.pending = Some(
+                    ctx.bind_funding_request(self.operation.take().unwrap())
+                        .unwrap(),
+                );
+            }
+            match ctx
+                .poll_funding_request(self.pending.as_ref().unwrap())
+                .unwrap()
+            {
+                FundingPoll::Pending(wait) => InputResult::Deferred {
+                    input,
+                    next: AdmissionNext::Wait(wait),
+                },
+                FundingPoll::Ready(result) => {
+                    result.unwrap();
+                    self.events.lock().unwrap().push(Event::Consumed);
+                    InputResult::Accepted(Ok(StepResult::new(None, NextStep::NeedInput, 1)))
+                }
+            }
+        }
+
+        fn drive(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
+            Ok(StepResult::new(None, NextStep::Finished, 0))
+        }
+
+        fn finish(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<()> {
+            Ok(())
+        }
+    }
+
+    let runtime = test_execution_runtime();
+    let authority = runtime.memory_authority();
+    let work = authority
+        .create_governed_work(ExternalRef::NONE, NonZeroU64::new(16 * MIB).unwrap())
+        .unwrap();
+    let query_id = QueryId::new(21, 3);
+    let execution = QueryExecutionId::new(query_id, AttemptId::new(1).unwrap()).unwrap();
+    let binding = QueryMemoryBinding::try_new(execution, authority.clone(), work).unwrap();
+    let state = RuntimeState::for_local_execution(
+        None,
+        None,
+        Some(query_id),
+        None,
+        None,
+        None,
+        Some(runtime.clone()),
+    )
+    .with_query_memory(Some(binding));
+    let exchange =
+        LocalExchanger::new_with_limits(1, 1, LocalExchangePartitionSpec::Single, 1 << 20, 100);
+    exchange.accept(None, chunk(1)).unwrap();
+    let accepted_upstream = Arc::new(AtomicUsize::new(0));
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let operators: Vec<Box<dyn Operator>> = vec![
+        LocalExchangeSourceFactory::new(1, 1, exchange).create(1, 0),
+        Box::new(SweepStage {
+            primed: Some(chunk(2)),
+            accepted: accepted_upstream.clone(),
+        }),
+        Box::new(Sink {
+            operation: Some(PhasedRequest {
+                coverage: authority.maintain(0),
+                events: events.clone(),
+                accepted_upstream: accepted_upstream.clone(),
+                remaining: 3,
+            }),
+            pending: None,
+            events: events.clone(),
+        }),
+    ];
+    let mut driver = PipelineDriver::new(0, operators, None, Vec::new(), Arc::new(state), None);
+    let snapshot = || events.lock().unwrap().clone();
+    let ready = DriverState::Ready;
+
+    assert_eq!(driver.process(Duration::ZERO), ready);
+    assert!(snapshot().is_empty(), "only the independent pull has run");
+
+    assert_eq!(driver.process(Duration::ZERO), ready);
+    let mut expected = vec![
+        Event::Initial,
+        Event::Page {
+            accepted_upstream: 0,
+        },
+    ];
+    assert_eq!(
+        snapshot(),
+        expected,
+        "the first page belongs to the deferred push"
+    );
+
+    // Between zero-slice visits, an upstream pull and push must take their
+    // own turns, the original authorization must be consumed exactly once,
+    // and no round may run two continuation pages.
+    let mut after_grant = None;
+    for turn in 0..8 {
+        let before = snapshot();
+        let state = driver.process(Duration::ZERO);
+        let after = snapshot();
+        assert!(after.starts_with(&before));
+        assert!(after.len() - before.len() <= 1, "turn {turn}: {after:?}");
+        if after.last() == Some(&Event::Consumed) {
+            after_grant = Some(state);
+            break;
+        }
+        assert_eq!(state, ready, "turn {turn}");
+    }
+    expected.extend([
+        Event::Page {
+            accepted_upstream: 0,
+        },
+        Event::Page {
+            accepted_upstream: 1,
+        },
+        Event::Consumed,
+    ]);
+    assert_eq!(snapshot(), expected);
+    assert!(after_grant.is_some());
+    assert_eq!(accepted_upstream.load(Ordering::Relaxed), 1);
+    assert!(runtime.node_memory().waits().is_empty());
+    drop(driver);
     runtime.shutdown_driver_execution().unwrap();
 }

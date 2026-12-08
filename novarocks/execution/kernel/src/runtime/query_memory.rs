@@ -122,17 +122,16 @@ impl QueryMemoryBinding {
         }
     }
 
-    /// The driver reads net ordinary growth after the original Work exits.
-    pub(crate) fn run_attributed_with_growth<T>(
+    /// Deliver the original area's non-escaping boundary view to the driver.
+    pub(crate) fn run_attributed_with_boundaries<T>(
         &self,
-        run: impl FnOnce() -> T,
-    ) -> Result<(T, novarocks_memory::ScopeGrowth), novarocks_memory::WorkPublicationError> {
+        run: impl FnOnce(Option<&mut novarocks_memory::ActiveWorkScope<'_>>) -> T,
+    ) -> Result<T, novarocks_memory::WorkPublicationError> {
         match self.delivery_account() {
-            Some(work) => work.run_work_scope_with_growth(|| self.observation.run(run)),
-            None => Ok((
-                self.observation.run(run),
-                novarocks_memory::ScopeGrowth::default(),
-            )),
+            Some(work) => work
+                .run_work_scope_with_boundaries(|scope| self.observation.run(|| run(Some(scope))))
+                .map(|(result, _)| result),
+            None => Ok(self.observation.run(|| run(None))),
         }
     }
 

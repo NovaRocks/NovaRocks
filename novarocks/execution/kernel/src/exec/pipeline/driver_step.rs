@@ -39,8 +39,6 @@ pub(super) use funding::memory_wait;
 
 mod funding;
 
-const FUNDING_RECORD_VISITS: u32 = 64;
-
 /// Work page sizes derived from the output policy frozen by Task preparation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct WorkPages(ScanOutputPolicy);
@@ -107,10 +105,6 @@ pub struct DriverTurn {
     pub(super) funding: DriverFundingTurn,
 }
 impl DriverTurn {
-    pub(super) fn begin_funding_turn(&mut self) {
-        self.funding.begin(FUNDING_RECORD_VISITS);
-    }
-
     pub(crate) fn step_count(&self) -> usize {
         self.steps
     }
@@ -139,7 +133,7 @@ impl DriverTurn {
             started_at: Instant::now(),
             slice: Duration::ZERO,
             steps: 0,
-            funding: DriverFundingTurn::new(FUNDING_RECORD_VISITS),
+            funding: DriverFundingTurn::new(),
         }
     }
     pub(crate) fn connector_binding(&self) -> (ConnectorTurn, ConnectorTurnObservation) {

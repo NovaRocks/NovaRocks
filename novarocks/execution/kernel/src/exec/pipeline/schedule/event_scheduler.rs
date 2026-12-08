@@ -46,7 +46,8 @@ use crate::exec::pipeline::global_driver_executor::{DriverRunner, ExecutorShared
 use crate::exec::pipeline::operator::{BlockedReason, DriverBlockDeadline};
 use crate::exec::pipeline::schedule::observer::{Observable, PipelineObserver};
 use crate::runtime::dispatch_metrics::{
-    DispatchTransition, StaleDispatchEvent, observe_dispatch, observe_stale_dispatch,
+    DispatchTransition, ReadyEnqueueCause, StaleDispatchEvent, observe_dispatch,
+    observe_stale_dispatch,
 };
 use crate::runtime::query_options::InstalledQueryDeadline;
 use tracing::debug;
@@ -891,9 +892,8 @@ impl EventScheduler {
             let mut queue = shared.queue.lock().expect("global executor queue lock");
             let mut task = slot.take().expect("one ready handoff");
             task.set_ready();
-            task.mark_queued();
             shared.reserve_queue(&mut queue, 1);
-            queue.push_back(task);
+            ExecutorShared::push_ready(&mut queue, task, ReadyEnqueueCause::Notify);
             shared.cv.notify_one();
             return Ok(true);
         };
@@ -1359,21 +1359,27 @@ impl EventScheduler {
         };
         task.set_ready();
         task.set_in_blocked(false);
-        self.enqueue_ready(task);
+        let cause = if origin
+            .is_some_and(|wake| wake.transition == DispatchTransition::DeadlineToEnqueue)
+        {
+            ReadyEnqueueCause::DeadlineRecheck
+        } else {
+            ReadyEnqueueCause::Notify
+        };
+        self.enqueue_ready(task, cause);
         if let Some(origin) = origin {
             observe_dispatch(origin.transition, origin.at.elapsed());
         }
     }
 
-    fn enqueue_ready(&self, mut task: DriverRunner) {
+    fn enqueue_ready(&self, task: DriverRunner, cause: ReadyEnqueueCause) {
         let Some(shared) = self.shared.get() else {
             debug!("EventScheduler enqueue_ready: executor not attached");
             return;
         };
-        task.mark_queued();
         let mut queue = shared.queue.lock().expect("global executor queue lock");
         shared.reserve_queue(&mut queue, 1);
-        queue.push_back(task);
+        ExecutorShared::push_ready(&mut queue, task, cause);
         shared.cv.notify_one();
     }
 }

@@ -17,12 +17,10 @@
 
 //! Why a driver-polled scan stream ended a poll without a page.
 //!
-//! A scan stream returns `Pending` for one of two reasons. Either its turn
-//! budget ran out, so it yields the driver's turn and wakes itself, or it
-//! waits on something only another party can complete: an object-store
-//! read, the next split, or the exit of a closing read. The two are counted
-//! apart, because only the first is CPU cooperation and only the second is
-//! a wait that gives the driver's worker to other work.
+//! A scan stream returns `Pending` after a cooperative pause or while
+//! waiting for an external event such as an object-store read, the next
+//! split, or the exit of a closing read. Cooperation leaves a runnable
+//! continuation and the driver decides whether to yield its time slice.
 
 use once_cell::sync::Lazy;
 use prometheus::{IntCounterVec, Opts, Registry};
@@ -33,7 +31,7 @@ static PENDING: Lazy<IntCounterVec> = Lazy::new(|| {
     IntCounterVec::new(
         Opts::new(
             SCAN_STREAM_PENDING_TOTAL,
-            "Scan stream polls that returned no page, by whether the turn budget ran out or the stream waits.",
+            "Scan stream polls that returned no page because the stream cooperated or waited for an external event.",
         ),
         &["reason"],
     )
