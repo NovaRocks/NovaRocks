@@ -189,12 +189,12 @@ fn final_info(
     f: &mut Fixture,
     snapshot: TerminalStatistics,
 ) -> Arc<novarocks_execution_contract::FinalTaskInfo> {
-    final_info_with_snapshot(f, Some(snapshot))
+    final_info_with_snapshot(f, Some(snapshot)).expect("original completed operator measurements")
 }
 fn final_info_with_snapshot(
     f: &mut Fixture,
     snapshot: Option<TerminalStatistics>,
-) -> Arc<novarocks_execution_contract::FinalTaskInfo> {
+) -> Option<Arc<novarocks_execution_contract::FinalTaskInfo>> {
     let identity = task(f.identity, 1);
     command(
         f,
@@ -206,33 +206,59 @@ fn final_info_with_snapshot(
                 },
                 normal_close_validated: false,
                 output_released: true,
-                final_statistics: snapshot,
+                final_statistics: None,
             },
         },
     );
-    command(
+    let expect_measurements = snapshot.is_some();
+    let stopped = command(
         f,
         ParticipationInput::CompletionExited {
             task: identity,
+            operators: snapshot,
             counters: novarocks_execution_contract::TaskExecutionCounters::default(),
         },
     );
-    request(
+    let stop_version = stopped
+        .iter()
+        .find_map(|effect| match effect {
+            WorkerAction::Participation(ParticipationEffect::PublishTaskConvergence {
+                version,
+                first_actual_stop: true,
+                ..
+            }) => novarocks_execution_contract::TaskConvergenceVersion::new(*version).ok(),
+            _ => None,
+        })
+        .expect("actual stop");
+    let reply = request(
         f,
-        ParticipationCommand::GetFinalInfo { task: identity },
+        ParticipationCommand::GetFinalInfo {
+            task: identity,
+            stop_version,
+        },
         operation(20),
     )
     .into_iter()
     .find_map(|effect| match effect {
-        WorkerAction::Reply(reply) => match reply.body.as_ref() {
-            novarocks_worker_decisions::participation::ParticipationReplyBody::FinalInfo(info) => {
-                Some(info.clone())
-            }
-            _ => None,
-        },
+        WorkerAction::Reply(reply) => Some(reply),
         _ => None,
     })
-    .unwrap()
+    .expect("the exact read settles");
+    match reply.body.as_ref() {
+        novarocks_worker_decisions::participation::ParticipationReplyBody::FinalInfo(info) => {
+            assert!(expect_measurements);
+            Some(info.clone())
+        }
+        novarocks_worker_decisions::participation::ParticipationReplyBody::Verdict(
+            novarocks_worker_decisions::participation::RequestResult::Outcome(
+                novarocks_execution_contract::OperationOutcome::Idempotent,
+            ),
+        ) => {
+            assert!(!expect_measurements);
+            None
+        }
+        other => panic!("unexpected exact read reply: {other:?}"),
+    }
 }
 // Complete actual neutral effects without retiring the original input. Its
 // single retirement owner remains TaskStatisticsInbox::advance.
@@ -391,15 +417,11 @@ fn the_last_sample_after_an_empty_owner_take_survives_the_actual_producer_exit()
             .is_none()
     );
     assert_eq!(f.ledger.used(Dimension::ActiveTasks.id()) + 1, funded);
-    // No terminal statistics override: only the actual periodic input can
-    // account for these rows in the pure Participation's final information.
+    // An accepted periodic sample cannot supply the missing original stop measurement.
     let info = final_info_with_snapshot(&mut f, None);
-    let rows = info.operator_statistics()[0].output_rows();
-    let truncated = info.operator_statistics_truncated();
     drop(inbox);
     f.finish();
-    assert_eq!(rows, Some(91));
-    assert!(truncated);
+    assert!(info.is_none());
 }
 
 #[test]

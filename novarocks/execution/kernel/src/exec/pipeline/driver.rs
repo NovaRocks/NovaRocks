@@ -2187,6 +2187,9 @@ impl PipelineDriver {
                     .with_delivery_account(self.runtime_state.query_delivery_account());
             let result = self.operators[downstream_idx].try_push(&mut context, input);
             let accepted = matches!(result, InputResult::Accepted(_));
+            if accepted && let Some(measurement) = &self.operators[downstream_idx].measurement {
+                measurement.input_rows(push_rows as u64);
+            }
             let elapsed = start.elapsed();
             if self.profiler.is_some() {
                 let elapsed_ns = i64::try_from(elapsed.as_nanos()).unwrap_or(i64::MAX);
@@ -2218,6 +2221,9 @@ impl PipelineDriver {
                     if let Some(output) = step.output {
                         if downstream_idx >= edge_count {
                             return Err(DriverFailure::TerminalOutput.into());
+                        }
+                        if let Some(measurement) = &self.operators[downstream_idx].measurement {
+                            measurement.output_rows(output.len() as u64);
                         }
                         self.edge_chunks[downstream_idx] = Some(RawInput::new(output, None));
                     }
@@ -2469,6 +2475,9 @@ impl PipelineDriver {
                 // edge. Local continuations and subsequent operator pulls
                 // cannot add those positions again.
                 let rows = chunk.len() as u64;
+                if let Some(measurement) = &upstream.measurement {
+                    measurement.output_rows(rows);
+                }
                 if e == 0
                     && self.task_input_pipeline
                     && let Some(measurements) = control.execution_measurements()

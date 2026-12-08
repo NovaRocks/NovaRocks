@@ -70,6 +70,209 @@ fn one_stage(tasks: &[TaskIdentity], table_scan: bool) -> Vec<StatementStagePlan
 }
 
 #[test]
+fn history_adopts_open_diagnostics_then_prunes_the_finalized_output_stage() {
+    use novarocks_execution_contract::{FinalTaskInfo, FinalTaskInfoKey};
+    use novarocks_workload_control::{ResultCapacityConfig, ResultWindowClass};
+
+    let fixture = Fixture::new(Some(ClientQueryHistoryConfig {
+        max_history: 0,
+        min_expire_age: Duration::from_millis(10),
+    }));
+    let registration = fixture.post(None);
+    let session = fixture.session(&registration);
+    let workload = WorkloadControl::try_new_counted(WorkloadConfig::default())
+        .unwrap()
+        .owner;
+    workload
+        .configure_result_capacity(ResultCapacityConfig::V1)
+        .unwrap();
+    workload.mark_ready().unwrap();
+    let statement = fixture
+        .service
+        .begin_governed_statement_with_result(
+            session.token(),
+            &workload.root_admission(),
+            WorkClass::Management,
+            None,
+            None,
+            None,
+            ResultWindowClass::Internal,
+        )
+        .unwrap();
+    let window = statement.result_window_alias().unwrap();
+    let writer = fixture
+        .service
+        .statement_execution_writer(statement.token())
+        .unwrap();
+    let backend = BackendProcessId::new_v7();
+    let root = task(1, 7, 1, backend);
+    let upstream = task(1, u32::MAX, 2, backend);
+    let bytes = StatementExecutionWriter::attempt_retention_bytes(2, [(1, 0), (1, 1)]).unwrap();
+    writer
+        .register_retained_attempt(
+            root,
+            vec![
+                StatementStagePlan {
+                    stage: upstream.stage_id(),
+                    tasks: Box::new([upstream]),
+                    upstream: Box::default(),
+                    table_scan: false,
+                },
+                StatementStagePlan {
+                    stage: root.stage_id(),
+                    tasks: Box::new([root]),
+                    upstream: Box::new([upstream.stage_id()]),
+                    table_scan: true,
+                },
+            ],
+            true,
+            None,
+            window.reserve_payload_bytes(bytes).unwrap(),
+        )
+        .unwrap();
+    let final_counters = counters(4, 20);
+    writer
+        .observe_status(terminal(root, final_counters))
+        .unwrap();
+    assert_eq!(window.retained_payload_bytes(), bytes);
+    let upstream_counters = TaskExecutionCounters::no_work();
+    writer
+        .observe_status(terminal(upstream, upstream_counters))
+        .unwrap();
+    writer
+        .observe_convergence(convergence(upstream, upstream_counters))
+        .unwrap();
+    writer
+        .observe_missing_task_info(upstream, StatementDetailMissingReason::Unavailable)
+        .unwrap();
+
+    let settle = fixture.service.settle_client_query(
+        &registration,
+        ClientQueryConclusion::Failed(USER_CANCELED),
+        fixture.at(4),
+    );
+    assert_eq!(settle, Some(ClientQueryConclusion::Failed(USER_CANCELED)));
+    assert_eq!(
+        window.retained_payload_bytes(),
+        0,
+        "history owns its own capacity"
+    );
+    let detail = |pruned, at| {
+        let result = fixture.service.observe_client_query_detail(
+            "root",
+            registration.id().as_str(),
+            pruned,
+            fixture.at(at),
+        );
+        let ClientQueryDetailLookup::Found(detail) = result else {
+            panic!("history row should be visible")
+        };
+        detail
+    };
+    let request_pruned = detail(true, 5);
+    assert!(request_pruned.pruned);
+    assert_eq!(request_pruned.attempts[0].stages[0].output_number, 1);
+    drop(request_pruned);
+    let original = detail(false, 5);
+    assert!(!original.pruned);
+    assert_eq!(original.attempts.len(), 1);
+    let full_stages = &original.attempts[0].stages;
+    assert_eq!(
+        (full_stages[0].id, full_stages[0].output_number),
+        (root.stage_id(), 1)
+    );
+    assert_eq!(
+        (full_stages[1].id, full_stages[1].output_number),
+        (upstream.stage_id(), 0)
+    );
+    assert_eq!(full_stages[0].upstream.as_ref(), &[upstream.stage_id()]);
+    let stop = convergence(root, final_counters);
+    writer.observe_convergence(stop).unwrap();
+    writer
+        .close_local_observation(root.query_execution_id())
+        .unwrap();
+    assert!(matches!(
+        &detail(false, 5).attempts[0].stages[0].tasks[0].operators,
+        StatementDetailOperators::Missing(StatementDetailMissingReason::Pending),
+    ));
+    assert_eq!(
+        fixture
+            .service
+            .evict_client_query_history(fixture.at(5).monotonic)
+            .rows,
+        1
+    );
+    assert!(!detail(false, 5).pruned);
+    let info = Arc::new(
+        FinalTaskInfo::try_new(
+            FinalTaskInfoKey::new(root, stop.version()),
+            Vec::new(),
+            false,
+        )
+        .unwrap(),
+    );
+    writer.observe_final_task_info(Arc::clone(&info)).unwrap();
+    let before = fixture.history_account.committed_bytes();
+    let retained = fixture
+        .service
+        .client_query_history_status()
+        .unwrap()
+        .retained_bytes as u64;
+    let domain_metadata = before - retained;
+    assert_eq!(
+        fixture
+            .service
+            .evict_client_query_history(fixture.at(6).monotonic)
+            .rows,
+        1
+    );
+    assert_eq!(
+        fixture.history_account.committed_bytes(),
+        before,
+        "the original full reader still pins graph backing"
+    );
+    let pruned = detail(false, 7);
+    assert!(pruned.pruned);
+    assert!(!pruned.storage_unavailable);
+    assert!(pruned.attempts.is_empty());
+    let graph = pruned.execution.output_stage.as_ref().unwrap();
+    assert_eq!(graph.stages.len(), 1);
+    assert_eq!(graph.stages[graph.root].counters.processed_rows, Some(20));
+    assert_eq!(
+        pruned.pruned_output_stage.as_ref().unwrap().id,
+        root.stage_id()
+    );
+    assert_eq!(
+        pruned.pruned_output_stage.as_ref().unwrap().output_number,
+        1
+    );
+    assert_eq!(
+        fixture
+            .service
+            .evict_client_query_history(fixture.at(14).monotonic)
+            .rows,
+        0
+    );
+    writer.observe_final_task_info(info).unwrap();
+    assert!(matches!(
+        fixture.service.observe_client_query_detail(
+            "root",
+            registration.id().as_str(),
+            false,
+            fixture.at(15)
+        ),
+        ClientQueryDetailLookup::Missing
+    ));
+    assert!(fixture.history_account.committed_bytes() > 0);
+    registration.release_execution_delivery();
+    drop(original);
+    drop(pruned);
+    drop(registration);
+    drop(writer);
+    assert_eq!(fixture.history_account.committed_bytes(), domain_metadata);
+}
+
+#[test]
 fn stage_preserves_flushing_and_known_failure_while_peers_exit() {
     use novarocks_execution_contract::{
         AbortCause, SafeDetail, TaskFailure, TerminationDetail,

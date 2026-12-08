@@ -375,11 +375,27 @@ impl CaseRequirements {
                 self.minimum_backends = self.minimum_backends.max(Some(count));
                 self.source("minimum_backends", &at("distinct BE log count"));
             }
-            for directive in &meta.statement_stats {
-                if let Some(count) = directive.minimum_backends() {
+            let statement_bound = meta
+                .statement_stats
+                .iter()
+                .map(|directive| {
+                    (
+                        directive.minimum_backends(),
+                        directive.source_line,
+                        directive.scope.directive_name(),
+                    )
+                })
+                .chain(meta.statement_detail.iter().map(|directive| {
+                    (
+                        directive.minimum_backends(),
+                        directive.source_line,
+                        crate::statement_detail_directive::StatementDetailDirective::NAME,
+                    )
+                }));
+            for (minimum, line, fact) in statement_bound {
+                if let Some(count) = minimum {
                     self.minimum_backends = self.minimum_backends.max(Some(count));
-                    let fact = directive.scope.directive_name();
-                    let source = match directive.source_line {
+                    let source = match line {
                         Some(line) => ConditionSource::Step {
                             path: path.clone(),
                             query: step.query_number,
@@ -596,6 +612,37 @@ mod tests {
             assert_eq!(requirements.minimum_backends, expected, "{directive}");
             assert!(!requirements.exclusive);
             assert_eq!(requirements.conditions.runner_cross_process, None);
+        }
+    }
+
+    #[test]
+    fn statement_detail_distinct_backend_bound_has_no_process_log_exclusivity() {
+        for (comparison, expected) in [
+            ("sum>=7", None),
+            ("distinctBe=0", None),
+            ("distinctBe>=2", Some(2)),
+            ("distinctBe>2", Some(3)),
+        ] {
+            let requirements = derive(
+                &format!(
+                    "-- query 1\n-- @statement_detail=scope=output,node=scan,metric=outputPositions,{comparison}\nSELECT 1;"
+                ),
+                None,
+            );
+            assert_eq!(requirements.minimum_backends, expected);
+            assert!(!requirements.exclusive);
+            assert_eq!(requirements.conditions.runner_cross_process, None);
+            if expected.is_some() {
+                assert_eq!(
+                    requirements.sources["minimum_backends"],
+                    [ConditionSource::Step {
+                        path: "case.sql".into(),
+                        query: 1,
+                        line: 2,
+                        fact: "statement_detail",
+                    }]
+                );
+            }
         }
     }
 

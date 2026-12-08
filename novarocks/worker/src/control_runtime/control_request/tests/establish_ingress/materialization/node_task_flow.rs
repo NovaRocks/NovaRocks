@@ -1692,7 +1692,10 @@ fn exercise_root_with_preparing_read_hook(
                     participation,
                     operation,
                     MonotonicInstant::from_origin(Duration::from_secs(100)),
-                    ParticipationCommand::GetFinalInfo { task },
+                    ParticipationCommand::GetFinalInfo {
+                        task,
+                        stop_version: novarocks_execution_contract::TaskConvergenceVersion::FIRST,
+                    },
                 )
                 .map_err(|original| {
                     trace_original_preparation_stage(

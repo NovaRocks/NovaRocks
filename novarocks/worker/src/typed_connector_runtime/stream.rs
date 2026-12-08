@@ -227,6 +227,8 @@ enum SplitStep {
 struct OpenSplit {
     stream: OwnedConnectorPageStream,
     #[cfg(novarocks_dev_controls)]
+    split_sequence: u64,
+    #[cfg(novarocks_dev_controls)]
     reader_marker: Option<TypedConnectorReaderMarker>,
     #[cfg(novarocks_dev_controls)]
     first_chunk_observed: bool,
@@ -245,12 +247,35 @@ struct ClosingSplit {
 impl ClosingSplit {
     /// Closes the split: its reads are stopped now, and their exit is what
     /// `exit` observes.
-    fn of(split: OpenSplit, flow: &StreamPreparationFlow) -> Self {
+    fn of(
+        split: OpenSplit,
+        flow: &StreamPreparationFlow,
+        shared: &TypedConnectorScanShared,
+    ) -> Self {
         if let Some(id) = split.successor_control_id {
             flow.unregister(id);
         }
+        let exit = split.stream.close();
+        #[cfg(novarocks_dev_controls)]
+        let exit = if let Some(hold) = &shared.reader_close_hold {
+            let held = hold(shared.plan_node_id, split.split_sequence);
+            Box::pin(async move {
+                let held = held.await;
+                exit.await.and(held)
+            }) as BoxFuture<'static, Result<(), ConnectorError>>
+        } else {
+            exit
+        };
+        let exit = match shared.reader_measurement.clone() {
+            Some(measurement) => Box::pin(async move {
+                let result = exit.await;
+                measurement.reader_close_returned();
+                result
+            }),
+            None => exit,
+        };
         Self {
-            exit: split.stream.close(),
+            exit,
             #[cfg(novarocks_dev_controls)]
             reader_marker: split.reader_marker,
             #[cfg(novarocks_dev_controls)]
@@ -386,12 +411,17 @@ impl TypedConnectorScanStream {
         self.step = SplitStep::Reading(Box::new(OpenSplit {
             stream,
             #[cfg(novarocks_dev_controls)]
+            split_sequence: split.sequence_id(),
+            #[cfg(novarocks_dev_controls)]
             reader_marker,
             #[cfg(novarocks_dev_controls)]
             first_chunk_observed: false,
             successor_control_id: None,
             file_metrics: PageSourceFileMetrics::default(),
         }));
+        if let Some(measurement) = &self.shared.reader_measurement {
+            measurement.reader_opened();
+        }
     }
 
     // Design: ADR-0158 (docs/adr/ADR-0158-bounded-parquet-range-preparation.md)
@@ -596,7 +626,11 @@ impl Stream for TypedConnectorScanStream {
                             ));
                         }
                         Poll::Ready(None) => {
-                            this.step = SplitStep::Closing(ClosingSplit::of(*split, &this.flow));
+                            this.step = SplitStep::Closing(ClosingSplit::of(
+                                *split,
+                                &this.flow,
+                                &this.shared,
+                            ));
                         }
                     }
                 }
@@ -757,7 +791,7 @@ impl ScanChunkStream for TypedConnectorScanStream {
         // Nothing reads this queue after its one stream.
         this.queue.close();
         let split = match this.step {
-            SplitStep::Reading(split) => Some(ClosingSplit::of(*split, &this.flow)),
+            SplitStep::Reading(split) => Some(ClosingSplit::of(*split, &this.flow, &this.shared)),
             SplitStep::Closing(closing) => Some(closing),
             SplitStep::Idle | SplitStep::Switching(_) => None,
         };

@@ -23,12 +23,18 @@ use std::sync::{Arc, Mutex};
 mod client_lifecycle;
 use client_lifecycle::ClientQueries;
 pub use client_lifecycle::{
+    ClientQueryDetail, ClientQueryDetailLookup, ClientQueryDetailResponseCharge, ClientQueryHistoryReclaim,
+};
+pub use client_lifecycle::{
     ABANDONED_QUERY, ADMINISTRATIVELY_KILLED, ClientQueryCancellation, ClientQueryClaim,
     ClientQueryColumns, ClientQueryConclusion, ClientQueryEvent, ClientQueryFailure,
     ClientQueryHistoryConfig, ClientQueryHistoryStatus, ClientQueryLifecyclePort,
     ClientQueryObservation, ClientQueryRegistration, ClientQueryStart, ClientQueryState,
     ClientQueryText, ClientQueryTextBackingStatus, ClientQueryTextTracker, ClientQueryTime,
     KillClientQueryError, ManagementCancellationCut, ManagementCancellationReceipt,
+    StatementDetailAttempt, StatementDetailEdge, StatementDetailMissingReason,
+    StatementDetailOperators, StatementDetailPlan, StatementDetailPlanInput, StatementDetailPlanNode,
+    StatementDetailPlanNodeKind, StatementDetailStage, StatementDetailStagePlan, StatementDetailTask,
     StatementExecutionError, StatementExecutionSnapshot, StatementExecutionWriter,
     StatementOutputStageGraph, StatementStagePlan, StatementStageSnapshot, StatementStageState,
     StatementTaskAcceptance, StatementTaskObservation, USER_CANCELED,
@@ -224,13 +230,14 @@ impl QueryApplicationControl {
     pub fn with_client_query_history(
         process: novarocks_types::FrontendProcessId,
         config: ClientQueryHistoryConfig,
+        account: Option<novarocks_memory::Account>,
     ) -> Self {
-        Self::create(process, Some(config))
+        Self::create(process, Some((config, account)))
     }
 
     fn create(
         process: novarocks_types::FrontendProcessId,
-        config: Option<ClientQueryHistoryConfig>,
+        config: Option<(ClientQueryHistoryConfig, Option<novarocks_memory::Account>)>,
     ) -> Self {
         Self {
             state: Mutex::new(QueryControlState {

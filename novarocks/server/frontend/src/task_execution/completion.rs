@@ -25,10 +25,6 @@
 use novarocks_result_types::{PerKind, SummaryKind};
 use std::collections::{BTreeMap, BTreeSet};
 
-#[cfg(test)]
-use novarocks_attempt::status_validation::verify_final_info;
-#[cfg(test)]
-use novarocks_execution::task_execution::FinalTaskInfo;
 use novarocks_execution::task_execution::{TaskIdentity, TaskState, TaskStatus};
 
 use super::error::TaskExecutionError;
@@ -259,26 +255,12 @@ impl WriteCompletionTracker {
     }
 }
 
-/// Accepts one fetched final task info against the terminal already observed.
-///
-/// Final info is observation only: a missing one costs diagnostics and nothing
-/// else, which is why there is no verdict for absence here. One that
-/// contradicts the terminal is a protocol conflict, because it would mean two
-/// answers exist to a question with one answer.
-#[cfg(test)]
-pub fn accept_final_info(
-    observed_terminal: &TaskStatus,
-    info: &FinalTaskInfo,
-) -> Result<(), TaskExecutionError> {
-    verify_final_info(observed_terminal, info).map_err(TaskExecutionError::FinalInfo)
-}
-
 #[cfg(test)]
 mod tests {
     use super::{PerKind, SummaryKind, WriteCompletionTracker, WriteVerdict};
     use crate::task_execution::error::TaskExecutionError;
     use novarocks_execution::task_execution::{
-        AbortCause, CancelReason, FinalTaskInfo, TaskIdentity, TaskOutputFacts, TaskState,
+        AbortCause, CancelReason, TaskIdentity, TaskOutputFacts, TaskState,
         TaskStatus, TaskStatusVersion, TaskWriterFacts, TerminationDetail,
     };
     use novarocks_types::identity::{
@@ -658,22 +640,6 @@ mod tests {
         }
         assert!(!WriteVerdict::AttemptFailed.is_pending());
         assert!(!WriteVerdict::UndeclaredWriter(task).is_pending());
-    }
-
-    #[test]
-    fn a_final_info_that_contradicts_the_observed_terminal_is_refused() {
-        let backend = BackendProcessId::new_v7();
-        let root = identity(9, 1, backend);
-        let terminal = status(root, 8, TaskState::Finished);
-        let info = FinalTaskInfo::try_new(root, terminal.clone(), Vec::new(), false)
-            .expect("a matching info");
-        assert_eq!(super::accept_final_info(&terminal, &info), Ok(()));
-
-        let later = status(root, 9, TaskState::Finished);
-        assert!(matches!(
-            super::accept_final_info(&later, &info),
-            Err(TaskExecutionError::FinalInfo(_))
-        ));
     }
 
     #[test]

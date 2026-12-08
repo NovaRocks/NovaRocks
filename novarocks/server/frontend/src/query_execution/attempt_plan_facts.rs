@@ -18,6 +18,10 @@
 //! The plan facts one attempt reads while it runs.
 
 use super::artifact::FragmentId;
+use novarocks_query::query_control::StatementDetailPlanNode;
+use std::{collections::BTreeMap, sync::Arc};
+
+pub(crate) type StatementDetailNodes = BTreeMap<FragmentId, Box<[StatementDetailPlanNode]>>;
 use novarocks_spi::connector::read_stack::{
     ConnectorReadColumnHandle, ConnectorReadConstraint, runtime::ConnectorReadAssignment,
 };
@@ -155,6 +159,7 @@ pub(crate) struct AttemptPlanFacts {
     runtime_filters: AttemptRuntimeFilterFacts,
     submission: super::artifact::submission::SubmissionPlanFacts,
     write_root: Option<WriteRootFacts>,
+    detail_nodes: Option<Arc<StatementDetailNodes>>,
 }
 
 impl AttemptPlanFacts {
@@ -174,7 +179,22 @@ impl AttemptPlanFacts {
             runtime_filters,
             submission,
             write_root,
+            detail_nodes: None,
         }
+    }
+
+    pub(crate) fn with_detail_nodes(
+        mut self,
+        nodes: Option<StatementDetailNodes>,
+    ) -> Self {
+        self.detail_nodes = nodes.map(Arc::new);
+        self
+    }
+
+    pub(crate) fn detail_nodes(
+        &self,
+    ) -> Option<Arc<StatementDetailNodes>> {
+        self.detail_nodes.clone()
     }
 
     /// The facts scheduling reads, projected once from whichever

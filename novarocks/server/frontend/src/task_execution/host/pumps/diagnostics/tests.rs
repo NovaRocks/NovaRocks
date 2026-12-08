@@ -36,6 +36,9 @@ use novarocks_control_runtime_core::{
     scope::{WorkAdmission, WorkKind},
 };
 use novarocks_execution_contract::{
+    FinalTaskInfoKey, TaskConvergenceReceipt, TaskConvergenceVersion, TaskExecutionCounters,
+};
+use novarocks_execution_contract::{
     OperatorCounter, OperatorStatistics, SafeDetail, TaskOutputFacts, TaskState, TaskStatus,
     TaskStatusVersion,
 };
@@ -47,16 +50,16 @@ use std::{
 };
 
 struct OriginalTransport {
-    reads: Mutex<VecDeque<(TaskIdentity, Box<FinalTaskInfo>)>>,
+    reads: Mutex<VecDeque<(TaskIdentity, Arc<FinalTaskInfo>)>>,
 }
 impl TaskResultTransport for OriginalTransport {
     fn final_task_info(
         &self,
-        requested: TaskIdentity,
+        requested: FinalTaskInfoKey,
     ) -> futures::future::BoxFuture<'_, Result<FinalTaskInfoRead, String>> {
         Box::pin(async move {
             let (expected, original) = self.reads.lock().unwrap().pop_front().unwrap();
-            assert_eq!(requested, expected);
+            assert_eq!(requested, key(expected));
             Ok(FinalTaskInfoRead::Available(original))
         })
     }
@@ -113,25 +116,14 @@ fn task(id: u32) -> TaskIdentity {
             .unwrap(),
     )
 }
-fn info(task: TaskIdentity) -> Box<FinalTaskInfo> {
-    Box::new(
-        FinalTaskInfo::try_new(
-            task,
-            TaskStatus::try_new(
-                task,
-                TaskStatusVersion::new(1).unwrap(),
-                TaskState::Finished,
-                None,
-                TaskOutputFacts::new(true),
-            )
-            .unwrap(),
-            Vec::new(),
-            false,
-        )
-        .unwrap(),
-    )
+fn key(task: TaskIdentity) -> FinalTaskInfoKey {
+    FinalTaskInfoKey::new(task, TaskConvergenceVersion::FIRST)
 }
-fn large_information(task: TaskIdentity) -> Box<FinalTaskInfo> {
+
+fn info(task: TaskIdentity) -> Arc<FinalTaskInfo> {
+    Arc::new(FinalTaskInfo::try_new(key(task), Vec::new(), false).unwrap())
+}
+fn large_information(task: TaskIdentity) -> Arc<FinalTaskInfo> {
     let operators = (0..4096)
         .map(|operator| {
             OperatorStatistics::new(operator, SafeDetail::new("original-scan").unwrap())
@@ -147,9 +139,7 @@ fn large_information(task: TaskIdentity) -> Box<FinalTaskInfo> {
                 )
         })
         .collect();
-    Box::new(
-        FinalTaskInfo::try_new(task, info(task).final_status().clone(), operators, false).unwrap(),
-    )
+    Arc::new(FinalTaskInfo::try_new(key(task), operators, false).unwrap())
 }
 fn request(id: u64) -> AttemptRequestToken {
     AttemptRequestToken::new(NonZeroU64::new(id).unwrap())
@@ -167,7 +157,7 @@ struct Fixture {
     retired: Arc<AtomicUsize>,
 }
 impl Fixture {
-    fn new(reads: Vec<(TaskIdentity, Box<FinalTaskInfo>)>) -> Self {
+    fn new(reads: Vec<(TaskIdentity, Arc<FinalTaskInfo>)>) -> Self {
         let ledger = RuntimeLedger::new(ResourceVector::default());
         let scope = ledger.open_scope_next(None, generation()).unwrap();
         let (mut source_work, source_capacity) = scope
@@ -266,6 +256,7 @@ impl Fixture {
             .register(DiagnosticRegistration {
                 request,
                 task,
+                key: key(task),
                 failure: HostFailureRef(NonZeroU64::new(request.get()).unwrap()),
                 custody: custody.clone(),
                 original_retention: Some(Box::new(ReadRetention(self.retired.clone()))),
@@ -404,7 +395,7 @@ async fn foreign_status_keeps_requested_reference_and_exact_once_discard() {
         .unwrap()
         .unwrap();
     let same = discarded.as_ref() as *const FinalTaskInfo as usize == pointer;
-    let actual_status = discarded.final_status().identity();
+    let actual_status = discarded.key().identity();
     let twice = f
         .records
         .discard_information(projection.reference)
@@ -422,7 +413,7 @@ async fn foreign_status_keeps_requested_reference_and_exact_once_discard() {
         projection.reference,
         FinalTaskInfoRef::new(request(1), task(1))
     );
-    assert_eq!(projection.final_status.identity(), task(2));
+    assert_eq!(projection.key.identity(), task(2));
     assert_eq!(actual_status, task(2));
     assert!(wrong_take && wrong_discard && unknown_take && unknown_discard && wrong_after_consumed);
 }
@@ -443,13 +434,13 @@ async fn paid_diagnostic_source_reports_actual_exit_before_its_original_result()
     use tokio::sync::oneshot;
 
     struct GatedRead {
-        original: Mutex<Option<oneshot::Receiver<Box<FinalTaskInfo>>>>,
+        original: Mutex<Option<oneshot::Receiver<Arc<FinalTaskInfo>>>>,
         polled: Arc<tokio::sync::Notify>,
     }
     impl TaskResultTransport for GatedRead {
         fn final_task_info(
             &self,
-            _: TaskIdentity,
+            _: FinalTaskInfoKey,
         ) -> futures::future::BoxFuture<'_, Result<FinalTaskInfoRead, String>> {
             let original = self.original.lock().unwrap().take().unwrap();
             Box::pin(async move {
@@ -481,7 +472,8 @@ async fn paid_diagnostic_source_reports_actual_exit_before_its_original_result()
         body: EffectBody::CollectDiagnostics {
             request,
             task,
-            deadline: MonotonicInstant::from_origin(Duration::from_secs(1)),
+            stop_version: TaskConvergenceVersion::FIRST,
+            deadline: Some(MonotonicInstant::from_origin(Duration::from_secs(1))),
         },
     });
     let inbox = WithdrawalInbox::with_commands(&scope, [(effect.clone(), None)], [16; 4]);
@@ -718,14 +710,14 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
     }
 
     struct HeldRead {
-        receive: Mutex<Option<oneshot::Receiver<Box<FinalTaskInfo>>>>,
+        receive: Mutex<Option<oneshot::Receiver<Arc<FinalTaskInfo>>>>,
         polled: Arc<Notify>,
         exited: Arc<AtomicUsize>,
     }
     impl TaskResultTransport for HeldRead {
         fn final_task_info(
             &self,
-            _: TaskIdentity,
+            _: FinalTaskInfoKey,
         ) -> futures::future::BoxFuture<'_, Result<FinalTaskInfoRead, String>> {
             let receive = self
                 .receive
@@ -1095,7 +1087,15 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
                 statuses
                     .iter()
                     .cloned()
-                    .map(|status| ReceivedObservation {
+                    .map(ObservationFact::Status)
+                    .chain(std::iter::once(ObservationFact::TaskConvergence(
+                        TaskConvergenceReceipt::actual_stopped(
+                            root,
+                            TaskConvergenceVersion::FIRST,
+                            TaskExecutionCounters::no_work(),
+                        ),
+                    )))
+                    .map(|fact| ReceivedObservation {
                         participation,
                         generation: covered_generation,
                         received_at: original_cut,
@@ -1105,7 +1105,7 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
                         },
                         event: ObservationEvent::Fact {
                             source_revision: None,
-                            fact: ObservationFact::Status(status),
+                            fact,
                         },
                     })
                     .collect(),
@@ -1202,17 +1202,19 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
     let EffectBody::CollectDiagnostics {
         request,
         task,
+        stop_version,
         deadline,
     } = read.body
     else {
         panic!("expected the original diagnostic effect");
     };
-    assert_eq!(deadline, ready.diagnostic_deadline());
+    assert_eq!(deadline, Some(ready.diagnostic_deadline()));
     let effect_id = read.id;
     let read = AttemptEffectEnvelope::new(AttemptEffect {
         body: EffectBody::CollectDiagnostics {
             request,
             task,
+            stop_version,
             deadline,
         },
         ..read
@@ -1432,7 +1434,14 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
         .into_iter()
         .find(|status| status.identity() == task)
         .unwrap();
-    let original = Box::new(FinalTaskInfo::try_new(task, status, Vec::new(), false).unwrap());
+    let original = Arc::new(
+        FinalTaskInfo::try_new(
+            FinalTaskInfoKey::new(status.identity(), stop_version),
+            Vec::new(),
+            false,
+        )
+        .unwrap(),
+    );
     let address = std::ptr::from_ref(original.as_ref()) as usize;
     send.send(original).unwrap();
     let (actual_exit, late_result) = tokio::time::timeout(Duration::from_secs(2), async {

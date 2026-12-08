@@ -83,6 +83,7 @@ pub enum AttemptCompletionPolicy {
 pub struct AttemptLifecyclePolicy {
     pub completion: AttemptCompletionPolicy,
     pub retain_diagnostics: bool,
+    pub observe_task_summaries: bool,
 }
 
 /// Passive projection of the original accepted computation cut. It does not

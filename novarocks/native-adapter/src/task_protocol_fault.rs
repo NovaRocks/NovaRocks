@@ -1647,6 +1647,57 @@ pub fn hold_rpc_task_preparation(
     hold_socket(&path, marker.as_bytes(), &mut claim, deadline)
 }
 
+/// Holds a real typed reader's original asynchronous close. Ending the exact
+/// nominated action releases its owner without altering the provider result.
+pub(crate) fn connector_reader_close_hold(
+    controls: std::sync::Arc<RpcTestControls>,
+    identity: TaskIdentity,
+) -> novarocks_worker::typed_connector_runtime::ReaderCloseHold {
+    std::sync::Arc::new(move |plan_node, split_sequence| {
+        let controls = std::sync::Arc::clone(&controls);
+        Box::pin(async move {
+            hold_connector_reader_close(&controls, identity, plan_node, split_sequence)
+                .await
+                .map_err(|detail| {
+                    novarocks_spi::connector::ConnectorError::new(
+                        novarocks_spi::connector::ConnectorErrorKind::Internal,
+                        detail,
+                    )
+                })
+        })
+    })
+}
+
+async fn hold_connector_reader_close(
+    controls: &RpcTestControls,
+    identity: TaskIdentity,
+    plan_node: i32,
+    split_sequence: u64,
+) -> Result<(), String> {
+    let Some(claim) = controls.claim_task(
+        QueryLifecycleFaultKind::ConnectorReadReaderCloseHold,
+        identity,
+        false,
+    )?
+    else {
+        return Ok(());
+    };
+    claim.record_hit()?;
+    let execution = identity.query_execution_id();
+    eprintln!(
+        "{} backend={} execution_id={}:{}:{} plan_node={plan_node} split_sequence={split_sequence} stage={} task={} token={}",
+        novarocks_failpoint::observation_marker::CONNECTOR_READER_CLOSE_HELD,
+        identity.backend_process_id(),
+        execution.query_id().high(),
+        execution.query_id().low(),
+        execution.attempt_id().get(),
+        identity.stage_id().get(),
+        identity.task_id().get(),
+        claim.token,
+    );
+    claim.wait_for_action_end().await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1663,6 +1714,29 @@ mod tests {
         let mut payload = String::new();
         peer.read_to_string(&mut payload).await.unwrap();
         (peer, payload)
+    }
+
+    #[tokio::test]
+    async fn original_connector_reader_close_waits_for_the_exact_action_end() {
+        let kind = QueryLifecycleFaultKind::ConnectorReadReaderCloseHold;
+        let fixture = controlled(kind.as_str());
+        let binding = bind_fixture(&fixture, kind);
+        let selected = task(&fixture, 2);
+        let held = hold_connector_reader_close(&fixture.controls, selected, 5, 7);
+        tokio::pin!(held);
+        assert!(futures::poll!(held.as_mut()).is_pending());
+        hold_connector_reader_close(&fixture.controls, task(&fixture, 3), 5, 7)
+            .await
+            .unwrap();
+        hold_connector_reader_close(&fixture.controls, selected, 5, 8)
+            .await
+            .unwrap();
+        assert!(futures::poll!(held.as_mut()).is_pending());
+        end_fixture(&fixture, kind, &binding);
+        tokio::time::timeout(Duration::from_secs(2), held)
+            .await
+            .expect("the original action end releases the held reader")
+            .unwrap();
     }
 
     #[tokio::test]

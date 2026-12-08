@@ -2244,6 +2244,7 @@ impl OperatorFactory for DataStreamSinkFactory {
             construction_factory: None,
             frozen_output: self.frozen_output.clone(),
             multicast_branch: self.multicast_branch,
+            multicast_measurement: None,
             retained_input: self.retained_input.clone(),
             retained_wire_schema: None,
             empty_projection: None,
@@ -2367,6 +2368,7 @@ struct DataStreamSinkOperator {
         Option<Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>>,
     frozen_output: Option<novarocks_local_program::StaticLayout>,
     multicast_branch: bool,
+    multicast_measurement: Option<Arc<crate::runtime::task_measurements::OperatorMeasurement>>,
     retained_input: Option<RetainedStreamInput>,
     retained_wire_schema: Option<crate::exec::chunk::ChunkSchemaRef>,
     empty_projection: Option<crate::exec::chunk::ChunkSchemaRef>,
@@ -2421,6 +2423,12 @@ impl OperatorLifecycle for DataStreamSinkOperator {
 
     fn bind_runtime_state(&mut self, state: &RuntimeState) -> ExecutionResult<()> {
         self.error_state = Some(state.error_state());
+        if self.multicast_branch {
+            self.multicast_measurement = state
+                .error_state()
+                .execution_measurements()
+                .and_then(|task| task.multicast_measurement());
+        }
         self.delivery_account = state.query_delivery_account().cloned();
         #[cfg(novarocks_dev_controls)]
         {
@@ -3242,6 +3250,11 @@ impl DataStreamSinkOperator {
             GroupPublication::Published => {
                 if let Some(tracker) = self.retained_payload_mem_tracker.as_ref() {
                     pending.payload.transfer_to(tracker.clone());
+                }
+                if pending.rows != 0
+                    && let Some(measurement) = &self.multicast_measurement
+                {
+                    measurement.multicast_published(pending.rows as u64);
                 }
                 if self.multicast_branch
                     && pending.rows != 0

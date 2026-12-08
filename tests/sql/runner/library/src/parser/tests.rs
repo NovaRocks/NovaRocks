@@ -449,3 +449,89 @@ fn trino_error_expectation_checks_protocol_fields_and_optional_ordinal() {
         validate_trino_error_expectation(&merge_meta(&competing_code, &indexed), None).is_err()
     );
 }
+
+#[test]
+fn statement_detail_validates_single_statement_and_preserves_source_order() {
+    use super::{extract_case_source_definition, load_sql_case_from_source};
+    use crate::statement_detail_directive::{Comparison, Node, Reduction, Scope};
+    use std::path::Path;
+
+    let re = meta_re();
+    let marker = regex::Regex::new(r"(?i)^--\s*query\s+(\d+)(?:\s+.*)?$").unwrap();
+    let variables = crate::fixture_context::test_variables(&["detail_case"]);
+    let meta = "-- @statement_detail=scope=all,node=scan,metric=readerOpens,sum=0";
+    let source = format!(
+        "{meta}\n-- query 1\n\
+         -- @statement_detail= scope=output, node=scan, relation=ice.db.scan, metric=outputPositions, distinctBe>1\n\
+         {meta}\nSELECT ';' FROM ${{case_db}}.test; -- comment ;"
+    );
+    let definition = extract_case_source_definition(&source, &re, &marker).unwrap();
+    let loaded = load_sql_case_from_source(
+        Path::new("detail_case.sql"),
+        &source,
+        &re,
+        &marker,
+        &variables,
+    )
+    .unwrap()
+    .unwrap();
+    let directives = &definition.steps[0].meta.statement_detail;
+    assert_eq!(directives, &loaded.steps[0].meta.statement_detail);
+    assert_eq!(
+        directives
+            .iter()
+            .map(|directive| directive.source_line)
+            .collect::<Vec<_>>(),
+        [Some(1), Some(3), Some(4)]
+    );
+    let distinct = &directives[1];
+    assert_eq!(distinct.scope, Scope::Output);
+    assert_eq!(distinct.node, Node::Scan);
+    assert_eq!(distinct.relation.as_deref(), Some("ice.db.scan"));
+    assert_eq!(distinct.metric, "outputPositions");
+    assert_eq!(distinct.reduction, Reduction::DistinctBe);
+    assert_eq!(distinct.comparison, Comparison::Greater);
+    assert_eq!(distinct.minimum_backends(), Some(2));
+    for sql in [
+        "SELECT 1; SELECT 2;",
+        "shell: exit 0",
+        "-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR,2\nSELECT 1;",
+    ] {
+        let source = format!("{meta}\n{sql}");
+        assert!(
+            extract_case_source_definition(&source, &re, &marker).is_err(),
+            "{sql}"
+        );
+        assert!(
+            load_sql_case_from_source(
+                Path::new("detail_case.sql"),
+                &source,
+                &re,
+                &marker,
+                &variables
+            )
+            .is_err(),
+            "{sql}"
+        );
+    }
+}
+
+#[test]
+fn statement_detail_rejects_unsupported_or_ambiguous_directives() {
+    for line in [
+        "-- @statement_detail",
+        "-- @statement_detail= ",
+        "-- @statement_detail=scope=input,node=scan,metric=readerOpens,sum=0",
+        "-- @statement_detail=scope=all,node=join,metric=readerOpens,sum=0",
+        "-- @statement_detail=scope=all,node=scan,metric=,sum=0",
+        "-- @statement_detail=scope=all,node=scan,metric=readerOpens,sum=-1",
+        "-- @statement_detail=scope=all,node=scan,metric=readerOpens,sum==1",
+        "-- @statement_detail=scope=all,node=scan,metric=readerOpens,sum<=1",
+        "-- @statement_detail=scope=all,node=scan,metric=readerOpens,sum=0,distinctBe=0",
+        "-- @statement_detail=scope=all,node=scan,metric=readerOpens,distinctBe>18446744073709551615",
+        "-- @statement_detail=scope=all,node=scan,relation=table,metric=readerOpens,sum=0",
+        "-- @statement_detail=scope=all,node=multicastSink,relation=ice.db.table,metric=readerOpens,sum=0",
+    ] {
+        assert!(parse_meta(&[line.into()], &meta_re()).is_err(), "{line}");
+    }
+}

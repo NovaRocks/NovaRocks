@@ -115,6 +115,8 @@ pub enum QueryLifecycleFaultKind {
     /// Fails an admitted Task, then withholds only that exact Task's original
     /// convergence frame until its finite runner action ends.
     TaskExecutionFailureHoldConvergence,
+    /// Holds the exact original typed reader's asynchronous close.
+    ConnectorReadReaderCloseHold,
     /// Fails only a prepared Root Task after RUNNING and before data polling.
     RootTaskExecutionFailureBeforeData,
     /// Holds the second Root read until the exact runner activation after
@@ -216,7 +218,7 @@ pub enum QueryLifecycleFaultKind {
 }
 
 impl QueryLifecycleFaultKind {
-    pub const ALL: [Self; 38] = [
+    pub const ALL: [Self; 39] = [
         Self::TerminalAckDrop,
         Self::TerminalSnapshotConflict,
         Self::RuntimeFilterContributionAckDrop,
@@ -234,6 +236,7 @@ impl QueryLifecycleFaultKind {
         Self::LeaseRenewalStop,
         Self::TaskExecutionFailure,
         Self::TaskExecutionFailureHoldConvergence,
+        Self::ConnectorReadReaderCloseHold,
         Self::RootTaskExecutionFailureBeforeData,
         Self::TaskExecutionFailureAfterVisiblePrefix,
         Self::RestartAfterEstablishParticipation,
@@ -280,6 +283,7 @@ impl QueryLifecycleFaultKind {
             Self::LeaseRenewalStop => "lease-renewal-stop",
             Self::TaskExecutionFailure => "task-execution-failure",
             Self::TaskExecutionFailureHoldConvergence => "task-execution-failure-hold-convergence",
+            Self::ConnectorReadReaderCloseHold => "connector-read-reader-close-hold",
             Self::RootTaskExecutionFailureBeforeData => "root-task-execution-failure-before-data",
             Self::TaskExecutionFailureAfterVisiblePrefix => {
                 "task-execution-failure-after-visible-prefix"
@@ -328,7 +332,7 @@ impl QueryLifecycleFaultKind {
 /// Both the SQL runner's directive vocabulary and the cluster harness's
 /// arm-by-kind path read this list, so a fault that belongs to one belongs to
 /// both.
-pub const RUNNER_RFO_KINDS: [QueryLifecycleFaultKind; 32] = [
+pub const RUNNER_RFO_KINDS: [QueryLifecycleFaultKind; 33] = [
     QueryLifecycleFaultKind::RuntimeFilterContributionAckDrop,
     QueryLifecycleFaultKind::RuntimeFilterContributionAckDropRendezvous,
     QueryLifecycleFaultKind::RuntimeFilterFeedbackContractDigestCorrupt,
@@ -351,6 +355,7 @@ pub const RUNNER_RFO_KINDS: [QueryLifecycleFaultKind; 32] = [
     // is not what the case is about.
     QueryLifecycleFaultKind::TaskExecutionFailure,
     QueryLifecycleFaultKind::TaskExecutionFailureHoldConvergence,
+    QueryLifecycleFaultKind::ConnectorReadReaderCloseHold,
     QueryLifecycleFaultKind::RootTaskExecutionFailureBeforeData,
     QueryLifecycleFaultKind::TaskExecutionFailureAfterVisiblePrefix,
     QueryLifecycleFaultKind::RestartAfterEstablishParticipation,

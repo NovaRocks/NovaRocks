@@ -42,8 +42,8 @@ use novarocks_execution_contract::{
     PlanNodeId, TaskOutputFacts, TaskResourceFacts,
 };
 use novarocks_execution_contract::{
-    DynamicFilterAdvertisement, FINAL_TASK_INFO_MAX_OPERATORS, FinalTaskInfo, OperatorStatistics,
-    TaskStatus, TaskWriterFacts,
+    DynamicFilterAdvertisement, FINAL_TASK_INFO_MAX_OPERATORS, FinalTaskInfo, FinalTaskInfoKey,
+    OperatorStatistics, TaskConvergenceVersion, TaskStatus, TaskWriterFacts,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -277,6 +277,7 @@ pub enum ParticipationCommand {
     },
     GetFinalInfo {
         task: TaskIdentity,
+        stop_version: TaskConvergenceVersion,
     },
     GetDynamicFilters {
         task: TaskIdentity,
@@ -324,7 +325,7 @@ impl ParticipationCommand {
             | Self::InspectTaskUpdate { task }
             | Self::Cancel { task, .. }
             | Self::UpdateTask { task, .. }
-            | Self::GetFinalInfo { task }
+            | Self::GetFinalInfo { task, .. }
             | Self::GetDynamicFilters { task, .. }
             | Self::AwaitTaskReadSeal { task, .. } => Some(*task),
             _ => None,
@@ -335,7 +336,9 @@ impl ParticipationCommand {
 /// carries no request admission, Task borrowing or read-seal authority.
 #[derive(Clone, Copy, Debug)]
 pub enum TaskReadCommand {
-    FinalInfo,
+    FinalInfo {
+        stop_version: TaskConvergenceVersion,
+    },
     DynamicFilters {
         acknowledged: Option<DomainVersion>,
     },
@@ -347,7 +350,9 @@ pub enum TaskReadCommand {
 impl TaskReadCommand {
     pub fn into_command(self, task: TaskIdentity) -> ParticipationCommand {
         match self {
-            Self::FinalInfo => ParticipationCommand::GetFinalInfo { task },
+            Self::FinalInfo { stop_version } => {
+                ParticipationCommand::GetFinalInfo { task, stop_version }
+            }
             Self::DynamicFilters { acknowledged } => {
                 ParticipationCommand::GetDynamicFilters { task, acknowledged }
             }
@@ -449,6 +454,7 @@ pub enum ParticipationInput {
     CompletionExited {
         task: TaskIdentity,
         counters: novarocks_execution_contract::TaskExecutionCounters,
+        operators: Option<TerminalStatistics>,
     },
     BindTaskShape {
         task: TaskIdentity,
@@ -946,7 +952,7 @@ struct LiveParticipationCore {
     participation_domain_comparison: Option<domain_waiters::ParticipationDomainComparison>,
     prefer_participation_domain: bool,
     dynamic_filters: BTreeMap<TaskIdentity, (DomainVersion, PayloadId)>,
-    final_info: BTreeMap<TaskIdentity, Arc<FinalTaskInfo>>,
+    final_info: BTreeMap<TaskIdentity, crate::retention::FrozenFinalTaskInfo>,
     metrics: BTreeMap<TaskIdentity, TaskResourceFacts>,
     metric_deadlines: BTreeSet<(MonotonicInstant, TaskIdentity)>,
     metric_due: BTreeMap<TaskIdentity, MonotonicInstant>,
@@ -1534,7 +1540,7 @@ impl LiveParticipationCore {
                 }
                 t.preparation_exit_holds[preparation_exit_owner as usize] = held;
                 let before = t.convergence.snapshot().version();
-                Self::apply_runtime_exit_receipts(t, before, &mut step)?;
+                Self::apply_runtime_exit_receipts(t, &mut self.final_info, before, &mut step)?;
                 self.try_finish_completion_intent(task, &mut step)?;
                 self.retire_if_ready(task, &mut step)?;
             }
@@ -1568,25 +1574,37 @@ impl LiveParticipationCore {
             ParticipationInput::TerminalObservation { task, observation } => {
                 self.observe_terminal(task, observation, &mut step)?;
             }
-            ParticipationInput::CompletionExited { task, counters } => {
+            ParticipationInput::CompletionExited {
+                task,
+                counters,
+                operators,
+            } => {
                 self.flush(task, &mut step)?;
                 let record = self.tasks.get_mut(&task).ok_or(CoreError::UnknownTask)?;
                 if !record.accepted() {
                     return Err(CoreError::IllegalFact);
                 }
-                record.runtime_actual_stopped_received = true;
-                record.runtime_resources_converged_received = true;
                 if let Some(previous) = record.final_execution_counters
                     && previous != counters
                 {
                     return Err(CoreError::IllegalFact);
                 }
+                if record.final_execution_counters.is_none() && !record.actual_stopped {
+                    if operators.as_ref().is_some_and(|snapshot| {
+                        snapshot.statistics.len() > FINAL_TASK_INFO_MAX_OPERATORS
+                    }) {
+                        return Err(CoreError::IllegalFact);
+                    }
+                    record.final_operator_statistics = operators;
+                }
+                record.runtime_actual_stopped_received = true;
+                record.runtime_resources_converged_received = true;
                 record.final_execution_counters = Some(counters);
                 if !record.state.is_terminal() {
                     record.pending_execution_counters = Some(counters);
                 }
                 let before = record.convergence.snapshot().version();
-                Self::apply_runtime_exit_receipts(record, before, &mut step)?;
+                Self::apply_runtime_exit_receipts(record, &mut self.final_info, before, &mut step)?;
                 self.try_finish_completion_intent(task, &mut step)?;
                 self.retire_if_ready(task, &mut step)?;
             }
@@ -2034,7 +2052,7 @@ impl LiveParticipationCore {
                         t.output_released = true;
                     }
                 }
-                Self::apply_runtime_exit_receipts(t, before, &mut step)?;
+                Self::apply_runtime_exit_receipts(t, &mut self.final_info, before, &mut step)?;
                 self.resume_initial_after_preparation_exit(task, &mut step)?;
                 self.try_finish_completion_intent(task, &mut step)?;
                 self.retire_if_ready(task, &mut step)?;
@@ -2177,7 +2195,7 @@ impl LiveParticipationCore {
         }
         if self.state == ParticipationState::TerminalRetained {
             if let ParticipationCommand::Cancel { task, .. }
-            | ParticipationCommand::GetFinalInfo { task }
+            | ParticipationCommand::GetFinalInfo { task, .. }
             | ParticipationCommand::GetDynamicFilters { task, .. } = &command
                 && self.tasks.contains_key(task)
             {
@@ -2233,26 +2251,16 @@ impl LiveParticipationCore {
             ParticipationCommand::UpdateParticipation { payload, update } => {
                 self.update_participation(request, payload, update, step)?
             }
-            ParticipationCommand::GetFinalInfo { task } => {
+            ParticipationCommand::GetFinalInfo { task, stop_version } => {
                 if self.task_request_cut(request, task, step)? {
                     self.try_finish_completion_intent(task, step)?;
-                    if !self.tasks[&task].state.is_terminal() {
-                        step.reply(
-                            request,
-                            ParticipationReplyBody::Verdict(RequestResult::Outcome(
-                                OperationOutcome::InvalidStateOrRequest,
-                            )),
-                        );
-                    } else if let Some(info) = self.final_info.get(&task) {
-                        step.reply(request, ParticipationReplyBody::FinalInfo(info.clone()));
-                    } else {
-                        step.reply(
-                            request,
-                            ParticipationReplyBody::Verdict(RequestResult::Outcome(
-                                OperationOutcome::Idempotent,
-                            )),
-                        );
-                    }
+                    step.reply(
+                        request,
+                        crate::retention::FrozenFinalTaskInfo::answer(
+                            self.final_info.get(&task),
+                            stop_version,
+                        ),
+                    );
                 }
             }
             ParticipationCommand::GetDynamicFilters { task, acknowledged } => {
@@ -2958,18 +2966,6 @@ impl LiveParticipationCore {
                     task,
                     normally_stopped,
                 });
-            self.final_info.insert(
-                task,
-                Arc::new(
-                    FinalTaskInfo::try_new(
-                        task,
-                        record.published.clone(),
-                        std::mem::take(&mut record.operator_statistics),
-                        record.operator_statistics_truncated,
-                    )
-                    .map_err(|_| CoreError::IllegalFact)?,
-                ),
-            );
         }
         record.completion_success_pending = false;
         record.completion_termination_generation = None;
@@ -3769,6 +3765,7 @@ impl LiveParticipationCore {
     }
     fn apply_runtime_exit_receipts(
         task: &mut TaskRecord,
+        final_info: &mut BTreeMap<TaskIdentity, crate::retention::FrozenFinalTaskInfo>,
         before: u64,
         step: &mut ParticipationStep,
     ) -> Result<(), CoreError> {
@@ -3789,12 +3786,38 @@ impl LiveParticipationCore {
         }
         let snapshot = task.convergence.snapshot();
         if snapshot.version() != before {
+            let first_actual_stop = !was_actually_stopped && snapshot.actual_stopped();
+            if first_actual_stop {
+                let version = TaskConvergenceVersion::new(snapshot.version())
+                    .map_err(|_| CoreError::IllegalFact)?;
+                let key = FinalTaskInfoKey::new(task.identity, version);
+                let info = task
+                    .final_operator_statistics
+                    .take()
+                    .map(|original| {
+                        FinalTaskInfo::try_new(key, original.statistics, original.truncated)
+                            .map(Arc::new)
+                    })
+                    .transpose()
+                    .map_err(|_| CoreError::IllegalFact)?;
+                task.operator_statistics.clear();
+                task.statistics_sealed = true;
+                if final_info
+                    .insert(
+                        task.identity,
+                        crate::retention::FrozenFinalTaskInfo { key, info },
+                    )
+                    .is_some()
+                {
+                    return Err(CoreError::IllegalFact);
+                }
+            }
             step.effects
                 .push(ParticipationEffect::PublishTaskConvergence {
                     task: task.identity,
                     version: snapshot.version(),
                     snapshot,
-                    first_actual_stop: !was_actually_stopped && snapshot.actual_stopped(),
+                    first_actual_stop,
                 });
         }
         Ok(())

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Writer and per-kind summary-source terminals and accepted final-info validation.
+//! Writer and per-kind summary-source terminals.
 //!
 //! The registered result consumer proves complete local End consumption.
 //! This module owns only the independent Task-terminal half for writers and
@@ -25,8 +25,7 @@
 use novarocks_result_types::{PerKind, SummaryKind};
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::status_validation::verify_final_info;
-use novarocks_execution_contract::{FinalTaskInfo, TaskIdentity, TaskState, TaskStatus};
+use novarocks_execution_contract::{TaskIdentity, TaskState, TaskStatus};
 
 use super::error::TaskExecutionError;
 
@@ -256,26 +255,13 @@ impl WriteCompletionTracker {
     }
 }
 
-/// Accepts one fetched final task info against the terminal already observed.
-///
-/// Final info is observation only: a missing one costs diagnostics and nothing
-/// else, which is why there is no verdict for absence here. One that
-/// contradicts the terminal is a protocol conflict, because it would mean two
-/// answers exist to a question with one answer.
-pub fn accept_final_info(
-    observed_terminal: &TaskStatus,
-    info: &FinalTaskInfo,
-) -> Result<(), TaskExecutionError> {
-    verify_final_info(observed_terminal, info).map_err(TaskExecutionError::FinalInfo)
-}
-
 #[cfg(test)]
 mod tests {
     use super::{PerKind, SummaryKind, WriteCompletionTracker, WriteVerdict};
     use crate::error::TaskExecutionError;
     use novarocks_execution_contract::{
-        AbortCause, CancelReason, FinalTaskInfo, TaskIdentity, TaskOutputFacts, TaskState,
-        TaskStatus, TaskStatusVersion, TaskWriterFacts, TerminationDetail,
+        AbortCause, CancelReason, TaskIdentity, TaskOutputFacts, TaskState, TaskStatus,
+        TaskStatusVersion, TaskWriterFacts, TerminationDetail,
     };
     use novarocks_types::identity::{
         AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
@@ -654,22 +640,6 @@ mod tests {
         }
         assert!(!WriteVerdict::AttemptFailed.is_pending());
         assert!(!WriteVerdict::UndeclaredWriter(task).is_pending());
-    }
-
-    #[test]
-    fn a_final_info_that_contradicts_the_observed_terminal_is_refused() {
-        let backend = crate::test_support::backend(15);
-        let root = identity(9, 1, backend);
-        let terminal = status(root, 8, TaskState::Finished);
-        let info = FinalTaskInfo::try_new(root, terminal.clone(), Vec::new(), false)
-            .expect("a matching info");
-        assert_eq!(super::accept_final_info(&terminal, &info), Ok(()));
-
-        let later = status(root, 9, TaskState::Finished);
-        assert!(matches!(
-            super::accept_final_info(&later, &info),
-            Err(TaskExecutionError::FinalInfo(_))
-        ));
     }
 
     #[test]

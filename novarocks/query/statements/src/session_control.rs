@@ -51,6 +51,9 @@ use crate::query_control::{
     ClientQueryRegistration, ClientQueryStart, ClientQueryText, ClientQueryTime,
     KillClientQueryError, ManagementCancellationReceipt,
 };
+use crate::query_control::{
+    ClientQueryDetailLookup, ClientQueryDetailResponseCharge, ClientQueryHistoryReclaim,
+};
 use novarocks_workload_control::{
     BusinessPermit, CancellationReason, CancellationView, PendingQueryRoot, QueryConcurrencyPermit,
     ResultClosingCut, ResultWindowAlias, ResultWindowClass, ResultWindowGrant, RootAdmissionHandle,
@@ -627,6 +630,28 @@ impl QueryControlService {
             .next_client_query(principal, after, columns, now)
     }
 
+    pub fn observe_client_query_detail(
+        &self,
+        principal: &str,
+        id: &str,
+        pruned: bool,
+        now: ClientQueryTime,
+    ) -> ClientQueryDetailLookup {
+        self.client_query_lifecycle()
+            .map_or(ClientQueryDetailLookup::Missing, |lifecycle| {
+                lifecycle.observe_client_query_detail(principal, id, pruned, now)
+            })
+    }
+
+    pub fn reserve_client_query_detail_response(
+        &self,
+        bytes: usize,
+    ) -> Option<ClientQueryDetailResponseCharge> {
+        self.client_query_lifecycle()
+            .ok()?
+            .reserve_client_query_detail_response(bytes)
+    }
+
     pub fn subscribe_client_query_history(
         &self,
     ) -> Option<tokio::sync::watch::Receiver<Option<std::time::Instant>>> {
@@ -649,6 +674,17 @@ impl QueryControlService {
         self.client_query_lifecycle().map_or_else(
             |_| ClientQueryHistoryStatus::default(),
             |lifecycle| lifecycle.evict_client_query_history(now),
+        )
+    }
+
+    pub fn shrink_client_query_history(
+        &self,
+        target_bytes: u64,
+        work_budget: usize,
+    ) -> ClientQueryHistoryReclaim {
+        self.client_query_lifecycle().map_or_else(
+            |_| ClientQueryHistoryReclaim::default(),
+            |lifecycle| lifecycle.shrink_client_query_history(target_bytes, work_budget),
         )
     }
 

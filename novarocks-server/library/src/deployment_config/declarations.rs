@@ -505,6 +505,10 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Idle Trino statement client timeout";
     Server, "query.max-run-time", Fe, Supported(Duration), Trino("100d"),
         "Total time of a query after its effective session is fixed";
+    Server, "query.max-history", Fe, Supported(Text), Trino("100"),
+        "Number of completed queries retained before age-based expiration";
+    Server, "query.min-expire-age", Fe, Supported(Duration), Trino("15m"),
+        "Minimum age of a completed query eligible for expiration";
     Server, "max-recursion-depth", Fe, Supported(Text), Trino("10"),
         "Maximum permitted recursive query depth";
     Server, "enable-dynamic-filtering", Fe, Supported(Boolean), Trino("true"),
@@ -701,10 +705,14 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Count";
     Sidecar, "novarocks.runtime.coordinator-workload.planning-idle-keepalive-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Milliseconds";
-    Sidecar, "novarocks.runtime.coordinator-workload.query-history.max-age-ms", Fe, Supported(Text), Unavailable,
-        "Milliseconds of client query history";
-    Sidecar, "novarocks.runtime.coordinator-workload.query-history.max-bytes", Fe, Supported(Text), Unavailable,
-        "Bytes of client query history";
+    Sidecar, "novarocks.runtime.coordinator-workload.query-history.max-age-ms", Fe, Policy::Unsupported(Impact::Result), Unavailable,
+        "Retired history policy" => "Delete this key and configure query.max-history and query.min-expire-age in config.properties; the former policy has no exact conversion";
+    Sidecar, "novarocks.runtime.coordinator-workload.query-history.max-bytes", Fe, Policy::Unsupported(Impact::Result), Unavailable,
+        "Retired history policy" => "Delete this key and configure query.max-history and query.min-expire-age in config.properties; the former policy has no exact conversion";
+    Sidecar, "novarocks.runtime.frontend-workload.query-history.max-age-ms", Fe, Policy::Unsupported(Impact::Result), Unavailable,
+        "Retired history policy" => "Delete this key and configure query.max-history and query.min-expire-age in config.properties; the former policy has no exact conversion";
+    Sidecar, "novarocks.runtime.frontend-workload.query-history.max-bytes", Fe, Policy::Unsupported(Impact::Result), Unavailable,
+        "Retired history policy" => "Delete this key and configure query.max-history and query.min-expire-age in config.properties; the former policy has no exact conversion";
     Sidecar, "novarocks.runtime.coordinator-workload.restarts-per-work", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
     Sidecar, "novarocks.runtime.coordinator-workload.retired-backing-recheck-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
@@ -1088,14 +1096,6 @@ pub(super) const RETIRED_ROLE_KEYS: &[(&str, &str)] = &[
     (
         "novarocks.runtime.frontend-workload.planning-idle-keepalive-ms",
         "novarocks.runtime.coordinator-workload.planning-idle-keepalive-ms",
-    ),
-    (
-        "novarocks.runtime.frontend-workload.query-history.max-age-ms",
-        "novarocks.runtime.coordinator-workload.query-history.max-age-ms",
-    ),
-    (
-        "novarocks.runtime.frontend-workload.query-history.max-bytes",
-        "novarocks.runtime.coordinator-workload.query-history.max-bytes",
     ),
     (
         "novarocks.runtime.frontend-workload.restarts-per-work",

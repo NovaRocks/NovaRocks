@@ -812,12 +812,7 @@ pub(crate) fn compose_frontend_role_config(
                 config.server.frontend_cleanup_timeout_ms,
             ),
             trino_listener,
-            client_query_history: runtime_config
-                .frontend_workload
-                .query_history
-                .as_ref()
-                .map(|history| history.client_query_history())
-                .transpose()?,
+            client_query_history: Some(runtime_config.frontend_workload.query_history),
             memory_authority: std::sync::Arc::clone(&memory_authority),
             #[cfg(novarocks_dev_controls)]
             native_trust: std::sync::Arc::clone(native_trust.trust()),

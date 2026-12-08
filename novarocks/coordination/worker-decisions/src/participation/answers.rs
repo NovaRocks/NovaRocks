@@ -131,7 +131,8 @@ pub(super) struct AnswerView<'a> {
     pub(super) max_tasks: usize,
     pub(super) live_tasks: Option<&'a BTreeMap<TaskIdentity, TaskRecord>>,
     pub(super) decided_tasks: &'a BTreeMap<TaskIdentity, DecidedTask>,
-    pub(super) final_info: Option<&'a BTreeMap<TaskIdentity, Arc<FinalTaskInfo>>>,
+    pub(super) final_info:
+        Option<&'a BTreeMap<TaskIdentity, crate::retention::FrozenFinalTaskInfo>>,
 }
 impl<'a> AnswerView<'a> {
     pub(super) fn from_live(core: &'a LiveParticipationCore) -> Self {
@@ -297,7 +298,6 @@ impl<'a> AnswerView<'a> {
         command: &mut ParticipationCommand,
     ) -> Result<Answer, CoreError> {
         let cancel = matches!(command, ParticipationCommand::Cancel { .. });
-        let dynamic = matches!(command, ParticipationCommand::GetDynamicFilters { .. });
         let verdict = |outcome| {
             Answer::body(ParticipationReplyBody::Verdict(RequestResult::Outcome(
                 outcome,
@@ -319,7 +319,6 @@ impl<'a> AnswerView<'a> {
                 }
             }
             ParticipationCommand::Cancel { task, .. }
-            | ParticipationCommand::GetFinalInfo { task }
             | ParticipationCommand::GetDynamicFilters { task, .. } => {
                 match self.accepted_task(*task)? {
                     Err(outcome) => verdict(outcome),
@@ -329,22 +328,22 @@ impl<'a> AnswerView<'a> {
                                 outcome: OperationOutcome::Accepted,
                                 status: Arc::new(record.status()?),
                             })
-                        } else if dynamic {
-                            verdict(OperationOutcome::Idempotent)
                         } else {
-                            let info = self
-                                .decided_tasks
-                                .get(task)
-                                .and_then(|task| task.final_info.as_ref())
-                                .or_else(|| self.final_info.and_then(|infos| infos.get(task)));
-                            match info {
-                                Some(info) => {
-                                    Answer::body(ParticipationReplyBody::FinalInfo(info.clone()))
-                                }
-                                None => verdict(OperationOutcome::Idempotent),
-                            }
+                            verdict(OperationOutcome::Idempotent)
                         }
                     }
+                }
+            }
+            ParticipationCommand::GetFinalInfo { task, stop_version } => {
+                match self.accepted_task(*task)? {
+                    Err(outcome) => verdict(outcome),
+                    Ok(_) => Answer::body(crate::retention::FrozenFinalTaskInfo::answer(
+                        self.decided_tasks
+                            .get(task)
+                            .and_then(|task| task.final_info.as_ref())
+                            .or_else(|| self.final_info.and_then(|infos| infos.get(task))),
+                        *stop_version,
+                    )),
                 }
             }
             ParticipationCommand::UpdateTask { task, payload, .. } => Answer {
@@ -446,12 +445,12 @@ impl<'a> AnswerView<'a> {
                 outcome: OperationOutcome::Accepted,
                 status: Arc::new(task.compose_status()?),
             }),
-            ParticipationCommand::GetFinalInfo { .. } => match &task.final_info {
-                Some(info) => Answer::body(ParticipationReplyBody::FinalInfo(info.clone())),
-                None => Answer::body(ParticipationReplyBody::Verdict(RequestResult::Outcome(
-                    OperationOutcome::Idempotent,
-                ))),
-            },
+            ParticipationCommand::GetFinalInfo { stop_version, .. } => {
+                Answer::body(crate::retention::FrozenFinalTaskInfo::answer(
+                    task.final_info.as_ref(),
+                    *stop_version,
+                ))
+            }
             ParticipationCommand::GetDynamicFilters { .. } => {
                 Answer::body(ParticipationReplyBody::Verdict(RequestResult::Outcome(
                     OperationOutcome::Idempotent,

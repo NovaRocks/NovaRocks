@@ -148,6 +148,7 @@ fn closed_task_admission_keeps_the_original_request_routable_until_unused_retire
 fn closed_task_read_keeps_one_original_r_and_expires_before_the_actual_read_seal() {
     closed_task_command_expires_before_read_seal(|task| ParticipationCommand::GetFinalInfo {
         task,
+        stop_version: novarocks_execution_contract::TaskConvergenceVersion::FIRST,
     });
 }
 

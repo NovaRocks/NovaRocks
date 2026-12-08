@@ -122,7 +122,9 @@ impl ParticipationHostRecord {
             ParticipationCommand::Cancel { task, reason } => {
                 (task, TaskReadCommand::Cancel { reason })
             }
-            ParticipationCommand::GetFinalInfo { task } => (task, TaskReadCommand::FinalInfo),
+            ParticipationCommand::GetFinalInfo { task, stop_version } => {
+                (task, TaskReadCommand::FinalInfo { stop_version })
+            }
             ParticipationCommand::GetDynamicFilters { task, acknowledged } => {
                 (task, TaskReadCommand::DynamicFilters { acknowledged })
             }

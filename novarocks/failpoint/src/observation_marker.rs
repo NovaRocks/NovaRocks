@@ -129,6 +129,7 @@ marker_registry! {
     CONNECTOR_PAGE_SOURCE_OPEN => ("NOVAROCKS_CONNECTOR_PAGE_SOURCE_OPEN", Reader, Observation(ReaderMarker), ["plan_node", "sequence"]),
     CONNECTOR_SCAN_FIRST_CHUNK => ("NOVAROCKS_CONNECTOR_SCAN_FIRST_CHUNK", Reader, Observation(ReaderMarker), ["provider", "plan_node", "scheduled_split_sequence_id", "rows"]),
     CONNECTOR_UNIT_READER_CLOSE => ("NOVAROCKS_CONNECTOR_UNIT_READER_CLOSE", Reader, Observation(ReaderMarker), ["batches_delivered", "catalog_version", "instance", "page_index_attempts", "page_index_rows_pruned", "provider", "rows_decoded", "scheduled_split_sequence_id"]),
+    CONNECTOR_READER_CLOSE_HELD => ("NOVAROCKS_CONNECTOR_READER_CLOSE_HELD", Reader, FaultInjection, ["backend", "execution_id", "plan_node", "split_sequence", "stage", "task", "token"]),
     CONNECTOR_UNIT_READER_OPEN => ("NOVAROCKS_CONNECTOR_UNIT_READER_OPEN", Reader, Observation(ReaderMarker), ["catalog_version", "instance", "provider", "scheduled_split_sequence_id"]),
     CONNECTOR_WRITER_OPENED => ("NOVAROCKS_CONNECTOR_WRITER_OPENED", Writer, Observation(WriterMarker), ["driver_id", "execution_id", "plan_node", "role", "task_key", "write_target", "writer_ordinal"]),
     EXACT_MYSQL_TARGET_BOUND => ("NOVAROCKS_EXACT_MYSQL_TARGET_BOUND", Frontend, Unconditional, ["connection_generation", "connection_id", "session_connection_id", "session_key", "sql_sha256", "statement_generation"]),

@@ -501,7 +501,7 @@ impl AttemptPumpSource {
                     .unwrap_or_else(|original| std::panic::resume_unwind(Box::new(original)));
                 BoundPumpWork::Admit(effect, records.clone())
             }
-            EffectBody::CollectDiagnostics { request, task, .. } => {
+            EffectBody::CollectDiagnostics { request, task, stop_version, .. } => {
                 let records = self
                     .diagnostics
                     .as_ref()
@@ -510,6 +510,7 @@ impl AttemptPumpSource {
                     .register(DiagnosticRegistration {
                         request,
                         task,
+                        key: novarocks_execution_contract::FinalTaskInfoKey::new(task, stop_version),
                         failure,
                         custody,
                         #[cfg(test)]

@@ -33,6 +33,7 @@ mod entry;
 mod envelope;
 mod paging;
 mod prepared;
+mod query_detail;
 mod registry;
 mod request;
 mod routes;

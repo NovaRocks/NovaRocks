@@ -56,7 +56,7 @@ use novarocks_execution_contract::task_execution::participation_convergence::{
 };
 use novarocks_execution_contract::task_execution::status::{TaskStatus, TaskStatusCursor};
 use novarocks_execution_contract::task_execution::task_convergence::{
-    TaskConvergenceCursor, TaskConvergenceReceipt, TaskConvergenceVersion,
+    FinalTaskInfoKey, TaskConvergenceCursor, TaskConvergenceReceipt, TaskConvergenceVersion,
 };
 use novarocks_execution_contract::task_execution::transition::ParticipationState;
 use novarocks_proto::{catalog, novarocks};
@@ -1478,12 +1478,12 @@ pub fn decode_get_final_task_info(
     operation_id: TaskOperationId,
     path: FieldPath,
 ) -> Result<GetFinalTaskInfo, ProtocolError> {
-    let identity = decode_identity_field(
+    let key = crate::status::decode_final_task_info_key(
         src.identity.as_ref(),
+        src.actual_stop_version,
         path,
-        "a final info read requires a task identity",
     )?;
-    Ok(GetFinalTaskInfo::new(operation_id, identity))
+    Ok(GetFinalTaskInfo::new(operation_id, key))
 }
 
 /// Decodes one server-reported operation outcome.
@@ -1513,9 +1513,10 @@ pub fn encode_fetch_dynamic_filters(
 }
 
 /// Encodes a final info read request.
-pub fn encode_get_final_task_info(identity: TaskIdentity) -> novarocks::GetFinalTaskInfoRequest {
+pub fn encode_get_final_task_info(key: FinalTaskInfoKey) -> novarocks::GetFinalTaskInfoRequest {
     novarocks::GetFinalTaskInfoRequest {
-        identity: Some(crate::identity::encode_task_identity(identity)),
+        identity: Some(crate::identity::encode_task_identity(key.identity())),
+        actual_stop_version: key.stop_version().get(),
     }
 }
 

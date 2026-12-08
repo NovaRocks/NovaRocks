@@ -160,7 +160,7 @@ class Materials(unittest.TestCase):
     def test_sql_requires_both_statement_statistics_oracles(self):
         records = self.sql()
         required = [{'step': 1, 'kind': kind}
-                    for kind in ('statement_stats', 'statement_stage_exists')]
+                    for kind in ('statement_stats', 'statement_stage_exists', 'statement_detail')]
         executed = [dict(oracle, outcome='pass', policy={}) for oracle in required]
         records[2]['oracle'] = {'required': required, 'executed': executed}
         self.assertEqual(self.sql_verdict(records)[0], 'satisfied')

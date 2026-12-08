@@ -430,7 +430,10 @@ fn ordinary_request_uses_its_frozen_deadline_and_actual_event_token() {
     let (_, sender) = h.admit(request, InputClass::Ordinary);
     sender
         .send_input(ParticipationInput::Request(
-            ParticipationCommand::GetFinalInfo { task: h.task },
+            ParticipationCommand::GetFinalInfo {
+                task: h.task,
+                stop_version: novarocks_execution_contract::TaskConvergenceVersion::FIRST,
+            },
         ))
         .unwrap();
     let delivery = h.inbox.lock().unwrap().deliver_next().unwrap().unwrap();

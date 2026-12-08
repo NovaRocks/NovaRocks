@@ -44,7 +44,7 @@ pub(crate) enum ProfileDiagnosticClosure {
 pub(crate) enum ProfileDiagnosticMissing {
     Unavailable(OperationOutcome),
     ReadFailed,
-    TerminalMismatch,
+    StopVersionMismatch,
     ReadPending,
     TaskNotTerminal,
     NotRead,
@@ -243,7 +243,7 @@ fn expand_selected_diagnostic_rows(
     cut: &novarocks_attempt::publication::DiagnosticPublication,
     mut resolve: impl FnMut(
         novarocks_attempt::input::FinalTaskInfoRef,
-    ) -> Result<Box<FinalTaskInfo>, super::error::TaskExecutionError>,
+    ) -> Result<Arc<FinalTaskInfo>, super::error::TaskExecutionError>,
 ) -> Result<Box<[(TaskIdentity, ProfileTaskDiagnostic)]>, super::error::TaskExecutionError> {
     use novarocks_attempt::publication as core;
     let mut tasks = Vec::with_capacity(cut.tasks.len());
@@ -256,12 +256,12 @@ fn expand_selected_diagnostic_rows(
                     ));
                 }
                 let info = resolve(reference)?;
-                if info.final_status().identity() != task {
+                if info.key().identity() != task {
                     return Err(super::error::TaskExecutionError::Schedule(
                         "core diagnostic payload names a foreign Task".to_owned(),
                     ));
                 }
-                ProfileTaskDiagnostic::Available(Arc::from(info))
+                ProfileTaskDiagnostic::Available(info)
             }
             core::DiagnosticTaskObservation::Missing(missing) => {
                 ProfileTaskDiagnostic::Missing(match missing {
@@ -269,8 +269,8 @@ fn expand_selected_diagnostic_rows(
                         ProfileDiagnosticMissing::Unavailable(outcome)
                     }
                     core::DiagnosticMissing::ReadFailed => ProfileDiagnosticMissing::ReadFailed,
-                    core::DiagnosticMissing::TerminalMismatch => {
-                        ProfileDiagnosticMissing::TerminalMismatch
+                    core::DiagnosticMissing::StopVersionMismatch => {
+                        ProfileDiagnosticMissing::StopVersionMismatch
                     }
                     core::DiagnosticMissing::ReadPending => ProfileDiagnosticMissing::ReadPending,
                     core::DiagnosticMissing::TaskNotTerminal => {
@@ -376,7 +376,7 @@ impl TaskFinalInfoCollector {
         sources: super::host::publication::DiagnosticSourceSnapshot,
         mut resolve: impl FnMut(
             novarocks_attempt::input::FinalTaskInfoRef,
-        ) -> Result<Box<FinalTaskInfo>, super::error::TaskExecutionError>,
+        ) -> Result<Arc<FinalTaskInfo>, super::error::TaskExecutionError>,
     ) -> Result<bool, super::error::TaskExecutionError> {
         use novarocks_attempt::publication as core;
         let (runtime_filters, split) = resolve_selected_diagnostic_sources(

@@ -20,6 +20,9 @@ use crate::session_control::{
     GovernedQueryStatementBeginError, GovernedStatementVisibilitySealOutcome, QueryControlPort,
     QueryControlService,
 };
+use novarocks_memory::{
+    Account, AccountKind, AuthorityConfig, ExternalRef, LimitDimension, MemoryAuthority,
+};
 use novarocks_workload_control::{
     CancellationReason, ResourceConfig, WorkClass, WorkloadConfig, WorkloadControl,
 };
@@ -29,13 +32,23 @@ struct Fixture {
     service: QueryControlService,
     workload: WorkloadControl,
     created: ClientQueryTime,
+    _memory: MemoryAuthority,
+    history_account: Account,
 }
 
 impl Fixture {
     fn new(history: Option<ClientQueryHistoryConfig>) -> Self {
         let process = novarocks_types::FrontendProcessId::new_v7();
+        let memory = MemoryAuthority::new(AuthorityConfig::new(16 << 20, 16 << 20, 0)).unwrap();
+        let history_account = memory
+            .create_account(AccountKind::Service, ExternalRef::NONE)
+            .unwrap();
         let control = Arc::new(match history {
-            Some(history) => QueryApplicationControl::with_client_query_history(process, history),
+            Some(history) => QueryApplicationControl::with_client_query_history(
+                process,
+                history,
+                Some(history_account.clone()),
+            ),
             None => QueryApplicationControl::new(process),
         });
         let service = QueryControlService::new(Arc::clone(&control) as Arc<dyn QueryControlPort>);
@@ -54,6 +67,8 @@ impl Fixture {
             service,
             workload,
             created: ClientQueryTime::now(),
+            _memory: memory,
+            history_account,
         }
     }
 
@@ -331,10 +346,7 @@ async fn client_query_lifecycle_work_stop_and_management_receipt_stay_together()
 
 #[test]
 fn client_query_lifecycle_sealed_work_can_still_fail_client_delivery() {
-    let fixture = Fixture::new(Some(ClientQueryHistoryConfig {
-        max_bytes: 16_384,
-        max_age: Duration::from_secs(1),
-    }));
+    let fixture = Fixture::new(Some(ClientQueryHistoryConfig::default()));
     let registration = fixture.post(None);
     let lease = fixture.session(&registration);
     let requester = fixture.requester("root");
@@ -374,8 +386,8 @@ fn client_query_lifecycle_sealed_work_can_still_fail_client_delivery() {
 #[test]
 fn recent_query_history_refunds_original_text_after_last_alias_and_expires_independently() {
     let fixture = Fixture::new(Some(ClientQueryHistoryConfig {
-        max_bytes: 16_384,
-        max_age: Duration::from_millis(9),
+        max_history: 0,
+        min_expire_age: Duration::from_millis(9),
     }));
     let original = ClientQueryText::new("SELECT 1".into());
     let registration = fixture.post(Some(&original));
@@ -463,67 +475,287 @@ fn recent_query_history_refunds_original_text_after_last_alias_and_expires_indep
 }
 
 #[test]
-fn recent_query_history_pressure_uses_finish_order_and_drops_oversized_diagnostics() {
-    let id = QueryApplicationControl::default().mint_client_query_id();
-    let backing = |value| ClientQueryText::new(value).retained_bytes().unwrap();
-    let principal: Arc<str> = "root".into();
-    // Registration stores the principal using its Arc<str> Display path,
-    // whose String backing can have spare capacity beyond its UTF-8 length.
-    let max_bytes = size_of::<history::HistoricalQuery>()
-        + backing(id.as_str().to_owned())
-        + backing(principal.to_string());
-    let fixture = Fixture::new(Some(ClientQueryHistoryConfig {
-        max_bytes,
-        max_age: Duration::from_secs(1),
-    }));
+fn recent_query_history_settlement_degrades_without_removing_existing_rows() {
+    let fixture = Fixture::new(Some(ClientQueryHistoryConfig::default()));
+    let calibration = fixture.post(None);
+    fixture
+        .service
+        .settle_client_query(&calibration, ClientQueryConclusion::Finished, fixture.at(1))
+        .unwrap();
+    assert_eq!(fixture.service.shrink_client_query_history(1, 1).visited, 1);
+    let minimum_bytes = fixture.history_account.committed_bytes();
+    assert!(minimum_bytes > 0);
+    let refunded = fixture
+        .service
+        .shrink_client_query_history(u64::MAX, 1)
+        .released_bytes;
+    let domain_metadata = fixture.history_account.committed_bytes();
+    assert_eq!(refunded, minimum_bytes - domain_metadata,);
+    fixture
+        .history_account
+        .install_policy(minimum_bytes, LimitDimension::Service);
     let sql = ClientQueryText::new("SELECT ".repeat(1000));
     let first = fixture.post(Some(&sql));
     fixture
         .service
         .settle_client_query(&first, ClientQueryConclusion::Finished, fixture.at(2))
         .unwrap();
-    let row = fixture.observe(&first, 3);
-    assert_eq!(row.state, ClientQueryState::Finished);
-    assert!(
+    let lookup = |principal, id: &ClientQueryId| {
         fixture
             .service
-            .observe_client_query(
-                "root",
-                first.id().as_str(),
-                ClientQueryColumns {
-                    query: true,
-                    ..Default::default()
-                },
-                fixture.at(3),
-            )
-            .unwrap()
-            .query
-            .is_none()
-    );
+            .observe_client_query_detail(principal, id.as_str(), false, fixture.at(5))
+    };
+    let ClientQueryDetailLookup::Found(row) = lookup("root", first.id()) else {
+        panic!("minimum history row should still authorize the owner");
+    };
+    assert_eq!(row.observation.state, ClientQueryState::Finished);
+    assert_eq!(row.observation.end, Some(fixture.at(2).wall_clock));
+    assert!(row.observation.query.is_none());
+    assert!(row.storage_unavailable);
+    assert!(matches!(
+        lookup("another-user", first.id()),
+        ClientQueryDetailLookup::Forbidden
+    ));
     drop(row);
     let second = fixture.post(None);
-    fixture
+    let conclusion = fixture
         .service
         .settle_client_query(&second, ClientQueryConclusion::Finished, fixture.at(4))
         .unwrap();
+    assert_eq!(conclusion, ClientQueryConclusion::Finished);
+    assert!(matches!(
+        lookup("root", second.id()),
+        ClientQueryDetailLookup::Missing
+    ));
     let retained = fixture
         .service
         .evict_client_query_history(fixture.at(5).monotonic);
     assert_eq!(retained.rows, 1);
-    assert_eq!(retained.oldest_finished, Some(fixture.at(4).monotonic));
-    assert!(retained.retained_bytes <= max_bytes);
+    assert_eq!(retained.oldest_finished, Some(fixture.at(2).monotonic));
+    assert_eq!(retained.not_retained, 1);
+    assert_eq!(retained.pressure_evictions, 1);
+    assert_eq!(
+        retained.retained_bytes as u64,
+        minimum_bytes - domain_metadata
+    );
     let requester = fixture.requester("root");
     assert_eq!(
         fixture
             .service
             .kill_client_query(requester, second.id().as_str(), None, fixture.at(5)),
-        Err(KillClientQueryError::NotRunning)
+        Err(KillClientQueryError::NotFound)
     );
     assert_eq!(
         fixture
             .service
             .kill_client_query(requester, first.id().as_str(), None, fixture.at(5)),
-        Err(KillClientQueryError::NotFound)
+        Err(KillClientQueryError::NotRunning)
+    );
+}
+
+#[test]
+fn recent_query_history_requires_both_count_and_age_in_finish_order() {
+    let fixture = Fixture::new(Some(ClientQueryHistoryConfig {
+        max_history: 1,
+        min_expire_age: Duration::from_millis(10),
+    }));
+    let first_registered = fixture.post(None);
+    let second_registered = fixture.post(None);
+    let finish = |registration, at| {
+        fixture.service.settle_client_query(
+            registration,
+            ClientQueryConclusion::Finished,
+            fixture.at(at),
+        )
+    };
+    let maintain = |at| {
+        fixture
+            .service
+            .evict_client_query_history(fixture.at(at).monotonic)
+    };
+    finish(&second_registered, 5).unwrap();
+    assert_eq!(maintain(40).rows, 1, "age alone never expires history");
+    finish(&first_registered, 12).unwrap();
+    assert_eq!(maintain(14).rows, 2, "count alone never expires history");
+    assert_eq!(maintain(15).rows, 1);
+    assert_eq!(maintain(40).oldest_finished, Some(fixture.at(12).monotonic));
+    assert_eq!(maintain(40).not_retained, 0);
+    assert_eq!(maintain(40).pressure_evictions, 0);
+    assert_eq!(
+        fixture.observe(&first_registered, 40).state,
+        ClientQueryState::Finished
+    );
+
+    let zero = Fixture::new(Some(ClientQueryHistoryConfig {
+        max_history: 0,
+        min_expire_age: Duration::ZERO,
+    }));
+    let query = zero.post(None);
+    zero.service
+        .settle_client_query(&query, ClientQueryConclusion::Finished, zero.at(1))
+        .unwrap();
+    let status = zero.service.client_query_history_status().unwrap();
+    assert_eq!(status.rows, 0);
+    assert_eq!(status.not_retained, 0);
+    assert_eq!(status.pressure_evictions, 0);
+}
+
+#[test]
+fn recent_query_history_shrink_reports_only_capacity_refunded_by_its_release() {
+    let fixture = Fixture::new(Some(ClientQueryHistoryConfig::default()));
+    let query = fixture
+        .service
+        .register_client_query(
+            fixture.service.mint_client_query_id(),
+            "root".into(),
+            None,
+            None,
+            fixture.created,
+        )
+        .unwrap();
+    fixture
+        .service
+        .settle_client_query(&query, ClientQueryConclusion::Finished, fixture.at(1))
+        .unwrap();
+    let original = fixture.service.client_query_history_status().unwrap();
+    let domain_metadata =
+        fixture.history_account.committed_bytes() - original.retained_bytes as u64;
+    let ClientQueryDetailLookup::Found(reader) = fixture.service.observe_client_query_detail(
+        "root",
+        query.id().as_str(),
+        false,
+        fixture.at(2),
+    ) else {
+        panic!("owner can acquire history before reclaim");
+    };
+    let pinned = fixture.service.client_query_history_status().unwrap();
+    assert!(pinned.classification_version > original.classification_version);
+    assert!(pinned.evictable_bytes < original.evictable_bytes);
+    let before = fixture.history_account.committed_bytes();
+    let reclaimed = fixture.service.shrink_client_query_history(u64::MAX, 2);
+    let after = fixture.history_account.committed_bytes();
+    assert_eq!(reclaimed.released_bytes, before - after);
+    assert_eq!(reclaimed.pressure_evictions, 1);
+    assert!(after > domain_metadata);
+    assert_eq!(reader.observation.query_id.as_str(), query.id().as_str());
+    assert!(matches!(
+        fixture.service.observe_client_query_detail(
+            "root",
+            query.id().as_str(),
+            false,
+            fixture.at(3)
+        ),
+        ClientQueryDetailLookup::Missing
+    ));
+    assert_eq!(
+        fixture
+            .service
+            .shrink_client_query_history(1, 1)
+            .released_bytes,
+        0
+    );
+    drop(reader);
+    assert_eq!(fixture.history_account.committed_bytes(), domain_metadata);
+    assert_eq!(
+        fixture
+            .service
+            .shrink_client_query_history(1, 1)
+            .released_bytes,
+        0
+    );
+}
+
+#[test]
+fn detail_output_capacity_is_separate_from_retained_history() {
+    let fixture = Fixture::new(Some(ClientQueryHistoryConfig::default()));
+    drop(
+        fixture
+            .service
+            .reserve_client_query_detail_response(1)
+            .unwrap(),
+    );
+    let status = fixture.service.client_query_history_status().unwrap();
+    let initial = fixture.history_account.committed_bytes();
+    let mut charge = fixture
+        .service
+        .reserve_client_query_detail_response(256)
+        .unwrap();
+    assert!(charge.try_grow(128));
+    assert_eq!(fixture.history_account.committed_bytes() - initial, 384);
+    let with_response = fixture.service.client_query_history_status().unwrap();
+    assert_eq!(
+        with_response.classification_version,
+        status.classification_version
+    );
+    assert_eq!(with_response.retained_bytes, status.retained_bytes);
+    assert_eq!(
+        fixture
+            .service
+            .shrink_client_query_history(384, 1)
+            .released_bytes,
+        0
+    );
+    drop(charge);
+    assert_eq!(fixture.history_account.committed_bytes(), initial);
+}
+
+#[test]
+fn reclaiming_pinned_text_reports_zero_until_the_reader_exits() {
+    let fixture = Fixture::new(Some(ClientQueryHistoryConfig::default()));
+    let text = ClientQueryText::new("SELECT 1".into());
+    let text_bytes = text.retained_bytes().unwrap() as u64;
+    let query = fixture
+        .service
+        .register_client_query(
+            fixture.service.mint_client_query_id(),
+            "root".into(),
+            None,
+            Some(&text),
+            fixture.created,
+        )
+        .unwrap();
+    fixture
+        .service
+        .settle_client_query(&query, ClientQueryConclusion::Finished, fixture.at(1))
+        .unwrap();
+    drop(text);
+    let lookup = || {
+        fixture.service.observe_client_query_detail(
+            "root",
+            query.id().as_str(),
+            false,
+            fixture.at(2),
+        )
+    };
+    let ClientQueryDetailLookup::Found(reader) = lookup() else {
+        panic!("history must yield the original text backing");
+    };
+    let before = fixture.history_account.committed_bytes();
+    let deferred = fixture.service.shrink_client_query_history(1, 1);
+    assert_eq!(deferred.visited, 1);
+    assert_eq!(deferred.released_bytes, 0);
+    assert_eq!(deferred.pressure_evictions, 0);
+    let ClientQueryDetailLookup::Found(minimum) = lookup() else {
+        panic!("the work budget only allows withdrawing optional backing");
+    };
+    assert!(minimum.storage_unavailable);
+    assert!(minimum.observation.query.is_none());
+    assert_eq!(
+        reader.observation.query.as_ref().unwrap().as_str(),
+        "SELECT 1"
+    );
+    assert_eq!(fixture.history_account.committed_bytes(), before);
+    drop(reader);
+    assert_eq!(
+        fixture.history_account.committed_bytes(),
+        before - text_bytes
+    );
+    assert_eq!(
+        fixture
+            .service
+            .shrink_client_query_history(1, 0)
+            .released_bytes,
+        0
     );
 }
 
@@ -573,10 +805,7 @@ fn client_query_lifecycle_missing_phases_stay_null_and_generation_must_match() {
 
 #[test]
 fn client_query_lifecycle_scan_keeps_the_original_creation_cut_after_history_transfer() {
-    let fixture = Fixture::new(Some(ClientQueryHistoryConfig {
-        max_bytes: 16_384,
-        max_age: Duration::from_secs(1),
-    }));
+    let fixture = Fixture::new(Some(ClientQueryHistoryConfig::default()));
     let first = fixture.post(None);
     let later = fixture
         .service

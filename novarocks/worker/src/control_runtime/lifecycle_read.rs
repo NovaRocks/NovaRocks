@@ -825,6 +825,7 @@ mod tests {
             });
             self.command(ParticipationInput::CompletionExited {
                 task,
+                operators: None,
                 counters: novarocks_execution_contract::TaskExecutionCounters::default(),
             });
             for fact in [

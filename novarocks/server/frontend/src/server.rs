@@ -214,7 +214,10 @@ async fn build_frontend_role_products(
     host: &mut FrontendApplicationHost,
     mv_storage_observation: Arc<dyn MvStorageObservationPort>,
     system_catalog: Arc<novarocks_query::system_tables::SystemTableRegistry>,
-    client_query_history: Option<novarocks_query::query_control::ClientQueryHistoryConfig>,
+    client_query_history: Option<(
+        novarocks_query::query_control::ClientQueryHistoryConfig,
+        &novarocks_memory::MemoryAuthority,
+    )>,
 ) -> Result<FrontendRoleProducts, FrontendApplicationError> {
     let catalog_service =
         Arc::new(crate::catalog_application::query_catalog::new_query_catalog_service());
@@ -230,7 +233,16 @@ async fn build_frontend_role_products(
     use novarocks_query::query_control::QueryApplicationControl;
     let process = host.frontend_process_id();
     let query_application_control = Arc::new(match client_query_history {
-        Some(config) => QueryApplicationControl::with_client_query_history(process, config),
+        Some((config, memory)) => {
+            use novarocks_memory::{AccountKind, ExternalRef};
+            let account = memory
+                .create_account(AccountKind::Service, ExternalRef::NONE)
+                .map_err(|error| {
+                    tracing::warn!(?error, "Query history service account unavailable")
+                })
+                .ok();
+            QueryApplicationControl::with_client_query_history(process, config, account)
+        }
         None => QueryApplicationControl::new(process),
     });
     let query_control = novarocks_query::session_control::QueryControlService::new(
@@ -968,7 +980,9 @@ pub async fn serve_ready_frontend_session_factory(
         host,
         mv_storage_observation,
         system_catalog,
-        config.client_query_history,
+        config
+            .client_query_history
+            .map(|history| (history, config.memory_authority.as_ref())),
     )
     .await
     {

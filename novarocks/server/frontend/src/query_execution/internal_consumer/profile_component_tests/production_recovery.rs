@@ -1028,7 +1028,7 @@ async fn run_original(successor_participations: usize, cancel_after_handoff: boo
         snapshot.tasks.iter().map(|(task, fact)| {
             let observation = match fact {
                 ProfileTaskDiagnostic::Available(info) => {
-                    format!("Available({:?})", info.final_status().identity())
+                    format!("Available({:?})", info.key().identity())
                 }
                 ProfileTaskDiagnostic::Missing(reason) => format!("Missing({reason:?})"),
             };

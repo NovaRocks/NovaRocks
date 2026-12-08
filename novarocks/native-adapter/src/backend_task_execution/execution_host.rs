@@ -57,8 +57,7 @@ use novarocks_execution::connector::{
 };
 use novarocks_execution::exec::node::scan::BoundScanRanges;
 use novarocks_execution::runtime::execution_runtime::ExecutionRuntime;
-use novarocks_execution::runtime::operator_statistics::project_operator_statistics;
-use novarocks_execution::runtime::profile::{Profiler, RuntimeProfileTree, fragment_root_profiler};
+use novarocks_execution::runtime::profile::fragment_root_profiler;
 #[cfg(test)]
 use novarocks_execution::runtime::task::ExecutionFailureCause;
 use novarocks_execution::runtime::task::io::{
@@ -372,7 +371,7 @@ struct TaskRuntime {
     /// This actual sampling producer is bound during original preparation.
     /// Terminal sealing withdraws its owner; concurrent samples keep only
     /// their original producer loan until that actual call exits.
-    operator_statistics: Arc<TaskOperatorStatisticsSink>,
+    execution_counter_sink: Arc<TaskExecutionCounterSink>,
     dynamic_filters: novarocks_worker::TaskDynamicFilterProducer,
 }
 
@@ -616,30 +615,16 @@ impl TaskEventSink for CompositeTaskEventSink {
     }
 }
 
-/// The task's own metrics owner: it turns this fragment's profile into the
-/// operator statistics its final info carries.
-///
-/// Original preparation transfers its prepaid producer before any fragment
-/// event can run. A terminal observation seals the same producer and withdraws
-/// this owner's handle; in-flight calls retain their actual producer loan.
-struct TaskOperatorStatisticsSink {
+/// Samples the original Task's execution counters while its work runs.
+struct TaskExecutionCounterSink {
     task_key: UniqueId,
-    /// `None` when the query did not ask for a profile. Without one there is
-    /// no counter to read, which is a different statement from an operator
-    /// that ran and counted nothing.
-    profiler: Option<Profiler>,
     producer: Mutex<Option<novarocks_worker::TaskStatisticsProducer>>,
 }
 
-impl TaskOperatorStatisticsSink {
-    fn new(
-        task_key: UniqueId,
-        profiler: Option<Profiler>,
-        producer: novarocks_worker::TaskStatisticsProducer,
-    ) -> Self {
+impl TaskExecutionCounterSink {
+    fn new(task_key: UniqueId, producer: novarocks_worker::TaskStatisticsProducer) -> Self {
         Self {
             task_key,
-            profiler,
             producer: Mutex::new(Some(producer)),
         }
     }
@@ -650,82 +635,24 @@ impl TaskOperatorStatisticsSink {
             .lock()
             .expect("original statistics producer")
             .take();
-        // A concurrent record call keeps the same original producer alive.
-        // Last producer/report destruction must occur outside this lock.
+        // Last producer destruction must occur outside this lock.
         drop(producer);
-    }
-
-    /// Records the operator statistics one profile tree attributes.
-    ///
-    /// The original producer owns the entry bound and truncation marker, so the
-    /// whole attributed list is handed over rather than pre-trimmed here.
-    fn record_profile(
-        &self,
-        producer: &novarocks_worker::TaskStatisticsProducer,
-        profile: &RuntimeProfileTree,
-    ) {
-        let projection = project_operator_statistics(profile);
-        if projection.unattributed_operators() > 0 {
-            // Named, not folded: these operators belong to no plan node, so
-            // there is no honest node to report them under.
-            debug!(
-                "fragment {} profile carries {} operator(s) with no plan node; they are not \
-                 reported as operator statistics",
-                self.task_key,
-                projection.unattributed_operators()
-            );
-        }
-        producer.sample_execution(Some(novarocks_worker::TaskTerminalStatistics {
-            statistics: projection.into_statistics(),
-            truncated: false,
-        }));
-    }
-
-    /// Records from the profiler this sink holds, if the query asked for one.
-    fn record_current(&self, producer: &novarocks_worker::TaskStatisticsProducer) {
-        if let Some(profiler) = self.profiler.as_ref() {
-            self.record_profile(producer, &profiler.to_tree());
-        } else {
-            producer.sample_execution(None);
-        }
     }
 }
 
-impl TaskEventSink for TaskOperatorStatisticsSink {
+impl TaskEventSink for TaskExecutionCounterSink {
     fn record(&self, event: TaskEvent) {
+        let TaskEvent::Progress(progress) = event else {
+            return;
+        };
+        debug_assert_eq!(progress.task_key(), self.task_key);
         let producer = self
             .producer
             .lock()
             .expect("original statistics producer")
             .clone();
-        let Some(producer) = producer else {
-            return;
-        };
-        // Keep this same loan across profiling, projection and disposal of the
-        // actual event capture, even if terminal sealing races the sample.
-        match event {
-            // A snapshot carries its own tree, so it is reported as given
-            // rather than re-read from this sink's profiler: the two are not
-            // required to be the same profile.
-            TaskEvent::ProfileSnapshot(snapshot) => {
-                debug_assert_eq!(snapshot.task_key(), self.task_key);
-                self.record_profile(&producer, snapshot.profile());
-            }
-            // Progress is the sampling tick. It carries whole-fragment totals,
-            // which say nothing per operator, so the tick is used only as the
-            // moment to read the operators' own counters.
-            TaskEvent::Progress(progress) => {
-                debug_assert_eq!(progress.task_key(), self.task_key);
-                if progress.samples_operators() {
-                    self.record_current(&producer);
-                } else {
-                    producer.sample_execution(None);
-                }
-            }
-            // Runtime-filter evidence answers to the participation's filter
-            // participant. Folding it here would put two unrelated facts
-            // behind one identity.
-            TaskEvent::RuntimeFilterRowEffect(_) => {}
+        if let Some(producer) = producer {
+            producer.sample_execution(None);
         }
     }
 }
@@ -1011,6 +938,11 @@ impl RpcTaskExecutionHost {
             );
         }
         let compiled = compiled.map_err(|error| compiled_package_rejection(identity, error))?;
+        if let Some(node) = compiled.multicast_observation_node()
+            && let Some(measurements) = task_control.execution_measurements()
+        {
+            measurements.bind_multicast_sink(node);
+        }
         let program = compiled.program();
         let managed = self
             .participation_facts
@@ -1062,6 +994,7 @@ impl RpcTaskExecutionHost {
         let scans = bind_compiled_scans(
             program,
             &CompiledScanTaskFacts {
+                measurements: task_control.execution_measurements(),
                 physical_input_bytes: task_control.physical_input_bytes(),
                 runtime: &typed_runtime,
                 scan_sources: preparation_scope
@@ -1078,6 +1011,10 @@ impl RpcTaskExecutionHost {
                 runtime_filters,
                 #[cfg(novarocks_dev_controls)]
                 observation_controls: self.queries.observation_controls(),
+                #[cfg(novarocks_dev_controls)]
+                reader_close_hold: self.test_controls.as_ref().map(|controls| {
+                    fault::connector_reader_close_hold(Arc::clone(controls), identity)
+                }),
             },
         )
         .map_err(protocol_failure)?;
@@ -1166,15 +1103,14 @@ impl RpcTaskExecutionHost {
             .then(|| fragment_root_profiler(root_display_id));
         let edges = ExchangeEdgeGates::from_frozen_edges(descriptor.topology().outbound())
             .map_err(protocol_failure)?;
-        let operator_statistics = Arc::new(TaskOperatorStatisticsSink::new(
+        let execution_counter_sink = Arc::new(TaskExecutionCounterSink::new(
             descriptor_task_key,
-            profiler.clone(),
             statistics,
         ));
         let event_sink: Arc<dyn TaskEventSink> = Arc::new(CompositeTaskEventSink::new(vec![
             self.participation_facts
                 .runtime_filter_event_sink(execution, descriptor_task_key),
-            Arc::clone(&operator_statistics) as Arc<dyn TaskEventSink>,
+            Arc::clone(&execution_counter_sink) as Arc<dyn TaskEventSink>,
         ]));
         // Resolved before installation, so a task whose bindings differ from
         // what its participation installed for it is refused with nothing to
@@ -1426,7 +1362,7 @@ impl RpcTaskExecutionHost {
                 #[cfg(novarocks_dev_controls)]
                 replay_gate: Mutex::new(None),
                 read_context,
-                operator_statistics,
+                execution_counter_sink,
                 dynamic_filters,
                 root_channel,
                 #[cfg(test)]
@@ -2159,22 +2095,11 @@ impl TaskExecutionHost for RpcTaskExecutionHost {
                         Err(error) => Some(error),
                     };
                     let normal_close_validated = close_failure.is_none();
-                    let final_snapshot = fact.profile().map(|profile| {
-                        let mut statistics = project_operator_statistics(profile).into_statistics();
-                        let truncated = statistics.len()
-                            > novarocks_execution_contract::FINAL_TASK_INFO_MAX_OPERATORS;
-                        statistics
-                            .truncate(novarocks_execution_contract::FINAL_TASK_INFO_MAX_OPERATORS);
-                        novarocks_worker::TaskTerminalStatistics {
-                            statistics,
-                            truncated,
-                        }
-                    });
                     let final_statistics = final_statistics
                         .take()
                         .expect("one original terminal observation")
-                        .seal_for_terminal(final_snapshot);
-                    completion_runtime.operator_statistics.stop_sampling();
+                        .seal_with_profile_diagnostics(fact.profile());
+                    completion_runtime.execution_counter_sink.stop_sampling();
                     let mut observed = observe_compiled_terminal(
                         &completion_reporter,
                         sink_kind,
@@ -7244,15 +7169,13 @@ pub(crate) mod tests {
         );
         assert_eq!(entries[0].plan_node_id(), 10);
         assert_eq!(entries[0].operator().as_str(), "ValuesSource");
+        assert_eq!(entries[0].output_rows(), Some(1));
         assert!(!final_info.operator_statistics_truncated());
         fixture.abort();
     }
 
-    /// Catches a wiring that profiles every task regardless of what the query
-    /// asked for. Profiling is the query's decision, and a task that was not
-    /// asked to measure must report nothing rather than zeroes.
     #[test]
-    fn an_unprofiled_task_reports_no_operator_statistics() {
+    fn an_unprofiled_task_reports_original_operator_statistics() {
         let fixture = OwnerFixture::new(43);
         let task = fixture.identity(1);
         let descriptor = consistent_descriptor(task, UniqueId::new(281, 282));
@@ -7260,7 +7183,12 @@ pub(crate) mod tests {
         assert_eq!(reply.outcome(), OperationOutcome::Accepted);
         wait_bounded_root_finished(&fixture, task);
         let final_info = fixture.final_info(task);
-        assert!(final_info.operator_statistics().is_empty());
+        let entries = final_info.operator_statistics();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].plan_node_id(), 10);
+        assert_eq!(entries[0].operator().as_str(), "ValuesSource");
+        assert_eq!(entries[0].input_rows(), Some(0));
+        assert_eq!(entries[0].output_rows(), Some(1));
         assert!(!final_info.operator_statistics_truncated());
         fixture.abort();
     }
@@ -7608,21 +7536,58 @@ pub(crate) mod tests {
             &self,
             task: TaskIdentity,
         ) -> Arc<novarocks_execution_contract::FinalTaskInfo> {
-            let original = super::super::tests::node_fixture::await_original(
-                self.node.control.get_final_task_info(
+            use super::super::tests::node_fixture::await_original;
+            use novarocks_execution_contract::TaskConvergenceCursor;
+            use novarocks_worker_decisions::observation::{
+                CoveredObservationFact, CoveredObservationFrame, CoveredSubscriptionRequest,
+            };
+
+            let mut stream = self
+                .node
+                .control
+                .begin_status_subscription(
                     self.participation,
-                    novarocks_execution_contract::GetFinalTaskInfo::new(
-                        TaskOperationId::new_v7(),
-                        task,
-                    ),
+                    TaskOperationId::new_v7(),
                     self.node.deadline(),
-                ),
-            )
+                    1,
+                    CoveredSubscriptionRequest {
+                        convergence: vec![TaskConvergenceCursor::unobserved(task)],
+                        required: vec![task],
+                        ..Default::default()
+                    },
+                )
+                .expect("original Task convergence stream");
+            let key = loop {
+                let frame = await_original(stream.next()).expect("original Task convergence frame");
+                let key = match &frame.selected().frame {
+                    CoveredObservationFrame::CatchUp(CoveredObservationFact::TaskConvergence(
+                        receipt,
+                    ))
+                    | CoveredObservationFrame::Live {
+                        fact: CoveredObservationFact::TaskConvergence(receipt),
+                        ..
+                    } => Some(receipt.final_info_key()),
+                    _ => None,
+                };
+                frame
+                    .delivered()
+                    .unwrap_or_else(|_| panic!("covered receipt acknowledgment"));
+                if let Some(key) = key {
+                    break key;
+                }
+            };
+            drop(stream);
+            let original = await_original(self.node.control.get_final_task_info(
+                self.participation,
+                novarocks_execution_contract::GetFinalTaskInfo::new(TaskOperationId::new_v7(), key),
+                self.node.deadline(),
+            ))
             .expect("original Task final-info R");
             let novarocks_worker::WorkerParticipationReplyBody::FinalInfo(frozen) = original.body()
             else {
                 panic!("expected the original final-info body")
             };
+            assert_eq!(frozen.key(), key);
             frozen.clone()
         }
         fn reporter(&self, task: TaskIdentity) -> TaskStatusReporter {

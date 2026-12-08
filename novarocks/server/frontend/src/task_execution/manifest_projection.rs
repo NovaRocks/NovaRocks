@@ -62,6 +62,8 @@ pub(crate) struct ManifestAttemptInputs {
     pub(crate) preparing_positions: BTreeMap<BackendProcessId, usize>,
     pub(crate) members: Arc<[FrozenMember]>,
     pub(crate) backends: Arc<[BackendProcessDescriptor]>,
+    pub(crate) statement_detail: Option<novarocks_query::query_control::StatementDetailPlan>,
+    pub(crate) statement_analyzed: bool,
 }
 
 impl ManifestAttemptInputs {
@@ -120,6 +122,8 @@ impl ManifestAttemptInputs {
             preparing_positions,
             members: members.into(),
             backends: backends.into(),
+            statement_detail: None,
+            statement_analyzed: false,
         })
     }
 
@@ -219,6 +223,11 @@ impl PreparedManifestAttempt {
         })();
         match result {
             Ok(()) => {
+                observation.writer.register_detail_plan(
+                    root.query_execution_id(),
+                    self.inputs.statement_analyzed,
+                    self.inputs.statement_detail.take(),
+                )?;
                 self.publications
                     .protocol
                     .bind_statement_execution(observation.writer.clone());
@@ -253,6 +262,7 @@ pub(crate) struct AttemptActivationInputs<'a> {
     pub(crate) ids: IdSeed,
     pub(crate) initial_now: MonotonicInstant,
     pub(crate) retain_diagnostics: bool,
+    pub(crate) observe_task_summaries: bool,
     pub(crate) observe_dev_root: bool,
     pub(crate) observe_lifecycle_diagnostics: bool,
 }
@@ -403,6 +413,7 @@ impl AttemptManifestProjection {
                 policy: AttemptLifecyclePolicy {
                     completion: AttemptCompletionPolicy::AcceptedRootSuccessSeal,
                     retain_diagnostics: activation.retain_diagnostics,
+                    observe_task_summaries: activation.observe_task_summaries,
                 },
                 inherited_admissions,
             },

@@ -226,10 +226,11 @@ impl Core {
             },
         )?;
         let convergence = RemoteConvergence::new(&graph);
-        let diagnostics = DiagnosticCollector::new(
+        let diagnostics = DiagnosticCollector::with_details(
             activation.identity,
             graph.root_identity(),
             activation.policy.retain_diagnostics,
+            activation.policy.observe_task_summaries,
             graph.tasks().map(|task| task.identity()),
         );
         let subscriptions = Subscriptions::new(
@@ -1106,6 +1107,7 @@ mod tests {
                 policy: AttemptLifecyclePolicy {
                     completion: AttemptCompletionPolicy::AcceptedRootSuccessSeal,
                     retain_diagnostics: true,
+                    observe_task_summaries: false,
                 },
                 inherited_admissions: Box::new([]),
             },
@@ -3188,7 +3190,10 @@ mod tests {
             publication::{DiagnosticClosure, DiagnosticMissing, DiagnosticTaskObservation},
         };
         use novarocks_coordination_types::{AttemptComputationCut, AttemptConvergenceMode};
-        use novarocks_execution_contract::root_result::RootResultEnd;
+        use novarocks_execution_contract::{
+            TaskConvergenceReceipt, TaskConvergenceVersion, TaskExecutionCounters,
+            root_result::RootResultEnd,
+        };
 
         for at_deadline in [false, true] {
             let mut core = round();
@@ -3208,14 +3213,11 @@ mod tests {
                 },
             };
             let finished = frame(&mut core, root, TaskState::Finished, None);
-            let ObservationEvent::Fact {
-                fact: ObservationFact::Status(status),
-                ..
-            } = &finished.event
-            else {
-                panic!("original terminal");
-            };
-            let final_status = status.clone();
+            let stopped = TaskConvergenceReceipt::actual_stopped(
+                root,
+                TaskConvergenceVersion::FIRST,
+                TaskExecutionCounters::no_work(),
+            );
             core.apply_observations(
                 now,
                 sources.observation,
@@ -3223,7 +3225,10 @@ mod tests {
             )
             .unwrap();
             core.execution
-                .with_diagnostics(|collector, _| collector.begin(ready))
+                .with_diagnostics(|collector, _| {
+                    collector.observe_actual_stop(stopped)?;
+                    collector.begin(ready)
+                })
                 .unwrap();
             core.begin_round_tail(true).unwrap();
             let advance = |core: &mut Core, n| {
@@ -3257,10 +3262,12 @@ mod tests {
                                 request,
                                 task,
                                 deadline: exact,
+                                stop_version,
                             },
                         ..
                     }) => {
-                        assert_eq!((task, exact), (root, deadline));
+                        assert_eq!((task, exact), (root, Some(deadline)));
+                        assert_eq!(stop_version, stopped.version());
                         break (id, request);
                     }
                     RoundTailStep::Effect(AttemptEffect {
@@ -3325,7 +3332,7 @@ mod tests {
                     task: root,
                     result: DiagnosticRead::Available(FinalTaskInfoProjection {
                         reference,
-                        final_status,
+                        key: stopped.final_info_key(),
                     }),
                 }),
             );

@@ -2747,6 +2747,7 @@ fn exchange_empty_end_is_consumed_only_at_input_exhaustion() {
         Some(ExchangePopResult::Finished(_))
     ));
     pin.complete_input_consumption(1).unwrap();
+    assert_eq!(received_rows(&f), 0);
     assert_eq!(
         f.registry.stream_close_facts(f.key, &[stream]).unwrap()[0].disposition,
         ExchangeCloseDisposition::Consumed {
@@ -2947,6 +2948,11 @@ fn native_exchange_cancel_observes_the_actual_decoder_after_its_slot_is_released
     assert!(worker.join().unwrap().is_err());
     assert_eq!(slots.snapshot().decoding, 0);
     assert_eq!(slots.snapshot().held_units, 0);
+    assert_eq!(
+        received_rows(&f),
+        0,
+        "a decode cancelled before placement hands over no rows"
+    );
     assert!(
         f.task.accepted().is_none(),
         "normal cleanup cannot author a decoder failure"
@@ -2996,7 +3002,8 @@ fn later_uncredited_unit_keeps_the_custodied_batch_prefix_and_original_failure()
 
 #[test]
 fn data_batch_replay_keeps_end_and_returns_only_one_row_copy_per_unit() {
-    let (fixture, first, _) = stream_fixture();
+    let (fixture, first, chunk) = stream_fixture();
+    assert_eq!(received_rows(&fixture), 0);
     let second = fixture.frame(0, 2, first.units[0].payload.to_vec(), true);
     fixture.register(&first);
     fixture.register(&second);
@@ -3016,6 +3023,11 @@ fn data_batch_replay_keeps_end_and_returns_only_one_row_copy_per_unit() {
     assert_eq!(replay.verdict, ExchangeAdmissionVerdict::Idempotent);
     assert_eq!(replay.facts, first.facts);
     assert_eq!(
+        received_rows(&fixture),
+        0,
+        "custody alone does not hand rows to the input"
+    );
+    assert_eq!(
         measurements.snapshot().internal_network_input_bytes,
         Some(expected_bytes)
     );
@@ -3030,5 +3042,21 @@ fn data_batch_replay_keeps_end_and_returns_only_one_row_copy_per_unit() {
         panic!("the receiver must finish after both Units");
     };
     assert_eq!(stats.bytes_received, u128::from(expected_bytes));
+    assert_eq!(received_rows(&fixture), (2 * chunk.len()) as i64);
     pin.complete_input_consumption(1).unwrap();
+}
+
+fn received_rows(fixture: &UnitFixture) -> i64 {
+    let control = fixture.task.view(TaskFailurePhase::Execution);
+    let (operators, truncated) = control
+        .execution_measurements()
+        .unwrap()
+        .operator_snapshot();
+    assert!(!truncated);
+    assert_eq!(operators.len(), 1);
+    assert_eq!(operators[0].plan_node_id(), fixture.key.node_id);
+    assert_eq!(operators[0].operator().as_str(), "remoteSource");
+    let counter = &operators[0].counters()[0];
+    assert_eq!(counter.name().as_str(), "receivedRows");
+    counter.value()
 }

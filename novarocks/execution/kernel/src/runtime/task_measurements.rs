@@ -17,14 +17,19 @@
 //! Measurements of one original local Task, independent of profile capture.
 // Design: ADR-0306 (docs/adr/ADR-0306-statement-execution-statistics-follow-original-task-work.md)
 
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::collections::{BTreeMap, btree_map::Entry};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 // Match the Worker's original metric publication cadence. Sampling is
 // best-effort and stays independent of the user-selected profile cadence.
 const SAMPLE_INTERVAL_NS: i64 = 100_000_000;
 
-use novarocks_execution_contract::TaskExecutionCounters;
+use novarocks_execution_contract::{
+    FINAL_TASK_INFO_MAX_OPERATORS, OPERATOR_COUNTER_BUDGET, OperatorCounter, OperatorStatistics,
+    PlanNodeId, SAFE_DETAIL_MAX_BYTES, SafeDetail, TaskExecutionCounters,
+    result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
+};
 use novarocks_spi::connector::ConnectorIoBytes;
 
 pub struct TaskExecutionMeasurements {
@@ -32,6 +37,8 @@ pub struct TaskExecutionMeasurements {
     physical_input: ConnectorIoBytes,
     physical_written: ConnectorIoBytes,
     last_sample_ns: AtomicI64,
+    operators: Mutex<TaskOperators>,
+    multicast_sink: OnceLock<PlanNodeId>,
 }
 
 impl Default for TaskExecutionMeasurements {
@@ -41,6 +48,8 @@ impl Default for TaskExecutionMeasurements {
             physical_input: ConnectorIoBytes::default(),
             physical_written: ConnectorIoBytes::default(),
             last_sample_ns: AtomicI64::new(-SAMPLE_INTERVAL_NS),
+            operators: Mutex::new(TaskOperators::default()),
+            multicast_sink: OnceLock::new(),
         }
     }
 }
@@ -126,5 +135,338 @@ impl TaskExecutionMeasurements {
         counters.internal_network_input_bytes = counters
             .internal_network_input_bytes
             .and_then(|total| total.checked_add(bytes));
+    }
+
+    pub fn bind_multicast_sink(&self, node: PlanNodeId) {
+        assert_eq!(*self.multicast_sink.get_or_init(|| node), node);
+    }
+
+    pub(crate) fn multicast_measurement(&self) -> Option<Arc<OperatorMeasurement>> {
+        let node = self.multicast_sink.get()?;
+        let measurement = self.register(node.get(), "multicastSink")?;
+        measurement.published.enable();
+        Some(measurement)
+    }
+
+    pub fn scan_reader_measurement(&self, node: i32) -> Option<Arc<OperatorMeasurement>> {
+        let measurement = self.register(node, "scan")?;
+        measurement.reader_opens.enable();
+        measurement.reader_closes.enable();
+        Some(measurement)
+    }
+
+    pub(crate) fn receiver_measurement(&self, node: i32) -> Option<Arc<OperatorMeasurement>> {
+        let measurement = self.register(node, "remoteSource")?;
+        measurement.received.enable();
+        Some(measurement)
+    }
+
+    pub(crate) fn driver_operator(
+        &self,
+        node: i32,
+        name: &str,
+        profile_name: &str,
+    ) -> Option<Arc<OperatorMeasurement>> {
+        let measurement = self.register(node, name)?;
+        if profile_name != name
+            && let Ok(label) = SafeDetail::new(profile_name)
+        {
+            measurement.profile_alias.get_or_init(|| label);
+        }
+        measurement.input.enable();
+        measurement.output.enable();
+        Some(measurement)
+    }
+
+    /// Attach optional diagnostics produced by the original requested profile.
+    /// No profile counter supplies the independently measured row positions.
+    pub fn attach_profile_diagnostics(&self, rows: Vec<OperatorStatistics>) {
+        let mut operators = self.operators.lock().expect("Task operator inventory");
+        let mut projected: BTreeMap<_, _> = rows
+            .into_iter()
+            .map(|row| ((row.plan_node_id(), row.operator().clone()), row))
+            .collect();
+        operators.profile_diagnostics = operators
+            .entries
+            .iter()
+            .filter_map(|((node, name), measurement)| {
+                let profile_name = measurement.profile_alias.get().unwrap_or(name);
+                let diagnostics = projected.remove(&(*node, profile_name.clone()))?;
+                Some(((*node, name.clone()), diagnostics))
+            })
+            .collect();
+    }
+
+    fn register(&self, node: i32, name: &str) -> Option<Arc<OperatorMeasurement>> {
+        let mut operators = self.operators.lock().expect("Task operator inventory");
+        let Ok(label) = SafeDetail::new(name) else {
+            operators.truncated = true;
+            return None;
+        };
+        let key = (node, label);
+        let full = operators.entries.len() == FINAL_TASK_INFO_MAX_OPERATORS;
+        if full && !operators.entries.contains_key(&key) {
+            operators.truncated = true;
+            if operators
+                .entries
+                .last_key_value()
+                .is_some_and(|(last, _)| last < &key)
+            {
+                return None;
+            }
+            operators.entries.pop_last();
+        }
+        let entry = match operators.entries.entry(key) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(Arc::default()),
+        };
+        Some(entry.clone())
+    }
+
+    /// The original Task completion owner calls this after its work actually
+    /// stopped. Only the kept physical operator prefix is copied out.
+    pub fn operator_snapshot(&self) -> (Vec<OperatorStatistics>, bool) {
+        let operators = self.operators.lock().expect("Task operator inventory");
+        // Reserve the envelope and every base row before admitting optional
+        // profile counters. Base counter names are static and shorter than
+        // 24 bytes. The per-counter allowance covers the two nested protobuf
+        // length-delimited fields and the largest signed value encoding.
+        const BASE_ROW_BOUND: usize = SAFE_DETAIL_MAX_BYTES + 64 + 4 * (24 + 24);
+        let mut diagnostic_bytes = RPC_GRPC_DECODED_MESSAGE_MAX_BYTES
+            .saturating_sub(1024 + FINAL_TASK_INFO_MAX_OPERATORS * BASE_ROW_BOUND);
+        let statistics = operators
+            .entries
+            .iter()
+            .map(|(key, measurement)| {
+                let row = measurement.snapshot(key.0, key.1.clone());
+                match operators.profile_diagnostics.get(key) {
+                    Some(profile) => attach_diagnostics(row, profile, &mut diagnostic_bytes),
+                    None => row,
+                }
+            })
+            .collect();
+        (statistics, operators.truncated)
+    }
+}
+
+#[derive(Default)]
+struct TaskOperators {
+    entries: BTreeMap<(i32, SafeDetail), Arc<OperatorMeasurement>>,
+    truncated: bool,
+    profile_diagnostics: BTreeMap<(i32, SafeDetail), OperatorStatistics>,
+}
+
+/// A label and node have one set of accumulators per original Task. Driver
+/// copies and shared I/O producers update the same row from their own events.
+#[derive(Default)]
+pub struct OperatorMeasurement {
+    input: Counter,
+    output: Counter,
+    reader_opens: Counter,
+    reader_closes: Counter,
+    published: Counter,
+    received: Counter,
+    profile_alias: OnceLock<SafeDetail>,
+}
+
+fn attach_diagnostics(
+    mut row: OperatorStatistics,
+    profile: &OperatorStatistics,
+    remaining_bytes: &mut usize,
+) -> OperatorStatistics {
+    if let Some(wall_time) = profile.wall_time() {
+        row = row.with_wall_time(wall_time);
+    }
+    let mut counters = row.counters().to_vec();
+    let mut truncated = row.counters_truncated() || profile.counters_truncated();
+    for counter in profile.counters() {
+        if matches!(
+            counter.name().as_str(),
+            "readerCloses" | "readerOpens" | "receivedRows" | "rowsPublished"
+        ) {
+            continue;
+        }
+        let bound = counter.name().as_str().len() + 24;
+        if counters.len() == OPERATOR_COUNTER_BUDGET || bound > *remaining_bytes {
+            truncated = true;
+            break;
+        }
+        *remaining_bytes -= bound;
+        counters.push(counter.clone());
+    }
+    counters.sort_unstable_by(|a, b| a.name().cmp(b.name()));
+    row = row.with_counters(counters);
+    if truncated {
+        row = row.with_counters_truncated();
+    }
+    row
+}
+
+#[derive(Default)]
+struct Counter {
+    enabled: AtomicBool,
+    overflowed: AtomicBool,
+    value: AtomicU64,
+}
+
+impl Counter {
+    fn enable(&self) {
+        self.enabled.store(true, Ordering::Relaxed);
+    }
+
+    fn add(&self, amount: u64) {
+        if self
+            .value
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+                value.checked_add(amount)
+            })
+            .is_err()
+        {
+            self.overflowed.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn final_value(&self) -> Result<Option<u64>, ()> {
+        if self.overflowed.load(Ordering::Relaxed) {
+            return Err(());
+        }
+        Ok(self
+            .enabled
+            .load(Ordering::Relaxed)
+            .then(|| self.value.load(Ordering::Relaxed)))
+    }
+}
+
+impl OperatorMeasurement {
+    pub(crate) fn input_rows(&self, rows: u64) {
+        self.input.add(rows);
+    }
+
+    pub(crate) fn output_rows(&self, rows: u64) {
+        self.output.add(rows);
+    }
+
+    pub fn reader_opened(&self) {
+        self.reader_opens.add(1);
+    }
+
+    pub fn reader_close_returned(&self) {
+        self.reader_closes.add(1);
+    }
+
+    pub(crate) fn multicast_published(&self, rows: u64) {
+        self.published.add(rows);
+    }
+
+    pub(crate) fn received_rows(&self, rows: u64) {
+        self.received.add(rows);
+    }
+
+    fn snapshot(&self, node: i32, label: SafeDetail) -> OperatorStatistics {
+        let mut row = OperatorStatistics::new(node, label);
+        if let Ok(Some(value)) = self.input.final_value() {
+            row = row.with_input_rows(value);
+        }
+        if let Ok(Some(value)) = self.output.final_value() {
+            row = row.with_output_rows(value);
+        }
+        let mut metrics = Vec::new();
+        let mut unavailable = false;
+        for (name, counter) in [
+            ("readerCloses", &self.reader_closes),
+            ("readerOpens", &self.reader_opens),
+            ("receivedRows", &self.received),
+            ("rowsPublished", &self.published),
+        ] {
+            match counter.final_value() {
+                Ok(Some(value)) => match i64::try_from(value) {
+                    Ok(value) => metrics.push(OperatorCounter::new(
+                        SafeDetail::new(name).expect("bounded static metric name"),
+                        value,
+                    )),
+                    Err(_) => unavailable = true,
+                },
+                Ok(None) => {}
+                Err(()) => unavailable = true,
+            }
+        }
+        row = row.with_counters(metrics);
+        if unavailable {
+            row = row.with_counters_truncated();
+        }
+        row
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn counter(name: &str, value: i64) -> OperatorCounter {
+        OperatorCounter::new(SafeDetail::new(name).unwrap(), value)
+    }
+
+    #[test]
+    fn profile_diagnostics_cannot_replace_actual_operator_measurements() {
+        let task = TaskExecutionMeasurements::default();
+        let reader = task.scan_reader_measurement(2).unwrap();
+        let first = task.driver_operator(2, "scan", "ScanSource").unwrap();
+        let second = task.driver_operator(2, "scan", "ScanSource").unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+        assert!(Arc::ptr_eq(&first, &reader));
+        reader.reader_opened();
+        first.output_rows(2);
+        second.output_rows(7);
+
+        let (without_profile, _) = task.operator_snapshot();
+        task.attach_profile_diagnostics(vec![
+            OperatorStatistics::new(2, SafeDetail::new("ScanSource").unwrap())
+                .with_rows(99, 99)
+                .with_counters(vec![
+                    counter("readerOpens", 99),
+                    counter("ConnectorWholeFilesPruned", 3),
+                ]),
+        ]);
+        let (with_profile, truncated) = task.operator_snapshot();
+        assert!(!truncated);
+        assert_eq!(without_profile[0].input_rows(), Some(0));
+        assert_eq!(without_profile[0].output_rows(), Some(9));
+        assert_eq!(
+            with_profile[0].input_rows(),
+            without_profile[0].input_rows()
+        );
+        assert_eq!(
+            with_profile[0].output_rows(),
+            without_profile[0].output_rows()
+        );
+        assert_eq!(
+            with_profile[0].counters(),
+            &[
+                counter("ConnectorWholeFilesPruned", 3),
+                counter("readerCloses", 0),
+                counter("readerOpens", 1),
+            ]
+        );
+    }
+
+    #[test]
+    fn bounded_operator_inventory_keeps_the_stable_prefix_and_reports_missing_metrics() {
+        let task = TaskExecutionMeasurements::default();
+        for node in (1..=FINAL_TASK_INFO_MAX_OPERATORS as i32).rev() {
+            task.driver_operator(node, "scan", "scan").unwrap();
+        }
+        let reader = task.receiver_measurement(0).unwrap();
+        reader.received_rows(u64::MAX);
+        reader.received_rows(1);
+        let (rows, truncated) = task.operator_snapshot();
+        assert!(truncated);
+        assert_eq!(rows.len(), FINAL_TASK_INFO_MAX_OPERATORS);
+        assert_eq!(rows[0].plan_node_id(), 0);
+        assert!(rows[0].counters_truncated());
+        assert!(rows[0].counters().is_empty());
+        assert_eq!(
+            rows.last().unwrap().plan_node_id(),
+            FINAL_TASK_INFO_MAX_OPERATORS as i32 - 1
+        );
     }
 }

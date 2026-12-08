@@ -608,6 +608,12 @@ impl PreparedDistributedQuery {
         self.plan_facts.scheduling()
     }
 
+    pub(crate) fn statement_detail_nodes(
+        &self,
+    ) -> Option<Arc<crate::query_execution::attempt_plan_facts::StatementDetailNodes>> {
+        self.plan_facts.detail_nodes()
+    }
+
     /// Every typed connector scan this round must enumerate splits for.
     ///
     /// Preparation deliberately never calls a split manager: enumeration is

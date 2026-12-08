@@ -26,9 +26,12 @@ use crate::session_control::{
 use novarocks_workload_control::WorkError;
 use std::collections::BTreeMap;
 use std::ops::Bound;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
+mod execution_detail;
+pub use execution_detail::*;
 mod execution_info;
 use execution_info::StatementExecutionInfo;
 pub use execution_info::{
@@ -41,7 +44,6 @@ use history::{HistoryCharge, RecentClientQueries};
 
 /// The original UTF-8 text allocation, shared by the protocol request and any
 /// authorized observer. Retention follows the backing through its last alias.
-#[derive(Clone)]
 pub struct ClientQueryText(Arc<TextBacking>);
 
 struct TextBacking {
@@ -77,6 +79,24 @@ impl ClientQueryText {
         use novarocks_type_contract::owned_resources::layout::arc_layout;
         let header = arc_layout(std::alloc::Layout::new::<TextBacking>()).ok()?;
         header.size().checked_add(self.0.value.capacity())
+    }
+}
+
+impl Clone for ClientQueryText {
+    fn clone(&self) -> Self {
+        let clone = Self(Arc::clone(&self.0));
+        if let Some(charge) = self.0.history_charge.get() {
+            charge.backing_changed();
+        }
+        clone
+    }
+}
+
+impl Drop for ClientQueryText {
+    fn drop(&mut self) {
+        if let Some(charge) = self.0.history_charge.get() {
+            charge.backing_changed();
+        }
     }
 }
 
@@ -327,7 +347,9 @@ impl ClientQueryRegistration {
             return;
         }
         let delivery_execution = self.0.delivery_execution.lock().unwrap().take();
-        drop(delivery_execution);
+        if let Some(execution) = delivery_execution {
+            execution.release_protocol_delivery();
+        }
     }
 
     pub async fn cancellation_requested(&self) {
@@ -407,6 +429,37 @@ pub struct ClientQueryObservation {
     pub error: Option<ClientQueryFailure>,
 }
 
+#[derive(Debug)]
+pub struct ClientQueryDetail {
+    pub observation: ClientQueryObservation,
+    pub execution_started: Option<SystemTime>,
+    pub elapsed: Duration,
+    pub execution: StatementExecutionSnapshot,
+    pub attempts: Box<[StatementDetailAttempt]>,
+    /// Root-stage facts kept when per-attempt backing was discarded.
+    pub pruned_output_stage: Option<StatementDetailStage>,
+    pub pruned: bool,
+    pub storage_unavailable: bool,
+    _history_summary: Option<history::HistorySummaryPin>,
+}
+
+#[derive(Debug)]
+pub enum ClientQueryDetailLookup {
+    Found(ClientQueryDetail),
+    Forbidden,
+    Missing,
+}
+
+/// Original process capacity for one GET response through its last output alias.
+#[must_use = "the response backing retains its charge through output completion"]
+pub struct ClientQueryDetailResponseCharge(history::HistoryCharge);
+
+impl ClientQueryDetailResponseCharge {
+    pub fn try_grow(&mut self, additional_bytes: usize) -> bool {
+        self.0.try_grow(additional_bytes)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ClientQueryEvent {
     Admitted,
@@ -419,16 +472,36 @@ pub enum ClientQueryEvent {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ClientQueryHistoryConfig {
-    pub max_bytes: usize,
-    pub max_age: Duration,
+    pub max_history: usize,
+    pub min_expire_age: Duration,
+}
+
+impl Default for ClientQueryHistoryConfig {
+    fn default() -> Self {
+        Self {
+            max_history: 100,
+            min_expire_age: Duration::from_secs(15 * 60),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ClientQueryHistoryStatus {
     pub retained_bytes: usize,
+    pub evictable_bytes: usize,
+    pub classification_version: u64,
+    pub not_retained: u64,
+    pub pressure_evictions: u64,
     pub rows: usize,
     pub oldest_finished: Option<Instant>,
     pub next_expiry: Option<Instant>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ClientQueryHistoryReclaim {
+    pub released_bytes: u64,
+    pub visited: usize,
+    pub pressure_evictions: u64,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -502,6 +575,17 @@ pub trait ClientQueryLifecyclePort: Send + Sync {
         columns: ClientQueryColumns,
         now: ClientQueryTime,
     ) -> Option<ClientQueryObservation>;
+    fn observe_client_query_detail(
+        &self,
+        principal: &str,
+        id: &str,
+        pruned: bool,
+        now: ClientQueryTime,
+    ) -> ClientQueryDetailLookup;
+    fn reserve_client_query_detail_response(
+        &self,
+        bytes: usize,
+    ) -> Option<ClientQueryDetailResponseCharge>;
     fn next_client_query(
         &self,
         principal: &str,
@@ -512,6 +596,11 @@ pub trait ClientQueryLifecyclePort: Send + Sync {
     fn subscribe_client_query_history(&self) -> tokio::sync::watch::Receiver<Option<Instant>>;
     fn client_query_history_status(&self) -> ClientQueryHistoryStatus;
     fn evict_client_query_history(&self, now: Instant) -> ClientQueryHistoryStatus;
+    fn shrink_client_query_history(
+        &self,
+        target_bytes: u64,
+        work_budget: usize,
+    ) -> ClientQueryHistoryReclaim;
 }
 
 #[derive(Default)]
@@ -666,7 +755,9 @@ impl Default for ClientQueries {
 }
 
 impl ClientQueries {
-    pub(super) fn new(config: Option<ClientQueryHistoryConfig>) -> Self {
+    pub(super) fn new(
+        config: Option<(ClientQueryHistoryConfig, Option<novarocks_memory::Account>)>,
+    ) -> Self {
         Self {
             brand: Arc::new(()),
             active: BTreeMap::new(),
@@ -921,18 +1012,22 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
             .active
             .remove(registration.id())
             .expect("verified original registration");
-        registration
+        let execution = registration
             .0
             .execution
             .upgrade()
-            .expect("original execution information belongs to the active delivery")
-            .settle(matches!(conclusion, ClientQueryConclusion::Finished));
+            .expect("original execution information belongs to the active delivery");
+        execution.settle(matches!(conclusion, ClientQueryConclusion::Finished));
         registration
             .0
             .conclusion
             .set(conclusion.clone())
             .expect("single protocol conclusion");
-        queries.history.retain(live, conclusion.failure(), time);
+        let released = queries
+            .history
+            .retain(live, conclusion.failure(), time, execution);
+        drop(state);
+        drop(released);
         Some(conclusion)
     }
 
@@ -1090,6 +1185,66 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
         }
     }
 
+    fn observe_client_query_detail(
+        &self,
+        principal: &str,
+        id: &str,
+        pruned: bool,
+        now: ClientQueryTime,
+    ) -> ClientQueryDetailLookup {
+        const COLUMNS: ClientQueryColumns = ClientQueryColumns {
+            user: false,
+            source: false,
+            query: true,
+        };
+        let state = self.lock();
+        let queries = &state.client_queries;
+        if let Some(live) = queries.active.get(id) {
+            if live.created.monotonic > now.monotonic {
+                return ClientQueryDetailLookup::Missing;
+            }
+            if live.user.as_str() != principal {
+                return ClientQueryDetailLookup::Forbidden;
+            }
+            let execution = live.registration.0.execution.upgrade();
+            let (snapshot, attempts, storage_unavailable) = execution.as_ref().map_or_else(
+                || (StatementExecutionSnapshot::default(), Box::default(), true),
+                |execution| execution.detail_observation(pruned),
+            );
+            return ClientQueryDetailLookup::Found(ClientQueryDetail {
+                observation: live.observe(COLUMNS, now),
+                execution_started: live
+                    .events
+                    .planning_started
+                    .map(|started| started.wall_clock),
+                elapsed: now
+                    .monotonic
+                    .saturating_duration_since(live.created.monotonic),
+                execution: snapshot,
+                attempts,
+                pruned_output_stage: None,
+                pruned,
+                storage_unavailable,
+                _history_summary: None,
+            });
+        }
+        let Some(row) = queries.history.get_live(id, now.monotonic) else {
+            return ClientQueryDetailLookup::Missing;
+        };
+        if row.user.as_str() != principal {
+            return ClientQueryDetailLookup::Forbidden;
+        }
+        ClientQueryDetailLookup::Found(row.detail(COLUMNS, pruned))
+    }
+
+    fn reserve_client_query_detail_response(
+        &self,
+        bytes: usize,
+    ) -> Option<ClientQueryDetailResponseCharge> {
+        let budget = self.lock().client_queries.history.response_budget();
+        budget.reserve(bytes).map(ClientQueryDetailResponseCharge)
+    }
+
     fn subscribe_client_query_history(&self) -> tokio::sync::watch::Receiver<Option<Instant>> {
         self.lock().client_queries.history.subscribe()
     }
@@ -1099,9 +1254,37 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
     }
 
     fn evict_client_query_history(&self, now: Instant) -> ClientQueryHistoryStatus {
-        let mut state = self.lock();
-        state.client_queries.history.evict_expired(now);
-        state.client_queries.history.status()
+        let released = self.lock().client_queries.history.evict_expired(now);
+        drop(released);
+        self.client_query_history_status()
+    }
+
+    fn shrink_client_query_history(
+        &self,
+        target_bytes: u64,
+        work_budget: usize,
+    ) -> ClientQueryHistoryReclaim {
+        let tally = Arc::new(AtomicU64::new(0));
+        let mut receipt = ClientQueryHistoryReclaim::default();
+        while receipt.visited < work_budget && tally.load(Ordering::Acquire) < target_bytes {
+            let released = {
+                let mut state = self.lock();
+                let history = &mut state.client_queries.history;
+                history
+                    .reclaim_oldest_optional(&tally)
+                    .or_else(|| history.reclaim_oldest(&tally))
+            };
+            let Some(released) = released else {
+                break;
+            };
+            receipt.visited += 1;
+            if matches!(released, history::HistoryRelease::Row { .. }) {
+                receipt.pressure_evictions += 1;
+            }
+            drop(released);
+        }
+        receipt.released_bytes = tally.load(Ordering::Acquire);
+        receipt
     }
 }
 

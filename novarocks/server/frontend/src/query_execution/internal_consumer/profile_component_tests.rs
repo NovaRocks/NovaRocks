@@ -62,8 +62,9 @@ struct HeldOriginalFinalInfo {
 impl TaskResultTransport for HeldOriginalFinalInfo {
     fn final_task_info(
         &self,
-        requested: TaskIdentity,
+        key: novarocks_execution_contract::FinalTaskInfoKey,
     ) -> futures::future::BoxFuture<'_, Result<FinalTaskInfoRead, String>> {
+        let requested = key.identity();
         assert!(
             self.probe
                 .requested

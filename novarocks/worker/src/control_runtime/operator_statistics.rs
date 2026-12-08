@@ -87,6 +87,25 @@ impl TaskStatisticsFinalizer {
     ) -> Option<TerminalStatistics> {
         self.producer.seal(final_snapshot)
     }
+
+    pub fn seal_with_profile_diagnostics(
+        self,
+        profile: Option<&novarocks_execution::runtime::profile::RuntimeProfileTree>,
+    ) -> Option<TerminalStatistics> {
+        if let Some(profile) = profile {
+            let rows =
+                novarocks_execution::runtime::operator_statistics::project_operator_statistics(
+                    profile,
+                )
+                .into_statistics();
+            self.producer
+                .0
+                .custody
+                .measurements
+                .attach_profile_diagnostics(rows);
+        }
+        self.seal_for_terminal(None)
+    }
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StatisticsSubmission {

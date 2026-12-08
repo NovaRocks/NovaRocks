@@ -27,26 +27,26 @@ use crate::{
     publication::{
         DiagnosticClosure, DiagnosticMissing, DiagnosticPublication, DiagnosticTaskObservation,
     },
-    status_validation::verify_final_status,
+    status_validation::verify_final_info_key,
 };
 use novarocks_coordination_types::{
     AttemptActivationIdentity, AttemptComputationCut, AttemptRequestToken, MonotonicInstant,
 };
-use novarocks_execution_contract::{TaskIdentity, TaskStatus};
+use novarocks_execution_contract::{FinalTaskInfoKey, TaskConvergenceReceipt, TaskIdentity};
 use novarocks_types::TaskId;
 use std::collections::{BTreeMap, VecDeque};
 
 #[derive(Debug)]
 struct TaskRow {
     identity: TaskIdentity,
-    terminal: Option<TaskStatus>,
+    stop: Option<FinalTaskInfoKey>,
     observation: DiagnosticTaskObservation,
     started: bool,
 }
 #[derive(Debug)]
 struct PendingRead {
     request: AttemptRequestToken,
-    observed: TaskStatus,
+    key: FinalTaskInfoKey,
     result_received: bool,
     exited: bool,
 }
@@ -54,7 +54,8 @@ struct PendingRead {
 pub(crate) struct DiagnosticReadRequest {
     pub(crate) request: AttemptRequestToken,
     pub(crate) task: TaskIdentity,
-    pub(crate) deadline: MonotonicInstant,
+    pub(crate) key: FinalTaskInfoKey,
+    pub(crate) deadline: Option<MonotonicInstant>,
 }
 /// Selection of the original Source allocation for credentialed disposal.
 /// The reference transfers no allocation, Work, capacity, disposal authority,
@@ -102,6 +103,8 @@ pub(crate) struct DiagnosticCollector {
     activation: AttemptActivationIdentity,
     root: TaskIdentity,
     enabled: bool,
+    details: bool,
+    task_summary: Option<crate::effect::TaskSummaryPublication>,
     ready: Option<AttemptComputationCut>,
     rows: BTreeMap<TaskId, TaskRow>,
     candidates: VecDeque<TaskIdentity>,
@@ -112,21 +115,32 @@ pub(crate) struct DiagnosticCollector {
     frozen: Option<FrozenDiagnostic>,
 }
 impl DiagnosticCollector {
+    #[cfg(test)]
     pub(crate) fn new(
         activation: AttemptActivationIdentity,
         root: TaskIdentity,
         enabled: bool,
         tasks: impl IntoIterator<Item = TaskIdentity>,
     ) -> Self {
+        Self::with_details(activation, root, enabled, false, tasks)
+    }
+
+    pub(crate) fn with_details(
+        activation: AttemptActivationIdentity,
+        root: TaskIdentity,
+        enabled: bool,
+        details: bool,
+        tasks: impl IntoIterator<Item = TaskIdentity>,
+    ) -> Self {
         let rows = tasks
             .into_iter()
-            .filter(|_| enabled)
+            .filter(|_| enabled || details)
             .map(|task| {
                 (
                     task.task_id(),
                     TaskRow {
                         identity: task,
-                        terminal: None,
+                        stop: None,
                         observation: DiagnosticTaskObservation::Missing(
                             DiagnosticMissing::TaskNotTerminal,
                         ),
@@ -140,6 +154,8 @@ impl DiagnosticCollector {
             activation,
             root,
             enabled,
+            details,
+            task_summary: None,
             ready: None,
             unread: task_count,
             rows,
@@ -191,43 +207,53 @@ impl DiagnosticCollector {
             self.freeze(now, closure, sources);
         }
     }
-    /// Task status has already been accepted by the original protocol owner.
-    /// Only the original first terminal enters the graph-bounded candidate set.
-    pub(crate) fn observe_terminal(
+    /// Admit only the first actual-stop observation from the original stream.
+    pub(crate) fn observe_actual_stop(
         &mut self,
-        status: &TaskStatus,
+        receipt: TaskConvergenceReceipt,
     ) -> Result<(), TaskExecutionError> {
-        if !self.enabled || self.selected {
+        if (!self.enabled && !self.details) || self.reads_closed {
             return Ok(());
         }
+        let identity = receipt.identity();
         let row = self
             .rows
-            .get_mut(&status.identity().task_id())
+            .get_mut(&identity.task_id())
             .ok_or(TaskExecutionError::UnknownOperation)?;
-        if row.identity != status.identity() {
+        if row.identity != identity {
             return Err(TaskExecutionError::UnknownOperation);
         }
-        if !status.is_terminal() {
-            return Err(TaskExecutionError::Schedule(
-                "diagnostic candidate is not an accepted Task terminal".into(),
-            ));
+        let key = receipt.final_info_key();
+        match row.stop {
+            Some(original) if original != key => {
+                return Err(TaskExecutionError::Schedule(
+                    "the Task changed its first actual-stop diagnostic address".into(),
+                ));
+            }
+            Some(_) => return Ok(()),
+            None => {}
         }
-        if row.started {
-            return Ok(());
-        }
-        if row.terminal.is_none() {
-            self.candidates.push_back(status.identity());
+        row.stop = Some(key);
+        self.candidates.push_back(identity);
+        if !self.selected {
             row.observation = DiagnosticTaskObservation::Missing(DiagnosticMissing::NotRead);
         }
-        row.terminal = Some(status.clone());
         Ok(())
     }
+
     pub(crate) fn read_ready(&self) -> bool {
-        self.enabled
-            && self.ready.is_some()
+        (self.details || self.ready.is_some())
             && !self.reads_closed
             && self.pending.is_none()
             && !self.candidates.is_empty()
+    }
+
+    pub(crate) fn take_task_summary(&mut self) -> Option<crate::effect::TaskSummaryPublication> {
+        self.task_summary.take()
+    }
+
+    pub(crate) fn task_summary_pending(&self) -> bool {
+        self.task_summary.is_some()
     }
 
     pub(crate) fn deadline(&self) -> Option<MonotonicInstant> {
@@ -253,29 +279,36 @@ impl DiagnosticCollector {
         if !self.read_ready() {
             return None;
         }
-        let ready = self.ready.expect("original diagnostic readiness");
+        let deadline = self
+            .ready
+            .filter(|_| !self.selected)
+            .map(|ready| ready.diagnostic_deadline);
         if !context.charge(1) {
             return None;
         }
         let task = self
             .candidates
             .pop_front()
-            .expect("original accepted terminal");
+            .expect("original actual-stop candidate");
         let row = self.rows.get_mut(&task.task_id()).expect("frozen Task row");
         assert!(!row.started, "each original Task is read once");
         row.started = true;
-        row.observation = DiagnosticTaskObservation::Missing(DiagnosticMissing::ReadPending);
+        if !self.selected {
+            row.observation = DiagnosticTaskObservation::Missing(DiagnosticMissing::ReadPending);
+        }
+        let key = row.stop.expect("original actual-stop address");
         self.unread -= 1;
         self.pending = Some(PendingRead {
             request,
-            observed: row.terminal.take().expect("original observed terminal"),
+            key,
             result_received: false,
             exited: false,
         });
         Some(DiagnosticReadRequest {
             request,
             task,
-            deadline: ready.diagnostic_deadline,
+            key,
+            deadline,
         })
     }
     fn disposal(
@@ -315,7 +348,7 @@ impl DiagnosticCollector {
         let matches = reference_matches
             && self.pending.as_ref().is_some_and(|pending| {
                 pending.request == request
-                    && pending.observed.identity() == task
+                    && pending.key.identity() == task
                     && !pending.result_received
             });
         if !matches {
@@ -324,48 +357,69 @@ impl DiagnosticCollector {
                 disposal: self.disposal(request, task, result),
             });
         }
-        let discarded = if self.selected {
-            self.disposal(request, task, result)
-        } else {
-            let (observation, discarded) = match result {
-                DiagnosticRead::Available(info) => {
-                    if verify_final_status(
-                        &self
-                            .pending
-                            .as_ref()
-                            .expect("same original read correlation")
-                            .observed,
-                        &info.final_status,
-                    )
-                    .is_ok()
-                    {
-                        (DiagnosticTaskObservation::Available(info.reference), None)
-                    } else {
-                        (
-                            DiagnosticTaskObservation::Missing(DiagnosticMissing::TerminalMismatch),
-                            Some(DiagnosticDisposal {
-                                request,
-                                task,
-                                information: info.reference,
-                            }),
-                        )
-                    }
-                }
-                DiagnosticRead::Unavailable(outcome) => (
-                    DiagnosticTaskObservation::Missing(DiagnosticMissing::Unavailable(outcome)),
-                    None,
-                ),
-                DiagnosticRead::Failed(_) => (
-                    DiagnosticTaskObservation::Missing(DiagnosticMissing::ReadFailed),
-                    None,
-                ),
-            };
+        use crate::effect::TaskSummaryPublication;
+        let key = self
+            .pending
+            .as_ref()
+            .expect("original read correlation")
+            .key;
+        let keep_for_profile = self.enabled && !self.selected;
+        let (observation, publication, discarded) = match result {
+            DiagnosticRead::Available(info) if verify_final_info_key(key, info.key).is_ok() => {
+                let reference = info.reference;
+                (
+                    DiagnosticTaskObservation::Available(reference),
+                    self.details.then_some(TaskSummaryPublication::Available {
+                        reference,
+                        retain_for_profile: keep_for_profile,
+                    }),
+                    (!self.details && !keep_for_profile).then_some(DiagnosticDisposal {
+                        request,
+                        task,
+                        information: reference,
+                    }),
+                )
+            }
+            DiagnosticRead::Available(info) => (
+                DiagnosticTaskObservation::Missing(DiagnosticMissing::StopVersionMismatch),
+                self.details.then_some(TaskSummaryPublication::Missing {
+                    task,
+                    reason: DiagnosticMissing::StopVersionMismatch,
+                }),
+                Some(DiagnosticDisposal {
+                    request,
+                    task,
+                    information: info.reference,
+                }),
+            ),
+            DiagnosticRead::Unavailable(outcome) => (
+                DiagnosticTaskObservation::Missing(DiagnosticMissing::Unavailable(outcome)),
+                self.details.then_some(TaskSummaryPublication::Missing {
+                    task,
+                    reason: DiagnosticMissing::Unavailable(outcome),
+                }),
+                None,
+            ),
+            DiagnosticRead::Failed(_) => (
+                DiagnosticTaskObservation::Missing(DiagnosticMissing::ReadFailed),
+                self.details.then_some(TaskSummaryPublication::Missing {
+                    task,
+                    reason: DiagnosticMissing::ReadFailed,
+                }),
+                None,
+            ),
+        };
+        if !self.selected {
             self.rows
                 .get_mut(&task.task_id())
                 .expect("original Task remains until full cut")
                 .observation = observation;
-            discarded
-        };
+        }
+        assert!(
+            self.task_summary.is_none(),
+            "only one original result awaits publication"
+        );
+        self.task_summary = publication;
         // A selected full cut ignores late data, while retaining the original
         // request correlation until its real capture exit is independently seen.
         let pending = self
@@ -429,7 +483,9 @@ impl DiagnosticCollector {
     ) {
         assert!(!self.selected);
         self.selected = true;
-        self.reads_closed = true;
+        if !self.details {
+            self.reads_closed = true;
+        }
         // Retain the original metadata rows after selection/publication. A
         // duplicate reference cannot dispose an already adopted allocation.
         self.frozen = Some(FrozenDiagnostic {
@@ -443,7 +499,9 @@ impl DiagnosticCollector {
     /// Failed/unstarted convergence has no readiness window to invent.
     /// Existing reads, if any, keep their original result and actual-exit legs.
     pub(crate) fn stop_starting(&mut self) {
-        self.reads_closed = true;
+        if !self.details {
+            self.reads_closed = true;
+        }
     }
     pub(crate) fn reads_closed(&self) -> bool {
         self.reads_closed
@@ -511,7 +569,7 @@ mod tests {
         publication::SplitDiagnosticObservation, start::PayloadRef,
     };
     use novarocks_execution_contract::{
-        OperationOutcome, ParticipationRef, TaskOutputFacts, TaskState, TaskStatusVersion,
+        OperationOutcome, ParticipationRef, TaskConvergenceVersion, TaskExecutionCounters,
         root_result::RootResultEnd,
     };
     use novarocks_types::BackendProcessId;
@@ -546,20 +604,18 @@ mod tests {
     fn now(n: u64) -> MonotonicInstant {
         MonotonicInstant::from_origin(Duration::from_secs(n))
     }
-    fn status(task: TaskIdentity, version: u64) -> TaskStatus {
-        TaskStatus::try_new(
+    fn stopped(task: TaskIdentity, version: u64) -> TaskConvergenceReceipt {
+        TaskConvergenceReceipt::actual_stopped(
             task,
-            TaskStatusVersion::new(version).unwrap(),
-            TaskState::Finished,
-            None,
-            TaskOutputFacts::new(true),
+            TaskConvergenceVersion::new(version).unwrap(),
+            TaskExecutionCounters::no_work(),
         )
-        .unwrap()
     }
+
     fn available(request: AttemptRequestToken, task: TaskIdentity, version: u64) -> DiagnosticRead {
         DiagnosticRead::Available(crate::input::FinalTaskInfoProjection {
             reference: crate::input::FinalTaskInfoRef::new(request, task),
-            final_status: status(task, version),
+            key: stopped(task, version).final_info_key(),
         })
     }
     fn setup(
@@ -619,10 +675,66 @@ mod tests {
         cut
     }
     #[test]
+    fn ordinary_query_reads_and_publishes_each_first_actual_stop_independently() {
+        use crate::effect::TaskSummaryPublication;
+
+        let (_, _, tasks, _, cut) = setup(2, false);
+        let mut collector = DiagnosticCollector::with_details(
+            cut.activation,
+            cut.root,
+            false,
+            true,
+            tasks.iter().copied(),
+        );
+        let first = stopped(tasks[1], 7);
+        collector.observe_actual_stop(first).unwrap();
+        collector.observe_actual_stop(first).unwrap();
+        let read = collector.next_read(token(1), &mut Turn(1)).unwrap();
+        assert_eq!(read.key, first.final_info_key());
+        assert_eq!(read.deadline, None);
+        assert!(!collector.read_ready());
+        collector
+            .result(
+                read.request,
+                read.task,
+                available(read.request, read.task, 7),
+            )
+            .unwrap();
+        assert!(matches!(
+            collector.take_task_summary(),
+            Some(TaskSummaryPublication::Available { reference, retain_for_profile: false })
+                if reference.task() == tasks[1]
+        ));
+        collector.actual_exit(read.request).unwrap();
+        assert!(!collector.read_ready());
+
+        let other = stopped(tasks[0], 2);
+        collector.observe_actual_stop(other).unwrap();
+        let next = collector.next_read(token(2), &mut Turn(1)).unwrap();
+        assert_eq!(next.key, other.final_info_key());
+        collector
+            .result(
+                next.request,
+                next.task,
+                DiagnosticRead::Unavailable(OperationOutcome::Gone),
+            )
+            .unwrap();
+        assert!(matches!(
+            collector.take_task_summary(),
+            Some(TaskSummaryPublication::Missing {
+                task, reason: DiagnosticMissing::Unavailable(OperationOutcome::Gone),
+            }) if task == tasks[0]
+        ));
+        collector.actual_exit(next.request).unwrap();
+        assert!(collector.actual_reads_exited());
+        assert!(!collector.requires_snapshot());
+    }
+
+    #[test]
     fn read_frontier_full_cut_publication_and_actual_exit_are_separate_boundaries() {
         let (mut collector, mut sources, tasks, parts, ready) = setup(1, true);
         collector.begin(ready).unwrap();
-        collector.observe_terminal(&status(tasks[0], 1)).unwrap();
+        collector.observe_actual_stop(stopped(tasks[0], 1)).unwrap();
         collector.next_read(token(1), &mut Turn(1)).unwrap();
         collector
             .result(token(1), tasks[0], available(token(1), tasks[0], 1))
@@ -663,8 +775,8 @@ mod tests {
     fn deadline_freezes_pending_read_and_all_sources_before_later_results_or_assembly() {
         let (mut collector, mut sources, tasks, parts, ready) = setup(3, true);
         collector.begin(ready).unwrap();
-        collector.observe_terminal(&status(tasks[0], 1)).unwrap();
-        collector.observe_terminal(&status(tasks[1], 1)).unwrap();
+        collector.observe_actual_stop(stopped(tasks[0], 1)).unwrap();
+        collector.observe_actual_stop(stopped(tasks[1], 1)).unwrap();
         collector.next_read(token(1), &mut Turn(1)).unwrap();
         collector.before_input(now(10), false, &sources);
         collector
@@ -672,7 +784,7 @@ mod tests {
             .unwrap();
         // Final-info, Task status, RF and split completion after the original
         // cut must not improve any row while bounded materialization runs.
-        collector.observe_terminal(&status(tasks[2], 1)).unwrap();
+        collector.observe_actual_stop(stopped(tasks[2], 1)).unwrap();
         assert!(collector.advance(&sources, &mut Turn(1)));
         for part in parts {
             sources
@@ -713,7 +825,7 @@ mod tests {
         let (mut collector, _sources, tasks, _, ready) = setup(2, false);
         collector.begin(ready).unwrap();
         for task in &tasks {
-            collector.observe_terminal(&status(*task, 1)).unwrap();
+            collector.observe_actual_stop(stopped(*task, 1)).unwrap();
         }
         assert!(collector.next_read(token(1), &mut Turn(0)).is_none());
         let first = collector.next_read(token(1), &mut Turn(1)).unwrap();
@@ -745,7 +857,7 @@ mod tests {
     fn selected_cancellation_has_priority_and_never_gets_replaced_by_deadline() {
         let (mut collector, mut sources, tasks, parts, ready) = setup(1, false);
         collector.begin(ready).unwrap();
-        collector.observe_terminal(&status(tasks[0], 1)).unwrap();
+        collector.observe_actual_stop(stopped(tasks[0], 1)).unwrap();
         sources.observe_release(parts[0], true, None).unwrap();
         collector.before_input(now(10), true, &sources);
         collector.before_input(now(11), false, &sources);
@@ -758,11 +870,11 @@ mod tests {
         assert!(collector.actual_reads_exited());
     }
     #[test]
-    fn read_failure_and_terminal_mismatch_are_diagnostic_missing_not_attempt_failure() {
+    fn read_failure_and_stop_version_mismatch_are_diagnostic_missing() {
         let (mut collector, mut sources, tasks, parts, ready) = setup(3, false);
         collector.begin(ready).unwrap();
         for task in &tasks {
-            collector.observe_terminal(&status(*task, 2)).unwrap();
+            collector.observe_actual_stop(stopped(*task, 2)).unwrap();
         }
         let results = [
             available(token(1), tasks[0], 1),
@@ -784,7 +896,7 @@ mod tests {
         collector.after_input(now(5), &sources);
         let cut = materialize(&mut collector, &sources);
         for (index, missing) in [
-            DiagnosticMissing::TerminalMismatch,
+            DiagnosticMissing::StopVersionMismatch,
             DiagnosticMissing::ReadFailed,
             DiagnosticMissing::Unavailable(OperationOutcome::Gone),
         ]
@@ -807,7 +919,7 @@ mod tests {
         foreign = ready;
         foreign.diagnostic_deadline = now(11);
         assert!(collector.begin(foreign).is_err());
-        collector.observe_terminal(&status(tasks[0], 1)).unwrap();
+        collector.observe_actual_stop(stopped(tasks[0], 1)).unwrap();
         collector.next_read(token(1), &mut Turn(1)).unwrap();
         assert!(
             collector
@@ -840,7 +952,7 @@ mod tests {
     #[test]
     fn failed_unstarted_cleanup_does_not_invent_a_diagnostic_window_or_rpc() {
         let (mut collector, sources, tasks, _, _) = setup(1, false);
-        collector.observe_terminal(&status(tasks[0], 1)).unwrap();
+        collector.observe_actual_stop(stopped(tasks[0], 1)).unwrap();
         collector.stop_starting();
         collector.before_input(now(100), true, &sources);
         collector.after_input(now(100), &sources);
@@ -873,7 +985,7 @@ mod tests {
         );
         collector.begin(ready).unwrap();
         for task in tasks.iter().rev() {
-            collector.observe_terminal(&status(*task, 1)).unwrap();
+            collector.observe_actual_stop(stopped(*task, 1)).unwrap();
         }
         for index in 0..2 {
             let read = collector.next_read(token(index + 1), &mut Turn(1)).unwrap();
@@ -903,7 +1015,7 @@ mod tests {
         let mut collector =
             DiagnosticCollector::new(ready.activation, ready.root, false, tasks.iter().copied());
         assert!(collector.begin(ready).is_err());
-        collector.observe_terminal(&status(tasks[0], 1)).unwrap();
+        collector.observe_actual_stop(stopped(tasks[0], 1)).unwrap();
         sources.observe_release(parts[0], true, None).unwrap();
         collector.after_input(now(1), &sources);
         collector.before_input(now(10), false, &sources);
@@ -926,7 +1038,7 @@ mod tests {
         for mode in 0..3 {
             let (mut collector, sources, tasks, _, ready) = setup(1, false);
             collector.begin(ready).unwrap();
-            collector.observe_terminal(&status(tasks[0], 2)).unwrap();
+            collector.observe_actual_stop(stopped(tasks[0], 2)).unwrap();
             collector.next_read(token(1), &mut Turn(1)).unwrap();
             if mode == 0 {
                 collector.before_input(now(10), false, &sources);
@@ -934,7 +1046,7 @@ mod tests {
             let reference = crate::input::FinalTaskInfoRef::new(token(1), tasks[0]);
             let incoming = DiagnosticRead::Available(crate::input::FinalTaskInfoProjection {
                 reference,
-                final_status: status(tasks[0], if mode == 1 { 1 } else { 2 }),
+                key: stopped(tasks[0], if mode == 1 { 1 } else { 2 }).final_info_key(),
             });
             let request = if mode == 2 { token(2) } else { token(1) };
             let returned = match collector.result(request, tasks[0], incoming) {
@@ -963,7 +1075,7 @@ mod tests {
     fn repeated_reference_cannot_dispose_adopted_information_before_or_after_publication() {
         let (mut collector, mut sources, tasks, parts, ready) = setup(1, false);
         collector.begin(ready).unwrap();
-        collector.observe_terminal(&status(tasks[0], 1)).unwrap();
+        collector.observe_actual_stop(stopped(tasks[0], 1)).unwrap();
         collector.next_read(token(1), &mut Turn(1)).unwrap();
         collector
             .result(token(1), tasks[0], available(token(1), tasks[0], 1))

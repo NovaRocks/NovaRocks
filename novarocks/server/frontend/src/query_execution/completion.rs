@@ -412,7 +412,7 @@ impl PreparedQueryCompletion {
                     }
                     match fact {
                         ProfileTaskDiagnostic::Available(info) => {
-                            if info.final_status().identity() != *task {
+                            if info.key().identity() != *task {
                                 return Err(
                                     "EXPLAIN ANALYZE final info has a foreign Task identity"
                                         .to_string(),

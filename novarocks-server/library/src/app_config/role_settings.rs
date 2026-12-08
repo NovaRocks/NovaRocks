@@ -435,28 +435,9 @@ pub(crate) fn apply_runtime_and_state(
         capacity_sensitive || mem_limit.as_ref().is_some_and(RoleValue::is_sensitive);
     project_memory(input, runtime, process_bound, private_memory)?;
 
-    let max_bytes = number(
-        input,
-        "novarocks.runtime.coordinator-workload.query-history.max-bytes",
-        None,
-        "Bytes of client query history",
-    )?;
-    let max_age_ms = number(
-        input,
-        "novarocks.runtime.coordinator-workload.query-history.max-age-ms",
-        None,
-        "Milliseconds of client query history",
-    )?;
-    runtime.frontend_workload.query_history = match (max_bytes, max_age_ms) {
-        (None, None) => None,
-        (Some(max_bytes), Some(max_age_ms)) => Some(super::FrontendQueryHistoryRuntimeConfig {
-            max_bytes,
-            max_age_ms,
-        }),
-        _ => anyhow::bail!(
-            "Query history requires both novarocks.runtime.coordinator-workload.query-history.max-bytes and max-age-ms"
-        ),
-    };
+    if input.role() == ClusterRole::Fe {
+        apply_query_history(input, &mut runtime.frontend_workload.query_history)?;
+    }
 
     let mut state_limits = StateStoreLimitOverrides::default();
     optional_settings!("novarocks.state-store.limits.", state_limits, Fe, {
@@ -891,6 +872,40 @@ fn trino_memory_default(key: ProtectionKey) -> &'static str {
         ProtectionKey::QueryUserMemory => "20GB",
         ProtectionKey::QueryTotalMemory => "Twice query.max-memory",
     }
+}
+
+fn apply_query_history(
+    input: &mut RoleDirectory,
+    history: &mut novarocks_query::query_control::ClientQueryHistoryConfig,
+) -> Result<()> {
+    let key = "query.max-history";
+    let description = public_declaration(key).description;
+    if let Some(value) = input.take_public(public_declaration(key))? {
+        let reason = "Expected a query history count between 0 and 2147483647";
+        let signed: i32 = scalar(input, &value, reason)?;
+        history.max_history =
+            usize::try_from(signed).map_err(|_| invalid(input, &value, reason))?;
+        public_record(input, key, &value, history.max_history, description);
+    } else {
+        public_default(input, key, history.max_history, description);
+    }
+
+    let key = "query.min-expire-age";
+    let description = public_declaration(key).description;
+    if let Some(value) = input.take_public(public_declaration(key))? {
+        let reason = "Expected a nonnegative Trino duration representable in milliseconds";
+        let parsed = parse_duration(value.as_str()).map_err(|_| invalid(input, &value, reason))?;
+        // Trino 484 QueryTracker compares the end time to a horizon using
+        // Duration.toMillis(), including Airlift's handling of sub-ms values.
+        let millis = parsed
+            .round_millis()
+            .map_err(|_| invalid(input, &value, reason))?;
+        history.min_expire_age = std::time::Duration::from_millis(millis);
+        public_record(input, key, &value, parsed.canonical_text(), description);
+    } else {
+        public_default(input, key, "15m", description);
+    }
+    Ok(())
 }
 
 pub(crate) fn apply_query_settings(
