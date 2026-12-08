@@ -32,20 +32,25 @@ use novarocks_native_adapter::role_stop::{RoleStop, role_stop_channel};
 
 fn usage() {
     eprintln!("Usage: launcher <run|start|stop|restart|kill|status> [options]");
-    eprintln!("  Run options: --etc-dir DIR --data-dir DIR --pid-file FILE -Dnode.id=ID");
-    eprintln!("  Background log options: --launcher-log-file FILE --server-log-file FILE");
+    eprintln!("  Instance options: --etc-dir DIR --data-dir DIR --pid-file FILE");
+    eprintln!("  Run, start and restart accept -Dnode.id=ID.");
+    eprintln!("  Start and restart logs: --launcher-log-file FILE --server-log-file FILE");
+    eprintln!("    Run accepts both log flags and uses the role directory's logging settings.");
     eprintln!("  Preview: launcher run --print-config [--format table|json]");
     eprintln!("  Test: novarocks all-in-one --coordinator-etc-dir DIR --worker-etc-dir DIR");
     eprintln!("  Static information: novarocks --config-support | --build-info");
-    eprintln!("  General options: --verbose --help");
+    eprintln!("  General options: -v/--verbose -h/--help");
     eprintln!("  Default etc directory: <installation>/etc");
     eprintln!("  Default data directory: node.data-dir from node.properties, or <installation>");
     eprintln!(
         "  Default files under the data directory: var/run/launcher.pid, var/log/launcher.log, var/log/server.log"
     );
     eprintln!(
-        "  Use --etc-dir for configuration files; JVM and generic -D options are unsupported."
+        "  Unsupported file options: --config --node-config --secrets-config --log-levels-file"
     );
+    eprintln!("    Use --etc-dir to select configuration files.");
+    eprintln!("  Unsupported Java options: -J... --jvm-dir --jvm-config --launcher-config");
+    eprintln!("  Set coordinator in config.properties. -D only accepts node.id=ID.");
 }
 
 #[derive(Clone, Copy)]
