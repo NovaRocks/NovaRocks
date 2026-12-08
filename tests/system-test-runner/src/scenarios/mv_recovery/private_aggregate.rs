@@ -444,7 +444,7 @@ fn verify_cold_store(
                 Ok(())
             },
         )?;
-        restart_frontend(context, "start the next original aggregate process")?;
+        restart_coordinator(context, "start the next original aggregate process")?;
         conn = connect(context)?;
     }
     drop_case(context, &mut conn, rest, &state)?;
@@ -767,7 +767,7 @@ fn verify_maintenance(
                 drop_case(context, conn, rest, &state)
             },
         )?;
-        restart_frontend(context, "start the next original aggregate process")?;
+        restart_coordinator(context, "start the next original aggregate process")?;
         conn = connect(context)?;
     }
     Ok(conn)
@@ -953,7 +953,7 @@ fn verify_pre_state_and_confirmed_result(
                 drop_case(context, conn, rest, state)
             },
         )?;
-        restart_frontend(context, "start the next original aggregate process")?;
+        restart_coordinator(context, "start the next original aggregate process")?;
         conn = connect(context)?;
     }
     Ok(conn)
@@ -1120,7 +1120,7 @@ fn verify_new_window(
                 drop_case(context, conn, rest, &state)
             },
         )?;
-        restart_frontend(context, "start the next original aggregate process")?;
+        restart_coordinator(context, "start the next original aggregate process")?;
         conn = connect(context)?;
     }
     Ok(conn)
@@ -1203,7 +1203,7 @@ fn verify_compacted_progress(
         (source_uuid, [w8, w10, t5, replacement]),
         &artifacts,
     )?;
-    restart_frontend(context, "start the next original aggregate process")?;
+    restart_coordinator(context, "start the next original aggregate process")?;
     connect(context)
 }
 
@@ -1326,7 +1326,7 @@ fn prove_compacted_successor(
 
 fn task_counts(cluster: &novarocks_cluster_harness::CrossProcessCluster) -> Result<Vec<f64>> {
     (0..cluster.be_count())
-        .map(|index| cluster.backend_task_execution_tasks_created(index))
+        .map(|index| cluster.worker_task_execution_tasks_created(index))
         .collect()
 }
 

@@ -82,8 +82,8 @@ fn ordinary_backend_loss_excludes_the_exact_reported_process_across_all_three_fa
     for ingress in 0..3 {
         let mut r = RecoveryFixture::new(LogicalOutputMode::ResultStream);
         r.establish_initial(AttemptIssueSettlement::Worker(OperationOutcome::Accepted));
-        let process = participant(1, 2).backend_process_id();
-        assert_ne!(process, root(1).backend_process_id());
+        let process = participant(1, 2).worker_process_id();
+        assert_ne!(process, root(1).worker_process_id());
         let original = ExecutionFailure::from_input(ExecutionFailureInput::new(
             QueryFailureReason::BackendLost.failure_fact(),
             SafeDetail::truncating("original non-root backend connection disappeared"),
@@ -122,8 +122,7 @@ fn ordinary_backend_loss_excludes_the_exact_reported_process_across_all_three_fa
 }
 
 #[test]
-fn coordinator_root_read_and_task_reports_cannot_guess_a_backend_process_or_authorize_replacement()
-{
+fn coordinator_root_read_and_task_reports_cannot_guess_a_worker_process_or_authorize_replacement() {
     for site in [
         ExecutionFailureSite::Coordinator,
         ExecutionFailureSite::RootRead { root: root(1) },
@@ -178,7 +177,7 @@ fn a_backend_site_does_not_make_nonrecoverable_transport_and_lease_causes_replac
             reason.failure_fact(),
             SafeDetail::truncating("original bounded transport or lease failure"),
             ExecutionFailureSite::Backend {
-                process: participant(1, 2).backend_process_id(),
+                process: participant(1, 2).worker_process_id(),
             },
         ));
         assert_eq!(original.class(), AttemptFailureClass::ExecutionFailure);
@@ -234,7 +233,7 @@ fn excluding_a_process_for_identity_refusal_still_requires_its_original_observed
             &input,
             p,
             op,
-            participant(2, 3).backend_process_id(),
+            participant(2, 3).worker_process_id(),
         )
         .unwrap();
         let mut original = ExecutionFailure::from_input(input);
@@ -246,7 +245,7 @@ fn excluding_a_process_for_identity_refusal_still_requires_its_original_observed
             assert_original_recovery(
                 &r,
                 &original,
-                SuccessorTopology::ExcludeProcess(p.backend_process_id()),
+                SuccessorTopology::ExcludeProcess(p.worker_process_id()),
             );
         } else {
             assert_eq!(

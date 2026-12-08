@@ -22,8 +22,8 @@ use super::*;
 fn retire_empty_participation(fixture: &Fixture, ordinal: i64) {
     let participation = ParticipationRef::new(
         QueryExecutionId::new(QueryId::new(32200, ordinal), AttemptId::new(1).unwrap()).unwrap(),
-        fixture.participation.frontend_process_id(),
-        fixture.participation.backend_process_id(),
+        fixture.participation.coordinator_process_id(),
+        fixture.participation.worker_process_id(),
     );
     let ticket = AdmissionTicketId::try_from_bytes(TaskOperationId::new_v7().to_bytes()).unwrap();
     let lease = LeaseValidFor::new(Duration::from_secs(10)).unwrap();

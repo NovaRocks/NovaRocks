@@ -140,7 +140,7 @@ impl TableMaintenanceActivity {
                 target: target.clone(),
                 detail: match error {
                     TargetBusy::Busy => {
-                        "another maintenance action is already active for this table in this frontend process"
+                        "another maintenance action is already active for this table in this coordinator process"
                             .to_string()
                     }
                     TargetBusy::Poisoned => "the process-local activity gate is poisoned".to_string(),

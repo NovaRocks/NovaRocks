@@ -439,7 +439,7 @@ mod tests {
             if name != "default" {
                 assert!(versions.insert(format!("{:?}", declaration.handle().version())));
             }
-            for role in [ClusterRole::Fe, ClusterRole::Be] {
+            for role in [ClusterRole::Coordinator, ClusterRole::Worker] {
                 let role = declaration
                     .resolve_role_inputs(registry, role, None, |_| None)
                     .unwrap();
@@ -465,7 +465,7 @@ mod tests {
         .unwrap();
         assert!(
             disabled
-                .resolve_role_inputs(registry, ClusterRole::Fe, None, |_| None)
+                .resolve_role_inputs(registry, ClusterRole::Coordinator, None, |_| None)
                 .is_err()
         );
     }
@@ -493,7 +493,7 @@ mod tests {
             read("storage", "true", "false").handle()
         );
         let registry = DeclarationRegistry::trino_484().unwrap();
-        for role in [ClusterRole::Fe, ClusterRole::Be] {
+        for role in [ClusterRole::Coordinator, ClusterRole::Worker] {
             let inputs = declaration
                 .resolve_role_inputs(registry, role, None, |_| None)
                 .unwrap();
@@ -727,7 +727,7 @@ mod tests {
         )
         .unwrap();
         let worker = declaration
-            .resolve_role_inputs(registry, ClusterRole::Be, None, |_| {
+            .resolve_role_inputs(registry, ClusterRole::Worker, None, |_| {
                 panic!("data-only worker read a REST secret")
             })
             .unwrap();
@@ -740,7 +740,7 @@ mod tests {
         );
         let mut lookups = Vec::new();
         let coordinator = declaration
-            .resolve_role_inputs(registry, ClusterRole::Fe, None, |key| {
+            .resolve_role_inputs(registry, ClusterRole::Coordinator, None, |key| {
                 lookups.push(key.to_owned());
                 match key {
                     "URI" => Some("https://rest.example".into()),
@@ -786,7 +786,7 @@ mod tests {
         let declaration = prepare(root.path(), "local-limit", public, Some(&templated)).unwrap();
         let fe = |value: &str| {
             declaration
-                .resolve_role_inputs(registry, ClusterRole::Fe, None, |lookup| {
+                .resolve_role_inputs(registry, ClusterRole::Coordinator, None, |lookup| {
                     assert_eq!(lookup, "PUBLICATION_MS");
                     Some(value.into())
                 })
@@ -809,7 +809,7 @@ mod tests {
                 .contains(key)
         );
         let worker = declaration
-            .resolve_role_inputs(registry, ClusterRole::Be, None, |_| {
+            .resolve_role_inputs(registry, ClusterRole::Worker, None, |_| {
                 panic!("worker consumed FE budget")
             })
             .unwrap();
@@ -832,20 +832,20 @@ mod tests {
             Some("hms.warehouse=${ENV:HMS_WAREHOUSE}\n"),
         )
         .unwrap();
-        let frontend = declaration
-            .resolve_role_inputs(registry, ClusterRole::Fe, None, |key| match key {
+        let coordinator = declaration
+            .resolve_role_inputs(registry, ClusterRole::Coordinator, None, |key| match key {
                 "CATALOG" => Some("REST".into()),
                 "REST_URI" => Some("https://rest.example".into()),
                 _ => panic!("unused HMS input was looked up"),
             })
             .unwrap();
-        assert_eq!(frontend.kind(), IcebergCatalogKind::Rest);
+        assert_eq!(coordinator.kind(), IcebergCatalogKind::Rest);
         assert_eq!(
-            frontend.not_applied()["hms.warehouse"],
+            coordinator.not_applied()["hms.warehouse"],
             RuntimeState::Unavailable
         );
         let backend = declaration
-            .resolve_role_inputs(registry, ClusterRole::Be, None, |key| {
+            .resolve_role_inputs(registry, ClusterRole::Worker, None, |key| {
                 assert_eq!(key, "CATALOG");
                 Some("hive_metastore".into())
             })
@@ -874,7 +874,7 @@ mod tests {
         ), None).unwrap();
         let mut lookups = Vec::new();
         let role = declaration
-            .resolve_role_inputs(registry, ClusterRole::Fe, None, |name| {
+            .resolve_role_inputs(registry, ClusterRole::Coordinator, None, |name| {
                 lookups.push(name.to_owned());
                 match name {
                     "TOKEN" => Some("中".into()),
@@ -917,7 +917,7 @@ mod tests {
         assert_eq!(before.handle().version(), after.handle().version());
 
         let role = before
-            .resolve_role_inputs(registry, ClusterRole::Fe, None, |_| {
+            .resolve_role_inputs(registry, ClusterRole::Coordinator, None, |_| {
                 panic!("Literal headers do not resolve environment values")
             })
             .unwrap();
@@ -959,7 +959,7 @@ mod tests {
         )
         .unwrap();
         let fe = declaration
-            .resolve_role_inputs(registry, ClusterRole::Fe, None, |key| match key {
+            .resolve_role_inputs(registry, ClusterRole::Coordinator, None, |key| match key {
                 "URI" => Some("https://rest.example".into()),
                 "SECRET" => Some("private-token".into()),
                 _ => panic!("unexpected configuration lookup"),
@@ -973,7 +973,7 @@ mod tests {
         assert_eq!(local.catalog.read.max_read_bytes, 0);
 
         let be = declaration
-            .resolve_role_inputs(registry, ClusterRole::Be, None, |_| {
+            .resolve_role_inputs(registry, ClusterRole::Worker, None, |_| {
                 panic!("data-only BE resolved a REST input")
             })
             .unwrap();
@@ -999,7 +999,7 @@ mod tests {
         )
         .unwrap();
         let fe = declaration
-            .resolve_role_inputs(registry, ClusterRole::Fe, None, |name| {
+            .resolve_role_inputs(registry, ClusterRole::Coordinator, None, |name| {
                 assert_eq!(name, "HMS");
                 Some("thrift://hms.example:9083".into())
             })
@@ -1008,7 +1008,7 @@ mod tests {
         assert_eq!(catalog.hms_uris.as_deref(), Some("hms.example:9083"));
         assert_eq!(catalog.warehouse_uri, "file:///warehouse");
         let be = declaration
-            .resolve_role_inputs(registry, ClusterRole::Be, None, |_| {
+            .resolve_role_inputs(registry, ClusterRole::Worker, None, |_| {
                 panic!("BE resolved a metastore input")
             })
             .unwrap();

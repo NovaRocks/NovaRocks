@@ -24,7 +24,7 @@ use novarocks_failpoint::target_binding::{
     RoleProcessReceipt, StatementExecutionBinding, StatementInputNomination,
     StatementWorkNomination,
 };
-use novarocks_types::{BackendProcessId, QueryExecutionId};
+use novarocks_types::{QueryExecutionId, WorkerProcessId};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -111,21 +111,21 @@ struct Authorized {
     observation: Mutex<Option<Arc<GrantedObservation>>>,
 }
 
-pub struct BackendObservationControls {
+pub struct WorkerObservationControls {
     process: ProcessBinding,
     actions: Vec<Authorized>,
     nominated_queries: Mutex<HashMap<String, novarocks_types::QueryId>>,
 }
-impl std::fmt::Debug for BackendObservationControls {
+impl std::fmt::Debug for WorkerObservationControls {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("BackendObservationControls")
+        f.debug_struct("WorkerObservationControls")
             .field("process", &self.process)
             .field("actions", &self.actions.len())
             .finish()
     }
 }
 
-impl BackendObservationControls {
+impl WorkerObservationControls {
     pub fn from_grants(grants: Vec<GrantHandle>) -> Result<Self, String> {
         let first = grants
             .first()
@@ -160,7 +160,7 @@ impl BackendObservationControls {
             let name = text("action")?;
             let bind = name.starts_with("bind-");
             let action = Action::parse(name.strip_prefix("bind-").unwrap_or(name))?;
-            if bind != matches!(process, ProcessBinding::Frontend(_)) {
+            if bind != matches!(process, ProcessBinding::Coordinator(_)) {
                 return Err("Execution observation action does not match its actual role".into());
             }
             let direct = object.contains_key("query_execution");
@@ -343,16 +343,16 @@ impl BackendObservationControls {
         })
     }
 
-    pub fn owns_backend(&self, process: BackendProcessId) -> bool {
-        self.process == ProcessBinding::Backend(process)
+    pub fn owns_backend(&self, process: WorkerProcessId) -> bool {
+        self.process == ProcessBinding::Worker(process)
     }
 
     /// Pin request input in the existing finite slots without creating an
     /// observation, writing evidence, or claiming action permission.
     pub fn pin_statement_input(&self, input: &StatementInputNomination) -> Result<(), String> {
         input.validate().map_err(|error| error.to_string())?;
-        let frontend = input
-            .frontend_process()
+        let coordinator = input
+            .coordinator_process()
             .map_err(|error| error.to_string())?;
         let matching = self
             .actions
@@ -363,7 +363,7 @@ impl BackendObservationControls {
             .collect::<Vec<_>>();
         let mut pins = Vec::with_capacity(matching.len());
         for authorized in matching {
-            Self::validate_input_owner(authorized, input, frontend)?;
+            Self::validate_input_owner(authorized, input, coordinator)?;
             let pin = authorized
                 .frozen_nomination
                 .lock()
@@ -384,13 +384,13 @@ impl BackendObservationControls {
     fn validate_input_owner(
         authorized: &Authorized,
         input: &StatementInputNomination,
-        frontend: novarocks_types::FrontendProcessId,
+        coordinator: novarocks_types::CoordinatorProcessId,
     ) -> Result<(), String> {
         let cancellation = authorized.grant.cancellation();
         if !cancellation.is_active() {
             return Err("backend statement nomination session is closed".into());
         }
-        if cancellation.process() != ProcessBinding::Frontend(frontend)
+        if cancellation.process() != ProcessBinding::Coordinator(coordinator)
             || cancellation.session_id() != input.target_session_id
             || cancellation.launch_id() != input.target_launch_id
         {
@@ -408,8 +408,8 @@ impl BackendObservationControls {
         input
             .validate_statement(nomination)
             .map_err(|error| error.to_string())?;
-        let frontend = input
-            .frontend_process()
+        let coordinator = input
+            .coordinator_process()
             .map_err(|error| error.to_string())?;
         let matching = self
             .actions
@@ -420,7 +420,7 @@ impl BackendObservationControls {
             .collect::<Vec<_>>();
         let mut pins = Vec::with_capacity(matching.len());
         for authorized in matching {
-            Self::validate_input_owner(authorized, input, frontend)?;
+            Self::validate_input_owner(authorized, input, coordinator)?;
             let pin = authorized
                 .frozen_nomination
                 .lock()
@@ -452,7 +452,7 @@ impl BackendObservationControls {
         &self,
         action: &str,
         nomination: &StatementWorkNomination,
-        process: BackendProcessId,
+        process: WorkerProcessId,
         execution: QueryExecutionId,
     ) -> Result<bool, String> {
         nomination
@@ -493,7 +493,7 @@ impl BackendObservationControls {
                 return Err("target role receipt names another backend session".into());
             }
             if receipt
-                .backend_process()
+                .worker_process()
                 .map_err(|error| error.to_string())?
                 != process
             {
@@ -705,7 +705,7 @@ impl Authorized {
             && binding.statement_run_token == self.run_token
             && binding.backend_index == self.backend_index
             && process
-                == ProcessBinding::Backend(binding.process().map_err(|error| error.to_string())?)
+                == ProcessBinding::Worker(binding.process().map_err(|error| error.to_string())?)
             && binding.execution().map_err(|error| error.to_string())? == execution)
     }
 }
@@ -832,9 +832,9 @@ mod tests {
             let prepared = PreparedRoleSession::read_and_claim(&file, role).unwrap();
             let runner = RunnerSession::start(declaration).unwrap();
             let process = match role {
-                SessionRole::Be => ProcessBinding::Backend(BackendProcessId::new_v7()),
-                SessionRole::Fe => {
-                    ProcessBinding::Frontend(novarocks_types::FrontendProcessId::new_v7())
+                SessionRole::Worker => ProcessBinding::Worker(WorkerProcessId::new_v7()),
+                SessionRole::Coordinator => {
+                    ProcessBinding::Coordinator(novarocks_types::CoordinatorProcessId::new_v7())
                 }
             };
             let role = prepared.bind(process).unwrap();
@@ -845,10 +845,10 @@ mod tests {
                 runner,
             }
         }
-        fn controls(&self) -> Result<BackendObservationControls, String> {
-            BackendObservationControls::from_grants(self.role.scope().grants_for(DOMAIN))
+        fn controls(&self) -> Result<WorkerObservationControls, String> {
+            WorkerObservationControls::from_grants(self.role.scope().grants_for(DOMAIN))
         }
-        fn bind(&self, action: &str, execution: QueryExecutionId, process: BackendProcessId) {
+        fn bind(&self, action: &str, execution: QueryExecutionId, process: WorkerProcessId) {
             StatementExecutionBinding::new(
                 "rpc-be".into(),
                 "statement-run".into(),
@@ -860,8 +860,8 @@ mod tests {
             .write_private(&binding_path(&self.root, action, 2, "statement-run"))
             .unwrap();
         }
-        fn process(&self) -> BackendProcessId {
-            let ProcessBinding::Backend(process) = self.role.scope().process() else {
+        fn process(&self) -> WorkerProcessId {
+            let ProcessBinding::Worker(process) = self.role.scope().process() else {
                 panic!("BE")
             };
             process
@@ -870,7 +870,7 @@ mod tests {
             StatementWorkNomination {
                 target_session_id: self.role.scope().session_id().into(),
                 statement_run_token: run_token.into(),
-                frontend_process_id: self.role.scope().process().process_id(),
+                coordinator_process_id: self.role.scope().process().process_id(),
                 session_key: 1,
                 statement_generation: generation,
             }
@@ -885,7 +885,7 @@ mod tests {
                 target_session_id: nomination.target_session_id.clone(),
                 target_launch_id: self.role.scope().launch_id().into(),
                 statement_run_token: nomination.statement_run_token.clone(),
-                frontend_process_id: nomination.frontend_process_id.clone(),
+                coordinator_process_id: nomination.coordinator_process_id.clone(),
                 session_key: nomination.session_key,
                 sql_sha256: Sha256::digest(sql.as_bytes()).into(),
             }
@@ -915,27 +915,27 @@ mod tests {
     fn participation_output_publishes_exact_ordered_facts_and_rejects_foreign_execution() {
         use novarocks_execution_contract::task_execution::identity::ParticipationRef;
         use novarocks_failpoint::target_binding::ParticipationObservationRecord;
-        use novarocks_types::FrontendProcessId;
+        use novarocks_types::CoordinatorProcessId;
         use novarocks_worker::{
             ParticipationAbortOrigin, ParticipationLifecycleEvent, ParticipationLifecycleFact,
         };
 
         let action = ObservationAction::ParticipationLifecycle.as_str();
-        let session = Session::new(vec![grant(action)], SessionRole::Be);
+        let session = Session::new(vec![grant(action)], SessionRole::Worker);
         session.bind(action, execution(1), session.process());
         let mut output =
             ParticipationObservationOutput::start(Arc::new(session.controls().unwrap()))
                 .unwrap()
                 .unwrap();
         let observer = output.observer();
-        let frontend = FrontendProcessId::new_v7();
+        let coordinator = CoordinatorProcessId::new_v7();
         let expired = ParticipationLifecycleEvent {
-            participation: ParticipationRef::new(execution(1), frontend, session.process()),
+            participation: ParticipationRef::new(execution(1), coordinator, session.process()),
             close_epoch: 2,
             fact: ParticipationLifecycleFact::LocalLeaseExpired,
         };
         observer.try_observe(ParticipationLifecycleEvent {
-            participation: ParticipationRef::new(execution(2), frontend, session.process()),
+            participation: ParticipationRef::new(execution(2), coordinator, session.process()),
             ..expired
         });
         observer.try_observe(expired);
@@ -990,13 +990,13 @@ mod tests {
             identity::ParticipationRef, status::AbortCause,
         };
         use novarocks_failpoint::target_binding::ParticipationObservationRecord;
-        use novarocks_types::FrontendProcessId;
+        use novarocks_types::CoordinatorProcessId;
         use novarocks_worker::{
             ParticipationAbortOrigin, ParticipationLifecycleEvent, ParticipationLifecycleFact,
         };
 
         let action = ObservationAction::ParticipationLifecycle.as_str();
-        let session = Session::new(vec![grant(action)], SessionRole::Be);
+        let session = Session::new(vec![grant(action)], SessionRole::Worker);
         session.bind(action, execution(1), session.process());
         let mut output =
             ParticipationObservationOutput::start(Arc::new(session.controls().unwrap()))
@@ -1005,7 +1005,7 @@ mod tests {
         output.observer().try_observe(ParticipationLifecycleEvent {
             participation: ParticipationRef::new(
                 execution(1),
-                FrontendProcessId::new_v7(),
+                CoordinatorProcessId::new_v7(),
                 session.process(),
             ),
             close_epoch: 2,
@@ -1030,7 +1030,7 @@ mod tests {
         );
         let ordinary = Session::new(
             vec![grant(ObservationAction::TaskProtocol.as_str())],
-            SessionRole::Be,
+            SessionRole::Worker,
         );
         assert!(
             ParticipationObservationOutput::start(Arc::new(ordinary.controls().unwrap()))
@@ -1043,11 +1043,11 @@ mod tests {
     fn participation_output_reports_a_private_publication_conflict_on_join() {
         use novarocks_execution_contract::task_execution::identity::ParticipationRef;
         use novarocks_failpoint::target_binding::ParticipationObservationRecord;
-        use novarocks_types::FrontendProcessId;
+        use novarocks_types::CoordinatorProcessId;
         use novarocks_worker::{ParticipationLifecycleEvent, ParticipationLifecycleFact};
 
         let action = ObservationAction::ParticipationLifecycle.as_str();
-        let session = Session::new(vec![grant(action)], SessionRole::Be);
+        let session = Session::new(vec![grant(action)], SessionRole::Worker);
         session.bind(action, execution(1), session.process());
         let binding = binding_path(&session.root, action, 2, "statement-run");
         let initial = format!(
@@ -1064,7 +1064,7 @@ mod tests {
         output.observer().try_observe(ParticipationLifecycleEvent {
             participation: ParticipationRef::new(
                 execution(1),
-                FrontendProcessId::new_v7(),
+                CoordinatorProcessId::new_v7(),
                 session.process(),
             ),
             close_epoch: 2,
@@ -1091,10 +1091,10 @@ mod tests {
     }
     #[test]
     fn direct_request_identity_needs_no_mysql_nomination_and_never_widens() {
-        let mut session = Session::new(vec![direct_grant()], SessionRole::Be);
+        let mut session = Session::new(vec![direct_grant()], SessionRole::Worker);
         let controls = session.controls().unwrap();
         assert!(controls.owns_backend(session.process()));
-        assert!(!controls.owns_backend(BackendProcessId::new_v7()));
+        assert!(!controls.owns_backend(WorkerProcessId::new_v7()));
         assert!(
             controls
                 .observation_for(
@@ -1173,20 +1173,20 @@ mod tests {
             for (key, value) in patch.as_object().unwrap() {
                 parameters[key] = value.clone();
             }
-            let session = Session::new(vec![parameters], SessionRole::Be);
+            let session = Session::new(vec![parameters], SessionRole::Worker);
             assert!(session.controls().is_err());
         }
         let mut parameters = direct_grant();
         parameters["action"] = json!("bind-task-protocol");
-        let session = Session::new(vec![parameters], SessionRole::Fe);
+        let session = Session::new(vec![parameters], SessionRole::Coordinator);
         assert!(session.controls().is_err());
-        let session = Session::new(vec![direct_grant(), direct_grant()], SessionRole::Be);
+        let session = Session::new(vec![direct_grant(), direct_grant()], SessionRole::Worker);
         assert!(session.controls().is_err());
     }
 
     #[test]
     fn exact_binding_data_does_not_grant_unrelated_actions() {
-        let session = Session::new(vec![grant("reader-marker")], SessionRole::Be);
+        let session = Session::new(vec![grant("reader-marker")], SessionRole::Worker);
         let controls = session.controls().unwrap();
         session.bind("reader-marker", execution(1), session.process());
         assert!(
@@ -1210,7 +1210,7 @@ mod tests {
 
     #[test]
     fn observation_validates_process_attempt_and_event_budget() {
-        let session = Session::new(vec![grant("reader-marker")], SessionRole::Be);
+        let session = Session::new(vec![grant("reader-marker")], SessionRole::Worker);
         let controls = session.controls().unwrap();
         session.bind("reader-marker", execution(1), session.process());
         assert!(
@@ -1256,8 +1256,8 @@ mod tests {
                 .count(),
             1
         );
-        let mismatch = Session::new(vec![grant("reader-marker")], SessionRole::Be);
-        mismatch.bind("reader-marker", execution(1), BackendProcessId::new_v7());
+        let mismatch = Session::new(vec![grant("reader-marker")], SessionRole::Worker);
+        mismatch.bind("reader-marker", execution(1), WorkerProcessId::new_v7());
         assert!(
             mismatch
                 .controls()
@@ -1281,7 +1281,7 @@ mod tests {
                 value
             })
             .collect();
-        let mut session = Session::new(parameters, SessionRole::Be);
+        let mut session = Session::new(parameters, SessionRole::Worker);
         let controls = session.controls().unwrap();
         for attempt in [1, 2] {
             let binding = StatementExecutionBinding::new(
@@ -1345,7 +1345,7 @@ mod tests {
     }
     #[test]
     fn fe_only_binds_predeclared_attempt_ordinals_of_the_same_statement() {
-        let target = Session::new(vec![grant("task-protocol")], SessionRole::Be);
+        let target = Session::new(vec![grant("task-protocol")], SessionRole::Worker);
         let values = [1, 2]
             .into_iter()
             .map(|attempt| {
@@ -1355,7 +1355,7 @@ mod tests {
                 value
             })
             .collect();
-        let session = Session::new(values, SessionRole::Fe);
+        let session = Session::new(values, SessionRole::Coordinator);
         let controls = session.controls().unwrap();
         let nominated = session.nomination("statement-run", 1);
         let input = session.input(&nominated, "SELECT 1");
@@ -1433,12 +1433,12 @@ mod tests {
         );
         let mut first = grant("task-protocol");
         first["attempt_id"] = json!(1);
-        let ambiguous = Session::new(vec![grant("task-protocol"), first], SessionRole::Be);
+        let ambiguous = Session::new(vec![grant("task-protocol"), first], SessionRole::Worker);
         assert!(ambiguous.controls().is_err());
         let mut invalid = grant("task-protocol");
         invalid["attempt_id"] = json!(0);
         assert!(
-            Session::new(vec![invalid], SessionRole::Be)
+            Session::new(vec![invalid], SessionRole::Worker)
                 .controls()
                 .is_err()
         );
@@ -1446,7 +1446,7 @@ mod tests {
 
     #[test]
     fn closed_session_disables_an_already_bound_observer() {
-        let mut session = Session::new(vec![grant("task-protocol")], SessionRole::Be);
+        let mut session = Session::new(vec![grant("task-protocol")], SessionRole::Worker);
         let controls = session.controls().unwrap();
         session.bind("task-protocol", execution(1), session.process());
         let sink = controls
@@ -1466,33 +1466,33 @@ mod tests {
     fn invalid_role_session_unbounded_and_unsupported_grants_reject() {
         let other_domain = Session::new_domain(
             vec![grant("reader-marker")],
-            SessionRole::Be,
+            SessionRole::Worker,
             "other-domain",
         );
         assert!(
-            BackendObservationControls::from_grants(
+            WorkerObservationControls::from_grants(
                 other_domain.role.scope().grants_for("other-domain")
             )
             .is_err()
         );
-        assert!(BackendObservationControls::from_grants(Vec::new()).is_err());
-        let role = Session::new(vec![grant("reader-marker")], SessionRole::Fe);
+        assert!(WorkerObservationControls::from_grants(Vec::new()).is_err());
+        let role = Session::new(vec![grant("reader-marker")], SessionRole::Coordinator);
         assert!(role.controls().is_err());
         let mut wrong = grant("reader-marker");
         wrong["target_session_id"] = json!("another-be");
-        let other = Session::new(vec![wrong], SessionRole::Be);
+        let other = Session::new(vec![wrong], SessionRole::Worker);
         assert!(other.controls().is_err());
         let mut unlimited = grant("reader-marker");
         unlimited["max_events"] = json!(0);
-        let invalid = Session::new(vec![unlimited], SessionRole::Be);
+        let invalid = Session::new(vec![unlimited], SessionRole::Worker);
         assert!(invalid.controls().is_err());
-        let dead = Session::new(vec![grant("exec-node-output")], SessionRole::Be);
+        let dead = Session::new(vec![grant("exec-node-output")], SessionRole::Worker);
         assert!(dead.controls().is_err());
     }
 
     #[test]
     fn catalog_failure_is_separate_once_authority() {
-        let session = Session::new(vec![grant("catalog-failure")], SessionRole::Be);
+        let session = Session::new(vec![grant("catalog-failure")], SessionRole::Worker);
         let controls = session.controls().unwrap();
         session.bind("catalog-failure", execution(1), session.process());
         std::fs::write(
@@ -1517,7 +1517,7 @@ mod tests {
 
     #[test]
     fn catalogue_hold_observes_session_close_and_real_waiter_joins() {
-        let mut session = Session::new(vec![grant("catalog-hold")], SessionRole::Be);
+        let mut session = Session::new(vec![grant("catalog-hold")], SessionRole::Worker);
         let controls = session.controls().unwrap();
         session.bind("catalog-hold", execution(1), session.process());
         std::fs::write(session.root.join("catalog-install-hold-2.trigger"), "hold").unwrap();
@@ -1544,7 +1544,7 @@ mod tests {
     }
     #[test]
     fn fe_nomination_is_exact_finite_and_same_record_idempotent_only() {
-        let target = Session::new(vec![grant("reader-marker")], SessionRole::Be);
+        let target = Session::new(vec![grant("reader-marker")], SessionRole::Worker);
         let bind_grant = |name: &str| {
             let mut value = grant(name);
             value["target_process_receipt"] = json!(target.runner.process_receipt_path());
@@ -1556,7 +1556,7 @@ mod tests {
                 bind_grant("bind-catalog-lifecycle"),
                 bind_grant("bind-writer-marker"),
             ],
-            SessionRole::Fe,
+            SessionRole::Coordinator,
         );
         let controls = session.controls().unwrap();
         let process = target.process();
@@ -1576,7 +1576,7 @@ mod tests {
                 .publish_nominated_binding(
                     "reader-marker",
                     &nominated,
-                    BackendProcessId::new_v7(),
+                    WorkerProcessId::new_v7(),
                     execution(1)
                 )
                 .unwrap()
@@ -1613,10 +1613,10 @@ mod tests {
     }
     #[test]
     fn fe_unpublished_first_nomination_never_redirects_to_a_new_generation() {
-        let target = Session::new(vec![grant("reader-marker")], SessionRole::Be);
+        let target = Session::new(vec![grant("reader-marker")], SessionRole::Worker);
         let mut bind = grant("bind-reader-marker");
         bind["target_process_receipt"] = json!(target.runner.process_receipt_path());
-        let session = Session::new(vec![bind], SessionRole::Fe);
+        let session = Session::new(vec![bind], SessionRole::Coordinator);
         let controls = session.controls().unwrap();
         let a = session.nomination("statement-run", 1);
         let unrelated = session.nomination("unlisted", 1);
@@ -1648,8 +1648,8 @@ mod tests {
         assert!(session.role.scope().observations().is_empty());
         let mut replacements = vec![session.nomination("statement-run", 2), a.clone(), a.clone()];
         replacements[1].session_key = 2;
-        replacements[2].frontend_process_id =
-            novarocks_types::FrontendProcessId::new_v7().to_string();
+        replacements[2].coordinator_process_id =
+            novarocks_types::CoordinatorProcessId::new_v7().to_string();
         let expected_errors = [
             "Nominated statement generation replacement refused",
             "Original statement input replacement refused",
@@ -1692,7 +1692,7 @@ mod tests {
         })
         .collect::<Vec<_>>();
         values[2]["statement_run_token"] = json!("fresh-input");
-        let mut session = Session::new(values, SessionRole::Fe);
+        let mut session = Session::new(values, SessionRole::Coordinator);
         let controls = session.controls().unwrap();
         let nomination = session.nomination("statement-run", 1);
         let input = session.input(&nomination, "SELECT 1");
@@ -1740,7 +1740,7 @@ mod tests {
                 ..input.clone()
             },
             StatementInputNomination {
-                frontend_process_id: novarocks_types::FrontendProcessId::new_v7().to_string(),
+                coordinator_process_id: novarocks_types::CoordinatorProcessId::new_v7().to_string(),
                 ..input.clone()
             },
         ] {

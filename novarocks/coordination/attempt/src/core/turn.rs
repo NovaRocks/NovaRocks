@@ -2035,7 +2035,7 @@ impl Core {
                 if self
                     .execution
                     .graph()
-                    .participation_on_backend(participation.backend_process_id())
+                    .participation_on_backend(participation.worker_process_id())
                     != Some(participation)
                 {
                     return Err(schedule(
@@ -2047,7 +2047,7 @@ impl Core {
                     self.terminal.process_reply(
                         now,
                         request,
-                        participation.backend_process_id(),
+                        participation.worker_process_id(),
                         sampled_at,
                         observation,
                         horizon,

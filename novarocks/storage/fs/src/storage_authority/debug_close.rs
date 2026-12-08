@@ -195,7 +195,7 @@ impl StorageAuthorityCloseControls {
                 );
             }
             let target = TargetIntent::from_handle(&handle)?;
-            if !matches!(handle.cancellation().process(), ProcessBinding::Backend(_)) {
+            if !matches!(handle.cancellation().process(), ProcessBinding::Worker(_)) {
                 return Err("authority close grant requires a backend process".into());
             }
             let root = PathBuf::from(

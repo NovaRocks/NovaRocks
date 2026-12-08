@@ -473,7 +473,7 @@ mod source_ownership_tests {
     use super::*;
     use crate::{SafeDetail, TaskFailure};
     use novarocks_types::identity::{
-        AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+        AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
     #[derive(Debug)]
@@ -507,7 +507,7 @@ mod source_ownership_tests {
                     .unwrap(),
                 StageId::new(1).unwrap(),
                 TaskId::new(1).unwrap(),
-                BackendProcessId::new_v7(),
+                WorkerProcessId::new_v7(),
             ),
             NonZeroU64::new(1).unwrap(),
             conclusion,

@@ -471,13 +471,13 @@ pub enum PublicationFault {
     BeforeRequirementCheckHoldForConcurrentShell,
     /// Forward after release and withhold the real catalog's conflict response.
     BeforeRequirementCheckHoldAndLoseConflictResponse,
-    BeforeDispatchHoldAcrossFrontendExit,
+    BeforeDispatchHoldAcrossCoordinatorExit,
     /// Retain the intercepted write through client exit, then discard it before dispatch.
     BeforeDispatchHoldThenReject,
     AfterCommitBeforeResponse,
     /// Lose the successful response and withhold exact readback until release.
     AfterCommitBeforeResponseHideTableLoad,
-    AfterCommitHoldForFrontendKill,
+    AfterCommitHoldForCoordinatorKill,
     IncompleteDiscovery,
     CorruptPackage,
     StreamResponse,
@@ -497,15 +497,15 @@ impl PublicationFault {
             Self::BeforeRequirementCheckHoldAndLoseConflictResponse => {
                 "before-requirement-check-hold-and-lose-conflict-response"
             }
-            Self::BeforeDispatchHoldAcrossFrontendExit => {
-                "before-dispatch-hold-across-frontend-exit"
+            Self::BeforeDispatchHoldAcrossCoordinatorExit => {
+                "before-dispatch-hold-across-coordinator-exit"
             }
             Self::BeforeDispatchHoldThenReject => "before-dispatch-hold-then-reject",
             Self::AfterCommitBeforeResponse => "after-commit-before-response",
             Self::AfterCommitBeforeResponseHideTableLoad => {
                 "after-commit-before-response-hide-table-load"
             }
-            Self::AfterCommitHoldForFrontendKill => "after-commit-hold-for-frontend-kill",
+            Self::AfterCommitHoldForCoordinatorKill => "after-commit-hold-for-coordinator-kill",
             Self::IncompleteDiscovery => "incomplete-discovery",
             Self::CorruptPackage => "corrupt-package",
             Self::StreamResponse => "stream-response",
@@ -820,7 +820,7 @@ impl FixtureControl {
             namespace,
             table,
             kind,
-            PublicationFault::BeforeDispatchHoldAcrossFrontendExit,
+            PublicationFault::BeforeDispatchHoldAcrossCoordinatorExit,
         )
     }
 
@@ -990,16 +990,16 @@ fn parse_fault(value: &str) -> Result<PublicationFault> {
         "before-requirement-check-hold-and-lose-conflict-response" => {
             Ok(PublicationFault::BeforeRequirementCheckHoldAndLoseConflictResponse)
         }
-        "before-dispatch-hold-across-frontend-exit" => {
-            Ok(PublicationFault::BeforeDispatchHoldAcrossFrontendExit)
+        "before-dispatch-hold-across-coordinator-exit" => {
+            Ok(PublicationFault::BeforeDispatchHoldAcrossCoordinatorExit)
         }
         "before-dispatch-hold-then-reject" => Ok(PublicationFault::BeforeDispatchHoldThenReject),
         "after-commit-before-response" => Ok(PublicationFault::AfterCommitBeforeResponse),
         "after-commit-before-response-hide-table-load" => {
             Ok(PublicationFault::AfterCommitBeforeResponseHideTableLoad)
         }
-        "after-commit-hold-for-frontend-kill" => {
-            Ok(PublicationFault::AfterCommitHoldForFrontendKill)
+        "after-commit-hold-for-coordinator-kill" => {
+            Ok(PublicationFault::AfterCommitHoldForCoordinatorKill)
         }
         "incomplete-discovery" => Ok(PublicationFault::IncompleteDiscovery),
         "corrupt-package" => Ok(PublicationFault::CorruptPackage),
@@ -1071,7 +1071,7 @@ impl FixtureFaultGuard {
             PublicationFault::BeforeRequirementCheckHoldAndLoseConflictResponse => {
                 "conflict-response-dropped"
             }
-            PublicationFault::BeforeDispatchHoldAcrossFrontendExit
+            PublicationFault::BeforeDispatchHoldAcrossCoordinatorExit
             | PublicationFault::BeforeDispatchHoldThenReject => "retained-request-exited",
             PublicationFault::AfterCommitBeforeResponse
             | PublicationFault::AfterCommitBeforeResponseHideTableLoad => {
@@ -1080,7 +1080,7 @@ impl FixtureFaultGuard {
             // Killing the FE closes its client connection. The proxy handler
             // may be canceled before it can record a post-release response;
             // the pre-kill successful hold and control release are the proof.
-            PublicationFault::AfterCommitHoldForFrontendKill => {
+            PublicationFault::AfterCommitHoldForCoordinatorKill => {
                 "response-held-after-downstream-success"
             }
             PublicationFault::IncompleteDiscovery => "discovery-response-replaced",
@@ -1186,7 +1186,7 @@ async fn arm_next_fault(
     let lost_response = request.fault == PublicationFault::AfterCommitBeforeResponseHideTableLoad;
     let retain_through_exit = matches!(
         request.fault,
-        PublicationFault::BeforeDispatchHoldAcrossFrontendExit
+        PublicationFault::BeforeDispatchHoldAcrossCoordinatorExit
             | PublicationFault::BeforeDispatchHoldThenReject
     );
     let exact_effect = request.retained_mv_commit.is_some();
@@ -1197,13 +1197,13 @@ async fn arm_next_fault(
         && matches!(
             request.fault,
             PublicationFault::BeforeDispatchForbidden
-                | PublicationFault::BeforeDispatchHoldAcrossFrontendExit
+                | PublicationFault::BeforeDispatchHoldAcrossCoordinatorExit
                 | PublicationFault::BeforeDispatchHoldThenReject
                 | PublicationFault::BeforeRequirementCheckHoldForConcurrentShell
                 | PublicationFault::BeforeRequirementCheckHoldAndLoseConflictResponse
                 | PublicationFault::AfterCommitBeforeResponse
                 | PublicationFault::AfterCommitBeforeResponseHideTableLoad
-                | PublicationFault::AfterCommitHoldForFrontendKill
+                | PublicationFault::AfterCommitHoldForCoordinatorKill
         );
     let exact_table_supported = if exact_effect {
         exact_effect_supported
@@ -1291,10 +1291,10 @@ fn fault_supported_for_wire(action: CatalogWireAction, fault: PublicationFault) 
         PublicationFault::BeforeDispatch
         | PublicationFault::BeforeDispatchForbidden
         | PublicationFault::BeforeDispatchHoldForConcurrentShell => true,
-        PublicationFault::BeforeDispatchHoldAcrossFrontendExit
+        PublicationFault::BeforeDispatchHoldAcrossCoordinatorExit
         | PublicationFault::BeforeDispatchHoldThenReject
         | PublicationFault::AfterCommitBeforeResponse
-        | PublicationFault::AfterCommitHoldForFrontendKill => !read_only,
+        | PublicationFault::AfterCommitHoldForCoordinatorKill => !read_only,
         PublicationFault::IncompleteDiscovery => matches!(
             action,
             CatalogWireAction::NamespaceList
@@ -1483,7 +1483,7 @@ async fn dispatch_catalog_request(
     if let Some(armed) = fault.as_ref()
         && matches!(
             armed.fault,
-            PublicationFault::BeforeDispatchHoldAcrossFrontendExit
+            PublicationFault::BeforeDispatchHoldAcrossCoordinatorExit
                 | PublicationFault::BeforeDispatchHoldThenReject
         )
     {
@@ -1583,7 +1583,7 @@ async fn forward_request(
             record_fault_event(state, armed, "downstream-success");
         } else if matches!(
             armed.fault,
-            PublicationFault::BeforeDispatchHoldAcrossFrontendExit
+            PublicationFault::BeforeDispatchHoldAcrossCoordinatorExit
                 | PublicationFault::BeforeRequirementCheckHoldAndLoseConflictResponse
         ) && response.status() == StatusCode::CONFLICT
         {
@@ -1637,7 +1637,7 @@ async fn forward_request(
                     "publication REST response was lost after downstream success",
                 );
             }
-            PublicationFault::AfterCommitHoldForFrontendKill => {
+            PublicationFault::AfterCommitHoldForCoordinatorKill => {
                 record_fault_event(state, &armed, "response-held-after-downstream-success");
                 let mut stopped = state.stopped.clone();
                 tokio::select! {
@@ -1652,7 +1652,9 @@ async fn forward_request(
                         status: response.status().as_u16(),
                     },
                 );
-                return temporary_failure("publication REST response released after frontend kill");
+                return temporary_failure(
+                    "publication REST response released after coordinator kill",
+                );
             }
             PublicationFault::IncompleteDiscovery => {
                 // A valid empty list means discovery completed with no
@@ -1680,7 +1682,7 @@ async fn forward_request(
             PublicationFault::BeforeDispatchHoldForConcurrentShell
             | PublicationFault::BeforeRequirementCheckHoldForConcurrentShell
             | PublicationFault::BeforeRequirementCheckHoldAndLoseConflictResponse
-            | PublicationFault::BeforeDispatchHoldAcrossFrontendExit => {}
+            | PublicationFault::BeforeDispatchHoldAcrossCoordinatorExit => {}
         }
     }
     response
@@ -1929,7 +1931,7 @@ fn take_matching_fault(
         return Ok(None);
     }
     if armed.wire_target.is_none()
-        && armed.fault == PublicationFault::BeforeDispatchHoldAcrossFrontendExit
+        && armed.fault == PublicationFault::BeforeDispatchHoldAcrossCoordinatorExit
         && action == Some(PublicationAction::CatalogMutation)
         && *method != Method::DELETE
     {
@@ -2799,7 +2801,7 @@ mod tests {
                     name: Some("v".into()),
                     destination: None,
                 },
-                PublicationFault::BeforeDispatchHoldAcrossFrontendExit,
+                PublicationFault::BeforeDispatchHoldAcrossCoordinatorExit,
             )
             .unwrap();
         let response = reqwest::blocking::Client::builder()

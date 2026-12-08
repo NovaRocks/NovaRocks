@@ -125,24 +125,24 @@ impl TaskGraph {
         let mut tasks = BTreeMap::new();
         let mut seeds = BTreeMap::new();
         let mut participations = BTreeSet::new();
-        let mut frontend = None;
+        let mut coordinator = None;
         for (key, task) in input.tasks {
             if key != task.identity.task_id()
                 || task.identity.query_execution_id() != execution_id
                 || task.participation.query_execution_id() != execution_id
-                || task.participation.backend_process_id() != task.identity.backend_process_id()
+                || task.participation.worker_process_id() != task.identity.worker_process_id()
             {
                 return Err(TaskExecutionError::Schedule(
                     "frozen Task identity or participation differs from its graph key".into(),
                 ));
             }
-            let process = task.participation.frontend_process_id();
-            if frontend.is_some_and(|expected| expected != process) {
+            let process = task.participation.coordinator_process_id();
+            if coordinator.is_some_and(|expected| expected != process) {
                 return Err(TaskExecutionError::Schedule(
-                    "frozen graph contains multiple frontend processes".into(),
+                    "frozen graph contains multiple coordinator processes".into(),
                 ));
             }
-            frontend = Some(process);
+            coordinator = Some(process);
             if task
                 .split_plan_nodes
                 .iter()
@@ -320,17 +320,17 @@ impl TaskGraph {
             .get(&consumer)
             .is_some_and(|producers| producers.contains(&producer))
     }
-    /// Resolve only an existing frozen row. Validation fixed one frontend
+    /// Resolve only an existing frozen row. Validation fixed one coordinator
     /// for this graph, so this key lookup needs no backend-wide scan and
     /// creates no participation owner, access right or scheduling authority.
     pub(crate) fn participation_on_backend(
         &self,
-        backend: novarocks_types::BackendProcessId,
+        backend: novarocks_types::WorkerProcessId,
     ) -> Option<ParticipationRef> {
         let root = self.tasks.get(&self.root_task)?;
         let key = ParticipationRef::new(
             self.execution_id,
-            root.participation().frontend_process_id(),
+            root.participation().coordinator_process_id(),
             backend,
         );
         self.participations.get(&key).copied()

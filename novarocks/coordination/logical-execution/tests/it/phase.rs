@@ -155,7 +155,7 @@ fn accepted_cancellation_preserves_its_exact_input_through_late_initial_commands
     use LogicalCancellationReason as R;
     for reason in [
         R::DeadlineExceeded,
-        R::FrontendDrainDeadlineExceeded,
+        R::CoordinatorDrainDeadlineExceeded,
         R::ServerShutdown,
         R::OwnerDropped,
         R::Requested,
@@ -178,10 +178,10 @@ fn accepted_cancellation_preserves_its_exact_input_through_late_initial_commands
                 QueryFailureReason::DeadlineExceeded,
                 "logical execution deadline expired before success EOF",
             ),
-            R::FrontendDrainDeadlineExceeded => (
+            R::CoordinatorDrainDeadlineExceeded => (
                 LogicalConclusion::Failed,
                 QueryFailureReason::DeadlineExceeded,
-                "FRONTEND_DRAIN_DEADLINE_EXCEEDED: frontend drain deadline exceeded",
+                "COORDINATOR_DRAIN_DEADLINE_EXCEEDED: coordinator drain deadline exceeded",
             ),
             _ => (
                 LogicalConclusion::Cancelled,
@@ -231,14 +231,14 @@ fn accepted_cancellation_preserves_its_exact_input_through_late_initial_commands
 fn never_established_initial_cancellation_cannot_mint_remote_abort() {
     // #1071: before any activation handoff, cancellation closes only the
     // original logical responsibilities. It cannot invent a remote grant.
-    let frontend = novarocks_types::FrontendProcessId::try_from_bytes(
+    let coordinator = novarocks_types::CoordinatorProcessId::try_from_bytes(
         OperationIds::new(IdSeed::new(1100, 100)).issue().to_bytes(),
     )
     .unwrap();
     let participation = novarocks_execution_contract::ParticipationRef::new(
         activation(1).execution(),
-        frontend,
-        root(1).backend_process_id(),
+        coordinator,
+        root(1).worker_process_id(),
     );
     let mut s = start(LogicalOutputMode::CompletionOnly);
     s.first_attempt.participations = vec![participation].into_boxed_slice();

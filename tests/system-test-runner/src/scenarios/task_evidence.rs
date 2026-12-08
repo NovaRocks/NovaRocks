@@ -21,7 +21,7 @@
 //! trust profiles are about JWT and TLS, and the process-attribution baseline
 //! is about identity minting -- but each needed one way to confirm that a
 //! query it issued was genuinely carried across the FE/BE boundary. Before the
-//! task cutover they all confirmed it the same way: the frontend's terminal
+//! task cutover they all confirmed it the same way: the coordinator's terminal
 //! convergence snapshot listed a per-participant terminal outcome, and each
 //! backend logged `NOVAROCKS_QUERY_INIT_APPLIED`.
 //!
@@ -29,7 +29,7 @@
 //! `ParticipantTerminalOutcome` at all -- its per-domain receipts and
 //! termination latch replace the retired terminal-evidence funnel (ADR-0135),
 //! and `publish_task_round_convergence` in
-//! `novarocks/server/frontend/src/coordinator/execution.rs` deliberately publishes an
+//! `novarocks/server/coordinator/src/coordinator/execution.rs` deliberately publishes an
 //! empty outcome list rather than inventing proofs this protocol never made.
 //! `NOVAROCKS_QUERY_INIT_APPLIED` was emitted only by the retired protocol's
 //! backend query-lifecycle registry, which no longer exists.
@@ -50,21 +50,21 @@ use novarocks_cluster_harness::{
 
 use crate::scenario::ScenarioContext;
 
-/// A backend applied a frontend's request to establish this attempt's query
+/// A backend applied a coordinator's request to establish this attempt's query
 /// participation. This is the successor of the retired `NOVAROCKS_QUERY_INIT_APPLIED`:
 /// the point at which a backend admits an attempt's identity and agrees to hold
 /// resources for it.
 pub const PARTICIPATION_ESTABLISH_APPLIED: &str =
     novarocks_failpoint::observation_marker::PARTICIPATION_ESTABLISH_APPLIED;
 
-/// A backend moved its participation out of `Active` on the frontend's release, which
+/// A backend moved its participation out of `Active` on the coordinator's release, which
 /// is the operation that carries its sealed observation back. This is the
 /// successor of the retired per-participant terminal proof.
 pub const RELEASE_APPLIED: &str =
     novarocks_failpoint::observation_marker::PARTICIPATION_RELEASE_APPLIED;
 
 /// Backend markers are written by an asynchronous log pump, so a marker the
-/// frontend has already accounted for can be a few milliseconds behind the
+/// coordinator has already accounted for can be a few milliseconds behind the
 /// snapshot that proves it happened.
 const MARKER_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
@@ -104,16 +104,16 @@ pub fn backends_with_marker(
 ///
 /// Three facts, each of which is unfalsifiable alone:
 ///
-/// * The frontend's rollup is `Available`. On the task path that is not a
+/// * The coordinator's rollup is `Available`. On the task path that is not a
 ///   statement about runtime filters -- `publish_task_round_convergence`
 ///   chooses `Available` exactly when every participation the attempt placed
 ///   answered its release, and `Unavailable(TerminalOutcomesIncomplete)`
-///   otherwise. It is therefore the frontend's own successor of "every
+///   otherwise. It is therefore the coordinator's own successor of "every
 ///   participant produced a terminal outcome", and it holds no count.
 /// * At least one backend admitted this exact execution identity, proving the
 ///   work crossed the process boundary instead of being answered locally.
 /// * Every backend that admitted the attempt also applied its release, so the
-///   frontend's claim above is corroborated backend-side rather than taken on
+///   coordinator's claim above is corroborated backend-side rather than taken on
 ///   trust.
 ///
 /// # Why no expected backend count
@@ -126,7 +126,7 @@ pub fn backends_with_marker(
 /// queries these scenarios issue. An assertion pinned at "all three backends"
 /// would therefore be asserting the scheduler's current choice. Scenarios that
 /// genuinely need per-backend coverage must obtain it from something
-/// placement-independent, such as the frontend's live backend registry.
+/// placement-independent, such as the coordinator's live backend registry.
 pub fn assert_query_completed_across_boundary(
     context: &mut ScenarioContext,
     snapshot: &QueryLifecycleStructuredSnapshot,
@@ -138,7 +138,7 @@ pub fn assert_query_completed_across_boundary(
         .with_context(|| format!("{subject} terminal snapshot carries no execution identity"))?;
 
     // The published attribution has to be the identity's own, not a second
-    // reading of frontend state that could disagree with it. This is what the
+    // reading of coordinator state that could disagree with it. This is what the
     // retired per-backend `query_process_namespace=` assertion proved, kept as
     // a direct field comparison now that the namespace and the local sequence
     // are the high and low halves of the query id the backends are told.
@@ -169,7 +169,7 @@ pub fn assert_query_completed_across_boundary(
         if !established.is_empty() && released == established {
             return Ok(established);
         }
-        // Only the pump can still be behind: the frontend publishes its
+        // Only the pump can still be behind: the coordinator publishes its
         // convergence evidence after the drain that collected every release
         // acknowledgement, so both markers were printed before this snapshot
         // became readable. A divergence that outlasts the deadline is real,

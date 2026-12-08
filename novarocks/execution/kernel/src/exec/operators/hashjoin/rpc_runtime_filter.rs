@@ -157,12 +157,12 @@ impl RpcMembershipProducerBinding {
     }
 }
 
-pub(crate) struct BackendRuntimeFilterProducerFactory {
+pub(crate) struct WorkerRuntimeFilterProducerFactory {
     bindings: Vec<RpcMembershipProducerBinding>,
     local_partition_count: u32,
 }
 
-impl BackendRuntimeFilterProducerFactory {
+impl WorkerRuntimeFilterProducerFactory {
     pub(crate) fn from_content_demand(
         producers: &[(usize, execution::RuntimeFilterProducerContract)],
         mut key_type: impl FnMut(usize) -> ExecutionResult<arrow::datatypes::DataType>,
@@ -269,7 +269,7 @@ impl BackendRuntimeFilterProducerFactory {
         &self,
         actual_dop: i32,
         local_index: i32,
-    ) -> ExecutionResult<BackendRuntimeFilterProducerSet> {
+    ) -> ExecutionResult<WorkerRuntimeFilterProducerSet> {
         let actual_dop = u32::try_from(actual_dop).map_err(|_| {
             producer_partition(format!(
                 "runtime filter actual DOP {actual_dop} cannot be represented"
@@ -291,7 +291,7 @@ impl BackendRuntimeFilterProducerFactory {
                 "runtime filter local driver index {local_index} is outside DOP {actual_dop}"
             )));
         }
-        Ok(BackendRuntimeFilterProducerSet {
+        Ok(WorkerRuntimeFilterProducerSet {
             streams: self
                 .bindings
                 .iter()
@@ -317,12 +317,12 @@ fn checked_local_partition_count(local_partition_count: i32) -> ExecutionResult<
     Ok(local_partition_count)
 }
 
-pub(crate) struct BackendRuntimeFilterProducerSet {
+pub(crate) struct WorkerRuntimeFilterProducerSet {
     streams: Vec<RpcMembershipProducerStream>,
     completed: bool,
 }
 
-impl BackendRuntimeFilterProducerSet {
+impl WorkerRuntimeFilterProducerSet {
     pub(crate) fn accepts_input(&self) -> bool {
         !self.completed
             && self.streams.iter().any(|stream| {
@@ -421,7 +421,7 @@ impl BackendRuntimeFilterProducerSet {
     }
 }
 
-impl Drop for BackendRuntimeFilterProducerSet {
+impl Drop for WorkerRuntimeFilterProducerSet {
     fn drop(&mut self) {
         if !self.completed {
             let _ = self.fail_incomplete(execution::RuntimeFilterProducerFailure::ExecutionFailed);
@@ -726,7 +726,7 @@ mod tests {
     use arrow::array::{ArrayRef, Int32Array};
     use arrow::datatypes::DataType;
 
-    use super::{BackendRuntimeFilterProducerFactory, execution};
+    use super::{WorkerRuntimeFilterProducerFactory, execution};
     use crate::runtime_filter::RuntimeFilterExecutionContract;
 
     #[derive(Debug, Eq, PartialEq)]
@@ -869,7 +869,7 @@ mod tests {
 
     fn exact_presence_factory(
         recording: Arc<RecordingProducer>,
-    ) -> BackendRuntimeFilterProducerFactory {
+    ) -> WorkerRuntimeFilterProducerFactory {
         let session: execution::RuntimeFilterSessionRef = Arc::new(Session {
             producer: recording,
             producer_open_count: AtomicUsize::new(0),
@@ -885,7 +885,7 @@ mod tests {
             RuntimeFilterExecutionContract::Membership(schema),
         )
         .unwrap();
-        BackendRuntimeFilterProducerFactory::from_compiled(
+        WorkerRuntimeFilterProducerFactory::from_compiled(
             &[],
             &[],
             |_| unreachable!("presence has no key"),
@@ -1014,7 +1014,7 @@ mod tests {
             let session_ref: execution::RuntimeFilterSessionRef = session.clone();
             let spec = producer_binding(null_semantics);
 
-            let factory = BackendRuntimeFilterProducerFactory::from_compiled(
+            let factory = WorkerRuntimeFilterProducerFactory::from_compiled(
                 &[spec],
                 &[eq_null_safe],
                 |_| Ok(DataType::Int32),
@@ -1049,7 +1049,7 @@ mod tests {
         .expect("final-domain producer contract");
         let spec = (0, contract);
 
-        let error = match BackendRuntimeFilterProducerFactory::from_compiled(
+        let error = match WorkerRuntimeFilterProducerFactory::from_compiled(
             &[spec],
             &[false],
             |_| Ok(DataType::Int32),
@@ -1076,7 +1076,7 @@ mod tests {
             producer: Arc::clone(&recording),
             producer_open_count: AtomicUsize::new(0),
         });
-        let factory = BackendRuntimeFilterProducerFactory::for_test(session, 1)
+        let factory = WorkerRuntimeFilterProducerFactory::for_test(session, 1)
             .expect("test producer factory");
         let mut producers = factory
             .create_for_driver(1, 0)
@@ -1118,7 +1118,7 @@ mod tests {
         });
         let session_ref: execution::RuntimeFilterSessionRef = session;
         let spec = producer_binding(execution::RuntimeFilterNullSemantics::NullSafeEqual);
-        let factory = BackendRuntimeFilterProducerFactory::from_compiled(
+        let factory = WorkerRuntimeFilterProducerFactory::from_compiled(
             &[spec],
             &[true],
             |_| Ok(DataType::Int32),

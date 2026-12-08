@@ -123,7 +123,7 @@ mod tests {
     use novarocks_execution_contract::task_execution::identity::ParticipationRef;
     use novarocks_proto_codec::ProtocolErrorKind;
     use novarocks_types::identity::{
-        AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId,
+        AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
     };
 
     fn participation() -> ParticipationRef {
@@ -133,8 +133,8 @@ mod tests {
                 AttemptId::new(3).expect("nonzero attempt"),
             )
             .expect("nonzero query"),
-            FrontendProcessId::new_v7(),
-            BackendProcessId::new_v7(),
+            CoordinatorProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         )
     }
 

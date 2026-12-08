@@ -163,7 +163,7 @@ impl Scenario for Rows {
         let epoch = Instant::now();
         await_idle(context, "trino-rows", "before", epoch)?;
         let before = (0..3)
-            .map(|i| context.handle().backend_task_execution_tasks_created(i))
+            .map(|i| context.handle().worker_task_execution_tasks_created(i))
             .collect::<Result<Vec<_>>>()?;
         // Preserve the former ordinary wire query's 30 second bound. Polling
         // another continuation never creates a fresh deadline.
@@ -296,7 +296,7 @@ impl Scenario for Rows {
         };
         combine(result, cleanup)?;
         let after = (0..3)
-            .map(|i| context.handle().backend_task_execution_tasks_created(i))
+            .map(|i| context.handle().worker_task_execution_tasks_created(i))
             .collect::<Result<Vec<_>>>()?;
         let mut created = 0u64;
         for (before, after) in before.iter().zip(&after) {

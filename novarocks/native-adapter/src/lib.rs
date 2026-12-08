@@ -38,16 +38,6 @@ pub const fn compiled_test_capabilities() -> (&'static str, &'static [&'static s
 
 extern crate self as novarocks_native_adapter;
 
-pub mod backend_announce;
-pub mod backend_application;
-mod backend_catalog_manifest;
-pub mod backend_heartbeat;
-pub mod backend_metrics;
-pub mod backend_readiness;
-pub mod backend_rpc_service;
-pub mod backend_task_execution;
-#[cfg(any(test, novarocks_dev_controls))]
-pub mod backend_test_support;
 pub mod catalog_prune_rpc;
 pub mod compiled_runtime_filter;
 pub mod compiled_scan_binding;
@@ -84,6 +74,16 @@ pub mod rpc_lane;
 pub mod task_instance;
 pub mod task_result_writer;
 pub mod task_submission;
+pub mod worker_announce;
+pub mod worker_application;
+mod worker_catalog_manifest;
+pub mod worker_heartbeat;
+pub mod worker_metrics;
+pub mod worker_readiness;
+pub mod worker_rpc_service;
+pub mod worker_task_execution;
+#[cfg(any(test, novarocks_dev_controls))]
+pub mod worker_test_support;
 pub use rpc_client::RpcClient;
 pub mod rpc_codec;
 pub mod rpc_ingress;
@@ -142,13 +142,13 @@ use novarocks_types::RpcEndpoint;
 use tokio::runtime::Handle;
 
 #[derive(Clone, Debug)]
-pub enum BackendRpcTransport {
+pub enum WorkerRpcTransport {
     Plaintext,
     Automatic(AutomaticTlsMaterial),
     Pem(RpcTlsMaterial),
 }
 
-impl BackendRpcTransport {
+impl WorkerRpcTransport {
     pub fn connector_for(&self, endpoint: RpcEndpoint) -> Result<RpcEndpointConnector, String> {
         match self {
             Self::Plaintext => Ok(RpcEndpointConnector::plaintext(endpoint)),
@@ -166,17 +166,17 @@ impl BackendRpcTransport {
     }
 }
 
-pub use novarocks_rpc_trust::RpcClientTransport as FrontendRpcTransport;
+pub use novarocks_rpc_trust::RpcClientTransport as CoordinatorRpcTransport;
 
-/// Server-frozen deployment limits for the Frontend Task transport.
+/// Server-frozen deployment limits for the Coordinator Task transport.
 ///
 /// The adapter alone materializes the task-codec budget consumed by its wire
-/// ports. Frontend receives the validated value and never owns a second
+/// ports. Coordinator receives the validated value and never owns a second
 /// codec-budget conversion.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct FrontendTaskTransportBudget(TransportBudget);
+pub struct CoordinatorTaskTransportBudget(TransportBudget);
 
-impl FrontendTaskTransportBudget {
+impl CoordinatorTaskTransportBudget {
     pub const DEFAULT: Self = Self(TransportBudget::DEFAULT);
 
     pub fn try_new(
@@ -189,7 +189,7 @@ impl FrontendTaskTransportBudget {
         max_backend_queued_bytes: usize,
         max_tasks_per_participation: usize,
         max_active_tasks_per_backend: usize,
-        frontend_queue_residence: Duration,
+        coordinator_queue_residence: Duration,
     ) -> Option<Self> {
         TransportBudget::new(
             max_batch_items,
@@ -201,7 +201,7 @@ impl FrontendTaskTransportBudget {
             max_backend_queued_bytes,
             max_tasks_per_participation,
             max_active_tasks_per_backend,
-            frontend_queue_residence,
+            coordinator_queue_residence,
         )
         .map(Self)
     }
@@ -242,8 +242,8 @@ impl FrontendTaskTransportBudget {
         self.0.max_active_tasks_per_backend()
     }
 
-    pub const fn frontend_queue_residence(self) -> Duration {
-        self.0.frontend_queue_residence()
+    pub const fn coordinator_queue_residence(self) -> Duration {
+        self.0.coordinator_queue_residence()
     }
 
     pub const fn into_codec(self) -> TransportBudget {
@@ -252,21 +252,21 @@ impl FrontendTaskTransportBudget {
 }
 
 #[derive(Clone)]
-pub struct BackendDataRuntime {
+pub struct WorkerDataRuntime {
     handle: Handle,
     native_trust: Arc<RpcTrust>,
-    rpc_transport: BackendRpcTransport,
+    rpc_transport: WorkerRpcTransport,
     message_limits: TransportMessageLimits,
     channels: rpc_channel_cache::RpcChannelCache,
     transport_admission: Option<rpc_transport_admission::RpcTransportAdmission>,
     transport_memory_observation: Option<novarocks_memory::LaneShards>,
 }
 
-impl BackendDataRuntime {
+impl WorkerDataRuntime {
     pub fn new(
         handle: Handle,
         native_trust: Arc<RpcTrust>,
-        rpc_transport: BackendRpcTransport,
+        rpc_transport: WorkerRpcTransport,
         message_limits: TransportMessageLimits,
     ) -> Self {
         Self {
@@ -356,7 +356,7 @@ impl BackendDataRuntime {
     pub fn native_trust(&self) -> &Arc<RpcTrust> {
         &self.native_trust
     }
-    pub fn rpc_transport(&self) -> &BackendRpcTransport {
+    pub fn rpc_transport(&self) -> &WorkerRpcTransport {
         &self.rpc_transport
     }
     pub fn message_limits(&self) -> TransportMessageLimits {
@@ -393,11 +393,11 @@ impl<F: Future> Future for ParticipationExitWakeFuture<F> {
 mod tests {
     use std::time::Duration;
 
-    use super::FrontendTaskTransportBudget;
+    use super::CoordinatorTaskTransportBudget;
 
     #[test]
-    fn frontend_task_transport_budget_preserves_the_validated_codec_limits() {
-        let budget = FrontendTaskTransportBudget::try_new(
+    fn coordinator_task_transport_budget_preserves_the_validated_codec_limits() {
+        let budget = CoordinatorTaskTransportBudget::try_new(
             2,
             1024,
             super::TransportMessageLimits::DEFAULT,
@@ -423,7 +423,7 @@ mod tests {
         assert_eq!(budget.max_backend_queued_bytes(), 4096);
         assert_eq!(budget.max_tasks_per_participation(), 1);
         assert_eq!(budget.max_active_tasks_per_backend(), 2);
-        assert_eq!(budget.frontend_queue_residence(), Duration::from_secs(1));
+        assert_eq!(budget.coordinator_queue_residence(), Duration::from_secs(1));
         assert_eq!(budget.into_codec().max_batch_items(), 2);
     }
 
@@ -443,7 +443,7 @@ pub mod test_controls;
 pub mod test_observation_controls;
 
 #[cfg(novarocks_dev_controls)]
-pub mod backend_test_session;
+pub mod worker_test_session;
 
 // Refuse flags that would make capability reporting disagree with compiled seams.
 #[cfg(any(
@@ -453,8 +453,8 @@ pub mod backend_test_session;
 compile_error!("novarocks_dev_controls must match debug_assertions");
 
 #[cfg(test)]
-mod frontend_selected_origin_tests {
-    use super::FrontendRpcTransport;
+mod coordinator_selected_origin_tests {
+    use super::CoordinatorRpcTransport;
     use novarocks_rpc_trust::{
         AutomaticTlsMaterial, DeploymentId, RpcCallerSubject, RpcTransportMode, RpcTrust,
         ValidatedSharedSecret,
@@ -463,10 +463,10 @@ mod frontend_selected_origin_tests {
     use novarocks_types::RpcEndpoint;
 
     #[test]
-    fn frozen_frontend_policy_projects_the_same_origin_as_its_actual_connector_without_io() {
+    fn frozen_coordinator_policy_projects_the_same_origin_as_its_actual_connector_without_io() {
         let endpoint = RpcEndpoint::from_host_port("SELECTED.example", 443).unwrap();
         let trust = RpcTrust::new(
-            DeploymentId::parse("frontend-origin-pure").unwrap(),
+            DeploymentId::parse("coordinator-origin-pure").unwrap(),
             ValidatedSharedSecret::new(SecretValue::new("0123456789abcdef0123456789abcdef"))
                 .unwrap(),
             RpcCallerSubject::parse("fe@localhost:19040").unwrap(),
@@ -475,7 +475,7 @@ mod frontend_selected_origin_tests {
         let material = AutomaticTlsMaterial::for_endpoint(trust, endpoint.clone()).unwrap();
         for (transport, expected) in [
             (
-                FrontendRpcTransport::plaintext(),
+                CoordinatorRpcTransport::plaintext(),
                 "http://selected.example:443",
             ),
             (material.client_transport(), "https://selected.example"),

@@ -104,7 +104,7 @@ code 101. Their raw results remain FAIL:
 
 | Package | Passed | Failed | Ignored | Filtered out | Separate disposition |
 | --- | ---: | ---: | ---: | ---: | --- |
-| `novarocks-frontend-application` | 1,649 | 3 | 0 | 0 | Exact three approved baseline failures |
+| `novarocks-coordinator-application` | 1,649 | 3 | 0 | 0 | Exact three approved baseline failures |
 | `novarocks-execution` | 3,593 | 23 | 0 | 0 | Exact 23 approved baseline failures |
 
 The independent analysis returned

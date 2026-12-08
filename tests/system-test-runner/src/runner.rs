@@ -1221,16 +1221,16 @@ mod tests {
         let scenarios = crate::scenarios::all();
         let selected = select(&scenarios, &[]).expect("select default system baseline");
         assert!(selected.iter().all(|scenario| {
-            scenario.name() != "frontend-lifecycle/blue-green-session-cutover"
+            scenario.name() != "coordinator-lifecycle/blue-green-session-cutover"
         }));
         assert!(
             select(
                 &scenarios,
-                &["frontend-lifecycle/blue-green-session-cutover".to_string()]
+                &["coordinator-lifecycle/blue-green-session-cutover".to_string()]
             )
             .expect("select explicit blue/green scenario")
             .iter()
-            .any(|scenario| scenario.name() == "frontend-lifecycle/blue-green-session-cutover")
+            .any(|scenario| scenario.name() == "coordinator-lifecycle/blue-green-session-cutover")
         );
     }
 

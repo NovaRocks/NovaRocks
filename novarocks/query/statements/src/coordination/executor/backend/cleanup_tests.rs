@@ -29,7 +29,7 @@ use crate::preparation::{
     FrozenExecutionDescription, OutputContract,
 };
 use novarocks_coordination_types::{ExecutionEffect, RecoveryMode};
-use novarocks_types::{AttemptId, BackendProcessId, QueryId};
+use novarocks_types::{AttemptId, QueryId, WorkerProcessId};
 use novarocks_workload_control::{
     ResourceConfig, RootWork, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
 };
@@ -110,13 +110,13 @@ impl Drop for OriginalHealth {
 #[derive(Debug)]
 struct OriginalDormant {
     execution: QueryExecutionId,
-    backends: Vec<BackendProcessId>,
+    backends: Vec<WorkerProcessId>,
     script: CleanupScript,
     counts: Arc<Counts>,
     health: Arc<OriginalHealth>,
 }
 impl DormantAttemptOwner for OriginalDormant {
-    fn eligible_backends(&self) -> &[BackendProcessId] {
+    fn eligible_backends(&self) -> &[WorkerProcessId] {
         &self.backends
     }
     fn poll_bind_qualification(
@@ -393,13 +393,13 @@ impl Fixture {
             )
             .unwrap(),
         );
-        let backends = vec![BackendProcessId::new_v7()];
+        let backends = vec![WorkerProcessId::new_v7()];
         let scheduling = scheduling();
-        let frontend_process = FrontendProcessId::new_v7();
+        let coordinator_process = CoordinatorProcessId::new_v7();
         let schedule = Arc::new(
             build_attempt_schedule(
                 execution,
-                frontend_process,
+                coordinator_process,
                 &backends,
                 &scheduling,
                 #[cfg(novarocks_dev_controls)]
@@ -456,7 +456,7 @@ impl Fixture {
             registration,
             activation,
             schedule,
-            frontend_process,
+            coordinator_process,
             Arc::new(Clock),
             scope.cancellation().unwrap(),
         );

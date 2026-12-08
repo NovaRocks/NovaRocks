@@ -35,7 +35,7 @@
 //! * `preview_managed_partition_spec` answers which partitioning a managed
 //!   replacement would establish, without proposing it.
 //! * `certify_pre_ready_write_planning` proves that activation and planning
-//!   remain generation-local until `ControlReady`, so Frontend may safely
+//!   remain generation-local until `ControlReady`, so Coordinator may safely
 //!   replan after a participant is replaced before that barrier.
 //!
 //! It owns no operation table, no activation, and no commit authority.

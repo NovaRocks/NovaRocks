@@ -474,15 +474,9 @@ pub(crate) fn session_effect_headers(
 ) -> Result<HeaderMap, SessionEffectHeaderError> {
     let mut headers = HeaderMap::new();
     if let Some(names) = effects.catalog_schema() {
-        headers.insert(
-            "x-trino-set-catalog",
-            HeaderValue::from_str(
-                names
-                    .catalog
-                    .as_deref()
-                    .unwrap_or(novarocks_types::naming::DEFAULT_CATALOG),
-            )?,
-        );
+        if let Some(catalog) = &names.catalog {
+            headers.insert("x-trino-set-catalog", HeaderValue::from_str(catalog)?);
+        }
         headers.insert("x-trino-set-schema", HeaderValue::from_str(&names.schema)?);
     }
     for (name, value) in effects.set_properties() {
@@ -950,7 +944,7 @@ mod tests {
         );
         let headers =
             session_effect_headers(&SessionEffects::set_catalog_schema(None, "db".into())).unwrap();
-        assert_eq!(headers["x-trino-set-catalog"], "default_catalog");
+        assert!(!headers.contains_key("x-trino-set-catalog"));
         assert_eq!(headers["x-trino-set-schema"], "db");
         assert!(!headers.contains_key("x-trino-set-session"));
         assert!(!headers.contains_key("x-trino-clear-session"));

@@ -1,0 +1,1346 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Focused provider facts from fake statement sources. No external service or
+//! process is started; held fixture storage proves snapshot custody transfers.
+use super::*;
+use arrow::{
+    array::{Array, StringViewArray},
+    datatypes::DataType,
+    record_batch::RecordBatch,
+};
+use async_trait::async_trait;
+use novarocks_mv::freshness::{MvSourceObservation, MvSourceState};
+use novarocks_mv::persistence::codec::{BindingDocument, BindingOccurrence, PublicationInput};
+use novarocks_mv::persistence::identity::{NativeDataVersion, ObjectIdentity};
+use novarocks_query::{
+    system_tables::{
+        SystemTableError, SystemTableLookup, SystemTableProvider, SystemTableRegistry,
+        SystemTableRequest, SystemTableSnapshot,
+    },
+    view::{LocalViewSnapshot, QueryViewService, ViewService},
+};
+use novarocks_spi::connector::{
+    ConnectorError, ConnectorErrorKind, ConnectorRequestContext, ConnectorStopOwner,
+    MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+};
+use novarocks_sql::system_table::{
+    SystemTableBinding, SystemTableDeclaration, SystemTableKeyConstraint, SystemTableKeyValues,
+};
+use novarocks_type_contract::{ValueTypeStorageHold, ValueTypeStorageLifetime};
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+struct Hold {
+    _batches: Vec<ValueTypeStorageLifetime>,
+}
+impl ValueTypeStorageHold for Hold {}
+fn held() -> ValueTypeStorageLifetime {
+    ValueTypeStorageLifetime::held(Arc::new(Hold { _batches: vec![] }))
+}
+struct Inventory(std::vec::IntoIter<MaterializedViewFacts>);
+#[async_trait]
+impl MaterializedViewInventory for Inventory {
+    async fn next(&mut self) -> Result<Option<MaterializedViewFacts>, SystemTableError> {
+        Ok(self.0.next())
+    }
+}
+struct SnapshotInput {
+    declaration: Arc<SystemTableDeclaration>,
+    columns: Vec<usize>,
+    rows: Vec<SystemTableRow>,
+    batches: Vec<MaterializedSystemTableBatch>,
+}
+struct Source {
+    local: LocalViewSnapshot,
+    calls: Mutex<Vec<String>>,
+    schemas: Vec<String>,
+    tables: Vec<String>,
+    views: Result<Vec<String>, ConnectorError>,
+    iceberg_public_views: bool,
+    table_error: Option<ConnectorError>,
+    stop_after_view: Option<ConnectorStopOwner>,
+    mvs: Vec<MaterializedViewFacts>,
+    observed: Result<Vec<MvSourceObservation>, ConnectorError>,
+    upstream: Result<Vec<String>, ConnectorError>,
+    batch_sizes: Mutex<Vec<usize>>,
+    snapshot: Mutex<Option<SnapshotInput>>,
+}
+impl Source {
+    fn new() -> Self {
+        Self {
+            local: QueryViewService::new().catalog_snapshot().unwrap(),
+            calls: Mutex::new(vec![]),
+            schemas: vec!["db".into(), "other".into()],
+            tables: vec!["t".into()],
+            views: Ok(vec!["v".into()]),
+            iceberg_public_views: false,
+            table_error: None,
+            stop_after_view: None,
+            mvs: vec![],
+            observed: Ok(vec![]),
+            upstream: Ok(vec![]),
+            batch_sizes: Mutex::new(vec![]),
+            snapshot: Mutex::new(None),
+        }
+    }
+    fn call(&self, name: impl Into<String>) {
+        self.calls.lock().unwrap().push(name.into());
+    }
+}
+#[async_trait]
+impl StatementSystemTableSource for Source {
+    fn catalog_names(&self) -> Result<super::MetadataNames, SystemTableError> {
+        Ok(super::MetadataNames::fixture(vec![
+            "ice".into(),
+            "system".into(),
+        ]))
+    }
+    fn supports_discovery(&self, _: &str) -> Result<bool, SystemTableError> {
+        Ok(true)
+    }
+    fn can_probe_discovery_name(&self, _: &str, name: &str) -> Result<bool, SystemTableError> {
+        Ok(novarocks_types::naming::normalize_identifier(name).is_ok_and(|key| key == name))
+    }
+    fn has_public_iceberg_views(&self, _: &str) -> Result<bool, SystemTableError> {
+        Ok(self.iceberg_public_views)
+    }
+
+    async fn observed_public_iceberg_view(
+        &self,
+        catalog: &str,
+        schema: &str,
+        name: &str,
+    ) -> Result<Option<novarocks_spi::connector::ConnectorCurrentView>, SystemTableError> {
+        use novarocks_spi::connector::{
+            ConnectorCurrentView, ConnectorIcebergViewVersion, ConnectorInstanceId,
+            ConnectorObjectKind, ConnectorStorageTableIdentifier, ConnectorViewIdentity,
+        };
+        self.call(format!("load-view:{name}"));
+        let unavailable =
+            || ConnectorError::new(ConnectorErrorKind::CorruptData, "malformed fixture view");
+        let kind = match name {
+            "bad" => return Err(unavailable().into()),
+            "m" => ConnectorObjectKind::MaterializedView {
+                storage_table: ConnectorStorageTableIdentifier {
+                    namespace: Arc::from([Arc::from(schema)]),
+                    name: "__novarocks_mv_storage_backing".into(),
+                    catalog: None,
+                },
+            },
+            _ => ConnectorObjectKind::View,
+        };
+        Ok(Some(ConnectorCurrentView {
+            identity: ConnectorViewIdentity {
+                instance_id: ConnectorInstanceId::try_from_canonical(catalog).unwrap(),
+                namespace: schema.into(),
+                view: name.into(),
+            },
+            version: ConnectorIcebergViewVersion {
+                uuid: [1; 16],
+                version_id: 1,
+            },
+            version_timestamp_ms: Some(4),
+            kind,
+            storage_catalog_present: false,
+            metadata: Err(unavailable()),
+        }))
+    }
+
+    async fn discover_relation(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: Option<novarocks_spi::connector::DiscoveryRelationKind>,
+        _: novarocks_spi::connector::DiscoveryProjection,
+    ) -> Result<Option<novarocks_spi::connector::DiscoveredRelation>, SystemTableError> {
+        Ok(None)
+    }
+    async fn schema_names(
+        &self,
+        _catalog: &str,
+        _context: &ConnectorRequestContext,
+    ) -> Result<MetadataNames, SystemTableError> {
+        self.call("schemas");
+        Ok(MetadataNames::fixture(self.schemas.clone()))
+    }
+    async fn schema_exists(
+        &self,
+        _catalog: &str,
+        schema: &str,
+        _context: &ConnectorRequestContext,
+    ) -> Result<bool, SystemTableError> {
+        self.call(format!("exists:{schema}"));
+        let key = novarocks_types::naming::normalize_identifier(schema).unwrap();
+        Ok(self.schemas.contains(&key))
+    }
+    async fn table_names(
+        &self,
+        _catalog: &str,
+        schema: &str,
+        _context: &ConnectorRequestContext,
+    ) -> Result<MetadataNames, SystemTableError> {
+        self.call(format!("tables:{schema}"));
+        if let Some(error) = &self.table_error {
+            return Err(error.clone().into());
+        }
+        Ok(MetadataNames::fixture(self.tables.clone()))
+    }
+    async fn view_names(
+        &self,
+        _catalog: &str,
+        schema: &str,
+        _context: &ConnectorRequestContext,
+    ) -> Result<MetadataNames, SystemTableError> {
+        self.call(format!("views:{schema}"));
+        if let Some(stop) = &self.stop_after_view {
+            stop.request_stop();
+        }
+        self.views
+            .clone()
+            .map(MetadataNames::fixture)
+            .map_err(Into::into)
+    }
+    fn local_view_snapshot(&self) -> &LocalViewSnapshot {
+        &self.local
+    }
+    async fn materialized_views(
+        &self,
+        _fresh: bool,
+        _definition: bool,
+        _: &novarocks_sql::system_table::SystemTableKeyConstraint,
+        _context: &ConnectorRequestContext,
+    ) -> Result<Box<dyn MaterializedViewInventory>, SystemTableError> {
+        self.call("inventory");
+        Ok(Box::new(Inventory(self.mvs.clone().into_iter())))
+    }
+    async fn materialized_view_states(
+        &self,
+        keys: &novarocks_sql::system_table::SystemTableKeyConstraint,
+        context: &ConnectorRequestContext,
+    ) -> Result<Box<dyn MaterializedViewInventory>, SystemTableError> {
+        self.materialized_views(false, false, keys, context).await
+    }
+    async fn upstream_materialized_views(
+        &self,
+        _: &BindingDocument,
+        _: &ConnectorRequestContext,
+    ) -> Result<Vec<String>, SystemTableError> {
+        self.call("dependencies");
+        self.upstream.clone().map_err(Into::into)
+    }
+    async fn current_sources(
+        &self,
+        _occurrences: &[BindingOccurrence],
+        _context: &ConnectorRequestContext,
+    ) -> Result<Vec<MvSourceObservation>, SystemTableError> {
+        self.call("observe");
+        self.observed.clone().map_err(Into::into)
+    }
+    fn begin_snapshot(
+        &self,
+        declaration: Arc<SystemTableDeclaration>,
+        columns: &[usize],
+    ) -> Result<(), SystemTableError> {
+        *self.snapshot.lock().unwrap() = Some(SnapshotInput {
+            declaration,
+            columns: columns.to_vec(),
+            rows: vec![],
+            batches: vec![],
+        });
+        Ok(())
+    }
+    fn stage_row(&self, values: &[SystemValueRef<'_>]) -> Result<RowStage, SystemTableError> {
+        let mut snapshot = self.snapshot.lock().unwrap();
+        let input = snapshot.as_mut().unwrap();
+        input.rows.push(
+            input
+                .columns
+                .iter()
+                .map(|ordinal| super::construction::copy_value(values[*ordinal]).unwrap())
+                .collect(),
+        );
+        Ok(RowStage::Staged)
+    }
+    async fn materialize_batch(&self) -> Result<(), SystemTableError> {
+        let mut snapshot = self.snapshot.lock().unwrap();
+        let input = snapshot.as_mut().unwrap();
+        self.batch_sizes.lock().unwrap().push(input.rows.len());
+        // This is a fake fact source, not a proof of production capacity. The
+        // real CPU source owns the original-window construction tests.
+        let mut exact =
+            |_: std::alloc::Layout| Ok::<_, novarocks_type_contract::CompileControlError>(());
+        let mut opaque = |_: usize| Ok::<_, novarocks_type_contract::CompileControlError>(());
+        let storage = held();
+        let mut creation = novarocks_type_contract::ValueSchemaCreation::new(
+            storage.clone(),
+            &mut exact,
+            &mut opaque,
+        );
+        let batch = build_system_table_batch(
+            &input.declaration,
+            &input.columns,
+            &input.rows,
+            &mut creation,
+            &novarocks_sql::compiler::SqlCompileControl::unbounded(),
+        )?;
+        input
+            .batches
+            .push(MaterializedSystemTableBatch { batch, storage });
+        input.rows.clear();
+        Ok(())
+    }
+    async fn finish_snapshot(&self) -> Result<SystemTableSnapshot, SystemTableError> {
+        let input = self.snapshot.lock().unwrap().take().unwrap();
+        let (data, storage): (Vec<_>, Vec<_>) = input
+            .batches
+            .into_iter()
+            .map(|batch| (batch.batch, batch.storage))
+            .unzip();
+        SystemTableSnapshot::try_new(
+            data,
+            ValueTypeStorageLifetime::held(Arc::new(Hold { _batches: storage })),
+        )
+    }
+}
+fn context() -> ConnectorRequestContext {
+    ConnectorRequestContext::try_new(
+        Instant::now() + Duration::from_secs(30),
+        ConnectorStopOwner::new().view(),
+        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+        MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+    )
+    .unwrap()
+}
+fn declaration(
+    registry: &SystemTableRegistry,
+    binding: SystemTableBinding,
+    schema: &str,
+    table: &str,
+) -> Arc<SystemTableDeclaration> {
+    let SystemTableLookup::Declared(value) = registry.declare(&binding, schema, table) else {
+        panic!("declared")
+    };
+    value
+}
+fn keys(values: &[(usize, &[&str])]) -> SystemTableKeyConstraint {
+    let mut keys = SystemTableKeyConstraint::default();
+    for (ordinal, values) in values {
+        keys.set_values(
+            *ordinal,
+            SystemTableKeyValues::Values(values.iter().map(|v| (*v).into()).collect()),
+        );
+    }
+    keys
+}
+async fn snapshot(
+    source: Arc<Source>,
+    binding: SystemTableBinding,
+    schema: &str,
+    table: &str,
+    columns: Vec<usize>,
+    keys: SystemTableKeyConstraint,
+    target: usize,
+) -> Result<SystemTableSnapshot, SystemTableError> {
+    let registry = Arc::new(
+        SystemTableRegistry::try_new(
+            (table == "materialized_view_states").then(materialized_view_states_registration),
+        )
+        .unwrap(),
+    );
+    let declaration = declaration(&registry, binding, schema, table);
+    let context = context();
+    let request =
+        SystemTableRequest::try_new(declaration, columns, keys, &context, target).unwrap();
+    CoordinatorSystemTableProvider::new(registry, source)
+        .snapshot(&request)
+        .await
+}
+fn rows(snapshot: &SystemTableSnapshot) -> Vec<Vec<Option<String>>> {
+    snapshot
+        .batches
+        .iter()
+        .flat_map(|batch| {
+            (0..batch.num_rows()).map(move |row| {
+                batch
+                    .columns()
+                    .iter()
+                    .map(|column| {
+                        column
+                            .as_any()
+                            .downcast_ref::<StringViewArray>()
+                            .unwrap()
+                            .is_valid(row)
+                            .then(|| {
+                                column
+                                    .as_any()
+                                    .downcast_ref::<StringViewArray>()
+                                    .unwrap()
+                                    .value(row)
+                                    .to_string()
+                            })
+                    })
+                    .collect()
+            })
+        })
+        .collect()
+}
+#[tokio::test]
+async fn iceberg_names_only_merge_domains_and_type_projection_loads_only_public_views() {
+    let mut source = Source::new();
+    source.iceberg_public_views = true;
+    source.tables = [
+        "t",
+        "v",
+        "__novarocks_mv_storage_backing",
+        "__novarocks_mv_state_backing",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    source.views = Ok(["m", "v", "bad"].into_iter().map(str::to_owned).collect());
+    let source = Arc::new(source);
+    let binding = SystemTableBinding::Catalog("ice".into());
+    let keys = keys(&[(1, &["db"])]);
+    let names = snapshot(
+        source.clone(),
+        binding.clone(),
+        "information_schema",
+        "tables",
+        vec![2],
+        keys.clone(),
+        2,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        rows(&names),
+        ["bad", "m", "t", "v"].map(|name| vec![Some(name.into())])
+    );
+    assert_eq!(
+        *source.calls.lock().unwrap(),
+        ["exists:db", "views:db", "tables:db"]
+    );
+    source.calls.lock().unwrap().clear();
+    let typed = snapshot(
+        source.clone(),
+        binding.clone(),
+        "information_schema",
+        "tables",
+        vec![2, 3],
+        keys.clone(),
+        2,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        rows(&typed),
+        [("m", "BASE TABLE"), ("t", "BASE TABLE"), ("v", "VIEW")]
+            .map(|(name, kind)| vec![Some(name.into()), Some(kind.into())])
+    );
+    assert_eq!(
+        *source.calls.lock().unwrap(),
+        [
+            "exists:db",
+            "views:db",
+            "tables:db",
+            "load-view:bad",
+            "load-view:m",
+            "load-view:v",
+        ]
+    );
+    source.calls.lock().unwrap().clear();
+    let views = snapshot(
+        source.clone(),
+        binding,
+        "information_schema",
+        "views",
+        vec![2],
+        keys,
+        2,
+    )
+    .await
+    .unwrap();
+    assert_eq!(rows(&views), [vec![Some("v".into())]]);
+    assert_eq!(
+        *source.calls.lock().unwrap(),
+        [
+            "exists:db",
+            "views:db",
+            "load-view:bad",
+            "load-view:m",
+            "load-view:v",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn schema_and_type_constraints_prune_provider_calls_and_preserve_literals() {
+    let source = Arc::new(Source::new());
+    let result = snapshot(
+        source.clone(),
+        SystemTableBinding::Catalog("ice".into()),
+        "information_schema",
+        "tables",
+        vec![0, 1, 2, 3],
+        keys(&[(1, &["db"]), (3, &["VIEW"])]),
+        1,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        rows(&result),
+        vec![vec![
+            Some("ice".into()),
+            Some("db".into()),
+            Some("v".into()),
+            Some("VIEW".into())
+        ]]
+    );
+    assert_eq!(*source.calls.lock().unwrap(), ["exists:db", "views:db"]);
+    let source = Arc::new(Source::new());
+    let result = snapshot(
+        source.clone(),
+        SystemTableBinding::Catalog("ice".into()),
+        "information_schema",
+        "schemata",
+        vec![1],
+        keys(&[(1, &["db", "DB"])]),
+        2,
+    )
+    .await
+    .unwrap();
+    assert_eq!(rows(&result), vec![vec![Some("db".into())]]);
+    assert_eq!(*source.calls.lock().unwrap(), ["schemas", "exists:db"]);
+    let source = Arc::new(Source::new());
+    let mut none = SystemTableKeyConstraint::default();
+    none.set_values(1, SystemTableKeyValues::None);
+    assert!(
+        snapshot(
+            source.clone(),
+            SystemTableBinding::Catalog("ice".into()),
+            "information_schema",
+            "tables",
+            vec![],
+            none,
+            2
+        )
+        .await
+        .unwrap()
+        .batches
+        .is_empty()
+    );
+    assert!(source.calls.lock().unwrap().is_empty());
+}
+#[tokio::test]
+async fn discovery_filters_noncanonical_strings_against_original_inventory() {
+    let mut source = Source::new();
+    source.schemas.push("MixedSchema".into());
+    source.tables.push("MixedTable".into());
+    let source = Arc::new(source);
+
+    let schemas = snapshot(
+        source.clone(),
+        SystemTableBinding::Catalog("ice".into()),
+        "information_schema",
+        "schemata",
+        vec![1],
+        keys(&[(1, &["", "DB", "MixedSchema", "db"])]),
+        2,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        rows(&schemas),
+        vec![vec![Some("MixedSchema".into())], vec![Some("db".into())]]
+    );
+    assert_eq!(*source.calls.lock().unwrap(), ["schemas", "exists:db"]);
+
+    source.calls.lock().unwrap().clear();
+    let tables = snapshot(
+        source.clone(),
+        SystemTableBinding::System,
+        "jdbc",
+        "tables",
+        vec![1, 2],
+        keys(&[
+            (0, &["ice"]),
+            (1, &["MixedSchema"]),
+            (2, &["", "T", "MixedTable", "t$files"]),
+            (3, &["TABLE"]),
+        ]),
+        2,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        rows(&tables),
+        vec![vec![Some("MixedSchema".into()), Some("MixedTable".into())]]
+    );
+    assert_eq!(
+        *source.calls.lock().unwrap(),
+        ["schemas", "tables:MixedSchema"]
+    );
+}
+
+#[tokio::test]
+async fn unsupported_views_are_empty_but_table_and_io_errors_keep_the_original_fact() {
+    let mut source = Source::new();
+    source.views = Err(ConnectorError::from_domain_static(
+        ConnectorErrorKind::Unsupported,
+        novarocks_spi::connector::DiscoveryViewDomainUnavailable("view listing"),
+        "no view listing",
+    ));
+    assert!(
+        snapshot(
+            Arc::new(source),
+            SystemTableBinding::Catalog("ice".into()),
+            "information_schema",
+            "tables",
+            vec![2],
+            keys(&[(1, &["db"]), (3, &["VIEW"])]),
+            2
+        )
+        .await
+        .unwrap()
+        .batches
+        .is_empty()
+    );
+    for kind in [
+        ConnectorErrorKind::Unsupported,
+        ConnectorErrorKind::Unavailable,
+        ConnectorErrorKind::Cancelled,
+        ConnectorErrorKind::DeadlineExceeded,
+    ] {
+        let original = ConnectorError::new(kind, "original listing failure");
+        let mut source = Source::new();
+        source.table_error = Some(original.clone());
+        assert_eq!(
+            snapshot(
+                Arc::new(source),
+                SystemTableBinding::Catalog("ice".into()),
+                "information_schema",
+                "tables",
+                vec![2],
+                keys(&[(1, &["db"]), (3, &["BASE TABLE"])]),
+                2
+            )
+            .await
+            .unwrap_err(),
+            SystemTableError::Provider(original)
+        );
+    }
+}
+#[tokio::test]
+async fn system_catalog_uses_registry_and_large_zero_column_snapshots_keep_cardinality() {
+    let source = Arc::new(Source::new());
+    assert_eq!(
+        rows(
+            &snapshot(
+                source.clone(),
+                SystemTableBinding::System,
+                "information_schema",
+                "schemata",
+                vec![1],
+                SystemTableKeyConstraint::default(),
+                2
+            )
+            .await
+            .unwrap()
+        ),
+        vec![
+            vec![Some("jdbc".into())],
+            vec![Some("metadata".into())],
+            vec![Some("runtime".into())],
+            vec![Some("information_schema".into())],
+        ]
+    );
+    assert_eq!(
+        rows(
+            &snapshot(
+                source.clone(),
+                SystemTableBinding::System,
+                "information_schema",
+                "tables",
+                vec![1, 2, 3],
+                keys(&[(1, &["metadata"])]),
+                2
+            )
+            .await
+            .unwrap()
+        ),
+        vec![vec![
+            Some("metadata".into()),
+            Some("materialized_views".into()),
+            Some("BASE TABLE".into())
+        ]]
+    );
+    assert!(source.calls.lock().unwrap().is_empty());
+    let mut source = Source::new();
+    source.tables = (0..65537).map(|i| format!("t{i:08}")).collect();
+    let source = Arc::new(source);
+    let result = snapshot(
+        source.clone(),
+        SystemTableBinding::Catalog("ice".into()),
+        "information_schema",
+        "tables",
+        vec![],
+        keys(&[(1, &["db"]), (3, &["BASE TABLE"])]),
+        4096,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        result
+            .batches
+            .iter()
+            .map(RecordBatch::num_rows)
+            .sum::<usize>(),
+        65537
+    );
+    assert_eq!(result.batches.len(), 17);
+    assert!(result.batches.iter().all(|batch| batch.num_columns() == 0));
+    assert!(!result.storage.is_pure());
+    assert_eq!(*source.batch_sizes.lock().unwrap().last().unwrap(), 1);
+}
+fn occurrence() -> BindingOccurrence {
+    let mut source = novarocks_mv::persistence::test_support::relation(1, 1, "b");
+    source.namespace_at_binding = "db".into();
+    source.relation_at_binding = "base".into();
+    source.object_id = ObjectIdentity::try_new(vec![1]).unwrap();
+    source
+}
+fn input() -> PublicationInput {
+    PublicationInput {
+        relation_occurrence_id: 1,
+        object_id: ObjectIdentity::try_new(vec![1]).unwrap(),
+        native_data_version: NativeDataVersion::try_new(vec![1]).unwrap(),
+    }
+}
+fn mv(unavailable: bool) -> MaterializedViewFacts {
+    MaterializedViewFacts {
+        catalog: "ice".into(),
+        schema: "db".into(),
+        name: "mv".into(),
+        target_uuid: Some("00000000-0000-0000-0000-000000000101".into()),
+        definition: Some("SELECT /* original */ x FROM base".into()),
+        storage_catalog: Some("ice".into()),
+        storage_schema: Some("storage".into()),
+        storage_table: Some("__novarocks_mv_storage_internal".into()),
+        comment: Some("MV comment".into()),
+        unavailable,
+        manageability: None,
+        qualified_freshness: None,
+        occurrences: vec![occurrence()],
+        publication: Some(vec![input()]),
+        state: None,
+    }
+}
+#[tokio::test]
+async fn mv_rows_keep_definition_storage_fields_and_only_observe_projected_freshness() {
+    let mut source = Source::new();
+    source.mvs = vec![mv(false)];
+    let source = Arc::new(source);
+    let result = snapshot(
+        source.clone(),
+        SystemTableBinding::System,
+        "metadata",
+        "materialized_views",
+        vec![0, 1, 2, 3, 4, 5, 8, 9],
+        SystemTableKeyConstraint::default(),
+        2,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        rows(&result)[0],
+        vec![
+            Some("ice".into()),
+            Some("db".into()),
+            Some("mv".into()),
+            Some("ice".into()),
+            Some("storage".into()),
+            Some("__novarocks_mv_storage_internal".into()),
+            Some("MV comment".into()),
+            Some("SELECT /* original */ x FROM base".into())
+        ]
+    );
+    assert_eq!(*source.calls.lock().unwrap(), ["inventory"]);
+    let mut source = Source::new();
+    source.mvs = vec![mv(true)];
+    let source = Arc::new(source);
+    assert_eq!(
+        rows(
+            &snapshot(
+                source.clone(),
+                SystemTableBinding::System,
+                "metadata",
+                "materialized_views",
+                vec![6],
+                SystemTableKeyConstraint::default(),
+                2
+            )
+            .await
+            .unwrap()
+        ),
+        vec![vec![Some("UNKNOWN".into())]]
+    );
+    assert_eq!(*source.calls.lock().unwrap(), ["inventory"]);
+    let mut source = Source::new();
+    source.mvs = vec![mv(false)];
+    let i = input();
+    source.observed = Ok(vec![MvSourceObservation {
+        relation_occurrence_id: 1,
+        state: MvSourceState::Present {
+            object_id: i.object_id,
+            native_data_version: i.native_data_version,
+        },
+    }]);
+    let source = Arc::new(source);
+    let result = snapshot(
+        source.clone(),
+        SystemTableBinding::System,
+        "metadata",
+        "materialized_views",
+        vec![6, 7],
+        SystemTableKeyConstraint::default(),
+        2,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        result.batches[0]
+            .column(0)
+            .as_any()
+            .downcast_ref::<StringViewArray>()
+            .unwrap()
+            .value(0),
+        "FRESH"
+    );
+    assert!(result.batches[0].column(1).is_null(0));
+    assert_eq!(
+        result.batches[0].column(1).data_type(),
+        &DataType::Timestamp(arrow::datatypes::TimeUnit::Nanosecond, Some("UTC".into()))
+    );
+    let mut source = Source::new();
+    source.mvs = vec![mv(false)];
+    let original = ConnectorError::new(
+        ConnectorErrorKind::Unavailable,
+        "original base read failure",
+    );
+    source.observed = Err(original.clone());
+    assert_eq!(
+        snapshot(
+            Arc::new(source),
+            SystemTableBinding::System,
+            "metadata",
+            "materialized_views",
+            vec![6],
+            SystemTableKeyConstraint::default(),
+            2
+        )
+        .await
+        .unwrap_err(),
+        SystemTableError::Provider(original)
+    );
+}
+
+struct ViewEngine;
+impl novarocks_query::view::ViewEngine for ViewEngine {
+    fn create_external_view(
+        &self,
+        _request: novarocks_query::view::CreateExternalViewRequest,
+        _context: &ConnectorRequestContext,
+    ) -> Result<(), novarocks_query::api::CommandError> {
+        panic!("local fixture never creates an external view")
+    }
+    fn drop_external_view(
+        &self,
+        _target: &novarocks_query::view::ViewTarget,
+        _context: &ConnectorRequestContext,
+        _policy: novarocks_spi::connector::DropPolicy,
+    ) -> Result<(), novarocks_query::api::CommandError> {
+        panic!("local fixture never drops an external view")
+    }
+    fn load_external_view(
+        &self,
+        _target: &novarocks_query::view::ViewTarget,
+        _context: &ConnectorRequestContext,
+    ) -> Result<
+        Option<novarocks_query::view::ResolvedExternalView>,
+        novarocks_query::api::CommandError,
+    > {
+        panic!("local fixture never loads an external view")
+    }
+    fn analyze_view_definition(
+        &self,
+        _request: novarocks_query::view::ViewDefinitionAnalysisRequest<'_>,
+        _context: &ConnectorRequestContext,
+    ) -> Result<
+        Vec<novarocks_query::view::ViewColumnDefinition>,
+        novarocks_sql::compiler::SqlCompileError,
+    > {
+        Ok(vec![novarocks_query::view::ViewColumnDefinition {
+            name: "x".into(),
+            value_type: novarocks_type_contract::FunctionValueType::new(DataType::Int64, false),
+        }])
+    }
+}
+#[tokio::test]
+async fn default_catalog_reads_the_original_local_view_snapshot_without_table_listing() {
+    let service = QueryViewService::new();
+    let context = context();
+    let sql = "CREATE VIEW v AS SELECT 1 AS x";
+    let novarocks_sql_parser::ast::TrinoStatement::CreateView(statement) =
+        novarocks_sql_parser::parser::parse_statement(sql).unwrap()
+    else {
+        panic!("view");
+    };
+    let command = novarocks_query::view::ViewCommand::trino_create(sql, &statement).unwrap();
+    service
+        .execute_command(
+            &ViewEngine,
+            command,
+            novarocks_query::view::ViewRequestContext {
+                current_catalog: None,
+                current_database: "db",
+                statement_session: None,
+                connector_context: Some(&context),
+            },
+        )
+        .unwrap();
+    let mut source = Source::new();
+    source.local = service.catalog_snapshot().unwrap();
+    let source = Arc::new(source);
+    service.drop_database("default_catalog", "db").unwrap();
+    let result = snapshot(
+        source.clone(),
+        SystemTableBinding::Catalog("default_catalog".into()),
+        "information_schema",
+        "tables",
+        vec![2, 3],
+        keys(&[(1, &["db"])]),
+        2,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        rows(&result),
+        vec![vec![Some("v".into()), Some("VIEW".into())]]
+    );
+    assert_eq!(*source.calls.lock().unwrap(), ["exists:db"]);
+}
+#[tokio::test]
+async fn mv_key_pruning_and_coverage_errors_do_not_hide_provider_failure() {
+    let mut source = Source::new();
+    source.mvs = vec![mv(false)];
+    let source = Arc::new(source);
+    let result = snapshot(
+        source.clone(),
+        SystemTableBinding::System,
+        "metadata",
+        "materialized_views",
+        vec![6],
+        keys(&[(2, &["other"])]),
+        2,
+    )
+    .await
+    .unwrap();
+    assert!(result.batches.is_empty());
+    assert_eq!(*source.calls.lock().unwrap(), ["inventory"]);
+    let mut source = Source::new();
+    source.mvs = vec![mv(false)];
+    assert!(matches!(
+        snapshot(
+            Arc::new(source),
+            SystemTableBinding::System,
+            "metadata",
+            "materialized_views",
+            vec![6],
+            SystemTableKeyConstraint::default(),
+            2
+        )
+        .await,
+        Err(SystemTableError::Internal(_))
+    ));
+}
+#[tokio::test]
+async fn request_stop_and_deadline_fail_before_any_listing() {
+    let registry = Arc::new(SystemTableRegistry::try_new([]).unwrap());
+    let declaration = declaration(
+        &registry,
+        SystemTableBinding::Catalog("ice".into()),
+        "information_schema",
+        "tables",
+    );
+    let stop = ConnectorStopOwner::new();
+    let cancelled = ConnectorRequestContext::try_new(
+        Instant::now() + Duration::from_secs(30),
+        stop.view(),
+        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+        MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+    )
+    .unwrap();
+    stop.request_stop();
+    let deadline = ConnectorRequestContext::try_new(
+        Instant::now() - Duration::from_secs(1),
+        ConnectorStopOwner::new().view(),
+        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+        MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+    )
+    .unwrap();
+    for (context, kind) in [
+        (&cancelled, ConnectorErrorKind::Cancelled),
+        (&deadline, ConnectorErrorKind::DeadlineExceeded),
+    ] {
+        let source = Arc::new(Source::new());
+        let request = SystemTableRequest::try_new(
+            declaration.clone(),
+            vec![2],
+            SystemTableKeyConstraint::default(),
+            context,
+            2,
+        )
+        .unwrap();
+        let error = CoordinatorSystemTableProvider::new(registry.clone(), source.clone())
+            .snapshot(&request)
+            .await
+            .unwrap_err();
+        assert!(matches!(error,SystemTableError::Provider(error) if error.kind()==kind));
+        assert!(source.calls.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn original_view_provider_failure_precedes_a_concurrent_stop() {
+    let stop = ConnectorStopOwner::new();
+    let context = ConnectorRequestContext::try_new(
+        Instant::now() + Duration::from_secs(30),
+        stop.view(),
+        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+        MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+    )
+    .unwrap();
+    let original = ConnectorError::new(
+        ConnectorErrorKind::Unavailable,
+        "original view provider failure",
+    );
+    let mut source = Source::new();
+    source.stop_after_view = Some(stop);
+    source.views = Err(original.clone());
+    let registry = Arc::new(SystemTableRegistry::try_new([]).unwrap());
+    let declaration = declaration(
+        &registry,
+        SystemTableBinding::Catalog("ice".into()),
+        "information_schema",
+        "tables",
+    );
+    let request = SystemTableRequest::try_new(
+        declaration,
+        vec![2],
+        keys(&[(1, &["db"]), (3, &["VIEW"])]),
+        &context,
+        2,
+    )
+    .unwrap();
+    assert_eq!(
+        CoordinatorSystemTableProvider::new(registry, Arc::new(source))
+            .snapshot(&request)
+            .await
+            .unwrap_err(),
+        SystemTableError::Provider(original)
+    );
+    assert!(context.is_cancelled());
+}
+
+// These state-table assertions use immutable projection input and an isolated
+// fake fact source; SQLite and full completion coverage live with the Source.
+async fn state_mv(
+    manageability: novarocks_mv::readiness::MvListedManageability,
+    phase: novarocks_mv::management::MvManagementPhase,
+    publication: bool,
+) -> MaterializedViewFacts {
+    use crate::mv::domain::test_admission::{KeyedProjectionFixture, keyed_repository};
+    let mut facts = mv(false);
+    let mut fixture = KeyedProjectionFixture::new(
+        novarocks_mv::product::MvTarget::from_parts(
+            Some("ice"),
+            "db",
+            facts.storage_table.as_deref().unwrap(),
+        ),
+        publication.then_some(1),
+    );
+    fixture.object_id = novarocks_spi::connector::ConnectorTableObjectId::try_new(
+        bytes::Bytes::copy_from_slice(facts.target_uuid.as_deref().unwrap().as_bytes()),
+    )
+    .unwrap();
+    if publication {
+        fixture
+            .publication
+            .as_mut()
+            .unwrap()
+            .publication_prepared_at_ms = 1_700_000_001_234;
+        fixture.publication.as_mut().unwrap().logical_result_rows = Some(7);
+    } else {
+        fixture.publication = None;
+    }
+    let loaded = keyed_repository()
+        .await
+        .install_keyed_projection(
+            uuid::Uuid::now_v7(),
+            fixture.build_view_backed().unwrap(),
+            None,
+        )
+        .await
+        .unwrap();
+    let projection = loaded.projection.facts;
+    facts.name = projection.public_view().unwrap().identity.view.to_string();
+    facts.storage_schema = Some(projection.source_revision().target.namespace.to_string());
+    facts.state = Some(super::source::MaterializedViewStateFacts {
+        projection,
+        manageability,
+        phase,
+        unsettled_effects: Some(0),
+    });
+    facts
+}
+#[test]
+fn state_extension_declares_real_types_and_creates_runtime_schema() {
+    let registration = materialized_view_states_registration();
+    let registry = SystemTableRegistry::try_new([registration.clone()]).unwrap();
+    assert_eq!(
+        registry.schemas(&SystemTableBinding::System),
+        ["jdbc", "metadata", "runtime"]
+    );
+    assert_eq!(registration.columns.len(), 12);
+    assert_eq!(
+        registration.columns[3].value_type.data_type(),
+        &DataType::Timestamp(arrow::datatypes::TimeUnit::Millisecond, Some("UTC".into()))
+    );
+    assert_eq!(registration.columns[9].name, "target_uuid");
+    assert_eq!(registration.columns[10].name, "data_eligibility");
+    assert_eq!(registration.columns[11].name, "unsettled_effects");
+    assert_eq!(
+        registration.columns[9].value_type.data_type(),
+        &DataType::Utf8View
+    );
+    assert_eq!(
+        registration.columns[10].value_type.data_type(),
+        &DataType::Utf8View
+    );
+    assert!(registration.columns[9].value_type.nullable());
+    assert!(registration.columns[10].value_type.nullable());
+    assert!(registration.columns[11].value_type.nullable());
+    let DataType::List(child) = registration.columns[7].value_type.data_type() else {
+        panic!("array(varchar)")
+    };
+    assert_eq!(child.data_type(), &DataType::Utf8View);
+    assert!(!child.is_nullable());
+}
+#[tokio::test]
+async fn state_rows_preserve_object_publication_arrays_and_projected_dependency_reads() {
+    use arrow::array::{Int64Array, ListArray, TimestampMillisecondArray};
+    use novarocks_mv::{management::MvManagementPhase as P, readiness::MvListedManageability as R};
+    let mut source = Source::new();
+    source.mvs = vec![state_mv(R::Manageable, P::Manageable, true).await];
+    source.upstream = Ok(vec!["ice.db.upstream".into()]);
+    let source = Arc::new(source);
+    let result = snapshot(
+        source.clone(),
+        SystemTableBinding::System,
+        "runtime",
+        "materialized_view_states",
+        (0..12).collect(),
+        SystemTableKeyConstraint::default(),
+        1,
+    )
+    .await
+    .unwrap();
+    let b = &result.batches[0];
+    assert_eq!(
+        b.column(3)
+            .as_any()
+            .downcast_ref::<TimestampMillisecondArray>()
+            .unwrap()
+            .value(0),
+        1_700_000_001_234
+    );
+    assert_eq!(
+        b.column(4)
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap()
+            .value(0),
+        7
+    );
+    assert_eq!(
+        b.column(5)
+            .as_any()
+            .downcast_ref::<StringViewArray>()
+            .unwrap()
+            .value(0),
+        "MANAGEABLE"
+    );
+    assert!(b.column(6).is_null(0));
+    let bases = b
+        .column(7)
+        .as_any()
+        .downcast_ref::<ListArray>()
+        .unwrap()
+        .value(0);
+    let bases = bases.as_any().downcast_ref::<StringViewArray>().unwrap();
+    assert_eq!(bases.iter().collect::<Vec<_>>(), [Some("ice.sales.orders")]);
+    let upstream = b
+        .column(8)
+        .as_any()
+        .downcast_ref::<ListArray>()
+        .unwrap()
+        .value(0);
+    assert_eq!(
+        upstream
+            .as_any()
+            .downcast_ref::<StringViewArray>()
+            .unwrap()
+            .value(0),
+        "ice.db.upstream"
+    );
+    assert_eq!(
+        b.column(9)
+            .as_any()
+            .downcast_ref::<StringViewArray>()
+            .unwrap()
+            .value(0),
+        "00000000-0000-0000-0000-000000000101"
+    );
+    assert_eq!(
+        b.column(11)
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap()
+            .value(0),
+        0
+    );
+    assert_eq!(*source.calls.lock().unwrap(), ["inventory", "dependencies"]);
+}
+#[tokio::test]
+async fn state_manageability_preserves_reasons_and_missing_publication_without_dependency_io() {
+    use novarocks_mv::{management::MvManagementPhase as P, readiness::MvListedManageability as R};
+    for (readiness, phase, expected, reason) in [
+        (R::Manageable, P::NotObserved, "MANAGEABLE", None),
+        (R::Manageable, P::Managing, "MANAGING", None),
+        (
+            R::Manageable,
+            P::AwaitingConvergence,
+            "READ_ONLY",
+            Some("AWAITING_CONVERGENCE"),
+        ),
+        (
+            R::ReadOnly("foreign owner".into()),
+            P::Managing,
+            "READ_ONLY",
+            Some("foreign owner"),
+        ),
+        (
+            R::Unavailable("catalog read failed".into()),
+            P::Manageable,
+            "UNAVAILABLE",
+            Some("catalog read failed"),
+        ),
+    ] {
+        let mut source = Source::new();
+        source.mvs = vec![state_mv(readiness, phase, false).await];
+        source.upstream = Err(ConnectorError::new(
+            ConnectorErrorKind::Unavailable,
+            "unrequested dependencies",
+        ));
+        let source = Arc::new(source);
+        let result = snapshot(
+            source.clone(),
+            SystemTableBinding::System,
+            "runtime",
+            "materialized_view_states",
+            vec![3, 4, 5, 6],
+            SystemTableKeyConstraint::default(),
+            2,
+        )
+        .await
+        .unwrap();
+        let b = &result.batches[0];
+        assert!(b.column(0).is_null(0));
+        assert!(b.column(1).is_null(0));
+        assert_eq!(
+            b.column(2)
+                .as_any()
+                .downcast_ref::<StringViewArray>()
+                .unwrap()
+                .value(0),
+            expected
+        );
+        let reasons = b
+            .column(3)
+            .as_any()
+            .downcast_ref::<StringViewArray>()
+            .unwrap();
+        assert_eq!(reasons.iter().next().unwrap(), reason);
+        assert_eq!(*source.calls.lock().unwrap(), ["inventory"]);
+    }
+}
+#[tokio::test]
+async fn state_dependency_failure_remains_typed_and_unavailable_dependencies_are_null() {
+    use novarocks_mv::{management::MvManagementPhase as P, readiness::MvListedManageability as R};
+    let original = ConnectorError::new(
+        ConnectorErrorKind::Unavailable,
+        "original dependency read failed",
+    );
+    for unavailable in [false, true] {
+        let mut source = Source::new();
+        let facts = if unavailable {
+            let mut facts = mv(false);
+            facts.unavailable = true;
+            facts.manageability = Some(R::Unavailable("incompatible public definition".into()));
+            facts
+        } else {
+            state_mv(R::Manageable, P::Manageable, false).await
+        };
+        source.mvs = vec![facts];
+        source.upstream = Err(original.clone());
+        let source = Arc::new(source);
+        let result = snapshot(
+            source.clone(),
+            SystemTableBinding::System,
+            "runtime",
+            "materialized_view_states",
+            vec![8],
+            SystemTableKeyConstraint::default(),
+            2,
+        )
+        .await;
+        if !unavailable {
+            assert_eq!(
+                result.unwrap_err(),
+                SystemTableError::Provider(original.clone())
+            );
+            assert_eq!(*source.calls.lock().unwrap(), ["inventory", "dependencies"]);
+        } else {
+            assert!(result.unwrap().batches[0].column(0).is_null(0));
+            assert_eq!(*source.calls.lock().unwrap(), ["inventory"]);
+        }
+    }
+}

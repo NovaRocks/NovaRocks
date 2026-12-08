@@ -448,8 +448,8 @@ impl LogicalExecutionCore {
                         .root
                         .as_ref()
                         .is_none_or(|r| r.root() != withdrawal.root())
-                    || withdrawal.participation().backend_process_id()
-                        == withdrawal.root().backend_process_id()
+                    || withdrawal.participation().worker_process_id()
+                        == withdrawal.root().worker_process_id()
                 {
                     return Err(CoreFault::UnexpectedInput);
                 }

@@ -89,7 +89,7 @@ pub(super) fn plan(
     let mut plan = ClusterTestSessionPlan::new(original_deadline)?;
     let root = plan.reserve_transport("storage-authority")?;
     let bindings = plan.reserve_transport("storage-query-bindings")?;
-    let frontend = plan.reserve_launch(RoleSlot::Frontend)?;
+    let coordinator = plan.reserve_launch(RoleSlot::Coordinator)?;
     let mut backends = Vec::new();
     for index in 0..cluster_size {
         backends.push(plan.reserve_launch(RoleSlot::Backend(index))?);
@@ -133,14 +133,14 @@ pub(super) fn plan(
         }
     }
     if fe_grants.is_empty() {
-        plan.authorize_ordinary_launch(&frontend)?;
+        plan.authorize_ordinary_launch(&coordinator)?;
     } else {
         plan.authorize_launch(
-            &frontend,
+            &coordinator,
             fe_grants,
             requirements(&[
                 "novarocks-server",
-                "novarocks-frontend",
+                "novarocks-coordinator",
                 "novarocks-native-adapter",
             ]),
         )?;
@@ -555,7 +555,7 @@ fn check_acquisition_failure(
         "Storage failure came from another Task phase: {snapshot:?}"
     );
     ensure!(
-        identity.backend_process_id() == context.handle().backend_process_id(0)?,
+        identity.worker_process_id() == context.handle().worker_process_id(0)?,
         "Storage failure did not originate on the targeted BE[0]: {snapshot:?}"
     );
     let execution = identity.query_execution_id();

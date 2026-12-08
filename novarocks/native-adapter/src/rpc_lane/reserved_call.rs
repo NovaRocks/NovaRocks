@@ -60,7 +60,7 @@ impl SelectedRpcCall {
                 let changed = self
                     .channel
                     .outgoing_changed
-                    .get_or_insert_with(|| Box::pin(admission.frontend_outgoing_notified()));
+                    .get_or_insert_with(|| Box::pin(admission.coordinator_outgoing_notified()));
                 if changed.as_mut().poll(cx).is_pending() {
                     break;
                 }
@@ -68,8 +68,8 @@ impl SelectedRpcCall {
                 // A completed notifier is never polled again. Re-arm before
                 // the closed/source check; actual events justify each pass.
             }
-            if admission.frontend_outgoing_is_closed() {
-                return Poll::Ready(Err("frontend outgoing RPC transport closed".into()));
+            if admission.coordinator_outgoing_is_closed() {
+                return Poll::Ready(Err("coordinator outgoing RPC transport closed".into()));
             }
         }
         Service::poll_ready(&mut self.channel.channel, cx).map_err(Into::into)
@@ -105,10 +105,10 @@ impl SelectedRpcCall {
             .channel
             .outgoing_admission
             .as_ref()
-            .is_some_and(RpcTransportAdmission::frontend_outgoing_is_closed)
+            .is_some_and(RpcTransportAdmission::coordinator_outgoing_is_closed)
         {
             drop(permit);
-            return Poll::Ready(Err("frontend outgoing RPC transport closed".into()));
+            return Poll::Ready(Err("coordinator outgoing RPC transport closed".into()));
         }
         selected.channel.reserved = Some(permit);
         let selected = source.take().expect("same original SDK-qualified source");
@@ -145,9 +145,9 @@ impl RpcLaneChannel {
         if self
             .outgoing_admission
             .as_ref()
-            .is_some_and(RpcTransportAdmission::frontend_outgoing_is_closed)
+            .is_some_and(RpcTransportAdmission::coordinator_outgoing_is_closed)
         {
-            return Poll::Ready(Err("frontend outgoing RPC transport closed".into()));
+            return Poll::Ready(Err("coordinator outgoing RPC transport closed".into()));
         }
         // Only this attempt owns any partial qualification. Dropping it also
         // drops a Buffer PollSemaphore's assigned-but-not-yet-returned permit.
@@ -170,9 +170,9 @@ impl RpcLaneChannel {
                 if attempt
                     .outgoing_admission
                     .as_ref()
-                    .is_some_and(RpcTransportAdmission::frontend_outgoing_is_closed)
+                    .is_some_and(RpcTransportAdmission::coordinator_outgoing_is_closed)
                 {
-                    return Poll::Ready(Err("frontend outgoing RPC transport closed".into()));
+                    return Poll::Ready(Err("coordinator outgoing RPC transport closed".into()));
                 }
                 Poll::Ready(Ok(ReservedRpcCall {
                     channel: Some(attempt),
@@ -210,9 +210,9 @@ impl Service<hyper::http::Request<BoxBody>> for ReservedRpcCall {
         if channel
             .outgoing_admission
             .as_ref()
-            .is_some_and(RpcTransportAdmission::frontend_outgoing_is_closed)
+            .is_some_and(RpcTransportAdmission::coordinator_outgoing_is_closed)
         {
-            return Poll::Ready(Err("frontend outgoing RPC transport closed".into()));
+            return Poll::Ready(Err("coordinator outgoing RPC transport closed".into()));
         }
         // The same Buffer already has its permit. Tonic/Tower checks worker
         // liveness before returning that same qualification; no new pool is

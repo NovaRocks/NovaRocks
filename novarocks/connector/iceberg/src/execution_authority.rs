@@ -66,7 +66,8 @@ impl IcebergExecutionRestAuthority {
         prepared: &PreparedIcebergRestDeployment,
     ) -> Result<Option<Arc<Self>>, ConnectorError> {
         let access = &prepared.access;
-        if access.role() != ClusterRole::Be || prepared.catalog.kind != IcebergCatalogKind::Rest {
+        if access.role() != ClusterRole::Worker || prepared.catalog.kind != IcebergCatalogKind::Rest
+        {
             return Err(invalid(
                 "REST execution authority requires a BE REST deployment",
             ));
@@ -86,9 +87,14 @@ impl IcebergExecutionRestAuthority {
         .map_err(invalid)?;
         let http = RestHttpClient::new()
             .map_err(|error| ConnectorError::new(ConnectorErrorKind::Internal, error))?;
-        let owner =
-            RestAuthOwner::for_deployment(ClusterRole::Be, access.oauth2(), persistent, http, None)
-                .map_err(invalid)?;
+        let owner = RestAuthOwner::for_deployment(
+            ClusterRole::Worker,
+            access.oauth2(),
+            persistent,
+            http,
+            None,
+        )
+        .map_err(invalid)?;
         Ok(Some(Arc::new(Self {
             handle,
             access: Arc::new(access.clone()),
@@ -686,7 +692,7 @@ mod tests {
                 })))
                 .on("GET", TABLE_PATH, load_response(TABLE_UUID)),
         );
-        let prepared = deployment(ClusterRole::Be, &server, None);
+        let prepared = deployment(ClusterRole::Worker, &server, None);
         let generation = IcebergExecutionRestAuthority::for_deployment(exact_handle(), &prepared)
             .unwrap()
             .unwrap();
@@ -773,7 +779,7 @@ mod tests {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let runtime = IcebergCatalogRuntime::new(runtime.handle().clone());
         for allow in [false, true] {
-            let prepared = deployment(ClusterRole::Be, &catalog, allow.then_some(&routed));
+            let prepared = deployment(ClusterRole::Worker, &catalog, allow.then_some(&routed));
             let generation =
                 IcebergExecutionRestAuthority::for_deployment(exact_handle(), &prepared)
                     .unwrap()
@@ -816,7 +822,7 @@ mod tests {
     #[test]
     fn prepared_be_refuses_protected_route_headers_before_authentication() {
         let server = TestServer::start(Script::new());
-        let prepared = deployment(ClusterRole::Be, &server, None);
+        let prepared = deployment(ClusterRole::Worker, &server, None);
         let generation = IcebergExecutionRestAuthority::for_deployment(exact_handle(), &prepared)
             .unwrap()
             .unwrap();
@@ -868,7 +874,7 @@ mod tests {
                     ],
                 ),
         );
-        let prepared = deployment(ClusterRole::Be, &server, None);
+        let prepared = deployment(ClusterRole::Worker, &server, None);
         let generation = IcebergExecutionRestAuthority::for_deployment(exact_handle(), &prepared)
             .unwrap()
             .unwrap();
@@ -900,7 +906,7 @@ mod tests {
     #[test]
     fn a_be_rest_authority_rejects_fe_deployment_provenance() {
         let server = TestServer::start(Script::new());
-        let fe = deployment(ClusterRole::Fe, &server, None);
+        let fe = deployment(ClusterRole::Coordinator, &server, None);
         assert!(matches!(
             IcebergExecutionRestAuthority::for_deployment(exact_handle(), &fe),
             Err(error) if error.kind() == ConnectorErrorKind::InvalidRequest

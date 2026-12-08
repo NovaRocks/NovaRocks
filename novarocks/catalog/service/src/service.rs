@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Frontend implementation of the catalog application boundary.
+//! Coordinator implementation of the catalog application boundary.
 //!
 //! Every reconcile runs one path: enumerate a complete
 //! [`CatalogDesiredStateSnapshot`] from the selected source, validate it, then
@@ -217,7 +217,7 @@ impl LocalProjection {
 ///
 /// The source is taken by value at construction and never replaced, so which
 /// authority owns catalog desired state is a composition-time fact of this
-/// process. `None` means this frontend was composed without any source at all
+/// process. `None` means this coordinator was composed without any source at all
 /// — a role that never serves external catalogs — which is a different thing
 /// from a source that exists and is failing.
 // Design: ADR-0292 (docs/adr/ADR-0292-install-catalogs-and-credentials-per-native-role.md)
@@ -310,13 +310,13 @@ impl CatalogApplicationService {
         self.source.as_ref().ok_or_else(|| {
             CatalogApplicationError::new(
                 CatalogApplicationErrorKind::Unavailable,
-                "this frontend has no configured catalog desired-state source",
+                "this coordinator has no configured catalog desired-state source",
             )
         })
     }
 
     /// A complete desired-state projection plus every still-draining local
-    /// control generation. `None` means this frontend has not completed a
+    /// control generation. `None` means this coordinator has not completed a
     /// source enumeration, so pruning must skip the round.
     pub fn reachable_catalog_handles(&self) -> Option<BTreeSet<CatalogHandle>> {
         let mut reachable = self.complete_reachable_catalogs.lock().ok()?.clone()?;
@@ -567,7 +567,7 @@ impl CatalogApplicationService {
     ///
     /// * `enumerate` returns a whole snapshot or
     ///   [`CatalogApplicationErrorKind::DesiredStateEnumerationIncomplete`], so
-    ///   an incomplete enumeration propagates and fails frontend bootstrap. It
+    ///   an incomplete enumeration propagates and fails coordinator bootstrap. It
     ///   cannot arrive here as a valid snapshot holding fewer catalogs, which
     ///   would retire the ones it lost.
     /// * [`CatalogApplicationService::materialize_entry`] returns `()`, so
@@ -1047,7 +1047,7 @@ impl CatalogApplicationService {
     /// Submits one located entry to the keyed scheduler without waiting for
     /// provider I/O. A complete desired-state snapshot is the bootstrap
     /// authority; individual materialization outcomes update projections
-    /// asynchronously and cannot hold the frontend serving barrier closed.
+    /// asynchronously and cannot hold the coordinator serving barrier closed.
     fn materialize_entry(
         self: &Arc<Self>,
         entry: CatalogDesiredStateEntry,
@@ -1301,7 +1301,8 @@ impl CatalogApplicationPort for CatalogApplicationService {
     fn admit_catalog(&self, instance_id: &ConnectorInstanceId) -> CatalogAdmission {
         if self.source.is_none() {
             return CatalogAdmission::Unavailable {
-                reason: "this frontend has no configured catalog desired-state source".to_string(),
+                reason: "this coordinator has no configured catalog desired-state source"
+                    .to_string(),
             };
         }
         self.observation(instance_id)
@@ -1313,7 +1314,8 @@ impl CatalogApplicationPort for CatalogApplicationService {
     ) -> CatalogConfigurationAdmission {
         if self.source.is_none() {
             return CatalogConfigurationAdmission::Unavailable {
-                reason: "this frontend has no configured catalog desired-state source".to_owned(),
+                reason: "this coordinator has no configured catalog desired-state source"
+                    .to_owned(),
             };
         }
         self.configuration_observation(instance_id)
@@ -1913,7 +1915,7 @@ mod tests {
 
         port.materialize_entry(entry.clone(), CatalogDesiredStateSourceMode::StaticFile);
         // `observation` rather than `admit_catalog`: the latter refuses first
-        // on "this frontend has no configured desired-state source", which is
+        // on "this coordinator has no configured desired-state source", which is
         // a property of this source-free fixture and not of the projection
         // state the suppression guard actually reads.
         tokio::time::timeout(Duration::from_secs(2), async {
@@ -2152,7 +2154,7 @@ mod tests {
                     vec![
                         CatalogCredentialBinding::try_new(
                             CatalogCredentialPurpose::CatalogControl,
-                            CredentialConsumerRole::Frontend,
+                            CredentialConsumerRole::Coordinator,
                             CatalogCredentialMode::Static(
                                 StaticCredentialReference::try_new("control", generation).unwrap(),
                             ),
@@ -2319,7 +2321,7 @@ mod tests {
                     vec![
                         CatalogCredentialBinding::try_new(
                             CatalogCredentialPurpose::CatalogControl,
-                            CredentialConsumerRole::Frontend,
+                            CredentialConsumerRole::Coordinator,
                             CatalogCredentialMode::Static(
                                 StaticCredentialReference::try_new(
                                     "control",
@@ -2900,7 +2902,7 @@ mod tests {
                         vec![
                             CatalogCredentialBinding::try_new(
                                 CatalogCredentialPurpose::CatalogControl,
-                                CredentialConsumerRole::Frontend,
+                                CredentialConsumerRole::Coordinator,
                                 CatalogCredentialMode::Static(
                                     StaticCredentialReference::try_new("control", version).unwrap(),
                                 ),

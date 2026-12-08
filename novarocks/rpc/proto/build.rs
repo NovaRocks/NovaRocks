@@ -49,7 +49,7 @@ fn main() {
     config.btree_map([".novarocks.connector_read", ".novarocks.connector_write"]);
     // Ordinary scalar requests do not retain inline path recipe storage.
     config.boxed(".novarocks.call_request.UnitCallRequest.json_path");
-    // Root result packets are retained until an explicit frontend ACK. Bytes
+    // Root result packets are retained until an explicit coordinator ACK. Bytes
     // lets the backend replay the same allocation through Tonic instead of
     // cloning an untracked Vec for every poll.
     config.bytes([

@@ -407,8 +407,8 @@ fn profile_id(
     };
     let s3 = if s3_enabled { "-s3" } else { "" };
     let role = match role {
-        ClusterRole::Fe => "coordinator",
-        ClusterRole::Be => "worker",
+        ClusterRole::Coordinator => "coordinator",
+        ClusterRole::Worker => "worker",
     };
     format!("iceberg-{connector}{s3}-{role}")
 }

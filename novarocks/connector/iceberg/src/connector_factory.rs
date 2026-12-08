@@ -18,7 +18,7 @@
 //! Provider-side construction for an unpublished Iceberg control generation.
 //!
 //! Server composition owns the resources passed here.  The eventual SPI
-//! factory uses this value to construct every capability before Frontend
+//! factory uses this value to construct every capability before Coordinator
 //! publishes the returned binding; neither a Core catalog registry nor a
 //! process-global credential/runtime lookup participates in this step.
 
@@ -228,7 +228,7 @@ impl IcebergConnectorFactory {
         .map_err(invalid)?
         .without_object_store_config();
         // CatalogProperties is the already-validated, credential-free durable
-        // definition supplied by the Frontend. Parsing may normalize aliases
+        // definition supplied by the Coordinator. Parsing may normalize aliases
         // and add provider-private defaults for this runtime, but a factory
         // must never turn that private representation into new desired state.
         let durable_properties = properties.clone();
@@ -268,7 +268,7 @@ impl IcebergConnectorFactory {
     ///
     /// `create_control` is the SPI shape and can only return the creation, but
     /// Iceberg's own role-binding factory needs the *same* generation's runtime
-    /// to build its frontend write session. Preparing a second unpublished
+    /// to build its coordinator write session. Preparing a second unpublished
     /// control would mint a second catalog client and a second generation, so
     /// the runtime is handed out here instead. It stays crate-private: no role
     /// host, registry, or installer ever sees it.
@@ -781,7 +781,7 @@ mod tests {
             vec![
                 CatalogCredentialBinding::try_new(
                     CatalogCredentialPurpose::ObjectStoreData,
-                    CredentialConsumerRole::Backend,
+                    CredentialConsumerRole::Worker,
                     CatalogCredentialMode::Static(
                         StaticCredentialReference::try_new("iceberg-test-object-store", "test")
                             .expect("test credential reference"),
@@ -1098,7 +1098,7 @@ mod tests {
         let instance_id = ConnectorInstanceId::parse("ice").expect("instance ID");
         let control = CatalogCredentialBinding::try_new(
             CatalogCredentialPurpose::CatalogControl,
-            CredentialConsumerRole::Frontend,
+            CredentialConsumerRole::Coordinator,
             CatalogCredentialMode::Static(
                 StaticCredentialReference::try_new("coordinator", "v1").expect("reference"),
             ),

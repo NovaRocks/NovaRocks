@@ -187,7 +187,7 @@ mod owner_tests {
         }
         fn unit_sender_states(
             &self,
-            sender: novarocks_types::BackendProcessId,
+            sender: novarocks_types::WorkerProcessId,
             after: Option<novarocks_execution_contract::ExchangeStreamIdentity>,
             limit: usize,
         ) -> Result<
@@ -373,12 +373,12 @@ mod owner_tests {
     }
     impl BoundedRootSession {
         pub(super) fn new() -> Arc<Self> {
-            use novarocks_types::{AttemptId, BackendProcessId, QueryExecutionId, StageId, TaskId};
+            use novarocks_types::{AttemptId, QueryExecutionId, StageId, TaskId, WorkerProcessId};
             let task = novarocks_execution_contract::TaskIdentity::new(
                 QueryExecutionId::new(QueryId::new(390, 391), AttemptId::new(1).unwrap()).unwrap(),
                 StageId::new(1).unwrap(),
                 TaskId::new(1).unwrap(),
-                BackendProcessId::new_v7(),
+                WorkerProcessId::new_v7(),
             );
             let spec = crate::runtime::task::io::RootResultWriteSpec {
                 task,
@@ -803,7 +803,7 @@ mod owner_tests {
         id: UniqueId,
     ) -> Arc<crate::runtime::task_control::test_support::DeferredOwner> {
         use novarocks_execution_contract::TaskIdentity;
-        use novarocks_types::{AttemptId, BackendProcessId, QueryExecutionId, StageId, TaskId};
+        use novarocks_types::{AttemptId, QueryExecutionId, StageId, TaskId, WorkerProcessId};
         crate::runtime::task_control::test_support::deferred_owner_for(TaskIdentity::new(
             QueryExecutionId::new(
                 QueryId::new(id.high() - 2, id.low() - 2),
@@ -812,7 +812,7 @@ mod owner_tests {
             .unwrap(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            BackendProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         ))
     }
     fn deferred_task_with_receiver(
@@ -894,7 +894,7 @@ mod owner_tests {
                 task.query_execution_id(),
                 novarocks_types::identity::StageId::new(99).unwrap(),
                 novarocks_types::identity::TaskId::new(1).unwrap(),
-                task.backend_process_id(),
+                task.worker_process_id(),
             );
             let stream = novarocks_execution_contract::ExchangeStreamIdentity::try_new(
                 novarocks_execution_contract::ExchangeSource::new(source_task, source, 0),
@@ -1915,7 +1915,7 @@ mod owner_tests {
         }
         fn unit_sender_states(
             &self,
-            sender: novarocks_types::BackendProcessId,
+            sender: novarocks_types::WorkerProcessId,
             after: Option<novarocks_execution_contract::ExchangeStreamIdentity>,
             limit: usize,
         ) -> Result<

@@ -90,9 +90,9 @@ pub fn project_failure(
         }
         AttemptFailure::EstablishReplayExhausted { participation, .. } => failure_input(
             QueryFailureReason::ObservationLost,
-            "frontend task protocol could not continue",
+            "coordinator task protocol could not continue",
             ExecutionFailureSite::Backend {
-                process: participation.backend_process_id(),
+                process: participation.worker_process_id(),
             },
         ),
         AttemptFailure::BackendReplaced {
@@ -146,7 +146,7 @@ fn project_task_failure(
     resolve_host: &mut impl FnMut(HostFailureRef) -> Option<ExecutionFailureInput>,
 ) -> Result<ExecutionFailureInput, FailureProjectionError> {
     use ProtocolError as E;
-    const DETAIL: &str = "frontend task protocol could not continue";
+    const DETAIL: &str = "coordinator task protocol could not continue";
     let input = match original {
         E::Workload(host)
         | E::HostExecution(host)
@@ -191,7 +191,7 @@ fn project_task_failure(
         ),
         E::Capacity(bound) => ExecutionFailureInput::new(
             bound.failure_fact(),
-            SafeDetail::truncating("frontend task protocol capacity bound was exceeded"),
+            SafeDetail::truncating("coordinator task protocol capacity bound was exceeded"),
             ExecutionFailureSite::Coordinator,
         ),
         E::PreReadyEstablishTransportUnknown { backend }
@@ -269,7 +269,7 @@ fn protocol_failure(original: &ProtocolFailure) -> ExecutionFailureInput {
     let site = match original.site {
         S::Attempt => ExecutionFailureSite::Coordinator,
         S::Participation(participation) => ExecutionFailureSite::Backend {
-            process: participation.backend_process_id(),
+            process: participation.worker_process_id(),
         },
         S::Task { identity, phase } => ExecutionFailureSite::Task { identity, phase },
         S::TaskControl { identity } => ExecutionFailureSite::TaskControl { identity },
@@ -331,7 +331,7 @@ pub fn replacement_refusal(refusal: &AttemptFailure) -> Option<ExecutionFailureI
             kind: OperationKind::CreateTask,
             rejection,
             ..
-        } if task.backend_process_id() == participation.backend_process_id()
+        } if task.worker_process_id() == participation.worker_process_id()
             && task.query_execution_id() == participation.query_execution_id() =>
         {
             (

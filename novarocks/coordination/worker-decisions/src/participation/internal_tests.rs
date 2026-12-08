@@ -20,7 +20,7 @@
 use super::*;
 use novarocks_control_runtime_core::identity::{ScopeId, ScopedWorkRef, WorkId};
 use novarocks_types::{
-    AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
 };
 use std::time::Duration;
 
@@ -46,8 +46,8 @@ fn bytes(n: u8) -> [u8; 16] {
 fn identity() -> ParticipationRef {
     ParticipationRef::new(
         QueryExecutionId::new(QueryId::new(9121, 9122), AttemptId::new(1).unwrap()).unwrap(),
-        FrontendProcessId::try_from_bytes(bytes(1)).unwrap(),
-        BackendProcessId::try_from_bytes(bytes(2)).unwrap(),
+        CoordinatorProcessId::try_from_bytes(bytes(1)).unwrap(),
+        WorkerProcessId::try_from_bytes(bytes(2)).unwrap(),
     )
 }
 fn task(n: u32) -> TaskIdentity {
@@ -55,7 +55,7 @@ fn task(n: u32) -> TaskIdentity {
         identity().query_execution_id(),
         StageId::new(1).unwrap(),
         TaskId::new(n).unwrap(),
-        identity().backend_process_id(),
+        identity().worker_process_id(),
     )
 }
 #[derive(Default)]

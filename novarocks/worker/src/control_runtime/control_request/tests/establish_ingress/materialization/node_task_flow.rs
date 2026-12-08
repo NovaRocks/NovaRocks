@@ -698,7 +698,7 @@ impl BundleFixture {
             identity.query_execution_id(),
             identity.stage_id(),
             TaskId::new(999).unwrap(),
-            identity.backend_process_id(),
+            identity.worker_process_id(),
         );
         let wrong = Arc::new(crate::task_preparation::TaskPreparationScope::new(
             wrong_identity,
@@ -1341,7 +1341,7 @@ fn compiled_root_task(participation: ParticipationRef) -> TaskIdentity {
         participation.query_execution_id(),
         StageId::new(1).unwrap(),
         TaskId::new(1).unwrap(),
-        participation.backend_process_id(),
+        participation.worker_process_id(),
     )
 }
 fn submit_compiled_root_create(

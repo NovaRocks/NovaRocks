@@ -37,7 +37,7 @@ const PROMETHEUS: &str = "text/plain; version=0.0.4";
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub(super) struct BackendIdentity {
     index: usize,
-    backend_process_id: String,
+    worker_process_id: String,
     build_identity: String,
     launch: ProcessLaunchIdentity,
 }
@@ -95,7 +95,7 @@ pub(super) fn capture(
     let root = context.scenario_root().join("writer-scrapes").join(phase);
     fs::create_dir(&root).with_context(|| format!("create {phase} scrape directory"))?;
     let launches = context.recheck_live_process_launch_identities()?;
-    let topology = context.handle().launched_backend_topology()?;
+    let topology = context.handle().launched_worker_topology()?;
     let ports = context.handle().runtime().be.clone();
 
     ensure!(
@@ -114,7 +114,7 @@ pub(super) fn capture(
         );
         let identity = BackendIdentity {
             index,
-            backend_process_id: topology[index].verified_process_id()?.to_string(),
+            worker_process_id: topology[index].verified_process_id()?.to_string(),
             build_identity: topology[index]
                 .build_identity
                 .clone()

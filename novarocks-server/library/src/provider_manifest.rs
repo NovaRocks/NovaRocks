@@ -428,7 +428,7 @@ fn build_iceberg_control_factory(
     let metadata_binding =
         novarocks_iceberg::access_binding::IcebergReadBinding::for_role_resources(
             input.filesystem.clone(),
-            ClusterRole::Fe,
+            ClusterRole::Coordinator,
             matches!(
                 config.require_prepared_catalogs()?,
                 PreparedCatalogDeployment::DevMemory
@@ -981,8 +981,8 @@ mod tests {
             );
             config
         };
-        let fe_config = prepare_config(ClusterRole::Fe, "fe.toml");
-        let be_config = prepare_config(ClusterRole::Be, "be.toml");
+        let fe_config = prepare_config(ClusterRole::Coordinator, "fe.toml");
+        let be_config = prepare_config(ClusterRole::Worker, "be.toml");
         let filesystem = crate::composition::compose_connector_file_planning_resources(
             &fe_config,
             runtime.handle().clone(),

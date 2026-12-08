@@ -283,7 +283,7 @@ mod tests {
 
     fn inputs() -> IcebergS3DeploymentInput<'static> {
         IcebergS3DeploymentInput {
-            role: ClusterRole::Fe,
+            role: ClusterRole::Coordinator,
             enabled: true,
             vended: false,
             endpoint: None,
@@ -362,7 +362,7 @@ mod tests {
             metadata: AliyunEcsStorageScope::try_new(&["s3://bucket/metadata/".into()]).unwrap(),
             data: AliyunEcsStorageScope::try_new(&["s3://bucket/data/".into()]).unwrap(),
         };
-        for role in [ClusterRole::Fe, ClusterRole::Be] {
+        for role in [ClusterRole::Coordinator, ClusterRole::Worker] {
             let deployment = prepare_s3_deployment(IcebergS3DeploymentInput {
                 role,
                 credential_source: Some("aliyun-ecs-ram-role"),

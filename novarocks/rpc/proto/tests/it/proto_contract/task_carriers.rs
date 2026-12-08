@@ -134,7 +134,7 @@ fn destination() -> novarocks::TaskExchangeDestination {
             }),
             stage_id: 2,
             task_id: 1,
-            backend_process_id: Some(novarocks::BackendProcessId {
+            worker_process_id: Some(novarocks::WorkerProcessId {
                 value: vec![1, 0, 0, 0, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 1],
             }),
         }),

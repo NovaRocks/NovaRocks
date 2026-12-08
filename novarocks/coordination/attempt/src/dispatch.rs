@@ -44,7 +44,7 @@ use crate::config::FrozenTransportLimits as TransportBudget;
 use crate::config::{DispatchBudget, DispatchLane};
 use novarocks_coordination_types::MonotonicInstant;
 use novarocks_execution_contract::{OperationKind, OperationShape, TaskOperationId};
-use novarocks_types::identity::BackendProcessId;
+use novarocks_types::identity::WorkerProcessId;
 
 use super::error::{CapacityBound, TaskExecutionError};
 use crate::effect::{AttemptEffectId, DispatchBatch, OperationIntent};
@@ -77,10 +77,10 @@ struct QueuedOperation {
     queued_bytes: usize,
 }
 
-/// One operation that waited past the frontend queue-residence bound.
+/// One operation that waited past the coordinator queue-residence bound.
 ///
 /// It is reported rather than sent late: the backend would time it out on its
-/// own deadline anyway, and failing closed locally keeps the frontend's own
+/// own deadline anyway, and failing closed locally keeps the coordinator's own
 /// error budget honest.
 #[derive(Debug)]
 pub struct ExpiredOperation {
@@ -267,7 +267,7 @@ impl BackendQueues {
 /// permit again.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 struct InFlightSlot {
-    backend: BackendProcessId,
+    backend: WorkerProcessId,
     lane: DispatchLane,
     input: QueuedInputGrantRef,
     shape: OperationShape,
@@ -316,8 +316,8 @@ pub(super) enum LocalQueueCapacity {
 pub struct OperationDispatcher {
     budget: DispatchBudget,
     transport: TransportBudget,
-    backends: BTreeMap<BackendProcessId, BackendQueues>,
-    rotation: Vec<BackendProcessId>,
+    backends: BTreeMap<WorkerProcessId, BackendQueues>,
+    rotation: Vec<WorkerProcessId>,
     rotation_cursor: usize,
     dispatch_pass_serial: u64,
     queued_items: usize,
@@ -325,7 +325,7 @@ pub struct OperationDispatcher {
     in_flight: BTreeMap<TaskOperationId, InFlightSlot>,
     emitted: BTreeMap<AttemptEffectId, emitted::EmittedBatch>,
     released_grants: Vec<QueuedInputGrantRef>,
-    queued_routes: BTreeMap<TaskOperationId, (BackendProcessId, usize, MonotonicInstant)>,
+    queued_routes: BTreeMap<TaskOperationId, (WorkerProcessId, usize, MonotonicInstant)>,
     queued_times: BTreeSet<(MonotonicInstant, TaskOperationId)>,
 }
 
@@ -349,7 +349,7 @@ impl OperationDispatcher {
     }
 
     /// Counts one task this attempt places on a backend.
-    pub fn register_task(&mut self, backend: BackendProcessId) -> Result<(), TaskExecutionError> {
+    pub fn register_task(&mut self, backend: WorkerProcessId) -> Result<(), TaskExecutionError> {
         let limit = self.transport.max_active_tasks_per_backend();
         let queues = self.backend_entry(backend);
         if queues.active_tasks + 1 > limit {
@@ -406,7 +406,7 @@ impl OperationDispatcher {
             ));
         }
         let queued_bytes = intent.queued_bytes();
-        let backend = intent.backend_process_id();
+        let backend = intent.worker_process_id();
         let lane = lane_index(intent.lane());
 
         let per_backend_items = self.transport.max_query_backend_queued_operations();
@@ -481,7 +481,7 @@ impl OperationDispatcher {
         }
         let (items, bytes) = self
             .backends
-            .get(&request.backend_process_id())
+            .get(&request.worker_process_id())
             .map_or((0, 0), |queues| (queues.queued_items, queues.queued_bytes));
         if items + 1 > self.transport.max_query_backend_queued_operations()
             || bytes + queued_bytes > self.transport.max_query_backend_queued_bytes()
@@ -583,7 +583,7 @@ impl OperationDispatcher {
         self.released_grants.pop()
     }
 
-    fn backend_entry(&mut self, backend: BackendProcessId) -> &mut BackendQueues {
+    fn backend_entry(&mut self, backend: WorkerProcessId) -> &mut BackendQueues {
         if !self.backends.contains_key(&backend) {
             self.backends
                 .insert(backend, BackendQueues::new(self.budget));
@@ -621,7 +621,7 @@ impl OperationDispatcher {
     pub(crate) fn queue_deadline(&self) -> Option<MonotonicInstant> {
         self.queued_times
             .first()
-            .map(|&(at, _)| at.saturating_add(self.transport.frontend_queue_residence()))
+            .map(|&(at, _)| at.saturating_add(self.transport.coordinator_queue_residence()))
     }
     /// Releases one bounded batch, rotating fairly across backends and lanes.
     pub fn take_batch(&mut self) -> Option<DispatchBatch> {
@@ -650,7 +650,7 @@ impl OperationDispatcher {
         None
     }
 
-    fn take_backend_batch(&mut self, backend: BackendProcessId) -> Option<DispatchBatch> {
+    fn take_backend_batch(&mut self, backend: WorkerProcessId) -> Option<DispatchBatch> {
         let lane = {
             let queues = self.backends.get_mut(&backend)?;
             if queues.is_empty() {
@@ -661,13 +661,13 @@ impl OperationDispatcher {
         self.take_backend_lane_batch(backend, lane)
     }
 
-    fn take_backend_control_batch(&mut self, backend: BackendProcessId) -> Option<DispatchBatch> {
+    fn take_backend_control_batch(&mut self, backend: WorkerProcessId) -> Option<DispatchBatch> {
         self.take_backend_lane_batch(backend, lane_index(DispatchLane::Control))
     }
 
     fn take_backend_lane_batch(
         &mut self,
-        backend: BackendProcessId,
+        backend: WorkerProcessId,
         lane: usize,
     ) -> Option<DispatchBatch> {
         let queues = self.backends.get(&backend)?;
@@ -688,7 +688,7 @@ impl OperationDispatcher {
 
     fn take_batch_prefix(
         &mut self,
-        backend: BackendProcessId,
+        backend: WorkerProcessId,
         lane: usize,
         prefix: BatchPrefix,
     ) -> DispatchBatch {
@@ -939,21 +939,21 @@ impl OperationDispatcher {
     }
 
     #[cfg(test)]
-    pub fn lane_in_flight(&self, backend: BackendProcessId, lane: DispatchLane) -> usize {
+    pub fn lane_in_flight(&self, backend: WorkerProcessId, lane: DispatchLane) -> usize {
         self.backends
             .get(&backend)
             .map_or(0, |queues| queues.in_flight[lane_index(lane)])
     }
 
     #[cfg(test)]
-    pub fn lane_queued(&self, backend: BackendProcessId, lane: DispatchLane) -> usize {
+    pub fn lane_queued(&self, backend: WorkerProcessId, lane: DispatchLane) -> usize {
         self.backends
             .get(&backend)
             .map_or(0, |queues| queues.lanes[lane_index(lane)].len())
     }
 
     #[cfg(test)]
-    pub fn backends(&self) -> impl ExactSizeIterator<Item = BackendProcessId> + '_ {
+    pub fn backends(&self) -> impl ExactSizeIterator<Item = WorkerProcessId> + '_ {
         self.rotation.iter().copied()
     }
 }
@@ -981,7 +981,7 @@ mod indexed_queue_tests {
             max_backend_queued_bytes: 4_194_304,
             max_tasks_per_participation: 1024,
             max_active_tasks_per_backend: 1024,
-            frontend_queue_residence: Duration::from_secs(5),
+            coordinator_queue_residence: Duration::from_secs(5),
         }
     }
     fn at(seconds: u64) -> MonotonicInstant {
@@ -1020,7 +1020,7 @@ mod indexed_queue_tests {
             &mut self,
             _: DispatchLane,
             _: bool,
-            _: BackendProcessId,
+            _: WorkerProcessId,
             _: usize,
             _: usize,
         ) -> crate::capacity::QueueStage {
@@ -1133,7 +1133,7 @@ mod indexed_queue_tests {
         use crate::effect::TaskDomainIntent;
         use novarocks_execution_contract::{CancelReason, CancelTask, ExchangeEdgeId};
         let identity = crate::test_support::remote(1).identity();
-        let backend = identity.backend_process_id();
+        let backend = identity.worker_process_id();
         let mut ids = OperationIds::new(IdSeed::new(91, 1));
         let mut update = |version| OperationIntent::UpdateTask {
             envelope: OperationEnvelope::with_default_wait(ids.issue(), OperationKind::UpdateTask),
@@ -1235,7 +1235,7 @@ mod indexed_queue_tests {
 
         struct Turn {
             left: usize,
-            quote: Option<(DispatchLane, bool, BackendProcessId, usize, usize)>,
+            quote: Option<(DispatchLane, bool, WorkerProcessId, usize, usize)>,
         }
 
         impl StepContext for Turn {
@@ -1251,7 +1251,7 @@ mod indexed_queue_tests {
                 &mut self,
                 lane: DispatchLane,
                 control: bool,
-                backend: BackendProcessId,
+                backend: WorkerProcessId,
                 items: usize,
                 bytes: usize,
             ) -> QueueStage {
@@ -1286,7 +1286,7 @@ mod indexed_queue_tests {
                     identity.query_execution_id(),
                     identity.stage_id(),
                     novarocks_types::TaskId::new(index as u32).unwrap(),
-                    identity.backend_process_id(),
+                    identity.worker_process_id(),
                 ),
                 CancelReason::UpstreamNoLongerNeeded,
             ));
@@ -1315,7 +1315,7 @@ mod indexed_queue_tests {
             Some((
                 DispatchLane::Control,
                 true,
-                identity.backend_process_id(),
+                identity.worker_process_id(),
                 count,
                 bytes
             ))
@@ -1442,7 +1442,7 @@ mod indexed_queue_tests {
         let mut dispatcher = OperationDispatcher::new(DispatchBudget::DEFAULT, limits());
         let request = operation(1);
         let id = request.operation_id();
-        let backend = request.backend_process_id();
+        let backend = request.worker_process_id();
         let lane = request.lane();
         let first = grant(1);
         let replay = grant(2);
@@ -1497,8 +1497,8 @@ mod indexed_queue_tests {
         struct Turn {
             left: usize,
             reservation: QueueStage,
-            blocked: Option<BackendProcessId>,
-            requests: Vec<(DispatchLane, bool, BackendProcessId, usize, usize)>,
+            blocked: Option<WorkerProcessId>,
+            requests: Vec<(DispatchLane, bool, WorkerProcessId, usize, usize)>,
         }
         impl StepContext for Turn {
             fn charge(&mut self, units: usize) -> bool {
@@ -1512,7 +1512,7 @@ mod indexed_queue_tests {
                 &mut self,
                 lane: DispatchLane,
                 control: bool,
-                backend: BackendProcessId,
+                backend: WorkerProcessId,
                 items: usize,
                 bytes: usize,
             ) -> QueueStage {
@@ -1527,7 +1527,7 @@ mod indexed_queue_tests {
 
         let mut dispatcher = OperationDispatcher::new(DispatchBudget::DEFAULT, limits());
         let first = operation(1);
-        let backend = first.backend_process_id();
+        let backend = first.worker_process_id();
         let first_id = first.operation_id();
         let second = operation(2);
         let second_id = second.operation_id();
@@ -1622,7 +1622,7 @@ mod indexed_queue_tests {
             unreachable!()
         };
         *identity = crate::test_support::remote(2).identity();
-        let healthy_backend = healthy.backend_process_id();
+        let healthy_backend = healthy.worker_process_id();
         dispatcher
             .enqueue_reserved(healthy, at(2), grant(2))
             .unwrap();

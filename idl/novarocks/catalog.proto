@@ -32,7 +32,7 @@ message CatalogManifestCommitment {
 }
 
 // Immutable catalog content identity. The version is exactly 32 bytes at
-// validated ingress and never carries a Frontend process generation.
+// validated ingress and never carries a Coordinator process generation.
 message CatalogHandle {
   string catalog_name = 1;
   bytes version = 2;
@@ -61,9 +61,9 @@ enum CatalogCredentialPurpose {
 
 enum CredentialConsumerRole {
   CREDENTIAL_CONSUMER_ROLE_UNSPECIFIED = 0;
-  CREDENTIAL_CONSUMER_ROLE_FRONTEND = 1;
-  CREDENTIAL_CONSUMER_ROLE_BACKEND = 2;
-  CREDENTIAL_CONSUMER_ROLE_FRONTEND_AND_BACKEND = 3;
+  CREDENTIAL_CONSUMER_ROLE_COORDINATOR = 1;
+  CREDENTIAL_CONSUMER_ROLE_WORKER = 2;
+  CREDENTIAL_CONSUMER_ROLE_COORDINATOR_AND_WORKER = 3;
 }
 
 // Identity only: resolved credential values remain in role-local startup
@@ -107,7 +107,7 @@ message CatalogSet {
 }
 
 // Exact catalog authority for the Tasks assigned to one participation.
-// The arm declares how the backend obtains the corresponding runtimes.
+// The arm declares how the worker obtains the corresponding runtimes.
 message ParticipationCatalogAssignment {
   oneof mode {
     CatalogHandles static_handles = 1;

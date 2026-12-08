@@ -51,9 +51,11 @@ pub struct SessionSqlState {
 }
 impl SessionSqlState {
     pub fn current_catalog(&self) -> Option<&str> {
-        self.current_catalog
-            .as_deref()
+        self.explicit_catalog()
             .filter(|name| *name != DEFAULT_CATALOG)
+    }
+    pub fn explicit_catalog(&self) -> Option<&str> {
+        self.current_catalog.as_deref()
     }
     pub fn current_database(&self) -> &str {
         self.current_schema.as_deref().unwrap_or(DEFAULT_DATABASE)
@@ -65,7 +67,7 @@ impl SessionSqlState {
         &self.sql_semantics
     }
 
-    /// Retain the principal already checked by the frontend session boundary.
+    /// Retain the principal already checked by the coordinator session boundary.
     pub fn with_client_principal(mut self, principal: Arc<str>) -> Self {
         self.principal = Some(principal);
         self
@@ -174,13 +176,10 @@ impl SessionSqlState {
     fn stage_effects(&self, effects: &SessionEffects) -> Result<Self, QueryServiceError> {
         let mut staged = self.clone();
         if let Some(names) = &effects.catalog_schema {
-            // A successful USE with the local namespace binds the same catalog
-            // sent to the client in the response headers.
-            let catalog = names
-                .catalog
-                .clone()
-                .unwrap_or_else(|| DEFAULT_CATALOG.into());
-            staged.assign_session_names(Some(catalog), names.schema.clone());
+            if let Some(catalog) = &names.catalog {
+                staged.current_catalog = Some(catalog.clone());
+            }
+            staged.current_schema = Some(names.schema.clone());
         }
         for property in &effects.properties {
             property

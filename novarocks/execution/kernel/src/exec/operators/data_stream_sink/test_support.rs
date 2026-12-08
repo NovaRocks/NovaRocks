@@ -91,7 +91,7 @@ impl Fixture {
             source.query_execution_id(),
             novarocks_types::identity::StageId::new(2).unwrap(),
             novarocks_types::identity::TaskId::new(ordinal).unwrap(),
-            source.backend_process_id(),
+            source.worker_process_id(),
         )
     }
 }

@@ -31,7 +31,7 @@ use novarocks_rpc_trust::{
     ValidatedSharedSecret,
 };
 use novarocks_secret::SecretValue;
-use novarocks_types::{BackendProcessId, FrontendProcessId};
+use novarocks_types::{CoordinatorProcessId, WorkerProcessId};
 use std::sync::atomic::AtomicUsize;
 
 const WATCHDOG: Duration = Duration::from_secs(5);
@@ -42,15 +42,15 @@ async fn bounded<F: std::future::Future>(future: F) -> F::Output {
         .expect("incoming TCP/H2 fixture must progress")
 }
 
-fn peer(frontend: bool, suffix: u8) -> RpcProcessIdentity {
+fn peer(coordinator: bool, suffix: u8) -> RpcProcessIdentity {
     let mut bytes = [0; 16];
     bytes[6] = 0x70;
     bytes[8] = 0x80;
     bytes[15] = suffix;
-    if frontend {
-        RpcProcessIdentity::Frontend(FrontendProcessId::try_from_bytes(bytes).unwrap())
+    if coordinator {
+        RpcProcessIdentity::Coordinator(CoordinatorProcessId::try_from_bytes(bytes).unwrap())
     } else {
-        RpcProcessIdentity::Backend(BackendProcessId::try_from_bytes(bytes).unwrap())
+        RpcProcessIdentity::Worker(WorkerProcessId::try_from_bytes(bytes).unwrap())
     }
 }
 
@@ -120,7 +120,7 @@ impl Fixture {
                 root_results: None,
                 observation: None,
             }),
-            Some((verifier.server_admission(), RpcEndpointDomain::BackendData)),
+            Some((verifier.server_admission(), RpcEndpointDomain::WorkerData)),
         ));
         Self {
             admission,
@@ -205,7 +205,7 @@ fn path(method: RpcMethod) -> &'static str {
 async fn same_process_and_lane_share_one_sealed_connection() {
     let verifier = trust(None);
     let fixture = Fixture::start(&verifier).await;
-    let frontend = trust(Some(peer(true, 1)));
+    let coordinator = trust(Some(peer(true, 1)));
     let mut client = fixture.connect().await;
     for method in [
         RpcMethod::ApplyTaskOperations,
@@ -213,7 +213,10 @@ async fn same_process_and_lane_share_one_sealed_connection() {
         RpcMethod::ApplyTaskOperations,
     ] {
         assert_eq!(
-            client.rpc(Some(&frontend), path(method)).await.as_deref(),
+            client
+                .rpc(Some(&coordinator), path(method))
+                .await
+                .as_deref(),
             Some("0")
         );
     }
@@ -285,13 +288,13 @@ async fn authenticated_caller_without_a_signed_process_is_refused_and_closed() {
 async fn unknown_method_wrong_endpoint_and_bad_auth_fall_through_without_sealing() {
     let verifier = trust(None);
     let fixture = Fixture::start(&verifier).await;
-    let frontend = trust(Some(peer(true, 1)));
+    let coordinator = trust(Some(peer(true, 1)));
     let other = trust(Some(peer(true, 2)));
     let mut client = fixture.connect().await;
     // None of these seal the connection or end its bootstrap.
     for (caller, path) in [
-        (Some(&frontend), "/novarocks.NovaRocksGrpc/NotAMethod"),
-        (Some(&frontend), path(RpcMethod::Heartbeat)),
+        (Some(&coordinator), "/novarocks.NovaRocksGrpc/NotAMethod"),
+        (Some(&coordinator), path(RpcMethod::Heartbeat)),
         (None, path(RpcMethod::ApplyTaskOperations)),
     ] {
         assert_eq!(client.rpc(caller, path).await.as_deref(), Some("0"));

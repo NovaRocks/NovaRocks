@@ -199,10 +199,10 @@ impl Receiver {
                                 execution.query_id().high(),
                                 execution.query_id().low(),
                                 execution.attempt_id().get(),
-                                source.backend_process_id(),
+                                source.worker_process_id(),
                                 source.stage_id().get(),
                                 source.task_id().get(),
-                                destination.backend_process_id(),
+                                destination.worker_process_id(),
                                 destination.stage_id().get(),
                                 destination.task_id().get(),
                                 stream.destination_node().get(),
@@ -377,7 +377,7 @@ impl ExecutionExchangeRegistry {
 
     pub fn unit_sender_states(
         &self,
-        sender: novarocks_types::BackendProcessId,
+        sender: novarocks_types::WorkerProcessId,
         after: Option<ExchangeStreamIdentity>,
         limit: usize,
     ) -> Vec<ExchangeStreamObservation> {

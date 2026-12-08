@@ -260,7 +260,7 @@ impl Scenario for ObservationFamilies {
             };
         let transport_bytes = (0..context.handle().be_count())
             .map(|backend| {
-                let sample = context.handle().backend_metrics_text(backend)?;
+                let sample = context.handle().worker_metrics_text(backend)?;
                 fs::write(
                     context
                         .scenario_root()
@@ -286,7 +286,7 @@ impl Scenario for ObservationFamilies {
             context.scenario_root().join("memory-attribution.json"),
             serde_json::to_vec_pretty(&serde_json::json!({
                 "schema_version": 6,
-                "backend_process_ids": ids.backends,
+                "worker_process_ids": ids.backends,
                 "functional_native_observation": true,
                 "active_cancellation_observed": true,
                 "reader_joined": true,
@@ -315,7 +315,7 @@ struct WorkRecords {
 fn work_records(context: &mut ScenarioContext) -> Result<Vec<WorkRecords>> {
     (0..context.handle().be_count())
         .map(|backend| {
-            let sample = context.handle().backend_metrics_text(backend)?;
+            let sample = context.handle().worker_metrics_text(backend)?;
             let count = |label: &str| -> Result<u64> {
                 let prefix = format!("novarocks_memory_work_records{{state=\"{label}\"}} ");
                 sample

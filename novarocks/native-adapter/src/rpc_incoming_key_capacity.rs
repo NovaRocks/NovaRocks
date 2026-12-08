@@ -21,18 +21,18 @@ use std::sync::{Mutex, MutexGuard};
 
 use novarocks_execution_contract::result_support::ResultSupportGeometry;
 use novarocks_proto_codec::rpc::{
-    FrontendRpcLane, RPC_METHODS, RpcDirection, RpcEndpointDomain, RpcTrafficClass,
+    CoordinatorRpcLane, RPC_METHODS, RpcDirection, RpcEndpointDomain, RpcTrafficClass,
 };
 use novarocks_rpc_trust::RpcProcessIdentity;
 
 const GEOMETRY: ResultSupportGeometry = ResultSupportGeometry::V1;
-const BACKENDS: usize = GEOMETRY.transport_maximum_live_backends as usize;
-const FRONTENDS: usize = GEOMETRY.transport_authenticated_live_frontends_per_backend as usize;
-const ROWS: usize = FRONTENDS
-    * (GEOMETRY.transport_connections_per_frontend_backend_result
-        + GEOMETRY.transport_connections_per_frontend_backend_submission
-        + GEOMETRY.transport_connections_per_frontend_backend_observation
-        + GEOMETRY.transport_connections_per_frontend_backend_lifecycle_control
+const BACKENDS: usize = GEOMETRY.transport_maximum_live_workers as usize;
+const COORDINATORS: usize = GEOMETRY.transport_authenticated_live_coordinators_per_worker as usize;
+const ROWS: usize = COORDINATORS
+    * (GEOMETRY.transport_connections_per_coordinator_worker_result
+        + GEOMETRY.transport_connections_per_coordinator_worker_submission
+        + GEOMETRY.transport_connections_per_coordinator_worker_observation
+        + GEOMETRY.transport_connections_per_coordinator_worker_lifecycle_control
         + 4 * GEOMETRY.transport_closing_positions_per_lane) as usize
     + BACKENDS
         * (GEOMETRY.transport_exchange_connections_per_peer
@@ -62,12 +62,9 @@ impl RpcIncomingKey {
                     && matches!(
                         (peer, contract.direction),
                         (
-                            RpcProcessIdentity::Frontend(_),
-                            RpcDirection::FrontendToBackend
-                        ) | (
-                            RpcProcessIdentity::Backend(_),
-                            RpcDirection::BackendToBackend
-                        )
+                            RpcProcessIdentity::Coordinator(_),
+                            RpcDirection::CoordinatorToWorker
+                        ) | (RpcProcessIdentity::Worker(_), RpcDirection::WorkerToWorker)
                     )
             });
         if !allowed {
@@ -139,19 +136,19 @@ fn full() -> io::Error {
 
 fn limits(key: RpcIncomingKey) -> (usize, usize) {
     let (live, closing) = match key.traffic() {
-        RpcTrafficClass::Frontend(lane) => (
+        RpcTrafficClass::Coordinator(lane) => (
             match lane {
-                FrontendRpcLane::ResultData => {
-                    GEOMETRY.transport_connections_per_frontend_backend_result
+                CoordinatorRpcLane::ResultData => {
+                    GEOMETRY.transport_connections_per_coordinator_worker_result
                 }
-                FrontendRpcLane::Submission => {
-                    GEOMETRY.transport_connections_per_frontend_backend_submission
+                CoordinatorRpcLane::Submission => {
+                    GEOMETRY.transport_connections_per_coordinator_worker_submission
                 }
-                FrontendRpcLane::Observation => {
-                    GEOMETRY.transport_connections_per_frontend_backend_observation
+                CoordinatorRpcLane::Observation => {
+                    GEOMETRY.transport_connections_per_coordinator_worker_observation
                 }
-                FrontendRpcLane::LifecycleControl => {
-                    GEOMETRY.transport_connections_per_frontend_backend_lifecycle_control
+                CoordinatorRpcLane::LifecycleControl => {
+                    GEOMETRY.transport_connections_per_coordinator_worker_lifecycle_control
                 }
             },
             GEOMETRY.transport_closing_positions_per_lane,
@@ -193,13 +190,13 @@ impl State {
         {
             return true;
         }
-        let is_frontend = |peer| matches!(peer, RpcProcessIdentity::Frontend(_));
+        let is_coordinator = |peer| matches!(peer, RpcProcessIdentity::Coordinator(_));
         let mut count = 0;
         for (index, row) in self.rows.iter().enumerate() {
             let Some(stored) = row.key else {
                 continue;
             };
-            if is_frontend(stored.peer) != is_frontend(key.peer()) {
+            if is_coordinator(stored.peer) != is_coordinator(key.peer()) {
                 continue;
             }
             if !self.rows[..index]
@@ -210,8 +207,8 @@ impl State {
             }
         }
         count
-            < if is_frontend(key.peer()) {
-                FRONTENDS
+            < if is_coordinator(key.peer()) {
+                COORDINATORS
             } else {
                 BACKENDS
             }
@@ -290,28 +287,28 @@ impl RpcIncomingKeyCapacity {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use FrontendRpcLane::{LifecycleControl, Observation, ResultData, Submission};
-    use RpcEndpointDomain::{BackendControl, BackendData};
-    use RpcTrafficClass::{Exchange, Frontend, Retired, RuntimeFilter};
-    use novarocks_types::{BackendProcessId, FrontendProcessId};
+    use CoordinatorRpcLane::{LifecycleControl, Observation, ResultData, Submission};
+    use RpcEndpointDomain::{WorkerControl, WorkerData};
+    use RpcTrafficClass::{Coordinator, Exchange, Retired, RuntimeFilter};
+    use novarocks_types::{CoordinatorProcessId, WorkerProcessId};
 
-    fn peer(frontend: bool, suffix: u8) -> RpcProcessIdentity {
+    fn peer(coordinator: bool, suffix: u8) -> RpcProcessIdentity {
         let mut bytes = [0; 16];
         bytes[6] = 0x70;
         bytes[8] = 0x80;
         bytes[15] = suffix;
-        if frontend {
-            RpcProcessIdentity::Frontend(FrontendProcessId::try_from_bytes(bytes).unwrap())
+        if coordinator {
+            RpcProcessIdentity::Coordinator(CoordinatorProcessId::try_from_bytes(bytes).unwrap())
         } else {
-            RpcProcessIdentity::Backend(BackendProcessId::try_from_bytes(bytes).unwrap())
+            RpcProcessIdentity::Worker(WorkerProcessId::try_from_bytes(bytes).unwrap())
         }
     }
-    fn key(frontend: bool, suffix: u8, traffic: RpcTrafficClass) -> RpcIncomingKey {
+    fn key(coordinator: bool, suffix: u8, traffic: RpcTrafficClass) -> RpcIncomingKey {
         let endpoint = match traffic {
-            Frontend(LifecycleControl) => BackendControl,
-            _ => BackendData,
+            Coordinator(LifecycleControl) => WorkerControl,
+            _ => WorkerData,
         };
-        RpcIncomingKey::new(peer(frontend, suffix), endpoint, traffic).unwrap()
+        RpcIncomingKey::new(peer(coordinator, suffix), endpoint, traffic).unwrap()
     }
     fn blocked<T: std::fmt::Debug>(result: io::Result<T>) {
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::WouldBlock);
@@ -322,10 +319,10 @@ mod tests {
         assert_eq!(ROWS, 190);
         let capacity = RpcIncomingKeyCapacity::new().unwrap();
         for (traffic, expected) in [
-            (Frontend(ResultData), 4),
-            (Frontend(Submission), 2),
-            (Frontend(Observation), 4),
-            (Frontend(LifecycleControl), 1),
+            (Coordinator(ResultData), 4),
+            (Coordinator(Submission), 2),
+            (Coordinator(Observation), 4),
+            (Coordinator(LifecycleControl), 1),
         ] {
             let exact = key(true, 1, traffic);
             assert_eq!(limits(exact), (expected, 1));
@@ -347,21 +344,21 @@ mod tests {
     #[test]
     fn role_and_endpoint_follow_the_actual_manifest() {
         for contract in RPC_METHODS {
-            let frontend = contract.direction == RpcDirection::FrontendToBackend;
+            let coordinator = contract.direction == RpcDirection::CoordinatorToWorker;
             let result =
-                RpcIncomingKey::new(peer(frontend, 1), contract.endpoint, contract.traffic);
+                RpcIncomingKey::new(peer(coordinator, 1), contract.endpoint, contract.traffic);
             assert_eq!(result.is_ok(), contract.traffic != Retired);
             assert_eq!(
-                RpcIncomingKey::new(peer(!frontend, 1), contract.endpoint, contract.traffic)
+                RpcIncomingKey::new(peer(!coordinator, 1), contract.endpoint, contract.traffic)
                     .unwrap_err()
                     .kind(),
                 io::ErrorKind::InvalidInput
             );
         }
         for (front, endpoint, traffic) in [
-            (true, BackendData, Frontend(LifecycleControl)),
-            (true, BackendControl, Frontend(ResultData)),
-            (false, BackendControl, Exchange),
+            (true, WorkerData, Coordinator(LifecycleControl)),
+            (true, WorkerControl, Coordinator(ResultData)),
+            (false, WorkerControl, Exchange),
         ] {
             assert_eq!(
                 RpcIncomingKey::new(peer(front, 1), endpoint, traffic)
@@ -370,12 +367,12 @@ mod tests {
                 io::ErrorKind::InvalidInput
             );
         }
-        let exact = key(true, 1, Frontend(Observation));
+        let exact = key(true, 1, Coordinator(Observation));
         assert_eq!(exact.peer(), peer(true, 1));
-        assert_eq!(exact.endpoint(), BackendData);
-        assert_eq!(exact.traffic(), Frontend(Observation));
-        assert_ne!(exact, key(true, 2, Frontend(Observation)));
-        assert_ne!(exact, key(true, 1, Frontend(ResultData)));
+        assert_eq!(exact.endpoint(), WorkerData);
+        assert_eq!(exact.traffic(), Coordinator(Observation));
+        assert_ne!(exact, key(true, 2, Coordinator(Observation)));
+        assert_ne!(exact, key(true, 1, Coordinator(ResultData)));
         assert_ne!(peer(true, 1), peer(false, 1));
     }
 
@@ -402,15 +399,19 @@ mod tests {
     #[test]
     fn identity_limits_aggregate_all_lanes_and_include_closing() {
         let capacity = RpcIncomingKeyCapacity::new().unwrap();
-        let first = capacity.claim(key(true, 1, Frontend(ResultData))).unwrap();
-        capacity
-            .claim(key(true, 2, Frontend(LifecycleControl)))
+        let first = capacity
+            .claim(key(true, 1, Coordinator(ResultData)))
             .unwrap();
-        capacity.claim(key(true, 1, Frontend(Observation))).unwrap();
+        capacity
+            .claim(key(true, 2, Coordinator(LifecycleControl)))
+            .unwrap();
+        capacity
+            .claim(key(true, 1, Coordinator(Observation)))
+            .unwrap();
         capacity.retire(first).unwrap();
-        blocked(capacity.claim(key(true, 3, Frontend(Submission))));
+        blocked(capacity.claim(key(true, 3, Coordinator(Submission))));
         capacity.exit(first).unwrap();
-        blocked(capacity.claim(key(true, 3, Frontend(Submission))));
+        blocked(capacity.claim(key(true, 3, Coordinator(Submission))));
         let backends: [_; BACKENDS] = std::array::from_fn(|index| {
             capacity
                 .claim(key(
@@ -433,16 +434,16 @@ mod tests {
     fn closing_alone_retains_the_peer_until_actual_exit() {
         let capacity = RpcIncomingKeyCapacity::new().unwrap();
         let first = capacity
-            .claim(key(true, 1, Frontend(LifecycleControl)))
+            .claim(key(true, 1, Coordinator(LifecycleControl)))
             .unwrap();
         capacity
-            .claim(key(true, 2, Frontend(LifecycleControl)))
+            .claim(key(true, 2, Coordinator(LifecycleControl)))
             .unwrap();
         capacity.retire(first).unwrap();
-        blocked(capacity.claim(key(true, 3, Frontend(LifecycleControl))));
+        blocked(capacity.claim(key(true, 3, Coordinator(LifecycleControl))));
         capacity.exit(first).unwrap();
         capacity
-            .claim(key(true, 3, Frontend(LifecycleControl)))
+            .claim(key(true, 3, Coordinator(LifecycleControl)))
             .unwrap();
     }
 
@@ -456,9 +457,9 @@ mod tests {
                 capacity.claim(exact).unwrap();
             }
         };
-        for p in 1..=FRONTENDS as u8 {
+        for p in 1..=COORDINATORS as u8 {
             for lane in [ResultData, Submission, Observation, LifecycleControl] {
-                fill(key(true, p, Frontend(lane)));
+                fill(key(true, p, Coordinator(lane)));
             }
         }
         for p in 1..=BACKENDS as u8 {

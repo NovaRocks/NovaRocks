@@ -190,13 +190,13 @@ impl Scenario for PublicationScenario {
         ensure!(observer.is_none(), "publication observer already reserved");
         let mut plan = ClusterTestSessionPlan::new(deadline)?;
         let (owner, grant) = StatementObservationOnly::reserve(&plan)?;
-        let frontend = plan.reserve_launch(RoleSlot::Frontend)?;
+        let coordinator = plan.reserve_launch(RoleSlot::Coordinator)?;
         plan.authorize_launch(
-            &frontend,
+            &coordinator,
             vec![grant],
             vec![
                 ("novarocks-server".into(), "test-controls".into()),
-                ("novarocks-frontend".into(), "test-controls".into()),
+                ("novarocks-coordinator".into(), "test-controls".into()),
             ],
         )?;
         for index in 0..size {

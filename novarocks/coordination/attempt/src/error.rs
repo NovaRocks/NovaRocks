@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The frontend task-protocol owners' closed failure set.
+//! The coordinator task-protocol owners' closed failure set.
 //!
 //! Every variant is a fail-closed protocol or capacity fact. None of them is
 //! a hint to try something weaker: there is no fallback path, no guessed
@@ -32,7 +32,7 @@ use novarocks_execution_contract::{
     DescriptorError, DomainConflict, ExchangeEdgeId, IdentityMismatch, OperationKind,
     ParticipationRef, RequestError, TaskIdentity, TaskOperationId, TaskState,
 };
-use novarocks_types::identity::BackendProcessId;
+use novarocks_types::identity::WorkerProcessId;
 
 /// Why a task-status subscription can no longer represent its frozen
 /// participant. Identity violations are not transport uncertainty and must
@@ -54,7 +54,7 @@ impl ParticipantObservationFailure {
     }
 }
 
-/// Why the frontend task-protocol owners refuse to continue.
+/// Why the coordinator task-protocol owners refuse to continue.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TaskExecutionError {
     Workload(crate::failure::HostProjectedFailure),
@@ -77,7 +77,7 @@ pub enum TaskExecutionError {
     Capacity(CapacityBound),
     /// A locally queued operation reached its residence deadline before any
     /// transport accepted it. No Worker receipt is fabricated for this
-    /// frontend-owned failure.
+    /// coordinator-owned failure.
     QueueResidenceExpired {
         operation_id: TaskOperationId,
         kind: OperationKind,
@@ -88,7 +88,7 @@ pub enum TaskExecutionError {
     /// whole-attempt recovery owner must observe whether this exact process
     /// was replaced before deciding a successor schedule.
     PreReadyEstablishTransportUnknown {
-        backend: BackendProcessId,
+        backend: WorkerProcessId,
     },
     /// The Worker definitively rejected the initial Establish. The immutable
     /// attempt is unusable, but only the whole-attempt recovery owner may
@@ -164,7 +164,7 @@ pub enum TaskExecutionError {
     /// backends left a distributed SELECT hanging until its statement
     /// deadline whenever the killed process did not host the root task.
     ParticipantUnobservable {
-        backend: BackendProcessId,
+        backend: WorkerProcessId,
         state: ParticipantObservationFailure,
     },
 }
@@ -184,7 +184,7 @@ pub enum CapacityBound {
     TasksPerParticipation { limit: usize },
     /// Active tasks this query places on one backend.
     ActiveTasksPerBackend {
-        backend: BackendProcessId,
+        backend: WorkerProcessId,
         limit: usize,
     },
     /// One operation's queue-side carrier.
@@ -358,7 +358,7 @@ impl fmt::Display for TaskExecutionError {
                 waited,
             } => write!(
                 formatter,
-                "{kind} operation {operation_id} waited {waited:?} in the frontend queue and expired before transport acceptance"
+                "{kind} operation {operation_id} waited {waited:?} in the coordinator queue and expired before transport acceptance"
             ),
             Self::PreReadyEstablishTransportUnknown { backend } => write!(
                 formatter,

@@ -1140,7 +1140,7 @@ fn compiled_scan_partials_merge_one_unit_and_empty_instances_at_dop_one_and_two(
             }
             let observations = port
                 .unit_sender_states(
-                    fixture.task(PARTIAL_FINSTS[0]).backend_process_id(),
+                    fixture.task(PARTIAL_FINSTS[0]).worker_process_id(),
                     None,
                     PARTIAL_FINSTS.len() * keys.len(),
                 )

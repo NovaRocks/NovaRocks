@@ -30,18 +30,18 @@ use novarocks_execution_contract::{CatalogManagementMode, ExchangeEdgeId};
 use novarocks_physical_plan::PlanVersionId;
 use novarocks_spi::connector::CatalogHandle;
 
-use super::{BackendScanWork, LiveBackendTarget};
+use super::{BackendScanWork, LiveWorkerTarget};
 
 /// Read-only catalog availability from the same retained topology as the
 /// eligible process identities, with the role-local catalog source mode.
 #[derive(Clone, Copy, Debug)]
 pub struct CatalogPlacementFacts<'a> {
     mode: CatalogManagementMode,
-    targets: &'a [LiveBackendTarget],
+    targets: &'a [LiveWorkerTarget],
 }
 
 impl<'a> CatalogPlacementFacts<'a> {
-    pub fn new(mode: CatalogManagementMode, targets: &'a [LiveBackendTarget]) -> Self {
+    pub fn new(mode: CatalogManagementMode, targets: &'a [LiveWorkerTarget]) -> Self {
         Self { mode, targets }
     }
 
@@ -49,7 +49,7 @@ impl<'a> CatalogPlacementFacts<'a> {
         self.mode
     }
 
-    pub(crate) const fn targets(self) -> &'a [LiveBackendTarget] {
+    pub(crate) const fn targets(self) -> &'a [LiveWorkerTarget] {
         self.targets
     }
 }

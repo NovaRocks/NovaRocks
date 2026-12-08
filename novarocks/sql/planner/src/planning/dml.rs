@@ -1359,7 +1359,7 @@ pub(crate) struct DmlFinalChangeStreamSealContext {
 ///
 /// Both exist only while callers move from the terminal-sink form to the NCP-6
 /// dataflow form one at a time. A caller states it explicitly rather than
-/// inheriting a default, because the two shapes need different frontend and
+/// inheriting a default, because the two shapes need different coordinator and
 /// backend handling and a silently wrong default would surface as a runtime
 /// failure rather than a compile error.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -2872,7 +2872,7 @@ fn max_physical_column_id(node: &crate::optimizer::OptimizedOperatorNode) -> u32
         .unwrap_or(0)
 }
 
-/// Immutable scan facts used by Frontend's ordinary ANALYZE data plane.
+/// Immutable scan facts used by Coordinator's ordinary ANALYZE data plane.
 ///
 /// The relation is named, not synthetic: a collection measures one real table
 /// at one exact version, and `version_ordinal` is that version. The binding was

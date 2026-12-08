@@ -347,7 +347,7 @@ pub(crate) mod test_support {
         AcceptedConclusion, ConclusionDecision, TaskFailure, decide_conclusion,
     };
     use novarocks_types::identity::{
-        AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+        AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
     };
     use std::{
         num::{NonZeroU16, NonZeroU64},
@@ -608,7 +608,7 @@ pub(crate) mod test_support {
                     .unwrap(),
                 StageId::new(1).unwrap(),
                 TaskId::new(1).unwrap(),
-                BackendProcessId::new_v7(),
+                WorkerProcessId::new_v7(),
             );
             Arc::new(Self {
                 health: Arc::new(crate::runtime::execution_health::ExecutionHealth::default()),
@@ -1417,7 +1417,7 @@ pub(crate) mod test_support {
             query_options: None,
             query_id: None,
             task_key: None,
-            backend_num: None,
+            instance_ordinal: None,
             mem_tracker: None,
             runtime_filter_session: None,
             execution_runtime: None,

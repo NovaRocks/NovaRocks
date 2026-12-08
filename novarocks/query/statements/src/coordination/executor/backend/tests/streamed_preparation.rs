@@ -86,7 +86,7 @@ async fn streamed_cut_retains_original_producer_after_preparation_exits() {
         registration,
         initial,
         Arc::new(schedule()),
-        FrontendProcessId::try_from_bytes(
+        CoordinatorProcessId::try_from_bytes(
             OperationIds::new(IdSeed::new(93, 100)).issue().to_bytes(),
         )
         .unwrap(),

@@ -68,7 +68,7 @@ fn original_backend_preparation_capacity_must_cover_the_configured_deployment_wi
 
 struct DispatchTurn<'a> {
     budget: Units,
-    reservation_target: &'a mut Option<BackendProcessId>,
+    reservation_target: &'a mut Option<WorkerProcessId>,
 }
 
 impl StepContext for DispatchTurn<'_> {
@@ -80,7 +80,7 @@ impl StepContext for DispatchTurn<'_> {
         &mut self,
         lane: DispatchLane,
         control_progress: bool,
-        backend: BackendProcessId,
+        backend: WorkerProcessId,
         records: usize,
         queued_bytes: usize,
     ) -> QueueStage {
@@ -184,7 +184,7 @@ fn drive_dispatch_cut(budget: usize) -> (DispatchTrace, bool) {
         }),
         selected_cut: None,
     };
-    let mut reservation_target = Some(target.backend_process_id());
+    let mut reservation_target = Some(target.worker_process_id());
     let mut step = |core: &mut Core, claim, input| {
         core.handle(
             now,
@@ -282,7 +282,7 @@ fn drive_dispatch_cut(budget: usize) -> (DispatchTrace, bool) {
     else {
         panic!("expected the original queued Establish")
     };
-    assert_eq!(send.backend, target.backend_process_id());
+    assert_eq!(send.backend, target.worker_process_id());
     assert_eq!(send.lane, DispatchLane::Lifecycle);
     assert!(!send.control_progress);
     assert_eq!((send.queued_at, send.queued_bytes), (now, 256));
@@ -379,7 +379,7 @@ fn drive_dispatch_cut(budget: usize) -> (DispatchTrace, bool) {
         (0, 0, 1)
     );
     let remaining_credits = [target, observed]
-        .map(|part| dispatcher.lane_in_flight(part.backend_process_id(), DispatchLane::Lifecycle));
+        .map(|part| dispatcher.lane_in_flight(part.worker_process_id(), DispatchLane::Lifecycle));
     assert_eq!(remaining_credits, [1, 0]);
     assert_eq!(reservation_target, None);
 
@@ -592,7 +592,7 @@ fn cleanup_settles_unused_establish_and_waits_for_emitted_establish_withdrawal()
     let (emitted_operation, emitted_guard, emitted_grant) =
         authorize_queued_establish(&mut core, emitted, 20);
     let mut next_input = 1;
-    let mut reservation_target = Some(emitted.backend_process_id());
+    let mut reservation_target = Some(emitted.worker_process_id());
     let mut step = |core: &mut Core, source, input| {
         let claim = AttemptInputClaim {
             source,
@@ -760,7 +760,7 @@ fn cleanup_settles_unused_establish_and_waits_for_emitted_establish_withdrawal()
     assert_eq!(
         core.execution
             .dispatcher()
-            .lane_in_flight(emitted.backend_process_id(), DispatchLane::Lifecycle),
+            .lane_in_flight(emitted.worker_process_id(), DispatchLane::Lifecycle),
         1
     );
     let actual = step(
@@ -818,8 +818,8 @@ fn cleanup_settles_unused_establish_and_waits_for_emitted_establish_withdrawal()
 }
 
 struct ExchangeTurn {
-    blocked_create: Option<BackendProcessId>,
-    blocked_update: Option<BackendProcessId>,
+    blocked_create: Option<WorkerProcessId>,
+    blocked_update: Option<WorkerProcessId>,
     refused: usize,
 }
 
@@ -832,7 +832,7 @@ impl StepContext for ExchangeTurn {
         &mut self,
         lane: DispatchLane,
         _: bool,
-        backend: BackendProcessId,
+        backend: WorkerProcessId,
         _: usize,
         _: usize,
     ) -> QueueStage {
@@ -893,7 +893,7 @@ fn wide_create_sweep_yields_to_its_exact_admission_without_restarting() {
     let root = graph.root;
     let seed = graph.tasks[&root.task_id()].clone();
     let participation = seed.participation;
-    let backend = participation.backend_process_id();
+    let backend = participation.worker_process_id();
     graph.tasks.retain(|task, _| *task == root.task_id());
     graph.stages.retain(|stage, _| *stage == root.stage_id());
     graph.edges.clear();
@@ -1112,7 +1112,7 @@ impl DrainTrace {
         }
         trace.pump();
         assert!(trace.closes.is_empty());
-        trace.transport.blocked_update = Some(trace.producer.backend_process_id());
+        trace.transport.blocked_update = Some(trace.producer.worker_process_id());
         trace
     }
 
@@ -1139,7 +1139,7 @@ impl DrainTrace {
             root.query_execution_id(),
             root.stage_id(),
             root.task_id(),
-            producer.backend_process_id(),
+            producer.worker_process_id(),
         );
         graph.root = root;
         let root_task = graph.tasks.get_mut(&root.task_id()).unwrap();
@@ -1151,11 +1151,11 @@ impl DrainTrace {
             start
                 .plan
                 .admission_epochs
-                .remove(&root_part.backend_process_id());
+                .remove(&root_part.worker_process_id());
             start
                 .plan
                 .preparation_positions
-                .remove(&root_part.backend_process_id());
+                .remove(&root_part.worker_process_id());
             graph
                 .tasks
                 .get_mut(&producer.task_id())
@@ -1166,7 +1166,7 @@ impl DrainTrace {
                 root.query_execution_id(),
                 middle.stage_id(),
                 TaskId::new(4).unwrap(),
-                root_part.backend_process_id(),
+                root_part.worker_process_id(),
             );
             let mut sibling_task = graph.tasks[&middle.task_id()].clone();
             sibling_task.identity = sibling;
@@ -1201,7 +1201,7 @@ impl DrainTrace {
             producer,
             middle: middle_tasks,
             transport: ExchangeTurn {
-                blocked_create: strict.then_some(producer.backend_process_id()),
+                blocked_create: strict.then_some(producer.worker_process_id()),
                 blocked_update: None,
                 refused: 0,
             },
@@ -1688,7 +1688,7 @@ fn original_authorized_close_and_create_reply_permutations() {
             .unwrap()
             .participation();
         trace.acknowledge_create(TaskStatus::created(trace.producer).with_installed());
-        trace.transport.blocked_update = Some(trace.producer.backend_process_id());
+        trace.transport.blocked_update = Some(trace.producer.worker_process_id());
         trace.pump();
         let now = trace.core.execution.monotonic_now();
         let installed = ReceivedObservation {

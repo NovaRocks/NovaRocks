@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-neutral, frontend-local ownership of prepared connector reads.
+//! Provider-neutral, coordinator-local ownership of prepared connector reads.
 
 use std::fmt;
 use std::sync::{Arc, Mutex};

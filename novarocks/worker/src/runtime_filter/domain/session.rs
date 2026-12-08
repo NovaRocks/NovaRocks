@@ -48,12 +48,13 @@ use novarocks_types::UniqueId;
 use super::reduction_state::{BoundedMembershipCompletion, BoundedMembershipLimits};
 use super::{
     BackendChannelIdentity, BackendChannelInstall, BackendConsumerInstall, BackendCoverageProgress,
-    BackendCoverageState, BackendFrontendFeedbackPublication, BackendInstallPolicy,
-    BackendInstallPolicyError, BackendParticipantIdentity, BackendProducerInstall,
-    BackendProducerStreamIdentity, BackendReducedLogicalDomain, BackendReducedLogicalSnapshot,
-    BackendReductionApply, BackendReductionState, BackendReductionStateError, BackendRouteEdgeId,
-    BackendRuntimeFilterEvent, BackendRuntimeFilterEventObserver, BackendSubscriptionError,
-    BackendSubscriptionGroup, MAX_RUNTIME_FILTER_PRODUCER_PARTITIONS_PER_INSTANCE,
+    BackendCoverageState, BackendInstallPolicy, BackendInstallPolicyError,
+    BackendParticipantIdentity, BackendProducerInstall, BackendProducerStreamIdentity,
+    BackendReducedLogicalDomain, BackendReducedLogicalSnapshot, BackendReductionApply,
+    BackendReductionState, BackendReductionStateError, BackendRouteEdgeId,
+    BackendSubscriptionError, BackendSubscriptionGroup,
+    MAX_RUNTIME_FILTER_PRODUCER_PARTITIONS_PER_INSTANCE, WorkerCoordinatorFeedbackPublication,
+    WorkerRuntimeFilterEvent, WorkerRuntimeFilterEventObserver,
 };
 
 /// A Backend-owned encoded delivery ready for the participant's route authority.
@@ -119,18 +120,18 @@ pub trait BackendMaterializedDeliverySink: Send + Sync {
 /// artifact routing.  Its implementation belongs to the attempt-local query
 /// lifecycle owner, which may drop it at cancellation without retaining this
 /// runtime-filter session.
-pub trait BackendFrontendFeedbackSink: Send + Sync {
+pub trait WorkerCoordinatorFeedbackSink: Send + Sync {
     fn try_publish(
         &self,
         channel_id: novarocks_execution::runtime_filter::RuntimeFilterChannelId,
         deployment_epoch: u64,
-        publication: &BackendFrontendFeedbackPublication,
-        outcome: BackendFrontendFeedbackOutcome,
+        publication: &WorkerCoordinatorFeedbackPublication,
+        outcome: WorkerCoordinatorFeedbackOutcome,
     );
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum BackendFrontendFeedbackOutcome {
+pub enum WorkerCoordinatorFeedbackOutcome {
     CanonicalDomain(Arc<[u8]>),
     DomainBudget,
     TypeUnsupported,
@@ -139,7 +140,7 @@ pub enum BackendFrontendFeedbackOutcome {
 }
 
 #[derive(Debug)]
-pub enum BackendRuntimeFilterSessionError {
+pub enum WorkerRuntimeFilterSessionError {
     #[allow(
         dead_code,
         reason = "Retained for staged backend runtime-filter domain and materialization integration."
@@ -159,7 +160,7 @@ pub enum BackendRuntimeFilterSessionError {
     ConsumerContractMismatch,
 }
 
-impl fmt::Display for BackendRuntimeFilterSessionError {
+impl fmt::Display for WorkerRuntimeFilterSessionError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
@@ -168,15 +169,15 @@ impl fmt::Display for BackendRuntimeFilterSessionError {
     }
 }
 
-impl std::error::Error for BackendRuntimeFilterSessionError {}
+impl std::error::Error for WorkerRuntimeFilterSessionError {}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct BackendRuntimeFilterSessionSubmission {
+pub struct WorkerRuntimeFilterSessionSubmission {
     outcome: RuntimeFilterSubmitOutcome,
     publication: Option<BackendReducedLogicalSnapshot>,
 }
 
-impl BackendRuntimeFilterSessionSubmission {
+impl WorkerRuntimeFilterSessionSubmission {
     pub const fn outcome(&self) -> RuntimeFilterSubmitOutcome {
         self.outcome
     }
@@ -235,7 +236,7 @@ struct BackendInstalledConsumer {
 /// A channel-wide Backend session.  A single strict reduction state is shared
 /// by every installed producer binding only after construction verifies they
 /// have identical Execution semantics and contribution budget.
-pub struct BackendRuntimeFilterSession {
+pub struct WorkerRuntimeFilterSession {
     // A participant that only consumes a remotely materialized artifact has
     // no local producer/reducer authority. Its subscription state remains a
     // first-class installed session, but every producer-side field is absent.
@@ -249,13 +250,13 @@ pub struct BackendRuntimeFilterSession {
     availability: Option<Mutex<BackendCoverageState>>,
     terminal: Option<Mutex<BackendCoverageState>>,
     materialized_delivery_sink: Mutex<Option<Arc<dyn BackendMaterializedDeliverySink>>>,
-    frontend_feedback_sink: Mutex<Option<Weak<dyn BackendFrontendFeedbackSink>>>,
-    frontend_feedback_published: AtomicBool,
-    events: Arc<dyn BackendRuntimeFilterEventObserver>,
+    coordinator_feedback_sink: Mutex<Option<Weak<dyn WorkerCoordinatorFeedbackSink>>>,
+    coordinator_feedback_published: AtomicBool,
+    events: Arc<dyn WorkerRuntimeFilterEventObserver>,
     memory_delivery: Option<RuntimeFilterWorkDelivery>,
 }
 
-impl BackendRuntimeFilterSession {
+impl WorkerRuntimeFilterSession {
     // Design: ADR-0044 (docs/adr/ADR-0044-backend-runtime-filter-participant-domain.md)
     /// Builds a session from one sealed channel installation. The caller
     /// supplies only the Backend event observer; no Core transition adapter is
@@ -263,8 +264,8 @@ impl BackendRuntimeFilterSession {
     pub fn from_channel_install(
         participant: BackendParticipantIdentity,
         channel: BackendChannelInstall,
-        events: Arc<dyn BackendRuntimeFilterEventObserver>,
-    ) -> Result<Self, BackendRuntimeFilterSessionError> {
+        events: Arc<dyn WorkerRuntimeFilterEventObserver>,
+    ) -> Result<Self, WorkerRuntimeFilterSessionError> {
         let first = channel.producers().values().next();
         let (policy, reduction, availability, terminal) = if let Some(first) = first {
             validate_producer_shape(&channel, first, first)?;
@@ -277,9 +278,9 @@ impl BackendRuntimeFilterSession {
                 channel.availability_coverage().clone(),
                 first.max_contribution_bytes(),
             )
-            .map_err(BackendRuntimeFilterSessionError::InstallPolicy)?;
+            .map_err(WorkerRuntimeFilterSessionError::InstallPolicy)?;
             let mut reduction = BackendReductionState::new(policy.clone())
-                .map_err(BackendRuntimeFilterSessionError::Reduction)?;
+                .map_err(WorkerRuntimeFilterSessionError::Reduction)?;
             if channel.lifecycle() == super::BackendChannelLifecycle::CompleteOnce
                 && first.contract().kind() == RuntimeFilterProducerKind::Membership
             {
@@ -294,11 +295,11 @@ impl BackendRuntimeFilterSession {
                         artifact_budget: accepts(ArtifactKind::ValueSet)
                             .then_some(channel.max_artifact_bytes()),
                         accepts_empty_artifact: accepts(ArtifactKind::EmptyDomain),
-                        frontend_budget: channel
-                            .frontend_feedback_publication()
-                            .map(BackendFrontendFeedbackPublication::max_encoded_domain_bytes),
+                        coordinator_budget: channel
+                            .coordinator_feedback_publication()
+                            .map(WorkerCoordinatorFeedbackPublication::max_encoded_domain_bytes),
                     })
-                    .map_err(BackendRuntimeFilterSessionError::Reduction)?;
+                    .map_err(WorkerRuntimeFilterSessionError::Reduction)?;
             }
             let availability = BackendCoverageState::new(channel.availability_coverage())
                 .expect("BackendChannelInstall has validated coverage");
@@ -342,7 +343,7 @@ impl BackendRuntimeFilterSession {
         }
 
         for binding_id in channel.producers().keys().chain(channel.consumers().keys()) {
-            events.record(BackendRuntimeFilterEvent::ChannelPlanned {
+            events.record(WorkerRuntimeFilterEvent::ChannelPlanned {
                 channel: BackendChannelIdentity::new(
                     participant,
                     *binding_id,
@@ -362,8 +363,8 @@ impl BackendRuntimeFilterSession {
             availability,
             terminal,
             materialized_delivery_sink: Mutex::new(None),
-            frontend_feedback_sink: Mutex::new(None),
-            frontend_feedback_published: AtomicBool::new(false),
+            coordinator_feedback_sink: Mutex::new(None),
+            coordinator_feedback_published: AtomicBool::new(false),
             events,
             memory_delivery: None,
         })
@@ -406,16 +407,16 @@ impl BackendRuntimeFilterSession {
             .unwrap_or_else(|error| error.into_inner()) = Some(sink);
     }
 
-    pub fn set_frontend_feedback_sink(&self, sink: Weak<dyn BackendFrontendFeedbackSink>) {
+    pub fn set_coordinator_feedback_sink(&self, sink: Weak<dyn WorkerCoordinatorFeedbackSink>) {
         *self
-            .frontend_feedback_sink
+            .coordinator_feedback_sink
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = Some(sink);
     }
 
-    pub fn clear_frontend_feedback_sink(&self) {
+    pub fn clear_coordinator_feedback_sink(&self) {
         *self
-            .frontend_feedback_sink
+            .coordinator_feedback_sink
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = None;
     }
@@ -467,7 +468,7 @@ impl BackendRuntimeFilterSession {
         let binding_id = request.contract().binding_id();
         self.register_producer(binding_id, task_key, request)?;
         self.prepare_delivery(|| {
-            let producer: SharedRuntimeFilterProducer = Arc::new(BackendRuntimeFilterProducer {
+            let producer: SharedRuntimeFilterProducer = Arc::new(WorkerRuntimeFilterProducer {
                 session: Arc::clone(self),
                 binding_id,
                 task_key,
@@ -520,7 +521,7 @@ impl BackendRuntimeFilterSession {
         partition: PartitionId,
         sequence: ProducerSequence,
         contribution: RuntimeFilterContribution,
-    ) -> Result<BackendRuntimeFilterSessionSubmission, RuntimeFilterContractViolation> {
+    ) -> Result<WorkerRuntimeFilterSessionSubmission, RuntimeFilterContractViolation> {
         let stream = self.open_stream(binding_id, task_key, partition)?;
         let reduction = self.reduction.as_ref().ok_or_else(|| {
             contract_violation(
@@ -549,7 +550,7 @@ impl BackendRuntimeFilterSession {
             self.publish_reduced_snapshot(snapshot, None)?;
         }
         drop(reduction);
-        Ok(BackendRuntimeFilterSessionSubmission {
+        Ok(WorkerRuntimeFilterSessionSubmission {
             outcome: match apply {
                 BackendReductionApply::Applied { .. } => RuntimeFilterSubmitOutcome::Published,
                 BackendReductionApply::Duplicate => RuntimeFilterSubmitOutcome::Duplicate,
@@ -649,7 +650,7 @@ impl BackendRuntimeFilterSession {
             BackendCoverageProgress::Satisfied => {
                 let exact_empty_membership = self
                     .channel
-                    .frontend_feedback_publication()
+                    .coordinator_feedback_publication()
                     .is_some_and(|publication| publication.publishes_exact_empty_membership());
                 if let Some(outcome) = self.complete_bounded_membership(exact_empty_membership)? {
                     return Ok(outcome);
@@ -669,8 +670,8 @@ impl BackendRuntimeFilterSession {
                         RuntimeFilterSubmitOutcome::PendingFinalSnapshot
                     }
                     None => {
-                        self.publish_frontend_feedback(
-                            BackendFrontendFeedbackOutcome::ReductionUnavailable,
+                        self.publish_coordinator_feedback(
+                            WorkerCoordinatorFeedbackOutcome::ReductionUnavailable,
                         );
                         self.publish_terminal(LiveTerminal::CompletedWithoutArtifact)?;
                         RuntimeFilterSubmitOutcome::CompletedWithoutArtifact
@@ -710,8 +711,8 @@ impl BackendRuntimeFilterSession {
         let outcome = match completed {
             Some(completed) => self.publish_completed_membership(completed)?,
             None => {
-                self.publish_frontend_feedback(
-                    BackendFrontendFeedbackOutcome::ReductionUnavailable,
+                self.publish_coordinator_feedback(
+                    WorkerCoordinatorFeedbackOutcome::ReductionUnavailable,
                 );
                 self.publish_terminal(LiveTerminal::CompletedWithoutArtifact)?;
                 RuntimeFilterSubmitOutcome::CompletedWithoutArtifact
@@ -724,23 +725,25 @@ impl BackendRuntimeFilterSession {
         &self,
         completed: BoundedMembershipCompletion,
     ) -> Result<RuntimeFilterSubmitOutcome, RuntimeFilterContractViolation> {
-        if let Some(publication) = self.channel.frontend_feedback_publication() {
+        if let Some(publication) = self.channel.coordinator_feedback_publication() {
             let required = publication.publishes_required_scope_presence();
             let outcome = self.prepare_delivery(|| {
                 let budget = publication.max_encoded_domain_bytes();
                 let domain = completed
-                    .frontend
+                    .coordinator
                     .filter(|domain| {
                         !required || matches!(domain, RuntimeFilterFeedbackDomain::Exact(_))
                     })
                     .ok_or(RuntimeFilterFeedbackDomainError::ResourceLimit);
-                Ok(frontend_feedback_outcome(domain, budget))
+                Ok(coordinator_feedback_outcome(domain, budget))
             })?;
-            let exact_receipt =
-                matches!(&outcome, BackendFrontendFeedbackOutcome::CanonicalDomain(_));
-            self.publish_frontend_feedback(outcome);
+            let exact_receipt = matches!(
+                &outcome,
+                WorkerCoordinatorFeedbackOutcome::CanonicalDomain(_)
+            );
+            self.publish_coordinator_feedback(outcome);
             if required {
-                // The producer completes with the exact Frontend receipt. Its
+                // The producer completes with the exact Coordinator receipt. Its
                 // install authorizes no artifact consumers or routes.
                 return Ok(if exact_receipt {
                     RuntimeFilterSubmitOutcome::Completed
@@ -759,7 +762,7 @@ impl BackendRuntimeFilterSession {
         } else {
             UnavailableReason::MaterializationFailed
         };
-        self.record_channel_event(|channel| BackendRuntimeFilterEvent::ChannelUnavailable {
+        self.record_channel_event(|channel| WorkerRuntimeFilterEvent::ChannelUnavailable {
             channel,
             reason,
         });
@@ -818,11 +821,11 @@ impl BackendRuntimeFilterSession {
             binding.terminal = Some(BackendProducerBindingTerminal::Failed);
         }
         self.mark_impossible(install.coverage_witness());
-        self.record_channel_event(|channel| BackendRuntimeFilterEvent::ChannelUnavailable {
+        self.record_channel_event(|channel| WorkerRuntimeFilterEvent::ChannelUnavailable {
             channel,
             reason: UnavailableReason::ProducerFailed,
         });
-        self.publish_frontend_feedback(BackendFrontendFeedbackOutcome::ProducerUnavailable);
+        self.publish_coordinator_feedback(WorkerCoordinatorFeedbackOutcome::ProducerUnavailable);
         for consumer in self.consumers.values() {
             for route in &consumer.routes {
                 consumer
@@ -865,22 +868,23 @@ impl BackendRuntimeFilterSession {
             SnapshotAcquireOutcome::Published(snapshot) => {
                 let version = snapshot.logical_version();
                 self.record_channel_event(|channel| {
-                    BackendRuntimeFilterEvent::LogicalVersionPublished { channel, version }
+                    WorkerRuntimeFilterEvent::LogicalVersionPublished { channel, version }
                 });
                 if terminal == Some(LiveTerminal::Completed) {
                     self.record_channel_event(|channel| {
-                        BackendRuntimeFilterEvent::ChannelCompleted { channel, version }
+                        WorkerRuntimeFilterEvent::ChannelCompleted { channel, version }
                     });
                 }
             }
             SnapshotAcquireOutcome::Unavailable(reason) => {
                 let reason = *reason;
-                self.record_channel_event(|channel| {
-                    BackendRuntimeFilterEvent::ChannelUnavailable { channel, reason }
+                self.record_channel_event(|channel| WorkerRuntimeFilterEvent::ChannelUnavailable {
+                    channel,
+                    reason,
                 });
             }
             SnapshotAcquireOutcome::Cancelled => self.record_channel_event(|channel| {
-                BackendRuntimeFilterEvent::ChannelCancelled { channel }
+                WorkerRuntimeFilterEvent::ChannelCancelled { channel }
             }),
             SnapshotAcquireOutcome::Unsupported(_) | SnapshotAcquireOutcome::TimedOut => {}
         }
@@ -896,7 +900,7 @@ impl BackendRuntimeFilterSession {
         terminal: Option<LiveTerminal>,
     ) -> Result<(), RuntimeFilterContractViolation> {
         if terminal == Some(LiveTerminal::Completed) {
-            self.publish_frontend_feedback_for_snapshot(snapshot)?;
+            self.publish_coordinator_feedback_for_snapshot(snapshot)?;
         }
         self.publish_snapshot_to_consumers(snapshot, terminal)
     }
@@ -908,7 +912,7 @@ impl BackendRuntimeFilterSession {
     ) -> Result<(), RuntimeFilterContractViolation> {
         let logical_version = self.materialized_logical_version(snapshot);
         self.record_channel_event(
-            |channel| BackendRuntimeFilterEvent::LogicalVersionPublished {
+            |channel| WorkerRuntimeFilterEvent::LogicalVersionPublished {
                 channel,
                 version: logical_version,
             },
@@ -929,7 +933,7 @@ impl BackendRuntimeFilterSession {
                     ),
                 ) {
                     worker_runtime_filter::materializer::MaterializationOutcome::Published(bundle) => {
-                        match worker_runtime_filter::artifact_query::BackendRuntimeFilterArtifactQuery::membership_typed(&bundle, schema) {
+                        match worker_runtime_filter::artifact_query::WorkerRuntimeFilterArtifactQuery::membership_typed(&bundle, schema) {
                             Ok(query) => SnapshotAcquireOutcome::Published(Arc::new(
                                 RuntimeFilterSnapshot::new(
                                     consumer.contract.binding_id(),
@@ -963,7 +967,7 @@ impl BackendRuntimeFilterSession {
                         self.channel.max_artifact_bytes(),
                     ),
                 ) {
-                    Ok(bundle) => match worker_runtime_filter::artifact_query::BackendRuntimeFilterArtifactQuery::ordered(
+                    Ok(bundle) => match worker_runtime_filter::artifact_query::WorkerRuntimeFilterArtifactQuery::ordered(
                         &bundle,
                         order,
                     ) {
@@ -993,7 +997,7 @@ impl BackendRuntimeFilterSession {
                     .map_err(subscription_violation)?;
                 if self.owns_outbound_materialization_route(*route) {
                     self.events
-                        .record(BackendRuntimeFilterEvent::LoopbackDelivered {
+                        .record(WorkerRuntimeFilterEvent::LoopbackDelivered {
                             channel: BackendChannelIdentity::new(
                                 self.participant,
                                 consumer.contract.binding_id(),
@@ -1007,7 +1011,7 @@ impl BackendRuntimeFilterSession {
             }
         }
         if terminal == Some(LiveTerminal::Completed) {
-            self.record_channel_event(|channel| BackendRuntimeFilterEvent::ChannelCompleted {
+            self.record_channel_event(|channel| WorkerRuntimeFilterEvent::ChannelCompleted {
                 channel,
                 version: logical_version,
             });
@@ -1028,16 +1032,16 @@ impl BackendRuntimeFilterSession {
         }
         match terminal {
             LiveTerminal::CompletedWithoutArtifact => {
-                self.record_channel_event(|channel| BackendRuntimeFilterEvent::ChannelUnavailable {
+                self.record_channel_event(|channel| WorkerRuntimeFilterEvent::ChannelUnavailable {
                     channel,
                     reason: UnavailableReason::IncompleteCoverage,
                 })
             }
             LiveTerminal::Unavailable(reason) => self.record_channel_event(|channel| {
-                BackendRuntimeFilterEvent::ChannelUnavailable { channel, reason }
+                WorkerRuntimeFilterEvent::ChannelUnavailable { channel, reason }
             }),
             LiveTerminal::Cancelled => self.record_channel_event(|channel| {
-                BackendRuntimeFilterEvent::ChannelCancelled { channel }
+                WorkerRuntimeFilterEvent::ChannelCancelled { channel }
             }),
             LiveTerminal::Completed => {}
         }
@@ -1061,14 +1065,12 @@ impl BackendRuntimeFilterSession {
         reason = "Retained for staged backend runtime-filter domain and materialization integration."
     )]
     pub fn record_cancelled_if_open(&self) {
-        self.record_channel_event(|channel| BackendRuntimeFilterEvent::ChannelCancelled {
-            channel,
-        });
+        self.record_channel_event(|channel| WorkerRuntimeFilterEvent::ChannelCancelled { channel });
     }
 
     fn record_channel_event(
         &self,
-        event: impl Fn(BackendChannelIdentity) -> BackendRuntimeFilterEvent,
+        event: impl Fn(BackendChannelIdentity) -> WorkerRuntimeFilterEvent,
     ) {
         for binding_id in self
             .channel
@@ -1103,26 +1105,26 @@ impl BackendRuntimeFilterSession {
 
     fn requires_scope_presence(&self) -> bool {
         self.channel
-            .frontend_feedback_publication()
-            .is_some_and(BackendFrontendFeedbackPublication::publishes_required_scope_presence)
+            .coordinator_feedback_publication()
+            .is_some_and(WorkerCoordinatorFeedbackPublication::publishes_required_scope_presence)
     }
 
     /// Attempts exactly one terminal feedback publication through a weak receiver.
     /// Missing optional feedback widens pruning. Missing required feedback
-    /// leaves the original repair scope unavailable to the Frontend.
-    fn publish_frontend_feedback(&self, outcome: BackendFrontendFeedbackOutcome) {
-        let Some(publication) = self.channel.frontend_feedback_publication() else {
+    /// leaves the original repair scope unavailable to the Coordinator.
+    fn publish_coordinator_feedback(&self, outcome: WorkerCoordinatorFeedbackOutcome) {
+        let Some(publication) = self.channel.coordinator_feedback_publication() else {
             return;
         };
         if self
-            .frontend_feedback_published
+            .coordinator_feedback_published
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_err()
         {
             return;
         }
         let sink = self
-            .frontend_feedback_sink
+            .coordinator_feedback_sink
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .as_ref()
@@ -1137,28 +1139,28 @@ impl BackendRuntimeFilterSession {
         }
     }
 
-    fn publish_frontend_feedback_for_snapshot(
+    fn publish_coordinator_feedback_for_snapshot(
         &self,
         snapshot: &BackendReducedLogicalSnapshot,
     ) -> Result<(), RuntimeFilterContractViolation> {
-        let Some(publication) = self.channel.frontend_feedback_publication() else {
+        let Some(publication) = self.channel.coordinator_feedback_publication() else {
             return Ok(());
         };
         let outcome = self.prepare_delivery(|| {
             Ok(match snapshot.domain() {
                 BackendReducedLogicalDomain::Membership(domain) => {
                     let budget = publication.max_encoded_domain_bytes();
-                    frontend_feedback_outcome(
+                    coordinator_feedback_outcome(
                         RuntimeFilterFeedbackDomain::project(domain, budget),
                         budget,
                     )
                 }
                 BackendReducedLogicalDomain::OrderedBound(_) => {
-                    BackendFrontendFeedbackOutcome::TypeUnsupported
+                    WorkerCoordinatorFeedbackOutcome::TypeUnsupported
                 }
             })
         })?;
-        self.publish_frontend_feedback(outcome);
+        self.publish_coordinator_feedback(outcome);
         Ok(())
     }
 
@@ -1532,13 +1534,13 @@ impl BackendRuntimeFilterSession {
     }
 }
 
-struct BackendRuntimeFilterProducer {
-    session: Arc<BackendRuntimeFilterSession>,
+struct WorkerRuntimeFilterProducer {
+    session: Arc<WorkerRuntimeFilterSession>,
     binding_id: RuntimeFilterBindingId,
     task_key: UniqueId,
 }
 
-impl RuntimeFilterProducer for BackendRuntimeFilterProducer {
+impl RuntimeFilterProducer for WorkerRuntimeFilterProducer {
     fn max_contribution_bytes(&self) -> usize {
         self.session.policy().max_contribution_bytes()
     }
@@ -1581,7 +1583,7 @@ fn validate_producer_shape(
     channel: &BackendChannelInstall,
     expected: &BackendProducerInstall,
     producer: &BackendProducerInstall,
-) -> Result<(), BackendRuntimeFilterSessionError> {
+) -> Result<(), WorkerRuntimeFilterSessionError> {
     if producer.contract().channel_id() != channel.channel_id()
         || producer.contract().contract() != channel.execution_contract()
         || producer.contract().kind() != expected.contract().kind()
@@ -1589,7 +1591,7 @@ fn validate_producer_shape(
         || producer.contract().completion() != expected.contract().completion()
         || producer.max_contribution_bytes() != expected.max_contribution_bytes()
     {
-        return Err(BackendRuntimeFilterSessionError::ProducerShapeMismatch);
+        return Err(WorkerRuntimeFilterSessionError::ProducerShapeMismatch);
     }
     Ok(())
 }
@@ -1598,12 +1600,12 @@ fn validate_consumer_shape(
     channel: &BackendChannelInstall,
     producer: &BackendProducerInstall,
     consumer: &BackendConsumerInstall,
-) -> Result<(), BackendRuntimeFilterSessionError> {
+) -> Result<(), WorkerRuntimeFilterSessionError> {
     if consumer.contract().channel_id() != channel.channel_id()
         || consumer.contract().contract() != channel.execution_contract()
         || consumer.contract().reduction() != producer.contract().reduction()
     {
-        return Err(BackendRuntimeFilterSessionError::ConsumerContractMismatch);
+        return Err(WorkerRuntimeFilterSessionError::ConsumerContractMismatch);
     }
     Ok(())
 }
@@ -1611,11 +1613,11 @@ fn validate_consumer_shape(
 fn validate_consumer_only_shape(
     channel: &BackendChannelInstall,
     consumer: &BackendConsumerInstall,
-) -> Result<(), BackendRuntimeFilterSessionError> {
+) -> Result<(), WorkerRuntimeFilterSessionError> {
     if consumer.contract().channel_id() != channel.channel_id()
         || consumer.contract().contract() != channel.execution_contract()
     {
-        return Err(BackendRuntimeFilterSessionError::ConsumerContractMismatch);
+        return Err(WorkerRuntimeFilterSessionError::ConsumerContractMismatch);
     }
     Ok(())
 }
@@ -1639,16 +1641,16 @@ fn validate_open_partition(
     Ok(())
 }
 
-fn frontend_feedback_outcome(
+fn coordinator_feedback_outcome(
     projection: Result<RuntimeFilterFeedbackDomain, RuntimeFilterFeedbackDomainError>,
     budget: usize,
-) -> BackendFrontendFeedbackOutcome {
+) -> WorkerCoordinatorFeedbackOutcome {
     match projection.and_then(|domain| domain.encode(budget)) {
-        Ok(encoded) => BackendFrontendFeedbackOutcome::CanonicalDomain(Arc::from(encoded)),
+        Ok(encoded) => WorkerCoordinatorFeedbackOutcome::CanonicalDomain(Arc::from(encoded)),
         Err(RuntimeFilterFeedbackDomainError::ResourceLimit) => {
-            BackendFrontendFeedbackOutcome::DomainBudget
+            WorkerCoordinatorFeedbackOutcome::DomainBudget
         }
-        Err(_) => BackendFrontendFeedbackOutcome::TypeUnsupported,
+        Err(_) => WorkerCoordinatorFeedbackOutcome::TypeUnsupported,
     }
 }
 
@@ -1753,9 +1755,9 @@ mod tests {
         domain::{
             BackendChannelLifecycle, BackendCoverage, BackendCoverageWitnessId,
             BackendMaterializationPolicy, BackendProducerInstall,
-            CollectingBackendRuntimeFilterEventObserver,
+            CollectingWorkerRuntimeFilterEventObserver,
         },
-        fixture::BackendRuntimeFilterFixture,
+        fixture::WorkerRuntimeFilterFixture,
     };
 
     fn instance(raw: i64) -> UniqueId {
@@ -1764,8 +1766,8 @@ mod tests {
 
     fn channel_with_lifecycle(
         lifecycle: BackendChannelLifecycle,
-    ) -> (BackendChannelInstall, BackendRuntimeFilterFixture) {
-        let fixture = BackendRuntimeFilterFixture::membership();
+    ) -> (BackendChannelInstall, WorkerRuntimeFilterFixture) {
+        let fixture = WorkerRuntimeFilterFixture::membership();
         let schema = fixture.producer_contract().contract().clone();
         let first = BackendProducerInstall::new(
             fixture.producer_contract(),
@@ -1840,21 +1842,18 @@ mod tests {
         (channel, fixture)
     }
 
-    fn channel() -> (BackendChannelInstall, BackendRuntimeFilterFixture) {
+    fn channel() -> (BackendChannelInstall, WorkerRuntimeFilterFixture) {
         channel_with_lifecycle(BackendChannelLifecycle::CompleteOnce)
     }
 
-    fn session() -> (
-        Arc<BackendRuntimeFilterSession>,
-        BackendRuntimeFilterFixture,
-    ) {
+    fn session() -> (Arc<WorkerRuntimeFilterSession>, WorkerRuntimeFilterFixture) {
         let (channel, fixture) = channel();
         (
             Arc::new(
-                BackendRuntimeFilterSession::from_channel_install(
+                WorkerRuntimeFilterSession::from_channel_install(
                     fixture.identity(),
                     channel,
-                    Arc::new(CollectingBackendRuntimeFilterEventObserver::default()),
+                    Arc::new(CollectingWorkerRuntimeFilterEventObserver::default()),
                 )
                 .unwrap(),
             ),
@@ -1864,7 +1863,7 @@ mod tests {
 
     #[test]
     fn consumer_only_channel_installs_and_accepts_remote_publication() {
-        let fixture = BackendRuntimeFilterFixture::membership();
+        let fixture = WorkerRuntimeFilterFixture::membership();
         let schema = fixture.producer_contract().contract().clone();
         let consumer = BackendConsumerInstall::new(
             RuntimeFilterConsumerContract::membership_blocking(
@@ -1892,10 +1891,10 @@ mod tests {
             [],
         )
         .unwrap();
-        let session = BackendRuntimeFilterSession::from_channel_install(
+        let session = WorkerRuntimeFilterSession::from_channel_install(
             fixture.identity(),
             channel,
-            Arc::new(CollectingBackendRuntimeFilterEventObserver::default()),
+            Arc::new(CollectingWorkerRuntimeFilterEventObserver::default()),
         )
         .expect("consumer-only channel is a valid remote artifact endpoint");
         let binding = RuntimeFilterConsumerContract::membership_blocking(
@@ -1929,7 +1928,7 @@ mod tests {
 
     #[test]
     fn consumer_subscription_rejects_an_uninstalled_binding_at_bind_time() {
-        let fixture = BackendRuntimeFilterFixture::membership();
+        let fixture = WorkerRuntimeFilterFixture::membership();
         let schema = fixture.producer_contract().contract().clone();
         let consumer = BackendConsumerInstall::new(
             RuntimeFilterConsumerContract::membership_blocking(
@@ -1957,10 +1956,10 @@ mod tests {
             [],
         )
         .unwrap();
-        let session = BackendRuntimeFilterSession::from_channel_install(
+        let session = WorkerRuntimeFilterSession::from_channel_install(
             fixture.identity(),
             channel,
-            Arc::new(CollectingBackendRuntimeFilterEventObserver::default()),
+            Arc::new(CollectingWorkerRuntimeFilterEventObserver::default()),
         )
         .unwrap();
         let error = match session.subscribe(
@@ -2078,8 +2077,8 @@ mod tests {
     #[test]
     fn only_authorized_content_demand_emits_empty_after_every_producer_closes() {
         use crate::runtime_filter::domain::{
-            BackendFrontendFeedbackPublication, BackendMaterializationOwner,
-            BackendOutboundMaterializationGroup,
+            BackendMaterializationOwner, BackendOutboundMaterializationGroup,
+            WorkerCoordinatorFeedbackPublication,
         };
         use novarocks_execution::runtime_filter::{
             RuntimeFilterMembershipSchema, RuntimeFilterNullSemantics,
@@ -2087,14 +2086,14 @@ mod tests {
         };
 
         #[derive(Default)]
-        struct Feedback(Mutex<Vec<BackendFrontendFeedbackOutcome>>);
-        impl BackendFrontendFeedbackSink for Feedback {
+        struct Feedback(Mutex<Vec<WorkerCoordinatorFeedbackOutcome>>);
+        impl WorkerCoordinatorFeedbackSink for Feedback {
             fn try_publish(
                 &self,
                 _channel_id: RuntimeFilterChannelId,
                 _deployment_epoch: u64,
-                _publication: &BackendFrontendFeedbackPublication,
-                outcome: BackendFrontendFeedbackOutcome,
+                _publication: &WorkerCoordinatorFeedbackPublication,
+                outcome: WorkerCoordinatorFeedbackOutcome,
             ) {
                 self.0.lock().unwrap().push(outcome);
             }
@@ -2145,8 +2144,8 @@ mod tests {
                 .unwrap()],
             )
             .unwrap()
-            .with_frontend_feedback_publication(
-                BackendFrontendFeedbackPublication::new(
+            .with_coordinator_feedback_publication(
+                WorkerCoordinatorFeedbackPublication::new(
                     BackendMaterializationOwner::Aggregator,
                     digest,
                     1024,
@@ -2156,16 +2155,16 @@ mod tests {
             )
             .unwrap();
             let session = Arc::new(
-                BackendRuntimeFilterSession::from_channel_install(
-                    BackendRuntimeFilterFixture::membership().identity(),
+                WorkerRuntimeFilterSession::from_channel_install(
+                    WorkerRuntimeFilterFixture::membership().identity(),
                     channel,
-                    Arc::new(CollectingBackendRuntimeFilterEventObserver::default()),
+                    Arc::new(CollectingWorkerRuntimeFilterEventObserver::default()),
                 )
                 .unwrap(),
             );
             let feedback = Arc::new(Feedback::default());
-            let sink: Arc<dyn BackendFrontendFeedbackSink> = feedback.clone();
-            session.set_frontend_feedback_sink(Arc::downgrade(&sink));
+            let sink: Arc<dyn WorkerCoordinatorFeedbackSink> = feedback.clone();
+            session.set_coordinator_feedback_sink(Arc::downgrade(&sink));
             for (position, task) in [instance(37), instance(41)].into_iter().enumerate() {
                 let RuntimeFilterBindOutcome::Bound(local) = session
                     .open_producer(
@@ -2185,7 +2184,8 @@ mod tests {
             }
             let outcomes = feedback.0.lock().unwrap();
             if authorized {
-                let [BackendFrontendFeedbackOutcome::CanonicalDomain(bytes)] = outcomes.as_slice()
+                let [WorkerCoordinatorFeedbackOutcome::CanonicalDomain(bytes)] =
+                    outcomes.as_slice()
                 else {
                     panic!("the completed empty demand must have a canonical domain")
                 };
@@ -2197,7 +2197,7 @@ mod tests {
             } else {
                 assert!(matches!(
                     outcomes.as_slice(),
-                    [BackendFrontendFeedbackOutcome::ReductionUnavailable]
+                    [WorkerCoordinatorFeedbackOutcome::ReductionUnavailable]
                 ));
             }
         }
@@ -2206,9 +2206,8 @@ mod tests {
     #[test]
     fn required_scope_presence_accepts_exact_terminal_boolean_after_all_driver_closes() {
         use crate::runtime_filter::domain::{
-            BackendFrontendFeedbackPublication, BackendMaterializationOwner,
-            BackendParticipantInstall, BackendRouteRole, BackendRoutingChannel,
-            BackendRoutingShard,
+            BackendMaterializationOwner, BackendParticipantInstall, BackendRouteRole,
+            BackendRoutingChannel, BackendRoutingShard, WorkerCoordinatorFeedbackPublication,
         };
         use novarocks_execution::runtime_filter::{
             FunctionValueType, RuntimeFilterContributionKind, RuntimeFilterMembershipSchema,
@@ -2222,14 +2221,14 @@ mod tests {
         };
         use novarocks_local_program::{FilterMembershipSchema, FilterNullSemantics};
         #[derive(Default)]
-        struct Feedback(Mutex<Vec<BackendFrontendFeedbackOutcome>>);
-        impl BackendFrontendFeedbackSink for Feedback {
+        struct Feedback(Mutex<Vec<WorkerCoordinatorFeedbackOutcome>>);
+        impl WorkerCoordinatorFeedbackSink for Feedback {
             fn try_publish(
                 &self,
                 _id: RuntimeFilterChannelId,
                 _epoch: u64,
-                _publication: &BackendFrontendFeedbackPublication,
-                outcome: BackendFrontendFeedbackOutcome,
+                _publication: &WorkerCoordinatorFeedbackPublication,
+                outcome: WorkerCoordinatorFeedbackOutcome,
             ) {
                 self.0.lock().unwrap().push(outcome);
             }
@@ -2259,7 +2258,7 @@ mod tests {
             let witness = BackendCoverageWitnessId::new(29);
             let coverage = BackendCoverage::all_of([BackendCoverage::witness(witness)]).unwrap();
             let task = instance(37);
-            let identity = BackendRuntimeFilterFixture::membership().identity();
+            let identity = WorkerRuntimeFilterFixture::membership().identity();
             let channel = BackendChannelInstall::new(
                 id,
                 schema,
@@ -2274,7 +2273,7 @@ mod tests {
                 [],
             )
             .unwrap();
-            let publication = BackendFrontendFeedbackPublication::new(
+            let publication = WorkerCoordinatorFeedbackPublication::new(
                 BackendMaterializationOwner::DirectSource,
                 digest,
                 budget,
@@ -2288,7 +2287,7 @@ mod tests {
                     .is_err()
             );
             let channel = channel
-                .with_frontend_feedback_publication(
+                .with_coordinator_feedback_publication(
                     publication.with_required_scope_presence().unwrap(),
                 )
                 .unwrap();
@@ -2316,16 +2315,16 @@ mod tests {
             }
 
             let session = Arc::new(
-                BackendRuntimeFilterSession::from_channel_install(
+                WorkerRuntimeFilterSession::from_channel_install(
                     identity,
                     channel,
-                    Arc::new(CollectingBackendRuntimeFilterEventObserver::default()),
+                    Arc::new(CollectingWorkerRuntimeFilterEventObserver::default()),
                 )
                 .unwrap(),
             );
             let feedback = Arc::new(Feedback::default());
-            let sink: Arc<dyn BackendFrontendFeedbackSink> = feedback.clone();
-            session.set_frontend_feedback_sink(Arc::downgrade(&sink));
+            let sink: Arc<dyn WorkerCoordinatorFeedbackSink> = feedback.clone();
+            session.set_coordinator_feedback_sink(Arc::downgrade(&sink));
             let RuntimeFilterBindOutcome::Bound(local) = session
                 .open_producer(task, RuntimeFilterProducerOpenRequest::new(producer, 2))
                 .unwrap()
@@ -2384,7 +2383,7 @@ mod tests {
 
             let emitted = feedback.0.lock().unwrap();
             match emitted.as_slice() {
-                [BackendFrontendFeedbackOutcome::CanonicalDomain(bytes)] => {
+                [WorkerCoordinatorFeedbackOutcome::CanonicalDomain(bytes)] => {
                     assert_eq!(completion, RuntimeFilterSubmitOutcome::Completed);
                     let expected = ValueDomainDelta::new(
                         MembershipValues::boolean(present.then_some(true)),
@@ -2396,7 +2395,7 @@ mod tests {
                         RuntimeFilterFeedbackDomain::Exact(expected),
                     );
                 }
-                [BackendFrontendFeedbackOutcome::DomainBudget] if budget == 6 => {
+                [WorkerCoordinatorFeedbackOutcome::DomainBudget] if budget == 6 => {
                     assert_eq!(
                         completion,
                         RuntimeFilterSubmitOutcome::CompletedWithoutArtifact
@@ -2494,16 +2493,16 @@ mod tests {
     fn owned_complete_once_session(
         max_artifact_bytes: usize,
         profile: ConsumerArtifactProfile,
-        frontend_budget: Option<usize>,
+        coordinator_budget: Option<usize>,
     ) -> (
-        Arc<BackendRuntimeFilterSession>,
-        BackendRuntimeFilterFixture,
+        Arc<WorkerRuntimeFilterSession>,
+        WorkerRuntimeFilterFixture,
         Arc<CollectingMaterializedDeliveries>,
     ) {
         use crate::runtime_filter::domain::{
             BackendMaterializationOwner, BackendOutboundMaterializationGroup,
         };
-        let fixture = BackendRuntimeFilterFixture::membership();
+        let fixture = WorkerRuntimeFilterFixture::membership();
         let schema = fixture.producer_contract().contract().clone();
         let witness = BackendCoverageWitnessId::new(29);
         let route = BackendRouteEdgeId::new(101);
@@ -2542,28 +2541,28 @@ mod tests {
             .unwrap()],
         )
         .unwrap();
-        let channel = if let Some(budget) = frontend_budget {
+        let channel = if let Some(budget) = coordinator_budget {
             let RuntimeFilterExecutionContract::Membership(schema) = channel.execution_contract()
             else {
                 panic!("expected membership contract");
             };
-            let publication = BackendFrontendFeedbackPublication::new(
+            let publication = WorkerCoordinatorFeedbackPublication::new(
                 BackendMaterializationOwner::DirectSource,
                 schema.digest(),
                 budget,
             )
             .unwrap();
             channel
-                .with_frontend_feedback_publication(publication)
+                .with_coordinator_feedback_publication(publication)
                 .unwrap()
         } else {
             channel
         };
         let session = Arc::new(
-            BackendRuntimeFilterSession::from_channel_install(
+            WorkerRuntimeFilterSession::from_channel_install(
                 fixture.identity(),
                 channel,
-                Arc::new(CollectingBackendRuntimeFilterEventObserver::default()),
+                Arc::new(CollectingWorkerRuntimeFilterEventObserver::default()),
             )
             .unwrap(),
         );
@@ -2723,14 +2722,14 @@ mod tests {
         };
 
         #[derive(Default)]
-        struct Feedback(Mutex<Vec<BackendFrontendFeedbackOutcome>>);
-        impl BackendFrontendFeedbackSink for Feedback {
+        struct Feedback(Mutex<Vec<WorkerCoordinatorFeedbackOutcome>>);
+        impl WorkerCoordinatorFeedbackSink for Feedback {
             fn try_publish(
                 &self,
                 _channel_id: RuntimeFilterChannelId,
                 _epoch: u64,
-                _publication: &BackendFrontendFeedbackPublication,
-                outcome: BackendFrontendFeedbackOutcome,
+                _publication: &WorkerCoordinatorFeedbackPublication,
+                outcome: WorkerCoordinatorFeedbackOutcome,
             ) {
                 self.0.lock().unwrap().push(outcome);
             }
@@ -2754,8 +2753,8 @@ mod tests {
             let (session, fixture, deliveries) =
                 owned_complete_once_session(128, profile.clone(), Some(budget));
             let feedback = Arc::new(Feedback::default());
-            let sink: Arc<dyn BackendFrontendFeedbackSink> = feedback.clone();
-            session.set_frontend_feedback_sink(Arc::downgrade(&sink));
+            let sink: Arc<dyn WorkerCoordinatorFeedbackSink> = feedback.clone();
+            session.set_coordinator_feedback_sink(Arc::downgrade(&sink));
             let RuntimeFilterBindOutcome::Bound(producer) = session
                 .open_producer(
                     instance(37),
@@ -2788,7 +2787,7 @@ mod tests {
                 .close_partition(partition, ProducerSequence::new(2))
                 .unwrap();
             let receipts = feedback.0.lock().unwrap();
-            let [BackendFrontendFeedbackOutcome::CanonicalDomain(bytes)] = receipts.as_slice()
+            let [WorkerCoordinatorFeedbackOutcome::CanonicalDomain(bytes)] = receipts.as_slice()
             else {
                 panic!("one canonical range must be published");
             };
@@ -2855,11 +2854,11 @@ mod tests {
         release: Mutex<mpsc::Receiver<()>>,
     }
 
-    impl BackendRuntimeFilterEventObserver for BlockingFirstPublicationObserver {
-        fn record(&self, event: BackendRuntimeFilterEvent) {
+    impl WorkerRuntimeFilterEventObserver for BlockingFirstPublicationObserver {
+        fn record(&self, event: WorkerRuntimeFilterEvent) {
             if matches!(
                 event,
-                BackendRuntimeFilterEvent::LogicalVersionPublished {
+                WorkerRuntimeFilterEvent::LogicalVersionPublished {
                     version: LogicalVersion::FIRST,
                     ..
                 }
@@ -2888,12 +2887,8 @@ mod tests {
             release: Mutex::new(release_rx),
         });
         let session = Arc::new(
-            BackendRuntimeFilterSession::from_channel_install(
-                fixture.identity(),
-                channel,
-                observer,
-            )
-            .unwrap(),
+            WorkerRuntimeFilterSession::from_channel_install(fixture.identity(), channel, observer)
+                .unwrap(),
         );
         let RuntimeFilterBindOutcome::Bound(producer) = session
             .open_producer(

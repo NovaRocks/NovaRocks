@@ -137,7 +137,7 @@ NovaRocks 的 UPDATE 与所有 MERGE 形状只走 MOR。有删除效果时按上
 `copy-on-write` 或非法值均不能改变原 v3、类型与 ref 准入。
 
 MOR 更新行的 `_last_updated_sequence_number` 写 NULL，读时继承实际提交的 data sequence；
-其他 branch 先提交也不会使它落到预测的旧版本。入口：`novarocks/server/frontend/src/query_execution/dml/mutation_flow.rs`。
+其他 branch 先提交也不会使它落到预测的旧版本。入口：`novarocks/server/coordinator/src/query_execution/dml/mutation_flow.rs`。
 
 ### 赋值类型与必填约束
 

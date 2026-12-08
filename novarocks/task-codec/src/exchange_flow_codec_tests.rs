@@ -19,7 +19,7 @@ use super::*;
 use novarocks_execution_contract::TaskIdentity;
 use novarocks_proto_codec::ProtocolErrorKind;
 use novarocks_types::identity::{
-    AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+    AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
 };
 use prost::Message;
 
@@ -28,7 +28,7 @@ fn task(attempt: u64, ordinal: u32) -> TaskIdentity {
         QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(attempt).unwrap()).unwrap(),
         StageId::new(ordinal).unwrap(),
         TaskId::new(ordinal).unwrap(),
-        BackendProcessId::new_v7(),
+        WorkerProcessId::new_v7(),
     )
 }
 
@@ -74,7 +74,7 @@ fn missing_task_negative_node_cross_attempt_and_invalid_process_are_refused() {
             r.source_task
                 .as_mut()
                 .unwrap()
-                .backend_process_id
+                .worker_process_id
                 .as_mut()
                 .unwrap()
                 .value = vec![0; 16]
@@ -83,7 +83,7 @@ fn missing_task_negative_node_cross_attempt_and_invalid_process_are_refused() {
             r.destination_task
                 .as_mut()
                 .unwrap()
-                .backend_process_id
+                .worker_process_id
                 .as_mut()
                 .unwrap()
                 .value = vec![7; 15]
@@ -150,8 +150,8 @@ fn close_requires_explicit_disposition_and_exact_frozen_stream_fields() {
         |r| r.destination_task = None,
         |r| r.destination_task = Some(encode_task_identity(task(2, 2))),
         |r| {
-            r.destination_task.as_mut().unwrap().backend_process_id =
-                Some(encode_task_identity(task(1, 2)).backend_process_id.unwrap())
+            r.destination_task.as_mut().unwrap().worker_process_id =
+                Some(encode_task_identity(task(1, 2)).worker_process_id.unwrap())
         },
         |r| r.destination_node_id += 1,
         |r| r.source_task_key_hi += 1,

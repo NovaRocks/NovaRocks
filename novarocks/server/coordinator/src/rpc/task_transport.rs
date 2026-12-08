@@ -1,0 +1,148 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Task wire projection for the coordinator attempt host.
+//!
+//! Original sink/send wire capabilities and their current host tests.
+
+use std::collections::BTreeSet;
+#[cfg(test)]
+use std::collections::{BTreeMap, VecDeque};
+use std::fmt;
+#[cfg(test)]
+use std::future::Future;
+#[cfg(test)]
+use std::num::NonZeroU64;
+#[cfg(test)]
+use std::sync::Arc;
+#[cfg(test)]
+use std::sync::Mutex;
+#[cfg(test)]
+use std::task::Poll;
+use std::time::Duration;
+
+#[cfg(test)]
+use once_cell::sync::Lazy;
+#[cfg(test)]
+use prometheus::{HistogramOpts, HistogramVec, IntCounterVec, IntGaugeVec, Opts};
+#[cfg(test)]
+use prometheus::{IntCounter, Registry};
+
+use crate::task_execution::operation::OperationDispatchResult;
+#[cfg(test)]
+use novarocks_attempt::config::DispatchLane;
+#[cfg(test)]
+use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
+#[cfg(test)]
+use novarocks_execution::task_execution::TaskStatusCursor;
+use novarocks_execution::task_execution::{
+    AcquireParticipationAdmissionTicket, OperationKind, OperationOutcome, ParticipationRef,
+    TaskIdentity, TaskOperationId, UpdateParticipation,
+};
+#[cfg(test)]
+use novarocks_execution_contract::WorkerProcessDescriptor;
+use novarocks_proto::novarocks as proto;
+use novarocks_proto_codec::FieldPath;
+#[cfg(test)]
+use novarocks_proto_codec::rpc::RpcEndpointDomain;
+#[cfg(test)]
+use novarocks_proto_codec::rpc::RpcMethod;
+use novarocks_task_codec::domain::{stored_credential, stored_message};
+use novarocks_task_codec::operation as codec;
+use novarocks_task_codec::operation::{
+    CoveredStatusStreamEvent, CoveredStatusStreamFact, DecodedCoveredSubscription, ReceiptHeader,
+    decode_receipt_batch, encode_abort_participation,
+    encode_acquire_participation_admission_ticket, encode_advance_participation_domain,
+    encode_cancel_task, encode_control_operation_batch, encode_create_task,
+    encode_establish_participation, encode_operation_batch, encode_release_participation,
+    encode_renew_lease, encode_update_task,
+};
+use novarocks_task_codec::{TransportBudget, domain as codec_domain};
+#[cfg(test)]
+use novarocks_types::identity::WorkerProcessId;
+
+use novarocks_execution::task_execution::operation::ParticipationReceipt;
+
+use crate::task_execution::intent::{AckPayload, OperationAcknowledgement, OperationIntent};
+#[cfg(test)]
+use crate::task_execution::intent::{
+    DispatchBatch, TaskOperationQueueAdmission, TaskOperationSink, TaskOperationSubmit,
+};
+#[cfg(test)]
+use crate::wake::StatusIntakeWake;
+
+#[cfg(test)]
+use super::apply_send_owner::{ApplyReservations, OriginalDisposition};
+#[cfg(test)]
+use super::data_runtime::CoordinatorDataRuntime;
+#[cfg(test)]
+use super::transport::ChannelAcquisitionError;
+#[cfg(test)]
+use super::transport::Client;
+#[cfg(test)]
+use super::transport_supervisor::{
+    RpcTransportBackpressure, RpcTransportLane, RpcTransportReadyWake, RpcTransportWaiter,
+};
+
+mod joint_action;
+#[cfg(test)]
+pub(crate) use joint_action::RpcBatchAdmission;
+pub(crate) use joint_action::RpcCallSource;
+pub(crate) use joint_action::{RpcPhysicalOffer, clone_input_backing, original_run_encoding};
+#[cfg(test)]
+mod queue_input;
+#[cfg(test)]
+pub(crate) use queue_input::{queued_creation_quote, queued_intent_quote};
+
+#[cfg(test)]
+mod metrics;
+#[cfg(test)]
+mod send;
+#[cfg(test)]
+mod sink;
+pub(crate) mod wire;
+#[cfg(test)]
+use metrics::*;
+#[cfg(test)]
+use send::*;
+#[cfg(test)]
+use sink::*;
+#[cfg(test)]
+use wire::*;
+
+#[cfg(test)]
+pub(crate) use sink::RpcTaskOperationSink;
+#[cfg(test)]
+pub(crate) use sink::RpcTaskTransportCreationError;
+#[cfg(test)]
+pub(crate) use sink::{TaskAckIntake, TaskAckIntakeHandle, TaskOperationIntakeEvent};
+
+#[cfg(test)]
+fn is_small_control(intent: &OperationIntent) -> bool {
+    intent.method() == RpcMethod::ApplyTaskControlOperations
+}
+
+#[cfg(test)]
+pub(crate) mod tests;
+
+#[cfg(test)]
+#[path = "task_transport/action_input.rs"]
+mod action_input;
+#[cfg(test)]
+pub(crate) use action_input::{RpcApplyKnownInputLayouts, known_input_layouts_for_composition};
+#[cfg(test)]
+mod proposal_wait;

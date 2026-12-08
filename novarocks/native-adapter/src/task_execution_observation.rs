@@ -32,7 +32,7 @@ use novarocks_worker::{
 #[derive(Debug)]
 struct RpcTaskExecutionPorts {
     #[cfg(novarocks_dev_controls)]
-    observations: Option<Arc<crate::test_observation_controls::BackendObservationControls>>,
+    observations: Option<Arc<crate::test_observation_controls::WorkerObservationControls>>,
 }
 
 impl TaskProtocolObserver for RpcTaskExecutionPorts {
@@ -58,15 +58,15 @@ impl TaskResultLifecycle for RpcTaskExecutionPorts {
 
 impl TaskExecutionMetrics for RpcTaskExecutionPorts {
     fn record_task_created(&self) {
-        crate::backend_metrics::record_task_execution_task_created();
+        crate::worker_metrics::record_task_execution_task_created();
     }
 }
 
 /// Builds the role-local effects injected into the Worker task owner.
-pub fn backend_task_execution_ports(
+pub fn worker_task_execution_ports(
     execution_health: Arc<novarocks_execution::runtime::execution_health::ExecutionHealth>,
     #[cfg(novarocks_dev_controls)] observations: Option<
-        Arc<crate::test_observation_controls::BackendObservationControls>,
+        Arc<crate::test_observation_controls::WorkerObservationControls>,
     >,
     #[cfg(novarocks_dev_controls)] participation_observer: Option<
         Arc<dyn novarocks_worker::ParticipationLifecycleObserver>,
@@ -107,12 +107,12 @@ fn emit_participation_with(
     let execution = participation.query_execution_id();
     let separator = if extra.is_empty() { "" } else { " " };
     observer.observe(&format!(
-        "{name} execution_id={}:{}:{} frontend={} backend={}{separator}{extra}",
+        "{name} execution_id={}:{}:{} coordinator={} backend={}{separator}{extra}",
         execution.query_id().high(),
         execution.query_id().low(),
         execution.attempt_id().get(),
-        participation.frontend_process_id(),
-        participation.backend_process_id(),
+        participation.coordinator_process_id(),
+        participation.worker_process_id(),
     ));
 }
 
@@ -130,7 +130,7 @@ fn emit_task(
         execution.attempt_id().get(),
         identity.stage_id().get(),
         identity.task_id().get(),
-        identity.backend_process_id(),
+        identity.worker_process_id(),
     ));
 }
 
@@ -139,7 +139,7 @@ fn emit_task(
 /// base graph DOP; this marker carries no scheduling authority.
 #[cfg(novarocks_dev_controls)]
 pub(crate) fn emit_prepared_task_dop(
-    controls: Option<&crate::test_observation_controls::BackendObservationControls>,
+    controls: Option<&crate::test_observation_controls::WorkerObservationControls>,
     identity: TaskIdentity,
     task_key: novarocks_types::UniqueId,
     dop: usize,
@@ -157,7 +157,7 @@ pub(crate) fn emit_prepared_task_dop(
         execution.attempt_id().get(),
         identity.stage_id().get(),
         identity.task_id().get(),
-        identity.backend_process_id(),
+        identity.worker_process_id(),
         task_key.high(),
         task_key.low(),
     ));
@@ -167,7 +167,7 @@ pub(crate) fn emit_prepared_task_dop(
 /// renders the exact bound channel contract, with no installation authority.
 #[cfg(novarocks_dev_controls)]
 pub(crate) fn emit_prepared_client_root(
-    controls: Option<&crate::test_observation_controls::BackendObservationControls>,
+    controls: Option<&crate::test_observation_controls::WorkerObservationControls>,
     identity: TaskIdentity,
     contract: &novarocks_result_types::RootOutputContract,
 ) {
@@ -188,14 +188,14 @@ pub(crate) fn emit_prepared_client_root(
 
 #[cfg(novarocks_dev_controls)]
 fn emit(
-    controls: &crate::test_observation_controls::BackendObservationControls,
+    controls: &crate::test_observation_controls::WorkerObservationControls,
     event: TaskProtocolEvent,
 ) {
     let (execution, process) = match &event {
         TaskProtocolEvent::TaskCreateApplied { identity }
         | TaskProtocolEvent::TaskCreateIdempotent { identity }
         | TaskProtocolEvent::TaskTerminalRetained { identity, .. } => {
-            (identity.query_execution_id(), identity.backend_process_id())
+            (identity.query_execution_id(), identity.worker_process_id())
         }
         TaskProtocolEvent::ParticipationEstablishApplied { participation }
         | TaskProtocolEvent::ParticipationEstablishIdempotent { participation }
@@ -204,7 +204,7 @@ fn emit(
         | TaskProtocolEvent::ParticipationReleaseApplied { participation, .. }
         | TaskProtocolEvent::ParticipationAbortApplied { participation } => (
             participation.query_execution_id(),
-            participation.backend_process_id(),
+            participation.worker_process_id(),
         ),
     };
     if !controls.owns_backend(process) {
@@ -241,13 +241,13 @@ fn emit(
         } => {
             let execution = participation.query_execution_id();
             observer.observe(&format!(
-                "{} execution_id={}:{}:{} frontend={} backend={} sequence={}",
+                "{} execution_id={}:{}:{} coordinator={} backend={} sequence={}",
                 novarocks_failpoint::observation_marker::PARTICIPATION_LEASE_RENEWED,
                 execution.query_id().high(),
                 execution.query_id().low(),
                 execution.attempt_id().get(),
-                participation.frontend_process_id(),
-                participation.backend_process_id(),
+                participation.coordinator_process_id(),
+                participation.worker_process_id(),
                 sequence.get(),
             ));
         }
@@ -287,19 +287,19 @@ fn emit(
                 execution.attempt_id().get(),
                 identity.stage_id().get(),
                 identity.task_id().get(),
-                identity.backend_process_id(),
+                identity.worker_process_id(),
             ));
         }
         TaskProtocolEvent::ParticipationAbortApplied { participation } => {
             let execution = participation.query_execution_id();
             observer.observe(&format!(
-                "{} execution_id={}:{}:{} frontend={} backend={}",
+                "{} execution_id={}:{}:{} coordinator={} backend={}",
                 novarocks_failpoint::observation_marker::PARTICIPATION_ABORT_APPLIED,
                 execution.query_id().high(),
                 execution.query_id().low(),
                 execution.attempt_id().get(),
-                participation.frontend_process_id(),
-                participation.backend_process_id(),
+                participation.coordinator_process_id(),
+                participation.worker_process_id(),
             ));
         }
     }
@@ -307,7 +307,7 @@ fn emit(
 
 #[cfg(novarocks_dev_controls)]
 fn resolve_observer(
-    controls: &crate::test_observation_controls::BackendObservationControls,
+    controls: &crate::test_observation_controls::WorkerObservationControls,
     execution: novarocks_types::QueryExecutionId,
 ) -> Option<Arc<dyn novarocks_execution::runtime::exchange::TestEventObserver>> {
     match controls.observation_for(
@@ -332,7 +332,7 @@ pub(crate) struct PreparedTaskValueObservation {
 #[cfg(novarocks_dev_controls)]
 impl PreparedTaskValueObservation {
     pub(crate) fn resolve(
-        controls: Option<&crate::test_observation_controls::BackendObservationControls>,
+        controls: Option<&crate::test_observation_controls::WorkerObservationControls>,
         identity: TaskIdentity,
     ) -> Option<Self> {
         Some(Self {
@@ -350,7 +350,7 @@ impl PreparedTaskValueObservation {
             execution.attempt_id().get(),
             self.identity.stage_id().get(),
             self.identity.task_id().get(),
-            self.identity.backend_process_id(),
+            self.identity.worker_process_id(),
         ));
     }
 
@@ -526,10 +526,10 @@ impl PreparedTaskValueObservation {
 
 #[cfg(novarocks_dev_controls)]
 fn task_observer(
-    controls: &crate::test_observation_controls::BackendObservationControls,
+    controls: &crate::test_observation_controls::WorkerObservationControls,
     identity: TaskIdentity,
 ) -> Option<Arc<dyn novarocks_execution::runtime::exchange::TestEventObserver>> {
-    if !controls.owns_backend(identity.backend_process_id()) {
+    if !controls.owns_backend(identity.worker_process_id()) {
         return None;
     }
     resolve_observer(controls, identity.query_execution_id())

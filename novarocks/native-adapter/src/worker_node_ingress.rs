@@ -57,19 +57,19 @@ type Receipt = proto::TaskOperationReceipt;
 pub struct WorkerNodeTaskIngress {
     control: WorkerTaskControl,
     static_package_admission: Arc<StaticPackageAdmission>,
-    participation_host: Arc<crate::backend_task_execution::RpcParticipationHost>,
+    participation_host: Arc<crate::worker_task_execution::RpcParticipationHost>,
     #[cfg(novarocks_dev_controls)]
     test_controls: std::sync::OnceLock<Arc<crate::test_controls::RpcTestControls>>,
     #[cfg(novarocks_dev_controls)]
     test_update_host: std::sync::OnceLock<Arc<dyn novarocks_worker::TaskExecutionHost>>,
     #[cfg(novarocks_dev_controls)]
-    worker_drain_process: std::sync::OnceLock<novarocks_types::BackendProcessId>,
+    worker_drain_process: std::sync::OnceLock<novarocks_types::WorkerProcessId>,
 }
 impl WorkerNodeTaskIngress {
     pub fn new(
         control: WorkerTaskControl,
         static_package_admission: Arc<StaticPackageAdmission>,
-        participation_host: Arc<crate::backend_task_execution::RpcParticipationHost>,
+        participation_host: Arc<crate::worker_task_execution::RpcParticipationHost>,
     ) -> Arc<Self> {
         Arc::new(Self {
             control,
@@ -88,7 +88,7 @@ impl WorkerNodeTaskIngress {
         &self,
         controls: Arc<crate::test_controls::RpcTestControls>,
         execution: Arc<dyn novarocks_worker::TaskExecutionHost>,
-        worker_drain_process: Option<novarocks_types::BackendProcessId>,
+        worker_drain_process: Option<novarocks_types::WorkerProcessId>,
     ) -> Result<(), String> {
         if let Some(process) = worker_drain_process {
             self.worker_drain_process

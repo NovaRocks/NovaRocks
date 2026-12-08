@@ -23,7 +23,9 @@ use novarocks_execution_contract::{
     AcquireParticipationAdmissionTicket, AdmissionEpochCapability, AdmissionTicketId,
     LeaseValidFor, ParticipationAdmissionTicketReceipt,
 };
-use novarocks_types::{AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId};
+use novarocks_types::{
+    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
+};
 
 fn now(seconds: u64) -> MonotonicInstant {
     MonotonicInstant::from_origin(Duration::from_secs(seconds))
@@ -45,8 +47,8 @@ fn identity() -> QualificationIdentity {
 fn participation(seed: u128, attempt: u64) -> ParticipationRef {
     ParticipationRef::new(
         execution(attempt),
-        FrontendProcessId::try_from_bytes(operation(999).to_bytes()).unwrap(),
-        BackendProcessId::try_from_bytes(operation(seed).to_bytes()).unwrap(),
+        CoordinatorProcessId::try_from_bytes(operation(999).to_bytes()).unwrap(),
+        WorkerProcessId::try_from_bytes(operation(seed).to_bytes()).unwrap(),
     )
 }
 fn admission(seed: u128, valid_seconds: u64) -> QualifiedAdmission {

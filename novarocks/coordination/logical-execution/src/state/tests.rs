@@ -24,7 +24,7 @@ use novarocks_execution_contract::{
     OperationKind, ParticipationRef, SafeDetail,
     failure::{FailureClass, FailureFact, FailureProjection},
 };
-use novarocks_types::{AttemptId, BackendProcessId, FrontendProcessId};
+use novarocks_types::{AttemptId, CoordinatorProcessId, WorkerProcessId};
 
 fn execution(attempt: u64) -> QueryExecutionId {
     QueryExecutionId::new(QueryId::new(21, 22), AttemptId::new(attempt).unwrap()).unwrap()
@@ -54,7 +54,7 @@ fn prerequisites() -> ReplacementPrerequisites {
     }
 }
 fn original(seed: u128, detail: &str) -> ExecutionFailureInput {
-    let backend = BackendProcessId::try_from_bytes(
+    let backend = WorkerProcessId::try_from_bytes(
         OperationIds::new(IdSeed::new(seed, 100)).issue().to_bytes(),
     )
     .unwrap();
@@ -319,8 +319,8 @@ fn replacement_witness_is_rechecked_against_actual_running_attempt() {
     let mut ids = OperationIds::new(IdSeed::new(1, 100));
     let foreign_participation = ParticipationRef::new(
         execution(2),
-        FrontendProcessId::try_from_bytes(ids.issue().to_bytes()).unwrap(),
-        BackendProcessId::try_from_bytes(ids.issue().to_bytes()).unwrap(),
+        CoordinatorProcessId::try_from_bytes(ids.issue().to_bytes()).unwrap(),
+        WorkerProcessId::try_from_bytes(ids.issue().to_bytes()).unwrap(),
     );
     let operation_id = ids.issue();
     let input = ExecutionFailureInput::new(
@@ -339,7 +339,7 @@ fn replacement_witness_is_rechecked_against_actual_running_attempt() {
         &input,
         foreign_participation,
         operation_id,
-        BackendProcessId::try_from_bytes(ids.issue().to_bytes()).unwrap(),
+        WorkerProcessId::try_from_bytes(ids.issue().to_bytes()).unwrap(),
     )
     .unwrap();
     let mut failed = ExecutionFailure::from_input(input);

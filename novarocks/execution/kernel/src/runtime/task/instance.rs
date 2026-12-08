@@ -226,7 +226,7 @@ pub struct TaskInstanceSpec {
     sink_assignment: TaskSinkAssignment,
     runtime_options: TaskRuntimeOptions,
     pipeline_dop: NonZeroUsize,
-    backend_num: InstanceOrdinal,
+    instance_ordinal: InstanceOrdinal,
 }
 
 impl TaskInstanceSpec {
@@ -239,7 +239,7 @@ impl TaskInstanceSpec {
         sink_assignment: TaskSinkAssignment,
         runtime_options: TaskRuntimeOptions,
         pipeline_dop: NonZeroUsize,
-        backend_num: InstanceOrdinal,
+        instance_ordinal: InstanceOrdinal,
     ) -> Self {
         Self {
             contract_version,
@@ -250,7 +250,7 @@ impl TaskInstanceSpec {
             sink_assignment,
             runtime_options,
             pipeline_dop,
-            backend_num,
+            instance_ordinal,
         }
     }
 
@@ -286,8 +286,8 @@ impl TaskInstanceSpec {
         self.pipeline_dop
     }
 
-    pub const fn backend_num(&self) -> InstanceOrdinal {
-        self.backend_num
+    pub const fn instance_ordinal(&self) -> InstanceOrdinal {
+        self.instance_ordinal
     }
 }
 
@@ -476,6 +476,6 @@ mod tests {
         );
         assert!(spec.runtime_options().typed_result_sink());
         assert_eq!(spec.pipeline_dop().get(), 4);
-        assert_eq!(spec.backend_num().get(), 0);
+        assert_eq!(spec.instance_ordinal().get(), 0);
     }
 }

@@ -786,7 +786,7 @@ impl LogicalExecutionRuntimeRegistryHandle {
     }
 
     #[cfg(test)]
-    pub(crate) fn active_backend_registration_health(
+    pub(crate) fn active_worker_registration_health(
         &self,
         registration: &LogicalExecutionRegistration,
     ) -> Option<crate::api::QueryExecutionError> {
@@ -1848,7 +1848,7 @@ mod tests {
     };
     use novarocks_coordination_types::AttemptActivationIdentity;
     use novarocks_execution_contract::TaskIdentity;
-    use novarocks_types::identity::{AttemptId, BackendProcessId, FrontendProcessId};
+    use novarocks_types::identity::{AttemptId, CoordinatorProcessId, WorkerProcessId};
     use novarocks_types::{StageId, TaskId};
     use std::future::Future;
     use std::num::NonZeroUsize;
@@ -1862,8 +1862,8 @@ mod tests {
     fn participation(execution: QueryExecutionId) -> ParticipationRef {
         ParticipationRef::new(
             execution,
-            FrontendProcessId::new_v7(),
-            BackendProcessId::new_v7(),
+            CoordinatorProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         )
     }
     fn root(participation: ParticipationRef) -> TaskIdentity {
@@ -1871,7 +1871,7 @@ mod tests {
             participation.query_execution_id(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            participation.backend_process_id(),
+            participation.worker_process_id(),
         )
     }
     fn borrowed(original: &LogicalExecutionRegistration) -> LogicalExecutionRegistration {
@@ -2142,12 +2142,8 @@ mod tests {
             .active_backend
             .blocks_registration(exact, unknown.generation);
         let one_return = handle.active_backend_custody_count() == 1;
-        let a_health_kept = handle
-            .active_backend_registration_health(&unknown)
-            .is_some();
-        let b_health_absent = handle
-            .active_backend_registration_health(&healthy)
-            .is_none();
+        let a_health_kept = handle.active_worker_registration_health(&unknown).is_some();
+        let b_health_absent = handle.active_worker_registration_health(&healthy).is_none();
         let original_entries_and_return = handle.entry_count() == 2;
         // This component has no physical Backend/AP resource. Only its explicit
         // process-exit disposition releases the unresolved passive return slot.

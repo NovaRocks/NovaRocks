@@ -4380,7 +4380,7 @@ pub fn builtin_engine_function_catalog() -> &'static EngineFunctionCatalog {
 /// - Non-reproducible *side effect*: `sleep` returns a constant `true`, but its
 ///   whole observable behavior is the delay it imposes on the evaluating
 ///   thread. Classifying it `Immutable` let `FoldConstant` evaluate
-///   `sleep(10)` on the frontend during logical normalization, which blocked
+///   `sleep(10)` on the coordinator during logical normalization, which blocked
 ///   the planner for the sleep duration and then shipped a bare `true` to the
 ///   backends — the delay disappeared from execution entirely. This matches
 ///   the reference engine, which groups `sleep` with `rand`/`random`/`uuid`

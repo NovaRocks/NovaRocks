@@ -28,10 +28,10 @@ use arrow::array::{ArrayRef, Int64Array, StructArray};
 use novarocks_execution::runtime::query_memory::QueryMemoryBinding;
 use novarocks_memory::lane::{RecordRef, global_store};
 use novarocks_memory::{AuthorityConfig, ExternalRef, MemoryAuthority, WorkPublicationError};
-use novarocks_native_adapter::backend_task_execution::node_test_support::{
+use novarocks_native_adapter::worker_task_execution::node_test_support::{
     PreparationStop, RpcNodePreparation,
 };
-use novarocks_native_adapter::backend_task_execution::{
+use novarocks_native_adapter::worker_task_execution::{
     TypeMaterializationJournal, TypeMaterializationRefusal, materialize_package_types_for_test,
 };
 use novarocks_plan_codec::host_projection_v2::ProjectionFailure;
@@ -305,11 +305,11 @@ fn original_type_host_preserves_original_worker_stop() {
 fn preparation_identity(
     execution: novarocks_types::identity::QueryExecutionId,
 ) -> novarocks_execution_contract::TaskIdentity {
-    use novarocks_types::identity::{BackendProcessId, StageId, TaskId};
+    use novarocks_types::identity::{StageId, TaskId, WorkerProcessId};
     novarocks_execution_contract::TaskIdentity::new(
         execution,
         StageId::new(1).unwrap(),
         TaskId::new(1).unwrap(),
-        BackendProcessId::new_v7(),
+        WorkerProcessId::new_v7(),
     )
 }

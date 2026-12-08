@@ -817,7 +817,7 @@ fn a_compiled_scan_submission_binds_its_task_source_and_runs_into_the_result_ses
         ..LocalTaskPrepareContext::default()
     };
     use novarocks_execution_contract::{TaskFailurePhase, TaskIdentity};
-    use novarocks_types::{AttemptId, BackendProcessId, QueryExecutionId, StageId, TaskId};
+    use novarocks_types::{AttemptId, QueryExecutionId, StageId, TaskId, WorkerProcessId};
     let execution =
         QueryExecutionId::new(submission.instance().query_id(), AttemptId::new(1).unwrap())
             .unwrap();
@@ -825,7 +825,7 @@ fn a_compiled_scan_submission_binds_its_task_source_and_runs_into_the_result_ses
         execution,
         StageId::new(1).unwrap(),
         TaskId::new(1).unwrap(),
-        BackendProcessId::new_v7(),
+        WorkerProcessId::new_v7(),
     );
     let owner = crate::runtime::task_control::test_support::owner_for(identity);
     let runtime = crate::runtime::execution_runtime::test_execution_runtime();

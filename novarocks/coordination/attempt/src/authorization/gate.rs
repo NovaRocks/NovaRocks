@@ -762,7 +762,7 @@ mod tests {
             config::DispatchLane,
             terminal::GatePreparation,
         };
-        use novarocks_types::BackendProcessId;
+        use novarocks_types::WorkerProcessId;
 
         struct Units(usize);
         impl StepContext for Units {
@@ -778,7 +778,7 @@ mod tests {
                 &mut self,
                 _: DispatchLane,
                 _: bool,
-                _: BackendProcessId,
+                _: WorkerProcessId,
                 _: usize,
                 _: usize,
             ) -> QueueStage {

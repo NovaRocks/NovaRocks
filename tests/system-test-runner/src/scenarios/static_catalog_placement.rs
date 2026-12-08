@@ -223,10 +223,10 @@ impl Scenario for StaticCatalogPlacement {
             "an impossible catalog placement admitted tasks: before={after_events:?}; after={after:?}"
         );
 
-        let before = context.handle().launched_backend_topology()?;
+        let before = context.handle().launched_worker_topology()?;
         let deadline = context.deadline();
         context.handle().restart_be_until(0, deadline)?;
-        let replacement = context.handle().launched_backend_topology()?;
+        let replacement = context.handle().launched_worker_topology()?;
         ensure!(
             before[0].process_id != replacement[0].process_id
                 && before[1..]
@@ -371,7 +371,7 @@ struct BackendTaskCounts {
 
 fn task_counts(handle: &CrossProcessCluster) -> Result<Vec<BackendTaskCounts>> {
     handle
-        .launched_backend_topology()?
+        .launched_worker_topology()?
         .into_iter()
         .enumerate()
         .map(|(index, row)| {

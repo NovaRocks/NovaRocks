@@ -36,20 +36,20 @@ impl ProviderTestSlots {
             .push(registry);
         Ok(())
     }
-    pub fn bind_frontend(
+    pub fn bind_coordinator(
         &self,
         scope: &SessionScope,
-    ) -> Result<novarocks_frontend::test_session::FrontendProviderTestBindings, String> {
-        let result = self.try_bind_frontend(scope);
+    ) -> Result<novarocks_coordinator::test_session::CoordinatorProviderTestBindings, String> {
+        let result = self.try_bind_coordinator(scope);
         if result.is_err() {
             self.iceberg.close();
         }
         result
     }
-    fn try_bind_frontend(
+    fn try_bind_coordinator(
         &self,
         scope: &SessionScope,
-    ) -> Result<novarocks_frontend::test_session::FrontendProviderTestBindings, String> {
+    ) -> Result<novarocks_coordinator::test_session::CoordinatorProviderTestBindings, String> {
         self.iceberg
             .activate(scope.grants_for(IcebergObservationSlot::DOMAIN))
             .map_err(str::to_owned)?;
@@ -62,7 +62,7 @@ impl ProviderTestSlots {
         let writer = self.iceberg.clone();
         let close = self.iceberg.clone();
         Ok(
-            novarocks_frontend::test_session::FrontendProviderTestBindings {
+            novarocks_coordinator::test_session::CoordinatorProviderTestBindings {
                 pin_writer_input: Some(Arc::new(move |input| {
                     input_writer.pin_statement_input(input)
                 })),
@@ -80,7 +80,7 @@ impl ProviderTestSlots {
     pub fn bind_backend(
         &self,
         scope: &SessionScope,
-    ) -> Result<Option<novarocks_native_adapter::backend_test_session::ProviderCloseHook>, String>
+    ) -> Result<Option<novarocks_native_adapter::worker_test_session::ProviderCloseHook>, String>
     {
         self.iceberg
             .activate(scope.grants_for(IcebergObservationSlot::DOMAIN))

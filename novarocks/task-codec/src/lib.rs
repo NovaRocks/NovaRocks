@@ -115,7 +115,8 @@ mod tests {
     use novarocks_proto::{common, filter, novarocks};
     use novarocks_proto_codec::{FieldPath, ProtocolErrorKind};
     use novarocks_types::identity::{
-        AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+        AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+        WorkerProcessId,
     };
     use prost::Message;
     use std::time::Duration;
@@ -129,11 +130,11 @@ mod tests {
             .expect("nonzero query")
     }
 
-    fn backend() -> BackendProcessId {
-        BackendProcessId::new_v7()
+    fn backend() -> WorkerProcessId {
+        WorkerProcessId::new_v7()
     }
 
-    fn identity(stage: u32, task: u32, process: BackendProcessId) -> TaskIdentity {
+    fn identity(stage: u32, task: u32, process: WorkerProcessId) -> TaskIdentity {
         TaskIdentity::new(
             execution(),
             StageId::new(stage).expect("nonzero stage"),
@@ -142,8 +143,8 @@ mod tests {
         )
     }
 
-    fn participation(process: BackendProcessId) -> ParticipationRef {
-        ParticipationRef::new(execution(), FrontendProcessId::new_v7(), process)
+    fn participation(process: WorkerProcessId) -> ParticipationRef {
+        ParticipationRef::new(execution(), CoordinatorProcessId::new_v7(), process)
     }
 
     /// A descriptor and an envelope that actually pair.
@@ -222,7 +223,7 @@ mod tests {
     }
 
     fn create_request(
-        process: BackendProcessId,
+        process: WorkerProcessId,
         target_participation: ParticipationRef,
     ) -> novarocks::CreateTaskRequest {
         novarocks::CreateTaskRequest {
@@ -253,7 +254,7 @@ mod tests {
 
     /// A descriptor with no exchange topology at all, which is the shape of a
     /// single-fragment root task.
-    fn simple_descriptor(process: BackendProcessId) -> novarocks::TaskDescriptor {
+    fn simple_descriptor(process: WorkerProcessId) -> novarocks::TaskDescriptor {
         novarocks::TaskDescriptor {
             identity: Some(encode_task_identity(identity(2, 3, process))),
             task_key: Some(unique(7, 8)),
@@ -562,7 +563,7 @@ mod tests {
         );
 
         let short_process = novarocks::TaskIdentity {
-            backend_process_id: Some(novarocks::BackendProcessId {
+            worker_process_id: Some(novarocks::WorkerProcessId {
                 value: vec![0u8; 8],
             }),
             ..encoded.clone()
@@ -575,7 +576,7 @@ mod tests {
         );
 
         let nil_process = novarocks::TaskIdentity {
-            backend_process_id: Some(novarocks::BackendProcessId {
+            worker_process_id: Some(novarocks::WorkerProcessId {
                 value: vec![0u8; 16],
             }),
             ..encoded
@@ -587,23 +588,23 @@ mod tests {
     }
 
     #[test]
-    fn a_participation_reference_round_trips_with_its_frontend_fence() {
+    fn a_participation_reference_round_trips_with_its_coordinator_fence() {
         let value = participation(backend());
         let encoded = encode_participation_ref(value);
         assert_eq!(
             decode_participation_ref(&encoded, FieldPath::root("participation")),
             Ok(value)
         );
-        let missing_frontend = novarocks::ParticipationRef {
-            frontend_process_id: None,
+        let missing_coordinator = novarocks::ParticipationRef {
+            coordinator_process_id: None,
             ..encoded
         };
         assert_eq!(
-            decode_participation_ref(&missing_frontend, FieldPath::root("participation"))
-                .expect_err("the frontend fence is required")
+            decode_participation_ref(&missing_coordinator, FieldPath::root("participation"))
+                .expect_err("the coordinator fence is required")
                 .path()
                 .to_string(),
-            "participation.frontend_process_id"
+            "participation.coordinator_process_id"
         );
     }
 
@@ -650,7 +651,7 @@ mod tests {
         };
         assert!(
             decode_lease_receipt(&zero_effective, FieldPath::root("lease")).is_err(),
-            "the frontend schedules from the effective duration, so it cannot be zero"
+            "the coordinator schedules from the effective duration, so it cannot be zero"
         );
     }
 
@@ -1403,7 +1404,7 @@ mod tests {
             &ProtocolErrorKind::InvalidValue
         );
 
-        let other_participation = participation(BackendProcessId::new_v7());
+        let other_participation = participation(WorkerProcessId::new_v7());
         let wrong_participation = AcquireParticipationAdmissionTicket::new(
             request.envelope().operation_id(),
             other_participation,
@@ -2205,11 +2206,11 @@ mod tests {
         );
     }
 
-    /// The frontend encodes and the backend decodes, so the two halves have to
+    /// The coordinator encodes and the backend decodes, so the two halves have to
     /// agree. Going through the encode side and back is the only check that
     /// catches them drifting apart.
     #[test]
-    fn what_the_frontend_encodes_is_what_the_backend_decodes() {
+    fn what_the_coordinator_encodes_is_what_the_backend_decodes() {
         use super::operation::{
             encode_cancel_task, encode_create_task, encode_operation_batch,
             encode_release_participation, encode_renew_lease,
@@ -2387,7 +2388,7 @@ mod tests {
     // Acknowledgement bodies
     //
     // These close the direction the wire could not previously answer: the
-    // frontend could send an operation and read its outcome, but could not
+    // coordinator could send an operation and read its outcome, but could not
     // read what the backend accepted. An applied create whose body cannot be
     // decoded settles as a missing receipt, which reads to the scheduler as
     // "installed nothing".
@@ -2397,7 +2398,7 @@ mod tests {
     fn a_neutral_task_domain_encodes_back_to_what_it_was_decoded_from() {
         use super::domain::{decode_task_domain, encode_neutral_task_domain};
 
-        // The frontend holds its domains neutrally, behind a fingerprint. If
+        // The coordinator holds its domains neutrally, behind a fingerprint. If
         // the encode direction could not project them back, the only way to
         // put one on the wire would be to rebuild it from the neutral fields
         // -- and the split payload has no neutral form at all, so that would
@@ -3328,9 +3329,9 @@ mod tests {
         };
         use novarocks_execution_contract::task_execution::operation::ParticipationReceipt;
 
-        // The cause is the only statement of why a participation the frontend still
+        // The cause is the only statement of why a participation the coordinator still
         // believed in is gone. Validating and discarding it would leave the
-        // frontend with a terminal state and no reason.
+        // coordinator with a terminal state and no reason.
         let process = backend();
         let participation_ref = participation(process);
         let ack = encode_participation_ack(
@@ -3370,7 +3371,7 @@ mod tests {
 
         // The release acknowledgement is the only message that carries a
         // backend's terminal runtime-filter observation. A codec that dropped
-        // it would leave every part of the carrier correct and the frontend
+        // it would leave every part of the carrier correct and the coordinator
         // with nothing.
         let sealed = novarocks_proto_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry::parse(
             novarocks::QueryTerminalProfileContributionTelemetry {

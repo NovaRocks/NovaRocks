@@ -13,9 +13,9 @@ provenance:
   - "discussion: 2026-12-07, HTTP worker registration and coordinator pull"
 code-anchors:
   - "novarocks/native-adapter/src/backend_announce.rs (BackendAnnounceSupervisor)"
-  - "novarocks/server/frontend/src/worker_announce.rs (routes)"
-  - "novarocks/server/frontend/src/topology.rs (ClusterBackendService)"
-  - "novarocks/server/frontend/src/rpc/data_runtime.rs (FrontendDataRuntime)"
+  - "novarocks/server/coordinator/src/worker_announce.rs (routes)"
+  - "novarocks/server/coordinator/src/topology.rs (ClusterBackendService)"
+  - "novarocks/server/coordinator/src/rpc/data_runtime.rs (CoordinatorDataRuntime)"
 ---
 
 ## 问题
@@ -31,7 +31,7 @@ worker 如何加入 coordinator，coordinator 又凭什么决定某个地址上�
 | 加入意图 | worker 向 `discovery.uri` 的每个入口公告自己的 Control 地址。主 HTTP 监听验证绑定 worker 身份的部署 JWT 后登记 30 秒。 |
 | 新放置资格 | coordinator 从每个登记地址拉取身份、不可变描述符和动态状态，并以准确进程与摘要核实所需 catalog 清单。 |
 | 准确替换 | 同一登记代内首次核实继任者时发布。绑定原代的在途 attempt 持有首个继任者证据直至实际退出。 |
-| 配置与诊断 | 管理 schema 3 按控制地址显示登记、公告者、拉取事实及资格。SQL 节点行使用已核实进程。 |
+| 配置与诊断 | workers schema 4 按 Control 地址显示登记、公告者、拉取身份及资格，并报告同名安装冲突。cluster schema 5 同时公布本机安装名与进程 UUID。SQL 节点行使用安装名。 |
 
 ## 考虑过的选项
 
@@ -42,7 +42,7 @@ worker 如何加入 coordinator，coordinator 又凭什么决定某个地址上�
 ## 裁决
 
 1. **登记只表达加入意图。** worker 在心跳可用时立即公告，随后每 5 秒按入口独立发送。请求用裸 JWT 的 `X-NovaRocks-Internal-Bearer` 专头认证。只有有效公告能刷新 30 秒登记。公告方进程 ID 用于诊断。数据与控制 RPC 监听由 worker 持有，分别缺省 9080 和 9081。
-2. **拉取拥有放置结论。** coordinator 按控制地址核对部署和描述符。Heartbeat 首次探测无预期进程 ID，manifest、Task 和 Participation 仍要求精确进程。新成员 RPC 优先沿 coordinator 向 worker 拉取的方向扩展。
+2. **拉取拥有放置结论。** coordinator 按控制地址核对部署和描述符。Heartbeat 首次探测无预期进程 ID，在不可变描述符取得 worker 的安装名与进程 ID。同版应答须带有效安装名，已识别异版可暂缺安装名且不能参与放置。manifest、Task 和 Participation 仍要求精确进程。新成员 RPC 优先沿 coordinator 向 worker 拉取的方向扩展。
 3. **替换在登记代内单向推进。** 当前进程被确认替换后进入该行的退休集合，旧地址通道代次与旧进程通道失效。后续新探测得到任何退休身份只更新诊断。登记过期释放行及其退休集合。正在运行的 attempt 继续读取被冻结的原代替换事实，单独过期只撤销新放置。
 4. **HTTPS 入口显式可信。** RPC 采用 `automatic` 或 `pem` 时公告入口全用 HTTPS。worker 校验系统根与主机名，显式 `SSL_CERT_FILE` 或 `SSL_CERT_DIR` 所选集合有加载或导入失败时停用受影响的 HTTPS 客户端。两变量作用于整个 worker 进程，未来采用原生根的 Iceberg 或 S3 客户端也可能继承同一来源。HTTP 公告不跟随重定向或环境代理。受信反代可承接 TLS 和路径前缀，附加转发头时 coordinator 的主监听明确选择 `IGNORE`。
 

@@ -440,13 +440,13 @@ mod tests {
     fn layout_bound_covers_repeated_typed_identity_and_generated_arrays_in_both_wire_forms() {
         use novarocks_execution_contract::identity::TaskIdentity;
         use novarocks_types::identity::{
-            AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+            AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
         };
         let identity = TaskIdentity::new(
             QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            BackendProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         );
         let id = TaskOperationId::new_v7();
         for packed in [false, true] {

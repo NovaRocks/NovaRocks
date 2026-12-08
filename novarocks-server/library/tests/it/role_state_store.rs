@@ -16,7 +16,7 @@
 // under the License.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -25,7 +25,9 @@ use novarocks_server_application::launch::{
     ResolvedServerLaunch, parse_launch_args, resolve_server_launch,
 };
 use novarocks_state_store::{
-    CommitOutcome, Key, Precondition, StateStoreOpenRequest, StateStoreProviderFactory, Value,
+    CommitOutcome, Key, Precondition, StateRecord, StateStore, StateStoreError,
+    StateStoreErrorKind, StateStoreOpenRequest, StateStoreProviderFactory,
+    StateStoreProviderInstance, StoreRevision, Value,
 };
 use novarocks_state_store_runtime::StateStoreRunPolicy;
 use novarocks_state_store_sqlite::{SQLITE_STATE_STORE_DESCRIPTOR, SqliteStateStoreContribution};
@@ -138,6 +140,43 @@ fn server_load_resolves_private_environment_references_without_secret_diagnostic
 
 const SECRET_CONFIG: &str =
     "internal-communication.shared-secret=0123456789abcdef0123456789abcdef\n";
+const DEFAULT_SQLITE_PATH: &str = "novarocks/coordinator-state.sqlite";
+const RETIRED_DEFAULT_SQLITE_PATH: &str = "novarocks/frontend-state.sqlite";
+
+async fn open_sqlite(
+    path: PathBuf,
+    cluster_id: String,
+) -> Result<Box<dyn StateStoreProviderInstance>, StateStoreError> {
+    Box::new(SqliteStateStoreContribution::new(path).into_factory())
+        .open(StateStoreOpenRequest {
+            cluster_id,
+            limits: SQLITE_STATE_STORE_DESCRIPTOR.capacity.limits(),
+            deadline: Instant::now() + Duration::from_secs(5),
+        })
+        .await
+}
+
+async fn put_record(
+    store: &dyn StateStore,
+    key: &Key,
+    value: &Value,
+) -> anyhow::Result<StoreRevision> {
+    let (attempt, _observation) = store.attempts().reserve()?;
+    let mut txn = store.begin_write(attempt, "launcher path test").await?;
+    txn.put(key.clone(), value.clone(), Precondition::Any)
+        .await?;
+    match txn.commit().await {
+        CommitOutcome::Committed(receipt) => Ok(receipt.revision),
+        outcome => anyhow::bail!("SQLite commit failed: {outcome:?}"),
+    }
+}
+
+async fn read_record(store: &dyn StateStore, key: &Key) -> anyhow::Result<Option<StateRecord>> {
+    let mut txn = store.begin_read().await?;
+    let record = txn.get(key).await?;
+    txn.abort().await?;
+    Ok(record)
+}
 
 fn assert_refusal(loaded: anyhow::Result<NovaRocksConfig>, expected: &str) {
     let error = match loaded {
@@ -233,7 +272,7 @@ async fn literal_launcher_root_and_default_sqlite_identity_reach_the_original_ow
     )?;
     let prepared = load(temp.path())?;
     let sqlite = &prepared.state_store.as_ref().unwrap().store;
-    let path = literal.join("novarocks/frontend-state.sqlite");
+    let path = literal.join(DEFAULT_SQLITE_PATH);
     assert_eq!(sqlite.path, path);
     assert_eq!(sqlite.cluster_id, "default");
     assert_eq!(prepared.application, ApplicationConfig::default());
@@ -244,13 +283,7 @@ async fn literal_launcher_root_and_default_sqlite_identity_reach_the_original_ow
     assert!(!path.exists(), "preflight must not open SQLite");
 
     for cluster in ["default", "other", "default"] {
-        let opened = Box::new(SqliteStateStoreContribution::new(path.clone()).into_factory())
-            .open(StateStoreOpenRequest {
-                cluster_id: cluster.to_owned(),
-                limits: SQLITE_STATE_STORE_DESCRIPTOR.capacity.limits(),
-                deadline: Instant::now() + Duration::from_secs(5),
-            })
-            .await;
+        let opened = open_sqlite(path.clone(), cluster.to_owned()).await;
         if cluster == "default" {
             opened?
                 .shutdown(Instant::now() + Duration::from_secs(5))
@@ -259,10 +292,7 @@ async fn literal_launcher_root_and_default_sqlite_identity_reach_the_original_ow
             let error = opened
                 .err()
                 .expect("SQLite must keep its original cluster identity");
-            assert_eq!(
-                error.kind(),
-                novarocks_state_store::StateStoreErrorKind::InvalidConfiguration
-            );
+            assert_eq!(error.kind(), StateStoreErrorKind::InvalidConfiguration);
         }
     }
     assert!(path.is_file());
@@ -278,7 +308,7 @@ async fn launcher_selected_paths_reopen_the_original_sqlite_records() -> anyhow:
     let moved = etc.join("moved");
     let explicit = etc.join("absolute.sqlite");
     for (setting, relative) in [
-        (None, Some("novarocks/frontend-state.sqlite")),
+        (None, Some(DEFAULT_SQLITE_PATH)),
         (
             Some("etc/relative.sqlite".to_owned()),
             Some("etc/relative.sqlite"),
@@ -303,42 +333,134 @@ async fn launcher_selected_paths_reopen_the_original_sqlite_records() -> anyhow:
             !expected.exists(),
             "preview must not create the selected database"
         );
-        let open = |path, cluster_id| {
-            Box::new(SqliteStateStoreContribution::new(path).into_factory()).open(
-                StateStoreOpenRequest {
-                    cluster_id,
-                    limits: SQLITE_STATE_STORE_DESCRIPTOR.capacity.limits(),
-                    deadline: Instant::now() + Duration::from_secs(5),
-                },
-            )
-        };
-        let mut instance = open(first.path, first.cluster_id).await?;
+        let mut instance = open_sqlite(first.path, first.cluster_id).await?;
         let store = instance.state_store().unwrap();
         let identity = store.identity().await?;
         let key = Key::try_from(bytes::Bytes::from_static(b"launcher-path-test"))?;
         let value = Value::try_from(bytes::Bytes::from_static(b"durable record"))?;
-        let (attempt, observation) = store.attempts().reserve()?;
-        let mut txn = store.begin_write(attempt, "launcher path test").await?;
-        txn.put(key.clone(), value.clone(), Precondition::Any)
-            .await?;
-        assert!(matches!(txn.commit().await, CommitOutcome::Committed(_)));
-        drop(observation);
+        let revision = put_record(store.as_ref(), &key, &value).await?;
         drop(store);
         instance
             .shutdown(Instant::now() + Duration::from_secs(5))
             .await?;
 
         let successor = resolve(&selected)?;
-        let mut instance = open(successor.path, successor.cluster_id).await?;
+        let mut instance = open_sqlite(successor.path, successor.cluster_id).await?;
         let store = instance.state_store().unwrap();
         assert_eq!(store.identity().await?, identity);
-        let mut txn = store.begin_read().await?;
-        assert_eq!(txn.get(&key).await?.unwrap().value, value);
-        txn.abort().await?;
+        let record = read_record(store.as_ref(), &key).await?.unwrap();
+        assert_eq!(record.value, value);
+        assert_eq!(record.version.as_bytes(), revision.as_bytes());
         drop(store);
         instance
             .shutdown(Instant::now() + Duration::from_secs(5))
             .await?;
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn coordinator_default_is_separate_from_explicit_legacy_sqlite() -> anyhow::Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let etc = temporary.path();
+    let data = etc.join("data");
+    let original = data.join(RETIRED_DEFAULT_SQLITE_PATH);
+    let default = data.join(DEFAULT_SQLITE_PATH);
+    let key = Key::try_from(bytes::Bytes::from_static(b"launcher-path-test"))?;
+    let legacy_value = Value::try_from(bytes::Bytes::from_static(b"original store"))?;
+    let default_value = Value::try_from(bytes::Bytes::from_static(b"default store"))?;
+
+    let mut instance = open_sqlite(original.clone(), "default".to_owned()).await?;
+    let store = instance.state_store().unwrap();
+    let legacy_identity = store.identity().await?;
+    let first_legacy_revision = put_record(store.as_ref(), &key, &legacy_value).await?;
+    drop(store);
+    instance
+        .shutdown(Instant::now() + Duration::from_secs(5))
+        .await?;
+    let original_bytes = fs::read(&original)?;
+
+    write_role(etc, SECRET_CONFIG, "")?;
+    let selected = load(etc)?.state_store.unwrap().store;
+    assert_eq!(selected.path, default);
+    assert!(!default.exists());
+    let mut instance = open_sqlite(selected.path, selected.cluster_id).await?;
+    let store = instance.state_store().unwrap();
+    let default_identity = store.identity().await?;
+    assert_ne!(default_identity.store_id, legacy_identity.store_id);
+    assert!(read_record(store.as_ref(), &key).await?.is_none());
+    let first_default_revision = put_record(store.as_ref(), &key, &default_value).await?;
+    assert_eq!(first_default_revision, first_legacy_revision);
+    drop(store);
+    instance
+        .shutdown(Instant::now() + Duration::from_secs(5))
+        .await?;
+    assert_eq!(fs::read(&original)?, original_bytes);
+
+    let mut expected_revision = first_legacy_revision;
+    let absolute = original.display().to_string();
+    for (path, next_revision) in [(RETIRED_DEFAULT_SQLITE_PATH, 2_u64), (absolute.as_str(), 3)] {
+        write_role(
+            etc,
+            SECRET_CONFIG,
+            &format!("novarocks.state-store.path={path}"),
+        )?;
+        let selected = load(etc)?.state_store.unwrap().store;
+        assert_eq!(selected.path, original);
+        let mut instance = open_sqlite(selected.path, selected.cluster_id).await?;
+        let store = instance.state_store().unwrap();
+        assert_eq!(store.identity().await?, legacy_identity);
+        let record = read_record(store.as_ref(), &key).await?.unwrap();
+        assert_eq!(record.value, legacy_value);
+        assert_eq!(record.version.as_bytes(), expected_revision.as_bytes());
+        expected_revision = put_record(store.as_ref(), &key, &legacy_value).await?;
+        assert_eq!(expected_revision.as_bytes(), next_revision.to_be_bytes());
+        drop(store);
+        instance
+            .shutdown(Instant::now() + Duration::from_secs(5))
+            .await?;
+    }
+
+    write_role(etc, SECRET_CONFIG, "")?;
+    let selected = load(etc)?.state_store.unwrap().store;
+    let mut instance = open_sqlite(selected.path, selected.cluster_id).await?;
+    let store = instance.state_store().unwrap();
+    assert_eq!(store.identity().await?, default_identity);
+    let record = read_record(store.as_ref(), &key).await?.unwrap();
+    assert_eq!(record.value, default_value);
+    assert_eq!(record.version.as_bytes(), first_default_revision.as_bytes());
+    let second_default_revision = put_record(store.as_ref(), &key, &default_value).await?;
+    assert_eq!(second_default_revision.as_bytes(), 2_u64.to_be_bytes());
+    drop(store);
+    instance
+        .shutdown(Instant::now() + Duration::from_secs(5))
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn explicit_corrupt_legacy_sqlite_is_preserved_and_refused() -> anyhow::Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let etc = temporary.path();
+    let data = etc.join("data");
+    let original = data.join(RETIRED_DEFAULT_SQLITE_PATH);
+    let corrupt_bytes = b"This is not a SQLite file.";
+    fs::create_dir_all(original.parent().unwrap())?;
+    fs::write(&original, corrupt_bytes)?;
+
+    write_role(
+        etc,
+        SECRET_CONFIG,
+        &format!("novarocks.state-store.path={RETIRED_DEFAULT_SQLITE_PATH}"),
+    )?;
+    let selected = load(etc)?.state_store.unwrap().store;
+    assert_eq!(selected.path, original);
+    let error = open_sqlite(selected.path, selected.cluster_id)
+        .await
+        .err()
+        .expect("corrupt original SQLite file must be refused");
+    assert_eq!(error.kind(), StateStoreErrorKind::Corruption);
+    assert_eq!(fs::read(&original)?, corrupt_bytes);
+    assert!(!data.join(DEFAULT_SQLITE_PATH).exists());
     Ok(())
 }

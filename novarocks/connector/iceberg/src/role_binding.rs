@@ -285,7 +285,7 @@ fn materialize_control_blocking(
     .and_then(|request| request.with_catalog_properties(catalog_properties.clone()))
     .map_err(ConnectorMaterializationError::from)?;
     // One catalog generation is created here and nowhere else. Its runtime is
-    // returned alongside the creation so the frontend write session below is
+    // returned alongside the creation so the coordinator write session below is
     // built from *this* generation rather than a second catalog client.
     let (creation, runtime) = factory
         .create_control_with_runtime_and_control(request, Some(&context))
@@ -353,7 +353,7 @@ fn materialize_control_blocking(
             Some(ConnectorControlWriteBinding::new(
                 write,
                 session,
-                // The frontend's half of each pair: it encodes the handles it
+                // The coordinator's half of each pair: it encodes the handles it
                 // sends and decodes the fragments that come back. It is given
                 // no way to forge a fragment or to read a handle it received.
                 Arc::new(IcebergWriteHandleEncoder::new(adapter.clone())),
@@ -531,7 +531,7 @@ impl ConnectorExecutionRoleBindingFactory for IcebergExecutionRoleBindingFactory
         let write = ConnectorExecutionWriteBinding::new(
             write_execution,
             // The backend's half of each pair, the mirror image of the
-            // frontend's: it decodes the handles it is given and encodes the
+            // coordinator's: it decodes the handles it is given and encodes the
             // fragments it produces, and holds no commit authority at all.
             Arc::new(IcebergWriteHandleDecoder::new(adapter.clone())),
             Arc::new(IcebergWriteFragmentEncoder::new(adapter.clone())),
@@ -812,7 +812,7 @@ mod tests {
             vec![
                 CatalogCredentialBinding::try_new(
                     CatalogCredentialPurpose::CatalogControl,
-                    CredentialConsumerRole::Frontend,
+                    CredentialConsumerRole::Coordinator,
                     CatalogCredentialMode::Static(
                         StaticCredentialReference::try_new("coordinator", "v1").unwrap(),
                     ),
@@ -954,7 +954,7 @@ mod tests {
             binding.control().incarnation()
         );
 
-        // The frontend encodes handles and decodes fragments; the fragment it
+        // The coordinator encodes handles and decodes fragments; the fragment it
         // decodes comes back bound to this same generation.
         let adapter = build_write_adapter(
             iceberg_descriptor(normalized.handle()),
@@ -963,7 +963,7 @@ mod tests {
         let raw = write
             .handle_encoder()
             .encode_writer_handle(&adapter.wrap_writer_handle(writer_handle()))
-            .expect("the frontend encodes its own generation's handle");
+            .expect("the coordinator encodes its own generation's handle");
         assert!(ValidatedWriterHandle::parse(raw, FieldPath::root("writer_handle")).is_ok());
 
         let encoder = IcebergWriteFragmentEncoder::new(adapter.clone());
@@ -977,7 +977,7 @@ mod tests {
                     .expect("canonical carrier"),
                 &crate::commit::write_stack::codec::test_fragment_decode_author(),
             )
-            .expect("the frontend decodes the fragments it receives");
+            .expect("the coordinator decodes the fragments it receives");
         assert_eq!(
             adapter
                 .commit_fragment(&decoded)

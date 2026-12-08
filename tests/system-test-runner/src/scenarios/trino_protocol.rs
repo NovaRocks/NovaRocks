@@ -120,7 +120,7 @@ impl Scenario for TrinoProtocol {
             Case::Session => ("trino.protocol", &["sql.session"]),
             Case::Delete => ("query.cancel", &["task.lifecycle", "trino.protocol"]),
             Case::Abandon | Case::QueryObservation => ("query.cancel", &["trino.protocol"]),
-            Case::Drain => ("frontend.lifecycle", &["trino.protocol"]),
+            Case::Drain => ("coordinator.lifecycle", &["trino.protocol"]),
             Case::Paging
             | Case::Interrupted
             | Case::RowBudget
@@ -174,7 +174,7 @@ impl Scenario for TrinoProtocol {
                     overlay.set(RoleTarget::Fe, RoleFile::Config, key, value);
                 }
             }
-            Case::QueryObservation => query_observation::apply_frontend_overrides(overlay),
+            Case::QueryObservation => query_observation::apply_coordinator_overrides(overlay),
             Case::QueryHistory => query_observation::apply_history_overrides(overlay),
             Case::Delete => {
                 launch.fault_proxies.backend_retained_byte_limits =
@@ -709,7 +709,7 @@ fn single_statement_admission(actor: &TrinoClient) -> Result<()> {
     failed_query(
         actor,
         "USE trc1_catalog.single_statement_boundary",
-        (45, "SCHEMA_NOT_FOUND", "USER_ERROR"),
+        (5, "NOT_FOUND", "USER_ERROR"),
     )?;
     success(
         actor,
@@ -1633,7 +1633,7 @@ fn original_reader_close_details(
         let node: u64 = marker_value(held, "plan_node=")?.parse()?;
         let split: u64 = marker_value(held, "split_sequence=")?.parse()?;
         ensure!(
-            task.backend == context.handle().backend_process_id(backend)?.to_string(),
+            task.backend == context.handle().worker_process_id(backend)?.to_string(),
             "reader close marker referred to a different process"
         );
         for &(index, action) in &selected.faults {
@@ -1772,7 +1772,7 @@ fn lose_running_backend(
         let (_, next) = await_original_visible_page(actor, id, first)?;
         cleanup_uri = Some(next);
         let target = await_selected_task_marker(context, selected, TASK_PREPARED_CLIENT_ROOT)?;
-        let before = context.handle().backend_process_id(target)?;
+        let before = context.handle().worker_process_id(target)?;
         lost = Some((target, before));
         // The original visible-prefix action still holds the next root read.
         // The selected process exits before a later Task reply can arrive.
@@ -1828,7 +1828,7 @@ fn lose_running_backend(
             .restart_be_until(target, deadline)
             .and_then(|()| {
                 ensure!(
-                    context.handle().backend_process_id(target)? != before,
+                    context.handle().worker_process_id(target)? != before,
                     "replacement reused the lost BE identity"
                 );
                 Ok(())
@@ -1924,7 +1924,7 @@ fn drain(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
         context.remaining("observe Trino FE drain")?;
         let state = context
             .handle()
-            .frontend_local_get("/readyz", Duration::from_secs(1))?;
+            .coordinator_local_get("/readyz", Duration::from_secs(1))?;
         if state.status == 503 {
             break;
         }
@@ -2736,11 +2736,11 @@ fn concurrent_delete_statistics(
         "metadata DELETE recorded a BE Task: {metadata_detail}"
     );
     let row_detail = require_detail_state(&row_details, "FINISHED")?;
-    let backend_processes = (0..context.handle().be_count())
+    let worker_processes = (0..context.handle().be_count())
         .map(|index| {
             context
                 .handle()
-                .backend_process_id(index)
+                .worker_process_id(index)
                 .map(|id| id.to_string())
         })
         .collect::<Result<Vec<_>>>()?;
@@ -2753,7 +2753,7 @@ fn concurrent_delete_statistics(
                     && task["taskId"].as_u64().is_some_and(|id| id != 0)
                     && task["backendProcessId"]
                         .as_str()
-                        .is_some_and(|process| backend_processes.iter().any(|id| id == process))
+                        .is_some_and(|process| worker_processes.iter().any(|id| id == process))
             }),
         "row-level DELETE omitted its actual BE work: {row_detail}"
     );
@@ -3052,7 +3052,7 @@ pub(super) struct Observation {
 pub(super) fn observation(context: &mut ScenarioContext, label: &str) -> Result<Observation> {
     let response = context
         .handle()
-        .frontend_management_get("/metrics?type=json", Duration::from_secs(1))?;
+        .coordinator_management_get("/metrics?type=json", Duration::from_secs(1))?;
     ensure!(
         response.status == 200,
         "Trino metric source unavailable: HTTP {}",
@@ -3101,7 +3101,7 @@ pub(super) fn observation(context: &mut ScenarioContext, label: &str) -> Result<
 fn require_original_statement_held(context: &mut ScenarioContext, label: &str) -> Result<()> {
     let response = context
         .handle()
-        .frontend_management_get("/novarocks/v1/cluster", Duration::from_secs(1))?;
+        .coordinator_management_get("/novarocks/v1/cluster", Duration::from_secs(1))?;
     ensure!(
         response.status == 200,
         "original statement observation is unavailable"

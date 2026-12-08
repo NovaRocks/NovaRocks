@@ -322,7 +322,7 @@ fn projected_value_growth(
 pub(super) struct BoundedMembershipLimits {
     pub(super) artifact_budget: Option<usize>,
     pub(super) accepts_empty_artifact: bool,
-    pub(super) frontend_budget: Option<usize>,
+    pub(super) coordinator_budget: Option<usize>,
 }
 
 pub(super) struct BoundedMembershipReducer {
@@ -335,7 +335,7 @@ pub(super) struct BoundedMembershipReducer {
     contains_null: bool,
     has_content: bool,
     artifact_over_limit: bool,
-    frontend_exact: bool,
+    coordinator_exact: bool,
     sealed: bool,
 }
 
@@ -345,7 +345,7 @@ pub(super) struct PreparedMembership {
     contains_null: bool,
     has_content: bool,
     artifact_over_limit: bool,
-    frontend_exact: bool,
+    coordinator_exact: bool,
     changed: bool,
 }
 
@@ -358,7 +358,7 @@ struct PreparedKeys {
 pub(super) struct BoundedMembershipDomain {
     pub(super) artifact: Option<ValueDomainDelta>,
     pub(super) artifact_over_limit: bool,
-    pub(super) frontend: Option<RuntimeFilterFeedbackDomain>,
+    pub(super) coordinator: Option<RuntimeFilterFeedbackDomain>,
 }
 
 /// Hash the original typed key. The installed schema determines its variant
@@ -446,10 +446,10 @@ impl BoundedMembershipReducer {
         let empty_bytes = empty_values
             .encoded_len_for_count(0, 0)
             .map_err(|_| ReducerError::SizeOverflow)?;
-        let frontend_exact = limits.frontend_budget.is_some_and(|budget| {
+        let coordinator_exact = limits.coordinator_budget.is_some_and(|budget| {
             RuntimeFilterFeedbackDomain::exact_fits(empty_bytes, budget).unwrap_or(false)
         });
-        let keys = (frontend_exact || limits.artifact_budget.is_some()).then(HashSet::new);
+        let keys = (coordinator_exact || limits.artifact_budget.is_some()).then(HashSet::new);
         Ok(Self {
             schema,
             empty_values,
@@ -460,7 +460,7 @@ impl BoundedMembershipReducer {
             contains_null: false,
             has_content: false,
             artifact_over_limit: false,
-            frontend_exact,
+            coordinator_exact,
             sealed: false,
         })
     }
@@ -486,7 +486,7 @@ impl BoundedMembershipReducer {
             contains_null,
             has_content,
             artifact_over_limit: self.artifact_over_limit,
-            frontend_exact: self.frontend_exact,
+            coordinator_exact: self.coordinator_exact,
             changed: contains_null != self.contains_null || has_content != self.has_content,
         };
         let Some(keys) = &self.keys else {
@@ -533,18 +533,18 @@ impl BoundedMembershipReducer {
             )
             .is_ok_and(|bytes| bytes <= budget);
         }
-        if self.frontend_exact
-            && let Some(budget) = self.limits.frontend_budget
+        if self.coordinator_exact
+            && let Some(budget) = self.limits.coordinator_budget
         {
-            update.frontend_exact =
+            update.coordinator_exact =
                 RuntimeFilterFeedbackDomain::exact_fits(values_bytes, budget).unwrap_or(false);
         }
 
         update.changed |= !additions.is_empty()
             || update.artifact_over_limit != self.artifact_over_limit
-            || update.frontend_exact != self.frontend_exact;
+            || update.coordinator_exact != self.coordinator_exact;
         if (self.limits.artifact_budget.is_some() && !update.artifact_over_limit)
-            || update.frontend_exact
+            || update.coordinator_exact
         {
             let growth = if key_count > keys.capacity() {
                 let mut next = HashSet::new();
@@ -568,7 +568,7 @@ impl BoundedMembershipReducer {
     }
 
     fn collect_bounds(&self) -> bool {
-        self.limits.frontend_budget.is_some() && supports_enclosing_bounds(&self.empty_values)
+        self.limits.coordinator_budget.is_some() && supports_enclosing_bounds(&self.empty_values)
     }
 
     pub(super) fn apply(&mut self, mut prepared: PreparedMembership) {
@@ -593,7 +593,7 @@ impl BoundedMembershipReducer {
         self.contains_null = prepared.contains_null;
         self.has_content = prepared.has_content;
         self.artifact_over_limit = prepared.artifact_over_limit;
-        self.frontend_exact = prepared.frontend_exact;
+        self.coordinator_exact = prepared.coordinator_exact;
     }
 
     pub(super) fn prepare_completion(
@@ -608,7 +608,7 @@ impl BoundedMembershipReducer {
         } else {
             self.limits.accepts_empty_artifact
         };
-        let exact_needed = artifact_needed || self.frontend_exact;
+        let exact_needed = artifact_needed || self.coordinator_exact;
         let exact = exact_needed.then(|| {
             ValueDomainDelta::new(
                 self.keys.as_ref().map_or_else(
@@ -618,8 +618,8 @@ impl BoundedMembershipReducer {
                 self.contains_null,
             )
         });
-        let frontend = self.limits.frontend_budget.and_then(|budget| {
-            if self.frontend_exact {
+        let coordinator = self.limits.coordinator_budget.and_then(|budget| {
+            if self.coordinator_exact {
                 return exact
                     .as_ref()
                     .map(|domain| RuntimeFilterFeedbackDomain::Exact(domain.clone()));
@@ -637,7 +637,7 @@ impl BoundedMembershipReducer {
         Some(BoundedMembershipDomain {
             artifact: exact.filter(|_| artifact_needed),
             artifact_over_limit: self.has_content && self.artifact_over_limit,
-            frontend,
+            coordinator,
         })
     }
 
@@ -944,7 +944,7 @@ mod tests {
     fn rpc_text_membership_uses_canonical_bytes_across_view_contribute_merge_and_probe() {
         use crate::runtime_filter::artifact::{ArtifactKind, ConsumerArtifactProfile};
         use crate::runtime_filter::{
-            artifact_query::BackendRuntimeFilterArtifactQuery,
+            artifact_query::WorkerRuntimeFilterArtifactQuery,
             materializer::{
                 MaterializationAdmission, MaterializationOutcome, materialize_membership,
             },
@@ -1044,7 +1044,7 @@ mod tests {
         ) else {
             panic!("membership profile materializes the complete canonical text domain");
         };
-        let query = BackendRuntimeFilterArtifactQuery::membership_typed(&bundle, &schema).unwrap();
+        let query = WorkerRuntimeFilterArtifactQuery::membership_typed(&bundle, &schema).unwrap();
         assert_eq!(query.data_type(), &DataType::Utf8View);
         let input: ArrayRef = Arc::new(StringViewArray::from(vec![
             Some("Brighton Marina"),

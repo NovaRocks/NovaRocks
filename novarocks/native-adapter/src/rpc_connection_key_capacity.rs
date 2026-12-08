@@ -25,7 +25,7 @@ use novarocks_proto_codec::rpc::RpcMethod;
 use crate::rpc_channel_identity::InlineRpcChannelIdentity;
 
 const GEOMETRY: ResultSupportGeometry = ResultSupportGeometry::V1;
-const BACKENDS: usize = GEOMETRY.transport_maximum_live_backends as usize;
+const BACKENDS: usize = GEOMETRY.transport_maximum_live_workers as usize;
 const ROWS: usize = BACKENDS
     * (GEOMETRY.transport_exchange_connections_per_peer
         + GEOMETRY.transport_exchange_connecting_positions_per_peer
@@ -253,7 +253,7 @@ impl RpcConnectionKeyCapacity {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_types::{BackendProcessId, RpcEndpoint};
+    use novarocks_types::{RpcEndpoint, WorkerProcessId};
 
     fn key(peer: Option<u8>, method: RpcMethod, port: u16) -> InlineRpcChannelIdentity {
         let peer = peer.map(|suffix| {
@@ -261,7 +261,7 @@ mod tests {
             bytes[6] = 0x70;
             bytes[8] = 0x80;
             bytes[15] = suffix;
-            BackendProcessId::try_from_bytes(bytes).unwrap()
+            WorkerProcessId::try_from_bytes(bytes).unwrap()
         });
         InlineRpcChannelIdentity::from_parts(
             peer,

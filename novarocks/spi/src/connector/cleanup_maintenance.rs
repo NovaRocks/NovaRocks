@@ -30,7 +30,7 @@ use super::{
     ProviderBindingEpoch,
 };
 
-/// Process-local statement identity selected by the frontend operation owner.
+/// Process-local statement identity selected by the coordinator operation owner.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ConnectorCleanupOperationId(Uuid);
 

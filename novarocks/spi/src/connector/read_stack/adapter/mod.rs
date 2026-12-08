@@ -649,7 +649,7 @@ impl<P: ProviderReadRuntime> ReadRuntimeAdapter<P> {
 
     /// Pair a provider-bound table with this adapter's frozen transaction.
     ///
-    /// Frontend code uses the returned neutral relation through planning and
+    /// Coordinator code uses the returned neutral relation through planning and
     /// lets the exact installed codec serialize it at fragment egress.  It
     /// cannot observe or construct a transaction payload itself.
     pub fn relation(

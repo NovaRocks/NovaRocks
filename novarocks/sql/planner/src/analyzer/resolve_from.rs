@@ -627,9 +627,22 @@ impl<'a> super::AnalyzerContext<'a> {
             )? {
                 return self.analyze_view_relation(view, alias, &tbl, name_span);
             }
-            self.catalog
-                .resolve_table_for_analysis(catalog_override.as_deref(), &db_lower, &tbl_lower)
-                .map_err(|error| AnalyzeError::unknown_table(error, name_span))?
+            if self.purpose == super::QueryAnalysisPurpose::Ordinary
+                && self
+                    .prepared_parameters
+                    .is_none_or(|inputs| !inputs.is_description())
+            {
+                self.catalog.resolve_table_reference_for_analysis(
+                    catalog_override.as_deref(),
+                    &db_lower,
+                    &tbl_lower,
+                    name_span,
+                )?
+            } else {
+                self.catalog
+                    .resolve_table_for_analysis(catalog_override.as_deref(), &db_lower, &tbl_lower)
+                    .map_err(|error| AnalyzeError::unknown_table(error, name_span))?
+            }
         };
         let mut table_def = resolved_table.planner;
         let alias_name = alias.map(|a| a.name.value.clone());

@@ -87,7 +87,7 @@ pub trait ConnectorMergeTableHandle: Debug + Send + Sync + 'static {
 
 /// A connector-owned transaction marker.
 ///
-/// The frontend transaction manager is the only transaction owner; a worker
+/// The coordinator transaction manager is the only transaction owner; a worker
 /// never creates, looks up, or extends a transaction from this marker.
 pub trait ConnectorTransactionHandle: Debug + Send + Sync + 'static {}
 

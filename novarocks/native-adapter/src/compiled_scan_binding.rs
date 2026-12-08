@@ -79,7 +79,7 @@ pub(crate) struct CompiledScanTaskFacts<'a> {
         Option<&'a novarocks_execution::runtime::task_measurements::TaskExecutionMeasurements>,
     #[cfg(novarocks_dev_controls)]
     pub(crate) observation_controls:
-        Option<Arc<crate::test_observation_controls::BackendObservationControls>>,
+        Option<Arc<crate::test_observation_controls::WorkerObservationControls>>,
     #[cfg(novarocks_dev_controls)]
     pub(crate) reader_close_hold:
         Option<novarocks_worker::typed_connector_runtime::ReaderCloseHold>,

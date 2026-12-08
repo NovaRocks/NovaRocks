@@ -87,7 +87,7 @@ pub struct IcebergStorageTargetField {
 
 /// Provider-owned Current or selected-To source schema facts from one frozen
 /// Iceberg metadata document. The byte identity is emitted here, rather than by the
-/// Frontend, so consumers cannot manufacture a durable provider field ID.
+/// Coordinator, so consumers cannot manufacture a durable provider field ID.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct IcebergStorageSourceSchemaObservation {
     pub object_id: ConnectorTableObjectId,

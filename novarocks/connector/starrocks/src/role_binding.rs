@@ -92,7 +92,7 @@ impl fmt::Display for StarRocksRoleBindingResourceLookupError {
         match self {
             Self::NotFound(local_binding) => write!(
                 formatter,
-                "StarRocks local binding `{}` is not configured on this frontend",
+                "StarRocks local binding `{}` is not configured on this coordinator",
                 local_binding.as_str()
             ),
         }

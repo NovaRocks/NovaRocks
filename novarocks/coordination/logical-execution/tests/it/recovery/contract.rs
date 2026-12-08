@@ -30,7 +30,7 @@ use novarocks_execution_contract::{
     ParticipationAdmissionTicketReceipt, ParticipationRef, SafeDetail, TaskOperationId,
     failure::FailureProjection,
 };
-use novarocks_types::{BackendProcessId, FrontendProcessId, QueryExecutionId, StageId, TaskId};
+use novarocks_types::{CoordinatorProcessId, QueryExecutionId, StageId, TaskId, WorkerProcessId};
 use std::{collections::BTreeMap, num::NonZeroU64, sync::Arc, time::Duration};
 pub(crate) fn at(ms: u64) -> MonotonicInstant {
     MonotonicInstant::from_origin(Duration::from_millis(ms))
@@ -41,11 +41,11 @@ pub(crate) fn operation(tag: u128) -> TaskOperationId {
 pub(crate) fn participant(attempt: u64, backend: u128) -> ParticipationRef {
     ParticipationRef::new(
         activation(attempt).execution(),
-        FrontendProcessId::try_from_bytes(operation(900).to_bytes()).unwrap(),
+        CoordinatorProcessId::try_from_bytes(operation(900).to_bytes()).unwrap(),
         if backend == 1 {
-            root(attempt).backend_process_id()
+            root(attempt).worker_process_id()
         } else {
-            BackendProcessId::try_from_bytes(operation(1000 + backend).to_bytes()).unwrap()
+            WorkerProcessId::try_from_bytes(operation(1000 + backend).to_bytes()).unwrap()
         },
     )
 }
@@ -73,7 +73,7 @@ pub(crate) fn backend_failure(attempt: u64, text: &'static str) -> ExecutionFail
         QueryFailureReason::BackendLost.failure_fact(),
         SafeDetail::truncating(text),
         ExecutionFailureSite::Backend {
-            process: root(attempt).backend_process_id(),
+            process: root(attempt).worker_process_id(),
         },
     ))
 }
@@ -431,7 +431,7 @@ impl RecoveryFixture {
             a.execution(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            d.replacement[0].backend_process_id(),
+            d.replacement[0].worker_process_id(),
         );
         self.roots.insert(a.execution(), original_root);
         self.f.ack(

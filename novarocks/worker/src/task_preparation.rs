@@ -1037,13 +1037,13 @@ mod host_handoff_tests {
             scope::WorkAdmission,
         };
         use novarocks_types::{
-            AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+            AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
         };
         let identity = TaskIdentity::new(
             QueryExecutionId::new(QueryId::new(9301, 9302), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            BackendProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         );
         let quota = ResourceVector::new([(Dimension::PreparingTasks.id(), 1)]).unwrap();
         let ledger = RuntimeLedger::new(quota.clone());

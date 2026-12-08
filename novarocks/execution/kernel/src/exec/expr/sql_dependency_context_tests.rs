@@ -1,7 +1,7 @@
 //! Actual admitted context ownership probes; no FE factory or resource grant is fabricated.
 use novarocks_query::{
     admitted_query_context::{RequestAdmission, RequestContext, StatementAdmissionContext},
-    api::BackendTopologySnapshot,
+    api::WorkerTopologySnapshot,
     cancellation::QueryCancellationSource,
 };
 use novarocks_sql::compiler::{SessionOptimizerSettings, SqlFoldDependencyObserver};
@@ -26,7 +26,7 @@ fn statement() -> StatementAdmissionContext {
     StatementAdmissionContext::new(
         Some("fixture_catalog".into()),
         "fixture_database".into(),
-        ClusterRole::Fe,
+        ClusterRole::Coordinator,
         None,
         QueryCancellationSource::new().view(),
         SessionOptimizerSettings::default(),
@@ -49,7 +49,7 @@ fn sql_dependency_context_default_admission_and_round_have_no_observer() {
     assert!(statement.fold_dependency_observer().is_none());
     assert!(
         statement
-            .for_topology(BackendTopologySnapshot::empty(1))
+            .for_topology(WorkerTopologySnapshot::empty(1))
             .execution()
             .fold_dependency_observer()
             .is_none()
@@ -57,8 +57,8 @@ fn sql_dependency_context_default_admission_and_round_have_no_observer() {
     let request = RequestContext::admit(RequestAdmission::new(
         None,
         "fixture".into(),
-        ClusterRole::Fe,
-        BackendTopologySnapshot::empty(2),
+        ClusterRole::Coordinator,
+        WorkerTopologySnapshot::empty(2),
         None,
         QueryCancellationSource::new().view(),
         SessionOptimizerSettings::default(),
@@ -80,8 +80,8 @@ fn sql_dependency_context_default_admission_and_round_have_no_observer() {
 fn sql_dependency_context_rounds_and_clone_retain_the_same_owner_until_last_drop() {
     let (observer, drops) = observer();
     let statement = statement().with_fold_dependency_observer(Arc::clone(&observer));
-    let first = statement.for_topology(BackendTopologySnapshot::empty(1));
-    let second = statement.for_topology(BackendTopologySnapshot::empty(2));
+    let first = statement.for_topology(WorkerTopologySnapshot::empty(1));
+    let second = statement.for_topology(WorkerTopologySnapshot::empty(2));
     let clone = first.clone();
     for request in [&first, &second, &clone] {
         assert!(Arc::ptr_eq(
@@ -120,12 +120,12 @@ fn sql_dependency_context_distinct_statements_never_share_an_implicit_observer()
 #[test]
 fn sql_dependency_context_request_attachment_keeps_original_session_and_control_facts() {
     let statement = statement();
-    let request = statement.for_topology(BackendTopologySnapshot::empty(3));
+    let request = statement.for_topology(WorkerTopologySnapshot::empty(3));
     let (observer, _) = observer();
     let request = request.with_fold_dependency_observer(Arc::clone(&observer));
     assert_eq!(request.session().current_catalog(), Some("fixture_catalog"));
     assert_eq!(request.session().current_database(), "fixture_database");
-    assert_eq!(request.execution().role(), ClusterRole::Fe);
+    assert_eq!(request.execution().role(), ClusterRole::Coordinator);
     assert_eq!(request.execution().deadline(), statement.deadline());
     assert!(Arc::ptr_eq(
         request
@@ -142,19 +142,19 @@ fn sql_dependency_context_request_attachment_keeps_original_session_and_control_
 fn sql_dependency_context_retry_projection_borrows_the_original_observer_explicitly() {
     let (observer, _) = observer();
     let request = statement()
-        .for_topology(BackendTopologySnapshot::empty(4))
+        .for_topology(WorkerTopologySnapshot::empty(4))
         .with_fold_dependency_observer(Arc::clone(&observer));
     let retry = statement()
         .with_optional_fold_dependency_observer(
             request.execution().fold_dependency_observer().cloned(),
         )
-        .for_topology(BackendTopologySnapshot::empty(5));
+        .for_topology(WorkerTopologySnapshot::empty(5));
     assert!(Arc::ptr_eq(
         retry.execution().fold_dependency_observer().unwrap(),
         &observer
     ));
     let absent = statement()
         .with_optional_fold_dependency_observer(None)
-        .for_topology(BackendTopologySnapshot::empty(6));
+        .for_topology(WorkerTopologySnapshot::empty(6));
     assert!(absent.execution().fold_dependency_observer().is_none());
 }

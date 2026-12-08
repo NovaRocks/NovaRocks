@@ -169,7 +169,7 @@ impl<T: Send + 'static> Scenario<T> {
         crate::WorkerTaskControl::from_node(
             self.node.clone(),
             self.clock.clone(),
-            participation.backend_process_id(),
+            participation.worker_process_id(),
         )
     }
     fn fail<O: Send + 'static>(self, stage: &str, original: O) -> ! {

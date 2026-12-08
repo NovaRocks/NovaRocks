@@ -105,7 +105,7 @@ fn protocol_closed_startup_and_original_ap_failure_recover_in_both_arrival_order
         assert_eq!(*replacement, activation(2).execution());
         assert!(matches!(
             *topology,
-            SuccessorTopology::ExcludeProcess(process) if process == root(1).backend_process_id()
+            SuccessorTopology::ExcludeProcess(process) if process == root(1).worker_process_id()
         ));
         assert_eq!(
             *deadline,

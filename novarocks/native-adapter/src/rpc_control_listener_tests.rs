@@ -219,8 +219,8 @@ fn start(
     domain: RpcEndpointDomain,
 ) -> RpcListener {
     let class = match domain {
-        RpcEndpointDomain::BackendData => TransportClass::Data,
-        RpcEndpointDomain::BackendControl => TransportClass::Control,
+        RpcEndpointDomain::WorkerData => TransportClass::Data,
+        RpcEndpointDomain::WorkerControl => TransportClass::Control,
     };
     RpcListener::start_with_admission(
         "127.0.0.1",
@@ -415,10 +415,10 @@ async fn peer_exited(mut peer: tokio::net::TcpStream) {
 }
 async fn saturated(blocked: TransportClass, expected: usize) {
     let (factory, _, _) = stock();
-    let trust = crate::backend_test_support::test_backend_rpc_trust();
+    let trust = crate::worker_test_support::test_backend_rpc_trust();
     trust
-        .bind_process_identity(novarocks_rpc_trust::RpcProcessIdentity::Frontend(
-            novarocks_types::FrontendProcessId::new_v7(),
+        .bind_process_identity(novarocks_rpc_trust::RpcProcessIdentity::Coordinator(
+            novarocks_types::CoordinatorProcessId::new_v7(),
         ))
         .unwrap();
     let data_observation = Arc::new(Observation::default());
@@ -427,13 +427,13 @@ async fn saturated(blocked: TransportClass, expected: usize) {
         &factory,
         &trust,
         &data_observation,
-        RpcEndpointDomain::BackendData,
+        RpcEndpointDomain::WorkerData,
     );
     let mut control = start(
         &factory,
         &trust,
         &control_observation,
-        RpcEndpointDomain::BackendControl,
+        RpcEndpointDomain::WorkerControl,
     );
     let mut data_client = Client::connect(data.bound_addr()).await;
     let mut control_client = Client::connect(control.bound_addr()).await;
@@ -575,10 +575,10 @@ async fn actual_control_8_half_open_saturation_refuses_without_borrowing_data_li
 #[test]
 fn mismatched_domain_and_stock_class_refuse_before_address_resolution() {
     let (factory, _, _) = stock();
-    let trust = crate::backend_test_support::test_backend_rpc_trust();
+    let trust = crate::worker_test_support::test_backend_rpc_trust();
     for (domain, class) in [
-        (RpcEndpointDomain::BackendData, TransportClass::Control),
-        (RpcEndpointDomain::BackendControl, TransportClass::Data),
+        (RpcEndpointDomain::WorkerData, TransportClass::Control),
+        (RpcEndpointDomain::WorkerControl, TransportClass::Data),
     ] {
         let outcome = RpcListener::start_with_admission(
             "not-a-real-rpc-endpoint.invalid",

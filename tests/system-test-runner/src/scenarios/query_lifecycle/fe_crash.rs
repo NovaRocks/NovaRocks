@@ -32,7 +32,7 @@ use novarocks_failpoint::observation_marker::{
     PARTICIPATION_LEASE_EXPIRED, PARTICIPATION_LEASE_RENEWED, PARTICIPATION_TERMINATION_COMPLETED,
     TASK_CREATE_APPLIED, TASK_TERMINAL_RETAINED,
 };
-use novarocks_types::{BackendProcessId, QueryExecutionId};
+use novarocks_types::{QueryExecutionId, WorkerProcessId};
 use serde_json::{Value, json};
 use std::sync::Mutex;
 
@@ -51,14 +51,14 @@ const ATTEMPT: u64 = 1;
 const READY_LIMIT: Duration = Duration::from_secs(40);
 const OFFLINE_LIMIT: Duration = Duration::from_secs(30);
 
-pub(super) struct FrontendCrash {
+pub(super) struct CoordinatorCrash {
     rest_catalogs: StaticRestCatalogs,
     retained_build: bool,
     intent: SqlIntentOwner,
     successor: Mutex<Option<RoleLaunchReference>>,
 }
 
-impl FrontendCrash {
+impl CoordinatorCrash {
     pub(super) fn slow_read() -> Self {
         Self {
             retained_build: false,
@@ -144,9 +144,9 @@ impl FrontendCrash {
             context,
             "original-roles.json",
             &json!({
-                "frontend_launch": roles.frontend_launch,
-                "frontend_native": roles.frontend,
-                "backend_launches": roles.backend_launches,
+                "coordinator_launch": roles.coordinator_launch,
+                "coordinator_native": roles.coordinator,
+                "worker_launches": roles.worker_launches,
                 "backend_native": roles.backend.iter().map(ToString::to_string).collect::<Vec<_>>(),
             }),
         )?;
@@ -169,7 +169,7 @@ impl FrontendCrash {
         let mut query = QueryJob::start(context, selected, session_settings)?;
         let ready_deadline = (Instant::now() + READY_LIMIT).min(context.deadline());
         record_phase_budget(context, "before-kill", ready_deadline)?;
-        let mut frontend_exit_deadline = None;
+        let mut coordinator_exit_deadline = None;
         let primary = (|| -> Result<()> {
             let ready = loop {
                 wait_available(
@@ -200,19 +200,19 @@ impl FrontendCrash {
             context.recheck_live_process_launch_identities()?;
             ensure!(query.is_in_flight(), "selected query exited before FE kill");
             ensure_no_early_close(context, &token)?;
-            wait_available(ready_deadline, "issue the prepared frontend fault")?;
+            wait_available(ready_deadline, "issue the prepared coordinator fault")?;
 
             let offline = (Instant::now() + OFFLINE_LIMIT).min(context.deadline());
             record_phase_budget(context, "kill-and-offline", offline)?;
-            let (final_record, frontend_session_exit) = context
+            let (final_record, coordinator_session_exit) = context
                 .handle()
-                .kill_original_frontend_until(&roles.frontend_launch, offline)?;
-            frontend_exit_deadline = Some(offline);
+                .kill_original_coordinator_until(&roles.coordinator_launch, offline)?;
+            coordinator_exit_deadline = Some(offline);
             retain(
                 context,
-                "original-frontend-final.json",
+                "original-coordinator-final.json",
                 &json!({
-                    "launch": roles.frontend_launch,
+                    "launch": roles.coordinator_launch,
                     "pid": final_record.pid,
                     "status_raw": final_record.status_raw,
                     "signal": final_record.signal,
@@ -221,26 +221,30 @@ impl FrontendCrash {
                     "owner_lost": final_record.owner_lost,
                     "lifetime_expired": final_record.lifetime_expired,
                     "errors": final_record.errors,
-                    "role_session_exit": frontend_session_exit.as_ref().err().map(|error| format!("{error:#}")),
+                    "role_session_exit": coordinator_session_exit.as_ref().err().map(|error| format!("{error:#}")),
                 }),
             )?;
-            frontend_session_exit?;
+            coordinator_session_exit?;
             ensure!(
-                final_record.pid == roles.frontend_launch.pid
+                final_record.pid == roles.coordinator_launch.pid
                     && final_record.signal == Some(9)
                     && final_record.group_exit_observed
                     && final_record.cleanup_complete
                     && !final_record.owner_lost
                     && !final_record.lifetime_expired
                     && final_record.errors.is_empty(),
-                "original frontend did not have a clean, observed SIGKILL exit"
+                "original coordinator did not have a clean, observed SIGKILL exit"
             );
             if let Some(join) = &ready.join {
                 let exit = observe_probe(context, join)?;
-                verify_probe_held_after_frontend_exit(&exit)?;
-                retain(context, "probe-held-after-frontend-exit.json", &join.probe)?;
+                verify_probe_held_after_coordinator_exit(&exit)?;
+                retain(
+                    context,
+                    "probe-held-after-coordinator-exit.json",
+                    &join.probe,
+                )?;
             }
-            let transport = query.finish_after_frontend_exit(offline)?;
+            let transport = query.finish_after_coordinator_exit(offline)?;
             retain(context, "client-exit.json", &transport)?;
             await_offline_convergence(context, &roles, &ready, &token, &baseline, offline)?;
 
@@ -249,8 +253,8 @@ impl FrontendCrash {
             context.handle().restart_fe_until(deadline)?;
             let newest = context.process_launch_identities().0.clone();
             ensure!(
-                newest != roles.frontend_launch,
-                "the readback frontend did not have a new process launch identity"
+                newest != roles.coordinator_launch,
+                "the readback coordinator did not have a new process launch identity"
             );
             context.recheck_live_process_launch_identities()?;
             roles.recheck_backends(context)?;
@@ -281,12 +285,12 @@ impl FrontendCrash {
                 );
             }
         }
-        if let Some(deadline) = frontend_exit_deadline {
+        if let Some(deadline) = coordinator_exit_deadline {
             if query.has_unjoined_client() {
                 cleanup = combine(
                     cleanup,
                     query
-                        .finish_after_frontend_exit(deadline)
+                        .finish_after_coordinator_exit(deadline)
                         .and_then(|transport| retain(context, "client-exit.json", &transport)),
                 );
             }
@@ -297,9 +301,9 @@ impl FrontendCrash {
     }
 }
 
-impl Scenario for FrontendCrash {
+impl Scenario for CoordinatorCrash {
     fn features(&self) -> ScenarioFeatures {
-        ScenarioFeatures::primary("frontend.lifecycle")
+        ScenarioFeatures::primary("coordinator.lifecycle")
     }
 
     fn name(&self) -> &'static str {
@@ -366,7 +370,7 @@ impl Scenario for FrontendCrash {
             cluster_size,
             deadline,
         )?;
-        let successor = plan.reserve_launch(RoleSlot::Frontend)?;
+        let successor = plan.reserve_launch(RoleSlot::Coordinator)?;
         plan.authorize_ordinary_launch(&successor)?;
         plan.validate_selected_intents(cluster_size)?;
         let mut saved = self
@@ -392,7 +396,7 @@ impl Scenario for FrontendCrash {
         let result = self.run_original(context);
         let settlement = context
             .handle()
-            .retire_unissued_role_launch_if_reserved(RoleSlot::Frontend, &successor);
+            .retire_unissued_role_launch_if_reserved(RoleSlot::Coordinator, &successor);
         if matches!(&settlement, Ok(true)) {
             context.action("retired the original unissued ordinary successor intent");
         }
@@ -401,28 +405,28 @@ impl Scenario for FrontendCrash {
 }
 
 struct OriginalRoles {
-    frontend_launch: ProcessLaunchIdentity,
-    frontend: String,
-    backend_launches: Vec<ProcessLaunchIdentity>,
-    backend: Vec<BackendProcessId>,
+    coordinator_launch: ProcessLaunchIdentity,
+    coordinator: String,
+    worker_launches: Vec<ProcessLaunchIdentity>,
+    backend: Vec<WorkerProcessId>,
 }
 
 impl OriginalRoles {
     fn capture(context: &mut ScenarioContext) -> Result<Self> {
-        let (frontend, backends) = context.process_launch_identities();
-        let frontend_launch = frontend.clone();
-        let backend_launches = backends.to_owned();
-        let frontend = context
+        let (coordinator, backends) = context.process_launch_identities();
+        let coordinator_launch = coordinator.clone();
+        let worker_launches = backends.to_owned();
+        let coordinator = context
             .handle()
-            .authenticated_role_process(RoleSlot::Frontend)?
+            .authenticated_role_process(RoleSlot::Coordinator)?
             .process_id;
         let backend = (0..REQUIRED_BACKENDS)
-            .map(|index| context.handle().backend_process_id(index))
+            .map(|index| context.handle().worker_process_id(index))
             .collect::<Result<Vec<_>>>()?;
         let roles = Self {
-            frontend_launch,
-            frontend,
-            backend_launches,
+            coordinator_launch,
+            coordinator,
+            worker_launches,
             backend,
         };
         context.recheck_live_process_launch_identities()?;
@@ -432,15 +436,15 @@ impl OriginalRoles {
 
     fn recheck_backends(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
-            context.process_launch_identities().1 == self.backend_launches.as_slice(),
+            context.process_launch_identities().1 == self.worker_launches.as_slice(),
             "a backend launch changed during original attempt observation"
         );
-        for (index, original) in self.backend_launches.iter().enumerate() {
+        for (index, original) in self.worker_launches.iter().enumerate() {
             recheck_process_launch_identity(original)?;
             let current = context
                 .handle()
                 .authenticated_role_process(RoleSlot::Backend(index))?
-                .backend_process()?;
+                .worker_process()?;
             ensure!(
                 current == self.backend[index],
                 "BE[{index}] Process differs from the original launch"
@@ -459,13 +463,13 @@ impl OriginalRoles {
         self.recheck_backends(context)?;
         ensure!(
             sample.fe_running == fe_running
-                && sample.backends.len() == self.backend_launches.len()
+                && sample.backends.len() == self.worker_launches.len()
                 && sample
                     .backends
                     .iter()
                     .enumerate()
                     .all(|(index, be)| be.index == index && be.process_running),
-            "resource observation lost the required frontend/backend liveness: {sample:?}"
+            "resource observation lost the required coordinator/backend liveness: {sample:?}"
         );
         Ok(sample)
     }
@@ -515,7 +519,7 @@ fn witness_readiness(
         let backend = backend.to_string();
         let log = context.handle().be_stdout_contents(index, usize::MAX)?;
         let same_participation =
-            |fields: &Fields<'_>| same_identity(fields, &execution, &roles.frontend, &backend);
+            |fields: &Fields<'_>| same_identity(fields, &execution, &roles.coordinator, &backend);
         let established = log.lines().any(|line| {
             marker_fields(line, PARTICIPATION_ESTABLISH_APPLIED)
                 .is_some_and(|fields| same_participation(&fields))
@@ -633,7 +637,7 @@ fn await_offline_convergence(
             completed[index] = verify_lease_pair(
                 &records,
                 &ready.execution,
-                &roles.frontend,
+                &roles.coordinator,
                 &backend.to_string(),
             )?;
         }
@@ -727,9 +731,9 @@ fn marker_fields<'line>(line: &'line str, marker: &str) -> Option<Fields<'line>>
     Some(fields)
 }
 
-fn same_identity(fields: &Fields<'_>, execution: &str, frontend: &str, backend: &str) -> bool {
+fn same_identity(fields: &Fields<'_>, execution: &str, coordinator: &str, backend: &str) -> bool {
     fields.get("execution_id").copied() == Some(execution)
-        && fields.get("frontend").copied() == Some(frontend)
+        && fields.get("coordinator").copied() == Some(coordinator)
         && fields.get("backend").copied() == Some(backend)
 }
 
@@ -744,7 +748,7 @@ fn parse_lease_record(
     record: &str,
     marker: &str,
     execution: &str,
-    frontend: &str,
+    coordinator: &str,
     backend: &str,
 ) -> Result<u64> {
     let line = record
@@ -757,8 +761,8 @@ fn parse_lease_record(
     let fields = marker_fields(line, marker)
         .context("malformed or duplicate participation observation fields")?;
     ensure!(
-        same_identity(&fields, execution, frontend, backend),
-        "participation observation names another execution, frontend or backend"
+        same_identity(&fields, execution, coordinator, backend),
+        "participation observation names another execution, coordinator or backend"
     );
     if marker == PARTICIPATION_TERMINATION_COMPLETED {
         ensure!(
@@ -785,7 +789,7 @@ fn parse_lease_record(
 fn verify_lease_pair(
     records: &[Option<String>; 2],
     execution: &str,
-    frontend: &str,
+    coordinator: &str,
     backend: &str,
 ) -> Result<bool> {
     let [expired, terminated] = records;
@@ -796,7 +800,7 @@ fn verify_lease_pair(
                 record,
                 PARTICIPATION_LEASE_EXPIRED,
                 execution,
-                frontend,
+                coordinator,
                 backend,
             )
         })
@@ -811,7 +815,7 @@ fn verify_lease_pair(
         termination,
         PARTICIPATION_TERMINATION_COMPLETED,
         execution,
-        frontend,
+        coordinator,
         backend,
     )?;
     ensure!(
@@ -832,7 +836,7 @@ struct JoinWitness {
 fn witness_join(
     logs: &[String],
     execution: &str,
-    backends: &[BackendProcessId],
+    backends: &[WorkerProcessId],
     build: [u32; 3],
     probe: [u32; 3],
 ) -> Result<Option<JoinWitness>> {
@@ -1005,10 +1009,10 @@ fn probe_exit(log: &str, parked_line: &str) -> Result<ProbeExit> {
     Ok(exit)
 }
 
-fn verify_probe_held_after_frontend_exit(exit: &ProbeExit) -> Result<()> {
+fn verify_probe_held_after_coordinator_exit(exit: &ProbeExit) -> Result<()> {
     ensure!(
         exit.stopped.is_none() && exit.task_retired.is_none(),
-        "original probe was no longer held after the managed frontend exit was observed"
+        "original probe was no longer held after the managed coordinator exit was observed"
     );
     Ok(())
 }
@@ -1018,23 +1022,23 @@ mod tests {
     use super::*;
 
     const EXECUTION: &str = "-14:9:1";
-    const FRONTEND: &str = "original-fe";
+    const COORDINATOR: &str = "original-fe";
     const BACKEND: &str = "original-be";
 
     fn expiry() -> String {
         format!(
-            "{PARTICIPATION_LEASE_EXPIRED} execution_id={EXECUTION} frontend={FRONTEND} backend={BACKEND} close_epoch=3\n"
+            "{PARTICIPATION_LEASE_EXPIRED} execution_id={EXECUTION} coordinator={COORDINATOR} backend={BACKEND} close_epoch=3\n"
         )
     }
 
     fn terminal() -> String {
         format!(
-            "{PARTICIPATION_TERMINATION_COMPLETED} execution_id={EXECUTION} frontend={FRONTEND} backend={BACKEND} close_epoch=3 cause=LEASE_EXPIRED\n"
+            "{PARTICIPATION_TERMINATION_COMPLETED} execution_id={EXECUTION} coordinator={COORDINATOR} backend={BACKEND} close_epoch=3 cause=LEASE_EXPIRED\n"
         )
     }
 
     fn pair(expired: Option<String>, completed: Option<String>) -> Result<bool> {
-        verify_lease_pair(&[expired, completed], EXECUTION, FRONTEND, BACKEND)
+        verify_lease_pair(&[expired, completed], EXECUTION, COORDINATOR, BACKEND)
     }
 
     #[test]
@@ -1049,7 +1053,7 @@ mod tests {
     fn rejects_foreign_lease_identity_close_epoch_or_cause() {
         for terminal in [
             terminal().replace("-14:9:1", "-14:9:2"),
-            terminal().replace(FRONTEND, "successor-fe"),
+            terminal().replace(COORDINATOR, "successor-fe"),
             terminal().replace(BACKEND, "replacement-be"),
             terminal().replace("close_epoch=3", "close_epoch=4"),
             terminal().replace("LEASE_EXPIRED", "SHUTDOWN"),
@@ -1084,11 +1088,11 @@ mod tests {
             "{TASK_TERMINAL_RETAINED} execution_id={EXECUTION} backend={BACKEND} stage=3 task=8 state=ABORTED"
         );
         let before = probe_exit(&parked, &parked).unwrap();
-        assert!(verify_probe_held_after_frontend_exit(&before).is_ok());
+        assert!(verify_probe_held_after_coordinator_exit(&before).is_ok());
         assert!(probe_exit(&format!("{parked}\n{retired}"), &parked).is_err());
         assert!(probe_exit(&format!("{stopped}\n{parked}"), &parked).is_err());
         let ended = probe_exit(&format!("{parked}\n{stopped}\n{retired}"), &parked).unwrap();
-        assert!(verify_probe_held_after_frontend_exit(&ended).is_err());
+        assert!(verify_probe_held_after_coordinator_exit(&ended).is_err());
         assert!(ended.stopped.is_some() && ended.task_retired.is_some());
     }
 }

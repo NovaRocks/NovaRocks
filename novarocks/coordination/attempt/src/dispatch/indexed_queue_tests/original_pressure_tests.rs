@@ -24,7 +24,7 @@ use novarocks_types::{StageId, TaskId};
 
 fn original_create(
     index: u32,
-    backend: BackendProcessId,
+    backend: WorkerProcessId,
     stage: u32,
     bytes: usize,
 ) -> OperationIntent {

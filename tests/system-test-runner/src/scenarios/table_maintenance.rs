@@ -37,7 +37,7 @@ struct OptimizeTargetReplacement {
 struct MaintenanceIntent {
     root: PathBuf,
     statements: [SelectedStatement; 2],
-    frontend: RoleLaunchReference,
+    coordinator: RoleLaunchReference,
 }
 
 impl Scenario for OptimizeTargetReplacement {
@@ -88,7 +88,7 @@ impl Scenario for OptimizeTargetReplacement {
         ensure!(intent.is_none(), "maintenance intent already frozen");
         let mut plan = ClusterTestSessionPlan::new(original_deadline)?;
         let root = plan.reserve_transport("maintenance-rendezvous")?;
-        let frontend = plan.reserve_launch(RoleSlot::Frontend)?;
+        let coordinator = plan.reserve_launch(RoleSlot::Coordinator)?;
         for index in 0..cluster_size {
             let backend = plan.reserve_launch(RoleSlot::Backend(index))?;
             plan.authorize_ordinary_launch(&backend)?;
@@ -115,17 +115,17 @@ impl Scenario for OptimizeTargetReplacement {
             }
         }
         plan.authorize_launch(
-            &frontend,
+            &coordinator,
             grants,
             vec![
                 ("novarocks-server".into(), "test-controls".into()),
-                ("novarocks-frontend".into(), "test-controls".into()),
+                ("novarocks-coordinator".into(), "test-controls".into()),
             ],
         )?;
         *intent = Some(MaintenanceIntent {
             root,
             statements,
-            frontend,
+            coordinator,
         });
         Ok(Some(plan))
     }
@@ -455,7 +455,7 @@ where
     struct WireNomination {
         target_session_id: String,
         statement_run_token: String,
-        frontend_process_id: String,
+        coordinator_process_id: String,
         session_key: u64,
         statement_generation: u64,
     }
@@ -463,7 +463,7 @@ where
     Ok(StatementWorkNomination {
         target_session_id: wire.target_session_id,
         statement_run_token: wire.statement_run_token,
-        frontend_process_id: wire.frontend_process_id,
+        coordinator_process_id: wire.coordinator_process_id,
         session_key: wire.session_key,
         statement_generation: wire.statement_generation,
     })
@@ -491,7 +491,7 @@ fn wait_for_ready_marker(
             let receipt: ReadyReceipt = serde_json::from_slice(&fs::read(&ready)?)
                 .context("decode exact maintenance receipt")?;
             receipt.nomination.validate()?;
-            let role = RoleProcessReceipt::read_private(&intent.frontend.process_receipt)?;
+            let role = RoleProcessReceipt::read_private(&intent.coordinator.process_receipt)?;
             ensure!(
                 receipt.schema_version == 2
                     && receipt.work_id > 0
@@ -501,11 +501,11 @@ fn wait_for_ready_marker(
                     && receipt.table == "orders"
                     && !receipt.object_id.is_empty()
                     && receipt.nomination.statement_run_token == selected.token
-                    && receipt.nomination.target_session_id == intent.frontend.session_id
-                    && role.session_id == intent.frontend.session_id
+                    && receipt.nomination.target_session_id == intent.coordinator.session_id
+                    && role.session_id == intent.coordinator.session_id
                     && role.launch_id == receipt.launch_id
-                    && role.role == novarocks_failpoint::session::SessionRole::Fe
-                    && role.process_id == receipt.nomination.frontend_process()?.to_string(),
+                    && role.role == novarocks_failpoint::session::SessionRole::Coordinator
+                    && role.process_id == receipt.nomination.coordinator_process()?.to_string(),
                 "maintenance ready receipt differs from its exact finite statement/role target"
             );
             return Ok(BarrierPaths {

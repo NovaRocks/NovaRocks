@@ -101,7 +101,7 @@ impl Service<Request<Body>> for Handler {
 }
 fn config(domain: RpcEndpointDomain) -> RpcIngressConfig {
     RpcIngressConfig {
-        ordinary_running: usize::from(domain == RpcEndpointDomain::BackendData),
+        ordinary_running: usize::from(domain == RpcEndpointDomain::WorkerData),
         ordinary_waiting: 0,
         control_running: 1,
         control_waiting: 0,
@@ -134,8 +134,8 @@ fn forbidden(domain: RpcEndpointDomain, observed: &Arc<Observed>) -> RpcIngressS
 #[tokio::test]
 async fn wrong_domain_and_retired_manifest_entries_refuse_before_body_handler_and_gates() {
     for domain in [
-        RpcEndpointDomain::BackendData,
-        RpcEndpointDomain::BackendControl,
+        RpcEndpointDomain::WorkerData,
+        RpcEndpointDomain::WorkerControl,
     ] {
         for contract in RPC_METHODS {
             if contract.method.is_allowed_at(domain) {
@@ -178,10 +178,10 @@ async fn wrong_domain_and_retired_manifest_entries_refuse_before_body_handler_an
 }
 
 #[tokio::test]
-async fn unknown_paths_and_service_name_aliases_refuse_before_frontend_bypass() {
+async fn unknown_paths_and_service_name_aliases_refuse_before_coordinator_bypass() {
     for domain in [
-        RpcEndpointDomain::BackendData,
-        RpcEndpointDomain::BackendControl,
+        RpcEndpointDomain::WorkerData,
+        RpcEndpointDomain::WorkerControl,
     ] {
         for path in [
             "/Other/Heartbeat",
@@ -203,8 +203,8 @@ async fn unknown_paths_and_service_name_aliases_refuse_before_frontend_bypass() 
 #[tokio::test]
 async fn every_allowed_manifest_method_uses_its_domain_even_without_metrics() {
     for domain in [
-        RpcEndpointDomain::BackendData,
-        RpcEndpointDomain::BackendControl,
+        RpcEndpointDomain::WorkerData,
+        RpcEndpointDomain::WorkerControl,
     ] {
         for contract in RPC_METHODS {
             if !contract.method.is_allowed_at(domain) {
@@ -216,7 +216,7 @@ async fn every_allowed_manifest_method_uses_its_domain_even_without_metrics() {
                     observed: observed.clone(),
                     forbidden: false,
                     expected_gate: match domain {
-                        RpcEndpointDomain::BackendData => {
+                        RpcEndpointDomain::WorkerData => {
                             Some(if contract.method == RpcMethod::FetchRootResult {
                                 "root_result"
                             } else if contract.method.is_exchange_control() {
@@ -225,10 +225,10 @@ async fn every_allowed_manifest_method_uses_its_domain_even_without_metrics() {
                                 "ordinary"
                             })
                         }
-                        RpcEndpointDomain::BackendControl => Some("control"),
+                        RpcEndpointDomain::WorkerControl => Some("control"),
                     },
                     expected_control_response_max_bytes: (domain
-                        == RpcEndpointDomain::BackendControl
+                        == RpcEndpointDomain::WorkerControl
                         || contract.method.is_exchange_control())
                     .then_some(CONTROL_RESPONSE_CAP),
                 },
@@ -261,7 +261,7 @@ async fn every_allowed_manifest_method_uses_its_domain_even_without_metrics() {
 #[tokio::test]
 async fn heartbeat_uses_control_body_limit_and_never_ordinary_gate() {
     let observed = Arc::new(Observed::default());
-    let mut limits = config(RpcEndpointDomain::BackendControl);
+    let mut limits = config(RpcEndpointDomain::WorkerControl);
     limits.control_request_max_bytes = 1;
     limits.ordinary_request_max_bytes = 1024;
     let mut ingress = RpcIngressService::new(
@@ -274,7 +274,7 @@ async fn heartbeat_uses_control_body_limit_and_never_ordinary_gate() {
         limits,
         "Ignored",
         false,
-        RpcEndpointDomain::BackendControl,
+        RpcEndpointDomain::WorkerControl,
     );
     let mut input = request(RpcMethod::Heartbeat.contract().path, &observed);
     input

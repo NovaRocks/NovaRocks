@@ -36,7 +36,7 @@ use crate::exec::operators::hashjoin::compiled_hash_join::{
     CompiledHashJoinPlan, CompiledJoinFinalizeSourceFactory, CompiledJoinFrame,
     CompiledJoinInputSinkFactory, CompiledJoinProbeProcessorFactory, CompiledJoinTailSourceFactory,
 };
-use crate::exec::operators::hashjoin::rpc_runtime_filter::BackendRuntimeFilterProducerFactory;
+use crate::exec::operators::hashjoin::rpc_runtime_filter::WorkerRuntimeFilterProducerFactory;
 use crate::exec::operators::{NoopSinkFactory, hashjoin::JoinParticipants};
 use novarocks_local_program::FilterProducerKind;
 use std::num::NonZeroUsize;
@@ -50,7 +50,7 @@ fn compiled_join_producers(
     plan: &CompiledHashJoinPlan,
     ctx: &PipelineBuildContext,
     input_positions: i32,
-) -> ExecutionResult<Option<Arc<BackendRuntimeFilterProducerFactory>>> {
+) -> ExecutionResult<Option<Arc<WorkerRuntimeFilterProducerFactory>>> {
     let ProgramNodeKind::Join {
         runtime_filters,
         runtime_filter_build_presence,
@@ -96,7 +96,7 @@ fn compiled_join_producers(
         }
         producers.push((filter.key_ordinal, runtime_filter_producer(producer)?));
     }
-    let factory = BackendRuntimeFilterProducerFactory::from_compiled(
+    let factory = WorkerRuntimeFilterProducerFactory::from_compiled(
         &producers,
         plan.eq_null_safe(),
         |ordinal| {
@@ -164,7 +164,7 @@ pub(super) fn build_hash_join(
     let mut probe_build = probe_build;
     if let Some(consumers) = consumers {
         probe_build.pipeline.factories.push(Box::new(
-            crate::exec::operators::runtime_filter::BackendRuntimeFilterProcessorFactory::new_compiled(node_id, consumers)
+            crate::exec::operators::runtime_filter::WorkerRuntimeFilterProcessorFactory::new_compiled(node_id, consumers)
         ));
     }
     assemble(
@@ -230,7 +230,7 @@ fn assemble(
     ctx: &mut PipelineBuildContext,
     error: &Arc<RuntimeErrorState>,
     hash: Option<Arc<CompiledHashJoinPlan>>,
-    producers: Option<Arc<BackendRuntimeFilterProducerFactory>>,
+    producers: Option<Arc<WorkerRuntimeFilterProducerFactory>>,
 ) -> ExecutionResult<PipelineBuildResult> {
     let e = installed_positions(input.pipeline.dop, "E")?;
     let q = installed_positions(probe.pipeline.dop, "Q")?;

@@ -18,7 +18,7 @@
 //! Runtime-private state for one Iceberg control generation.
 //!
 //! A control generation owns precisely one catalog client and the physical
-//! caches derived from its parsed configuration.  The frontend owns the map
+//! caches derived from its parsed configuration.  The coordinator owns the map
 //! of generations; this value deliberately has no catalog-name registry and
 //! never falls back to a process-global Tokio runtime.
 
@@ -296,7 +296,7 @@ impl IcebergMetadataContext {
     /// Construct one fully local provider generation.  REST and HMS client
     /// initialization is polled only through the runtime injected by server
     /// composition, so factory construction remains deterministic in every
-    /// frontend role.
+    /// coordinator role.
     pub fn try_new(
         control_state: IcebergCatalogControlState,
         resources: IcebergMetadataResources,
@@ -345,7 +345,7 @@ impl IcebergMetadataContext {
         access: crate::catalog_config::IcebergRestDeploymentAccess,
         control: Option<MaterializationContext>,
     ) -> Result<Self, String> {
-        if access.role() != novarocks_types::ClusterRole::Fe
+        if access.role() != novarocks_types::ClusterRole::Coordinator
             || control_state.configuration().kind != crate::catalog_config::IcebergCatalogKind::Rest
         {
             return Err("local Iceberg REST authority requires an FE REST deployment".to_owned());

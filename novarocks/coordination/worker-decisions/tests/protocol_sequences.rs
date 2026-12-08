@@ -31,7 +31,7 @@ use novarocks_execution_contract::{
     TaskStatus, TaskStatusCursor, TaskStatusVersion, TerminationDetail,
 };
 use novarocks_types::identity::{
-    AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
 };
 use novarocks_worker_decisions::{
     admission::{
@@ -81,8 +81,8 @@ fn operation(n: u8) -> TaskOperationId {
 fn participation() -> ParticipationRef {
     ParticipationRef::new(
         QueryExecutionId::new(QueryId::new(7101, 7102), AttemptId::new(1).unwrap()).unwrap(),
-        FrontendProcessId::try_from_bytes(bytes(1)).unwrap(),
-        BackendProcessId::try_from_bytes(bytes(2)).unwrap(),
+        CoordinatorProcessId::try_from_bytes(bytes(1)).unwrap(),
+        WorkerProcessId::try_from_bytes(bytes(2)).unwrap(),
     )
 }
 fn task(n: u32) -> TaskIdentity {
@@ -91,7 +91,7 @@ fn task(n: u32) -> TaskIdentity {
         c.query_execution_id(),
         StageId::new(1).unwrap(),
         TaskId::new(n).unwrap(),
-        c.backend_process_id(),
+        c.worker_process_id(),
     )
 }
 fn core(max_tasks: usize, max_preparing: usize) -> ParticipationCore {
@@ -716,7 +716,7 @@ fn task_update_inspection_reads_only_the_original_refusal_before_and_after_task_
         task(1).query_execution_id(),
         task(1).stage_id(),
         task(1).task_id(),
-        BackendProcessId::try_from_bytes(bytes(9)).unwrap(),
+        WorkerProcessId::try_from_bytes(bytes(9)).unwrap(),
     );
     inspect(
         &mut core,
@@ -1587,8 +1587,8 @@ fn forgotten_admission_cannot_reissue_while_retained_replay_and_recent_capabilit
         ParticipationRef::new(
             QueryExecutionId::new(QueryId::new(query, query + 1), AttemptId::new(1).unwrap())
                 .unwrap(),
-            participation().frontend_process_id(),
-            participation().backend_process_id(),
+            participation().coordinator_process_id(),
+            participation().worker_process_id(),
         )
     };
     let request_for = |core: &AdmissionCore, ordinal, participation, seconds| {
@@ -2553,7 +2553,7 @@ fn control_with_pending_limit(
 ) -> novarocks_worker_decisions::control::ControlCore {
     use novarocks_worker_decisions::control::{ControlConfig, ControlCore};
     ControlCore::new(
-        participation().backend_process_id(),
+        participation().worker_process_id(),
         ControlConfig {
             max_pending_requests,
             step_budget: ControlCore::MAX_STEP_WORK,
@@ -2597,8 +2597,8 @@ fn grant(
 fn another_control_participation() -> ParticipationRef {
     ParticipationRef::new(
         QueryExecutionId::new(QueryId::new(7301, 7302), AttemptId::new(1).unwrap()).unwrap(),
-        participation().frontend_process_id(),
-        participation().backend_process_id(),
+        participation().coordinator_process_id(),
+        participation().worker_process_id(),
     )
 }
 fn active_establish_input(
@@ -3844,7 +3844,7 @@ fn quiesce_during_materialization_fences_late_establishment_and_settles_each_act
 }
 
 #[test]
-fn a_same_time_frontend_fence_defeats_either_participation_establishment_delivery_order() {
+fn a_same_time_coordinator_fence_defeats_either_participation_establishment_delivery_order() {
     use novarocks_worker_decisions::control::{ControlEffect, ControlInput};
     for close_first in [false, true] {
         let mut control = control();
@@ -3868,8 +3868,8 @@ fn a_same_time_frontend_fence_defeats_either_participation_establishment_deliver
         control
             .handle(
                 at(1),
-                ControlInput::FenceFrontend {
-                    frontend: participation().frontend_process_id(),
+                ControlInput::FenceCoordinator {
+                    coordinator: participation().coordinator_process_id(),
                 },
                 &mut port,
             )
@@ -4008,7 +4008,7 @@ fn establish_reply_expiry_does_not_undo_the_redeemed_ticket_or_participation_mat
     assert_eq!(port.calls.len(), 1);
 }
 #[test]
-fn frontend_fence_blocks_late_materialization_and_new_entity_routing() {
+fn coordinator_fence_blocks_late_materialization_and_new_entity_routing() {
     use novarocks_worker_decisions::control::{ControlEffect, ControlInput};
     let mut f = ActiveControlFixture::new(8, 100);
     let route = f.request(2, 100, active_establish_input(f.ticket, 2));
@@ -4016,8 +4016,8 @@ fn frontend_fence_blocks_late_materialization_and_new_entity_routing() {
     f.control
         .handle(
             at(0),
-            ControlInput::FenceFrontend {
-                frontend: participation().frontend_process_id(),
+            ControlInput::FenceCoordinator {
+                coordinator: participation().coordinator_process_id(),
             },
             &mut f.port,
         )
@@ -5375,8 +5375,8 @@ fn independent_establish_reply_tokens_accept_numeric_reordering_and_reject_live_
     let mut port = Port::default();
     let second = ParticipationRef::new(
         QueryExecutionId::new(QueryId::new(7201, 7202), AttemptId::new(1).unwrap()).unwrap(),
-        participation().frontend_process_id(),
-        participation().backend_process_id(),
+        participation().coordinator_process_id(),
+        participation().worker_process_id(),
     );
     let ticket_a = AdmissionTicketId::try_from_bytes([4; 16]).unwrap();
     let ticket_b = AdmissionTicketId::try_from_bytes([5; 16]).unwrap();
@@ -5517,7 +5517,7 @@ fn actual_execution_retirement_releases_bootstrap_work_and_keeps_ticket_metadata
         },
     ] {
         let mut control = ControlCore::new(
-            participation().backend_process_id(),
+            participation().worker_process_id(),
             ControlConfig {
                 max_pending_requests: 16,
                 step_budget: ControlCore::MAX_STEP_WORK,
@@ -5655,8 +5655,8 @@ fn actual_execution_retirement_releases_bootstrap_work_and_keeps_ticket_metadata
         let c = participation();
         let next = ParticipationRef::new(
             QueryExecutionId::new(QueryId::new(7203, 7204), AttemptId::new(1).unwrap()).unwrap(),
-            c.frontend_process_id(),
-            c.backend_process_id(),
+            c.coordinator_process_id(),
+            c.worker_process_id(),
         );
         let next_ticket = AdmissionTicketId::try_from_bytes([5; 16]).unwrap();
         let request = AcquireParticipationAdmissionTicket::new(
@@ -7300,7 +7300,7 @@ fn the_exact_stop_snapshot_survives_later_convergence_and_compaction() {
     assert!(std::sync::Arc::ptr_eq(&later, &info));
 }
 
-fn selector_participation(query: u64, frontend: u8) -> ParticipationRef {
+fn selector_participation(query: u64, coordinator: u8) -> ParticipationRef {
     ParticipationRef::new(
         QueryExecutionId::new(
             QueryId::new(
@@ -7310,8 +7310,8 @@ fn selector_participation(query: u64, frontend: u8) -> ParticipationRef {
             AttemptId::new(1).unwrap(),
         )
         .unwrap(),
-        FrontendProcessId::try_from_bytes(bytes(frontend)).unwrap(),
-        participation().backend_process_id(),
+        CoordinatorProcessId::try_from_bytes(bytes(coordinator)).unwrap(),
+        participation().worker_process_id(),
     )
 }
 
@@ -7409,8 +7409,8 @@ fn next_internal_fairly_services_fences_and_due_maintenance_without_taking_route
     control
         .handle(
             at(0),
-            ControlInput::FenceFrontend {
-                frontend: participations[0].frontend_process_id(),
+            ControlInput::FenceCoordinator {
+                coordinator: participations[0].coordinator_process_id(),
             },
             &mut port,
         )
@@ -7520,7 +7520,7 @@ fn a_routed_deadline_cancels_only_that_route_without_a_reply_selector_loop() {
 }
 
 #[test]
-fn next_internal_serializes_two_frontend_fences_without_restarting_duplicates() {
+fn next_internal_serializes_two_coordinator_fences_without_restarting_duplicates() {
     use novarocks_worker_decisions::control::{ControlEffect, ControlInput};
     let mut control = control();
     let mut port = Port::default();
@@ -7550,12 +7550,16 @@ fn next_internal_serializes_two_frontend_fences_without_restarting_duplicates() 
         materializations.push(active_decision_from_original_materialization(&original));
     }
     // Both ordinary FE loss facts can arrive before the first scan starts.
-    for frontend in [
-        participations[0].frontend_process_id(),
-        participations[2].frontend_process_id(),
+    for coordinator in [
+        participations[0].coordinator_process_id(),
+        participations[2].coordinator_process_id(),
     ] {
         let queued = control
-            .handle(at(0), ControlInput::FenceFrontend { frontend }, &mut port)
+            .handle(
+                at(0),
+                ControlInput::FenceCoordinator { coordinator },
+                &mut port,
+            )
             .unwrap();
         assert_eq!(queued.effects, vec![ControlEffect::ContinueFence]);
         assert!(queued.charged_work() <= control.max_step_work());
@@ -7565,8 +7569,8 @@ fn next_internal_serializes_two_frontend_fences_without_restarting_duplicates() 
         let duplicate = control
             .handle(
                 at(0),
-                ControlInput::FenceFrontend {
-                    frontend: participations[0].frontend_process_id(),
+                ControlInput::FenceCoordinator {
+                    coordinator: participations[0].coordinator_process_id(),
                 },
                 &mut port,
             )
@@ -7643,12 +7647,12 @@ fn next_internal_serializes_two_frontend_fences_without_restarting_duplicates() 
 }
 
 #[test]
-fn next_internal_empty_frontend_fences_each_take_one_step_without_a_global_fence_cap() {
+fn next_internal_empty_coordinator_fences_each_take_one_step_without_a_global_fence_cap() {
     use novarocks_worker_decisions::control::{
         ControlConfig, ControlCore, ControlEffect, ControlInput,
     };
     let mut control = ControlCore::new(
-        participation().backend_process_id(),
+        participation().worker_process_id(),
         ControlConfig {
             max_pending_requests: 2,
             step_budget: ControlCore::MAX_STEP_WORK,
@@ -7659,13 +7663,13 @@ fn next_internal_empty_frontend_fences_each_take_one_step_without_a_global_fence
     )
     .unwrap();
     let mut port = Port::default();
-    let frontends = [3, 4, 5].map(|id| FrontendProcessId::try_from_bytes(bytes(id)).unwrap());
-    for frontend in &frontends[..2] {
+    let coordinators = [3, 4, 5].map(|id| CoordinatorProcessId::try_from_bytes(bytes(id)).unwrap());
+    for coordinator in &coordinators[..2] {
         control
             .handle(
                 at(0),
-                ControlInput::FenceFrontend {
-                    frontend: *frontend,
+                ControlInput::FenceCoordinator {
+                    coordinator: *coordinator,
                 },
                 &mut port,
             )
@@ -7684,8 +7688,8 @@ fn next_internal_empty_frontend_fences_each_take_one_step_without_a_global_fence
     let duplicate = control
         .handle(
             at(0),
-            ControlInput::FenceFrontend {
-                frontend: frontends[0],
+            ControlInput::FenceCoordinator {
+                coordinator: coordinators[0],
             },
             &mut port,
         )
@@ -7695,8 +7699,8 @@ fn next_internal_empty_frontend_fences_each_take_one_step_without_a_global_fence
     let third = control
         .handle(
             at(0),
-            ControlInput::FenceFrontend {
-                frontend: frontends[2],
+            ControlInput::FenceCoordinator {
+                coordinator: coordinators[2],
             },
             &mut port,
         )
@@ -7987,8 +7991,8 @@ fn root_fence_blocks_late_active_without_erasing_typed_failure_or_lease_expiry()
         f.control
             .handle(
                 at(0),
-                ControlInput::FenceFrontend {
-                    frontend: participation().frontend_process_id(),
+                ControlInput::FenceCoordinator {
+                    coordinator: participation().coordinator_process_id(),
                 },
                 &mut f.port,
             )
@@ -9030,8 +9034,8 @@ fn an_ingress_owner_failure_settles_only_its_original_token_without_business_adm
     control
         .handle(
             at(0),
-            ControlInput::FenceFrontend {
-                frontend: participation().frontend_process_id(),
+            ControlInput::FenceCoordinator {
+                coordinator: participation().coordinator_process_id(),
             },
             &mut port,
         )

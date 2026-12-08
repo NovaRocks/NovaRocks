@@ -34,7 +34,7 @@ use novarocks_result_types::{
 use novarocks_rpc_trust::{RpcCallerSubject, RpcProcessIdentity, RpcServerAdmission};
 use novarocks_task_codec::operation::decode_covered_subscribe_task_status;
 use novarocks_task_codec::root_result::{decode_read, decode_response};
-use novarocks_types::FrontendProcessId;
+use novarocks_types::CoordinatorProcessId;
 use prost::Message;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -203,7 +203,7 @@ pub enum RootReplyMutation {
 pub struct RootReplyCandidate {
     pub read: RootResultRead,
     pub backend_index: usize,
-    pub caller: FrontendProcessId,
+    pub caller: CoordinatorProcessId,
     pub downstream_stream: u32,
     pub upstream_stream: u32,
     pub request_sha256: String,
@@ -298,7 +298,7 @@ enum RootReplyAction {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RootReplyOriginalIdentity {
     pub root: TaskIdentity,
-    pub caller: FrontendProcessId,
+    pub caller: CoordinatorProcessId,
     pub backend_index: usize,
     pub connection_id: u64,
     pub downstream_stream: u32,
@@ -311,7 +311,7 @@ impl Serialize for RootReplyOriginalIdentity {
         serializer: S,
     ) -> std::result::Result<S::Ok, S::Error> {
         serde_json::json!({
-            "task":self.root.to_string(), "frontend_process":self.caller.to_string(),
+            "task":self.root.to_string(), "coordinator_process":self.caller.to_string(),
             "backend_index":self.backend_index, "connection_id":self.connection_id,
             "downstream_h2_stream":self.downstream_stream,
             "upstream_h2_stream":self.upstream_stream, "request_sha256":self.request_sha256
@@ -490,7 +490,7 @@ struct State {
     pending_capture: bool,
     claimed: u64,
     emitted: u64,
-    frozen_root: Option<(TaskIdentity, FrontendProcessId)>,
+    frozen_root: Option<(TaskIdentity, CoordinatorProcessId)>,
     frozen_request: Option<serde_json::Value>,
     frozen_backend_index: Option<usize>,
     armed_action: Option<RootReplyAction>,
@@ -612,7 +612,7 @@ impl RootReplyFaultControl {
     pub fn arm_exact_hold(
         &self,
         root: TaskIdentity,
-        caller: FrontendProcessId,
+        caller: CoordinatorProcessId,
         backend_index: usize,
     ) -> Result<()> {
         self.arm_action(root, caller, backend_index, RootReplyAction::HoldOriginal)
@@ -720,7 +720,7 @@ impl RootReplyFaultControl {
     pub fn arm_exact(
         &self,
         root: TaskIdentity,
-        caller: FrontendProcessId,
+        caller: CoordinatorProcessId,
         backend_index: usize,
         mutation: RootReplyMutation,
     ) -> Result<()> {
@@ -735,7 +735,7 @@ impl RootReplyFaultControl {
     fn arm_action(
         &self,
         root: TaskIdentity,
-        caller: FrontendProcessId,
+        caller: CoordinatorProcessId,
         backend_index: usize,
         action: RootReplyAction,
     ) -> Result<()> {
@@ -756,13 +756,13 @@ impl RootReplyFaultControl {
             slot.candidate.read.root_task() == root
                 && slot.candidate.caller == caller
                 && slot.candidate.backend_index == backend_index,
-            "independent root or frontend identity differs from candidate"
+            "independent root or coordinator identity differs from candidate"
         );
         if matches!(action, RootReplyAction::HoldOriginal) {
             original_identity(slot)?;
         }
         let frozen_request = serde_json::json!({"backend_index":slot.candidate.backend_index,
-            "task":root.to_string(), "frontend_process":caller.to_string(),
+            "task":root.to_string(), "coordinator_process":caller.to_string(),
             "downstream_h2_stream":slot.candidate.downstream_stream,
             "upstream_h2_stream":slot.candidate.upstream_stream,
             "request_sha256":slot.candidate.request_sha256});
@@ -2890,7 +2890,7 @@ enum StreamClass {
 fn classify_frozen_read(
     state: &State,
     root: TaskIdentity,
-    caller: FrontendProcessId,
+    caller: CoordinatorProcessId,
 ) -> StreamClass {
     match (state.frozen_root, state.frozen_backend_index) {
         (Some(frozen), Some(_)) if frozen == (root, caller) => StreamClass::Target,
@@ -2907,10 +2907,10 @@ fn harmless_non_target_cancel(class: StreamClass, error: &anyhow::Error) -> bool
         })
 }
 
-fn authenticated_normal_frontend<T>(
+fn authenticated_normal_coordinator<T>(
     request: &Request<T>,
     core: &Core,
-) -> Option<FrontendProcessId> {
+) -> Option<CoordinatorProcessId> {
     if request.method() != http::Method::POST
         || !matches!(request.uri().path(), ROOT_PATH | COVERED_STATUS_PATH)
     {
@@ -2921,12 +2921,12 @@ fn authenticated_normal_frontend<T>(
         return None;
     }
     match caller.process_identity() {
-        Some(RpcProcessIdentity::Frontend(id)) => Some(id),
+        Some(RpcProcessIdentity::Coordinator(id)) => Some(id),
         _ => None,
     }
 }
 
-fn validate_covered_status(body: &Bytes, caller: FrontendProcessId) -> Result<()> {
+fn validate_covered_status(body: &Bytes, caller: CoordinatorProcessId) -> Result<()> {
     let wire = wire::SubscribeTaskStatusRequest::decode(single_message(body)?)
         .context("covered status request protobuf")?;
     let decoded = decode_covered_subscribe_task_status(
@@ -2934,8 +2934,8 @@ fn validate_covered_status(body: &Bytes, caller: FrontendProcessId) -> Result<()
         FieldPath::root("root_fault_covered_status_request"),
     )?;
     ensure!(
-        decoded.participation.frontend_process_id() == caller,
-        "covered status context differs from authenticated frontend process"
+        decoded.participation.coordinator_process_id() == caller,
+        "covered status context differs from authenticated coordinator process"
     );
     Ok(())
 }
@@ -3146,7 +3146,7 @@ async fn forward_stream_bound(
     };
     let downstream_stream = response.stream_id().as_u32();
     let mut stream_class = StreamClass::Unknown;
-    let normal_caller = authenticated_normal_frontend(&request, &core);
+    let normal_caller = authenticated_normal_coordinator(&request, &core);
     let normal = normal_caller.filter(|_| request.uri().path() == ROOT_PATH);
     let covered_status_caller =
         normal_caller.filter(|_| request.uri().path() == COVERED_STATUS_PATH);
@@ -3305,7 +3305,7 @@ async fn forward_stream_bound(
                 );
                 let evidence = serde_json::json!({"attempt":state.target_attempts,
                     "backend_index":backend_index,"task":read.root_task().to_string(),
-                    "frontend_process":caller.to_string(),"downstream_h2_stream":downstream_id,
+                    "coordinator_process":caller.to_string(),"downstream_h2_stream":downstream_id,
                     "upstream_h2_stream":upstream_id,"request_sha256":hash(&body),
                     "wanted":read.wanted().map(|n| n.get()),"consumed":read.consumed()});
                 state.target_attempt_requests.push(evidence);
@@ -4355,9 +4355,7 @@ mod tests {
     use novarocks_rpc_trust::{DeploymentId, RpcTransportMode, RpcTrust, ValidatedSharedSecret};
     use novarocks_secret::SecretValue;
     use novarocks_task_codec::root_result::encode_reply;
-    use novarocks_types::{
-        AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
-    };
+    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
     use std::num::NonZeroU64;
 
     #[test]
@@ -4561,7 +4559,7 @@ mod tests {
     #[test]
     fn full_identity_is_required_for_non_target_classification() {
         let request = expected();
-        let caller = FrontendProcessId::new_v7();
+        let caller = CoordinatorProcessId::new_v7();
         let different = expected();
         let mut state = State::default();
         assert_eq!(
@@ -4659,24 +4657,24 @@ mod tests {
         .context("component reset deadline")?
     }
 
-    fn status_request(core: &Arc<Core>) -> Result<(Request<()>, Bytes, FrontendProcessId)> {
+    fn status_request(core: &Arc<Core>) -> Result<(Request<()>, Bytes, CoordinatorProcessId)> {
         use novarocks_execution_contract::identity::ParticipationRef;
         use novarocks_task_codec::identity::encode_participation_ref;
-        let caller = FrontendProcessId::new_v7();
+        let caller = CoordinatorProcessId::new_v7();
         let trust = RpcTrust::new(
             DeploymentId::parse("root-actor-component")?,
             ValidatedSharedSecret::new(SecretValue::new("0123456789abcdef0123456789abcdef"))?,
             core.normal_subject.clone(),
             RpcTransportMode::Disabled,
         );
-        trust.bind_process_identity(RpcProcessIdentity::Frontend(caller))?;
+        trust.bind_process_identity(RpcProcessIdentity::Coordinator(caller))?;
         // Use the existing auth crate to mint the test-owned FE JWT; never
         // parse, modify or fabricate token claims in the harness.
         let mut metadata = Default::default();
         trust.apply_client_authorization(&mut metadata)?;
         let task = expected().root_task();
         let status_participation =
-            ParticipationRef::new(task.query_execution_id(), caller, task.backend_process_id());
+            ParticipationRef::new(task.query_execution_id(), caller, task.worker_process_id());
         let wire = wire::SubscribeTaskStatusRequest {
             participation: Some(encode_participation_ref(status_participation)),
             generation: 1,
@@ -4701,17 +4699,20 @@ mod tests {
     -> Result<()> {
         let core = core();
         let (mut request, body, caller) = status_request(&core)?;
-        assert_eq!(authenticated_normal_frontend(&request, &core), Some(caller));
+        assert_eq!(
+            authenticated_normal_coordinator(&request, &core),
+            Some(caller)
+        );
         validate_covered_status(&body, caller)?;
-        assert!(validate_covered_status(&body, FrontendProcessId::new_v7()).is_err());
+        assert!(validate_covered_status(&body, CoordinatorProcessId::new_v7()).is_err());
         request.headers_mut().remove("authorization");
-        assert!(authenticated_normal_frontend(&request, &core).is_none());
+        assert!(authenticated_normal_coordinator(&request, &core).is_none());
         let (mut request, _, _) = status_request(&core)?;
         *request.method_mut() = http::Method::GET;
-        assert!(authenticated_normal_frontend(&request, &core).is_none());
+        assert!(authenticated_normal_coordinator(&request, &core).is_none());
         *request.method_mut() = http::Method::POST;
         *request.uri_mut() = "http://localhost/SubscribeTaskStatus".parse()?;
-        assert!(authenticated_normal_frontend(&request, &core).is_none());
+        assert!(authenticated_normal_coordinator(&request, &core).is_none());
         let mut wire = wire::SubscribeTaskStatusRequest::decode(single_message(&body)?)?;
         wire.generation = 0;
         assert!(decode_covered_subscribe_task_status(&wire, FieldPath::root("test")).is_err());
@@ -4748,7 +4749,7 @@ mod tests {
                         .context("status upstream absent")??;
                     let upstream_work = async {
                         assert_eq!(
-                            authenticated_normal_frontend(&request, &upstream_core),
+                            authenticated_normal_coordinator(&request, &upstream_core),
                             Some(caller)
                         );
                         let mut inbound = request.into_body();
@@ -5128,7 +5129,7 @@ mod tests {
                 execution,
                 StageId::new(1).unwrap(),
                 TaskId::new(1).unwrap(),
-                BackendProcessId::new_v7(),
+                WorkerProcessId::new_v7(),
             ),
             RootProfileId::V1,
             RootOutputKind::ClientRows,
@@ -5460,7 +5461,7 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(3), async {
             let fixture_core = core();
             let expected = expected();
-            let caller = FrontendProcessId::new_v7();
+            let caller = CoordinatorProcessId::new_v7();
             let data_body = if matches!(case, OriginalHoldCase::SendDeadline | OriginalHoldCase::StopSending | OriginalHoldCase::ConnectionClose
                 | OriginalHoldCase::ExpectedConnectionClose | OriginalHoldCase::ExpectedConnectionCloseBeforeRelease
                 | OriginalHoldCase::UnconfirmedConnectionClose | OriginalHoldCase::DeclaredCancelThenConnectionClose
@@ -5584,7 +5585,7 @@ mod tests {
                 let trust = RpcTrust::new(DeploymentId::parse("root-actor-component")?,
                     ValidatedSharedSecret::new(SecretValue::new("0123456789abcdef0123456789abcdef"))?,
                     fixture_core.normal_subject.clone(), RpcTransportMode::Disabled);
-                trust.bind_process_identity(RpcProcessIdentity::Frontend(caller))?;
+                trust.bind_process_identity(RpcProcessIdentity::Coordinator(caller))?;
                 let mut metadata = Default::default(); trust.apply_client_authorization(&mut metadata)?;
                 let request_wire = novarocks_task_codec::root_result::encode_read(&expected);
                 let mut request_bytes = vec![0];
@@ -5653,7 +5654,7 @@ mod tests {
                 }
                 let mut wrong = Vec::new();
                 let mut key = held.identity.clone(); key.root = self::expected().root_task(); wrong.push(key);
-                let mut key = held.identity.clone(); key.caller = FrontendProcessId::new_v7(); wrong.push(key);
+                let mut key = held.identity.clone(); key.caller = CoordinatorProcessId::new_v7(); wrong.push(key);
                 let mut key = held.identity.clone(); key.backend_index += 1; wrong.push(key);
                 let mut key = held.identity.clone(); key.connection_id += 1; wrong.push(key);
                 let mut key = held.identity.clone(); key.downstream_stream += 2; wrong.push(key);

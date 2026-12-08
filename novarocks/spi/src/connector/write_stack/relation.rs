@@ -19,7 +19,7 @@
 //!
 //! This module is the **single definition point** for both relations. The SQL
 //! planner declares them, the execution engine materializes them, the backend
-//! decodes them, and the frontend reads them back — so a divergence between any
+//! decodes them, and the coordinator reads them back — so a divergence between any
 //! two of those would be a silent wire bug that no single crate's tests could
 //! see. Everyone imports the schema and the invariants from here.
 //!

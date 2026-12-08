@@ -38,8 +38,8 @@ use novarocks_memory::{
     AuthorityConfig, ExternalRef, MemoryAuthority,
     lane::{RecordRef, global_store},
 };
-use novarocks_native_adapter::backend_task_execution::node_test_support::RpcNodePreparation;
-use novarocks_native_adapter::backend_task_execution::{
+use novarocks_native_adapter::worker_task_execution::node_test_support::RpcNodePreparation;
+use novarocks_native_adapter::worker_task_execution::{
     CompiledPackageInterpreter, CompiledTaskOptions, CompiledTaskProgram,
     PreparedProjectMetadataForTest, ProjectMetadataHost, ProjectMetadataJournal,
     TypeMaterializationHost, TypeMaterializationJournal, prepare_project_metadata_for_test,
@@ -299,7 +299,7 @@ fn compile(
     let interpreter = interpreter();
     let before = binding.authority().funding_domains_created();
     let program = binding.run_attributed(|| {
-        novarocks_native_adapter::backend_task_execution::compile_rpc_package_with_metadata_hosts_for_test(
+        novarocks_native_adapter::worker_task_execution::compile_rpc_package_with_metadata_hosts_for_test(
             &interpreter,
             bytes,
             CompiledTaskOptions {
@@ -439,10 +439,10 @@ fn native_install_refuses_retained_projection_metadata_at_work_publication() {
         RuntimeEndpoint,
     };
     use novarocks_execution_contract::{ExchangeEdgeId, FragmentNodeId};
-    use novarocks_native_adapter::backend_task_execution::observe_original_native_preparation;
+    use novarocks_native_adapter::worker_task_execution::observe_original_native_preparation;
     use novarocks_types::{
         UniqueId,
-        identity::{BackendProcessId, StageId, TaskId},
+        identity::{StageId, TaskId, WorkerProcessId},
     };
     let _allocator = novarocks_server_application::memory_observation::snapshot();
     const LIMIT: u64 = 8 << 10;
@@ -481,7 +481,7 @@ fn native_install_refuses_retained_projection_metadata_at_work_publication() {
         binding.execution(),
         StageId::new(2).unwrap(),
         TaskId::new(2).unwrap(),
-        BackendProcessId::new_v7(),
+        WorkerProcessId::new_v7(),
     );
     let outbound = ExchangeEdge::try_new(
         edge,
@@ -566,11 +566,11 @@ fn functions() -> PureEngineFunctionCatalog {
 fn preparation_identity(
     execution: novarocks_types::identity::QueryExecutionId,
 ) -> novarocks_execution_contract::TaskIdentity {
-    use novarocks_types::identity::{BackendProcessId, StageId, TaskId};
+    use novarocks_types::identity::{StageId, TaskId, WorkerProcessId};
     novarocks_execution_contract::TaskIdentity::new(
         execution,
         StageId::new(1).unwrap(),
         TaskId::new(1).unwrap(),
-        BackendProcessId::new_v7(),
+        WorkerProcessId::new_v7(),
     )
 }

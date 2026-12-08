@@ -21,7 +21,7 @@ use novarocks_execution_contract::task_execution::identity::{
     AdmissionEpochCapability, AdmissionTicketId, ParticipationRef, TaskIdentity, TaskOperationId,
 };
 use novarocks_proto::novarocks;
-use novarocks_types::identity::{BackendProcessId, FrontendProcessId, StageId, TaskId};
+use novarocks_types::identity::{CoordinatorProcessId, StageId, TaskId, WorkerProcessId};
 
 use novarocks_proto_codec::lifecycle::identity::{
     decode_query_execution_id, encode_query_execution_id,
@@ -39,18 +39,20 @@ fn decode_identity_bytes(value: &[u8], path: FieldPath) -> Result<[u8; 16], Prot
         .map_err(|_| invalid(path, "identity must be exactly 16 bytes"))
 }
 
-/// Decodes a frontend process incarnation fence.
-pub fn decode_frontend_process_id(
-    src: &novarocks::FrontendProcessId,
+/// Decodes a coordinator process incarnation fence.
+pub fn decode_coordinator_process_id(
+    src: &novarocks::CoordinatorProcessId,
     path: FieldPath,
-) -> Result<FrontendProcessId, ProtocolError> {
+) -> Result<CoordinatorProcessId, ProtocolError> {
     let bytes = decode_identity_bytes(&src.value, path.clone().field("value"))?;
-    FrontendProcessId::try_from_bytes(bytes)
+    CoordinatorProcessId::try_from_bytes(bytes)
         .map_err(|error| invalid(path.field("value"), error.to_string()))
 }
 
-pub fn encode_frontend_process_id(value: FrontendProcessId) -> novarocks::FrontendProcessId {
-    novarocks::FrontendProcessId {
+pub fn encode_coordinator_process_id(
+    value: CoordinatorProcessId,
+) -> novarocks::CoordinatorProcessId {
+    novarocks::CoordinatorProcessId {
         value: value.to_bytes().to_vec(),
     }
 }
@@ -105,17 +107,17 @@ pub fn encode_admission_epoch_capability(
     }
 }
 
-fn decode_backend_process_id(
-    src: &novarocks::BackendProcessId,
+fn decode_worker_process_id(
+    src: &novarocks::WorkerProcessId,
     path: FieldPath,
-) -> Result<BackendProcessId, ProtocolError> {
+) -> Result<WorkerProcessId, ProtocolError> {
     let bytes = decode_identity_bytes(&src.value, path.clone().field("value"))?;
-    BackendProcessId::try_from_bytes(bytes)
+    WorkerProcessId::try_from_bytes(bytes)
         .map_err(|error| invalid(path.field("value"), error.to_string()))
 }
 
-fn encode_backend_process_id(value: BackendProcessId) -> novarocks::BackendProcessId {
-    novarocks::BackendProcessId {
+fn encode_worker_process_id(value: WorkerProcessId) -> novarocks::WorkerProcessId {
+    novarocks::WorkerProcessId {
         value: value.to_bytes().to_vec(),
     }
 }
@@ -136,13 +138,13 @@ pub fn decode_task_identity(
         .map_err(|error| invalid(path.clone().field("stage_id"), error.to_string()))?;
     let task_id = TaskId::new(src.task_id)
         .map_err(|error| invalid(path.clone().field("task_id"), error.to_string()))?;
-    let backend = src.backend_process_id.as_ref().ok_or_else(|| {
+    let backend = src.worker_process_id.as_ref().ok_or_else(|| {
         missing(
-            path.clone().field("backend_process_id"),
+            path.clone().field("worker_process_id"),
             "task identity requires a backend process id",
         )
     })?;
-    let backend = decode_backend_process_id(backend, path.field("backend_process_id"))?;
+    let backend = decode_worker_process_id(backend, path.field("worker_process_id"))?;
     Ok(TaskIdentity::new(execution, stage_id, task_id, backend))
 }
 
@@ -151,7 +153,7 @@ pub fn encode_task_identity(value: TaskIdentity) -> novarocks::TaskIdentity {
         query_execution_id: Some(encode_query_execution_id(value.query_execution_id())),
         stage_id: value.stage_id().get(),
         task_id: value.task_id().get(),
-        backend_process_id: Some(encode_backend_process_id(value.backend_process_id())),
+        worker_process_id: Some(encode_worker_process_id(value.worker_process_id())),
     }
 }
 
@@ -167,27 +169,30 @@ pub fn decode_participation_ref(
         )
     })?;
     let execution = decode_query_execution_id(execution)?;
-    let frontend = src.frontend_process_id.as_ref().ok_or_else(|| {
+    let coordinator = src.coordinator_process_id.as_ref().ok_or_else(|| {
         missing(
-            path.clone().field("frontend_process_id"),
-            "participation requires a frontend process id",
+            path.clone().field("coordinator_process_id"),
+            "participation requires a coordinator process id",
         )
     })?;
-    let frontend = decode_frontend_process_id(frontend, path.clone().field("frontend_process_id"))?;
-    let backend = src.backend_process_id.as_ref().ok_or_else(|| {
+    let coordinator =
+        decode_coordinator_process_id(coordinator, path.clone().field("coordinator_process_id"))?;
+    let backend = src.worker_process_id.as_ref().ok_or_else(|| {
         missing(
-            path.clone().field("backend_process_id"),
+            path.clone().field("worker_process_id"),
             "participation requires a backend process id",
         )
     })?;
-    let backend = decode_backend_process_id(backend, path.field("backend_process_id"))?;
-    Ok(ParticipationRef::new(execution, frontend, backend))
+    let backend = decode_worker_process_id(backend, path.field("worker_process_id"))?;
+    Ok(ParticipationRef::new(execution, coordinator, backend))
 }
 
 pub fn encode_participation_ref(value: ParticipationRef) -> novarocks::ParticipationRef {
     novarocks::ParticipationRef {
         query_execution_id: Some(encode_query_execution_id(value.query_execution_id())),
-        frontend_process_id: Some(encode_frontend_process_id(value.frontend_process_id())),
-        backend_process_id: Some(encode_backend_process_id(value.backend_process_id())),
+        coordinator_process_id: Some(encode_coordinator_process_id(
+            value.coordinator_process_id(),
+        )),
+        worker_process_id: Some(encode_worker_process_id(value.worker_process_id())),
     }
 }

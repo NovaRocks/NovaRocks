@@ -68,9 +68,9 @@ fn resolve_role(_role: &str, etc: &Path) -> anyhow::Result<ResolvedServerLaunch>
     resolve_server_launch(args)
 }
 
-fn frontend_catalog_names(etc: &Path) -> Vec<String> {
+fn coordinator_catalog_names(etc: &Path) -> Vec<String> {
     let ResolvedServerLaunch::Fe(role) = resolve_role("fe", etc).unwrap() else {
-        panic!("expected frontend");
+        panic!("expected coordinator");
     };
     role.config
         .require_prepared_catalogs()
@@ -86,7 +86,7 @@ fn frontend_catalog_names(etc: &Path) -> Vec<String> {
 }
 
 #[test]
-fn frontend_static_catalog_preflight_resolves_explicit_relative_directory() {
+fn coordinator_static_catalog_preflight_resolves_explicit_relative_directory() {
     let temp = tempfile::tempdir().unwrap();
     let etc = temp.path().join("role");
     let data = temp.path().join("data");
@@ -103,16 +103,16 @@ fn frontend_static_catalog_preflight_resolves_explicit_relative_directory() {
 
     fs::create_dir_all(&catalogs).unwrap();
     fs::write(catalogs.join("analytics.properties"), REST_DEFINITION).unwrap();
-    assert_eq!(frontend_catalog_names(&etc), ["analytics"]);
+    assert_eq!(coordinator_catalog_names(&etc), ["analytics"]);
 }
 
 #[test]
-fn deployable_frontend_reads_the_default_catalog_directory_before_starting() {
+fn deployable_coordinator_reads_the_default_catalog_directory_before_starting() {
     let temp = tempfile::tempdir().unwrap();
     let etc = temp.path().join("role");
     let data = temp.path().join("data");
     write_role(&etc, &data, "fe", "", "");
-    assert!(frontend_catalog_names(&etc).is_empty());
+    assert!(coordinator_catalog_names(&etc).is_empty());
 
     let catalogs = etc.join("catalog");
     fs::create_dir(&catalogs).unwrap();
@@ -125,7 +125,7 @@ fn deployable_frontend_reads_the_default_catalog_directory_before_starting() {
     assert!(!data.exists(), "preflight created the data directory");
 
     fs::write(orders, REST_DEFINITION).unwrap();
-    assert_eq!(frontend_catalog_names(&etc), ["orders"]);
+    assert_eq!(coordinator_catalog_names(&etc), ["orders"]);
 }
 
 #[test]

@@ -69,7 +69,7 @@ use novarocks_types::identity::{StageId, TaskId};
 
 use crate::start::PayloadRef;
 use novarocks_coordination_types::AttemptRequestToken as AcceptedRootControlRequest;
-use novarocks_types::identity::BackendProcessId;
+use novarocks_types::identity::WorkerProcessId;
 
 use super::dispatch::{DispatchOperationState, LocalQueueCapacity, OperationDispatcher};
 use super::error::TaskExecutionError;
@@ -185,7 +185,7 @@ enum OperationTarget {
     /// One shared-domain advance whose progression belongs to an attempt-local
     /// owner outside this state machine.
     ///
-    /// The credential domain is the only such owner: the frontend is the
+    /// The credential domain is the only such owner: the coordinator is the
     /// credential principal, so the epoch it advances is minted from a provider
     /// this state machine must not know about. Settling one here releases the
     /// dispatch permit and nothing else; the owner learns the outcome through
@@ -218,14 +218,14 @@ pub struct StatusReport {
 /// carrier that is not wired, which no per-part test can show.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReleasedRuntimeFilterContributions {
-    contributions: Vec<(BackendProcessId, PayloadRef)>,
+    contributions: Vec<(WorkerProcessId, PayloadRef)>,
     complete: bool,
     #[cfg(test)]
     participations: usize,
 }
 
 impl ReleasedRuntimeFilterContributions {
-    pub fn contributions(&self) -> &[(BackendProcessId, PayloadRef)] {
+    pub fn contributions(&self) -> &[(WorkerProcessId, PayloadRef)] {
         &self.contributions
     }
 
@@ -309,8 +309,8 @@ pub struct QueryTaskExecution {
     strict_pending: BTreeSet<TaskIdentity>,
     inbound_producers: BTreeMap<ParticipationRef, BTreeSet<TaskIdentity>>,
     tasks_by_participation: BTreeMap<ParticipationRef, Vec<TaskIdentity>>,
-    deployment_window_limits: BTreeMap<BackendProcessId, usize>,
-    deployment_window: BTreeMap<BackendProcessId, BTreeSet<TaskIdentity>>,
+    deployment_window_limits: BTreeMap<WorkerProcessId, usize>,
+    deployment_window: BTreeMap<WorkerProcessId, BTreeSet<TaskIdentity>>,
     /// The frozen graph bounds this by sum(producers * (destinations + 1)):
     /// the edge tracker emits each close member and each open only once.
     edge_control_effects: BTreeMap<TaskIdentity, VecDeque<EdgeControlEffect>>,
@@ -368,8 +368,8 @@ impl QueryTaskExecution {
         graph: TaskGraph,
         budget: DispatchBudget,
         transport: TransportBudget,
-        admission_epochs: &BTreeMap<BackendProcessId, AdmissionEpochCapability>,
-        preparing_positions: &BTreeMap<BackendProcessId, usize>,
+        admission_epochs: &BTreeMap<WorkerProcessId, AdmissionEpochCapability>,
+        preparing_positions: &BTreeMap<WorkerProcessId, usize>,
         now: MonotonicInstant,
         ids: OperationIds,
         requested_leases: RequestedLeaseDurations,
@@ -393,8 +393,8 @@ impl QueryTaskExecution {
         graph: TaskGraph,
         budget: DispatchBudget,
         transport: TransportBudget,
-        admission_epochs: &BTreeMap<BackendProcessId, AdmissionEpochCapability>,
-        preparing_positions: &BTreeMap<BackendProcessId, usize>,
+        admission_epochs: &BTreeMap<WorkerProcessId, AdmissionEpochCapability>,
+        preparing_positions: &BTreeMap<WorkerProcessId, usize>,
         now: MonotonicInstant,
         mut ids: OperationIds,
         requested_leases: RequestedLeaseDurations,
@@ -406,7 +406,7 @@ impl QueryTaskExecution {
         );
         let participants = graph
             .participations()
-            .map(|participation| participation.backend_process_id())
+            .map(|participation| participation.worker_process_id())
             .collect::<BTreeSet<_>>();
         if preparing_positions.keys().copied().collect::<BTreeSet<_>>() != participants
             || preparing_positions
@@ -469,12 +469,12 @@ impl QueryTaskExecution {
         }
         for (&participation, &tasks) in &tasks_per_participation {
             let admission_epoch_capability = admission_epochs
-                .get(&participation.backend_process_id())
+                .get(&participation.worker_process_id())
                 .copied()
                 .ok_or_else(|| {
                     TaskExecutionError::Schedule(format!(
                         "backend {} has no frozen admission epoch capability",
-                        participation.backend_process_id()
+                        participation.worker_process_id()
                     ))
                 })?;
             owners.insert(
@@ -496,7 +496,7 @@ impl QueryTaskExecution {
             let node = graph
                 .task(task_id)
                 .ok_or_else(|| TaskExecutionError::Schedule(format!("task {task_id} is absent")))?;
-            dispatcher.register_task(node.identity().backend_process_id())?;
+            dispatcher.register_task(node.identity().worker_process_id())?;
             stage_of_task.insert(task_id, node.stage_id());
             stage_tasks.entry(node.stage_id()).or_default().insert(
                 task_id,
@@ -695,7 +695,7 @@ impl QueryTaskExecution {
     /// the same Task clock that accepted its receipt, never an actor clock.
     pub(crate) fn pre_ready_observation_remaining(
         &self,
-        backend: BackendProcessId,
+        backend: WorkerProcessId,
     ) -> Option<Duration> {
         self.owners
             .get(&self.graph.participation_on_backend(backend)?)?
@@ -728,7 +728,7 @@ impl QueryTaskExecution {
     }
 
     /// Takes participations whose task-operation acknowledgement requires an
-    /// immediate status resubscription from the frontend's held cursors.
+    /// immediate status resubscription from the coordinator's held cursors.
     pub fn take_status_reconciliations(&mut self) -> BTreeSet<ParticipationRef> {
         std::mem::take(&mut self.status_reconciliations)
     }
@@ -772,7 +772,7 @@ impl QueryTaskExecution {
                 .filter_map(|(participation, owner)| {
                     owner
                         .runtime_filter_contribution()
-                        .map(|telemetry| (participation.backend_process_id(), *telemetry))
+                        .map(|telemetry| (participation.worker_process_id(), *telemetry))
                 })
                 .collect(),
             complete: self.owners.values().all(ParticipationOwner::is_released),
@@ -990,7 +990,7 @@ impl QueryTaskExecution {
         let intent = OperationIntent::AbortParticipation(request);
         self.dispatcher.validate_operation_carrier(&intent)?;
         let quote = TaskOperationQueueRequest {
-            backend: intent.backend_process_id(),
+            backend: intent.worker_process_id(),
             lane: intent.lane(),
             control_progress: true,
             queued_bytes: intent.queued_bytes(),
@@ -1457,12 +1457,11 @@ impl QueryTaskExecution {
                     self.mark_task_input_cleanup(identity);
                     if let Some(positions) = self
                         .deployment_window
-                        .get_mut(&identity.backend_process_id())
+                        .get_mut(&identity.worker_process_id())
                     {
                         positions.remove(&identity);
                         if positions.is_empty() {
-                            self.deployment_window
-                                .remove(&identity.backend_process_id());
+                            self.deployment_window.remove(&identity.worker_process_id());
                         }
                     }
                     self.terminal_cleanup_cursor =
@@ -2470,7 +2469,7 @@ impl QueryTaskExecution {
                 .expect("one retirement per frozen Task");
         }
         if !task.needs_deployment_window() {
-            let backend = task.identity().backend_process_id();
+            let backend = task.identity().worker_process_id();
             if let Some(positions) = self.deployment_window.get_mut(&backend) {
                 positions.remove(&task.identity());
                 if positions.is_empty() {
@@ -2490,7 +2489,7 @@ impl QueryTaskExecution {
         // The owner's counter has to agree with that, or it never reaches
         // `expected_tasks`, `locally_drained` stays false, and the release is
         // never even requested: the participation then holds its backend resources
-        // until the lease expires while the frontend waits out its whole drain
+        // until the lease expires while the coordinator waits out its whole drain
         // budget. This is the per-participation half of the same fact the
         // attempt-level `all_output_released` checks; the two are derived
         // separately on purpose, so both have to say it.
@@ -3038,7 +3037,7 @@ mod primary_terminal_tests {
             .identity();
         execution
             .deployment_window
-            .entry(identity.backend_process_id())
+            .entry(identity.worker_process_id())
             .or_default()
             .insert(identity);
         let status = TaskStatus::try_new(
@@ -3056,7 +3055,7 @@ mod primary_terminal_tests {
         assert!(
             !execution
                 .deployment_window
-                .contains_key(&identity.backend_process_id())
+                .contains_key(&identity.worker_process_id())
         );
         assert_eq!(execution.strict_pending.len(), 1);
     }
@@ -3167,7 +3166,7 @@ mod bounded_drain_tests {
             &mut self,
             _: DispatchLane,
             _: bool,
-            _: BackendProcessId,
+            _: WorkerProcessId,
             _: usize,
             _: usize,
         ) -> QueueStage {
@@ -3199,7 +3198,7 @@ mod bounded_drain_tests {
                 seed.identity().query_execution_id(),
                 stage,
                 id,
-                seed.identity().backend_process_id(),
+                seed.identity().worker_process_id(),
             );
             tasks.insert(
                 id,
@@ -3845,7 +3844,7 @@ mod bounded_drain_tests {
                 &mut self,
                 _: DispatchLane,
                 control: bool,
-                _: BackendProcessId,
+                _: WorkerProcessId,
                 records: usize,
                 _: usize,
             ) -> QueueStage {
@@ -4217,7 +4216,7 @@ mod bounded_drain_tests {
         };
         assert_eq!(original.participation(), receiver);
         let operation = intent.operation_id();
-        let backend = receiver.backend_process_id();
+        let backend = receiver.worker_process_id();
         let apply =
             |execution: &mut QueryTaskExecution, input: QueuedInputGrantRef, outcome, payload| {
                 assert!(matches!(
@@ -4667,7 +4666,7 @@ mod bounded_drain_tests {
         ));
         let renewal_input = grant(7);
         start_test_lifecycle_send(&mut execution, &renewal, renewal_input, 8);
-        let backend = participation.backend_process_id();
+        let backend = participation.worker_process_id();
         assert!(execution.dispatcher.tracks_input(update, second));
         assert!(
             execution
@@ -5144,7 +5143,7 @@ mod bounded_drain_tests {
                 &mut self,
                 lane: DispatchLane,
                 control: bool,
-                _: BackendProcessId,
+                _: WorkerProcessId,
                 records: usize,
                 _: usize,
             ) -> QueueStage {
@@ -5206,7 +5205,7 @@ mod bounded_drain_tests {
             assert_eq!(
                 execution
                     .dispatcher
-                    .lane_in_flight(task.backend_process_id(), DispatchLane::Create),
+                    .lane_in_flight(task.worker_process_id(), DispatchLane::Create),
                 1
             );
             assert!(execution.dispatcher.tracks_input(operation, original_grant));
@@ -5260,7 +5259,7 @@ mod bounded_drain_tests {
             assert_eq!(
                 execution
                     .dispatcher
-                    .lane_in_flight(task.backend_process_id(), DispatchLane::Create),
+                    .lane_in_flight(task.worker_process_id(), DispatchLane::Create),
                 0
             );
             assert!(!execution.dispatcher.tracks_input(operation, original_grant));
@@ -5733,7 +5732,7 @@ mod bounded_drain_tests {
             let window = DispatchBudget::DEFAULT.create_permits();
             let mut execution = many_tasks(u32::try_from(window + 2).unwrap());
             let target = identity(&execution, 2);
-            let backend = target.backend_process_id();
+            let backend = target.worker_process_id();
             let participation = execution.task(target.task_id()).unwrap().participation();
             begin_test_establish(&mut execution, participation);
             execution.activate_covered_observation();
@@ -6060,7 +6059,7 @@ mod bounded_drain_tests {
                 seed.identity().query_execution_id(),
                 stage,
                 id,
-                seed.identity().backend_process_id(),
+                seed.identity().worker_process_id(),
             );
             tasks.insert(
                 id,
@@ -6473,7 +6472,7 @@ mod bounded_drain_tests {
         for task in &tasks {
             execution
                 .deployment_window
-                .entry(task.backend_process_id())
+                .entry(task.worker_process_id())
                 .or_default()
                 .insert(*task);
         }
@@ -6792,7 +6791,7 @@ mod stage_demand_cut_tests {
             &mut self,
             _: DispatchLane,
             _: bool,
-            _: BackendProcessId,
+            _: WorkerProcessId,
             _: usize,
             _: usize,
         ) -> QueueStage {

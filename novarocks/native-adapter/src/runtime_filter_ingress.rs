@@ -42,8 +42,8 @@ use tracing::{error, warn};
 
 use crate::runtime_filter_participant::RuntimeFilterParticipant;
 use crate::runtime_filter_rpc::{
-    BackendRpcContributionRouteIdentity, BackendRuntimeFilterEnvelope,
-    BackendRuntimeFilterEnvelopeIngress,
+    WorkerRpcContributionRouteIdentity, WorkerRuntimeFilterEnvelope,
+    WorkerRuntimeFilterEnvelopeIngress,
 };
 #[cfg(novarocks_dev_controls)]
 use novarocks_execution::runtime_filter::RuntimeFilterChannelId;
@@ -57,7 +57,7 @@ const CONFLICTING_OWNERS_REJECTION: &str = "runtime filter ingress rejected [que
 /// An owner answers only for attempts it installed. It never speaks for
 /// another owner's attempts and never falls back to another owner's
 /// participant; the ingress composes the answers.
-pub trait BackendRuntimeFilterParticipantAuthority: Send + Sync + 'static {
+pub trait WorkerRuntimeFilterParticipantAuthority: Send + Sync + 'static {
     /// A stable name used in refusal logs, so an operator reading a refused
     /// envelope can tell which owners were asked.
     fn authority_name(&self) -> &'static str;
@@ -76,7 +76,7 @@ pub trait BackendRuntimeFilterParticipantAuthority: Send + Sync + 'static {
 
 /// The wire ingress every runtime-filter envelope arrives through.
 pub struct CompositeRuntimeFilterEnvelopeIngress {
-    authorities: Vec<Arc<dyn BackendRuntimeFilterParticipantAuthority>>,
+    authorities: Vec<Arc<dyn WorkerRuntimeFilterParticipantAuthority>>,
     #[cfg(novarocks_dev_controls)]
     controls: std::sync::OnceLock<Arc<crate::test_controls::RpcTestControls>>,
 }
@@ -91,7 +91,7 @@ impl CompositeRuntimeFilterEnvelopeIngress {
             .set(controls)
             .map_err(|_| "Runtime Filter ingress controls were already installed".into())
     }
-    pub fn new(authorities: Vec<Arc<dyn BackendRuntimeFilterParticipantAuthority>>) -> Arc<Self> {
+    pub fn new(authorities: Vec<Arc<dyn WorkerRuntimeFilterParticipantAuthority>>) -> Arc<Self> {
         Arc::new(Self {
             authorities,
             #[cfg(novarocks_dev_controls)]
@@ -100,12 +100,12 @@ impl CompositeRuntimeFilterEnvelopeIngress {
     }
 }
 
-impl BackendRuntimeFilterEnvelopeIngress for CompositeRuntimeFilterEnvelopeIngress {
+impl WorkerRuntimeFilterEnvelopeIngress for CompositeRuntimeFilterEnvelopeIngress {
     #[cfg(novarocks_dev_controls)]
     fn test_controls(&self) -> Option<Arc<crate::test_controls::RpcTestControls>> {
         self.controls.get().cloned()
     }
-    fn accept(&self, envelope: BackendRuntimeFilterEnvelope) -> BackendIngressResult {
+    fn accept(&self, envelope: WorkerRuntimeFilterEnvelope) -> BackendIngressResult {
         let identity = envelope.participant();
         let mut claimants: Vec<(&'static str, Arc<RuntimeFilterParticipant>)> = Vec::new();
         for authority in &self.authorities {
@@ -165,7 +165,7 @@ impl BackendRuntimeFilterEnvelopeIngress for CompositeRuntimeFilterEnvelopeIngre
         &self,
         identity: BackendParticipantIdentity,
         channel_id: RuntimeFilterChannelId,
-        route: BackendRpcContributionRouteIdentity,
+        route: WorkerRpcContributionRouteIdentity,
         claim: crate::test_controls::RpcFaultClaim,
     ) -> Result<(), String> {
         let mut claimants: Vec<(&'static str, Arc<RuntimeFilterParticipant>)> = Vec::new();
@@ -205,7 +205,7 @@ fn rejected(reason: &'static str) -> BackendIngressResult {
 /// envelope naming anything else is refused rather than routed somewhere as a
 /// fallback.
 pub fn rpc_runtime_filter_envelope_ingress(
-    authority: Arc<dyn BackendRuntimeFilterParticipantAuthority>,
+    authority: Arc<dyn WorkerRuntimeFilterParticipantAuthority>,
 ) -> Arc<CompositeRuntimeFilterEnvelopeIngress> {
     CompositeRuntimeFilterEnvelopeIngress::new(vec![authority])
 }
@@ -229,14 +229,14 @@ mod tests {
         fn holding(
             name: &'static str,
             owner: &mut ParticipationWorkTestOwner,
-        ) -> Arc<dyn BackendRuntimeFilterParticipantAuthority> {
+        ) -> Arc<dyn WorkerRuntimeFilterParticipantAuthority> {
             Arc::new(Self {
                 name,
                 participant: Some(participant_for_test(owner)),
             })
         }
 
-        fn disclaiming(name: &'static str) -> Arc<dyn BackendRuntimeFilterParticipantAuthority> {
+        fn disclaiming(name: &'static str) -> Arc<dyn WorkerRuntimeFilterParticipantAuthority> {
             Arc::new(Self {
                 name,
                 participant: None,
@@ -244,7 +244,7 @@ mod tests {
         }
     }
 
-    impl BackendRuntimeFilterParticipantAuthority for StubAuthority {
+    impl WorkerRuntimeFilterParticipantAuthority for StubAuthority {
         fn authority_name(&self) -> &'static str {
             self.name
         }
@@ -257,7 +257,7 @@ mod tests {
         }
     }
 
-    fn envelope() -> BackendRuntimeFilterEnvelope {
+    fn envelope() -> WorkerRuntimeFilterEnvelope {
         crate::runtime_filter_test_support::delivery_envelope_for_test(
             BackendEnvelopeKind::CompletedWithoutArtifact,
         )
@@ -266,8 +266,8 @@ mod tests {
     fn work_owner() -> ParticipationWorkTestOwner {
         ParticipationWorkTestOwner::new_for(novarocks_execution_contract::ParticipationRef::new(
             crate::runtime_filter_test_support::participant_execution_id(),
-            novarocks_types::FrontendProcessId::new_v7(),
-            novarocks_types::BackendProcessId::new_v7(),
+            novarocks_types::CoordinatorProcessId::new_v7(),
+            novarocks_types::WorkerProcessId::new_v7(),
         ))
     }
 
@@ -283,7 +283,7 @@ mod tests {
             }
         }
         drop(ingress);
-        crate::backend_test_support::test_backend_data_runtime().block_on(async move {
+        crate::worker_test_support::test_worker_data_runtime().block_on(async move {
             for owner in owners {
                 owner.finish().await;
             }
@@ -366,7 +366,7 @@ mod tests {
         // late envelope of a finished attempt reaches a live one.
         let asked = Arc::new(Mutex::new(Vec::new()));
         struct RecordingAuthority(Arc<Mutex<Vec<BackendParticipantIdentity>>>);
-        impl BackendRuntimeFilterParticipantAuthority for RecordingAuthority {
+        impl WorkerRuntimeFilterParticipantAuthority for RecordingAuthority {
             fn authority_name(&self) -> &'static str {
                 "recording"
             }

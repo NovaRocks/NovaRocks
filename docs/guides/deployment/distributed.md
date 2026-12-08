@@ -468,16 +468,16 @@ curl --noproxy '*' -fsS -H 'X-Trino-User: operator' "http://<coordinator-host>:8
 
 1. 用相同实例路径执行 `bin/launcher status --etc-dir DIR`，记录活动 PID。
 2. 找到该 PID 对应的 `NOVAROCKS_READY`，取安装 `node_id`、本次 `process_id`、本机监听端口及公布的 `control_endpoint`。NAT 场景下公布的 Control 端口可以与本机端口不同。
-3. 用 `control_endpoint` 在 `GET /novarocks/v1/workers` 的 schema 3 `workers[]` 中定位行，查看 `last_announce_age_ms`。只有登记尚未完成首拉时，`process_id` 及 Data `endpoint` 可以为空。
-4. 核对该行的 `process_id` 与 READY 一致，且 `identity_verified=true`。再查询 `system.runtime.nodes`，它展示已观察到且版本匹配的 worker，失去资格后仍可显示为 `inactive`。安装身份来自本地 READY，当前 SQL 表的节点 ID 取进程身份。
-5. 核对 `eligible=true` 表示可参与新查询的放置。通过 `GET /novarocks/v1/cluster` 的 schema 4 `cluster.eligible_worker_count` 查看汇总。
+3. 用 `control_endpoint` 在 `GET /novarocks/v1/workers` 的 schema 4 `workers[]` 中定位行，查看 `last_announce_age_ms`。登记后尚未取得描述符时，`node_id`、`process_id` 及 Data `endpoint` 均为空。
+4. 核对该行的 `node_id`、`process_id` 与 READY 一致，且 `identity_verified=true`。按安装名查询 `system.runtime.nodes`，它展示已观察到且版本匹配的 worker，失去资格后仍可显示为 `inactive`。同名安装分别产行；管理响应的 `conflicts` 列出当前进程及已知的 HTTP、Control RPC 和 Data RPC 地址。
+5. 核对 `eligible=true` 表示可参与新查询的放置。通过 `GET /novarocks/v1/cluster` 的 schema 5 `cluster.eligible_worker_count` 查看汇总。同一资源的顶层 `coordinator` 对象提供该 coordinator 的安装名和本次进程 UUID，零个合格 worker 时也可读取。
 
 无登记行时，先查看 worker 日志里的公告入口和失败原因。coordinator 的 `novarocks_worker_announce_total{outcome}` 只统计进入登记处理的公告，网络发送失败与登记前的认证拒绝均未进入该计数。
 
 ```sql
 SELECT node_id, http_uri, node_version, coordinator, state
 FROM system.runtime.nodes
-ORDER BY coordinator DESC, node_id;
+WHERE node_id = 'worker-west';
 ```
 
 执行最小查询：
@@ -485,6 +485,8 @@ ORDER BY coordinator DESC, node_id;
 ```sql
 SELECT 1;
 ```
+
+使用 `USE lake.sales` 选择有效的 catalog 和 schema。如果后续 `USE lake.missing` 返回 `NOT_FOUND`，会话仍可沿用原选择。执行 `SELECT current_catalog, current_schema` 可核对当前会话。普通表查询按对象层级返回 `CATALOG_NOT_FOUND`、`SCHEMA_NOT_FOUND` 或 `TABLE_NOT_FOUND`。
 
 如果集群连接了 external Iceberg catalog，再执行一条真实表查询，确认 coordinator 调度、worker 执行和外部存储访问均可用。配置了 Paimon catalog 时，确认 catalog 投影保留、目录及读取操作返回 `Unsupported`。Paimon 的恢复条件与恢复后的外部 GC/expiration 保留前提见 [Paimon Connector（读取暂停）](../connectors/paimon.md)。
 

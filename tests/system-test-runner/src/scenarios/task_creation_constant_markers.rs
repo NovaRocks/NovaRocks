@@ -39,7 +39,7 @@ use super::{Case, GROUPED_ROWS, MIB};
 #[derive(Debug, Default, Serialize)]
 pub(super) struct TaskEvidence {
     backend_index: usize,
-    backend_process: String,
+    worker_process: String,
     stage: u32,
     task: u32,
     created: bool,
@@ -203,7 +203,7 @@ pub(super) fn await_exact_tasks(
                 "selected Execution observation binding differs from the terminal statement attempt"
             );
             let log = context.handle().be_log_contents(index)?;
-            for task in read_tasks(&log, index, &binding.backend_process_id, execution)? {
+            for task in read_tasks(&log, index, &binding.worker_process_id, execution)? {
                 witness |= task.witness(case, require_layout)?;
                 tasks.push(task);
             }
@@ -268,7 +268,7 @@ pub(super) fn await_refused_attempt_tasks(
             tasks.extend(read_tasks(
                 &log,
                 index,
-                &binding.backend_process_id,
+                &binding.worker_process_id,
                 execution,
             )?);
         }
@@ -295,7 +295,7 @@ pub(super) fn await_refused_attempt_tasks(
 fn read_tasks(
     log: &str,
     index: usize,
-    backend_process: &str,
+    worker_process: &str,
     execution: &str,
 ) -> Result<Vec<TaskEvidence>> {
     let mut tasks = BTreeMap::new();
@@ -328,14 +328,14 @@ fn read_tasks(
             continue;
         }
         ensure!(
-            fields.get("backend")? == backend_process,
+            fields.get("backend")? == worker_process,
             "Observation marker came from another BE process"
         );
         let stage = fields.number("stage")?;
         let task = fields.number("task")?;
         let evidence = tasks.entry((stage, task)).or_insert_with(|| TaskEvidence {
             backend_index: index,
-            backend_process: backend_process.to_owned(),
+            worker_process: worker_process.to_owned(),
             stage,
             task,
             ..Default::default()

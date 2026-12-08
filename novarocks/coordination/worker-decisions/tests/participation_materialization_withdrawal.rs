@@ -26,7 +26,7 @@ use novarocks_execution_contract::{
     OperationOutcome, ParticipationRef, ParticipationState, TaskOperationId,
 };
 use novarocks_types::identity::{
-    AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId,
+    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
 };
 use novarocks_worker_decisions::{
     control::EstablishSemanticFacts,
@@ -66,8 +66,8 @@ fn core() -> ParticipationCore {
     process[8] = 0x80;
     let identity = ParticipationRef::new(
         QueryExecutionId::new(QueryId::new(100, 101), AttemptId::new(1).unwrap()).unwrap(),
-        FrontendProcessId::try_from_bytes(process).unwrap(),
-        BackendProcessId::try_from_bytes(process).unwrap(),
+        CoordinatorProcessId::try_from_bytes(process).unwrap(),
+        WorkerProcessId::try_from_bytes(process).unwrap(),
     );
     ParticipationCore::new(
         identity,

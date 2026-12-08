@@ -72,7 +72,7 @@ fn current_key_classifier_is_closed_and_rejects_legacy_runtime_families() {
     let projection = projection_by_id_key(9).expect("projection key");
     assert_eq!(
         std::str::from_utf8(projection.as_bytes()).unwrap(),
-        "novarocks/frontend/mv/accelerator/v4/projection/by-id/0000000000000009"
+        "novarocks/coordinator/mv/accelerator/v4/projection/by-id/0000000000000009"
     );
     assert_eq!(decode_key(&projection).unwrap().kind, MvKeyKind::Projection);
     assert_eq!(
@@ -91,6 +91,8 @@ fn current_key_classifier_is_closed_and_rejects_legacy_runtime_families() {
         "novarocks/frontend/mv/accelerator/v2/refresh/by-id/0000000000000001",
         "novarocks/frontend/mv/accelerator/v2/unknown/value",
         "novarocks/frontend/mv/accelerator/v3/projection/by-id/0000000000000001",
+        "novarocks/frontend/mv/accelerator/v4/projection/by-id/0000000000000001",
+        "novarocks/coordinator/mv/accelerator/v3/projection/by-id/0000000000000001",
     ] {
         let key = Key::try_from(Bytes::from(raw)).unwrap();
         assert!(decode_key(&key).is_err(), "{raw} must remain unreachable");

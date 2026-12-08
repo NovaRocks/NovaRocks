@@ -154,7 +154,7 @@ fn prepared_registry(
 ) -> Arc<TrinoQueryRegistry> {
     let control = QueryControlService::new(Arc::new(
         novarocks_query::query_control::QueryApplicationControl::new(
-            novarocks_types::FrontendProcessId::new_v7(),
+            novarocks_types::CoordinatorProcessId::new_v7(),
         ),
     ));
     TrinoQueryRegistry::new(factory, control, "root".into(), timeout)
@@ -203,7 +203,7 @@ async fn primary_refuses_live_cursor_without_consuming_touching_or_cancelling_it
         QueryTextLimit::default(),
         local_access,
     ));
-    let primary_access = HttpAccess::primary(HttpRole::Frontend, ForwardedPolicy::Reject, true);
+    let primary_access = HttpAccess::primary(HttpRole::Coordinator, ForwardedPolicy::Reject, true);
     let primary = primary_access.finish(primary_statement_refusals(primary_access));
     let submission = Request::post(STATEMENT)
         .header(HOST, "localhost:18080")
@@ -255,7 +255,7 @@ async fn submission_access_is_decided_without_polling_a_denied_body() {
         QueryTextLimit::default(),
         local_access,
     ));
-    let primary_access = HttpAccess::primary(HttpRole::Frontend, ForwardedPolicy::Reject, true);
+    let primary_access = HttpAccess::primary(HttpRole::Coordinator, ForwardedPolicy::Reject, true);
     let primary = primary_access.finish(primary_statement_refusals(primary_access));
 
     for (router, authority, user, expected) in [
@@ -469,7 +469,7 @@ async fn original_info_uri_is_local_and_uses_authenticated_owner_lookup() {
         .unwrap();
     let control = QueryControlService::new(Arc::new(
         QueryApplicationControl::with_client_query_history(
-            novarocks_types::FrontendProcessId::new_v7(),
+            novarocks_types::CoordinatorProcessId::new_v7(),
             ClientQueryHistoryConfig::default(),
             Some(account),
         ),
@@ -483,7 +483,7 @@ async fn original_info_uri_is_local_and_uses_authenticated_owner_lookup() {
     );
     let local_access = HttpAccess::local_client(ForwardedPolicy::Reject);
     let local = local_access.finish(routes(registry, QueryTextLimit::default(), local_access));
-    let primary_access = HttpAccess::primary(HttpRole::Frontend, ForwardedPolicy::Reject, true);
+    let primary_access = HttpAccess::primary(HttpRole::Coordinator, ForwardedPolicy::Reject, true);
     let primary = primary_access.finish(primary_statement_refusals(primary_access));
 
     let submitted = Request::post(STATEMENT)

@@ -36,8 +36,8 @@ const WAITERS: usize = ResultSupportGeometry::V1.transport_tonic_pending_per_con
 /// Rows cover every legal peer lane with its connecting and closing headroom.
 pub(crate) fn entry_positions() -> io::Result<usize> {
     let g = ResultSupportGeometry::V1;
-    let backends = usize::try_from(g.transport_maximum_live_backends).map_err(|_| invalid())?;
-    let frontends = usize::try_from(g.transport_authenticated_live_frontends_per_backend)
+    let backends = usize::try_from(g.transport_maximum_live_workers).map_err(|_| invalid())?;
+    let coordinators = usize::try_from(g.transport_authenticated_live_coordinators_per_worker)
         .map_err(|_| invalid())?;
     let per_backend = g
         .transport_exchange_connections_per_peer
@@ -47,15 +47,15 @@ pub(crate) fn entry_positions() -> io::Result<usize> {
         .and_then(|n| n.checked_add(g.transport_runtime_filter_connecting_positions_per_peer))
         .and_then(|n| n.checked_add(g.transport_runtime_filter_closing_positions_per_peer))
         .ok_or_else(invalid)?;
-    let per_frontend = 1u64
+    let per_coordinator = 1u64
         .checked_add(g.transport_connecting_positions_per_lane)
         .and_then(|n| n.checked_add(g.transport_closing_positions_per_lane))
         .ok_or_else(invalid)?;
     backends
         .checked_mul(usize::try_from(per_backend).map_err(|_| invalid())?)
         .and_then(|n| {
-            frontends
-                .checked_mul(usize::try_from(per_frontend).ok()?)
+            coordinators
+                .checked_mul(usize::try_from(per_coordinator).ok()?)
                 .and_then(|fe| n.checked_add(fe))
         })
         .ok_or_else(invalid)

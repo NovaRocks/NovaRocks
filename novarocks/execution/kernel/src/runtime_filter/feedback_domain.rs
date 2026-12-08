@@ -15,7 +15,7 @@
 // limitations under the License.
 
 //! Canonical, transport-neutral terminal domains sent from a Backend to the
-//! Frontend for whole-file pruning.  This is intentionally not a physical
+//! Coordinator for whole-file pruning.  This is intentionally not a physical
 //! runtime-filter artifact codec.
 
 use std::collections::BTreeSet;

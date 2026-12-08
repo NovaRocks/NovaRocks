@@ -123,13 +123,13 @@ async fn ordinary_activation_refusal_converges_same_original_dormant_once_before
     let execution = original_execution();
     let counts = Arc::new(Counts::default());
     let health = Arc::new(OriginalHealth(execution, counts.clone()));
-    let frontend = FrontendProcessId::new_v7();
-    let backends = vec![BackendProcessId::new_v7()];
+    let coordinator = CoordinatorProcessId::new_v7();
+    let backends = vec![WorkerProcessId::new_v7()];
     let frozen = scheduling();
     let schedule = Arc::new(
         build_attempt_schedule(
             execution,
-            frontend,
+            coordinator,
             &backends,
             &frozen,
             #[cfg(novarocks_dev_controls)]
@@ -233,7 +233,7 @@ async fn ordinary_activation_refusal_converges_same_original_dormant_once_before
         registration.clone(),
         activation,
         schedule,
-        frontend,
+        coordinator,
         Arc::new(Clock),
         scope.cancellation().unwrap(),
     ));

@@ -44,7 +44,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use hyper::body::Frame;
 use novarocks_execution_contract::result_support::ResultSupportGeometry;
-use novarocks_proto_codec::rpc::{FrontendRpcLane, RpcMethod, RpcTrafficClass};
+use novarocks_proto_codec::rpc::{CoordinatorRpcLane, RpcMethod, RpcTrafficClass};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::PollSemaphore;
 use tonic::body::BoxBody;
@@ -52,7 +52,7 @@ use tonic::codegen::{Body as HttpBody, Service, StdError};
 use tonic::transport::Channel;
 
 use crate::rpc_transport_admission::{
-    FrontendOutgoingCallExit, RpcTransportAdmission, TransportClass, TransportRole,
+    CoordinatorOutgoingCallExit, RpcTransportAdmission, TransportClass, TransportRole,
 };
 
 /// One physical RPC transport owner from the frozen method manifest.
@@ -80,19 +80,19 @@ impl RpcLane {
     /// The lane of a manifest traffic class; retired traffic has none.
     pub const fn of(traffic: RpcTrafficClass) -> Option<Self> {
         match traffic {
-            RpcTrafficClass::Frontend(lane) => Some(Self::frontend(lane)),
+            RpcTrafficClass::Coordinator(lane) => Some(Self::coordinator(lane)),
             RpcTrafficClass::Exchange => Some(Self::Exchange),
             RpcTrafficClass::RuntimeFilter => Some(Self::RuntimeFilter),
             RpcTrafficClass::Retired => None,
         }
     }
 
-    pub const fn frontend(lane: FrontendRpcLane) -> Self {
+    pub const fn coordinator(lane: CoordinatorRpcLane) -> Self {
         match lane {
-            FrontendRpcLane::ResultData => Self::ResultData,
-            FrontendRpcLane::Submission => Self::Submission,
-            FrontendRpcLane::Observation => Self::Observation,
-            FrontendRpcLane::LifecycleControl => Self::LifecycleControl,
+            CoordinatorRpcLane::ResultData => Self::ResultData,
+            CoordinatorRpcLane::Submission => Self::Submission,
+            CoordinatorRpcLane::Observation => Self::Observation,
+            CoordinatorRpcLane::LifecycleControl => Self::LifecycleControl,
         }
     }
 
@@ -253,7 +253,7 @@ impl RpcLaneStreamGate {
     fn permit_with_exit(
         &self,
         permit: OwnedSemaphorePermit,
-        outgoing_exit: Option<FrontendOutgoingCallExit>,
+        outgoing_exit: Option<CoordinatorOutgoingCallExit>,
     ) -> RpcLaneStreamPermit {
         if let Some(observer) = &self.observer {
             observer.lane_streams(self.lane, self.direction, 1);
@@ -277,7 +277,7 @@ pub struct RpcLaneStreamPermit {
     direction: StreamDirection,
     observer: SharedObserver,
     // Last: a body/future and its original permit exit before this observation.
-    _outgoing_exit: Option<FrontendOutgoingCallExit>,
+    _outgoing_exit: Option<CoordinatorOutgoingCallExit>,
 }
 
 impl fmt::Debug for RpcLaneStreamPermit {
@@ -498,7 +498,7 @@ impl RpcLaneChannel {
             ));
         }
         channel.outgoing_admission = admission
-            .filter(|admission| admission.role() == TransportRole::Frontend && lane.index() < 4)
+            .filter(|admission| admission.role() == TransportRole::Coordinator && lane.index() < 4)
             .cloned();
         channel
     }
@@ -582,17 +582,17 @@ impl Service<hyper::http::Request<BoxBody>> for RpcLaneChannel {
             // already blocked on this clone's original stream reservation.
             let changed = self
                 .outgoing_changed
-                .get_or_insert_with(|| Box::pin(admission.frontend_outgoing_notified()));
+                .get_or_insert_with(|| Box::pin(admission.coordinator_outgoing_notified()));
             if changed.as_mut().poll(cx).is_ready() {
-                *changed = Box::pin(admission.frontend_outgoing_notified());
+                *changed = Box::pin(admission.coordinator_outgoing_notified());
                 let _ = changed.as_mut().poll(cx);
             }
-            if admission.frontend_outgoing_is_closed() {
+            if admission.coordinator_outgoing_is_closed() {
                 drop(self.reserved.take());
                 // A pending acquire future may already own an assigned
                 // qualification even though poll_acquire returned Pending.
                 self.poll = PollSemaphore::new(Arc::clone(&self.gate.semaphore));
-                return Poll::Ready(Err("frontend outgoing RPC transport closed".into()));
+                return Poll::Ready(Err("coordinator outgoing RPC transport closed".into()));
             }
         }
         if self.reserved.is_none() {
@@ -614,7 +614,7 @@ impl Service<hyper::http::Request<BoxBody>> for RpcLaneChannel {
         let outgoing_exit = match self
             .outgoing_admission
             .as_ref()
-            .map(|admission| admission.register_frontend_outgoing_call(self.gate.lane))
+            .map(|admission| admission.register_coordinator_outgoing_call(self.gate.lane))
             .transpose()
         {
             Ok(exit) => exit,
@@ -719,16 +719,18 @@ pub fn configure_rpc_endpoint(endpoint: tonic::transport::Endpoint) -> tonic::tr
         .concurrency_limit(client_streams_per_connection())
 }
 
-/// The connection count a Frontend keeps per Backend process, endpoint and
+/// The connection count a Coordinator keeps per Backend process, endpoint and
 /// lane, from the frozen geometry.
-pub fn frontend_lane_connections(lane: FrontendRpcLane) -> usize {
+pub fn coordinator_lane_connections(lane: CoordinatorRpcLane) -> usize {
     let g = ResultSupportGeometry::V1;
     let count = match lane {
-        FrontendRpcLane::ResultData => g.transport_connections_per_frontend_backend_result,
-        FrontendRpcLane::Submission => g.transport_connections_per_frontend_backend_submission,
-        FrontendRpcLane::Observation => g.transport_connections_per_frontend_backend_observation,
-        FrontendRpcLane::LifecycleControl => {
-            g.transport_connections_per_frontend_backend_lifecycle_control
+        CoordinatorRpcLane::ResultData => g.transport_connections_per_coordinator_worker_result,
+        CoordinatorRpcLane::Submission => g.transport_connections_per_coordinator_worker_submission,
+        CoordinatorRpcLane::Observation => {
+            g.transport_connections_per_coordinator_worker_observation
+        }
+        CoordinatorRpcLane::LifecycleControl => {
+            g.transport_connections_per_coordinator_worker_lifecycle_control
         }
     };
     usize::try_from(count).expect("validated RPC lane connection count fits the target")
@@ -742,12 +744,12 @@ pub fn frontend_lane_connections(lane: FrontendRpcLane) -> usize {
 )]
 pub(crate) enum RpcDial {
     /// A Backend dial of `class`, with its exact peer/lane key when it has one.
-    Backend(
+    Worker(
         TransportClass,
         Option<crate::rpc_channel_identity::InlineRpcChannelIdentity>,
     ),
-    /// A Frontend dial of one Backend lane.
-    Frontend(FrontendRpcLane),
+    /// A Coordinator dial of one Backend lane.
+    Coordinator(CoordinatorRpcLane),
 }
 
 /// The transport connector preceded by dial admission. Admission is taken
@@ -774,8 +776,8 @@ pub(crate) fn admitted_connector_service(
             let dial = admission
                 .as_ref()
                 .map(|admission| match dial {
-                    RpcDial::Backend(class, key) => admission.try_dial(class, key),
-                    RpcDial::Frontend(lane) => admission.try_dial_lane(lane),
+                    RpcDial::Worker(class, key) => admission.try_dial(class, key),
+                    RpcDial::Coordinator(lane) => admission.try_dial_lane(lane),
                 })
                 .transpose()
                 .map_err(|error| std::io::Error::new(error.kind(), "RPC dial admission refused"))?;
@@ -789,11 +791,11 @@ pub(crate) fn admitted_connector_service(
     })
 }
 
-/// A Frontend's admitted connector for one Backend lane.
-pub fn frontend_lane_connector(
+/// A Coordinator's admitted connector for one Backend lane.
+pub fn coordinator_lane_connector(
     connector: novarocks_rpc_trust::RpcEndpointConnector,
     admission: RpcTransportAdmission,
-    lane: FrontendRpcLane,
+    lane: CoordinatorRpcLane,
 ) -> impl Service<
     hyper::http::Uri,
     Response = hyper_util::rt::TokioIo<novarocks_transport_io::BoxedIo>,
@@ -802,11 +804,11 @@ pub fn frontend_lane_connector(
 > + Clone
 + Send
 + 'static {
-    admitted_connector_service(connector, Some(admission), RpcDial::Frontend(lane))
+    admitted_connector_service(connector, Some(admission), RpcDial::Coordinator(lane))
 }
 
 mod cold_dial;
-pub use cold_dial::FrontendDialReservation;
+pub use cold_dial::CoordinatorDialReservation;
 
 mod reserved_call;
 pub use reserved_call::{ReservedRpcCall, SelectedRpcCall};

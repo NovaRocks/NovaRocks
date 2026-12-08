@@ -30,7 +30,7 @@ use novarocks_failpoint::{
     ROLE_BEFORE_READY, ROLE_LIFECYCLE_DOMAIN,
     liveness::RunnerSession,
     observation_marker::{
-        BACKEND_FIRST_RUNNING_ANNOUNCE, READY, ROLE_LIFECYCLE_HELD, ROLE_TERMINATION_OBSERVED,
+        READY, ROLE_LIFECYCLE_HELD, ROLE_TERMINATION_OBSERVED, WORKER_FIRST_RUNNING_ANNOUNCE,
     },
     role_lifecycle_hold_socket_path,
     session::{DECLARATION_VERSION, DomainGrant, SessionDeclaration, SessionRole},
@@ -65,7 +65,10 @@ impl Scenario for RoleStartupSigterm {
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
-        for (role, label) in [(SessionRole::Fe, "fe"), (SessionRole::Be, "be")] {
+        for (role, label) in [
+            (SessionRole::Coordinator, "fe"),
+            (SessionRole::Worker, "be"),
+        ] {
             exercise_role(context, role, label, false)?;
             exercise_role(context, role, label, true)?;
         }
@@ -141,7 +144,7 @@ fn info(client: &reqwest::blocking::Client, port: u16) -> Result<Value> {
         .json()?)
 }
 
-fn frontend_starting_refusal(local_port: u16, deadline: Instant) -> Result<Value> {
+fn coordinator_starting_refusal(local_port: u16, deadline: Instant) -> Result<Value> {
     let mut sql = SqlSession::new(STARTUP_SQL_USER, local_port, deadline)?;
     let error = match sql.execute("SELECT 1") {
         Err(StatementFailure::Trino(error)) => error,
@@ -174,7 +177,7 @@ fn exercise_role(
     let root = context.scenario_root().join(format!("{label}-{ordering}"));
     fs::create_dir(&root)?;
     let root = root.canonicalize()?;
-    let fe = role == SessionRole::Fe;
+    let fe = role == SessionRole::Coordinator;
     let http = ReservedTcpPort::new()?;
     let secondary = ReservedTcpPort::new()?;
     let worker_ports = (!fe)
@@ -283,7 +286,7 @@ internal-communication.shared-secret={}
         ensure!(before["nodeId"] == installation_id && before["coordinator"] == fe);
         ensure!(before["starting"] == true && before["state"] == "ACTIVE");
         let starting_refusal = fe
-            .then(|| frontend_starting_refusal(local_port, deadline))
+            .then(|| coordinator_starting_refusal(local_port, deadline))
             .transpose()?;
         let mut stopping_refusal = None;
         let after_ready = if startup_first {
@@ -292,7 +295,7 @@ internal-communication.shared-secret={}
                 .wait_for_log_contains(READY, deadline.saturating_duration_since(Instant::now()))?;
             if !fe {
                 process.wait_for_log_contains(
-                    BACKEND_FIRST_RUNNING_ANNOUNCE,
+                    WORKER_FIRST_RUNNING_ANNOUNCE,
                     deadline.saturating_duration_since(Instant::now()),
                 )?;
             }
@@ -307,7 +310,7 @@ internal-communication.shared-secret={}
                 deadline.saturating_duration_since(Instant::now()),
             )?;
             if fe {
-                stopping_refusal = Some(frontend_starting_refusal(local_port, deadline)?);
+                stopping_refusal = Some(coordinator_starting_refusal(local_port, deadline)?);
             }
             drop(held);
             None
@@ -321,7 +324,7 @@ internal-communication.shared-secret={}
                 Ok((
                     text.lines().filter(|line| line.starts_with(READY)).count(),
                     text.lines()
-                        .filter(|line| line.starts_with(BACKEND_FIRST_RUNNING_ANNOUNCE))
+                        .filter(|line| line.starts_with(WORKER_FIRST_RUNNING_ANNOUNCE))
                         .count(),
                 ))
             })?;

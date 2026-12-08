@@ -146,7 +146,7 @@ fn active_role_bindings_distinguish_unknown_unbound_defunct_and_unsupported() {
 fn worker_exchange_buffers_use_positive_trino_data_sizes() {
     let fixture = Directory::role("be");
     let ResolvedServerLaunch::Be(default) = fixture.prepare("be").unwrap() else {
-        panic!("Expected backend role configuration");
+        panic!("Expected worker role configuration");
     };
     assert_eq!(
         default.config.runtime.exchange_send_buffer_bytes,
@@ -167,7 +167,7 @@ fn worker_exchange_buffers_use_positive_trino_data_sizes() {
         "exchange.max-buffer-size=1.5MB\nsink.max-buffer-size=256kB\n",
     );
     let ResolvedServerLaunch::Be(explicit) = fixture.prepare("be").unwrap() else {
-        panic!("Expected backend role configuration");
+        panic!("Expected worker role configuration");
     };
     assert_eq!(explicit.config.runtime.exchange_send_buffer_bytes, 262_144);
     assert_eq!(
@@ -180,10 +180,10 @@ fn worker_exchange_buffers_use_positive_trino_data_sizes() {
         1_572_864
     );
 
-    let frontend = Directory::role("fe");
+    let coordinator = Directory::role("fe");
     for key in ["exchange.max-buffer-size", "sink.max-buffer-size"] {
-        frontend.config("fe", &format!("{key}=1MB\n"));
-        frontend.refuses("fe", DiagnosticKind::WrongBinding, Some(key));
+        coordinator.config("fe", &format!("{key}=1MB\n"));
+        coordinator.refuses("fe", DiagnosticKind::WrongBinding, Some(key));
         for invalid in ["0B", "-1B", "1.0XB"] {
             fixture.config("be", &format!("{key}={invalid}\n"));
             fixture.refuses("be", DiagnosticKind::InvalidValue, Some(key));

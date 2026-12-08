@@ -1,0 +1,753 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+use super::{
+    CoordinatorApplicationError, CoordinatorApplicationErrorKind, CoordinatorApplicationHost,
+    CoordinatorExecutionConfig,
+};
+use crate::{state_store::testing as state_store_fixture, topology::ClusterWorkerOpenConfig};
+use bytes::Bytes;
+use novarocks_native_adapter::CoordinatorRpcTransport;
+use novarocks_query::view::{
+    CreateExternalViewRequest, ResolvedExternalView, ViewColumnDefinition, ViewEngine,
+    ViewRequestContext, ViewService, ViewStatementResult, ViewTarget,
+};
+use novarocks_rpc_trust::{
+    DeploymentId, RpcCallerSubject, RpcTransportMode, RpcTrust, ValidatedSharedSecret,
+};
+use novarocks_secret::SecretValue;
+use novarocks_sql_parser::parser::parse_statement;
+use novarocks_state_store::{CommitOutcome, Key, Precondition, Value};
+use novarocks_state_store_runtime::StateStoreHostInput;
+use std::sync::Arc;
+use std::time::Duration;
+use tempfile::TempDir;
+use uuid::Uuid;
+
+fn test_rpc_trust() -> Arc<RpcTrust> {
+    Arc::new(RpcTrust::new(
+        DeploymentId::parse("coordinator-integration-test").expect("deployment"),
+        ValidatedSharedSecret::new(SecretValue::new("0123456789abcdef0123456789abcdef"))
+            .expect("secret"),
+        RpcCallerSubject::parse("fe@127.0.0.1:19040").expect("subject"),
+        RpcTransportMode::Disabled,
+    ))
+}
+
+fn execution_config() -> CoordinatorExecutionConfig {
+    CoordinatorExecutionConfig::new_for_test(
+        std::num::NonZeroUsize::new(1).unwrap(),
+        std::sync::Arc::new(
+            novarocks_sql::compiler::build_builtin_engine_function_catalog()
+                .expect("builtin function catalog"),
+        ),
+        crate::application::test_constant_policy(),
+    )
+}
+
+async fn open_host(
+    input: Option<StateStoreHostInput>,
+) -> Result<CoordinatorApplicationHost, CoordinatorApplicationError> {
+    let registry = state_store_fixture::persistent_registry();
+    let mut host_receiving_16 = None;
+    CoordinatorApplicationHost::open_with_role_factories_and_state_store_registry(
+        &mut host_receiving_16,
+        input,
+        &registry,
+        execution_config(),
+        worker_config(),
+        Vec::new(),
+        tokio::runtime::Handle::current(),
+        test_rpc_trust(),
+        CoordinatorRpcTransport::plaintext(),
+    )
+    .await
+}
+
+fn worker_config() -> ClusterWorkerOpenConfig {
+    ClusterWorkerOpenConfig::new(
+        novarocks_types::ClusterRole::Coordinator,
+        novarocks_execution_contract::membership::NodeVersion::try_new("novarocks-test").unwrap(),
+        Duration::from_secs(1),
+        1,
+    )
+    .expect("valid coordinator backend config")
+}
+
+fn fe_worker_config() -> ClusterWorkerOpenConfig {
+    ClusterWorkerOpenConfig::new(
+        novarocks_types::ClusterRole::Coordinator,
+        novarocks_execution_contract::membership::NodeVersion::try_new("novarocks-test").unwrap(),
+        Duration::from_secs(1),
+        1,
+    )
+    .expect("valid FE backend config")
+}
+
+struct SessionViewEngine;
+
+impl ViewEngine for SessionViewEngine {
+    fn create_external_view(
+        &self,
+        _request: CreateExternalViewRequest,
+        _context: &novarocks_spi::connector::ConnectorRequestContext,
+    ) -> Result<(), novarocks_query::api::CommandError> {
+        unreachable!("session view must not create external views")
+    }
+
+    fn drop_external_view(
+        &self,
+        _target: &ViewTarget,
+        _context: &novarocks_spi::connector::ConnectorRequestContext,
+        _policy: novarocks_spi::connector::DropPolicy,
+    ) -> Result<(), novarocks_query::api::CommandError> {
+        unreachable!("session view must not drop external views")
+    }
+
+    fn load_external_view(
+        &self,
+        _target: &ViewTarget,
+        _context: &novarocks_spi::connector::ConnectorRequestContext,
+    ) -> Result<Option<ResolvedExternalView>, novarocks_query::api::CommandError> {
+        Ok(None)
+    }
+
+    fn analyze_view_definition(
+        &self,
+        request: novarocks_query::view::ViewDefinitionAnalysisRequest<'_>,
+        _context: &novarocks_spi::connector::ConnectorRequestContext,
+    ) -> Result<Vec<ViewColumnDefinition>, novarocks_sql::compiler::SqlCompileError> {
+        let preparation =
+            novarocks_sql::compiler::SqlCapturedCatalogPreparation::try_new_definition(
+                request.query.clone(),
+                request.catalog,
+                request.database,
+                Some(novarocks_types::naming::TableIdentity::new(
+                    &request.target.catalog,
+                    &request.target.database,
+                    &request.target.view,
+                )),
+                novarocks_sql::compiler::SqlCompileControl::unbounded(),
+            )?;
+        assert!(preparation.needs().is_empty(), "literal definition fixture");
+        preparation
+            .analyze_view_definition(
+                novarocks_sql::compiler::builtin_sql_function_catalog(),
+                novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                crate::application::test_constant_policy(),
+                request.statement_session,
+            )
+            .map(|columns| columns.into_vec())
+    }
+}
+
+fn view_context() -> ViewRequestContext<'static> {
+    static CONTEXT: std::sync::OnceLock<novarocks_spi::connector::ConnectorRequestContext> =
+        std::sync::OnceLock::new();
+    let connector_context = CONTEXT.get_or_init(|| {
+        novarocks_spi::connector::ConnectorRequestContext::try_new(
+            std::time::Instant::now() + Duration::from_secs(300),
+            novarocks_spi::connector::ConnectorStopOwner::new().view(),
+            novarocks_spi::connector::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+            novarocks_spi::connector::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        )
+        .unwrap()
+    });
+    ViewRequestContext {
+        current_catalog: None,
+        current_database: "db",
+        statement_session: None,
+        connector_context: Some(connector_context),
+    }
+}
+
+fn execute_view_statement(
+    service: &dyn ViewService,
+    engine: &dyn ViewEngine,
+    sql: &str,
+    context: ViewRequestContext<'_>,
+) -> Result<ViewStatementResult, String> {
+    let novarocks_sql_parser::ast::TrinoStatement::CreateView(statement) =
+        parse_statement(sql).map_err(|error| error.to_string())?
+    else {
+        return Err("expected typed CREATE VIEW statement".to_string());
+    };
+    let command = novarocks_query::view::ViewCommand::trino_create(sql, &statement)
+        .map_err(|error| error.to_string())?;
+    service
+        .execute_command(engine, command, context)
+        .map_err(|error| error.to_string())
+}
+
+fn state_store_input() -> StateStoreHostInput {
+    state_store_fixture::persistent_input(format!("coordinator-cluster-{}", Uuid::now_v7()))
+}
+
+fn sqlite_config(_temp: &TempDir) -> StateStoreHostInput {
+    state_store_input()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fe_without_state_store_fails_before_durable_services_open() {
+    let mut host_receiving_15 = None;
+    let error = match CoordinatorApplicationHost::open(
+        &mut host_receiving_15,
+        None,
+        execution_config(),
+        fe_worker_config(),
+        tokio::runtime::Handle::current(),
+        test_rpc_trust(),
+        CoordinatorRpcTransport::plaintext(),
+    )
+    .await
+    {
+        Ok(mut host) => {
+            host.shutdown().await.expect("shutdown unexpected FE host");
+            panic!("role=coordinator must not open durable services without StateStore");
+        }
+        Err(error) => error,
+    };
+
+    assert_eq!(error.kind(), CoordinatorApplicationErrorKind::MvServiceOpen);
+    assert!(error.to_string().contains("requires StateStore"), "{error}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn role_metrics_sample_the_installed_control_ledger_and_omit_it_after_exit() {
+    use crate::{
+        metrics::{CoordinatorMetricsRegistry, render_metrics},
+        task_execution::host::observations::{
+            ObservationBudget,
+            backing::{OBSERVATION_BACKING_BYTES, ObservationBackingQuote},
+            credits::OBSERVATION_WINDOW_BYTES,
+        },
+    };
+
+    let mut host = open_host(Some(state_store_input())).await.unwrap();
+    let registry = {
+        let runtime = host.attempt_runtime();
+        let capacity = runtime
+            .ledger()
+            .try_capacity_dimensions([OBSERVATION_WINDOW_BYTES, OBSERVATION_BACKING_BYTES])
+            .unwrap()
+            .unwrap();
+        let scope_limit = host
+            .execution_runtime_owner
+            .capacity_profile
+            .policy()
+            .scope_limit();
+        let budget = ObservationBudget::for_task_attempt();
+        assert_eq!(
+            capacity.limits[0],
+            scope_limit as u64 * budget.total_bytes as u64
+        );
+        let backing_limit = ObservationBackingQuote::process_limit(
+            budget,
+            std::num::NonZeroUsize::new(scope_limit).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            capacity.limits[1],
+            backing_limit.get(OBSERVATION_BACKING_BYTES)
+        );
+        assert_eq!(capacity.used, [0, 0]);
+        CoordinatorMetricsRegistry::with_role_observations(None, Some(&runtime)).unwrap()
+    };
+    let running = render_metrics(&registry).unwrap();
+    host.shutdown().await.unwrap();
+    drop(host);
+    let exited = render_metrics(&registry).unwrap();
+    let availability =
+        r#"novarocks_control_runtime_observation_available{source="transport_process"}"#;
+    assert!(running.contains(&format!("{availability} 1")));
+    assert!(running.contains(
+        r#"novarocks_control_runtime_transport_process{dimension="1",resource="used"} 0"#
+    ));
+    assert!(exited.contains(&format!("{availability} 0")));
+    assert!(!exited.contains("novarocks_control_runtime_transport_process{"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn original_process_health_blocks_ready_and_triggers_running_host_observation() {
+    #[derive(Debug)]
+    struct OriginalCause;
+    impl std::fmt::Display for OriginalCause {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("original process source failed")
+        }
+    }
+    impl std::error::Error for OriginalCause {}
+    let mut host = open_host(Some(state_store_input())).await.unwrap();
+    host.install_statement_control_for_test();
+    host.mark_ready().unwrap();
+    let healthy = !host.workload_progress_has_failed();
+    let cause = Arc::new(OriginalCause);
+    let original = Arc::downgrade(&cause);
+    host.execution_runtime_owner
+        .logical_execution_client
+        .report_process_failure(
+            novarocks_query::api::StatementBackendHealthFailure::actual_exit_unproven(
+                "original MV background source failed",
+                cause,
+            ),
+        );
+    let still_running = !host.execution_runtime_owner.supervisor.service_has_exited();
+    // These are the real readiness and running Server-loop predicates.
+    let failed = host.workload_progress_has_failed();
+    let refused = host.execution_runtime_owner.mark_ready().is_err();
+    let retained = original.upgrade().is_some();
+    let result = host
+        .shutdown_until(std::time::Instant::now() + Duration::from_secs(5))
+        .await;
+    host.abandon_for_process_exit();
+    drop(host);
+    assert!(healthy && still_running && failed && refused && retained);
+    assert!(result.is_err(), "health cannot become a healthy shutdown");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn actual_outgoing_io_holds_state_store_until_original_public_exit() {
+    use novarocks_native_adapter::rpc_lane::coordinator_lane_connector;
+    use novarocks_proto_codec::rpc::CoordinatorRpcLane;
+    use novarocks_rpc_trust::RpcEndpointConnector;
+    use tower::ServiceExt;
+
+    let mut host = open_host(Some(state_store_input())).await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = novarocks_types::RpcEndpoint::from_socket_addr(listener.local_addr().unwrap());
+    let connector = coordinator_lane_connector(
+        RpcEndpointConnector::plaintext(endpoint),
+        host.data_runtime.transport_admission().clone(),
+        CoordinatorRpcLane::ResultData,
+    );
+    let io = tokio::time::timeout(
+        Duration::from_secs(2),
+        connector.oneshot(
+            "http://original-host-exit.test"
+                .parse::<axum::http::Uri>()
+                .unwrap(),
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let (peer, _) = tokio::time::timeout(Duration::from_secs(2), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let original_deadline = std::time::Instant::now() + Duration::from_millis(200);
+    let failure = host.release_resources_until(original_deadline).await.err();
+    let retained_store = host.state_store().is_some();
+    let held = host
+        .data_runtime
+        .transport_admission()
+        .coordinator_outgoing_snapshot()
+        .unwrap();
+    // Release the actual public IO. No counter mutation or synthetic ACK.
+    drop(io);
+    drop(peer);
+    drop(listener);
+    let retry = host
+        .release_resources_until(std::time::Instant::now() + Duration::from_secs(2))
+        .await;
+    let store_closed = host.state_store().is_none();
+    assert!(failure.is_some_and(|error| error.contains("outgoing public exits")));
+    assert!(retained_store && held.closed && held.data_connections == 1);
+    assert!(retry.is_ok() && store_closed);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sqlite_host_opens_store_with_single_fe_view() {
+    let mut host = open_host(Some(state_store_input()))
+        .await
+        .expect("test StateStore host must open");
+    let control = host.control_runtime.as_ref().expect("role control runtime");
+    let running = control.shutdown_snapshot();
+    assert!(!running.pollers_joined && !running.membership_joined);
+    let attempts = control.attempts();
+    assert_eq!(
+        attempts.transport_capacity().transport_budget(),
+        host.data_runtime.transport_capacity().transport_budget()
+    );
+
+    let store = host
+        .state_store()
+        .expect("configured SQLite host must expose its state store");
+    assert_eq!(
+        host.state_store_provider_id(),
+        Some(state_store_fixture::PERSISTENT_TEST_STATE_STORE_PROVIDER_ID)
+    );
+    assert!(
+        store.identity().await.is_ok(),
+        "test deployment view must allow StateStore access"
+    );
+    drop(store);
+
+    host.shutdown()
+        .await
+        .expect("SQLite host shutdown must succeed");
+    assert!(host.control_runtime.is_none());
+    assert!(attempts.actor_runtime().is_empty() && attempts.ledger().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn catalog_activity_observer_tracks_the_original_service_without_retaining_host_resources() {
+    let mut host = open_host(Some(state_store_input()))
+        .await
+        .expect("catalog activity Host must open");
+    let observer = host.catalog_activity_observer();
+    {
+        let observed = observer
+            .upgrade()
+            .expect("the role-owned catalog service remains alive");
+        let original = host.catalog_role_runtime().catalog_application_port();
+        assert!(
+            Arc::ptr_eq(&observed, &original),
+            "the observer must point to the original service, not a temporary published wrapper"
+        );
+        assert!(
+            observed
+                .catalog_activity_sources()
+                .expect("the actual service supports activity observation")
+                .is_empty()
+        );
+    }
+    host.shutdown()
+        .await
+        .expect("the weak observer must not retain Host StateStore resources");
+    assert!(
+        observer.upgrade().is_none(),
+        "Host shutdown must release the original catalog service"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unregistered_provider_fails_before_store_open() {
+    let input = state_store_input();
+    let mut host_receiving_14 = None;
+    let error = match CoordinatorApplicationHost::open(
+        &mut host_receiving_14,
+        Some(input),
+        execution_config(),
+        worker_config(),
+        tokio::runtime::Handle::current(),
+        test_rpc_trust(),
+        CoordinatorRpcTransport::plaintext(),
+    )
+    .await
+    {
+        Ok(mut host) => {
+            host.shutdown().await.expect("shutdown unexpected host");
+            panic!("an unregistered test provider must fail before store I/O");
+        }
+        Err(error) => error,
+    };
+    assert_eq!(
+        error.kind(),
+        CoordinatorApplicationErrorKind::StateStoreHost
+    );
+    assert!(error.to_string().contains("ProviderNotRegistered"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn failed_open_releases_partial_resources() {
+    let mut host = open_host(Some(state_store_input()))
+        .await
+        .expect("test provider opens without retaining partial resources");
+    host.shutdown()
+        .await
+        .expect("reopened SQLite host shutdown must succeed");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_releases_sqlite_deployment_lock() {
+    let config = state_store_input();
+    let mut host = open_host(Some(config.clone()))
+        .await
+        .expect("first SQLite host must open");
+
+    host.shutdown()
+        .await
+        .expect("host shutdown must release the SQLite deployment lock");
+    let mut reopened = open_host(Some(config))
+        .await
+        .expect("SQLite deployment must reopen after shutdown");
+    reopened
+        .shutdown()
+        .await
+        .expect("reopened SQLite host shutdown must succeed");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shared_test_provider_allows_multiple_live_hosts() {
+    let temp = TempDir::new().expect("temporary SQLite deployment");
+    let config = sqlite_config(&temp);
+    let mut host = open_host(Some(config.clone()))
+        .await
+        .expect("first SQLite host must open");
+
+    let mut second = open_host(Some(config.clone()))
+        .await
+        .expect("shared test provider permits a second live host");
+    second.shutdown().await.expect("second host shutdown");
+
+    host.shutdown()
+        .await
+        .expect("first host shutdown must succeed");
+    let mut reopened = open_host(Some(config))
+        .await
+        .expect("same test deployment reopens after explicit shutdown");
+    reopened
+        .shutdown()
+        .await
+        .expect("reopened SQLite host shutdown must succeed");
+}
+
+#[test]
+fn local_view_service_does_not_restore_state_across_process_instances() {
+    let host = novarocks_query::view::QueryViewService::new();
+    execute_view_statement(
+        &host,
+        &SessionViewEngine,
+        "CREATE VIEW local_view AS SELECT 42 AS answer",
+        view_context(),
+    )
+    .expect("local view service must register the view");
+    let identity =
+        novarocks_types::naming::TableIdentity::new("default_catalog", "db", "local_view");
+    let snapshot = host.catalog_snapshot().expect("original process snapshot");
+    let view = snapshot
+        .get(&identity)
+        .expect("the original process retains its declaration");
+    assert_eq!(view.columns[0].name.as_ref(), "answer");
+    assert_eq!(view.raw_sql.as_ref(), "SELECT 42 AS answer");
+    // Local views are process runtime facts; an independent process starts empty.
+    let reopened = novarocks_query::view::QueryViewService::new();
+    assert!(
+        reopened
+            .catalog_snapshot()
+            .unwrap()
+            .get(&identity)
+            .is_none()
+    );
+    assert!(snapshot.get(&identity).is_some());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn legacy_maintenance_and_corrupt_mv_projection_records_do_not_block_host_open() {
+    let temp = TempDir::new().expect("temporary SQLite deployment");
+    let config = sqlite_config(&temp);
+    let mut host = open_host(Some(config.clone()))
+        .await
+        .expect("configured host must open");
+    let store = host.state_store().expect("configured host state store");
+    // Identity is issued by the open instance, never minted by the caller.
+    let (attempt, _observation) = store.attempts().reserve().expect("reserve a write attempt");
+    let mut transaction = store
+        .begin_write(attempt, "seed legacy coordinator table-maintenance records")
+        .await
+        .expect("begin corrupt record write");
+    transaction
+        .put(
+            Key::try_from(Bytes::from_static(
+                b"novarocks/coordinator/table-maintenance/v1/jobs/0000000000000001",
+            ))
+            .expect("maintenance job key"),
+            Value::try_from(Bytes::from_static(b"not-json")).expect("corrupt maintenance value"),
+            Precondition::Absent,
+        )
+        .await
+        .expect("stage corrupt maintenance record");
+    transaction
+        .put(
+            novarocks_mv::state_store_repository::key::projection_by_id_key(963)
+                .expect("MV projection key"),
+            Value::try_from(Bytes::from_static(b"not-canonical-json"))
+                .expect("corrupt MV projection value"),
+            Precondition::Absent,
+        )
+        .await
+        .expect("stage corrupt MV projection record");
+    assert!(matches!(
+        transaction.commit().await,
+        CommitOutcome::Committed(_)
+    ));
+    drop(store);
+    host.shutdown().await.expect("seed host shutdown");
+
+    for _ in 0..2 {
+        let mut reopened = open_host(Some(config.clone()))
+            .await
+            .expect("legacy maintenance and corrupt MV projection data must not block host open");
+        reopened.shutdown().await.expect("reopened host shutdown");
+    }
+}
+
+// Explicit pure receiver fixture. No SQLite algorithm or physical worker is
+// copied here; real ordinary queue/exit is tested at StateStoreOriginalOwner.
+struct HeldOpeningProbe {
+    prepared: std::sync::atomic::AtomicUsize,
+    dropped: std::sync::atomic::AtomicUsize,
+}
+struct HeldPureFactory {
+    descriptor: novarocks_state_store::StateStoreProviderDescriptor,
+    probe: Arc<HeldOpeningProbe>,
+}
+struct HeldPureOpen {
+    inner: Box<dyn novarocks_state_store::StateStoreOriginalOpen>,
+    probe: Arc<HeldOpeningProbe>,
+}
+impl Drop for HeldPureOpen {
+    fn drop(&mut self) {
+        self.probe
+            .dropped
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+impl novarocks_state_store::StateStoreOriginalOpen for HeldPureOpen {
+    fn poll_ready(
+        &mut self,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), novarocks_state_store::StateStoreExecutionFailure>> {
+        std::task::Poll::Pending
+    }
+    fn take_instance_in(
+        &mut self,
+        target: &mut Option<Box<dyn novarocks_state_store::StateStoreProviderInstance>>,
+    ) -> Result<(), novarocks_state_store::StateStoreExecutionFailure> {
+        self.inner.take_instance_in(target)
+    }
+}
+#[async_trait::async_trait]
+impl novarocks_state_store::StateStoreProviderFactory for HeldPureFactory {
+    fn blocking_dependency_facts(&self) -> Option<Vec<novarocks_state_store::SharedDependency>> {
+        Some(Vec::new())
+    }
+    fn descriptor(&self) -> &novarocks_state_store::StateStoreProviderDescriptor {
+        &self.descriptor
+    }
+    fn blocking_source_vocabulary(
+        &self,
+    ) -> Option<novarocks_state_store::StateStoreBlockingSourceVocabulary> {
+        Some(
+            novarocks_state_store_testkit::testing::pure_memory_original_vocabulary(
+                self.descriptor.id,
+            ),
+        )
+    }
+    fn prepare_open_in(
+        self: Box<Self>,
+        request: novarocks_state_store::StateStoreOpenRequest,
+        context: &novarocks_state_store::StateStoreExecutionContext,
+        target: &mut Option<Box<dyn novarocks_state_store::StateStoreOriginalOpen>>,
+    ) -> Result<(), novarocks_state_store::StateStoreExecutionFailure> {
+        assert!(target.is_none());
+        let mut inner = None;
+        Box::new(
+            novarocks_state_store_testkit::testing::InMemoryStateStoreProviderFactory::new(
+                self.descriptor,
+            ),
+        )
+        .prepare_open_in(request, context, &mut inner)?;
+        *target = Some(Box::new(HeldPureOpen {
+            inner: inner.unwrap(),
+            probe: self.probe.clone(),
+        }));
+        self.probe
+            .prepared
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+    async fn open(
+        self: Box<Self>,
+        _: novarocks_state_store::StateStoreOpenRequest,
+    ) -> Result<
+        Box<dyn novarocks_state_store::StateStoreProviderInstance>,
+        novarocks_state_store::StateStoreError,
+    > {
+        panic!("prepared Host must not use legacy opening")
+    }
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelled_bootstrap_borrow_retains_the_original_opening_until_host_close() {
+    use novarocks_state_store::{StateStoreProviderDescriptor, StateStoreProviderId};
+    use novarocks_state_store_runtime::{
+        StateStoreProviderRegistration, StateStoreProviderRegistry,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let descriptor = StateStoreProviderDescriptor::new(
+        StateStoreProviderId::new("held-pure-opening"),
+        novarocks_state_store_testkit::testing::IN_MEMORY_STATE_STORE_CAPACITY,
+    );
+    let probe = Arc::new(HeldOpeningProbe {
+        prepared: AtomicUsize::new(0),
+        dropped: AtomicUsize::new(0),
+    });
+    let mut registry = StateStoreProviderRegistry::new();
+    let observed = probe.clone();
+    registry
+        .register(StateStoreProviderRegistration::new(descriptor, move |_| {
+            Ok(Box::new(HeldPureFactory {
+                descriptor,
+                probe: observed.clone(),
+            }))
+        }))
+        .unwrap();
+    let mut input = state_store_fixture::input("cancelled-prepared-opening");
+    input.provider_id = descriptor.id;
+    let mut host =
+        CoordinatorApplicationHost::prepare_with_role_factories_and_state_store_registry(
+            Some(input),
+            &registry,
+            execution_config(),
+            worker_config(),
+            Vec::new(),
+            tokio::runtime::Handle::current(),
+            test_rpc_trust(),
+            CoordinatorRpcTransport::plaintext(),
+        )
+        .unwrap();
+    assert!(host.state_store_host.is_none());
+    assert!(host.state_store_opening.is_some());
+    let admission = host.workload_root_admission();
+    assert!(matches!(
+        admission.try_begin_root(novarocks_workload_control::WorkRequest::new(
+            novarocks_workload_control::WorkClass::Query
+        )),
+        Err(novarocks_workload_control::WorkError::NotReady)
+    ));
+    let mut borrower = Box::pin(host.open_prepared());
+    let pending = std::future::poll_fn(|cx| {
+        std::task::Poll::Ready(std::future::Future::poll(borrower.as_mut(), cx).is_pending())
+    })
+    .await;
+    drop(borrower);
+    // These originals stay in Host after the borrowed F has actually dropped.
+    let retained = probe.dropped.load(Ordering::SeqCst);
+    let prepared = probe.prepared.load(Ordering::SeqCst);
+    let opening_still_installed = host.state_store_opening.is_some();
+    let closed = host.shutdown().await;
+    // Observe original local exits before assertions can unwind this fixture.
+    assert!(closed.is_ok(), "{closed:?}");
+    assert!(pending);
+    assert_eq!(prepared, 1);
+    assert_eq!(retained, 0);
+    assert!(opening_still_installed);
+    assert_eq!(probe.dropped.load(Ordering::SeqCst), 1);
+    assert!(host.state_store_opening.is_none());
+    assert!(host.state_store_host.is_none());
+}

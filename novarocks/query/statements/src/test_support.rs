@@ -196,7 +196,7 @@ impl ResultStreamTestProducer {
         use novarocks_result_types::{
             ClientRowProfile, ClientRowStreamCursor, RootOutputKind, RootProfileId, RootProfileV1,
         };
-        use novarocks_types::{BackendProcessId, StageId, TaskId};
+        use novarocks_types::{StageId, TaskId, WorkerProcessId};
         let data = RootResultData::try_new(
             RootOutputKind::ClientRows,
             std::num::NonZeroU64::new(sequence.checked_add(1).ok_or_else(|| {
@@ -222,7 +222,7 @@ impl ResultStreamTestProducer {
                     self.execution_id,
                     StageId::new(1).unwrap(),
                     TaskId::new(1).unwrap(),
-                    BackendProcessId::new_v7(),
+                    WorkerProcessId::new_v7(),
                 ),
                 profile: RootProfileId::V1,
                 kind: RootOutputKind::ClientRows,
@@ -426,13 +426,13 @@ impl ResultStreamTestProducer {
 /// This test-support module is absent from production composition.
 pub fn qualification_schedule(
     execution: novarocks_types::QueryExecutionId,
-    frontend: novarocks_types::identity::FrontendProcessId,
-    eligible: &[novarocks_types::identity::BackendProcessId],
+    coordinator: novarocks_types::identity::CoordinatorProcessId,
+    eligible: &[novarocks_types::identity::WorkerProcessId],
     facts: &crate::api::ExecutionSchedulingFacts,
 ) -> crate::coordination::AttemptSchedule {
     crate::coordination::build_attempt_schedule(
         execution,
-        frontend,
+        coordinator,
         eligible,
         facts,
         #[cfg(novarocks_dev_controls)]
@@ -445,10 +445,10 @@ pub fn qualification_schedule(
 /// No actor, Root, request ticket, runtime or execution capability is created.
 pub fn protocol_fixture_schedule(
     execution: novarocks_types::QueryExecutionId,
-    frontend: novarocks_types::identity::FrontendProcessId,
+    coordinator: novarocks_types::identity::CoordinatorProcessId,
     facts: &crate::api::ExecutionSchedulingFacts,
-    placements: &std::collections::BTreeMap<u32, Vec<novarocks_types::identity::BackendProcessId>>,
+    placements: &std::collections::BTreeMap<u32, Vec<novarocks_types::identity::WorkerProcessId>>,
 ) -> Result<crate::coordination::AttemptSchedule, String> {
-    crate::coordination::protocol_fixture_schedule(execution, frontend, facts, placements)
+    crate::coordination::protocol_fixture_schedule(execution, coordinator, facts, placements)
         .map_err(|error| error.to_string())
 }

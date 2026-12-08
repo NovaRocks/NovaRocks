@@ -29,12 +29,12 @@ fn path() -> FieldPath {
 
 fn pair() -> ExchangeProcessPair {
     ExchangeProcessPair {
-        sender: BackendProcessId::new_v7(),
-        receiver: BackendProcessId::new_v7(),
+        sender: WorkerProcessId::new_v7(),
+        receiver: WorkerProcessId::new_v7(),
     }
 }
 
-fn task(process: BackendProcessId, ordinal: u32) -> TaskIdentity {
+fn task(process: WorkerProcessId, ordinal: u32) -> TaskIdentity {
     TaskIdentity::new(
         QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap(),
         StageId::new(ordinal).unwrap(),
@@ -325,7 +325,7 @@ fn demand_batches_accept_more_than_a_publication_page_and_preserve_identity_chec
     let mut crossed = encoded.clone();
     crossed.entries[1].stream = Some(encode_stream(stream(
         ExchangeProcessPair {
-            sender: BackendProcessId::new_v7(),
+            sender: WorkerProcessId::new_v7(),
             ..pair
         },
         1,

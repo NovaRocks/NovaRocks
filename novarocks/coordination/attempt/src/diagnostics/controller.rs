@@ -572,7 +572,7 @@ mod tests {
         OperationOutcome, ParticipationRef, TaskConvergenceVersion, TaskExecutionCounters,
         root_result::RootResultEnd,
     };
-    use novarocks_types::BackendProcessId;
+    use novarocks_types::WorkerProcessId;
     use std::{num::NonZeroU64, time::Duration};
     struct Turn(usize);
     impl StepContext for Turn {
@@ -588,7 +588,7 @@ mod tests {
             &mut self,
             _: DispatchLane,
             _: bool,
-            _: BackendProcessId,
+            _: WorkerProcessId,
             _: usize,
             _: usize,
         ) -> QueueStage {
@@ -761,7 +761,7 @@ mod tests {
         assert!(cut.sources.runtime_filters.complete);
         assert_eq!(
             cut.sources.runtime_filters.contributions,
-            vec![(parts[0].backend_process_id(), reference(5).0)]
+            vec![(parts[0].worker_process_id(), reference(5).0)]
         );
         assert!(matches!(
             cut.tasks[0].1,
@@ -972,7 +972,7 @@ mod tests {
                     task.query_execution_id(),
                     novarocks_types::StageId::new(2 - index as u32).unwrap(),
                     task.task_id(),
-                    task.backend_process_id(),
+                    task.worker_process_id(),
                 )
             })
             .collect::<Vec<_>>();

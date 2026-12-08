@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The frontend's owner of one remote task, with exactly three states.
+//! The coordinator's owner of one remote task, with exactly three states.
 //!
 //! `Creating` accepts domain facts but sends none of them. `Created` is
 //! reached by an exact Accepted acknowledgement or a stronger Installed
@@ -39,7 +39,7 @@ use std::time::Duration;
 use crate::domain_tracker::{
     TaskDomainIntentTracker, TaskDomainReceiptExpectation, verify_task_domain_receipt,
 };
-use crate::operation::{FrontendAction, OperationDispatchResult, frontend_action};
+use crate::operation::{CoordinatorAction, OperationDispatchResult, coordinator_action};
 use crate::status_validation::{GoneObservation, classify_gone};
 use novarocks_coordination_types::{
     MonotonicInstant, ObservedTaskTransition, StatusObservation, classify_observation,
@@ -102,7 +102,7 @@ pub enum UpdateSettlement {
     /// The task went terminal while this request was in flight, so its
     /// outcome no longer changes anything.
     ConvergedAfterTerminal,
-    /// The backend says the task is terminal, but the frontend has not yet
+    /// The backend says the task is terminal, but the coordinator has not yet
     /// observed the authoritative terminal status.
     AwaitingTerminalStatus,
     /// The operation failed closed and this task is terminal.
@@ -223,7 +223,7 @@ impl CancelProgress {
     }
 }
 
-/// The frontend's owner of one remote task.
+/// The coordinator's owner of one remote task.
 #[derive(Debug)]
 pub struct RemoteTask {
     pending_input: Option<PendingUpdateInput>,
@@ -469,7 +469,7 @@ impl RemoteTask {
         self.close_creation();
     }
 
-    /// Returns frontend replay backing after the attempt has failed. A sent
+    /// Returns coordinator replay backing after the attempt has failed. A sent
     /// transport retains its own carrier until that physical operation exits.
     pub(crate) fn discard_creation_after_attempt_failure(&mut self) {
         self.close_creation();
@@ -686,7 +686,7 @@ impl RemoteTask {
         Ok(Some(CreateCandidate {
             operation_id: self.create_envelope.operation_id(),
             request: TaskOperationQueueRequest::create_task(
-                self.identity.backend_process_id(),
+                self.identity.worker_process_id(),
                 creation.queued_bytes,
             ),
         }))
@@ -969,7 +969,7 @@ impl RemoteTask {
                     // identical request the recovery for an unknown outcome,
                     // and by then this side's watermark has advanced, so the
                     // resend can only classify as idempotent -- refusing it
-                    // made the frontend reject its own recovery. Observed as a
+                    // made the coordinator reject its own recovery. Observed as a
                     // seal offered twice: `offered=1..=1 no_more=true` against
                     // a watermark already sealed there.
                     //
@@ -1301,15 +1301,15 @@ impl RemoteTask {
             // Quiesce decides whether a prior unknown send was accepted.
             return Ok(CreateSettlement::Closing);
         }
-        match frontend_action(ack.dispatch_result()) {
-            FrontendAction::RetryExactRequest => {
+        match coordinator_action(ack.dispatch_result()) {
+            CoordinatorAction::RetryExactRequest => {
                 if self.create_ownership_proven {
                     return Ok(CreateSettlement::Created);
                 }
                 self.create_remote_unknown = true;
                 Ok(CreateSettlement::RetryExactRequest)
             }
-            FrontendAction::RetryAfterProgress => {
+            CoordinatorAction::RetryAfterProgress => {
                 let outcome = ack
                     .worker_outcome()
                     .ok_or(crate::error::dispatch_rejection(
@@ -1429,8 +1429,8 @@ impl RemoteTask {
             self.released_update = None;
             return Ok(UpdateSettlement::Applied);
         }
-        match frontend_action(ack.dispatch_result()) {
-            FrontendAction::RetryExactRequest => {
+        match coordinator_action(ack.dispatch_result()) {
+            CoordinatorAction::RetryExactRequest => {
                 if obsolete_input {
                     self.released_update = None;
                     return Ok(UpdateSettlement::DiscardedAfterNormalStandDown);
@@ -1445,7 +1445,7 @@ impl RemoteTask {
                 }
                 return Ok(UpdateSettlement::RetryExactRequest);
             }
-            FrontendAction::StopSendingAndReconcile | FrontendAction::Settled => {
+            CoordinatorAction::StopSendingAndReconcile | CoordinatorAction::Settled => {
                 self.released_update = None;
                 self.record_terminal_convergence();
                 if obsolete_input {
@@ -1457,9 +1457,9 @@ impl RemoteTask {
                 }
                 return Ok(UpdateSettlement::ConvergedAfterTerminal);
             }
-            FrontendAction::FailOperationClosed
-            | FrontendAction::FailAttempt
-            | FrontendAction::RetryAfterProgress => {}
+            CoordinatorAction::FailOperationClosed
+            | CoordinatorAction::FailAttempt
+            | CoordinatorAction::RetryAfterProgress => {}
         }
         self.released_update = None;
         let Some(outcome) = ack.worker_outcome() else {

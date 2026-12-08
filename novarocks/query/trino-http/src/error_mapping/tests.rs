@@ -191,12 +191,20 @@ fn expected_descriptor_name(code: &str) -> &'static str {
         "sql.validate.duplicate_cte_name" => "DUPLICATE_NAMED_QUERY",
         "sql.validate.duplicate_window_name" => "DUPLICATE_WINDOW_NAME",
         "sql.validate.invalid_window_frame_bounds" => "INVALID_WINDOW_FRAME",
-        "sql.analyze.unknown_catalog" | "sql.admit.show_catalog_not_found" => "CATALOG_NOT_FOUND",
-        "sql.analyze.unknown_schema" | "sql.admit.show_schema_not_found" => "SCHEMA_NOT_FOUND",
-        "sql.analyze.unknown_table" | "sql.admit.show_table_not_found" => "TABLE_NOT_FOUND",
-        "sql.admit.show_missing_catalog" | "sql.admit.mv_rename_missing_catalog" => {
-            "MISSING_CATALOG_NAME"
-        }
+        "sql.analyze.unknown_catalog"
+        | "sql.analyze.table_reference_catalog_not_found"
+        | "sql.admit.show_catalog_not_found"
+        | "sql.admit.use_catalog_not_found" => "CATALOG_NOT_FOUND",
+        "sql.analyze.unknown_schema"
+        | "sql.analyze.table_reference_schema_not_found"
+        | "sql.admit.show_schema_not_found" => "SCHEMA_NOT_FOUND",
+        "sql.analyze.unknown_table"
+        | "sql.analyze.table_reference_not_found"
+        | "sql.admit.show_table_not_found" => "TABLE_NOT_FOUND",
+        "sql.admit.use_schema_not_found" => "NOT_FOUND",
+        "sql.admit.show_missing_catalog"
+        | "sql.admit.mv_rename_missing_catalog"
+        | "sql.admit.use_missing_catalog" => "MISSING_CATALOG_NAME",
         "sql.admit.show_missing_schema" | "sql.admit.mv_rename_missing_schema" => {
             "MISSING_SCHEMA_NAME"
         }
@@ -433,8 +441,8 @@ fn every_registered_user_descriptor_has_an_explicit_trino_mapping() {
             descriptor.code
         );
         assert_wire(&wire, expected_descriptor_name(descriptor.code.as_str()));
-        // Trino standard row-match errors deliberately use the standard text
-        // without a NovaRocks descriptor prefix or publication suffix.
+        // Trino standard row-match and object errors retain their public
+        // messages without a NovaRocks descriptor prefix.
         let expected = match descriptor.code.as_str() {
             "query.execution.merge_target_row_multiple_matches" => {
                 "One MERGE target table row matched more than one source row".to_owned()
@@ -442,7 +450,13 @@ fn every_registered_user_descriptor_has_an_explicit_trino_mapping() {
             "query.execution.update_target_row_multiple_matches" => {
                 "One UPDATE target table row matched more than one source row".to_owned()
             }
-            "sql.admit.procedure_not_found" => "original domain detail".to_owned(),
+            "sql.admit.procedure_not_found"
+            | "sql.admit.use_missing_catalog"
+            | "sql.admit.use_catalog_not_found"
+            | "sql.admit.use_schema_not_found"
+            | "sql.analyze.table_reference_catalog_not_found"
+            | "sql.analyze.table_reference_schema_not_found"
+            | "sql.analyze.table_reference_not_found" => "original domain detail".to_owned(),
             _ => format!("[{}] original domain detail", descriptor.code),
         };
         assert_eq!(wire.message, expected);
@@ -480,7 +494,7 @@ fn service_kinds_are_typed_and_do_not_inspect_catalog_words() {
         (Timeout, "EXCEEDED_TIME_LIMIT"),
         (InvalidValue, "GENERIC_USER_ERROR"),
         (Unavailable, "SERVER_STARTING_UP"),
-        (FrontendDraining, "SERVER_SHUTTING_DOWN"),
+        (CoordinatorDraining, "SERVER_SHUTTING_DOWN"),
         (Internal, "GENERIC_INTERNAL_ERROR"),
     ] {
         let error = QueryServiceError::new(kind, "Catalog missing; syntax unsupported timeout");
@@ -535,7 +549,7 @@ fn cancellations_preserve_the_original_requester_category() {
         ),
         (DeadlineExceeded { timeout_ms: 10 }, "EXCEEDED_TIME_LIMIT"),
         (
-            FrontendDrainDeadlineExceeded { timeout_ms: 10 },
+            CoordinatorDrainDeadlineExceeded { timeout_ms: 10 },
             "EXCEEDED_TIME_LIMIT",
         ),
         (ServerShutdown, "SERVER_SHUTTING_DOWN"),
@@ -556,7 +570,7 @@ fn cancellations_preserve_the_original_requester_category() {
 
 #[test]
 fn original_deadline_projects_its_typed_detail_and_effect() {
-    use QueryCancellationReason::{DeadlineExceeded, FrontendDrainDeadlineExceeded};
+    use QueryCancellationReason::{CoordinatorDrainDeadlineExceeded, DeadlineExceeded};
     let deadline = query_error_for_query_with_effect(
         "original-query",
         TrinoErrorSource::OriginalCancellation(DeadlineExceeded { timeout_ms: 1_000 }),
@@ -569,12 +583,12 @@ fn original_deadline_projects_its_typed_detail_and_effect() {
     );
     for timeout_ms in [0, 500] {
         let drain = query_error(TrinoErrorSource::OriginalCancellation(
-            FrontendDrainDeadlineExceeded { timeout_ms },
+            CoordinatorDrainDeadlineExceeded { timeout_ms },
         ));
         assert_wire(&drain, "EXCEEDED_TIME_LIMIT");
         assert_eq!(
             drain.message,
-            "[query.execution.deadline_exceeded] FRONTEND_DRAIN_DEADLINE_EXCEEDED: frontend drain deadline exceeded"
+            "[query.execution.deadline_exceeded] COORDINATOR_DRAIN_DEADLINE_EXCEEDED: coordinator drain deadline exceeded"
         );
     }
 }
@@ -794,15 +808,13 @@ fn local_catalog_unavailability_has_a_distinct_standard_trino_code() {
     use novarocks_execution_contract::{
         TaskFailurePhase, TaskIdentity, descriptor::CATALOG_NOT_AVAILABLE_REASON,
     };
-    use novarocks_types::{
-        AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
-    };
+    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
     let execution = QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap();
     let task = TaskIdentity::new(
         execution,
         StageId::new(1).unwrap(),
         TaskId::new(1).unwrap(),
-        BackendProcessId::new_v7(),
+        WorkerProcessId::new_v7(),
     );
     let detail = "no static catalog is installed for lake";
     let input = ExecutionFailureInput::new(
@@ -1182,6 +1194,109 @@ fn located(line: u32, column: u32) -> QueryServiceError {
     ))
 }
 #[test]
+fn namespace_errors_match_trino_484() {
+    use novarocks_query::sql::trino_admission::UseAdmitError;
+    use novarocks_sql::analyze_error::AnalyzeErrorKind;
+    use novarocks_sql_parser::Span;
+
+    let unqualified_use = "\n  USE sales";
+    for (sql, error, code, name, message, position) in [
+        (
+            "USE lake.missing",
+            UseAdmitError::schema_not_found("lake", "missing"),
+            5,
+            "NOT_FOUND",
+            "Schema does not exist: lake.missing",
+            None,
+        ),
+        (
+            "USE missing_cat.sales",
+            UseAdmitError::catalog_not_found("missing_cat"),
+            44,
+            "CATALOG_NOT_FOUND",
+            "Catalog 'missing_cat' not found",
+            None,
+        ),
+        (
+            unqualified_use,
+            UseAdmitError::missing_catalog_name(unqualified_use, Span::new(3, 12)),
+            56,
+            "MISSING_CATALOG_NAME",
+            "line 2:3: Catalog must be specified when session catalog is not set",
+            Some(TrinoErrorLocation {
+                line_number: 2,
+                column_number: 3,
+            }),
+        ),
+    ] {
+        let wire = query_error(TrinoErrorSource::Service { error: &error, sql });
+        assert_eq!(
+            (wire.error_code, wire.error_name, wire.error_type),
+            (code, name, "USER_ERROR")
+        );
+        assert_eq!(wire.message, message);
+        assert_eq!(wire.error_location, position);
+    }
+
+    for (name, kind, code, wire_name, message) in [
+        (
+            "missing_cat.sales.t",
+            AnalyzeErrorKind::TableReferenceCatalogNotFound,
+            44,
+            "CATALOG_NOT_FOUND",
+            "Catalog 'missing_cat' not found",
+        ),
+        (
+            "lake.missing.t",
+            AnalyzeErrorKind::TableReferenceSchemaNotFound,
+            45,
+            "SCHEMA_NOT_FOUND",
+            "Schema 'missing' does not exist",
+        ),
+        (
+            "lake.sales.absent",
+            AnalyzeErrorKind::TableReferenceNotFound,
+            46,
+            "TABLE_NOT_FOUND",
+            "Table 'lake.sales.absent' does not exist",
+        ),
+    ] {
+        let sql = format!("SELECT * FROM {name}");
+        let span = Span::new(14, sql.len());
+        let error = QueryServiceError::from_user_error(UserError::from_descriptor(
+            kind.descriptor(),
+            message,
+            Some(span.to_user_error_location(&sql)),
+            RetryClass::Never,
+        ));
+        let wire = query_error(TrinoErrorSource::Service {
+            error: &error,
+            sql: &sql,
+        });
+        assert_eq!(
+            (wire.error_code, wire.error_name, wire.error_type),
+            (code, wire_name, "USER_ERROR")
+        );
+        assert_eq!(wire.message, format!("line 1:15: {message}"));
+        assert_eq!(
+            wire.error_location,
+            Some(TrinoErrorLocation {
+                line_number: 1,
+                column_number: 15
+            })
+        );
+    }
+
+    let error = QueryServiceError::new(QueryServiceErrorKind::BadDatabase, "original failure");
+    let wire = query_error(TrinoErrorSource::Service {
+        error: &error,
+        sql: "SHOW TABLES",
+    });
+    assert_eq!((wire.error_name, wire.error_code), ("SCHEMA_NOT_FOUND", 45));
+    assert_eq!(wire.message, "original failure");
+}
+
+#[test]
 fn location_requires_a_positive_real_utf8_boundary_in_the_original_sql() {
     let sql = "SELECT 1;\nSELECT 名";
     let error = located(2, 8);
@@ -1409,7 +1524,7 @@ fn session_and_adapter_sources_have_their_own_typed_projection() {
         "GENERIC_INSUFFICIENT_RESOURCES",
     );
     assert_wire(
-        &query_error(TrinoErrorSource::FrontendDraining),
+        &query_error(TrinoErrorSource::CoordinatorDraining),
         "SERVER_SHUTTING_DOWN",
     );
 }

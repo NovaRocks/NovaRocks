@@ -19,7 +19,7 @@
 
 use super::*;
 use novarocks_http_access::{ForwardedPolicy, NodeInfo, NodeInfoLifecycle};
-use novarocks_query::serving_admission::{FrontendServingAdmission, FrontendServingState};
+use novarocks_query::serving_admission::{CoordinatorServingAdmission, CoordinatorServingState};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 struct InfoOnlyFactory;
@@ -46,7 +46,7 @@ async fn request(address: SocketAddr, path: &str, host: Option<&str>) -> String 
 }
 #[tokio::test]
 async fn info_uses_real_lifecycle_and_host_guard_precedes_routes() {
-    let admission = FrontendServingAdmission::new();
+    let admission = CoordinatorServingAdmission::new();
     let access = HttpAccess::local_client(ForwardedPolicy::Reject);
     let started_at = Instant::now() - Duration::from_secs(5);
     let info = NodeInfo::new(
@@ -63,7 +63,7 @@ async fn info_uses_real_lifecycle_and_host_guard_precedes_routes() {
             started: phase.ever_ready,
             shutting_down: matches!(
                 phase.state,
-                FrontendServingState::Draining | FrontendServingState::Stopping
+                CoordinatorServingState::Draining | CoordinatorServingState::Stopping
             ),
         }
     });
@@ -75,7 +75,7 @@ async fn info_uses_real_lifecycle_and_host_guard_precedes_routes() {
         Arc::new(InfoOnlyFactory),
         novarocks_query::session_control::QueryControlService::new(Arc::new(
             novarocks_query::query_control::QueryApplicationControl::new(
-                novarocks_types::FrontendProcessId::new_v7(),
+                novarocks_types::CoordinatorProcessId::new_v7(),
             ),
         )),
         access,

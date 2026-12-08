@@ -115,10 +115,10 @@ pub(super) fn default_host_gap(
     request: ProtectionRequest,
 ) -> Option<&'static str> {
     let host = match role {
-        ClusterRole::Fe => ExecutionHost::Coordination,
-        ClusterRole::Be => ExecutionHost::QueryExecution,
+        ClusterRole::Coordinator => ExecutionHost::Coordination,
+        ClusterRole::Worker => ExecutionHost::QueryExecution,
     };
-    protection::unavailable_protections(host, role == ClusterRole::Be)
+    protection::unavailable_protections(host, role == ClusterRole::Worker)
         .iter()
         .find(|gap| {
             protection_request(

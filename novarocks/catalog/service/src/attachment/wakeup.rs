@@ -36,7 +36,7 @@
 //! # What it is not
 //!
 //! It is not delivery: a signal only reaches subscribers of *this* repository
-//! instance, so a write another frontend made — or one made through a second
+//! instance, so a write another coordinator made — or one made through a second
 //! repository over the same store — produces no wakeup at all. Missing a
 //! wakeup is therefore normal, and correctness never rests on receiving one.
 //! The consumer's periodic sweep is what bounds how long such a write can stay

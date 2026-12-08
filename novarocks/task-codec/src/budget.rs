@@ -88,7 +88,7 @@ pub struct TransportBudget {
     max_backend_queued_bytes: usize,
     max_tasks_per_participation: usize,
     max_active_tasks_per_backend: usize,
-    frontend_queue_residence: Duration,
+    coordinator_queue_residence: Duration,
 }
 
 impl TransportBudget {
@@ -102,7 +102,7 @@ impl TransportBudget {
         max_backend_queued_bytes: 512 * 1024 * 1024,
         max_tasks_per_participation: 4096,
         max_active_tasks_per_backend: 32768,
-        frontend_queue_residence: Duration::from_secs(15),
+        coordinator_queue_residence: Duration::from_secs(15),
     };
 
     /// Validate the queue policy and message representation. Request-window
@@ -118,7 +118,7 @@ impl TransportBudget {
         max_backend_queued_bytes: usize,
         max_tasks_per_participation: usize,
         max_active_tasks_per_backend: usize,
-        frontend_queue_residence: Duration,
+        coordinator_queue_residence: Duration,
     ) -> Option<Self> {
         message_limits.validate()?;
         if max_batch_items == 0
@@ -129,7 +129,7 @@ impl TransportBudget {
             || max_backend_queued_bytes == 0
             || max_tasks_per_participation == 0
             || max_active_tasks_per_backend == 0
-            || frontend_queue_residence.is_zero()
+            || coordinator_queue_residence.is_zero()
         {
             return None;
         }
@@ -152,7 +152,7 @@ impl TransportBudget {
             max_backend_queued_bytes,
             max_tasks_per_participation,
             max_active_tasks_per_backend,
-            frontend_queue_residence,
+            coordinator_queue_residence,
         })
     }
     pub const fn max_batch_items(self) -> usize {
@@ -182,8 +182,8 @@ impl TransportBudget {
     pub const fn max_active_tasks_per_backend(self) -> usize {
         self.max_active_tasks_per_backend
     }
-    pub const fn frontend_queue_residence(self) -> Duration {
-        self.frontend_queue_residence
+    pub const fn coordinator_queue_residence(self) -> Duration {
+        self.coordinator_queue_residence
     }
 
     /// Grouping bytes are a target, not a codec refusal. The actual method

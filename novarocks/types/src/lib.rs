@@ -41,9 +41,9 @@ pub use engine_error_codes::EngineErrorCode;
 pub use field_render::is_zero_date_sentinel_date32;
 pub use field_render_schema::FieldRenderSchema;
 pub use identity::{
-    AttemptId, BackendProcessId, BackendProcessIdentityError, ExecutionIdentityError,
-    FrontendProcessId, FrontendProcessIdentityError, LocalQuerySequence, QueryExecutionId, QueryId,
-    QueryIdAttribution, QueryProcessNamespace, StageId, TaskId, UniqueId, format_uuid,
+    AttemptId, CoordinatorProcessId, CoordinatorProcessIdentityError, ExecutionIdentityError,
+    LocalQuerySequence, QueryExecutionId, QueryId, QueryIdAttribution, QueryProcessNamespace,
+    StageId, TaskId, UniqueId, WorkerProcessId, WorkerProcessIdentityError, format_uuid,
 };
 pub use network::{
     AdvertiseEndpoint, CanonicalDnsName, ReferenceHost, RpcEndpoint, format_host_for_url,

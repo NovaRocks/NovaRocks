@@ -111,7 +111,7 @@ impl ParticipationConvergenceReceipt {
     }
 }
 
-/// A frontend's observation position for one exact worker participation.
+/// A coordinator's observation position for one exact worker participation.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct ParticipationConvergenceCursor {
     participation: ParticipationRef,

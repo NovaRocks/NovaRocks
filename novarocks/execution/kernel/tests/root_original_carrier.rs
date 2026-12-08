@@ -50,7 +50,7 @@ use novarocks_execution_contract::TaskIdentity;
 use novarocks_result_types::{FrozenRootOutput, RootOutputContract, RootProfileId};
 use novarocks_types::SlotId;
 use novarocks_types::logical::{LogicalType, field_with_logical_type};
-use novarocks_types::{AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId};
+use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 type Received = Arc<Mutex<Option<Chunk>>>;
@@ -381,7 +381,7 @@ fn original_receiver_preserves_carrier_schema_and_accounting_with_profiler() {
             QueryExecutionId::new(QueryId::new(51, 52), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            BackendProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         ),
         contract: Arc::new(RootOutputContract::new(
             RootProfileId::V1,

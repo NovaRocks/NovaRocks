@@ -85,7 +85,7 @@ pub const ICEBERG_METADATA_FIELD_ID_IS_DELETED: i32 = i32::MAX - 3;
 /// A column that is not a field of the table schema.
 ///
 /// The names are the engine's own: `_file`, `_pos`, `_row_id` and
-/// `_last_updated_sequence_number` are what a query writes, what the frontend
+/// `_last_updated_sequence_number` are what a query writes, what the coordinator
 /// asks a relation to bind, and therefore what the boundary must publish. This
 /// enum is the single place they are spelled, so the identity a scan is planned
 /// with and the identity a reader answers can never drift apart.

@@ -269,7 +269,7 @@ cluster-harness 继续拥有 FE/BE 的应用生命周期、1FE+NBE 拓扑、read
 字符串列在全部非空行组都有完整字典编码证据时发布字典，证据不足时发布 view。普通变长
 二进制与聚合物化视图私有状态表的字符串沿各自的 view 声明发布。
 
-Iceberg reader 的首批行数、字节上限和列载体由原 Provider、Frontend 和 Worker 的 Rust 测试验证。
+Iceberg reader 的首批行数、字节上限和列载体由原 Provider、Coordinator 和 Worker 的 Rust 测试验证。
 `NOVAROCKS_CONNECTOR_SCAN_FIRST_CHUNK` 仍记录每个已调度 split 实际发布首个非空 Chunk 的
 provider、plan node、split 序号与行数。需要检查不同 BE 各自产生 Chunk 的用例继续使用
 `@be_log_be_count_at_least`，由进程日志窗口保持独占。

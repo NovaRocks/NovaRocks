@@ -19,7 +19,7 @@
 //!
 //! This module deliberately has no RPC, provider discovery, or query-lifecycle
 //! ownership.  Its caller supplies the immutable `CatalogProperties` frozen by
-//! the frontend, and its only liveness input is the set of admitted query
+//! the coordinator, and its only liveness input is the set of admitted query
 //! execution ids.  A later integration layer owns converting provider-specific
 //! materialization failures into protocol responses.
 
@@ -276,7 +276,7 @@ impl novarocks_execution_contract::failure::FailureProjection for CatalogManager
     }
 }
 
-/// Result of reconciling backend retention against a frontend reachability
+/// Result of reconciling backend retention against a coordinator reachability
 /// snapshot.  A rejection is atomic: no catalog was evicted.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CatalogPruneResult {
@@ -701,7 +701,7 @@ impl<T> CatalogManager<T> {
         removed
     }
 
-    /// Reconcile retained entries with the frontend's complete view of live
+    /// Reconcile retained entries with the coordinator's complete view of live
     /// query reachability.  Omitting a BE-live handle rejects the whole prune
     /// request before mutation; this prevents stale control traffic from
     /// tearing down a runtime needed by an admitted query.

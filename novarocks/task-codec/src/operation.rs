@@ -1566,9 +1566,7 @@ pub fn encode_quiesce_ack(
 /// with the actual encoder/decoder and the original Core author.
 pub fn covered_quiesce_fact_size_bound(value: &QuiesceParticipationReceipt) -> Option<usize> {
     use novarocks_execution_contract::ParticipationState;
-    use novarocks_types::{
-        AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
-    };
+    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
     use prost::encoding::{encoded_len_varint, key_len};
 
     if value.fence_version() == 0
@@ -1597,7 +1595,7 @@ pub fn covered_quiesce_fact_size_bound(value: &QuiesceParticipationReceipt) -> O
         .ok()?,
         StageId::new(u32::MAX).ok()?,
         TaskId::new(u32::MAX).ok()?,
-        BackendProcessId::try_from_bytes(uuid).ok()?,
+        WorkerProcessId::try_from_bytes(uuid).ok()?,
     );
     let identity_bytes = encode_task_identity(maximum).encoded_len();
     // Quiesce Ack and Observation share scalar tags 1/2/4 and repeated Task
@@ -1651,7 +1649,7 @@ pub fn decode_quiesce_ack(
         .collect::<Result<Vec<_>, _>>()?;
     if tasks.iter().any(|identity| {
         identity.query_execution_id() != participation.query_execution_id()
-            || identity.backend_process_id() != participation.backend_process_id()
+            || identity.worker_process_id() != participation.worker_process_id()
     }) {
         return Err(invalid(
             path.clone().field("accepted_tasks"),
@@ -1743,7 +1741,7 @@ pub fn decode_release_ack(
         .transpose()?;
     // Validated here rather than accepted verbatim: a contribution that does
     // not satisfy the terminal contract is a protocol error on the release
-    // that carried it, not a profile the frontend discovers is malformed
+    // that carried it, not a profile the coordinator discovers is malformed
     // several hops later.
     let runtime_filter = src
         .runtime_filter
@@ -1810,12 +1808,12 @@ pub fn encode_participation_state(value: ParticipationState) -> Option<i32> {
     encode_participation_state_body(value)
 }
 
-// The frontend side of the operation surface: building requests, and reading
+// The coordinator side of the operation surface: building requests, and reading
 // the acknowledgements back.
 //
 // These are separate from the decoders above because the two roles use
 // opposite halves. A backend decodes an operation and encodes a receipt; a
-// frontend encodes an operation and decodes a receipt. Keeping both halves in
+// coordinator encodes an operation and decodes a receipt. Keeping both halves in
 // one module is what makes it impossible for them to drift apart.
 
 /// Encodes one create operation from its two frozen carriers.
@@ -2546,7 +2544,7 @@ fn decode_task_domain_receipts(
 /// sent, returning the receipt and the termination cause the backend reported.
 ///
 /// The cause is returned rather than validated and dropped: it is the only
-/// statement of why a participation the frontend still believed in is gone.
+/// statement of why a participation the coordinator still believed in is gone.
 pub fn decode_participation_ack(
     src: &novarocks::ParticipationAck,
     expected: ParticipationRef,
@@ -3422,15 +3420,16 @@ pub fn encode_covered_status_event(
 mod covered_wire_tests {
     use super::*;
     use novarocks_types::identity::{
-        AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+        AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+        WorkerProcessId,
     };
 
     pub(super) fn participation_and_task() -> (ParticipationRef, TaskIdentity) {
         let execution =
             QueryExecutionId::new(QueryId::new(13, 14), AttemptId::new(1).unwrap()).unwrap();
-        let backend = BackendProcessId::new_v7();
+        let backend = WorkerProcessId::new_v7();
         (
-            ParticipationRef::new(execution, FrontendProcessId::new_v7(), backend),
+            ParticipationRef::new(execution, CoordinatorProcessId::new_v7(), backend),
             TaskIdentity::new(
                 execution,
                 StageId::new(1).unwrap(),

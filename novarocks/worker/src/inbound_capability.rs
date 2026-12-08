@@ -130,7 +130,7 @@ struct TaskInboundCapabilityState {
     // mutations. This grants no capacity and never controls retention.
     retained_bytes_estimate: Option<usize>,
     normal_closed_executions: HashSet<QueryExecutionId>,
-    /// A descriptor carries no frontend process identity. The worker context
+    /// A descriptor carries no coordinator process identity. The worker context
     /// owner admits at most one context per execution, so the execution is
     /// the complete key this data-plane owner must fence.
     closed_executions: HashSet<QueryExecutionId>,
@@ -992,8 +992,8 @@ mod tests {
     use novarocks_types::{
         UniqueId,
         identity::{
-            AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId, StageId,
-            TaskId,
+            AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+            WorkerProcessId,
         },
     };
 
@@ -1007,13 +1007,13 @@ mod tests {
             execution,
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            BackendProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         );
         let source = TaskIdentity::new(
             execution,
             StageId::new(2).unwrap(),
             TaskId::new(1).unwrap(),
-            BackendProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         );
         let source_kernel = UniqueId::new(query + 10, query + 11);
         let topology = ExchangeTopology::try_new(
@@ -1080,8 +1080,8 @@ mod tests {
         );
         let participation = ParticipationRef::new(
             first.identity().query_execution_id(),
-            FrontendProcessId::new_v7(),
-            first.identity().backend_process_id(),
+            CoordinatorProcessId::new_v7(),
+            first.identity().worker_process_id(),
         );
         capabilities.forget_participation(participation);
         assert_eq!(capabilities.inbound_retention(), (0, 0));
@@ -1149,8 +1149,8 @@ mod tests {
 
         owner.forget_participation(ParticipationRef::new(
             first.identity().query_execution_id(),
-            FrontendProcessId::new_v7(),
-            first.identity().backend_process_id(),
+            CoordinatorProcessId::new_v7(),
+            first.identity().worker_process_id(),
         ));
         assert_eq!(owner.inbound_retention(), (0, 0));
         owner.remove(&second);
@@ -1193,8 +1193,8 @@ mod tests {
         assert_eq!(capabilities.inbound_retention(), both_retained);
         capabilities.forget_participation(ParticipationRef::new(
             first.identity().query_execution_id(),
-            FrontendProcessId::new_v7(),
-            first.identity().backend_process_id(),
+            CoordinatorProcessId::new_v7(),
+            first.identity().worker_process_id(),
         ));
         assert_eq!(capabilities.inbound_retention().0, 1);
         let remaining = capabilities.inbound_retention();
@@ -1211,8 +1211,8 @@ mod tests {
         ));
         capabilities.forget_participation(ParticipationRef::new(
             second.identity().query_execution_id(),
-            FrontendProcessId::new_v7(),
-            second.identity().backend_process_id(),
+            CoordinatorProcessId::new_v7(),
+            second.identity().worker_process_id(),
         ));
         assert_eq!(capabilities.inbound_retention(), (0, 0));
         assert_eq!(
@@ -1269,8 +1269,8 @@ mod tests {
         capabilities.install(Arc::new(descriptor.clone())).unwrap();
         let participation = ParticipationRef::new(
             descriptor.identity().query_execution_id(),
-            FrontendProcessId::new_v7(),
-            descriptor.identity().backend_process_id(),
+            CoordinatorProcessId::new_v7(),
+            descriptor.identity().worker_process_id(),
         );
         capabilities.close_participation(participation);
         assert_eq!(
@@ -1286,7 +1286,7 @@ mod tests {
                 participation.query_execution_id(),
                 descriptor.identity().stage_id(),
                 TaskId::new(2).unwrap(),
-                participation.backend_process_id(),
+                participation.worker_process_id(),
             ),
             UniqueId::new(10, 11),
             descriptor.pipeline_dop(),
@@ -1315,8 +1315,8 @@ mod tests {
             let key = descriptor.task_key();
             let participation = ParticipationRef::new(
                 task.query_execution_id(),
-                FrontendProcessId::new_v7(),
-                task.backend_process_id(),
+                CoordinatorProcessId::new_v7(),
+                task.worker_process_id(),
             );
             owner.stop_failed_task(&descriptor);
             assert_eq!(claim(&owner, key, source, 0, 1), InboundFrameClaim::NotHeld);
@@ -1354,7 +1354,7 @@ mod tests {
                     task.query_execution_id(),
                     input_source.task().stage_id(),
                     input_source.task().task_id(),
-                    BackendProcessId::new_v7(),
+                    WorkerProcessId::new_v7(),
                 ),
                 source,
                 input_source.sender_ordinal(),
@@ -1461,7 +1461,7 @@ mod tests {
             source.task().query_execution_id(),
             source.task().stage_id(),
             source.task().task_id(),
-            BackendProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         );
         let forged_stream = ExchangeStreamIdentity::try_new(
             ExchangeSource::new(forged, source.task_key(), source.sender_ordinal()),
@@ -1674,7 +1674,7 @@ mod tests {
             stream.source().task().query_execution_id(),
             stream.source().task().stage_id(),
             stream.source().task().task_id(),
-            BackendProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         );
         let forged = ExchangeStreamIdentity::try_new(
             ExchangeSource::new(

@@ -28,7 +28,7 @@
 //! * `Ordinary` keeps the canonical data-plus-delete shape unchanged.
 //! * `ManagedPublication` plans the application document publication from its
 //!   declared technique and input shape, retaining its exact admission and
-//!   empty-input disposition on the frontend session.
+//!   empty-input disposition on the coordinator session.
 //! * `RowMutation` seals one branch per change-event route, each carrying the
 //!   routing facts SQL needs. This is the port of the old
 //!   `activate_row_mutation` route graph: a route's `cohort_id` becomes its

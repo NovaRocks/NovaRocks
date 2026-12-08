@@ -37,7 +37,7 @@ use std::sync::Arc;
 
 pub use novarocks_connector_contract::CatalogHandle;
 
-use novarocks_types::identity::BackendProcessId;
+use novarocks_types::identity::WorkerProcessId;
 use novarocks_types::{RpcEndpoint, UniqueId};
 
 use crate::failure::{FailureReason, domain};
@@ -645,7 +645,7 @@ impl TaskDescriptor {
     /// allow.
     ///
     /// `task_key` is the execution kernel's local key. It is
-    /// derived one-to-one from `identity` by the frontend and is never a
+    /// derived one-to-one from `identity` by the coordinator and is never a
     /// second wire admission identity: nothing selects a backend, retries, or
     /// reaches a terminal state through it.
     pub fn try_new(
@@ -727,8 +727,8 @@ impl TaskDescriptor {
     }
 
     /// The backend process this task belongs to.
-    pub const fn backend_process_id(&self) -> BackendProcessId {
-        self.identity.backend_process_id()
+    pub const fn worker_process_id(&self) -> WorkerProcessId {
+        self.identity.worker_process_id()
     }
 }
 
@@ -743,7 +743,7 @@ mod tests {
     use crate::{DataStreamPartitionType, FragmentNodeId, RuntimeEndpoint};
     use novarocks_types::UniqueId;
     use novarocks_types::identity::{
-        AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+        AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
     };
     use std::num::{NonZeroU32, NonZeroUsize};
 
@@ -754,7 +754,7 @@ mod tests {
             .expect("nonzero query")
     }
 
-    fn task(stage: u32, id: u32, backend: BackendProcessId) -> TaskIdentity {
+    fn task(stage: u32, id: u32, backend: WorkerProcessId) -> TaskIdentity {
         TaskIdentity::new(
             execution(),
             StageId::new(stage).expect("nonzero stage"),
@@ -763,7 +763,7 @@ mod tests {
         )
     }
 
-    /// The kernel key the frontend derives for one task. The mapping only has
+    /// The kernel key the coordinator derives for one task. The mapping only has
     /// to be one-to-one, which a distinct value per task id satisfies.
     fn key(stage: u32, id: u32) -> UniqueId {
         UniqueId::new(i64::from(stage), i64::from(id))
@@ -832,7 +832,7 @@ mod tests {
 
     #[test]
     fn an_edges_sender_ordinal_must_be_below_its_sender_count() {
-        let backend = BackendProcessId::new_v7();
+        let backend = WorkerProcessId::new_v7();
         assert_eq!(
             edge(1, 10, vec![destination(task(2, 1, backend), 10)], 3, 3),
             Err(DescriptorError::SenderOrdinalOutOfRange {
@@ -852,7 +852,7 @@ mod tests {
     /// edge reads the same position.
     #[test]
     fn an_edges_sender_position_is_shared_by_every_destination() {
-        let backend = BackendProcessId::new_v7();
+        let backend = WorkerProcessId::new_v7();
         let edge = edge(
             4,
             10,
@@ -871,7 +871,7 @@ mod tests {
 
     #[test]
     fn an_edge_needs_destinations_that_all_sit_on_its_node() {
-        let backend = BackendProcessId::new_v7();
+        let backend = WorkerProcessId::new_v7();
         assert_eq!(
             edge(1, 10, Vec::new(), 0, 1),
             Err(DescriptorError::EdgeWithoutDestinations(edge_id(1)))
@@ -900,7 +900,7 @@ mod tests {
 
     #[test]
     fn an_edges_destination_set_is_a_set_on_both_addresses() {
-        let backend = BackendProcessId::new_v7();
+        let backend = WorkerProcessId::new_v7();
         let target = task(2, 1, backend);
         let repeated = destination(target, 10);
         assert_eq!(
@@ -940,7 +940,7 @@ mod tests {
 
     #[test]
     fn an_inbound_nodes_sender_count_is_exactly_its_frozen_source_set() {
-        let backend = BackendProcessId::new_v7();
+        let backend = WorkerProcessId::new_v7();
         assert_eq!(
             ExchangeInbound::try_new(
                 FragmentNodeId::new(10),
@@ -1025,7 +1025,7 @@ mod tests {
 
     #[test]
     fn topology_rejects_duplicate_edges_and_duplicate_inbound_nodes() {
-        let backend = BackendProcessId::new_v7();
+        let backend = WorkerProcessId::new_v7();
         let random_edge = |id: u32| {
             ExchangeEdge::try_new(
                 edge_id(id),
@@ -1067,7 +1067,7 @@ mod tests {
 
     #[test]
     fn descriptor_holds_the_exact_outbound_edge_facts() {
-        let backend = BackendProcessId::new_v7();
+        let backend = WorkerProcessId::new_v7();
         let outbound = vec![
             ExchangeEdge::try_new(
                 edge_id(1),
@@ -1112,7 +1112,7 @@ mod tests {
 
     #[test]
     fn a_descriptor_rejects_duplicate_split_nodes() {
-        let identity = task(1, 1, BackendProcessId::new_v7());
+        let identity = task(1, 1, WorkerProcessId::new_v7());
         let node = PlanNodeId::new(3).expect("nonnegative");
         assert_eq!(
             TaskDescriptor::try_new(
@@ -1128,7 +1128,7 @@ mod tests {
 
     #[test]
     fn descriptor_equality_is_an_exact_comparison_of_typed_facts() {
-        let backend = BackendProcessId::new_v7();
+        let backend = WorkerProcessId::new_v7();
         let identity = task(9, 1, backend);
         let source_a = task(1, 1, backend);
         let source_b = task(1, 2, backend);
@@ -1161,7 +1161,7 @@ mod tests {
     #[test]
     fn the_descriptor_exposes_its_typed_facts() {
         let descriptor = descriptor(
-            task(1, 1, BackendProcessId::new_v7()),
+            task(1, 1, WorkerProcessId::new_v7()),
             Vec::new(),
             Vec::new(),
         );

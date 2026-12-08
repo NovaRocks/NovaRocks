@@ -19,7 +19,7 @@
 //!
 //! These scenarios exist because the interesting claims are all about process
 //! boundaries: writers running on several backends, one root aggregating them,
-//! and a frontend that is the only thing allowed to commit. None of that is
+//! and a coordinator that is the only thing allowed to commit. None of that is
 //! observable in a single process, and an all-in-one run would prove only that
 //! the code compiles into one binary.
 //!
@@ -37,7 +37,7 @@
 //! untouched. Every use of it below therefore establishes a precondition on
 //! the peak first and then asserts an exact expected value, never "it grew".
 //!
-//! The frontend's `novarocks_dml_publication_terminal_total` family says how
+//! The coordinator's `novarocks_dml_publication_terminal_total` family says how
 //! the statement's external publication ended. Its `phase` label is the one
 //! fact a write scenario cannot obtain any other way: `pre_dispatch` means the
 //! terminal was assigned before the statement could possibly have asked a
@@ -374,7 +374,7 @@ fn identify_root(
         );
     };
     // The root accepted every fragment the cluster's writers produced. This is
-    // what "the frontend received a complete prepared write set" means on the
+    // what "the coordinator received a complete prepared write set" means on the
     // backend side, and it is an exact equality rather than a growth check.
     if (after[*root].root_peak_entries - expected_entries).abs() > f64::EPSILON {
         bail!(
@@ -395,10 +395,10 @@ fn peak_ceiling(before: &[WriteCounters]) -> f64 {
         .fold(0.0_f64, f64::max)
 }
 
-/// The frontend's published record of how DML publications ended.
+/// The coordinator's published record of how DML publications ended.
 ///
-/// Only label combinations the frontend pre-creates on every scrape are read,
-/// so an absent sample means the frontend changed its vocabulary and is
+/// Only label combinations the coordinator pre-creates on every scrape are read,
+/// so an absent sample means the coordinator changed its vocabulary and is
 /// reported rather than silently treated as zero.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct PublicationTerminals {
@@ -431,7 +431,7 @@ pub(super) fn publication_terminals(
 ) -> Result<PublicationTerminals> {
     let handle = context.handle();
     let read = |phase: &str, disposition: &str, finalization: &str| {
-        handle.frontend_dml_publication_terminal(family, phase, disposition, finalization)
+        handle.coordinator_dml_publication_terminal(family, phase, disposition, finalization)
     };
     Ok(PublicationTerminals {
         pre_dispatch_uncommitted: read("pre_dispatch", "known_uncommitted", "not_applicable")?,
@@ -470,7 +470,7 @@ fn assert_committed_once(
 
 /// Assert the connector's commit was never invoked for this statement.
 ///
-/// The frontend can only call `finish_write` after it has marked dispatch
+/// The coordinator can only call `finish_write` after it has marked dispatch
 /// possible, and every terminal it can assign from that point carries
 /// `phase="dispatch_possible"`. So all four post-dispatch counters staying put
 /// *is* an observed commit-invocation count of zero — and it is an exact
@@ -485,7 +485,7 @@ pub(super) fn assert_commit_never_invoked(
     let post_commit = after.post_commit_total() - before.post_commit_total();
     if post_commit.abs() > f64::EPSILON {
         bail!(
-            "{case}: the frontend recorded {post_commit} post-dispatch publication terminal(s), so \
+            "{case}: the coordinator recorded {post_commit} post-dispatch publication terminal(s), so \
              the connector's commit was invoked. before={before:?} after={after:?}"
         );
     }
@@ -526,7 +526,7 @@ pub(super) fn assert_commit_never_invoked(
     let uncommitted = after.pre_dispatch_uncommitted - before.pre_dispatch_uncommitted;
     if (uncommitted - 1.0).abs() > f64::EPSILON {
         bail!(
-            "{case}: the frontend recorded {uncommitted} pre-dispatch known-uncommitted \
+            "{case}: the coordinator recorded {uncommitted} pre-dispatch known-uncommitted \
              publication terminals; a failed write must settle as exactly one. before={before:?} \
              after={after:?}"
         );
@@ -972,12 +972,12 @@ fn require_concurrent_effective_config(context: &ScenarioContext) -> Result<usiz
     let roles = evidence["semantics"]["roles"]
         .as_array()
         .context("missing effective roles for concurrent writer scenario")?;
-    let frontend = roles
+    let coordinator = roles
         .iter()
         .filter(|role| role["role"] == "coordinator")
         .collect::<Vec<_>>();
     anyhow::ensure!(
-        frontend.len() == 1,
+        coordinator.len() == 1,
         "concurrent writer scenario requires one effective coordinator config"
     );
     let require_values = |role: &serde_json::Value, expected: &[(&str, u64)]| -> Result<()> {
@@ -991,7 +991,7 @@ fn require_concurrent_effective_config(context: &ScenarioContext) -> Result<usiz
         }
         Ok(())
     };
-    require_values(frontend[0], CONCURRENT_FE_PROPERTIES)?;
+    require_values(coordinator[0], CONCURRENT_FE_PROPERTIES)?;
     let backends = roles
         .iter()
         .filter(|role| role["role"] == "worker")
@@ -1275,7 +1275,7 @@ fn await_concurrent_append_holds(
 /// Proves the shape the design is actually about: writers on more than one
 /// backend, more than one writer per backend once the plan runs above one
 /// driver, exactly one root aggregating every fragment they produced, and a
-/// single snapshot from a frontend that is the only thing that can commit.
+/// single snapshot from a coordinator that is the only thing that can commit.
 #[derive(Default)]
 struct DistributedWriterDataflow {
     rest_catalogs: StaticRestCatalogs,
@@ -1313,15 +1313,15 @@ impl Scenario for DistributedWriterDataflow {
                     .catalog(scenario_root, budget, name, name)
             })
             .collect::<Result<Vec<_>>>()?;
-        let frontend_catalogs = std::iter::once(shared.clone())
+        let coordinator_catalogs = std::iter::once(shared.clone())
             .chain(warmup.iter().cloned())
             .collect::<Vec<_>>();
-        let frontend = PreparedRoleCatalogDirectory::prepare(
+        let coordinator = PreparedRoleCatalogDirectory::prepare(
             &scenario_root.join("writer-catalogs-fe"),
-            &frontend_catalogs,
+            &coordinator_catalogs,
         )?;
         let mut launch = connector_launch_config();
-        frontend.apply_to_overlay(&mut launch.config_overlay, RoleTarget::Fe);
+        coordinator.apply_to_overlay(&mut launch.config_overlay, RoleTarget::Fe);
         for (index, catalog) in warmup.into_iter().enumerate() {
             let backend = PreparedRoleCatalogDirectory::prepare(
                 &scenario_root.join(format!("writer-catalogs-be-{index}")),
@@ -1442,7 +1442,7 @@ impl Scenario for DistributedWriterDataflow {
                 delta.writing_backends.len()
             );
         }
-        // Only the frontend commits, and it committed once.
+        // Only the coordinator commits, and it committed once.
         assert_committed_once(
             before_terminals,
             after_terminals,
@@ -1481,7 +1481,7 @@ impl Scenario for DistributedWriterDataflow {
 /// INSERT in one fresh cluster. ANALYZE proves that an ordinary scan/aggregate
 /// plan reaches every backend. The INSERT then proves that rows written by all
 /// three backend processes contribute to one current-snapshot Theta artifact,
-/// while exactly one root aggregates the prepared set and the frontend records
+/// while exactly one root aggregates the prepared set and the coordinator records
 /// exactly one provider publication.
 ///
 /// Require the REST catalog's new metadata to name the original pointer as
@@ -2067,7 +2067,7 @@ fn task_admission_counts(context: &mut ScenarioContext) -> Result<Vec<f64>> {
         .map(|index| {
             context
                 .handle()
-                .backend_task_execution_tasks_created(index)
+                .worker_task_execution_tasks_created(index)
                 .with_context(|| format!("read accepted EES tasks on BE[{index}]"))
         })
         .collect()
@@ -2110,8 +2110,8 @@ fn assert_every_backend_accepted_task(
 ///
 /// The second DELETE is the load-bearing one. A deletion vector replaces the
 /// previous vector for its data file rather than accumulating beside it, so if
-/// the backend had not read and merged the exact references the frontend
-/// froze, the first DELETE's rows would come back. The frontend independently
+/// the backend had not read and merged the exact references the coordinator
+/// froze, the first DELETE's rows would come back. The coordinator independently
 /// refuses a commit whose artifact superseded a different reference set, so a
 /// second DELETE that both commits and preserves the first one's effect is
 /// end-to-end evidence that the merge used exactly the frozen references.
@@ -2541,13 +2541,13 @@ impl Scenario for DistributedWriterRowLevel {
 /// assert the opposite of the design.
 ///
 /// The state it described also cannot reach the commit barrier any more. In
-/// `novarocks/server/frontend/src/coordinator/execution.rs` the task round's drain
+/// `novarocks/server/coordinator/src/coordinator/execution.rs` the task round's drain
 /// loop keeps turning past its `client_visible_completion` gate while any
 /// declared writer or the root finish task has not published `FINISHED`, and
 /// a latched failure cause breaks that loop with an error propagated before
 /// the barrier is built. "Complete set, participant silent" is therefore a
 /// wait that ends at the statement deadline rather than a commit decision --
-/// and the barrier's own refusal of it is covered by the frontend unit tests
+/// and the barrier's own refusal of it is covered by the coordinator unit tests
 /// in `query_execution/write_barrier.rs`. Keeping one matrix case honestly
 /// retired beats keeping one that asserts the opposite of the protocol.
 enum WriteFault {
@@ -2571,7 +2571,7 @@ enum WriteFault {
     /// drivers never run, so the stream it owes the root aggregation never
     /// carries a row and never reaches end-of-stream: the gather cannot close.
     SeveredWriterStream,
-    /// The frontend's attempt is aborted while its tasks are running, so it
+    /// The coordinator's attempt is aborted while its tasks are running, so it
     /// never fetches the root's complete prepared write set.
     FetchAbort,
     /// The session's own deadline fires after every backend has entered a live
@@ -2834,11 +2834,11 @@ struct WriteStatements<'a> {
 /// This is the claim the whole dual barrier exists to make: whatever goes wrong
 /// in the data plane or in the lifecycle, the connector is never asked to
 /// commit, so no snapshot appears. Asserting it needs a real cluster because
-/// the failure has to happen on a backend while the frontend is deciding.
+/// the failure has to happen on a backend while the coordinator is deciding.
 ///
 /// The matrix walks the write path end to end. A writer can fail on its way out
 /// of the data plane; the root can refuse what arrives; a writer's stream can
-/// stop arriving at all; the frontend can be aborted before it fetches the
+/// stop arriving at all; the coordinator can be aborted before it fetches the
 /// root's result; and -- the case that separates the two halves of the barrier
 /// -- the data plane can close completely while the lifecycle still fails.
 /// Every case ends with the same published fact: zero commit invocations.
@@ -2977,7 +2977,7 @@ impl Scenario for DistributedWriterFaults {
             delayed: &delayed_insert,
         };
 
-        // A committed row would prove the frontend committed despite a broken
+        // A committed row would prove the coordinator committed despite a broken
         // write, so seed nothing into the target and require it to stay empty.
         let mut retained_objects = Vec::new();
         for (ordinal, fault) in WRITE_FAULTS.into_iter().enumerate() {
@@ -3305,7 +3305,7 @@ fn verify_grant_only_writer_stop(
             sender.field("source")
                 == context
                     .handle()
-                    .backend_process_id(sender.backend)?
+                    .worker_process_id(sender.backend)?
                     .to_string(),
             "Grant subscriber must be the actual remote sender"
         );
@@ -3340,7 +3340,7 @@ fn verify_grant_only_writer_stop(
         };
         anyhow::ensure!(
             snapshot.execution_id.as_deref() == Some(sender.field("execution_id"))
-                && identity.backend_process_id().to_string() == sender.field("destination")
+                && identity.worker_process_id().to_string() == sender.field("destination")
                 && identity.stage_id().get().to_string() == sender.field("destination_stage")
                 && identity.task_id().get().to_string() == sender.field("destination_task"),
             "the original Connector failure came from another receiver Task: {identity}"
@@ -3367,8 +3367,8 @@ fn verify_grant_only_writer_stop(
             sender.field("destination"),
         );
         let root_backend = (0..context.handle().be_count())
-            .find_map(|index| match context.handle().backend_process_id(index) {
-                Ok(process) if process == identity.backend_process_id() => Some(Ok(index)),
+            .find_map(|index| match context.handle().worker_process_id(index) {
+                Ok(process) if process == identity.worker_process_id() => Some(Ok(index)),
                 Ok(_) => None,
                 Err(error) => Some(Err(error)),
             })
@@ -3687,7 +3687,7 @@ fn run_faulted_write(
                                     == gate
                                         .context
                                         .handle()
-                                        .backend_process_id(create.backend)?
+                                        .worker_process_id(create.backend)?
                                         .to_string()
                                 && create.execution.ends_with(":1")
                                 && gate.held.iter().all(|old| old.execution == create.execution
@@ -4206,10 +4206,10 @@ fn assert_connector_failure(
         "{case}: accepted Task belongs to another immutable execution"
     );
     let processes = (0..context.handle().be_count())
-        .map(|index| context.handle().backend_process_id(index))
+        .map(|index| context.handle().worker_process_id(index))
         .collect::<Result<Vec<_>>>()?;
     anyhow::ensure!(
-        processes.contains(&identity.backend_process_id()),
+        processes.contains(&identity.worker_process_id()),
         "{case}: accepted Task belongs to another backend process"
     );
     let detail = snapshot

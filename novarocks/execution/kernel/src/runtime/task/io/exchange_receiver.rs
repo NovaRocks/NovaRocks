@@ -79,7 +79,7 @@ pub trait ExchangeReceiverPort: Send + Sync + 'static {
     /// A page from the real owner, with its change feed installed first.
     fn unit_sender_states(
         &self,
-        sender: novarocks_types::BackendProcessId,
+        sender: novarocks_types::WorkerProcessId,
         after: Option<novarocks_execution_contract::ExchangeStreamIdentity>,
         limit: usize,
     ) -> Result<
@@ -248,7 +248,7 @@ impl ExchangeReceiverPort for ExecutionRuntimeExchangeReceiverPort {
 
     fn unit_sender_states(
         &self,
-        sender: novarocks_types::BackendProcessId,
+        sender: novarocks_types::WorkerProcessId,
         after: Option<novarocks_execution_contract::ExchangeStreamIdentity>,
         limit: usize,
     ) -> Result<
@@ -415,7 +415,7 @@ impl ExchangeReceiverPort for UnavailableExchangeReceiverPort {
     }
     fn unit_sender_states(
         &self,
-        _sender: novarocks_types::BackendProcessId,
+        _sender: novarocks_types::WorkerProcessId,
         _after: Option<novarocks_execution_contract::ExchangeStreamIdentity>,
         _limit: usize,
     ) -> Result<
@@ -536,7 +536,7 @@ mod tests {
                         task.identity().query_execution_id(),
                         StageId::new(2).unwrap(),
                         TaskId::new(ordinal + 100).unwrap(),
-                        task.identity().backend_process_id(),
+                        task.identity().worker_process_id(),
                     ),
                     UniqueId::new(i64::from(ordinal) + 1, i64::from(ordinal) + 1),
                     ordinal,

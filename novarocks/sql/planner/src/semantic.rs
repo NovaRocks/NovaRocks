@@ -20,7 +20,7 @@
 //!
 //! These values are not parser AST nodes and carry no source text or spans.
 //! They preserve admitted literal, object-name, and table-schema facts for
-//! SQL planning and Frontend application owners.
+//! SQL planning and Coordinator application owners.
 
 use novarocks_types::schema::SqlType;
 

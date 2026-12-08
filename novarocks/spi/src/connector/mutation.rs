@@ -1136,7 +1136,7 @@ impl ExternalMutationEvidence {
     }
 
     /// Encodes only operation-specific reconciliation evidence.  This compact
-    /// wire form is deliberately owned by SPI so a durable frontend never
+    /// wire form is deliberately owned by SPI so a durable coordinator never
     /// reimplements connector identity parsing.
     pub fn try_to_wire_v1(&self) -> Result<Bytes, ConnectorError> {
         const MAGIC: &[u8; 4] = b"EME1";

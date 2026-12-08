@@ -627,7 +627,7 @@ impl Core {
                 &mut self,
                 _: crate::config::DispatchLane,
                 _: bool,
-                _: novarocks_types::BackendProcessId,
+                _: novarocks_types::WorkerProcessId,
                 _: usize,
                 _: usize,
             ) -> crate::capacity::QueueStage {
@@ -964,7 +964,7 @@ impl Core {
             }
         }
         Some(TaskExecutionError::ParticipantUnobservable {
-            backend: exhaustion.participation.backend_process_id(),
+            backend: exhaustion.participation.worker_process_id(),
             state: exhaustion.state,
         })
     }
@@ -1069,7 +1069,7 @@ mod tests {
         AbortCause, AdmissionEpochCapability, TaskIdentity, TaskOutputFacts, TaskState, TaskStatus,
         TaskStatusVersion, TerminationDetail,
     };
-    use novarocks_types::BackendProcessId;
+    use novarocks_types::WorkerProcessId;
     use std::{
         num::{NonZeroU64, NonZeroUsize},
         time::Duration,
@@ -1087,7 +1087,7 @@ mod tests {
         let coordination = CoordinationBudgets::DEFAULT;
         let deployment_window = NonZeroUsize::new(coordination.dispatch.create_permits()).unwrap();
         for (index, task) in graph.tasks.values().enumerate() {
-            let backend = task.participation.backend_process_id();
+            let backend = task.participation.worker_process_id();
             admission_epochs.insert(
                 backend,
                 AdmissionEpochCapability::try_from_bytes([0x61; 16]).unwrap(),
@@ -1138,7 +1138,7 @@ mod tests {
                     max_backend_queued_bytes: 4_194_304,
                     max_tasks_per_participation: 1024,
                     max_active_tasks_per_backend: 1024,
-                    frontend_queue_residence: Duration::from_secs(5),
+                    coordinator_queue_residence: Duration::from_secs(5),
                 },
                 retry: Default::default(),
                 pumps: Box::new([]),
@@ -1920,7 +1920,7 @@ mod tests {
                 &mut self,
                 _: DispatchLane,
                 _: bool,
-                _: BackendProcessId,
+                _: WorkerProcessId,
                 _: usize,
                 _: usize,
             ) -> QueueStage {
@@ -2044,7 +2044,7 @@ mod tests {
                 &mut self,
                 _: DispatchLane,
                 _: bool,
-                _: BackendProcessId,
+                _: WorkerProcessId,
                 records: usize,
                 _: usize,
             ) -> QueueStage {
@@ -4543,7 +4543,7 @@ mod tests {
                 &mut self,
                 _: DispatchLane,
                 control: bool,
-                _: BackendProcessId,
+                _: WorkerProcessId,
                 records: usize,
                 _: usize,
             ) -> QueueStage {
@@ -4570,11 +4570,11 @@ mod tests {
         start
             .plan
             .admission_epochs
-            .retain(|key, _| *key == root.backend_process_id());
+            .retain(|key, _| *key == root.worker_process_id());
         start
             .plan
             .preparation_positions
-            .retain(|key, _| *key == root.backend_process_id());
+            .retain(|key, _| *key == root.worker_process_id());
         if replacement.is_some() {
             start.plan.authorization_limits.establish_per_participation =
                 NonZeroUsize::new(2).unwrap();
@@ -4937,7 +4937,7 @@ mod tests {
         assert_eq!(expected.2, ticket.ticket_id());
         assert_eq!(frozen(&admitted), expected);
         assert_eq!(frozen(&batch.operations[0]), expected);
-        let original_backend = participation.backend_process_id();
+        let original_backend = participation.worker_process_id();
         let validity = ticket.valid_for().get();
         let expiry = initial.saturating_add(validity);
 
@@ -5229,7 +5229,7 @@ mod tests {
                 &mut self,
                 lane: DispatchLane,
                 control: bool,
-                _: BackendProcessId,
+                _: WorkerProcessId,
                 records: usize,
                 _: usize,
             ) -> QueueStage {
@@ -5613,7 +5613,7 @@ mod tests {
         let now = start.initial_now;
         let mut core = Core::new(start).unwrap();
         let participation = *core.execution.graph().participations().next().unwrap();
-        let original = participation.backend_process_id();
+        let original = participation.worker_process_id();
         let replacement = crate::test_support::backend(80);
         core.terminal
             .record_execution_failure(
@@ -5719,7 +5719,7 @@ mod tests {
             &mut self,
             _: DispatchLane,
             _: bool,
-            _: BackendProcessId,
+            _: WorkerProcessId,
             _: usize,
             _: usize,
         ) -> QueueStage {
@@ -5736,7 +5736,7 @@ mod tests {
             &mut self,
             _: DispatchLane,
             _: bool,
-            _: BackendProcessId,
+            _: WorkerProcessId,
             _: usize,
             _: usize,
         ) -> QueueStage {

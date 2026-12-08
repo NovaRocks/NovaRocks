@@ -31,10 +31,9 @@ import "connector_read.proto";
 import "filter.proto";
 import "result.proto";
 
-// FE<->BE control + data-plane RPC surface. One service, all cluster-internal
-// traffic. Server: novarocks/native-adapter/src/rpc_server.rs. Clients: the
-// frontend task RPC transport. A query becomes work on a
-// backend only through ApplyTaskOperations, and a task's terminal is its own
+// Cluster-internal Control and Data RPC surface. Workers serve these methods.
+// A query becomes work on a worker through ApplyTaskOperations,
+// and a task's terminal state is its own
 // status, read back through SubscribeTaskStatus and GetFinalTaskInfo.
 service NovaRocksGrpc {
   // Retired bidirectional compatibility entrypoint; returns unimplemented.
@@ -53,11 +52,10 @@ service NovaRocksGrpc {
   // best effort cache management and never carries a retire delta.
   rpc PruneCatalogs(novarocks.catalog.PruneCatalogsRequest)
       returns (novarocks.catalog.PruneCatalogsResponse);
-  // Backend registration lease. The FE verifies the claimed endpoint through
-  // the separate FE-pull Heartbeat path before the backend is eligible.
-  // FE-pull cluster heartbeat (unary). Consumer: src/runtime/heartbeat_mgr.rs.
+  // The coordinator pulls heartbeat from the worker's registered Control address
+  // before the worker becomes eligible.
   rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
-  // Authenticated FE read from the exact backend control process.
+  // Authenticated coordinator read from the exact worker Control process.
   rpc FetchCatalogManifestPage(FetchCatalogManifestPageRequest)
       returns (FetchCatalogManifestPageResponse);
 
@@ -73,7 +71,7 @@ service NovaRocksGrpc {
   // it cannot carry Create, Establish, or a large domain advance.
   rpc ApplyTaskControlOperations(ApplyTaskControlOperationsRequest)
       returns (ApplyTaskOperationsResponse);
-  // One logical query-by-backend subscription. Observation only: it creates
+  // One logical query-by-worker subscription. Observation only: it creates
   // nothing, freezes no task set, and owns no admission or cancel authority.
   // A dropped stream is resubscribed by cursor and never abandons a task.
   rpc SubscribeTaskStatus(SubscribeTaskStatusRequest)
@@ -105,33 +103,33 @@ message QueryControlEndpoint {
   uint32 port = 2;
 }
 
-message BackendProcessId {
+message WorkerProcessId {
   bytes value = 1;  // exactly 16 non-nil UUID-v7 bytes
 }
 
-enum BackendReportedState {
-  BACKEND_REPORTED_STATE_UNSPECIFIED = 0;
-  BACKEND_REPORTED_STATE_RUNNING = 1;
-  BACKEND_REPORTED_STATE_DRAINING = 2;
+enum WorkerReportedState {
+  WORKER_REPORTED_STATE_UNSPECIFIED = 0;
+  WORKER_REPORTED_STATE_RUNNING = 1;
+  WORKER_REPORTED_STATE_DRAINING = 2;
 }
 
 message ResultSupportGeometry {
   reserved 4, 5, 6, 71;
   reserved "frontend_closing_positions", "frontend_ordinary_connections",
       "frontend_control_connections", "frontend_closing_all_objects_bytes";
-  uint64 frontend_client_compute_positions = 1;
-  uint64 frontend_short_tail_positions = 2;
-  uint64 frontend_client_window_positions = 3;
-  uint64 frontend_local_positions = 7;
-  uint64 frontend_internal_positions = 8;
-  uint64 frontend_supported_cancel_burst = 9;
-  uint64 frontend_sustained_cancels_per_second = 10;
-  uint64 transport_authenticated_live_frontends_per_backend = 11;
-  uint64 transport_worst_case_roots_per_frontend_per_backend = 12;
-  uint64 transport_connections_per_frontend_backend_result = 13;
-  uint64 transport_connections_per_frontend_backend_observation = 14;
-  uint64 transport_connections_per_frontend_backend_submission = 15;
-  uint64 transport_connections_per_frontend_backend_lifecycle_control = 16;
+  uint64 coordinator_client_compute_positions = 1;
+  uint64 coordinator_short_tail_positions = 2;
+  uint64 coordinator_client_window_positions = 3;
+  uint64 coordinator_local_positions = 7;
+  uint64 coordinator_internal_positions = 8;
+  uint64 coordinator_supported_cancel_burst = 9;
+  uint64 coordinator_sustained_cancels_per_second = 10;
+  uint64 transport_authenticated_live_coordinators_per_worker = 11;
+  uint64 transport_worst_case_roots_per_coordinator_per_worker = 12;
+  uint64 transport_connections_per_coordinator_worker_result = 13;
+  uint64 transport_connections_per_coordinator_worker_observation = 14;
+  uint64 transport_connections_per_coordinator_worker_submission = 15;
+  uint64 transport_connections_per_coordinator_worker_lifecycle_control = 16;
   uint64 transport_streams_per_connection = 17;
   uint64 transport_tonic_pending_per_connection = 18;
   uint64 transport_h2_frame_bytes = 19;
@@ -142,7 +140,7 @@ message ResultSupportGeometry {
   uint64 transport_fetch_deadline_ms = 24;
   uint64 transport_short_tail_exit_deadline_ms = 25;
   uint64 transport_handshake_deadline_ms = 26;
-  uint64 transport_maximum_live_backends = 27;
+  uint64 transport_maximum_live_workers = 27;
   uint64 transport_h2_connection_receive_window_bytes = 28;
   uint64 transport_h2_stream_receive_window_bytes = 29;
   uint64 transport_h2_pending_resets = 30;
@@ -158,7 +156,7 @@ message ResultSupportGeometry {
   uint64 transport_nonroot_decoded_expanded_bytes = 40;
   uint64 transport_nonroot_wire_logical_bytes = 41;
   bool transport_nonroot_compression = 42;
-  uint64 transport_frontend_rpc_additional_bytes = 43;
+  uint64 transport_coordinator_rpc_additional_bytes = 43;
   uint64 transport_data_handshake_positions = 44;
   uint64 transport_control_handshake_positions = 45;
   uint64 transport_exchange_connections_per_peer = 46;
@@ -186,9 +184,9 @@ message ResultSupportGeometry {
   uint64 root_fixed_schema_cursor_driver_capacity_bytes = 67;
   uint64 root_actual_exit_deadline_ms = 68;
   uint64 root_retired_segment_tail_positions = 69;
-  uint64 frontend_window_all_objects_bytes = 70;
-  uint64 frontend_minimum_open_file_limit = 72;
-  uint64 backend_minimum_open_file_limit = 73;
+  uint64 coordinator_window_all_objects_bytes = 70;
+  uint64 coordinator_minimum_open_file_limit = 72;
+  uint64 worker_minimum_open_file_limit = 73;
   uint64 transport_connecting_positions_per_lane = 74;
   uint64 transport_closing_positions_per_lane = 75;
   uint64 transport_exchange_connecting_positions_per_peer = 76;
@@ -202,8 +200,8 @@ message BoundedRootSupport {
   ResultSupportGeometry geometry = 3;
 }
 
-message BackendProcessDescriptor {
-  BackendProcessId process_id = 1;
+message WorkerProcessDescriptor {
+  WorkerProcessId process_id = 1;
   QueryControlEndpoint endpoint = 2;
   string deployment_id = 3;
   string build_identity = 4;
@@ -215,13 +213,15 @@ message BackendProcessDescriptor {
   BoundedRootSupport bounded_root_support = 7;
   // Mandatory independent lifecycle/control endpoint, even without root support.
   QueryControlEndpoint control_endpoint = 8;
-  // The FE requires and interprets this commitment for the same node version.
+  // The coordinator requires and interprets this commitment for the same node version.
   novarocks.catalog.CatalogManifestCommitment catalog_manifest = 9;
   optional string node_version = 10;
+  // Installation identity, required when the worker has the local node version.
+  optional string node_id = 11;
 }
 
 message FetchCatalogManifestPageRequest {
-  BackendProcessId expected_process_id = 1;
+  WorkerProcessId expected_process_id = 1;
   bytes expected_root = 2;   // exactly 32 bytes
   uint64 offset = 3;         // starting byte in the canonical manifest
   // Positive upper bound for the complete decoded protobuf response.
@@ -229,7 +229,7 @@ message FetchCatalogManifestPageRequest {
 }
 
 message FetchCatalogManifestPageResponse {
-  BackendProcessId process_id = 1;
+  WorkerProcessId process_id = 1;
   bytes root = 2;          // exactly 32 bytes
   uint64 offset = 3;       // actual starting byte
   bytes entries = 4;       // consecutive bytes, possibly across entry boundaries
@@ -319,12 +319,12 @@ message CredentialLoadTableDelegation {
   CredentialRoutingContext routing = 4;
 }
 
-// Why one backend-local query participant stood down. No message carries this
+// Why one worker-local query participant stood down. No message carries this
 // enum any more: the RPCs that did belonged to the retired fragment lifecycle.
-// It is kept because it is still the vocabulary the backend's own
+// It is kept because it is still the vocabulary the worker's own
 // runtime-filter participant close path is driven by, from the task protocol's
 // query-context host -- see `close` / `prepare_terminal_capture` in
-// novarocks/native-adapter/src/backend_task_execution/context_host.rs.
+// novarocks/native-adapter/src/worker_task_execution/context_host.rs.
 enum QueryTerminationReason {
   QUERY_TERMINATION_REASON_UNSPECIFIED = 0;
   QUERY_TERMINATION_COORDINATOR_ABORT = 1;
@@ -584,8 +584,8 @@ message ExchangeDemandResult {
 }
 message RegisterExchangeDemandResponse { repeated ExchangeDemandResult results = 1; }
 message SubscribeExchangeGrantsRequest {
-  BackendProcessId sender = 1;
-  BackendProcessId receiver = 2;
+  WorkerProcessId sender = 1;
+  WorkerProcessId receiver = 2;
   uint64 generation = 3; // mandatory nonzero, fenced by exact process pair
 }
 message ExchangeGrantBatch {
@@ -744,8 +744,8 @@ message HeartbeatResponse {
   reserved 1, 2, 4;
   reserved "start_epoch", "version", "status_code";
   uint32 num_cores = 3;    // available cores for scheduling
-  BackendProcessDescriptor descriptor = 5;
-  BackendReportedState reported_state = 6;
+  WorkerProcessDescriptor descriptor = 5;
+  WorkerReportedState reported_state = 6;
   AdmissionEpochCapability admission_epoch_capability = 7;
 }
 
@@ -762,10 +762,10 @@ message HeartbeatResponse {
 // boundary, before anything walks the contents.
 // ============================================================================
 
-// Process-lifetime identity of one frontend process. It fences query context
-// ownership across frontend restarts. It is not a health proof: application
+// Process-lifetime identity of one coordinator process. It fences query context
+// ownership across coordinator restarts. It is not a health proof: application
 // liveness is carried by ParticipationLeaseGrant.
-message FrontendProcessId {
+message CoordinatorProcessId {
   bytes value = 1;  // exactly 16 non-nil UUID-v7 bytes
 }
 
@@ -794,27 +794,27 @@ message AdmissionEpochCapability {
 }
 
 // The indivisible wire identity of one task. Every component is compared
-// exactly. Because the backend process is part of it, a restarted backend that
+// exactly. Because the worker process is part of it, a restarted worker that
 // reuses an endpoint can never accept or impersonate a request minted for its
 // predecessor.
 message TaskIdentity {
   QueryExecutionId query_execution_id = 1;
   uint32 stage_id = 2;  // nonzero, never reused inside one query execution
   uint32 task_id = 3;   // nonzero, never reused inside one stage
-  BackendProcessId backend_process_id = 4;
+  WorkerProcessId worker_process_id = 4;
 }
 
-// Exact reference to the shared execution context of one query on one backend
-// process. A backend holds at most one context per reference, and a backend
+// Exact reference to the shared execution context of one query on one worker
+// process. A worker holds at most one context per reference, and a worker
 // carrying no task never establishes one.
 message ParticipationRef {
   QueryExecutionId query_execution_id = 1;
-  FrontendProcessId frontend_process_id = 2;
-  BackendProcessId backend_process_id = 3;
+  CoordinatorProcessId coordinator_process_id = 2;
+  WorkerProcessId worker_process_id = 3;
 }
 
 // Identity and deadline carried by every operation. max_wait is a duration,
-// never a cross-host absolute deadline: the backend clamps it to its own
+// never a cross-host absolute deadline: the worker clamps it to its own
 // configured cap and times it from its own monotonic clock on arrival.
 message TaskOperationEnvelope {
   TaskOperationId operation_id = 1;
@@ -937,7 +937,7 @@ message CreationMetadata {
 // field already owns.
 message TaskAssignment {
   // This task's position among its fragment's instances, which the execution
-  // kernel names backend_num. It is never a count of backends.
+  // This is the fragment instance ordinal.
   uint32 instance_ordinal = 1;
   // Scan ranges frozen into this task at creation, one entry per scan plan
   // node, in strictly ascending plan node order. Runtime split delivery is a
@@ -961,7 +961,7 @@ message TaskScanRanges {
 message TaskDescriptor {
   TaskIdentity identity = 1;
   // The execution kernel's local key, derived one-to-one from identity. It is
-  // never a second wire admission identity: nothing selects a backend,
+  // never a second wire admission identity: nothing selects a worker,
   // retries, or reaches a terminal state through it.
   novarocks.common.UniqueId task_key = 2;
   uint32 pipeline_dop = 3;               // nonzero
@@ -1058,7 +1058,7 @@ message ParticipationDomainUpdate {
 
 // One grant of the query execution lease. The sequence is zero for the initial
 // grant carried by EstablishParticipation and exactly one higher for every
-// renewal, so a gap fails closed. valid_for is a duration: the backend clamps
+// renewal, so a gap fails closed. valid_for is a duration: the worker clamps
 // it into its accepted range and computes expiry from its own monotonic clock.
 message ParticipationLeaseGrant {
   uint64 sequence = 1;
@@ -1099,8 +1099,8 @@ message UpdateTaskRequest {
 // the only message that may create one.
 //
 // It deliberately carries no expected local task manifest and no task set
-// digest. ReleaseParticipation is the frontend's explicit closure statement
-// instead, so a backend never has to guess whether its local task set is
+// digest. ReleaseParticipation is the coordinator's explicit closure statement
+// instead, so a worker never has to guess whether its local task set is
 // closed.
 message EstablishParticipationRequest {
   ParticipationRef participation = 1;
@@ -1119,14 +1119,14 @@ message EstablishParticipationRequest {
 }
 
 // Advance one shared domain of an existing query context. It cannot create
-// one: a backend that receives it against a genuinely absent context with no
+// one: a worker that receives it against a genuinely absent context with no
 // retirement fence fails closed.
 message AdvanceParticipationDomainRequest {
   ParticipationRef participation = 1;
   ParticipationDomainUpdate domain = 2;
 }
 
-// Renew the application lease. Only the single frontend query context owner
+// Renew the application lease. Only the single coordinator query context owner
 // sends this. No status stream, keepalive, or process announce may stand in
 // for it.
 message RenewParticipationLeaseRequest {
@@ -1173,7 +1173,7 @@ message AbortParticipationRequest {
 }
 
 // Declare that no legal create can follow and close the shared context. It
-// carries no task manifest and no digest: the backend verifies only what it
+// carries no task manifest and no digest: the worker verifies only what it
 // can observe locally, and answers NOT_READY while anything still drains.
 message ReleaseParticipationRequest {
   ParticipationRef participation = 1;
@@ -1202,7 +1202,7 @@ message GetFinalTaskInfoRequest {
   uint64 actual_stop_version = 2;  // nonzero
 }
 
-// One operation inside a per-backend batch.
+// One operation inside a per-worker batch.
 message TaskOperation {
   TaskOperationEnvelope envelope = 1;
   oneof operation {
@@ -1217,7 +1217,7 @@ message TaskOperation {
   }
 }
 
-// A per-backend batch of operations. The batch is a transport convenience and
+// A per-worker batch of operations. The batch is a transport convenience and
 // nothing more: it provides no atomicity, no shared revision, and no
 // batch-global success. A partial failure leaves every other item exactly as
 // its own receipt reports.
@@ -1259,7 +1259,7 @@ enum TaskOperationOutcome {
   TASK_OPERATION_OUTCOME_OPERATION_TIMED_OUT = 3;
   TASK_OPERATION_OUTCOME_IDENTITY_MISMATCH = 4;
   // A create replay is decided by the exact task identity and its lifecycle,
-  // so a differing body is not a category a backend reports.
+  // so a differing body is not a category a worker reports.
   reserved 5;
   reserved "TASK_OPERATION_OUTCOME_CREATE_CONFLICT";
   TASK_OPERATION_OUTCOME_PARTICIPATION_NOT_ESTABLISHED = 6;
@@ -1360,7 +1360,7 @@ message ParticipationCredentialReceipt {
 message ParticipationLeaseReceipt {
   uint64 sequence = 1;
   uint64 requested_valid_for_millis = 2;
-  uint64 effective_valid_for_millis = 3;  // the only duration the frontend may
+  uint64 effective_valid_for_millis = 3;  // the only duration the coordinator may
                                           // schedule its next renewal from
 }
 
@@ -1434,11 +1434,11 @@ message ReleaseParticipationAck {
   ReleaseParticipationOutcome outcome = 2;
   ParticipationState state = 3;
   optional ParticipationAbortCause termination_cause = 4;
-  // This backend's terminal runtime-filter observation for this query
+  // This worker's terminal runtime-filter observation for this query
   // context, sealed by the release that took the participant down.
   //
   // The release is the only point at which this is a complete fact: it is the
-  // backend's own statement that every local task is a terminal record and
+  // worker's own statement that every local task is a terminal record and
   // nothing further will be observed. It is carried here rather than on a
   // task's final info because the participant is the context's, not any one
   // task's, and it is the same message the query terminal report carries so
@@ -1636,7 +1636,7 @@ message TaskExecutionCounters {
 }
 
 // One immutable, complete status snapshot. A published version is bound to
-// exactly this value: a backend may drop a coalesced non-current snapshot, but
+// exactly this value: a worker may drop a coalesced non-current snapshot, but
 // it may never publish a different value under a version it already used, and
 // a terminal snapshot is immutable and first-wins.
 message TaskStatus {
@@ -1657,7 +1657,7 @@ message TaskStatus {
   TaskExecutionCounters execution_counters = 11;
 }
 
-// The frontend's observation position for one task.
+// The coordinator's observation position for one task.
 message TaskStatusCursor {
   TaskIdentity identity = 1;
   uint64 current_version = 2;  // 0 means never observed
@@ -1675,13 +1675,13 @@ message ParticipationConvergenceReceipt {
   ParticipationConvergenceState state = 3;
 }
 
-// The frontend's observation position for one exact worker context.
+// The coordinator's observation position for one exact worker context.
 message ParticipationConvergenceCursor {
   ParticipationRef participation = 1;
   uint64 current_version = 2;  // 0 means never observed
 }
 
-// One logical query-by-backend subscription. It is an observation channel only:
+// One logical query-by-worker subscription. It is an observation channel only:
 // it creates no task and no context, freezes no task set, and owns no
 // admission, edge-open, terminal, or cancel authority. A new task joins it
 // automatically.
@@ -1825,9 +1825,9 @@ message FetchTaskResultRequest {
   option deprecated = true;
   TaskIdentity root_task = 1;
   uint64 max_wait_millis = 2;  // nonzero, <= 300000
-  // Highest packet durably accepted into the frontend's bounded delivery
-  // queue. Absent means this frontend has not accepted any packet yet. The
-  // backend retains and exactly replays one unacknowledged packet; gaps and
+  // Highest packet durably accepted into the coordinator's bounded delivery
+  // queue. Absent means this coordinator has not accepted any packet yet. The
+  // worker retains and exactly replays one unacknowledged packet; gaps and
   // future acknowledgements fail closed.
   optional uint64 acknowledged_packet_sequence = 3;
   // Positive payload-byte credit for this response. The RPC codec also

@@ -94,11 +94,15 @@ fn fixture_launch_config(publication: &Path, root: &Path) -> Result<ScenarioLaun
         extension.insert("s3.role-name".into(), "${ENV:NOVA_OSS_ROLE_NAME}".into());
         for (role, purpose, environment) in [
             (
-                ClusterRole::Fe,
+                ClusterRole::Coordinator,
                 "metadata",
                 &mut launch.child_environment.fe,
             ),
-            (ClusterRole::Be, "data", &mut launch.child_environment.be),
+            (
+                ClusterRole::Worker,
+                "data",
+                &mut launch.child_environment.be,
+            ),
         ] {
             let (role_name, prefixes) = published.node_local_scope(role)?;
             environment.insert("NOVA_OSS_ROLE_NAME".into(), role_name.into());
@@ -199,7 +203,7 @@ impl Scenario for TrinoInterop {
         let (publication, _) = crate::scenario::supplied_rest_publication(budget)?;
         let catalogs = PublishedRoleCatalogs::from_environment(&publication)?;
         if catalogs.is_node_local() {
-            for role in [ClusterRole::Fe, ClusterRole::Be] {
+            for role in [ClusterRole::Coordinator, ClusterRole::Worker] {
                 catalogs.node_local_scope(role)?;
             }
         } else {

@@ -661,9 +661,9 @@ impl fmt::Display for CredentialEpoch {
 
 /// Identity of one logical push exchange edge.
 ///
-/// An edge is the frontend-frozen connection between the producer tasks of
+/// An edge is the coordinator-frozen connection between the producer tasks of
 /// one stage and the complete destination set of one exchange node. The
-/// frontend projects the physical edge id into the static schedule; the
+/// coordinator projects the physical edge id into the static schedule; the
 /// descriptor freezes each edge's destination membership, so opening an edge
 /// never adds a destination.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]

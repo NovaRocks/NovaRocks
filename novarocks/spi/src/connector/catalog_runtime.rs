@@ -17,7 +17,7 @@
 
 //! Provider-local catalog runtimes materialized by a backend.
 //!
-//! `CatalogProperties` is the complete, immutable frontend contribution.  A
+//! `CatalogProperties` is the complete, immutable coordinator contribution.  A
 //! materializer is selected from the backend's startup-sealed provider set and
 //! may combine that contribution with local credentials, clients, and resource
 //! limits.  Neither those local facts nor a process-local runtime identity

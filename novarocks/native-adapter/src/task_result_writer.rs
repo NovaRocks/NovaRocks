@@ -159,7 +159,7 @@ impl TaskResultSession for RpcTaskResultSession {
             .finish()
             .map(|publication| {
                 if publishes_terminal(publication) {
-                    crate::backend_metrics::record_task_result_terminal("finished");
+                    crate::worker_metrics::record_task_result_terminal("finished");
                 }
             })
             .map_err(|error| publication_error(TaskIoOperation::ResultFinish, error))
@@ -167,7 +167,7 @@ impl TaskResultSession for RpcTaskResultSession {
 
     fn abort(&self, reason: ResultAbort) {
         if publishes_terminal(self.handle.abort(reason)) {
-            crate::backend_metrics::record_task_result_terminal("aborted");
+            crate::worker_metrics::record_task_result_terminal("aborted");
         }
     }
 }
@@ -242,7 +242,7 @@ mod tests {
     use novarocks_execution::exec::chunk::{Chunk, ChunkSchema, ChunkSlotSchema};
     use novarocks_execution_contract::task_execution::identity::TaskIdentity;
     use novarocks_types::identity::{
-        AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+        AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
     };
     use novarocks_types::{SlotId, UniqueId};
 
@@ -255,7 +255,7 @@ mod tests {
             .expect("nonzero query identity"),
             StageId::new(seed).expect("nonzero stage"),
             TaskId::new(seed).expect("nonzero task"),
-            BackendProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         )
     }
 

@@ -16,7 +16,7 @@
 // under the License.
 
 //! BE-local consumer input construction. These installed capabilities never
-//! form part of a frontend wire declaration or create a memory grant authority.
+//! form part of a coordinator wire declaration or create a memory grant authority.
 
 use std::alloc::Layout;
 

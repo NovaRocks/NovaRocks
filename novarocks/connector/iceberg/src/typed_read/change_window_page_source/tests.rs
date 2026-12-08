@@ -1001,8 +1001,8 @@ fn an_added_rows_split_narrowed_to_row_ids_is_rejected_rather_than_guessed() {
 }
 
 #[test]
-fn the_sign_column_the_frontend_binds_is_the_one_this_reader_recognizes() {
-    // The frontend appends `change_op_column_handle()` to a change
+fn the_sign_column_the_coordinator_binds_is_the_one_this_reader_recognizes() {
+    // The coordinator appends `change_op_column_handle()` to a change
     // window's bindings, and the provider decodes each scan assignment from
     // its private wire value. A lossy round trip would make the sign look
     // like an impostor claiming its reserved field id.

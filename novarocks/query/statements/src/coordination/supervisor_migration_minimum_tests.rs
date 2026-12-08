@@ -106,7 +106,7 @@ mod supervisor_minimum_bank_migration {
         let control = governance_empty();
         let (supervisor, client) = test_supervisor(&control, Handle::current(),
             Arc::new(BindingBackendPort), QueryProcessNamespace::new(0x9b56),
-            FrontendProcessId::new_v7(), supervisor_config());
+            CoordinatorProcessId::new_v7(), supervisor_config());
         let mut custody = WholeOriginal(Some(Box::new(OriginalBankFixture {
             control, supervisor, client, input: None, owner: None, ready: None, exit: None,
             receipt: None, business: None, scope: None, originals: Vec::new(),
@@ -197,7 +197,7 @@ mod supervisor_minimum_bank_migration {
         let control = governance_empty();
         let (supervisor, client) = test_supervisor(&control, Handle::current(),
             Arc::new(BindingBackendPort), QueryProcessNamespace::new(0x9b57),
-            FrontendProcessId::new_v7(), supervisor_config());
+            CoordinatorProcessId::new_v7(), supervisor_config());
         let mut custody = WholeOriginal(Some(Box::new(OriginalBankFixture {
             control, supervisor, client, input: None, owner: None, ready: None, exit: None,
             receipt: None, business: None, scope: None, originals: Vec::new(),

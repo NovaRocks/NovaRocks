@@ -1,7 +1,7 @@
 //! Worker-owned runtime-filter fixtures.
 //!
 //! These fixtures intentionally build only Execution contracts and canonical
-//! contributions. They neither call a Frontend compiler nor borrow Core's
+//! contributions. They neither call a Coordinator compiler nor borrow Core's
 //! runtime-filter test support.
 
 use arrow::datatypes::DataType;
@@ -16,14 +16,14 @@ use crate::runtime_filter::domain::{
     BackendCoverage, BackendCoverageWitnessId, BackendParticipantIdentity,
 };
 
-pub struct BackendRuntimeFilterFixture {
+pub struct WorkerRuntimeFilterFixture {
     identity: BackendParticipantIdentity,
     producer_contract: RuntimeFilterProducerContract,
     coverage: BackendCoverage,
     membership_contribution: RuntimeFilterContribution,
 }
 
-impl BackendRuntimeFilterFixture {
+impl WorkerRuntimeFilterFixture {
     pub fn membership() -> Self {
         let schema = RuntimeFilterMembershipSchema::new(
             &DataType::Int64,

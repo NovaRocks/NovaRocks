@@ -10,7 +10,7 @@ use novarocks_proto as proto;
 /// Emits only after the exact result owner settled the read.
 #[cfg(novarocks_dev_controls)]
 pub fn emit_task_fetch_marker(
-    controls: Option<&crate::test_observation_controls::BackendObservationControls>,
+    controls: Option<&crate::test_observation_controls::WorkerObservationControls>,
     identity: TaskIdentity,
     status: proto::novarocks::fetch_result_response::Status,
     packet_seq: i64,
@@ -20,7 +20,7 @@ pub fn emit_task_fetch_marker(
     let Some(controls) = controls else {
         return Ok(());
     };
-    if !controls.owns_backend(identity.backend_process_id()) {
+    if !controls.owns_backend(identity.worker_process_id()) {
         return Err("task fetch observation names another backend process".into());
     }
     if should_emit_typed_fetch_marker(status, packet_seq, eos)
@@ -43,7 +43,7 @@ pub fn emit_task_fetch_marker(
 /// Preserves first-Data and EOS observations from the settled typed root read.
 #[cfg(novarocks_dev_controls)]
 pub fn emit_root_read_marker(
-    controls: Option<&crate::test_observation_controls::BackendObservationControls>,
+    controls: Option<&crate::test_observation_controls::WorkerObservationControls>,
     identity: TaskIdentity,
     outcome: &novarocks_execution_contract::root_result::RootReadOutcome,
 ) -> Result<(), String> {
@@ -66,7 +66,7 @@ pub fn emit_root_read_marker(
     let Some(controls) = controls else {
         return Ok(());
     };
-    if !controls.owns_backend(identity.backend_process_id()) {
+    if !controls.owns_backend(identity.worker_process_id()) {
         return Err("root read observation names another backend process".into());
     }
     if let Some(observer) = controls.observation_for(
@@ -115,7 +115,7 @@ fn typed_fetch_marker(
         execution.attempt_id().get(),
         identity.stage_id().get(),
         identity.task_id().get(),
-        identity.backend_process_id(),
+        identity.worker_process_id(),
     );
     format!(
         "{} {identity} status={} packet_seq={packet_seq} eos={eos} payload_bytes={payload_bytes}",
@@ -128,9 +128,7 @@ fn typed_fetch_marker(
 mod tests {
     use super::{proto, should_emit_typed_fetch_marker, typed_fetch_marker};
     use novarocks_execution_contract::task_execution::identity::TaskIdentity;
-    use novarocks_types::{
-        AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
-    };
+    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
     use proto::novarocks::fetch_result_response::Status as FetchStatus;
 
     #[test]
@@ -140,11 +138,11 @@ mod tests {
                 .expect("execution id"),
             StageId::new(3).expect("stage id"),
             TaskId::new(4).expect("task id"),
-            BackendProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         );
         let marker = typed_fetch_marker(identity, FetchStatus::Error, 0, false, 0);
         assert!(marker.contains("query_hi=7 query_lo=9 attempt=2 stage=3 task=4"));
-        assert!(marker.contains(&format!("backend={}", identity.backend_process_id())));
+        assert!(marker.contains(&format!("backend={}", identity.worker_process_id())));
         assert!(!marker.contains("unknown"));
         let end = typed_fetch_marker(
             identity,
@@ -154,7 +152,7 @@ mod tests {
             0,
         );
         assert!(end.contains("packet_seq=18446744073709551615 eos=true payload_bytes=0"));
-        assert!(end.contains(&format!("backend={}", identity.backend_process_id())));
+        assert!(end.contains(&format!("backend={}", identity.worker_process_id())));
     }
 
     #[test]

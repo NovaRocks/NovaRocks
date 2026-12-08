@@ -116,8 +116,8 @@ pub(crate) fn build_directory_rpc_trust_snapshot(
         .map_err(anyhow::Error::msg)
         .context("internal-communication.shared-secret must contain at least 32 UTF-8 bytes")?;
     let role_name = match role {
-        ClusterRole::Fe => "fe",
-        ClusterRole::Be => "be",
+        ClusterRole::Coordinator => "coordinator",
+        ClusterRole::Worker => "worker",
     };
     let subject = RpcCallerSubject::parse(role_name)
         .map_err(anyhow::Error::msg)
@@ -129,12 +129,12 @@ pub(crate) fn build_directory_rpc_trust_snapshot(
         source.transport.mode,
     ));
     let role = match (role, worker_endpoints) {
-        (ClusterRole::Fe, Some(_)) => bail!("The coordinator has no RPC listener"),
-        (ClusterRole::Be, None) => bail!("The worker requires Data and Control RPC endpoints"),
-        (ClusterRole::Fe, None) => {
+        (ClusterRole::Coordinator, Some(_)) => bail!("The coordinator has no RPC listener"),
+        (ClusterRole::Worker, None) => bail!("The worker requires Data and Control RPC endpoints"),
+        (ClusterRole::Coordinator, None) => {
             RoleTransport::Coordinator(client_transport_from_source(source, &trust, pem_sources)?)
         }
-        (ClusterRole::Be, Some((data, control))) => {
+        (ClusterRole::Worker, Some((data, control))) => {
             // Both listeners share TLS material. A peer verifies the same
             // reference host independently of the listener's port.
             if control.reference_host() != data.reference_host() {
@@ -160,11 +160,11 @@ pub fn ensure_all_in_one_trust_homogeneous(
     let fe = fe
         .native_trust
         .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("FE missing [native_trust]"))?;
+        .ok_or_else(|| anyhow::anyhow!("Coordinator missing [native_trust]"))?;
     let be = be
         .native_trust
         .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("BE missing [native_trust]"))?;
+        .ok_or_else(|| anyhow::anyhow!("Worker missing [native_trust]"))?;
     if fe.deployment_id != be.deployment_id
         || fe.shared_secret != be.shared_secret
         || fe.transport.mode != be.transport.mode
@@ -298,7 +298,7 @@ mod tests {
         let data = RpcEndpoint::from_host_port(&host, 19081).unwrap();
         let control = RpcEndpoint::from_host_port(&host, 19082).unwrap();
         let snapshot = build_directory_rpc_trust_snapshot(
-            ClusterRole::Be,
+            ClusterRole::Worker,
             &config,
             Some((data.clone(), control.clone())),
             &Default::default(),
@@ -316,7 +316,7 @@ mod tests {
             material.local_endpoint().reference_host(),
             control.reference_host()
         );
-        assert_eq!(snapshot.trust().local_subject().as_str(), "be");
+        assert_eq!(snapshot.trust().local_subject().as_str(), "worker");
         assert_eq!(snapshot.trust().deployment_id(), &domain);
     }
 }

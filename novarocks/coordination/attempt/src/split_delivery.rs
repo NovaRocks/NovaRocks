@@ -18,7 +18,7 @@
 //! The original split-producer delivery verdict, selected once by the core.
 use crate::error::TaskExecutionError;
 use crate::input::{AckPayload, OperationReply, UpdateAdmission};
-use crate::operation::{FrontendAction, frontend_action};
+use crate::operation::{CoordinatorAction, coordinator_action};
 use novarocks_execution_contract::{
     DomainProgression, SplitSequence, TaskDomainReceipt, TaskIdentity, UpdateTaskReceipt,
 };
@@ -55,7 +55,7 @@ pub fn admission(
             task.task_id()
         ))),
         Err(error) => Some(S::Local(format!(
-            "task update refused by the frontend: {error}"
+            "task update refused by the coordinator: {error}"
         ))),
     }
 }
@@ -70,13 +70,13 @@ pub fn settle(ack: &OperationReply) -> SplitDeliverySettlement {
             Err(detail) => S::Local(detail),
         }
     } else if matches!(
-        frontend_action(ack.dispatch_result()),
-        FrontendAction::RetryExactRequest
+        coordinator_action(ack.dispatch_result()),
+        CoordinatorAction::RetryExactRequest
     ) {
         S::Unknown("task update transport outcome is unknown".to_owned())
     } else if matches!(
-        frontend_action(ack.dispatch_result()),
-        FrontendAction::StopSendingAndReconcile | FrontendAction::Settled
+        coordinator_action(ack.dispatch_result()),
+        CoordinatorAction::StopSendingAndReconcile | CoordinatorAction::Settled
     ) {
         S::DestinationFinished(format!(
             "the task update was answered with {:?}",

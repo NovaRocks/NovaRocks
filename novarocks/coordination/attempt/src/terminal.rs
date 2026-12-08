@@ -31,12 +31,12 @@ use novarocks_coordination_types::{
 use novarocks_execution_contract::{
     OperationKind, OperationOutcome, ParticipationRef, TaskOperationId,
 };
-use novarocks_types::BackendProcessId;
+use novarocks_types::WorkerProcessId;
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum PreReadyObservation {
-    Unknown(BackendProcessId),
+    Unknown(WorkerProcessId),
     RejectedIdentity {
         task: Option<novarocks_execution_contract::TaskIdentity>,
         participation: ParticipationRef,
@@ -45,10 +45,10 @@ pub(crate) enum PreReadyObservation {
     },
 }
 impl PreReadyObservation {
-    pub(crate) fn backend(self) -> BackendProcessId {
+    pub(crate) fn backend(self) -> WorkerProcessId {
         match self {
             Self::Unknown(backend) => backend,
-            Self::RejectedIdentity { participation, .. } => participation.backend_process_id(),
+            Self::RejectedIdentity { participation, .. } => participation.worker_process_id(),
         }
     }
     fn unknown(self) -> bool {
@@ -133,7 +133,7 @@ pub(crate) enum TerminalDirective {
     },
     ObserveProcess {
         request: AttemptRequestToken,
-        original: BackendProcessId,
+        original: WorkerProcessId,
     },
     NeedRequestCredit,
     Selected(AttemptTerminal<AttemptFailure>),
@@ -341,7 +341,7 @@ impl TerminalController {
                 // passive original failure remains retained without a host ref.
                 (
                     Some(PreReadyObservation::Unknown(
-                        participation.backend_process_id(),
+                        participation.worker_process_id(),
                     )),
                     false,
                 )
@@ -682,7 +682,7 @@ impl TerminalController {
         &mut self,
         now: MonotonicInstant,
         request: AttemptRequestToken,
-        original: BackendProcessId,
+        original: WorkerProcessId,
         sampled_at: MonotonicInstant,
         observation: MembershipObservation,
         window: OriginalHorizon,
@@ -787,7 +787,7 @@ mod tests {
     fn token(n: u64) -> AttemptRequestToken {
         AttemptRequestToken::new(NonZeroU64::new(n).unwrap())
     }
-    fn backend(n: u64) -> BackendProcessId {
+    fn backend(n: u64) -> WorkerProcessId {
         crate::test_support::backend(n)
     }
     fn operation(n: u128) -> TaskOperationId {

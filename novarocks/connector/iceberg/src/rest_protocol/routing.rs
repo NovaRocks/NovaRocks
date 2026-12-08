@@ -375,7 +375,7 @@ mod tests {
         allowed_origins: IcebergRestCredentialOrigins,
     ) -> RestEndpoints {
         let prepared = prepare_role_rest_deployment_configuration(IcebergRestDeploymentInput {
-            role: ClusterRole::Fe,
+            role: ClusterRole::Coordinator,
             uri: Some(IcebergDeploymentText {
                 value: uri,
                 sensitive: uri_private,
@@ -395,7 +395,7 @@ mod tests {
         let properties: HashMap<_, _> = prepared.catalog.properties.into_iter().collect();
         let persistent = PersistentRestConfig::from_properties(&properties).unwrap();
         let owner = RestAuthOwner::for_deployment(
-            ClusterRole::Fe,
+            ClusterRole::Coordinator,
             prepared.access.oauth2(),
             persistent,
             RestHttpClient::new().unwrap(),

@@ -2419,9 +2419,7 @@ mod tests {
     use novarocks_result_types::{
         FrozenRootOutput, InternalResultDomain, RootOutputContract, RootProfileId,
     };
-    use novarocks_types::{
-        AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
-    };
+    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
     use std::num::NonZeroUsize;
     use std::time::Duration;
 
@@ -2743,7 +2741,7 @@ mod tests {
             QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            BackendProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         )
     }
     fn channel(output: FrozenRootOutput) -> (Arc<RootResultChannel>, Arc<ResultRetainedBudget>) {
@@ -3115,7 +3113,7 @@ mod tests {
                         parent.query_execution_id(),
                         parent.stage_id(),
                         TaskId::new(2).unwrap(),
-                        parent.backend_process_id(),
+                        parent.worker_process_id(),
                     ),
                     contract: Arc::new(RootOutputContract::new(
                         RootProfileId::V1,

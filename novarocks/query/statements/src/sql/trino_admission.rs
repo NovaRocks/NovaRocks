@@ -103,6 +103,54 @@ impl ShowAdmitError {
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum UseAdmitError {
+    MissingCatalogName,
+    CatalogNotFound,
+    SchemaNotFound,
+}
+
+impl UseAdmitError {
+    const fn descriptor(self) -> ErrorCodeDescriptor {
+        let code = match self {
+            Self::MissingCatalogName => "sql.admit.use_missing_catalog",
+            Self::CatalogNotFound => "sql.admit.use_catalog_not_found",
+            Self::SchemaNotFound => "sql.admit.use_schema_not_found",
+        };
+        ErrorCodeDescriptor {
+            code: ErrorCodeId::new(code),
+            phase: ErrorPhase::Admit,
+            status: ErrorCodeStatus::Active,
+        }
+    }
+
+    pub fn missing_catalog_name(source: &str, span: Span) -> QueryServiceError {
+        QueryServiceError::from_user_error(UserError::from_descriptor(
+            Self::MissingCatalogName.descriptor(),
+            "Catalog must be specified when session catalog is not set",
+            Some(span.to_user_error_location(source)),
+            RetryClass::Never,
+        ))
+    }
+
+    pub fn catalog_not_found(catalog: &str) -> QueryServiceError {
+        Self::CatalogNotFound.without_location(format!("Catalog '{catalog}' not found"))
+    }
+
+    pub fn schema_not_found(catalog: &str, schema: &str) -> QueryServiceError {
+        Self::SchemaNotFound.without_location(format!("Schema does not exist: {catalog}.{schema}"))
+    }
+
+    fn without_location(self, message: String) -> QueryServiceError {
+        QueryServiceError::from_user_error(UserError::from_descriptor(
+            self.descriptor(),
+            message,
+            None,
+            RetryClass::Never,
+        ))
+    }
+}
+
 pub const TRINO_STATEMENT_ERROR_CODE_DESCRIPTORS: &[ErrorCodeDescriptor] = &[
     UNSUPPORTED_STATEMENT,
     NOT_IN_TRANSACTION,
@@ -110,6 +158,9 @@ pub const TRINO_STATEMENT_ERROR_CODE_DESCRIPTORS: &[ErrorCodeDescriptor] = &[
     UNKNOWN_TYPE,
     MV_RENAME_MISSING_CATALOG,
     MV_RENAME_MISSING_SCHEMA,
+    UseAdmitError::MissingCatalogName.descriptor(),
+    UseAdmitError::CatalogNotFound.descriptor(),
+    UseAdmitError::SchemaNotFound.descriptor(),
     ShowAdmitError::MissingCatalog.descriptor(),
     ShowAdmitError::MissingSchema.descriptor(),
     ShowAdmitError::CatalogNotFound.descriptor(),

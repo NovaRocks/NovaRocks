@@ -89,7 +89,7 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
 ///
 /// The BE-to-FE unary terminal fallback is no longer among them. That direction
 /// belonged to the retired lifecycle's terminal report; on the task protocol
-/// every operation is frontend-initiated, so a distributed SELECT opens no
+/// every operation is coordinator-initiated, so a distributed SELECT opens no
 /// BE-to-FE call for this profile to exercise. Asserting it here would have
 /// meant asserting a direction the protocol does not use.
 pub fn rpc_trust_directional_scenarios() -> Vec<Box<dyn Scenario>> {
@@ -552,7 +552,7 @@ fn run_accepted_after_ack_drop(
 /// per-participant Runtime Filter terminal rollup. On the task path a backend's
 /// sealed Runtime Filter observation rides `ReleaseParticipationAck`, and release
 /// requires an `Active` context — an aborted one never releases, so the
-/// frontend refuses the rollup as incomplete rather than summing the backends
+/// coordinator refuses the rollup as incomplete rather than summing the backends
 /// that did answer. `runtime-filter/accepted-after-ack-drop` keeps that rollup
 /// assertion, on a query that completes. The BE-to-FE `terminal_fallback_accepted`
 /// counter is likewise retired-protocol-only and is not replaced.
@@ -870,10 +870,10 @@ fn run_ncp5_feedback_unavailable(
 /// # Why the subject moved, and why it had to
 ///
 /// This case was `nid-2-participant-ref-rejection`: the backend replaced the
-/// publisher's `ParticipantAttemptRef` on the control stream and the frontend
+/// publisher's `ParticipantAttemptRef` on the control stream and the coordinator
 /// refused it, leaving pruning conservatively failed open. The forgery it
 /// performed does not exist on the task carrier.
-/// `filter::RuntimeFilterEnvelope` carries no participant field the frontend
+/// `filter::RuntimeFilterEnvelope` carries no participant field the coordinator
 /// reads, and `DynamicFilterFeedbackPump` derives the publisher from the
 /// `TaskIdentity` it fetched from -- so a backend cannot claim another
 /// process's publisher slot, because the claim never travels. Keeping the old
@@ -891,7 +891,7 @@ fn run_ncp5_feedback_unavailable(
 /// The publisher-authorization half of the old assertion is not lost, only
 /// moved to where it can still be provoked:
 /// `the_task_carrier_is_authorized_by_the_process_that_ran_the_producing_task`
-/// in `novarocks/server/frontend/src/runtime_filter/feedback.rs` drives an undeclared
+/// in `novarocks/server/coordinator/src/runtime_filter/feedback.rs` drives an undeclared
 /// process straight into `admit_task_feedback` and asserts both the
 /// "publisher is not authorized" refusal and an untouched winner.
 fn run_nid2_foreign_attempt_rejection(

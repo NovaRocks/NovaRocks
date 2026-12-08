@@ -42,7 +42,7 @@ use novarocks_execution_contract::{
 };
 use std::num::NonZeroU16;
 
-struct OriginalSend(BackendProcessId, DispatchLane);
+struct OriginalSend(WorkerProcessId, DispatchLane);
 
 impl StepContext for OriginalSend {
     fn charge(&mut self, _: usize) -> bool {
@@ -53,7 +53,7 @@ impl StepContext for OriginalSend {
         &mut self,
         lane: DispatchLane,
         control: bool,
-        backend: BackendProcessId,
+        backend: WorkerProcessId,
         records: usize,
         _: usize,
     ) -> QueueStage {
@@ -87,7 +87,7 @@ impl TerminalTrace {
         &mut self,
         operation: &OperationIntent,
         grant: QueuedInputGrantRef,
-        backend: BackendProcessId,
+        backend: WorkerProcessId,
         lane: DispatchLane,
     ) {
         let effect = AttemptActionId::new(self.next_id());
@@ -121,7 +121,7 @@ impl TerminalTrace {
             .task(identity.task_id())
             .unwrap()
             .participation();
-        let backend = participation.backend_process_id();
+        let backend = participation.worker_process_id();
         let record = self.next_id();
         let request = admission_intent(&mut self.core.execution, participation);
         let ticket = dispatch_admission(
@@ -647,13 +647,13 @@ fn current_identity_violation_remains_fatal(root_finished: bool) {
         .graph()
         .tasks()
         .map(|task| task.identity())
-        .find(|task| task.backend_process_id() != root.backend_process_id())
+        .find(|task| task.worker_process_id() != root.worker_process_id())
         .expect("the original non-root backend");
     let participation = trace
         .core
         .execution
         .graph()
-        .participation_on_backend(peer.backend_process_id())
+        .participation_on_backend(peer.worker_process_id())
         .unwrap();
     let create = trace.start_create(peer);
     let installed = TaskStatus::created(peer).with_installed();
@@ -881,18 +881,18 @@ fn covered_exhaustion_follows_required_unproven_task_and_exact_terminal_control(
                 .last()
                 .unwrap()
                 .identity();
-            assert_ne!(leaf.backend_process_id(), root.backend_process_id());
+            assert_ne!(leaf.worker_process_id(), root.worker_process_id());
             let participation = trace
                 .core
                 .execution
                 .graph()
-                .participation_on_backend(leaf.backend_process_id())
+                .participation_on_backend(leaf.worker_process_id())
                 .unwrap();
             let root_participation = trace
                 .core
                 .execution
                 .graph()
-                .participation_on_backend(root.backend_process_id())
+                .participation_on_backend(root.worker_process_id())
                 .unwrap();
             trace.start_create(leaf);
             if stood_down {
@@ -972,7 +972,7 @@ fn covered_exhaustion_follows_required_unproven_task_and_exact_terminal_control(
             ));
             let expected = AttemptFailure::TaskProtocol(Box::new(
                 TaskExecutionError::ParticipantUnobservable {
-                    backend: leaf.backend_process_id(),
+                    backend: leaf.worker_process_id(),
                     state,
                 },
             ));
@@ -1095,7 +1095,7 @@ fn covered_exhaustion_preserves_healthy_sibling_phases_and_deadlines() {
                     .core
                     .execution
                     .graph()
-                    .participation_on_backend(task.backend_process_id())
+                    .participation_on_backend(task.worker_process_id())
                     .unwrap()
             };
             let sibling = participation(&trace, root);
@@ -1380,7 +1380,7 @@ fn covered_exhaustion_preserves_healthy_sibling_phases_and_deadlines() {
 
             let failure = AttemptFailure::TaskProtocol(Box::new(
                 TaskExecutionError::ParticipantUnobservable {
-                    backend: leaf.backend_process_id(),
+                    backend: leaf.worker_process_id(),
                     state,
                 },
             ));
@@ -1582,7 +1582,7 @@ fn covered_exhaustion_respects_the_exact_root_terminal_before_seal() {
 
             let failure = AttemptFailure::TaskProtocol(Box::new(
                 TaskExecutionError::ParticipantUnobservable {
-                    backend: root.backend_process_id(),
+                    backend: root.worker_process_id(),
                     state,
                 },
             ));
@@ -1648,7 +1648,7 @@ fn accepted_failing_task_takes_precedence_over_its_covered_exhaustion() {
                 .last()
                 .unwrap()
                 .identity();
-            assert_ne!(root.backend_process_id(), leaf.backend_process_id());
+            assert_ne!(root.worker_process_id(), leaf.worker_process_id());
             let create = trace.start_create(leaf);
             trace
                 .apply(
@@ -1768,7 +1768,7 @@ fn accepted_failing_task_takes_precedence_over_its_covered_exhaustion() {
 
             let exhausted = AttemptFailure::TaskProtocol(Box::new(
                 TaskExecutionError::ParticipantUnobservable {
-                    backend: leaf.backend_process_id(),
+                    backend: leaf.worker_process_id(),
                     state,
                 },
             ));
@@ -1887,7 +1887,7 @@ fn successful_seal_releases_queued_startup_without_backend_dispatch() {
             .graph()
             .participations()
             .copied()
-            .find(|part| part.backend_process_id() != root.backend_process_id())
+            .find(|part| part.worker_process_id() != root.worker_process_id())
             .unwrap();
         trace.handle_input(now, sources.actor, AttemptInput::Bootstrap);
         let finished = TaskStatus::try_new(
@@ -2030,7 +2030,7 @@ fn successful_seal_releases_queued_startup_without_backend_dispatch() {
                 now,
                 source,
                 input,
-                &mut OriginalSend(target.backend_process_id(), DispatchLane::Lifecycle),
+                &mut OriginalSend(target.worker_process_id(), DispatchLane::Lifecycle),
             );
         }
         assert!(round_finished && seal);

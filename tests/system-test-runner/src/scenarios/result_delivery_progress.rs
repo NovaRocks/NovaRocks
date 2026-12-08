@@ -497,7 +497,7 @@ fn independent_progress(
         .map(|backend| {
             context
                 .handle()
-                .backend_task_execution_tasks_created(backend)
+                .worker_task_execution_tasks_created(backend)
         })
         .collect::<Result<Vec<_>>>()?;
     for (query, expected, expected_type) in [
@@ -525,7 +525,7 @@ fn independent_progress(
         .map(|backend| {
             context
                 .handle()
-                .backend_task_execution_tasks_created(backend)
+                .worker_task_execution_tasks_created(backend)
         })
         .collect::<Result<Vec<_>>>()?;
     ensure!(

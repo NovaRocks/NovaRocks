@@ -866,7 +866,7 @@ mod tests {
         EdgeSendPermission, ExchangeEdgeId, SplitOffer, SplitSequence, TaskIdentity,
     };
     use novarocks_types::identity::{
-        AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+        AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
     };
     use std::sync::Arc;
 
@@ -899,7 +899,7 @@ mod tests {
                 .expect("query"),
             StageId::new(2).expect("stage"),
             TaskId::new(task).expect("task"),
-            BackendProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         )
     }
 

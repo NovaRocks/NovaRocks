@@ -20,6 +20,7 @@ use std::net::IpAddr;
 
 use anyhow::Result;
 use novarocks_config_value::{parse_boolean, parse_list};
+use novarocks_execution_contract::InstallationNodeId;
 use novarocks_http_access::{ForwardedPolicy, WORKER_ANNOUNCE_PATH};
 use novarocks_rpc_trust::{DeploymentId, RpcTransportMode};
 use novarocks_types::{ClusterRole, ReferenceHost, RpcEndpoint};
@@ -43,7 +44,7 @@ use crate::rpc_trust::{PEM_CERTIFICATE_CHAIN, PEM_PRIVATE_KEY, PEM_TRUST_ROOTS, 
 #[derive(Clone)]
 pub(crate) struct RoleHttpConfig {
     pub environment: String,
-    pub installation_id: String,
+    pub installation_id: InstallationNodeId,
     pub reference_host: ReferenceHost,
     pub bind_ip: IpAddr,
     pub forwarded: ForwardedPolicy,
@@ -84,18 +85,8 @@ pub(super) fn apply_endpoints(
     );
     let installation_id = match input.take_public(public_declaration("node.id"))? {
         Some(value) => {
-            if !value
-                .as_str()
-                .as_bytes()
-                .first()
-                .is_some_and(u8::is_ascii_alphanumeric)
-                || !value
-                    .as_str()
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
-            {
-                return Err(invalid(input, &value, "Expected a Trino installation ID").into());
-            }
+            let id = InstallationNodeId::try_new(value.as_str())
+                .map_err(|_| invalid(input, &value, "Expected a Trino installation ID"))?;
             public_record(
                 input,
                 "node.id",
@@ -103,7 +94,7 @@ pub(super) fn apply_endpoints(
                 value.as_str(),
                 "Public installation ID",
             );
-            value.as_str().to_owned()
+            id
         }
         None => {
             let id = uuid::Uuid::now_v7().to_string();
@@ -114,10 +105,10 @@ pub(super) fn apply_endpoints(
                 DefaultSource::DerivedByOwner,
                 "Generated installation ID",
             );
-            id
+            InstallationNodeId::try_new(&id).expect("a UUID is a valid installation ID")
         }
     };
-    input.report_mut().node.clone_from(&installation_id);
+    input.report_mut().node = installation_id.as_str().to_owned();
     input.record_default(
         FilePurpose::Sidecar,
         "novarocks.effective.internal-communication-domain",
@@ -155,7 +146,7 @@ pub(super) fn apply_endpoints(
         FilePurpose::Sidecar,
         "novarocks.local-client.default-time-zone",
     ))?;
-    if role == ClusterRole::Fe {
+    if role == ClusterRole::Coordinator {
         let mut local = StandaloneServerConfig {
             trino_port: port.ok_or_else(|| missing(input, "novarocks.local-client.port", false))?,
             ..Default::default()
@@ -262,8 +253,8 @@ pub(super) fn apply_endpoints(
         (PEM_TRUST_ROOTS, &mut material.trust_roots_path),
     ] {
         let value = input.take_sidecar(declared(FilePurpose::Sidecar, key))?;
-        let required =
-            mode == RpcTransportMode::Pem && (role == ClusterRole::Be || key == PEM_TRUST_ROOTS);
+        let required = mode == RpcTransportMode::Pem
+            && (role == ClusterRole::Worker || key == PEM_TRUST_ROOTS);
         if required {
             let value = value.ok_or_else(|| missing(input, key, false))?;
             if value.as_str().is_empty() {
@@ -322,7 +313,7 @@ fn worker_rpc_endpoints(
     let control_port = sidecar(input, control_key, "Control RPC listen port")?;
     let data_advertise = sidecar(input, data_advertise_key, "Advertised Data RPC port")?;
     let control_advertise = sidecar(input, control_advertise_key, "Advertised Control RPC port")?;
-    if input.role() == ClusterRole::Fe {
+    if input.role() == ClusterRole::Coordinator {
         return Ok(None);
     }
     let data_port =
@@ -406,7 +397,7 @@ fn discovery_announce_urls(
     transport: RpcTransportMode,
 ) -> Result<Vec<url::Url>> {
     let Some(value) = input.take_public(public_declaration(DISCOVERY_URI))? else {
-        return if input.role() == ClusterRole::Be {
+        return if input.role() == ClusterRole::Worker {
             Err(missing(input, DISCOVERY_URI, true))
         } else {
             Ok(Vec::new())
@@ -421,7 +412,7 @@ fn discovery_announce_urls(
                 "Expected a nonempty list of absolute HTTP(S) URIs with a host and without userinfo, query or fragment",
             )
         })?;
-        if input.role() == ClusterRole::Be
+        if input.role() == ClusterRole::Worker
             && transport != RpcTransportMode::Disabled
             && endpoint.scheme() != "https"
         {
@@ -436,7 +427,7 @@ fn discovery_announce_urls(
             endpoints.push(endpoint);
         }
     }
-    if input.role() == ClusterRole::Fe {
+    if input.role() == ClusterRole::Coordinator {
         if input.defaulted_coordinator() {
             input.warn(format!(
                 "discovery.uri has no runtime effect on a coordinator. {}.",
@@ -563,7 +554,7 @@ fn select_address(input: &mut RoleDirectory) -> Result<NodeAddressSelection> {
         if let Some(value) = &value {
             public_record(input, key, value, &actual, description);
         } else if key != "novarocks.internal-communication.bind-ip"
-            || input.role() == ClusterRole::Be
+            || input.role() == ClusterRole::Worker
         {
             input.record_default(
                 if key.starts_with("novarocks.") {
@@ -682,7 +673,7 @@ fn http_policy(input: &mut RoleDirectory) -> Result<(ForwardedPolicy, bool)> {
     {
         let allow = parse_boolean(value.as_str())
             .map_err(|_| invalid(input, &value, "Expected true or false"))?;
-        if allow || input.role() == ClusterRole::Fe {
+        if allow || input.role() == ClusterRole::Coordinator {
             return Err(unsupported(
                 input,
                 insecure,
@@ -746,7 +737,7 @@ fn http_policy(input: &mut RoleDirectory) -> Result<(ForwardedPolicy, bool)> {
     {
         let include = parse_boolean(value.as_str())
             .map_err(|_| invalid(input, &value, "Expected true or false"))?;
-        if include && input.role() == ClusterRole::Fe {
+        if include && input.role() == ClusterRole::Coordinator {
             input.warn(
                 "node-scheduler.include-coordinator=true has no effect. Deploy an independent worker to execute fragments.",
             );

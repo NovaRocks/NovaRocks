@@ -29,7 +29,7 @@
 //! - **Nothing leaves early, and this module does not decide when.** A request
 //!   carries the dropped table's own lake timestamp as *evidence*. Eligibility
 //!   is decided by the same caller-supplied `older_than_ms` cutoff the rest of
-//!   this provider's collection already obeys, which the frontend owns through
+//!   this provider's collection already obeys, which the coordinator owns through
 //!   its durable age observation. Defining a second age policy here would be a
 //!   second authority, and two authorities disagree.
 //! - **The queue is an accelerator, not a record.** It is bounded and lives
@@ -196,7 +196,7 @@ impl DropCleanupQueue {
 
     /// Take every request older than the caller-supplied cutoff.
     ///
-    /// The cutoff is the frontend's durable age observation. This module never
+    /// The cutoff is the coordinator's durable age observation. This module never
     /// computes one.
     pub(crate) fn take_eligible(&self, older_than_ms: i64) -> Vec<PostCommitCleanupRequest> {
         let Ok(mut state) = self.inner.lock() else {

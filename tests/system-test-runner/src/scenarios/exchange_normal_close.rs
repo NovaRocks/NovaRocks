@@ -38,7 +38,7 @@ use novarocks_execution_contract::task_execution::domain::ExchangeEdgeId;
 use novarocks_failpoint::observation_marker::{EXCHANGE_SNAPSHOT, ObservationAction};
 use novarocks_failpoint::{session::DomainGrant, target_binding::RoleProcessReceipt};
 use novarocks_proto::{common, novarocks as proto};
-use novarocks_types::{BackendProcessId, FrontendProcessId, UniqueId};
+use novarocks_types::{CoordinatorProcessId, UniqueId, WorkerProcessId};
 use prost::Message;
 use serde::Serialize;
 use serde_json::json;
@@ -99,8 +99,8 @@ struct SameProducerNormalClose {
 }
 
 struct FrozenExchangeObservation {
-    identity: (common::UniqueId, FrontendProcessId),
-    in_flight_identity: Option<(common::UniqueId, FrontendProcessId)>,
+    identity: (common::UniqueId, CoordinatorProcessId),
+    in_flight_identity: Option<(common::UniqueId, CoordinatorProcessId)>,
     references: Vec<RoleLaunchReference>,
     deadline: Instant,
     selected: Option<CloseTiming>,
@@ -126,8 +126,8 @@ impl ExchangeObservationOwner {
         let in_flight_identity = multicast.then(RawBackendSession::declare_identity);
         let mut plan = ClusterTestSessionPlan::new(deadline)?;
         let root = plan.reserve_transport("exact-exchange-observations")?;
-        let frontend = plan.reserve_launch(RoleSlot::Frontend)?;
-        plan.authorize_ordinary_launch(&frontend)?;
+        let coordinator = plan.reserve_launch(RoleSlot::Coordinator)?;
+        plan.authorize_ordinary_launch(&coordinator)?;
         let mut references = Vec::new();
         for index in 0..cluster_size {
             let reference = plan.reserve_launch(RoleSlot::Backend(index))?;
@@ -171,7 +171,7 @@ impl ExchangeObservationOwner {
         &self,
         deadline: Instant,
         timing: CloseTiming,
-    ) -> Result<(common::UniqueId, FrontendProcessId)> {
+    ) -> Result<(common::UniqueId, CoordinatorProcessId)> {
         let mut owner = self
             .0
             .lock()
@@ -194,7 +194,7 @@ impl ExchangeObservationOwner {
         Ok(identity)
     }
 
-    fn declared_backend(&self, index: usize) -> Result<BackendProcessId> {
+    fn declared_backend(&self, index: usize) -> Result<WorkerProcessId> {
         let owner = self
             .0
             .lock()
@@ -215,7 +215,7 @@ impl ExchangeObservationOwner {
             receipt.session_id == reference.session_id,
             "exchange observation differs from its declared backend session"
         );
-        Ok(receipt.backend_process()?)
+        Ok(receipt.worker_process()?)
     }
 }
 
@@ -307,12 +307,16 @@ impl SameProducerNormalClose {
         let baseline = resource_snapshot(context)?;
         let mut sessions = Vec::new();
         let result = (|| -> Result<()> {
-            let (query_id, frontend) =
+            let (query_id, coordinator) =
                 self.observation.take_identity(context.deadline(), timing)?;
             for index in 0..3 {
                 let backend = self.observation.declared_backend(index)?;
                 sessions.push(RawBackendSession::establish_on_installed_backend(
-                    context, index, query_id, frontend, backend,
+                    context,
+                    index,
+                    query_id,
+                    coordinator,
+                    backend,
                 )?);
             }
             let a = &sessions[0];
@@ -323,7 +327,7 @@ impl SameProducerNormalClose {
                 query_execution_id: producer_base.participation.query_execution_id,
                 stage_id: 2,
                 task_id: 3,
-                backend_process_id: producer_base.participation.backend_process_id.clone(),
+                worker_process_id: producer_base.participation.worker_process_id.clone(),
             };
             let producer_finst = common::UniqueId {
                 hi: 0x5b,
@@ -465,7 +469,9 @@ impl SameProducerNormalClose {
                     session,
                     proto::task_control_operation::Control::AbortParticipation(
                         proto::AbortParticipationRequest {
-                            participation: Some(session.participation_under(session.frontend, 1)),
+                            participation: Some(
+                                session.participation_under(session.coordinator, 1),
+                            ),
                             cause: proto::ParticipationAbortCause::QueryFailed as i32,
                         },
                     ),
@@ -1098,9 +1104,9 @@ fn await_normal_close_marker(
             .expect("fixture execution")
             .query_id
             .expect("fixture query");
-        let process = novarocks_types::identity::BackendProcessId::try_from_bytes(
+        let process = novarocks_types::identity::WorkerProcessId::try_from_bytes(
             a.identity
-                .backend_process_id
+                .worker_process_id
                 .as_ref()
                 .expect("fixture backend")
                 .value
@@ -1202,12 +1208,12 @@ mod observation_authorization_tests {
         assert!(owner.freeze(3, deadline, true).is_err());
         let references = owner.0.lock().unwrap().as_ref().unwrap().references.clone();
         for (index, reference) in references.iter().enumerate() {
-            let process = BackendProcessId::new_v7();
+            let process = WorkerProcessId::new_v7();
             RoleProcessReceipt {
                 schema_version: 1,
                 session_id: reference.session_id.clone(),
                 launch_id: format!("original-be{index}"),
-                role: novarocks_failpoint::session::SessionRole::Be,
+                role: novarocks_failpoint::session::SessionRole::Worker,
                 process_id: process.to_string(),
             }
             .write_private(&reference.process_receipt)

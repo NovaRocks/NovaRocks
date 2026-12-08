@@ -539,7 +539,7 @@ mod tests {
         );
         let credential = CatalogCredentialBinding::try_new(
             CatalogCredentialPurpose::ObjectStoreData,
-            CredentialConsumerRole::Backend,
+            CredentialConsumerRole::Worker,
             CatalogCredentialMode::Vended,
         )
         .unwrap();

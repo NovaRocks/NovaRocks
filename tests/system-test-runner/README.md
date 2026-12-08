@@ -45,7 +45,7 @@ CLI package 为 `novarocks-system-test-cli`，原 package `novarocks-system-test
 
 借用 Iceberg 表驱动 SQL、执行或故障的场景按需启动运行独占的 REST 服务和仓库。需要静态目录的场景先启动 REST，再生成角色目录和启动角色。采用本地仓库的场景要求可用的 Docker 和准备好的 `image:iceberg-rest` fixture 输入。静态凭据和缓存隔离场景为两个有独立请求审计的 S3 域各启动一个 REST 服务。迁移后的 writer 场景查询 REST loadTable 返回的 `metadata-location`，从实际文件核对提交和统计。
 
-`frontend-lifecycle/static-file-disposable-carrier` 验证预置绑定、FE 重启和数据读回。`catalog-state/catalog-attachment-restart` 验证普通 FE 重启后开发目录消失，同名重建使用新 reader version 且读回原数据。`membership/catalog-manifest-pages` 检查实际控制端点的清单分页、旧 BE 身份请求的拒绝及 FE 重启后的清单重建。`connector/static-catalog-placement` 检查按角色目录放置、分区写入及无匹配时零派发。`connector/role-local-rest-identity` 记录公开的角色请求计数，覆盖 1FE+3BE 中不同本机身份和真实 STS 写入与读回。
+`coordinator-lifecycle/static-file-disposable-carrier` 验证预置绑定、FE 重启和数据读回。`catalog-state/catalog-attachment-restart` 验证普通 FE 重启后开发目录消失，同名重建使用新 reader version 且读回原数据。`membership/catalog-manifest-pages` 检查实际控制端点的清单分页、旧 BE 身份请求的拒绝及 FE 重启后的清单重建。`connector/static-catalog-placement` 检查按角色目录放置、分区写入及无匹配时零派发。`connector/role-local-rest-identity` 记录公开的角色请求计数，覆盖 1FE+3BE 中不同本机身份和真实 STS 写入与读回。
 
 `catalog/mem-1-m07-real-rest-listing` 沿旧动态入口验证注册零枚举、零元数据加载、后续 SQL 的精确计数、独立余量核对和清理。`catalog/static-real-rest-listing` 使用独立 READY 数据，从角色启动前观察同一组断言。两者按原声明在 Linux arm64 运行。在同一候选取得完整对照和 `catalog-state/drop-blocked-by-mv` 的真实退出与清理证据之后才切换正式入口。
 

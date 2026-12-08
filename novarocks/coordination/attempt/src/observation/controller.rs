@@ -106,7 +106,7 @@ impl CoveredSubscription {
         seed: IdSeed,
         error_budget: u32,
     ) -> Result<Self, TaskExecutionError> {
-        let participant = u128::from_be_bytes(participation.backend_process_id().to_bytes());
+        let participant = u128::from_be_bytes(participation.worker_process_id().to_bytes());
         Ok(Self {
             participation,
             enabled: false,

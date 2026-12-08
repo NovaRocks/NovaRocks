@@ -566,7 +566,7 @@ fn bind_retained_candidate(
     );
     let mut source_backend = None;
     for index in 0..context.handle().be_count() {
-        if context.handle().backend_process_id(index)? == candidate.caller {
+        if context.handle().worker_process_id(index)? == candidate.caller {
             source_backend = Some(index);
             break;
         }
@@ -652,7 +652,7 @@ fn retained_lane_backlog(
     let stage = source.stage_id().get();
     let task = source.task_id().get();
     for backend in 0..context.handle().be_count() {
-        if context.handle().backend_process_id(backend)? != source.backend_process_id() {
+        if context.handle().worker_process_id(backend)? != source.worker_process_id() {
             continue;
         }
         let log = context.handle().be_log_contents(backend)?;
@@ -984,10 +984,10 @@ impl RetainedCase {
         // nonempty probe input from its own producer.
         let backend = context
             .handle()
-            .backend_process_id(QUERY_LIMIT_BACKEND_INDEX)?;
+            .worker_process_id(QUERY_LIMIT_BACKEND_INDEX)?;
         let selected_probe = ExchangeFaultSelector {
             destination_node: Some(probe.node),
-            source_backend_process_id: Some(backend),
+            source_worker_process_id: Some(backend),
             backend_index: Some(QUERY_LIMIT_BACKEND_INDEX),
             ..Default::default()
         };
@@ -996,7 +996,7 @@ impl RetainedCase {
             "cte-retained-query-limit-selected-peer.json",
             &json!({
                 "backend_index": QUERY_LIMIT_BACKEND_INDEX,
-                "backend_process_id": backend.to_string(),
+                "worker_process_id": backend.to_string(),
                 "probe_receiver_node": probe.node,
                 "receive_window_bytes": QUERY_LIMIT_WINDOW_BYTES,
                 "send_buffer_threshold_bytes": QUERY_LIMIT_SEND_BUFFER_BYTES,
@@ -1103,7 +1103,7 @@ impl RetainedCase {
                 "held_producer": {
                     "query_id": held_producer.query_execution_id().query_id().to_string(),
                     "attempt_id": held_producer.query_execution_id().attempt_id().get(),
-                    "backend_process_id": held_producer.backend_process_id().to_string(),
+                    "worker_process_id": held_producer.worker_process_id().to_string(),
                     "stage": held_producer.stage_id().get(),
                     "task": held_producer.task_id().get(),
                 },
@@ -1226,7 +1226,7 @@ fn verify_work_retired(
 ) -> Result<WorkRetirement> {
     let producer = candidate.target.stream().source().task();
     ensure!(
-        context.handle().backend_process_id(backend)? == producer.backend_process_id(),
+        context.handle().worker_process_id(backend)? == producer.worker_process_id(),
         "retirement probe does not address the held producer's original BE"
     );
     let retirement = read_work_retirement(context, producer.query_execution_id(), backend)?;
@@ -1241,7 +1241,7 @@ fn read_work_retirement(
 ) -> Result<WorkRetirement> {
     let query = format!("query={}", execution.query_id());
     let attempt = format!("attempt={}", execution.attempt_id().get());
-    let process = format!("backend={}", context.handle().backend_process_id(backend)?);
+    let process = format!("backend={}", context.handle().worker_process_id(backend)?);
     let path = work_log_dir(context.scenario_root(), backend).join("novarocks.log");
     loop {
         context.remaining("observe original Work retirement on the paused producer's BE")?;

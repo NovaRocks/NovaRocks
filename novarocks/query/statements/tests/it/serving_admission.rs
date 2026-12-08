@@ -18,16 +18,17 @@
 use std::time::Duration;
 
 use novarocks_query::serving_admission::{
-    FrontendAdmissionError, FrontendServingAdmission, FrontendServingPhase, FrontendServingState,
+    CoordinatorAdmissionError, CoordinatorServingAdmission, CoordinatorServingPhase,
+    CoordinatorServingState,
 };
 
 #[test]
 fn serving_admission_stopped_during_startup_retains_unstarted_phase() {
-    let admission = FrontendServingAdmission::new();
+    let admission = CoordinatorServingAdmission::new();
     assert_eq!(
         admission.phase(),
-        FrontendServingPhase {
-            state: FrontendServingState::Starting,
+        CoordinatorServingPhase {
+            state: CoordinatorServingState::Starting,
             ever_ready: false,
         },
     );
@@ -38,16 +39,16 @@ fn serving_admission_stopped_during_startup_retains_unstarted_phase() {
             || panic!("stopped admission opened new Root work"),
             std::convert::identity,
         ),
-        Err(FrontendAdmissionError::Stopping)
+        Err(CoordinatorAdmissionError::Stopping)
     );
     assert_eq!(
         admission.register_session(|| panic!("session opened after stop")),
-        Err::<(), _>(FrontendAdmissionError::Stopping),
+        Err::<(), _>(CoordinatorAdmissionError::Stopping),
     );
     assert_eq!(
         admission.phase(),
-        FrontendServingPhase {
-            state: FrontendServingState::Stopping,
+        CoordinatorServingPhase {
+            state: CoordinatorServingState::Stopping,
             ever_ready: false,
         },
     );
@@ -55,13 +56,13 @@ fn serving_admission_stopped_during_startup_retains_unstarted_phase() {
 
 #[test]
 fn serving_admission_ready_and_startup_history_survive_drain() {
-    let admission = FrontendServingAdmission::new();
+    let admission = CoordinatorServingAdmission::new();
     admission.mark_ready().expect("publish startup");
     assert_eq!(admission.register_session(|| 7), Ok(7));
     assert_eq!(
         admission.phase(),
-        FrontendServingPhase {
-            state: FrontendServingState::Ready,
+        CoordinatorServingPhase {
+            state: CoordinatorServingState::Ready,
             ever_ready: true,
         },
     );
@@ -72,21 +73,21 @@ fn serving_admission_ready_and_startup_history_survive_drain() {
     assert_eq!(admission.snapshot(), first_drain);
     assert_eq!(
         admission.phase(),
-        FrontendServingPhase {
-            state: FrontendServingState::Draining,
+        CoordinatorServingPhase {
+            state: CoordinatorServingState::Draining,
             ever_ready: true,
         },
     );
     assert_eq!(
         admission.register_session(|| panic!("session opened during drain")),
-        Err::<(), _>(FrontendAdmissionError::Draining),
+        Err::<(), _>(CoordinatorAdmissionError::Draining),
     );
 
     admission.mark_stopping();
     assert_eq!(
         admission.phase(),
-        FrontendServingPhase {
-            state: FrontendServingState::Stopping,
+        CoordinatorServingPhase {
+            state: CoordinatorServingState::Stopping,
             ever_ready: true,
         },
     );

@@ -8,7 +8,7 @@ sequential_reason = { kind = "derived" }
 primary = "task.lifecycle"
 
 [case_functions.be-restart-rejoin]
-primary = "backend.membership"
+primary = "worker.membership"
 
 [case_functions.fragment-execution-failure]
 primary = "query.recovery"

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Frontend assembly of domain records from relayed root bodies.
+//! Coordinator assembly of domain records from relayed root bodies.
 //!
 //! Internal-facts records may cross segment boundaries. A record that lies
 //! wholly inside one body is handed to its decoder without a copy. A record

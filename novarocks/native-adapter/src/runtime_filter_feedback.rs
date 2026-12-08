@@ -18,11 +18,11 @@
 //! encoding of the Worker dynamic-filter feedback loop.
 //!
 //! A runtime-filter channel that reduces to a terminal logical domain has one
-//! thing left to do with it: tell the frontend, so the frontend's connector
+//! thing left to do with it: tell the coordinator, so the coordinator's connector
 //! split sources can prune. On the old lifecycle that went out as a control
 //! stream event. Here it goes onto the task substrate: the domain is retained
 //! by a task's status owner, which advertises its version immediately, and the
-//! frontend reads the payload back with `FetchTaskDynamicFilters`.
+//! coordinator reads the payload back with `FetchTaskDynamicFilters`.
 //!
 //! # Why one carrier task per query context
 //!
@@ -31,16 +31,16 @@
 //! the context is designated the carrier, first-wins, and every channel of that
 //! context publishes through it. First-wins rather than last: two tasks
 //! replacing each other's sink would make which task carries a domain depend on
-//! submission order, and the frontend would be reading a task that no longer
+//! submission order, and the coordinator would be reading a task that no longer
 //! publishes.
 //!
 //! # What this loses, and why it is safe to lose
 //!
 //! A status owner retains exactly one payload. Two channels that publish
-//! between two frontend reads therefore leave only the later one readable, and
+//! between two coordinator reads therefore leave only the later one readable, and
 //! a carrier task that reaches its terminal retains nothing at all -- a
 //! terminal task's retained record is deliberately secret-free. Both are
-//! fail-open: a channel the frontend never learns about widens to `All`, the
+//! fail-open: a channel the coordinator never learns about widens to `All`, the
 //! split source waits out its own initial cap, and enumeration proceeds
 //! unpruned. Neither can change a query's rows.
 
@@ -53,7 +53,8 @@ use novarocks_proto::filter;
 use novarocks_task_codec::domain::wire_task_dynamic_filter;
 
 use novarocks_worker::runtime_filter::domain::{
-    BackendFrontendFeedbackOutcome, BackendFrontendFeedbackPublication, BackendFrontendFeedbackSink,
+    WorkerCoordinatorFeedbackOutcome, WorkerCoordinatorFeedbackPublication,
+    WorkerCoordinatorFeedbackSink,
 };
 
 use novarocks_worker::{DynamicFilterSubmission, TaskDynamicFilterWriter};
@@ -66,14 +67,14 @@ pub struct TaskRuntimeFilterFeedbackEgress {
     ///
     /// Minted here rather than taken from the channel: a channel's own logical
     /// version counts that channel's reductions, and two channels publishing
-    /// their first reduction would both call it version one. The frontend's
+    /// their first reduction would both call it version one. The coordinator's
     /// cursor is per task, so the version has to be per task as well.
     next_version: AtomicU64,
     #[cfg(novarocks_dev_controls)]
     test_controls: Option<std::sync::Arc<crate::test_controls::RpcTestControls>>,
     #[cfg(novarocks_dev_controls)]
     observation_controls:
-        Option<std::sync::Arc<crate::test_observation_controls::BackendObservationControls>>,
+        Option<std::sync::Arc<crate::test_observation_controls::WorkerObservationControls>>,
 }
 
 impl TaskRuntimeFilterFeedbackEgress {
@@ -93,7 +94,7 @@ impl TaskRuntimeFilterFeedbackEgress {
     pub fn with_observation_controls(
         mut self,
         controls: Option<
-            std::sync::Arc<crate::test_observation_controls::BackendObservationControls>,
+            std::sync::Arc<crate::test_observation_controls::WorkerObservationControls>,
         >,
     ) -> Self {
         self.observation_controls = controls;
@@ -114,16 +115,16 @@ impl TaskRuntimeFilterFeedbackEgress {
     }
 }
 
-impl BackendFrontendFeedbackSink for TaskRuntimeFilterFeedbackEgress {
+impl WorkerCoordinatorFeedbackSink for TaskRuntimeFilterFeedbackEgress {
     fn try_publish(
         &self,
         channel_id: RuntimeFilterChannelId,
         deployment_epoch: u64,
-        publication: &BackendFrontendFeedbackPublication,
-        outcome: BackendFrontendFeedbackOutcome,
+        publication: &WorkerCoordinatorFeedbackPublication,
+        outcome: WorkerCoordinatorFeedbackOutcome,
     ) {
         // Runner-owned perturbation is claimed here, at the publication the
-        // frontend actually reads, because this is where the retired control
+        // coordinator actually reads, because this is where the retired control
         // stream's feedback sink used to claim it. A claim left behind on the
         // retired carrier is armed and unconsumed: the query succeeds
         // untouched and the case waits out its budget.
@@ -131,7 +132,7 @@ impl BackendFrontendFeedbackSink for TaskRuntimeFilterFeedbackEgress {
         let outcome = if self.test_controls.as_ref().is_some_and(|controls| {
             crate::task_protocol_fault::force_feedback_unavailable(controls, self.carrier)
         }) {
-            BackendFrontendFeedbackOutcome::ProducerUnavailable
+            WorkerCoordinatorFeedbackOutcome::ProducerUnavailable
         } else {
             outcome
         };
@@ -140,27 +141,27 @@ impl BackendFrontendFeedbackSink for TaskRuntimeFilterFeedbackEgress {
             crate::task_protocol_fault::forge_feedback_foreign_attempt(controls, self.carrier)
         }) {
             // Any epoch but this attempt's. Wrapping keeps it a legal u64
-            // rather than saturating onto a value the frontend could still
+            // rather than saturating onto a value the coordinator could still
             // read as the active attempt.
             deployment_epoch.wrapping_add(1)
         } else {
             deployment_epoch
         };
         let (kind, payload) = match &outcome {
-            BackendFrontendFeedbackOutcome::CanonicalDomain(domain) => (
+            WorkerCoordinatorFeedbackOutcome::CanonicalDomain(domain) => (
                 filter::RuntimeFilterEnvelopeKind::DegradedLogical,
                 domain.as_ref().to_vec(),
             ),
             // The four unavailability reasons collapse to one statement here,
-            // because that is the only one the frontend consumes: this
+            // because that is the only one the coordinator consumes: this
             // publisher will never produce a usable domain for this channel.
             // The reason itself is logged rather than encoded, so it stays
             // observable where it is known instead of being re-encoded as a
             // value this carrier cannot represent.
-            BackendFrontendFeedbackOutcome::DomainBudget
-            | BackendFrontendFeedbackOutcome::TypeUnsupported
-            | BackendFrontendFeedbackOutcome::ReductionUnavailable
-            | BackendFrontendFeedbackOutcome::ProducerUnavailable => {
+            WorkerCoordinatorFeedbackOutcome::DomainBudget
+            | WorkerCoordinatorFeedbackOutcome::TypeUnsupported
+            | WorkerCoordinatorFeedbackOutcome::ReductionUnavailable
+            | WorkerCoordinatorFeedbackOutcome::ProducerUnavailable => {
                 tracing::debug!(
                     task = %self.carrier,
                     channel_id = channel_id.get(),
@@ -176,7 +177,7 @@ impl BackendFrontendFeedbackSink for TaskRuntimeFilterFeedbackEgress {
         if self.test_controls.as_ref().is_some_and(|controls| {
             crate::task_protocol_fault::corrupt_feedback_contract_digest(controls, self.carrier)
         }) {
-            // One bit, not a truncation: the frontend refuses a digest of the
+            // One bit, not a truncation: the coordinator refuses a digest of the
             // wrong width before it ever compares one, so a shortened digest
             // would exercise the decoder instead of the contract fence.
             schema_digest[0] ^= 1;
@@ -232,7 +233,7 @@ impl BackendFrontendFeedbackSink for TaskRuntimeFilterFeedbackEgress {
 
 #[cfg(novarocks_dev_controls)]
 struct FeedbackCommittedNotice {
-    controls: std::sync::Arc<crate::test_observation_controls::BackendObservationControls>,
+    controls: std::sync::Arc<crate::test_observation_controls::WorkerObservationControls>,
     carrier: TaskIdentity,
     channel: RuntimeFilterChannelId,
 }
@@ -254,13 +255,13 @@ impl novarocks_worker::TaskDynamicFilterCommittedNotice for FeedbackCommittedNot
 /// exactly the defect this loop had.
 #[cfg(novarocks_dev_controls)]
 fn emit_advertised_marker(
-    controls: Option<&crate::test_observation_controls::BackendObservationControls>,
+    controls: Option<&crate::test_observation_controls::WorkerObservationControls>,
     carrier: TaskIdentity,
     channel_id: RuntimeFilterChannelId,
     version: DomainVersion,
 ) {
     let Some(controls) = controls else { return };
-    if !controls.owns_backend(carrier.backend_process_id()) {
+    if !controls.owns_backend(carrier.worker_process_id()) {
         return;
     }
     let observer = match controls.observation_for(
@@ -299,13 +300,13 @@ mod tests {
     use novarocks_execution_contract::task_execution::identity::TaskIdentity;
     use novarocks_proto::filter;
     use novarocks_types::identity::{
-        AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+        AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
     };
 
-    use crate::backend_task_execution::tests::node_fixture::{PreparationStop, RpcNodePreparation};
+    use crate::worker_task_execution::tests::node_fixture::{PreparationStop, RpcNodePreparation};
     use novarocks_worker::runtime_filter::domain::{
-        BackendFrontendFeedbackOutcome, BackendFrontendFeedbackPublication,
-        BackendFrontendFeedbackSink, BackendMaterializationOwner,
+        BackendMaterializationOwner, WorkerCoordinatorFeedbackOutcome,
+        WorkerCoordinatorFeedbackPublication, WorkerCoordinatorFeedbackSink,
     };
     fn identity() -> TaskIdentity {
         TaskIdentity::new(
@@ -313,12 +314,12 @@ mod tests {
                 .expect("legal execution"),
             StageId::new(1).expect("nonzero stage"),
             TaskId::new(4).expect("nonzero task"),
-            BackendProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         )
     }
 
-    fn publication() -> BackendFrontendFeedbackPublication {
-        BackendFrontendFeedbackPublication::new(
+    fn publication() -> WorkerCoordinatorFeedbackPublication {
+        WorkerCoordinatorFeedbackPublication::new(
             BackendMaterializationOwner::Aggregator,
             [9; 32],
             64 * 1024,
@@ -341,7 +342,7 @@ mod tests {
             RuntimeFilterChannelId::new(7),
             3,
             &publication(),
-            BackendFrontendFeedbackOutcome::CanonicalDomain(Arc::from(vec![1, 2, 3])),
+            WorkerCoordinatorFeedbackOutcome::CanonicalDomain(Arc::from(vec![1, 2, 3])),
         );
 
         let current = status.wait_status(|current| current.dynamic_filters().is_some());
@@ -373,7 +374,7 @@ mod tests {
         assert_eq!(
             envelope.schema_digest,
             vec![9; 32],
-            "the frontend fences feedback against the contract digest it declared"
+            "the coordinator fences feedback against the contract digest it declared"
         );
         assert_eq!(
             envelope.query_id.as_ref().map(|id| (id.hi, id.lo)),
@@ -383,7 +384,7 @@ mod tests {
 
     #[test]
     fn every_channel_gets_its_own_version_on_the_carrier_task() {
-        // The frontend's cursor is per task, so two channels publishing their
+        // The coordinator's cursor is per task, so two channels publishing their
         // first reduction must not both claim version one -- the second would
         // be at or below the cursor and never fetched.
         let identity = identity();
@@ -394,13 +395,13 @@ mod tests {
             RuntimeFilterChannelId::new(7),
             3,
             &publication(),
-            BackendFrontendFeedbackOutcome::CanonicalDomain(Arc::from(vec![1])),
+            WorkerCoordinatorFeedbackOutcome::CanonicalDomain(Arc::from(vec![1])),
         );
         egress.try_publish(
             RuntimeFilterChannelId::new(8),
             3,
             &publication(),
-            BackendFrontendFeedbackOutcome::DomainBudget,
+            WorkerCoordinatorFeedbackOutcome::DomainBudget,
         );
 
         let current = status.wait_status(|current| {
@@ -432,7 +433,7 @@ mod tests {
     fn a_terminal_carrier_advertises_nothing_rather_than_claiming_a_version() {
         // A terminal task's retained record is secret-free and holds no
         // payload, so advertising onto one would promise a fetch that can
-        // never be served. The frontend widens the channel instead.
+        // never be served. The coordinator widens the channel instead.
         let identity = identity();
         let status = RpcNodePreparation::new(identity);
         let writer = status.dynamic_filter_writer();
@@ -454,7 +455,7 @@ mod tests {
             RuntimeFilterChannelId::new(7),
             3,
             &publication(),
-            BackendFrontendFeedbackOutcome::CanonicalDomain(Arc::from(vec![1])),
+            WorkerCoordinatorFeedbackOutcome::CanonicalDomain(Arc::from(vec![1])),
         );
 
         assert!(status.status().dynamic_filters().is_none());

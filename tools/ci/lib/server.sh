@@ -214,12 +214,31 @@ while True:
     ordinal += 1
 if len(rows) != 1 or len(rows[0]) != 1 or not isinstance(rows[0][0], str) or not rows[0][0]:
     raise SystemExit("launcher coordinator probe did not return one node ID")
-if rows[0][0] != process_id:
-    raise SystemExit("SQL coordinator identity differs from the READY process ID")
+if rows[0][0] != installation_id:
+    raise SystemExit("SQL coordinator installation ID differs from the READY node ID")
+remaining = deadline - time.monotonic()
+if remaining <= 0:
+    raise SystemExit("launcher cluster identity probe expired")
+conn = http.client.HTTPConnection(host, port, timeout=remaining)
+try:
+    conn.request("GET", "/novarocks/v1/cluster", headers=headers)
+    response = conn.getresponse()
+    raw = response.read()
+    proof.with_name("coordinator-cluster.json").write_bytes(raw)
+    if response.status != 200:
+        raise SystemExit(f"launcher cluster identity probe returned HTTP {response.status}")
+finally:
+    conn.close()
+cluster = json.loads(raw)
+if cluster.get("schema_version") != 5:
+    raise SystemExit("unsupported launcher cluster identity schema")
+observed = cluster.get("coordinator")
+if not isinstance(observed, dict) or observed.get("node_id") != installation_id or observed.get("process_id") != process_id:
+    raise SystemExit("launcher cluster identity differs from the READY coordinator")
 os.kill(pid, 0)
 with proof.open("x") as output:
-    json.dump(dict(prepared=str(prepared), host=host, port=port, pid=pid, node_id=rows[0][0],
-                   main_http_port=main_http_port, installation_id=installation_id, process_id=process_id), output)
+    json.dump(dict(version=1, scheme="http", prepared=str(prepared), host=host, port=port, pid=pid,
+                   node_id=installation_id, main_http_port=main_http_port, process_id=process_id), output)
     output.write("\n")
 PY
 }
@@ -232,11 +251,11 @@ import sys
 with open(sys.argv[1]) as source:
     prepared = json.load(source)
 role = sys.argv[2]
-if prepared.get("version") != 4 or role not in ("coordinator", "worker"):
+if prepared.get("version") != 5 or role not in ("coordinator", "worker"):
     raise SystemExit("unsupported external fixture role preparation")
 index = 0 if role == "worker" else None
 [directory] = [item["etc_dir"] for item in prepared["roles"]
-               if item["role"] == role and item["backend_index"] == index]
+               if item["role"] == role and item["worker_index"] == index]
 print(directory)
 PYTHON
 }

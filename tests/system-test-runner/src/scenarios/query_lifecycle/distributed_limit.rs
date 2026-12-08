@@ -21,8 +21,8 @@ use crate::scenarios::paimon::scan_statement_actor::combine;
 use crate::scenarios::task_create_hold::{HeldCreate, HoldListener};
 use novarocks_cluster_harness::{LaunchProfile, fixture_run::RunBudget};
 use novarocks_failpoint::observation_marker::{
-    EXCHANGE_SNAPSHOT, FE_FROZEN_LIMIT, ObservationAction, TASK_PREPARED_DOP, TASK_PREPARED_LIMIT,
-    TASK_SPLIT_ASSIGNMENT_ACCEPTED,
+    COORDINATOR_FROZEN_LIMIT, EXCHANGE_SNAPSHOT, ObservationAction, TASK_PREPARED_DOP,
+    TASK_PREPARED_LIMIT, TASK_SPLIT_ASSIGNMENT_ACCEPTED,
 };
 
 const LOCAL_GATHER_HOLD: &str = "exchange-deliver-before-rpc-hold";
@@ -187,7 +187,7 @@ fn read_creates(
             create.process
                 == context
                     .handle()
-                    .backend_process_id(create.backend)?
+                    .worker_process_id(create.backend)?
                     .to_string(),
             "Create did not name the launched backend: {}",
             create.payload
@@ -265,8 +265,8 @@ fn run_positive(
         };
         let root_backend = held[root_index].backend;
         let execution = held[root_index].execution.clone();
-        let frontend = context.handle().fe_log_contents()?;
-        let limits = frontend_limits(&frontend, &selected.token);
+        let coordinator = context.handle().fe_log_contents()?;
+        let limits = coordinator_limits(&coordinator, &selected.token);
         let [partial, final_node] = limits.as_slice() else {
             bail!(
                 "expected one frozen Partial/Final pair for {}: {limits:?}",
@@ -607,9 +607,11 @@ fn run_positive(
     combine(terminal, combine(drained, convergence))
 }
 
-fn frontend_limits<'a>(log: &'a str, token: &str) -> Vec<&'a str> {
+fn coordinator_limits<'a>(log: &'a str, token: &str) -> Vec<&'a str> {
     log.lines()
-        .filter(|line| line.contains(FE_FROZEN_LIMIT) && field(line, "token") == Some(token))
+        .filter(|line| {
+            line.contains(COORDINATOR_FROZEN_LIMIT) && field(line, "token") == Some(token)
+        })
         .collect()
 }
 
@@ -619,8 +621,8 @@ pub(super) fn assert_zero_plan(
     root: &HeldCreate,
     offset: &str,
 ) -> Result<()> {
-    let frontend_log = context.handle().fe_log_contents()?;
-    let limits = frontend_limits(&frontend_log, token);
+    let coordinator_log = context.handle().fe_log_contents()?;
+    let limits = coordinator_limits(&coordinator_log, token);
     let [single] = limits.as_slice() else {
         bail!("LIMIT 0 expected exactly one frozen limit, got {limits:?}");
     };

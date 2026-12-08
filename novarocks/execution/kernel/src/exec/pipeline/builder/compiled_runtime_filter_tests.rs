@@ -2238,7 +2238,7 @@ fn join_probe_owned_consumer_actual_root_and_runtime_membership_empty_unavailabl
 #[test]
 fn join_probe_owned_shared_processor_gate_starts_at_input_and_has_exact_observable() {
     use crate::exec::operators::runtime_filter::{
-        BackendRuntimeFilterProcessorFactory, CompiledRuntimeFilterConsumers,
+        CompiledRuntimeFilterConsumers, WorkerRuntimeFilterProcessorFactory,
     };
     use crate::runtime::runtime_state::RuntimeErrorState;
     let base = single_join(false);
@@ -2263,7 +2263,7 @@ fn join_probe_owned_shared_processor_gate_starts_at_input_and_has_exact_observab
         Duration::from_secs(60),
         None,
     );
-    let factory = BackendRuntimeFilterProcessorFactory::new_compiled(7, consumers.clone());
+    let factory = WorkerRuntimeFilterProcessorFactory::new_compiled(7, consumers.clone());
     let mut operator = factory.create(1, 0);
     operator.bind_runtime_state(&runtime).unwrap();
     operator.activate(&runtime).unwrap();
@@ -2607,7 +2607,7 @@ fn runtime_scalar_memory_actual_scan_driver_bind_funds_original_shift_key() {
             binding.execution(),
             novarocks_types::identity::StageId::new(1).unwrap(),
             novarocks_types::identity::TaskId::new(1).unwrap(),
-            novarocks_types::identity::BackendProcessId::new_v7(),
+            novarocks_types::identity::WorkerProcessId::new_v7(),
         );
         binding
             .validate_task(task, state.execution_runtime().unwrap().memory_authority())
@@ -2837,7 +2837,7 @@ fn b3_each_actual_input_contributes_and_the_empty_input_closes_its_own_rf_partit
             CompiledHashJoinPlan, CompiledJoinFrame, CompiledJoinInputSinkFactory,
             frame_fixture_chunks,
         },
-        rpc_runtime_filter::BackendRuntimeFilterProducerFactory,
+        rpc_runtime_filter::WorkerRuntimeFilterProducerFactory,
     };
     use crate::exec::pipeline::{step::NextStep, test_driver::TestDriver};
     use crate::runtime::mem_tracker::MemTracker;
@@ -2877,7 +2877,7 @@ fn b3_each_actual_input_contributes_and_the_empty_input_closes_its_own_rf_partit
         let capable: execution::RuntimeFilterSessionRef = session.clone();
         let plan = Arc::new(CompiledHashJoinPlan::try_new(&program, join_node(&program)).unwrap());
         let rf = Arc::new(
-            BackendRuntimeFilterProducerFactory::from_compiled(
+            WorkerRuntimeFilterProducerFactory::from_compiled(
                 &[(0, super::runtime_filter_producer(&producer).unwrap())],
                 plan.eq_null_safe(),
                 |_| Ok(DataType::Int64),
@@ -3068,7 +3068,7 @@ fn b3_input_keeps_required_key_row_failure_and_fails_rf_without_empty_completion
             CompiledHashJoinPlan, CompiledJoinFrame, CompiledJoinInputSinkFactory,
             frame_fixture_chunks,
         },
-        rpc_runtime_filter::BackendRuntimeFilterProducerFactory,
+        rpc_runtime_filter::WorkerRuntimeFilterProducerFactory,
     };
     use crate::exec::pipeline::{operator::ExitProgress, test_driver::TestDriver};
     use crate::runtime::mem_tracker::MemTracker;
@@ -3082,7 +3082,7 @@ fn b3_input_keeps_required_key_row_failure_and_fails_rf_without_empty_completion
     let capable: execution::RuntimeFilterSessionRef = session.clone();
     let plan = Arc::new(CompiledHashJoinPlan::try_new(&program, join_node(&program)).unwrap());
     let rf = Arc::new(
-        BackendRuntimeFilterProducerFactory::from_compiled(
+        WorkerRuntimeFilterProducerFactory::from_compiled(
             &[(0, super::runtime_filter_producer(&producer).unwrap())],
             plan.eq_null_safe(),
             |_| Ok(DataType::Int64),
@@ -3255,7 +3255,7 @@ fn live_batch_outputs(
     between: impl FnOnce(&ControlledLiveSubscription),
 ) -> Vec<Chunk> {
     use crate::exec::operators::runtime_filter::{
-        BackendRuntimeFilterProcessorFactory, CompiledRuntimeFilterConsumers,
+        CompiledRuntimeFilterConsumers, WorkerRuntimeFilterProcessorFactory,
     };
     use crate::exec::pipeline::test_driver::TestDriver;
     let subscription = Arc::new(ControlledLiveSubscription::default());
@@ -3273,7 +3273,7 @@ fn live_batch_outputs(
         )
         .unwrap(),
     );
-    let factory = BackendRuntimeFilterProcessorFactory::new_compiled(7, consumers.clone());
+    let factory = WorkerRuntimeFilterProcessorFactory::new_compiled(7, consumers.clone());
     let mut operator = factory.create(1, 0);
     let tracker = crate::runtime::mem_tracker::MemTracker::new_root("live membership construction");
     operator.set_mem_tracker(tracker.clone());

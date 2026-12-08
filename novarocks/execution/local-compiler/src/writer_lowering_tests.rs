@@ -1134,7 +1134,7 @@ fn a_writer_family_node_below_its_fragment_root_is_refused() {
 
 // ---------------------------------------------------------------------------
 // Writer statistics: the Iceberg Theta sketch collected on write over `c1`
-// (BIGINT) and `c2` (STRING), exactly as the frontend plans and freezes it.
+// (BIGINT) and `c2` (STRING), exactly as the coordinator plans and freezes it.
 
 use novarocks_functions::{
     AggregateBindingSelection, AggregateKernelPhase, AggregatePreparationOptions,
@@ -1197,7 +1197,7 @@ fn theta_catalog() -> PureEngineFunctionCatalog {
         .unwrap()
 }
 
-/// The Theta binding the frontend resolves for one input type, at `phase`.
+/// The Theta binding the coordinator resolves for one input type, at `phase`.
 fn theta_binding(
     catalog: &PureEngineFunctionCatalog,
     input: &ValueType,
@@ -1951,7 +1951,7 @@ fn freeze_writer_calls(
                     },
                     &FixtureControl,
                 )
-                .unwrap_or_else(|error| panic!("the frontend prepares {site:?}: {error}"));
+                .unwrap_or_else(|error| panic!("the coordinator prepares {site:?}: {error}"));
             FrozenPhysicalCall {
                 materialized_writer_input: Some(input),
                 site,

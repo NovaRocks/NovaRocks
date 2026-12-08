@@ -39,7 +39,7 @@ use novarocks_execution_contract::ordered_retained_stream::{
 };
 use novarocks_execution_contract::{ExchangeDeliveryRequirement, ExchangeStreamIdentity};
 use novarocks_memory::{Account, WorkPublicationError};
-use novarocks_types::identity::{BackendProcessId, QueryExecutionId};
+use novarocks_types::identity::{QueryExecutionId, WorkerProcessId};
 use tokio_util::sync::CancellationToken;
 
 use crate::runtime::endpoint::RuntimeEndpoint;
@@ -139,7 +139,7 @@ pub struct ExchangeSendDispatchCounters {
 struct ScheduleState {
     bytes: usize,
     calls: usize,
-    peers: HashMap<BackendProcessId, usize>,
+    peers: HashMap<WorkerProcessId, usize>,
     waiting:
         BTreeMap<QueryExecutionId, VecDeque<(ExchangeStreamIdentity, Weak<ExchangeStreamSender>)>>,
     queries: VecDeque<QueryExecutionId>,
@@ -279,7 +279,7 @@ impl ExchangeUnitSendScheduler {
                 if !sender.can_dispatch() {
                     continue;
                 }
-                let peer = stream.destination().backend_process_id();
+                let peer = stream.destination().worker_process_id();
                 let reserved = self.update_state(|state| {
                     let peer_calls = state.peers.get(&peer).copied().unwrap_or(0);
                     if peer_calls >= self.max_calls_per_peer {
@@ -331,7 +331,7 @@ impl ExchangeUnitSendScheduler {
 
 struct SendPermit {
     scheduler: Arc<ExchangeUnitSendScheduler>,
-    peer: BackendProcessId,
+    peer: WorkerProcessId,
     bytes: usize,
 }
 impl SendPermit {

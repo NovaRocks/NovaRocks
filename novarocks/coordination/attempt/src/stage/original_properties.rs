@@ -34,7 +34,7 @@ use novarocks_execution_contract::{
     OperationOutcome, ParticipationRef, TaskDomainReceipt, TaskStatus, UpdateTaskReceipt,
     descriptor::FragmentNodeId, operation::OperationResult,
 };
-use novarocks_types::{FrontendProcessId, UniqueId};
+use novarocks_types::{CoordinatorProcessId, UniqueId};
 use std::num::NonZeroU64;
 
 struct Multicast {
@@ -48,8 +48,8 @@ fn multicast(width: u32) -> Multicast {
     let execution = crate::test_support::remote(1)
         .identity()
         .query_execution_id();
-    let frontend =
-        FrontendProcessId::try_from_bytes(crate::test_support::backend(700).to_bytes()).unwrap();
+    let coordinator =
+        CoordinatorProcessId::try_from_bytes(crate::test_support::backend(700).to_bytes()).unwrap();
     let mut tasks = BTreeMap::new();
     let mut stages = BTreeMap::new();
     let mut creation = BTreeMap::new();
@@ -72,8 +72,8 @@ fn multicast(width: u32) -> Multicast {
                 identity,
                 participation: ParticipationRef::new(
                     execution,
-                    frontend,
-                    identity.backend_process_id(),
+                    coordinator,
+                    identity.worker_process_id(),
                 ),
                 task_key: UniqueId::new(i64::from(index), 1),
                 fragment_id: stage.get(),

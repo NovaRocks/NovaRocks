@@ -2100,6 +2100,8 @@ mod lifecycle_tests {
 
     #[cfg(unix)]
     const SETUP_PROCESS_ID: &str = "01900000-0000-7000-8000-000000000001";
+    #[cfg(unix)]
+    const SETUP_INSTALLATION_ID: &str = "the-same-installed-role";
 
     #[cfg(unix)]
     struct TrinoSetupPeer {
@@ -2110,9 +2112,17 @@ mod lifecycle_tests {
     #[cfg(unix)]
     impl TrinoSetupPeer {
         fn start() -> Self {
+            Self::start_with_management("200 OK", 5, Some(SETUP_PROCESS_ID))
+        }
+
+        fn start_with_management(
+            status: &'static str,
+            version: u8,
+            process_id: Option<&'static str>,
+        ) -> Self {
             use std::net::{TcpListener, TcpStream};
             use std::time::Duration;
-            fn read_request(peer: &mut TcpStream) -> Option<(String, String)> {
+            fn read_request(peer: &mut TcpStream) -> Option<(String, String, String)> {
                 let mut head = Vec::new();
                 let mut byte = [0];
                 while !head.ends_with(b"\r\n\r\n") {
@@ -2120,7 +2130,9 @@ mod lifecycle_tests {
                     head.push(byte[0]);
                 }
                 let head = String::from_utf8(head).unwrap();
-                let method = head.split_whitespace().next().unwrap().to_owned();
+                let mut request = head.split_whitespace();
+                let method = request.next()?.to_owned();
+                let path = request.next()?.to_owned();
                 let length = head
                     .lines()
                     .find_map(|line| {
@@ -2131,7 +2143,7 @@ mod lifecycle_tests {
                     .unwrap_or(0);
                 let mut body = vec![0; length];
                 peer.read_exact(&mut body).unwrap();
-                Some((method, String::from_utf8(body).unwrap()))
+                Some((method, path, String::from_utf8(body).unwrap()))
             }
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let port = listener.local_addr().unwrap().port();
@@ -2157,11 +2169,23 @@ mod lifecycle_tests {
                     peer.set_write_timeout(Some(Duration::from_secs(5)))
                         .unwrap();
                     // Reachability may connect without issuing HTTP.
-                    let Some((method, sql)) = read_request(&mut peer) else {
+                    let Some((method, path, sql)) = read_request(&mut peer) else {
                         continue;
                     };
-                    let (status, body) = match method.as_str() {
-                        "POST" => {
+                    let (status, body) = match (method.as_str(), path.as_str()) {
+                        ("GET", "/novarocks/v1/cluster") => {
+                            let coordinator = if let Some(value) = process_id {
+                                json!({"node_id": SETUP_INSTALLATION_ID, "process_id": value})
+                            } else {
+                                json!({"node_id": SETUP_INSTALLATION_ID})
+                            };
+                            (
+                                status,
+                                json!({"schema_version":version, "coordinator":coordinator})
+                                    .to_string(),
+                            )
+                        }
+                        ("POST", "/v1/statement") => {
                             queries.push(sql);
                             (
                                 "200 OK",
@@ -2170,7 +2194,7 @@ mod lifecycle_tests {
                                 ),
                             )
                         }
-                        "GET" => {
+                        ("GET", "/next") => {
                             let query = queries.last().expect("GET follows a submitted statement");
                             if query.contains("trc2_http_failure") {
                                 ("503 Service Unavailable", "TrinoError { name=NOT_SUPPORTED type=USER_ERROR code=13 }: body text cannot establish a query failure".into())
@@ -2179,7 +2203,13 @@ mod lifecycle_tests {
                             } else if query
                                 == "SELECT node_id FROM system.runtime.nodes WHERE coordinator"
                             {
-                                ("200 OK", r#"{"id":"setup","columns":[{"name":"node_id","type":"varchar","typeSignature":{"rawType":"varchar","arguments":[{"kind":"LONG","value":2147483647}]}}],"data":[["01900000-0000-7000-8000-000000000001"]]}"#.into())
+                                ("200 OK", json!({
+                                    "id": "setup",
+                                    "columns": [{"name":"node_id","type":"varchar","typeSignature":{
+                                        "rawType":"varchar", "arguments":[{"kind":"LONG","value":2147483647}]
+                                    }}],
+                                    "data":[[SETUP_INSTALLATION_ID]]
+                                }).to_string())
                             } else if query.to_ascii_uppercase().starts_with("SELECT") {
                                 let (ty, value) = if query.contains("1.05") {
                                     ("double", "1.05")
@@ -2199,7 +2229,7 @@ mod lifecycle_tests {
                                 )
                             }
                         }
-                        other => panic!("unexpected Trino setup method {other}"),
+                        other => panic!("unexpected Trino setup request {other:?}"),
                     };
                     write!(peer,"HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
                     peer.flush().unwrap();
@@ -2455,14 +2485,14 @@ mod lifecycle_tests {
         let root = tempfile::tempdir().unwrap();
         let peer = TrinoSetupPeer::start();
         let proof_path = root.path().join("proof.json");
-        let load = |process_id| {
+        let load = |port, process_id| {
             fs::write(
                 &proof_path,
                 json!({
+                    "version":1, "scheme":"http",
                     "prepared":root.path().join("prepared.json"), "host":"127.0.0.1",
-                    "port":peer.port, "pid":std::process::id(), "node_id":process_id,
-                    "main_http_port":8080, "installation_id":"the-same-installed-role",
-                    "process_id":process_id,
+                    "port":port, "pid":std::process::id(), "node_id":SETUP_INSTALLATION_ID,
+                    "main_http_port":8080, "process_id":process_id,
                 })
                 .to_string(),
             )
@@ -2478,8 +2508,8 @@ mod lifecycle_tests {
             db: None,
         };
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        let stale = load("01900000-0000-7000-8000-000000000002");
-        let replacement = load(SETUP_PROCESS_ID);
+        let stale = load(peer.port, "01900000-0000-7000-8000-000000000002");
+        let replacement = load(peer.port, SETUP_PROCESS_ID);
         assert!(
             stale
                 .require_serving(&conn, deadline)
@@ -2492,6 +2522,27 @@ mod lifecycle_tests {
             peer.finish(),
             ["SELECT node_id FROM system.runtime.nodes WHERE coordinator"; 2]
         );
+        for (status, version, process_id, diagnostic) in [
+            (
+                "403 Forbidden",
+                5,
+                Some(SETUP_PROCESS_ID),
+                "returned HTTP 403",
+            ),
+            ("200 OK", 4, Some(SETUP_PROCESS_ID), "schema"),
+            ("200 OK", 5, None, "omitted coordinator process_id"),
+        ] {
+            let peer = TrinoSetupPeer::start_with_management(status, version, process_id);
+            let proof = load(peer.port, SETUP_PROCESS_ID);
+            let mut conn = conn.clone();
+            conn.port = peer.port.to_string();
+            let error = proof.require_serving(&conn, deadline).unwrap_err();
+            assert!(error.to_string().contains(diagnostic), "{error:#}");
+            assert_eq!(
+                peer.finish(),
+                ["SELECT node_id FROM system.runtime.nodes WHERE coordinator"]
+            );
+        }
     }
 
     #[cfg(unix)]
@@ -2573,10 +2624,10 @@ mod lifecycle_tests {
                     fs::write(
                         &proof,
                         json!({
+                            "version":1, "scheme":"http",
                             "prepared":prepared, "host":"127.0.0.1", "port":peer.port,
-                            "pid":std::process::id(), "node_id":SETUP_PROCESS_ID,
-                            "main_http_port":8080, "installation_id":"test-fe",
-                            "process_id":SETUP_PROCESS_ID
+                            "pid":std::process::id(), "node_id":SETUP_INSTALLATION_ID,
+                            "main_http_port":8080, "process_id":SETUP_PROCESS_ID
                         })
                         .to_string(),
                     )

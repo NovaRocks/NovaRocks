@@ -94,8 +94,8 @@ fn foreign_root_task() -> proto::TaskIdentity {
         // Deliberately foreign, but structurally valid. A valid V1 read
         // must reach exact-process refusal; each malformed field below
         // must instead be rejected before that same route lookup.
-        backend_process_id: Some(proto::BackendProcessId {
-            value: novarocks_types::BackendProcessId::new_v7()
+        worker_process_id: Some(proto::WorkerProcessId {
+            value: novarocks_types::WorkerProcessId::new_v7()
                 .to_bytes()
                 .to_vec(),
         }),
@@ -280,7 +280,7 @@ impl Scenario for RootReadRefusal {
             );
         }
         let before = (0..3)
-            .map(|index| context.handle().backend_task_execution_tasks_created(index))
+            .map(|index| context.handle().worker_task_execution_tasks_created(index))
             .collect::<Result<Vec<_>>>()?;
         let timeout = context
             .remaining("root refusal follow-up query")?
@@ -304,7 +304,7 @@ impl Scenario for RootReadRefusal {
                 "columns":health.columns,"rows":1,"observed_value":5050}))?,
         )?;
         let after = (0..3)
-            .map(|index| context.handle().backend_task_execution_tasks_created(index))
+            .map(|index| context.handle().worker_task_execution_tasks_created(index))
             .collect::<Result<Vec<_>>>()?;
         ensure!(
             before

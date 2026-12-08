@@ -17,8 +17,8 @@
 
 // Preinstall, allocator and actual supervisor lifecycle cases.
 #[test]
-fn startup_cancellation_keeps_the_original_frontend_drain_reason() {
-    let reason = CancellationReason::FrontendDrainDeadlineExceeded;
+fn startup_cancellation_keeps_the_original_coordinator_drain_reason() {
+    let reason = CancellationReason::CoordinatorDrainDeadlineExceeded;
     let expected = crate::session_outcome::governed_cancellation_failure_input(reason.clone());
     for error in [
         start_cancellation_error(reason.clone()),
@@ -152,7 +152,7 @@ async fn admitted_capacity_reaches_original_request_and_survives_failed_start() 
             Handle::current(),
             Arc::new(BindingBackendPort),
             QueryProcessNamespace::new(0x75),
-            FrontendProcessId::new_v7(),
+            CoordinatorProcessId::new_v7(),
             supervisor_config(),
         );
         let result = client.start(request, root.owner).await;
@@ -220,7 +220,7 @@ async fn foreign_runtime_capacity_is_rejected_before_backend_open() {
             Handle::current(),
             Arc::new(PanickingOpenBackendPort),
             QueryProcessNamespace::new(0x76),
-            FrontendProcessId::new_v7(),
+            CoordinatorProcessId::new_v7(),
             supervisor_config(),
         );
         let Err(error) = client.start(request, root.owner).await else {
@@ -288,7 +288,7 @@ async fn an_owner_abandoned_by_an_unwind_reports_the_original_panic() {
             Handle::current(),
             Arc::new(PanickingOpenBackendPort),
             QueryProcessNamespace::new(0x4f),
-            FrontendProcessId::new_v7(),
+            CoordinatorProcessId::new_v7(),
             supervisor_config(),
         );
 
@@ -462,7 +462,7 @@ async fn process_source_health_is_observed_before_the_original_service_exits() {
         Handle::current(),
         Arc::new(BindingBackendPort),
         QueryProcessNamespace::new(0x61),
-        FrontendProcessId::new_v7(),
+        CoordinatorProcessId::new_v7(),
         supervisor_config(),
     );
     assert!(supervisor.process_failure().is_none());
@@ -508,7 +508,7 @@ async fn logical_task_panic_completes_uninstalled_work_and_drains_supervisor() {
             Handle::current(),
             Arc::new(PanickingOpenBackendPort),
             QueryProcessNamespace::new(0x49),
-            FrontendProcessId::new_v7(),
+            CoordinatorProcessId::new_v7(),
             supervisor_config(),
         );
 
@@ -560,7 +560,7 @@ async fn deadline_before_actor_install_settles_its_cancel_control() {
             Handle::current(),
             Arc::new(BindingBackendPort),
             QueryProcessNamespace::new(0x4a),
-            FrontendProcessId::new_v7(),
+            CoordinatorProcessId::new_v7(),
             supervisor_config(),
         );
 
@@ -628,7 +628,7 @@ async fn shutdown_deadline_keeps_the_same_supervisor_join_for_retry() {
             Handle::current(),
             Arc::new(BindingBackendPort),
             QueryProcessNamespace::new(0x47),
-            FrontendProcessId::new_v7(),
+            CoordinatorProcessId::new_v7(),
             supervisor_config(),
         );
 
@@ -745,7 +745,7 @@ async fn reserved_identity_reaches_backend_open_without_reallocation() {
                 opened: Arc::clone(&opened),
             }),
             QueryProcessNamespace::new(0x51),
-            FrontendProcessId::new_v7(),
+            CoordinatorProcessId::new_v7(),
             supervisor_config(),
         );
         let reserved = client.reserve_identity().unwrap();
@@ -792,7 +792,7 @@ async fn foreign_reservation_is_refused_before_backend_side_effects() {
                 opened: Arc::clone(&opened),
             }),
             namespace,
-            FrontendProcessId::new_v7(),
+            CoordinatorProcessId::new_v7(),
             supervisor_config(),
         );
 
@@ -831,7 +831,7 @@ async fn registry_shutdown_error_retains_owner_and_run_failure_for_retry() {
             Handle::current(),
             Arc::new(PanickingOpenBackendPort),
             QueryProcessNamespace::new(0x4f),
-            FrontendProcessId::new_v7(),
+            CoordinatorProcessId::new_v7(),
             supervisor_config(),
         );
 
@@ -894,7 +894,7 @@ async fn cancelled_original_prepare_closes_its_same_consumer_before_actor_instal
         Handle::current(),
         Arc::new(BindingBackendPort),
         QueryProcessNamespace::new(0xae),
-        FrontendProcessId::new_v7(),
+        CoordinatorProcessId::new_v7(),
         supervisor_config(),
     );
     let started = client.start(request, root.owner);
@@ -937,7 +937,7 @@ async fn internal_registration_errors_refuse_before_backend_open() {
                 opened: Arc::clone(&opened),
             }),
             QueryProcessNamespace::new(0x6f),
-            FrontendProcessId::new_v7(),
+            CoordinatorProcessId::new_v7(),
             supervisor_config(),
         );
         let consumer: Arc<dyn InternalComputationConsumer> = Arc::new(ObservedCountConsumer(

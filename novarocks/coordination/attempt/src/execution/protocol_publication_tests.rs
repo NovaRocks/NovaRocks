@@ -53,7 +53,7 @@ impl StepContext for Units {
         &mut self,
         _: DispatchLane,
         _: bool,
-        _: BackendProcessId,
+        _: WorkerProcessId,
         _: usize,
         _: usize,
     ) -> QueueStage {
@@ -373,15 +373,15 @@ fn convergence_protocol_errors_leave_the_cursor_unchanged() {
     execution
         .apply_covered_frame(exact, 1, frame(original), &mut StatusReport::default())
         .unwrap();
-    let foreign_frontend = novarocks_types::FrontendProcessId::try_from_bytes(
+    let foreign_coordinator = novarocks_types::CoordinatorProcessId::try_from_bytes(
         crate::test_support::backend(701).to_bytes(),
     )
     .unwrap();
-    assert_ne!(foreign_frontend, exact.frontend_process_id());
+    assert_ne!(foreign_coordinator, exact.coordinator_process_id());
     let stranger = ParticipationRef::new(
         exact.query_execution_id(),
-        foreign_frontend,
-        exact.backend_process_id(),
+        foreign_coordinator,
+        exact.worker_process_id(),
     );
     for rejected in [
         ParticipationConvergenceReceipt::new(exact, ParticipationConvergenceVersion::FIRST, state),

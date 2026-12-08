@@ -242,7 +242,7 @@ impl Fixture {
             .unwrap();
         let control = QueryControlService::new(Arc::new(
             QueryApplicationControl::with_client_query_history(
-                novarocks_types::FrontendProcessId::new_v7(),
+                novarocks_types::CoordinatorProcessId::new_v7(),
                 history,
                 Some(account),
             ),
@@ -1551,7 +1551,7 @@ async fn internal_root_page_backing_obeys_its_configured_budget_and_emits_rows()
         .unwrap();
     host.mark_ready().unwrap();
     let control = QueryControlService::new(Arc::new(QueryApplicationControl::new(
-        novarocks_types::FrontendProcessId::new_v7(),
+        novarocks_types::CoordinatorProcessId::new_v7(),
     )));
     let lease = control
         .register_session(SessionIdentity::client_statement(

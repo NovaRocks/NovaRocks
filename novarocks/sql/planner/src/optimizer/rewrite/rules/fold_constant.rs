@@ -19,7 +19,7 @@
 //!
 //! The rule walks every scalar field of every operator, folds bottom-up, and
 //! replaces a node with a literal as soon as all of its children are already
-//! literals and the node is *safe* to evaluate on the frontend.
+//! literals and the node is *safe* to evaluate on the coordinator.
 //!
 //! Each candidate and its constant children lower to a standalone scalar unit.
 //! The result is cached by its arena input across operators and rewrite rounds.

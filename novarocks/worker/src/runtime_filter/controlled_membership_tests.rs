@@ -61,7 +61,7 @@ fn query(
     contains_null: bool,
     nulls: RuntimeFilterNullSemantics,
 ) -> (
-    BackendRuntimeFilterArtifactQuery,
+    WorkerRuntimeFilterArtifactQuery,
     Arc<ArtifactRetainedBudget>,
 ) {
     let ty = values.data_type();
@@ -82,7 +82,7 @@ fn query(
     ) else {
         panic!("the declared membership domain must materialize")
     };
-    let query = BackendRuntimeFilterArtifactQuery::membership(&bundle, ty, nulls).unwrap();
+    let query = WorkerRuntimeFilterArtifactQuery::membership(&bundle, ty, nulls).unwrap();
     drop(bundle);
     assert!(
         budget.retained_bytes() > 0,
@@ -401,7 +401,7 @@ fn temporal_membership_preserves_instant_equality_and_picosecond_boundaries() {
     ) else {
         panic!("the exact temporal membership domain must materialize");
     };
-    let query = BackendRuntimeFilterArtifactQuery::membership_typed(&bundle, &schema).unwrap();
+    let query = WorkerRuntimeFilterArtifactQuery::membership_typed(&bundle, &schema).unwrap();
     let control = Control::running();
     assert_eq!(
         query.non_null_value_may_match_controlled(

@@ -38,7 +38,7 @@ use novarocks_control_runtime::{
 };
 use novarocks_control_runtime_core::identity::{ActorId, Generation};
 use novarocks_execution_contract::AdmissionEpochCapability;
-use novarocks_types::BackendProcessId;
+use novarocks_types::WorkerProcessId;
 use novarocks_worker_decisions::{
     admission::AdmissionTicketConfig,
     control::{ControlConfig, ControlCore},
@@ -75,7 +75,7 @@ pub(crate) struct NodeBootstrapConfig {
     initial_serving: crate::WorkerServingState,
     pub observation: super::participation_host::observation::ObservationProjection,
     pub history: Option<novarocks_control_runtime::history::HistoryCapture>,
-    pub backend: BackendProcessId,
+    pub backend: WorkerProcessId,
     pub admission_epoch: AdmissionEpochCapability,
     pub root_actor: ActorId,
     pub next_actor: NonZeroU64,
@@ -660,7 +660,7 @@ impl OwnedNodeRuntime {
     pub(crate) fn ledger(&self) -> &RuntimeLedger {
         self.state.ledger.as_ref().expect("original ledger")
     }
-    pub(crate) fn backend(&self) -> BackendProcessId {
+    pub(crate) fn backend(&self) -> WorkerProcessId {
         self.state.config.backend
     }
     pub(crate) fn execution_ports(&self) -> &TaskExecutionPorts {
@@ -747,7 +747,7 @@ pub const NODE_PARTICIPATION_STEP_BUDGET: usize = ParticipationCore::MAX_STEP_WO
 /// Checked geometry carries no runtime authority and is revalidated at start.
 pub struct WorkerNodeConfig {
     pub observation: super::participation_host::observation::ObservationProjection,
-    pub backend: BackendProcessId,
+    pub backend: WorkerProcessId,
     pub initial_admission_epoch: AdmissionEpochCapability,
     pub clock: Arc<dyn crate::WorkerMonotonicClock>,
     pub participation_factory: Arc<dyn ParticipationHostFactory>,
@@ -932,7 +932,7 @@ impl WorkerNodeRuntime {
     pub fn notify_clock_changed(&self) {
         self.original.runtime().notify_pollers();
     }
-    pub fn backend(&self) -> BackendProcessId {
+    pub fn backend(&self) -> WorkerProcessId {
         self.original.backend()
     }
     pub fn execution_ports(&self) -> &TaskExecutionPorts {

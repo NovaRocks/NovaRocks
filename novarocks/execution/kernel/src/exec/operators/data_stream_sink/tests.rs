@@ -1445,7 +1445,7 @@ fn a_closed_edge_owed_only_an_end_of_stream_still_blocks_finishing() {
 /// The consequence is a hang with no failure anywhere. The receiving
 /// exchange keeps counting senders, so its scan never reaches end of
 /// stream, the root fragment never fills its result buffer, and the
-/// frontend's read completion -- which needs the root FINISHED and its own
+/// coordinator's read completion -- which needs the root FINISHED and its own
 /// end of stream, neither of which fails on absence -- waits out the whole
 /// statement budget. Measured on a real 1FE+3BE cluster as a distributed
 /// `SELECT ... ORDER BY` timing out after 120 s with two minutes of total

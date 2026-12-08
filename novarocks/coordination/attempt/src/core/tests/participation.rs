@@ -208,7 +208,7 @@ impl StepContext for Turn {
         &mut self,
         lane: DispatchLane,
         control: bool,
-        _: BackendProcessId,
+        _: WorkerProcessId,
         records: usize,
         _: usize,
     ) -> QueueStage {
@@ -255,11 +255,11 @@ impl Fixture {
         start
             .plan
             .admission_epochs
-            .retain(|process, _| *process == root.backend_process_id());
+            .retain(|process, _| *process == root.worker_process_id());
         start
             .plan
             .preparation_positions
-            .retain(|process, _| *process == root.backend_process_id());
+            .retain(|process, _| *process == root.worker_process_id());
         let mut fixture = Self {
             sources: start.sources,
             activation: start.activation.identity,
@@ -758,7 +758,7 @@ fn stop_dispatches_the_original_actor_abort_after_terminal_cleanup() {
             assert!(!std::mem::replace(&mut sent, true));
             assert_eq!(batch.lane, DispatchLane::Lifecycle);
             assert!(batch.control_progress);
-            assert_eq!(batch.backend, request.participation().backend_process_id());
+            assert_eq!(batch.backend, request.participation().worker_process_id());
             assert_eq!(batch.queued_inputs.as_ref(), [grant]);
             let [OperationIntent::AbortParticipation(dispatched)] = batch.operations.as_ref()
             else {

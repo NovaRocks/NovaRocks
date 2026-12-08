@@ -218,7 +218,7 @@ impl Scenario for Witness {
         require_three_backends(context)?;
         let pids = context.process_ids();
         ensure!(
-            std::iter::once(pids.frontend)
+            std::iter::once(pids.coordinator)
                 .chain(pids.backends)
                 .collect::<BTreeSet<_>>()
                 .len()

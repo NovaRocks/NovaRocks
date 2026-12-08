@@ -20,7 +20,7 @@
     reason = "Integration tests own and join their threads and runtime tasks; see ADR-0218."
 )]
 
-//! The public lane contract a Frontend consumer builds on: one lane channel
+//! The public lane contract a Coordinator consumer builds on: one lane channel
 //! per connection, configured from the frozen geometry, whose stream position
 //! follows each response body to its public exit.
 
@@ -110,7 +110,7 @@ async fn next_frame(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn result_lane_stream_position_follows_the_response_body_to_its_exit() {
     let (address, mut bodies, server) = driven_server().await;
-    let admission = RpcTransportAdmission::frontend(None).unwrap();
+    let admission = RpcTransportAdmission::coordinator(None).unwrap();
     let channel = tokio::time::timeout(
         WATCHDOG,
         configure_rpc_endpoint(
@@ -175,8 +175,8 @@ async fn result_lane_stream_position_follows_the_response_body_to_its_exit() {
 #[test]
 fn frozen_geometry_validates_and_reports_only_its_count_envelope() {
     let report = validate_rpc_transport_geometry(&ResultSupportGeometry::V1).unwrap();
-    assert!(report.frontend.structural_bytes > 0);
+    assert!(report.coordinator.structural_bytes > 0);
     assert!(report.backend.structural_bytes > 0);
-    assert_eq!(report.frontend.total_bytes().unwrap(), None);
+    assert_eq!(report.coordinator.total_bytes().unwrap(), None);
     assert_eq!(report.backend.total_bytes().unwrap(), None);
 }

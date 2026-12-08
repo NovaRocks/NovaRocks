@@ -24,7 +24,7 @@ use novarocks_execution_contract::{
 use novarocks_query::query_control::{
     StatementExecutionWriter, StatementStagePlan, StatementTaskAcceptance, StatementTaskObservation,
 };
-use novarocks_types::{AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId};
+use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
 use novarocks_workload_control::ResultWindowAlias;
 
 fn capture_observation_window(
@@ -52,7 +52,7 @@ fn accept_observed_task(
         execution,
         stage,
         TaskId::new(1).unwrap(),
-        BackendProcessId::new_v7(),
+        WorkerProcessId::new_v7(),
     );
     let retention_bytes = StatementExecutionWriter::attempt_retention_bytes(1, [(1, 0)]).unwrap();
     let charge = window.reserve_payload_bytes(retention_bytes).unwrap();

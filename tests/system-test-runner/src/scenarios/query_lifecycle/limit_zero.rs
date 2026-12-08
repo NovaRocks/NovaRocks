@@ -203,7 +203,7 @@ fn run_fixture(
             format!("backend={}", root.process),
         ];
         ensure!(
-            first_frontend_root_read(&context.handle().fe_log_contents()?, &root.execution)?
+            first_coordinator_root_read(&context.handle().fe_log_contents()?, &root.execution)?
                 .is_none(),
             "FE attempted a Root read while its exact Create was held before Worker"
         );
@@ -229,7 +229,7 @@ fn run_fixture(
             execution.ends_with(":1"),
             "fixture must remain attempt 1: {execution}"
         );
-        let process = context.handle().backend_process_id(target)?;
+        let process = context.handle().worker_process_id(target)?;
         let process_pid = context.process_ids().backends[target];
         ensure!(
             held[target_index].process == process.to_string(),
@@ -289,7 +289,7 @@ fn run_fixture(
         );
         ensure!(
             context.process_ids().backends[target] == process_pid
-                && context.handle().backend_process_id(target)? == process,
+                && context.handle().worker_process_id(target)? == process,
             "partition replaced the target process"
         );
         ensure!(
@@ -306,8 +306,8 @@ fn run_fixture(
                 && line.contains(&format!("{identity} "))),
             "held Create unexpectedly reached Worker before root success: {identity}"
         );
-        let frontend_log = context.handle().fe_log_contents()?;
-        let first_read = first_frontend_root_read(&frontend_log, &execution)?
+        let coordinator_log = context.handle().fe_log_contents()?;
+        let first_read = first_coordinator_root_read(&coordinator_log, &execution)?
             .context("the original FE root relay omitted its first-read observation")?;
         let fields = first_read.split_whitespace().collect::<Vec<_>>();
         ensure!(
@@ -423,11 +423,11 @@ fn run_fixture(
     combine(exact_exit, combine(drained, convergence))
 }
 
-fn first_frontend_root_read<'a>(log: &'a str, execution: &str) -> Result<Option<&'a str>> {
+fn first_coordinator_root_read<'a>(log: &'a str, execution: &str) -> Result<Option<&'a str>> {
     let execution = format!("execution_id={execution}");
     let mut matching = log.lines().filter_map(|line| {
         let (_, fields) =
-            line.split_once(novarocks_failpoint::observation_marker::FRONTEND_ROOT_FIRST_READ)?;
+            line.split_once(novarocks_failpoint::observation_marker::COORDINATOR_ROOT_FIRST_READ)?;
         let fields = fields.strip_prefix(' ')?;
         fields
             .split_whitespace()

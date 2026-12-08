@@ -443,7 +443,7 @@ impl RoleDirectory {
                         &source,
                         DiagnosticKind::InvalidPublicSource,
                         Some(
-                            if role == ClusterRole::Fe
+                            if role == ClusterRole::Coordinator
                                 && published_field_roles(field) == Some(Roles::Be)
                                 && field.starts_with("novarocks.internal-communication.")
                             {
@@ -640,7 +640,7 @@ impl RoleDirectory {
                 &entry.source,
                 DiagnosticKind::WrongBinding,
                 Some(
-                    if self.role() == ClusterRole::Fe
+                    if self.role() == ClusterRole::Coordinator
                         && declaration
                             .key
                             .starts_with("novarocks.internal-communication.")
@@ -746,9 +746,9 @@ impl RoleDirectory {
             .transpose()?
             .unwrap_or(true);
         let role = if is_coordinator {
-            ClusterRole::Fe
+            ClusterRole::Coordinator
         } else {
-            ClusterRole::Be
+            ClusterRole::Worker
         };
         self.defaulted_coordinator = coordinator.is_none();
         self.role = Some(role);
@@ -798,12 +798,12 @@ impl RoleDirectory {
             "Selected role catalog mode",
         );
 
-        if self.mode == CatalogManagementMode::Static || self.role() == ClusterRole::Be {
+        if self.mode == CatalogManagementMode::Static || self.role() == ClusterRole::Worker {
             if let Some(entry) = self.public.get(CATALOG_STORE) {
                 return Err(self.error(
                     &entry.source,
                     DiagnosticKind::WrongBinding,
-                    Some("Catalog store is only available to a dynamic frontend"),
+                    Some("Catalog store is only available to a dynamic coordinator"),
                 ));
             }
         } else {
@@ -813,14 +813,14 @@ impl RoleDirectory {
                     self.error(
                         &self.source(FilePurpose::Server, CATALOG_STORE),
                         DiagnosticKind::MissingValue,
-                        Some("Dynamic frontend requires an explicit memory catalog store"),
+                        Some("Dynamic coordinator requires an explicit memory catalog store"),
                     )
                 })?;
             if store.as_str() != "memory" {
                 return Err(self.error(
                     &store.source,
                     DiagnosticKind::InvalidValue,
-                    Some("Dynamic frontend requires an explicit memory catalog store"),
+                    Some("Dynamic coordinator requires an explicit memory catalog store"),
                 ));
             }
             self.record_control(
@@ -1059,10 +1059,12 @@ impl RoleDirectory {
         }
 
         let profile = match (self.role(), self.mode) {
-            (ClusterRole::Fe, CatalogManagementMode::Static) => "server-coordinator",
-            (ClusterRole::Be, CatalogManagementMode::Static) => "server-worker",
-            (ClusterRole::Fe, CatalogManagementMode::DevMemory) => "server-coordinator-dynamic",
-            (ClusterRole::Be, CatalogManagementMode::DevMemory) => "server-worker-dynamic",
+            (ClusterRole::Coordinator, CatalogManagementMode::Static) => "server-coordinator",
+            (ClusterRole::Worker, CatalogManagementMode::Static) => "server-worker",
+            (ClusterRole::Coordinator, CatalogManagementMode::DevMemory) => {
+                "server-coordinator-dynamic"
+            }
+            (ClusterRole::Worker, CatalogManagementMode::DevMemory) => "server-worker-dynamic",
         };
         for (key, entry) in std::mem::take(&mut self.public) {
             let spelling = entry.source.key.as_deref().unwrap_or(&key);

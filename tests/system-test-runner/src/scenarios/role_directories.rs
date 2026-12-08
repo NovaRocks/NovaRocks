@@ -15,9 +15,7 @@ use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::fixture_run::RunBudget;
 use novarocks_cluster_harness::reference_inputs::ReferenceInput;
 use novarocks_cluster_harness::resource_registration::{Registration, register};
-use novarocks_cluster_harness::{
-    BePorts, CrossProcessRuntime, PublishedRoleDirectories, TestClusterOwner,
-};
+use novarocks_cluster_harness::{BePorts, CrossProcessRuntime, PublishedRoleDirectories};
 use novarocks_test_support::{ManagedCommand, capture_command_until};
 use novarocks_test_trino_client::{ClientConfig, ClientSession, TrinoClient, TrinoValue};
 use serde_json::{Value, json};
@@ -32,6 +30,7 @@ use crate::scenario::{
 
 mod health;
 mod migration;
+mod object_errors;
 pub(super) use health::RoleHealthTrino484;
 
 const INSTANCES: [&str; 4] = ["coordinator", "worker0", "worker1", "worker2"];
@@ -136,7 +135,7 @@ impl Scenario for RoleDirectories {
             "the host has no routable IPv4 address for the cross-namespace probe"
         );
         let deployment = PublishedRoleDirectories {
-            frontend: directories
+            coordinator: directories
                 .remove("coordinator")
                 .context("FE role directory")?,
             backends: INSTANCES[1..]
@@ -273,7 +272,7 @@ impl Scenario for RoleDirectories {
         let deadline = context.deadline();
         let mut nova = SqlSession::new(context.sql_user(), context.trino_port(), deadline)?;
         let nova_nodes = nova.execute(
-            "SELECT node_id, coordinator, http_uri, node_version FROM system.runtime.nodes ORDER BY node_id",
+            "SELECT node_id, coordinator, http_uri, node_version, state FROM system.runtime.nodes ORDER BY node_id",
         )?;
         ensure!(
             nova_nodes.rows.len() == 4,
@@ -283,63 +282,80 @@ impl Scenario for RoleDirectories {
             "http://{}:{}",
             prepared.deployment.advertise_host, prepared.deployment.runtime.fe_http_port
         );
-        let backend_versions = INSTANCES[1..]
+        let launches = context.recheck_live_process_launch_identities()?;
+        let coordinator = launches[0]
+            .ready
+            .as_ref()
+            .context("missing coordinator READY")?;
+        let (observed_node, observed_process) = context
+            .handle()
+            .coordinator_identity(Duration::from_secs(1))?;
+        ensure!(
+            observed_node == coordinator.installation_node_id
+                && observed_process.to_string() == coordinator.process_id,
+            "cluster resource does not identify the launcher READY coordinator"
+        );
+        let workers = context.handle().launched_worker_topology()?;
+        ensure!(
+            workers.len() == 3,
+            "candidate management omitted launched workers"
+        );
+        for ((launch, worker), instance) in launches[1..]
             .iter()
-            .enumerate()
-            .map(|(index, instance)| {
-                let process = context.handle().backend_process_id(index)?;
-                Ok((process.to_string(), &versions[instance]))
-            })
-            .collect::<Result<BTreeMap<_, _>>>()?;
-        let mut actual_backends = BTreeSet::new();
-        let mut coordinators = 0;
+            .zip(&workers)
+            .zip(INSTANCES[1..].iter())
+        {
+            let ready = launch.ready.as_ref().context("missing worker READY")?;
+            ensure!(
+                ready.control_endpoint.as_ref() == Some(&worker.control_endpoint)
+                    && worker.node_id.as_deref()
+                        == Some(prepared.installation_ids[instance].as_str())
+                    && worker.node_id.as_deref() == Some(ready.installation_node_id.as_str())
+                    && worker.process_id.as_deref() == Some(ready.process_id.as_str()),
+                "workers resource differs from {instance} READY"
+            );
+        }
+        let mut actual = BTreeSet::new();
         for row in &nova_nodes.rows {
-            match row.as_slice() {
-                [
-                    TrinoValue::Text(process),
-                    TrinoValue::Boolean(coordinator),
-                    uri,
-                    TrinoValue::Text(version),
-                ] => {
-                    ensure!(
-                        !prepared.installation_ids.values().any(|id| id == process),
-                        "SQL process ID was replaced by installation ID"
-                    );
-                    if *coordinator {
-                        coordinators += 1;
-                        ensure!(
-                            version == &versions["coordinator"],
-                            "FE SQL version differs from its HTTP and build observations"
-                        );
-                        ensure!(
-                            uri == &TrinoValue::Text(expected_uri.clone()),
-                            "NovaRocks FE did not publish the actual primary authority"
-                        );
-                    } else {
-                        ensure!(
-                            *uri == TrinoValue::Null,
-                            "CFG-3d published an unobserved BE HTTP address"
-                        );
-                        ensure!(
-                            backend_versions.get(process).copied() == Some(version),
-                            "BE {process} SQL version differs from its HTTP and build observations"
-                        );
-                        ensure!(
-                            actual_backends.insert(process.clone()),
-                            "duplicate BE SQL process {process}"
-                        );
-                    }
-                }
-                _ => anyhow::bail!("unexpected NovaRocks node row {row:?}"),
+            let [
+                TrinoValue::Text(node_id),
+                TrinoValue::Boolean(is_coordinator),
+                uri,
+                TrinoValue::Text(version),
+                TrinoValue::Text(state),
+            ] = row.as_slice()
+            else {
+                anyhow::bail!("unexpected NovaRocks node row {row:?}");
+            };
+            let instance = INSTANCES
+                .iter()
+                .find(|instance| prepared.installation_ids[*instance] == *node_id)
+                .with_context(|| format!("SQL returned unknown installation {node_id}"))?;
+            ensure!(
+                actual.insert(*instance),
+                "duplicate installation row in the four-role fixture"
+            );
+            ensure!(
+                *is_coordinator == (*instance == "coordinator")
+                    && version == &versions[instance]
+                    && state == "active",
+                "{instance} SQL row disagrees with the actual deployed role: {row:?}"
+            );
+            if *is_coordinator {
+                ensure!(
+                    uri == &TrinoValue::Text(expected_uri.clone()),
+                    "coordinator SQL row did not publish its original HTTP authority"
+                );
+            } else {
+                ensure!(
+                    *uri == TrinoValue::Null,
+                    "worker SQL row published an unknown HTTP address"
+                );
             }
         }
         ensure!(
-            coordinators == 1,
-            "NovaRocks SQL coordinator row count changed"
-        );
-        ensure!(
-            actual_backends.iter().eq(backend_versions.keys()),
-            "SQL did not observe the three launched BE identities"
+            actual == BTreeSet::from(INSTANCES),
+            "candidate omitted a launched installation"
         );
         save(
             &prepared.root,
@@ -381,6 +397,16 @@ impl Scenario for RoleDirectories {
             deadline,
             &prepared.root.join("nova-physical-select-http"),
         )?;
+        let nova_errors = object_errors::observe(
+            &RawTrinoClient::new(
+                migrated.runtime().fe_trino_port,
+                migrated.sql_user(),
+                deadline,
+                &prepared.root.join("nova-object-errors-http"),
+            )?,
+            &schema,
+        )?;
+        save(&prepared.root, "nova-object-errors.json", &nova_errors)?;
         let pages = super::trino_protocol::success(&actor, &query)?;
         let terminal = super::trino_protocol::terminal(&pages)?.json()?;
         let query_id = required_text(&terminal, "id")?;
@@ -467,6 +493,20 @@ impl Scenario for RoleDirectories {
             );
             std::thread::sleep(Duration::from_millis(200));
         }
+        let stock_errors = object_errors::observe(
+            &RawTrinoClient::new(
+                host_port,
+                "root",
+                deadline,
+                &prepared.root.join("stock-object-errors-http"),
+            )?,
+            &schema,
+        )?;
+        save(&prepared.root, "stock-object-errors.json", &stock_errors)?;
+        ensure!(
+            nova_errors == stock_errors,
+            "candidate SQL object responses differ from stock Trino 484: candidate={nova_errors}, stock={stock_errors}"
+        );
         let stock_result = client.execute(&mut session, &query, deadline)?;
         ensure!(
             integer_column(&stock_result)? == [13, 37, 484],

@@ -234,7 +234,7 @@ impl QueryTaskExecution {
         let validation =
             self.dispatcher
                 .validate_queue_request(TaskOperationQueueRequest::task_update(
-                    task.backend_process_id(),
+                    task.worker_process_id(),
                     &domain,
                 ));
         let (disposition, intent) =

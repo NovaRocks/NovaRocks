@@ -476,16 +476,14 @@ mod boundary_tests {
         FailureEvidence, ResourceDimension, ResourceFacts, ResourceScope,
     };
     use novarocks_execution_contract::{SafeDetail, TaskFailure, TerminationDetail};
-    use novarocks_types::{
-        AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
-    };
+    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
 
     fn task(id: u32) -> TaskIdentity {
         TaskIdentity::new(
             QueryExecutionId::new(QueryId::new(61, 21), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(3).unwrap(),
             TaskId::new(id).unwrap(),
-            BackendProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         )
     }
     #[test]
@@ -793,7 +791,7 @@ mod boundary_tests {
     }
     #[test]
     fn only_actual_backend_loss_can_request_a_replacement_process() {
-        let backend = BackendProcessId::new_v7();
+        let backend = WorkerProcessId::new_v7();
         for reason in [
             QueryFailureReason::TransportDeadline,
             QueryFailureReason::TransportRefused,

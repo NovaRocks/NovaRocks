@@ -17,11 +17,11 @@
 //! Projection from a runtime profile tree to task-protocol operator statistics.
 //!
 //! This lives beside the profile model rather than in either role, because the
-//! backend produces the projection and the frontend renders it: a copy on each
+//! backend produces the projection and the coordinator renders it: a copy on each
 //! side would be two authorities over the same counter conventions.
 //!
 //! The counter names read here are the ones the pipeline driver writes and the
-//! frontend's own profile reader already keys by, so the task protocol reports
+//! coordinator's own profile reader already keys by, so the task protocol reports
 //! the same facts the pre-task profile path reported rather than inventing a
 //! parallel vocabulary.
 
@@ -50,7 +50,7 @@ const OUTPUT_ROWS_COUNTER: &str = "PullRowNum";
 /// Time an operator spent working, excluding IO, network and receiver waits.
 ///
 /// This is the only per-operator time the pipeline records, and it is the one
-/// the frontend's profile reader already treats as the operator's time.
+/// the coordinator's profile reader already treats as the operator's time.
 const WALL_TIME_COUNTER: &str = "OperatorTotalTime";
 
 /// The three counters that already have their own projected field.
@@ -505,7 +505,7 @@ mod tests {
     /// The defect this catches: a projection that keeps only the three row and
     /// time counters. Every producer of a diagnostic counter stays correct and
     /// its own tests keep passing; the counter simply stops existing after the
-    /// projection, and every frontend reader of its name then reports zero --
+    /// projection, and every coordinator reader of its name then reports zero --
     /// which reads as "it did not happen" rather than "it was not carried".
     /// `TypedConnectorPageSourcesOpened` lives under `UniqueMetrics` and the
     /// scan's conjunct rows live in `CommonMetrics` beside the projected

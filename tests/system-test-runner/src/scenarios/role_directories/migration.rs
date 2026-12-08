@@ -97,7 +97,7 @@ pub(super) fn prepare_handwritten(
     // The first worker is also the BE template. Stock Trino binds all three
     // individual worker directories, preserving their authored identities.
     let roles = [
-        ("coordinator", "fe", deployment.frontend.as_path()),
+        ("coordinator", "fe", deployment.coordinator.as_path()),
         ("worker0", "be", be0.as_path()),
         ("worker1", "worker1", be1.as_path()),
         ("worker2", "worker2", be2.as_path()),
@@ -372,8 +372,8 @@ fn print_rejected(
     Ok(report)
 }
 
-fn apply_changes(root: &Path, changes: &[Value], frontend: bool) -> Result<Allowed> {
-    let environment = with_environment_edits(Allowed::new(), frontend);
+fn apply_changes(root: &Path, changes: &[Value], coordinator: bool) -> Result<Allowed> {
+    let environment = with_environment_edits(Allowed::new(), coordinator);
     let mut allowed = Allowed::new();
     let mut skips = BTreeSet::new();
     for row in changes {
@@ -415,7 +415,7 @@ fn apply_changes(root: &Path, changes: &[Value], frontend: bool) -> Result<Allow
     Ok(allowed)
 }
 
-fn with_environment_edits(mut allowed: Allowed, frontend: bool) -> Allowed {
+fn with_environment_edits(mut allowed: Allowed, coordinator: bool) -> Allowed {
     let mut extend = |file: &str, keys: &[&str]| {
         allowed
             .entry(file.into())
@@ -445,7 +445,7 @@ fn with_environment_edits(mut allowed: Allowed, frontend: bool) -> Allowed {
         "novarocks.properties",
         &["novarocks.internal-communication.transport"],
     );
-    if frontend {
+    if coordinator {
         extend(
             "novarocks.properties",
             &["novarocks.local-client.port", "novarocks.state-store.path"],

@@ -455,7 +455,7 @@ impl ConnectorDataMutationPlan {
         Ok(())
     }
 
-    /// Canonical, bounded frontend-durable representation. The provider
+    /// Canonical, bounded coordinator-durable representation. The provider
     /// payload remains opaque; decoding revalidates immutable identity and
     /// digest before returning a plan.
     pub fn try_to_wire_v1(&self) -> Result<Bytes, ConnectorError> {

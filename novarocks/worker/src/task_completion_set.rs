@@ -365,9 +365,7 @@ mod tests {
         identity::{ConsumerId, DimensionId, Generation},
         scope::{WorkAdmission, WorkKind},
     };
-    use novarocks_types::{
-        AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
-    };
+    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
     use std::sync::{
         Barrier,
         atomic::{AtomicUsize, Ordering},
@@ -482,7 +480,7 @@ mod tests {
             QueryExecutionId::new(QueryId::new(531, 532), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            BackendProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         );
         let (roles, admitted) = TaskCompletionSet::from_admitted(
             identity,

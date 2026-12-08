@@ -20,7 +20,7 @@
 //! A first refresh writes a fresh, empty staging target. This module makes the
 //! physical rows needed by that append cohort explicit, so the caller can put a
 //! connector writer at the distributed root without materializing data
-//! in the frontend.
+//! in the coordinator.
 
 mod partition_sources;
 pub(crate) mod private_aggregate;
@@ -2717,7 +2717,7 @@ pub(crate) fn prepare_aggregate_first_refresh_write_sql_with_target_schema_and_i
 /// Fan-in aggregate first refresh uses the same state-shaped physical project
 /// as a single aggregate.  The canonical SELECT already contains the pinned
 /// UNION ALL input, so keeping this as a separate entry point makes the shape
-/// contract explicit without reintroducing a frontend materialization phase.
+/// contract explicit without reintroducing a coordinator materialization phase.
 #[allow(
     dead_code,
     reason = "The fan-in aggregate builder is retained for the staged first-refresh handoff."

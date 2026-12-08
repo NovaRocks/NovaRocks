@@ -36,7 +36,7 @@ use novarocks_memory::{
     Account, CapacityError, CoverageReceipt, WorkPublicationError, lane::LaneShards,
 };
 use novarocks_memory_failure::WorkPublicationFailure;
-use novarocks_types::{BackendProcessId, UniqueId};
+use novarocks_types::{UniqueId, WorkerProcessId};
 
 use super::exchange::ExchangeFailure;
 use super::exchange::online_unit::{
@@ -724,7 +724,7 @@ impl ExchangeSlotRegistry {
 
     pub fn sender_states(
         &self,
-        sender: BackendProcessId,
+        sender: WorkerProcessId,
         after: Option<ExchangeStreamIdentity>,
         limit: usize,
     ) -> Vec<ExchangeStreamObservation> {
@@ -743,7 +743,7 @@ impl ExchangeSlotRegistry {
                 continue;
             }
             for (stream, flow) in &state.streams {
-                if stream.source().task().backend_process_id() == sender
+                if stream.source().task().worker_process_id() == sender
                     && after.is_none_or(|after| *stream > after)
                 {
                     page.insert(

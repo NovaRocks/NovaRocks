@@ -233,7 +233,7 @@ impl Scenario for RoleLocalRestIdentity {
                 .scenario_root()
                 .join("role-local-rest-requests.json"),
             serde_json::to_vec_pretty(&serde_json::json!({
-                "frontend": fe,
+                "coordinator": fe,
                 "backends": backends,
                 "unknown_caller_count": unknown,
                 "rows": rows,

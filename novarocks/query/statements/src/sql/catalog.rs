@@ -36,7 +36,7 @@ pub trait SessionCatalogPort:
 
     fn require_external_catalog_ready(&self, catalog_name: &str) -> Result<(), QueryServiceError>;
 
-    /// Resolves one external namespace under the exact connector request
+    /// Resolves one namespace after catalog admission under the exact connector request
     /// admitted by the session statement. The role-local adapter owns any
     /// bounded blocking provider edge; this port never creates a detached
     /// request with default cancellation.

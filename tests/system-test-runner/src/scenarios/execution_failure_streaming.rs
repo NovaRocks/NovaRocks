@@ -587,7 +587,7 @@ fn assert_proposal_marker(
     token: &str,
 ) -> Result<()> {
     ensure!(
-        context.handle().backend_process_id(backend)? == task.backend_process_id(),
+        context.handle().worker_process_id(backend)? == task.worker_process_id(),
         "root proposal came from a different backend process"
     );
     let log = context.handle().be_log_contents(backend)?;
@@ -629,7 +629,7 @@ fn assert_accepted_marker(
     token: &str,
 ) -> Result<()> {
     ensure!(
-        context.handle().backend_process_id(backend)? == task.backend_process_id(),
+        context.handle().worker_process_id(backend)? == task.worker_process_id(),
         "accepted action came from a different backend process"
     );
     let log = context.handle().be_log_contents(backend)?;
@@ -651,7 +651,7 @@ fn assert_accepted_marker(
         format!("execution_id={}", execution_text(task)),
         format!("stage={}", task.stage_id().get()),
         format!("task={}", task.task_id().get()),
-        format!("backend={}", task.backend_process_id()),
+        format!("backend={}", task.worker_process_id()),
         token_field,
     ];
     ensure!(

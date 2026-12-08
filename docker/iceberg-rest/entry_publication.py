@@ -31,7 +31,8 @@ SCHEMA = 2
 # Presentation changes get a fresh immutable identity without rewriting files
 # still pinned by an existing consumer. Readers verify older schema-2 records.
 ROLE_VOCABULARY_REVISION = 16
-RENDERER_REVISION = ROLE_VOCABULARY_REVISION
+COORDINATOR_STATE_STORE_REVISION = 17
+RENDERER_REVISION = COORDINATOR_STATE_STORE_REVISION
 REST_ONLY_REVISION = 14
 ROLE_CATALOGS_REVISION = 10
 ROLE_DIRECTORIES_REVISION = 11

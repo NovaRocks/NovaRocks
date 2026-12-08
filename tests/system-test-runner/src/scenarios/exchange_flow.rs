@@ -156,7 +156,7 @@ pub(super) fn metric(text: &str, name: &str, label: Option<(&str, &str)>) -> Res
 pub(super) fn flow_snapshots(context: &mut ScenarioContext) -> Result<Option<Vec<FlowSnapshot>>> {
     let mut snapshots = Vec::new();
     for index in 0..context.handle().be_count() {
-        let text = context.handle().backend_metrics_text(index)?;
+        let text = context.handle().worker_metrics_text(index)?;
         match metric(&text, "novarocks_exchange_flow_snapshot_available", None)? {
             0 => return Ok(None),
             1 => {}
@@ -380,7 +380,7 @@ impl QueryJob {
 
     /// The original FE is gone, so finish the client without issuing a new
     /// control request against its successor.
-    pub(super) fn finish_after_frontend_exit(&mut self, deadline: Instant) -> Result<Value> {
+    pub(super) fn finish_after_coordinator_exit(&mut self, deadline: Instant) -> Result<Value> {
         let receiver = self
             .result
             .take()
@@ -522,7 +522,7 @@ impl QueryJob {
                     "failure_site": format!("{:?}", terminal.failure_site),
                     "query_id": identity.query_execution_id().query_id().to_string(),
                     "attempt_id": identity.query_execution_id().attempt_id().get(),
-                    "backend_process_id": identity.backend_process_id().to_string(),
+                    "worker_process_id": identity.worker_process_id().to_string(),
                     "stage": identity.stage_id().get(),
                     "task": identity.task_id().get(),
                     "committed_bytes": resource.committed,
@@ -1713,22 +1713,22 @@ fn bind_candidate(
                 "fault stream crosses attempts"
             );
             ensure!(
-                candidate.caller == source.backend_process_id(),
+                candidate.caller == source.worker_process_id(),
                 "signed caller differs from original stream source"
             );
             ensure!(
                 context
                     .handle()
-                    .backend_process_id(candidate.backend_index)?
-                    == destination.backend_process_id(),
+                    .worker_process_id(candidate.backend_index)?
+                    == destination.worker_process_id(),
                 "candidate listener differs from exact destination BE"
             );
             let mut source_found = false;
             let mut destination_found = false;
             for index in 0..context.handle().be_count() {
-                let process = context.handle().backend_process_id(index)?;
-                if process != source.backend_process_id()
-                    && process != destination.backend_process_id()
+                let process = context.handle().worker_process_id(index)?;
+                if process != source.worker_process_id()
+                    && process != destination.worker_process_id()
                 {
                     continue;
                 }
@@ -1758,8 +1758,8 @@ fn bind_candidate(
                     snapshot.as_ref() == Some(&binding),
                     "source observation and Task nomination differ"
                 );
-                source_found |= process == source.backend_process_id();
-                destination_found |= process == destination.backend_process_id();
+                source_found |= process == source.worker_process_id();
+                destination_found |= process == destination.worker_process_id();
             }
             if source_found && destination_found {
                 fault.arm_exchange_exact(&candidate)?;
@@ -1974,7 +1974,7 @@ fn require_unknown_route_refusal(
     context: &mut ScenarioContext,
     evidence: &mut Value,
 ) -> Result<()> {
-    let backend = context.handle().backend_process_id(2)?;
+    let backend = context.handle().worker_process_id(2)?;
     use super::rpc::{authorization_header, raw_unary};
     use bytes::Bytes;
     use novarocks_proto::novarocks as proto;
@@ -1996,7 +1996,7 @@ fn require_unknown_route_refusal(
         novarocks_types::AttemptId::new(1)?,
     )?;
     let process = match trust.local_process_identity() {
-        Some(novarocks_rpc_trust::RpcProcessIdentity::Backend(process)) => process,
+        Some(novarocks_rpc_trust::RpcProcessIdentity::Worker(process)) => process,
         _ => anyhow::bail!("Exchange probe requires its authenticated backend process"),
     };
     let source = novarocks_execution_contract::TaskIdentity::new(
@@ -2431,10 +2431,10 @@ impl ExchangeFlow {
         let source = stream.source().task();
         let destination = stream.destination();
         ensure!(
-            source.backend_process_id().to_string() == scalar::<String>(&backlog.line, "source")?
+            source.worker_process_id().to_string() == scalar::<String>(&backlog.line, "source")?
                 && source.stage_id().get() == scalar::<u32>(&backlog.line, "source_stage")?
                 && source.task_id().get() == scalar::<u32>(&backlog.line, "source_task")?
-                && destination.backend_process_id().to_string()
+                && destination.worker_process_id().to_string()
                     == scalar::<String>(&backlog.line, "destination")?
                 && destination.stage_id().get()
                     == scalar::<u32>(&backlog.line, "destination_stage")?

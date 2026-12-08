@@ -27,7 +27,7 @@
 //!
 //! | role | writer handle | commit fragment |
 //! |---|---|---|
-//! | frontend | encode | decode |
+//! | coordinator | encode | decode |
 //! | backend | decode | encode |
 //!
 //! A role therefore structurally cannot forge the carrier it is supposed to
@@ -108,7 +108,7 @@ impl novarocks_execution_contract::failure::FailureProjection for ConnectorWrite
     }
 }
 
-/// Frontend half: turn one logical write recipe into its carrier.
+/// Coordinator half: turn one logical write recipe into its carrier.
 pub trait ConnectorWriteHandleEncoder: Send + Sync {
     fn owner(&self) -> &str;
 
@@ -120,7 +120,7 @@ pub trait ConnectorWriteHandleEncoder: Send + Sync {
     /// The canonical encoding a budget is charged against.
     ///
     /// It is defined here rather than left to a caller so that the bytes the
-    /// frontend charges and the bytes it submits are the same bytes.
+    /// coordinator charges and the bytes it submits are the same bytes.
     fn canonical_writer_handle_bytes(
         &self,
         handle: &ConnectorWriterHandle,
@@ -221,7 +221,7 @@ where
     }
 }
 
-/// Frontend half: turn a validated carrier back into a provider artifact.
+/// Coordinator half: turn a validated carrier back into a provider artifact.
 pub trait ConnectorWriteFragmentDecoder: Send + Sync {
     fn owner(&self) -> &str;
 

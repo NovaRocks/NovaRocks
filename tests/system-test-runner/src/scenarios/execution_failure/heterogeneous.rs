@@ -276,7 +276,7 @@ impl NodeQueryLimits {
                 "node-query-limit-session-reset.json",
                 &json!({
                     "backend_index": DEFAULT_BACKEND,
-                    "backend_process": process.to_string(),
+                    "worker_process": process.to_string(),
                     "configured_capacity_bytes": DEFAULT_BACKEND_CAPACITY,
                     "admin_limit_bytes": DEFAULT_LIMIT_BYTES,
                     "terminal": terminal_json(&terminal),
@@ -315,7 +315,7 @@ fn observer_process(
     context: &mut ScenarioContext,
     backend: usize,
     selected: &SelectedStatement,
-) -> Result<novarocks_types::BackendProcessId> {
+) -> Result<novarocks_types::WorkerProcessId> {
     Ok(context
         .handle()
         .selected_execution_observation_binding(
@@ -358,9 +358,9 @@ fn observe_rejection(
                 QueryLifecycleFailureSite::Task { identity, .. }
                 | QueryLifecycleFailureSite::TaskControl { identity }
                 | QueryLifecycleFailureSite::RootRead { root: identity },
-            ) => identity.backend_process_id(),
+            ) => identity.worker_process_id(),
             Some(QueryLifecycleFailureSite::Operation { participation, .. }) => {
-                participation.backend_process_id()
+                participation.worker_process_id()
             }
             Some(QueryLifecycleFailureSite::Backend { process }) => *process,
             site => anyhow::bail!("node memory failure omitted the BE process: {site:?}"),
@@ -386,7 +386,7 @@ fn observe_rejection(
             artifact,
             &json!({
                 "backend_index": backend,
-                "backend_process": process.to_string(),
+                "worker_process": process.to_string(),
                 "configured_capacity_bytes": configured_capacity,
                 "admin_limit_bytes": admin_limit,
                 "statement_limit_bytes": session_limit_bytes,

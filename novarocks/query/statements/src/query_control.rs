@@ -162,8 +162,8 @@ fn workload_cancellation_reason(reason: &QueryCancellationReason) -> Cancellatio
         QueryCancellationReason::ClientCancelRequested => CancellationReason::ClientCancelRequested,
         QueryCancellationReason::ClientDisconnected => CancellationReason::ClientDisconnected,
         QueryCancellationReason::DeadlineExceeded { .. } => CancellationReason::DeadlineExceeded,
-        QueryCancellationReason::FrontendDrainDeadlineExceeded { .. } => {
-            CancellationReason::FrontendDrainDeadlineExceeded
+        QueryCancellationReason::CoordinatorDrainDeadlineExceeded { .. } => {
+            CancellationReason::CoordinatorDrainDeadlineExceeded
         }
         QueryCancellationReason::ServerShutdown => CancellationReason::ServerShutdown,
     }
@@ -196,13 +196,13 @@ fn query_cancellation_reason(
             }
             _ => QueryCancellationReason::DeadlineExceeded { timeout_ms: 0 },
         },
-        CancellationReason::FrontendDrainDeadlineExceeded => match requested {
-            QueryCancellationReason::FrontendDrainDeadlineExceeded { timeout_ms } => {
-                QueryCancellationReason::FrontendDrainDeadlineExceeded {
+        CancellationReason::CoordinatorDrainDeadlineExceeded => match requested {
+            QueryCancellationReason::CoordinatorDrainDeadlineExceeded { timeout_ms } => {
+                QueryCancellationReason::CoordinatorDrainDeadlineExceeded {
                     timeout_ms: *timeout_ms,
                 }
             }
-            _ => QueryCancellationReason::FrontendDrainDeadlineExceeded { timeout_ms: 0 },
+            _ => QueryCancellationReason::CoordinatorDrainDeadlineExceeded { timeout_ms: 0 },
         },
         CancellationReason::ServerShutdown => QueryCancellationReason::ServerShutdown,
         CancellationReason::Requested => QueryCancellationReason::ExecutionCancellationRequested,
@@ -221,16 +221,16 @@ pub struct QueryControlSessionGeometry {
 #[cfg(any(test, novarocks_dev_controls))]
 impl Default for QueryApplicationControl {
     fn default() -> Self {
-        Self::new(novarocks_types::FrontendProcessId::new_v7())
+        Self::new(novarocks_types::CoordinatorProcessId::new_v7())
     }
 }
 impl QueryApplicationControl {
-    pub fn new(process: novarocks_types::FrontendProcessId) -> Self {
+    pub fn new(process: novarocks_types::CoordinatorProcessId) -> Self {
         Self::create(process, None)
     }
 
     pub fn with_client_query_history(
-        process: novarocks_types::FrontendProcessId,
+        process: novarocks_types::CoordinatorProcessId,
         config: ClientQueryHistoryConfig,
         account: Option<novarocks_memory::Account>,
     ) -> Self {
@@ -238,7 +238,7 @@ impl QueryApplicationControl {
     }
 
     fn create(
-        process: novarocks_types::FrontendProcessId,
+        process: novarocks_types::CoordinatorProcessId,
         config: Option<(ClientQueryHistoryConfig, Option<novarocks_memory::Account>)>,
     ) -> Self {
         Self {
@@ -1109,7 +1109,7 @@ mod tests {
             .expect("begin statement with lifecycle source");
 
         assert_eq!(
-            source.request(QueryCancellationReason::FrontendDrainDeadlineExceeded {
+            source.request(QueryCancellationReason::CoordinatorDrainDeadlineExceeded {
                 timeout_ms: 300_000,
             }),
             crate::cancellation::QueryCancellationRequestResult::Requested
@@ -1118,7 +1118,7 @@ mod tests {
         assert_eq!(
             control.finish_statement(active.token()),
             StatementFinishOutcome::Cancelled(
-                QueryCancellationReason::FrontendDrainDeadlineExceeded {
+                QueryCancellationReason::CoordinatorDrainDeadlineExceeded {
                     timeout_ms: 300_000,
                 }
             )

@@ -17,7 +17,7 @@
 
 //! Immutable catalog identity and materialization inputs.
 //!
-//! These values deliberately describe catalog content, not a Frontend process
+//! These values deliberately describe catalog content, not a Coordinator process
 //! generation, query attempt, or operation owner.  FE derives a version from
 //! durable desired state; BE compares the validated value exactly and never
 //! recomputes it from provider configuration.
@@ -232,7 +232,7 @@ mod tests {
         use crate::connector::NodeLocalCredentialReference;
         let data = CatalogCredentialBinding::try_new(
             CatalogCredentialPurpose::ObjectStoreData,
-            CredentialConsumerRole::Backend,
+            CredentialConsumerRole::Worker,
             CatalogCredentialMode::NodeLocal(
                 NodeLocalCredentialReference::try_new("worker-source", "blue").unwrap(),
             ),
@@ -240,9 +240,9 @@ mod tests {
         .unwrap();
         let metadata = CatalogCredentialBinding::try_new(
             CatalogCredentialPurpose::ObjectStoreMetadata,
-            CredentialConsumerRole::Frontend,
+            CredentialConsumerRole::Coordinator,
             CatalogCredentialMode::NodeLocal(
-                NodeLocalCredentialReference::try_new("frontend-source", "blue").unwrap(),
+                NodeLocalCredentialReference::try_new("coordinator-source", "blue").unwrap(),
             ),
         )
         .unwrap();
@@ -328,22 +328,22 @@ mod tests {
             vec![
                 static_binding(
                     CatalogCredentialPurpose::CatalogControl,
-                    CredentialConsumerRole::Frontend,
+                    CredentialConsumerRole::Coordinator,
                     "rest-control",
                 ),
                 static_binding(
                     CatalogCredentialPurpose::ObjectStoreMetadata,
-                    CredentialConsumerRole::Frontend,
+                    CredentialConsumerRole::Coordinator,
                     "warehouse-metadata",
                 ),
                 static_binding(
                     CatalogCredentialPurpose::ObjectStoreData,
-                    CredentialConsumerRole::Backend,
+                    CredentialConsumerRole::Worker,
                     "warehouse-data",
                 ),
                 static_binding(
                     CatalogCredentialPurpose::DataCredentialVending,
-                    CredentialConsumerRole::Backend,
+                    CredentialConsumerRole::Worker,
                     "warehouse-executor",
                 ),
             ],
@@ -362,7 +362,7 @@ mod tests {
             properties.execution_properties()
         );
         // The data binding and the vending binding both cross; the two
-        // frontend principals do not. An execution node configured to acquire
+        // coordinator principals do not. An execution node configured to acquire
         // for itself cannot discover that it should if the vending binding is
         // filtered out here (CAD-1 D1).
         let projected = projection
@@ -375,11 +375,11 @@ mod tests {
             vec![
                 (
                     CatalogCredentialPurpose::ObjectStoreData,
-                    CredentialConsumerRole::Backend
+                    CredentialConsumerRole::Worker
                 ),
                 (
                     CatalogCredentialPurpose::DataCredentialVending,
-                    CredentialConsumerRole::Backend
+                    CredentialConsumerRole::Worker
                 ),
             ]
         );

@@ -144,7 +144,7 @@ fn ingress(
         RpcIngressConfig::default(),
         "lane-test",
         false,
-        RpcEndpointDomain::BackendData,
+        RpcEndpointDomain::WorkerData,
     )
     .with_lane_streams(Some(admission.clone()));
     (service, senders)
@@ -173,7 +173,7 @@ fn held(admission: &RpcTransportAdmission, lane: RpcLane) -> usize {
 async fn served_stream_position_outlives_the_handler_and_returns_at_body_eof() {
     let recorder = Arc::new(Recorder::default());
     let admission = RpcTransportAdmission::with_parts(
-        TransportRole::Backend,
+        TransportRole::Worker,
         AdmissionDimensions::frozen().unwrap(),
         Some(recorder.clone()),
     )
@@ -585,11 +585,11 @@ impl NovaRocksGrpc for LaneProbe {
     }
 }
 
-fn frontend_trust() -> Arc<RpcTrust> {
-    let trust = crate::backend_test_support::test_backend_rpc_trust();
+fn coordinator_trust() -> Arc<RpcTrust> {
+    let trust = crate::worker_test_support::test_backend_rpc_trust();
     trust
-        .bind_process_identity(RpcProcessIdentity::Frontend(
-            novarocks_types::FrontendProcessId::new_v7(),
+        .bind_process_identity(RpcProcessIdentity::Coordinator(
+            novarocks_types::CoordinatorProcessId::new_v7(),
         ))
         .unwrap();
     trust
@@ -603,7 +603,7 @@ fn data_listener(admission: &RpcTransportAdmission, trust: &Arc<RpcTrust>) -> Rp
         trust.clone(),
         RpcIncomingAdapter::plaintext(),
         "lane-test",
-        RpcEndpointDomain::BackendData,
+        RpcEndpointDomain::WorkerData,
         "rpc-lane-test",
         || {},
         || {},
@@ -676,7 +676,7 @@ async fn drain(mut body: h2::RecvStream) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn first_authenticated_head_ends_bootstrap_and_a_silent_connection_closes_at_its_deadline() {
     let admission = RpcTransportAdmission::new().unwrap();
-    let trust = frontend_trust();
+    let trust = coordinator_trust();
     let mut listener = data_listener(&admission, &trust);
     let class = TransportClass::Data;
     let (positions, handshakes) = (
@@ -753,7 +753,7 @@ async fn first_authenticated_head_ends_bootstrap_and_a_silent_connection_closes_
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn served_subscription_holds_its_position_until_the_client_resets_the_stream() {
     let admission = RpcTransportAdmission::new().unwrap();
-    let trust = frontend_trust();
+    let trust = coordinator_trust();
     let mut listener = data_listener(&admission, &trust);
     let mut client = H2Client::connect(listener.bound_addr()).await;
     let response = client.send(&trust, RpcMethod::SubscribeTaskStatus).await;
@@ -796,10 +796,10 @@ async fn served_subscription_holds_its_position_until_the_client_resets_the_stre
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn every_frontend_dial_takes_admission_and_refusal_opens_no_socket() {
+async fn every_coordinator_dial_takes_admission_and_refusal_opens_no_socket() {
     let recorder = Arc::new(Recorder::default());
     let admission = RpcTransportAdmission::with_parts(
-        TransportRole::Frontend,
+        TransportRole::Coordinator,
         AdmissionDimensions {
             data_positions: 1,
             control_positions: 1,
@@ -811,10 +811,10 @@ async fn every_frontend_dial_takes_admission_and_refusal_opens_no_socket() {
     .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = novarocks_types::RpcEndpoint::from_socket_addr(listener.local_addr().unwrap());
-    let connector = frontend_lane_connector(
+    let connector = coordinator_lane_connector(
         novarocks_rpc_trust::RpcEndpointConnector::plaintext(endpoint),
         admission.clone(),
-        FrontendRpcLane::ResultData,
+        CoordinatorRpcLane::ResultData,
     );
     let uri: hyper::http::Uri = "http://lane.invalid".parse().unwrap();
     let first = bounded(connector.clone().oneshot(uri.clone()))
@@ -863,7 +863,7 @@ fn lane_manifest_mapping_and_classes_are_exact() {
         if let Some(lane) = lane {
             assert_eq!(
                 lane.class() == TransportClass::Control,
-                contract.endpoint == RpcEndpointDomain::BackendControl,
+                contract.endpoint == RpcEndpointDomain::WorkerControl,
                 "{:?}",
                 contract.method
             );
@@ -872,17 +872,26 @@ fn lane_manifest_mapping_and_classes_are_exact() {
     let indices: std::collections::BTreeSet<_> =
         RpcLane::ALL.iter().map(|lane| lane.index()).collect();
     assert_eq!(indices.len(), RpcLane::COUNT);
-    assert_eq!(frontend_lane_connections(FrontendRpcLane::ResultData), 4);
-    assert_eq!(frontend_lane_connections(FrontendRpcLane::Observation), 4);
-    assert_eq!(frontend_lane_connections(FrontendRpcLane::Submission), 2);
     assert_eq!(
-        frontend_lane_connections(FrontendRpcLane::LifecycleControl),
+        coordinator_lane_connections(CoordinatorRpcLane::ResultData),
+        4
+    );
+    assert_eq!(
+        coordinator_lane_connections(CoordinatorRpcLane::Observation),
+        4
+    );
+    assert_eq!(
+        coordinator_lane_connections(CoordinatorRpcLane::Submission),
+        2
+    );
+    assert_eq!(
+        coordinator_lane_connections(CoordinatorRpcLane::LifecycleControl),
         1
     );
     let g = ResultSupportGeometry::V1;
     assert_eq!(
         crate::rpc_transport_admission::incoming_lane_stream_limit(
-            TransportRole::Backend,
+            TransportRole::Worker,
             RpcLane::ResultData,
             &g
         )
@@ -891,7 +900,7 @@ fn lane_manifest_mapping_and_classes_are_exact() {
     );
     assert_eq!(
         crate::rpc_transport_admission::incoming_lane_stream_limit(
-            TransportRole::Frontend,
+            TransportRole::Coordinator,
             RpcLane::ResultData,
             &g
         )

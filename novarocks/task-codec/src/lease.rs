@@ -80,7 +80,7 @@ pub fn encode_lease_grant(value: LeaseGrant) -> novarocks::ParticipationLeaseGra
 
 /// Decodes a lease receipt.
 ///
-/// The effective duration is the only one a frontend may schedule from, so it
+/// The effective duration is the only one a coordinator may schedule from, so it
 /// is validated as strictly as the requested one.
 pub fn decode_lease_receipt(
     src: &novarocks::ParticipationLeaseReceipt,

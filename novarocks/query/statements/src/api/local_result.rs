@@ -15,10 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Bounded construction of Frontend-local results.
+//! Bounded construction of Coordinator-local results.
 //!
 //! SHOW, information_schema, EXPLAIN and management commands build their
-//! results on the Frontend under one Local result position. A local source
+//! results on the Coordinator under one Local result position. A local source
 //! pushes its rows here one at a time; each row is checked against the frozen
 //! local bound before any of its cells is appended, so a source too large for
 //! the position is refused while it grows, not materialized and then sliced.

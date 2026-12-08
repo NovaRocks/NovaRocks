@@ -90,8 +90,8 @@ use novarocks_result_types::{
     RenderType, RootOutputContract, RootOutputKind, RootProfileId, RootProfileV1,
 };
 use novarocks_types::{
-    AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
-    UniqueId,
+    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId, UniqueId,
+    WorkerProcessId,
 };
 use novarocks_worker::result_buffer::ResultRetainedBudget;
 use novarocks_worker::root_result_channel::RootResultChannel;
@@ -597,10 +597,11 @@ impl Fixture {
         gate: Option<Arc<Gate>>,
         history: Option<novarocks_worker::WorkerHistoryCapture>,
     ) -> Self {
-        let backend = BackendProcessId::new_v7();
+        let backend = WorkerProcessId::new_v7();
         let execution =
             QueryExecutionId::new(QueryId::new(32100, 32101), AttemptId::new(1).unwrap()).unwrap();
-        let participation = ParticipationRef::new(execution, FrontendProcessId::new_v7(), backend);
+        let participation =
+            ParticipationRef::new(execution, CoordinatorProcessId::new_v7(), backend);
         let identity = TaskIdentity::new(
             execution,
             StageId::new(1).unwrap(),
@@ -938,7 +939,7 @@ fn deadline(control: &WorkerTaskControl) -> novarocks_worker::WorkerMonotonicIns
     control.now().saturating_add(Duration::from_secs(10))
 }
 fn start_node(
-    backend: BackendProcessId,
+    backend: WorkerProcessId,
     clock: Arc<ManualClock>,
     execution: Arc<Host>,
     health: Arc<novarocks_execution::runtime::execution_health::ExecutionHealth>,
@@ -1140,14 +1141,14 @@ mod root_observation_tests {
         scope::ProcessBinding,
         session::{DomainGrant, SessionDeclaration, SessionRole},
     };
-    use novarocks_native_adapter::test_observation_controls::{BackendObservationControls, DOMAIN};
+    use novarocks_native_adapter::test_observation_controls::{DOMAIN, WorkerObservationControls};
     use serde_json::json;
 
     struct Session {
         _directory: tempfile::TempDir,
         role: RoleSessionOwner,
         runner: RunnerSession,
-        controls: Arc<BackendObservationControls>,
+        controls: Arc<WorkerObservationControls>,
         observer: Arc<dyn TestEventObserver>,
     }
 
@@ -1163,7 +1164,7 @@ mod root_observation_tests {
                 schema_version: 1,
                 session_id: "root-observation-be".into(),
                 launch_id: "root-observation-launch".into(),
-                role: SessionRole::Be,
+                role: SessionRole::Worker,
                 lifetime_millis: 3000,
                 liveness_socket: root.join("live.sock"),
                 handshake_secret: "r".repeat(32),
@@ -1183,13 +1184,13 @@ mod root_observation_tests {
             };
             let path = root.join("session.json");
             declaration.write_private(&path).unwrap();
-            let prepared = PreparedRoleSession::read_and_claim(&path, SessionRole::Be).unwrap();
+            let prepared = PreparedRoleSession::read_and_claim(&path, SessionRole::Worker).unwrap();
             let runner = RunnerSession::start(declaration).unwrap();
             let role = prepared
-                .bind(ProcessBinding::Backend(task.backend_process_id()))
+                .bind(ProcessBinding::Worker(task.worker_process_id()))
                 .unwrap();
             let controls = Arc::new(
-                BackendObservationControls::from_grants(role.scope().grants_for(DOMAIN)).unwrap(),
+                WorkerObservationControls::from_grants(role.scope().grants_for(DOMAIN)).unwrap(),
             );
             let observer = controls
                 .observation_for("task-protocol", execution)
@@ -1381,7 +1382,7 @@ mod root_observation_tests {
             task.query_execution_id(),
             task.stage_id(),
             task.task_id(),
-            BackendProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         );
         let foreign_attempt = TaskIdentity::new(
             QueryExecutionId::new(
@@ -1391,7 +1392,7 @@ mod root_observation_tests {
             .unwrap(),
             task.stage_id(),
             task.task_id(),
-            task.backend_process_id(),
+            task.worker_process_id(),
         );
         for foreign in [foreign_backend, foreign_attempt] {
             let session = Session::new(foreign);
@@ -1853,7 +1854,7 @@ async fn identity_and_output_mismatch_are_typed_without_fallback() {
         task.query_execution_id(),
         StageId::new(1).unwrap(),
         TaskId::new(2).unwrap(),
-        task.backend_process_id(),
+        task.worker_process_id(),
     );
     let request = RootResultRead::try_new(
         unknown,
@@ -2882,7 +2883,7 @@ async fn unary_unknown_root_refusal_carries_original_domain_fact_without_ack() {
         actual.query_execution_id(),
         actual.stage_id(),
         TaskId::new(2).unwrap(),
-        actual.backend_process_id(),
+        actual.worker_process_id(),
     );
     let read = RootResultRead::try_new(
         unknown,
@@ -2925,14 +2926,14 @@ mod end_observation {
         session::{DomainGrant, SessionDeclaration, SessionRole},
         target_binding::StatementExecutionBinding,
     };
-    use novarocks_native_adapter::test_observation_controls::{BackendObservationControls, DOMAIN};
+    use novarocks_native_adapter::test_observation_controls::{DOMAIN, WorkerObservationControls};
     use serde_json::json;
 
     struct ObservationSession {
         _directory: tempfile::TempDir,
         role: RoleSessionOwner,
         runner: RunnerSession,
-        controls: Arc<BackendObservationControls>,
+        controls: Arc<WorkerObservationControls>,
     }
     impl ObservationSession {
         fn new(task: TaskIdentity, execution: QueryExecutionId) -> Self {
@@ -2945,7 +2946,7 @@ mod end_observation {
                 schema_version: 1,
                 session_id: "root-end-be".into(),
                 launch_id: "root-end-launch".into(),
-                role: SessionRole::Be,
+                role: SessionRole::Worker,
                 lifetime_millis: 3000,
                 liveness_socket: root.join("live.sock"),
                 handshake_secret: "e".repeat(32),
@@ -2962,16 +2963,16 @@ mod end_observation {
             };
             let file = root.join("session.json");
             declaration.write_private(&file).unwrap();
-            let prepared = PreparedRoleSession::read_and_claim(&file, SessionRole::Be).unwrap();
+            let prepared = PreparedRoleSession::read_and_claim(&file, SessionRole::Worker).unwrap();
             let runner = RunnerSession::start(declaration).unwrap();
             let role = prepared
-                .bind(ProcessBinding::Backend(task.backend_process_id()))
+                .bind(ProcessBinding::Worker(task.worker_process_id()))
                 .unwrap();
             StatementExecutionBinding::new(
                 "root-end-be".into(),
                 "root-end".into(),
                 0,
-                task.backend_process_id(),
+                task.worker_process_id(),
                 execution,
             )
             .unwrap()
@@ -2986,7 +2987,7 @@ mod end_observation {
             )
             .unwrap();
             let controls = Arc::new(
-                BackendObservationControls::from_grants(role.scope().grants_for(DOMAIN)).unwrap(),
+                WorkerObservationControls::from_grants(role.scope().grants_for(DOMAIN)).unwrap(),
             );
             Self {
                 _directory: directory,
@@ -3062,7 +3063,7 @@ mod end_observation {
             task.query_execution_id(),
             task.stage_id(),
             TaskId::new(2).unwrap(),
-            task.backend_process_id(),
+            task.worker_process_id(),
         );
         let request = RootResultRead::try_new(
             wrong_task,

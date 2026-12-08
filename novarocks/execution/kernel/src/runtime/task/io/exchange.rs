@@ -152,7 +152,7 @@ pub(crate) mod test_support {
                 self.base.query_execution_id(),
                 StageId::new(1).unwrap(),
                 TaskId::new(u32::try_from(states.len() + 1).unwrap()).unwrap(),
-                self.base.backend_process_id(),
+                self.base.worker_process_id(),
             );
             let owner = crate::runtime::task_control::test_support::owner_for(identity);
             let control = Arc::new(RuntimeErrorState::for_task(Arc::new(
@@ -429,7 +429,7 @@ pub(crate) mod test_support {
         ) -> Result<(), novarocks_failure_types::FailureFact> {
             self.watches.lock().unwrap().insert(stream, wake.clone());
             let observations = self.port.unit_sender_states(
-                stream.source().task().backend_process_id(),
+                stream.source().task().worker_process_id(),
                 None,
                 usize::MAX,
             )?;

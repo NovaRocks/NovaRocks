@@ -32,7 +32,7 @@ fn all_scope_reasons_preserve_the_four_existing_consequence_classes() {
             AttemptFailureClass::DeadlineExceeded,
         ),
         (
-            R::FrontendDrainDeadlineExceeded,
+            R::CoordinatorDrainDeadlineExceeded,
             LogicalConclusion::Failed,
             AttemptStopReason::DrainDeadline,
             QueryExecutionErrorKind::DeadlineExceeded,
@@ -111,10 +111,10 @@ fn cancellation_detail_has_one_author_and_preserves_the_drain_identity() {
         "logical execution deadline expired before success EOF"
     );
     assert_eq!(
-        cancellation_decision(LogicalCancellationReason::FrontendDrainDeadlineExceeded)
+        cancellation_decision(LogicalCancellationReason::CoordinatorDrainDeadlineExceeded)
             .failure
             .message(),
-        "FRONTEND_DRAIN_DEADLINE_EXCEEDED: frontend drain deadline exceeded"
+        "COORDINATOR_DRAIN_DEADLINE_EXCEEDED: coordinator drain deadline exceeded"
     );
     assert_eq!(
         cancellation_decision(LogicalCancellationReason::ClientCancelRequested)

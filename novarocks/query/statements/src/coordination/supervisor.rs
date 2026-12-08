@@ -37,7 +37,7 @@ use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use novarocks_types::identity::{
-    AttemptId, FrontendProcessId, LocalQuerySequence, QueryExecutionId, QueryIdAttribution,
+    AttemptId, CoordinatorProcessId, LocalQuerySequence, QueryExecutionId, QueryIdAttribution,
     QueryProcessNamespace,
 };
 use novarocks_workload_control::{
@@ -503,7 +503,7 @@ impl LogicalExecutionSupervisor {
         runtime: Handle,
         backend: Arc<dyn LogicalExecutionBackendPort>,
         namespace: QueryProcessNamespace,
-        frontend_process_id: FrontendProcessId,
+        coordinator_process_id: CoordinatorProcessId,
         config: LogicalExecutionSupervisorConfig,
     ) -> Result<(Self, QueryExecutionClient), WorkError> {
         Self::try_with_clock(
@@ -513,7 +513,7 @@ impl LogicalExecutionSupervisor {
             runtime,
             backend,
             namespace,
-            frontend_process_id,
+            coordinator_process_id,
             config,
             Arc::new(super::ProcessMonotonicClock::new()),
         )
@@ -528,7 +528,7 @@ impl LogicalExecutionSupervisor {
         runtime: Handle,
         backend: Arc<dyn LogicalExecutionBackendPort>,
         namespace: QueryProcessNamespace,
-        frontend_process_id: FrontendProcessId,
+        coordinator_process_id: CoordinatorProcessId,
         config: LogicalExecutionSupervisorConfig,
         clock: Arc<dyn MonotonicClock>,
     ) -> Result<(Self, QueryExecutionClient), WorkError> {
@@ -546,7 +546,7 @@ impl LogicalExecutionSupervisor {
             runtime,
             backend,
             namespace,
-            frontend_process_id,
+            coordinator_process_id,
             config,
             clock,
         )
@@ -560,7 +560,7 @@ impl LogicalExecutionSupervisor {
         runtime: Handle,
         backend: Arc<dyn LogicalExecutionBackendPort>,
         namespace: QueryProcessNamespace,
-        frontend_process_id: FrontendProcessId,
+        coordinator_process_id: CoordinatorProcessId,
         config: LogicalExecutionSupervisorConfig,
         clock: Arc<dyn MonotonicClock>,
     ) -> Result<(Self, QueryExecutionClient), WorkError>
@@ -579,7 +579,7 @@ impl LogicalExecutionSupervisor {
             shutdown: shutdown_rx.clone(),
             query_ids,
             backend,
-            frontend_process_id,
+            coordinator_process_id,
             config,
             clock,
             registry: registry_handle.clone(),
@@ -770,7 +770,7 @@ struct QueryExecutionDriverHandle {
     shutdown: watch::Receiver<bool>,
     query_ids: Arc<ProcessQueryIdAllocator>,
     backend: Arc<dyn LogicalExecutionBackendPort>,
-    frontend_process_id: FrontendProcessId,
+    coordinator_process_id: CoordinatorProcessId,
     config: LogicalExecutionSupervisorConfig,
     clock: Arc<dyn MonotonicClock>,
     registry: LogicalExecutionRuntimeRegistryHandle,
@@ -820,7 +820,7 @@ impl QueryExecutionDriver for QueryExecutionDriverHandle {
             reply,
             reserved,
             query_ids: Arc::clone(&self.query_ids),
-            frontend_process_id: self.frontend_process_id,
+            coordinator_process_id: self.coordinator_process_id,
             config: self.config,
             clock: Arc::clone(&self.clock),
             registry: self.registry.clone(),
@@ -1176,7 +1176,7 @@ fn start_cancellation_error(reason: CancellationReason) -> QueryExecutionError {
 /// Project only the actual workload cancellation verdict, without inventing a Task phase.
 fn cancellation_error(reason: CancellationReason, detail: &'static str) -> QueryExecutionError {
     let reason = match reason {
-        CancellationReason::FrontendDrainDeadlineExceeded => {
+        CancellationReason::CoordinatorDrainDeadlineExceeded => {
             return QueryExecutionError::from_execution(
                 crate::session_outcome::governed_cancellation_failure_input(reason),
             );
@@ -1217,7 +1217,7 @@ struct BackendLogicalRoleInput {
     reply: oneshot::Sender<Result<ExecutionOutputObligation, QueryExecutionError>>,
     reserved: Option<ReservedExecutionIdentity>,
     query_ids: Arc<ProcessQueryIdAllocator>,
-    frontend_process_id: FrontendProcessId,
+    coordinator_process_id: CoordinatorProcessId,
     config: LogicalExecutionSupervisorConfig,
     clock: Arc<dyn MonotonicClock>,
     registry: LogicalExecutionRuntimeRegistryHandle,
@@ -1585,7 +1585,7 @@ async fn run_logical_role(
         reply,
         reserved,
         query_ids,
-        frontend_process_id,
+        coordinator_process_id,
         config,
         clock,
         registry,
@@ -1769,12 +1769,12 @@ async fn run_logical_role(
     let owner = dormant.as_mut();
     let schedule = match build_attempt_schedule_with_catalogs(
         initial_execution,
-        frontend_process_id,
+        coordinator_process_id,
         &prepared.eligible_backends,
         &prepared.scheduling,
         owner.catalog_placement(),
         #[cfg(novarocks_dev_controls)]
-        owner.test_preferred_backend_process(initial_execution),
+        owner.test_preferred_worker_process(initial_execution),
     ) {
         Ok(schedule) => schedule,
         Err(error) => {
@@ -1974,7 +1974,7 @@ async fn run_logical_role(
         reservation.runtime_registration(),
         activation,
         Arc::new(schedule),
-        frontend_process_id,
+        coordinator_process_id,
         clock,
         cancellation.clone(),
     ));
@@ -2204,7 +2204,7 @@ mod tests {
     use novarocks_execution_contract::{SafeDetail, failure::FailureProjection};
     use novarocks_result_types::{FrozenRootOutput, RootOutputContract, RootProfileId};
     use novarocks_types::identity::{
-        AttemptId, FrontendProcessId, QueryExecutionId, QueryProcessNamespace,
+        AttemptId, CoordinatorProcessId, QueryExecutionId, QueryProcessNamespace,
     };
     use novarocks_workload_control::{
         CancellationReason, PollCompletion, ResourceConfig, RolePollBank, RootWork, WorkClass,

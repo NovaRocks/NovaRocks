@@ -17,20 +17,21 @@
 
 //! Original FE stdout observation only; no minted identity or Unix Snapshot fallback.
 use anyhow::{Result, bail, ensure};
-use novarocks_types::FrontendProcessId;
+use novarocks_types::CoordinatorProcessId;
 use std::io::Read;
 use std::time::Instant;
 
 pub(crate) const SCAN_BYTES: u64 = 2 * 1024 * 1024;
 const STEM: &[u8] =
-    novarocks_failpoint::observation_marker::MEM_1_M07_ROOT_OBSERVATION_FE.as_bytes();
+    novarocks_failpoint::observation_marker::MEM_1_M07_ROOT_OBSERVATION_COORDINATOR.as_bytes();
 #[cfg(test)]
 const BASE: &[u8] = &const {
-    let marker = novarocks_failpoint::observation_marker::MEM_1_M07_ROOT_OBSERVATION_FE.as_bytes();
+    let marker =
+        novarocks_failpoint::observation_marker::MEM_1_M07_ROOT_OBSERVATION_COORDINATOR.as_bytes();
     let suffix = b" ";
-    let mut bytes = [0; novarocks_failpoint::observation_marker::MEM_1_M07_ROOT_OBSERVATION_FE
-        .len()
-        + b" ".len()];
+    let mut bytes = [0;
+        novarocks_failpoint::observation_marker::MEM_1_M07_ROOT_OBSERVATION_COORDINATOR.len()
+            + b" ".len()];
     let mut index = 0;
     while index < marker.len() {
         bytes[index] = marker[index];
@@ -44,11 +45,12 @@ const BASE: &[u8] = &const {
     bytes
 };
 const PREFIX: &[u8] = &const {
-    let marker = novarocks_failpoint::observation_marker::MEM_1_M07_ROOT_OBSERVATION_FE.as_bytes();
-    let suffix = b" frontend_process_id=";
-    let mut bytes = [0; novarocks_failpoint::observation_marker::MEM_1_M07_ROOT_OBSERVATION_FE
-        .len()
-        + b" frontend_process_id=".len()];
+    let marker =
+        novarocks_failpoint::observation_marker::MEM_1_M07_ROOT_OBSERVATION_COORDINATOR.as_bytes();
+    let suffix = b" coordinator_process_id=";
+    let mut bytes = [0;
+        novarocks_failpoint::observation_marker::MEM_1_M07_ROOT_OBSERVATION_COORDINATOR.len()
+            + b" coordinator_process_id=".len()];
     let mut index = 0;
     while index < marker.len() {
         bytes[index] = marker[index];
@@ -62,7 +64,7 @@ const PREFIX: &[u8] = &const {
     bytes
 };
 const LINE_BYTES: usize = 384;
-fn parse(line: &[u8]) -> Result<FrontendProcessId> {
+fn parse(line: &[u8]) -> Result<CoordinatorProcessId> {
     ensure!(
         line.len() == PREFIX.len() + 36 && line.starts_with(PREFIX),
         "root observation FE marker fields or length are invalid"
@@ -95,7 +97,7 @@ fn parse(line: &[u8]) -> Result<FrontendProcessId> {
         count == 16 && half.is_none(),
         "root observation FE marker UUID width is invalid"
     );
-    FrontendProcessId::try_from_bytes(bytes).map_err(anyhow::Error::new)
+    CoordinatorProcessId::try_from_bytes(bytes).map_err(anyhow::Error::new)
 }
 /// Read the complete bounded original log snapshot, with fixed scratch and line storage.
 /// Long unrelated lines are skipped; malformed/truncated candidate lines are never repaired.
@@ -103,7 +105,7 @@ pub(crate) fn scan(
     reader: &mut dyn Read,
     length: u64,
     original_deadline: Instant,
-) -> Result<FrontendProcessId> {
+) -> Result<CoordinatorProcessId> {
     ensure!(
         length <= SCAN_BYTES,
         "root observation original FE log exceeds scan bound"
@@ -197,11 +199,12 @@ mod tests {
     use std::time::Duration;
     const LINE: &[u8] = &const {
         let marker =
-            novarocks_failpoint::observation_marker::MEM_1_M07_ROOT_OBSERVATION_FE.as_bytes();
-        let suffix = b" frontend_process_id=01890f6e-7a00-7123-8123-456789abcdef\n";
-        let mut bytes = [0; novarocks_failpoint::observation_marker::MEM_1_M07_ROOT_OBSERVATION_FE
-            .len()
-            + b" frontend_process_id=01890f6e-7a00-7123-8123-456789abcdef\n".len()];
+            novarocks_failpoint::observation_marker::MEM_1_M07_ROOT_OBSERVATION_COORDINATOR
+                .as_bytes();
+        let suffix = b" coordinator_process_id=01890f6e-7a00-7123-8123-456789abcdef\n";
+        let mut bytes = [0;
+            novarocks_failpoint::observation_marker::MEM_1_M07_ROOT_OBSERVATION_COORDINATOR.len()
+                + b" coordinator_process_id=01890f6e-7a00-7123-8123-456789abcdef\n".len()];
         let mut index = 0;
         while index < marker.len() {
             bytes[index] = marker[index];
@@ -214,7 +217,7 @@ mod tests {
         }
         bytes
     };
-    fn decode(bytes: &[u8]) -> Result<FrontendProcessId> {
+    fn decode(bytes: &[u8]) -> Result<CoordinatorProcessId> {
         scan(
             &mut Cursor::new(bytes),
             bytes.len() as u64,
@@ -283,7 +286,7 @@ mod tests {
         for suffix in [
             STEM,
             BASE,
-            b"NOVAROCKS_MEM_1_M07_ROOT_OBSERVATION_FEbad=1".as_slice(),
+            b"NOVAROCKS_MEM_1_M07_ROOT_OBSERVATION_COORDINATORbad=1".as_slice(),
         ] {
             let mut log = LINE.to_vec();
             log.extend_from_slice(suffix);
@@ -299,12 +302,12 @@ mod tests {
     #[test]
     fn neutral_source_does_not_accept_an_exact_gate_marker() {
         let old = &const {
-            let marker =
-                novarocks_failpoint::observation_marker::MEM_1_M07_EXACT_MYSQL_FE.as_bytes();
-            let suffix = b" frontend_process_id=01890f6e-7a00-7123-8123-456789abcdef\n";
-            let mut bytes = [0; novarocks_failpoint::observation_marker::MEM_1_M07_EXACT_MYSQL_FE
-                .len()
-                + b" frontend_process_id=01890f6e-7a00-7123-8123-456789abcdef\n".len()];
+            let marker = novarocks_failpoint::observation_marker::MEM_1_M07_EXACT_MYSQL_COORDINATOR
+                .as_bytes();
+            let suffix = b" coordinator_process_id=01890f6e-7a00-7123-8123-456789abcdef\n";
+            let mut bytes = [0;
+                novarocks_failpoint::observation_marker::MEM_1_M07_EXACT_MYSQL_COORDINATOR.len()
+                    + b" coordinator_process_id=01890f6e-7a00-7123-8123-456789abcdef\n".len()];
             let mut index = 0;
             while index < marker.len() {
                 bytes[index] = marker[index];

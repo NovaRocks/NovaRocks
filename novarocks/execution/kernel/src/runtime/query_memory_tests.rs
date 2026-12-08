@@ -17,7 +17,7 @@
 use super::*;
 use novarocks_memory::{AccountKind, AuthorityConfig, ExternalRef};
 use novarocks_types::QueryId;
-use novarocks_types::identity::{AttemptId, BackendProcessId, StageId, TaskId};
+use novarocks_types::identity::{AttemptId, StageId, TaskId, WorkerProcessId};
 fn authority() -> Arc<MemoryAuthority> {
     let mut cfg = AuthorityConfig::new(1 << 30, 1 << 29, 1 << 29);
     cfg.max_accounts = 32;
@@ -33,7 +33,7 @@ fn identity(attempt: u64) -> TaskIdentity {
         execution(attempt),
         StageId::new(1).unwrap(),
         TaskId::new(1).unwrap(),
-        BackendProcessId::new_v7(),
+        WorkerProcessId::new_v7(),
     )
 }
 #[test]
@@ -109,7 +109,7 @@ fn mem_a1_actual_runtime_builder_and_driver_transport_validate_identity_before_u
         query_options: None,
         query_id: query,
         task_key: None,
-        backend_num: None,
+        instance_ordinal: None,
         mem_tracker: None,
         runtime_filter_session: None,
         execution_runtime: Some(runtime.clone()),

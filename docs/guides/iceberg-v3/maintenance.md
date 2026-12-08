@@ -79,7 +79,7 @@ Trino `updateType` 为 `ALTER TABLE EXECUTE`，不填 `updateCount`；客户端�
 成功生成的 `replace` 快照从父链继承最近的统计登记，Puffin 副本保留 blob 原始来源。
 旧快照过期与物理回收各自取证。见 [ADR-0251](../../adr/ADR-0251-iceberg-maintenance-commits-by-operation.md)。
 
-实现入口为 `novarocks/server/frontend/src/query_execution/maintenance/rewrite_job/direct.rs`，
+实现入口为 `novarocks/server/coordinator/src/query_execution/maintenance/rewrite_job/direct.rs`，
 共享业务算法在 `novarocks/maintenance/tables/src/product.rs`，Iceberg 选择与提交在
 `novarocks/connector/iceberg/src/distributed_rewrite/` 和
 `novarocks/connector/iceberg/src/commit/selected_rewrite.rs`。

@@ -277,7 +277,7 @@ impl RemoteConvergence {
         }
         match observation {
             MembershipObservation::ExactReplacement(current)
-                if current != participation.backend_process_id() =>
+                if current != participation.worker_process_id() =>
             {
                 self.evidence.push((
                     participation,
@@ -328,7 +328,7 @@ impl RemoteConvergence {
 mod tests {
     use super::*;
     use crate::{capacity::QueueStage, config::DispatchLane};
-    use novarocks_types::BackendProcessId;
+    use novarocks_types::WorkerProcessId;
     use std::{collections::BTreeMap, num::NonZeroU64, time::Duration};
     struct Units {
         left: usize,
@@ -353,7 +353,7 @@ mod tests {
             &mut self,
             _: DispatchLane,
             _: bool,
-            _: BackendProcessId,
+            _: WorkerProcessId,
             _: usize,
             _: usize,
         ) -> QueueStage {
@@ -542,7 +542,7 @@ mod tests {
             remote.start_pass();
             let first = remote.targets[0];
             let observation = if matches!(observation, MembershipObservation::ExactReplacement(_)) {
-                MembershipObservation::ExactReplacement(first.backend_process_id())
+                MembershipObservation::ExactReplacement(first.worker_process_id())
             } else {
                 observation
             };
@@ -737,7 +737,7 @@ mod tests {
             assert_eq!(
                 execution
                     .graph()
-                    .participation_on_backend(part.backend_process_id()),
+                    .participation_on_backend(part.worker_process_id()),
                 Some(part)
             );
         }

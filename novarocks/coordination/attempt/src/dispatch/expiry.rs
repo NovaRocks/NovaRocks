@@ -20,13 +20,13 @@
 use super::{ExpiredOperation, OperationDispatcher};
 use crate::capacity::StepContext;
 use novarocks_coordination_types::MonotonicInstant;
-use novarocks_types::BackendProcessId;
+use novarocks_types::WorkerProcessId;
 use std::ops::Bound::{Excluded, Unbounded};
 
 #[derive(Debug)]
 pub(crate) struct QueueExpiryCursor {
     cut: MonotonicInstant,
-    backend: Option<BackendProcessId>,
+    backend: Option<WorkerProcessId>,
     lane: usize,
     after: Option<i128>,
     complete: bool,
@@ -62,7 +62,7 @@ impl QueueExpiryCursor {
                 .first()
                 .is_none_or(|&(queued_at, _)| {
                     self.cut.saturating_duration_since(queued_at)
-                        < dispatcher.transport.frontend_queue_residence()
+                        < dispatcher.transport.coordinator_queue_residence()
                 })
             {
                 self.complete = true;
@@ -115,7 +115,7 @@ impl QueueExpiryCursor {
             };
             self.after = Some(position);
             let waited = self.cut.saturating_duration_since(entry.queued_at);
-            if waited < dispatcher.transport.frontend_queue_residence() {
+            if waited < dispatcher.transport.coordinator_queue_residence() {
                 continue;
             }
             let operation = entry.intent.operation_id();

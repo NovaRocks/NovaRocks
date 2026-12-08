@@ -815,7 +815,7 @@ impl UnitFixture {
                     destination.query_execution_id(),
                     StageId::new(2).unwrap(),
                     TaskId::new(ordinal as u32 + 1).unwrap(),
-                    destination.backend_process_id(),
+                    destination.worker_process_id(),
                 );
                 ExchangeStreamIdentity::try_new(
                     ExchangeSource::new(

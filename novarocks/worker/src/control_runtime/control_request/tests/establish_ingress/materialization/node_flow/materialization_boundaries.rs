@@ -512,8 +512,8 @@ pub(super) fn queued_materialization_withdraws_without_factory() {
     assert!(wait_until(|| boundary.entered.load(Ordering::Acquire)));
     let target = ParticipationRef::new(
         QueryExecutionId::new(QueryId::new(7001, 7003), AttemptId::new(1).unwrap()).unwrap(),
-        participation.frontend_process_id(),
-        participation.backend_process_id(),
+        participation.coordinator_process_id(),
+        participation.worker_process_id(),
     );
     *boundary.forbidden.lock().unwrap() = Some(target);
     let ticket = AdmissionTicketId::try_from_bytes([10; 16]).unwrap();

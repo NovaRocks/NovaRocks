@@ -191,7 +191,7 @@ impl ManagementRequest {
     }
 }
 
-/// Typed exact input for one automatic durable action. The frontend adapter
+/// Typed exact input for one automatic durable action. The coordinator adapter
 /// supplies a newly observed target and dependencies for each action.
 #[derive(Clone, Debug)]
 pub struct AutomaticMaintenanceEffect {

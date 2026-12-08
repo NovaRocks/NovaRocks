@@ -18,7 +18,7 @@
 //! MV product commands and outcomes.
 //!
 //! SQL lowers into this vocabulary before it reaches the product.  In
-//! particular, no parser AST, MySQL session, Frontend service, connector
+//! particular, no parser AST, MySQL session, Coordinator service, connector
 //! registry, or role aggregate belongs in these values.
 
 use std::fmt;

@@ -136,7 +136,7 @@ use novarocks_execution_contract::{
     root_result::{RootReadOutcome, RootReadResponse, RootResultData, RootResultReply},
 };
 use novarocks_result_types::{ClientRowProfile, RootOutputKind, RootProfileId, RootProfileV1};
-use novarocks_types::{BackendProcessId, StageId, TaskId};
+use novarocks_types::{StageId, TaskId, WorkerProcessId};
 use novarocks_workload_control::{
     ResourceConfig, ResultCapacityConfig, ResultWindowGrant, RootWork, WorkClass, WorkRequest,
     WorkloadConfig, WorkloadControl,
@@ -182,7 +182,7 @@ fn original_root() -> TaskIdentity {
         activation(1).execution(),
         StageId::new(1).unwrap(),
         TaskId::new(1).unwrap(),
-        BackendProcessId::new_v7(),
+        WorkerProcessId::new_v7(),
     )
 }
 fn profile() -> ClientRowProfile {
@@ -1090,7 +1090,7 @@ async fn successor_segment_uses_same_original_global_client_stream_while_predece
         successor.execution(),
         original_root.stage_id(),
         original_root.task_id(),
-        original_root.backend_process_id(),
+        original_root.worker_process_id(),
     );
     let port = Port::new(vec![
         rows(1, &[1, 0, 0, 0, b'b'], None),

@@ -76,7 +76,7 @@ pub const STARROCKS_CONTRACT_VERSION: u16 = 1;
 /// The stable refusal returned by every StarRocks read entry point.
 ///
 /// It is one constant so that a caller sees the same answer from scan
-/// planning on the frontend and from split preparation on a backend, and so
+/// planning on the coordinator and from split preparation on a backend, and so
 /// that the absence is greppable from both sides of the process boundary.
 pub const STARROCKS_READ_UNSUPPORTED: &str =
     "StarRocks connector reads are not supported: no typed StarRocks read contract exists yet";

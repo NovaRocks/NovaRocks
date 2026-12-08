@@ -25,7 +25,7 @@ use novarocks_execution_contract::identity::{ParticipationRef, TaskIdentity};
 use novarocks_proto_codec::FieldPath;
 use novarocks_task_codec::identity::decode_task_identity;
 use novarocks_types::identity::{AttemptId, QueryExecutionId, QueryId};
-use novarocks_types::{BackendProcessId, FrontendProcessId};
+use novarocks_types::{CoordinatorProcessId, WorkerProcessId};
 use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::time::{Duration, Instant};
@@ -85,22 +85,22 @@ struct LogDelta {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum FrontendIdentitySource {
+pub(crate) enum CoordinatorIdentitySource {
     RootObservation,
 }
 pub(crate) struct IndependentRootObserver {
-    source: FrontendIdentitySource,
+    source: CoordinatorIdentitySource,
     original_deadline: Instant,
-    expected_frontend: FrontendProcessId,
-    actual_backends: [BackendProcessId; BACKENDS],
+    expected_coordinator: CoordinatorProcessId,
+    actual_backends: [WorkerProcessId; BACKENDS],
     original_roles: Vec<ProcessLaunchIdentity>,
     before: [LogAnchor; BACKENDS],
 }
 pub(crate) struct IndependentRootTarget {
     pub root: TaskIdentity,
     pub root_backend_index: usize,
-    pub backend_process_from_descriptor: BackendProcessId,
-    pub frontend: FrontendProcessId,
+    pub worker_process_from_descriptor: WorkerProcessId,
+    pub coordinator: CoordinatorProcessId,
     pub participations: [Option<ParticipationRef>; BACKENDS],
     pub fresh_tasks: Vec<(usize, TaskIdentity)>,
     pub marker_counts: [usize; BACKENDS],
@@ -119,9 +119,9 @@ fn before_deadline(deadline: Instant) -> Result<()> {
 impl IndependentRootObserver {
     pub(crate) fn capture_baseline_until(
         context: &mut ScenarioContext,
-        expected_frontend: FrontendProcessId,
+        expected_coordinator: CoordinatorProcessId,
         original_deadline: Instant,
-        source: FrontendIdentitySource,
+        source: CoordinatorIdentitySource,
     ) -> Result<Self> {
         before_deadline(original_deadline)?;
         let original_roles = context.recheck_live_process_launch_identities()?;
@@ -131,7 +131,7 @@ impl IndependentRootObserver {
         );
         let actual_backends = context
             .handle()
-            .original_backend_process_ids(original_deadline)?;
+            .original_worker_process_ids(original_deadline)?;
         let snapshots = read_logs(context, [None; BACKENDS], original_deadline)?;
         ensure!(
             context.recheck_live_process_launch_identities()? == original_roles,
@@ -141,7 +141,7 @@ impl IndependentRootObserver {
         Ok(Self {
             source,
             original_deadline,
-            expected_frontend,
+            expected_coordinator,
             actual_backends,
             original_roles,
             before: snapshots.map(|snapshot| snapshot.anchor),
@@ -155,10 +155,10 @@ impl IndependentRootObserver {
     ) -> Result<serde_json::Value> {
         ensure!(
             target.root_backend_index < BACKENDS
-                && target.frontend == self.expected_frontend
-                && target.backend_process_from_descriptor
+                && target.coordinator == self.expected_coordinator
+                && target.worker_process_from_descriptor
                     == self.actual_backends[target.root_backend_index]
-                && target.root.backend_process_id() == target.backend_process_from_descriptor
+                && target.root.worker_process_id() == target.worker_process_from_descriptor
                 && target.fresh_tasks.len() <= BACKENDS * MARKERS
                 && target.marker_counts.iter().all(|n| *n <= MARKERS)
                 && target.baseline_sha256 == self.before.map(|a| a.sha256)
@@ -169,24 +169,24 @@ impl IndependentRootObserver {
             let e = task.query_execution_id();
             serde_json::json!({"query_hi":e.query_id().high(),"query_lo":e.query_id().low(),
                 "attempt":e.attempt_id().get(),"stage":task.stage_id().get(),"task":task.task_id().get(),
-                "backend":task.backend_process_id().to_string()})
+                "backend":task.worker_process_id().to_string()})
         };
         let participations = target.participations.map(|ctx| {
             ctx.map(|ctx| {
                 let e = ctx.query_execution_id();
                 serde_json::json!({"query_hi":e.query_id().high(),"query_lo":e.query_id().low(),
-                "attempt":e.attempt_id().get(),"frontend":ctx.frontend_process_id().to_string(),
-                "backend":ctx.backend_process_id().to_string()})
+                "attempt":e.attempt_id().get(),"coordinator":ctx.coordinator_process_id().to_string(),
+                "backend":ctx.worker_process_id().to_string()})
             })
         });
         let tasks:Vec<_>=target.fresh_tasks.iter().map(|(backend,task)|
             serde_json::json!({"backend_index":backend,"identity":identity(*task)})).collect();
         Ok(
             serde_json::json!({"schema_version":1,"source":match self.source {
-            FrontendIdentitySource::RootObservation=>"RootObservation"},
-            "frontend":target.frontend.to_string(),"root":identity(target.root),
+            CoordinatorIdentitySource::RootObservation=>"RootObservation"},
+            "coordinator":target.coordinator.to_string(),"root":identity(target.root),
             "root_backend_index":target.root_backend_index,
-            "backend_process_from_descriptor":target.backend_process_from_descriptor.to_string(),
+            "worker_process_from_descriptor":target.worker_process_from_descriptor.to_string(),
             "actual_backend_descriptors":self.actual_backends.map(|id| id.to_string()),
             "original_roles":self.original_roles,"participations":participations,"fresh_tasks":tasks,
             "marker_counts":target.marker_counts,
@@ -221,14 +221,14 @@ impl IndependentRootObserver {
         ensure!(
             context
                 .handle()
-                .original_backend_process_ids(step_deadline)?
+                .original_worker_process_ids(step_deadline)?
                 == self.actual_backends,
             "actual live backend descriptor UUID changed"
         );
         let snapshots = read_logs(context, self.before.map(Some), step_deadline)?;
         let target = resolve(
             &snapshots,
-            self.expected_frontend,
+            self.expected_coordinator,
             &self.actual_backends,
             self.before.map(|anchor| anchor.sha256),
         )?;
@@ -410,8 +410,8 @@ fn decode_task_marker(line: &str, prefix: &str) -> Result<TaskIdentity> {
 }
 fn decode_participation_marker(
     line: &str,
-    expected_frontend: FrontendProcessId,
-    expected_backend: BackendProcessId,
+    expected_coordinator: CoordinatorProcessId,
+    expected_backend: WorkerProcessId,
 ) -> Result<ParticipationRef> {
     let fields: Vec<_> = line.split(' ').collect();
     ensure!(
@@ -435,27 +435,27 @@ fn decode_participation_marker(
         "noncanonical context execution"
     );
     let execution = QueryExecutionId::new(QueryId::new(hi, lo), AttemptId::new(attempt)?)?;
-    let frontend_text = fields[2]
-        .strip_prefix("frontend=")
-        .context("missing context frontend")?;
-    let frontend: FrontendProcessId = frontend_text.parse()?;
+    let coordinator_text = fields[2]
+        .strip_prefix("coordinator=")
+        .context("missing context coordinator")?;
+    let coordinator: CoordinatorProcessId = coordinator_text.parse()?;
     let backend_text = fields[3]
         .strip_prefix("backend=")
         .context("missing context backend")?;
-    let backend: BackendProcessId = backend_text.parse()?;
+    let backend: WorkerProcessId = backend_text.parse()?;
     ensure!(
-        frontend.to_string() == frontend_text
-            && frontend == expected_frontend
+        coordinator.to_string() == coordinator_text
+            && coordinator == expected_coordinator
             && backend.to_string() == backend_text
             && backend == expected_backend,
         "context differs from independently actual original FE/BE processes"
     );
-    Ok(ParticipationRef::new(execution, frontend, backend))
+    Ok(ParticipationRef::new(execution, coordinator, backend))
 }
 fn resolve(
     snapshots: &[LogDelta; BACKENDS],
-    expected_frontend: FrontendProcessId,
-    processes: &[BackendProcessId; BACKENDS],
+    expected_coordinator: CoordinatorProcessId,
+    processes: &[WorkerProcessId; BACKENDS],
     baseline_sha256: [[u8; 32]; BACKENDS],
 ) -> Result<IndependentRootTarget> {
     ensure!(
@@ -481,7 +481,7 @@ fn resolve(
             if line.contains(CREATE) {
                 let task = decode_task_marker(line, CREATE)?;
                 ensure!(
-                    task.backend_process_id() == processes[backend],
+                    task.worker_process_id() == processes[backend],
                     "fresh created task differs from actual original backend UUID"
                 );
                 ensure!(
@@ -492,7 +492,7 @@ fn resolve(
             } else if line.contains(ROOT) {
                 let task = decode_task_marker(line, ROOT)?;
                 ensure!(
-                    task.backend_process_id() == processes[backend],
+                    task.worker_process_id() == processes[backend],
                     "prepared root differs from its actual original backend UUID"
                 );
                 ensure!(
@@ -502,7 +502,7 @@ fn resolve(
             } else {
                 ensure!(line.contains(PARTICIPATION), "unknown bounded marker kind");
                 let participation =
-                    decode_participation_marker(line, expected_frontend, processes[backend])?;
+                    decode_participation_marker(line, expected_coordinator, processes[backend])?;
                 ensure!(
                     participations[backend].replace(participation).is_none(),
                     "duplicate fresh context on one backend"
@@ -541,7 +541,7 @@ fn resolve(
     }
     let (root_backend_index, root) = root.ok_or(IncompleteRootObservation::NoPreparedRoot)?;
     ensure!(
-        root.backend_process_id() == processes[root_backend_index]
+        root.worker_process_id() == processes[root_backend_index]
             && tasks.contains(&(root_backend_index, root)),
         "prepared root is not an exact fresh created task on its actual original backend"
     );
@@ -553,8 +553,8 @@ fn resolve(
     Ok(IndependentRootTarget {
         root,
         root_backend_index,
-        backend_process_from_descriptor: processes[root_backend_index],
-        frontend: expected_frontend,
+        worker_process_from_descriptor: processes[root_backend_index],
+        coordinator: expected_coordinator,
         participations,
         fresh_tasks: tasks,
         marker_counts: std::array::from_fn(|i| snapshots[i].markers.len()),
@@ -587,7 +587,7 @@ mod tests {
             reads += 1;
             resolve(
                 if reads == 1 { &empty } else { &logs },
-                frontend(),
+                coordinator(),
                 &ids,
                 [empty_sha(); BACKENDS],
             )
@@ -642,7 +642,7 @@ mod tests {
         let mut reads = 0;
         let result = wait_for_complete_target(Instant::now() + Duration::from_secs(1), || {
             reads += 1;
-            resolve(&logs, frontend(), &ids, [empty_sha(); BACKENDS])
+            resolve(&logs, coordinator(), &ids, [empty_sha(); BACKENDS])
         });
         assert!(result.is_err());
         assert_eq!(reads, 1);
@@ -650,11 +650,11 @@ mod tests {
     #[test]
     fn source_evidence_retains_all_descriptors_participations_and_original_log_anchors() {
         let (logs, ids) = fixtures(&[1, 2]);
-        let mut target = resolve(&logs, frontend(), &ids, [empty_sha(); BACKENDS]).unwrap();
+        let mut target = resolve(&logs, coordinator(), &ids, [empty_sha(); BACKENDS]).unwrap();
         let observer = IndependentRootObserver {
-            source: FrontendIdentitySource::RootObservation,
+            source: CoordinatorIdentitySource::RootObservation,
             original_deadline: Instant::now() + Duration::from_secs(1),
-            expected_frontend: frontend(),
+            expected_coordinator: coordinator(),
             actual_backends: ids,
             original_roles: Vec::new(),
             before: [LogAnchor {
@@ -695,11 +695,11 @@ mod tests {
         target.marker_counts[0] = MARKERS + 1;
         assert!(observer.source_evidence(&target).is_err());
         target.marker_counts[0] = 0;
-        target.backend_process_from_descriptor = ids[0];
+        target.worker_process_from_descriptor = ids[0];
         assert!(observer.source_evidence(&target).is_err());
     }
 
-    fn processes() -> [BackendProcessId; BACKENDS] {
+    fn processes() -> [WorkerProcessId; BACKENDS] {
         [
             "01900000-0000-7000-8000-000000000001",
             "01900000-0000-7000-8000-000000000002",
@@ -707,7 +707,7 @@ mod tests {
         ]
         .map(|s| s.parse().unwrap())
     }
-    fn frontend() -> FrontendProcessId {
+    fn coordinator() -> CoordinatorProcessId {
         "01900000-0000-7000-8000-000000000004".parse().unwrap()
     }
     fn empty_sha() -> [u8; 32] {
@@ -723,7 +723,7 @@ mod tests {
     }
     pub(super) fn fixtures(
         placements: &[usize],
-    ) -> ([LogDelta; BACKENDS], [BackendProcessId; BACKENDS]) {
+    ) -> ([LogDelta; BACKENDS], [WorkerProcessId; BACKENDS]) {
         let processes = processes();
         let mut logs: [String; BACKENDS] = std::array::from_fn(|_| String::new());
         for (i, backend) in placements.iter().copied().enumerate() {
@@ -744,8 +744,8 @@ mod tests {
         for backend in 0..BACKENDS {
             if placements.contains(&backend) {
                 logs[backend].push_str(&format!(
-                    "{PARTICIPATION} execution_id=0:-7:2 frontend={} backend={}\n",
-                    frontend(),
+                    "{PARTICIPATION} execution_id=0:-7:2 coordinator={} backend={}\n",
+                    coordinator(),
                     processes[backend]
                 ));
             }
@@ -766,9 +766,9 @@ mod tests {
     }
     pub(super) fn resolve_fixture(
         snapshots: &[LogDelta; BACKENDS],
-        processes: &[BackendProcessId; BACKENDS],
+        processes: &[WorkerProcessId; BACKENDS],
     ) -> Result<IndependentRootTarget> {
-        resolve(snapshots, frontend(), processes, [empty_sha(); BACKENDS])
+        resolve(snapshots, coordinator(), processes, [empty_sha(); BACKENDS])
     }
     #[test]
     fn actual_one_two_and_many_tasks_accept_without_stage_or_participant_guess() {
@@ -873,14 +873,14 @@ mod tests {
                 }
                 2 => {
                     snapshots[0].markers.push(format!(
-                        "{PARTICIPATION} execution_id=0:-7:2 frontend={} backend={}",
-                        frontend(),
+                        "{PARTICIPATION} execution_id=0:-7:2 coordinator={} backend={}",
+                        coordinator(),
                         processes[0]
                     ));
                 }
                 3 => {
                     snapshots[1].markers[index] = snapshots[1].markers[index].replace(
-                        &frontend().to_string(),
+                        &coordinator().to_string(),
                         "01900000-0000-7000-8000-000000000005",
                     );
                 }

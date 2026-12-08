@@ -24,7 +24,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use novarocks_types::BackendProcessId;
+use novarocks_types::WorkerProcessId;
 
 use crate::RuntimeEndpoint;
 use crate::result_support::BoundedRootSupport;
@@ -69,9 +69,52 @@ impl fmt::Display for EmptyNodeVersion {
 
 impl std::error::Error for EmptyNodeVersion {}
 
+/// Installation identity from the effective Trino node configuration.
+/// Independent installations may choose the same value.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InstallationNodeId(Arc<str>);
+
+impl InstallationNodeId {
+    pub fn try_new(value: &str) -> Result<Self, InvalidInstallationNodeId> {
+        if value
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
+        {
+            Ok(Self(Arc::from(value)))
+        } else {
+            Err(InvalidInstallationNodeId)
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for InstallationNodeId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct InvalidInstallationNodeId;
+
+impl fmt::Display for InvalidInstallationNodeId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("expected a Trino installation ID")
+    }
+}
+
+impl std::error::Error for InvalidInstallationNodeId {}
+
 /// The only backend liveness states a membership authority may admit.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum BackendReportedState {
+pub enum WorkerReportedState {
     Running,
     Draining,
 }
@@ -97,10 +140,11 @@ impl CatalogManifestCommitment {
     }
 }
 
-/// Immutable process facts announced by a backend and confirmed by heartbeat.
+/// Immutable worker process facts read from its heartbeat response.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct BackendProcessDescriptor {
-    process_id: BackendProcessId,
+pub struct WorkerProcessDescriptor {
+    process_id: WorkerProcessId,
+    node_id: Option<InstallationNodeId>,
     endpoint: RuntimeEndpoint,
     control_endpoint: RuntimeEndpoint,
     deployment_id: String,
@@ -111,36 +155,38 @@ pub struct BackendProcessDescriptor {
     catalog_manifest: Option<CatalogManifestCommitment>,
 }
 
-impl BackendProcessDescriptor {
+impl WorkerProcessDescriptor {
     pub fn try_new(
-        process_id: BackendProcessId,
+        process_id: WorkerProcessId,
         endpoint: RuntimeEndpoint,
         control_endpoint: RuntimeEndpoint,
         deployment_id: impl Into<String>,
         build_identity: impl Into<String>,
         node_version: NodeVersion,
         preparing_positions: usize,
-    ) -> Result<Self, BackendProcessDescriptorError> {
+        node_id: Option<InstallationNodeId>,
+    ) -> Result<Self, WorkerProcessDescriptorError> {
         if endpoint == control_endpoint {
-            return Err(BackendProcessDescriptorError::IndependentEndpoints);
+            return Err(WorkerProcessDescriptorError::IndependentEndpoints);
         }
         if preparing_positions == 0 {
-            return Err(BackendProcessDescriptorError::PreparingPositions);
+            return Err(WorkerProcessDescriptorError::PreparingPositions);
         }
         let deployment_id = deployment_id.into();
         validate_text(
             &deployment_id,
             MAX_DEPLOYMENT_ID_BYTES,
-            BackendProcessDescriptorError::DeploymentId,
+            WorkerProcessDescriptorError::DeploymentId,
         )?;
         let build_identity = build_identity.into();
         validate_text(
             &build_identity,
             MAX_BUILD_IDENTITY_BYTES,
-            BackendProcessDescriptorError::BuildIdentity,
+            WorkerProcessDescriptorError::BuildIdentity,
         )?;
         Ok(Self {
             process_id,
+            node_id,
             endpoint,
             control_endpoint,
             deployment_id,
@@ -157,16 +203,16 @@ impl BackendProcessDescriptor {
     pub fn with_bounded_root_support(
         mut self,
         support: BoundedRootSupport,
-    ) -> Result<Self, BackendProcessDescriptorError> {
+    ) -> Result<Self, WorkerProcessDescriptorError> {
         if support.control_endpoint() != &self.control_endpoint {
-            return Err(BackendProcessDescriptorError::ConflictingControlEndpoint);
+            return Err(WorkerProcessDescriptorError::ConflictingControlEndpoint);
         }
         if self
             .bounded_root_support
             .as_ref()
             .is_some_and(|current| current != &support)
         {
-            return Err(BackendProcessDescriptorError::ConflictingRootSupport);
+            return Err(WorkerProcessDescriptorError::ConflictingRootSupport);
         }
         self.bounded_root_support = Some(support);
         Ok(self)
@@ -176,21 +222,21 @@ impl BackendProcessDescriptor {
     }
     pub fn require_bounded_root_support(
         &self,
-    ) -> Result<&BoundedRootSupport, BackendProcessDescriptorError> {
+    ) -> Result<&BoundedRootSupport, WorkerProcessDescriptorError> {
         self.bounded_root_support
             .as_ref()
-            .ok_or(BackendProcessDescriptorError::MissingRootSupport)
+            .ok_or(WorkerProcessDescriptorError::MissingRootSupport)
     }
 
     pub fn with_catalog_manifest(
         mut self,
         manifest: CatalogManifestCommitment,
-    ) -> Result<Self, BackendProcessDescriptorError> {
+    ) -> Result<Self, WorkerProcessDescriptorError> {
         if self
             .catalog_manifest
             .is_some_and(|current| current != manifest)
         {
-            return Err(BackendProcessDescriptorError::ConflictingCatalogManifest);
+            return Err(WorkerProcessDescriptorError::ConflictingCatalogManifest);
         }
         self.catalog_manifest = Some(manifest);
         Ok(self)
@@ -201,8 +247,13 @@ impl BackendProcessDescriptor {
         self.catalog_manifest
     }
 
-    pub const fn process_id(&self) -> BackendProcessId {
+    pub const fn process_id(&self) -> WorkerProcessId {
         self.process_id
+    }
+
+    /// A foreign-version worker may omit its installation identity.
+    pub fn node_id(&self) -> Option<&InstallationNodeId> {
+        self.node_id.as_ref()
     }
 
     pub fn endpoint(&self) -> &RuntimeEndpoint {
@@ -232,7 +283,7 @@ impl BackendProcessDescriptor {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum BackendProcessDescriptorError {
+pub enum WorkerProcessDescriptorError {
     PreparingPositions,
     IndependentEndpoints,
     ConflictingControlEndpoint,
@@ -243,7 +294,7 @@ pub enum BackendProcessDescriptorError {
     BuildIdentity,
 }
 
-impl fmt::Display for BackendProcessDescriptorError {
+impl fmt::Display for WorkerProcessDescriptorError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::IndependentEndpoints => {
@@ -273,13 +324,13 @@ impl fmt::Display for BackendProcessDescriptorError {
     }
 }
 
-impl std::error::Error for BackendProcessDescriptorError {}
+impl std::error::Error for WorkerProcessDescriptorError {}
 
 fn validate_text(
     value: &str,
     maximum_bytes: usize,
-    error: BackendProcessDescriptorError,
-) -> Result<(), BackendProcessDescriptorError> {
+    error: WorkerProcessDescriptorError,
+) -> Result<(), WorkerProcessDescriptorError> {
     if value.trim().is_empty() || value.len() > maximum_bytes {
         return Err(error);
     }
@@ -289,22 +340,23 @@ fn validate_text(
 #[cfg(test)]
 mod tests {
     use super::{
-        BackendProcessDescriptor, BackendProcessDescriptorError, CatalogManagementMode,
-        CatalogManifestCommitment, CatalogManifestRoot, NodeVersion,
+        CatalogManagementMode, CatalogManifestCommitment, CatalogManifestRoot, InstallationNodeId,
+        NodeVersion, WorkerProcessDescriptor, WorkerProcessDescriptorError,
     };
     use crate::RuntimeEndpoint;
-    use novarocks_types::BackendProcessId;
+    use novarocks_types::WorkerProcessId;
 
     #[test]
     fn a_backend_cannot_change_its_manifest_mode_or_root() {
-        let descriptor = BackendProcessDescriptor::try_new(
-            BackendProcessId::new_v7(),
+        let descriptor = WorkerProcessDescriptor::try_new(
+            WorkerProcessId::new_v7(),
             RuntimeEndpoint::new("be-0.internal", 9060).unwrap(),
             RuntimeEndpoint::new("be-0.internal", 9061).unwrap(),
             "warehouse-a",
             "build",
             NodeVersion::try_new("novarocks-00000007").unwrap(),
             4096,
+            Some(InstallationNodeId::try_new("worker-test").unwrap()),
         )
         .unwrap();
         let root = CatalogManifestRoot::from_bytes([11; 32]);
@@ -329,7 +381,7 @@ mod tests {
             assert_ne!(independently_projected, installed);
             assert_eq!(
                 installed.clone().with_catalog_manifest(changed),
-                Err(BackendProcessDescriptorError::ConflictingCatalogManifest)
+                Err(WorkerProcessDescriptorError::ConflictingCatalogManifest)
             );
         }
     }
@@ -338,28 +390,30 @@ mod tests {
     fn descriptor_rejects_empty_or_oversized_identity_text() {
         let endpoint = RuntimeEndpoint::new("be-0.internal", 9060).expect("endpoint");
         assert_eq!(
-            BackendProcessDescriptor::try_new(
-                BackendProcessId::new_v7(),
+            WorkerProcessDescriptor::try_new(
+                WorkerProcessId::new_v7(),
                 endpoint.clone(),
                 RuntimeEndpoint::new("be-0.internal", 9061).unwrap(),
                 "",
                 "build",
                 NodeVersion::try_new("novarocks-00000007").unwrap(),
                 4096,
+                Some(InstallationNodeId::try_new("worker-test").unwrap()),
             ),
-            Err(BackendProcessDescriptorError::DeploymentId)
+            Err(WorkerProcessDescriptorError::DeploymentId)
         );
         assert_eq!(
-            BackendProcessDescriptor::try_new(
-                BackendProcessId::new_v7(),
+            WorkerProcessDescriptor::try_new(
+                WorkerProcessId::new_v7(),
                 endpoint,
                 RuntimeEndpoint::new("be-0.internal", 9061).unwrap(),
                 "deployment",
                 "b".repeat(257),
                 NodeVersion::try_new("novarocks-00000007").unwrap(),
                 4096,
+                Some(InstallationNodeId::try_new("worker-test").unwrap()),
             ),
-            Err(BackendProcessDescriptorError::BuildIdentity)
+            Err(WorkerProcessDescriptorError::BuildIdentity)
         );
     }
 
@@ -367,19 +421,20 @@ mod tests {
     fn root_support_is_explicit_and_immutable_for_one_process() {
         use crate::result_support::BoundedRootSupport;
         use novarocks_result_types::RootProfileId;
-        let base = BackendProcessDescriptor::try_new(
-            BackendProcessId::new_v7(),
+        let base = WorkerProcessDescriptor::try_new(
+            WorkerProcessId::new_v7(),
             RuntimeEndpoint::new("be", 9060).unwrap(),
             RuntimeEndpoint::new("be", 9061).unwrap(),
             "deployment",
             "build",
             NodeVersion::try_new("novarocks-00000007").unwrap(),
             4096,
+            Some(InstallationNodeId::try_new("worker-test").unwrap()),
         )
         .unwrap();
         assert_eq!(
             base.require_bounded_root_support(),
-            Err(BackendProcessDescriptorError::MissingRootSupport)
+            Err(WorkerProcessDescriptorError::MissingRootSupport)
         );
         assert_eq!(
             base.control_endpoint(),
@@ -405,16 +460,16 @@ mod tests {
                 RuntimeEndpoint::new("be", 9062).unwrap(),
                 RootProfileId::V1,
             )),
-            Err(BackendProcessDescriptorError::ConflictingControlEndpoint)
+            Err(WorkerProcessDescriptorError::ConflictingControlEndpoint)
         );
     }
 
     #[test]
     fn mandatory_control_endpoint_is_distinct_and_part_of_exact_process_facts() {
-        let process = BackendProcessId::new_v7();
+        let process = WorkerProcessId::new_v7();
         let data = RuntimeEndpoint::new("be", 9060).unwrap();
         assert_eq!(
-            BackendProcessDescriptor::try_new(
+            WorkerProcessDescriptor::try_new(
                 process,
                 data.clone(),
                 data.clone(),
@@ -422,11 +477,12 @@ mod tests {
                 "build",
                 NodeVersion::try_new("novarocks-00000007").unwrap(),
                 4096,
+                Some(InstallationNodeId::try_new("worker-test").unwrap()),
             ),
-            Err(BackendProcessDescriptorError::IndependentEndpoints),
+            Err(WorkerProcessDescriptorError::IndependentEndpoints),
         );
         let descriptor = |port| {
-            BackendProcessDescriptor::try_new(
+            WorkerProcessDescriptor::try_new(
                 process,
                 data.clone(),
                 RuntimeEndpoint::new("be", port).unwrap(),
@@ -434,6 +490,7 @@ mod tests {
                 "build",
                 NodeVersion::try_new("novarocks-00000007").unwrap(),
                 4096,
+                Some(InstallationNodeId::try_new("worker-test").unwrap()),
             )
             .unwrap()
         };
@@ -448,7 +505,7 @@ mod tests {
                 RuntimeEndpoint::new("be", 9062).unwrap(),
                 novarocks_result_types::RootProfileId::V1,
             )),
-            Err(BackendProcessDescriptorError::ConflictingControlEndpoint),
+            Err(WorkerProcessDescriptorError::ConflictingControlEndpoint),
         );
     }
 }

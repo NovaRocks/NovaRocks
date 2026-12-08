@@ -101,6 +101,18 @@ pub trait PlannerTableProvider {
         table: &str,
     ) -> Result<ResolvedAnalyzerTable, String>;
 
+    /// Resolve an ordinary FROM reference with its parser-owned position.
+    fn resolve_table_reference_for_analysis(
+        &self,
+        catalog: Option<&str>,
+        database: &str,
+        table: &str,
+        span: novarocks_sql_parser::Span,
+    ) -> Result<ResolvedAnalyzerTable, crate::analyze_error::AnalyzeError> {
+        self.resolve_table_for_analysis(catalog, database, table)
+            .map_err(|error| crate::analyze_error::AnalyzeError::unknown_table(error, span))
+    }
+
     /// An explicit historical request never falls back to a Current lookup.
     fn resolve_table_version_for_analysis(
         &self,

@@ -144,7 +144,7 @@ impl BackgroundActionCustody {
         );
         self.owner = owner.take();
     }
-    /// Frontend business terminal releases only the original query quota.
+    /// Coordinator business terminal releases only the original query quota.
     /// Actual Work/context/payload remain in this same source through residual exit.
     pub(super) fn take_business_query_permit(&mut self) -> Option<QueryConcurrencyPermit> {
         self.query_permit.take()

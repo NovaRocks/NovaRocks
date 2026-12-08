@@ -147,22 +147,6 @@ Group formation, aggregate evaluation, and partial-state merging
 
 - `system-scenario:query-output/ordered-aggregate-depth64`
 
-### `backend.membership`
-
-Backend registration, placement eligibility, and process replacement
-
-**SQL primary**
-
-- `sql-case:query-lifecycle/be-restart-rejoin`
-
-**System primary**
-
-- `system-scenario:membership/discovery-iceberg`
-- `system-scenario:membership/drain-and-replacement`
-- `system-scenario:membership/self-registration`
-- `system-scenario:membership/worker-drain-shutdown`
-- `system-scenario:query-lifecycle/live-backend-partition`
-
 ### `catalog.lifecycle`
 
 Catalog attachment, role-local installation, versions, and restart
@@ -177,7 +161,7 @@ Catalog attachment, role-local installation, versions, and restart
 
 **System secondary**
 
-- `system-scenario:frontend-lifecycle/static-file-disposable-carrier`
+- `system-scenario:coordinator-lifecycle/static-file-disposable-carrier`
 
 ### `catalog.listing`
 
@@ -192,6 +176,7 @@ Catalog and schema enumeration, metadata visibility, and inspection
 - `sql-case:materialized-view/mv_show_create`
 - `sql-case:materialized-view/mv_show_metadata_shape`
 - `sql-case:materialized-view/system_materialized_views`
+- `sql-case:sql-reject/iceberg_object_lookup`
 - `sql-case:sql-reject/system_catalog_contract`
 
 **System primary**
@@ -201,6 +186,11 @@ Catalog and schema enumeration, metadata visibility, and inspection
 - `system-scenario:catalog/mem-1-m07-sdk-listing`
 - `system-scenario:catalog/mem-1-m07-sdk-listing-cancellation`
 
+**System secondary**
+
+- `system-scenario:membership/duplicate-coordinator-installation`
+- `system-scenario:membership/duplicate-worker-installations`
+
 ### `catalog.placement`
 
 Task placement against installed or advertised catalog definitions
@@ -208,7 +198,7 @@ Task placement against installed or advertised catalog definitions
 **System primary**
 
 - `system-scenario:connector/static-catalog-placement`
-- `system-scenario:frontend-lifecycle/catalog-partial-readiness`
+- `system-scenario:coordinator-lifecycle/catalog-partial-readiness`
 - `system-scenario:membership/catalog-manifest-pages`
 
 **System secondary**
@@ -310,6 +300,20 @@ Map construction, lookup, key identity, and entry manipulation
 - `sql-case:complex-type/complex_map_subscript_access`
 - `sql-case:complex-type/map_null_values_lookup`
 - `sql-case:function/function_str_to_map`
+
+### `coordinator.lifecycle`
+
+Coordinator start, drain, shutdown, and in-flight control
+
+**System primary**
+
+- `system-scenario:coordinator-lifecycle/blue-green-session-cutover`
+- `system-scenario:coordinator-lifecycle/forced-drain`
+- `system-scenario:coordinator-lifecycle/graceful-drain`
+- `system-scenario:coordinator-lifecycle/management-response-drain`
+- `system-scenario:query-lifecycle/fe-crash`
+- `system-scenario:query-lifecycle/fe-terminal-retained-crash`
+- `system-scenario:trino-protocol/drain`
 
 ### `cte`
 
@@ -465,20 +469,6 @@ Predicate evaluation, coercion, and SQL three-valued filtering
 - `sql-case:filter/filter_region_group_by_threshold`
 - `sql-case:filter/test_clone_expr`
 - `sql-case:filter/test_scan_predicate_expr_reuse`
-
-### `frontend.lifecycle`
-
-Frontend start, drain, shutdown, and in-flight control
-
-**System primary**
-
-- `system-scenario:frontend-lifecycle/blue-green-session-cutover`
-- `system-scenario:frontend-lifecycle/forced-drain`
-- `system-scenario:frontend-lifecycle/graceful-drain`
-- `system-scenario:frontend-lifecycle/management-response-drain`
-- `system-scenario:query-lifecycle/fe-crash`
-- `system-scenario:query-lifecycle/fe-terminal-retained-crash`
-- `system-scenario:trino-protocol/drain`
 
 ### `iceberg.ddl`
 
@@ -1615,6 +1605,11 @@ Native role settings, directories, and startup readiness
 - `system-scenario:deployment/role-directories-trino-484`
 - `system-scenario:deployment/role-startup-sigterm`
 
+**System secondary**
+
+- `system-scenario:membership/duplicate-coordinator-installation`
+- `system-scenario:membership/duplicate-worker-installations`
+
 ### `role.health`
 
 Native role health discovery and endpoint behavior
@@ -1877,6 +1872,10 @@ SQL session configuration and property semantics
 - `sql-case:session/session_retired_syntax`
 - `sql-case:session/trc5e_trino_session_semantics`
 
+**SQL secondary**
+
+- `sql-case:sql-reject/iceberg_object_lookup`
+
 **System secondary**
 
 - `system-scenario:connector/static-page-index-defaults`
@@ -1900,7 +1899,7 @@ SQL parsing, syntax boundaries, and unsupported command forms
 
 ### `state.lifecycle`
 
-Frontend state lifecycle and restart behavior
+Coordinator state lifecycle and restart behavior
 
 **SQL primary**
 
@@ -1908,7 +1907,7 @@ Frontend state lifecycle and restart behavior
 
 **System primary**
 
-- `system-scenario:frontend-lifecycle/static-file-disposable-carrier`
+- `system-scenario:coordinator-lifecycle/static-file-disposable-carrier`
 - `system-scenario:state-family/wipe-start-rebuild`
 
 ### `statistics`
@@ -2151,6 +2150,24 @@ Window partitions, frames, offsets, and ranking results
 - `sql-case:analytic/topn_rank_partition_filter_tie_expand`
 - `sql-case:analytic/trino_offset_window`
 - `sql-case:analytic/window_result_domain_handoff`
+
+### `worker.membership`
+
+Backend registration, placement eligibility, and process replacement
+
+**SQL primary**
+
+- `sql-case:query-lifecycle/be-restart-rejoin`
+
+**System primary**
+
+- `system-scenario:membership/discovery-iceberg`
+- `system-scenario:membership/drain-and-replacement`
+- `system-scenario:membership/duplicate-coordinator-installation`
+- `system-scenario:membership/duplicate-worker-installations`
+- `system-scenario:membership/self-registration`
+- `system-scenario:membership/worker-drain-shutdown`
+- `system-scenario:query-lifecycle/live-backend-partition`
 
 ### `workload-query`
 

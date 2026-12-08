@@ -134,9 +134,9 @@ impl ParticipationDirectory {
     ) -> Option<ParticipationHostAddress> {
         self.state().participations.get(&participation).cloned()
     }
-    /// Task wire identities omit the Frontend process. Resolve that component
+    /// Task wire identities omit the Coordinator process. Resolve that component
     /// only from this exact held execution's original Participation, never by scan or
-    /// by inventing a Frontend identity from the Task.
+    /// by inventing a Coordinator identity from the Task.
     pub(crate) fn task_participation(
         &self,
         task: novarocks_execution_contract::TaskIdentity,

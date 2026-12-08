@@ -500,7 +500,7 @@ mod tests {
     use super::*;
     use crate::rest_protocol::http::RestHttpClient;
     use crate::rest_protocol::test_server::{
-        FrontendFixture, Reply, Script, TestServer, bearer_identity,
+        CoordinatorFixture, Reply, Script, TestServer, bearer_identity,
     };
 
     const TABLE_HEAD: &str = "HEAD /v1/{prefix}/namespaces/{namespace}/tables/{table}";
@@ -546,7 +546,7 @@ mod tests {
                 ),
         );
         let effective_uri = format!("{}/alt", server.url());
-        let fixture = FrontendFixture::new(
+        let fixture = CoordinatorFixture::new(
             &[
                 ("uri", &server.url()),
                 ("header.x-project", "persistent-project"),
@@ -635,7 +635,7 @@ mod tests {
                 "/v1/config",
                 Reply::config(defaults, overrides, None),
             ));
-            let fixture = FrontendFixture::new(&[("uri", &server.url())], None, client()).await;
+            let fixture = CoordinatorFixture::new(&[("uri", &server.url())], None, client()).await;
             let failure = fixture.ensure_session().await.unwrap_err();
             assert_eq!(
                 failure.step,

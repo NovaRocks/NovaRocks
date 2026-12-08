@@ -27,7 +27,7 @@ const CATALOG_ATTACHMENT_ENCODED_LIMIT: usize = usize::MAX;
 use super::CATALOG_DESIRED_STATE_FAMILY;
 
 /// Record version is owned by the Catalog application's frozen family
-/// descriptor. No Frontend manifest mirrors this durable fact.
+/// descriptor. No Coordinator manifest mirrors this durable fact.
 pub(crate) const CATALOG_ATTACHMENT_SCHEMA_VERSION: u8 =
     CATALOG_DESIRED_STATE_FAMILY.record_version();
 
@@ -114,7 +114,7 @@ mod tests {
             }],
             credential_bindings: vec![StoredCredentialBinding {
                 purpose: "object-store-data".to_string(),
-                consumer_role: "frontend-and-backend".to_string(),
+                consumer_role: "coordinator-and-backend".to_string(),
                 mode: "static".to_string(),
                 name: Some("warehouse-data".to_string()),
                 generation: Some("blue".to_string()),
@@ -133,7 +133,7 @@ mod tests {
         assert_eq!(decode(encoded.as_bytes()).expect("decode"), value);
         assert_eq!(
             encoded.as_bytes(),
-            br#"{"schema_version":3,"attachment_id":"01991d9f-939d-7a20-8000-000000000001","instance_id":"warehouse","provider_id":"iceberg","display_name":"Warehouse","durable_properties":[{"key":"type","value":"iceberg"}],"credential_bindings":[{"purpose":"object-store-data","consumer_role":"frontend-and-backend","mode":"static","name":"warehouse-data","generation":"blue"}],"created_at_ms":42}"#
+            br#"{"schema_version":3,"attachment_id":"01991d9f-939d-7a20-8000-000000000001","instance_id":"warehouse","provider_id":"iceberg","display_name":"Warehouse","durable_properties":[{"key":"type","value":"iceberg"}],"credential_bindings":[{"purpose":"object-store-data","consumer_role":"coordinator-and-backend","mode":"static","name":"warehouse-data","generation":"blue"}],"created_at_ms":42}"#
         );
     }
 

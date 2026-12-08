@@ -419,13 +419,13 @@ fn parse_publication_catalog_fault(raw: &str) -> anyhow::Result<PublicationCatal
         "after-commit-before-response-hide-table-load" => {
             PublicationCatalogFault::AfterCommitBeforeResponseHideTableLoad
         }
-        "after-commit-hold-for-frontend-kill" => {
-            PublicationCatalogFault::AfterCommitHoldForFrontendKill
+        "after-commit-hold-for-coordinator-kill" => {
+            PublicationCatalogFault::AfterCommitHoldForCoordinatorKill
         }
         "incomplete-discovery" => PublicationCatalogFault::IncompleteDiscovery,
         "corrupt-package" => PublicationCatalogFault::CorruptPackage,
         other => anyhow::bail!(
-            "invalid @publication_catalog_fault fault `{other}`; expected before-dispatch, before-dispatch-forbidden, before-dispatch-hold-for-concurrent-shell, before-requirement-check-hold-for-concurrent-shell, after-commit-before-response, after-commit-before-response-hide-table-load, after-commit-hold-for-frontend-kill, incomplete-discovery, corrupt-package"
+            "invalid @publication_catalog_fault fault `{other}`; expected before-dispatch, before-dispatch-forbidden, before-dispatch-hold-for-concurrent-shell, before-requirement-check-hold-for-concurrent-shell, after-commit-before-response, after-commit-before-response-hide-table-load, after-commit-hold-for-coordinator-kill, incomplete-discovery, corrupt-package"
         ),
     };
     let compatible = matches!(
@@ -435,7 +435,7 @@ fn parse_publication_catalog_fault(raw: &str) -> anyhow::Result<PublicationCatal
             PublicationCatalogFault::BeforeDispatch
                 | PublicationCatalogFault::BeforeDispatchForbidden
                 | PublicationCatalogFault::AfterCommitBeforeResponse
-                | PublicationCatalogFault::AfterCommitHoldForFrontendKill
+                | PublicationCatalogFault::AfterCommitHoldForCoordinatorKill
         ) | (
             PublicationCatalogAction::TableCommit,
             PublicationCatalogFault::BeforeDispatchHoldForConcurrentShell
@@ -897,7 +897,7 @@ fn parse_meta_with_name_binding(
                 }
                 meta.publication_catalog_fault_timing = Some(match raw_value.as_str() {
                     "before-statement" => PublicationCatalogFaultTiming::BeforeStatement,
-                    "after-frontend-exit" => PublicationCatalogFaultTiming::AfterFrontendExit,
+                    "after-coordinator-exit" => PublicationCatalogFaultTiming::AfterCoordinatorExit,
                     _ => bail!("invalid publication_catalog_fault_timing"),
                 });
             }
@@ -2350,8 +2350,8 @@ mod opt5_directive_tests {
                 PublicationCatalogFaultTiming::BeforeStatement,
             ),
             (
-                "after-frontend-exit",
-                PublicationCatalogFaultTiming::AfterFrontendExit,
+                "after-coordinator-exit",
+                PublicationCatalogFaultTiming::AfterCoordinatorExit,
             ),
         ] {
             let meta = parse_meta(
@@ -2378,7 +2378,7 @@ mod opt5_directive_tests {
             parse_meta(
                 &[
                     "-- @publication_catalog_fault_timing=before-statement".into(),
-                    "-- @publication_catalog_fault_timing=after-frontend-exit".into(),
+                    "-- @publication_catalog_fault_timing=after-coordinator-exit".into(),
                 ],
                 &re
             )
@@ -2618,21 +2618,21 @@ mod opt5_directive_tests {
     }
 
     #[test]
-    fn parse_meta_parses_inflight_publication_frontend_kill_fault() {
+    fn parse_meta_parses_inflight_publication_coordinator_kill_fault() {
         let re = meta_re();
         let meta = parse_meta(
             &[
-                "-- @publication_catalog_fault=table-commit,after-commit-hold-for-frontend-kill"
+                "-- @publication_catalog_fault=table-commit,after-commit-hold-for-coordinator-kill"
                     .to_string(),
             ],
             &re,
         )
-        .expect("parse in-flight frontend kill fault");
+        .expect("parse in-flight coordinator kill fault");
         assert_eq!(
             meta.publication_catalog_fault,
             Some(PublicationCatalogFaultDirective {
                 action: PublicationCatalogAction::TableCommit,
-                fault: PublicationCatalogFault::AfterCommitHoldForFrontendKill,
+                fault: PublicationCatalogFault::AfterCommitHoldForCoordinatorKill,
             })
         );
     }
@@ -2812,10 +2812,10 @@ mod opt5_directive_tests {
     }
 
     #[test]
-    fn parse_meta_parses_post_step_frontend_restart() {
+    fn parse_meta_parses_post_step_coordinator_restart() {
         let re = meta_re();
         let meta = parse_meta(&["-- @restart_fe_after_step=true".to_string()], &re)
-            .expect("parse frontend restart directive");
+            .expect("parse coordinator restart directive");
         assert!(meta.restart_fe_after_step);
 
         let inherited = merge_meta(
@@ -2829,9 +2829,9 @@ mod opt5_directive_tests {
     }
 
     #[test]
-    fn parse_meta_parses_post_step_frontend_kill() {
+    fn parse_meta_parses_post_step_coordinator_kill() {
         let meta = parse_meta(&["-- @kill_fe_after_step=true".to_string()], &meta_re())
-            .expect("parse frontend kill directive");
+            .expect("parse coordinator kill directive");
         assert!(meta.kill_fe_after_step);
         assert!(!meta.restart_fe_after_step);
         let inherited = merge_meta(&meta, &QueryMeta::default());

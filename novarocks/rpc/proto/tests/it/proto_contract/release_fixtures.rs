@@ -148,7 +148,7 @@ fn release_destination() -> novarocks::TaskExchangeDestination {
             query_execution_id: Some(release_query_execution_id()),
             stage_id: 2,
             task_id: 1,
-            backend_process_id: Some(release_backend_process_id()),
+            worker_process_id: Some(release_worker_process_id()),
         }),
         task_key: Some(id(3, 4)),
         endpoint: Some(novarocks::QueryControlEndpoint {
@@ -174,8 +174,8 @@ fn release_query_execution_id() -> novarocks::QueryExecutionId {
     }
 }
 
-fn release_backend_process_id() -> novarocks::BackendProcessId {
-    novarocks::BackendProcessId {
+fn release_worker_process_id() -> novarocks::WorkerProcessId {
+    novarocks::WorkerProcessId {
         value: vec![1, 0, 0, 0, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 1],
     }
 }
@@ -184,17 +184,17 @@ fn release_creation_metadata() -> novarocks::CreationMetadata {
     novarocks::CreationMetadata {
         participation: Some(novarocks::ParticipationRef {
             query_execution_id: Some(release_query_execution_id()),
-            frontend_process_id: Some(novarocks::FrontendProcessId {
+            coordinator_process_id: Some(novarocks::CoordinatorProcessId {
                 value: vec![1, 0, 0, 0, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 2],
             }),
-            backend_process_id: Some(release_backend_process_id()),
+            worker_process_id: Some(release_worker_process_id()),
         }),
         descriptor: Some(novarocks::TaskDescriptor {
             identity: Some(novarocks::TaskIdentity {
                 query_execution_id: Some(release_query_execution_id()),
                 stage_id: 1,
                 task_id: 1,
-                backend_process_id: Some(release_backend_process_id()),
+                worker_process_id: Some(release_worker_process_id()),
             }),
             task_key: Some(id(3, 4)),
             pipeline_dop: 8,

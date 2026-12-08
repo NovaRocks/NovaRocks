@@ -6,66 +6,68 @@
 
 use crate::lifecycle::QueryControlEndpoint;
 use crate::{FieldPath, ProtocolError, ProtocolErrorKind};
-use novarocks_execution_contract::membership::NodeVersion;
+use novarocks_execution_contract::membership::{InstallationNodeId, NodeVersion};
 use novarocks_execution_contract::{
-    BackendProcessDescriptor as ContractBackendProcessDescriptor, CATALOG_MANIFEST_ROOT_BYTES,
-    CatalogManagementMode, CatalogManifestCommitment, CatalogManifestRoot, RuntimeEndpoint,
+    CATALOG_MANIFEST_ROOT_BYTES, CatalogManagementMode, CatalogManifestCommitment,
+    CatalogManifestRoot, RuntimeEndpoint,
+    WorkerProcessDescriptor as ContractWorkerProcessDescriptor,
 };
 use novarocks_proto::{catalog, novarocks};
-use novarocks_types::{BackendProcessId as DomainBackendProcessId, BackendProcessIdentityError};
+use novarocks_types::{WorkerProcessId as DomainWorkerProcessId, WorkerProcessIdentityError};
 
 /// Validated generated backend process identity.
 #[derive(Clone, Debug, PartialEq)]
-pub struct BackendProcessId {
-    raw: novarocks::BackendProcessId,
+pub struct WorkerProcessId {
+    raw: novarocks::WorkerProcessId,
 }
 
-impl BackendProcessId {
-    pub fn from_domain(value: DomainBackendProcessId) -> Self {
+impl WorkerProcessId {
+    pub fn from_domain(value: DomainWorkerProcessId) -> Self {
         Self {
-            raw: novarocks::BackendProcessId {
+            raw: novarocks::WorkerProcessId {
                 value: value.to_bytes().to_vec(),
             },
         }
     }
 
-    pub fn parse(raw: novarocks::BackendProcessId) -> Result<Self, ProtocolError> {
+    pub fn parse(raw: novarocks::WorkerProcessId) -> Result<Self, ProtocolError> {
         domain_process_id(&raw.value)?;
         Ok(Self { raw })
     }
 
-    pub fn domain(&self) -> Result<DomainBackendProcessId, ProtocolError> {
+    pub fn domain(&self) -> Result<DomainWorkerProcessId, ProtocolError> {
         domain_process_id(&self.raw.value)
     }
 
-    pub const fn as_proto(&self) -> &novarocks::BackendProcessId {
+    pub const fn as_proto(&self) -> &novarocks::WorkerProcessId {
         &self.raw
     }
 }
 
 /// Transport-neutral backend state validated from a generated representation.
-pub use novarocks_execution_contract::BackendReportedState;
+pub use novarocks_execution_contract::WorkerReportedState;
 
 /// Validated generated backend process descriptor.
 #[derive(Clone, Debug, PartialEq)]
-pub struct BackendProcessDescriptor {
-    raw: novarocks::BackendProcessDescriptor,
+pub struct WorkerProcessDescriptor {
+    raw: novarocks::WorkerProcessDescriptor,
 }
 
-impl BackendProcessDescriptor {
+impl WorkerProcessDescriptor {
     pub fn new(
-        process_id: DomainBackendProcessId,
+        process_id: DomainWorkerProcessId,
         endpoint: QueryControlEndpoint,
         control_endpoint: QueryControlEndpoint,
         deployment_id: impl Into<String>,
         build_identity: impl Into<String>,
         node_version: NodeVersion,
         preparing_positions: usize,
+        node_id: InstallationNodeId,
     ) -> Result<Self, ProtocolError> {
         let endpoint =
             RuntimeEndpoint::new(endpoint.host(), i32::from(endpoint.port())).map_err(|error| {
                 invalid(
-                    FieldPath::root("backend_process_descriptor").field("endpoint"),
+                    FieldPath::root("worker_process_descriptor").field("endpoint"),
                     format!("backend process endpoint is invalid: {error}"),
                 )
             })?;
@@ -73,11 +75,11 @@ impl BackendProcessDescriptor {
             RuntimeEndpoint::new(control_endpoint.host(), i32::from(control_endpoint.port()))
                 .map_err(|error| {
                     invalid(
-                        FieldPath::root("backend_process_descriptor").field("control_endpoint"),
+                        FieldPath::root("worker_process_descriptor").field("control_endpoint"),
                         format!("backend control endpoint is invalid: {error}"),
                     )
                 })?;
-        ContractBackendProcessDescriptor::try_new(
+        ContractWorkerProcessDescriptor::try_new(
             process_id,
             endpoint,
             control_endpoint,
@@ -85,62 +87,81 @@ impl BackendProcessDescriptor {
             build_identity,
             node_version,
             preparing_positions,
+            Some(node_id),
         )
         .map(Self::from_contract)
         .map_err(|error| {
             invalid(
-                FieldPath::root("backend_process_descriptor"),
+                FieldPath::root("worker_process_descriptor"),
                 error.to_string(),
             )
         })
     }
 
-    pub fn parse(raw: novarocks::BackendProcessDescriptor) -> Result<Self, ProtocolError> {
-        Self::decode(&raw, None).map(Self::from_contract)
+    pub fn parse(raw: novarocks::WorkerProcessDescriptor) -> Result<Self, ProtocolError> {
+        Self::decode(&raw, None, false).map(Self::from_contract)
     }
 
-    /// A peer with the same version must advertise its manifest. Compare only
-    /// common descriptor facts for a different version.
-    pub fn parse_for_version(
-        raw: novarocks::BackendProcessDescriptor,
+    /// Decode the original heartbeat wire descriptor directly into its domain
+    /// projection. A same-version peer must advertise its installation ID.
+    /// A foreign-version peer may omit it and contributes no local
+    /// interpretation of its catalog manifest.
+    pub fn decode_for_heartbeat(
+        raw: &novarocks::WorkerProcessDescriptor,
         local_version: &NodeVersion,
-    ) -> Result<Self, ProtocolError> {
-        Self::decode(&raw, Some(local_version)).map(Self::from_contract)
+        require_catalog_manifest: bool,
+    ) -> Result<ContractWorkerProcessDescriptor, ProtocolError> {
+        Self::decode(raw, Some(local_version), require_catalog_manifest)
     }
 
     fn decode(
-        raw: &novarocks::BackendProcessDescriptor,
+        raw: &novarocks::WorkerProcessDescriptor,
         local_version: Option<&NodeVersion>,
-    ) -> Result<ContractBackendProcessDescriptor, ProtocolError> {
+        require_catalog_manifest: bool,
+    ) -> Result<ContractWorkerProcessDescriptor, ProtocolError> {
         let process_id = required_process_id(
             &raw.process_id,
-            FieldPath::root("backend_process_descriptor").field("process_id"),
+            FieldPath::root("worker_process_descriptor").field("process_id"),
         )?;
         let endpoint = raw.endpoint.clone().ok_or_else(|| {
             missing(
-                FieldPath::root("backend_process_descriptor").field("endpoint"),
+                FieldPath::root("worker_process_descriptor").field("endpoint"),
                 "backend process endpoint is required",
             )
         })?;
         let endpoint = QueryControlEndpoint::parse(endpoint).map_err(|error| {
             prefix_path(
-                FieldPath::root("backend_process_descriptor").field("endpoint"),
+                FieldPath::root("worker_process_descriptor").field("endpoint"),
                 error,
             )
         })?;
         let node_version = required_node_version(
             raw.node_version.as_deref(),
-            FieldPath::root("backend_process_descriptor").field("node_version"),
+            FieldPath::root("worker_process_descriptor").field("node_version"),
         )?;
+        let path = FieldPath::root("worker_process_descriptor").field("node_id");
+        let node_id = match raw.node_id.as_deref() {
+            Some(id) => Some(
+                InstallationNodeId::try_new(id)
+                    .map_err(|error| invalid(path, error.to_string()))?,
+            ),
+            None if local_version == Some(&node_version) => {
+                return Err(missing(
+                    path,
+                    "a worker with the local node version must advertise its node ID",
+                ));
+            }
+            None => None,
+        };
         let control_endpoint = raw.control_endpoint.clone().ok_or_else(|| {
             missing(
-                FieldPath::root("backend_process_descriptor").field("control_endpoint"),
+                FieldPath::root("worker_process_descriptor").field("control_endpoint"),
                 "backend control endpoint is required",
             )
         })?;
         let control_endpoint = QueryControlEndpoint::parse(control_endpoint).map_err(|error| {
             prefix_path(
-                FieldPath::root("backend_process_descriptor").field("control_endpoint"),
+                FieldPath::root("worker_process_descriptor").field("control_endpoint"),
                 error,
             )
         })?;
@@ -148,20 +169,20 @@ impl BackendProcessDescriptor {
             RuntimeEndpoint::new(control_endpoint.host(), i32::from(control_endpoint.port()))
                 .map_err(|error| {
                     invalid(
-                        FieldPath::root("backend_process_descriptor").field("control_endpoint"),
+                        FieldPath::root("worker_process_descriptor").field("control_endpoint"),
                         format!("backend control endpoint is invalid: {error}"),
                     )
                 })?;
         let endpoint =
             RuntimeEndpoint::new(endpoint.host(), i32::from(endpoint.port())).map_err(|error| {
                 invalid(
-                    FieldPath::root("backend_process_descriptor").field("endpoint"),
+                    FieldPath::root("worker_process_descriptor").field("endpoint"),
                     format!("backend process endpoint is invalid: {error}"),
                 )
             })?;
         let preparing_positions = usize::try_from(raw.preparing_positions).map_err(|_| {
             invalid(
-                FieldPath::root("backend_process_descriptor").field("preparing_positions"),
+                FieldPath::root("worker_process_descriptor").field("preparing_positions"),
                 "backend preparation capacity cannot be represented on this host",
             )
         })?;
@@ -171,11 +192,11 @@ impl BackendProcessDescriptor {
             .map(|support| {
                 decode_bounded_root_support(
                     support,
-                    FieldPath::root("backend_process_descriptor").field("bounded_root_support"),
+                    FieldPath::root("worker_process_descriptor").field("bounded_root_support"),
                 )
             })
             .transpose()?;
-        let descriptor = ContractBackendProcessDescriptor::try_new(
+        let descriptor = ContractWorkerProcessDescriptor::try_new(
             process_id,
             endpoint,
             control_endpoint,
@@ -183,10 +204,11 @@ impl BackendProcessDescriptor {
             raw.build_identity.as_str(),
             node_version,
             preparing_positions,
+            node_id,
         )
         .map_err(|error| {
             invalid(
-                FieldPath::root("backend_process_descriptor"),
+                FieldPath::root("worker_process_descriptor"),
                 error.to_string(),
             )
         })?;
@@ -195,7 +217,7 @@ impl BackendProcessDescriptor {
                 .with_bounded_root_support(support)
                 .map_err(|error| {
                     invalid(
-                        FieldPath::root("backend_process_descriptor").field("bounded_root_support"),
+                        FieldPath::root("worker_process_descriptor").field("bounded_root_support"),
                         error.to_string(),
                     )
                 })?,
@@ -204,9 +226,9 @@ impl BackendProcessDescriptor {
         if local_version.is_some_and(|local| local != descriptor.node_version()) {
             return Ok(descriptor);
         }
-        let path = FieldPath::root("backend_process_descriptor").field("catalog_manifest");
+        let path = FieldPath::root("worker_process_descriptor").field("catalog_manifest");
         let Some(manifest) = raw.catalog_manifest.as_ref() else {
-            if local_version.is_some() {
+            if require_catalog_manifest {
                 return Err(missing(
                     path,
                     "a backend with the local node version must advertise a catalog manifest",
@@ -221,10 +243,10 @@ impl BackendProcessDescriptor {
             .map_err(|error| invalid(path, error.to_string()))
     }
 
-    pub fn from_contract(descriptor: ContractBackendProcessDescriptor) -> Self {
+    pub fn from_contract(descriptor: ContractWorkerProcessDescriptor) -> Self {
         Self {
-            raw: novarocks::BackendProcessDescriptor {
-                process_id: Some(BackendProcessId::from_domain(descriptor.process_id()).raw),
+            raw: novarocks::WorkerProcessDescriptor {
+                process_id: Some(WorkerProcessId::from_domain(descriptor.process_id()).raw),
                 endpoint: Some(
                     QueryControlEndpoint::new(
                         descriptor.endpoint().host(),
@@ -256,29 +278,30 @@ impl BackendProcessDescriptor {
                 deployment_id: descriptor.deployment_id().to_string(),
                 build_identity: descriptor.build_identity().to_string(),
                 node_version: Some(descriptor.node_version().as_str().to_owned()),
+                node_id: descriptor.node_id().map(|id| id.as_str().to_owned()),
             },
         }
     }
 
-    pub fn to_contract(&self) -> Result<ContractBackendProcessDescriptor, ProtocolError> {
-        Self::decode(&self.raw, None)
+    pub fn to_contract(&self) -> Result<ContractWorkerProcessDescriptor, ProtocolError> {
+        Self::decode(&self.raw, None, false)
     }
 
-    pub const fn as_proto(&self) -> &novarocks::BackendProcessDescriptor {
+    pub const fn as_proto(&self) -> &novarocks::WorkerProcessDescriptor {
         &self.raw
     }
 
-    pub fn process_id(&self) -> Result<DomainBackendProcessId, ProtocolError> {
+    pub fn process_id(&self) -> Result<DomainWorkerProcessId, ProtocolError> {
         required_process_id(
             &self.raw.process_id,
-            FieldPath::root("backend_process_descriptor").field("process_id"),
+            FieldPath::root("worker_process_descriptor").field("process_id"),
         )
     }
 
     pub fn endpoint(&self) -> Result<QueryControlEndpoint, ProtocolError> {
         let endpoint = self.raw.endpoint.clone().ok_or_else(|| {
             missing(
-                FieldPath::root("backend_process_descriptor").field("endpoint"),
+                FieldPath::root("worker_process_descriptor").field("endpoint"),
                 "backend process endpoint is required",
             )
         })?;
@@ -288,7 +311,7 @@ impl BackendProcessDescriptor {
     pub fn control_endpoint(&self) -> Result<QueryControlEndpoint, ProtocolError> {
         let endpoint = self.raw.control_endpoint.clone().ok_or_else(|| {
             missing(
-                FieldPath::root("backend_process_descriptor").field("control_endpoint"),
+                FieldPath::root("worker_process_descriptor").field("control_endpoint"),
                 "backend control endpoint is required",
             )
         })?;
@@ -306,7 +329,7 @@ impl BackendProcessDescriptor {
     pub fn node_version(&self) -> Result<NodeVersion, ProtocolError> {
         required_node_version(
             self.raw.node_version.as_deref(),
-            FieldPath::root("backend_process_descriptor").field("node_version"),
+            FieldPath::root("worker_process_descriptor").field("node_version"),
         )
     }
 }
@@ -332,12 +355,12 @@ pub fn encode_catalog_management_mode(mode: CatalogManagementMode) -> i32 {
     }
 }
 
-pub fn parse_reported_state(raw: i32) -> Result<BackendReportedState, ProtocolError> {
-    match novarocks::BackendReportedState::try_from(raw) {
-        Ok(novarocks::BackendReportedState::Running) => Ok(BackendReportedState::Running),
-        Ok(novarocks::BackendReportedState::Draining) => Ok(BackendReportedState::Draining),
-        Ok(novarocks::BackendReportedState::Unspecified) | Err(_) => Err(invalid(
-            FieldPath::root("backend_reported_state"),
+pub fn parse_reported_state(raw: i32) -> Result<WorkerReportedState, ProtocolError> {
+    match novarocks::WorkerReportedState::try_from(raw) {
+        Ok(novarocks::WorkerReportedState::Running) => Ok(WorkerReportedState::Running),
+        Ok(novarocks::WorkerReportedState::Draining) => Ok(WorkerReportedState::Draining),
+        Ok(novarocks::WorkerReportedState::Unspecified) | Err(_) => Err(invalid(
+            FieldPath::root("worker_reported_state"),
             "backend reported state must be running or draining",
         )),
     }
@@ -357,13 +380,13 @@ pub(crate) fn decode_catalog_manifest_root(
 }
 
 pub(crate) fn required_process_id(
-    raw: &Option<novarocks::BackendProcessId>,
+    raw: &Option<novarocks::WorkerProcessId>,
     path: FieldPath,
-) -> Result<DomainBackendProcessId, ProtocolError> {
+) -> Result<DomainWorkerProcessId, ProtocolError> {
     let raw = raw
         .as_ref()
         .ok_or_else(|| missing(path.clone(), "backend process id is required"))?;
-    BackendProcessId::parse(raw.clone())?
+    WorkerProcessId::parse(raw.clone())?
         .domain()
         .map_err(|error| ProtocolError::new(path, error.kind().clone(), error.detail().to_owned()))
 }
@@ -373,19 +396,19 @@ fn required_node_version(raw: Option<&str>, path: FieldPath) -> Result<NodeVersi
     NodeVersion::try_new(raw).map_err(|error| invalid(path, error.to_string()))
 }
 
-fn domain_process_id(raw: &[u8]) -> Result<DomainBackendProcessId, ProtocolError> {
+fn domain_process_id(raw: &[u8]) -> Result<DomainWorkerProcessId, ProtocolError> {
     let value: [u8; 16] = raw.try_into().map_err(|_| {
         invalid(
-            FieldPath::root("backend_process_id").field("value"),
+            FieldPath::root("worker_process_id").field("value"),
             "backend process id must contain exactly 16 bytes",
         )
     })?;
-    DomainBackendProcessId::try_from_bytes(value).map_err(|error| {
+    DomainWorkerProcessId::try_from_bytes(value).map_err(|error| {
         invalid(
-            FieldPath::root("backend_process_id").field("value"),
+            FieldPath::root("worker_process_id").field("value"),
             match error {
-                BackendProcessIdentityError::Nil => "backend process id must not be nil",
-                BackendProcessIdentityError::NotUuidV7 => "backend process id must be UUIDv7",
+                WorkerProcessIdentityError::Nil => "backend process id must not be nil",
+                WorkerProcessIdentityError::NotUuidV7 => "backend process id must be UUIDv7",
             },
         )
     })
@@ -461,25 +484,25 @@ fn encode_support_geometry(
     value: novarocks_execution_contract::result_support::ResultSupportGeometry,
 ) -> novarocks::ResultSupportGeometry {
     novarocks::ResultSupportGeometry {
-        frontend_client_compute_positions: value.frontend_client_compute_positions,
-        frontend_short_tail_positions: value.frontend_short_tail_positions,
-        frontend_client_window_positions: value.frontend_client_window_positions,
-        frontend_local_positions: value.frontend_local_positions,
-        frontend_internal_positions: value.frontend_internal_positions,
-        frontend_supported_cancel_burst: value.frontend_supported_cancel_burst,
-        frontend_sustained_cancels_per_second: value.frontend_sustained_cancels_per_second,
-        transport_authenticated_live_frontends_per_backend: value
-            .transport_authenticated_live_frontends_per_backend,
-        transport_worst_case_roots_per_frontend_per_backend: value
-            .transport_worst_case_roots_per_frontend_per_backend,
-        transport_connections_per_frontend_backend_result: value
-            .transport_connections_per_frontend_backend_result,
-        transport_connections_per_frontend_backend_observation: value
-            .transport_connections_per_frontend_backend_observation,
-        transport_connections_per_frontend_backend_submission: value
-            .transport_connections_per_frontend_backend_submission,
-        transport_connections_per_frontend_backend_lifecycle_control: value
-            .transport_connections_per_frontend_backend_lifecycle_control,
+        coordinator_client_compute_positions: value.coordinator_client_compute_positions,
+        coordinator_short_tail_positions: value.coordinator_short_tail_positions,
+        coordinator_client_window_positions: value.coordinator_client_window_positions,
+        coordinator_local_positions: value.coordinator_local_positions,
+        coordinator_internal_positions: value.coordinator_internal_positions,
+        coordinator_supported_cancel_burst: value.coordinator_supported_cancel_burst,
+        coordinator_sustained_cancels_per_second: value.coordinator_sustained_cancels_per_second,
+        transport_authenticated_live_coordinators_per_worker: value
+            .transport_authenticated_live_coordinators_per_worker,
+        transport_worst_case_roots_per_coordinator_per_worker: value
+            .transport_worst_case_roots_per_coordinator_per_worker,
+        transport_connections_per_coordinator_worker_result: value
+            .transport_connections_per_coordinator_worker_result,
+        transport_connections_per_coordinator_worker_observation: value
+            .transport_connections_per_coordinator_worker_observation,
+        transport_connections_per_coordinator_worker_submission: value
+            .transport_connections_per_coordinator_worker_submission,
+        transport_connections_per_coordinator_worker_lifecycle_control: value
+            .transport_connections_per_coordinator_worker_lifecycle_control,
         transport_streams_per_connection: value.transport_streams_per_connection,
         transport_tonic_pending_per_connection: value.transport_tonic_pending_per_connection,
         transport_h2_frame_bytes: value.transport_h2_frame_bytes,
@@ -490,7 +513,7 @@ fn encode_support_geometry(
         transport_fetch_deadline_ms: value.transport_fetch_deadline_ms,
         transport_short_tail_exit_deadline_ms: value.transport_short_tail_exit_deadline_ms,
         transport_handshake_deadline_ms: value.transport_handshake_deadline_ms,
-        transport_maximum_live_backends: value.transport_maximum_live_backends,
+        transport_maximum_live_workers: value.transport_maximum_live_workers,
         transport_h2_connection_receive_window_bytes: value
             .transport_h2_connection_receive_window_bytes,
         transport_h2_stream_receive_window_bytes: value.transport_h2_stream_receive_window_bytes,
@@ -509,7 +532,8 @@ fn encode_support_geometry(
         transport_nonroot_decoded_expanded_bytes: value.transport_nonroot_decoded_expanded_bytes,
         transport_nonroot_wire_logical_bytes: value.transport_nonroot_wire_logical_bytes,
         transport_nonroot_compression: value.transport_nonroot_compression,
-        transport_frontend_rpc_additional_bytes: value.transport_frontend_rpc_additional_bytes,
+        transport_coordinator_rpc_additional_bytes: value
+            .transport_coordinator_rpc_additional_bytes,
         transport_data_handshake_positions: value.transport_data_handshake_positions,
         transport_control_handshake_positions: value.transport_control_handshake_positions,
         transport_exchange_connections_per_peer: value.transport_exchange_connections_per_peer,
@@ -541,9 +565,9 @@ fn encode_support_geometry(
             .root_fixed_schema_cursor_driver_capacity_bytes,
         root_actual_exit_deadline_ms: value.root_actual_exit_deadline_ms,
         root_retired_segment_tail_positions: value.root_retired_segment_tail_positions,
-        frontend_window_all_objects_bytes: value.frontend_window_all_objects_bytes,
-        frontend_minimum_open_file_limit: value.frontend_minimum_open_file_limit,
-        backend_minimum_open_file_limit: value.backend_minimum_open_file_limit,
+        coordinator_window_all_objects_bytes: value.coordinator_window_all_objects_bytes,
+        coordinator_minimum_open_file_limit: value.coordinator_minimum_open_file_limit,
+        worker_minimum_open_file_limit: value.worker_minimum_open_file_limit,
         transport_connecting_positions_per_lane: value.transport_connecting_positions_per_lane,
         transport_closing_positions_per_lane: value.transport_closing_positions_per_lane,
         transport_exchange_connecting_positions_per_peer: value
@@ -559,45 +583,42 @@ fn encode_support_geometry(
 
 #[cfg(test)]
 mod tests {
-    use super::{BackendProcessDescriptor, BackendProcessId};
+    use super::{WorkerProcessDescriptor, WorkerProcessId};
     use crate::lifecycle::QueryControlEndpoint;
-    use novarocks_execution_contract::membership::NodeVersion;
+    use novarocks_execution_contract::membership::{InstallationNodeId, NodeVersion};
     use novarocks_execution_contract::{
         CatalogManagementMode, CatalogManifestCommitment, CatalogManifestRoot,
     };
     use novarocks_proto::{catalog, novarocks};
-    use novarocks_types::BackendProcessId as DomainBackendProcessId;
+    use novarocks_types::WorkerProcessId as DomainWorkerProcessId;
 
-    fn descriptor() -> BackendProcessDescriptor {
-        BackendProcessDescriptor::new(
-            DomainBackendProcessId::new_v7(),
+    fn descriptor() -> WorkerProcessDescriptor {
+        WorkerProcessDescriptor::new(
+            DomainWorkerProcessId::new_v7(),
             QueryControlEndpoint::new("be-0.internal", 9090).expect("endpoint"),
             QueryControlEndpoint::new("be-0.internal", 9091).expect("control endpoint"),
             "warehouse-a",
             "build-identity",
             NodeVersion::try_new("NovaRocks-β07").unwrap(),
             4096,
+            InstallationNodeId::try_new("worker-West_05").unwrap(),
         )
         .expect("descriptor")
     }
 
     #[test]
     fn process_id_requires_exact_non_nil_uuid_v7() {
+        assert!(WorkerProcessId::parse(novarocks::WorkerProcessId { value: vec![1; 15] }).is_err());
+        assert!(WorkerProcessId::parse(novarocks::WorkerProcessId { value: vec![0; 16] }).is_err());
         assert!(
-            BackendProcessId::parse(novarocks::BackendProcessId { value: vec![1; 15] }).is_err()
-        );
-        assert!(
-            BackendProcessId::parse(novarocks::BackendProcessId { value: vec![0; 16] }).is_err()
-        );
-        assert!(
-            BackendProcessId::parse(novarocks::BackendProcessId {
+            WorkerProcessId::parse(novarocks::WorkerProcessId {
                 value: uuid::Uuid::new_v4().into_bytes().to_vec()
             })
             .is_err()
         );
         assert!(
-            BackendProcessId::parse(
-                BackendProcessId::from_domain(DomainBackendProcessId::new_v7())
+            WorkerProcessId::parse(
+                WorkerProcessId::from_domain(DomainWorkerProcessId::new_v7())
                     .as_proto()
                     .clone()
             )
@@ -617,12 +638,10 @@ mod tests {
         ] {
             let commitment = CatalogManifestCommitment::new(mode, root);
             let contract = baseline.clone().with_catalog_manifest(commitment).unwrap();
-            let mut raw = BackendProcessDescriptor::from_contract(contract.clone()).raw;
+            let mut raw = WorkerProcessDescriptor::from_contract(contract.clone()).raw;
             raw.endpoint.as_mut().unwrap().host.make_ascii_uppercase();
-            let heartbeat = BackendProcessDescriptor::parse_for_version(raw, version)
-                .unwrap()
-                .to_contract()
-                .unwrap();
+            let heartbeat =
+                WorkerProcessDescriptor::decode_for_heartbeat(&raw, version, true).unwrap();
             assert_eq!(heartbeat, contract);
             assert_eq!(heartbeat.catalog_manifest(), Some(commitment));
             projected.push(heartbeat);
@@ -645,17 +664,75 @@ mod tests {
         ] {
             let mut raw = descriptor.as_proto().clone();
             raw.catalog_manifest = Some(catalog::CatalogManifestCommitment { mode, root });
-            let error = BackendProcessDescriptor::parse_for_version(raw.clone(), &matching_version)
-                .unwrap_err();
+            let error =
+                WorkerProcessDescriptor::decode_for_heartbeat(&raw, &matching_version, true)
+                    .unwrap_err();
             assert_eq!(error.kind(), &crate::ProtocolErrorKind::InvalidValue);
             assert_eq!(
                 error.path().to_string(),
-                format!("backend_process_descriptor.catalog_manifest.{invalid_field}")
+                format!("worker_process_descriptor.catalog_manifest.{invalid_field}")
             );
             let projected =
-                BackendProcessDescriptor::parse_for_version(raw, &other_version).unwrap();
-            assert_eq!(projected, descriptor);
+                WorkerProcessDescriptor::decode_for_heartbeat(&raw, &other_version, true).unwrap();
+            assert_eq!(projected, descriptor.to_contract().unwrap());
         }
+    }
+
+    #[test]
+    fn heartbeat_requires_installation_id_for_the_local_version() {
+        let descriptor = descriptor();
+        let local = descriptor.node_version().unwrap();
+        let foreign = NodeVersion::try_new("not-the-local-release").unwrap();
+        let mut message = descriptor.as_proto().clone();
+
+        message.node_id = None;
+        let local_error =
+            WorkerProcessDescriptor::decode_for_heartbeat(&message, &local, false).unwrap_err();
+        assert_eq!(local_error.kind(), &crate::ProtocolErrorKind::MissingField);
+        assert_eq!(
+            local_error.path().to_string(),
+            "worker_process_descriptor.node_id"
+        );
+        let projected =
+            WorkerProcessDescriptor::decode_for_heartbeat(&message, &foreign, true).unwrap();
+        assert!(projected.node_id().is_none());
+        assert_eq!(projected.node_version(), &local);
+
+        for invalid in ["", "_bad_start", "has a space", "no/delimiter", "工人"] {
+            message.node_id = Some(invalid.to_owned());
+            for version in [&local, &foreign] {
+                let error = WorkerProcessDescriptor::decode_for_heartbeat(&message, version, false)
+                    .unwrap_err();
+                assert_eq!(error.kind(), &crate::ProtocolErrorKind::InvalidValue);
+                assert_eq!(
+                    error.path().to_string(),
+                    "worker_process_descriptor.node_id"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn heartbeat_keeps_the_case_and_full_length_of_an_installation_id() {
+        let wrapper = descriptor();
+        let mut message = wrapper.as_proto().clone();
+        let installation = "Worker-West_".repeat(30);
+        assert!(installation.len() > 256);
+        message.node_id = Some(installation.clone());
+        let descriptor = WorkerProcessDescriptor::decode_for_heartbeat(
+            &message,
+            &wrapper.node_version().unwrap(),
+            false,
+        )
+        .unwrap();
+        assert_eq!(descriptor.node_id().unwrap().as_str(), installation);
+        assert_eq!(
+            WorkerProcessDescriptor::from_contract(descriptor)
+                .as_proto()
+                .node_id
+                .as_deref(),
+            Some(installation.as_str())
+        );
     }
 
     #[test]
@@ -666,11 +743,11 @@ mod tests {
         ] {
             let mut raw = descriptor().as_proto().clone();
             raw.node_version = version;
-            let error = BackendProcessDescriptor::parse(raw).unwrap_err();
+            let error = WorkerProcessDescriptor::parse(raw).unwrap_err();
             assert_eq!(error.kind(), &kind);
             assert_eq!(
                 error.path().to_string(),
-                "backend_process_descriptor.node_version"
+                "worker_process_descriptor.node_version"
             );
         }
 
@@ -690,7 +767,7 @@ mod tests {
         let mut raw = descriptor.as_proto().clone();
         raw.preparing_positions = 2;
         assert_eq!(
-            BackendProcessDescriptor::parse(raw.clone())
+            WorkerProcessDescriptor::parse(raw.clone())
                 .unwrap()
                 .to_contract()
                 .unwrap()
@@ -699,7 +776,7 @@ mod tests {
         );
         raw.preparing_positions = 0;
         assert!(
-            BackendProcessDescriptor::parse(raw).is_err(),
+            WorkerProcessDescriptor::parse(raw).is_err(),
             "a missing hard-cut capability cannot be defaulted from another backend"
         );
     }
@@ -710,11 +787,11 @@ mod tests {
         assert!(original.as_proto().bounded_root_support.is_none());
         let mut missing = original.as_proto().clone();
         missing.control_endpoint = None;
-        let error = BackendProcessDescriptor::parse(missing).unwrap_err();
+        let error = WorkerProcessDescriptor::parse(missing).unwrap_err();
         assert_eq!(error.kind().clone(), crate::ProtocolErrorKind::MissingField);
         assert_eq!(
             error.path().to_string(),
-            "backend_process_descriptor.control_endpoint"
+            "worker_process_descriptor.control_endpoint"
         );
         for (endpoint, expected_kind) in [
             (
@@ -741,18 +818,18 @@ mod tests {
         ] {
             let mut malformed = original.as_proto().clone();
             malformed.control_endpoint = Some(endpoint);
-            let error = BackendProcessDescriptor::parse(malformed).unwrap_err();
+            let error = WorkerProcessDescriptor::parse(malformed).unwrap_err();
             assert_eq!(error.kind().clone(), expected_kind);
             assert!(
                 error
                     .path()
                     .to_string()
-                    .starts_with("backend_process_descriptor.control_endpoint")
+                    .starts_with("worker_process_descriptor.control_endpoint")
             );
         }
         let mut shared_endpoint = original.as_proto().clone();
         shared_endpoint.control_endpoint = shared_endpoint.endpoint.clone();
-        assert!(BackendProcessDescriptor::parse(shared_endpoint).is_err());
+        assert!(WorkerProcessDescriptor::parse(shared_endpoint).is_err());
     }
 
     #[test]
@@ -762,7 +839,7 @@ mod tests {
         assert_eq!(contract.control_endpoint().port(), 9091);
         assert!(contract.bounded_root_support().is_none());
         assert_eq!(
-            BackendProcessDescriptor::from_contract(contract.clone()),
+            WorkerProcessDescriptor::from_contract(contract.clone()),
             original
         );
         let mut raw = original.as_proto().clone();
@@ -772,7 +849,7 @@ mod tests {
                 .as_proto()
                 .clone(),
         );
-        let changed = BackendProcessDescriptor::parse(raw).unwrap();
+        let changed = WorkerProcessDescriptor::parse(raw).unwrap();
         let changed_contract = changed.to_contract().unwrap();
         assert_eq!(contract.process_id(), changed_contract.process_id());
         assert_eq!(contract.endpoint(), changed_contract.endpoint());
@@ -793,9 +870,9 @@ mod tests {
                 RootProfileId::V1,
             ))
             .unwrap();
-        let encoded = BackendProcessDescriptor::from_contract(contract.clone());
+        let encoded = WorkerProcessDescriptor::from_contract(contract.clone());
         assert_eq!(
-            BackendProcessDescriptor::parse(encoded.as_proto().clone())
+            WorkerProcessDescriptor::parse(encoded.as_proto().clone())
                 .unwrap()
                 .to_contract()
                 .unwrap(),
@@ -808,14 +885,14 @@ mod tests {
             .as_mut()
             .unwrap()
             .control_endpoint = None;
-        assert!(BackendProcessDescriptor::parse(missing_control).is_err());
+        assert!(WorkerProcessDescriptor::parse(missing_control).is_err());
         let mut missing_mandatory_control = encoded.as_proto().clone();
         missing_mandatory_control.control_endpoint = None;
-        let error = BackendProcessDescriptor::parse(missing_mandatory_control).unwrap_err();
+        let error = WorkerProcessDescriptor::parse(missing_mandatory_control).unwrap_err();
         assert_eq!(error.kind().clone(), crate::ProtocolErrorKind::MissingField);
         assert_eq!(
             error.path().to_string(),
-            "backend_process_descriptor.control_endpoint"
+            "worker_process_descriptor.control_endpoint"
         );
         let mut drifting_support = encoded.as_proto().clone();
         drifting_support
@@ -828,11 +905,11 @@ mod tests {
                 .as_proto()
                 .clone(),
         );
-        let error = BackendProcessDescriptor::parse(drifting_support).unwrap_err();
+        let error = WorkerProcessDescriptor::parse(drifting_support).unwrap_err();
         assert_eq!(error.kind().clone(), crate::ProtocolErrorKind::InvalidValue);
         assert_eq!(
             error.path().to_string(),
-            "backend_process_descriptor.bounded_root_support"
+            "worker_process_descriptor.bounded_root_support"
         );
         let mut same_endpoint = encoded.as_proto().clone();
         same_endpoint
@@ -840,14 +917,14 @@ mod tests {
             .as_mut()
             .unwrap()
             .control_endpoint = same_endpoint.endpoint.clone();
-        assert!(BackendProcessDescriptor::parse(same_endpoint).is_err());
+        assert!(WorkerProcessDescriptor::parse(same_endpoint).is_err());
         let mut missing_geometry = encoded.as_proto().clone();
         missing_geometry
             .bounded_root_support
             .as_mut()
             .unwrap()
             .geometry = None;
-        assert!(BackendProcessDescriptor::parse(missing_geometry).is_err());
+        assert!(WorkerProcessDescriptor::parse(missing_geometry).is_err());
         let mut insufficient = encoded.as_proto().clone();
         insufficient
             .bounded_root_support
@@ -857,7 +934,7 @@ mod tests {
             .as_mut()
             .unwrap()
             .transport_streams_per_connection = 127;
-        assert!(BackendProcessDescriptor::parse(insufficient).is_err());
+        assert!(WorkerProcessDescriptor::parse(insufficient).is_err());
         let mut excessive = encoded.as_proto().clone();
         excessive
             .bounded_root_support
@@ -867,9 +944,9 @@ mod tests {
             .as_mut()
             .unwrap()
             .root_live_send_holders = 3;
-        assert!(BackendProcessDescriptor::parse(excessive).is_err());
+        assert!(WorkerProcessDescriptor::parse(excessive).is_err());
         let mut unknown = encoded.as_proto().clone();
         unknown.bounded_root_support.as_mut().unwrap().profile_id = 2;
-        assert!(BackendProcessDescriptor::parse(unknown).is_err());
+        assert!(WorkerProcessDescriptor::parse(unknown).is_err());
     }
 }

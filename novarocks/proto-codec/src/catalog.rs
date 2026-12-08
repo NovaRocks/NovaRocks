@@ -582,7 +582,7 @@ fn encode_catalog_credential_binding(
     binding: CatalogCredentialBinding,
 ) -> Result<wire::CatalogCredentialBinding, ProtocolError> {
     if !BACKEND_ADMITTED_PURPOSES.contains(&binding.purpose())
-        || binding.consumer_role() != CredentialConsumerRole::Backend
+        || binding.consumer_role() != CredentialConsumerRole::Worker
     {
         return Err(invalid(
             FieldPath::root("catalog_properties").field("credential_bindings"),
@@ -626,7 +626,7 @@ fn encode_catalog_credential_binding(
     };
     Ok(wire::CatalogCredentialBinding {
         purpose: purpose as i32,
-        consumer_role: wire::CredentialConsumerRole::Backend as i32,
+        consumer_role: wire::CredentialConsumerRole::Worker as i32,
         mode: Some(mode),
     })
 }
@@ -645,7 +645,7 @@ fn decode_catalog_credential_binding(
         _ => return Err(invalid(root.clone(), BACKEND_BINDING_REJECTION)),
     };
     if wire::CredentialConsumerRole::try_from(raw.consumer_role)
-        != Ok(wire::CredentialConsumerRole::Backend)
+        != Ok(wire::CredentialConsumerRole::Worker)
     {
         return Err(invalid(root.clone(), BACKEND_BINDING_REJECTION));
     }
@@ -676,7 +676,7 @@ fn decode_catalog_credential_binding(
             )
         }
     };
-    CatalogCredentialBinding::try_new(purpose, CredentialConsumerRole::Backend, mode)
+    CatalogCredentialBinding::try_new(purpose, CredentialConsumerRole::Worker, mode)
         .map_err(|error| invalid(root, error.to_string()))
 }
 
@@ -714,7 +714,7 @@ mod tests {
         let reference = NodeLocalCredentialReference::try_new("worker-source", "blue").unwrap();
         let binding = CatalogCredentialBinding::try_new(
             CatalogCredentialPurpose::ObjectStoreData,
-            CredentialConsumerRole::Backend,
+            CredentialConsumerRole::Worker,
             CatalogCredentialMode::NodeLocal(reference.clone()),
         )
         .unwrap();
@@ -737,14 +737,14 @@ mod tests {
         let reference = NodeLocalCredentialReference::try_new("source", "blue").unwrap();
         let metadata = CatalogCredentialBinding::try_new(
             CatalogCredentialPurpose::ObjectStoreMetadata,
-            CredentialConsumerRole::Frontend,
+            CredentialConsumerRole::Coordinator,
             CatalogCredentialMode::NodeLocal(reference),
         )
         .unwrap();
         assert!(encode_catalog_credential_binding(metadata).is_err());
         let raw = wire::CatalogCredentialBinding {
             purpose: wire::CatalogCredentialPurpose::DataCredentialVending as i32,
-            consumer_role: wire::CredentialConsumerRole::Backend as i32,
+            consumer_role: wire::CredentialConsumerRole::Worker as i32,
             mode: Some(wire::catalog_credential_binding::Mode::NodeLocalCredential(
                 wire::NodeLocalCredentialReference {
                     name: "source".into(),
@@ -755,7 +755,7 @@ mod tests {
         assert!(decode_catalog_credential_binding(raw, FieldPath::root("binding")).is_err());
         let malformed = wire::CatalogCredentialBinding {
             purpose: wire::CatalogCredentialPurpose::ObjectStoreData as i32,
-            consumer_role: wire::CredentialConsumerRole::Backend as i32,
+            consumer_role: wire::CredentialConsumerRole::Worker as i32,
             mode: Some(wire::catalog_credential_binding::Mode::NodeLocalCredential(
                 wire::NodeLocalCredentialReference {
                     name: "source".into(),
@@ -778,7 +778,7 @@ mod tests {
             vec![
                 CatalogCredentialBinding::try_new(
                     CatalogCredentialPurpose::ObjectStoreData,
-                    CredentialConsumerRole::Backend,
+                    CredentialConsumerRole::Worker,
                     CatalogCredentialMode::Static(
                         StaticCredentialReference::try_new("object_store", "v1").unwrap(),
                     ),
@@ -809,7 +809,7 @@ mod tests {
         // and it is the only new thing that may.
         let encoded = encode_catalog_credential_binding(binding(
             CatalogCredentialPurpose::DataCredentialVending,
-            CredentialConsumerRole::Backend,
+            CredentialConsumerRole::Worker,
         ))
         .expect("vending binding is admitted");
         assert_eq!(
@@ -832,13 +832,13 @@ mod tests {
         // structural fact and becomes a deployment convention.
         let rejected = encode_catalog_credential_binding(binding(
             CatalogCredentialPurpose::CatalogControl,
-            CredentialConsumerRole::Frontend,
+            CredentialConsumerRole::Coordinator,
         ));
         assert!(rejected.is_err());
 
         let smuggled = wire::CatalogCredentialBinding {
             purpose: wire::CatalogCredentialPurpose::CatalogControl as i32,
-            consumer_role: wire::CredentialConsumerRole::Backend as i32,
+            consumer_role: wire::CredentialConsumerRole::Worker as i32,
             mode: Some(wire::catalog_credential_binding::Mode::StaticCredential(
                 wire::StaticCredentialReference {
                     name: "executor".to_string(),
@@ -899,12 +899,12 @@ mod tests {
     }
 
     #[test]
-    fn frontend_credentials_cannot_enter_the_backend_catalog_wire() {
+    fn coordinator_credentials_cannot_enter_the_backend_catalog_wire() {
         for (purpose, name) in [
             (CatalogCredentialPurpose::CatalogControl, "control"),
             (CatalogCredentialPurpose::ObjectStoreMetadata, "metadata"),
         ] {
-            let frontend = CatalogProperties::new(
+            let coordinator = CatalogProperties::new(
                 CatalogHandle::new(
                     ConnectorInstanceId::try_from_canonical(name).unwrap(),
                     CatalogVersion::from_bytes([1; CATALOG_VERSION_BYTES]),
@@ -915,7 +915,7 @@ mod tests {
                 vec![
                     CatalogCredentialBinding::try_new(
                         purpose,
-                        CredentialConsumerRole::Frontend,
+                        CredentialConsumerRole::Coordinator,
                         CatalogCredentialMode::Static(
                             StaticCredentialReference::try_new(name, "v1").unwrap(),
                         ),
@@ -925,8 +925,8 @@ mod tests {
             )
             .unwrap();
 
-            let error =
-                CatalogSet::new([frontend]).expect_err("frontend-only credential must fail closed");
+            let error = CatalogSet::new([coordinator])
+                .expect_err("coordinator-only credential must fail closed");
             assert!(error.detail().contains("object-store-data"), "{error}");
         }
     }
@@ -940,13 +940,13 @@ mod tests {
         for (purpose, consumer_role) in [
             (
                 wire::CatalogCredentialPurpose::CatalogControl as i32,
-                wire::CredentialConsumerRole::Frontend as i32,
+                wire::CredentialConsumerRole::Coordinator as i32,
             ),
             (
                 wire::CatalogCredentialPurpose::ObjectStoreData as i32,
-                wire::CredentialConsumerRole::Frontend as i32,
+                wire::CredentialConsumerRole::Coordinator as i32,
             ),
-            (2, wire::CredentialConsumerRole::Frontend as i32),
+            (2, wire::CredentialConsumerRole::Coordinator as i32),
         ] {
             let mut raw = valid.clone();
             let binding = &mut raw.catalogs[0].credential_bindings[0];

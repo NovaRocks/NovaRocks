@@ -144,7 +144,7 @@ async fn shared_initializer_case(kind: Initializer, abandon_survivor: bool) {
         uuid::Uuid::now_v7(),
     ));
     let properties = Arc::new(HashMap::from([("uri".to_owned(), server.url())]));
-    let owner = RestAuthOwner::frontend_observed(
+    let owner = RestAuthOwner::coordinator_observed(
         match kind {
             Initializer::Authorization => Some(oauth2_identity("client", "secret")),
             Initializer::Session => None,

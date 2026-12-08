@@ -24,7 +24,9 @@ use novarocks_failpoint::target_binding::{
     StatementWorkNomination,
 };
 use novarocks_failpoint::{QueryLifecycleFaultKind, QueryLifecycleFaultScope};
-use novarocks_types::{AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId};
+use novarocks_types::{
+    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
+};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -205,7 +207,7 @@ struct HoldGrant {
     token: String,
     backend_index: usize,
     execution: QueryExecutionId,
-    frontend: Option<FrontendProcessId>,
+    coordinator: Option<CoordinatorProcessId>,
     task: Option<(u32, u32)>,
     trigger_operation: Option<novarocks_execution_contract::TaskOperationId>,
 }
@@ -213,7 +215,7 @@ struct HoldGrant {
 pub struct RpcHoldClaim {
     pub token: String,
     pub backend_index: usize,
-    pub process_id: BackendProcessId,
+    pub process_id: WorkerProcessId,
     permission: ActionClaim,
 }
 impl RpcHoldClaim {
@@ -281,11 +283,11 @@ pub struct RpcTestControls {
 }
 impl RpcTestControls {
     /// Placement reads the exact target process receipt, never a live index or ambient arm file.
-    pub fn preferred_backend_process(
+    pub fn preferred_worker_process(
         &self,
         nomination: &StatementWorkNomination,
         execution: QueryExecutionId,
-    ) -> Result<Option<BackendProcessId>, String> {
+    ) -> Result<Option<WorkerProcessId>, String> {
         self.validate_frozen_nomination(nomination)?;
         let mut selected = None;
         for grant in self.faults.iter().filter(|grant| {
@@ -319,7 +321,7 @@ impl RpcTestControls {
                 return Err("FE placement receipt belongs to another target session".into());
             }
             let process = receipt
-                .backend_process()
+                .worker_process()
                 .map_err(|error| error.to_string())?;
             if grant_retired(
                 &grant.root,
@@ -403,7 +405,7 @@ impl RpcTestControls {
                         "query_id_hi",
                         "query_id_lo",
                         "attempt_id",
-                        "frontend_process_id",
+                        "coordinator_process_id",
                     ]
                 };
                 if action == "participation-owner-panic-on-renew" {
@@ -414,7 +416,7 @@ impl RpcTestControls {
                 {
                     return Err("Direct RPC hold target fields are invalid".into());
                 }
-                if !matches!(handle.cancellation().process(), ProcessBinding::Backend(_)) {
+                if !matches!(handle.cancellation().process(), ProcessBinding::Worker(_)) {
                     return Err("Direct RPC hold requires backend scope".into());
                 }
                 let token = parameters["token"]
@@ -442,14 +444,14 @@ impl RpcTestControls {
                 .map_err(|error| error.to_string())?;
                 let execution =
                     QueryExecutionId::new(query, attempt).map_err(|error| error.to_string())?;
-                let frontend = if preparation {
+                let coordinator = if preparation {
                     None
                 } else {
                     Some(
-                        parameters["frontend_process_id"]
+                        parameters["coordinator_process_id"]
                             .as_str()
-                            .ok_or("Hold frontend identity is invalid")?
-                            .parse::<FrontendProcessId>()
+                            .ok_or("Hold coordinator identity is invalid")?
+                            .parse::<CoordinatorProcessId>()
                             .map_err(|error| error.to_string())?,
                     )
                 };
@@ -499,7 +501,7 @@ impl RpcTestControls {
                     token,
                     backend_index,
                     execution,
-                    frontend,
+                    coordinator,
                     task,
                     trigger_operation,
                 });
@@ -571,7 +573,12 @@ impl RpcTestControls {
             } else {
                 None
             };
-            if bind != matches!(handle.cancellation().process(), ProcessBinding::Frontend(_)) {
+            if bind
+                != matches!(
+                    handle.cancellation().process(),
+                    ProcessBinding::Coordinator(_)
+                )
+            {
                 return Err("Fault action does not match its actual role".into());
             }
             let target_session_id = parameters
@@ -659,8 +666,8 @@ impl RpcTestControls {
     /// Observer drain/rearm does not clear this pin or spend action permission.
     pub fn pin_statement_input(&self, input: &StatementInputNomination) -> Result<(), String> {
         input.validate().map_err(|error| error.to_string())?;
-        let frontend = input
-            .frontend_process()
+        let coordinator = input
+            .coordinator_process()
             .map_err(|error| error.to_string())?;
         let mut frozen = self
             .nominations
@@ -675,7 +682,7 @@ impl RpcTestControls {
             })
             .collect::<Vec<_>>();
         for (index, grant) in &matching {
-            Self::validate_input_owner(grant, input, frontend)?;
+            Self::validate_input_owner(grant, input, coordinator)?;
             if frozen[*index]
                 .input
                 .as_ref()
@@ -693,17 +700,17 @@ impl RpcTestControls {
     fn validate_input_owner(
         grant: &FaultGrant,
         input: &StatementInputNomination,
-        frontend: FrontendProcessId,
+        coordinator: CoordinatorProcessId,
     ) -> Result<(), String> {
         let cancellation = grant.handle.cancellation();
         if !cancellation.is_active() {
             return Err("First backend nomination session is closed".into());
         }
-        if cancellation.process() != ProcessBinding::Frontend(frontend)
+        if cancellation.process() != ProcessBinding::Coordinator(coordinator)
             || cancellation.session_id() != input.target_session_id
             || cancellation.launch_id() != input.target_launch_id
         {
-            return Err("Nomination belongs to another frontend role session".into());
+            return Err("Nomination belongs to another coordinator role session".into());
         }
         Ok(())
     }
@@ -718,8 +725,8 @@ impl RpcTestControls {
         input
             .validate_statement(nomination)
             .map_err(|error| error.to_string())?;
-        let frontend = input
-            .frontend_process()
+        let coordinator = input
+            .coordinator_process()
             .map_err(|error| error.to_string())?;
         let mut frozen = self
             .nominations
@@ -734,7 +741,7 @@ impl RpcTestControls {
             })
             .collect::<Vec<_>>();
         for (index, grant) in &matching {
-            Self::validate_input_owner(grant, input, frontend)?;
+            Self::validate_input_owner(grant, input, coordinator)?;
             match frozen[*index].input.as_ref() {
                 Some(original) if original == input => {}
                 Some(_) => return Err("Original statement input replacement refused".into()),
@@ -762,8 +769,8 @@ impl RpcTestControls {
         nomination: &StatementWorkNomination,
     ) -> Result<(), String> {
         nomination.validate().map_err(|error| error.to_string())?;
-        let frontend = nomination
-            .frontend_process()
+        let coordinator = nomination
+            .coordinator_process()
             .map_err(|error| error.to_string())?;
         let frozen = self
             .nominations
@@ -773,10 +780,10 @@ impl RpcTestControls {
             grant.bind && grant.statement_run_token == nomination.statement_run_token
         }) {
             let cancellation = grant.handle.cancellation();
-            if cancellation.process() != ProcessBinding::Frontend(frontend)
+            if cancellation.process() != ProcessBinding::Coordinator(coordinator)
                 || cancellation.session_id() != nomination.target_session_id
             {
-                return Err("Nomination belongs to another frontend role session".into());
+                return Err("Nomination belongs to another coordinator role session".into());
             }
             match frozen[index].statement.as_ref() {
                 Some(original) if original == nomination => {}
@@ -796,7 +803,7 @@ impl RpcTestControls {
     pub fn publish_nominated_binding(
         &self,
         nomination: &StatementWorkNomination,
-        process: BackendProcessId,
+        process: WorkerProcessId,
         execution: QueryExecutionId,
     ) -> Result<usize, String> {
         self.publish_binding(nomination, process, execution, None, false)
@@ -825,11 +832,11 @@ impl RpcTestControls {
         &self,
         nomination: &StatementWorkNomination,
         task: TaskIdentity,
-        remote_destination: BackendProcessId,
+        remote_destination: WorkerProcessId,
     ) -> Result<usize, String> {
         self.publish_binding(
             nomination,
-            task.backend_process_id(),
+            task.worker_process_id(),
             task.query_execution_id(),
             Some((task, remote_destination)),
             false,
@@ -857,11 +864,11 @@ impl RpcTestControls {
         &self,
         nomination: &StatementWorkNomination,
         task: TaskIdentity,
-        destination: BackendProcessId,
+        destination: WorkerProcessId,
     ) -> Result<usize, String> {
         self.publish_binding(
             nomination,
-            task.backend_process_id(),
+            task.worker_process_id(),
             task.query_execution_id(),
             Some((task, destination)),
             true,
@@ -871,9 +878,9 @@ impl RpcTestControls {
     fn publish_binding(
         &self,
         nomination: &StatementWorkNomination,
-        process: BackendProcessId,
+        process: WorkerProcessId,
         execution: QueryExecutionId,
-        selected: Option<(TaskIdentity, BackendProcessId)>,
+        selected: Option<(TaskIdentity, WorkerProcessId)>,
         mark_selection: bool,
     ) -> Result<usize, String> {
         self.validate_frozen_nomination(nomination)?;
@@ -904,7 +911,7 @@ impl RpcTestControls {
             if receipt.session_id != grant.target_session_id {
                 return Err("Target receipt belongs to another session".into());
             }
-            let target = receipt.backend_process().map_err(|error| {
+            let target = receipt.worker_process().map_err(|error| {
                 format!("Target receipt is not an authenticated backend: {error}")
             })?;
             if target != process {
@@ -1004,7 +1011,7 @@ impl RpcTestControls {
     ) -> Result<Option<RpcReplayTargetReservation>, String> {
         let identity = request.identity();
         let execution = identity.query_execution_id();
-        let process = identity.backend_process_id();
+        let process = identity.worker_process_id();
         let kind = QueryLifecycleFaultKind::TaskUpdateTerminalAckDrop;
         // A replay uses the original gate. It never reserves or claims another.
         let claimed = self.claimed.lock().map_err(|_| "Fault claim lock failed")?;
@@ -1017,7 +1024,7 @@ impl RpcTestControls {
             .filter(|grant| grant.kind == kind && grant.replay_barrier && !grant.bind)
         {
             if !grant.handle.cancellation().is_active()
-                || grant.handle.cancellation().process() != ProcessBinding::Backend(process)
+                || grant.handle.cancellation().process() != ProcessBinding::Worker(process)
                 || grant_retired(
                     &grant.root,
                     kind,
@@ -1087,7 +1094,7 @@ impl RpcTestControls {
                 QueryLifecycleFaultKind::TaskUpdateTerminalAckDrop,
                 identity.query_execution_id(),
             ))
-            .filter(|claim| claim.process_id == identity.backend_process_id())
+            .filter(|claim| claim.process_id == identity.worker_process_id())
             .cloned()
             .ok_or_else(|| "replay gate cannot activate before the actual ACK-drop claim".into())
     }
@@ -1096,7 +1103,7 @@ impl RpcTestControls {
         &self,
         kind: QueryLifecycleFaultKind,
         execution: QueryExecutionId,
-        process: BackendProcessId,
+        process: WorkerProcessId,
         persistent: bool,
     ) -> Result<Option<RpcFaultClaim>, String> {
         self.claim_inner(kind, execution, process, persistent, false, None)
@@ -1108,7 +1115,7 @@ impl RpcTestControls {
     pub(crate) fn claim_dormant_after_visible_prefix(
         &self,
         execution: QueryExecutionId,
-        process: BackendProcessId,
+        process: WorkerProcessId,
     ) -> Result<Option<RpcFaultClaim>, String> {
         self.claim_inner(
             QueryLifecycleFaultKind::TaskExecutionFailureAfterVisiblePrefix,
@@ -1153,7 +1160,7 @@ impl RpcTestControls {
         self.claim_inner(
             kind,
             identity.query_execution_id(),
-            identity.backend_process_id(),
+            identity.worker_process_id(),
             persistent,
             false,
             Some(identity),
@@ -1175,7 +1182,7 @@ impl RpcTestControls {
                 identity.query_execution_id(),
             ))
             .filter(|claim| {
-                claim.process_id == identity.backend_process_id()
+                claim.process_id == identity.worker_process_id()
                     && claim.inner.selected_task
                         == Some((identity.stage_id().get(), identity.task_id().get()))
             })
@@ -1201,7 +1208,7 @@ impl RpcTestControls {
         &self,
         kind: QueryLifecycleFaultKind,
         execution: QueryExecutionId,
-        process: BackendProcessId,
+        process: WorkerProcessId,
         persistent: bool,
         allow_dormant_visible_prefix: bool,
         task: Option<TaskIdentity>,
@@ -1235,7 +1242,7 @@ impl RpcTestControls {
         }
         for grant in self.faults.iter().filter(|grant| grant.kind == kind) {
             if !grant.handle.cancellation().is_active()
-                || grant.handle.cancellation().process() != ProcessBinding::Backend(process)
+                || grant.handle.cancellation().process() != ProcessBinding::Worker(process)
             {
                 continue;
             }
@@ -1327,7 +1334,7 @@ impl RpcTestControls {
             // exclusively the exact role-bound once grant, claimed afterwards.
             let permission = grant
                 .handle
-                .claim_once(ProcessBinding::Backend(process))
+                .claim_once(ProcessBinding::Worker(process))
                 .map_err(|error| error.to_string())?;
             let scope = RpcFaultClaim {
                 inner: Arc::new(Claimed {
@@ -1358,8 +1365,8 @@ impl RpcTestControls {
             .iter()
             .find(|grant| grant.kind == kind)
             .and_then(|grant| match grant.handle.cancellation().process() {
-                ProcessBinding::Backend(process) => Some(process),
-                ProcessBinding::Frontend(_) => None,
+                ProcessBinding::Worker(process) => Some(process),
+                ProcessBinding::Coordinator(_) => None,
             })
         else {
             return Ok(None);
@@ -1401,24 +1408,24 @@ impl RpcTestControls {
             if held_once.contains(&index)
                 || grant.action != action
                 || grant.execution != participation.query_execution_id()
-                || grant.frontend != Some(participation.frontend_process_id())
+                || grant.coordinator != Some(participation.coordinator_process_id())
                 || grant.trigger_operation != operation
                 || requested_token.is_some_and(|token| token != grant.token)
                 || grant.handle.cancellation().process()
-                    != ProcessBinding::Backend(participation.backend_process_id())
+                    != ProcessBinding::Worker(participation.worker_process_id())
                 || !grant.handle.cancellation().is_active()
             {
                 continue;
             }
             let permission = grant
                 .handle
-                .claim_once(ProcessBinding::Backend(participation.backend_process_id()))
+                .claim_once(ProcessBinding::Worker(participation.worker_process_id()))
                 .map_err(|error| error.to_string())?;
             held_once.insert(index);
             return Ok(Some(RpcHoldClaim {
                 token: grant.token.clone(),
                 backend_index: grant.backend_index,
-                process_id: participation.backend_process_id(),
+                process_id: participation.worker_process_id(),
                 permission,
             }));
         }
@@ -1451,20 +1458,20 @@ impl RpcTestControls {
                 || grant.execution != identity.query_execution_id()
                 || grant.task != Some((identity.stage_id().get(), identity.task_id().get()))
                 || grant.handle.cancellation().process()
-                    != ProcessBinding::Backend(identity.backend_process_id())
+                    != ProcessBinding::Worker(identity.worker_process_id())
                 || !grant.handle.cancellation().is_active()
             {
                 continue;
             }
             let permission = grant
                 .handle
-                .claim_once(ProcessBinding::Backend(identity.backend_process_id()))
+                .claim_once(ProcessBinding::Worker(identity.worker_process_id()))
                 .map_err(|error| error.to_string())?;
             held_once.insert(index);
             return Ok(Some(RpcHoldClaim {
                 token: grant.token.clone(),
                 backend_index: grant.backend_index,
-                process_id: identity.backend_process_id(),
+                process_id: identity.worker_process_id(),
                 permission,
             }));
         }
@@ -1511,7 +1518,7 @@ fn grant_retired(
     token: &str,
     session: &str,
     launch: &str,
-    process: BackendProcessId,
+    process: WorkerProcessId,
     ended: &AtomicBool,
 ) -> Result<bool, String> {
     use std::io::Read;
@@ -1560,7 +1567,7 @@ fn grant_retired(
         "target_launch_id",
         "statement_run_token",
         "backend_index",
-        "backend_process_id",
+        "worker_process_id",
     ];
     let object = value
         .as_object()
@@ -1575,7 +1582,7 @@ fn grant_retired(
         || value["target_launch_id"] != launch
         || value["statement_run_token"] != token
         || value["backend_index"] != index
-        || value["backend_process_id"] != process.to_string()
+        || value["worker_process_id"] != process.to_string()
     {
         return Err("Grant retirement names another finite role/action/token target".into());
     }
@@ -1665,7 +1672,7 @@ pub(crate) mod tests {
             target_session_id: nomination.target_session_id.clone(),
             target_launch_id: launch_id.into(),
             statement_run_token: nomination.statement_run_token.clone(),
-            frontend_process_id: nomination.frontend_process_id.clone(),
+            coordinator_process_id: nomination.coordinator_process_id.clone(),
             session_key: nomination.session_key,
             sql_sha256: Sha256::digest(sql.as_bytes()).into(),
         }
@@ -1676,8 +1683,8 @@ pub(crate) mod tests {
         pub runner: RunnerSession,
         pub role: RoleSessionOwner,
         pub controls: Arc<RpcTestControls>,
-        pub process: BackendProcessId,
-        pub frontend: FrontendProcessId,
+        pub process: WorkerProcessId,
+        pub coordinator: CoordinatorProcessId,
         pub execution: QueryExecutionId,
         pub token: String,
     }
@@ -1707,13 +1714,13 @@ pub(crate) mod tests {
             .prefix("g2-rpc-")
             .tempdir_in("/tmp")
             .unwrap();
-        let process = BackendProcessId::new_v7();
-        let frontend = FrontendProcessId::new_v7();
+        let process = WorkerProcessId::new_v7();
+        let coordinator = CoordinatorProcessId::new_v7();
         let token = format!("g2-{process}");
         let execution =
             QueryExecutionId::new(QueryId::new(71, 73), AttemptId::new(1).unwrap()).unwrap();
         let mut parameters = if matches!(action, "ingress-hold" | "registry-hold") {
-            serde_json::json!({"action":action,"token":token,"backend_index":0,"query_id_hi":71,"query_id_lo":73,"attempt_id":1,"frontend_process_id":frontend.to_string()})
+            serde_json::json!({"action":action,"token":token,"backend_index":0,"query_id_hi":71,"query_id_lo":73,"attempt_id":1,"coordinator_process_id":coordinator.to_string()})
         } else if matches!(action, "preparation-hold" | "prepared-failure-exit-hold") {
             serde_json::json!({"action":action,"token":token,"backend_index":0,"query_id_hi":71,"query_id_lo":73,"attempt_id":1,"stage_id":1,"task_id":2})
         } else {
@@ -1759,7 +1766,7 @@ pub(crate) mod tests {
             schema_version: 1,
             session_id: "rpc-tests".into(),
             launch_id: process.to_string(),
-            role: SessionRole::Be,
+            role: SessionRole::Worker,
             lifetime_millis,
             liveness_socket: directory.path().join("live.sock"),
             handshake_secret: "01234567890123456789012345678901".into(),
@@ -1768,9 +1775,9 @@ pub(crate) mod tests {
         let path = directory.path().join("declaration.json");
         declaration.write_private(&path).unwrap();
         let runner = RunnerSession::start(declaration).unwrap();
-        let role = PreparedRoleSession::read_and_claim(&path, SessionRole::Be)
+        let role = PreparedRoleSession::read_and_claim(&path, SessionRole::Worker)
             .unwrap()
-            .bind(ProcessBinding::Backend(process))
+            .bind(ProcessBinding::Worker(process))
             .unwrap();
         let controls =
             Arc::new(RpcTestControls::from_grants(role.scope().grants_for("native")).unwrap());
@@ -1780,7 +1787,7 @@ pub(crate) mod tests {
             role,
             controls,
             process,
-            frontend,
+            coordinator,
             execution,
             token,
         }
@@ -1792,7 +1799,7 @@ pub(crate) mod tests {
         }
     }
     pub(crate) fn participation(fixture: &Controlled) -> ParticipationRef {
-        ParticipationRef::new(fixture.execution, fixture.frontend, fixture.process)
+        ParticipationRef::new(fixture.execution, fixture.coordinator, fixture.process)
     }
     pub(crate) fn task(fixture: &Controlled, task: u32) -> TaskIdentity {
         TaskIdentity::new(
@@ -1860,7 +1867,7 @@ pub(crate) mod tests {
             "target_launch_id": fixture.runner.declaration().launch_id,
             "statement_run_token": token,
             "backend_index": index,
-            "backend_process_id": fixture.process.to_string(),
+            "worker_process_id": fixture.process.to_string(),
         })
     }
     fn write_private_test_bytes(path: &Path, bytes: &[u8]) {
@@ -1889,7 +1896,7 @@ pub(crate) mod tests {
     fn join_publication_action_requires_exact_task_selection_before_claim() {
         let directory = tempfile::tempdir().unwrap();
         for selected in [false, true] {
-            let process = BackendProcessId::new_v7();
+            let process = WorkerProcessId::new_v7();
             let mut parameters = serde_json::json!({"action":"join-build-before-publish-hold","root":directory.path(),"backend_index":0,"statement_run_token":"json-mark","target_session_id":"mark-action"});
             if selected {
                 parameters["task_selector"] = serde_json::json!("left-mark-build");
@@ -1898,7 +1905,7 @@ pub(crate) mod tests {
                 schema_version: 1,
                 session_id: "mark-action".into(),
                 launch_id: process.to_string(),
-                role: SessionRole::Be,
+                role: SessionRole::Worker,
                 lifetime_millis: 10_000,
                 liveness_socket: directory.path().join(format!("{selected}.sock")),
                 handshake_secret: "01234567890123456789012345678901".into(),
@@ -1911,9 +1918,9 @@ pub(crate) mod tests {
             let path = directory.path().join(format!("{selected}.json"));
             declaration.write_private(&path).unwrap();
             let mut runner = RunnerSession::start(declaration).unwrap();
-            let mut role = PreparedRoleSession::read_and_claim(&path, SessionRole::Be)
+            let mut role = PreparedRoleSession::read_and_claim(&path, SessionRole::Worker)
                 .unwrap()
-                .bind(ProcessBinding::Backend(process))
+                .bind(ProcessBinding::Worker(process))
                 .unwrap();
             let controls = RpcTestControls::from_grants(role.scope().grants_for("native"));
             if selected {
@@ -1944,7 +1951,7 @@ pub(crate) mod tests {
                     binding,
                     stage,
                     task.task_id(),
-                    BackendProcessId::new_v7(),
+                    WorkerProcessId::new_v7(),
                 )
                 .unwrap()
                 .write_private(&binding_path.with_extension("task.json"))
@@ -2105,8 +2112,8 @@ pub(crate) mod tests {
         let declaration = SessionDeclaration {
             schema_version: 1,
             session_id: "retirement-fe".into(),
-            launch_id: fixture.frontend.to_string(),
-            role: SessionRole::Fe,
+            launch_id: fixture.coordinator.to_string(),
+            role: SessionRole::Coordinator,
             lifetime_millis: 10_000,
             liveness_socket: fixture.directory.path().join("retire-fe.sock"),
             handshake_secret: "01234567890123456789012345678901".into(),
@@ -2119,16 +2126,16 @@ pub(crate) mod tests {
         let path = fixture.directory.path().join("retire-fe.json");
         declaration.write_private(&path).unwrap();
         let mut runner = RunnerSession::start(declaration).unwrap();
-        let mut role = PreparedRoleSession::read_and_claim(&path, SessionRole::Fe)
+        let mut role = PreparedRoleSession::read_and_claim(&path, SessionRole::Coordinator)
             .unwrap()
-            .bind(ProcessBinding::Frontend(fixture.frontend))
+            .bind(ProcessBinding::Coordinator(fixture.coordinator))
             .unwrap();
         let grants = role.scope().grants_for("native");
         let controls = RpcTestControls::from_grants(grants.clone()).unwrap();
         let nomination = StatementWorkNomination {
             target_session_id: "retirement-fe".into(),
             statement_run_token: fixture.token.clone(),
-            frontend_process_id: fixture.frontend.to_string(),
+            coordinator_process_id: fixture.coordinator.to_string(),
             session_key: 1,
             statement_generation: 1,
         };
@@ -2137,7 +2144,7 @@ pub(crate) mod tests {
         controls.nominate_statement(&input, &nomination).unwrap();
         assert_eq!(
             controls
-                .preferred_backend_process(&nomination, fixture.execution)
+                .preferred_worker_process(&nomination, fixture.execution)
                 .unwrap(),
             Some(fixture.process)
         );
@@ -2150,7 +2157,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             controls
-                .preferred_backend_process(&nomination, fixture.execution)
+                .preferred_worker_process(&nomination, fixture.execution)
                 .unwrap(),
             None
         );
@@ -2166,7 +2173,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             controls
-                .preferred_backend_process(&nomination, fixture.execution)
+                .preferred_worker_process(&nomination, fixture.execution)
                 .unwrap(),
             None
         );
@@ -2195,7 +2202,7 @@ pub(crate) mod tests {
         // The common once permission is still unspent. This direct mechanism
         // probe does not run the RPC action, which remains retired.
         grants[0]
-            .claim_once(ProcessBinding::Frontend(fixture.frontend))
+            .claim_once(ProcessBinding::Coordinator(fixture.coordinator))
             .unwrap();
         assert!(role.scope().is_active());
         runner.end_and_join().unwrap();
@@ -2208,8 +2215,8 @@ pub(crate) mod tests {
             ("target_session_id", serde_json::json!("foreign-session")),
             ("target_launch_id", serde_json::json!("foreign-launch")),
             (
-                "backend_process_id",
-                serde_json::json!(BackendProcessId::new_v7().to_string()),
+                "worker_process_id",
+                serde_json::json!(WorkerProcessId::new_v7().to_string()),
             ),
             ("statement_run_token", serde_json::json!("foreign-token")),
             ("action", serde_json::json!("lease-renewal-ack-drop")),
@@ -2536,7 +2543,7 @@ pub(crate) mod tests {
         assert!(
             fixture
                 .controls
-                .claim(kind, fixture.execution, BackendProcessId::new_v7(), false)
+                .claim(kind, fixture.execution, WorkerProcessId::new_v7(), false)
                 .unwrap()
                 .is_none()
         );
@@ -2631,26 +2638,26 @@ pub(crate) mod tests {
         }).collect();
         let declaration = SessionDeclaration {
             schema_version: 1,
-            session_id: "frontend-selected-writer".into(),
-            launch_id: fixture.frontend.to_string(),
-            role: SessionRole::Fe,
+            session_id: "coordinator-selected-writer".into(),
+            launch_id: fixture.coordinator.to_string(),
+            role: SessionRole::Coordinator,
             lifetime_millis: 10_000,
-            liveness_socket: fixture.directory.path().join("selected-frontend.sock"),
+            liveness_socket: fixture.directory.path().join("selected-coordinator.sock"),
             handshake_secret: "01234567890123456789012345678901".into(),
             domain_grants: grants,
         };
-        let path = fixture.directory.path().join("selected-frontend.json");
+        let path = fixture.directory.path().join("selected-coordinator.json");
         declaration.write_private(&path).unwrap();
         let mut runner = RunnerSession::start(declaration).unwrap();
-        let mut role = PreparedRoleSession::read_and_claim(&path, SessionRole::Fe)
+        let mut role = PreparedRoleSession::read_and_claim(&path, SessionRole::Coordinator)
             .unwrap()
-            .bind(ProcessBinding::Frontend(fixture.frontend))
+            .bind(ProcessBinding::Coordinator(fixture.coordinator))
             .unwrap();
         let controls = RpcTestControls::from_grants(role.scope().grants_for("native")).unwrap();
         let nomination = StatementWorkNomination {
-            target_session_id: "frontend-selected-writer".into(),
+            target_session_id: "coordinator-selected-writer".into(),
             statement_run_token: fixture.token.clone(),
-            frontend_process_id: fixture.frontend.to_string(),
+            coordinator_process_id: fixture.coordinator.to_string(),
             session_key: 1,
             statement_generation: 1,
         };
@@ -2687,16 +2694,16 @@ pub(crate) mod tests {
                         fixture.execution,
                         selected.stage_id(),
                         selected.task_id(),
-                        BackendProcessId::new_v7()
+                        WorkerProcessId::new_v7()
                     ),
-                    BackendProcessId::new_v7()
+                    WorkerProcessId::new_v7()
                 )
                 .unwrap(),
             0,
             "an unselected candidate process consumes no bind grant"
         );
         assert!(role.scope().observations().is_empty());
-        let destination = BackendProcessId::new_v7();
+        let destination = WorkerProcessId::new_v7();
         assert_eq!(
             controls
                 .publish_nominated_writer_task(&nomination, selected, destination)
@@ -2813,7 +2820,7 @@ pub(crate) mod tests {
                     fixture.execution,
                     selected.stage_id(),
                     selected.task_id(),
-                    BackendProcessId::new_v7(),
+                    WorkerProcessId::new_v7(),
                 ),
             ] {
                 assert!(
@@ -2899,11 +2906,11 @@ pub(crate) mod tests {
         let parameters = serde_json::json!({"action":"bind-create-task-ack-drop","root":fixture.directory.path(),"backend_index":23,"statement_run_token":fixture.token,"target_session_id":"rpc-tests","target_process_receipt":fixture.runner.process_receipt_path()});
         let declaration = SessionDeclaration {
             schema_version: 1,
-            session_id: "frontend-bind".into(),
-            launch_id: fixture.frontend.to_string(),
-            role: SessionRole::Fe,
+            session_id: "coordinator-bind".into(),
+            launch_id: fixture.coordinator.to_string(),
+            role: SessionRole::Coordinator,
             lifetime_millis: 10_000,
-            liveness_socket: fixture.directory.path().join("frontend.sock"),
+            liveness_socket: fixture.directory.path().join("coordinator.sock"),
             handshake_secret: "01234567890123456789012345678901".into(),
             domain_grants: vec![
                 DomainGrant {
@@ -2918,19 +2925,19 @@ pub(crate) mod tests {
                 },
             ],
         };
-        let path = fixture.directory.path().join("frontend.json");
+        let path = fixture.directory.path().join("coordinator.json");
         declaration.write_private(&path).unwrap();
         let mut runner = RunnerSession::start(declaration).unwrap();
-        let mut role = PreparedRoleSession::read_and_claim(&path, SessionRole::Fe)
+        let mut role = PreparedRoleSession::read_and_claim(&path, SessionRole::Coordinator)
             .unwrap()
-            .bind(ProcessBinding::Frontend(fixture.frontend))
+            .bind(ProcessBinding::Coordinator(fixture.coordinator))
             .unwrap();
         assert!(RpcTestControls::from_grants(role.scope().grants_for("wrong-domain")).is_err());
         let controls = RpcTestControls::from_grants(role.scope().grants_for("native")).unwrap();
         let nomination = StatementWorkNomination {
-            target_session_id: "frontend-bind".into(),
+            target_session_id: "coordinator-bind".into(),
             statement_run_token: fixture.token.clone(),
-            frontend_process_id: fixture.frontend.to_string(),
+            coordinator_process_id: fixture.coordinator.to_string(),
             session_key: 1,
             statement_generation: 1,
         };
@@ -2951,7 +2958,7 @@ pub(crate) mod tests {
             controls
                 .publish_nominated_binding(
                     &nomination,
-                    BackendProcessId::new_v7(),
+                    WorkerProcessId::new_v7(),
                     fixture.execution
                 )
                 .unwrap(),
@@ -3006,25 +3013,25 @@ pub(crate) mod tests {
             .prefix("g2-first-pin-")
             .tempdir_in("/tmp")
             .unwrap();
-        let frontend = FrontendProcessId::new_v7();
+        let coordinator = CoordinatorProcessId::new_v7();
         let token = "first-selection";
-        let declaration=SessionDeclaration{schema_version:1,session_id:"first-fe".into(),launch_id:frontend.to_string(),role:SessionRole::Fe,lifetime_millis:10_000,liveness_socket:directory.path().join("fe.sock"),handshake_secret:"01234567890123456789012345678901".into(),domain_grants:["bind-create-task-ack-drop","bind-lease-renewal-ack-drop"].into_iter().enumerate().map(|(index,action)|DomainGrant{domain:"native".into(),grant_id:format!("bind-{index}"),parameters:serde_json::json!({"action":action,"root":directory.path(),"backend_index":23,"statement_run_token":token,"target_session_id":"future-be","target_process_receipt":directory.path().join("not-started.process.json")})}).collect()};
+        let declaration=SessionDeclaration{schema_version:1,session_id:"first-fe".into(),launch_id:coordinator.to_string(),role:SessionRole::Coordinator,lifetime_millis:10_000,liveness_socket:directory.path().join("fe.sock"),handshake_secret:"01234567890123456789012345678901".into(),domain_grants:["bind-create-task-ack-drop","bind-lease-renewal-ack-drop"].into_iter().enumerate().map(|(index,action)|DomainGrant{domain:"native".into(),grant_id:format!("bind-{index}"),parameters:serde_json::json!({"action":action,"root":directory.path(),"backend_index":23,"statement_run_token":token,"target_session_id":"future-be","target_process_receipt":directory.path().join("not-started.process.json")})}).collect()};
         let path = directory.path().join("fe.json");
         declaration.write_private(&path).unwrap();
         let mut runner = RunnerSession::start(declaration).unwrap();
-        let mut role = PreparedRoleSession::read_and_claim(&path, SessionRole::Fe)
+        let mut role = PreparedRoleSession::read_and_claim(&path, SessionRole::Coordinator)
             .unwrap()
-            .bind(ProcessBinding::Frontend(frontend))
+            .bind(ProcessBinding::Coordinator(coordinator))
             .unwrap();
         let controls = RpcTestControls::from_grants(role.scope().grants_for("native")).unwrap();
         let a = StatementWorkNomination {
             target_session_id: "first-fe".into(),
             statement_run_token: token.into(),
-            frontend_process_id: frontend.to_string(),
+            coordinator_process_id: coordinator.to_string(),
             session_key: 2,
             statement_generation: 3,
         };
-        let backend = BackendProcessId::new_v7();
+        let backend = WorkerProcessId::new_v7();
         let execution =
             QueryExecutionId::new(QueryId::new(91, 93), AttemptId::new(1).unwrap()).unwrap();
         assert!(
@@ -3064,7 +3071,7 @@ pub(crate) mod tests {
             let mut changed = a.clone();
             match field {
                 0 => changed.session_key += 1,
-                1 => changed.frontend_process_id = FrontendProcessId::new_v7().to_string(),
+                1 => changed.coordinator_process_id = CoordinatorProcessId::new_v7().to_string(),
                 _ => changed.target_session_id = "another-fe-session".into(),
             }
             assert!(
@@ -3106,8 +3113,8 @@ pub(crate) mod tests {
         let declaration = SessionDeclaration {
             schema_version: 1,
             session_id: "missing-receipt-fe".into(),
-            launch_id: fixture.frontend.to_string(),
-            role: SessionRole::Fe,
+            launch_id: fixture.coordinator.to_string(),
+            role: SessionRole::Coordinator,
             lifetime_millis: 10_000,
             liveness_socket: fixture.directory.path().join("missing-fe.sock"),
             handshake_secret: "01234567890123456789012345678901".into(),
@@ -3120,15 +3127,15 @@ pub(crate) mod tests {
         let path = fixture.directory.path().join("missing-fe.json");
         declaration.write_private(&path).unwrap();
         let mut runner = RunnerSession::start(declaration).unwrap();
-        let mut role = PreparedRoleSession::read_and_claim(&path, SessionRole::Fe)
+        let mut role = PreparedRoleSession::read_and_claim(&path, SessionRole::Coordinator)
             .unwrap()
-            .bind(ProcessBinding::Frontend(fixture.frontend))
+            .bind(ProcessBinding::Coordinator(fixture.coordinator))
             .unwrap();
         let controls = RpcTestControls::from_grants(role.scope().grants_for("native")).unwrap();
         let nomination = StatementWorkNomination {
             target_session_id: "missing-receipt-fe".into(),
             statement_run_token: fixture.token.clone(),
-            frontend_process_id: fixture.frontend.to_string(),
+            coordinator_process_id: fixture.coordinator.to_string(),
             session_key: 1,
             statement_generation: 1,
         };
@@ -3154,7 +3161,7 @@ pub(crate) mod tests {
         role.close_and_join().unwrap();
     }
     #[test]
-    fn rpc_controls_cannot_combine_two_actual_backend_launches() {
+    fn rpc_controls_cannot_combine_two_actual_worker_launches() {
         let first = controlled("create-task-ack-drop");
         let second = controlled("create-task-ack-drop");
         let mut grants = first.role.scope().grants_for("native");
@@ -3178,7 +3185,7 @@ pub(crate) mod tests {
             fixture.execution,
             exact.stage_id(),
             exact.task_id(),
-            BackendProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         );
         assert!(
             fixture
@@ -3261,7 +3268,7 @@ pub(crate) mod tests {
         assert!(
             fixture
                 .controls
-                .claim_dormant_after_visible_prefix(fixture.execution, BackendProcessId::new_v7())
+                .claim_dormant_after_visible_prefix(fixture.execution, WorkerProcessId::new_v7())
                 .unwrap()
                 .is_none()
         );
@@ -3486,14 +3493,14 @@ pub(crate) mod tests {
     #[test]
     fn restart_placement_is_bound_to_the_first_attempt_and_closes_with_its_session() {
         let directory = tempfile::tempdir().unwrap();
-        let frontend = FrontendProcessId::new_v7();
-        let backend = BackendProcessId::new_v7();
+        let coordinator = CoordinatorProcessId::new_v7();
+        let backend = WorkerProcessId::new_v7();
         let receipt = directory.path().join("selected.process.json");
         RoleProcessReceipt {
             schema_version: 1,
             session_id: "selected-be".into(),
             launch_id: "be-launch".into(),
-            role: SessionRole::Be,
+            role: SessionRole::Worker,
             process_id: backend.to_string(),
         }
         .write_private(&receipt)
@@ -3501,8 +3508,8 @@ pub(crate) mod tests {
         let declaration = SessionDeclaration {
             schema_version: 1,
             session_id: "placement-fe".into(),
-            launch_id: frontend.to_string(),
-            role: SessionRole::Fe,
+            launch_id: coordinator.to_string(),
+            role: SessionRole::Coordinator,
             lifetime_millis: 10_000,
             liveness_socket: directory.path().join("placement.sock"),
             handshake_secret: "01234567890123456789012345678901".into(),
@@ -3515,15 +3522,15 @@ pub(crate) mod tests {
         let path = directory.path().join("placement.json");
         declaration.write_private(&path).unwrap();
         let mut runner = RunnerSession::start(declaration).unwrap();
-        let mut role = PreparedRoleSession::read_and_claim(&path, SessionRole::Fe)
+        let mut role = PreparedRoleSession::read_and_claim(&path, SessionRole::Coordinator)
             .unwrap()
-            .bind(ProcessBinding::Frontend(frontend))
+            .bind(ProcessBinding::Coordinator(coordinator))
             .unwrap();
         let controls = RpcTestControls::from_grants(role.scope().grants_for("native")).unwrap();
         let nomination = StatementWorkNomination {
             target_session_id: "placement-fe".into(),
             statement_run_token: "selected-work".into(),
-            frontend_process_id: frontend.to_string(),
+            coordinator_process_id: coordinator.to_string(),
             session_key: 2,
             statement_generation: 3,
         };
@@ -3533,7 +3540,7 @@ pub(crate) mod tests {
             QueryExecutionId::new(first.query_id(), AttemptId::new(2).unwrap()).unwrap();
         assert!(
             controls
-                .preferred_backend_process(&nomination, first)
+                .preferred_worker_process(&nomination, first)
                 .is_err()
         );
         let input = statement_input(&nomination, role.scope().launch_id(), "SELECT 1");
@@ -3541,7 +3548,7 @@ pub(crate) mod tests {
         controls.nominate_statement(&input, &nomination).unwrap();
         assert_eq!(
             controls
-                .preferred_backend_process(&nomination, first)
+                .preferred_worker_process(&nomination, first)
                 .unwrap(),
             Some(backend)
         );
@@ -3563,13 +3570,13 @@ pub(crate) mod tests {
         );
         assert_eq!(
             controls
-                .preferred_backend_process(&nomination, first)
+                .preferred_worker_process(&nomination, first)
                 .unwrap(),
             Some(backend)
         );
         assert_eq!(
             controls
-                .preferred_backend_process(&nomination, successor)
+                .preferred_worker_process(&nomination, successor)
                 .unwrap(),
             None,
             "spent restart permission cannot constrain a successor to the old process"
@@ -3583,7 +3590,7 @@ pub(crate) mod tests {
         role.close_and_join().unwrap();
         assert_eq!(
             controls
-                .preferred_backend_process(&nomination, first)
+                .preferred_worker_process(&nomination, first)
                 .unwrap(),
             None
         );
@@ -3591,12 +3598,12 @@ pub(crate) mod tests {
     #[test]
     fn unbound_input_pin_refuses_client_sql_rearm_but_allows_a_fresh_declared_slot() {
         let directory = tempfile::tempdir().unwrap();
-        let frontend = FrontendProcessId::new_v7();
+        let coordinator = CoordinatorProcessId::new_v7();
         let declaration = SessionDeclaration {
             schema_version: 1,
             session_id: "input-pin-fe".into(),
-            launch_id: frontend.to_string(),
-            role: SessionRole::Fe,
+            launch_id: coordinator.to_string(),
+            role: SessionRole::Coordinator,
             lifetime_millis: 10_000,
             liveness_socket: directory.path().join("input.sock"),
             handshake_secret: "01234567890123456789012345678901".into(),
@@ -3615,15 +3622,15 @@ pub(crate) mod tests {
         let path = directory.path().join("input-fe.json");
         declaration.write_private(&path).unwrap();
         let mut runner = RunnerSession::start(declaration).unwrap();
-        let mut role = PreparedRoleSession::read_and_claim(&path, SessionRole::Fe)
+        let mut role = PreparedRoleSession::read_and_claim(&path, SessionRole::Coordinator)
             .unwrap()
-            .bind(ProcessBinding::Frontend(frontend))
+            .bind(ProcessBinding::Coordinator(coordinator))
             .unwrap();
         let controls = RpcTestControls::from_grants(role.scope().grants_for("native")).unwrap();
         let nomination = StatementWorkNomination {
             target_session_id: role.scope().session_id().into(),
             statement_run_token: "original-input".into(),
-            frontend_process_id: frontend.to_string(),
+            coordinator_process_id: coordinator.to_string(),
             session_key: 1,
             statement_generation: 1,
         };
@@ -3677,7 +3684,7 @@ pub(crate) mod tests {
                 ..input.clone()
             },
             StatementInputNomination {
-                frontend_process_id: FrontendProcessId::new_v7().to_string(),
+                coordinator_process_id: CoordinatorProcessId::new_v7().to_string(),
                 ..input.clone()
             },
         ] {

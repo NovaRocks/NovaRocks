@@ -568,7 +568,7 @@ impl ConnectorBatchWriter for IcebergDataStackWriter {
 /// nothing but the word "delete": this one reads no old artifact, owns no data
 /// file, and stages a Parquet file whose rows *are* the match key. Its Arrow
 /// types come from the fragment's own frozen input schema; the handle carries
-/// only the field ids and the type rendering the frontend signed, and a
+/// only the field ids and the type rendering the coordinator signed, and a
 /// disagreement between them is a refusal rather than a coercion.
 struct IcebergEqualityDeleteStackWriter {
     adapter: IcebergWriteAdapter,
@@ -618,7 +618,7 @@ impl IcebergEqualityDeleteStackWriter {
         );
         // An equality delete is admitted only on an unpartitioned table, so its
         // artifact carries the empty partition of the table's default spec. The
-        // frontend still decodes that descriptor against the real metadata at
+        // coordinator still decodes that descriptor against the real metadata at
         // commit, which is what makes the emptiness checked rather than assumed.
         let partition = IcebergArtifactPartition::try_new(
             String::new(),

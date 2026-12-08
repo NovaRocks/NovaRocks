@@ -26,7 +26,7 @@
 //!
 //! Three values cross module boundaries, and each has a different reach:
 //!
-//! * [`ConnectorWriteCommitSession`] never leaves the frontend. It is not
+//! * [`ConnectorWriteCommitSession`] never leaves the coordinator. It is not
 //!   `Clone`, has no codec facet, and is borrowed rather than moved by every
 //!   terminal call, so it structurally cannot be duplicated into a
 //!   fragment, a state store, a result row, or a backend binding.
@@ -34,8 +34,8 @@
 //!   `Clone`, because one logical target is copied to every physical writer
 //!   placement that serves it.
 //! * [`ConnectorCommitFragment`] describes one provider artifact produced by
-//!   one finished writer. It travels backend to frontend as canonical bytes and
-//!   becomes a provider value again only inside the frontend control binding.
+//!   one finished writer. It travels backend to coordinator as canonical bytes and
+//!   becomes a provider value again only inside the coordinator control binding.
 
 use std::any::Any;
 use std::fmt::{Debug, Formatter};
@@ -110,7 +110,7 @@ impl OpaqueWritePayload {
     }
 }
 
-/// A frontend-only provider write transaction or session.
+/// A coordinator-only provider write transaction or session.
 ///
 /// It is deliberately not `Clone` and has no accessor for its payload. The
 /// only ways to use it are the terminal calls on the provider's own control

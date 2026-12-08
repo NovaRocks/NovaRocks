@@ -35,7 +35,7 @@ use novarocks_proto_codec::connector_write::{
 use novarocks_spi::connector::ConnectorWriteFragmentWireEncoder;
 use novarocks_spi::connector::write_stack::{ConnectorCommitFragment, WriteTargetOrdinal};
 use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
-use novarocks_types::{BackendProcessId, QueryExecutionId};
+use novarocks_types::{QueryExecutionId, WorkerProcessId};
 use novarocks_worker::connector_write_runtime::{
     ConnectorWriteObservation, ConnectorWriteObservationPort, ConnectorWriterAbortOutcome,
     ConnectorWriterObservation,
@@ -53,13 +53,13 @@ const WRITE_EVENT_TARGET: &str = "novarocks::connector_write";
 #[derive(Debug)]
 pub struct BackendConnectorWriteObservationPort {
     #[cfg(novarocks_dev_controls)]
-    process_id: BackendProcessId,
+    process_id: WorkerProcessId,
     #[cfg(novarocks_dev_controls)]
     test_controls: Option<Arc<crate::test_controls::RpcTestControls>>,
 }
 
 impl BackendConnectorWriteObservationPort {
-    pub fn new(process_id: BackendProcessId) -> Self {
+    pub fn new(process_id: WorkerProcessId) -> Self {
         #[cfg(not(novarocks_dev_controls))]
         let _ = process_id;
         Self {
@@ -101,10 +101,10 @@ impl ConnectorWriteObservationPort for BackendConnectorWriteObservationPort {
     fn observe(&self, observation: ConnectorWriteObservation) {
         match observation {
             ConnectorWriteObservation::WriterOpened { writer, catalog } => {
-                crate::backend_metrics::record_connector_write_writer_open("opened");
+                crate::worker_metrics::record_connector_write_writer_open("opened");
                 tracing::info!(
                     target: WRITE_EVENT_TARGET,
-                    role = "be",
+                    role = "worker",
                     event = "connector_write_writer_open",
                     query_id = %writer.execution_id().query_id(),
                     attempt_id = writer.execution_id().attempt_id().get(),
@@ -121,10 +121,10 @@ impl ConnectorWriteObservationPort for BackendConnectorWriteObservationPort {
                 catalog,
                 reason,
             } => {
-                crate::backend_metrics::record_connector_write_writer_open("failed");
+                crate::worker_metrics::record_connector_write_writer_open("failed");
                 tracing::warn!(
                     target: WRITE_EVENT_TARGET,
-                    role = "be",
+                    role = "worker",
                     event = "connector_write_writer_open_failed",
                     query_id = %writer.execution_id().query_id(),
                     attempt_id = writer.execution_id().attempt_id().get(),
@@ -142,13 +142,13 @@ impl ConnectorWriteObservationPort for BackendConnectorWriteObservationPort {
                 rows,
                 commit_fragments,
             } => {
-                crate::backend_metrics::record_connector_write_writer_finished(
+                crate::worker_metrics::record_connector_write_writer_finished(
                     rows,
                     commit_fragments,
                 );
                 tracing::info!(
                     target: WRITE_EVENT_TARGET,
-                    role = "be",
+                    role = "worker",
                     event = "connector_write_writer_finished",
                     query_id = %writer.execution_id().query_id(),
                     attempt_id = writer.execution_id().attempt_id().get(),
@@ -168,7 +168,7 @@ impl ConnectorWriteObservationPort for BackendConnectorWriteObservationPort {
             } => {
                 tracing::warn!(
                     target: WRITE_EVENT_TARGET,
-                    role = "be",
+                    role = "worker",
                     event = "connector_write_writer_failed",
                     query_id = %writer.execution_id().query_id(),
                     attempt_id = writer.execution_id().attempt_id().get(),
@@ -190,10 +190,10 @@ impl ConnectorWriteObservationPort for BackendConnectorWriteObservationPort {
                     ConnectorWriterAbortOutcome::Succeeded => "succeeded",
                     ConnectorWriterAbortOutcome::Failed => "failed",
                 };
-                crate::backend_metrics::record_connector_write_writer_abort(outcome);
+                crate::worker_metrics::record_connector_write_writer_abort(outcome);
                 tracing::info!(
                     target: WRITE_EVENT_TARGET,
-                    role = "be",
+                    role = "worker",
                     event = "connector_write_writer_aborted",
                     query_id = %writer.execution_id().query_id(),
                     attempt_id = writer.execution_id().attempt_id().get(),
@@ -223,8 +223,8 @@ impl ConnectorWriteObservationPort for BackendConnectorWriteObservationPort {
         scope
             .record_hit()
             .map_err(|error| ConnectorError::new(ConnectorErrorKind::Internal, error))?;
-        crate::backend_metrics::record_connector_write_debug_fault("append_hold");
-        tracing::info!(target:WRITE_EVENT_TARGET,role="be",event="connector_write_append_hold",query_id=%writer.execution_id().query_id(),attempt_id=writer.execution_id().attempt_id().get(),node_id=writer.node_id(),write_target_ordinal=writer.target().get(),token=%scope.token,backend_process_id=%self.process_id,"holding a driver-local writer append until selected action end, query control or role session cancellation");
+        crate::worker_metrics::record_connector_write_debug_fault("append_hold");
+        tracing::info!(target:WRITE_EVENT_TARGET,role="worker",event="connector_write_append_hold",query_id=%writer.execution_id().query_id(),attempt_id=writer.execution_id().attempt_id().get(),node_id=writer.node_id(),write_target_ordinal=writer.target().get(),token=%scope.token,worker_process_id=%self.process_id,"holding a driver-local writer append until selected action end, query control or role session cancellation");
         Ok(Some(Box::pin(async move {
             scope
                 .wait_for_action_end()
@@ -376,10 +376,10 @@ impl ConnectorCommitFragmentCarrierValidator for RootCommitFragmentCarrierValida
             .accepted_entries
             .fetch_add(1, Ordering::Relaxed)
             .saturating_add(1);
-        crate::backend_metrics::publish_connector_write_root_prepared_set_peak(bytes, entries);
+        crate::worker_metrics::publish_connector_write_root_prepared_set_peak(bytes, entries);
         tracing::debug!(
             target: WRITE_EVENT_TARGET,
-            role = "be",
+            role = "worker",
             event = "connector_write_root_fragment_accepted",
             query_id = %self.execution_id.query_id(),
             attempt_id = self.execution_id.attempt_id().get(),
@@ -509,9 +509,9 @@ fn root_failpoint(
 /// query-lifecycle fault channel.
 ///
 /// The channel has two halves and only the backend half lives here: a harness
-/// arms `be-<i>.<stem>.arm`, the frontend's scheduler binds it into a
+/// arms `be-<i>.<stem>.arm`, the coordinator's scheduler binds it into a
 /// `be-<i>.<stem>.trigger` carrying this attempt's execution id, and the claim
-/// below consumes it. A kind the frontend's bind list does not name therefore
+/// below consumes it. A kind the coordinator's bind list does not name therefore
 /// stays inert rather than firing on the wrong attempt, which is the correct
 /// failure mode for a fault that is not fully wired.
 #[cfg(novarocks_dev_controls)]
@@ -551,7 +551,7 @@ mod tests {
 
     #[cfg(novarocks_dev_controls)]
     #[test]
-    fn append_holds_belong_to_the_exact_admitted_backend_process_and_attempt() {
+    fn append_holds_belong_to_the_exact_admitted_worker_process_and_attempt() {
         let fixture = crate::test_controls::tests::controlled("connector-write-append-hold");
         let kind = novarocks_failpoint::QueryLifecycleFaultKind::ConnectorWriteAppendHold;
         novarocks_failpoint::target_binding::StatementExecutionBinding::new(
@@ -569,7 +569,7 @@ mod tests {
             &fixture.token,
         ))
         .unwrap();
-        let replaced = BackendConnectorWriteObservationPort::new(BackendProcessId::new_v7())
+        let replaced = BackendConnectorWriteObservationPort::new(WorkerProcessId::new_v7())
             .with_test_controls(Arc::clone(&fixture.controls));
         assert!(
             replaced

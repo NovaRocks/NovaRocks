@@ -1336,6 +1336,14 @@ impl SqlNeedBatch {
     }
 }
 
+/// The catalog owner has proved the absence of this part of a relation name.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CatalogRelationMissingKind {
+    Catalog,
+    Schema,
+    Table,
+}
+
 #[derive(Debug)]
 pub enum CatalogRelationOutcome {
     SystemTable(
@@ -1347,6 +1355,7 @@ pub enum CatalogRelationOutcome {
     Resolved(Box<ResolvedAnalyzerTable>),
     View(std::sync::Arc<SqlViewDefinition>),
     Missing {
+        kind: CatalogRelationMissingKind,
         reason: Box<str>,
     },
     SelectionRefused(Box<crate::analyze_error::AnalyzeError>),
@@ -1594,6 +1603,14 @@ impl CatalogRelationFact {
         need: &CatalogRelationNeed,
         reason: impl Into<Box<str>>,
     ) -> Result<Self, CompletionProtocolError> {
+        Self::missing_with_kind(need, CatalogRelationMissingKind::Table, reason)
+    }
+
+    pub fn missing_with_kind(
+        need: &CatalogRelationNeed,
+        kind: CatalogRelationMissingKind,
+        reason: impl Into<Box<str>>,
+    ) -> Result<Self, CompletionProtocolError> {
         if need.target == CatalogLookupTarget::SystemTable {
             return Err(CompletionProtocolError::InvalidFact {
                 id: need.id,
@@ -1614,7 +1631,7 @@ impl CatalogRelationFact {
             quoted_metadata_binding: need.quoted_metadata_binding.clone(),
             view_qualifications: None,
             selected_snapshot: None,
-            outcome: CatalogRelationOutcome::Missing { reason },
+            outcome: CatalogRelationOutcome::Missing { kind, reason },
         })
     }
 
@@ -1903,7 +1920,7 @@ impl ProviderReadPredicateFact {
 }
 
 /// Frozen static provider read contract. Runtime capabilities stay in the
-/// frontend sidecar keyed by `sql_binding` and `read.binding`.
+/// coordinator sidecar keyed by `sql_binding` and `read.binding`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ProviderReadLimitFact {
     NotRequested,
@@ -4009,7 +4026,7 @@ fn catalog_fact_bytes(fact: &CatalogRelationFact) -> Result<u64, CompletionProto
         CatalogRelationOutcome::SystemTable(Err(_)) => checked_size(std::mem::size_of::<
             crate::system_table::SystemTableLookupError,
         >())?,
-        CatalogRelationOutcome::Missing { reason } => checked_size(reason.len())?,
+        CatalogRelationOutcome::Missing { reason, .. } => checked_size(reason.len())?,
         CatalogRelationOutcome::SelectionRefused(error) => checked_sum([
             checked_size(std::mem::size_of::<crate::analyze_error::AnalyzeError>()),
             checked_size(error.message().len()),

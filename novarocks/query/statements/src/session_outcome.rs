@@ -75,10 +75,10 @@ pub fn cancellation_failure_input(reason: QueryCancellationReason) -> ExecutionF
             QueryFailureReason::DeadlineExceeded,
             format!("query timed out after {timeout_ms} ms"),
         ),
-        QueryCancellationReason::FrontendDrainDeadlineExceeded { timeout_ms } => (
+        QueryCancellationReason::CoordinatorDrainDeadlineExceeded { timeout_ms } => (
             QueryFailureReason::DeadlineExceeded,
             format!(
-                "FRONTEND_DRAIN_DEADLINE_EXCEEDED: frontend drain deadline exceeded after {timeout_ms} ms"
+                "COORDINATOR_DRAIN_DEADLINE_EXCEEDED: coordinator drain deadline exceeded after {timeout_ms} ms"
             ),
         ),
         QueryCancellationReason::ExplicitKill { .. } => (
@@ -183,9 +183,9 @@ pub fn governed_cancellation_failure_input(
             QueryFailureReason::DeadlineExceeded,
             "query deadline exceeded".to_string(),
         ),
-        WorkCancellationReason::FrontendDrainDeadlineExceeded => (
+        WorkCancellationReason::CoordinatorDrainDeadlineExceeded => (
             QueryFailureReason::DeadlineExceeded,
-            "FRONTEND_DRAIN_DEADLINE_EXCEEDED: frontend drain deadline exceeded".to_string(),
+            "COORDINATOR_DRAIN_DEADLINE_EXCEEDED: coordinator drain deadline exceeded".to_string(),
         ),
         WorkCancellationReason::ExplicitKill { .. } => (
             QueryFailureReason::Cancelled,
@@ -376,20 +376,20 @@ mod tests {
     }
 
     #[test]
-    fn frontend_drain_deadlines_keep_their_safe_diagnostic_with_deadline_facts() {
+    fn coordinator_drain_deadlines_keep_their_safe_diagnostic_with_deadline_facts() {
         assert_canonical_cancellation(
-            cancellation_error(QueryCancellationReason::FrontendDrainDeadlineExceeded {
+            cancellation_error(QueryCancellationReason::CoordinatorDrainDeadlineExceeded {
                 timeout_ms: 17,
             }),
             QueryFailureReason::DeadlineExceeded,
             QueryServiceErrorKind::Timeout,
-            "FRONTEND_DRAIN_DEADLINE_EXCEEDED: frontend drain deadline exceeded after 17 ms",
+            "COORDINATOR_DRAIN_DEADLINE_EXCEEDED: coordinator drain deadline exceeded after 17 ms",
         );
         assert_canonical_cancellation(
-            governed_cancellation_error(WorkCancellationReason::FrontendDrainDeadlineExceeded),
+            governed_cancellation_error(WorkCancellationReason::CoordinatorDrainDeadlineExceeded),
             QueryFailureReason::DeadlineExceeded,
             QueryServiceErrorKind::Timeout,
-            "FRONTEND_DRAIN_DEADLINE_EXCEEDED: frontend drain deadline exceeded",
+            "COORDINATOR_DRAIN_DEADLINE_EXCEEDED: coordinator drain deadline exceeded",
         );
     }
 
@@ -497,7 +497,7 @@ mod tests {
             QueryCancellationReason::ClientDisconnected,
             QueryCancellationReason::ServerShutdown,
             QueryCancellationReason::DeadlineExceeded { timeout_ms: 23 },
-            QueryCancellationReason::FrontendDrainDeadlineExceeded { timeout_ms: 17 },
+            QueryCancellationReason::CoordinatorDrainDeadlineExceeded { timeout_ms: 17 },
         ] {
             let input = cancellation_failure_input(reason.clone());
             let service = cancellation_error(reason);
@@ -520,7 +520,7 @@ mod tests {
             WorkCancellationReason::ClientDisconnected,
             WorkCancellationReason::ServerShutdown,
             WorkCancellationReason::DeadlineExceeded,
-            WorkCancellationReason::FrontendDrainDeadlineExceeded,
+            WorkCancellationReason::CoordinatorDrainDeadlineExceeded,
         ] {
             let input = governed_cancellation_failure_input(reason.clone());
             let service = governed_cancellation_error(reason);
@@ -538,13 +538,13 @@ mod tests {
         use novarocks_execution_contract::{TaskFailurePhase, TaskIdentity};
         use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
         use novarocks_types::{
-            AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+            AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
         };
         let identity = TaskIdentity::new(
             QueryExecutionId::new(QueryId::new(91, 9), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(2).unwrap(),
             TaskId::new(3).unwrap(),
-            BackendProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         );
         let inputs = [
             ExecutionFailureInput::new(

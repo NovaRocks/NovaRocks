@@ -35,7 +35,7 @@ use std::num::NonZeroUsize;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use novarocks_types::identity::{BackendProcessId, QueryExecutionId};
+use novarocks_types::identity::{QueryExecutionId, WorkerProcessId};
 pub use novarocks_workload_control::CancellationView;
 use novarocks_workload_control::WorkId;
 
@@ -130,7 +130,7 @@ pub enum AttemptTopologyRequirement {
     #[default]
     LiveSnapshot,
     /// Successor placement selects other eligible processes from the live snapshot.
-    ExcludeProcess(BackendProcessId),
+    ExcludeProcess(WorkerProcessId),
 }
 
 pub use novarocks_coordination_types::{
@@ -147,7 +147,7 @@ impl BackendFailureTopology for AttemptPreparationFailure {
             || self.input().topology_requirement(),
             |witness| {
                 AttemptTopologyRequirement::ExcludeProcess(
-                    witness.participation().backend_process_id(),
+                    witness.participation().worker_process_id(),
                 )
             },
         )
@@ -305,10 +305,10 @@ pub trait DormantAttemptOwner: fmt::Debug + Send + 'static {
     /// Only the controlled role adapter can supply a live, exact placement preference.
     /// It is absent from ordinary builds and never travels on the RPC wire.
     #[cfg(novarocks_dev_controls)]
-    fn test_preferred_backend_process(
+    fn test_preferred_worker_process(
         &self,
         _execution: QueryExecutionId,
-    ) -> Result<Option<BackendProcessId>, String> {
+    ) -> Result<Option<WorkerProcessId>, String> {
         Ok(None)
     }
 
@@ -316,7 +316,7 @@ pub trait DormantAttemptOwner: fmt::Debug + Send + 'static {
     /// by this dormant owner. Query Application derives placement only from
     /// this view, so activation cannot substitute a later snapshot while
     /// keeping the already-issued schedule.
-    fn eligible_backends(&self) -> &[BackendProcessId];
+    fn eligible_backends(&self) -> &[WorkerProcessId];
 
     /// Catalog availability from the same snapshot as `eligible_backends`.
     /// Absence retains the predecessor and protocol-fixture scheduling policy.
@@ -1408,7 +1408,7 @@ impl BackendDormantCustody {
 #[derive(Debug)]
 pub(crate) struct BackendPreparedFacts {
     pub(crate) execution: QueryExecutionId,
-    pub(crate) eligible_backends: Box<[BackendProcessId]>,
+    pub(crate) eligible_backends: Box<[WorkerProcessId]>,
     pub(crate) scheduling: ExecutionSchedulingFacts,
 }
 
@@ -1427,7 +1427,7 @@ pub struct PreparedAttempt {
     logical_ticket: Arc<LogicalBackendTicket>,
     attempt_ticket: Arc<AttemptTicket>,
     execution: QueryExecutionId,
-    eligible_backends: Box<[BackendProcessId]>,
+    eligible_backends: Box<[WorkerProcessId]>,
     scheduling: ExecutionSchedulingFacts,
     owner: Box<dyn DormantAttemptOwner>,
 }
@@ -1447,7 +1447,7 @@ impl fmt::Debug for PreparedAttempt {
 #[derive(Debug)]
 pub(crate) struct PreparedAttemptParts {
     pub(crate) execution: QueryExecutionId,
-    pub(crate) eligible_backends: Box<[BackendProcessId]>,
+    pub(crate) eligible_backends: Box<[WorkerProcessId]>,
     pub(crate) scheduling: ExecutionSchedulingFacts,
     pub(crate) owner: Box<dyn DormantAttemptOwner>,
 }
@@ -1503,7 +1503,7 @@ impl AttemptPreparationAcceptance {
 
 fn validate_prepared_inputs(
     description: &FrozenExecutionDescription,
-    eligible_backends: &[BackendProcessId],
+    eligible_backends: &[WorkerProcessId],
     scheduling: &ExecutionSchedulingFacts,
 ) -> Result<(), BackendExecutionContractError> {
     if eligible_backends.is_empty() {
@@ -1556,7 +1556,7 @@ mod tests {
     };
     use novarocks_coordination_types::ExecutionEffect;
     use novarocks_execution_contract::{SafeDetail, failure::FailureProjection};
-    use novarocks_types::identity::{AttemptId, BackendProcessId, QueryId};
+    use novarocks_types::identity::{AttemptId, QueryId, WorkerProcessId};
     use novarocks_workload_control::{
         ResourceConfig, RootWork, WorkClass, WorkRequest, WorkScope, WorkloadConfig,
         WorkloadControl,
@@ -1566,11 +1566,11 @@ mod tests {
     #[derive(Debug)]
     struct Dormant {
         tag: u8,
-        eligible_backends: Vec<BackendProcessId>,
+        eligible_backends: Vec<WorkerProcessId>,
     }
 
     impl Dormant {
-        fn new(tag: u8, eligible_backends: Vec<BackendProcessId>) -> Self {
+        fn new(tag: u8, eligible_backends: Vec<WorkerProcessId>) -> Self {
             Self {
                 tag,
                 eligible_backends,
@@ -1588,7 +1588,7 @@ mod tests {
             std::task::Poll::Ready(Ok(()))
         }
 
-        fn eligible_backends(&self) -> &[BackendProcessId] {
+        fn eligible_backends(&self) -> &[WorkerProcessId] {
             &self.eligible_backends
         }
 
@@ -1819,8 +1819,8 @@ mod tests {
         }
     }
 
-    fn prepared_inputs() -> Vec<BackendProcessId> {
-        let backend = BackendProcessId::try_from_bytes(process_bytes(2)).unwrap();
+    fn prepared_inputs() -> Vec<WorkerProcessId> {
+        let backend = WorkerProcessId::try_from_bytes(process_bytes(2)).unwrap();
         vec![backend]
     }
 
@@ -2133,7 +2133,7 @@ mod tests {
         use novarocks_workload_control::{AllocationCharge, LocalResourceAuthority, ResourceClass};
 
         struct FundedDormant {
-            backend: BackendProcessId,
+            backend: WorkerProcessId,
             _data: Arc<Vec<u8>>,
             _charge: AllocationCharge,
         }
@@ -2154,7 +2154,7 @@ mod tests {
                 std::task::Poll::Ready(Ok(()))
             }
 
-            fn eligible_backends(&self) -> &[BackendProcessId] {
+            fn eligible_backends(&self) -> &[WorkerProcessId] {
                 std::slice::from_ref(&self.backend)
             }
             fn activate<'a>(
@@ -2174,7 +2174,7 @@ mod tests {
             }
         }
         fn funded(
-            backend: BackendProcessId,
+            backend: WorkerProcessId,
             resources: &LocalResourceAuthority,
             scope: &WorkScope,
         ) -> (FundedDormant, std::sync::Weak<Vec<u8>>) {
@@ -2194,7 +2194,7 @@ mod tests {
 
         // Both original fixture identities exist before any refusal or failure.
         let excluded = prepared_inputs()[0];
-        let alternate = BackendProcessId::try_from_bytes(process_bytes(3)).unwrap();
+        let alternate = WorkerProcessId::try_from_bytes(process_bytes(3)).unwrap();
         let exact = execution(1, 1);
         let (governance, open, acceptance) = issue(exact, RecoveryMode::NoRecovery);
         let scope = governance.scope();
@@ -2418,7 +2418,7 @@ mod tests {
             std::task::Poll::Ready(Ok(()))
         }
 
-        fn eligible_backends(&self) -> &[BackendProcessId] {
+        fn eligible_backends(&self) -> &[WorkerProcessId] {
             &[]
         }
 
@@ -2556,7 +2556,7 @@ pub(crate) fn pre_ready_identity_refusal_test_fixture_for_kind(
         &input,
         participation,
         operation_id,
-        BackendProcessId::new_v7(),
+        WorkerProcessId::new_v7(),
     )
     .unwrap();
     let mut failure = AttemptPreparationFailure::from_input(input.clone());
@@ -2577,13 +2577,13 @@ mod pre_ready_replacement_evidence_tests {
         use novarocks_execution_contract::{
             ParticipationRef, SafeDetail, failure::FailureProjection,
         };
-        use novarocks_types::{AttemptId, FrontendProcessId, QueryId};
+        use novarocks_types::{AttemptId, CoordinatorProcessId, QueryId};
         let execution =
             QueryExecutionId::new(QueryId::new(29, 31), AttemptId::new(1).unwrap()).unwrap();
         let participation = ParticipationRef::new(
             execution,
-            FrontendProcessId::new_v7(),
-            BackendProcessId::new_v7(),
+            CoordinatorProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         );
         let (input, witness, failure) = pre_ready_identity_refusal_test_fixture(participation);
         assert_eq!(failure.input(), &input);
@@ -2592,14 +2592,14 @@ mod pre_ready_replacement_evidence_tests {
         assert_eq!(failure.pre_ready_replacement(), Some(&witness));
         assert_eq!(
             failure.topology_requirement(),
-            AttemptTopologyRequirement::ExcludeProcess(participation.backend_process_id())
+            AttemptTopologyRequirement::ExcludeProcess(participation.worker_process_id())
         );
         assert!(
             PreReadyProcessReplacementWitness::try_new(
                 &input,
                 participation,
                 witness.operation_id(),
-                participation.backend_process_id()
+                participation.worker_process_id()
             )
             .is_err()
         );
@@ -2616,7 +2616,7 @@ mod pre_ready_replacement_evidence_tests {
             input.fact(),
             input.detail().clone(),
             ExecutionFailureSite::Backend {
-                process: participation.backend_process_id(),
+                process: participation.worker_process_id(),
             },
         );
         assert!(
@@ -2653,8 +2653,8 @@ mod pre_ready_replacement_evidence_tests {
         .unwrap();
         let participation = ParticipationRef::new(
             execution,
-            novarocks_types::FrontendProcessId::new_v7(),
-            BackendProcessId::new_v7(),
+            novarocks_types::CoordinatorProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         );
         let (input, witness, failure) = pre_ready_identity_refusal_test_fixture_for_kind(
             participation,

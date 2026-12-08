@@ -43,7 +43,7 @@ pub enum TypeConstructionError {
     Counter(TypeCounterFailure),
     Allocation(novarocks_execution_contract::failure::SharedFailureCause),
     Resource(LayoutResourceError),
-    Preparation(Box<crate::backend_task_execution::TypeMaterializationRefusal>),
+    Preparation(Box<crate::worker_task_execution::TypeMaterializationRefusal>),
 }
 impl From<LayoutResourceError> for TypeConstructionError {
     fn from(error: LayoutResourceError) -> Self {
@@ -607,7 +607,7 @@ mod tests {
         let process = MemTracker::new_root("type creation test");
         let tracker = MemTracker::new_observation_query("query preparation", &process);
         let stop = ConnectorStopOwner::new();
-        let control = crate::backend_test_support::PureConnectorCompileControl(stop.view());
+        let control = crate::worker_test_support::PureConnectorCompileControl(stop.view());
         let construction = TypeConstruction::try_with_control(tracker.clone(), &control).unwrap();
         assert!(construction.reservation.is_none());
         assert!(construction.begin_scope().unwrap().reservation.is_none());
@@ -618,7 +618,7 @@ mod tests {
     fn independent_type_keeps_actual_creation_requests_until_its_last_reference() {
         let tracker = MemTracker::new_root("type creation test");
         let stop = ConnectorStopOwner::new();
-        let control = crate::backend_test_support::PureConnectorCompileControl(stop.view());
+        let control = crate::worker_test_support::PureConnectorCompileControl(stop.view());
         let creator = TypeConstruction::try_with_control(tracker.clone(), &control).unwrap();
         creator
             .request_layout(ValueTypeRef::storage_allocation_layout().unwrap())
@@ -640,7 +640,7 @@ mod tests {
     fn original_stop_and_failed_capacity_preserve_prior_successful_requests() {
         let tracker = MemTracker::new_root("type refusal test");
         let stop = ConnectorStopOwner::new();
-        let control = crate::backend_test_support::PureConnectorCompileControl(stop.view());
+        let control = crate::worker_test_support::PureConnectorCompileControl(stop.view());
         let creator = TypeConstruction::try_with_control(tracker.clone(), &control).unwrap();
         let held = tracker.current();
         tracker.install_limit_once(held + 8).unwrap();
@@ -696,7 +696,7 @@ mod tests {
     fn scoped_scratch_exits_without_retaining_its_parent_or_requests() {
         let tracker = MemTracker::new_root("scratch scope");
         let stop = ConnectorStopOwner::new();
-        let control = crate::backend_test_support::PureConnectorCompileControl(stop.view());
+        let control = crate::worker_test_support::PureConnectorCompileControl(stop.view());
         let creator = TypeConstruction::try_with_control(tracker.clone(), &control).unwrap();
         let parent = tracker.current();
         let scope = creator.begin_scope().unwrap();

@@ -145,7 +145,7 @@ impl DiagnosticSourcesState {
 pub(crate) struct DiagnosticSourceAssembly {
     frontier: DiagnosticSourceFrontier,
     after: Option<ParticipationRef>,
-    output: Vec<(novarocks_types::BackendProcessId, NonZeroU64)>,
+    output: Vec<(novarocks_types::WorkerProcessId, NonZeroU64)>,
     done: bool,
 }
 impl DiagnosticSourceAssembly {
@@ -184,7 +184,7 @@ impl DiagnosticSourceAssembly {
             && ordinal <= self.frontier.contributions
         {
             self.output
-                .push((participation.backend_process_id(), reference.0));
+                .push((participation.worker_process_id(), reference.0));
         }
         true
     }
@@ -212,7 +212,7 @@ impl DiagnosticSourceAssembly {
 mod tests {
     use super::*;
     use crate::{capacity::QueueStage, config::DispatchLane};
-    use novarocks_types::BackendProcessId;
+    use novarocks_types::WorkerProcessId;
     use std::time::Duration;
 
     struct Turn(usize);
@@ -228,7 +228,7 @@ mod tests {
             &mut self,
             _: DispatchLane,
             _: bool,
-            _: BackendProcessId,
+            _: WorkerProcessId,
             _: usize,
             _: usize,
         ) -> QueueStage {
@@ -288,7 +288,7 @@ mod tests {
         assert_eq!(cut.selected_at, now(5));
         assert_eq!(
             cut.runtime_filters.contributions,
-            vec![(p[2].backend_process_id(), reference(3).0)]
+            vec![(p[2].worker_process_id(), reference(3).0)]
         );
         assert!(!cut.runtime_filters.complete);
         assert_eq!(cut.split, SplitDiagnosticObservation::Pending);
@@ -297,8 +297,8 @@ mod tests {
         assert_eq!(
             later.runtime_filters.contributions,
             vec![
-                (p[0].backend_process_id(), reference(1).0),
-                (p[2].backend_process_id(), reference(3).0)
+                (p[0].worker_process_id(), reference(1).0),
+                (p[2].worker_process_id(), reference(3).0)
             ]
         );
         assert_eq!(
@@ -405,7 +405,7 @@ mod tests {
             finish(state.freeze(now(1)), &state)
                 .runtime_filters
                 .contributions,
-            vec![(p[0].backend_process_id(), reference(2).0)]
+            vec![(p[0].worker_process_id(), reference(2).0)]
         );
     }
 }

@@ -37,7 +37,7 @@ use novarocks_execution_contract::{
     ParticipationState, TaskIdentity, TaskOperationId,
 };
 use novarocks_execution_contract::{ContentFingerprint, CredentialDomainId, CredentialEpoch};
-use novarocks_types::identity::{BackendProcessId, FrontendProcessId, QueryExecutionId};
+use novarocks_types::identity::{CoordinatorProcessId, QueryExecutionId, WorkerProcessId};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -205,12 +205,12 @@ pub enum ControlInput {
     RevokeTicket {
         participation: ParticipationRef,
     },
-    FenceFrontend {
-        frontend: FrontendProcessId,
+    FenceCoordinator {
+        coordinator: CoordinatorProcessId,
     },
     ContinueFence,
     /// Same original process owner closes new elections and drains actual
-    /// Participation/ticket owners; this is not a frontend process fence.
+    /// Participation/ticket owners; this is not a coordinator process fence.
     ProcessDrain,
     /// The real external listeners have stopped and their bodies have left.
     /// Only process-local neutral replay retention may now end early.
@@ -396,30 +396,30 @@ impl InternalClass {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct ControlRetentionInventory {
     pub directory_records: usize,
-    pub frontend_fences: usize,
+    pub coordinator_fences: usize,
     pub metadata_bytes_estimate: Option<usize>,
 }
 #[derive(Debug)]
 pub struct ControlCore {
     // Bound once by this Worker process's original composition. A ticket from
     // another process cannot turn an address mismatch into ordinary absence.
-    backend: BackendProcessId,
+    backend: WorkerProcessId,
     config: ControlConfig,
     now: MonotonicInstant,
     admission: AdmissionCore,
     directory: BTreeMap<ParticipationRef, DirectoryRecord>,
-    owners: BTreeMap<QueryExecutionId, FrontendProcessId>,
-    frontend_members: BTreeMap<FrontendProcessId, BTreeSet<ParticipationRef>>,
-    fenced: BTreeSet<FrontendProcessId>,
+    owners: BTreeMap<QueryExecutionId, CoordinatorProcessId>,
+    coordinator_members: BTreeMap<CoordinatorProcessId, BTreeSet<ParticipationRef>>,
+    fenced: BTreeSet<CoordinatorProcessId>,
     requests: BTreeMap<InputId, PendingControlRequest>,
     request_operations: BTreeMap<TaskOperationId, ActiveOperation>,
     establish_reply_owners: BTreeMap<TaskOperationId, ParticipationRef>,
     request_deadlines: BTreeSet<(MonotonicInstant, InputId)>,
     ready: BTreeMap<TaskOperationId, (ControlReplyBody, MonotonicInstant)>,
-    fencing: Option<(FrontendProcessId, Option<ParticipationRef>)>,
+    fencing: Option<(CoordinatorProcessId, Option<ParticipationRef>)>,
     // Addresses only: bodies and waiter ownership stay in directory/ready.
     reply_participations: BTreeSet<ParticipationRef>,
-    pending_fences: BTreeSet<FrontendProcessId>,
+    pending_fences: BTreeSet<CoordinatorProcessId>,
     internal_cursor: usize,
     request_cursor: Option<TaskOperationId>,
     participation_cursor: Option<ParticipationRef>,
@@ -437,7 +437,7 @@ impl ControlCore {
     }
 
     pub fn new(
-        backend: BackendProcessId,
+        backend: WorkerProcessId,
         config: ControlConfig,
         admission: AdmissionTicketConfig,
         issuer: [u8; 8],
@@ -453,7 +453,7 @@ impl ControlCore {
             admission: AdmissionCore::new(admission, issuer),
             directory: BTreeMap::new(),
             owners: BTreeMap::new(),
-            frontend_members: BTreeMap::new(),
+            coordinator_members: BTreeMap::new(),
             fenced: BTreeSet::new(),
             requests: BTreeMap::new(),
             request_operations: BTreeMap::new(),
@@ -478,39 +478,40 @@ impl ControlCore {
         use std::mem::size_of;
         // Self includes the AdmissionCore header; exclude it because admission
         // publishes that same header in its own non-overlapping estimate.
-        let metadata_bytes_estimate = size_of::<Self>()
-            .checked_sub(size_of::<AdmissionCore>())
-            .and_then(|n| {
-                n.checked_add(
-                    self.directory
-                        .len()
-                        .checked_mul(size_of::<(ParticipationRef, DirectoryRecord)>())?,
-                )
-            })
-            .and_then(|n| {
-                n.checked_add(
-                    self.owners
-                        .len()
-                        .checked_mul(size_of::<(QueryExecutionId, FrontendProcessId)>())?,
-                )
-            })
-            .and_then(|n| {
-                n.checked_add(
-                    self.frontend_members
-                        .len()
-                        .checked_mul(size_of::<(FrontendProcessId, BTreeSet<ParticipationRef>)>())?,
-                )
-            })
-            .and_then(|n| {
-                n.checked_add(
-                    self.fenced
-                        .len()
-                        .checked_mul(size_of::<FrontendProcessId>())?,
-                )
-            });
+        let metadata_bytes_estimate =
+            size_of::<Self>()
+                .checked_sub(size_of::<AdmissionCore>())
+                .and_then(|n| {
+                    n.checked_add(
+                        self.directory
+                            .len()
+                            .checked_mul(size_of::<(ParticipationRef, DirectoryRecord)>())?,
+                    )
+                })
+                .and_then(|n| {
+                    n.checked_add(
+                        self.owners
+                            .len()
+                            .checked_mul(size_of::<(QueryExecutionId, CoordinatorProcessId)>())?,
+                    )
+                })
+                .and_then(|n| {
+                    n.checked_add(self.coordinator_members.len().checked_mul(size_of::<(
+                        CoordinatorProcessId,
+                        BTreeSet<ParticipationRef>,
+                    )>(
+                    ))?)
+                })
+                .and_then(|n| {
+                    n.checked_add(
+                        self.fenced
+                            .len()
+                            .checked_mul(size_of::<CoordinatorProcessId>())?,
+                    )
+                });
         ControlRetentionInventory {
             directory_records: self.directory.len(),
-            frontend_fences: self.fenced.len(),
+            coordinator_fences: self.fenced.len(),
             metadata_bytes_estimate,
         }
     }
@@ -721,14 +722,17 @@ impl ControlCore {
             // Numeric absence grants neither Task ownership nor a permanent
             // failure. The Root's original identity/fence facts still win.
             let record = self.directory.get(participation);
-            let outcome = if participation.backend_process_id() != self.backend {
+            let outcome = if participation.worker_process_id() != self.backend {
                 OperationOutcome::IdentityMismatch
-            } else if self.fenced.contains(&participation.frontend_process_id()) {
+            } else if self
+                .fenced
+                .contains(&participation.coordinator_process_id())
+            {
                 OperationOutcome::Gone
             } else if self
                 .owners
                 .get(&participation.query_execution_id())
-                .is_some_and(|owner| *owner != participation.frontend_process_id())
+                .is_some_and(|owner| *owner != participation.coordinator_process_id())
                 || task.verify_participation(*participation).is_err()
             {
                 OperationOutcome::IdentityMismatch
@@ -790,7 +794,7 @@ impl ControlCore {
         if let ControlInput::Acquire {
             request: candidate, ..
         } = &input
-            && candidate.participation().backend_process_id() != self.backend
+            && candidate.participation().worker_process_id() != self.backend
         {
             return Ok(ControlStep {
                 records_visited: 1,
@@ -809,14 +813,17 @@ impl ControlCore {
             ..
         } = &input
         {
-            let refusal = if participation.backend_process_id() != self.backend {
+            let refusal = if participation.worker_process_id() != self.backend {
                 Some(OperationOutcome::IdentityMismatch)
-            } else if self.fenced.contains(&participation.frontend_process_id()) {
+            } else if self
+                .fenced
+                .contains(&participation.coordinator_process_id())
+            {
                 Some(OperationOutcome::Gone)
             } else if self
                 .owners
                 .get(&participation.query_execution_id())
-                .is_some_and(|owner| *owner != participation.frontend_process_id())
+                .is_some_and(|owner| *owner != participation.coordinator_process_id())
             {
                 Some(OperationOutcome::IdentityMismatch)
             } else if self
@@ -1101,13 +1108,13 @@ impl ControlCore {
             }
             ControlInput::Acquire { request, ticket } => {
                 let operation = request.envelope().operation_id();
-                let result = if request.participation().backend_process_id() != self.backend {
+                let result = if request.participation().worker_process_id() != self.backend {
                     Err(AdmissionRefusal::Verdict(
                         OperationOutcome::IdentityMismatch,
                     ))
                 } else if self
                     .fenced
-                    .contains(&request.participation().frontend_process_id())
+                    .contains(&request.participation().coordinator_process_id())
                 {
                     Err(AdmissionRefusal::Verdict(OperationOutcome::Gone))
                 } else {
@@ -1159,12 +1166,15 @@ impl ControlCore {
                 semantics,
                 generation,
             } => {
-                if participation.backend_process_id() != self.backend {
+                if participation.worker_process_id() != self.backend {
                     step.effects.push(ControlEffect::Reply {
                         request,
                         outcome: OperationOutcome::IdentityMismatch,
                     });
-                } else if self.fenced.contains(&participation.frontend_process_id()) {
+                } else if self
+                    .fenced
+                    .contains(&participation.coordinator_process_id())
+                {
                     step.effects.push(ControlEffect::Reply {
                         request,
                         outcome: OperationOutcome::Gone,
@@ -1172,7 +1182,7 @@ impl ControlCore {
                 } else if self
                     .owners
                     .get(&participation.query_execution_id())
-                    .is_some_and(|owner| *owner != participation.frontend_process_id())
+                    .is_some_and(|owner| *owner != participation.coordinator_process_id())
                 {
                     step.effects.push(ControlEffect::Reply {
                         request,
@@ -1240,10 +1250,10 @@ impl ControlCore {
                                     );
                                     self.owners.insert(
                                         participation.query_execution_id(),
-                                        participation.frontend_process_id(),
+                                        participation.coordinator_process_id(),
                                     );
-                                    self.frontend_members
-                                        .entry(participation.frontend_process_id())
+                                    self.coordinator_members
+                                        .entry(participation.coordinator_process_id())
                                         .or_default()
                                         .insert(participation);
                                     step.effects.push(ControlEffect::Materialize {
@@ -1338,11 +1348,11 @@ impl ControlCore {
                 let record = self.directory.remove(&participation).unwrap();
                 self.reply_participations.remove(&participation);
                 self.owners.remove(&participation.query_execution_id());
-                let frontend = participation.frontend_process_id();
-                if let Some(members) = self.frontend_members.get_mut(&frontend) {
+                let coordinator = participation.coordinator_process_id();
+                if let Some(members) = self.coordinator_members.get_mut(&coordinator) {
                     members.remove(&participation);
                     if members.is_empty() {
-                        self.frontend_members.remove(&frontend);
+                        self.coordinator_members.remove(&coordinator);
                     }
                 }
                 // The live route reader must observe the same Gone decision
@@ -1358,12 +1368,12 @@ impl ControlCore {
             ControlInput::RevokeTicket { participation } => {
                 self.admission.revoke_unredeemed(participation, now);
             }
-            ControlInput::FenceFrontend { frontend } => {
+            ControlInput::FenceCoordinator { coordinator } => {
                 // The permanent fence is also the deduplication authority.
                 // A duplicate cannot rewind an in-progress member cursor.
-                if !self.fenced.contains(&frontend) {
-                    self.fenced.insert(frontend);
-                    self.pending_fences.insert(frontend);
+                if !self.fenced.contains(&coordinator) {
+                    self.fenced.insert(coordinator);
+                    self.pending_fences.insert(coordinator);
                     step.effects.push(ControlEffect::ContinueFence);
                 }
             }
@@ -1421,11 +1431,13 @@ impl ControlCore {
         now: MonotonicInstant,
     ) -> Option<OperationOutcome> {
         if self.directory.contains_key(&participation)
-            || self.fenced.contains(&participation.frontend_process_id())
+            || self
+                .fenced
+                .contains(&participation.coordinator_process_id())
             || self
                 .owners
                 .get(&participation.query_execution_id())
-                .is_some_and(|owner| *owner != participation.frontend_process_id())
+                .is_some_and(|owner| *owner != participation.coordinator_process_id())
         {
             return None;
         }
@@ -1688,7 +1700,9 @@ impl ControlCore {
         // Root fencing can outrun the Participation's success return. It blocks only
         // reopening; it cannot erase a typed failure or a lease verdict.
         let fenced_active = state == ParticipationState::Active
-            && self.fenced.contains(&participation.frontend_process_id());
+            && self
+                .fenced
+                .contains(&participation.coordinator_process_id());
         if state == ParticipationState::Active
             && (record.state != ParticipationState::Establishing || fenced_active)
         {
@@ -1735,14 +1749,14 @@ impl ControlCore {
     fn fence(&mut self, step: &mut ControlStep) {
         use std::ops::Bound::{Excluded, Unbounded};
         if self.fencing.is_none() {
-            let Some(frontend) = self.pending_fences.pop_first() else {
+            let Some(coordinator) = self.pending_fences.pop_first() else {
                 return;
             };
             step.records_visited += 1;
-            self.fencing = Some((frontend, None));
+            self.fencing = Some((coordinator, None));
         }
-        let (frontend, mut cursor) = self.fencing.expect("selected frontend fence");
-        if let Some(members) = self.frontend_members.get(&frontend) {
+        let (coordinator, mut cursor) = self.fencing.expect("selected coordinator fence");
+        if let Some(members) = self.coordinator_members.get(&coordinator) {
             let keys: Vec<_> = match cursor {
                 Some(cursor) => members.range((Excluded(cursor), Unbounded)),
                 None => members.range(..),
@@ -1778,7 +1792,7 @@ impl ControlCore {
                     .next()
                     .is_some()
             }) {
-                self.fencing = Some((frontend, cursor));
+                self.fencing = Some((coordinator, cursor));
                 step.effects.push(ControlEffect::ContinueFence);
                 return;
             }
@@ -1791,5 +1805,5 @@ impl ControlCore {
 }
 
 #[cfg(test)]
-#[path = "control/frontend_members_tests.rs"]
-mod frontend_members_tests;
+#[path = "control/coordinator_members_tests.rs"]
+mod coordinator_members_tests;

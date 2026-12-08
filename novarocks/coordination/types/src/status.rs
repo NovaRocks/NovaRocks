@@ -151,14 +151,14 @@ mod accepted_cause_observation_tests {
         TaskState, TaskStatusVersion, TerminationDetail,
     };
     use novarocks_types::identity::{
-        AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+        AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
     };
     fn identity() -> TaskIdentity {
         TaskIdentity::new(
             QueryExecutionId::new(QueryId::new(3903, 1), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            BackendProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         )
     }
     fn snapshot(

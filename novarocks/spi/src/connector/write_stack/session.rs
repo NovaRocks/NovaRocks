@@ -15,15 +15,15 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The frontend-only external write session.
+//! The coordinator-only external write session.
 //!
-//! One `begin_write` atomically returns a frontend-only commit session and the
+//! One `begin_write` atomically returns a coordinator-only commit session and the
 //! complete set of logical writer handles the sealed plan may use. There is no
 //! separate prepare, activate, or placement-dependent planning step: a writer
 //! recipe is a property of the logical target, not of where the plan happens to
 //! run.
 //!
-//! Only the frontend, holding its exact control generation, may finish, abort,
+//! Only the coordinator, holding its exact control generation, may finish, abort,
 //! or reconcile a write. A backend has no commit session and no catalog
 //! mutation capability at all.
 
@@ -331,7 +331,7 @@ impl ConnectorWriteNeededReadyReceiving {
 /// write target.
 ///
 /// This value carries no publication or commit authority and is never encoded
-/// into a writer handle. The frontend lowers its ordinary aggregate
+/// into a writer handle. The coordinator lowers its ordinary aggregate
 /// requirements into the plan; only the resulting resolved generic plan facts
 /// cross the boundary.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -421,7 +421,7 @@ impl WriteStatisticsArtifact {
     }
 }
 
-/// The frozen intent a frontend hands to `begin_write`.
+/// The frozen intent a coordinator hands to `begin_write`.
 ///
 /// Every fact here is decided before any external write side effect. The
 /// provider completes all local and metadata admission inside `begin_write`,
@@ -531,7 +531,7 @@ pub enum ConnectorManagedPublicationShape {
 /// One logical write target and its immutable recipe.
 ///
 /// The same `handle` is copied to every physical writer placement serving this
-/// target. The frontend charges the unique-handle budget once per target, not
+/// target. The coordinator charges the unique-handle budget once per target, not
 /// once per copy.
 #[derive(Clone, Debug)]
 pub struct ConnectorWriteTargetPlan {
@@ -915,7 +915,7 @@ impl ConnectorWriteTargetPlan {
     }
 }
 
-/// What `begin_write` returns: the frontend-only commit authority plus the
+/// What `begin_write` returns: the coordinator-only commit authority plus the
 /// sealed logical target map.
 #[derive(Debug)]
 pub struct ConnectorWriteSessionPlan {
@@ -1068,7 +1068,7 @@ impl ConnectorWriteQueryIdentity {
 
 /// Publish one write session after its queries completed receiving.
 ///
-/// The commit session is borrowed, never moved: a frontend session keeps it for
+/// The commit session is borrowed, never moved: a coordinator session keeps it for
 /// a possible abort or reconcile, and nothing else in the process can take
 /// ownership of it.
 pub struct ConnectorWriteFinishRequest<'a> {
@@ -1102,7 +1102,7 @@ pub enum ConnectorWriteFinishPublication {
 }
 
 /// Original writer-production evidence, not an object-deletion capability.
-/// Only the frontend's stable Session can prove that no production was ever
+/// Only the coordinator's stable Session can prove that no production was ever
 /// registered and that its complete received inventory is still empty.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ConnectorWriteAbortProduction {
@@ -1128,7 +1128,7 @@ pub struct ConnectorWriteSessionReconcileRequest<'a> {
     pub context: ConnectorRequestContext,
 }
 
-/// The frontend-only external write authority of one exact provider
+/// The coordinator-only external write authority of one exact provider
 /// generation.
 ///
 /// Admission and received-result projection read exact provider facts; terminal

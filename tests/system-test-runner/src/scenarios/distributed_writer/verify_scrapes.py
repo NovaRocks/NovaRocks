@@ -176,7 +176,7 @@ def check_capture(directory, index):
     port = ready["http_port"]
     require(
         identity["index"] == index
-        and identity["backend_process_id"]
+        and identity["worker_process_id"]
         and identity["build_identity"]
         and launch["pid"] > 0
         and launch["process_start_token"]
@@ -227,7 +227,7 @@ def verify(artifact_root):
     for index in range(3):
         before_identity, before = check_capture(root / "before" / f"be-{index}", index)
         after_identity, after = check_capture(root / "after" / f"be-{index}", index)
-        process = before_identity["backend_process_id"]
+        process = before_identity["worker_process_id"]
         require(process not in seen, f"BE[{index}]: duplicate backend process {process}")
         seen.add(process)
         require(before_identity == after_identity, f"BE[{index}]: process changed between scrapes")

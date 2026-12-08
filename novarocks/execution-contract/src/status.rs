@@ -937,7 +937,7 @@ impl TaskStatus {
     }
 }
 
-/// A frontend's observation position for one task.
+/// A coordinator's observation position for one task.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct TaskStatusCursor {
     identity: TaskIdentity,
@@ -1210,7 +1210,7 @@ mod tests {
         TaskFailure, TaskFailureCategory, TaskFailurePhase, TaskIdentity, TerminationDetail,
     };
     use novarocks_types::identity::{
-        AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+        AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
     };
 
     fn identity() -> TaskIdentity {
@@ -1219,7 +1219,7 @@ mod tests {
                 .expect("query execution"),
             StageId::new(2).expect("stage"),
             TaskId::new(3).expect("task"),
-            BackendProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         )
     }
 

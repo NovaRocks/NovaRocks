@@ -386,7 +386,7 @@
 | `catalog.management` | `config.properties` | coordinator, worker | supported |  | novarocks-server-application | Role catalog management source |
 | `catalog.prune.enabled` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `catalog.prune.update-interval` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `catalog.store` | `config.properties` | coordinator | supported |  | novarocks-server-application | Dynamic catalog store used by the development frontend |
+| `catalog.store` | `config.properties` | coordinator | supported |  | novarocks-server-application | Dynamic catalog store used by the development coordinator |
 | `collect-plan-statistics-for-all-queries` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Optimizer property requires a per-key impact decision |
 | `colocated-joins-enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Optimizer property requires a per-key impact decision |
 | `compiler.expression-cache-size` | `config.properties` | coordinator, worker | accepted-no-effect | performance | novarocks-server-application | Trino runtime compilation tuning |

@@ -52,7 +52,7 @@ use novarocks_logical_execution::{
         QualifiedAdmission, QualifiedReplacementFacts, SuccessorTopology,
     },
 };
-use novarocks_types::{FrontendProcessId, QueryExecutionId};
+use novarocks_types::{CoordinatorProcessId, QueryExecutionId};
 use novarocks_workload_control::{CancellationReason, CancellationView};
 use std::{
     any::Any,
@@ -501,7 +501,7 @@ pub struct BackendExecutor {
     registry: LogicalExecutionRuntimeRegistryHandle,
     registration: Arc<LogicalExecutionRegistration>,
     initial_activation: AttemptActivationIdentity,
-    frontend_process: FrontendProcessId,
+    coordinator_process: CoordinatorProcessId,
     clock: Arc<dyn MonotonicClock>,
     cancellation: CancellationView,
     storage: Mutex<Storage>,
@@ -647,7 +647,7 @@ impl BackendExecutor {
         registration: Arc<LogicalExecutionRegistration>,
         initial_activation: AttemptActivationIdentity,
         initial_schedule: Arc<AttemptSchedule>,
-        frontend_process: FrontendProcessId,
+        coordinator_process: CoordinatorProcessId,
         clock: Arc<dyn MonotonicClock>,
         cancellation: CancellationView,
     ) -> Self {
@@ -676,7 +676,7 @@ impl BackendExecutor {
             registry,
             registration,
             initial_activation,
-            frontend_process,
+            coordinator_process,
             clock,
             cancellation,
             storage: Mutex::new(storage),
@@ -1452,12 +1452,12 @@ impl BackendExecutor {
         let owner = dormant.as_mut();
         let schedule = match build_attempt_schedule_with_catalogs(
             execution,
-            self.frontend_process,
+            self.coordinator_process,
             &facts.eligible_backends,
             &facts.scheduling,
             owner.catalog_placement(),
             #[cfg(novarocks_dev_controls)]
-            owner.test_preferred_backend_process(execution),
+            owner.test_preferred_worker_process(execution),
         ) {
             Ok(schedule) => Arc::new(schedule),
             Err(error) => return failed(execution, error.into_query_error()),
@@ -2389,7 +2389,7 @@ fn qualification_error(reason: ReplacementQualificationFailure) -> QueryExecutio
     projected(reason.failure_fact(), reason.safe_detail())
 }
 fn cancellation_error(reason: CancellationReason, detail: &'static str) -> QueryExecutionError {
-    if reason == CancellationReason::FrontendDrainDeadlineExceeded {
+    if reason == CancellationReason::CoordinatorDrainDeadlineExceeded {
         return QueryExecutionError::from_execution(
             crate::session_outcome::governed_cancellation_failure_input(reason),
         );

@@ -29,7 +29,7 @@ use novarocks_proto::novarocks;
 use novarocks_proto_codec::ProtocolErrorKind;
 use novarocks_types::UniqueId;
 use novarocks_types::identity::{
-    AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+    AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
 };
 
 use super::project_task_instance;
@@ -40,7 +40,7 @@ fn task(stage: u32, task: u32) -> TaskIdentity {
             .expect("execution"),
         StageId::new(stage).expect("stage"),
         TaskId::new(task).expect("task"),
-        BackendProcessId::new_v7(),
+        WorkerProcessId::new_v7(),
     )
 }
 
@@ -142,8 +142,8 @@ fn a_task_instance_is_projected_from_each_fact_owner() {
         "the identity's query"
     );
     assert_eq!(
-        instance.backend_process_id,
-        descriptor.identity().backend_process_id(),
+        instance.worker_process_id,
+        descriptor.identity().worker_process_id(),
         "the admitted task's exact backend process"
     );
     assert_eq!(

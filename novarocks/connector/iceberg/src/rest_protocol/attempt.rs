@@ -486,7 +486,7 @@ mod establishment_tests {
     use crate::rest_protocol::binding::protocol_headers;
     use crate::rest_protocol::http::RestHttpClient;
     use crate::rest_protocol::test_server::{
-        FrontendFixture, Reply, Script, TestServer, oauth2_identity, request_lines,
+        CoordinatorFixture, Reply, Script, TestServer, oauth2_identity, request_lines,
         wait_until_requests,
     };
 
@@ -507,7 +507,7 @@ mod establishment_tests {
                 .on("POST", "/v1/oauth/tokens", Reply::token("exchanged-token"))
                 .on("GET", "/v1/config", Reply::config(&[], &[], None)),
         );
-        let fixture = FrontendFixture::new(
+        let fixture = CoordinatorFixture::new(
             &[("uri", &server.url())],
             Some(oauth2_identity("client", "client-secret")),
             client(),
@@ -548,7 +548,7 @@ mod establishment_tests {
         const READ_TIMEOUT: Duration = Duration::from_millis(500);
         let server = TestServer::start(Script::new().on("GET", "/v1/config", Reply::NeverAnswer));
         let fixture = Arc::new(
-            FrontendFixture::new(
+            CoordinatorFixture::new(
                 &[("uri", &server.url())],
                 None,
                 short_read_client(READ_TIMEOUT),
@@ -587,7 +587,7 @@ mod establishment_tests {
             Reply::config(&[], &[], None).with_delay(Duration::from_millis(300)),
         ));
         let fixture =
-            Arc::new(FrontendFixture::new(&[("uri", &server.url())], None, client()).await);
+            Arc::new(CoordinatorFixture::new(&[("uri", &server.url())], None, client()).await);
         let initiator = {
             let fixture = Arc::clone(&fixture);
             tokio::spawn(async move { fixture.ensure_session().await })
@@ -624,7 +624,7 @@ mod establishment_tests {
             vec![Reply::NeverAnswer, Reply::config(&[], &[], None)],
         ));
         let fixture =
-            Arc::new(FrontendFixture::new(&[("uri", &server.url())], None, client()).await);
+            Arc::new(CoordinatorFixture::new(&[("uri", &server.url())], None, client()).await);
         let mut participants = Vec::new();
         for _ in 0..2 {
             let fixture = Arc::clone(&fixture);
@@ -669,7 +669,7 @@ mod establishment_tests {
                     ],
                 ),
         );
-        let fixture = FrontendFixture::new(
+        let fixture = CoordinatorFixture::new(
             &[("uri", &server.url())],
             Some(oauth2_identity("client", "client-secret")),
             client(),
@@ -699,7 +699,7 @@ mod establishment_tests {
             "/v1/config",
             Reply::config(&[], overrides, endpoints),
         ));
-        let fixture = FrontendFixture::new(&[("uri", &server.url())], None, client()).await;
+        let fixture = CoordinatorFixture::new(&[("uri", &server.url())], None, client()).await;
         let binding = fixture.ensure_session().await.expect("established");
         (binding, request_lines(&server.requests()))
     }
@@ -732,7 +732,7 @@ mod establishment_tests {
             "/v1/config",
             Reply::config(&[], &[("uri", "not-a-url")], Some(&[TABLE_HEAD])),
         ));
-        let fixture = FrontendFixture::new(&[("uri", &server.url())], None, client()).await;
+        let fixture = CoordinatorFixture::new(&[("uri", &server.url())], None, client()).await;
         assert_eq!(
             fixture.ensure_session().await.unwrap_err().step,
             BindingFailure::InvalidServerConfig
@@ -755,7 +755,7 @@ mod establishment_tests {
                     Reply::status(204),
                 ),
         );
-        let fixture = FrontendFixture::new(
+        let fixture = CoordinatorFixture::new(
             &[("uri", &server.url())],
             Some(crate::rest_protocol::test_server::bearer_identity(
                 "role-token",

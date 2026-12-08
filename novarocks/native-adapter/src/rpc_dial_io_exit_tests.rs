@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use novarocks_types::{BackendProcessId, RpcEndpoint};
+use novarocks_types::{RpcEndpoint, WorkerProcessId};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -119,7 +119,7 @@ async fn full_live_lane_refusal_destroys_actual_io_before_returning_original_pos
     let listener = bounded(TcpListener::bind("127.0.0.1:0")).await.unwrap();
     let endpoint = RpcEndpoint::from_socket_addr(listener.local_addr().unwrap());
     let key = InlineRpcChannelIdentity::from_parts(
-        Some(BackendProcessId::new_v7()),
+        Some(WorkerProcessId::new_v7()),
         &endpoint,
         RpcMethod::TransmitRuntimeFilterEnvelope,
     )
@@ -187,10 +187,10 @@ async fn observer_unwind_destroys_actual_io_before_returning_original_positions(
             handshake,
             armed: AtomicBool::new(false),
         });
-        let admission = RpcTransportAdmission::frontend(Some(observer.clone())).unwrap();
+        let admission = RpcTransportAdmission::coordinator(Some(observer.clone())).unwrap();
         let listener = bounded(TcpListener::bind("127.0.0.1:0")).await.unwrap();
         let dial = admission
-            .try_dial_lane(FrontendRpcLane::ResultData)
+            .try_dial_lane(CoordinatorRpcLane::ResultData)
             .unwrap();
         let (socket, mut peer) = sockets(&listener).await;
         let facts = Arc::new(ExitFacts::default());
@@ -219,9 +219,9 @@ async fn observer_unwind_destroys_actual_io_before_returning_original_positions(
     }
 }
 
-fn single_frontend_dial_position() -> RpcTransportAdmission {
+fn single_coordinator_dial_position() -> RpcTransportAdmission {
     RpcTransportAdmission::with_parts(
-        TransportRole::Frontend,
+        TransportRole::Coordinator,
         AdmissionDimensions {
             data_positions: 1,
             control_positions: 1,
@@ -234,16 +234,16 @@ fn single_frontend_dial_position() -> RpcTransportAdmission {
 }
 
 #[test]
-fn reserved_frontend_dial_drop_returns_the_original_pair() {
-    let admission = single_frontend_dial_position();
+fn reserved_coordinator_dial_drop_returns_the_original_pair() {
+    let admission = single_coordinator_dial_position();
     let held = admission
-        .try_reserve_frontend_dial(FrontendRpcLane::Observation)
+        .try_reserve_coordinator_dial(CoordinatorRpcLane::Observation)
         .unwrap();
     assert_eq!(admission.available_positions(TransportClass::Data), 0);
     assert_eq!(admission.available_handshakes(TransportClass::Data), 0);
     assert!(
         admission
-            .try_reserve_frontend_dial(FrontendRpcLane::ResultData)
+            .try_reserve_coordinator_dial(CoordinatorRpcLane::ResultData)
             .is_err()
     );
     drop(held);
@@ -254,11 +254,11 @@ fn reserved_frontend_dial_drop_returns_the_original_pair() {
 #[tokio::test]
 async fn reserved_connector_consumes_first_pair_once_then_reconnects_with_original_author() {
     use tower::Service;
-    let admission = single_frontend_dial_position();
+    let admission = single_coordinator_dial_position();
     let listener = bounded(TcpListener::bind("127.0.0.1:0")).await.unwrap();
     let endpoint = RpcEndpoint::from_socket_addr(listener.local_addr().unwrap());
     let held = admission
-        .try_reserve_frontend_dial(FrontendRpcLane::Observation)
+        .try_reserve_coordinator_dial(CoordinatorRpcLane::Observation)
         .unwrap();
     let mut connector = held.into_connector(novarocks_rpc_trust::RpcEndpointConnector::plaintext(
         endpoint,
@@ -303,11 +303,11 @@ async fn reserved_connector_consumes_first_pair_once_then_reconnects_with_origin
 #[tokio::test]
 async fn reserved_connector_observes_close_before_starting_first_io() {
     use tower::Service;
-    let admission = single_frontend_dial_position();
+    let admission = single_coordinator_dial_position();
     let held = admission
-        .try_reserve_frontend_dial(FrontendRpcLane::Observation)
+        .try_reserve_coordinator_dial(CoordinatorRpcLane::Observation)
         .unwrap();
-    admission.close_frontend_outgoing().unwrap();
+    admission.close_coordinator_outgoing().unwrap();
     let mut connector = held.into_connector(novarocks_rpc_trust::RpcEndpointConnector::plaintext(
         RpcEndpoint::from_socket_addr("127.0.0.1:9".parse().unwrap()),
     ));
@@ -316,7 +316,7 @@ async fn reserved_connector_observes_close_before_starting_first_io() {
         Err(error) => error,
         Ok(io) => {
             drop(io);
-            panic!("closed frontend started new IO");
+            panic!("closed coordinator started new IO");
         }
     };
     assert_eq!(error.kind(), io::ErrorKind::ConnectionAborted);
@@ -324,7 +324,7 @@ async fn reserved_connector_observes_close_before_starting_first_io() {
     assert_eq!(admission.available_handshakes(TransportClass::Data), 1);
     assert!(
         admission
-            .try_reserve_frontend_dial(FrontendRpcLane::Observation)
+            .try_reserve_coordinator_dial(CoordinatorRpcLane::Observation)
             .is_err()
     );
 }

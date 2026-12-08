@@ -42,7 +42,7 @@ use crate::{
 };
 
 /// Waiting is observable even though every non-NULL result is true. Volatility
-/// prevents frontend folding; only the runtime control may perform a wait.
+/// prevents coordinator folding; only the runtime control may perform a wait.
 pub(super) fn effects() -> FunctionEffectDeclaration {
     FunctionEffectDeclaration {
         value_stability: FunctionVolatility::Volatile,

@@ -50,7 +50,7 @@ fn real_node_late_update_after_finalize_before_retire_handoff_keeps_original_ter
                 participation.query_execution_id(),
                 StageId::new(1).unwrap(),
                 TaskId::new(1).unwrap(),
-                participation.backend_process_id(),
+                participation.worker_process_id(),
             );
             if !scene
                 .node

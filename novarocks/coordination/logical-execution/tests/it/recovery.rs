@@ -23,7 +23,7 @@ fn failure() -> ExecutionFailure {
         QueryFailureReason::BackendLost.failure_fact(),
         novarocks_execution_contract::SafeDetail::truncating("original failed backend"),
         novarocks_coordination_types::ExecutionFailureSite::Backend {
-            process: root(1).backend_process_id(),
+            process: root(1).worker_process_id(),
         },
     ))
 }

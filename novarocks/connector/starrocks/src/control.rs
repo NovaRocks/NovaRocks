@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The frontend-side StarRocks control generation.
+//! The coordinator-side StarRocks control generation.
 //!
 //! It resolves metadata and declares its backend execution binding. Its scan
 //! planning capability exists only because the control binding requires one;

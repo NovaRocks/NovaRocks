@@ -35,8 +35,8 @@ pub fn register_node_info(registry: &Registry, role: ClusterRole) -> Result<(), 
         &["role"],
     )?;
     let label = match role {
-        ClusterRole::Fe => "coordinator",
-        ClusterRole::Be => "worker",
+        ClusterRole::Coordinator => "coordinator",
+        ClusterRole::Worker => "worker",
     };
     gauge.with_label_values(&[label]).set(1);
     Ok(())

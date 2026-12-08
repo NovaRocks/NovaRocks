@@ -37,7 +37,7 @@ pub enum CancellationReason {
     ClientCancelRequested,
     ClientDisconnected,
     DeadlineExceeded,
-    FrontendDrainDeadlineExceeded,
+    CoordinatorDrainDeadlineExceeded,
     ServerShutdown,
     OwnerDropped,
 }

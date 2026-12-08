@@ -18,7 +18,7 @@ use novarocks_worker::runtime_filter::domain::BackendParticipantIdentity;
 pub fn participant_for_test(
     owner: &mut novarocks_worker::ParticipationWorkTestOwner,
 ) -> std::sync::Arc<crate::runtime_filter_participant::RuntimeFilterParticipant> {
-    use crate::runtime_filter_participant::BackendRuntimeFilterParticipantFactory;
+    use crate::runtime_filter_participant::WorkerRuntimeFilterParticipantFactory;
 
     let contribution = novarocks_proto_codec::lifecycle::RuntimeFilterContribution::parse(
         novarocks_proto::novarocks::RuntimeFilterContribution {
@@ -43,8 +43,8 @@ pub fn participant_for_test(
         &contribution,
     )
     .expect("a channel-less contribution decodes");
-    BackendRuntimeFilterParticipantFactory::new(
-        crate::backend_test_support::test_backend_data_runtime(),
+    WorkerRuntimeFilterParticipantFactory::new(
+        crate::worker_test_support::test_worker_data_runtime(),
     )
     .install(
         participant_execution_id(),
@@ -68,13 +68,13 @@ pub fn participant_execution_id() -> novarocks_proto_codec::lifecycle::QueryExec
 /// One delivery envelope addressed to `participant_for_test`'s attempt.
 pub fn delivery_envelope_for_test(
     kind: novarocks_worker::runtime_filter::domain::BackendEnvelopeKind,
-) -> crate::runtime_filter_rpc::BackendRuntimeFilterEnvelope {
-    use crate::runtime_filter_rpc::{BackendRpcDeliveryRouteIdentity, BackendRpcRouteIdentity};
+) -> crate::runtime_filter_rpc::WorkerRuntimeFilterEnvelope {
+    use crate::runtime_filter_rpc::{BackendRpcDeliveryRouteIdentity, WorkerRpcRouteIdentity};
     use novarocks_execution::runtime_filter::RuntimeFilterChannelId;
     use novarocks_worker::runtime_filter::domain::{BackendRouteEdgeId, BackendTransportSequence};
 
     let execution_id = participant_execution_id();
-    crate::runtime_filter_rpc::BackendRuntimeFilterEnvelope::new(
+    crate::runtime_filter_rpc::WorkerRuntimeFilterEnvelope::new(
         kind,
         BackendParticipantIdentity::new(
             UniqueId::new(
@@ -84,7 +84,7 @@ pub fn delivery_envelope_for_test(
             execution_id.attempt_id().get(),
         ),
         RuntimeFilterChannelId::new(3),
-        BackendRpcRouteIdentity::delivery(BackendRpcDeliveryRouteIdentity::new(
+        WorkerRpcRouteIdentity::delivery(BackendRpcDeliveryRouteIdentity::new(
             BackendRouteEdgeId::new(5),
             BackendTransportSequence::new(1),
         )),

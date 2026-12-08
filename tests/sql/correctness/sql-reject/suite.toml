@@ -36,3 +36,10 @@ primary = "json"
 
 [case_functions.system_catalog_contract]
 primary = "catalog.listing"
+
+[case_conditions.iceberg_object_lookup]
+catalogs = ["ice_rest"]
+
+[case_functions.iceberg_object_lookup]
+primary = "catalog.listing"
+secondary = ["sql.session"]

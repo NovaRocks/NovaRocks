@@ -38,8 +38,8 @@ pub(crate) const DISCOVERY_URI: &str = "discovery.uri";
 
 pub(crate) const fn role_of(role: ClusterRole) -> Role {
     match role {
-        ClusterRole::Fe => Role::Fe,
-        ClusterRole::Be => Role::Be,
+        ClusterRole::Coordinator => Role::Fe,
+        ClusterRole::Worker => Role::Be,
     }
 }
 
@@ -496,7 +496,7 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
     Server, "catalog.management", Both, Supported(Enum(&["static", "dynamic"])), Trino("static"),
         "Role catalog management source";
     Server, "catalog.store", Fe, Supported(Enum(&["memory"])), Unavailable,
-        "Dynamic catalog store used by the development frontend";
+        "Dynamic catalog store used by the development coordinator";
     Server, "catalog.config-dir", Both, Supported(NonEmptyText), Trino("etc/catalog"),
         "Directory of public static catalog definitions";
     Server, "catalog.disabled-catalogs", Both, Supported(List), Unavailable,
@@ -1151,5 +1151,17 @@ mod binding_tests {
                 Ok(Some(binding)) if binding.kind == KeyKind::Canonical
             ));
         }
+    }
+
+    #[test]
+    fn retired_role_literal_keys_do_not_shadow_their_replacements() {
+        for &(retired, replacement) in RETIRED_ROLE_KEYS {
+            assert_eq!(retired_role_key(retired), Some(replacement));
+            assert_eq!(retired_role_key(replacement), None);
+        }
+        assert_eq!(
+            retired_role_key("novarocks.runtime.frontend-workload.concurrency-limit"),
+            Some("novarocks.runtime.coordinator-workload.concurrency-limit"),
+        );
     }
 }

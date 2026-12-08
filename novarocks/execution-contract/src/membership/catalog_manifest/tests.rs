@@ -25,7 +25,7 @@ fn handle(name: &str, version_byte: u8) -> CatalogHandle {
 }
 
 fn read(manifest: &CatalogManifest, limit: usize) -> VerifiedCatalogManifest {
-    let process = BackendProcessId::new_v7();
+    let process = WorkerProcessId::new_v7();
     let mut reader = CatalogManifestReader::new(process, manifest.root());
     loop {
         let page = manifest.page(process, reader.next_offset(), limit).unwrap();
@@ -74,7 +74,7 @@ fn canonical_root_is_independent_of_input_order_and_page_boundaries() {
 fn empty_manifest_works_with_no_payload_budget() {
     let empty = CatalogManifest::try_from_handles([]).unwrap();
     assert!(read(&empty, 0).handles().is_empty());
-    let process = BackendProcessId::new_v7();
+    let process = WorkerProcessId::new_v7();
     assert!(matches!(
         empty.page(process, 1, 0),
         Err(CatalogManifestError::UnexpectedOffset)
@@ -102,13 +102,13 @@ fn a_large_name_can_span_many_pages() {
 #[test]
 fn rejects_replacement_process_root_and_missing_or_repeated_offsets() {
     let manifest = CatalogManifest::try_from_handles([handle("lake", 2)]).unwrap();
-    let process = BackendProcessId::new_v7();
+    let process = WorkerProcessId::new_v7();
     let root = manifest.root();
     let page = manifest.page(process, 0, 8).unwrap();
     for (invalid, error) in [
         (
             CatalogManifestPage {
-                process_id: BackendProcessId::new_v7(),
+                process_id: WorkerProcessId::new_v7(),
                 ..page
             },
             CatalogManifestError::UnexpectedProcess,
@@ -154,7 +154,7 @@ fn rejects_replacement_process_root_and_missing_or_repeated_offsets() {
 fn final_page_must_match_the_advertised_root() {
     let first = handle("first", 1);
     let source = CatalogManifest::try_from_handles([first.clone(), handle("second", 2)]).unwrap();
-    let process = BackendProcessId::new_v7();
+    let process = WorkerProcessId::new_v7();
     let root = source.root();
     let length_before_second =
         NAME_LENGTH_BYTES + first.catalog_name().as_str().len() + CATALOG_VERSION_BYTES;
@@ -181,7 +181,7 @@ fn final_page_must_match_the_advertised_root() {
 
 #[test]
 fn valid_digest_never_authorizes_noncanonical_entries() {
-    let process_id = BackendProcessId::new_v7();
+    let process_id = WorkerProcessId::new_v7();
     let a = CatalogManifest::try_from_handles([handle("a", 1)]).unwrap();
     let b = CatalogManifest::try_from_handles([handle("b", 2)]).unwrap();
     let mut uppercase = a.bytes.clone();

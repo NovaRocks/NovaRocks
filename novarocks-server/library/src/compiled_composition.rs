@@ -29,7 +29,7 @@ use novarocks_functions::{
     CheckedPureInstallation, EngineFunctionCatalog, EngineFunctionCatalogBuilder,
     PureEngineFunctionCatalog, validate_installed_operator_functions,
 };
-use novarocks_native_adapter::backend_application::CompiledStaticPlan;
+use novarocks_native_adapter::worker_application::CompiledStaticPlan;
 use novarocks_plan_codec::physical_package_v2::PackageDecodeLimits;
 use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
 use novarocks_spi::connector::ConnectorCodecError;
@@ -68,9 +68,9 @@ impl CompiledPackage {
         })
     }
 
-    /// The frontend freezes packages under the receiver's own admission.
-    pub(crate) fn frontend_carrier(&self) -> novarocks_frontend::CompiledPackageCarrier {
-        novarocks_frontend::CompiledPackageCarrier::new(
+    /// The coordinator freezes packages under the receiver's own admission.
+    pub(crate) fn coordinator_carrier(&self) -> novarocks_coordinator::CompiledPackageCarrier {
+        novarocks_coordinator::CompiledPackageCarrier::new(
             self.decode_limits.plan_limits,
             Arc::clone(&self.decode_model),
             self.decode_limits.wire,
@@ -88,10 +88,10 @@ impl CompiledPackage {
 
     /// Required FE constants use the same sealed function catalogue as the BE.
     /// Live Root capacity is supplied separately for each actual computation.
-    pub(crate) fn frontend_required_constant_interpreter(
+    pub(crate) fn coordinator_required_constant_interpreter(
         &self,
-    ) -> novarocks_frontend::RequiredConstantInterpreter {
-        novarocks_frontend::RequiredConstantInterpreter::new(
+    ) -> novarocks_coordinator::RequiredConstantInterpreter {
+        novarocks_coordinator::RequiredConstantInterpreter::new(
             Arc::clone(&self.functions),
             novarocks_functions::ConstantValidation::INPUT_DERIVED,
         )

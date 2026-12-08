@@ -2,7 +2,6 @@
 
 use super::rpc::{HEARTBEAT_PATH, authorization_header, raw_unary_response_until, raw_unary_until};
 use super::static_catalog_placement::StaticRestCatalogs;
-use crate::actors::sql::{SqlSession, TrinoValue};
 use crate::scenario::{
     Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures, ScenarioLaunchConfig,
 };
@@ -18,7 +17,7 @@ use novarocks_proto_codec::catalog_manifest::{
     CatalogManifestPageRequest, CatalogManifestPageResponse,
 };
 use novarocks_rpc_trust::RpcEndpointConnector;
-use novarocks_types::identity::{BackendProcessId, FrontendProcessId};
+use novarocks_types::identity::{CoordinatorProcessId, WorkerProcessId};
 use std::num::NonZeroUsize;
 use std::path::Path;
 use std::time::Instant;
@@ -46,7 +45,7 @@ impl Scenario for CatalogManifestPages {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        super::declarations::for_container("backend_membership", self.name(), true)
+        super::declarations::for_container("worker_membership", self.name(), true)
     }
 
     fn launch_config_with_fixture_run(
@@ -93,7 +92,7 @@ impl Scenario for CatalogManifestPages {
             "manifest scenario requires 1FE+3BE"
         );
         let deadline = context.deadline();
-        let exact = context.handle().launched_backend_topology()?;
+        let exact = context.handle().launched_worker_topology()?;
         let old_process = exact[0].verified_process_id()?;
         let empty_process = exact[1].verified_process_id()?;
         let original = ManifestProbe::new(context, 0)?;
@@ -114,7 +113,7 @@ impl Scenario for CatalogManifestPages {
         );
 
         context.handle().restart_be_until(0, deadline)?;
-        let replacement_rows = context.handle().launched_backend_topology()?;
+        let replacement_rows = context.handle().launched_worker_topology()?;
         let replacement = replacement_rows[0].verified_process_id()?;
         ensure!(
             old_process != replacement && replacement_rows[1].process_id == exact[1].process_id,
@@ -149,7 +148,7 @@ impl Scenario for CatalogManifestPages {
             coordinator(context)? != previous_fe,
             "the FE identity did not change"
         );
-        let after_restart = context.handle().launched_backend_topology()?;
+        let after_restart = context.handle().launched_worker_topology()?;
         ensure!(
             after_restart
                 .iter()
@@ -184,6 +183,8 @@ struct ManifestProbe {
 impl ManifestProbe {
     fn new(context: &mut ScenarioContext, index: usize) -> Result<Self> {
         let handle = context.handle();
+        // The live coordinator owns its single LifecycleControl connection.
+        // An external reader uses the probe identity and addresses the exact worker.
         let trust = handle.rpc_probe_trust()?;
         let connector = handle.rpc_probe_connector(
             handle.rpc_be_control_endpoint(index)?,
@@ -197,7 +198,7 @@ impl ManifestProbe {
 
     fn commitment(
         &self,
-        process: BackendProcessId,
+        process: WorkerProcessId,
         deadline: Instant,
     ) -> Result<CatalogManifestRoot> {
         let response: proto::HeartbeatResponse = raw_unary_until(
@@ -226,7 +227,7 @@ impl ManifestProbe {
 
     fn read(
         &self,
-        process: BackendProcessId,
+        process: WorkerProcessId,
         root: CatalogManifestRoot,
         catalog_names: &[String],
         deadline: Instant,
@@ -266,7 +267,7 @@ impl ManifestProbe {
 pub(super) fn read_single_static_catalog(
     context: &mut ScenarioContext,
     index: usize,
-    process: BackendProcessId,
+    process: WorkerProcessId,
     catalog: &str,
 ) -> Result<novarocks_spi::connector::CatalogHandle> {
     let deadline = context.deadline();
@@ -279,17 +280,10 @@ pub(super) fn read_single_static_catalog(
     Ok(handle.clone())
 }
 
-fn coordinator(context: &ScenarioContext) -> Result<FrontendProcessId> {
-    let mut session =
-        SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
-    let result = session.execute("SELECT node_id FROM system.runtime.nodes WHERE coordinator")?;
-    let [row] = result.rows.as_slice() else {
-        anyhow::bail!("expected one exact FE coordinator row");
-    };
-    let [TrinoValue::Text(node_id)] = row.as_slice() else {
-        anyhow::bail!("coordinator did not expose its exact process identity");
-    };
-    Ok(node_id.parse()?)
+fn coordinator(context: &mut ScenarioContext) -> Result<CoordinatorProcessId> {
+    let remaining = context.remaining("read the coordinator process for the manifest request")?;
+    let (_, process) = context.handle().coordinator_identity(remaining)?;
+    Ok(process)
 }
 
 fn fixture_name(ordinal: usize) -> String {

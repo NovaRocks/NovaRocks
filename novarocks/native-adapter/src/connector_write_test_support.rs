@@ -329,7 +329,7 @@ pub fn test_write_scan_runtime(
         Arc::new(|| Ok(None)),
         Arc::new(novarocks_worker::read_attempt::TaskReadBindingRegistry::new()),
         Arc::new(NoVendedStorage),
-        crate::backend_test_support::test_scan_stream_host(),
+        crate::worker_test_support::test_scan_stream_host(),
     )
 }
 

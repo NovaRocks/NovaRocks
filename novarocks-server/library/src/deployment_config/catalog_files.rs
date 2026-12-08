@@ -100,19 +100,25 @@ impl CatalogDeploymentConfig {
             )
             .map(CatalogDeploymentFiles::Static),
             (DeploymentManagement::Static, Some(_), _) => {
-                bail!("catalog.store is only bound in dynamic frontend mode");
+                bail!("catalog.store is only bound in dynamic coordinator mode");
             }
             (DeploymentManagement::Dynamic, _, _) if !development_controls => {
                 bail!("dynamic catalog management requires a development build");
             }
-            (DeploymentManagement::Dynamic, Some(DeploymentStore::Memory), ClusterRole::Fe)
-            | (DeploymentManagement::Dynamic, None, ClusterRole::Be) => {
+            (
+                DeploymentManagement::Dynamic,
+                Some(DeploymentStore::Memory),
+                ClusterRole::Coordinator,
+            )
+            | (DeploymentManagement::Dynamic, None, ClusterRole::Worker) => {
                 Ok(CatalogDeploymentFiles::DevMemory)
             }
-            (DeploymentManagement::Dynamic, _, ClusterRole::Fe) => {
-                bail!("dynamic frontend catalog management requires explicit catalog.store=memory");
+            (DeploymentManagement::Dynamic, _, ClusterRole::Coordinator) => {
+                bail!(
+                    "dynamic coordinator catalog management requires explicit catalog.store=memory"
+                );
             }
-            (DeploymentManagement::Dynamic, Some(_), ClusterRole::Be) => {
+            (DeploymentManagement::Dynamic, Some(_), ClusterRole::Worker) => {
                 bail!("catalog.store is unused by a dynamic backend");
             }
         }
@@ -306,14 +312,14 @@ mod tests {
 
         assert_eq!(
             memory
-                .preflight_in(ClusterRole::Fe, root.path(), true)
+                .preflight_in(ClusterRole::Coordinator, root.path(), true)
                 .unwrap()
                 .mode(),
             CatalogManagementMode::DevMemory,
         );
         assert_eq!(
             implicit
-                .preflight_in(ClusterRole::Be, root.path(), true)
+                .preflight_in(ClusterRole::Worker, root.path(), true)
                 .unwrap()
                 .mode(),
             CatalogManagementMode::DevMemory,
@@ -321,7 +327,7 @@ mod tests {
         for rejected in [&implicit, &explicit_file] {
             assert!(
                 rejected
-                    .preflight_in(ClusterRole::Fe, root.path(), true)
+                    .preflight_in(ClusterRole::Coordinator, root.path(), true)
                     .unwrap_err()
                     .to_string()
                     .contains("requires explicit")
@@ -330,14 +336,14 @@ mod tests {
         for rejected in [&memory, &explicit_file] {
             assert!(
                 rejected
-                    .preflight_in(ClusterRole::Be, root.path(), true)
+                    .preflight_in(ClusterRole::Worker, root.path(), true)
                     .unwrap_err()
                     .to_string()
                     .contains("unused")
             );
         }
-        for role in [ClusterRole::Fe, ClusterRole::Be] {
-            let input = if role == ClusterRole::Fe {
+        for role in [ClusterRole::Coordinator, ClusterRole::Worker] {
+            let input = if role == ClusterRole::Coordinator {
                 &memory
             } else {
                 &implicit
@@ -354,7 +360,7 @@ mod tests {
         let role_toml = root.path().join("fe.toml");
         assert_eq!(
             CatalogDeploymentConfig::default()
-                .preflight(ClusterRole::Fe, &role_toml)
+                .preflight(ClusterRole::Coordinator, &role_toml)
                 .unwrap()
                 .mode(),
             CatalogManagementMode::Static,
@@ -378,7 +384,7 @@ mod tests {
             ..CatalogDeploymentConfig::default()
         };
         let CatalogDeploymentFiles::Static(files) = config
-            .preflight(ClusterRole::Be, &root.path().join("be.toml"))
+            .preflight(ClusterRole::Worker, &root.path().join("be.toml"))
             .unwrap()
         else {
             panic!("expected static deployment");

@@ -206,7 +206,7 @@ mod tests {
     };
     use novarocks_execution_contract::descriptor::FragmentNodeId;
     use novarocks_execution_contract::{ExchangeDeliveryRequirement, ParticipationRef};
-    use novarocks_types::{BackendProcessId, StageId, TaskId, UniqueId};
+    use novarocks_types::{StageId, TaskId, UniqueId, WorkerProcessId};
     use std::num::NonZeroU64;
     struct Turn(usize);
     impl StepContext for Turn {
@@ -222,7 +222,7 @@ mod tests {
             &mut self,
             _: DispatchLane,
             _: bool,
-            _: BackendProcessId,
+            _: WorkerProcessId,
             _: usize,
             _: usize,
         ) -> QueueStage {
@@ -232,7 +232,7 @@ mod tests {
     fn shared_producers() -> TaskGraph {
         let sample = crate::test_support::remote(1);
         let execution = sample.identity().query_execution_id();
-        let frontend = sample.participation().frontend_process_id();
+        let coordinator = sample.participation().coordinator_process_id();
         let mut tasks = BTreeMap::new();
         let mut stages = BTreeMap::<StageId, Vec<TaskIdentity>>::new();
         let mut ids = Vec::new();
@@ -252,8 +252,8 @@ mod tests {
                     identity,
                     participation: ParticipationRef::new(
                         execution,
-                        frontend,
-                        identity.backend_process_id(),
+                        coordinator,
+                        identity.worker_process_id(),
                     ),
                     task_key: UniqueId::new(i64::from(value), 1),
                     fragment_id: stage.get(),

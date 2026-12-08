@@ -33,10 +33,10 @@ use tracing::warn;
 use novarocks_proto::filter::RuntimeFilterEnvelopeResponse;
 
 use crate::runtime_filter_rpc::{
-    BackendRpcRouteIdentity, BackendRuntimeFilterEnvelope, decode_runtime_filter_envelope_response,
+    WorkerRpcRouteIdentity, WorkerRuntimeFilterEnvelope, decode_runtime_filter_envelope_response,
     encode_runtime_filter_envelope, runtime_filter_envelope_encoded_len,
 };
-use crate::{BackendDataRuntime, RpcClient};
+use crate::{RpcClient, WorkerDataRuntime};
 use novarocks_worker::runtime_filter::domain::{BackendAcceptStatus, BackendRemoteRoute};
 use novarocks_worker::{
     ReliableTransportFailOpenReason, ReliableTransportFailureOutcome, ReliableTransportPolicy,
@@ -47,13 +47,13 @@ const LIVE_REQUEST_CAPACITY: usize = 1024;
 const LIVE_COMPLETION_CAPACITY: usize = 1024;
 
 #[cfg(test)]
-fn test_backend_data_runtime() -> BackendDataRuntime {
+fn test_worker_data_runtime() -> WorkerDataRuntime {
     use novarocks_rpc_trust::{
         DeploymentId, RpcCallerSubject, RpcTransportMode, RpcTrust, ValidatedSharedSecret,
     };
     use novarocks_secret::SecretValue;
 
-    static TEST_RUNTIME: std::sync::LazyLock<(tokio::runtime::Runtime, BackendDataRuntime)> =
+    static TEST_RUNTIME: std::sync::LazyLock<(tokio::runtime::Runtime, WorkerDataRuntime)> =
         std::sync::LazyLock::new(|| {
             let runtime = tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
@@ -67,10 +67,10 @@ fn test_backend_data_runtime() -> BackendDataRuntime {
                 RpcCallerSubject::parse("be@127.0.0.1:9070").expect("valid subject"),
                 RpcTransportMode::Disabled,
             ));
-            let adapter = BackendDataRuntime::new(
+            let adapter = WorkerDataRuntime::new(
                 runtime.handle().clone(),
                 trust,
-                crate::BackendRpcTransport::Plaintext,
+                crate::WorkerRpcTransport::Plaintext,
                 crate::TransportMessageLimits::DEFAULT,
             );
             (runtime, adapter)
@@ -79,20 +79,17 @@ fn test_backend_data_runtime() -> BackendDataRuntime {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct BackendRuntimeFilterUnaryAck {
-    identity: BackendRpcRouteIdentity,
+pub struct WorkerRuntimeFilterUnaryAck {
+    identity: WorkerRpcRouteIdentity,
     status: BackendAcceptStatus,
 }
 
-impl BackendRuntimeFilterUnaryAck {
-    pub(crate) const fn new(
-        identity: BackendRpcRouteIdentity,
-        status: BackendAcceptStatus,
-    ) -> Self {
+impl WorkerRuntimeFilterUnaryAck {
+    pub(crate) const fn new(identity: WorkerRpcRouteIdentity, status: BackendAcceptStatus) -> Self {
         Self { identity, status }
     }
 
-    pub(crate) const fn identity(&self) -> BackendRpcRouteIdentity {
+    pub(crate) const fn identity(&self) -> WorkerRpcRouteIdentity {
         self.identity
     }
 
@@ -102,12 +99,12 @@ impl BackendRuntimeFilterUnaryAck {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum BackendRuntimeFilterUnaryError {
+pub enum WorkerRuntimeFilterUnaryError {
     Transport(String),
     Contract(String),
 }
 
-impl BackendRuntimeFilterUnaryError {
+impl WorkerRuntimeFilterUnaryError {
     fn transport(error: impl Into<String>) -> Self {
         Self::Transport(error.into())
     }
@@ -119,7 +116,7 @@ impl BackendRuntimeFilterUnaryError {
 
 /// Frozen per-query policy for RPC runtime-filter unary delivery.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct BackendRuntimeFilterRetryPolicy {
+pub struct WorkerRuntimeFilterRetryPolicy {
     retry_interval: Duration,
     max_attempts: u32,
     deadline: Duration,
@@ -127,21 +124,21 @@ pub struct BackendRuntimeFilterRetryPolicy {
     max_pending_bytes: usize,
 }
 
-impl BackendRuntimeFilterRetryPolicy {
+impl WorkerRuntimeFilterRetryPolicy {
     pub fn new(
         retry_interval: Duration,
         max_attempts: u32,
         deadline: Duration,
         max_pending_entries: usize,
         max_pending_bytes: usize,
-    ) -> Result<Self, BackendRuntimeFilterUnaryError> {
+    ) -> Result<Self, WorkerRuntimeFilterUnaryError> {
         if retry_interval.is_zero()
             || max_attempts == 0
             || deadline.is_zero()
             || max_pending_entries == 0
             || max_pending_bytes == 0
         {
-            return Err(BackendRuntimeFilterUnaryError::contract(
+            return Err(WorkerRuntimeFilterUnaryError::contract(
                 "runtime filter retry policy values must be non-zero",
             ));
         }
@@ -155,7 +152,7 @@ impl BackendRuntimeFilterRetryPolicy {
     }
 }
 
-impl ReliableTransportPolicy for BackendRuntimeFilterRetryPolicy {
+impl ReliableTransportPolicy for WorkerRuntimeFilterRetryPolicy {
     fn retry_interval(self) -> Duration {
         self.retry_interval
     }
@@ -179,48 +176,48 @@ impl ReliableTransportPolicy for BackendRuntimeFilterRetryPolicy {
 
 #[derive(Clone, Debug)]
 pub struct BackendRpcRuntimeFilterTransportEnvelope {
-    envelope: Arc<BackendRuntimeFilterEnvelope>,
-    policy: BackendRuntimeFilterRetryPolicy,
+    envelope: Arc<WorkerRuntimeFilterEnvelope>,
+    policy: WorkerRuntimeFilterRetryPolicy,
 }
 
 impl BackendRpcRuntimeFilterTransportEnvelope {
     pub fn new(
-        envelope: Arc<BackendRuntimeFilterEnvelope>,
-        policy: BackendRuntimeFilterRetryPolicy,
-    ) -> Result<Self, BackendRuntimeFilterUnaryError> {
+        envelope: Arc<WorkerRuntimeFilterEnvelope>,
+        policy: WorkerRuntimeFilterRetryPolicy,
+    ) -> Result<Self, WorkerRuntimeFilterUnaryError> {
         Ok(Self { envelope, policy })
     }
 
     pub fn into_parts(
         self,
     ) -> (
-        Arc<BackendRuntimeFilterEnvelope>,
-        BackendRuntimeFilterRetryPolicy,
+        Arc<WorkerRuntimeFilterEnvelope>,
+        WorkerRuntimeFilterRetryPolicy,
     ) {
         (self.envelope, self.policy)
     }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum BackendRuntimeFilterSinkSubmitOutcome {
+pub enum WorkerRuntimeFilterSinkSubmitOutcome {
     Submitted,
     QueueFull,
     Shutdown,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum BackendRuntimeFilterSinkCompletion {
-    Ack(BackendRpcRouteIdentity, BackendAcceptStatus),
-    Retried(BackendRpcRouteIdentity),
+pub enum WorkerRuntimeFilterSinkCompletion {
+    Ack(WorkerRpcRouteIdentity, BackendAcceptStatus),
+    Retried(WorkerRpcRouteIdentity),
     TransportFailure(
-        BackendRpcRouteIdentity,
-        BackendRuntimeFilterUnaryError,
-        BackendRuntimeFilterTransportFailureReason,
+        WorkerRpcRouteIdentity,
+        WorkerRuntimeFilterUnaryError,
+        WorkerRuntimeFilterTransportFailureReason,
     ),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum BackendRuntimeFilterTransportFailureReason {
+pub enum WorkerRuntimeFilterTransportFailureReason {
     Deadline,
     AttemptsExhausted,
     ContractRejected,
@@ -229,44 +226,44 @@ pub enum BackendRuntimeFilterTransportFailureReason {
 /// Backend-rpc sink contract. It deliberately does not expose the old Core
 /// router transport types; the Backend reliable transport integrates through
 /// this port once it owns the physical route session.
-pub trait BackendRuntimeFilterEnvelopeSink: Send + Sync {
+pub trait WorkerRuntimeFilterEnvelopeSink: Send + Sync {
     fn try_send(
         &self,
         route: BackendRemoteRoute,
         envelope: BackendRpcRuntimeFilterTransportEnvelope,
-    ) -> BackendRuntimeFilterSinkSubmitOutcome;
+    ) -> WorkerRuntimeFilterSinkSubmitOutcome;
 
-    fn try_recv_completion(&self) -> Option<BackendRuntimeFilterSinkCompletion>;
+    fn try_recv_completion(&self) -> Option<WorkerRuntimeFilterSinkCompletion>;
 
     fn shutdown(&self);
 }
 
 #[async_trait::async_trait]
-pub trait BackendRuntimeFilterEnvelopeUnaryClient: Send + Sync + 'static {
+pub trait WorkerRuntimeFilterEnvelopeUnaryClient: Send + Sync + 'static {
     async fn transmit(
         &self,
         route: BackendRemoteRoute,
-        envelope: Arc<BackendRuntimeFilterEnvelope>,
+        envelope: Arc<WorkerRuntimeFilterEnvelope>,
         deadline: Duration,
-    ) -> Result<BackendRuntimeFilterUnaryAck, BackendRuntimeFilterUnaryError>;
+    ) -> Result<WorkerRuntimeFilterUnaryAck, WorkerRuntimeFilterUnaryError>;
 }
 
 struct LiveRuntimeFilterEnvelopeUnaryClient {
-    runtime: BackendDataRuntime,
+    runtime: WorkerDataRuntime,
 }
 
 #[async_trait::async_trait]
-impl BackendRuntimeFilterEnvelopeUnaryClient for LiveRuntimeFilterEnvelopeUnaryClient {
+impl WorkerRuntimeFilterEnvelopeUnaryClient for LiveRuntimeFilterEnvelopeUnaryClient {
     async fn transmit(
         &self,
         route: BackendRemoteRoute,
-        envelope: Arc<BackendRuntimeFilterEnvelope>,
+        envelope: Arc<WorkerRuntimeFilterEnvelope>,
         deadline: Duration,
-    ) -> Result<BackendRuntimeFilterUnaryAck, BackendRuntimeFilterUnaryError> {
+    ) -> Result<WorkerRuntimeFilterUnaryAck, WorkerRuntimeFilterUnaryError> {
         let client = RpcClient::new_backend_endpoint(
             self.runtime.clone(),
             route.endpoint().rpc_endpoint().clone(),
-            route.backend_process_id(),
+            route.worker_process_id(),
         );
         let response = client
             .transmit_runtime_filter_envelope_async(
@@ -274,7 +271,7 @@ impl BackendRuntimeFilterEnvelopeUnaryClient for LiveRuntimeFilterEnvelopeUnaryC
                 deadline,
             )
             .await
-            .map_err(BackendRuntimeFilterUnaryError::transport)?;
+            .map_err(WorkerRuntimeFilterUnaryError::transport)?;
         // The peer's refusal reason exists only here. It never reaches the
         // completion channel, which carries a status and no text, and refusing
         // a runtime filter fails nothing downstream -- so without this line a
@@ -302,10 +299,10 @@ impl BackendRuntimeFilterEnvelopeUnaryClient for LiveRuntimeFilterEnvelopeUnaryC
 
 fn decode_runtime_filter_unary_ack(
     response: RuntimeFilterEnvelopeResponse,
-) -> Result<BackendRuntimeFilterUnaryAck, BackendRuntimeFilterUnaryError> {
+) -> Result<WorkerRuntimeFilterUnaryAck, WorkerRuntimeFilterUnaryError> {
     decode_runtime_filter_envelope_response(response)
-        .map(|(identity, status)| BackendRuntimeFilterUnaryAck::new(identity, status))
-        .map_err(BackendRuntimeFilterUnaryError::contract)
+        .map(|(identity, status)| WorkerRuntimeFilterUnaryAck::new(identity, status))
+        .map_err(WorkerRuntimeFilterUnaryError::contract)
 }
 
 struct SinkRequest {
@@ -315,7 +312,7 @@ struct SinkRequest {
 
 pub struct GrpcRuntimeFilterEnvelopeSink {
     requests: mpsc::Sender<SinkRequest>,
-    completions: Mutex<mpsc::Receiver<BackendRuntimeFilterSinkCompletion>>,
+    completions: Mutex<mpsc::Receiver<WorkerRuntimeFilterSinkCompletion>>,
     shutdown: Arc<AtomicBool>,
     shutdown_notify: Arc<Notify>,
     worker: Mutex<
@@ -335,7 +332,7 @@ pub(crate) struct PreparedRuntimeFilterTransport {
 impl PreparedRuntimeFilterTransport {
     pub(crate) fn start(
         self,
-        runtime: BackendDataRuntime,
+        runtime: WorkerDataRuntime,
         work: novarocks_worker::RuntimeFilterSenderWork,
     ) -> Arc<GrpcRuntimeFilterEnvelopeSink> {
         let worker = runtime.spawn_with_obligation(work, self.sender);
@@ -354,13 +351,13 @@ impl PreparedRuntimeFilterTransport {
 )]
 impl GrpcRuntimeFilterEnvelopeSink {
     pub fn new(
-        runtime: BackendDataRuntime,
+        runtime: WorkerDataRuntime,
         work: novarocks_worker::RuntimeFilterSenderWork,
     ) -> Arc<Self> {
         Self::prepare(&runtime).start(runtime, work)
     }
 
-    pub(crate) fn prepare(runtime: &BackendDataRuntime) -> PreparedRuntimeFilterTransport {
+    pub(crate) fn prepare(runtime: &WorkerDataRuntime) -> PreparedRuntimeFilterTransport {
         Self::prepare_with_client_and_capacities(
             Arc::new(LiveRuntimeFilterEnvelopeUnaryClient {
                 runtime: runtime.clone(),
@@ -372,7 +369,7 @@ impl GrpcRuntimeFilterEnvelopeSink {
 
     #[cfg(test)]
     fn new_for_test(
-        client: Arc<dyn BackendRuntimeFilterEnvelopeUnaryClient>,
+        client: Arc<dyn WorkerRuntimeFilterEnvelopeUnaryClient>,
         request_capacity: usize,
         completion_capacity: usize,
         work: novarocks_worker::RuntimeFilterSenderWork,
@@ -382,12 +379,12 @@ impl GrpcRuntimeFilterEnvelopeSink {
         }
         Ok(
             Self::prepare_with_client_and_capacities(client, request_capacity, completion_capacity)
-                .start(test_backend_data_runtime(), work),
+                .start(test_worker_data_runtime(), work),
         )
     }
 
     fn prepare_with_client_and_capacities(
-        client: Arc<dyn BackendRuntimeFilterEnvelopeUnaryClient>,
+        client: Arc<dyn WorkerRuntimeFilterEnvelopeUnaryClient>,
         request_capacity: usize,
         completion_capacity: usize,
     ) -> PreparedRuntimeFilterTransport {
@@ -415,27 +412,27 @@ impl GrpcRuntimeFilterEnvelopeSink {
     }
 }
 
-impl BackendRuntimeFilterEnvelopeSink for GrpcRuntimeFilterEnvelopeSink {
+impl WorkerRuntimeFilterEnvelopeSink for GrpcRuntimeFilterEnvelopeSink {
     fn try_send(
         &self,
         route: BackendRemoteRoute,
         envelope: BackendRpcRuntimeFilterTransportEnvelope,
-    ) -> BackendRuntimeFilterSinkSubmitOutcome {
+    ) -> WorkerRuntimeFilterSinkSubmitOutcome {
         if self.shutdown.load(Ordering::Acquire) {
-            return BackendRuntimeFilterSinkSubmitOutcome::Shutdown;
+            return WorkerRuntimeFilterSinkSubmitOutcome::Shutdown;
         }
         match self.requests.try_send(SinkRequest { route, envelope }) {
-            Ok(()) => BackendRuntimeFilterSinkSubmitOutcome::Submitted,
+            Ok(()) => WorkerRuntimeFilterSinkSubmitOutcome::Submitted,
             Err(mpsc::error::TrySendError::Full(_)) => {
-                BackendRuntimeFilterSinkSubmitOutcome::QueueFull
+                WorkerRuntimeFilterSinkSubmitOutcome::QueueFull
             }
             Err(mpsc::error::TrySendError::Closed(_)) => {
-                BackendRuntimeFilterSinkSubmitOutcome::Shutdown
+                WorkerRuntimeFilterSinkSubmitOutcome::Shutdown
             }
         }
     }
 
-    fn try_recv_completion(&self) -> Option<BackendRuntimeFilterSinkCompletion> {
+    fn try_recv_completion(&self) -> Option<WorkerRuntimeFilterSinkCompletion> {
         self.completions
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -467,8 +464,8 @@ impl Drop for GrpcRuntimeFilterEnvelopeSink {
 
 async fn run_worker(
     mut requests: mpsc::Receiver<SinkRequest>,
-    completions: mpsc::Sender<BackendRuntimeFilterSinkCompletion>,
-    client: Arc<dyn BackendRuntimeFilterEnvelopeUnaryClient>,
+    completions: mpsc::Sender<WorkerRuntimeFilterSinkCompletion>,
+    client: Arc<dyn WorkerRuntimeFilterEnvelopeUnaryClient>,
     shutdown: Arc<AtomicBool>,
     shutdown_notify: Arc<Notify>,
 ) {
@@ -503,20 +500,20 @@ async fn run_worker(
 
 async fn process_request(
     request: SinkRequest,
-    client: Arc<dyn BackendRuntimeFilterEnvelopeUnaryClient>,
-    completions: &mpsc::Sender<BackendRuntimeFilterSinkCompletion>,
+    client: Arc<dyn WorkerRuntimeFilterEnvelopeUnaryClient>,
+    completions: &mpsc::Sender<WorkerRuntimeFilterSinkCompletion>,
     shutdown_notify: &Notify,
-) -> Option<BackendRuntimeFilterSinkCompletion> {
+) -> Option<WorkerRuntimeFilterSinkCompletion> {
     let (envelope, policy) = request.envelope.into_parts();
     let identity = *envelope.route_identity();
     let started = Instant::now();
     let retained_bytes = match runtime_filter_envelope_encoded_len(envelope.as_ref()) {
         Ok(bytes) => bytes,
         Err(error) => {
-            return Some(BackendRuntimeFilterSinkCompletion::TransportFailure(
+            return Some(WorkerRuntimeFilterSinkCompletion::TransportFailure(
                 identity,
-                BackendRuntimeFilterUnaryError::contract(error.to_string()),
-                BackendRuntimeFilterTransportFailureReason::ContractRejected,
+                WorkerRuntimeFilterUnaryError::contract(error.to_string()),
+                WorkerRuntimeFilterTransportFailureReason::ContractRejected,
             ));
         }
     };
@@ -524,21 +521,21 @@ async fn process_request(
     match state.send(identity, Arc::clone(&envelope), retained_bytes, started) {
         Ok(ReliableTransportSendOutcome::Buffered) => {}
         Ok(outcome) => {
-            return Some(BackendRuntimeFilterSinkCompletion::TransportFailure(
+            return Some(WorkerRuntimeFilterSinkCompletion::TransportFailure(
                 identity,
-                BackendRuntimeFilterUnaryError::contract(format!(
+                WorkerRuntimeFilterUnaryError::contract(format!(
                     "runtime filter transport admission failed: {outcome:?}"
                 )),
-                BackendRuntimeFilterTransportFailureReason::ContractRejected,
+                WorkerRuntimeFilterTransportFailureReason::ContractRejected,
             ));
         }
         Err(error) => {
-            return Some(BackendRuntimeFilterSinkCompletion::TransportFailure(
+            return Some(WorkerRuntimeFilterSinkCompletion::TransportFailure(
                 identity,
-                BackendRuntimeFilterUnaryError::contract(format!(
+                WorkerRuntimeFilterUnaryError::contract(format!(
                     "runtime filter transport identity conflict: {error:?}"
                 )),
-                BackendRuntimeFilterTransportFailureReason::ContractRejected,
+                WorkerRuntimeFilterTransportFailureReason::ContractRejected,
             ));
         }
     }
@@ -561,31 +558,31 @@ async fn process_request(
         match result {
             Ok(ack) if ack.identity() == identity => {
                 let _ = state.acknowledge(identity);
-                return Some(BackendRuntimeFilterSinkCompletion::Ack(
+                return Some(WorkerRuntimeFilterSinkCompletion::Ack(
                     ack.identity(),
                     ack.status(),
                 ));
             }
             Ok(ack) => {
                 let _ = state.acknowledge(identity);
-                return Some(BackendRuntimeFilterSinkCompletion::TransportFailure(
+                return Some(WorkerRuntimeFilterSinkCompletion::TransportFailure(
                     identity,
-                    BackendRuntimeFilterUnaryError::contract(format!(
+                    WorkerRuntimeFilterUnaryError::contract(format!(
                         "runtime filter ACK identity mismatch: requested={identity:?} acked={:?}",
                         ack.identity(),
                     )),
-                    BackendRuntimeFilterTransportFailureReason::ContractRejected,
+                    WorkerRuntimeFilterTransportFailureReason::ContractRejected,
                 ));
             }
-            Err(BackendRuntimeFilterUnaryError::Contract(error)) => {
+            Err(WorkerRuntimeFilterUnaryError::Contract(error)) => {
                 let _ = state.acknowledge(identity);
-                return Some(BackendRuntimeFilterSinkCompletion::TransportFailure(
+                return Some(WorkerRuntimeFilterSinkCompletion::TransportFailure(
                     identity,
-                    BackendRuntimeFilterUnaryError::Contract(error),
-                    BackendRuntimeFilterTransportFailureReason::ContractRejected,
+                    WorkerRuntimeFilterUnaryError::Contract(error),
+                    WorkerRuntimeFilterTransportFailureReason::ContractRejected,
                 ));
             }
-            Err(error @ BackendRuntimeFilterUnaryError::Transport(_)) => {
+            Err(error @ WorkerRuntimeFilterUnaryError::Transport(_)) => {
                 match state.transport_failed(identity, Instant::now()) {
                     ReliableTransportFailureOutcome::RetryScheduled => {
                         tokio::select! {
@@ -599,7 +596,7 @@ async fn process_request(
                                 biased;
                                 _ = shutdown_notify.notified() => return None,
                                 sent = completions.send(
-                                    BackendRuntimeFilterSinkCompletion::Retried(identity)
+                                    WorkerRuntimeFilterSinkCompletion::Retried(identity)
                                 ) => {
                                     if sent.is_err() {
                                         return None;
@@ -617,17 +614,17 @@ async fn process_request(
                         return Some(fail_open_completion(&mut state, identity, reason));
                     }
                     ReliableTransportFailureOutcome::FailedOpen(_, reason) => {
-                        return Some(BackendRuntimeFilterSinkCompletion::TransportFailure(
+                        return Some(WorkerRuntimeFilterSinkCompletion::TransportFailure(
                             identity,
                             error,
                             failure_reason(reason),
                         ));
                     }
                     ReliableTransportFailureOutcome::Unknown => {
-                        return Some(BackendRuntimeFilterSinkCompletion::TransportFailure(
+                        return Some(WorkerRuntimeFilterSinkCompletion::TransportFailure(
                             identity,
                             error,
-                            BackendRuntimeFilterTransportFailureReason::ContractRejected,
+                            WorkerRuntimeFilterTransportFailureReason::ContractRejected,
                         ));
                     }
                 }
@@ -638,13 +635,13 @@ async fn process_request(
 
 fn fail_open_completion(
     state: &mut ReliableTransportState<
-        BackendRpcRouteIdentity,
-        Arc<BackendRuntimeFilterEnvelope>,
-        BackendRuntimeFilterRetryPolicy,
+        WorkerRpcRouteIdentity,
+        Arc<WorkerRuntimeFilterEnvelope>,
+        WorkerRuntimeFilterRetryPolicy,
     >,
-    identity: BackendRpcRouteIdentity,
+    identity: WorkerRpcRouteIdentity,
     reason: ReliableTransportFailOpenReason,
-) -> BackendRuntimeFilterSinkCompletion {
+) -> WorkerRuntimeFilterSinkCompletion {
     let _ = state.transport_failed(identity, Instant::now());
     // Failing open is correct -- the join is the authority and the result stays
     // correct -- which is exactly why it must be said out loud: the query
@@ -656,22 +653,22 @@ fn fail_open_completion(
         reason = ?reason,
         "runtime filter envelope failed open after exhausting its transport budget"
     );
-    BackendRuntimeFilterSinkCompletion::TransportFailure(
+    WorkerRuntimeFilterSinkCompletion::TransportFailure(
         identity,
-        BackendRuntimeFilterUnaryError::transport("runtime filter retry budget exhausted"),
+        WorkerRuntimeFilterUnaryError::transport("runtime filter retry budget exhausted"),
         failure_reason(reason),
     )
 }
 
 const fn failure_reason(
     reason: ReliableTransportFailOpenReason,
-) -> BackendRuntimeFilterTransportFailureReason {
+) -> WorkerRuntimeFilterTransportFailureReason {
     match reason {
         ReliableTransportFailOpenReason::Deadline => {
-            BackendRuntimeFilterTransportFailureReason::Deadline
+            WorkerRuntimeFilterTransportFailureReason::Deadline
         }
         ReliableTransportFailOpenReason::AttemptsExhausted => {
-            BackendRuntimeFilterTransportFailureReason::AttemptsExhausted
+            WorkerRuntimeFilterTransportFailureReason::AttemptsExhausted
         }
     }
 }
@@ -724,13 +721,13 @@ mod tests {
         .unwrap_err();
         assert!(matches!(
             error,
-            super::BackendRuntimeFilterUnaryError::Contract(_)
+            super::WorkerRuntimeFilterUnaryError::Contract(_)
         ));
     }
 
     #[test]
     fn shutdown_retires_the_owned_runtime_filter_worker_after_actual_exit() {
-        let runtime = test_backend_data_runtime();
+        let runtime = test_worker_data_runtime();
         let mut owner = novarocks_worker::ParticipationWorkTestOwner::new();
         let sink =
             GrpcRuntimeFilterEnvelopeSink::new(runtime.clone(), owner.runtime_filter_sender());
@@ -763,18 +760,18 @@ mod tests {
         calls: AtomicUsize,
     }
     #[async_trait::async_trait]
-    impl BackendRuntimeFilterEnvelopeUnaryClient for ScriptedClient {
+    impl WorkerRuntimeFilterEnvelopeUnaryClient for ScriptedClient {
         async fn transmit(
             &self,
             _: BackendRemoteRoute,
-            envelope: Arc<BackendRuntimeFilterEnvelope>,
+            envelope: Arc<WorkerRuntimeFilterEnvelope>,
             _: Duration,
-        ) -> Result<BackendRuntimeFilterUnaryAck, BackendRuntimeFilterUnaryError> {
+        ) -> Result<WorkerRuntimeFilterUnaryAck, WorkerRuntimeFilterUnaryError> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             if self.fail_transport {
-                Err(BackendRuntimeFilterUnaryError::transport("scripted retry"))
+                Err(WorkerRuntimeFilterUnaryError::transport("scripted retry"))
             } else {
-                Ok(BackendRuntimeFilterUnaryAck::new(
+                Ok(WorkerRuntimeFilterUnaryAck::new(
                     *envelope.route_identity(),
                     BackendAcceptStatus::Accepted,
                 ))
@@ -790,7 +787,7 @@ mod tests {
             BackendRoutingEdge, BackendRoutingShard, BackendTransportSequence,
         };
         let fixture =
-            novarocks_worker::runtime_filter::fixture::BackendRuntimeFilterFixture::membership();
+            novarocks_worker::runtime_filter::fixture::WorkerRuntimeFilterFixture::membership();
         let producer = fixture.producer_contract();
         let task = novarocks_types::UniqueId::new(18, 19);
         let source = BackendRouteRole::Producer(producer.binding_id());
@@ -799,7 +796,7 @@ mod tests {
             BackendRouteEndpoint::new(1, source).unwrap(),
             BackendRouteEndpoint::new(2, BackendRouteRole::Aggregator).unwrap(),
             BackendRoutePeer::Remote {
-                backend_process_id: novarocks_types::BackendProcessId::new_v7(),
+                worker_process_id: novarocks_types::WorkerProcessId::new_v7(),
                 participant_id: 2,
                 endpoint: RuntimeEndpoint::new("127.0.0.1", 9072).unwrap(),
             },
@@ -827,12 +824,12 @@ mod tests {
             )
             .unwrap();
         let contribution = fixture.membership_contribution();
-        let envelope = BackendRuntimeFilterEnvelope::new(
+        let envelope = WorkerRuntimeFilterEnvelope::new(
             BackendEnvelopeKind::Contribution,
             fixture.identity(),
             producer.channel_id(),
-            BackendRpcRouteIdentity::contribution(
-                crate::runtime_filter_rpc::BackendRpcContributionRouteIdentity::new(
+            WorkerRpcRouteIdentity::contribution(
+                crate::runtime_filter_rpc::WorkerRpcContributionRouteIdentity::new(
                     producer.binding_id(),
                     task,
                     novarocks_execution::runtime_filter::PartitionId::new(0),
@@ -849,7 +846,7 @@ mod tests {
             route: decision.remote_routes()[0].clone(),
             envelope: BackendRpcRuntimeFilterTransportEnvelope::new(
                 Arc::new(envelope),
-                BackendRuntimeFilterRetryPolicy::new(
+                WorkerRuntimeFilterRetryPolicy::new(
                     Duration::from_millis(1),
                     3,
                     Duration::from_secs(10),
@@ -877,7 +874,7 @@ mod tests {
     }
 
     fn full_completion_channel_stops(retry: bool) {
-        let runtime = test_backend_data_runtime();
+        let runtime = test_worker_data_runtime();
         let mut owner = novarocks_worker::ParticipationWorkTestOwner::new();
         let worker = runtime.spawn_with_obligation(owner.runtime_filter_sender(), async move {
             let request = request();
@@ -888,7 +885,7 @@ mod tests {
                 .unwrap_or_else(|_| panic!("one paid request fits"));
             let (completions, _receiver) = mpsc::channel(1);
             completions
-                .try_send(BackendRuntimeFilterSinkCompletion::Retried(identity))
+                .try_send(WorkerRuntimeFilterSinkCompletion::Retried(identity))
                 .unwrap();
             let client = Arc::new(ScriptedClient {
                 fail_transport: retry,

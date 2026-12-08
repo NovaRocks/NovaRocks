@@ -26,7 +26,7 @@ use crate::coordination::replacement::{
 use crate::coordination::{LogicalExecutionRuntimeRegistry, LogicalExecutionRuntimeReservation};
 use novarocks_coordination_types::{IdSeed, OperationIds};
 use novarocks_execution_contract::ParticipationRef;
-use novarocks_types::{AttemptId, BackendProcessId, QueryId};
+use novarocks_types::{AttemptId, QueryId, WorkerProcessId};
 use novarocks_workload_control::{
     ResourceConfig, RootWork, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
 };
@@ -198,12 +198,12 @@ fn schedule(execution: QueryExecutionId) -> Arc<AttemptSchedule> {
         edges: Vec::new(),
     };
     let process =
-        BackendProcessId::try_from_bytes(OperationIds::new(IdSeed::new(941, 9)).issue().to_bytes())
+        WorkerProcessId::try_from_bytes(OperationIds::new(IdSeed::new(941, 9)).issue().to_bytes())
             .unwrap();
     Arc::new(
         build_attempt_schedule(
             execution,
-            FrontendProcessId::new_v7(),
+            CoordinatorProcessId::new_v7(),
             &[process],
             &facts,
             #[cfg(novarocks_dev_controls)]
@@ -270,7 +270,7 @@ impl Fixture {
             registration,
             initial,
             initial_schedule,
-            FrontendProcessId::new_v7(),
+            CoordinatorProcessId::new_v7(),
             Arc::new(Clock),
             work.owner.scope().cancellation().unwrap(),
         ));

@@ -688,7 +688,7 @@ impl RootAsyncCompletion<'_> {
             "{} execution_id={}:{}:{} stage={} task={} backend={} account={} input_sealed=true limit={} before_committed={} after_committed={} before_produced={} after_produced={} before_offered={} before_consumed={} after_consumed={} before_positions={} after_positions={} end_sequence={}",
             novarocks_failpoint::observation_marker::ROOT_ASYNC_WORK_COMPLETED,
             query.high(), query.low(), execution.attempt_id().get(), self.task.stage_id().get(),
-            self.task.task_id().get(), self.task.backend_process_id(), self.work.id().get(),
+            self.task.task_id().get(), self.task.worker_process_id(), self.work.id().get(),
             limit, self.before_committed, after_committed, self.stream.produced_through,
             stream.produced_through, self.stream.offered_through, self.stream.consumed_through,
             stream.consumed_through, self.stream.data_positions, stream.data_positions, end,
@@ -770,7 +770,7 @@ impl RpcRootResultSession {
         pool: &Arc<RootProducerPool>,
         preparation: &novarocks_worker::TaskPreparationContext,
         preparation_child: &Arc<
-            crate::backend_task_execution::prepared_owner::BackendPreparationChild,
+            crate::worker_task_execution::prepared_owner::BackendPreparationChild,
         >,
         observation: &LaneShards,
     ) -> Result<Arc<Self>, TaskIoError> {
@@ -797,7 +797,7 @@ impl RpcRootResultSession {
         channel: Arc<RootResultChannel>,
         pool: &Arc<RootProducerPool>,
         failure_reporter: RootFailureReporter,
-        preparation: &Arc<crate::backend_task_execution::prepared_owner::BackendPreparationChild>,
+        preparation: &Arc<crate::worker_task_execution::prepared_owner::BackendPreparationChild>,
         readiness: std::task::Waker,
         observation: &LaneShards,
     ) -> Result<Arc<Self>, TaskIoError> {
@@ -1092,7 +1092,7 @@ impl RootSessionState {
         self.channel.spec()
     }
     fn observe_terminal(&self, terminal: &'static str) {
-        crate::backend_metrics::record_task_result_terminal(terminal);
+        crate::worker_metrics::record_task_result_terminal(terminal);
         #[cfg(test)]
         self.terminal_observations
             .lock()
@@ -2087,14 +2087,14 @@ pub(crate) mod terminal_observation_tests {
         ArrowMetadataOwner, FieldMetadataOrigins, MetadataOwnerLimits,
     };
     use novarocks_types::{
-        AttemptId, BackendProcessId, QueryExecutionId, QueryId, SlotId, StageId, TaskId,
+        AttemptId, QueryExecutionId, QueryId, SlotId, StageId, TaskId, WorkerProcessId,
     };
     use novarocks_worker::WorkerResultRetainedLimits;
     use novarocks_worker::result_buffer::ResultRetainedBudget;
 
     const WAIT: Duration = Duration::from_secs(5);
 
-    use crate::backend_task_execution::tests::node_fixture::{
+    use crate::worker_task_execution::tests::node_fixture::{
         RpcNodeFixture, await_original, factory_from_host,
     };
     use novarocks_execution::runtime::task_control::TaskExecutionControl;
@@ -2284,11 +2284,11 @@ pub(crate) mod terminal_observation_tests {
         )))));
         let participation = ParticipationRef::new(
             task.query_execution_id(),
-            novarocks_types::FrontendProcessId::new_v7(),
-            task.backend_process_id(),
+            novarocks_types::CoordinatorProcessId::new_v7(),
+            task.worker_process_id(),
         );
         let node = RpcNodeFixture::start(
-            task.backend_process_id(),
+            task.worker_process_id(),
             factory_from_host(Arc::new(RootParticipationHost)),
             execution,
             health,
@@ -2372,7 +2372,7 @@ pub(crate) mod terminal_observation_tests {
         binding: Option<&novarocks_execution::runtime::query_memory::QueryMemoryBinding>,
     ) -> Result<Arc<RpcRootResultSession>, TaskIoError> {
         let child =
-            crate::backend_task_execution::prepared_owner::BackendPreparationChild::register(
+            crate::worker_task_execution::prepared_owner::BackendPreparationChild::register(
                 preparation,
                 health.clone(),
             )
@@ -2381,7 +2381,7 @@ pub(crate) mod terminal_observation_tests {
         let open = || {
             let channel = match RootResultChannel::try_open_with_work(
             spec, budget, limits, health,
-            crate::backend_task_execution::prepared_owner::BackendPreparationChild::root_birth_metadata_bytes(),
+            crate::worker_task_execution::prepared_owner::BackendPreparationChild::root_birth_metadata_bytes(),
                 crate::root_result_reader::precredited_root_send_metadata_bytes(),
             binding,
         ) {
@@ -2689,7 +2689,7 @@ pub(crate) mod terminal_observation_tests {
             QueryExecutionId::new(QueryId::new(907, 908), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            BackendProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         )
     }
     fn root_control_lifetime(
@@ -2832,7 +2832,7 @@ pub(crate) mod terminal_observation_tests {
                 channel.spec().task
             );
             let child =
-                crate::backend_task_execution::prepared_owner::BackendPreparationChild::register(
+                crate::worker_task_execution::prepared_owner::BackendPreparationChild::register(
                     preparation,
                     pool.execution_health(),
                 )
@@ -2906,7 +2906,7 @@ pub(crate) mod terminal_observation_tests {
                 FailureEvidence::StopObservation
             );
             assert!(matches!(
-                crate::backend_test_support::find_source::<RootSessionFailure>(&error),
+                crate::worker_test_support::find_source::<RootSessionFailure>(&error),
                 Some(RootSessionFailure::ProducerClosed)
             ));
         }

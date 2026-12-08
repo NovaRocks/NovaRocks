@@ -142,8 +142,8 @@ fn cancellation_projection_preserves_all_reason_categories() {
         (R::ClientDisconnected, L::ClientDisconnected),
         (R::DeadlineExceeded, L::DeadlineExceeded),
         (
-            R::FrontendDrainDeadlineExceeded,
-            L::FrontendDrainDeadlineExceeded,
+            R::CoordinatorDrainDeadlineExceeded,
+            L::CoordinatorDrainDeadlineExceeded,
         ),
         (R::ServerShutdown, L::ServerShutdown),
         (R::OwnerDropped, L::OwnerDropped),

@@ -742,9 +742,7 @@ mod tests {
         AcceptedConclusion, AcceptedTaskConclusion, TaskConclusion, TaskFailure, TerminationDetail,
         failure::FailureProjection,
     };
-    use novarocks_types::{
-        AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
-    };
+    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
     use std::{
         mem::ManuallyDrop,
         num::NonZeroU64,
@@ -821,7 +819,7 @@ mod tests {
             QueryExecutionId::new(QueryId::new(931, 932), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            BackendProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         );
         let health = Arc::new(ExecutionHealth::default());
         let pending = Arc::new(Pending(AtomicUsize::new(0)));

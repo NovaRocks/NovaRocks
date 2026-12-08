@@ -640,7 +640,7 @@ fn sql_type_to_arrow_field(
 // Ownership: this is the exact inverse of `sql_type_to_arrow_type` above and is
 // a pure type-system mapping — it carries no catalog, connector, or Iceberg
 // facts. It belongs beside its inverse in the SQL crate rather than inside a
-// query-assembly module, so both the frontend assembly path and core catalog
+// query-assembly module, so both the coordinator assembly path and core catalog
 // consumers can share one definition without depending on each other.
 /// Recursive Arrow DataType -> SqlType conversion for CTAS schema inference.
 pub fn arrow_data_type_to_sql_type(dt: &DataType) -> Result<SqlType, String> {

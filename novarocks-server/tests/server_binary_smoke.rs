@@ -418,9 +418,9 @@ fn assert_grantless_role_output(process: &ManagedProcess, role: &str) {
     // Keep the actual role output in the test log before ConfigPair drops its temporary files.
     eprintln!("grantless {role} original process output:\n{output}");
     for marker in [
-        "NOVAROCKS_MEM_1_M07_ROOT_OBSERVATION_FE",
-        "NOVAROCKS_MEM_1_M07_EXACT_MYSQL_FE",
-        "NOVAROCKS_MEM_1_M07_CLOSING_PRESSURE_FE",
+        "NOVAROCKS_MEM_1_M07_ROOT_OBSERVATION_COORDINATOR",
+        "NOVAROCKS_MEM_1_M07_EXACT_MYSQL_COORDINATOR",
+        "NOVAROCKS_MEM_1_M07_CLOSING_PRESSURE_COORDINATOR",
     ] {
         assert!(
             !output.contains(marker),
@@ -466,7 +466,7 @@ fn same_config_pair_has_cross_process_and_all_in_one_listener_parity_without_sta
     let mut pair = ConfigPair::new();
     let lifecycle_fault_dir = pair.lifecycle_fault_dir.clone();
     // Legacy environment input must not activate diagnostics without authorization.
-    let frontend_debug_env = [(
+    let coordinator_debug_env = [(
         novarocks_failpoint::QUERY_LIFECYCLE_FAULT_DIR_ENV,
         lifecycle_fault_dir.as_path(),
     )];
@@ -474,15 +474,15 @@ fn same_config_pair_has_cross_process_and_all_in_one_listener_parity_without_sta
     pair.release_be();
     let mut backend = spawn_novarocks("be", pair.be_config.path(), &[]);
     pair.release_fe();
-    let mut frontend = spawn_novarocks("fe", pair.fe_config.path(), &frontend_debug_env);
+    let mut coordinator = spawn_novarocks("fe", pair.fe_config.path(), &coordinator_debug_env);
     assert_role_scoped_surfaces(&pair);
-    frontend
+    coordinator
         .interrupt_and_wait(Duration::from_secs(10))
         .expect("shut down FE cleanly");
     backend
         .interrupt_and_wait(Duration::from_secs(10))
         .expect("shut down BE cleanly");
-    assert_grantless_role_output(&frontend, "FE");
+    assert_grantless_role_output(&coordinator, "FE");
     assert_grantless_role_output(&backend, "BE");
 
     let mut all_in_one = spawn_all_in_one(&pair, &[]);
@@ -507,7 +507,7 @@ fn same_config_pair_has_cross_process_and_all_in_one_listener_parity_without_sta
         });
         drop(rebound);
     }
-    frontend
+    coordinator
         .release_diagnostics()
         .expect("release successful FE smoke output");
     backend
@@ -696,8 +696,8 @@ fn ephemeral_http_ports_are_observed_and_failed_second_bind_releases_primary() {
         "",
         "",
     );
-    let mut frontend = spawn_novarocks("fe", configured.path(), &[]);
-    let ready = frontend
+    let mut coordinator = spawn_novarocks("fe", configured.path(), &[]);
+    let ready = coordinator
         .live_log_line(&|line| line.starts_with(&format!("{READY} role=coordinator ")))
         .unwrap()
         .unwrap();
@@ -715,13 +715,13 @@ fn ephemeral_http_ports_are_observed_and_failed_second_bind_releases_primary() {
     assert!(sql > 0 && primary > 0 && sql != primary);
     assert!(http_request(sql, "HEAD", "/v1/info").starts_with("HTTP/1.1 200"));
     assert!(http_request(primary, "HEAD", "/v1/statement").starts_with("HTTP/1.1 403"));
-    frontend
+    coordinator
         .interrupt_and_wait(Duration::from_secs(10))
         .unwrap();
     for port in [primary, sql] {
         drop(TcpListener::bind(("127.0.0.1", port)).expect("bound port must be released"));
     }
-    frontend.release_diagnostics().unwrap();
+    coordinator.release_diagnostics().unwrap();
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

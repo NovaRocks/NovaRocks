@@ -41,7 +41,7 @@ impl PrivateRoot {
             schema_version: DECLARATION_VERSION,
             session_id: "test-session".into(),
             launch_id: "launch-one".into(),
-            role: SessionRole::Be,
+            role: SessionRole::Worker,
             lifetime_millis: millis,
             liveness_socket: self.0.join("live.sock"),
             handshake_secret: "abcdefghijklmnopqrstuvwxyz0123456789".into(),
@@ -115,7 +115,7 @@ fn declaration_is_bounded_private_and_debug_redacted() {
 #[test]
 fn exact_process_once_claim_and_close_are_linearized() {
     let root = PrivateRoot::new();
-    let process = ProcessBinding::Backend(novarocks_types::BackendProcessId::new_v7());
+    let process = ProcessBinding::Worker(novarocks_types::WorkerProcessId::new_v7());
     let scope = SessionScope::bind(
         root.declaration(1000),
         process,
@@ -126,8 +126,8 @@ fn exact_process_once_claim_and_close_are_linearized() {
     let grant = scope.grants_for("test-domain").pop().unwrap();
     assert!(
         grant
-            .claim_once(ProcessBinding::Backend(
-                novarocks_types::BackendProcessId::new_v7()
+            .claim_once(ProcessBinding::Worker(
+                novarocks_types::WorkerProcessId::new_v7()
             ))
             .is_err()
     );
@@ -160,7 +160,7 @@ fn exact_process_once_claim_and_close_are_linearized() {
 #[test]
 fn controlled_clock_expiration_does_not_renew_or_reopen() {
     let root = PrivateRoot::new();
-    let process = ProcessBinding::Backend(novarocks_types::BackendProcessId::new_v7());
+    let process = ProcessBinding::Worker(novarocks_types::WorkerProcessId::new_v7());
     let deadline = Instant::now() + Duration::from_secs(1);
     let scope = SessionScope::bind(root.declaration(1000), process, deadline).unwrap();
     assert!(scope.is_active_at(deadline - Duration::from_nanos(1)));
@@ -177,7 +177,7 @@ fn controlled_clock_expiration_does_not_renew_or_reopen() {
 #[tokio::test(flavor = "current_thread")]
 async fn scope_cancellation_wakes_waiters_and_hit_is_only_an_observation() {
     let root = PrivateRoot::new();
-    let process = ProcessBinding::Backend(novarocks_types::BackendProcessId::new_v7());
+    let process = ProcessBinding::Worker(novarocks_types::WorkerProcessId::new_v7());
     let scope = SessionScope::bind(
         root.declaration(1000),
         process,
@@ -211,11 +211,11 @@ fn one_launch_binds_existing_identity_and_end_joins_both_helpers() {
     let declaration = root.declaration(2000);
     let path = root.0.join("declaration.json");
     declaration.write_private(&path).unwrap();
-    assert!(PreparedRoleSession::read_and_claim(&path, SessionRole::Fe).is_err());
-    let prepared = PreparedRoleSession::read_and_claim(&path, SessionRole::Be).unwrap();
-    assert!(PreparedRoleSession::read_and_claim(&path, SessionRole::Be).is_err());
+    assert!(PreparedRoleSession::read_and_claim(&path, SessionRole::Coordinator).is_err());
+    let prepared = PreparedRoleSession::read_and_claim(&path, SessionRole::Worker).unwrap();
+    assert!(PreparedRoleSession::read_and_claim(&path, SessionRole::Worker).is_err());
     let mut runner = RunnerSession::start(declaration).unwrap();
-    let process = ProcessBinding::Backend(novarocks_types::BackendProcessId::new_v7());
+    let process = ProcessBinding::Worker(novarocks_types::WorkerProcessId::new_v7());
     let mut role = prepared.bind(process).unwrap();
     assert_eq!(role.scope().process(), process);
     assert!(prepared.clone().bind(process).is_err());
@@ -232,7 +232,7 @@ fn one_launch_binds_existing_identity_and_end_joins_both_helpers() {
         crate::target_binding::RoleProcessReceipt::read_private(&runner.process_receipt_path())
             .unwrap();
     assert_eq!(
-        receipt.backend_process().unwrap().to_string(),
+        receipt.worker_process().unwrap().to_string(),
         process.process_id()
     );
     assert_eq!(receipt.session_id, "test-session");
@@ -253,9 +253,9 @@ fn total_lifetime_closes_without_a_new_action_or_explicit_end() {
     let declaration = root.declaration(200);
     let path = root.0.join("declaration.json");
     declaration.write_private(&path).unwrap();
-    let prepared = PreparedRoleSession::read_and_claim(&path, SessionRole::Be).unwrap();
+    let prepared = PreparedRoleSession::read_and_claim(&path, SessionRole::Worker).unwrap();
     let mut runner = RunnerSession::start(declaration).unwrap();
-    let process = ProcessBinding::Backend(novarocks_types::BackendProcessId::new_v7());
+    let process = ProcessBinding::Worker(novarocks_types::WorkerProcessId::new_v7());
     let mut role = prepared.bind(process).unwrap();
     let scope = role.scope().clone();
     scope.wait_closed();
@@ -275,12 +275,12 @@ fn original_deadline_charges_late_start_and_both_helpers_actually_join() {
     let declaration = root.declaration(5000);
     let path = root.0.join("declaration.json");
     declaration.write_private(&path).unwrap();
-    let prepared = PreparedRoleSession::read_and_claim(&path, SessionRole::Be).unwrap();
+    let prepared = PreparedRoleSession::read_and_claim(&path, SessionRole::Worker).unwrap();
     let original_deadline = Instant::now() + Duration::from_millis(1500);
     std::thread::sleep(Duration::from_millis(50));
     let mut runner = RunnerSession::start_until(declaration, original_deadline).unwrap();
     assert_eq!(runner.deadline(), original_deadline);
-    let process = ProcessBinding::Backend(novarocks_types::BackendProcessId::new_v7());
+    let process = ProcessBinding::Worker(novarocks_types::WorkerProcessId::new_v7());
     let mut role = prepared.bind(process).unwrap();
     let scope = role.scope().clone();
     assert!(scope.deadline() <= original_deadline);
@@ -365,10 +365,10 @@ fn eof_closes_role_scope_without_a_marker_file_or_product_exit_claim() {
         after_bind.recv_timeout(Duration::from_secs(1)).unwrap();
         // EOF after successful binding is control cancellation, not product cancellation.
     });
-    let prepared = PreparedRoleSession::read_and_claim(&path, SessionRole::Be).unwrap();
+    let prepared = PreparedRoleSession::read_and_claim(&path, SessionRole::Worker).unwrap();
     let mut role = prepared
-        .bind(ProcessBinding::Backend(
-            novarocks_types::BackendProcessId::new_v7(),
+        .bind(ProcessBinding::Worker(
+            novarocks_types::WorkerProcessId::new_v7(),
         ))
         .unwrap();
     disconnect.send(()).unwrap();
@@ -391,8 +391,8 @@ fn invalid_handshake_cannot_bind_or_take_over_a_launch() {
         &LivenessFrame::Hello {
             session_id: declaration.session_id,
             launch_id: declaration.launch_id,
-            role: SessionRole::Be,
-            process_id: novarocks_types::BackendProcessId::new_v7().to_string(),
+            role: SessionRole::Worker,
+            process_id: novarocks_types::WorkerProcessId::new_v7().to_string(),
             handshake_secret: "wrong-secret".into(),
         },
     )

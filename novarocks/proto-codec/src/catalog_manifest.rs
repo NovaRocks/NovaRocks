@@ -21,10 +21,10 @@ use std::num::NonZeroUsize;
 
 use novarocks_execution_contract::{CatalogManifest, CatalogManifestPage, CatalogManifestRoot};
 use novarocks_proto::novarocks as wire;
-use novarocks_types::BackendProcessId as DomainBackendProcessId;
+use novarocks_types::WorkerProcessId as DomainWorkerProcessId;
 use prost::Message;
 
-use crate::membership::{BackendProcessId, decode_catalog_manifest_root, required_process_id};
+use crate::membership::{WorkerProcessId, decode_catalog_manifest_root, required_process_id};
 use crate::{FieldPath, ProtocolError, ProtocolErrorKind};
 
 const REQUEST: &str = "fetch_catalog_manifest_page_request";
@@ -33,7 +33,7 @@ const ENTRIES_TAG: u32 = 4;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CatalogManifestPageRequest {
-    process_id: DomainBackendProcessId,
+    process_id: DomainWorkerProcessId,
     root: CatalogManifestRoot,
     offset: u64,
     maximum_response_bytes: NonZeroUsize,
@@ -44,7 +44,7 @@ impl CatalogManifestPageRequest {
     /// RPC listener message limit. Authentication and transport admission
     /// remain with the original role endpoints.
     pub const fn new(
-        process_id: DomainBackendProcessId,
+        process_id: DomainWorkerProcessId,
         root: CatalogManifestRoot,
         offset: u64,
         maximum_response_bytes: NonZeroUsize,
@@ -86,7 +86,7 @@ impl CatalogManifestPageRequest {
     pub fn to_proto(self) -> wire::FetchCatalogManifestPageRequest {
         wire::FetchCatalogManifestPageRequest {
             expected_process_id: Some(
-                BackendProcessId::from_domain(self.process_id)
+                WorkerProcessId::from_domain(self.process_id)
                     .as_proto()
                     .clone(),
             ),
@@ -96,7 +96,7 @@ impl CatalogManifestPageRequest {
         }
     }
 
-    pub const fn process_id(self) -> DomainBackendProcessId {
+    pub const fn process_id(self) -> DomainWorkerProcessId {
         self.process_id
     }
 
@@ -108,7 +108,7 @@ impl CatalogManifestPageRequest {
     /// caller's byte grant and the local control listener's response ceiling.
     pub fn respond(
         self,
-        process_id: DomainBackendProcessId,
+        process_id: DomainWorkerProcessId,
         manifest: &CatalogManifest,
         local_response_maximum: usize,
     ) -> Result<CatalogManifestPageResponse, ProtocolError> {
@@ -142,7 +142,7 @@ impl CatalogManifestPageRequest {
             .get()
             .min(local_response_maximum);
         let mut raw = wire::FetchCatalogManifestPageResponse {
-            process_id: Some(BackendProcessId::from_domain(process_id).as_proto().clone()),
+            process_id: Some(WorkerProcessId::from_domain(process_id).as_proto().clone()),
             root: self.root.as_bytes().to_vec(),
             offset: full.offset,
             entries: Vec::new(),
@@ -174,7 +174,7 @@ impl CatalogManifestPageRequest {
 
 #[derive(Debug)]
 pub struct CatalogManifestPageResponse {
-    process_id: DomainBackendProcessId,
+    process_id: DomainWorkerProcessId,
     root: CatalogManifestRoot,
     raw: wire::FetchCatalogManifestPageResponse,
 }

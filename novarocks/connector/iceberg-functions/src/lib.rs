@@ -18,7 +18,7 @@
 //! Lightweight Iceberg-owned engine functions.
 //!
 //! This crate deliberately contains no catalog, table, Puffin, transaction,
-//! frontend, backend, or server dependency. It owns only the standard Iceberg
+//! coordinator, backend, or server dependency. It owns only the standard Iceberg
 //! value serialization used by the hidden Theta aggregate and pure compact
 //! sketch operations.
 

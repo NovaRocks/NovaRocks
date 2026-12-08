@@ -720,7 +720,7 @@ fn flavor_session(
     .expect("seal the flavor's branches")
 }
 
-/// Take the neutral session plan the frontend actually receives, so a route the
+/// Take the neutral session plan the coordinator actually receives, so a route the
 /// provider attached is asserted where SQL would read it.
 fn neutral_plan(
     adapter: &IcebergWriteAdapter,

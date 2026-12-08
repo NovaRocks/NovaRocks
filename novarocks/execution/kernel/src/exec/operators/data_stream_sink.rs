@@ -2131,7 +2131,7 @@ impl DataStreamSinkFactory {
     /// Installs the send permission of this producer's outbound edges.
     ///
     /// Every gated edge starts closed, so nothing is sent on it until the
-    /// frontend opens it. Runtime binding requires the complete frozen gate
+    /// coordinator opens it. Runtime binding requires the complete frozen gate
     /// set, including fixtures that exercise the real stream contract.
     pub fn with_edge_gates(mut self, gates: Arc<ExchangeEdgeGates>) -> Self {
         self.edge_gates = Some(gates);
@@ -2183,7 +2183,7 @@ impl OperatorFactory for DataStreamSinkFactory {
             .sender_id
             .unwrap_or((self.task_key.low() as i32) & 0x7fffffff);
         // Initial value only; overwritten by bind_runtime_state /
-        // sync_be_number from RuntimeState.backend_num (the FE-assigned instance
+        // sync_be_number from RuntimeState.instance_ordinal (the FE-assigned instance
         // index) before the sink sends. At instance 0 this stays 0.
         let be_number = 0i32;
 
@@ -2447,7 +2447,7 @@ impl OperatorLifecycle for DataStreamSinkOperator {
             control.bind_construction_factory(factory.clone());
         }
         self.compiled_control = Some(control);
-        self.be_number = state.backend_num().unwrap_or(0);
+        self.be_number = state.instance_ordinal().unwrap_or(0);
         let runtime = state
             .execution_runtime()
             .ok_or(crate::runtime::runtime_state::RuntimeBindingFailure::MissingExecutionRuntime)?;
@@ -2714,7 +2714,7 @@ impl DataStreamSinkOperator {
     /// Whether any destination this sink still owes output to is waiting for
     /// its edge to be opened.
     ///
-    /// A producer whose input drains before the frontend opens its edge is a
+    /// A producer whose input drains before the coordinator opens its edge is a
     /// normal race, not a failure: the open follows one round trip after every
     /// destination acknowledges creation, and a small fragment can finish
     /// reading in less than that. So finishing waits here rather than failing,
@@ -3302,7 +3302,7 @@ impl DataStreamSinkOperator {
             execution.attempt_id().get(),
             identity.stage_id().get(),
             identity.task_id().get(),
-            identity.backend_process_id(),
+            identity.worker_process_id(),
             task_key.high(),
             task_key.low(),
             self.driver_id,

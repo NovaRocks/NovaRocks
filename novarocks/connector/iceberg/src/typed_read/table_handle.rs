@@ -1248,7 +1248,7 @@ fn parse_partition_spec(spec_json: &str) -> Result<PartitionSpec, ConnectorError
 
 /// Trino's Hive-shaped transaction marker, reused unchanged by Iceberg.
 ///
-/// It is a marker only. The frontend transaction manager is the sole owner; a
+/// It is a marker only. The coordinator transaction manager is the sole owner; a
 /// worker never resolves, extends, or commits anything from this value.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct HiveTransactionHandle {

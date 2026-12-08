@@ -85,9 +85,9 @@ pub(crate) struct EffectiveLaunchConfigInput<'a> {
     pub runtime_dir: &'a Path,
     pub working_directory: Option<&'a Path>,
     pub deadline: Instant,
-    pub frontend_config: &'a Path,
-    pub backend_configs: &'a [PathBuf],
-    pub frontend_environment: &'a BTreeMap<String, String>,
+    pub coordinator_config: &'a Path,
+    pub worker_configs: &'a [PathBuf],
+    pub coordinator_environment: &'a BTreeMap<String, String>,
     pub backend_environments: &'a [BTreeMap<String, String>],
     pub rpc_proxy_config: &'a CrossProcessRpcFaultProxyConfig,
     pub rpc_root_reply_fault: Option<&'a CrossProcessRootReplyFaultConfig>,
@@ -111,7 +111,7 @@ struct EffectiveLaunchConfigSemantics {
 
 #[derive(Debug, Serialize)]
 struct ChildEnvironmentContract {
-    frontend: Vec<EnvironmentBinding>,
+    coordinator: Vec<EnvironmentBinding>,
     backends: Vec<Vec<EnvironmentBinding>>,
 }
 
@@ -153,11 +153,11 @@ pub(crate) fn build_effective_launch_config_evidence(
     input: EffectiveLaunchConfigInput<'_>,
 ) -> Result<EffectiveLaunchConfigEvidence> {
     ensure!(
-        input.backend_configs.len() == input.backend_environments.len(),
+        input.worker_configs.len() == input.backend_environments.len(),
         "effective launch config requires one environment per backend"
     );
     let child_environment = ChildEnvironmentContract {
-        frontend: environment_contract(input.launch_profile, input.frontend_environment)?,
+        coordinator: environment_contract(input.launch_profile, input.coordinator_environment)?,
         backends: input
             .backend_environments
             .iter()
@@ -192,16 +192,16 @@ pub(crate) fn build_effective_launch_config_evidence(
 
     let root = input.runtime_dir.join("effective-config");
     fs::create_dir(&root)?;
-    let mut roles = Vec::with_capacity(input.backend_configs.len() + 1);
+    let mut roles = Vec::with_capacity(input.worker_configs.len() + 1);
     roles.push(capture_role(
         &input,
         &root,
         None,
-        input.frontend_config,
-        input.frontend_environment,
+        input.coordinator_config,
+        input.coordinator_environment,
     )?);
     for (index, (directory, environment)) in input
-        .backend_configs
+        .worker_configs
         .iter()
         .zip(input.backend_environments)
         .enumerate()
@@ -221,7 +221,7 @@ pub(crate) fn build_effective_launch_config_evidence(
                 LaunchProfile::FaultScenario => "fault-scenario",
                 LaunchProfile::Performance => "performance",
             },
-            cluster_size: input.backend_configs.len(),
+            cluster_size: input.worker_configs.len(),
             fixed_environment: [("NO_PROXY", FIXED_NO_PROXY)].into(),
             child_environment,
             native_proxy,

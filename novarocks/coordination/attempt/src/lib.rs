@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Deterministic frontend attempt protocol contracts.
+//! Deterministic coordinator attempt protocol contracts.
 //!
 //! Design: ADR-0230.
 //!

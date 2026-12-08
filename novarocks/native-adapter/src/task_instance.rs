@@ -38,13 +38,13 @@ use novarocks_execution_contract::{FragmentNodeId, FragmentSinkKind};
 use novarocks_proto::novarocks as proto;
 use novarocks_proto_codec::lifecycle::ScanRangeParams;
 use novarocks_proto_codec::{FieldPath, ProtocolError, ProtocolErrorKind};
-use novarocks_types::{BackendProcessId, QueryId};
+use novarocks_types::{QueryId, WorkerProcessId};
 
 /// The immutable Execution facts of one fragment instance.
 #[derive(Debug)]
 pub struct RpcTaskInstanceInput {
     pub query_id: QueryId,
-    pub backend_process_id: BackendProcessId,
+    pub worker_process_id: WorkerProcessId,
     pub task_key: TaskKey,
     pub instance_ordinal: InstanceOrdinal,
     pub query_options: QueryOptions,
@@ -58,7 +58,7 @@ pub struct RpcTaskInstanceInput {
 }
 
 /// Where a task's assignment lives on the wire, so a refusal names the field
-/// the frontend actually sent.
+/// the coordinator actually sent.
 fn assignment_path() -> FieldPath {
     FieldPath::root("creation_metadata").field("assignment")
 }
@@ -165,7 +165,7 @@ pub fn project_task_instance(
     let identity = descriptor.identity();
     Ok(RpcTaskInstanceInput {
         query_id: identity.query_execution_id().query_id(),
-        backend_process_id: identity.backend_process_id(),
+        worker_process_id: identity.worker_process_id(),
         task_key: TaskKey::new(descriptor.task_key()),
         instance_ordinal,
         query_options,

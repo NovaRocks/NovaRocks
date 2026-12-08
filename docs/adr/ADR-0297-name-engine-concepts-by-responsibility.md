@@ -47,7 +47,7 @@ FE 与 BE 通过 gRPC 交换消息。适配器维护 RPC 方法、端点、连�
 
 ## 接受的妥协（诚实记录）
 
-CFG-3h 切换 launcher、部署配置、角色回执、运维资源、指标和直接使用方。退役键按原字面匹配，给出准确迁移诊断。CFG-3i 同版迁移剩余源码与 crate 名、RPC 方法及字段名、认证签名的角色文本、内部 marker、SQLite 默认文件名和 MV 加速持久前缀。CFG-3h 仍使用 `novarocks/frontend-state.sqlite`，同版重启的默认及显式相对路径由 launcher 选出的数据根解析。固定数据根、应用后台日志覆盖与前台差异见 [ADR-0282](ADR-0282-role-local-trino-properties-preparation.md)。
+CFG-3h 切换 launcher、部署配置、角色回执、运维资源、指标和直接使用方。退役键按原字面匹配，给出准确迁移诊断。CFG-3i 同版迁移剩余源码与 crate 名、RPC 描述符及角色字段、JWT 角色与角色工厂主体、内部 marker、SQLite 默认文件名和 MV 加速前缀。中性 RPC 方法、proto tag 和预留项沿用原契约。协调端 crate 路径为 `novarocks/server/coordinator`。SQLite 默认打开 `novarocks/coordinator-state.sqlite`；显式设置 `novarocks/frontend-state.sqlite` 可继续打开旧文件。MV 加速键切到 `novarocks/coordinator/mv/accelerator/v4`，缺新键时沿湖上权威重建。默认及显式相对路径由 launcher 选出的数据根解析。固定数据根、应用后台日志覆盖与前台差异见 [ADR-0282](ADR-0282-role-local-trino-properties-preparation.md)。
 
 `novarocks-native-adapter` 包和目录在按角色拆分适配器时归位。`[native_trust]`、`[runtime.native_ingress]` 及配置样例所用环境变量是已部署入口，由配置契约维护者明确迁移。文档采用新术语，示例仍用当前可执行的配置拼写。新增文档引用历史 ADR 时使用它们的实际文件名。
 

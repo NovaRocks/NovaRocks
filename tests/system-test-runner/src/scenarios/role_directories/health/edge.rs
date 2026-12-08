@@ -58,7 +58,7 @@ pub(super) fn verify(prepared: &Prepared, binary: &Path, image: &str, version: &
 
     let data_port = ReservedTcpPort::new()?;
     let control_port = ReservedTcpPort::new()?;
-    let inactive_frontend = ReservedTcpPort::new()?;
+    let inactive_coordinator = ReservedTcpPort::new()?;
     let bind: Ipv4Addr = prepared.deployment.advertise_host.parse()?;
     let source = prepared.nova_role_mount.join("roles/be0");
     let copied = copy_role_files(
@@ -72,7 +72,7 @@ pub(super) fn verify(prepared: &Prepared, binary: &Path, image: &str, version: &
                     ("http-server.http.port", Some("0")),
                     (
                         "discovery.uri",
-                        Some(&format!("http://127.0.0.1:{}", inactive_frontend.port())),
+                        Some(&format!("http://127.0.0.1:{}", inactive_coordinator.port())),
                     ),
                     (
                         "http-server.authentication.allow-insecure-over-http",
@@ -108,7 +108,7 @@ pub(super) fn verify(prepared: &Prepared, binary: &Path, image: &str, version: &
         &root,
         "launch-inputs.json",
         &json!({
-            "role": "be",
+            "role": "worker",
             "binary": binary,
             "role_directory": etc,
             "http_configured_port": 0,

@@ -41,7 +41,7 @@ pub struct FrozenTransportLimits {
     pub max_backend_queued_bytes: usize,
     pub max_tasks_per_participation: usize,
     pub max_active_tasks_per_backend: usize,
-    pub frontend_queue_residence: Duration,
+    pub coordinator_queue_residence: Duration,
 }
 
 impl FrozenTransportLimits {
@@ -83,7 +83,7 @@ impl FrozenTransportLimits {
     pub const fn max_active_tasks_per_backend(self) -> usize {
         self.max_active_tasks_per_backend
     }
-    pub const fn frontend_queue_residence(self) -> Duration {
-        self.frontend_queue_residence
+    pub const fn coordinator_queue_residence(self) -> Duration {
+        self.coordinator_queue_residence
     }
 }

@@ -786,8 +786,8 @@ impl ExchangeSourceOperator {
                     format!(
                         "event={event} execution_id={}:{}:{} edge={edge} source_fragment={source_fragment} source={} source_stage={} source_task={} destination={} destination_stage={} destination_task={} node_id={} driver_id={} task_key={} sender_ordinal={} rows={rows}",
                         execution.query_id().high(), execution.query_id().low(), execution.attempt_id().get(),
-                        sender.backend_process_id(), sender.stage_id().get(), sender.task_id().get(),
-                        destination.backend_process_id(), destination.stage_id().get(), destination.task_id().get(),
+                        sender.worker_process_id(), sender.stage_id().get(), sender.task_id().get(),
+                        destination.worker_process_id(), destination.stage_id().get(), destination.task_id().get(),
                         key.node_id, driver_id, key.task_key_uuid(), source.sender_ordinal(),
                     )
                 });

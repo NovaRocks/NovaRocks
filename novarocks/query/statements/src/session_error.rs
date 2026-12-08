@@ -47,7 +47,7 @@ pub enum QueryServiceErrorKind {
     InvalidValue,
     Unavailable,
     /// The role-local serving lifecycle has irreversibly closed workload admission.
-    FrontendDraining,
+    CoordinatorDraining,
     Internal,
 }
 
@@ -90,8 +90,8 @@ pub struct QueryServiceError {
 }
 
 impl QueryServiceError {
-    pub const FRONTEND_DRAINING_MESSAGE: &'static str =
-        "FRONTEND_DRAINING: frontend is draining; retry on another frontend";
+    pub const COORDINATOR_DRAINING_MESSAGE: &'static str =
+        "COORDINATOR_DRAINING: coordinator is draining; retry on another coordinator";
 
     fn diagnostic_facts_mut(&mut self) -> &mut DiagnosticFacts {
         Arc::make_mut(
@@ -112,10 +112,10 @@ impl QueryServiceError {
         }
     }
 
-    pub fn frontend_draining() -> Self {
+    pub fn coordinator_draining() -> Self {
         Self::new(
-            QueryServiceErrorKind::FrontendDraining,
-            Self::FRONTEND_DRAINING_MESSAGE,
+            QueryServiceErrorKind::CoordinatorDraining,
+            Self::COORDINATOR_DRAINING_MESSAGE,
         )
     }
 
@@ -704,12 +704,12 @@ mod tests {
     }
 
     #[test]
-    fn frontend_draining_error_uses_the_fixed_retry_message() {
-        let error = QueryServiceError::frontend_draining();
-        assert_eq!(error.kind(), QueryServiceErrorKind::FrontendDraining);
+    fn coordinator_draining_error_uses_the_fixed_retry_message() {
+        let error = QueryServiceError::coordinator_draining();
+        assert_eq!(error.kind(), QueryServiceErrorKind::CoordinatorDraining);
         assert_eq!(
             error.message(),
-            "FRONTEND_DRAINING: frontend is draining; retry on another frontend"
+            "COORDINATOR_DRAINING: coordinator is draining; retry on another coordinator"
         );
     }
 
@@ -1396,7 +1396,7 @@ mod publication_message_tests {
             original.execution_failure().unwrap().fact(),
             SafeDetail::truncating("a backend stop observation"),
             ExecutionFailureSite::Backend {
-                process: novarocks_types::BackendProcessId::new_v7(),
+                process: novarocks_types::WorkerProcessId::new_v7(),
             },
         ))
         .with_compile_control(original.compile_control_error());
@@ -1476,7 +1476,7 @@ mod publication_message_tests {
             source.failure_fact(),
             SafeDetail::truncating(source.detail()),
             ExecutionFailureSite::Backend {
-                process: novarocks_types::BackendProcessId::new_v7(),
+                process: novarocks_types::WorkerProcessId::new_v7(),
             },
         ));
         foreign.failure_cause = Some(source.clone());

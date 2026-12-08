@@ -505,8 +505,8 @@ impl ScenarioContext {
     /// chain remains on stderr for the immediate caller rather than becoming a
     /// durable artifact with an unknown credential-redaction contract.
     pub fn write_evidence(&self, outcome: ScenarioEvidenceOutcome) -> Result<PathBuf> {
-        let (frontend, backends) = self.process_launch_identities();
-        let process_launch_identities = std::iter::once(frontend.clone())
+        let (coordinator, backends) = self.process_launch_identities();
+        let process_launch_identities = std::iter::once(coordinator.clone())
             .chain(backends.iter().cloned())
             .collect::<Vec<_>>();
         let effective_launch_config = self.effective_launch_config_evidence();

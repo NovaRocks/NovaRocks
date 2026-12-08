@@ -654,9 +654,9 @@ fn only_typed_budget_and_same_operation_unknown_history_author_replay_exhaustion
                     projected.input(),
                     &crate::port_projection::failure_input(
                         novarocks_coordination_types::QueryFailureReason::ObservationLost,
-                        "frontend task protocol could not continue",
+                        "coordinator task protocol could not continue",
                         novarocks_coordination_types::ExecutionFailureSite::Backend {
-                            process: g.participation.backend_process_id()
+                            process: g.participation.worker_process_id()
                         },
                     )
                 );

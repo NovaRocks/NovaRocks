@@ -29,9 +29,9 @@ pub struct QueryLifecycleFaultDirective {
     pub be_index: usize,
 }
 
-/// A runner-owned BE process fault released only after the frontend reaches a
+/// A runner-owned BE process fault released only after the coordinator reaches a
 /// stable lifecycle barrier. The phase trigger is deliberately separate from
-/// the BE action: the frontend owns the phase marker while the harness owns
+/// the BE action: the coordinator owns the phase marker while the harness owns
 /// process lifetime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KillBeAtLifecyclePhaseDirective {
@@ -353,14 +353,14 @@ pub struct QueryMeta {
     pub kill_be_index: Option<usize>,
     pub heartbeat_delay_ms: Option<u64>,
     pub restart_be_delay_ms: Option<u64>,
-    /// Restart the runner-owned frontend after this statement has succeeded.
+    /// Restart the runner-owned coordinator after this statement has succeeded.
     /// This is intentionally a post-statement control-plane failure, not a
     /// query-lifecycle injection, so durable background work can be recovered.
     pub restart_fe_after_step: bool,
-    /// Kill the original runner-owned frontend after this statement completes,
+    /// Kill the original runner-owned coordinator after this statement completes,
     /// observe its exit, and launch its successor.
     pub kill_fe_after_step: bool,
-    /// One runner-owned, frontend-only connector-cleanup fault token.
+    /// One runner-owned, coordinator-only connector-cleanup fault token.
     pub cleanup_fault: Option<String>,
     /// One bounded runner-owned fault for the next matching standard Iceberg
     /// REST publication request. The SQL case never names an operation id.
@@ -531,8 +531,8 @@ pub enum PublicationCatalogFault {
     /// Lose the successful response and withhold exact readback until release.
     AfterCommitBeforeResponseHideTableLoad,
     /// Hold the downstream-successful response until the runner has killed
-    /// the frontend while the issuing statement is still in flight.
-    AfterCommitHoldForFrontendKill,
+    /// the coordinator while the issuing statement is still in flight.
+    AfterCommitHoldForCoordinatorKill,
     /// Fail exactly one standard namespace enumeration read.
     IncompleteDiscovery,
     /// Return malformed bytes for exactly one standard table package read.
@@ -554,14 +554,14 @@ impl PublicationCatalogFault {
             Self::AfterCommitBeforeResponseHideTableLoad => {
                 "after-commit-before-response-hide-table-load"
             }
-            Self::AfterCommitHoldForFrontendKill => "after-commit-hold-for-frontend-kill",
+            Self::AfterCommitHoldForCoordinatorKill => "after-commit-hold-for-coordinator-kill",
             Self::IncompleteDiscovery => "incomplete-discovery",
             Self::CorruptPackage => "corrupt-package",
         }
     }
 
-    pub const fn requires_inflight_frontend_kill(self) -> bool {
-        matches!(self, Self::AfterCommitHoldForFrontendKill)
+    pub const fn requires_inflight_coordinator_kill(self) -> bool {
+        matches!(self, Self::AfterCommitHoldForCoordinatorKill)
     }
 
     pub const fn requires_concurrent_shell(self) -> bool {
@@ -588,7 +588,7 @@ pub enum PublicationCatalogFaultTarget {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PublicationCatalogFaultTiming {
     BeforeStatement,
-    AfterFrontendExit,
+    AfterCoordinatorExit,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

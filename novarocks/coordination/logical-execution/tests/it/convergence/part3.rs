@@ -599,12 +599,13 @@ fn late_abort_facts_for_residual_a_cannot_revoke_or_settle_running_successor_b()
 }
 
 #[test]
-fn frontend_drain_stop_carries_the_same_core_authored_typed_cancellation() {
+fn coordinator_drain_stop_carries_the_same_core_authored_typed_cancellation() {
     use novarocks_logical_execution::cancel::{LogicalCancellationReason, cancellation_decision};
     let (mut f, _) = with_roster(1);
-    let expected = cancellation_decision(LogicalCancellationReason::FrontendDrainDeadlineExceeded);
+    let expected =
+        cancellation_decision(LogicalCancellationReason::CoordinatorDrainDeadlineExceeded);
     f.send(LogicalInput::Cancelled(
-        LogicalCancellationReason::FrontendDrainDeadlineExceeded,
+        LogicalCancellationReason::CoordinatorDrainDeadlineExceeded,
     ));
     assert_eq!(f.core.facts().conclusion(), Some(LogicalConclusion::Failed));
     assert_eq!(f.core.facts().failure(), Some(&expected.failure));

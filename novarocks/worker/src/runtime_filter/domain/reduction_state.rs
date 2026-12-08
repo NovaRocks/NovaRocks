@@ -125,7 +125,7 @@ impl PreparedReduction {
 pub(super) struct BoundedMembershipCompletion {
     pub(super) artifact: Option<BackendReducedLogicalSnapshot>,
     pub(super) artifact_over_limit: bool,
-    pub(super) frontend: Option<RuntimeFilterFeedbackDomain>,
+    pub(super) coordinator: Option<RuntimeFilterFeedbackDomain>,
 }
 
 impl BackendReductionState {
@@ -204,7 +204,7 @@ impl BackendReductionState {
                     )
                 }),
                 artifact_over_limit: completion.artifact_over_limit,
-                frontend: completion.frontend,
+                coordinator: completion.coordinator,
             }))
     }
 
@@ -908,7 +908,7 @@ mod tests {
             BoundedMembershipLimits {
                 artifact_budget: Some(4096),
                 accepts_empty_artifact: true,
-                frontend_budget: Some(1024),
+                coordinator_budget: Some(1024),
             },
         );
         let a = stream(state.policy(), 31);
@@ -971,7 +971,7 @@ mod tests {
             &BackendReducedLogicalDomain::Membership(expected.clone())
         );
         assert_eq!(
-            completed.frontend,
+            completed.coordinator,
             Some(RuntimeFilterFeedbackDomain::Exact(expected))
         );
         assert!(!state.bounded_membership_sealed());
@@ -1033,7 +1033,7 @@ mod tests {
             BoundedMembershipLimits {
                 artifact_budget: Some(4096),
                 accepts_empty_artifact: true,
-                frontend_budget: None,
+                coordinator_budget: None,
             },
         );
         let a = stream(state.policy(), 31);
@@ -1074,14 +1074,14 @@ mod tests {
     }
 
     #[test]
-    fn bounded_membership_keeps_complete_frontend_bounds_after_be_and_exact_overflow() {
+    fn bounded_membership_keeps_complete_coordinator_bounds_after_be_and_exact_overflow() {
         let feedback_budget = 192;
         let mut state = bounded_membership(
             &DataType::Int32,
             BoundedMembershipLimits {
                 artifact_budget: Some(512),
                 accepts_empty_artifact: true,
-                frontend_budget: Some(feedback_budget),
+                coordinator_budget: Some(feedback_budget),
             },
         );
         let a = stream(state.policy(), 31);
@@ -1114,7 +1114,7 @@ mod tests {
             oracle,
             RuntimeFilterFeedbackDomain::EnclosingRange { .. }
         ));
-        assert_eq!(completed.frontend, Some(oracle));
+        assert_eq!(completed.coordinator, Some(oracle));
         let interior = encode_membership(&state, MembershipValues::int32([5]), false);
         assert_eq!(
             state.submit(b, one, interior).unwrap(),
@@ -1123,19 +1123,22 @@ mod tests {
     }
 
     #[test]
-    fn bounded_membership_empty_demand_obeys_frontend_artifact_budget() {
+    fn bounded_membership_empty_demand_obeys_coordinator_artifact_budget() {
         let state = bounded_membership(
             &DataType::Int32,
             BoundedMembershipLimits {
                 artifact_budget: None,
                 accepts_empty_artifact: false,
-                frontend_budget: Some(6),
+                coordinator_budget: Some(6),
             },
         );
         assert!(state.prepare_bounded_completion(false).unwrap().is_none());
         let completed = state.prepare_bounded_completion(true).unwrap().unwrap();
         assert!(completed.artifact.is_none());
         assert!(!completed.artifact_over_limit);
-        assert_eq!(completed.frontend, Some(RuntimeFilterFeedbackDomain::All));
+        assert_eq!(
+            completed.coordinator,
+            Some(RuntimeFilterFeedbackDomain::All)
+        );
     }
 }

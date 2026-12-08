@@ -229,7 +229,7 @@ mod tests {
     };
     use novarocks_execution_contract::task_execution::identity::TaskIdentity;
     use novarocks_types::identity::{
-        AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+        AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
     };
     use std::num::NonZeroU32;
     const SOURCE: UniqueId = UniqueId::new(5, 6);
@@ -238,7 +238,7 @@ mod tests {
             execution,
             StageId::new(2).expect("nonzero stage"),
             TaskId::new(task).expect("nonzero task"),
-            BackendProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         )
     }
 
@@ -620,7 +620,7 @@ mod tests {
                     execution,
                     StageId::new(stage).unwrap(),
                     TaskId::new(1).unwrap(),
-                    BackendProcessId::new_v7(),
+                    WorkerProcessId::new_v7(),
                 ),
                 UniqueId::new(key, 1),
                 RuntimeEndpoint::new("be.local", 8060).unwrap(),

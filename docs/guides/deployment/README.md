@@ -68,7 +68,7 @@ PID 文件缺省在 `<数据根>/var/run/launcher.pid`。显式 `--pid-file` 可
 
 数据根依次使用 `--data-dir`、`node.properties` 中非空的原始 `node.data-dir`、安装根。相对 CLI 路径和相对 `node.data-dir` 以调用时工作目录为基准。普通应用相对路径始于同一数据根。支持 `etc/…` 的配置加载器保留相对选定配置目录的解析规则。
 
-coordinator 的 SQLite 缺省位于 `<数据根>/novarocks/frontend-state.sqlite`。相对 `novarocks.state-store.path` 随数据根解析，绝对路径始终指向原文件。若需继续使用原数据库，启动时保持数据根或给出原绝对路径。
+coordinator 的 SQLite 缺省位于 `<数据根>/novarocks/coordinator-state.sqlite`。如需继续使用原数据库，显式将 `novarocks.state-store.path` 设为 `novarocks/frontend-state.sqlite` 或原文件的绝对路径。相对路径随数据根解析。MV 加速记录采用 `novarocks/coordinator/mv/accelerator/v4`，首次访问已有 MV 时可从湖上发布重建，增加首次读取或刷新的开销。
 
 `run` 按配置目录中的 `log.path` 与 `log.enable-console` 写应用日志。后台实例将子进程的 stdout/stderr 写到 `--launcher-log-file`，缺省为 `<数据根>/var/log/launcher.log`。后台应用日志关闭 console，写到 `--server-log-file`，缺省为 `<数据根>/var/log/server.log`，沿用原有滚动大小、级别和脱敏设置。后台优先使用这一目标，文件中的日志设置仍会先按原规则校验。配置报告区分文件、命令行和后台日志缺省的来源。
 
@@ -111,9 +111,9 @@ coordinator 的 SQLite 缺省位于 `<数据根>/novarocks/frontend-state.sqlite
 | `novarocks.runtime.task-query-backend-max-queued-{bytes,operations}` | `novarocks.runtime.task-query-worker-max-queued-{bytes,operations}` |
 | `novarocks.internal-communication.frontend-endpoint` | worker 的 `discovery.uri`，指向 coordinator 的主 HTTP(S) 公告入口 |
 | `novarocks.cluster.backend-announce-{initial-backoff-ms,interval-ms,lease-ttl-ms,max-backoff-ms}` | 移除。公告间隔与软状态期限由部署协议给出。 |
-| `/v1/frontend/state` | `/novarocks/v1/cluster`，schema 4，使用 `cluster.eligible_worker_count` |
-| `/v1/frontend/backends` | `/novarocks/v1/workers`，schema 3，使用 `workers[]` |
+| `/v1/frontend/state` | `/novarocks/v1/cluster`，schema 5，使用 `coordinator` 身份和 `cluster.eligible_worker_count` |
+| `/v1/frontend/backends` | `/novarocks/v1/workers`，schema 4，使用 `workers[]` 和 `conflicts[]` |
 | `/v1/memory/authority` | `/novarocks/v1/memory/authority`，schema 2 |
 | `/v1/catalogs/activity` | `/novarocks/v1/catalogs/activity`，schema 1 |
 
-同次部署切换可执行文件、配置、管理读取器、监控及配置报告使用方。按资源路径核对 schema，再解析管理数据。配置预览读取器应使用 schema 2。指标按迁移后的家族和标签更新查询，详见 [指标迁移表](metrics-migration.md)。
+按同一版本整组重启，或采用隔离的蓝绿部署。同步切换可执行文件、配置、管理读取器、监控及配置报告使用方。按资源路径核对 schema，再解析管理数据。配置预览读取器应使用 schema 2。指标按迁移后的家族和标签更新查询，详见 [指标迁移表](metrics-migration.md)。

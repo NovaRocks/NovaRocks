@@ -209,11 +209,11 @@ impl ResultPacketSequence {
 pub struct MaxWait(Duration);
 
 impl MaxWait {
-    /// What a frontend requests for an establish or a create, which may wait
+    /// What a coordinator requests for an establish or a create, which may wait
     /// on the creation gate.
     pub const DEFAULT_CREATE: Duration = Duration::from_secs(15);
 
-    /// What a frontend requests for an update, a read, a cancel, an abort, or
+    /// What a coordinator requests for an update, a read, a cancel, an abort, or
     /// a release.
     pub const DEFAULT_UPDATE: Duration = Duration::from_secs(5);
 
@@ -1627,7 +1627,8 @@ mod request_tests {
     use crate::task_execution::status::{AbortCause, CancelReason};
     use novarocks_types::UniqueId;
     use novarocks_types::identity::{
-        AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+        AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+        WorkerProcessId,
     };
     use std::num::NonZeroUsize;
     use std::sync::Arc;
@@ -1674,7 +1675,7 @@ mod request_tests {
             .expect("nonzero query")
     }
 
-    fn task(id: u32, backend: BackendProcessId) -> TaskIdentity {
+    fn task(id: u32, backend: WorkerProcessId) -> TaskIdentity {
         TaskIdentity::new(
             execution(),
             StageId::new(1).expect("nonzero stage"),
@@ -1708,10 +1709,10 @@ mod request_tests {
 
     #[test]
     fn a_create_request_takes_its_identity_from_its_required_descriptor() {
-        let backend = BackendProcessId::new_v7();
-        let frontend = FrontendProcessId::new_v7();
+        let backend = WorkerProcessId::new_v7();
+        let coordinator = CoordinatorProcessId::new_v7();
         let identity = task(1, backend);
-        let participation = ParticipationRef::new(execution(), frontend, backend);
+        let participation = ParticipationRef::new(execution(), coordinator, backend);
 
         let request = CreateTask::try_new(
             TaskOperationId::new_v7(),
@@ -1729,12 +1730,12 @@ mod request_tests {
 
     #[test]
     fn a_create_request_rejects_a_participation_for_another_backend() {
-        let backend = BackendProcessId::new_v7();
+        let backend = WorkerProcessId::new_v7();
         let identity = task(1, backend);
         let wrong = ParticipationRef::new(
             execution(),
-            FrontendProcessId::new_v7(),
-            BackendProcessId::new_v7(),
+            CoordinatorProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         );
         assert_eq!(
             CreateTask::try_new(
@@ -1752,7 +1753,7 @@ mod request_tests {
 
     #[test]
     fn an_update_must_carry_at_least_one_domain_change() {
-        let identity = task(1, BackendProcessId::new_v7());
+        let identity = task(1, WorkerProcessId::new_v7());
         assert_eq!(
             UpdateTask::try_new(TaskOperationId::new_v7(), identity, Vec::new())
                 .expect_err("an empty update is meaningless"),
@@ -1820,8 +1821,8 @@ mod request_tests {
     fn only_establish_may_create_a_participation() {
         let participation = ParticipationRef::new(
             execution(),
-            FrontendProcessId::new_v7(),
-            BackendProcessId::new_v7(),
+            CoordinatorProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         );
         let establish = UpdateParticipation::Establish(EstablishParticipation::new(
             TaskOperationId::new_v7(),
@@ -1864,8 +1865,8 @@ mod request_tests {
     fn an_establish_can_only_ever_carry_lease_sequence_zero() {
         let participation = ParticipationRef::new(
             execution(),
-            FrontendProcessId::new_v7(),
-            BackendProcessId::new_v7(),
+            CoordinatorProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         );
         let establish = EstablishParticipation::new(
             TaskOperationId::new_v7(),
@@ -1890,8 +1891,8 @@ mod request_tests {
     fn establish_semantic_identity_tracks_each_public_semantic_fact() {
         let participation = ParticipationRef::new(
             execution(),
-            FrontendProcessId::new_v7(),
-            BackendProcessId::new_v7(),
+            CoordinatorProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         );
         let operation = TaskOperationId::new_v7();
         let ticket = AdmissionTicketId::try_from_bytes([0x61; 16]).expect("nonzero ticket");
@@ -2027,8 +2028,8 @@ mod request_tests {
                     AttemptId::new(2).expect("nonzero attempt"),
                 )
                 .expect("nonzero query"),
-                FrontendProcessId::new_v7(),
-                BackendProcessId::new_v7(),
+                CoordinatorProcessId::new_v7(),
+                WorkerProcessId::new_v7(),
             ),
             AdmissionTicketId::try_from_bytes([0x62; 16]).expect("nonzero ticket"),
             content_with(1),
@@ -2067,8 +2068,8 @@ mod request_tests {
     fn admission_ticket_request_and_receipt_bind_exact_participation_and_validity() {
         let participation = ParticipationRef::new(
             execution(),
-            FrontendProcessId::new_v7(),
-            BackendProcessId::new_v7(),
+            CoordinatorProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         );
         let valid_for = valid_for();
         let request = AcquireParticipationAdmissionTicket::new(
@@ -2114,10 +2115,10 @@ mod request_tests {
 
     #[test]
     fn the_remaining_requests_carry_their_own_kind_and_deadline() {
-        let backend = BackendProcessId::new_v7();
+        let backend = WorkerProcessId::new_v7();
         let identity = task(1, backend);
         let participation =
-            ParticipationRef::new(execution(), FrontendProcessId::new_v7(), backend);
+            ParticipationRef::new(execution(), CoordinatorProcessId::new_v7(), backend);
 
         let cancel = CancelTask::new(
             TaskOperationId::new_v7(),
@@ -2177,7 +2178,7 @@ mod request_tests {
 
     #[test]
     fn every_request_carries_a_distinct_operation_id() {
-        let backend = BackendProcessId::new_v7();
+        let backend = WorkerProcessId::new_v7();
         let identity = task(1, backend);
         let first = CancelTask::new(
             TaskOperationId::new_v7(),

@@ -13,11 +13,11 @@ use super::{
     BackendReducedLogicalDomain, BackendReducedLogicalSnapshot, BackendReductionApply,
     BackendReductionState,
 };
-use crate::runtime_filter::fixture::BackendRuntimeFilterFixture;
+use crate::runtime_filter::fixture::WorkerRuntimeFilterFixture;
 
 #[test]
 fn membership_install_accepts_only_its_exact_execution_contribution() {
-    let fixture = BackendRuntimeFilterFixture::membership();
+    let fixture = WorkerRuntimeFilterFixture::membership();
     let policy = BackendInstallPolicy::new(
         fixture.identity(),
         fixture.producer_contract(),
@@ -45,7 +45,7 @@ fn membership_install_accepts_only_its_exact_execution_contribution() {
 
 #[test]
 fn reduction_state_accepts_execution_nrfc_and_publishes_backend_snapshot() {
-    let fixture = BackendRuntimeFilterFixture::membership();
+    let fixture = WorkerRuntimeFilterFixture::membership();
     let policy = BackendInstallPolicy::new(
         fixture.identity(),
         fixture.producer_contract(),
@@ -81,7 +81,7 @@ fn reduction_state_accepts_execution_nrfc_and_publishes_backend_snapshot() {
 
 #[test]
 fn reduction_state_retains_latest_aggregate_snapshot_for_terminal_publication() {
-    let fixture = BackendRuntimeFilterFixture::membership();
+    let fixture = WorkerRuntimeFilterFixture::membership();
     let policy = BackendInstallPolicy::new(
         fixture.identity(),
         fixture.producer_contract(),
@@ -143,7 +143,7 @@ fn reduction_state_retains_latest_aggregate_snapshot_for_terminal_publication() 
 
 #[test]
 fn reduction_state_applies_newer_sequence_payload_on_the_same_stream() {
-    let fixture = BackendRuntimeFilterFixture::membership();
+    let fixture = WorkerRuntimeFilterFixture::membership();
     let policy = BackendInstallPolicy::new(
         fixture.identity(),
         fixture.producer_contract(),

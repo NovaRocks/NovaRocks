@@ -33,7 +33,7 @@ use novarocks_execution_contract::ordered_retained_stream::exchange::{
 use novarocks_proto::novarocks as wire;
 use novarocks_proto_codec::{FieldPath, ProtocolError};
 use novarocks_types::UniqueId;
-use novarocks_types::identity::BackendProcessId;
+use novarocks_types::identity::WorkerProcessId;
 use prost::Message;
 
 use crate::exchange_flow_codec::{decode_stream, encode_stream};
@@ -42,15 +42,15 @@ use crate::{duplicate, inconsistent, invalid, invalid_enum, missing};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ExchangeProcessPair {
-    pub sender: BackendProcessId,
-    pub receiver: BackendProcessId,
+    pub sender: WorkerProcessId,
+    pub receiver: WorkerProcessId,
 }
 
 impl ExchangeProcessPair {
     pub const fn for_stream(stream: ExchangeStreamIdentity) -> Self {
         Self {
-            sender: stream.source().task().backend_process_id(),
-            receiver: stream.destination().backend_process_id(),
+            sender: stream.source().task().worker_process_id(),
+            receiver: stream.destination().worker_process_id(),
         }
     }
 }
@@ -440,12 +440,12 @@ fn encoded_unit_len(range: ExchangeUnitRange) -> Option<usize> {
         .checked_add(body)
 }
 
-/// `BackendProcessId.value` is exactly 16 bytes. The size bound uses that
+/// `WorkerProcessId.value` is exactly 16 bytes. The size bound uses that
 /// fixed width; semantic UUID checks do not change the encoding.
 const BACKEND_PROCESS_ID_LEN: usize = 16;
 
-fn worst_case_backend_process_id() -> wire::BackendProcessId {
-    wire::BackendProcessId {
+fn worst_case_worker_process_id() -> wire::WorkerProcessId {
+    wire::WorkerProcessId {
         value: vec![0xff; BACKEND_PROCESS_ID_LEN],
     }
 }
@@ -458,7 +458,7 @@ fn worst_case_task_identity() -> wire::TaskIdentity {
         }),
         stage_id: u32::MAX,
         task_id: u32::MAX,
-        backend_process_id: Some(worst_case_backend_process_id()),
+        worker_process_id: Some(worst_case_worker_process_id()),
     }
 }
 
@@ -879,9 +879,9 @@ pub fn encode_demand_response(
 }
 
 fn decode_backend(
-    value: Option<&wire::BackendProcessId>,
+    value: Option<&wire::WorkerProcessId>,
     path: FieldPath,
-) -> Result<BackendProcessId, ProtocolError> {
+) -> Result<WorkerProcessId, ProtocolError> {
     let value =
         value.ok_or_else(|| missing(path.clone(), "exchange process identity is required"))?;
     let bytes = value.value.as_slice().try_into().map_err(|_| {
@@ -890,7 +890,7 @@ fn decode_backend(
             "process identity must contain exactly 16 bytes",
         )
     })?;
-    BackendProcessId::try_from_bytes(bytes)
+    WorkerProcessId::try_from_bytes(bytes)
         .map_err(|error| invalid(path.field("value"), error.to_string()))
 }
 
@@ -916,10 +916,10 @@ pub fn encode_grant_subscription(
     value: DecodedExchangeGrantSubscription,
 ) -> wire::SubscribeExchangeGrantsRequest {
     wire::SubscribeExchangeGrantsRequest {
-        sender: Some(wire::BackendProcessId {
+        sender: Some(wire::WorkerProcessId {
             value: value.pair.sender.to_bytes().to_vec(),
         }),
-        receiver: Some(wire::BackendProcessId {
+        receiver: Some(wire::WorkerProcessId {
             value: value.pair.receiver.to_bytes().to_vec(),
         }),
         generation: value.generation.get(),

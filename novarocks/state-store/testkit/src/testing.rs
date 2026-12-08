@@ -236,7 +236,7 @@ fn default_attempt_capacity() -> NonZeroUsize {
     NonZeroUsize::new(DEFAULT_MAX_OUTSTANDING_ATTEMPTS).expect("default attempt capacity")
 }
 
-/// Test-only provider adapter for Frontend consumer tests. It deliberately
+/// Test-only provider adapter for Coordinator consumer tests. It deliberately
 /// lives with the reference store so consumer crates never depend on a
 /// concrete production provider merely to exercise host lifecycle behavior.
 pub struct InMemoryStateStoreProviderFactory {

@@ -22,7 +22,7 @@
 //! one namespace listing for the whole machine.  Some tests need the opposite:
 //! a unique compose project, volume, warehouse, runtime entry, and teardown.
 //! Credential-lease scenarios need it because they mint and expire identities
-//! on the fixture's own MinIO; a suite that restarts a frontend and lets it
+//! on the fixture's own MinIO; a suite that restarts a coordinator and lets it
 //! rediscover its materialized views needs it because otherwise it discovers
 //! every other worktree's views too.  This module is therefore test-only and
 //! deliberately drives the existing fixture scripts with

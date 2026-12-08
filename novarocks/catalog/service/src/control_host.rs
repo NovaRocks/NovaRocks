@@ -101,7 +101,7 @@ pub struct ConnectorControlRetirement {
 
 #[allow(
     dead_code,
-    reason = "Retained for target-specific frontend integration and regression coverage."
+    reason = "Retained for target-specific coordinator integration and regression coverage."
 )]
 impl ConnectorControlHost {
     pub(crate) fn observe_configuration_binding(
@@ -241,7 +241,7 @@ impl ConnectorControlHost {
         self.register_generation(role_binding.control_arc(), Some(role_binding))
     }
 
-    /// Install the startup batch of prepared role bindings before the frontend
+    /// Install the startup batch of prepared role bindings before the coordinator
     /// accepts catalog requests.
     pub fn install_static_role_bindings(
         &self,
@@ -961,7 +961,7 @@ impl ConnectorWriteStackPin {
         self.control_runtime_id
     }
 
-    /// The begin/finish/abort/reconcile authority. Frontend only.
+    /// The begin/finish/abort/reconcile authority. Coordinator only.
     pub fn session(&self) -> Arc<dyn novarocks_spi::connector::write_stack::ConnectorWriteControl> {
         self.group.session()
     }

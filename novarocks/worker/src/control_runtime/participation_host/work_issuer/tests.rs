@@ -29,7 +29,9 @@ use novarocks_control_runtime::{
 };
 use novarocks_control_runtime_core::identity::Generation;
 use novarocks_execution_contract::task_execution::operation::ParticipationDomainUpdate;
-use novarocks_types::{AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId};
+use novarocks_types::{
+    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
+};
 use std::{
     future::Future,
     pin::Pin,
@@ -61,8 +63,8 @@ impl ParticipationWorkTestOwner {
     pub fn new() -> Self {
         Self::new_for(ParticipationRef::new(
             QueryExecutionId::new(QueryId::new(8761, 8762), AttemptId::new(1).unwrap()).unwrap(),
-            FrontendProcessId::new_v7(),
-            BackendProcessId::new_v7(),
+            CoordinatorProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         ))
     }
 
@@ -807,12 +809,12 @@ async fn run_replacement_with_backing(retained: u64, requested: u64, release_fir
         .unwrap(),
     );
     let query = QueryId::new(18, 19);
-    let frontend = FrontendProcessId::new_v7();
-    let backend = BackendProcessId::new_v7();
+    let coordinator = CoordinatorProcessId::new_v7();
+    let backend = WorkerProcessId::new_v7();
     let owner = |attempt| {
         ParticipationWorkTestOwner::new_for(ParticipationRef::new(
             QueryExecutionId::new(query, AttemptId::new(attempt).unwrap()).unwrap(),
-            frontend,
+            coordinator,
             backend,
         ))
     };

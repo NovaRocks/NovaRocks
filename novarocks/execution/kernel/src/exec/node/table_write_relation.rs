@@ -21,7 +21,7 @@
 //! The relations themselves — their columns, their kind codes, and their
 //! kind-versus-nullability invariants — are defined once in
 //! `novarocks_spi::connector::write_stack::relation`, because the SQL planner,
-//! the execution engine, the backend, and the frontend must all agree on them.
+//! the execution engine, the backend, and the coordinator must all agree on them.
 //! This module adds only what is execution-local: the `SlotId` each column
 //! carries inside a [`Chunk`], and the two narrow ports below.
 //!
@@ -750,7 +750,7 @@ pub trait ConnectorCommitFragmentEncoder: Send + Sync {
 /// `TableFinish` receives opaque canonical bytes from many senders. It must
 /// reject a foreign, truncated, or non-canonical carrier before it enters the
 /// prepared write set, but it must not decode one into a provider domain
-/// object: that happens only in the frontend, on the provider's own control
+/// object: that happens only in the coordinator, on the provider's own control
 /// binding. The implementation therefore performs a structural check and
 /// nothing more.
 pub trait ConnectorCommitFragmentCarrierValidator: Send + Sync {

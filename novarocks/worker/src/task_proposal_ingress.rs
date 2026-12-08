@@ -1810,13 +1810,13 @@ mod tests {
     }
     fn task(n: u32) -> TaskIdentity {
         use novarocks_types::{
-            AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+            AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
         };
         TaskIdentity::new(
             QueryExecutionId::new(QueryId::new(7311, 7312), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(1).unwrap(),
             TaskId::new(n).unwrap(),
-            BackendProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         )
     }
     fn observer() -> ConsumerId {

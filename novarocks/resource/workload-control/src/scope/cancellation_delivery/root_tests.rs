@@ -87,20 +87,20 @@ async fn batch_decisions_and_counts_precede_cross_root_reentrant_callbacks() {
             .is_pending()
     );
     assert_eq!(
-        control.cancel_active_roots(CancellationReason::FrontendDrainDeadlineExceeded),
+        control.cancel_active_roots(CancellationReason::CoordinatorDrainDeadlineExceeded),
         2
     );
     assert_eq!(
         *wake.outcome.lock().unwrap(),
         Some(WorkSuccessSealOutcome::Cancelled(
-            CancellationReason::FrontendDrainDeadlineExceeded
+            CancellationReason::CoordinatorDrainDeadlineExceeded
         ))
     );
     assert_eq!(existing_view.reason(), Some(original));
     assert_eq!(sealed_view.reason(), None);
     assert_eq!(
         child_view.reason(),
-        Some(CancellationReason::FrontendDrainDeadlineExceeded)
+        Some(CancellationReason::CoordinatorDrainDeadlineExceeded)
     );
     assert_eq!(
         control.cancel_active_roots(CancellationReason::ServerShutdown),
@@ -109,7 +109,7 @@ async fn batch_decisions_and_counts_precede_cross_root_reentrant_callbacks() {
     let totals = control
         .snapshot()
         .root_lifecycle
-        .frontend_drain_deadline_cancelled;
+        .coordinator_drain_deadline_cancelled;
     assert_eq!(
         (totals.query, totals.table_maintenance, totals.management),
         (1, 1, 0)
@@ -160,7 +160,7 @@ async fn whole_recorded_batch_survives_post_state_unwind_and_terminal_completion
     );
     assert!(
         catch_unwind(AssertUnwindSafe(|| control.cancel_active_roots(
-            CancellationReason::FrontendDrainDeadlineExceeded
+            CancellationReason::CoordinatorDrainDeadlineExceeded
         )))
         .is_err()
     );
@@ -169,10 +169,13 @@ async fn whole_recorded_batch_survives_post_state_unwind_and_terminal_completion
         let state = control.inner.state.lock().unwrap();
         assert!(matches!(
             state.nodes[&id].cancellation_notification,
-            Notification::Pending(CancellationReason::FrontendDrainDeadlineExceeded)
+            Notification::Pending(CancellationReason::CoordinatorDrainDeadlineExceeded)
         ));
         assert_eq!(
-            state.root_lifecycle.frontend_drain_deadline_cancelled.query,
+            state
+                .root_lifecycle
+                .coordinator_drain_deadline_cancelled
+                .query,
             2
         );
     }
@@ -308,7 +311,8 @@ async fn batch_record_while_deadline_delivery_is_claimed_still_notifies_the_orig
         control.inner.state.lock().unwrap().nodes[&id].cancellation_notification,
         Notification::Delivering
     );
-    let requested = control.cancel_active_roots(CancellationReason::FrontendDrainDeadlineExceeded);
+    let requested =
+        control.cancel_active_roots(CancellationReason::CoordinatorDrainDeadlineExceeded);
     let still_claimed = matches!(
         control.inner.state.lock().unwrap().nodes[&id].cancellation_notification,
         Notification::Delivering
@@ -323,13 +327,13 @@ async fn batch_record_while_deadline_delivery_is_claimed_still_notifies_the_orig
     );
     assert_eq!(
         view.reason(),
-        Some(CancellationReason::FrontendDrainDeadlineExceeded)
+        Some(CancellationReason::CoordinatorDrainDeadlineExceeded)
     );
     assert_eq!(
         control
             .snapshot()
             .root_lifecycle
-            .frontend_drain_deadline_cancelled
+            .coordinator_drain_deadline_cancelled
             .query,
         1
     );

@@ -19,7 +19,7 @@
 //! Ordinary explicit registry entry; the original result driver owns its actual
 //! encoded response and Join. The FE proxy copy has a separate owner.
 use super::independent_root_target::{
-    FrontendIdentitySource, IndependentRootObserver, IndependentRootTarget,
+    CoordinatorIdentitySource, IndependentRootObserver, IndependentRootTarget,
 };
 use super::result_delivery_root_protocol::{
     held_response::{HeldObservation, HeldRootResponse, JoinedOriginalConnection, ProvenReplayOne},
@@ -378,7 +378,7 @@ fn identity(root: TaskIdentity) -> Value {
     let execution = root.query_execution_id();
     json!({"query_hi":execution.query_id().high(),"query_lo":execution.query_id().low(),
         "attempt":execution.attempt_id().get(),"stage":root.stage_id().get(),
-        "task":root.task_id().get(),"backend":root.backend_process_id().to_string()})
+        "task":root.task_id().get(),"backend":root.worker_process_id().to_string()})
 }
 fn roots_match(
     roots: &[BTreeMap<String, u64>; 3],
@@ -440,8 +440,8 @@ fn same_target(
     ensure!(
         fresh.root == original.root
             && fresh.root_backend_index == original.root_backend_index
-            && fresh.backend_process_from_descriptor == original.backend_process_from_descriptor
-            && fresh.frontend == original.frontend
+            && fresh.worker_process_from_descriptor == original.worker_process_from_descriptor
+            && fresh.coordinator == original.coordinator
             && fresh.participations == original.participations
             && fresh.fresh_tasks == original.fresh_tasks,
         "closed original root/context/task inventory changed"
@@ -496,10 +496,10 @@ fn qualify(
     }
 }
 fn original_role_inventory(
-    (frontend, backends): (&ProcessLaunchIdentity, &[ProcessLaunchIdentity]),
+    (coordinator, backends): (&ProcessLaunchIdentity, &[ProcessLaunchIdentity]),
 ) -> Result<Value> {
     ensure!(
-        frontend.role == "coordinator"
+        coordinator.role == "coordinator"
             && backends.len() == 3
             && backends
                 .iter()
@@ -510,7 +510,7 @@ fn original_role_inventory(
     // The harness API returns (FE, BE slice). Serialize the same four original
     // launch identities in order, not that tuple's nested JSON representation.
     Ok(serde_json::to_value([
-        frontend,
+        coordinator,
         &backends[0],
         &backends[1],
         &backends[2],
@@ -572,14 +572,14 @@ fn run_owned(
                 .memory_baseline
                 .push(work_witness::observe_process_memory(context, index)?);
         }
-        let frontend = context
+        let coordinator = context
             .handle()
-            .original_root_observation_frontend_identity(deadline)?;
+            .original_root_observation_coordinator_identity(deadline)?;
         let observer = IndependentRootObserver::capture_baseline_until(
             context,
-            frontend,
+            coordinator,
             deadline,
-            FrontendIdentitySource::RootObservation,
+            CoordinatorIdentitySource::RootObservation,
         )?;
         // Captured once before submission/discovery; neither another HTTP page
         // nor the independent RPC actor renews this original five seconds.
@@ -624,7 +624,7 @@ fn run_owned(
             .await_statement_root_installed(statement.as_ref().unwrap(), phase)?;
         let target = observer.observe_ready_until(context, phase)?;
         ensure!(
-            target.root == installed.root && target.frontend == frontend,
+            target.root == installed.root && target.coordinator == coordinator,
             "held target differs from original FE Installed and independent role facts"
         );
         facts.root = Some(target.root);
@@ -639,7 +639,7 @@ fn run_owned(
             if let Some(candidate) = control.candidate() {
                 ensure!(
                     candidate.read.root_task() == target.root
-                        && candidate.caller == frontend
+                        && candidate.caller == coordinator
                         && candidate.backend_index == target.root_backend_index
                         && candidate.read.profile() == RootProfileId::V1
                         && candidate.read.kind() == RootOutputKind::ClientRows
@@ -647,7 +647,7 @@ fn run_owned(
                         && candidate.read.wanted().map(NonZeroU64::get) == Some(1),
                     "held candidate differs from the exact installed original Root"
                 );
-                control.arm_exact_hold(target.root, frontend, target.root_backend_index)?;
+                control.arm_exact_hold(target.root, coordinator, target.root_backend_index)?;
                 break;
             }
             runtime.block_on(sleep_until_sample(phase))?;
@@ -661,7 +661,7 @@ fn run_owned(
             if let Some(held) = control.observation().original_hold {
                 ensure!(
                     held.identity.root == target.root
-                        && held.identity.caller == frontend
+                        && held.identity.caller == coordinator
                         && held.identity.backend_index == target.root_backend_index
                         && held.disposition == RootReplyOriginalDisposition::Held,
                     "original response hold changed identity or settled early"
@@ -973,7 +973,7 @@ fn run_owned(
         "ordinary_trino_health":facts.health,"proxy_before_shutdown":proxy_before.as_ref().ok(),"proxy_after_shutdown":proxy,
         "async_root_completion":facts.late_work_completion,
         "work_retirement_at_scope_exit":facts.work_retirement_at_scope_exit,
-        "selected_backend_process_memory":{"before":facts.root_backend.and_then(|index|facts.memory_baseline.get(index)),"held_open":facts.memory_held_open,"sealed_held":facts.memory_sealed_held,"after_original_exits":facts.memory_after_exit},
+        "selected_worker_process_memory":{"before":facts.root_backend.and_then(|index|facts.memory_baseline.get(index)),"held_open":facts.memory_held_open,"sealed_held":facts.memory_sealed_held,"after_original_exits":facts.memory_after_exit},
         "failed_source_slots":errors.each_ref().map(Option::is_some),
         "failure_facts":errors.each_ref().map(|error|error.as_ref().map(error_fact)),"raw_error_formatter_invoked":false,
         "scope":"Context-owned unique Root encoded replay delivery and metadata holders with zero retained reservations; proxy copy is separate; excludes allocator deallocation, final Arc alias and full Closing pool"});

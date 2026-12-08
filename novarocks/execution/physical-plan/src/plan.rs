@@ -1998,7 +1998,7 @@ pub struct RuntimeFilterConsumer {
 }
 
 impl RuntimeFilterConsumer {
-    /// This scan waits for frontend authorization before opening its split source.
+    /// This scan waits for coordinator authorization before opening its split source.
     /// Its original cut names the scan, with no provider column or task-local
     /// consumer binding.
     pub const fn is_required_scope_scan(&self) -> bool {

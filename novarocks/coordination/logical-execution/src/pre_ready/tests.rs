@@ -24,7 +24,7 @@ use novarocks_execution_contract::{
     OperationKind, ParticipationRef, SafeDetail,
     failure::{FailureClass, FailureFact},
 };
-use novarocks_types::{AttemptId, BackendProcessId, FrontendProcessId, QueryId};
+use novarocks_types::{AttemptId, CoordinatorProcessId, QueryId, WorkerProcessId};
 use std::num::NonZeroU64;
 
 fn activation(attempt: u64) -> AttemptActivationIdentity {
@@ -48,8 +48,8 @@ fn refusal(activation: AttemptActivationIdentity) -> ExecutionFailureInput {
         ExecutionFailureSite::Operation {
             participation: ParticipationRef::new(
                 activation.execution(),
-                FrontendProcessId::try_from_bytes(ids.issue().to_bytes()).unwrap(),
-                BackendProcessId::try_from_bytes(ids.issue().to_bytes()).unwrap(),
+                CoordinatorProcessId::try_from_bytes(ids.issue().to_bytes()).unwrap(),
+                WorkerProcessId::try_from_bytes(ids.issue().to_bytes()).unwrap(),
             ),
             operation_id: ids.issue(),
             kind: OperationKind::CreateTask,

@@ -27,7 +27,7 @@ use novarocks_execution_contract::{
     TaskOperationId, TaskState,
 };
 use novarocks_types::identity::{
-    AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
 };
 use novarocks_worker_decisions::{
     control::EstablishSemanticFacts,
@@ -69,8 +69,8 @@ fn at(seconds: u64) -> MonotonicInstant {
 fn participation() -> ParticipationRef {
     ParticipationRef::new(
         QueryExecutionId::new(QueryId::new(7511, 7512), AttemptId::new(1).unwrap()).unwrap(),
-        FrontendProcessId::try_from_bytes(bytes(1)).unwrap(),
-        BackendProcessId::try_from_bytes(bytes(2)).unwrap(),
+        CoordinatorProcessId::try_from_bytes(bytes(1)).unwrap(),
+        WorkerProcessId::try_from_bytes(bytes(2)).unwrap(),
     )
 }
 fn task(n: u32) -> TaskIdentity {
@@ -79,7 +79,7 @@ fn task(n: u32) -> TaskIdentity {
         c.query_execution_id(),
         StageId::new(1).unwrap(),
         TaskId::new(n).unwrap(),
-        c.backend_process_id(),
+        c.worker_process_id(),
     )
 }
 fn request(token: u64, operation: TaskOperationId, deadline: u64) -> RequestReplyTag {

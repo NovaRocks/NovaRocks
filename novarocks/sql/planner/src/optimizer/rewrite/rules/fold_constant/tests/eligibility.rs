@@ -89,7 +89,7 @@ fn does_not_fold_side_effecting_sleep_from_catalog_volatility() {
     // `sleep(10)` has every surface property of a foldable constant: an
     // immutable literal argument and a `Boolean` output that encodes onto
     // the wire. Its only observable behavior is the delay it imposes on
-    // whichever thread evaluates it, so folding it on the frontend blocked
+    // whichever thread evaluates it, so folding it on the coordinator blocked
     // the planner for the sleep duration and then shipped a bare `true` to
     // the backends -- the delay vanished from execution.
     //

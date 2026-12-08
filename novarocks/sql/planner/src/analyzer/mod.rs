@@ -776,6 +776,7 @@ impl GroupingSyntax {
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) enum QueryAnalysisPurpose {
     Ordinary,
+    WriteSource,
     ViewDefinition,
     MaterializedViewDefinition,
     PrivateAggregateMaintenance,

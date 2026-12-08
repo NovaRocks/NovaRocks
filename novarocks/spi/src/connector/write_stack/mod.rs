@@ -18,8 +18,8 @@
 //! The Trino-aligned connector write stack.
 //!
 //! This module owns the transport-neutral vocabulary every provider write uses:
-//! a frontend-only commit session, immutable logical writer recipes, per-driver
-//! writer execution, independent commit fragments, and frontend receiving
+//! a coordinator-only commit session, immutable logical writer recipes, per-driver
+//! writer execution, independent commit fragments, and coordinator receiving
 //! before publication.
 //!
 //! The production flow it describes has exactly one shape:

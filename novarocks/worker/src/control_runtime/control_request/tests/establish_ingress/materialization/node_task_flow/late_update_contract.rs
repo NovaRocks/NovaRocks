@@ -73,7 +73,7 @@ fn finish_original_task(
         participation.query_execution_id(),
         StageId::new(1).unwrap(),
         TaskId::new(1).unwrap(),
-        participation.backend_process_id(),
+        participation.worker_process_id(),
     );
     // No manual owner removal, fabricated receipt or terminal input:
     // the compiled Task completed and its original disposal retired it.
@@ -601,7 +601,7 @@ fn real_node_late_update_during_accepted_normal_retirement_keeps_original_termin
                 participation.query_execution_id(),
                 StageId::new(1).unwrap(),
                 TaskId::new(1).unwrap(),
-                participation.backend_process_id(),
+                participation.worker_process_id(),
             );
             if !wait_until(|| {
                 scene.ledger.used(Dimension::Requests.id()) == 0

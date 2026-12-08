@@ -425,7 +425,7 @@ pub enum ExecutorFact {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MembershipObservation {
     ExactOriginal,
-    ExactReplacement(novarocks_types::BackendProcessId),
+    ExactReplacement(novarocks_types::WorkerProcessId),
     Unobserved,
 }
 

@@ -1022,7 +1022,7 @@ fn compiled_insert_values_writes_pages_and_publishes_the_root_relation() {
     );
 
     // The Root relation is the exact SPI schema, nested child names
-    // included, so the frontend's exact-schema decoder reads it: one summary
+    // included, so the coordinator's exact-schema decoder reads it: one summary
     // of two rows and one prepared fragment of the writer's staged artifact.
     let mut summary = None;
     let mut fragments = Vec::new();
@@ -1401,7 +1401,7 @@ fn compiled_writer_bindings_cover_exactly_the_programs_writer_family() {
 /// Collect-on-write statistics on the compiled path, checked against the
 /// independent DataSketches wire oracle and SPI relation metadata: the
 /// Iceberg Theta sketch of `c1` (BIGINT NOT NULL) and `c2` (nullable STRING),
-/// frozen and prepared exactly as the frontend does.
+/// frozen and prepared exactly as the coordinator does.
 pub(crate) fn compiled_statistics_finish_fixture()
 -> (Arc<LocalProgram>, TableFinishRuntimeBinding, RuntimeState) {
     statistics::finish_owner_fixture()
@@ -1566,7 +1566,7 @@ mod statistics {
         RuntimeState::for_local_execution(None, None, None, None, None, None, Some(runtime))
     }
 
-    /// The provider field types the frontend resolves each sketch over.
+    /// The provider field types the coordinator resolves each sketch over.
     fn inputs() -> [FunctionValueType; 2] {
         [ty(DataType::Int64, false), ty(DataType::Utf8, true)]
     }

@@ -19,17 +19,17 @@ use tokio_util::sync::CancellationToken;
 #[cfg(novarocks_dev_controls)]
 use novarocks_failpoint::QueryLifecycleFaultKind;
 
-use crate::{BackendDataRuntime, RpcClient};
+use crate::{RpcClient, WorkerDataRuntime};
 
 #[cfg(novarocks_dev_controls)]
 pub(crate) struct ExchangeTestHooks {
     pub(crate) observations:
-        Option<Arc<crate::test_observation_controls::BackendObservationControls>>,
+        Option<Arc<crate::test_observation_controls::WorkerObservationControls>>,
     pub(crate) faults: Arc<crate::test_controls::RpcTestControls>,
 }
 
 pub(crate) fn grpc_exchange_transmitter(
-    runtime: BackendDataRuntime,
+    runtime: WorkerDataRuntime,
     send_timeout: Duration,
     capabilities: Arc<novarocks_worker::TaskInboundCapabilities>,
     #[cfg(novarocks_dev_controls)] test: Option<ExchangeTestHooks>,
@@ -51,7 +51,7 @@ pub(crate) fn grpc_exchange_transmitter(
 struct GrpcExchangeFrameTransmitter {
     #[cfg(novarocks_dev_controls)]
     test: Option<ExchangeTestHooks>,
-    runtime: BackendDataRuntime,
+    runtime: WorkerDataRuntime,
     send_timeout: Duration,
     capabilities: Arc<novarocks_worker::TaskInboundCapabilities>,
     grants: Arc<crate::exchange_grant_subscription::ExchangeGrantClients>,
@@ -83,8 +83,8 @@ fn observe_grant_probe(
         "{} event={event} execution_id={}:{}:{} source={} source_stage={} source_task={} destination={} destination_stage={} destination_task={} node_id={} sender_ordinal={}{suffix}",
         novarocks_failpoint::observation_marker::EXCHANGE_GRANT_ONLY_PROBE,
         execution.query_id().high(), execution.query_id().low(), execution.attempt_id().get(),
-        source.backend_process_id(), source.stage_id().get(), source.task_id().get(),
-        destination.backend_process_id(), destination.stage_id().get(), destination.task_id().get(),
+        source.worker_process_id(), source.stage_id().get(), source.task_id().get(),
+        destination.worker_process_id(), destination.stage_id().get(), destination.task_id().get(),
         stream.destination_node().get(), stream.source().sender_ordinal(),
     ));
 }
@@ -111,7 +111,7 @@ impl GrpcExchangeFrameTransmitter {
             test.faults.claim(
                 kind,
                 source.query_execution_id(),
-                source.backend_process_id(),
+                source.worker_process_id(),
                 true,
             )
         })
@@ -226,7 +226,7 @@ impl<F> Drop for ExchangeCallFuture<F> {
     reason = "The original ExchangeCallActivity covers the transmitted future and its captures; see ADR-0218."
 )]
 fn spawn_exchange_call(
-    runtime: &BackendDataRuntime,
+    runtime: &WorkerDataRuntime,
     activity: ExchangeCallActivity,
     future: impl Future<Output = ()> + Send + 'static,
 ) -> tokio::task::JoinHandle<()> {
@@ -245,7 +245,7 @@ fn spawn_exchange_call(
 
 #[cfg(novarocks_dev_controls)]
 struct RpcDispatchTestHold {
-    runtime: BackendDataRuntime,
+    runtime: WorkerDataRuntime,
     scope: crate::test_controls::RpcFaultClaim,
     observer: Option<Arc<dyn novarocks_execution::runtime::exchange::TestEventObserver>>,
     stream: novarocks_execution_contract::ExchangeStreamIdentity,
@@ -395,8 +395,8 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
             || notice.sender_count == 0
             || stream.source().sender_ordinal() >= notice.sender_count
             || self.runtime.native_trust().local_process_identity()
-                != Some(novarocks_rpc_trust::RpcProcessIdentity::Backend(
-                    stream.source().task().backend_process_id(),
+                != Some(novarocks_rpc_trust::RpcProcessIdentity::Worker(
+                    stream.source().task().worker_process_id(),
                 ))
         {
             return;
@@ -458,8 +458,8 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
         };
         let local = self.runtime.native_trust().local_process_identity();
         if local
-            != Some(novarocks_rpc_trust::RpcProcessIdentity::Backend(
-                stream.source().task().backend_process_id(),
+            != Some(novarocks_rpc_trust::RpcProcessIdentity::Worker(
+                stream.source().task().worker_process_id(),
             ))
         {
             done(ExchangeCallOutcome::Refused(unit_failure(
@@ -547,7 +547,7 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
             let client = RpcClient::new_backend_endpoint(
                 runtime,
                 frame.destination.rpc_endpoint().clone(),
-                stream.destination().backend_process_id(),
+                stream.destination().worker_process_id(),
             );
             let outcome = match client
                 .deliver_exchange_unit_async(request, timeout, stop)
@@ -615,8 +615,8 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
         let local = self.runtime.native_trust().local_process_identity();
         if streams.iter().any(|stream| {
             local
-                != Some(novarocks_rpc_trust::RpcProcessIdentity::Backend(
-                    stream.source().task().backend_process_id(),
+                != Some(novarocks_rpc_trust::RpcProcessIdentity::Worker(
+                    stream.source().task().worker_process_id(),
                 ))
         }) {
             done(ExchangeDemandCallOutcome::Refused(unit_failure(
@@ -673,8 +673,8 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
             && first.source().task().query_execution_id()
                 == first.destination().query_execution_id()
             && local
-                == Some(novarocks_rpc_trust::RpcProcessIdentity::Backend(
-                    first.destination().backend_process_id(),
+                == Some(novarocks_rpc_trust::RpcProcessIdentity::Worker(
+                    first.destination().worker_process_id(),
                 ))
             && matches!(
                 self.capabilities.claim_stream(first),
@@ -707,7 +707,7 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
                 let client = RpcClient::new_backend_endpoint(
                     runtime,
                     destination.rpc_endpoint().clone(),
-                    first.destination().backend_process_id(),
+                    first.destination().worker_process_id(),
                 );
                 match client
                     .register_exchange_demand_async(request, timeout, stop)
@@ -833,7 +833,7 @@ pub(crate) mod tests {
     };
     use novarocks_task_codec::exchange_unit_codec as codec;
     use novarocks_types::{
-        AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId, UniqueId,
+        AttemptId, QueryExecutionId, QueryId, StageId, TaskId, UniqueId, WorkerProcessId,
     };
 
     #[test]
@@ -843,13 +843,13 @@ pub(crate) mod tests {
             QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            BackendProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         );
         let destination = TaskIdentity::new(
             source.query_execution_id(),
             StageId::new(2).unwrap(),
             TaskId::new(2).unwrap(),
-            BackendProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         );
         let stream = ExchangeStreamIdentity::try_new(
             ExchangeSource::new(source, UniqueId::new(1, 1), 0),
@@ -890,7 +890,7 @@ pub(crate) mod tests {
             QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            BackendProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         )
     }
     pub(crate) fn unit_frame() -> ExchangeUnitFrame {
@@ -899,7 +899,7 @@ pub(crate) mod tests {
             destination.query_execution_id(),
             StageId::new(2).unwrap(),
             TaskId::new(2).unwrap(),
-            destination.backend_process_id(),
+            destination.worker_process_id(),
         );
         let stream = ExchangeStreamIdentity::try_new(
             ExchangeSource::new(source, UniqueId::new(21, 22), 1),
@@ -935,7 +935,7 @@ pub(crate) mod tests {
             stream.source().task().query_execution_id(),
             stream.source().task().stage_id(),
             TaskId::new(3).unwrap(),
-            stream.source().task().backend_process_id(),
+            stream.source().task().worker_process_id(),
         );
         let input = ExchangeInbound::try_new(
             stream.destination_node(),
@@ -1016,7 +1016,7 @@ pub(crate) mod tests {
 
     #[test]
     fn completed_exchange_call_drops_captures_before_its_activity() {
-        let runtime = crate::backend_test_support::test_backend_data_runtime();
+        let runtime = crate::worker_test_support::test_worker_data_runtime();
         let events = Arc::new(std::sync::Mutex::new(Vec::new()));
         let activity_events = events.clone();
         let job = spawn_exchange_call(
@@ -1070,7 +1070,7 @@ pub(crate) mod tests {
             }
         }
 
-        let authority = crate::backend_test_support::test_memory_authority();
+        let authority = crate::worker_test_support::test_memory_authority();
         let account = authority
             .create_account(
                 novarocks_memory::AccountKind::Work,
@@ -1144,10 +1144,10 @@ pub(crate) mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let runtime = BackendDataRuntime::new(
+        let runtime = WorkerDataRuntime::new(
             carrier.handle().clone(),
-            crate::backend_test_support::test_backend_rpc_trust(),
-            crate::BackendRpcTransport::Plaintext,
+            crate::worker_test_support::test_backend_rpc_trust(),
+            crate::WorkerRpcTransport::Plaintext,
             crate::TransportMessageLimits::DEFAULT,
         );
         let transmitter = grpc_exchange_transmitter(
@@ -1189,7 +1189,7 @@ pub(crate) mod tests {
                 listener.local_addr().unwrap(),
             );
         let transmitter = grpc_exchange_transmitter(
-            crate::backend_test_support::test_backend_data_runtime(),
+            crate::worker_test_support::test_worker_data_runtime(),
             Duration::from_secs(1),
             novarocks_worker::TaskInboundCapabilities::new(),
             #[cfg(novarocks_dev_controls)]
@@ -1228,11 +1228,11 @@ pub(crate) mod tests {
         listener.set_nonblocking(true).unwrap();
         let frame = unit_frame();
         let stream = frame.receiver.stream;
-        let runtime = crate::backend_test_support::test_backend_data_runtime();
+        let runtime = crate::worker_test_support::test_worker_data_runtime();
         runtime
             .native_trust()
-            .bind_process_identity(novarocks_rpc_trust::RpcProcessIdentity::Backend(
-                stream.source().task().backend_process_id(),
+            .bind_process_identity(novarocks_rpc_trust::RpcProcessIdentity::Worker(
+                stream.source().task().worker_process_id(),
             ))
             .unwrap();
         let transmitter = grpc_exchange_transmitter(
@@ -1321,11 +1321,11 @@ pub(crate) mod tests {
                 listener.local_addr().unwrap(),
             );
         let stream = frame.receiver.stream;
-        let runtime = crate::backend_test_support::test_backend_data_runtime();
+        let runtime = crate::worker_test_support::test_worker_data_runtime();
         runtime
             .native_trust()
-            .bind_process_identity(novarocks_rpc_trust::RpcProcessIdentity::Backend(
-                stream.source().task().backend_process_id(),
+            .bind_process_identity(novarocks_rpc_trust::RpcProcessIdentity::Worker(
+                stream.source().task().worker_process_id(),
             ))
             .unwrap();
         let capabilities = novarocks_worker::TaskInboundCapabilities::new();
@@ -1351,8 +1351,8 @@ pub(crate) mod tests {
         };
         let participation = novarocks_execution_contract::ParticipationRef::new(
             stream.destination().query_execution_id(),
-            novarocks_types::identity::FrontendProcessId::new_v7(),
-            stream.destination().backend_process_id(),
+            novarocks_types::identity::CoordinatorProcessId::new_v7(),
+            stream.destination().worker_process_id(),
         );
         // Missing metadata and normal quiesce provide no retirement proof.
         assert!(matches!(
@@ -1373,8 +1373,8 @@ pub(crate) mod tests {
         .unwrap();
         capabilities.abort_participation(novarocks_execution_contract::ParticipationRef::new(
             other_execution,
-            participation.frontend_process_id(),
-            participation.backend_process_id(),
+            participation.coordinator_process_id(),
+            participation.worker_process_id(),
         ));
         assert!(matches!(
             call(stream, ExchangeDemandOperation::StopSender),
@@ -1391,7 +1391,7 @@ pub(crate) mod tests {
             stream.destination().query_execution_id(),
             stream.destination().stage_id(),
             stream.destination().task_id(),
-            BackendProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         );
         let remote_stream = ExchangeStreamIdentity::try_new(
             stream.source(),

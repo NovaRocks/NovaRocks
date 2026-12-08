@@ -213,7 +213,7 @@ pub enum IcebergReadSplit {
 /// It carries only the exact immutable catalog identity and the frozen
 /// transaction marker required to make opaque SPI handles coherent with the
 /// selected codec. It deliberately does not hold an `IcebergMetadataContext`,
-/// catalog client, table cache, or any other frontend planning authority.
+/// catalog client, table cache, or any other coordinator planning authority.
 #[derive(Clone, Debug)]
 pub struct IcebergExecutionReadRuntime {
     descriptor: ConnectorInstanceDescriptor,

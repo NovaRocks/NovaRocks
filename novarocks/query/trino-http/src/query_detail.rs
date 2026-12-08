@@ -707,7 +707,7 @@ impl Serialize for TaskNova<'_> {
         nova.serialize_entry("taskId", &task_id)?;
         nova.serialize_entry(
             "backendProcessId",
-            &task.identity.backend_process_id().to_string(),
+            &task.identity.worker_process_id().to_string(),
         )?;
         if let Some(acceptance) = task.acceptance {
             nova.serialize_entry(
@@ -887,7 +887,7 @@ mod tests {
             .unwrap();
         let control = QueryControlService::new(Arc::new(
             QueryApplicationControl::with_client_query_history(
-                novarocks_types::FrontendProcessId::new_v7(),
+                novarocks_types::CoordinatorProcessId::new_v7(),
                 ClientQueryHistoryConfig::default(),
                 Some(account),
             ),

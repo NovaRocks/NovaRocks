@@ -50,7 +50,7 @@ mod tests {
             ExecutionRuntime::new(
                 config,
                 function_set,
-                crate::backend_test_support::test_memory_authority(),
+                crate::worker_test_support::test_memory_authority(),
             )
             .expect("execution runtime"),
         )
@@ -67,7 +67,7 @@ mod tests {
     #[test]
     fn governed_work_freezes_the_node_or_narrower_session_limit() {
         let runtime =
-            RpcQueryContextRuntime::new(crate::backend_test_support::test_memory_authority())
+            RpcQueryContextRuntime::new(crate::worker_test_support::test_memory_authority())
                 .with_query_work_limit(std::num::NonZeroU64::new(4096));
         for (index, session, expected) in [
             (1, None, 4096),
@@ -101,7 +101,7 @@ mod tests {
     #[test]
     fn preparation_rollback_releases_only_its_task_reference_and_keeps_the_participation_owner() {
         let runtime =
-            RpcQueryContextRuntime::new(crate::backend_test_support::test_memory_authority());
+            RpcQueryContextRuntime::new(crate::worker_test_support::test_memory_authority());
         let context = runtime
             .establish_query_resources(execution(QueryId::new(91411, 91412), 1), None)
             .unwrap();
@@ -127,7 +127,7 @@ mod tests {
     #[test]
     fn releasing_the_participation_keeps_resources_until_its_last_actual_task_guard_exits() {
         let runtime =
-            RpcQueryContextRuntime::new(crate::backend_test_support::test_memory_authority());
+            RpcQueryContextRuntime::new(crate::worker_test_support::test_memory_authority());
         let query = QueryId::new(91111, 91112);
         let context = runtime
             .establish_query_resources(execution(query, 1), Some(4096))
@@ -151,7 +151,7 @@ mod tests {
     #[test]
     fn equal_execution_keys_do_not_replace_the_original_participation_resource_reference() {
         let runtime =
-            RpcQueryContextRuntime::new(crate::backend_test_support::test_memory_authority());
+            RpcQueryContextRuntime::new(crate::worker_test_support::test_memory_authority());
         let execution = execution(QueryId::new(91421, 91422), 1);
         let first = runtime
             .establish_query_resources(execution, Some(1024))
@@ -176,7 +176,7 @@ mod tests {
     #[test]
     fn rpc_admission_installs_one_query_memory_limit() {
         let runtime =
-            RpcQueryContextRuntime::new(crate::backend_test_support::test_memory_authority());
+            RpcQueryContextRuntime::new(crate::worker_test_support::test_memory_authority());
         let context = runtime
             .establish_query_resources(execution(QueryId::new(91101, 91102), 1), None)
             .unwrap();
@@ -197,7 +197,7 @@ mod tests {
     #[test]
     fn the_query_limit_lands_on_the_account_as_well_as_the_tracker() {
         let runtime =
-            RpcQueryContextRuntime::new(crate::backend_test_support::test_memory_authority());
+            RpcQueryContextRuntime::new(crate::worker_test_support::test_memory_authority());
         let context = runtime
             .establish_query_resources(execution(QueryId::new(91201, 91202), 1), Some(4096))
             .unwrap();
@@ -216,7 +216,7 @@ mod tests {
     #[test]
     fn the_account_policy_refuses_nothing_while_charges_still_live_on_the_tracker() {
         let runtime =
-            RpcQueryContextRuntime::new(crate::backend_test_support::test_memory_authority());
+            RpcQueryContextRuntime::new(crate::worker_test_support::test_memory_authority());
         let context = runtime
             .establish_query_resources(execution(QueryId::new(91301, 91302), 1), Some(4096))
             .unwrap();
@@ -240,7 +240,7 @@ mod tests {
         let label = mem_tracker::query_tracker_label(query_id.high(), query_id.low());
         assert!(process_root_children_labelled(&label).is_empty());
         let runtime =
-            RpcQueryContextRuntime::new(crate::backend_test_support::test_memory_authority());
+            RpcQueryContextRuntime::new(crate::worker_test_support::test_memory_authority());
         let context = runtime
             .establish_query_resources(execution(query_id, 1), None)
             .unwrap();

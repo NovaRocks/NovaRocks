@@ -86,7 +86,7 @@ const RESTART_AFTER_ESTABLISH_PARTICIPATION: &str = "restart-after-establish-par
 /// The token-scoped marker that rendezvous publishes.
 const PARTICIPATION_ESTABLISH_OBSERVED: &str =
     novarocks_failpoint::observation_marker::PARTICIPATION_ESTABLISH_OBSERVED;
-/// The frontend phase barrier retains its frozen wire action label. The runner
+/// The coordinator phase barrier retains its frozen wire action label. The runner
 /// sends client DELETE for its own Trino statement before releasing the barrier.
 const LIFECYCLE_PHASE_ACTION: &str = "kill_query";
 /// What a replaced backend process must not be found doing.
@@ -590,9 +590,9 @@ where
 {
     #[derive(Clone)]
     enum PostQueryFault {
-        KillFrontendAfterMvKnownCommittedBeforeProjectorCas,
+        KillCoordinatorAfterMvKnownCommittedBeforeProjectorCas,
         RestartBackendAfterEstablishParticipation(usize),
-        KillFrontendAfterBeLogContains {
+        KillCoordinatorAfterBeLogContains {
             pattern: String,
         },
         KillBackendAfterBeLogContains {
@@ -617,11 +617,11 @@ where
         BackendInit {
             index: usize,
             token: String,
-            process_id: novarocks_types::BackendProcessId,
+            process_id: novarocks_types::WorkerProcessId,
             /// The token-scoped rendezvous marker of this fault's protocol.
             marker: &'static str,
         },
-        FrontendPhase {
+        CoordinatorPhase {
             phase: crate::types::QueryLifecyclePhase,
             marker_count: u64,
         },
@@ -647,12 +647,12 @@ where
 
     let faults = [
         meta.kill_fe_after_mv_known_committed_before_projector_cas
-            .then_some(PostQueryFault::KillFrontendAfterMvKnownCommittedBeforeProjectorCas),
+            .then_some(PostQueryFault::KillCoordinatorAfterMvKnownCommittedBeforeProjectorCas),
         meta.restart_be_after_establish_participation_index
             .map(PostQueryFault::RestartBackendAfterEstablishParticipation),
         meta.kill_fe_after_be_log_contains
             .as_deref()
-            .map(|pattern| PostQueryFault::KillFrontendAfterBeLogContains {
+            .map(|pattern| PostQueryFault::KillCoordinatorAfterBeLogContains {
                 pattern: pattern.to_string(),
             }),
         meta.kill_be_after_be_log_contains.as_ref().map(|fault| {
@@ -726,7 +726,7 @@ where
                 }
             }
             PostQueryFault::CancelQueryAfterBeLogContains { pattern, .. }
-            | PostQueryFault::KillFrontendAfterBeLogContains { pattern } => {
+            | PostQueryFault::KillCoordinatorAfterBeLogContains { pattern } => {
                 let counts = (0..server.be_count())
                     .map(|index| server.be_log_count(index, &pattern))
                     .collect::<Result<Vec<_>>>()?;
@@ -749,19 +749,19 @@ where
                         .context("restart-after-EstablishParticipation fault has no armed token")?,
                     // The harness already parses it: a process identity crosses
                     // this boundary as a type, not as text to re-parse.
-                    process_id: server.backend_process_id(index)?,
+                    process_id: server.worker_process_id(index)?,
                     marker: PARTICIPATION_ESTABLISH_OBSERVED,
                 }
             }
             PostQueryFault::CancelQueryAtLifecyclePhase { phase, .. }
             | PostQueryFault::KillBackendAtLifecyclePhase { phase, .. } => {
-                FaultBaseline::FrontendPhase {
+                FaultBaseline::CoordinatorPhase {
                     phase,
                     marker_count: lifecycle_phase_marker_count(&server.fe_log_contents()?, phase)?
                         as u64,
                 }
             }
-            PostQueryFault::KillFrontendAfterMvKnownCommittedBeforeProjectorCas => {
+            PostQueryFault::KillCoordinatorAfterMvKnownCommittedBeforeProjectorCas => {
                 FaultBaseline::MvKnownCommittedBeforeProjectorCas {
                     marker_count: server
                         .fe_log_count(novarocks_failpoint::observation_marker::MV_PROJECTOR_PHASE)?
@@ -831,7 +831,7 @@ where
                     } => server.be_log_contents(*index)?.lines().any(|line| {
                         line.contains(marker) && line.contains(&format!("token={token}"))
                     }),
-                    FaultBaseline::FrontendPhase {
+                    FaultBaseline::CoordinatorPhase {
                         phase,
                         marker_count,
                     } => {
@@ -898,7 +898,7 @@ where
                     .map_err(|_| anyhow::anyhow!("server handle mutex is poisoned"))?;
                 let mut evidence_execution = match (&baseline, &fault) {
                     (
-                        FaultBaseline::FrontendPhase {
+                        FaultBaseline::CoordinatorPhase {
                             phase,
                             marker_count,
                         },
@@ -949,18 +949,18 @@ where
                         PostQueryFault::KillBackendAfterBeLogContains { index, .. } => {
                             server.kill_be(index)?
                         }
-                        PostQueryFault::KillFrontendAfterBeLogContains { .. } => {
+                        PostQueryFault::KillCoordinatorAfterBeLogContains { .. } => {
                             // The coordinator dies and nothing replaces it, so
                             // every backend has to reach its own conclusion
                             // from the query execution lease running out. The
                             // step's own BE-log directives are what assert
                             // that; this action only removes the coordinator
-                            // and puts a frontend back for the next step.
+                            // and puts a coordinator back for the next step.
                             server.kill_fe()?;
                             server.clear_query_lifecycle_faults()?;
                             server.restart_fe_until(deadline)?;
                         }
-                        PostQueryFault::KillFrontendAfterMvKnownCommittedBeforeProjectorCas => {
+                        PostQueryFault::KillCoordinatorAfterMvKnownCommittedBeforeProjectorCas => {
                             println!(
                                 "MV known-committed projector barrier PASS: lake package observed, projector CAS not entered"
                             );
@@ -999,7 +999,7 @@ where
                     &fault,
                     PostQueryFault::CancelQueryAfterBeLogContains { .. }
                         | PostQueryFault::CancelQueryAtLifecyclePhase { .. }
-                        | PostQueryFault::KillFrontendAfterBeLogContains { .. }
+                        | PostQueryFault::KillCoordinatorAfterBeLogContains { .. }
                 ) {
                     deadline_cancel_sent = true;
                 }
@@ -1215,7 +1215,7 @@ fn restart_backend_and_prove_no_restore(
     server: &mut dyn TestClusterOwner,
     index: usize,
     token: &str,
-    process_id: novarocks_types::BackendProcessId,
+    process_id: novarocks_types::WorkerProcessId,
     marker: &'static str,
     rendezvous: &str,
     contract: RestartNonRestoreContract,
@@ -1228,7 +1228,7 @@ fn restart_backend_and_prove_no_restore(
         .context("restart marker is missing execution_id")?;
     let observed_process_id = marker_field(rendezvous, "process_id")
         .context("restart marker is missing process_id")?
-        .parse::<novarocks_types::BackendProcessId>()
+        .parse::<novarocks_types::WorkerProcessId>()
         .context("restart marker has invalid process_id")?;
     if observed_process_id != process_id {
         bail!(
@@ -1239,7 +1239,7 @@ fn restart_backend_and_prove_no_restore(
         bail!("original deadline expired before backend restart");
     }
     server.restart_be_until(index, deadline)?;
-    let new_process_id = server.backend_process_id(index)?;
+    let new_process_id = server.worker_process_id(index)?;
     if new_process_id == process_id {
         bail!(
             "BE[{index}] restart did not replace process identity: old={process_id} new={new_process_id}"
@@ -1263,13 +1263,13 @@ fn restart_backend_and_prove_no_restore(
 fn validate_restarted_process_has_no_attempt_evidence(
     new_log: &str,
     old_execution: &str,
-    old_process_id: novarocks_types::BackendProcessId,
-    new_process_id: novarocks_types::BackendProcessId,
+    old_process_id: novarocks_types::WorkerProcessId,
+    new_process_id: novarocks_types::WorkerProcessId,
     contract: RestartNonRestoreContract,
 ) -> Result<()> {
     if old_process_id == new_process_id {
         bail!(
-            "restarted BE retained process identity {old_process_id} instead of receiving a new BackendProcessId"
+            "restarted BE retained process identity {old_process_id} instead of receiving a new WorkerProcessId"
         );
     }
     for forbidden in contract.forbidden {
@@ -2129,7 +2129,7 @@ mod tests {
         );
     }
 
-    fn restart_process_id(seed: &str) -> novarocks_types::BackendProcessId {
+    fn restart_process_id(seed: &str) -> novarocks_types::WorkerProcessId {
         seed.parse().expect("fixture UUIDv7 backend process id")
     }
 
@@ -2166,7 +2166,7 @@ mod tests {
             self.restarts.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
-        fn backend_process_id(&self, _index: usize) -> Result<novarocks_types::BackendProcessId> {
+        fn worker_process_id(&self, _index: usize) -> Result<novarocks_types::WorkerProcessId> {
             Ok(restart_process_id("018f3d8a-2b4c-7d6f-8f90-123456789abc"))
         }
         fn be_current_log_contents(&self, _index: usize) -> Result<String> {
@@ -2197,7 +2197,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("be.log");
         std::fs::write(&log, "").unwrap();
-        let token = format!("durable-{}", novarocks_types::BackendProcessId::new_v7());
+        let token = format!("durable-{}", novarocks_types::WorkerProcessId::new_v7());
         let rendezvous = RestartAfterEstablishRendezvous::bind(&token).unwrap();
         let path = rendezvous.path.clone();
         let original = restart_process_id("018f3d8a-2b4c-7d6e-8f90-123456789abc");
@@ -2357,7 +2357,7 @@ mod tests {
             process_id,
             TASK_RESTART_CONTRACT,
         )
-        .expect_err("restart must install a new BackendProcessId");
+        .expect_err("restart must install a new WorkerProcessId");
         assert!(error.to_string().contains("retained process identity"));
     }
 
@@ -2373,7 +2373,7 @@ mod tests {
             novarocks_failpoint::observation_marker::PARTICIPATION_ESTABLISH_APPLIED,
             novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED,
         ] {
-            let log = format!("{marker} execution_id=10:20:1 frontend=fe backend={new}\n");
+            let log = format!("{marker} execution_id=10:20:1 coordinator=fe backend={new}\n");
             let error = validate_restarted_process_has_no_attempt_evidence(
                 &log,
                 "10:20:1",

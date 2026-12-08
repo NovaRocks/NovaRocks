@@ -78,7 +78,7 @@ impl ProcessTermination {
 type RoleJobResult = anyhow::Result<()>;
 
 enum PrimaryRole {
-    Frontend(RoleJobResult),
+    Coordinator(RoleJobResult),
     Backend(RoleJobResult),
     Shutdown,
 }
@@ -97,36 +97,36 @@ fn unexpected_exit(role: &str, result: Result<(), String>) -> String {
     }
 }
 
-/// Run the normal frontend and backend applications as one supervised process.
+/// Run the normal coordinator and backend applications as one supervised process.
 ///
 /// The first role failure (or termination signal) is the sole shutdown
-/// authority. A normal termination drains the frontend before it stops the
+/// authority. A normal termination drains the coordinator before it stops the
 /// backend, preserving the deployable FE/BE shutdown ordering even in the
 /// all-in-one test topology.
-pub async fn supervise_all_in_one<Frontend, Backend, Shutdown>(
-    frontend: Frontend,
+pub async fn supervise_all_in_one<Coordinator, Backend, Shutdown>(
+    coordinator: Coordinator,
     backend: Backend,
-    frontend_stop_tx: RoleStopRequest,
+    coordinator_stop_tx: RoleStopRequest,
     backend_stop_tx: RoleStopRequest,
     shutdown: Shutdown,
 ) -> anyhow::Result<()>
 where
-    Frontend: Future<Output = anyhow::Result<()>>,
+    Coordinator: Future<Output = anyhow::Result<()>>,
     Backend: Future<Output = anyhow::Result<()>>,
     Shutdown: Future<Output = ()>,
 {
     // Design: ADR-0108 (docs/adr/ADR-0108-native-role-launch-and-management-surfaces.md)
-    tokio::pin!(frontend);
+    tokio::pin!(coordinator);
     tokio::pin!(backend);
     let primary = tokio::select! {
         biased;
         _ = shutdown => PrimaryRole::Shutdown,
-        result = &mut frontend => PrimaryRole::Frontend(result),
+        result = &mut coordinator => PrimaryRole::Coordinator(result),
         result = &mut backend => PrimaryRole::Backend(result),
     };
     match primary {
-        PrimaryRole::Frontend(result) => {
-            let primary = unexpected_exit("frontend", role_outcome("frontend", result));
+        PrimaryRole::Coordinator(result) => {
+            let primary = unexpected_exit("coordinator", role_outcome("coordinator", result));
             backend_stop_tx.request();
             match role_outcome("backend cleanup", backend.await) {
                 Ok(()) => Err(anyhow!(primary)),
@@ -135,8 +135,8 @@ where
         }
         PrimaryRole::Backend(result) => {
             let primary = unexpected_exit("backend", role_outcome("backend", result));
-            frontend_stop_tx.request();
-            match role_outcome("frontend cleanup", frontend.await) {
+            coordinator_stop_tx.request();
+            match role_outcome("coordinator cleanup", coordinator.await) {
                 Ok(()) => Err(anyhow!(primary)),
                 Err(cleanup) => Err(anyhow!("{primary}; cleanup: {cleanup}")),
             }
@@ -144,15 +144,17 @@ where
         PrimaryRole::Shutdown => {
             // The FE owns admission. Let it stop new work and finish (or apply
             // its own deadline cancellation) before withdrawing BE execution.
-            frontend_stop_tx.request();
-            let frontend = role_outcome("frontend cleanup", frontend.await);
+            coordinator_stop_tx.request();
+            let coordinator = role_outcome("coordinator cleanup", coordinator.await);
             backend_stop_tx.request();
             let backend = role_outcome("backend cleanup", backend.await);
-            match (frontend, backend) {
+            match (coordinator, backend) {
                 (Ok(()), Ok(())) => Ok(()),
-                (Err(frontend), Ok(())) => Err(anyhow!("{frontend}")),
+                (Err(coordinator), Ok(())) => Err(anyhow!("{coordinator}")),
                 (Ok(()), Err(backend)) => Err(anyhow!("{backend}")),
-                (Err(frontend), Err(backend)) => Err(anyhow!("{frontend}; cleanup: {backend}")),
+                (Err(coordinator), Err(backend)) => {
+                    Err(anyhow!("{coordinator}; cleanup: {backend}"))
+                }
             }
         }
     }
@@ -190,20 +192,20 @@ mod tests {
     }
 
     #[test]
-    fn frontend_failure_stops_backend_before_returning() {
+    fn coordinator_failure_stops_backend_before_returning() {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         runtime.block_on(async {
-            let (frontend_stop_tx, _frontend_stop_rx) = role_stop_channel();
+            let (coordinator_stop_tx, _coordinator_stop_rx) = role_stop_channel();
             let (backend_stop_tx, backend_stop_rx) = role_stop_channel();
             let (stopped_tx, stopped_rx) = tokio::sync::oneshot::channel();
             let result = supervise_all_in_one(
-                async { Err(anyhow::anyhow!("frontend listener failed")) },
+                async { Err(anyhow::anyhow!("coordinator listener failed")) },
                 async move {
                     backend_stop_rx.wait().await;
                     stopped_tx.send(()).expect("record backend stop");
                     Ok(())
                 },
-                frontend_stop_tx,
+                coordinator_stop_tx,
                 backend_stop_tx,
                 future::pending(),
             )
@@ -214,7 +216,7 @@ mod tests {
                 result
                     .unwrap_err()
                     .to_string()
-                    .contains("frontend listener failed")
+                    .contains("coordinator listener failed")
             );
             stopped_rx
                 .await
@@ -223,20 +225,20 @@ mod tests {
     }
 
     #[test]
-    fn backend_failure_stops_frontend_before_returning() {
+    fn backend_failure_stops_coordinator_before_returning() {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         runtime.block_on(async {
-            let (frontend_stop_tx, frontend_stop_rx) = role_stop_channel();
+            let (coordinator_stop_tx, coordinator_stop_rx) = role_stop_channel();
             let (backend_stop_tx, _backend_stop_rx) = role_stop_channel();
             let (stopped_tx, stopped_rx) = tokio::sync::oneshot::channel();
             let result = supervise_all_in_one(
                 async move {
-                    frontend_stop_rx.wait().await;
-                    stopped_tx.send(()).expect("record frontend stop");
+                    coordinator_stop_rx.wait().await;
+                    stopped_tx.send(()).expect("record coordinator stop");
                     Ok(())
                 },
                 async { Err(anyhow::anyhow!("backend listener failed")) },
-                frontend_stop_tx,
+                coordinator_stop_tx,
                 backend_stop_tx,
                 future::pending(),
             )
@@ -251,7 +253,7 @@ mod tests {
             );
             stopped_rx
                 .await
-                .expect("frontend must observe stop before return");
+                .expect("coordinator must observe stop before return");
         });
     }
 
@@ -259,39 +261,41 @@ mod tests {
     fn shutdown_waits_for_both_roles() {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         runtime.block_on(async {
-            let (frontend_stop_tx, frontend_stop_rx) = role_stop_channel();
+            let (coordinator_stop_tx, coordinator_stop_rx) = role_stop_channel();
             let (backend_stop_tx, backend_stop_rx) = role_stop_channel();
-            let frontend_drained = Arc::new(AtomicBool::new(false));
+            let coordinator_drained = Arc::new(AtomicBool::new(false));
             let backend_checked_drain = Arc::new(AtomicBool::new(false));
-            let (frontend_stopped_tx, frontend_stopped_rx) = tokio::sync::oneshot::channel();
+            let (coordinator_stopped_tx, coordinator_stopped_rx) = tokio::sync::oneshot::channel();
             let (backend_stopped_tx, backend_stopped_rx) = tokio::sync::oneshot::channel();
-            let frontend_drained_for_task = Arc::clone(&frontend_drained);
+            let coordinator_drained_for_task = Arc::clone(&coordinator_drained);
             let backend_checked_drain_for_task = Arc::clone(&backend_checked_drain);
             let result = supervise_all_in_one(
                 async move {
-                    frontend_stop_rx.wait().await;
-                    frontend_drained_for_task.store(true, Ordering::SeqCst);
-                    frontend_stopped_tx.send(()).expect("record frontend stop");
+                    coordinator_stop_rx.wait().await;
+                    coordinator_drained_for_task.store(true, Ordering::SeqCst);
+                    coordinator_stopped_tx
+                        .send(())
+                        .expect("record coordinator stop");
                     Ok(())
                 },
                 async move {
                     backend_stop_rx.wait().await;
                     assert!(
-                        frontend_drained.load(Ordering::SeqCst),
-                        "backend must stop only after frontend drain completes"
+                        coordinator_drained.load(Ordering::SeqCst),
+                        "backend must stop only after coordinator drain completes"
                     );
                     backend_checked_drain_for_task.store(true, Ordering::SeqCst);
                     backend_stopped_tx.send(()).expect("record backend stop");
                     Ok(())
                 },
-                frontend_stop_tx,
+                coordinator_stop_tx,
                 backend_stop_tx,
                 async {},
             )
             .await;
 
             assert!(result.is_ok(), "{result:?}");
-            frontend_stopped_rx.await.expect("frontend stopped");
+            coordinator_stopped_rx.await.expect("coordinator stopped");
             backend_stopped_rx.await.expect("backend stopped");
             assert!(backend_checked_drain.load(Ordering::SeqCst));
         });
@@ -301,22 +305,25 @@ mod tests {
     fn primary_failure_keeps_cleanup_failure_as_diagnostic() {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         runtime.block_on(async {
-            let (frontend_stop_tx, _frontend_stop_rx) = role_stop_channel();
+            let (coordinator_stop_tx, _coordinator_stop_rx) = role_stop_channel();
             let (backend_stop_tx, backend_stop_rx) = role_stop_channel();
             let error = supervise_all_in_one(
-                async { Err(anyhow::anyhow!("frontend failed first")) },
+                async { Err(anyhow::anyhow!("coordinator failed first")) },
                 async move {
                     backend_stop_rx.wait().await;
                     Err(anyhow::anyhow!("backend cleanup failed"))
                 },
-                frontend_stop_tx,
+                coordinator_stop_tx,
                 backend_stop_tx,
                 future::pending(),
             )
             .await
             .expect_err("primary failure must be returned");
             let diagnostic = error.to_string();
-            assert!(diagnostic.contains("frontend failed first"), "{diagnostic}");
+            assert!(
+                diagnostic.contains("coordinator failed first"),
+                "{diagnostic}"
+            );
             assert!(
                 diagnostic.contains("backend cleanup failed"),
                 "{diagnostic}"

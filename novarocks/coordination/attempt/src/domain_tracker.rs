@@ -506,7 +506,7 @@ mod tests {
 
     use novarocks_execution_contract::SplitWatermark;
     use novarocks_types::identity::{
-        AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+        AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
     };
 
     use super::*;
@@ -591,8 +591,8 @@ mod tests {
         }
     }
 
-    fn backend(value: u8) -> BackendProcessId {
-        BackendProcessId::try_from_bytes([0, 0, 0, 0, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, value])
+    fn backend(value: u8) -> WorkerProcessId {
+        WorkerProcessId::try_from_bytes([0, 0, 0, 0, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, value])
             .unwrap()
     }
 

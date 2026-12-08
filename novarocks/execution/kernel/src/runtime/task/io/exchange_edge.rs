@@ -340,7 +340,7 @@ impl EdgeGrantState {
 /// Every outbound edge of one producer task, each with its own gate.
 ///
 /// The set is frozen at construction from the descriptor's outbound edges and
-/// never grows. Opening is the only mutation the frontend can drive, and it is
+/// never grows. Opening is the only mutation the coordinator can drive, and it is
 /// monotonic: this release has no close, reopen, or reconfigure operation.
 #[derive(Debug)]
 pub struct ExchangeEdgeGates {
@@ -500,9 +500,9 @@ impl ExchangeEdgeGates {
         }
     }
 
-    /// The permission the frontend granted, which is monotonic and is never
+    /// The permission the coordinator granted, which is monotonic and is never
     /// taken back. A destination's later departure changes what the producer
-    /// does, not what the frontend decided, so the two answers are separate.
+    /// does, not what the coordinator decided, so the two answers are separate.
     pub fn granted_permission(&self, edge: ExchangeEdgeId) -> Option<EdgeSendPermission> {
         self.granted
             .lock()
@@ -588,7 +588,7 @@ mod tests {
     use crate::task_execution::identity::TaskIdentity;
     use novarocks_types::UniqueId;
     use novarocks_types::identity::{
-        AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+        AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
     };
     use std::num::NonZeroU32;
     use std::sync::Arc;
@@ -863,7 +863,7 @@ mod tests {
         assert_eq!(
             gates.granted_permission(edge(1)),
             Some(EdgeSendPermission::Open),
-            "the frontend's grant is monotonic; the departure is a separate fact"
+            "the coordinator's grant is monotonic; the departure is a separate fact"
         );
 
         assert_eq!(
@@ -955,7 +955,7 @@ mod tests {
 
     #[test]
     fn gates_are_frozen_from_the_descriptors_outbound_edges() {
-        let backend = BackendProcessId::new_v7();
+        let backend = WorkerProcessId::new_v7();
         let identity = |task: u32| {
             TaskIdentity::new(
                 QueryExecutionId::new(QueryId::new(7, 9), AttemptId::new(1).expect("nonzero"))

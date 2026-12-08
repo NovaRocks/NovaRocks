@@ -53,22 +53,22 @@ pub enum BackendMaterializationOwner {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum BackendFrontendFeedbackMode {
+enum WorkerCoordinatorFeedbackMode {
     Optional,
     EmptyContentDemand,
     RequiredScopePresence,
 }
 
-/// Sealed authority for one terminal Frontend feedback publication.
+/// Sealed authority for one terminal Coordinator feedback publication.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct BackendFrontendFeedbackPublication {
+pub struct WorkerCoordinatorFeedbackPublication {
     publisher_owner: BackendMaterializationOwner,
     contract_digest: [u8; 32],
     max_encoded_domain_bytes: usize,
-    mode: BackendFrontendFeedbackMode,
+    mode: WorkerCoordinatorFeedbackMode,
 }
 
-impl BackendFrontendFeedbackPublication {
+impl WorkerCoordinatorFeedbackPublication {
     pub fn new(
         publisher_owner: BackendMaterializationOwner,
         contract_digest: [u8; 32],
@@ -81,7 +81,7 @@ impl BackendFrontendFeedbackPublication {
             publisher_owner,
             contract_digest,
             max_encoded_domain_bytes,
-            mode: BackendFrontendFeedbackMode::Optional,
+            mode: WorkerCoordinatorFeedbackMode::Optional,
         })
     }
 
@@ -99,36 +99,36 @@ impl BackendFrontendFeedbackPublication {
 
     pub fn with_empty_content_demand(mut self, enabled: bool) -> Self {
         self.mode = if enabled {
-            BackendFrontendFeedbackMode::EmptyContentDemand
+            WorkerCoordinatorFeedbackMode::EmptyContentDemand
         } else {
-            BackendFrontendFeedbackMode::Optional
+            WorkerCoordinatorFeedbackMode::Optional
         };
         self
     }
 
     pub fn with_required_scope_presence(mut self) -> Result<Self, BackendParticipantInstallError> {
-        if self.mode != BackendFrontendFeedbackMode::Optional
+        if self.mode != WorkerCoordinatorFeedbackMode::Optional
             || self.publisher_owner != BackendMaterializationOwner::DirectSource
         {
             return Err(BackendParticipantInstallError::InvalidFeedbackPublication);
         }
-        self.mode = BackendFrontendFeedbackMode::RequiredScopePresence;
+        self.mode = WorkerCoordinatorFeedbackMode::RequiredScopePresence;
         Ok(self)
     }
 
     pub const fn publishes_empty_content_demand(&self) -> bool {
-        matches!(self.mode, BackendFrontendFeedbackMode::EmptyContentDemand)
+        matches!(self.mode, WorkerCoordinatorFeedbackMode::EmptyContentDemand)
     }
 
     pub const fn publishes_required_scope_presence(&self) -> bool {
         matches!(
             self.mode,
-            BackendFrontendFeedbackMode::RequiredScopePresence
+            WorkerCoordinatorFeedbackMode::RequiredScopePresence
         )
     }
 
     pub const fn publishes_exact_empty_membership(&self) -> bool {
-        !matches!(self.mode, BackendFrontendFeedbackMode::Optional)
+        !matches!(self.mode, WorkerCoordinatorFeedbackMode::Optional)
     }
 }
 
@@ -395,7 +395,7 @@ pub struct BackendChannelInstall {
     consumers: BTreeMap<RuntimeFilterBindingId, BackendConsumerInstall>,
     outbound_materialization_groups:
         BTreeMap<ConsumerProfileId, BackendOutboundMaterializationGroup>,
-    frontend_feedback_publication: Option<BackendFrontendFeedbackPublication>,
+    coordinator_feedback_publication: Option<WorkerCoordinatorFeedbackPublication>,
 }
 
 impl BackendChannelInstall {
@@ -463,13 +463,13 @@ impl BackendChannelInstall {
             producers: producer_map,
             consumers: consumer_map,
             outbound_materialization_groups: groups,
-            frontend_feedback_publication: None,
+            coordinator_feedback_publication: None,
         })
     }
 
-    pub fn with_frontend_feedback_publication(
+    pub fn with_coordinator_feedback_publication(
         mut self,
-        publication: BackendFrontendFeedbackPublication,
+        publication: WorkerCoordinatorFeedbackPublication,
     ) -> Result<Self, BackendParticipantInstallError> {
         let RuntimeFilterExecutionContract::Membership(schema) = &self.execution_contract else {
             return Err(BackendParticipantInstallError::InvalidFeedbackPublication);
@@ -511,7 +511,7 @@ impl BackendChannelInstall {
         {
             return Err(invalid);
         }
-        self.frontend_feedback_publication = Some(publication);
+        self.coordinator_feedback_publication = Some(publication);
         Ok(self)
     }
 
@@ -554,10 +554,10 @@ impl BackendChannelInstall {
     ) -> &BTreeMap<ConsumerProfileId, BackendOutboundMaterializationGroup> {
         &self.outbound_materialization_groups
     }
-    pub const fn frontend_feedback_publication(
+    pub const fn coordinator_feedback_publication(
         &self,
-    ) -> Option<&BackendFrontendFeedbackPublication> {
-        self.frontend_feedback_publication.as_ref()
+    ) -> Option<&WorkerCoordinatorFeedbackPublication> {
+        self.coordinator_feedback_publication.as_ref()
     }
 }
 
@@ -582,7 +582,7 @@ impl BackendParticipantInstall {
         let mut has_optional_feedback = false;
         let invalid = BackendParticipantInstallError::InvalidFeedbackPublication;
         for channel in channels {
-            if let Some(publication) = channel.frontend_feedback_publication() {
+            if let Some(publication) = channel.coordinator_feedback_publication() {
                 if publication.publishes_required_scope_presence() {
                     let (binding, producer) =
                         channel.producers().first_key_value().ok_or(invalid)?;
