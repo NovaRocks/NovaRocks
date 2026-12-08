@@ -86,6 +86,12 @@ pub struct AttemptLifecyclePolicy {
     pub observe_task_summaries: bool,
 }
 
+impl AttemptLifecyclePolicy {
+    pub const fn reads_final_task_info(self) -> bool {
+        self.retain_diagnostics || self.observe_task_summaries
+    }
+}
+
 /// Passive projection of the original accepted computation cut. It does not
 /// grant publication, cleanup, or a newly extended observation window.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

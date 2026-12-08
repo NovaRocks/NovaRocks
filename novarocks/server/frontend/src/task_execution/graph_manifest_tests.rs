@@ -1145,13 +1145,17 @@ fn original_manifest_and_passive_activation_form_one_attempt_host_projection() {
         prepared,
         &mut establish_preparation,
         AttemptActivationInputs {
-                    observe_task_summaries: false,
             identity: activation,
             authorization_limits,
             replacement_admissions: None,
             ids: IdSeed::new(1, 100),
             initial_now: MonotonicInstant::from_origin(Duration::from_secs(2)),
-            retain_diagnostics: true,
+            lifecycle: novarocks_coordination_types::AttemptLifecyclePolicy {
+                completion:
+                    novarocks_coordination_types::AttemptCompletionPolicy::AcceptedRootSuccessSeal,
+                retain_diagnostics: true,
+                observe_task_summaries: false,
+            },
             observe_dev_root: false,
             observe_lifecycle_diagnostics: false,
         },

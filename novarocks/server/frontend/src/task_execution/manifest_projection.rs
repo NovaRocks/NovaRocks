@@ -35,7 +35,7 @@ use novarocks_attempt::{
 };
 use novarocks_coordination_types::{
     AttemptActivation, AttemptActivationIdentity, AttemptAuthorizationLimits,
-    AttemptCompletionPolicy, AttemptInheritedAdmission, AttemptLifecyclePolicy, MonotonicInstant,
+    AttemptInheritedAdmission, AttemptLifecyclePolicy, MonotonicInstant,
 };
 use novarocks_execution_contract::BackendProcessDescriptor;
 use novarocks_execution_contract::{AdmissionEpochCapability, ParticipationRef, TaskIdentity};
@@ -261,8 +261,7 @@ pub(crate) struct AttemptActivationInputs<'a> {
     pub(crate) replacement_admissions: Option<&'a [ReplacementWorkerAdmissionEvidence]>,
     pub(crate) ids: IdSeed,
     pub(crate) initial_now: MonotonicInstant,
-    pub(crate) retain_diagnostics: bool,
-    pub(crate) observe_task_summaries: bool,
+    pub(crate) lifecycle: AttemptLifecyclePolicy,
     pub(crate) observe_dev_root: bool,
     pub(crate) observe_lifecycle_diagnostics: bool,
 }
@@ -410,11 +409,7 @@ impl AttemptManifestProjection {
         let start = FrozenManifestStart {
             activation: AttemptActivation {
                 identity,
-                policy: AttemptLifecyclePolicy {
-                    completion: AttemptCompletionPolicy::AcceptedRootSuccessSeal,
-                    retain_diagnostics: activation.retain_diagnostics,
-                    observe_task_summaries: activation.observe_task_summaries,
-                },
+                policy: activation.lifecycle,
                 inherited_admissions,
             },
             plan: FrozenAttemptPlan {

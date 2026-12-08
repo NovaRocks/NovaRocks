@@ -126,7 +126,7 @@ pub(crate) struct AttemptActorRegistration {
     failure_work: ScopedWorkRef,
     dynamic_pump: Option<PayloadRef>,
     split_pump: Option<PayloadRef>,
-    retain_diagnostics: bool,
+    read_final_task_info: bool,
     root_control: RootControlBinding,
     ordered_host: Option<OrderedObservationHost>,
     ordered_bound: bool,
@@ -424,7 +424,7 @@ impl AttemptActorRegistration {
         split: Option<&Arc<SplitPump>>,
     ) -> Result<AttemptPumpSource, AttemptRegistrationError> {
         if self.dynamic_pump.is_some() != dynamic.is_some()
-            || self.retain_diagnostics != diagnostics.is_some()
+            || self.read_final_task_info != diagnostics.is_some()
             || self.split_pump != split.map(|pump| pump.reference())
         {
             return Err(AttemptRegistrationError::InvalidConfig(
@@ -1645,7 +1645,7 @@ impl AttemptActor {
             .pumps
             .iter()
             .find_map(|(id, kind)| (*kind == PumpKind::SplitAssignment).then_some(*id));
-        let retain_diagnostics = start.activation.policy.retain_diagnostics;
+        let read_final_task_info = start.activation.policy.reads_final_task_info();
         let core = Core::new(start).map_err(AttemptRegistrationError::Core)?;
         let adapter = Self {
             actor,
@@ -1696,7 +1696,7 @@ impl AttemptActor {
             failure_work: failure_work.reference(),
             dynamic_pump,
             split_pump,
-            retain_diagnostics,
+            read_final_task_info,
             root_control,
             ordered_host: None,
             ordered_bound: false,

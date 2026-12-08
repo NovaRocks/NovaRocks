@@ -101,9 +101,9 @@ impl AttemptHostGeometry {
         dispatch: DispatchBudget,
         layout: &RpcTransportCapacity,
         pumps: &[(PayloadRef, PumpKind)],
-        retain_diagnostics: bool,
+        read_final_task_info: bool,
     ) -> Result<Self, &'static str> {
-        let pumps = Pumps::from_plan(pumps, retain_diagnostics)?;
+        let pumps = Pumps::from_plan(pumps, read_final_task_info)?;
         let transport = layout.transport_budget();
         let [ordinary, control] =
             transport_roles(participants.get(), dispatch, layout).ok_or(OVERFLOW)?;
@@ -177,7 +177,7 @@ impl AttemptHostGeometry {
                 != self.transport.max_query_backend_queued_operations()
             || plan.transport.max_backend_queued_operations
                 != self.transport.max_backend_queued_operations()
-            || Pumps::from_plan(&plan.pumps, start.activation.policy.retain_diagnostics)?
+            || Pumps::from_plan(&plan.pumps, start.activation.policy.reads_final_task_info())?
                 != self.pumps
         {
             return Err("attempt host geometry differs from its frozen start");

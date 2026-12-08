@@ -61,7 +61,9 @@ use novarocks_control_runtime_core::{
     owned_storage::OwnedSlotNeed,
     scope::WorkKind,
 };
-use novarocks_coordination_types::MonotonicClock;
+use novarocks_coordination_types::{
+    AttemptCompletionPolicy, AttemptLifecyclePolicy, MonotonicClock,
+};
 use novarocks_execution_contract::{SafeDetail, failure::FailureProjection};
 use novarocks_query::{
     api::{AttemptPreparationFailure, StatementBackendHealthFailure},
@@ -223,6 +225,12 @@ impl InstallAttemptHost<'_> {
                 .map(|row| (row.task_key(), row.identity()))
                 .collect()
         });
+        let lifecycle = AttemptLifecyclePolicy {
+            completion: AttemptCompletionPolicy::AcceptedRootSuccessSeal,
+            retain_diagnostics,
+            observe_task_summaries,
+        };
+        let reads_final_info = lifecycle.reads_final_task_info();
         let projected = AttemptManifestProjection::from_prepared_manifest(
             prepared,
             establish,
@@ -232,8 +240,7 @@ impl InstallAttemptHost<'_> {
                 replacement_admissions: replacements,
                 ids,
                 initial_now,
-                retain_diagnostics,
-                observe_task_summaries,
+                lifecycle,
                 observe_dev_root,
                 observe_lifecycle_diagnostics: observe_lifecycle,
             },
@@ -262,7 +269,7 @@ impl InstallAttemptHost<'_> {
             dispatch,
             layout,
             projected.pumps(),
-            retain_diagnostics || observe_task_summaries,
+            reads_final_info,
         ) {
             Ok(geometry) => geometry,
             Err(error) => {
@@ -488,8 +495,7 @@ impl InstallAttemptHost<'_> {
                 .install_creation(reference, original)
                 .unwrap_or_else(|original| std::panic::resume_unwind(Box::new(original)));
         }
-        let diagnostic_reads =
-            (retain_diagnostics || observe_task_summaries).then(|| DiagnosticRecords::new(results));
+        let diagnostic_reads = reads_final_info.then(|| DiagnosticRecords::new(results));
         #[allow(unused_mut)]
         let mut publication = PublicationRecord::new(
             activation,
