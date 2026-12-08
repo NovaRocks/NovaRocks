@@ -132,13 +132,13 @@ impl DriverFundingTurn {
     }
 
     pub(in crate::exec::pipeline) fn advance_first_pages(&mut self) -> ExecutionResult<()> {
+        // Ready still holds an unconsumed result. Retirement must be able to
+        // withdraw it until the original operator takes it from the request.
         self.requests.retain(|entry| {
-            entry.request.upgrade().is_some_and(|request| {
-                !matches!(
-                    request.status(),
-                    FundingRequestStatus::Ready | FundingRequestStatus::Withdrawn
-                )
-            })
+            entry
+                .request
+                .upgrade()
+                .is_some_and(|request| !matches!(request.status(), FundingRequestStatus::Withdrawn))
         });
         if !self.requests.iter().any(|entry| entry.first_page_due) {
             return Ok(());

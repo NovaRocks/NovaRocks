@@ -566,3 +566,191 @@ fn zero_slice_rotates_settlement_pages_through_the_original_dataflow() {
     drop(driver);
     runtime.shutdown_driver_execution().unwrap();
 }
+
+#[test]
+fn ready_authorization_is_withdrawn_before_the_original_operator_exits() {
+    use crate::exec::pipeline::{operator::FinishWatch, shape::ControlStep};
+    use crate::runtime::{
+        node_memory::{FundingAttempt, FundingAttemptPhase, FundingOperation},
+        observable::Observable,
+        task::{ExecutionFailure, TaskCancelDetail},
+    };
+    use novarocks_memory::{
+        Account, CoverageReceipt, MemoryAuthority, RecordVisitBudget, SettlementNext,
+        SettlementProgress,
+    };
+    use std::{sync::atomic::AtomicBool, time::Duration};
+
+    struct Authorization(Arc<AtomicUsize>);
+
+    impl Drop for Authorization {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    struct Request {
+        coverage: CoverageReceipt,
+        granted: Arc<AtomicBool>,
+        refunds: Arc<AtomicUsize>,
+    }
+
+    impl FundingOperation for Request {
+        type Authorization = Authorization;
+
+        fn requested_growth(&self) -> u64 {
+            1
+        }
+
+        fn attempt(
+            &mut self,
+            _: &MemoryAuthority,
+            _: &Account,
+            _: &mut RecordVisitBudget,
+            phase: FundingAttemptPhase,
+        ) -> FundingAttempt<Authorization> {
+            match phase {
+                FundingAttemptPhase::Initial => FundingAttempt::Pending(SettlementProgress {
+                    coverage: self.coverage.clone(),
+                    refusal: None,
+                    next: SettlementNext::Scan,
+                }),
+                FundingAttemptPhase::Settlement => {
+                    assert!(!self.granted.swap(true, Ordering::Relaxed));
+                    FundingAttempt::Granted(Authorization(self.refunds.clone()))
+                }
+            }
+        }
+    }
+
+    struct Sink {
+        operation: Option<Request>,
+        request: Option<FundingRequest<Request>>,
+        stopped: Arc<AtomicBool>,
+        exited: Arc<AtomicBool>,
+        changed: Arc<Observable>,
+        failure: ExecutionFailure,
+    }
+
+    impl OperatorLifecycle for Sink {
+        fn name(&self) -> &str {
+            "FUNDING_SINK_WITH_PENDING_EXIT"
+        }
+
+        fn pending_finish(&self) -> Option<FinishWatch> {
+            (self.stopped.load(Ordering::Relaxed) && !self.exited.load(Ordering::Relaxed))
+                .then(|| FinishWatch::Notify(self.changed.clone()))
+        }
+    }
+
+    impl StepOperator for Sink {
+        fn control_observable(&self) -> Option<Arc<Observable>> {
+            Some(self.changed.clone())
+        }
+
+        fn poll_control(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<ControlStep> {
+            if self.stopped.load(Ordering::Relaxed) {
+                Err(self.failure.clone())
+            } else {
+                Ok(ControlStep::Active)
+            }
+        }
+
+        fn initial_step(&self) -> NextStep {
+            NextStep::NeedInput
+        }
+
+        fn try_push(&mut self, ctx: &mut DriverStep<'_>, input: RawInput) -> InputResult {
+            let request = ctx
+                .bind_funding_request(self.operation.take().unwrap())
+                .unwrap();
+            let FundingPoll::Pending(wait) = ctx.poll_funding_request(&request).unwrap() else {
+                panic!("the grant must be produced outside Work");
+            };
+            self.request = Some(request);
+            InputResult::Deferred {
+                input,
+                next: AdmissionNext::Wait(wait),
+            }
+        }
+
+        fn drive(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
+            panic!("there is no accepted sink continuation")
+        }
+
+        fn finish(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<()> {
+            panic!("the original source remains open until failure")
+        }
+    }
+
+    let runtime = test_execution_runtime();
+    let authority = runtime.memory_authority();
+    let query = QueryId::new(21, 4);
+    let execution = QueryExecutionId::new(query, AttemptId::new(1).unwrap()).unwrap();
+    let work = authority
+        .create_governed_work(ExternalRef::NONE, NonZeroU64::new(16 * MIB).unwrap())
+        .unwrap();
+    let binding = QueryMemoryBinding::try_new(execution, authority.clone(), work).unwrap();
+    let state = RuntimeState::for_local_execution(
+        None,
+        None,
+        Some(query),
+        None,
+        None,
+        None,
+        Some(runtime.clone()),
+    )
+    .with_query_memory(Some(binding));
+    let exchange =
+        LocalExchanger::new_with_limits(1, 1, LocalExchangePartitionSpec::Single, 1 << 20, 100);
+    exchange.accept(None, chunk(1)).unwrap();
+    let granted = Arc::new(AtomicBool::new(false));
+    let refunds = Arc::new(AtomicUsize::new(0));
+    let stopped = Arc::new(AtomicBool::new(false));
+    let exited = Arc::new(AtomicBool::new(false));
+    let changed = Arc::new(Observable::new());
+    let failure: ExecutionFailure =
+        TaskCancelDetail::new("stop funded sink before admission").into();
+    let operators: Vec<Box<dyn Operator>> = vec![
+        LocalExchangeSourceFactory::new(1, 1, exchange).create(1, 0),
+        Box::new(Sink {
+            operation: Some(Request {
+                coverage: authority.maintain(0),
+                granted: granted.clone(),
+                refunds: refunds.clone(),
+            }),
+            request: None,
+            stopped: stopped.clone(),
+            exited: exited.clone(),
+            changed: changed.clone(),
+            failure: failure.clone(),
+        }),
+    ];
+    let mut driver = PipelineDriver::new(0, operators, None, vec![], Arc::new(state), None);
+    assert_eq!(driver.process(Duration::ZERO), DriverState::Ready);
+    assert!(!granted.load(Ordering::Relaxed));
+    assert_eq!(driver.process(Duration::ZERO), DriverState::Ready);
+    assert!(granted.load(Ordering::Relaxed));
+    assert_eq!(refunds.load(Ordering::Relaxed), 0);
+
+    // Publish control readiness without latching a runtime error. The next
+    // worker turn visits the funding queue before polling the original sink.
+    stopped.store(true, Ordering::Relaxed);
+    changed.notify_observers();
+    assert_eq!(driver.process(Duration::ZERO), DriverState::PendingFinish);
+    assert_eq!(
+        refunds.load(Ordering::Relaxed),
+        1,
+        "retirement withdraws the unused grant before physical exit"
+    );
+
+    exited.store(true, Ordering::Relaxed);
+    changed.notify_observers();
+    let DriverState::Failed(observed) = driver.process(TURN) else {
+        panic!("the original failure should conclude after physical exit");
+    };
+    assert!(observed.same_occurrence(&failure));
+    drop(driver);
+    assert_eq!(refunds.load(Ordering::Relaxed), 1);
+    runtime.shutdown_driver_execution().unwrap();
+}
