@@ -881,7 +881,7 @@ impl ExchangeReceiverPin {
                 expected_senders,
                 None,
                 &ReceiverControl(&owner.control),
-                false,
+                UnitClaim::Service,
             )?
             .0
         {

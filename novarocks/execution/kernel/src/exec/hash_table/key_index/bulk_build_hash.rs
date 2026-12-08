@@ -56,8 +56,14 @@ pub(super) struct HashState {
     purpose: IndexPurpose,
     expected: usize,
     workspaces: Vec<Option<RouteWorkspace>>,
+    next_workspace: usize,
+    workspace_selected: bool,
+    available_workspaces: usize,
     partitions: Vec<Partition>,
     frontier: Vec<Frontier>,
+    next_merge_slot: usize,
+    vacant_frontier: usize,
+    queued_frontier: usize,
     routed: usize,
     merges: usize,
     next_partition: usize,
@@ -134,8 +140,14 @@ impl HashState {
             purpose: input.stats().purpose(),
             expected: input.stats().exact().indexable_rows(),
             workspaces,
+            next_workspace: 0,
+            workspace_selected: true,
+            available_workspaces: workers.get(),
             partitions,
             frontier,
+            next_merge_slot: frontier_len,
+            vacant_frontier: frontier_len,
+            queued_frontier: 0,
             routed: 0,
             merges: 0,
             next_partition: 0,
@@ -154,8 +166,15 @@ impl HashState {
         limit: usize,
         work: &DirectWork<'_>,
     ) -> ExecutionResult<ClaimAttempt<HashSeed>> {
-        if self.merges < workers {
-            for slot in 0..self.frontier.len() {
+        // Slots below the cursor are ineligible until a route queues new
+        // work or a merge releases its partition.
+        if self.merges < workers && self.queued_frontier != 0 {
+            while self.next_merge_slot != self.frontier.len() {
+                if step.take(limit, 1) == 0 {
+                    return Ok(ClaimAttempt::PagePending);
+                }
+                let slot = self.next_merge_slot;
+                self.next_merge_slot += 1;
                 super::super::checkpoint_at(slot, &|| {
                     work.control.checkpoint(0).map_err(ExecutionFailure::from)
                 })?;
@@ -173,6 +192,7 @@ impl HashState {
                 };
                 self.partitions[p].busy = true;
                 self.merges += 1;
+                self.queued_frontier -= 1;
                 return Ok(ClaimAttempt::Selected(HashSeed::Merge {
                     slot,
                     p,
@@ -181,12 +201,23 @@ impl HashState {
                 }));
             }
         }
-        if *exhausted || !self.frontier.iter().any(|s| matches!(s, Frontier::Empty)) {
+        if *exhausted || self.vacant_frontier == 0 || self.available_workspaces == 0 {
             return Ok(ClaimAttempt::NoCandidate);
         }
-        let Some(worker) = self.workspaces.iter().position(Option::is_some) else {
-            return Ok(ClaimAttempt::NoCandidate);
-        };
+        while !self.workspace_selected {
+            if step.take(limit, 1) == 0 {
+                return Ok(ClaimAttempt::PagePending);
+            }
+            work.control.checkpoint(0)?;
+            if self.workspaces[self.next_workspace].is_some() {
+                self.workspace_selected = true;
+            } else {
+                self.next_workspace += 1;
+            }
+        }
+        // Keep this choice on a page cutoff, including when its discovery
+        // consumed the last visit of a one-row page.
+        let worker = self.next_workspace;
         let range = match ranges.next(self.plan.sources(), step, limit, &|| {
             work.control.checkpoint(0).map_err(ExecutionFailure::from)
         })? {
@@ -198,6 +229,9 @@ impl HashState {
             ClaimAttempt::PagePending => return Ok(ClaimAttempt::PagePending),
         };
         let workspace = self.workspaces[worker].take().expect("selected workspace");
+        self.available_workspaces -= 1;
+        self.next_workspace += 1;
+        self.workspace_selected = false;
         Ok(ClaimAttempt::Selected(HashSeed::Route {
             worker,
             workspace,
@@ -212,6 +246,7 @@ impl HashState {
             .iter()
             .position(|s| matches!(s, Frontier::Empty))?;
         self.frontier[slot] = Frontier::Reserved;
+        self.vacant_frontier -= 1;
         Some(slot)
     }
     pub(super) fn route_advanced(
@@ -227,8 +262,21 @@ impl HashState {
             return Err(invariant(ValueViolation::RowTransaction));
         }
         *target = match partial {
-            Some(partial) => Frontier::Queued(partial),
-            None => Frontier::Empty,
+            Some(partial) => {
+                if !self.partitions[partial.partition()].busy {
+                    self.next_merge_slot = if self.queued_frontier == 0 {
+                        slot
+                    } else {
+                        self.next_merge_slot.min(slot)
+                    };
+                }
+                self.queued_frontier += 1;
+                Frontier::Queued(partial)
+            }
+            None => {
+                self.vacant_frontier += 1;
+                Frontier::Empty
+            }
         };
         Ok(())
     }
@@ -322,6 +370,11 @@ impl HashState {
                 check_work(account)?;
                 self.routed = routed;
                 *target = Some(workspace);
+                self.available_workspaces += 1;
+                if worker <= self.next_workspace {
+                    self.next_workspace = worker;
+                    self.workspace_selected = true;
+                }
             }
             (
                 Phase::HashRoute,
@@ -342,7 +395,13 @@ impl HashState {
                 part.accumulator = Some(accumulator);
                 part.busy = false;
                 self.frontier[slot] = Frontier::Empty;
+                self.vacant_frontier += 1;
                 self.merges -= 1;
+                // Releasing this partition can make an earlier queued
+                // slot eligible again before the cached choice.
+                if self.queued_frontier != 0 {
+                    self.next_merge_slot = 0;
+                }
             }
             (Phase::HashInit, HashOutput::Initialized { p, cursor }) => {
                 let part = self.partitions.get_mut(p).ok_or_else(missing)?;
@@ -409,8 +468,8 @@ impl HashState {
     }
     pub(super) fn route_drained(&self) -> bool {
         self.merges == 0
-            && self.workspaces.iter().all(Option::is_some)
-            && self.frontier.iter().all(|s| matches!(s, Frontier::Empty))
+            && self.available_workspaces == self.workspaces.len()
+            && self.vacant_frontier == self.frontier.len()
     }
     /// Called only after the common exact completion/actual Body-exit barrier.
     pub(super) fn cross_barrier(
@@ -420,10 +479,7 @@ impl HashState {
     ) -> ExecutionResult<Phase> {
         let next = match phase {
             Phase::HashRoute => {
-                if self.merges != 0
-                    || self.workspaces.iter().any(Option::is_none)
-                    || self.frontier.iter().any(|s| !matches!(s, Frontier::Empty))
-                {
+                if !self.route_drained() {
                     return Err(invariant(ValueViolation::RowTransaction));
                 }
                 let mut merged = 0usize;

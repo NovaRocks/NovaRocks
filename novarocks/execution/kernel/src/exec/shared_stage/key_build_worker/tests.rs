@@ -163,30 +163,38 @@ fn all_workers_can_hold_blocked_routes_without_starving_original_eager_merge_cla
     }
     assert!(graph.take_ready(&work).unwrap().is_none());
 
-    // A one-row page checks only the blocked route. The claimed merge stays
-    // in custody at the next position until the following step.
+    // The first one-row page admits the eager merge and leaves its original
+    // work in custody. Later pages must finish it even with all routes held.
     let worker = &mut workers[0];
-    let mut turn = turn_with_pages(1);
+    let policy = turn_with_pages(1).pages();
+    let mut step = StepWork::default();
     assert_eq!(
-        worker.step(&graph, &changed, &mut turn, &work).unwrap(),
+        worker
+            .step_with_delivery(&graph, &changed, policy, &mut step, &work, None)
+            .unwrap(),
         KeyWorkerStep::Progressed
     );
+    assert_eq!(step.visits(), 1);
     assert_eq!(worker.retained(), 2);
-    assert_eq!(worker.checked_blocked, 1);
-    assert_eq!(worker.next, 1);
-    assert_eq!(worker.key_work_facts(), (1, 0));
+    assert_eq!(worker.key_work_facts(), (0, 0));
 
-    let claims = worker.claim_phases().len();
-    assert_eq!(
-        worker.step(&graph, &changed, &mut turn, &work).unwrap(),
-        KeyWorkerStep::Progressed
-    );
+    for _ in 0..16 {
+        let mut step = StepWork::default();
+        assert_eq!(
+            worker
+                .step_with_delivery(&graph, &changed, policy, &mut step, &work, None)
+                .unwrap(),
+            KeyWorkerStep::Progressed
+        );
+        assert_eq!(step.visits(), 1);
+        if wakes.load(Ordering::Relaxed) != 0 {
+            break;
+        }
+    }
+    assert_eq!(wakes.load(Ordering::Relaxed), 1);
     assert_eq!(worker.key_work_facts(), (2, 1));
     assert_eq!(worker.checked_blocked, 0);
-    let added = worker.claim_phases().len() - claims;
-    assert_eq!(worker.retained(), 1 + added);
-    assert_eq!(worker.next, added);
-    assert_eq!(wakes.load(Ordering::Relaxed), 1);
+    assert_eq!(worker.retained(), worker.claim_phases().len());
 
     let mut finished = false;
     for _ in 0..1_000_000 {

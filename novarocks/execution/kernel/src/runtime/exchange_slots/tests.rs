@@ -358,6 +358,115 @@ fn required_and_optional_credit_use_the_same_original_work_balance() {
 }
 
 #[test]
+fn a_data_refill_publishes_the_funded_prefix_and_stops_at_the_first_refusal() {
+    let f = Fixture::new(128, ExchangeInputOrder::OrderedPerStream);
+    f.backlog(f.a, 1, 0, 3, &[3]);
+    f.deliver(f.a, 1, 0, 3);
+    let demand = ExchangeBacklog {
+        next_sequence: sequence(1),
+        start_offset: 0,
+        pending_wire_bytes: 23,
+        head_wire_bytes: 5,
+        following_wire_lengths: vec![7, 11],
+    };
+    f.owner
+        .state()
+        .streams
+        .get_mut(&f.b)
+        .unwrap()
+        .register(&demand, 1024 * 1024)
+        .unwrap();
+    let authority = crate::runtime::execution_runtime::test_memory_authority();
+    let pending = authority.maintain(0);
+    let mut attempts = Vec::new();
+    let progress = f
+        .owner
+        .refill_with(
+            RefillCaller::DataClaim,
+            |range| {
+                attempts.push(range.sequence);
+                if range.sequence == sequence(1) {
+                    Ok(None)
+                } else {
+                    Err(ExchangeFundingUnavailable::SettlementPending(
+                        pending.clone(),
+                    ))
+                }
+            },
+            |capacity| f.owner.prepare_records(capacity),
+        )
+        .unwrap();
+    assert!(progress == RefillProgress::EndDataStep);
+    assert_eq!(attempts, [sequence(1), sequence(2)]);
+    assert_eq!(f.owner.facts(f.b).unwrap().credit_end_offset, 5);
+    assert_eq!(f.snapshot().credit_publications, 2);
+    assert_eq!(f.snapshot().work_refused, 1);
+}
+
+#[test]
+fn a_required_grant_waits_for_supervised_coverage_and_publishes_only_once() {
+    use novarocks_memory::ExternalRef;
+    use std::num::NonZeroU64;
+
+    let authority = crate::runtime::execution_runtime::test_memory_authority();
+    let work = authority
+        .create_governed_work(ExternalRef::NONE, NonZeroU64::new(64 * 1024).unwrap())
+        .unwrap();
+    let f = Fixture::with_work(
+        96 * 1024,
+        ExchangeInputOrder::Unordered,
+        1,
+        Some((authority.clone(), work)),
+    );
+    let demand = ExchangeBacklog {
+        next_sequence: sequence(1),
+        start_offset: 0,
+        pending_wire_bytes: 7,
+        head_wire_bytes: 7,
+        following_wire_lengths: Vec::new(),
+    };
+    f.owner
+        .state()
+        .streams
+        .get_mut(&f.a)
+        .unwrap()
+        .register(&demand, 1024 * 1024)
+        .unwrap();
+    let pending = authority.maintain(0);
+    let mut attempts = 0;
+    f.owner
+        .refill_with(
+            RefillCaller::DataClaim,
+            |_| {
+                attempts += 1;
+                Err(ExchangeFundingUnavailable::SettlementPending(
+                    pending.clone(),
+                ))
+            },
+            |_| panic!("record storage follows funded credit"),
+        )
+        .unwrap();
+    assert_eq!(attempts, 1);
+    assert!(matches!(f.owner.state().waiting_for_work, Some((stream, _)) if stream == f.a));
+    for first_poll in [true, false] {
+        let (unit, _) = f.owner.claim_for_data_step(1, None, first_poll).unwrap();
+        assert!(unit.is_none());
+    }
+    f.registry.poll_waiting_refunds(&pending);
+    assert_eq!(f.owner.facts(f.a).unwrap().credit_end_offset, 0);
+    assert_eq!(f.snapshot().work_refused, 1);
+
+    let covered = authority.maintain(authority.settlement_page(1).unwrap());
+    f.registry.poll_waiting_refunds(&covered);
+    f.registry.poll_waiting_refunds(&covered);
+    assert!(f.owner.state().waiting_for_work.is_none());
+    assert_eq!(f.owner.facts(f.a).unwrap().credit_end_offset, 7);
+    assert_eq!(f.snapshot().credit_publications, 1);
+    assert_eq!(f.snapshot().floor_grants, 1);
+    assert_eq!(f.snapshot().work_refused, 1);
+}
+
+#[test]
 fn the_last_claim_retries_a_concurrent_optional_funding_refusal() {
     use novarocks_memory::ExternalRef;
     use std::num::NonZeroU64;
