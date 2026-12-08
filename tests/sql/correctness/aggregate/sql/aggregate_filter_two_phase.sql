@@ -48,7 +48,7 @@ SELECT g, count(*) AS n, sum(x) FILTER (WHERE keep_row) AS kept,
 FROM ${case_db}.filter_two_phase GROUP BY g;
 
 -- query 4
--- @be_log_be_count_at_least=NOVAROCKS_CONNECTOR_SCAN_FIRST_CHUNK,2
+-- @statement_detail=scope=output,node=scan,metric=outputPositions,distinctBe>=2
 SELECT g, count(*) AS n, sum(x) FILTER (WHERE keep_row) AS kept,
        sum(x) FILTER (WHERE NOT keep_row) AS discarded
 FROM ${case_db}.filter_two_phase GROUP BY g;
@@ -81,7 +81,7 @@ SELECT g, approx_distinct(x) FILTER (WHERE keep_row) AS kept,
 FROM ${case_db}.filter_two_phase GROUP BY g;
 
 -- query 8
--- @be_log_be_count_at_least=NOVAROCKS_CONNECTOR_SCAN_FIRST_CHUNK,2
+-- @statement_detail=scope=output,node=scan,metric=outputPositions,distinctBe>=2
 SELECT g, approx_distinct(x) FILTER (WHERE keep_row) AS kept,
        approx_distinct(x, 2.3E-2) FILTER (WHERE keep_row) AS explicit_kept,
        approx_distinct(x % 2 = 0) FILTER (WHERE keep_row) AS kept_boolean,
@@ -116,7 +116,7 @@ FROM ${case_db}.filter_two_phase GROUP BY g;
 -- @result_contains=HASH AGGREGATE (LOCAL)
 -- @result_contains=HASH AGGREGATE (GLOBAL)
 -- @result_contains=act={rows=
--- @be_log_be_count_at_least=NOVAROCKS_CONNECTOR_SCAN_FIRST_CHUNK,2
+-- @statement_detail=scope=analyzed,node=scan,metric=outputPositions,distinctBe>=2
 EXPLAIN ANALYZE
 SELECT g, approx_distinct(x) FILTER (WHERE keep_row) AS kept,
        approx_distinct(x, 2.3E-2) FILTER (WHERE keep_row) AS explicit_kept,
@@ -151,7 +151,7 @@ FROM TABLE(sequence(1, 8192)) AS vector(x);
 -- query 16
 -- @explain_contains=HASH AGGREGATE (LOCAL,
 -- @explain_contains=HASH AGGREGATE (GLOBAL,
--- @be_log_be_count_at_least=NOVAROCKS_CONNECTOR_SCAN_FIRST_CHUNK,2
+-- @statement_detail=scope=output,node=scan,metric=outputPositions,distinctBe>=2
 SELECT g, approx_distinct(IF(x <= 4, x), 2.6E-1) AS crossing_low,
        approx_distinct(IF(x <= 251, x)) AS sparse_default,
        approx_distinct(IF(x <= 252, x)) AS crossing_default,

@@ -53,7 +53,7 @@ SELECT count(*) AS snapshots
 FROM ice_rest_add_files.${case_db}."trc6c_wide_zoned_${uuid0}$snapshots";
 
 -- query 4
--- @be_log_contains=NOVAROCKS_CONNECTOR_UNIT_READER_OPEN
+-- @statement_detail=scope=all,node=scan,metric=readerOpens,sum>0
 -- @expect_error=Data failure (reason 4:1)
 SELECT instant FROM ice_rest_add_files.${case_db}.trc6c_wide_zoned_${uuid0};
 

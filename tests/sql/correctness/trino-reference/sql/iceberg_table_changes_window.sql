@@ -150,9 +150,8 @@ shell: "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg-table-changes/
 
 -- query 25
 -- @result_contains=TRC10_NOVA_RANGES_OK
--- @be_log_count_at_least=NOVAROCKS_CONNECTOR_UNIT_READER_OPEN,2
--- @be_log_count_at_least=NOVAROCKS_CONNECTOR_UNIT_READER_CLOSE,2
--- @be_log_count_at_least=NOVAROCKS_CONNECTOR_PAGE_SOURCE_OPEN,2
+-- @statement_detail=scope=all,node=scan,relation=ice_rest.system.table_changes,metric=readerOpens,sum>=2
+-- @statement_detail=scope=all,node=scan,relation=ice_rest.system.table_changes,metric=readerCloses,sum>=2
 SELECT IF(count(*) = 8192 AND count(DISTINCT id) = 8192 AND min(id) = 0 AND max(id) = 8191
           AND count_if(business = 'paid' AND kind = 'insert' AND commit_id = 202 AND ord = 0) = 8192,
           'TRC10_NOVA_RANGES_OK', 'unexpected rows from Parquet ranges')

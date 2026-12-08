@@ -46,7 +46,7 @@ SELECT id, element_at(map_entries(MAP(entry_keys, entry_values)), 1)[1] AS first
 FROM ${case_db}.b7a_map_grouping ORDER BY id;
 
 -- query 6
--- @be_log_be_count_at_least=NOVAROCKS_CONNECTOR_SCAN_FIRST_CHUNK,2
+-- @statement_detail=scope=output,node=scan,metric=outputPositions,distinctBe>=2
 SELECT element_at(m, 1) AS map_value, count(*) AS row_count,
        element_at(map_entries(m), 1)[1] IN (1, 2) AS original_order
 FROM (SELECT MAP(entry_keys, entry_values) AS m FROM ${case_db}.b7a_map_grouping) AS input_maps

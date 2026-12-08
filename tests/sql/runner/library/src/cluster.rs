@@ -26,7 +26,9 @@ use std::time::Duration;
 
 #[cfg(test)]
 pub(crate) use novarocks_cluster_harness::build_novarocks_command;
-use novarocks_cluster_harness::{CrossProcessCluster, CrossProcessClusterOptions, LaunchProfile};
+use novarocks_cluster_harness::{
+    CrossProcessCluster, CrossProcessClusterOptions, LaunchProfile, RoleFile, RoleTarget,
+};
 pub(crate) use novarocks_cluster_harness::{
     ServerFailureLogSources, TestClusterOwner, startup_timeout_from_env,
 };
@@ -68,10 +70,12 @@ pub(crate) fn launch_server(
             Ok(Box::new(NoopServerHandle))
         }
         ClusterMode::CrossProcess => {
-            let (config_overlay, child_environment) = match catalogs {
+            let (mut config_overlay, child_environment) = match catalogs {
                 Some(catalogs) => catalogs.launch_inputs(),
                 None => (Default::default(), Default::default()),
             };
+            // Keep detail observations through the measured peak of 121 completions.
+            config_overlay.set(RoleTarget::Fe, RoleFile::Config, "query.max-history", "122");
             let options = CrossProcessClusterOptions {
                 binary: discover_novarocks_binary(repo_root)?,
                 role_template_dir: resolve_role_template(repo_root)?,

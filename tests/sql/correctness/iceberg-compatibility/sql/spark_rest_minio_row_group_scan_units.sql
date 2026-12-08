@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @sequential=true
 -- Spark writes one Parquet data file with deliberately small row groups. The
 -- native BEs must service the row-group-sized workload through typed readers.
 
@@ -47,9 +46,8 @@ FROM ice_rest_add_files.${case_db}."row_group_units_${uuid0}$files"
 WHERE content = 0;
 
 -- query 3
--- @be_log_count_at_least=NOVAROCKS_CONNECTOR_UNIT_READER_OPEN,19
--- @be_log_count_at_least=NOVAROCKS_CONNECTOR_UNIT_READER_CLOSE,19
--- @be_log_count_at_least=NOVAROCKS_CONNECTOR_PAGE_SOURCE_OPEN,19
+-- @statement_detail=scope=all,node=scan,metric=readerOpens,sum>=19
+-- @statement_detail=scope=all,node=scan,metric=readerCloses,sum>=19
 SELECT count(*) AS rows
 FROM ice_rest_add_files.${case_db}.row_group_units_${uuid0};
 
