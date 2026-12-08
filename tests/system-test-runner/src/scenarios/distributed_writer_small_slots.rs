@@ -54,20 +54,17 @@ pub(super) fn partition_observation(cluster_size: usize) -> StatementSpec {
             .collect(),
     }
 }
-const LIMITS: &[(&str, u64)] = &[
-    ("novarocks.runtime.exchange-instance-floor-slots", 1),
-    ("novarocks.runtime.exchange-instance-max-slots", 2),
-    ("novarocks.runtime.exchange-floating-slots", 0),
-    ("novarocks.runtime.exchange-stream-window", 1),
-];
+const RECEIVE_WINDOW_KEY: &str = "exchange.max-buffer-size";
+const RECEIVE_WINDOW_BYTES: u64 = 8 * 1024;
 
 pub(super) fn launch_config() -> Result<ScenarioLaunchConfig> {
     let mut launch = connector_launch_config();
-    for &(key, value) in LIMITS {
-        launch
-            .config_overlay
-            .set(RoleTarget::AllBe, RoleFile::Sidecar, key, value.to_string());
-    }
+    launch.config_overlay.set(
+        RoleTarget::AllBe,
+        RoleFile::Config,
+        RECEIVE_WINDOW_KEY,
+        format!("{RECEIVE_WINDOW_BYTES}B"),
+    );
     Ok(launch)
 }
 
@@ -86,13 +83,11 @@ pub(super) fn require_effective_config(context: &mut ScenarioContext) -> Result<
         "small-slots effective worker inventory differs from the actual server"
     );
     for backend in backends {
-        for &(key, expected) in LIMITS {
-            let actual = crate::scenario::effective_unsigned(backend, key)?;
-            anyhow::ensure!(
-                actual == expected,
-                "small-slots writer effective worker {key} must be exactly {expected}, got {actual}"
-            );
-        }
+        let actual = crate::scenario::effective_unsigned(backend, RECEIVE_WINDOW_KEY)?;
+        anyhow::ensure!(
+            actual == RECEIVE_WINDOW_BYTES,
+            "writer effective worker {RECEIVE_WINDOW_KEY} must be {RECEIVE_WINDOW_BYTES} bytes, got {actual}"
+        );
     }
     Ok(())
 }
@@ -316,13 +311,10 @@ pub(super) fn query_drop(
 pub(super) fn retain_idle_flow(context: &mut ScenarioContext) -> Result<()> {
     let snapshots = super::super::exchange_flow::await_flow_idle(context)?;
     anyhow::ensure!(
-        snapshots.iter().all(|snapshot| {
-            snapshot.instance_floor == 1
-                && snapshot.instance_max == 2
-                && snapshot.floating == 0
-                && snapshot.stream_window == 1
-        }),
-        "actual exchange owners differ from the selected small-slots geometry: {snapshots:?}"
+        snapshots
+            .iter()
+            .all(|snapshot| snapshot.receive_window_bytes == RECEIVE_WINDOW_BYTES),
+        "actual exchange owners differ from the selected small receive window: {snapshots:?}"
     );
     std::fs::write(
         context
@@ -377,32 +369,29 @@ mod tests {
     }
 
     #[test]
-    fn small_slots_preserves_every_original_launch_setting_except_its_four_limits() {
+    fn small_window_preserves_every_original_launch_setting_except_receive_window() {
         let original = connector_launch_config();
         let small = launch_config().unwrap();
         let original = crate::scenario::override_values(
             &original.config_overlay,
             RoleTarget::AllBe,
-            RoleFile::Sidecar,
+            RoleFile::Config,
         );
         let mut small_be = crate::scenario::override_values(
             &small.config_overlay,
             RoleTarget::AllBe,
-            RoleFile::Sidecar,
+            RoleFile::Config,
         );
-        for (key, expected) in [
-            ("novarocks.runtime.exchange-instance-floor-slots", "1"),
-            ("novarocks.runtime.exchange-instance-max-slots", "2"),
-            ("novarocks.runtime.exchange-floating-slots", "0"),
-            ("novarocks.runtime.exchange-stream-window", "1"),
-        ] {
-            assert_eq!(small_be.remove(key), Some(Some(expected)));
-            assert!(!original.contains_key(key));
-        }
+        assert_eq!(small_be.remove(RECEIVE_WINDOW_KEY), Some(Some("8192B")));
+        assert!(!original.contains_key(RECEIVE_WINDOW_KEY));
         assert_eq!(small_be, original);
         assert_eq!(
             small.config_overlay.role_overrides.len(),
-            original.len() + 4
+            connector_launch_config()
+                .config_overlay
+                .role_overrides
+                .len()
+                + 1
         );
         assert_eq!(
             DistributedWriterRowLevel::default().name(),

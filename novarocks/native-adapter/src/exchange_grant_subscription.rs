@@ -55,7 +55,6 @@ use tonic::{Code, Status};
 
 use crate::BackendDataRuntime;
 use crate::rpc_client::RpcClient;
-use crate::rpc_ingress::RpcIngressOwnership;
 
 // A publication work quantum, not a protocol limit on legal batch length.
 const PAGE: usize = 256;
@@ -72,27 +71,35 @@ pub(crate) fn subscription_contract_failure() -> FailureFact {
     exchange_failure(FailureClass::Invariant, 450)
 }
 
-/// Out-of-order publication must not replace a newer cumulative observation.
-/// End can put custody exactly one past the granted data prefix.
+/// Older publications may fill missing observations but cannot roll back a watermark.
 fn merge_facts(
     old: ExchangeStreamFacts,
     new: ExchangeStreamFacts,
 ) -> Result<ExchangeStreamFacts, FailureFact> {
-    if let (Some(old), Some(new)) = (old.receiver_closed, new.receiver_closed)
-        && old != new
+    if old
+        .receiver_closed
+        .zip(new.receiver_closed)
+        .is_some_and(|(old, new)| old != new)
+        || old
+            .observed_end_sequence
+            .zip(new.observed_end_sequence)
+            .is_some_and(|(old, new)| old != new)
     {
         return Err(subscription_contract_failure());
     }
     let merged = ExchangeStreamFacts {
         custody_through: old.custody_through.max(new.custody_through),
-        granted_through: old.granted_through.max(new.granted_through),
+        credit_end_offset: old.credit_end_offset.max(new.credit_end_offset),
+        observed_end_sequence: old.observed_end_sequence.or(new.observed_end_sequence),
         sender_stopped: old.sender_stopped || new.sender_stopped,
         receiver_closed: old.receiver_closed.or(new.receiver_closed),
     };
-    if merged.custody_through > merged.granted_through.saturating_add(1)
+    if merged
+        .observed_end_sequence
+        .is_some_and(|end| merged.custody_through > end.get())
         || matches!(merged.receiver_closed, Some(ExchangeUnitCloseDisposition::Consumed { final_sequence })
             if final_sequence.get() != merged.custody_through
-                || merged.granted_through.checked_add(1) != Some(final_sequence.get()))
+                || merged.observed_end_sequence != Some(final_sequence))
     {
         return Err(subscription_contract_failure());
     }
@@ -251,7 +258,6 @@ impl ExchangeGrantPublisher {
     pub(crate) fn subscribe(
         self: &Arc<Self>,
         subscription: codec::DecodedExchangeGrantSubscription,
-        ownership: Option<Arc<RpcIngressOwnership>>,
     ) -> Result<ExchangeGrantStream, Status> {
         self.reclaim_inactive_peers();
         let mut peers = self.peers.lock().expect("exchange grant publishers");
@@ -291,7 +297,6 @@ impl ExchangeGrantPublisher {
             snapshot_done: false,
             finished: false,
             notified: None,
-            _ownership: ownership,
         })
     }
 }
@@ -304,7 +309,6 @@ pub(crate) struct ExchangeGrantStream {
     snapshot_done: bool,
     finished: bool,
     notified: Option<Pin<Box<tokio::sync::futures::OwnedNotified>>>,
-    _ownership: Option<Arc<RpcIngressOwnership>>,
 }
 
 impl ExchangeGrantStream {

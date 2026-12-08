@@ -457,6 +457,7 @@ pub(crate) fn compose_backend_server_config(
     tracing::info!(
         ordinary_frame_envelope_bytes = frame_envelope.ordinary_bytes,
         control_frame_envelope_bytes = frame_envelope.control_bytes,
+        exchange_control_frame_envelope_bytes = frame_envelope.exchange_control_bytes,
         combined_frame_envelope_bytes = frame_envelope.combined_bytes,
         "validated BE RPC ingress frame envelope"
     );
@@ -1060,7 +1061,7 @@ fn backend_execution_runtime_config(config: &NovaRocksConfig) -> ExecutionRuntim
     let runtime = &config.runtime;
     ExecutionRuntimeConfig {
         driver_threads: runtime.actual_exec_threads(),
-        exchange_io_max_inflight_bytes: runtime.exchange_io_max_inflight_bytes.max(1),
+        exchange_send_buffer_bytes: runtime.exchange_send_buffer_bytes,
         exchange_max_transmit_batched_bytes: runtime.exchange_max_transmit_batched_bytes.max(1),
         operator_buffer_chunks: runtime.operator_buffer_chunks.max(1),
         local_exchange_buffer_mem_limit_per_driver: runtime

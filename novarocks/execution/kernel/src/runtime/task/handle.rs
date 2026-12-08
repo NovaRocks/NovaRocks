@@ -913,26 +913,20 @@ mod owner_tests {
                 None,
             )
             .unwrap();
-            port.receive_unit(
+            port.register_unit_demand(
                 key,
-                crate::runtime::task::io::exchange_unit::ExchangeUnitReceiverFrame {
-                    stream,
-                    sender_count: 1,
-                    sender_id: 0,
-                    backend_number: 0,
-                    item: crate::runtime::task::io::exchange_unit::ExchangeUnitItem::End(
-                        crate::runtime::task::io::exchange_unit::ExchangeUnitSequence::FIRST,
-                    ),
-                    payload: bytes::Bytes::new(),
-                    next_demand: None,
-                },
+                crate::runtime::task::io::exchange_unit::ExchangeDemandEntry::test_end(
+                    stream, 1, 0,
+                ),
             )
             .unwrap();
             if consumed {
-                port.receiver_pin(key, 1)
-                    .unwrap()
-                    .complete_input_consumption(1)
-                    .unwrap();
+                let pin = port.receiver_pin(key, 1).unwrap();
+                assert!(matches!(
+                    pin.consume_unit_for_fixture(1).unwrap(),
+                    Some(crate::runtime::exchange::ExchangePopResult::Finished(_))
+                ));
+                pin.complete_input_consumption(1).unwrap();
             }
             let original: super::super::ExecutionFailure =
                 novarocks_functions::KernelFailure::InvalidProgram(

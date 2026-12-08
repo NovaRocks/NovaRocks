@@ -50,12 +50,12 @@ use arrow::datatypes::{DataType, Field, Fields, Int32Type, Schema};
 use arrow::record_batch::RecordBatch;
 use arrow::record_batch::RecordBatchOptions;
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use super::{
-    BoundedPayloadWriter, ExchangeKey, ExchangePopResult, ExchangeSenderIdentity, ExchangeWireMeta,
-    ExecutionExchangeRegistry, cancel_exchange_key, decode_chunks, decode_chunks_for_sender,
-    decode_root_result_chunks, encode_chunks, encode_chunks_bounded,
+    BoundedPayloadWriter, ExchangeFailure, ExchangeKey, ExchangePopResult, ExchangeSenderIdentity,
+    ExchangeWireMeta, ExecutionExchangeRegistry, cancel_exchange_key, decode_chunks,
+    decode_chunks_for_sender, decode_root_result_chunks, encode_chunks, encode_chunks_bounded,
     encode_exchange_payload_envelope, register_expected_chunk_schema,
 };
 use crate::exec::chunk::{Chunk, ChunkSchema, ChunkSchemaRef, ChunkSlotSchema};
@@ -64,8 +64,7 @@ use std::io::Write as _;
 
 use crate::runtime::runtime_state::RuntimeErrorState;
 use crate::runtime::task::io::exchange_unit::{
-    ExchangeAdmissionVerdict, ExchangeDemandEntry, ExchangeDemandOperation, ExchangeUnitDemand,
-    ExchangeUnitItem, ExchangeUnitReceiverFrame,
+    ExchangeAdmissionVerdict, ExchangeDemandEntry, ExchangeStreamFacts, ExchangeUnitReceiverFrame,
 };
 use crate::runtime::task_control::test_support::Owner;
 use bytes::Bytes;
@@ -761,6 +760,7 @@ struct UnitFixture {
     key: ExchangeKey,
     streams: Vec<ExchangeStreamIdentity>,
     task: Arc<Owner>,
+    ranges: Mutex<HashMap<(usize, u64), u64>>,
 }
 impl UnitFixture {
     fn new(schema: ChunkSchemaRef, senders: usize) -> Self {
@@ -775,14 +775,8 @@ impl UnitFixture {
         senders: usize,
         factory: Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>,
     ) -> Self {
-        // One first unit per source plus the metadata-conflict probe can be
-        // live together. Keep this fixture independent of default calibration.
-        let slots = senders + 1;
         let limits = crate::runtime::execution_runtime::ExchangeFlowLimits::try_new(
-            slots,
-            slots,
-            0,
-            2,
+            32 * 1024 * 1024,
             std::time::Duration::from_secs(30),
             std::num::NonZeroUsize::new(
                 novarocks_execution_contract::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
@@ -813,7 +807,7 @@ impl UnitFixture {
         key: ExchangeKey,
         senders: usize,
     ) -> Self {
-        let task = Owner::new();
+        let task = Owner::new_measured();
         let destination = task.identity();
         let streams = (0..senders)
             .map(|ordinal| {
@@ -853,6 +847,7 @@ impl UnitFixture {
             key,
             streams,
             task,
+            ranges: Mutex::default(),
         }
     }
     fn frame(
@@ -862,47 +857,52 @@ impl UnitFixture {
         payload: Vec<u8>,
         end: bool,
     ) -> ExchangeUnitReceiverFrame {
-        let payload = Bytes::from(payload);
-        ExchangeUnitReceiverFrame {
-            stream: self.streams[sender],
-            sender_count: self.streams.len() as u32,
-            sender_id: sender as i32,
-            backend_number: 0,
-            item: ExchangeUnitItem::Unit {
-                demand: ExchangeUnitDemand {
-                    sequence: ExchangeUnitSequence::try_new(sequence).unwrap(),
-                    wire_bytes: payload.len() as u64,
-                },
-                end_after_unit: end,
-            },
-            payload,
-            next_demand: None,
-        }
+        let mut ranges = self.ranges.lock().unwrap();
+        let start_offset = (1..sequence)
+            .filter_map(|seq| ranges.get(&(sender, seq)))
+            .sum();
+        ranges.insert((sender, sequence), payload.len() as u64);
+        ExchangeUnitReceiverFrame::test_single_unit(
+            self.streams[sender],
+            self.streams.len() as u32,
+            sequence,
+            start_offset,
+            Bytes::from(payload),
+            end,
+        )
     }
-    fn end(&self, sender: usize, sequence: u64) -> ExchangeUnitReceiverFrame {
-        ExchangeUnitReceiverFrame {
-            stream: self.streams[sender],
-            sender_count: self.streams.len() as u32,
-            sender_id: sender as i32,
-            backend_number: 0,
-            item: ExchangeUnitItem::End(ExchangeUnitSequence::try_new(sequence).unwrap()),
-            payload: Bytes::new(),
-            next_demand: None,
-        }
+    fn end(&self, sender: usize, sequence: u64) -> ExchangeDemandEntry {
+        let ranges = self.ranges.lock().unwrap();
+        let offset = (1..sequence)
+            .filter_map(|seq| ranges.get(&(sender, seq)))
+            .sum();
+        ExchangeDemandEntry::test_end(self.streams[sender], sequence, offset)
     }
-    fn register(&self, frame: &ExchangeUnitReceiverFrame) {
-        let ExchangeUnitItem::Unit { demand, .. } = frame.item else {
-            panic!("data demand")
-        };
+    fn announce(
+        &self,
+        frame: &ExchangeUnitReceiverFrame,
+    ) -> Result<ExchangeStreamFacts, ExchangeFailure> {
+        let range = frame.units[0].range;
         self.registry
             .register_unit_demand(
                 self.key,
-                ExchangeDemandEntry {
-                    stream: frame.stream,
-                    operation: ExchangeDemandOperation::Register(demand),
-                },
+                ExchangeDemandEntry::test_backlog(
+                    frame.stream,
+                    range.sequence.get(),
+                    range.start_offset,
+                    range.wire_bytes,
+                ),
             )
-            .unwrap();
+            .map(|observation| observation.facts)
+    }
+    fn register(&self, frame: &ExchangeUnitReceiverFrame) {
+        self.announce(frame).unwrap();
+    }
+    fn send_end(&self, entry: ExchangeDemandEntry) -> ExchangeStreamFacts {
+        self.registry
+            .register_unit_demand(self.key, entry)
+            .unwrap()
+            .facts
     }
     fn receive(
         &self,
@@ -2238,7 +2238,7 @@ fn installed_expected_schema_retags_queued_wire_chunks() {
         panic!("expected queued chunk")
     };
     assert_eq!(chunk.chunk_schema().slot_ids(), &expected_slots);
-    assert_eq!(f.slots().snapshot().in_use, 0);
+    assert_eq!(f.slots().snapshot().held_units, 0);
 }
 
 #[test]
@@ -2256,24 +2256,18 @@ fn installed_expected_schema_preserves_queued_zero_column_row_count() {
     };
     assert_eq!(chunk.len(), row_count);
     assert_eq!(chunk.record_batch().num_columns(), 0);
-    assert_eq!(f.slots().snapshot().in_use, 0);
+    assert_eq!(f.slots().snapshot().held_units, 0);
 }
 
 #[test]
 fn eos_completion_counts_unique_sender_instances() {
     let f = UnitFixture::new(plain_declaration(&ChunkSchema::empty()), 2);
     let first = f.end(0, 1);
-    assert_eq!(
-        f.receive(first.clone()).unwrap().verdict,
-        ExchangeAdmissionVerdict::Applied
-    );
+    assert_eq!(f.send_end(first.clone()).custody_through, 1);
     let snapshot = f.registry.snapshot_receiver_state(f.key).unwrap();
     assert_eq!(snapshot.expected_senders, 2);
     assert_eq!(snapshot.finished_senders, 1);
-    assert_eq!(
-        f.receive(first).unwrap().verdict,
-        ExchangeAdmissionVerdict::Idempotent
-    );
+    assert_eq!(f.send_end(first).custody_through, 1);
     assert_eq!(
         f.registry
             .snapshot_receiver_state(f.key)
@@ -2281,7 +2275,7 @@ fn eos_completion_counts_unique_sender_instances() {
             .finished_senders,
         1
     );
-    f.receive(f.end(1, 1)).unwrap();
+    f.send_end(f.end(1, 1));
     assert_eq!(
         f.registry
             .snapshot_receiver_state(f.key)
@@ -2575,28 +2569,18 @@ fn native_exchange_custody_is_irreversible_and_unit_replays_are_idempotent() {
         1,
     );
 
-    let (f, frame, _) = stream_fixture();
-    let ungranted_gap = f.frame(0, 2, frame.payload.to_vec(), false);
-    let ExchangeUnitItem::Unit { demand, .. } = ungranted_gap.item else {
-        unreachable!()
-    };
+    let (gap, gap_frame, _) = stream_fixture();
+    let ungranted_gap = gap.frame(0, 2, gap_frame.units[0].payload.to_vec(), false);
+    assert_eq!(gap.announce(&ungranted_gap).unwrap().credit_end_offset, 0);
     assert!(
-        f.registry
-            .register_unit_demand(
-                f.key,
-                ExchangeDemandEntry {
-                    stream: frame.stream,
-                    operation: ExchangeDemandOperation::Register(demand),
-                }
-            )
-            .is_err(),
-        "demand registration cannot skip the first unit"
-    );
-    assert!(
-        f.receive(ungranted_gap).is_err(),
+        gap.receive(ungranted_gap).is_err(),
         "an ungranted gap cannot create custody"
     );
-    assert_eq!(f.slots().facts(frame.stream).unwrap().custody_through, 0);
+    assert_eq!(
+        gap.slots().facts(gap_frame.stream).unwrap().custody_through,
+        0
+    );
+    let (f, frame, _) = stream_fixture();
     f.register(&frame);
     assert_eq!(
         f.receive(frame.clone()).unwrap().verdict,
@@ -2607,29 +2591,13 @@ fn native_exchange_custody_is_irreversible_and_unit_replays_are_idempotent() {
         ExchangeAdmissionVerdict::Idempotent
     );
     let end = f.end(0, 2);
-    assert_eq!(
-        f.receive(end.clone()).unwrap().verdict,
-        ExchangeAdmissionVerdict::Applied
-    );
-    assert_eq!(
-        f.receive(end).unwrap().verdict,
-        ExchangeAdmissionVerdict::Idempotent
-    );
-    let after = f.frame(0, 3, frame.payload.to_vec(), false);
-    let ExchangeUnitItem::Unit { demand, .. } = after.item else {
-        unreachable!()
-    };
+    let ended = f.send_end(end.clone());
+    assert_eq!(ended.custody_through, 2);
+    assert_eq!(f.send_end(end), ended);
+    let after = f.frame(0, 3, frame.units[0].payload.to_vec(), false);
     assert!(
-        f.registry
-            .register_unit_demand(
-                f.key,
-                ExchangeDemandEntry {
-                    stream: frame.stream,
-                    operation: ExchangeDemandOperation::Register(demand),
-                }
-            )
-            .is_err(),
-        "data beyond the observed End cannot acquire a grant"
+        f.announce(&after).is_err(),
+        "data beyond End cannot acquire credit"
     );
     assert!(f.receive(after).is_err());
     let received_requests = f.registry.receivers.lock().unwrap()[&f.key]
@@ -2637,9 +2605,10 @@ fn native_exchange_custody_is_irreversible_and_unit_replays_are_idempotent() {
         .lock()
         .unwrap()
         .recv_request_count;
-    // The data Unit and the separate End each count once; neither replay
-    // creates another request in the receiver's original statistics.
-    assert_eq!(received_requests, 2);
+    assert_eq!(
+        received_requests, 1,
+        "independent End and replay add no data request"
+    );
     assert_eq!(
         f.registry
             .snapshot_receiver_state(f.key)
@@ -2652,7 +2621,7 @@ fn native_exchange_custody_is_irreversible_and_unit_replays_are_idempotent() {
     // Source queue can skip the missing prefix. This replaces the old wire
     // implementation's blanket gap refusal with the Unit contract.
     let (reordered, first, _) = stream_fixture();
-    let second = reordered.frame(0, 2, first.payload.to_vec(), false);
+    let second = reordered.frame(0, 2, first.units[0].payload.to_vec(), false);
     reordered.register(&first);
     reordered.register(&second);
     assert_eq!(reordered.receive(second).unwrap().facts.custody_through, 0);
@@ -2722,10 +2691,11 @@ fn native_exchange_invalid_schema_retains_its_task_failure_without_handoff() {
 fn exchange_consumed_requires_source_exhaustion_and_retains_final_data_end_sequence() {
     use super::{ExchangeCloseDisposition, SourcedExchangePopResult};
     let (f, mut frame, chunk) = stream_fixture();
-    let ExchangeUnitItem::Unit { end_after_unit, .. } = &mut frame.item else {
-        unreachable!()
-    };
-    *end_after_unit = true;
+    let range = frame.units[0].range;
+    frame.terminal_end = Some(crate::runtime::task::io::exchange_unit::ExchangeEnd {
+        sequence: range.sequence.checked_next().unwrap(),
+        end_offset: range.end_offset().unwrap(),
+    });
     let stream = frame.stream;
     f.register(&frame);
     f.receive(frame).unwrap();
@@ -2766,12 +2736,17 @@ fn exchange_empty_end_is_consumed_only_at_input_exhaustion() {
     let (f, _, _) = stream_fixture();
     let frame = f.end(0, 1);
     let stream = frame.stream;
-    f.receive(frame).unwrap();
+    f.send_end(frame);
     assert_eq!(
         f.registry.stream_close_facts(f.key, &[stream]).unwrap()[0].disposition,
         ExchangeCloseDisposition::Withdrawn
     );
-    f.receiver_pin().complete_input_consumption(1).unwrap();
+    let pin = f.receiver_pin();
+    assert!(matches!(
+        pin.consume_unit_for_fixture(1).unwrap(),
+        Some(ExchangePopResult::Finished(_))
+    ));
+    pin.complete_input_consumption(1).unwrap();
     assert_eq!(
         f.registry.stream_close_facts(f.key, &[stream]).unwrap()[0].disposition,
         ExchangeCloseDisposition::Consumed {
@@ -2912,7 +2887,7 @@ fn paused_decoder_fixture(
 #[test]
 fn exchange_one_stream_decoder_does_not_serialize_other_sources() {
     let (f, first, entered, release) = paused_decoder_fixture(2);
-    let second = f.frame(1, 1, first.payload.to_vec(), false);
+    let second = f.frame(1, 1, first.units[0].payload.to_vec(), false);
     f.register(&second);
     f.receive(first).unwrap();
     let receiver = f.receiver_pin();
@@ -2963,7 +2938,7 @@ fn native_exchange_cancel_observes_the_actual_decoder_after_its_slot_is_released
     let slots = f.slots();
     f.registry.cancel_exchange_key(f.key);
     assert_eq!(slots.snapshot().decoding, 1);
-    assert_eq!(slots.snapshot().in_use, 0);
+    assert_eq!(slots.snapshot().held_units, 0);
     assert_eq!(
         slots.facts(f.streams[0]).unwrap().receiver_closed,
         Some(super::ExchangeCloseDisposition::Withdrawn)
@@ -2971,9 +2946,89 @@ fn native_exchange_cancel_observes_the_actual_decoder_after_its_slot_is_released
     release.send(()).unwrap();
     assert!(worker.join().unwrap().is_err());
     assert_eq!(slots.snapshot().decoding, 0);
-    assert_eq!(slots.snapshot().in_use, 0);
+    assert_eq!(slots.snapshot().held_units, 0);
     assert!(
         f.task.accepted().is_none(),
         "normal cleanup cannot author a decoder failure"
     );
+}
+
+#[test]
+fn later_uncredited_unit_keeps_the_custodied_batch_prefix_and_original_failure() {
+    let (fixture, first, _) = stream_fixture();
+    let second = fixture.frame(0, 2, first.units[0].payload.to_vec(), false);
+    fixture.register(&first);
+    let mut batch = first.clone();
+    batch.units.extend(second.units);
+    let task = fixture.task.view(TaskFailurePhase::Execution);
+    let measurements = task.execution_measurements().unwrap();
+    let failure = fixture.receive(batch).unwrap_err().into_execution();
+    assert_eq!(
+        measurements.snapshot().internal_network_input_bytes,
+        Some(first.units[0].range.wire_bytes)
+    );
+    assert_eq!(
+        fixture.slots().facts(first.stream).unwrap().custody_through,
+        1
+    );
+    assert!(
+        fixture
+            .task
+            .accepted()
+            .unwrap()
+            .originating_failure()
+            .unwrap()
+            .same_occurrence(&failure)
+    );
+    assert_eq!(
+        fixture.receive(first).unwrap().verdict,
+        ExchangeAdmissionVerdict::Idempotent
+    );
+    assert_eq!(
+        fixture
+            .registry
+            .snapshot_receiver_state(fixture.key)
+            .unwrap()
+            .queued_units,
+        1
+    );
+}
+
+#[test]
+fn data_batch_replay_keeps_end_and_returns_only_one_row_copy_per_unit() {
+    let (fixture, first, _) = stream_fixture();
+    let second = fixture.frame(0, 2, first.units[0].payload.to_vec(), true);
+    fixture.register(&first);
+    fixture.register(&second);
+    let mut batch = first;
+    batch.units.extend(second.units);
+    batch.terminal_end = second.terminal_end;
+    let expected_bytes = batch.units.iter().map(|unit| unit.range.wire_bytes).sum();
+    let task = fixture.task.view(TaskFailurePhase::Execution);
+    let measurements = task.execution_measurements().unwrap();
+    assert_eq!(
+        measurements.snapshot().internal_network_input_bytes,
+        Some(0)
+    );
+    let first = fixture.receive(batch.clone()).unwrap();
+    assert_eq!(first.facts.custody_through, 3);
+    let replay = fixture.receive(batch).unwrap();
+    assert_eq!(replay.verdict, ExchangeAdmissionVerdict::Idempotent);
+    assert_eq!(replay.facts, first.facts);
+    assert_eq!(
+        measurements.snapshot().internal_network_input_bytes,
+        Some(expected_bytes)
+    );
+    let pin = fixture.receiver_pin();
+    for _ in 0..2 {
+        assert!(matches!(
+            pin.consume_unit_for_fixture(1).unwrap(),
+            Some(ExchangePopResult::Chunk(_))
+        ));
+    }
+    let Some(ExchangePopResult::Finished(stats)) = pin.consume_unit_for_fixture(1).unwrap() else {
+        panic!("the receiver must finish after both Units");
+    };
+    assert_eq!(stats.bytes_received, u128::from(expected_bytes));
+    pin.complete_input_consumption(1).unwrap();
 }

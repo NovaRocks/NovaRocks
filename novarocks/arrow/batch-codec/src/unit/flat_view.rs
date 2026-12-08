@@ -41,6 +41,7 @@ pub(super) fn decode<O: UnitObserver>(
     schema: Arc<Schema>,
     batch: ipc::RecordBatch<'_>,
     body: &Buffer,
+    require_alignment: bool,
     observer: &mut O,
 ) -> Result<RecordBatch, CodecError<O::Error>> {
     // The original geometry preflight has checked the complete descriptors,
@@ -61,6 +62,7 @@ pub(super) fn decode<O: UnitObserver>(
         nodes.get(0),
         body_slice(body, descriptors.get(0))?,
         vec![body_slice(body, descriptors.get(1))?],
+        require_alignment,
     )?;
     let view_node = nodes.get(1);
     let rows = usize::try_from(view_node.length())
@@ -90,6 +92,7 @@ pub(super) fn decode<O: UnitObserver>(
         view_node,
         body_slice(body, descriptors.get(2))?,
         vec![Buffer::from_vec(rewritten), body.clone()],
+        require_alignment,
     )?;
     RecordBatch::try_new(schema, vec![id, text]).map_err(CodecError::Arrow)
 }
@@ -99,6 +102,7 @@ fn primitive<E>(
     node: &ipc::FieldNode,
     validity: Buffer,
     values: Vec<Buffer>,
+    require_alignment: bool,
 ) -> Result<ArrayRef, CodecError<E>> {
     let len = usize::try_from(node.length())
         .map_err(|_| CodecError::Invalid("flat IPC array has an invalid row count"))?;
@@ -109,7 +113,7 @@ fn primitive<E>(
         .null_count(nulls)
         .null_bit_buffer((nulls != 0).then_some(validity))
         .buffers(values)
-        .align_buffers(true)
+        .align_buffers(!require_alignment)
         .build()
         .map_err(CodecError::Arrow)?;
     Ok(make_array(array))

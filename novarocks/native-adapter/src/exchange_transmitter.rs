@@ -6,6 +6,8 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use novarocks_execution::runtime::task::io::ExchangeFrameTransmitter;
+#[cfg(novarocks_dev_controls)]
+use novarocks_execution::runtime::task::io::exchange::ExchangeDispatchTestPhase;
 use novarocks_execution::runtime::task::io::exchange_unit::ExchangeCallActivity;
 
 #[cfg(test)]
@@ -13,6 +15,9 @@ use novarocks_proto::novarocks as proto;
 use novarocks_proto_codec::FieldPath;
 use prost::Message;
 use tokio_util::sync::CancellationToken;
+
+#[cfg(novarocks_dev_controls)]
+use novarocks_failpoint::QueryLifecycleFaultKind;
 
 use crate::{BackendDataRuntime, RpcClient};
 
@@ -58,6 +63,16 @@ fn observe_grant_only(
     stream: novarocks_execution_contract::ExchangeStreamIdentity,
     event: &str,
 ) {
+    observe_grant_probe(observer, stream, event, format_args!(""));
+}
+
+#[cfg(novarocks_dev_controls)]
+fn observe_grant_probe(
+    observer: Option<&dyn novarocks_execution::runtime::exchange::TestEventObserver>,
+    stream: novarocks_execution_contract::ExchangeStreamIdentity,
+    event: &str,
+    suffix: std::fmt::Arguments<'_>,
+) {
     let Some(observer) = observer.filter(|observer| observer.is_active()) else {
         return;
     };
@@ -65,7 +80,7 @@ fn observe_grant_only(
     let destination = stream.destination();
     let execution = source.query_execution_id();
     observer.observe(&format!(
-        "{} event={event} execution_id={}:{}:{} source={} source_stage={} source_task={} destination={} destination_stage={} destination_task={} node_id={} sender_ordinal={}",
+        "{} event={event} execution_id={}:{}:{} source={} source_stage={} source_task={} destination={} destination_stage={} destination_task={} node_id={} sender_ordinal={}{suffix}",
         novarocks_failpoint::observation_marker::EXCHANGE_GRANT_ONLY_PROBE,
         execution.query_id().high(), execution.query_id().low(), execution.attempt_id().get(),
         source.backend_process_id(), source.stage_id().get(), source.task_id().get(),
@@ -80,15 +95,40 @@ impl GrpcExchangeFrameTransmitter {
         &self,
         stream: novarocks_execution_contract::ExchangeStreamIdentity,
     ) -> Result<Option<crate::test_controls::RpcFaultClaim>, String> {
+        self.claim_dispatch_probe(
+            stream,
+            QueryLifecycleFaultKind::ExchangeDeliverBeforeRpcHold,
+        )
+    }
+
+    fn claim_dispatch_probe(
+        &self,
+        stream: novarocks_execution_contract::ExchangeStreamIdentity,
+        kind: QueryLifecycleFaultKind,
+    ) -> Result<Option<crate::test_controls::RpcFaultClaim>, String> {
         self.test.as_ref().map_or(Ok(None), |test| {
             let source = stream.source().task();
             test.faults.claim(
-                novarocks_failpoint::QueryLifecycleFaultKind::ExchangeDeliverBeforeRpcHold,
+                kind,
                 source.query_execution_id(),
                 source.backend_process_id(),
                 true,
             )
         })
+    }
+
+    fn probe_selector(
+        scope: &crate::test_controls::RpcFaultClaim,
+    ) -> Result<Option<[u32; 3]>, String> {
+        use novarocks_failpoint::target_binding::{
+            exchange_probe_selector_path, read_exchange_probe_selector,
+        };
+        let path = exchange_probe_selector_path(scope.root(), scope.backend_index, &scope.token);
+        match read_exchange_probe_selector(&path) {
+            Ok(selection) => Ok(Some(selection)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.to_string()),
+        }
     }
 
     /// The selected probe waits inside its original RPC Data Unit call.
@@ -100,14 +140,8 @@ impl GrpcExchangeFrameTransmitter {
         let Some(scope) = self.grant_probe(stream)? else {
             return Ok(None);
         };
-        use novarocks_failpoint::target_binding::{
-            exchange_probe_selector_path, read_exchange_probe_selector,
-        };
-        let path = exchange_probe_selector_path(scope.root(), scope.backend_index, &scope.token);
-        let selected = match read_exchange_probe_selector(&path) {
-            Ok(selection) => selection,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error.to_string()),
+        let Some(selected) = Self::probe_selector(&scope)? else {
+            return Ok(None);
         };
         let actual = [
             stream.source().task().stage_id().get(),
@@ -254,10 +288,36 @@ impl novarocks_execution::runtime::task::io::exchange::ExchangeDispatchTestHold
 }
 
 impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
+    fn exchange_delivery_fits(
+        &self,
+        request: novarocks_execution::runtime::task::io::exchange_unit::ExchangeDeliverySizing<'_>,
+    ) -> bool {
+        novarocks_task_codec::exchange_unit_codec::delivery_encoded_len(
+            request.stream,
+            request.sender_count,
+            request.sender_id,
+            request.backend_number,
+            request.units,
+            request.terminal_end,
+            request.backlog,
+        )
+        .is_some_and(|size| size <= self.runtime.message_limits().ordinary_request_max_bytes)
+    }
+
+    fn exchange_backlog_fits(
+        &self,
+        stream: novarocks_execution_contract::ExchangeStreamIdentity,
+        backlog: &novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeBacklog,
+    ) -> bool {
+        novarocks_task_codec::exchange_unit_codec::backlog_registration_encoded_len(stream, backlog)
+            <= self.runtime.message_limits().control_request_max_bytes
+    }
+
     #[cfg(novarocks_dev_controls)]
     fn test_dispatch_hold(
         &self,
         stream: novarocks_execution_contract::ExchangeStreamIdentity,
+        phase: ExchangeDispatchTestPhase,
     ) -> Result<
         Option<Box<dyn novarocks_execution::runtime::task::io::exchange::ExchangeDispatchTestHold>>,
         novarocks_execution_contract::failure::FailureFact,
@@ -268,9 +328,27 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
                 464,
             )
         };
-        let Some(scope) = self.grant_probe(stream).map_err(control_failure)? else {
+        let kind = match phase {
+            ExchangeDispatchTestPhase::BeforeDemand => {
+                QueryLifecycleFaultKind::ExchangeDeliverBeforeDemandHold
+            }
+            ExchangeDispatchTestPhase::AfterCredit => {
+                QueryLifecycleFaultKind::ExchangeDeliverBeforeRpcHold
+            }
+        };
+        let Some(scope) = self
+            .claim_dispatch_probe(stream, kind)
+            .map_err(control_failure)?
+        else {
             return Ok(None);
         };
+        if matches!(phase, ExchangeDispatchTestPhase::AfterCredit)
+            && Self::probe_selector(&scope)
+                .map_err(control_failure)?
+                .is_some()
+        {
+            return Ok(None);
+        }
         let observer = self.probe_observer(stream).map_err(control_failure)?;
         scope.record_hit().map_err(control_failure)?;
         Ok(Some(Box::new(RpcDispatchTestHold {
@@ -279,6 +357,32 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
             observer,
             stream,
         })))
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    fn test_dispatch_backlog_sealed(
+        &self,
+        stream: novarocks_execution_contract::ExchangeStreamIdentity,
+        retained_units: usize,
+        retained_wire_bytes: usize,
+    ) {
+        let Ok(Some(_scope)) = self.claim_dispatch_probe(
+            stream,
+            QueryLifecycleFaultKind::ExchangeDeliverBeforeDemandHold,
+        ) else {
+            return;
+        };
+        let Ok(Some(observer)) = self.probe_observer(stream) else {
+            return;
+        };
+        observe_grant_probe(
+            Some(observer.as_ref()),
+            stream,
+            "dispatch_backlog_sealed",
+            format_args!(
+                " retained_units={retained_units} retained_wire_bytes={retained_wire_bytes}"
+            ),
+        );
     }
 
     #[cfg(novarocks_dev_controls)]
@@ -304,11 +408,11 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
             return;
         };
         observer.observe(&format!(
-            "{} event=normal_close_validated destination_task={} attempt={} destination_task_key={} node_id={} sender_task_key={} sender_ordinal={} sender_count={} custody_through={} granted_through={} close={:?}", novarocks_failpoint::observation_marker::EXCHANGE_SNAPSHOT,
+            "{} event=normal_close_validated destination_task={} attempt={} destination_task_key={} node_id={} sender_task_key={} sender_ordinal={} sender_count={} custody_through={} credit_end_offset={} close={:?}", novarocks_failpoint::observation_marker::EXCHANGE_SNAPSHOT,
             stream.destination(), stream.destination().query_execution_id().attempt_id().get(),
             stream.destination_task_key(), stream.destination_node().get(),
             stream.source().task_key(), stream.source().sender_ordinal(),
-            notice.sender_count, notice.facts.custody_through, notice.facts.granted_through,
+            notice.sender_count, notice.facts.custody_through, notice.facts.credit_end_offset,
             notice.facts.receiver_closed,
         ));
     }
@@ -325,12 +429,19 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
         };
         use novarocks_task_codec::exchange_unit_codec as codec;
         let stream = frame.receiver.stream;
-        let sequence = frame.receiver.item.sequence();
-        #[cfg(novarocks_dev_controls)]
-        let carries_data = matches!(
-            frame.receiver.item,
-            novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeUnitItem::Unit { .. }
-        );
+        let (Some(first), Some(last)) = (frame.receiver.units.first(), frame.receiver.units.last())
+        else {
+            done(ExchangeCallOutcome::Refused(unit_failure(
+                novarocks_execution_contract::failure::FailureClass::Invariant,
+                464,
+            )));
+            return;
+        };
+        let request_range =
+            novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeBatchRange {
+                first: first.range.sequence,
+                last: last.range.sequence,
+            };
         // Keep the original pre-dispatch binding check: a conflicting
         // observation scope still refuses this request before any I/O.
         #[cfg(novarocks_dev_controls)]
@@ -359,29 +470,32 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
             return;
         }
         #[cfg(novarocks_dev_controls)]
-        let probe_hold = if carries_data {
-            match self.selected_probe_call_hold(stream) {
-                Ok(hold) => hold,
-                Err(_) => {
-                    done(ExchangeCallOutcome::Refused(unit_failure(
-                        novarocks_execution_contract::failure::FailureClass::Invariant,
-                        464,
-                    )));
-                    drop(activity);
-                    return;
-                }
+        let probe_hold = match self.selected_probe_call_hold(stream) {
+            Ok(hold) => hold,
+            Err(_) => {
+                done(ExchangeCallOutcome::Refused(unit_failure(
+                    novarocks_execution_contract::failure::FailureClass::Invariant,
+                    464,
+                )));
+                return;
             }
-        } else {
-            None
         };
         let request = codec::encode_delivery_request(codec::DecodedExchangeUnitFrame {
             stream,
             sender_count: frame.receiver.sender_count,
             sender_id: frame.receiver.sender_id,
             backend_number: frame.receiver.backend_number,
-            item: frame.receiver.item,
-            payload: frame.receiver.payload,
-            next_demand: frame.receiver.next_demand,
+            units: frame
+                .receiver
+                .units
+                .into_iter()
+                .map(|unit| codec::DecodedExchangeUnit {
+                    range: unit.range,
+                    payload: unit.payload,
+                })
+                .collect(),
+            terminal_end: frame.receiver.terminal_end,
+            backlog: frame.receiver.backlog,
         });
         if let Err(fact) = checked_envelope(&request, self.runtime.message_limits()) {
             done(ExchangeCallOutcome::Refused(fact));
@@ -442,19 +556,23 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
                 Ok(response) => match codec::decode_delivery_response(
                     &response,
                     stream,
-                    sequence,
+                    request_range,
                     FieldPath::root("exchange_unit_response"),
                 ) {
                     Ok(codec::DecodedExchangeDeliveryOutcome::Observed { verdict, facts }) => {
                         #[cfg(novarocks_dev_controls)]
-                        if carries_data && facts.custody_through >= sequence.get() {
+                        if facts.custody_through >= request_range.first.get() {
                             observe_grant_only(
                                 observer.as_deref(),
                                 stream,
                                 "data_custody_received",
                             );
                         }
-                        ExchangeCallOutcome::Observed(ExchangeUnitReceipt { verdict, facts })
+                        ExchangeCallOutcome::Observed(ExchangeUnitReceipt {
+                            request_range,
+                            verdict,
+                            facts,
+                        })
                     }
                     Ok(codec::DecodedExchangeDeliveryOutcome::Refused(fact)) => {
                         ExchangeCallOutcome::Refused(fact)
@@ -514,8 +632,11 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
             .map(|entry| codec::DecodedExchangeDemandEntry {
                 stream: entry.stream,
                 operation: match entry.operation {
-                    ExchangeDemandOperation::Register(demand) => {
-                        codec::ExchangeDemandOperation::Demand(demand)
+                    ExchangeDemandOperation::Register(backlog) => {
+                        codec::ExchangeDemandOperation::Backlog(backlog)
+                    }
+                    ExchangeDemandOperation::TerminalEnd(end) => {
+                        codec::ExchangeDemandOperation::TerminalEnd(end)
                     }
                     ExchangeDemandOperation::StopSender => {
                         codec::ExchangeDemandOperation::StopSender
@@ -536,7 +657,10 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
                 return;
             }
         };
-        if let Err(fact) = checked_envelope(&request, self.runtime.message_limits()) {
+        if let Err(fact) = checked_envelope_size(
+            &request,
+            self.runtime.message_limits().control_request_max_bytes,
+        ) {
             done(ExchangeDemandCallOutcome::Refused(fact));
             return;
         }
@@ -676,7 +800,14 @@ fn checked_envelope(
     value: &impl Message,
     limits: crate::TransportMessageLimits,
 ) -> Result<(), novarocks_execution_contract::failure::FailureFact> {
-    if value.encoded_len() > limits.ordinary_request_max_bytes {
+    checked_envelope_size(value, limits.ordinary_request_max_bytes)
+}
+
+fn checked_envelope_size(
+    value: &impl Message,
+    limit: usize,
+) -> Result<(), novarocks_execution_contract::failure::FailureFact> {
+    if value.encoded_len() > limit {
         Err(unit_failure(
             novarocks_execution_contract::failure::FailureClass::Resource,
             463,
@@ -694,8 +825,8 @@ pub(crate) mod tests {
         ExchangeCallActivity, ExchangeCallOutcome, ExchangeUnitFrame, ExchangeUnitReceiverFrame,
     };
     use novarocks_execution_contract::ordered_retained_stream::exchange::{
-        ExchangeAdmissionVerdict, ExchangeStreamFacts, ExchangeUnitCloseDisposition,
-        ExchangeUnitItem, ExchangeUnitSequence,
+        ExchangeAdmissionVerdict, ExchangeBacklog, ExchangeStreamFacts,
+        ExchangeUnitCloseDisposition, ExchangeUnitRange, ExchangeUnitSequence,
     };
     use novarocks_execution_contract::{
         ExchangeSource, ExchangeStreamIdentity, FragmentNodeId, TaskIdentity,
@@ -729,31 +860,26 @@ pub(crate) mod tests {
         .unwrap();
         let mut limits = crate::TransportMessageLimits::DEFAULT;
         limits.ordinary_request_max_bytes = 4096;
-        let small = codec::encode_delivery_request(codec::DecodedExchangeUnitFrame {
-            stream,
-            sender_count: 1,
-            sender_id: 0,
-            backend_number: 0,
-            item: ExchangeUnitItem::End(ExchangeUnitSequence::try_new(1).unwrap()),
-            payload: Bytes::new(),
-            next_demand: None,
-        });
-        assert!(checked_envelope(&small, limits).is_ok());
-        let large = codec::encode_delivery_request(codec::DecodedExchangeUnitFrame {
-            stream,
-            sender_count: 1,
-            sender_id: 0,
-            backend_number: 0,
-            item: ExchangeUnitItem::Unit {
-                demand: novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeUnitDemand {
-                    sequence: ExchangeUnitSequence::try_new(1).unwrap(),
-                    wire_bytes: 5000,
-                },
-                end_after_unit: false,
-            },
-            payload: Bytes::from(vec![9u8; 5000]),
-            next_demand: None,
-        });
+        let make = |payload: Bytes| {
+            codec::encode_delivery_request(codec::DecodedExchangeUnitFrame {
+                stream,
+                sender_count: 1,
+                sender_id: 0,
+                backend_number: 0,
+                units: vec![codec::DecodedExchangeUnit {
+                    range: ExchangeUnitRange {
+                        sequence: ExchangeUnitSequence::FIRST,
+                        start_offset: 0,
+                        wire_bytes: payload.len() as u64,
+                    },
+                    payload,
+                }],
+                terminal_end: None,
+                backlog: None,
+            })
+        };
+        assert!(checked_envelope(&make(Bytes::from_static(b"abc")), limits).is_ok());
+        let large = make(Bytes::from(vec![9u8; 5000]));
         let error = checked_envelope(&large, limits).expect_err("over the request limit");
         assert_eq!(error.class(), FailureClass::Resource);
         assert_eq!(error.reason().code(), 463);
@@ -788,15 +914,14 @@ pub(crate) mod tests {
                 9090,
             )
             .unwrap(),
-            receiver: ExchangeUnitReceiverFrame {
+            receiver: ExchangeUnitReceiverFrame::test_single_unit(
                 stream,
-                sender_count: 2,
-                sender_id: 1,
-                backend_number: 0,
-                item: ExchangeUnitItem::End(ExchangeUnitSequence::try_new(5).unwrap()),
-                payload: Bytes::new(),
-                next_demand: None,
-            },
+                2,
+                4,
+                15,
+                Bytes::from_static(b"abc"),
+                true,
+            ),
         }
     }
 
@@ -834,22 +959,20 @@ pub(crate) mod tests {
         frame: &ExchangeUnitFrame,
         closed: ExchangeUnitCloseDisposition,
     ) -> proto::DeliverExchangeUnitResponse {
-        let (custody_through, granted_through) = match closed {
-            ExchangeUnitCloseDisposition::Withdrawn => (0, 0),
-            ExchangeUnitCloseDisposition::Consumed { final_sequence } => {
-                (final_sequence.get(), final_sequence.get() - 1)
-            }
+        let observed_end_sequence = match closed {
+            ExchangeUnitCloseDisposition::Withdrawn => None,
+            ExchangeUnitCloseDisposition::Consumed { final_sequence } => Some(final_sequence),
         };
         codec::encode_delivery_response(
             frame.receiver.stream,
-            frame.receiver.item.sequence(),
+            frame.receiver.request_range().unwrap(),
             codec::DecodedExchangeDeliveryOutcome::Observed {
                 verdict: ExchangeAdmissionVerdict::Idempotent,
                 facts: ExchangeStreamFacts {
-                    custody_through,
-                    granted_through,
-                    sender_stopped: false,
+                    custody_through: observed_end_sequence.map_or(0, ExchangeUnitSequence::get),
+                    observed_end_sequence,
                     receiver_closed: Some(closed),
+                    ..Default::default()
                 },
             },
         )
@@ -869,7 +992,7 @@ pub(crate) mod tests {
         codec::decode_delivery_response(
             reply,
             frame.receiver.stream,
-            frame.receiver.item.sequence(),
+            frame.receiver.request_range().unwrap(),
             FieldPath::root("test"),
         )
     }
@@ -1281,8 +1404,12 @@ pub(crate) mod tests {
             call(remote_stream, ExchangeDemandOperation::StopSender),
             ExchangeDemandCallOutcome::NotProcessed(_)
         ));
-        let demand = novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeUnitDemand {
-            sequence: novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeUnitSequence::try_new(1).unwrap(), wire_bytes: 1,
+        let demand = ExchangeBacklog {
+            next_sequence: ExchangeUnitSequence::FIRST,
+            start_offset: 0,
+            pending_wire_bytes: 1,
+            head_wire_bytes: 1,
+            following_wire_lengths: Vec::new(),
         };
         assert!(matches!(
             call(stream, ExchangeDemandOperation::Register(demand)),
@@ -1334,7 +1461,7 @@ pub(crate) mod tests {
                         .unwrap()
                         .source_task_key_lo += 1
                 }
-                _ => reply.item_sequence += 1,
+                _ => reply.last_sequence += 1,
             }
             assert!(decode(&frame, &reply).is_err());
         }

@@ -25,12 +25,13 @@ use arrow::{
     error::ArrowError,
     ipc::{
         MessageHeader, MetadataVersion,
-        reader::{RecordBatchDecoder, read_dictionary},
+        reader::{RecordBatchDecoder, read_dictionary_impl},
         writer::{
             DictionaryTracker, IpcDataGenerator, IpcWriteContext, IpcWriteOptions, write_message,
         },
     },
 };
+use arrow_data::UnsafeFlag;
 use novarocks_arrow_ipc_frame::{ContinuationPrefix, VerifierOptions};
 use novarocks_type_contract::ValueTypeError;
 
@@ -43,65 +44,14 @@ mod flat_view;
 
 const MAGIC: &[u8; 4] = b"NRU1";
 const HEADER_BYTES: usize = 36;
+pub const UNIT_IPC_ALIGNMENT: usize = 64;
 
-/// A bounded snapshot can refine a funding upper bound after wire custody.
-pub const FLAT_VIEW_FUNDING_PREFIX_BYTES: usize = 512;
-
-/// Witness a canonical record that needs no value-vector alignment repair.
-/// Failure to prove the layout leaves the caller's original upper bound in
-/// force. Full geometry and content validation remain with `decode_unit`.
-pub fn aligned_flat_view_body_bytes(
-    recipe: &BatchRecipe,
-    prefix: &[u8],
-    wire_bytes: usize,
-) -> Option<usize> {
-    use arrow::datatypes::DataType;
-
-    let [id, text] = recipe.schema().fields().as_ref() else {
-        return None;
-    };
-    if id.data_type() != &DataType::Int64
-        || text.data_type() != &DataType::Utf8View
-        || prefix.len() > FLAT_VIEW_FUNDING_PREFIX_BYTES
-        || prefix.len() > wire_bytes
-        || prefix.get(..4)? != MAGIC
-        || prefix.get(4..HEADER_BYTES)? != recipe.digest()
-        || prefix.get(HEADER_BYTES..HEADER_BYTES + 2)? != [0, 0]
-    {
-        return None;
-    }
-    let ContinuationPrefix::Metadata { start, len } =
-        novarocks_arrow_ipc_frame::continuation_prefix(prefix, HEADER_BYTES + 2).ok()?
-    else {
-        return None;
-    };
-    let metadata = novarocks_arrow_ipc_frame::metadata_slice(prefix, start, len).ok()?;
-    let message =
-        novarocks_arrow_ipc_frame::verified_message(metadata, &VerifierOptions::default()).ok()?;
-    let body = novarocks_arrow_ipc_frame::nonnegative_length(message.bodyLength()).ok()?;
-    if start.checked_add(len)?.checked_add(body)? != wire_bytes {
-        return None;
-    }
-    let batch = message.header_as_record_batch()?;
-    let variadic = batch.variadicBufferCounts()?;
-    if variadic.len() != 1 || !matches!(variadic.get(0), 0 | 1) || batch.compression().is_some() {
-        return None;
-    }
-    let descriptors = batch.buffers()?;
-    if descriptors.len() != 4 + usize::try_from(variadic.get(0)).ok()? {
-        return None;
-    }
-    let leading = crate::construction::flat_int64_utf8_body_prefix(
-        recipe.schema(),
-        batch,
-        DecodeKind::RecordBatch,
-    )
-    .ok()?;
-    let views = usize::try_from(descriptors.get(3).offset()).ok()?;
-    views
-        .checked_add(leading)?
-        .is_multiple_of(std::mem::align_of::<u128>())
-        .then_some(body)
+/// Padding before a complete NRU1 unit in an aligned allocation. The writer
+/// pads each IPC message relative to the end of the recipe header.
+pub fn unit_alignment_prefix(recipe: &BatchRecipe) -> usize {
+    let header_remainder =
+        (HEADER_BYTES + recipe.schema().fields().len() % UNIT_IPC_ALIGNMENT) % UNIT_IPC_ALIGNMENT;
+    (UNIT_IPC_ALIGNMENT - header_remainder) % UNIT_IPC_ALIGNMENT
 }
 
 #[derive(Debug)]
@@ -323,7 +273,8 @@ pub fn encode_unit<O: UnitObserver>(
     }
     // The geometry author covers the pinned generator/context's complete opaque
     // operation before this call. Cancellation next becomes visible on return.
-    let options = IpcWriteOptions::default();
+    let options = IpcWriteOptions::try_new(UNIT_IPC_ALIGNMENT, false, MetadataVersion::V5)
+        .map_err(CodecError::Arrow)?;
     let (dictionaries, record) = IpcDataGenerator::default()
         .encode(
             &canonical,
@@ -344,11 +295,10 @@ pub fn encode_unit<O: UnitObserver>(
     output.extend_from_slice(&tags);
     for message in dictionaries.into_iter().chain(std::iter::once(record)) {
         observer.checkpoint().map_err(CodecError::Observer)?;
-        // Alignment is 64 in pinned default options. The added 128 covers both
-        // framing/metadata and body padding; write_message never grows the Vec.
+        // Cover both framing/metadata and body padding so write_message never grows the Vec.
         let upper = checked_add(
             checked_add(message.ipc_message.len(), message.arrow_data.len())?,
-            128,
+            2 * UNIT_IPC_ALIGNMENT,
         )?;
         reserve(&mut output, upper, observer)?;
         write_message(&mut output, message, &options).map_err(CodecError::Arrow)?;
@@ -436,6 +386,70 @@ pub fn decode_unit<O: UnitObserver>(
     bytes: &[u8],
     observer: &mut O,
 ) -> Result<RecordBatch, CodecError<O::Error>> {
+    decode_unit_input(recipe, UnitInput::Copy(bytes), observer)
+}
+
+/// Decode the verified message extents as slices of the original wire
+/// allocation. The caller aligned the complete unit with unit_alignment_prefix.
+pub fn decode_unit_from_aligned_backing<O: UnitObserver>(
+    recipe: &BatchRecipe,
+    backing: &Buffer,
+    observer: &mut O,
+) -> Result<RecordBatch, CodecError<O::Error>> {
+    decode_unit_input(recipe, UnitInput::Aligned(backing), observer)
+}
+
+#[derive(Clone, Copy)]
+enum UnitInput<'a> {
+    Copy(&'a [u8]),
+    Aligned(&'a Buffer),
+}
+
+impl<'a> UnitInput<'a> {
+    fn as_slice(self) -> &'a [u8] {
+        match self {
+            Self::Copy(bytes) => bytes,
+            Self::Aligned(backing) => backing.as_slice(),
+        }
+    }
+
+    fn requires_alignment(self) -> bool {
+        matches!(self, Self::Aligned(_))
+    }
+
+    fn body<O: UnitObserver>(
+        self,
+        parsed: &DecodeMessage<'_>,
+        schema: &Schema,
+        batch: arrow::ipc::RecordBatch<'_>,
+        kind: DecodeKind,
+        observer: &mut O,
+    ) -> Result<Buffer, CodecError<O::Error>> {
+        match self {
+            Self::Copy(_) => observer
+                .copy_verified_body(parsed.body, schema, batch, kind)
+                .map_err(CodecError::Observer),
+            Self::Aligned(backing) => {
+                if !parsed
+                    .body
+                    .as_ptr()
+                    .addr()
+                    .is_multiple_of(UNIT_IPC_ALIGNMENT)
+                {
+                    return Err(CodecError::Invalid("Arrow unit IPC body is unaligned"));
+                }
+                Ok(backing.slice_with_length(parsed.next - parsed.body.len(), parsed.body.len()))
+            }
+        }
+    }
+}
+
+fn decode_unit_input<O: UnitObserver>(
+    recipe: &BatchRecipe,
+    input: UnitInput<'_>,
+    observer: &mut O,
+) -> Result<RecordBatch, CodecError<O::Error>> {
+    let bytes = input.as_slice();
     let unit = preflight(recipe, bytes, observer)?;
     let mut dictionaries = HashMap::<i64, ArrayRef>::new();
     let mut offset = checked_add(HEADER_BYTES, recipe.schema().fields().len())?;
@@ -452,18 +466,18 @@ pub fn decode_unit<O: UnitObserver>(
         let kind = DecodeKind::Dictionary {
             id: dictionary.id(),
         };
-        let buffer = observer
-            .copy_verified_body(parsed.body, &unit.schema, batch, kind)
-            .map_err(CodecError::Observer)?;
+        let buffer = input.body(&parsed, &unit.schema, batch, kind, observer)?;
         observer
             .before_arrow_decode(&unit.schema, batch, &buffer, &dictionaries, kind)
             .map_err(CodecError::Observer)?;
-        read_dictionary(
+        read_dictionary_impl(
             &buffer,
             dictionary,
             &unit.schema,
             &mut dictionaries,
             &MetadataVersion::V5,
+            input.requires_alignment(),
+            UnsafeFlag::new(),
         )
         .map_err(CodecError::Arrow)?;
         observer.checkpoint().map_err(CodecError::Observer)?;
@@ -474,15 +488,25 @@ pub fn decode_unit<O: UnitObserver>(
         .message
         .header_as_record_batch()
         .ok_or(CodecError::Invalid("Arrow unit batch header changed"))?;
-    let buffer = observer
-        .copy_verified_body(parsed.body, &unit.schema, batch, DecodeKind::RecordBatch)
-        .map_err(CodecError::Observer)?;
+    let buffer = input.body(
+        &parsed,
+        &unit.schema,
+        batch,
+        DecodeKind::RecordBatch,
+        observer,
+    )?;
     let output = if flat_view::can_remap(&unit.schema, batch, buffer.len())
         && observer
             .before_flat_view_remap(&unit.schema)
             .map_err(CodecError::Observer)?
     {
-        flat_view::decode(unit.schema, batch, &buffer, observer)?
+        flat_view::decode(
+            unit.schema,
+            batch,
+            &buffer,
+            input.requires_alignment(),
+            observer,
+        )?
     } else {
         observer
             .before_arrow_decode(
@@ -501,7 +525,7 @@ pub fn decode_unit<O: UnitObserver>(
             &MetadataVersion::V5,
         )
         .map_err(CodecError::Arrow)?
-        .with_require_alignment(false)
+        .with_require_alignment(input.requires_alignment())
         .read_record_batch()
         .map_err(CodecError::Arrow)?
     };

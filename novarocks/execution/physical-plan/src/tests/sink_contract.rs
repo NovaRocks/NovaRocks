@@ -1528,6 +1528,17 @@ fn position_shard_cut_requires_a_stream_and_exact_writer_input() {
             .message()
             .contains("position shards require their exact direct singleton writer at DOP 1")
     }));
+    assert!(errors.errors().iter().any(|error| {
+        error.message() == "inbound cut order differs from its consumer contract"
+    }));
+
+    let mut cuts = fragment_cuts(&plan, writer.id()).unwrap();
+    cuts.inbound[0].order = crate::ExchangeInputOrder::OrderedPerStream;
+    let errors = validate_fragment(writer, &cuts)
+        .expect_err("an ordinary routed writer has unordered input");
+    assert!(errors.errors().iter().any(|error| {
+        error.message() == "inbound cut order differs from its consumer contract"
+    }));
 }
 
 #[test]

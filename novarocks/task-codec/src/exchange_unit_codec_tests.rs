@@ -21,7 +21,7 @@ use novarocks_execution_contract::{ExchangeSource, FragmentNodeId, TaskIdentity}
 use novarocks_proto_codec::ProtocolErrorKind;
 use novarocks_types::identity::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use prost::Message;
-use std::num::{NonZeroU16, NonZeroUsize};
+use std::num::NonZeroU16;
 
 fn path() -> FieldPath {
     FieldPath::root("exchange_unit")
@@ -61,10 +61,13 @@ fn sequence(value: u64) -> ExchangeUnitSequence {
     ExchangeUnitSequence::try_new(value).unwrap()
 }
 
-fn demand(value: u64) -> ExchangeUnitDemand {
-    ExchangeUnitDemand {
-        sequence: sequence(value),
-        wire_bytes: 3,
+fn backlog(sequence_number: u64, offset: u64) -> ExchangeBacklog {
+    ExchangeBacklog {
+        next_sequence: sequence(sequence_number),
+        start_offset: offset,
+        pending_wire_bytes: 15,
+        head_wire_bytes: 3,
+        following_wire_lengths: vec![5, 7],
     }
 }
 
@@ -73,20 +76,34 @@ fn frame() -> DecodedExchangeUnitFrame {
         stream: stream(pair(), 1),
         sender_count: 2,
         sender_id: 4,
-        backend_number: 5,
-        item: ExchangeUnitItem::Unit {
-            demand: demand(1),
-            end_after_unit: false,
-        },
-        payload: Bytes::from_static(b"ipc"),
-        next_demand: Some(demand(2)),
+        backend_number: -5,
+        units: vec![
+            DecodedExchangeUnit {
+                range: ExchangeUnitRange {
+                    sequence: sequence(1),
+                    start_offset: 0,
+                    wire_bytes: 3,
+                },
+                payload: Bytes::from_static(b"ipc"),
+            },
+            DecodedExchangeUnit {
+                range: ExchangeUnitRange {
+                    sequence: sequence(2),
+                    start_offset: 3,
+                    wire_bytes: 5,
+                },
+                payload: Bytes::from_static(b"other"),
+            },
+        ],
+        terminal_end: None,
+        backlog: Some(backlog(3, 8)),
     }
 }
 
 fn facts() -> ExchangeStreamFacts {
     ExchangeStreamFacts {
         custody_through: 1,
-        granted_through: 2,
+        credit_end_offset: 8,
         ..Default::default()
     }
 }
@@ -99,196 +116,173 @@ fn refusal() -> FailureFact {
 }
 
 #[test]
-fn unit_sequences_preserve_the_unsigned_domain_and_refuse_zero() {
-    for value in [1, i64::MAX as u64 + 1, u64::MAX] {
-        assert_eq!(decode_unit_sequence(value, path()).unwrap().get(), value);
+fn batch_delivery_preserves_payload_aliases_and_exact_size() {
+    let value = frame();
+    let wire = encode_delivery_request(value.clone());
+    let ranges = value
+        .units
+        .iter()
+        .map(|unit| unit.range)
+        .collect::<Vec<_>>();
+    let size = delivery_encoded_len(
+        value.stream,
+        value.sender_count,
+        value.sender_id,
+        value.backend_number,
+        &ranges,
+        value.terminal_end,
+        value.backlog.as_ref(),
+    )
+    .unwrap();
+    assert_eq!(size, wire.encoded_len());
+    assert!(
+        delivery_encoded_len(
+            value.stream,
+            value.sender_count,
+            value.sender_id,
+            value.backend_number,
+            &ranges[..1],
+            None,
+            None
+        )
+        .unwrap()
+            < size
+    );
+    let decoded = decode_delivery_request(wire, path()).unwrap();
+    assert_eq!(decoded, value);
+    for (a, b) in decoded.units.iter().zip(&value.units) {
+        assert_eq!(a.payload.as_ptr(), b.payload.as_ptr());
     }
+
+    let mut terminal = frame();
+    terminal.backlog = None;
+    terminal.terminal_end = Some(ExchangeEnd {
+        sequence: sequence(3),
+        end_offset: 8,
+    });
+    let wire = encode_delivery_request(terminal.clone());
     assert_eq!(
-        decode_unit_sequence(0, path()).unwrap_err().kind(),
-        &ProtocolErrorKind::InvalidValue
+        wire.encoded_len(),
+        delivery_encoded_len(
+            terminal.stream,
+            terminal.sender_count,
+            terminal.sender_id,
+            terminal.backend_number,
+            &ranges,
+            terminal.terminal_end,
+            None
+        )
+        .unwrap()
     );
-    let mut value = encode_delivery_request(frame());
-    let Some(wire::deliver_exchange_unit_request::Item::Unit(unit)) = value.item.as_mut() else {
-        panic!("unit expected");
-    };
-    unit.sequence = u64::MAX;
-    unit.end_after_unit = true;
-    value.next_demand = None;
-    assert!(decode_delivery_request(value, path()).is_err());
+    assert_eq!(decode_delivery_request(wire, path()).unwrap(), terminal);
 }
 
 #[test]
-fn delivery_round_trip_keeps_the_same_payload_allocation_and_full_envelope() {
-    let expected = frame();
-    let pointer = expected.payload.as_ptr();
-    let encoded = encode_delivery_request(expected.clone());
-    let decoded = decode_delivery_request(encoded, path()).unwrap();
-    assert_eq!(decoded, expected);
-    assert_eq!(decoded.payload.as_ptr(), pointer);
-
-    let encoded = encode_delivery_request(expected.clone());
-    let transported =
-        wire::DeliverExchangeUnitRequest::decode(encoded.encode_to_vec().as_slice()).unwrap();
-    assert_eq!(
-        decode_delivery_request(transported, path()).unwrap(),
-        expected
-    );
-}
-
-#[test]
-fn envelope_length_and_required_fields_are_checked_before_delivery() {
-    let valid = encode_delivery_request(frame());
-    let mutations: [fn(&mut wire::DeliverExchangeUnitRequest); 8] = [
-        |value| value.task_key_hi += 1,
-        |value| value.source_task_key_lo += 1,
-        |value| value.node_id += 1,
-        |value| value.sender_ordinal = 0,
-        |value| value.sender_count = 1,
-        |value| value.stream = None,
-        |value| value.item = None,
-        |value| {
-            let Some(wire::deliver_exchange_unit_request::Item::Unit(unit)) = value.item.as_mut()
-            else {
-                panic!("unit expected");
-            };
-            unit.wire_bytes += 1;
+fn delivery_rejects_noncontiguous_or_invalid_shapes_before_exposing_any_unit() {
+    for change in [
+        |wire: &mut wire::DeliverExchangeUnitRequest| wire.units.clear(),
+        |wire: &mut wire::DeliverExchangeUnitRequest| wire.units[1].wire_bytes = 0,
+        |wire: &mut wire::DeliverExchangeUnitRequest| wire.units[1].start_offset = 5,
+        |wire: &mut wire::DeliverExchangeUnitRequest| wire.units[0].sequence = 0,
+        |wire: &mut wire::DeliverExchangeUnitRequest| wire.units[1].sequence = u64::MAX,
+        |wire: &mut wire::DeliverExchangeUnitRequest| wire.sender_count = 1,
+        |wire: &mut wire::DeliverExchangeUnitRequest| wire.source_task_key_hi += 1,
+        |wire: &mut wire::DeliverExchangeUnitRequest| {
+            wire.backlog.as_mut().unwrap().start_offset = 7
         },
-    ];
-    for mutate in mutations {
-        let mut value = valid.clone();
-        mutate(&mut value);
-        assert!(decode_delivery_request(value, path()).is_err());
-    }
-    let mut bad = valid;
-    let Some(wire::deliver_exchange_unit_request::Item::Unit(unit)) = bad.item.as_mut() else {
-        panic!("unit expected");
-    };
-    unit.wire_bytes = 99;
-    assert_eq!(
-        decode_delivery_request(bad, path()).unwrap_err().path(),
-        &path().field("unit").field("wire_bytes")
-    );
-}
-
-#[test]
-fn end_is_distinct_and_old_replays_may_piggyback_a_newer_demand() {
-    let mut value = frame();
-    value.next_demand = Some(demand(4));
-    assert_eq!(
-        decode_delivery_request(encode_delivery_request(value.clone()), path()).unwrap(),
-        value
-    );
-    value.item = ExchangeUnitItem::Unit {
-        demand: demand(1),
-        end_after_unit: true,
-    };
-    assert!(decode_delivery_request(encode_delivery_request(value.clone()), path()).is_err());
-    value.next_demand = None;
-    assert_eq!(
-        decode_delivery_request(encode_delivery_request(value.clone()), path()).unwrap(),
-        value
-    );
-    value.item = ExchangeUnitItem::End(sequence(2));
-    value.payload = Bytes::new();
-    assert_eq!(
-        decode_delivery_request(encode_delivery_request(value.clone()), path()).unwrap(),
-        value
-    );
-}
-
-#[test]
-fn close_and_stream_facts_preserve_unsigned_end_and_independent_sender_stop() {
-    let stream = stream(pair(), 1);
-    for closed in [
-        ExchangeUnitCloseDisposition::Withdrawn,
-        ExchangeUnitCloseDisposition::Consumed {
-            final_sequence: sequence(u64::MAX),
+        |wire: &mut wire::DeliverExchangeUnitRequest| {
+            wire.backlog.as_mut().unwrap().pending_wire_bytes = 14
+        },
+        |wire: &mut wire::DeliverExchangeUnitRequest| {
+            wire.backlog.as_mut().unwrap().following_wire_lengths = vec![u64::MAX]
         },
     ] {
-        let encoded = encode_receiver_close(closed);
-        assert_eq!(decode_receiver_close(&encoded, path()).unwrap(), closed);
+        let mut wire = encode_delivery_request(frame());
+        change(&mut wire);
+        assert!(decode_delivery_request(wire, path()).is_err());
     }
-    let expected = DecodedExchangeStreamState {
-        stream,
+}
+
+#[test]
+fn delivery_receipts_match_exact_batch_and_preserve_partial_custody_and_refusals() {
+    let value = frame();
+    let range = value.request_range();
+    let result = DecodedExchangeDeliveryOutcome::Observed {
+        verdict: ExchangeAdmissionVerdict::Applied,
+        facts: facts(),
+    };
+    let wire = encode_delivery_response(value.stream, range, result);
+    assert_eq!(
+        decode_delivery_response(&wire, value.stream, range, path()).unwrap(),
+        result
+    );
+    let wrong = ExchangeBatchRange {
+        first: range.first,
+        last: sequence(3),
+    };
+    assert!(decode_delivery_response(&wire, value.stream, wrong, path()).is_err());
+    let refused = DecodedExchangeDeliveryOutcome::Refused(refusal());
+    let wire = encode_delivery_response(value.stream, range, refused);
+    assert_eq!(
+        decode_delivery_response(&wire, value.stream, range, path()).unwrap(),
+        refused
+    );
+}
+
+#[test]
+fn close_requires_observed_end_and_contiguous_custody() {
+    let value = DecodedExchangeStreamState {
+        stream: frame().stream,
         facts: ExchangeStreamFacts {
             custody_through: u64::MAX,
-            granted_through: u64::MAX - 1,
+            credit_end_offset: u64::MAX,
+            observed_end_sequence: Some(sequence(u64::MAX)),
             sender_stopped: true,
             receiver_closed: Some(ExchangeUnitCloseDisposition::Consumed {
                 final_sequence: sequence(u64::MAX),
             }),
         },
     };
-    assert_eq!(
-        decode_stream_state(&encode_stream_state(expected), path()).unwrap(),
-        expected
-    );
-    assert!(
-        decode_receiver_close(
-            &wire::ExchangeUnitReceiverClosed { disposition: None },
-            path()
-        )
-        .is_err()
-    );
-    let mut invalid = encode_stream_state(expected);
-    invalid.custody_through -= 1;
-    assert!(decode_stream_state(&invalid, path()).is_err());
-    let mut invalid = encode_stream_state(expected);
-    // End is not a data grant, even at the top of the unsigned domain.
-    invalid.granted_through = u64::MAX;
-    assert!(decode_stream_state(&invalid, path()).is_err());
-    let mut invalid = encode_stream_state(expected);
-    invalid.granted_through -= 1;
-    assert!(decode_stream_state(&invalid, path()).is_err());
+    let mut wire = encode_stream_state(value);
+    assert_eq!(decode_stream_state(&wire, path()).unwrap(), value);
+    wire.observed_end_sequence = None;
+    assert!(decode_stream_state(&wire, path()).is_err());
 }
 
 #[test]
-fn delivery_results_match_request_and_preserve_typed_refusals() {
-    let expected = frame();
-    for verdict in [
-        ExchangeAdmissionVerdict::Applied,
-        ExchangeAdmissionVerdict::Idempotent,
-    ] {
-        let outcome = DecodedExchangeDeliveryOutcome::Observed {
-            verdict,
-            facts: facts(),
-        };
-        let value = encode_delivery_response(expected.stream, sequence(1), outcome);
-        assert_eq!(
-            decode_delivery_response(&value, expected.stream, sequence(1), path()).unwrap(),
-            outcome
-        );
-        assert!(decode_delivery_response(&value, expected.stream, sequence(2), path()).is_err());
-        assert!(decode_delivery_response(&value, stream(pair(), 1), sequence(1), path()).is_err());
-    }
-    let outcome = DecodedExchangeDeliveryOutcome::Refused(refusal());
-    let value = encode_delivery_response(expected.stream, sequence(1), outcome);
-    assert_eq!(
-        decode_delivery_response(&value, expected.stream, sequence(1), path()).unwrap(),
-        outcome
-    );
-    let mut unknown = encode_delivery_response(
-        expected.stream,
-        sequence(1),
-        DecodedExchangeDeliveryOutcome::Observed {
-            verdict: ExchangeAdmissionVerdict::Applied,
-            facts: facts(),
-        },
-    );
-    let Some(wire::deliver_exchange_unit_response::Outcome::Observed(observation)) =
-        unknown.outcome.as_mut()
-    else {
-        panic!("observation expected");
+fn register_validates_exact_duplicate_before_any_operation_and_accepts_independent_end() {
+    let stream = frame().stream;
+    let end = DecodedExchangeDemandEntry {
+        stream,
+        operation: ExchangeDemandOperation::TerminalEnd(ExchangeEnd {
+            sequence: sequence(1),
+            end_offset: 0,
+        }),
     };
-    observation.verdict = 99;
+    let backlog = DecodedExchangeDemandEntry {
+        stream,
+        operation: ExchangeDemandOperation::Backlog(backlog(1, 0)),
+    };
+    let one = encode_demand_request(std::slice::from_ref(&end), path()).unwrap();
     assert_eq!(
-        decode_delivery_response(&unknown, expected.stream, sequence(1), path())
-            .unwrap_err()
-            .kind(),
-        &ProtocolErrorKind::InvalidEnum
+        decode_demand_request(&one, path())
+            .unwrap()
+            .entries
+            .as_slice(),
+        std::slice::from_ref(&end)
     );
-    unknown.outcome = None;
-    assert!(decode_delivery_response(&unknown, expected.stream, sequence(1), path()).is_err());
+    for second in [end.clone(), backlog] {
+        let mut duplicate = one.clone();
+        duplicate
+            .entries
+            .extend(encode_demand_request(&[second], path()).unwrap().entries);
+        assert_eq!(
+            decode_demand_request(&duplicate, path())
+                .unwrap_err()
+                .kind(),
+            &ProtocolErrorKind::DuplicateField
+        );
+    }
 }
 
 #[test]
@@ -300,7 +294,7 @@ fn demand_batches_accept_more_than_a_publication_page_and_preserve_identity_chec
             operation: if index == 0 {
                 ExchangeDemandOperation::StopSender
             } else {
-                ExchangeDemandOperation::Demand(demand(1))
+                ExchangeDemandOperation::Backlog(backlog(1, 0))
             },
         })
         .collect::<Vec<_>>();
@@ -444,94 +438,4 @@ fn grant_batches_accept_more_than_a_publication_page_and_preserve_snapshot_fence
     invalid = encoded;
     invalid.snapshot = false;
     assert!(decode_grant_batch(&invalid, expected, path()).is_err());
-}
-
-fn assert_worst_case_envelope(request: &wire::DeliverExchangeUnitRequest) {
-    assert_eq!(request.task_key_hi, -1);
-    assert_eq!(request.task_key_lo, -1);
-    assert_eq!(request.node_id, -1);
-    assert_eq!(request.sender_id, -1);
-    assert_eq!(request.be_number, -1);
-    assert_eq!(request.source_task_key_hi, -1);
-    assert_eq!(request.source_task_key_lo, -1);
-    assert_eq!(request.sender_ordinal, u32::MAX);
-    assert_eq!(request.sender_count, u32::MAX);
-    let stream = request.stream.as_ref().expect("stream");
-    assert_eq!(stream.source_task_key_hi, -1);
-    assert_eq!(stream.source_task_key_lo, -1);
-    assert_eq!(stream.sender_ordinal, u32::MAX);
-    assert_eq!(stream.destination_task_key_hi, -1);
-    assert_eq!(stream.destination_task_key_lo, -1);
-    assert_eq!(stream.destination_node_id, -1);
-    for task in [
-        stream.source_task.as_ref(),
-        stream.destination_task.as_ref(),
-    ] {
-        let task = task.expect("task identity");
-        let execution = task.query_execution_id.expect("query execution");
-        let query_id = execution.query_id.expect("query id");
-        assert_eq!(query_id.hi, -1);
-        assert_eq!(query_id.lo, -1);
-        assert_eq!(execution.attempt_id, u64::MAX);
-        assert_eq!(task.stage_id, u32::MAX);
-        assert_eq!(task.task_id, u32::MAX);
-        let backend = task.backend_process_id.as_ref().expect("backend process");
-        assert_eq!(backend.value.as_slice(), &[0xff; 16]);
-    }
-    let demand = request.next_demand.expect("next demand");
-    assert_eq!(demand.sequence, u64::MAX);
-    assert_eq!(demand.wire_bytes, u64::MAX);
-}
-
-#[test]
-fn delivery_non_payload_bound_covers_worst_case_units_and_end() {
-    let bound = max_delivery_non_payload_bytes();
-    eprintln!("max_delivery_non_payload_bytes={bound}");
-    assert_ne!(bound, 0);
-    assert!(bound < 64 * 1024);
-
-    let empty = worst_case_delivery_request(worst_case_unit(Bytes::new()));
-    assert_worst_case_envelope(&empty);
-    let wire::deliver_exchange_unit_request::Item::Unit(unit) = empty.item.as_ref().unwrap() else {
-        panic!("unit expected");
-    };
-    assert!(unit.payload.is_empty());
-    assert!(unit.end_after_unit);
-    assert_eq!(bound - empty.encoded_len(), 1 + 5 + 4 + 4);
-
-    // 256 crosses ExchangeUnitData's own encoded size past 127. 200_000 crosses
-    // 16383. Both stay far below a multi-megabyte allocation.
-    let payload_lengths = [0usize, 1, 127, 128, 16_383, 16_384, 256, 200_000];
-    let mut unit_sizes = Vec::with_capacity(payload_lengths.len());
-    for length in payload_lengths {
-        let payload = Bytes::from(vec![0u8; length]);
-        let request = worst_case_delivery_request(worst_case_unit(payload));
-        assert!(request.encoded_len() <= bound + length);
-        let wire::deliver_exchange_unit_request::Item::Unit(unit) = request.item.as_ref().unwrap()
-        else {
-            panic!("unit expected");
-        };
-        unit_sizes.push(unit.encoded_len());
-    }
-    assert!(unit_sizes.iter().any(|size| *size > 127));
-    assert!(unit_sizes.iter().any(|size| *size > 16_383));
-
-    let end = worst_case_delivery_request(wire::deliver_exchange_unit_request::Item::End(
-        wire::ExchangeUnitEnd { sequence: u64::MAX },
-    ));
-    assert_worst_case_envelope(&end);
-    let without_demand = {
-        let mut smaller = end.clone();
-        smaller.next_demand = None;
-        smaller.encoded_len()
-    };
-    assert!(end.encoded_len() > without_demand);
-    assert!(end.encoded_len() <= bound);
-
-    assert_eq!(grantable_delivery_payload_bytes(0), None);
-    assert_eq!(grantable_delivery_payload_bytes(bound), None);
-    assert_eq!(
-        grantable_delivery_payload_bytes(bound + 1),
-        NonZeroUsize::new(1)
-    );
 }

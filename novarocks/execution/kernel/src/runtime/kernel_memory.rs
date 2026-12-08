@@ -97,12 +97,6 @@ pub struct ReadyKernelMemory {
 /// exits. Refund is settled outside the allocator hook.
 pub(crate) struct KernelBackingSettlement(FundingDomain);
 
-impl KernelBackingSettlement {
-    pub(crate) fn producer_stopped(&self) -> bool {
-        self.0.lane().production_state() == novarocks_memory::lane::ProductionState::Stopped
-    }
-}
-
 impl novarocks_type_contract::ValueTypeStorageHold for KernelBackingSettlement {}
 
 impl Drop for KernelBackingSettlement {
@@ -117,15 +111,10 @@ struct SettleReady<'a> {
     domain: &'a FundingDomain,
     journal: &'a mut KernelMemoryJournal,
     stopped: &'a AtomicBool,
-    retain_for_next_scope: bool,
 }
 impl Drop for SettleReady<'_> {
     fn drop(&mut self) {
         let funding = self.funding.take().expect("one active writer");
-        if self.retain_for_next_scope {
-            self.journal.settlement = Some(funding.finish_retaining_unused());
-            return;
-        }
         // Complete the same synchronous writer after restoration/flush. This
         // stops this producer, not the query account or surviving allocations.
         self.journal.settlement = Some(funding.finish());
@@ -141,39 +130,8 @@ impl ReadyKernelMemory {
         KernelBackingSettlement(self.domain.clone())
     }
 
-    pub(crate) fn trim_continuation_stock(&self, retained_free: u64) -> u64 {
-        novarocks_memory::attribution::binding::flush_current();
-        self.domain.trim_funded_continuation_to(retained_free)
-    }
-
-    pub(crate) fn grow_stock(&self, bytes: u64) -> Result<(), CapacityError> {
-        self.domain.refill(bytes)
-    }
-
-    pub(crate) fn move_stock_to(&self, target: &Self, bytes: u64) -> Result<(), CapacityError> {
-        self.domain.transfer_free_to(&target.domain, bytes)
-    }
-
-    pub(crate) fn return_free_stock_to(&self, target: &Self) -> Result<u64, CapacityError> {
-        novarocks_memory::attribution::binding::flush_current();
-        let before = self.domain.snapshot();
-        if before.free != 0 {
-            self.move_stock_to(target, before.free)?;
-        }
-        Ok(before.authorized - before.free)
-    }
-
-    pub(crate) fn available_stock(&self) -> u64 {
-        self.domain.snapshot().free
-    }
-
     pub(crate) fn backing_storage(&self) -> novarocks_type_contract::ValueTypeStorageLifetime {
         novarocks_type_contract::ValueTypeStorageLifetime::held(Arc::new(self.backing_settlement()))
-    }
-
-    #[cfg(test)]
-    pub fn domain(&self) -> &FundingDomain {
-        &self.domain
     }
 
     /// The existing LaneHandle policy is preserved: a failed observation entry
@@ -190,26 +148,13 @@ impl ReadyKernelMemory {
         journal: &mut KernelMemoryJournal,
         body: impl FnOnce() -> T,
     ) -> Result<T, CapacityError> {
-        self.run_phase(self.stock_bytes, false, journal, body)
-    }
-
-    /// Run one synchronous writer using a portion of the already-paid stock.
-    /// The caller retains the unique continuation between phases.
-    pub(crate) fn run_phase<T>(
-        &self,
-        stock_bytes: u64,
-        retain_for_next_scope: bool,
-        journal: &mut KernelMemoryJournal,
-        body: impl FnOnce() -> T,
-    ) -> Result<T, CapacityError> {
-        let funding = self.domain.activate(stock_bytes)?;
+        let funding = self.domain.activate(self.stock_bytes)?;
         *journal = KernelMemoryJournal::default();
         let guard = SettleReady {
             funding: Some(funding),
             domain: &self.domain,
             journal,
             stopped: &self.stopped,
-            retain_for_next_scope,
         };
         let lane = self.domain.lane();
         let value = if self.governed {

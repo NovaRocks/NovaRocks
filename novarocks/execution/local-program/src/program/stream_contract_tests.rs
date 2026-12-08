@@ -361,6 +361,7 @@ fn finish_graph(shape: SummaryInput) -> Result<LocalProgramGraph, LocalProgramEr
     ];
     let mut requirements = vec![
         BindingRequirement::ExchangeInput {
+            order: crate::ExchangeInputOrder::Unordered,
             node: ProgramNodeId::new(0),
             layout: writer_layout.clone(),
             role: ProgramOutputRole::WriterResults,
@@ -388,6 +389,7 @@ fn finish_graph(shape: SummaryInput) -> Result<LocalProgramGraph, LocalProgramEr
             )
         };
         requirements.push(BindingRequirement::ExchangeInput {
+            order: crate::ExchangeInputOrder::Unordered,
             node: ProgramNodeId::new(1),
             layout: summary_layout.clone(),
             role,
@@ -397,6 +399,7 @@ fn finish_graph(shape: SummaryInput) -> Result<LocalProgramGraph, LocalProgramEr
     let root = if matches!(shape, SummaryInput::SharedByTwoFinishes) {
         nodes.push(ProgramNode::new(3, exchange(), writer_layout.clone()));
         requirements.push(BindingRequirement::ExchangeInput {
+            order: crate::ExchangeInputOrder::Unordered,
             node: ProgramNodeId::new(3),
             layout: writer_layout.clone(),
             role: ProgramOutputRole::WriterResults,

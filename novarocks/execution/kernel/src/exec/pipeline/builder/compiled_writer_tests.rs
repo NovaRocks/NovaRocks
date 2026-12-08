@@ -731,6 +731,19 @@ struct LoopbackTransmitter {
 }
 
 impl ExchangeFrameTransmitter for LoopbackTransmitter {
+    fn exchange_delivery_fits(
+        &self,
+        request: crate::runtime::task::io::exchange_unit::ExchangeDeliverySizing<'_>,
+    ) -> bool {
+        self.unit.exchange_delivery_fits(request)
+    }
+    fn exchange_backlog_fits(
+        &self,
+        stream: novarocks_execution_contract::ExchangeStreamIdentity,
+        backlog: &crate::runtime::task::io::exchange_unit::ExchangeBacklog,
+    ) -> bool {
+        self.unit.exchange_backlog_fits(stream, backlog)
+    }
     fn deliver_unit(
         &self,
         frame: crate::runtime::task::io::exchange_unit::ExchangeUnitFrame,
@@ -932,6 +945,7 @@ fn run_insert(
         crate::runtime::task::io::exchange::discard_exchange_transmitter(),
         Some(Box::new(ResultSinkFactory::new(output.clone()))),
         None,
+        &fixture.runtime,
     )
     .expect("compiled result sink");
     run(
@@ -1534,7 +1548,7 @@ mod statistics {
             ExecutionRuntime::new(
                 ExecutionRuntimeConfig {
                     driver_threads: 1,
-                    exchange_io_max_inflight_bytes: 1024,
+                    exchange_send_buffer_bytes: 1024,
                     exchange_max_transmit_batched_bytes: 16 * 1024 * 1024,
                     operator_buffer_chunks: 1,
                     local_exchange_buffer_mem_limit_per_driver: 1024,

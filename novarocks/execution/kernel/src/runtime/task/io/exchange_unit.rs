@@ -24,8 +24,8 @@ use bytes::Bytes;
 use novarocks_execution_contract::ExchangeStreamIdentity;
 use novarocks_execution_contract::failure::FailureFact;
 pub use novarocks_execution_contract::ordered_retained_stream::exchange::{
-    ExchangeAdmissionVerdict, ExchangeStreamFacts, ExchangeUnitDemand, ExchangeUnitItem,
-    ExchangeUnitSequence,
+    ExchangeAdmissionVerdict, ExchangeBacklog, ExchangeBatchRange, ExchangeEnd,
+    ExchangeStreamFacts, ExchangeUnitRange, ExchangeUnitSequence,
 };
 use novarocks_memory::lane::LaneShards;
 
@@ -51,13 +51,69 @@ pub struct ExchangeUnitReceiverFrame {
     pub sender_count: u32,
     pub sender_id: i32,
     pub backend_number: i32,
-    pub item: ExchangeUnitItem,
+    pub units: Vec<ExchangeUnitPayload>,
+    pub terminal_end: Option<ExchangeEnd>,
+    pub backlog: Option<ExchangeBacklog>,
+}
+
+impl ExchangeUnitReceiverFrame {
+    pub fn request_range(&self) -> Option<ExchangeBatchRange> {
+        Some(ExchangeBatchRange {
+            first: self.units.first()?.range.sequence,
+            last: self.units.last()?.range.sequence,
+        })
+    }
+
+    #[cfg(any(test, novarocks_dev_controls))]
+    pub fn test_single_unit(
+        stream: ExchangeStreamIdentity,
+        sender_count: u32,
+        sequence: u64,
+        start_offset: u64,
+        payload: Bytes,
+        end: bool,
+    ) -> Self {
+        let range = ExchangeUnitRange {
+            sequence: ExchangeUnitSequence::try_new(sequence).unwrap(),
+            start_offset,
+            wire_bytes: payload.len() as u64,
+        };
+        Self {
+            stream,
+            sender_count,
+            sender_id: stream.source().sender_ordinal() as i32,
+            backend_number: 0,
+            units: vec![ExchangeUnitPayload { range, payload }],
+            terminal_end: end.then(|| ExchangeEnd {
+                sequence: range.sequence.checked_next().unwrap(),
+                end_offset: range.end_offset().unwrap(),
+            }),
+            backlog: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ExchangeUnitPayload {
+    pub range: ExchangeUnitRange,
     pub payload: Bytes,
-    pub next_demand: Option<ExchangeUnitDemand>,
+}
+
+/// The transport owns the encoded length of its envelope, without seeing the
+/// original byte backing or holding a sender state capability.
+pub struct ExchangeDeliverySizing<'a> {
+    pub stream: ExchangeStreamIdentity,
+    pub sender_count: u32,
+    pub sender_id: i32,
+    pub backend_number: i32,
+    pub units: &'a [ExchangeUnitRange],
+    pub terminal_end: Option<ExchangeEnd>,
+    pub backlog: Option<&'a ExchangeBacklog>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ExchangeUnitReceipt {
+    pub request_range: ExchangeBatchRange,
     pub verdict: ExchangeAdmissionVerdict,
     pub facts: ExchangeStreamFacts,
 }
@@ -68,16 +124,48 @@ pub struct ExchangeStreamObservation {
     pub facts: ExchangeStreamFacts,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ExchangeDemandOperation {
-    Register(ExchangeUnitDemand),
+    Register(ExchangeBacklog),
+    TerminalEnd(ExchangeEnd),
     StopSender,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExchangeDemandEntry {
     pub stream: ExchangeStreamIdentity,
     pub operation: ExchangeDemandOperation,
+}
+
+#[cfg(any(test, novarocks_dev_controls))]
+impl ExchangeDemandEntry {
+    pub fn test_backlog(
+        stream: ExchangeStreamIdentity,
+        sequence: u64,
+        start_offset: u64,
+        bytes: u64,
+    ) -> Self {
+        Self {
+            stream,
+            operation: ExchangeDemandOperation::Register(ExchangeBacklog {
+                next_sequence: ExchangeUnitSequence::try_new(sequence).unwrap(),
+                start_offset,
+                pending_wire_bytes: bytes,
+                head_wire_bytes: bytes,
+                following_wire_lengths: Vec::new(),
+            }),
+        }
+    }
+
+    pub fn test_end(stream: ExchangeStreamIdentity, sequence: u64, end_offset: u64) -> Self {
+        Self {
+            stream,
+            operation: ExchangeDemandOperation::TerminalEnd(ExchangeEnd {
+                sequence: ExchangeUnitSequence::try_new(sequence).unwrap(),
+                end_offset,
+            }),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]

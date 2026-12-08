@@ -167,6 +167,7 @@ mod logical_finish_graph {
         let mut cuts = original.cuts().clone();
         let mut inbound = cuts.inbound.into_vec();
         inbound.push(p::InboundFragmentCut {
+            order: p::ExchangeInputOrder::Unordered,
             edge: SUMMARY_EDGE,
             kind: p::EdgeKind::Stream,
             source_fragment: p::FragmentId::new(77),
@@ -225,7 +226,7 @@ mod logical_finish_graph {
             ExecutionRuntime::new(
                 ExecutionRuntimeConfig {
                     driver_threads: 1,
-                    exchange_io_max_inflight_bytes: 64 * 1024 * 1024,
+                    exchange_send_buffer_bytes: 64 * 1024 * 1024,
                     // Keep real partial/count/commit outputs in separate data frames.
                     exchange_max_transmit_batched_bytes: 1,
                     operator_buffer_chunks: 1,
@@ -246,11 +247,24 @@ mod logical_finish_graph {
 
     /// Read-only transport observation; actual encoding/admission is still
     /// the original DataStreamSink -> Loopback -> receiver implementation.
-    struct CountFrames {
+    struct CountUnits {
         loopback: LoopbackTransmitter,
         data: Arc<AtomicUsize>,
     }
-    impl ExchangeFrameTransmitter for CountFrames {
+    impl ExchangeFrameTransmitter for CountUnits {
+        fn exchange_delivery_fits(
+            &self,
+            request: crate::runtime::task::io::exchange_unit::ExchangeDeliverySizing<'_>,
+        ) -> bool {
+            self.loopback.exchange_delivery_fits(request)
+        }
+        fn exchange_backlog_fits(
+            &self,
+            stream: novarocks_execution_contract::ExchangeStreamIdentity,
+            backlog: &crate::runtime::task::io::exchange_unit::ExchangeBacklog,
+        ) -> bool {
+            self.loopback.exchange_backlog_fits(stream, backlog)
+        }
         fn deliver_unit(
             &self,
             frame: crate::runtime::task::io::exchange_unit::ExchangeUnitFrame,
@@ -258,11 +272,9 @@ mod logical_finish_graph {
             activity: crate::runtime::task::io::exchange_unit::ExchangeCallActivity,
             done: crate::runtime::task::io::exchange_unit::ExchangeDeliveryCallback,
         ) {
-            let data = !frame.receiver.payload.is_empty();
+            let units = frame.receiver.units.len();
             self.loopback.deliver_unit(frame, stop, activity, done);
-            if data {
-                self.data.fetch_add(1, Ordering::Relaxed);
-            }
+            self.data.fetch_add(units, Ordering::Relaxed);
         }
         fn register_unit_demands(
             &self,
@@ -378,7 +390,7 @@ mod logical_finish_graph {
             baseline.error_state().clone(),
         ));
         let recorded = Arc::new(Mutex::new(Recorded::default()));
-        let data_frames = Arc::new(AtomicUsize::new(0));
+        let data_units = Arc::new(AtomicUsize::new(0));
         let writer_sink = fixture
             .sink(
                 &compiled.writer,
@@ -396,11 +408,11 @@ mod logical_finish_graph {
                     sender_id: None,
                 },
                 WRITER_FINST,
-                Arc::new(CountFrames {
+                Arc::new(CountUnits {
                     loopback: LoopbackTransmitter {
                         unit: fixture.transport.clone(),
                     },
-                    data: Arc::clone(&data_frames),
+                    data: Arc::clone(&data_units),
                 }),
                 None,
                 None,
@@ -426,8 +438,8 @@ mod logical_finish_graph {
             .expect("the real provider writer and statistics outputs complete");
         assert!(writer.stopped_fact().is_some());
         assert!(
-            data_frames.load(Ordering::Relaxed) >= 3,
-            "the real aggregate partial must precede separate count and commit data frames"
+            data_units.load(Ordering::Relaxed) >= 3,
+            "the real aggregate partial must precede separate count and commit Units"
         );
         assert_eq!(
             recorded
@@ -475,35 +487,35 @@ mod logical_finish_graph {
                 &summary_control,
             )
             .unwrap();
-            let demand = crate::runtime::task::io::exchange_unit::ExchangeUnitDemand {
-                sequence: crate::runtime::task::io::exchange_unit::ExchangeUnitSequence::FIRST,
-                wire_bytes: payload.len() as u64,
+            use crate::runtime::task::io::exchange_unit::{
+                ExchangeBacklog, ExchangeDemandEntry, ExchangeDemandOperation,
+                ExchangeUnitReceiverFrame, ExchangeUnitSequence,
             };
+            let wire_bytes = payload.len() as u64;
             port.register_unit_demand(
                 summary_key,
-                crate::runtime::task::io::exchange_unit::ExchangeDemandEntry {
+                ExchangeDemandEntry {
                     stream: summary_stream,
-                    operation:
-                        crate::runtime::task::io::exchange_unit::ExchangeDemandOperation::Register(
-                            demand,
-                        ),
+                    operation: ExchangeDemandOperation::Register(ExchangeBacklog {
+                        next_sequence: ExchangeUnitSequence::FIRST,
+                        start_offset: 0,
+                        pending_wire_bytes: wire_bytes,
+                        head_wire_bytes: wire_bytes,
+                        following_wire_lengths: Vec::new(),
+                    }),
                 },
             )
             .unwrap();
             port.receive_unit(
                 summary_key,
-                crate::runtime::task::io::exchange_unit::ExchangeUnitReceiverFrame {
-                    stream: summary_stream,
-                    sender_count: 1,
-                    sender_id: 0,
-                    backend_number: 0,
-                    item: crate::runtime::task::io::exchange_unit::ExchangeUnitItem::Unit {
-                        demand,
-                        end_after_unit: true,
-                    },
-                    payload: bytes::Bytes::from(payload),
-                    next_demand: None,
-                },
+                ExchangeUnitReceiverFrame::test_single_unit(
+                    summary_stream,
+                    1,
+                    1,
+                    0,
+                    bytes::Bytes::from(payload),
+                    true,
+                ),
             )
             .unwrap();
         };

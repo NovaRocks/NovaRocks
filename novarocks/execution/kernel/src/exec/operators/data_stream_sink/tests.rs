@@ -132,6 +132,11 @@ fn make_test_operator(fixture: &Fixture) -> DataStreamSinkOperator {
         pending_payload_mem_tracker: None,
         retained_payload_mem_tracker: None,
         delivery_account: None,
+        send_buffer: fixture
+            .state()
+            .execution_runtime()
+            .expect("original execution runtime")
+            .new_exchange_send_buffer(),
         edge_gates: None,
         compiled_partition: None,
         construction_factory: None,
@@ -486,7 +491,6 @@ fn test_payload(bytes: usize) -> PendingPayload {
         payload: ExchangeRetainedPayload::new(vec![7; bytes], None),
         payload_bytes: bytes,
         rows: 0,
-        eos: false,
     }
 }
 
@@ -593,7 +597,10 @@ fn queued_payload_preserves_encoded_backend_number() {
     let frames = fixture.transport().frames();
     assert_eq!(frames.len(), 1);
     assert_eq!(frames[0].receiver.backend_number, 7);
-    assert_eq!(frames[0].receiver.payload.as_ptr(), original.as_ptr());
+    assert_eq!(
+        frames[0].receiver.units[0].payload.as_ptr(),
+        original.as_ptr()
+    );
 }
 
 #[test]
@@ -622,8 +629,11 @@ fn closed_edge_keeps_original_encoded_bytes_without_consuming_a_unit_sequence() 
     sink.flush_pending(true).unwrap();
     let frames = fixture.transport().frames();
     assert_eq!(frames.len(), 1);
-    assert_eq!(frames[0].receiver.item.sequence().get(), 1);
-    assert_eq!(frames[0].receiver.payload.as_ptr(), original.as_ptr());
+    assert_eq!(frames[0].receiver.units[0].range.sequence.get(), 1);
+    assert_eq!(
+        frames[0].receiver.units[0].payload.as_ptr(),
+        original.as_ptr()
+    );
 }
 
 #[cfg(novarocks_dev_controls)]
@@ -674,7 +684,7 @@ fn multicast_observer_records_only_the_first_successful_positive_enqueue() {
 }
 
 #[test]
-fn pending_grant_keeps_the_next_payload_and_retries_without_a_sequence_gap() {
+fn cumulative_grant_releases_multiple_original_payloads_in_one_message_without_a_gap() {
     let fixture = Fixture::new();
     let transport = fixture.transport();
     transport.withhold_grants();
@@ -683,30 +693,231 @@ fn pending_grant_keeps_the_next_payload_and_retries_without_a_sequence_gap() {
     prepare_test_operator(&fixture, &mut sink);
     open_edges(&sink, &[edge_id(1)]);
     let destination = sink.destinations()[0].clone();
-    assert!(matches!(
-        sink.try_enqueue_payload(&destination, test_payload(3)),
-        Ok(PayloadEnqueue::Enqueued)
-    ));
-    let mut pending = test_payload(4);
-    let original = pending.payload.bytes().clone();
-    for _ in 0..3 {
-        pending = match sink.try_enqueue_payload(&destination, pending).unwrap() {
-            PayloadEnqueue::NoCapacity(pending) => pending,
-            _ => panic!("a second unit must wait for the outstanding grant"),
-        };
-        assert_eq!(pending.payload.bytes().as_ptr(), original.as_ptr());
+    let first = test_payload(3);
+    let second = test_payload(4);
+    let original = second.payload.bytes().clone();
+    for pending in [first, second] {
+        assert!(matches!(
+            sink.try_enqueue_payload(&destination, pending),
+            Ok(PayloadEnqueue::Enqueued)
+        ));
     }
     assert_eq!(transport.call_count(), 0);
     transport.grant_pending();
-    assert!(matches!(
-        sink.try_enqueue_payload(&destination, pending),
-        Ok(PayloadEnqueue::Enqueued)
-    ));
     let frames = transport.frames();
-    assert_eq!(frames.len(), 2);
-    assert_eq!(frames[0].receiver.item.sequence().get(), 1);
-    assert_eq!(frames[1].receiver.item.sequence().get(), 2);
-    assert_eq!(frames[1].receiver.payload.as_ptr(), original.as_ptr());
+    assert_eq!(frames.len(), 1);
+    let units = &frames[0].receiver.units;
+    assert_eq!(units.len(), 2);
+    assert_eq!(units[0].range.sequence.get(), 1);
+    assert_eq!(units[1].range.sequence.get(), 2);
+    assert_eq!(
+        units[1].range.start_offset,
+        units[0].range.end_offset().unwrap()
+    );
+    assert_eq!(units[1].payload.as_ptr(), original.as_ptr());
+}
+
+#[test]
+fn coupled_factories_share_the_buffer_after_the_entire_broadcast_is_encoded() {
+    use crate::runtime::execution_runtime::{
+        ExecutionRuntime, test_execution_function_set, test_execution_runtime,
+        test_memory_authority,
+    };
+
+    let payload_bytes = {
+        let fixture = Fixture::new();
+        let mut probe = prepared_destination(&fixture);
+        probe.buffer_chunk(typed_int64_chunk(2)).unwrap();
+        probe.flush_pending(true).unwrap();
+        fixture.transport().frames()[0].receiver.units[0]
+            .payload
+            .len()
+    };
+    let mut config = test_execution_runtime().config().clone();
+    config.exchange_send_buffer_bytes = payload_bytes + 1;
+    let runtime = Arc::new(
+        ExecutionRuntime::new(
+            config,
+            test_execution_function_set(),
+            test_memory_authority(),
+        )
+        .unwrap(),
+    );
+    let send_buffer = runtime.new_exchange_send_buffer();
+    let (fixture, _task) = Fixture::with_runtime(runtime.clone());
+    let transport = fixture.transport();
+    transport.withhold_grants();
+
+    let mut first = make_test_operator(&fixture);
+    first.send_buffer = send_buffer.clone();
+    gate_destinations(&mut first, vec![make_test_destination(&fixture)]);
+    prepare_test_operator(&fixture, &mut first);
+    open_edges(&first, &[edge_id(1)]);
+    first.buffer_chunk(typed_int64_chunk(2)).unwrap();
+    first.flush_pending(true).unwrap();
+    assert_eq!(send_buffer.snapshot(), (payload_bytes, payload_bytes + 1));
+
+    let mut broadcast = make_test_operator(&fixture);
+    broadcast.send_buffer = send_buffer.clone();
+    gate_destinations(
+        &mut broadcast,
+        vec![
+            destination_with_task_key(&fixture, 21),
+            destination_with_task_key(&fixture, 22),
+        ],
+    );
+    prepare_test_operator(&fixture, &mut broadcast);
+    open_edges(&broadcast, &[edge_id(1), edge_id(2)]);
+    broadcast.buffer_chunk(typed_int64_chunk(2)).unwrap();
+    broadcast.flush_pending(true).unwrap();
+    assert!(!broadcast.has_pending_data());
+    assert_eq!(
+        send_buffer.snapshot(),
+        (3 * payload_bytes, payload_bytes + 1)
+    );
+    assert_eq!(
+        runtime.exchange_send_buffer_retained_bytes(),
+        3 * payload_bytes
+    );
+
+    first.buffer_chunk(typed_int64_chunk(2)).unwrap();
+    let waiting = first.send_observable.generation();
+    first.flush_pending(true).unwrap();
+    assert_eq!(first.pending_chunk_count_total(), 1);
+    assert!(!first.has_pending_payloads());
+    assert!(!first.input_admissible());
+
+    transport.grant_pending();
+    assert!(first.send_observable.generation() > waiting);
+    assert_eq!(send_buffer.snapshot(), (0, payload_bytes + 1));
+    assert_eq!(runtime.exchange_send_buffer_retained_bytes(), 0);
+    assert!(first.input_admissible());
+    first.flush_pending(true).unwrap();
+    assert!(!first.has_pending_data());
+}
+
+#[test]
+fn independent_exchange_outputs_keep_publishing_when_a_sibling_fills_its_buffer() {
+    use crate::exec::pipeline::test_driver::TestDriver;
+    use crate::runtime::execution_runtime::{
+        ExecutionRuntime, test_execution_function_set, test_execution_runtime,
+        test_memory_authority,
+    };
+    use crate::runtime::query_memory::QueryMemoryBinding;
+
+    let mut config = test_execution_runtime().config().clone();
+    config.exchange_send_buffer_bytes = 1;
+    config.exchange_max_transmit_batched_bytes = 1;
+    let authority = test_memory_authority();
+    let work = authority
+        .create_governed_work(
+            novarocks_memory::ExternalRef::NONE,
+            std::num::NonZeroU64::new(4 * 1024 * 1024).unwrap(),
+        )
+        .unwrap();
+    let runtime = Arc::new(
+        ExecutionRuntime::new(config, test_execution_function_set(), authority.clone()).unwrap(),
+    );
+    let (fixture, _task) = Fixture::with_runtime(runtime.clone());
+    let state = fixture.state();
+    let execution = state
+        .error_state()
+        .task_identity()
+        .unwrap()
+        .query_execution_id();
+    let binding = QueryMemoryBinding::try_new(execution, authority, work.clone()).unwrap();
+    let state = state.with_query_memory(Some(binding));
+    let creator = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
+        crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
+        MemTracker::new_root("independent exchange outputs"),
+        state.error_state(),
+    ).unwrap();
+    let layout = frozen_test_output(typed_int64_chunk(0).chunk_schema());
+    let make_output = |destination, transport: Arc<UnitTransport>, buffer| {
+        let target = destination_with_task_key(&fixture, destination);
+        let gates = ExchangeEdgeGates::try_new([(
+            edge_id(1),
+            vec![ExchangeDestinationKey::new(*target.task_key(), 1)],
+        )])
+        .unwrap();
+        gates
+            .open(
+                crate::task_execution::domain::EdgeOpenVersion::FIRST,
+                &[edge_id(1)],
+            )
+            .unwrap();
+        let input = DataStreamSinkFactoryInput::try_new(
+            1,
+            DataStreamPartitionType::Unpartitioned,
+            novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven,
+            Vec::new(),
+            vec![target],
+        )
+        .unwrap();
+        let mut operator =
+            DataStreamSinkFactory::new(input, UniqueId::new(1, 2), Some(11), 1, transport, buffer)
+                .with_frozen_output(&layout)
+                .with_edge_gates(gates)
+                .create(1, 0);
+        operator.bind_runtime_state(&state).unwrap();
+        operator.set_construction_factory(creator.clone());
+        operator.prepare().unwrap();
+        operator
+    };
+    let stalled_transport = fixture.transport();
+    stalled_transport.withhold_grants();
+    let healthy_transport = Arc::new(UnitTransport::default());
+    let stalled_buffer = runtime.new_exchange_send_buffer();
+    let healthy_buffer = runtime.new_exchange_send_buffer();
+    let mut stalled = make_output(9, stalled_transport.clone(), stalled_buffer.clone());
+    let mut healthy = make_output(10, healthy_transport.clone(), healthy_buffer.clone());
+    let mut stalled_driver = TestDriver::new(stalled.as_mut(), &state);
+    let mut healthy_driver = TestDriver::new(healthy.as_mut(), &state);
+
+    stalled_driver
+        .accept_without_output(typed_int64_chunk(2))
+        .unwrap();
+    assert!(matches!(
+        stalled_driver.advance_to_boundary().unwrap().next,
+        NextStep::Wait(wait) if wait.reason == WaitReason::Output
+    ));
+    let (retained, limit) = stalled_buffer.snapshot();
+    assert!(retained > limit);
+    assert!(!stalled_buffer.can_start_publication());
+    assert_eq!(stalled_transport.call_count(), 0);
+    assert_eq!(stalled_transport.demands().len(), 1);
+
+    for sequence in 1..=3 {
+        healthy_driver
+            .input_without_output(typed_int64_chunk_from(sequence, 2))
+            .unwrap();
+        let frames = healthy_transport.take_frames();
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].receiver.units.len(), 1);
+        assert_eq!(
+            frames[0].receiver.units[0].range.sequence.get(),
+            sequence as u64
+        );
+        assert_eq!(healthy_buffer.snapshot().0, 0);
+        assert_eq!(stalled_buffer.snapshot().0, retained);
+        assert_eq!(runtime.exchange_send_buffer_retained_bytes(), retained);
+    }
+    healthy_driver.signal_eos().unwrap();
+    assert!(healthy_driver.collect_until_finished().unwrap().is_empty());
+    let ends = healthy_transport.take_ends();
+    assert_eq!(ends.len(), 1);
+    assert_eq!(ends[0].1.sequence.get(), 4);
+    assert_eq!(stalled_transport.call_count(), 0);
+
+    stalled_transport.grant_pending();
+    assert_eq!(stalled_transport.take_frames().len(), 1);
+    assert_eq!(runtime.exchange_send_buffer_retained_bytes(), 0);
+    stalled_driver.signal_eos().unwrap();
+    assert!(stalled_driver.collect_until_finished().unwrap().is_empty());
+    let ends = stalled_transport.take_ends();
+    assert_eq!(ends.len(), 1);
+    assert_eq!(ends[0].1.sequence.get(), 2);
+    assert_eq!(work.work_terminal_failure(), None);
 }
 
 #[test]
@@ -737,7 +948,7 @@ fn exchange_unit_carries_distinct_destination_and_sender_task_keys() {
     assert_eq!(frame.stream.source().task_key(), UniqueId::new(81, 82));
     assert_eq!(frame.stream.source().sender_ordinal(), 0);
     assert_eq!(frame.sender_count, 1);
-    assert_eq!(frame.item.sequence().get(), 1);
+    assert_eq!(frame.units[0].range.sequence.get(), 1);
 }
 
 #[test]
@@ -841,16 +1052,7 @@ fn multicast_stream_sinks_keep_shared_backing_at_the_source_and_charge_new_parti
     let state = fixture.state();
     SinkKernel::finish_for_test(&mut broadcast, &state).unwrap();
     let frames = fixture.transport().take_frames();
-    assert_eq!(
-        frames
-            .iter()
-            .filter(|frame| matches!(
-                frame.receiver.item,
-                crate::runtime::task::io::exchange_unit::ExchangeUnitItem::End(_)
-            ))
-            .count(),
-        1
-    );
+    assert_eq!(fixture.transport().take_ends().len(), 1);
     broadcast.begin_exit().unwrap();
     assert!(matches!(
         broadcast.observe_exit().progress,
@@ -866,7 +1068,7 @@ fn multicast_stream_sinks_keep_shared_backing_at_the_source_and_charge_new_parti
 }
 
 #[test]
-fn a_closed_edge_enqueues_no_frame_and_reserves_no_bytes() {
+fn a_closed_edge_never_hands_its_payload_to_the_stream_sender() {
     let fixture = Fixture::new();
     let mut op = make_test_operator(&fixture);
     let dest = make_test_destination(&fixture);
@@ -884,7 +1086,7 @@ fn a_closed_edge_enqueues_no_frame_and_reserves_no_bytes() {
     assert_eq!(
         op.send_group.retained_payload_bytes(),
         0,
-        "a closed edge must not hold any of the shared byte budget"
+        "a parked payload has no stream sequence yet"
     );
 }
 
@@ -996,15 +1198,27 @@ fn a_closed_edge_does_not_stall_a_destination_that_can_send() {
     open_edges(&op, &[edge_id(2)]);
 
     op.buffer_chunk(typed_int64_chunk(8)).expect("buffer chunk");
+    op.buffer_chunk(typed_int64_chunk(9))
+        .expect("buffer buffered tail");
     op.flush_pending(true).expect("flush pending");
 
     assert!(
         op.pending_payloads_per_dest[0].is_some(),
         "the closed edge parks its own payload"
     );
+    assert_eq!(op.pending_per_dest[0].len(), 1);
     assert!(
         op.pending_payloads_per_dest[1].is_none() && op.pending_per_dest[1].is_empty(),
         "one edge waiting for permission must not block another edge's flush"
+    );
+    assert_eq!(
+        fixture
+            .transport()
+            .frames()
+            .iter()
+            .map(|frame| frame.receiver.units.len())
+            .sum::<usize>(),
+        2
     );
 }
 
@@ -1062,12 +1276,17 @@ fn a_closed_edge_holds_at_most_one_payload_and_stops_taking_input() {
     assert_eq!(
         op.send_group.retained_payload_bytes(),
         0,
-        "a closed edge takes nothing from the global or the per-destination ceiling"
+        "the producer still owns the unpublished payload"
     );
     assert!(op.send_group.is_idle(), "nothing was handed to the queue");
     assert!(
         op.pending_payload_bytes_total() > 0,
         "the original encoded payload remains on its driver"
+    );
+    assert_eq!(
+        op.send_buffer.snapshot().0,
+        op.pending_payload_bytes_total(),
+        "the parked allocation is part of its output send buffer"
     );
     assert_eq!(fixture.transport().call_count(), 0);
 
@@ -1101,7 +1320,7 @@ fn finishing_before_an_edge_opens_waits_instead_of_failing() {
     assert_eq!(
         op.send_group.retained_payload_bytes(),
         0,
-        "closed edge reserved nothing"
+        "the stream still owns no published payload"
     );
     assert!(
         !op.maybe_mark_finished(),
@@ -1153,6 +1372,12 @@ fn a_closed_edge_owed_only_an_end_of_stream_still_blocks_finishing() {
     let completed = SinkKernel::poll_for_test(&mut op, &runtime).expect("resume EOS");
     assert!(matches!(completed.next, NextStep::Finished));
     assert_eq!(fixture.transport().call_count(), 1);
+    assert!(matches!(
+        fixture.transport().demands().as_slice(),
+        [crate::runtime::task::io::exchange_unit::ExchangeDemandEntry {
+            operation: crate::runtime::task::io::exchange_unit::ExchangeDemandOperation::TerminalEnd(end), ..
+        }] if end.sequence.get() == 1 && end.end_offset == 0
+    ));
     assert!(!op.owes_end_of_stream());
 }
 
@@ -1256,6 +1481,7 @@ fn retrying_set_finishing_while_an_edge_is_closed_does_not_consume_the_driver_se
     second.finish_state = state.clone();
     gate_destinations(&mut second, vec![make_test_destination(&fixture)]);
     share_factory_binding(&first, &mut second);
+    second.send_buffer = first.send_buffer.clone();
     prepare_test_operator(&fixture, &mut first);
     prepare_test_operator(&fixture, &mut second);
     let completed = SinkKernel::finish_for_test(&mut first, &runtime).expect("first driver drains");
@@ -1318,6 +1544,7 @@ fn a_driver_still_holding_rows_is_not_counted_against_the_driver_set() {
     sibling.finish_state = Arc::clone(&state);
     gate_destinations(&mut sibling, vec![make_test_destination(&fixture)]);
     share_factory_binding(&holder, &mut sibling);
+    sibling.send_buffer = holder.send_buffer.clone();
     prepare_test_operator(&fixture, &mut holder);
     prepare_test_operator(&fixture, &mut sibling);
 
@@ -1371,7 +1598,6 @@ fn shared_limit_sends_each_claimed_row_before_end_or_releases_it_on_exact_withdr
     use crate::exec::operators::LimitProcessorFactory;
     use crate::exec::pipeline::operator_factory::OperatorFactory;
     use crate::exec::pipeline::test_driver::TestDriver;
-    use novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeUnitItem;
 
     for withdrawn in [false, true] {
         let fixture = Fixture::new();
@@ -1382,6 +1608,7 @@ fn shared_limit_sends_each_claimed_row_before_end_or_releases_it_on_exact_withdr
         last_claim.driver_id = 1;
         gate_destinations(&mut holding, vec![make_test_destination(&fixture)]);
         share_factory_binding(&holding, &mut last_claim);
+        last_claim.send_buffer = holding.send_buffer.clone();
         prepare_test_operator(&fixture, &mut holding);
         prepare_test_operator(&fixture, &mut last_claim);
         let memory = MemTracker::new_root("shared limit stream");
@@ -1442,7 +1669,7 @@ fn shared_limit_sends_each_claimed_row_before_end_or_releases_it_on_exact_withdr
         let frames = transport.frames();
         assert_eq!(frames.len(), 1);
         assert_eq!(
-            decoded_int64_rows(&holding, &frames[0].receiver.payload),
+            decoded_int64_rows(&holding, &frames[0].receiver.units[0].payload),
             vec![2]
         );
         drop(frames);
@@ -1466,27 +1693,30 @@ fn shared_limit_sends_each_claimed_row_before_end_or_releases_it_on_exact_withdr
             NextStep::Finished
         ));
         let frames = transport.take_frames();
+        let terminal = transport.take_ends();
         if withdrawn {
             assert_eq!(frames.len(), 1);
-            assert!(matches!(
-                frames[0].receiver.item,
-                ExchangeUnitItem::Unit { .. }
-            ));
+            assert_eq!(frames[0].receiver.units.len(), 1);
+            assert!(terminal.is_empty());
         } else {
             let mut rows = Vec::new();
-            let mut ends = 0;
+            let mut last_sequence = 0;
+            let mut last_offset = 0;
             for frame in &frames {
-                match frame.receiver.item {
-                    ExchangeUnitItem::Unit { .. } => {
-                        assert_eq!(ends, 0, "End must follow every claimed row");
-                        rows.extend(decoded_int64_rows(&holding, &frame.receiver.payload));
-                    }
-                    ExchangeUnitItem::End(_) => ends += 1,
+                for unit in &frame.receiver.units {
+                    assert_eq!(unit.range.sequence.get(), last_sequence + 1);
+                    rows.extend(decoded_int64_rows(&holding, &unit.payload));
+                    last_sequence = unit.range.sequence.get();
+                    last_offset = unit.range.end_offset().unwrap();
                 }
             }
             rows.sort_unstable();
             assert_eq!(rows, vec![0, 1, 2]);
-            assert_eq!(ends, 1);
+            let [(_, end)] = terminal.as_slice() else {
+                panic!("one End follows the data prefix");
+            };
+            assert_eq!(end.sequence.get(), last_sequence + 1);
+            assert_eq!(end.end_offset, last_offset);
         }
         for sink in [&mut holding, &mut last_claim] {
             sink.begin_exit().unwrap();
@@ -1747,7 +1977,6 @@ fn prepared_destination(fixture: &Fixture) -> DataStreamSinkOperator {
 
 #[test]
 fn encoded_multirow_over_the_unit_bound_is_split_in_order_without_consuming_a_sequence() {
-    use novarocks_execution_contract::ordered_retained_stream::exchange::ExchangeUnitItem;
     let one_row = {
         let fixture = Fixture::new();
         let mut probe = prepared_destination(&fixture);
@@ -1755,7 +1984,7 @@ fn encoded_multirow_over_the_unit_bound_is_split_in_order_without_consuming_a_se
         probe.flush_pending(true).unwrap();
         let frames = fixture.transport().frames();
         assert_eq!(frames.len(), 1);
-        frames[0].receiver.payload.len()
+        frames[0].receiver.units[0].payload.len()
     };
     let many_rows = {
         let fixture = Fixture::new();
@@ -1764,7 +1993,7 @@ fn encoded_multirow_over_the_unit_bound_is_split_in_order_without_consuming_a_se
         wide.flush_pending(true).unwrap();
         let frames = fixture.transport().frames();
         assert_eq!(frames.len(), 1);
-        frames[0].receiver.payload.len()
+        frames[0].receiver.units[0].payload.len()
     };
     assert!(many_rows > one_row);
 
@@ -1779,15 +2008,20 @@ fn encoded_multirow_over_the_unit_bound_is_split_in_order_without_consuming_a_se
         "encoded payload must be split across units"
     );
     let mut rows = Vec::new();
-    for (index, frame) in frames.iter().enumerate() {
-        match frame.receiver.item {
-            ExchangeUnitItem::Unit { demand, .. } => {
-                assert_eq!(demand.sequence.get(), (index + 1) as u64);
-                assert!(frame.receiver.payload.len() <= sink.max_unit_payload_bytes);
-                rows.extend(decoded_int64_rows(&sink, &frame.receiver.payload));
-            }
-            ExchangeUnitItem::End(_) => panic!("data flush must not emit End"),
-        }
+    for frame in &frames {
+        assert!(
+            frame.receiver.terminal_end.is_none(),
+            "data flush must not emit End"
+        );
+    }
+    for (index, unit) in frames
+        .iter()
+        .flat_map(|frame| &frame.receiver.units)
+        .enumerate()
+    {
+        assert_eq!(unit.range.sequence.get(), (index + 1) as u64);
+        assert!(unit.payload.len() <= sink.max_unit_payload_bytes);
+        rows.extend(decoded_int64_rows(&sink, &unit.payload));
     }
     assert_eq!(rows, (0..32).collect::<Vec<_>>());
 
@@ -1881,7 +2115,7 @@ fn real_sender_requeues_nested_dictionary_expansion_using_encoded_window_geometr
         sink.flush_pending(true).unwrap();
         let frames = fixture.transport().frames();
         assert_eq!(frames.len(), 1);
-        frames[0].receiver.payload.len()
+        frames[0].receiver.units[0].payload.len()
     };
     // The full row window starts with 4-byte dictionary keys. Its serialized
     // child allocates 16 bytes per selected element for view descriptors.
@@ -1894,14 +2128,18 @@ fn real_sender_requeues_nested_dictionary_expansion_using_encoded_window_geometr
     let frames = fixture.transport().frames();
     assert!(frames.len() > 1);
     let mut labels = Vec::new();
-    for (index, frame) in frames.iter().enumerate() {
-        assert_eq!(frame.receiver.item.sequence().get(), (index + 1) as u64);
-        assert_eq!(frame.receiver.payload[36], 0);
-        assert!(frame.receiver.payload.len() <= sink.max_unit_payload_bytes);
+    for (index, unit) in frames
+        .iter()
+        .flat_map(|frame| &frame.receiver.units)
+        .enumerate()
+    {
+        assert_eq!(unit.range.sequence.get(), (index + 1) as u64);
+        assert_eq!(unit.payload[36], 0);
+        assert!(unit.payload.len() <= sink.max_unit_payload_bytes);
         let factory = sink.construction_factory.as_ref().unwrap();
         let decoded = crate::runtime::exchange::online_unit::decode(
             sink.recipe.as_deref().unwrap(),
-            &frame.receiver.payload,
+            &unit.payload,
             &schema,
             factory.as_ref(),
         )

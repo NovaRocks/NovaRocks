@@ -20,12 +20,15 @@ use crate::exec::fragment::sink::DataStreamSinkFactoryInput;
 use crate::exec::operators::compiled_multicast::{CompiledMulticastFactory, RetainedMulticast};
 use crate::exec::operators::{CompiledPartitionKeys, DataStreamSinkFactory, NoopSinkFactory};
 use crate::exec::pipeline::{builder::IndependentSinkPipeline, operator_factory::OperatorFactory};
+use crate::runtime::execution_runtime::ExecutionRuntime;
+use crate::runtime::runtime_state::RuntimeState;
 use crate::runtime::task::error::{
     LocalTaskLaunchError, LocalTaskLaunchErrorKind, LocalTaskLaunchStage,
 };
 use crate::runtime::task::instance::TaskSinkAssignment;
 use crate::runtime::task::io::ExchangeFrameTransmitter;
 use crate::runtime::task::io::exchange_edge::ExchangeEdgeGates;
+use crate::runtime::task::io::exchange_retained_payload::ExchangeSendBuffer;
 use novarocks_local_program::{
     StaticMulticastInput, StaticRetainedOutput, StaticSinkProgram, StaticStreamBranch,
 };
@@ -43,6 +46,7 @@ pub(crate) fn materialize_compiled_sink(
     transmitter: std::sync::Arc<dyn ExchangeFrameTransmitter>,
     result_sink: Option<Box<dyn OperatorFactory>>,
     edge_gates: Option<std::sync::Arc<ExchangeEdgeGates>>,
+    runtime: &ExecutionRuntime,
 ) -> Result<Box<dyn OperatorFactory>, LocalTaskLaunchError> {
     let graph = program.graph();
     let sink = graph
@@ -80,6 +84,7 @@ pub(crate) fn materialize_compiled_sink(
             task_key,
             transmitter,
             edge_gates,
+            runtime.new_exchange_send_buffer(),
         )
         .map(|factory| Box::new(factory) as Box<dyn OperatorFactory>),
         (StaticSinkProgram::ChangeStreamRouter { .. }, _) => Err(materialization_contract(
@@ -100,6 +105,7 @@ pub(crate) fn materialize_compiled_sink(
             transmitter,
             edge_gates,
             None,
+            runtime,
         )
         .map(|sink| sink.root),
         (StaticSinkProgram::SplitDataStream { .. }, _) => Err(materialization_contract(
@@ -137,6 +143,7 @@ fn materialize_stream_branch(
     task_key: novarocks_types::UniqueId,
     transmitter: std::sync::Arc<dyn ExchangeFrameTransmitter>,
     edge_gates: Option<std::sync::Arc<ExchangeEdgeGates>>,
+    send_buffer: Arc<ExchangeSendBuffer>,
 ) -> Result<DataStreamSinkFactory, LocalTaskLaunchError> {
     let partition_keys = compiled_partition_keys(program, branch)?;
     let plan_node_id = sink_failure::root_identity(program.graph().root().index())
@@ -149,8 +156,15 @@ fn materialize_stream_branch(
         destinations.to_vec(),
     )
     .map_err(materialization_error)?;
-    let factory = DataStreamSinkFactory::new(input, task_key, sender_id, plan_node_id, transmitter)
-        .with_frozen_output(output_layout);
+    let factory = DataStreamSinkFactory::new(
+        input,
+        task_key,
+        sender_id,
+        plan_node_id,
+        transmitter,
+        send_buffer,
+    )
+    .with_frozen_output(output_layout);
     let factory = match partition_keys {
         Some(keys) => factory
             .with_compiled_partition_keys(keys)
@@ -225,6 +239,7 @@ fn materialize_multicast(
     transmitter: Arc<dyn ExchangeFrameTransmitter>,
     edge_gates: Option<Arc<ExchangeEdgeGates>>,
     retention: Option<MulticastRetention<'_>>,
+    runtime: &ExecutionRuntime,
 ) -> Result<MaterializedCompiledSink, LocalTaskLaunchError> {
     let retained_reader_count = branches
         .iter()
@@ -248,6 +263,7 @@ fn materialize_multicast(
         .map_err(materialization_error)?;
     let mut factories = Vec::with_capacity(branches.len());
     let mut independent = Vec::with_capacity(retained_reader_count);
+    let mut coupled_buffer = None;
     for (index, branch) in branches.iter().enumerate() {
         if branch.contract().delivery
             != novarocks_execution_contract::ExchangeDeliveryRequirement::DemandDriven
@@ -263,6 +279,14 @@ fn materialize_multicast(
         let destinations = assigned
             .get(index)
             .ok_or_else(|| materialization_contract("multicast branch assignment is absent"))?;
+        // The frozen retention decision already determines which readers can
+        // exert backpressure on the producer. Bind the same domains here.
+        let send_buffer = match multicast.input() {
+            StaticMulticastInput::Coupled => coupled_buffer
+                .get_or_insert_with(|| runtime.new_exchange_send_buffer())
+                .clone(),
+            StaticMulticastInput::Retained { .. } => runtime.new_exchange_send_buffer(),
+        };
         let factory = materialize_stream_branch(
             program,
             root_layout,
@@ -272,6 +296,7 @@ fn materialize_multicast(
             task_key,
             transmitter.clone(),
             edge_gates.clone(),
+            send_buffer,
         )?
         .for_multicast_branch();
         match multicast.input() {
@@ -315,8 +340,7 @@ pub(crate) fn materialize_compiled_sink_for_pipeline(
     result_sink: Option<Box<dyn OperatorFactory>>,
     edge_gates: Option<std::sync::Arc<ExchangeEdgeGates>>,
     actual_root_dop: NonZeroUsize,
-    tracker: Option<std::sync::Arc<crate::runtime::mem_tracker::MemTracker>>,
-    account: Option<&novarocks_memory::Account>,
+    runtime_state: &RuntimeState,
     mut authors: crate::exec::operators::logical_change_summary::SummaryAuthorAssemblyObligation,
 ) -> Result<MaterializedCompiledSink, LocalTaskLaunchError> {
     use crate::exec::operators::{
@@ -325,6 +349,9 @@ pub(crate) fn materialize_compiled_sink_for_pipeline(
     };
     use novarocks_local_program::StaticSummaryAuthor;
     use novarocks_result_types::SummaryKind;
+    let runtime = runtime_state
+        .execution_runtime()
+        .ok_or_else(|| materialization_contract("compiled output requires an execution runtime"))?;
     let graph = program.graph();
     let sink = graph
         .sink()
@@ -347,6 +374,7 @@ pub(crate) fn materialize_compiled_sink_for_pipeline(
             transmitter,
             result_sink,
             edge_gates,
+            runtime,
         )
         .map(MaterializedCompiledSink::single);
     }
@@ -386,6 +414,7 @@ pub(crate) fn materialize_compiled_sink_for_pipeline(
             task_key,
             transmitter.clone(),
             edge_gates.clone(),
+            runtime.new_exchange_send_buffer(),
         )?),
         StaticSinkProgram::ChangeStreamRouter {
             branches,
@@ -395,7 +424,7 @@ pub(crate) fn materialize_compiled_sink_for_pipeline(
         } => {
             let state =
                 if authors.declares(SummaryKind::WriteCounts, StaticSummaryAuthor::RouterSink) {
-                    let tracker = tracker.ok_or_else(|| {
+                    let tracker = runtime_state.mem_tracker().ok_or_else(|| {
                         materialization_contract("summary author has no original Task tracker")
                     })?;
                     Some(
@@ -411,6 +440,7 @@ pub(crate) fn materialize_compiled_sink_for_pipeline(
                 };
             let mut factories: Vec<Arc<dyn OperatorFactory>> = Vec::with_capacity(routes.len());
             let mut dense_routes = Vec::with_capacity(routes.len());
+            let send_buffer = runtime.new_exchange_send_buffer();
             for (dense, route) in routes.iter().enumerate() {
                 let index = usize::try_from(route.branch)
                     .map_err(|_| materialization_contract("router branch index exceeds usize"))?;
@@ -428,6 +458,7 @@ pub(crate) fn materialize_compiled_sink_for_pipeline(
                     task_key,
                     transmitter.clone(),
                     edge_gates.clone(),
+                    send_buffer.clone(),
                 )?));
                 let mut dense_route = route.clone();
                 dense_route.branch = u32::try_from(dense)
@@ -456,8 +487,9 @@ pub(crate) fn materialize_compiled_sink_for_pipeline(
                 retained.as_ref().map(|output| MulticastRetention {
                     output,
                     dop: actual_root_dop,
-                    account,
+                    account: runtime_state.query_delivery_account(),
                 }),
+                runtime,
             )?;
             independent = multicast.independent;
             multicast.root
@@ -488,6 +520,7 @@ pub(crate) fn materialize_compiled_sink_for_pipeline(
             task_key,
             transmitter.clone(),
             edge_gates.clone(),
+            runtime.new_exchange_send_buffer(),
         )?);
         independent.push(IndependentSinkPipeline {
             dop: NonZeroUsize::MIN,

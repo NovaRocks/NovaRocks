@@ -550,6 +550,7 @@ fn every_final_author_callback_propagates_original_control_without_rechecking() 
 #[test]
 fn exchange_input_addresses_cover_exactly_the_actual_exchange_sources() {
     let address = CompiledExchangeInput {
+        order: crate::ExchangeInputOrder::Unordered,
         wire_layout: exchange_test_layout(
             &[FunctionValueType::new(DataType::Int64, false)],
             &[1],

@@ -20,14 +20,14 @@ use crate::record_geometry::{
 };
 use crate::{
     BatchRecipe, CodecError, DecodeKind, RecipeField, RepresentationPolicy, UnitObserver,
-    decode_unit, encode_unit,
+    decode_unit, decode_unit_from_aligned_backing, encode_unit, unit_alignment_prefix,
 };
 use arrow::{
     array::{
-        Array, ArrayRef, DictionaryArray, Int64Array, RecordBatch, RecordBatchOptions, StringArray,
-        StringViewArray, StructArray, new_empty_array, types::Int32Type,
+        Array, ArrayRef, BinaryArray, DictionaryArray, Int64Array, RecordBatch, RecordBatchOptions,
+        StringArray, StringViewArray, StructArray, new_empty_array, types::Int32Type,
     },
-    buffer::{Buffer, NullBuffer, ScalarBuffer},
+    buffer::{Buffer, MutableBuffer, NullBuffer, ScalarBuffer},
     datatypes::{DataType, Field, FieldRef, Schema},
 };
 use arrow_data::ByteView;
@@ -500,6 +500,104 @@ fn complete_dictionaries_are_independent_in_every_unit() {
             .columns(),
         plain.columns()
     );
+}
+
+#[test]
+fn aligned_units_borrow_record_and_dictionary_buffers_without_copying() {
+    fn copy_unit(wire: &[u8], prefix: usize) -> Buffer {
+        let mut allocation = MutableBuffer::new(prefix + wire.len());
+        allocation.resize(prefix, 0);
+        allocation.extend_from_slice(wire);
+        Buffer::from(allocation).slice(prefix)
+    }
+
+    fn verify_aliases(array: &arrow_data::ArrayData, allocation: &std::ops::Range<usize>) {
+        for buffer in array
+            .buffers()
+            .iter()
+            .chain(array.nulls().map(|nulls| nulls.buffer()))
+            .filter(|buffer| !buffer.is_empty())
+        {
+            let address = buffer.as_ptr().addr();
+            assert!(allocation.contains(&address), "array bytes were copied");
+            assert!(address + buffer.len() <= allocation.end);
+        }
+        for child in array.child_data() {
+            verify_aliases(child, allocation);
+        }
+    }
+
+    let fixed: ArrayRef = Arc::new(Int64Array::from(vec![Some(3), None, Some(7)]));
+    let binary: ArrayRef = Arc::new(BinaryArray::from(vec![
+        Some(&b"binary"[..]),
+        None,
+        Some(&b"cell"[..]),
+    ]));
+    let view: ArrayRef = Arc::new(StringViewArray::from(vec![
+        Some("long text stored out of line"),
+        None,
+        Some("inline"),
+    ]));
+    let first_dictionary: ArrayRef = Arc::new(DictionaryArray::<Int32Type>::from_iter([
+        Some("example"),
+        None,
+        Some("example"),
+    ]));
+    let second_dictionary: ArrayRef = Arc::new(DictionaryArray::<Int32Type>::from_iter([
+        Some("first"),
+        Some("second"),
+        None,
+    ]));
+    let columns = vec![fixed, binary, view, first_dictionary, second_dictionary];
+    let input = batch(
+        columns
+            .iter()
+            .map(|column| Arc::new(Field::new("value", column.data_type().clone(), true)))
+            .collect(),
+        columns,
+    );
+    let mut observer = Observed::default();
+    for count in [1, 2, 3, 5] {
+        let input = input.project(&(0..count).collect::<Vec<_>>()).unwrap();
+        let fields = input
+            .schema()
+            .fields()
+            .iter()
+            .map(|field| {
+                if matches!(field.data_type(), DataType::Dictionary(..)) {
+                    Arc::new(Field::new(field.name(), DataType::Utf8, true))
+                } else {
+                    Arc::clone(field)
+                }
+            })
+            .collect::<Vec<_>>();
+        let policies = (0..count)
+            .map(|ordinal| {
+                if ordinal >= 3 {
+                    RepresentationPolicy::CanonicalOrInt32Utf8Dictionary
+                } else {
+                    RepresentationPolicy::Exact
+                }
+            })
+            .collect::<Vec<_>>();
+        let recipe = recipe(&fields, &policies, &mut observer);
+        let wire = encode_unit(&recipe, &input, &mut observer).unwrap();
+        let prefix = unit_alignment_prefix(&recipe);
+        let backing = copy_unit(&wire, prefix);
+        let output = decode_unit_from_aligned_backing(&recipe, &backing, &mut observer).unwrap();
+        assert_eq!(output.columns(), input.columns());
+        let start = backing.as_ptr().addr();
+        for column in output.columns() {
+            verify_aliases(&column.to_data(), &(start..start + backing.len()));
+        }
+        assert!(observer.copied_bodies.is_empty());
+
+        let unaligned = copy_unit(&wire, prefix + 1);
+        assert!(matches!(
+            decode_unit_from_aligned_backing(&recipe, &unaligned, &mut observer),
+            Err(CodecError::Invalid("Arrow unit IPC body is unaligned"))
+        ));
+    }
 }
 #[test]
 fn utf8_view_recipe_uses_offsets32_dictionary_values_in_each_independent_unit() {

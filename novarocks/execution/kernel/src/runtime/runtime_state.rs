@@ -617,6 +617,13 @@ impl RuntimeState {
         self.execution_runtime.as_deref()
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_test_exchange_source(mut self, task_key: UniqueId, backend: i32) -> Self {
+        self.task_key = Some(task_key);
+        self.backend_num = Some(backend);
+        self
+    }
+
     pub fn error(&self) -> Option<ExecutionFailure> {
         self.error_state.error()
     }
@@ -709,7 +716,7 @@ mod tests {
             ExecutionRuntime::new(
                 ExecutionRuntimeConfig {
                     driver_threads: 1,
-                    exchange_io_max_inflight_bytes: 1,
+                    exchange_send_buffer_bytes: 1,
                     exchange_max_transmit_batched_bytes: 1,
                     operator_buffer_chunks: 1,
                     local_exchange_buffer_mem_limit_per_driver: 1,

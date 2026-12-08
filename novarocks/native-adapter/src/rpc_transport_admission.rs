@@ -47,7 +47,7 @@ use crate::rpc_incoming_key_capacity::{
 };
 use crate::rpc_lane::{
     PositionKind, RpcLane, RpcLaneStreamGate, RpcLaneStreamPermit, RpcTransportObserver,
-    SharedObserver, StreamDirection,
+    SharedObserver, StreamDirection, exchange_control_streams_per_connection,
 };
 
 /// Independent Data and Control admission domains.
@@ -273,6 +273,7 @@ struct Core {
     connection_keys: RpcConnectionKeyCapacity,
     incoming_keys: RpcIncomingKeyCapacity,
     incoming_streams: [RpcLaneStreamGate; RpcLane::COUNT],
+    incoming_exchange_control: RpcLaneStreamGate,
     root_result_ingress_owners: usize,
     observer: SharedObserver,
     frontend_outgoing: Mutex<FrontendOutgoingState>,
@@ -404,12 +405,31 @@ impl RpcTransportAdmission {
         for lane in RpcLane::ALL {
             limits[lane.index()] = incoming_lane_stream_limit(role, lane, &g)?;
         }
+        let exchange_limit = limits[RpcLane::Exchange.index()];
+        let exchange_connections = exchange_limit / value(g.transport_streams_per_connection)?;
+        let exchange_control_limit = mul(
+            exchange_connections,
+            exchange_control_streams_per_connection(),
+        )?;
+        let incoming_exchange_control = RpcLaneStreamGate::with_lane_limit(
+            RpcLane::Exchange,
+            StreamDirection::Incoming,
+            exchange_control_limit,
+            exchange_limit,
+            observer.clone(),
+        );
         let root_result_ingress_owners = root_result_ingress_owner_limit(role, &g)?;
         let incoming_streams = RpcLane::ALL.map(|lane| {
-            RpcLaneStreamGate::new(
+            let lane_limit = limits[lane.index()];
+            let limit = match lane {
+                RpcLane::Exchange => lane_limit - exchange_control_limit,
+                _ => lane_limit,
+            };
+            RpcLaneStreamGate::with_lane_limit(
                 lane,
                 StreamDirection::Incoming,
-                limits[lane.index()],
+                limit,
+                lane_limit,
                 observer.clone(),
             )
         });
@@ -424,6 +444,7 @@ impl RpcTransportAdmission {
                 connection_keys: RpcConnectionKeyCapacity::new()?,
                 incoming_keys: RpcIncomingKeyCapacity::new()?,
                 incoming_streams,
+                incoming_exchange_control,
                 root_result_ingress_owners,
                 observer,
                 frontend_outgoing: Mutex::new(FrontendOutgoingState::default()),
@@ -607,7 +628,12 @@ impl RpcTransportAdmission {
         let Some(lane) = RpcLane::of(method.contract().traffic) else {
             return Some(None);
         };
-        self.incoming_streams(lane).try_acquire().map(Some)
+        let gate = if method.is_exchange_control() {
+            &self.core.incoming_exchange_control
+        } else {
+            self.incoming_streams(lane)
+        };
+        gate.try_acquire().map(Some)
     }
 
     pub(crate) fn observer(&self) -> SharedObserver {
@@ -985,6 +1011,38 @@ mod dial_io_exit_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn served_exchange_data_cannot_consume_the_control_positions() {
+        let admission = RpcTransportAdmission::new().unwrap();
+        let data = admission.incoming_streams(RpcLane::Exchange);
+        let held = (0..data.limit())
+            .map(|_| {
+                admission
+                    .try_incoming_stream(RpcMethod::DeliverExchangeUnit)
+                    .unwrap()
+                    .unwrap()
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            admission
+                .try_incoming_stream(RpcMethod::DeliverExchangeUnit)
+                .is_none()
+        );
+        let register = admission
+            .try_incoming_stream(RpcMethod::RegisterExchangeDemand)
+            .unwrap()
+            .unwrap();
+        let subscription = admission
+            .try_incoming_stream(RpcMethod::SubscribeExchangeGrants)
+            .unwrap()
+            .unwrap();
+        drop(register);
+        drop(subscription);
+        assert_eq!(data.available(), 0);
+        drop(held);
+        assert_eq!(data.available(), data.limit());
+    }
 
     #[test]
     fn root_ingress_owner_geometry_covers_live_streams_and_both_root_tail_owners() {

@@ -715,6 +715,10 @@ fn gather_producer_streams_and_consumer_receives_one_addressed_edge() {
         novarocks_local_program::ExchangeDeliveryRequirement::DemandDriven
     );
     assert_eq!(
+        input.order,
+        novarocks_local_program::ExchangeInputOrder::Unordered
+    );
+    assert_eq!(
         input.routing,
         novarocks_local_program::CompiledExchangeRouting::Unpartitioned
     );
@@ -727,8 +731,8 @@ fn gather_producer_streams_and_consumer_receives_one_addressed_edge() {
     assert_eq!(requirements.len(), 2);
     assert!(requirements.iter().any(|requirement| matches!(
         requirement,
-        BindingRequirement::ExchangeInput { node, layout: required , ..}
-            if *node == ProgramNodeId::new(0) && required.slots() == layout.slots()
+        BindingRequirement::ExchangeInput { node, layout: required, order, .. }
+            if *node == ProgramNodeId::new(0) && required.slots() == layout.slots() && *order == input.order
     )));
     assert!(
         requirements

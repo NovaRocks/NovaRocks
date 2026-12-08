@@ -117,6 +117,14 @@ fn read_edge(kind: i32, mode: Option<i32>) -> Result<p::EdgeKind, E> {
     }
 }
 closed!(
+    input_order,
+    read_input_order,
+    ExchangeInputOrder,
+    ExchangeInputOrder,
+    Unordered,
+    OrderedPerStream
+);
+closed!(
     filter_kind,
     read_filter_kind,
     RuntimeFilterKind,
@@ -987,6 +995,7 @@ fn count(
             read_edge(x.kind, x.cte_delivery_mode)?;
             read_source_port(x.source_port)?;
             read_delivery(x.delivery)?;
+            read_input_order(x.order)?;
             c.list::<p::CutImport, wire::CutImport>(x.imports.len(), x.imports.capacity(), w)?;
             for v in &x.imports {
                 let t = req(v.source.as_ref())?;
@@ -1490,6 +1499,7 @@ fn encode_inbound(
         partitioning: Some(encode_partition(&p.partitioning, w)?),
         source_port: source_port(p.source_port),
         delivery: delivery(p.delivery),
+        order: input_order(p.order),
         payload: Some(encode_payload!(&p.payload, inbound_fragment_cut, e, w)),
     })
 }
@@ -1507,6 +1517,7 @@ fn decode_inbound(
         partitioning: decode_partition(req(p.partitioning.as_ref())?, w)?,
         source_port: read_source_port(p.source_port)?,
         delivery: read_delivery(p.delivery)?,
+        order: read_input_order(p.order)?,
         payload: decode_payload(raw_inbound_payload(p.payload.as_ref())?, t, w)?,
     })
 }

@@ -36,7 +36,9 @@ use crate::state_store_config::StateStoreConfig;
 #[cfg(test)]
 use crate::state_store_limits::StateStoreLimitOverrides;
 use novarocks_attempt::config::{DEFAULT_STATUS_SUBSCRIPTION_ERROR_BUDGET, DispatchBudget};
-use novarocks_execution::runtime::execution_runtime::ExchangeFlowLimits;
+use novarocks_execution::runtime::execution_runtime::{
+    DEFAULT_EXCHANGE_RECEIVE_WINDOW_BYTES, DEFAULT_EXCHANGE_SEND_BUFFER_BYTES, ExchangeFlowLimits,
+};
 use novarocks_execution_contract::{LeaseValidFor, MaxWait};
 use novarocks_memory::{AuthorityConfig, ConfigError as MemoryConfigError};
 use novarocks_native_adapter::FrontendTaskTransportBudget;
@@ -494,6 +496,9 @@ fn deserialize_loaded_config(path: &Path, value: toml::Value) -> Result<NovaRock
 fn validate_runtime_configuration(runtime: &RuntimeConfig) -> Result<()> {
     runtime.native_ingress.validate()?;
     runtime.exchange_flow_limits()?;
+    if runtime.exchange_send_buffer_bytes == 0 {
+        bail!("sink.max-buffer-size must be positive");
+    }
     validate_query_blocking_config(runtime)?;
     validate_query_control_config(runtime)?;
     validate_task_execution_config(runtime)?;
@@ -829,20 +834,14 @@ impl Default for FrontendWorkloadRuntimeConfig {
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeConfig {
-    #[serde(default = "default_exchange_instance_floor_slots")]
-    pub exchange_instance_floor_slots: usize,
-    #[serde(default = "default_exchange_instance_max_slots")]
-    pub exchange_instance_max_slots: usize,
-    #[serde(default = "default_exchange_floating_slots")]
-    pub exchange_floating_slots: usize,
-    #[serde(default = "default_exchange_stream_window")]
-    pub exchange_stream_window: usize,
+    #[serde(default = "default_exchange_receive_window_bytes")]
+    pub exchange_receive_window_bytes: usize,
+    #[serde(default = "default_exchange_send_buffer_bytes")]
+    pub exchange_send_buffer_bytes: usize,
     #[serde(default = "default_exchange_transport_timeout_ms")]
     pub exchange_transport_timeout_ms: u64,
     #[serde(default = "default_exchange_max_transmit_batched_bytes")]
     pub exchange_max_transmit_batched_bytes: usize,
-    #[serde(default = "default_exchange_io_max_inflight_bytes")]
-    pub exchange_io_max_inflight_bytes: usize,
     #[serde(default = "default_catalog_prune_interval_ms")]
     pub catalog_prune_interval_ms: u64,
     #[serde(default = "default_catalog_prune_rpc_timeout_ms")]
@@ -1086,6 +1085,7 @@ pub struct RpcIngressFrameEnvelope {
     /// is a sizing input, not a hard process RSS limit or a measured peak.
     pub ordinary_bytes: usize,
     pub control_bytes: usize,
+    pub exchange_control_bytes: usize,
     pub combined_bytes: usize,
 }
 
@@ -1147,12 +1147,18 @@ impl RpcIngressRuntimeConfig {
             self.control_request_max_bytes,
             self.control_response_max_bytes,
         )?;
-        let combined_bytes = ordinary_bytes.checked_add(control_bytes).ok_or_else(|| {
-            anyhow::anyhow!("runtime.native_ingress combined frame envelope overflows")
-        })?;
+        // Lifecycle and exchange control use independent admission on their listeners.
+        let exchange_control_bytes = control_bytes;
+        let combined_bytes = ordinary_bytes
+            .checked_add(control_bytes)
+            .and_then(|bytes| bytes.checked_add(exchange_control_bytes))
+            .ok_or_else(|| {
+                anyhow::anyhow!("runtime.native_ingress combined frame envelope overflows")
+            })?;
         Ok(RpcIngressFrameEnvelope {
             ordinary_bytes,
             control_bytes,
+            exchange_control_bytes,
             combined_bytes,
         })
     }
@@ -1400,20 +1406,12 @@ impl ObjectStorageConfig {
     }
 }
 
-fn default_exchange_instance_floor_slots() -> usize {
-    ExchangeFlowLimits::default().instance_floor_slots()
+fn default_exchange_receive_window_bytes() -> usize {
+    DEFAULT_EXCHANGE_RECEIVE_WINDOW_BYTES
 }
 
-fn default_exchange_instance_max_slots() -> usize {
-    ExchangeFlowLimits::default().instance_max_slots()
-}
-
-fn default_exchange_floating_slots() -> usize {
-    ExchangeFlowLimits::default().floating_slots()
-}
-
-fn default_exchange_stream_window() -> usize {
-    ExchangeFlowLimits::default().stream_window()
+fn default_exchange_send_buffer_bytes() -> usize {
+    DEFAULT_EXCHANGE_SEND_BUFFER_BYTES
 }
 
 fn default_exchange_transport_timeout_ms() -> u64 {
@@ -1422,10 +1420,6 @@ fn default_exchange_transport_timeout_ms() -> u64 {
 
 fn default_exchange_max_transmit_batched_bytes() -> usize {
     262_144 // 256KB, aligned with StarRocks `max_transmit_batched_bytes`
-}
-
-fn default_exchange_io_max_inflight_bytes() -> usize {
-    64 * 1024 * 1024
 }
 
 fn default_catalog_prune_interval_ms() -> u64 {
@@ -2061,13 +2055,10 @@ fn default_object_storage_retry_log_first_n() -> u32 {
 impl Default for RuntimeConfig {
     fn default() -> Self {
         Self {
-            exchange_instance_floor_slots: default_exchange_instance_floor_slots(),
-            exchange_instance_max_slots: default_exchange_instance_max_slots(),
-            exchange_floating_slots: default_exchange_floating_slots(),
-            exchange_stream_window: default_exchange_stream_window(),
+            exchange_receive_window_bytes: default_exchange_receive_window_bytes(),
+            exchange_send_buffer_bytes: default_exchange_send_buffer_bytes(),
             exchange_transport_timeout_ms: default_exchange_transport_timeout_ms(),
             exchange_max_transmit_batched_bytes: default_exchange_max_transmit_batched_bytes(),
-            exchange_io_max_inflight_bytes: default_exchange_io_max_inflight_bytes(),
             catalog_prune_interval_ms: default_catalog_prune_interval_ms(),
             catalog_prune_rpc_timeout_ms: default_catalog_prune_rpc_timeout_ms(),
             catalog_prune_max_inflight: default_catalog_prune_max_inflight(),
@@ -2262,10 +2253,7 @@ impl RuntimeConfig {
             )
         })?;
         ExchangeFlowLimits::try_new(
-            self.exchange_instance_floor_slots,
-            self.exchange_instance_max_slots,
-            self.exchange_floating_slots,
-            self.exchange_stream_window,
+            self.exchange_receive_window_bytes,
             Duration::from_millis(self.exchange_transport_timeout_ms),
             unit,
         )
@@ -2636,12 +2624,9 @@ mod tests {
         assert_eq!(resolved, explicit);
         let fallback = super::ExchangeFlowLimits::default();
         assert_eq!(
-            resolved.instance_floor_slots(),
-            fallback.instance_floor_slots()
+            resolved.receive_window_bytes(),
+            fallback.receive_window_bytes()
         );
-        assert_eq!(resolved.instance_max_slots(), fallback.instance_max_slots());
-        assert_eq!(resolved.floating_slots(), fallback.floating_slots());
-        assert_eq!(resolved.stream_window(), fallback.stream_window());
         assert_eq!(resolved.transport_timeout(), fallback.transport_timeout());
         let envelope = novarocks_native_adapter::max_delivery_non_payload_bytes();
         assert_eq!(
@@ -2653,10 +2638,8 @@ mod tests {
             resolved.max_unit_payload_bytes(),
             fallback.max_unit_payload_bytes()
         );
-        assert_eq!(resolved.instance_floor_slots(), 1);
-        assert_eq!(resolved.instance_max_slots(), 32);
-        assert_eq!(resolved.floating_slots(), 8192);
-        assert_eq!(resolved.stream_window(), 2);
+        assert_eq!(resolved.receive_window_bytes(), 33_554_432);
+        assert_eq!(absent.exchange_send_buffer_bytes, 33_554_432);
         assert_eq!(
             resolved.transport_timeout(),
             std::time::Duration::from_secs(30)
@@ -2703,22 +2686,18 @@ mod tests {
     }
 
     #[test]
-    fn exchange_flow_settings_preserve_explicit_values_and_zero_floating() {
+    fn exchange_flow_settings_preserve_explicit_values() {
         let runtime = toml::from_str::<RuntimeConfig>(
-            "exchange_instance_floor_slots = 2\n\
-             exchange_instance_max_slots = 5\n\
-             exchange_floating_slots = 0\n\
-             exchange_stream_window = 3\n\
+            "exchange_receive_window_bytes = 1024\n\
+             exchange_send_buffer_bytes = 2048\n\
              exchange_transport_timeout_ms = 71\n",
         )
         .expect("explicit exchange settings parse");
         let limits = runtime
             .exchange_flow_limits()
             .expect("valid explicit limits");
-        assert_eq!(limits.instance_floor_slots(), 2);
-        assert_eq!(limits.instance_max_slots(), 5);
-        assert_eq!(limits.floating_slots(), 0);
-        assert_eq!(limits.stream_window(), 3);
+        assert_eq!(limits.receive_window_bytes(), 1024);
+        assert_eq!(runtime.exchange_send_buffer_bytes, 2048);
         assert_eq!(
             limits.transport_timeout(),
             std::time::Duration::from_millis(71)
@@ -2726,17 +2705,12 @@ mod tests {
     }
 
     #[test]
-    fn exchange_flow_settings_refuse_zero_or_inverted_bounds_without_clamping() {
+    fn exchange_flow_settings_refuse_zero_window_or_timeout_without_clamping() {
         for (settings, field) in [
             (
-                "exchange_instance_floor_slots = 0",
-                "exchange_instance_floor_slots",
+                "exchange_receive_window_bytes = 0",
+                "exchange_receive_window_bytes",
             ),
-            (
-                "exchange_instance_max_slots = 0",
-                "exchange_instance_max_slots",
-            ),
-            ("exchange_stream_window = 0", "exchange_stream_window"),
             (
                 "exchange_transport_timeout_ms = 0",
                 "exchange_transport_timeout_ms",
@@ -2748,7 +2722,6 @@ mod tests {
                 .expect_err("invalid bounds are refused");
             assert!(format!("{error:#}").contains(field), "{error:#}");
         }
-        assert!(toml::from_str::<RuntimeConfig>("exchange_floating_slots = -1").is_err());
     }
 
     #[test]
@@ -3847,9 +3820,10 @@ prefetch_progress_bucket_ms = 100
         let envelope = defaults.validate().expect("default RPC ingress capacity");
         assert_eq!(envelope.ordinary_bytes, 16 * 128 * 1024 * 1024);
         assert_eq!(envelope.control_bytes, 8 * 65 * 1024 * 1024);
+        assert_eq!(envelope.exchange_control_bytes, envelope.control_bytes);
         assert_eq!(
             envelope.combined_bytes,
-            envelope.ordinary_bytes + envelope.control_bytes
+            envelope.ordinary_bytes + envelope.control_bytes + envelope.exchange_control_bytes
         );
 
         let cfg: NovaRocksConfig = toml::from_str(

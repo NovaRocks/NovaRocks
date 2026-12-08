@@ -258,10 +258,7 @@ fn compiled_wire_recipe_and_local_schema_outlive_program_until_last_buffer_alias
     use crate::runtime::task::io::{
         ExchangeReceiverKey,
         exchange::test_support::Fixture,
-        exchange_unit::{
-            ExchangeDemandEntry, ExchangeDemandOperation, ExchangeUnitDemand, ExchangeUnitItem,
-            ExchangeUnitReceiverFrame, ExchangeUnitSequence,
-        },
+        exchange_unit::{ExchangeDemandEntry, ExchangeUnitReceiverFrame},
     };
     let program = sql_gather_receiver_program();
     let weak = Arc::downgrade(&program);
@@ -325,34 +322,17 @@ fn compiled_wire_recipe_and_local_schema_outlive_program_until_last_buffer_alias
     let payload = bytes::Bytes::from(
         online_unit::encode(&recipe, &source, factory.as_ref(), &control).unwrap(),
     );
-    let demand = ExchangeUnitDemand {
-        sequence: ExchangeUnitSequence::FIRST,
-        wire_bytes: payload.len() as u64,
-    };
+
     registry
         .register_unit_demand(
             key,
-            ExchangeDemandEntry {
-                stream,
-                operation: ExchangeDemandOperation::Register(demand),
-            },
+            ExchangeDemandEntry::test_backlog(stream, 1, 0, payload.len() as u64),
         )
         .unwrap();
     let receipt = registry
         .receive_unit(
             key,
-            ExchangeUnitReceiverFrame {
-                stream,
-                sender_count: 1,
-                sender_id: 0,
-                backend_number: 0,
-                item: ExchangeUnitItem::Unit {
-                    demand,
-                    end_after_unit: true,
-                },
-                payload,
-                next_demand: None,
-            },
+            ExchangeUnitReceiverFrame::test_single_unit(stream, 1, 1, 0, payload, true),
         )
         .unwrap();
     assert_eq!(receipt.facts.custody_through, 2);

@@ -61,6 +61,7 @@ pub enum BindingRequirement {
     ExchangeInput {
         role: crate::ProgramOutputRole,
         delivery: novarocks_execution_contract::ExchangeDeliveryRequirement,
+        order: crate::ExchangeInputOrder,
         node: ProgramNodeId,
         layout: StaticLayout,
     },

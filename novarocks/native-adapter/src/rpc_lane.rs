@@ -44,7 +44,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use hyper::body::Frame;
 use novarocks_execution_contract::result_support::ResultSupportGeometry;
-use novarocks_proto_codec::rpc::{FrontendRpcLane, RpcTrafficClass};
+use novarocks_proto_codec::rpc::{FrontendRpcLane, RpcMethod, RpcTrafficClass};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::PollSemaphore;
 use tonic::body::BoxBody;
@@ -206,14 +206,15 @@ impl fmt::Debug for RpcLaneStreamGate {
 }
 
 impl RpcLaneStreamGate {
-    pub(crate) fn new(
+    pub(crate) fn with_lane_limit(
         lane: RpcLane,
         direction: StreamDirection,
         limit: usize,
+        lane_limit: usize,
         observer: SharedObserver,
     ) -> Self {
         if let Some(observer) = &observer {
-            observer.lane_stream_limit(lane, direction, limit);
+            observer.lane_stream_limit(lane, direction, lane_limit);
         }
         Self {
             semaphore: Arc::new(Semaphore::new(limit)),
@@ -327,6 +328,30 @@ impl RpcLaneStreamBody {
             None => inner,
         }
     }
+
+    pub(crate) fn boxed_with_retained_backing(
+        inner: BoxBody,
+        permit: Option<RpcLaneStreamPermit>,
+    ) -> BoxBody {
+        match permit {
+            Some(permit) => Self::boxed_with_custody(
+                inner,
+                Some(StreamCustody::ServedExchange(Arc::new(permit))),
+            ),
+            None => inner,
+        }
+    }
+}
+
+struct ServedExchangeFrame {
+    bytes: Bytes,
+    _permit: Arc<RpcLaneStreamPermit>,
+}
+
+impl AsRef<[u8]> for ServedExchangeFrame {
+    fn as_ref(&self) -> &[u8] {
+        self.bytes.as_ref()
+    }
 }
 
 impl HttpBody for RpcLaneStreamBody {
@@ -338,6 +363,20 @@ impl HttpBody for RpcLaneStreamBody {
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
         let polled = Pin::new(self.inner.as_mut().expect("original response body")).poll_frame(cx);
+        if let Some(StreamCustody::ServedExchange(permit)) = &self.permit {
+            return polled.map(|item| {
+                item.map(|frame| {
+                    frame.map(|frame| {
+                        frame.map_data(|bytes| {
+                            Bytes::from_owner(ServedExchangeFrame {
+                                bytes,
+                                _permit: Arc::clone(permit),
+                            })
+                        })
+                    })
+                })
+            });
+        }
         if matches!(polled, Poll::Ready(None | Some(Err(_)))) {
             // Legacy observers retain their original public-body semantics.
             // Paid calls retain the same source through actual inner Drop;
@@ -398,6 +437,7 @@ impl Drop for ChannelReleaseNotification {
 pub struct RpcLaneChannel {
     channel: Channel,
     gate: RpcLaneStreamGate,
+    exchange_control: Option<RpcLaneStreamGate>,
     poll: PollSemaphore,
     reserved: Option<OwnedSemaphorePermit>,
     outgoing_admission: Option<RpcTransportAdmission>,
@@ -419,6 +459,7 @@ impl Clone for RpcLaneChannel {
         Self {
             channel: self.channel.clone(),
             gate: self.gate.clone(),
+            exchange_control: self.exchange_control.clone(),
             poll: PollSemaphore::new(Arc::clone(&self.gate.semaphore)),
             reserved: None,
             outgoing_admission: self.outgoing_admission.clone(),
@@ -432,35 +473,81 @@ impl RpcLaneChannel {
     /// Bind `channel` to its lane with the frozen per-connection stream
     /// count. Outgoing transitions publish through `admission`'s observer.
     pub fn new(channel: Channel, lane: RpcLane, admission: Option<&RpcTransportAdmission>) -> Self {
-        let mut channel = Self::with_streams(
-            channel,
+        let observer = admission.and_then(RpcTransportAdmission::observer);
+        let streams = client_streams_per_connection();
+        let control = if lane == RpcLane::Exchange {
+            exchange_control_streams_per_connection()
+        } else {
+            0
+        };
+        let gate = RpcLaneStreamGate::with_lane_limit(
             lane,
-            client_streams_per_connection(),
-            admission.and_then(RpcTransportAdmission::observer),
+            StreamDirection::Outgoing,
+            streams - control,
+            streams,
+            observer.clone(),
         );
+        let mut channel = Self::with_gate(channel, gate);
+        if control != 0 {
+            channel.exchange_control = Some(RpcLaneStreamGate::with_lane_limit(
+                lane,
+                StreamDirection::Outgoing,
+                control,
+                streams,
+                observer,
+            ));
+        }
         channel.outgoing_admission = admission
             .filter(|admission| admission.role() == TransportRole::Frontend && lane.index() < 4)
             .cloned();
         channel
     }
 
+    #[cfg(test)]
     pub(crate) fn with_streams(
         channel: Channel,
         lane: RpcLane,
         streams: usize,
         observer: SharedObserver,
     ) -> Self {
-        let gate = RpcLaneStreamGate::new(lane, StreamDirection::Outgoing, streams, observer);
+        let gate = RpcLaneStreamGate::with_lane_limit(
+            lane,
+            StreamDirection::Outgoing,
+            streams,
+            streams,
+            observer,
+        );
+        Self::with_gate(channel, gate)
+    }
+
+    fn with_gate(channel: Channel, gate: RpcLaneStreamGate) -> Self {
         let release_notification = ChannelReleaseNotification(Arc::clone(&gate.ready));
         Self {
             channel,
             poll: PollSemaphore::new(Arc::clone(&gate.semaphore)),
             gate,
+            exchange_control: None,
             reserved: None,
             outgoing_admission: None,
             outgoing_changed: None,
             _release_notification: release_notification,
         }
+    }
+
+    pub(crate) fn for_method(mut self, method: RpcMethod) -> Self {
+        if method.is_exchange_control() {
+            assert!(
+                self.reserved.is_none(),
+                "select the RPC class before readiness"
+            );
+            self.gate = self
+                .exchange_control
+                .take()
+                .expect("the Exchange connection has control positions");
+            self.poll = PollSemaphore::new(Arc::clone(&self.gate.semaphore));
+            self._release_notification = ChannelReleaseNotification(Arc::clone(&self.gate.ready));
+        }
+        self
     }
 
     pub fn lane(&self) -> RpcLane {
@@ -591,6 +678,16 @@ impl Drop for RpcLaneResponseFuture {
 fn client_streams_per_connection() -> usize {
     usize::try_from(ResultSupportGeometry::V1.transport_streams_per_connection)
         .expect("validated RPC geometry fits the target")
+}
+
+/// Keep the existing short Exchange tail allowance within the existing
+/// HTTP/2 stream limit. Data and control clones share the original channel.
+pub(crate) fn exchange_control_streams_per_connection() -> usize {
+    let positions =
+        usize::try_from(ResultSupportGeometry::V1.transport_exchange_short_tails_per_peer)
+            .expect("validated Exchange control geometry fits the target");
+    assert!(positions > 0 && positions < client_streams_per_connection());
+    positions
 }
 
 /// Public Tonic endpoint settings from the frozen geometry: connect deadline,

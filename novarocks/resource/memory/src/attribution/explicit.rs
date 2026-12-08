@@ -164,6 +164,13 @@ impl ExplicitOwner {
     }
 }
 
+/// Allocates process metadata that has no lane, even inside a bound scope.
+pub(crate) fn run_unattributed<T>(operation: impl FnOnce() -> T) -> T {
+    let owner = ExplicitOwner::uncovered();
+    let _binding = owner.bind();
+    operation()
+}
+
 pub(crate) fn try_run_bound<T>(lane: &Lane, operation: impl FnOnce() -> T) -> Option<T> {
     let previous = unsafe { binding::try_install_explicit(lane.reference()) }?;
     let _step = ExplicitStep {

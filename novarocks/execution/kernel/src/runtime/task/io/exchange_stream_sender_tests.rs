@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+#[cfg(novarocks_dev_controls)]
+use super::super::exchange::ExchangeDispatchTestHold;
 use super::*;
 use crate::runtime::task::io::exchange_unit::{
     ExchangeAdmissionVerdict, ExchangeDeliveryCallback, ExchangeDemandCallback, ExchangeGrantWake,
@@ -23,7 +25,8 @@ use crate::runtime::task::io::exchange_unit::{
 use novarocks_execution_contract::{ExchangeSource, FragmentNodeId, TaskIdentity};
 use novarocks_types::UniqueId;
 use novarocks_types::identity::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 type Retry = Box<dyn FnOnce() + Send + 'static>;
 struct Call {
@@ -32,8 +35,16 @@ struct Call {
     done: ExchangeDeliveryCallback,
 }
 impl Call {
-    fn complete(self, custody: u64, granted: u64) {
-        (self.done)(observed(custody, granted));
+    fn complete(self, custody: u64) {
+        (self.done)(ExchangeCallOutcome::Observed(ExchangeUnitReceipt {
+            request_range: self.frame.receiver.request_range().unwrap(),
+            verdict: ExchangeAdmissionVerdict::Applied,
+            facts: ExchangeStreamFacts {
+                custody_through: custody,
+                observed_end_sequence: self.frame.receiver.terminal_end.map(|end| end.sequence),
+                ..Default::default()
+            },
+        }));
         drop(self.activity);
     }
 }
@@ -45,6 +56,7 @@ struct ControlCall {
 #[derive(Default)]
 struct Scripted {
     grant: AtomicBool,
+    max_data_message: AtomicUsize,
     hold_controls: AtomicBool,
     refuse_retry: AtomicBool,
     control_calls: Mutex<VecDeque<ControlCall>>,
@@ -56,6 +68,12 @@ struct Scripted {
     demand_replies: Mutex<VecDeque<ExchangeDemandCallOutcome>>,
     normal_closes: Mutex<Vec<ExchangeNormalCloseAccepted>>,
     normal_close_reentry: Mutex<Option<Weak<ExchangeStreamSender>>>,
+    #[cfg(novarocks_dev_controls)]
+    hold_dispatch: AtomicBool,
+    #[cfg(novarocks_dev_controls)]
+    release_dispatch: Arc<Mutex<Option<Retry>>>,
+    #[cfg(novarocks_dev_controls)]
+    sealed_backlogs: Mutex<Vec<(ExchangeStreamIdentity, usize, usize)>>,
 }
 impl Scripted {
     fn granting() -> Arc<Self> {
@@ -95,6 +113,50 @@ impl Scripted {
     }
 }
 impl ExchangeFrameTransmitter for Scripted {
+    fn exchange_delivery_fits(&self, request: ExchangeDeliverySizing<'_>) -> bool {
+        let limit = self.max_data_message.load(Ordering::Relaxed);
+        limit == 0
+            || (request
+                .units
+                .iter()
+                .map(|item| item.wire_bytes as usize + 1)
+                .sum::<usize>()
+                + usize::from(request.terminal_end.is_some())
+                + usize::from(request.backlog.is_some()))
+                <= limit
+    }
+
+    fn exchange_backlog_fits(&self, _: ExchangeStreamIdentity, _: &ExchangeBacklog) -> bool {
+        true
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    fn test_dispatch_hold(
+        &self,
+        _: ExchangeStreamIdentity,
+        phase: ExchangeDispatchTestPhase,
+    ) -> Result<Option<Box<dyn ExchangeDispatchTestHold>>, FailureFact> {
+        Ok((phase == ExchangeDispatchTestPhase::BeforeDemand
+            && self.hold_dispatch.load(Ordering::Acquire))
+        .then(|| {
+            Box::new(ScriptedDispatchHold(self.release_dispatch.clone()))
+                as Box<dyn ExchangeDispatchTestHold>
+        }))
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    fn test_dispatch_backlog_sealed(
+        &self,
+        stream: ExchangeStreamIdentity,
+        units: usize,
+        bytes: usize,
+    ) {
+        self.sealed_backlogs
+            .lock()
+            .unwrap()
+            .push((stream, units, bytes));
+    }
+
     fn normal_close_accepted(&self, notice: ExchangeNormalCloseAccepted) {
         if let Some(sender) = self
             .normal_close_reentry
@@ -135,7 +197,7 @@ impl ExchangeFrameTransmitter for Scripted {
         activity: crate::runtime::task::io::exchange_unit::ExchangeCallActivity,
         done: ExchangeDemandCallback,
     ) {
-        self.demands.lock().unwrap().extend(entries.iter().copied());
+        self.demands.lock().unwrap().extend(entries.iter().cloned());
         if self.hold_controls.load(Ordering::Acquire) {
             self.control_calls.lock().unwrap().push_back(ControlCall {
                 entries,
@@ -168,12 +230,23 @@ impl ExchangeFrameTransmitter for Scripted {
             .into_iter()
             .map(|entry| {
                 let facts = match entry.operation {
-                    ExchangeDemandOperation::Register(demand) => ExchangeStreamFacts {
-                        granted_through: if self.grant.load(Ordering::Relaxed) {
-                            demand.sequence.get()
+                    ExchangeDemandOperation::Register(backlog) => ExchangeStreamFacts {
+                        credit_end_offset: if self.grant.load(Ordering::Relaxed) {
+                            backlog
+                                .checked_ranges()
+                                .unwrap()
+                                .last()
+                                .unwrap()
+                                .end_offset()
+                                .unwrap()
                         } else {
                             0
                         },
+                        ..Default::default()
+                    },
+                    ExchangeDemandOperation::TerminalEnd(end) => ExchangeStreamFacts {
+                        custody_through: u64::from(end.sequence == ExchangeUnitSequence::FIRST),
+                        observed_end_sequence: Some(end.sequence),
                         ..Default::default()
                     },
                     ExchangeDemandOperation::StopSender => ExchangeStreamFacts {
@@ -214,17 +287,39 @@ impl ExchangeFrameTransmitter for Scripted {
         Ok(())
     }
 }
-fn observed(custody: u64, granted: u64) -> ExchangeCallOutcome {
-    ExchangeCallOutcome::Observed(ExchangeUnitReceipt {
-        verdict: ExchangeAdmissionVerdict::Applied,
-        facts: ExchangeStreamFacts {
-            custody_through: custody,
-            granted_through: granted,
-            ..Default::default()
-        },
-    })
+
+#[cfg(novarocks_dev_controls)]
+struct ScriptedDispatchHold(Arc<Mutex<Option<Retry>>>);
+
+#[cfg(novarocks_dev_controls)]
+impl ExchangeDispatchTestHold for ScriptedDispatchHold {
+    fn run(
+        self: Box<Self>,
+        _: CancellationToken,
+        activity: ExchangeCallActivity,
+        release: Box<dyn FnOnce(Result<(), FailureFact>) + Send>,
+    ) {
+        assert!(
+            self.0
+                .lock()
+                .unwrap()
+                .replace(Box::new(move || {
+                    release(Ok(()));
+                    drop(activity);
+                }))
+                .is_none()
+        );
+    }
 }
 fn stream_in_query(ordinal: u32, query: i64) -> ExchangeStreamIdentity {
+    static PEER: OnceLock<BackendProcessId> = OnceLock::new();
+    stream_in_query_at_peer(ordinal, query, *PEER.get_or_init(BackendProcessId::new_v7))
+}
+fn stream_in_query_at_peer(
+    ordinal: u32,
+    query: i64,
+    peer: BackendProcessId,
+) -> ExchangeStreamIdentity {
     let execution =
         QueryExecutionId::new(QueryId::new(query, 2), AttemptId::new(1).unwrap()).unwrap();
     let task = |n, process| {
@@ -241,7 +336,7 @@ fn stream_in_query(ordinal: u32, query: i64) -> ExchangeStreamIdentity {
             UniqueId::new(1, i64::from(ordinal) + 1),
             ordinal,
         ),
-        task(2, BackendProcessId::new_v7()),
+        task(2, peer),
         UniqueId::new(2, 2),
         FragmentNodeId::new(7),
     )
@@ -271,7 +366,6 @@ fn sender_in_query(
             sender_id: 4,
             backend_number: 5,
             delivery,
-            retained_window: 64,
             max_unit_bytes: 1024,
             retry_delay: Duration::from_millis(1),
         },
@@ -282,15 +376,15 @@ fn sender_in_query(
     )
     .unwrap()
 }
-fn scheduler(bytes: usize) -> Arc<ExchangeUnitSendScheduler> {
-    ExchangeUnitSendScheduler::try_new(bytes, 64, 1024, None).unwrap()
+fn scheduler(calls: usize) -> Arc<ExchangeUnitSendScheduler> {
+    ExchangeUnitSendScheduler::try_new(calls, 1024, None).unwrap()
 }
 
 #[test]
 fn sender_accepts_a_payload_above_the_legacy_constant_inside_its_unit_bound() {
     let wide = 96 * 1024 * 1024;
     let transport = Arc::new(Scripted::default());
-    let scheduler = ExchangeUnitSendScheduler::try_new(wide, 4, wide, None).unwrap();
+    let scheduler = ExchangeUnitSendScheduler::try_new(4, wide, None).unwrap();
     let sender = ExchangeStreamSender::try_new(
         ExchangeStreamSenderConfig {
             stream: stream_in_query(1, 1),
@@ -299,7 +393,6 @@ fn sender_accepts_a_payload_above_the_legacy_constant_inside_its_unit_bound() {
             sender_id: 4,
             backend_number: 5,
             delivery: ExchangeDeliveryRequirement::DemandDriven,
-            retained_window: 64,
             max_unit_bytes: wide,
             retry_delay: Duration::from_millis(1),
         },
@@ -313,14 +406,11 @@ fn sender_accepts_a_payload_above_the_legacy_constant_inside_its_unit_bound() {
     let published = sender
         .publish(&payload, false)
         .expect("65 MiB fits in 96 MiB");
-    assert!(matches!(
-        published,
-        ExchangeUnitPublishOutcome::Published(range) if range.data_sequence == Some(1)
-    ));
+    assert_eq!(published.data_sequence, Some(1));
 
     let narrow = 64 * 1024 * 1024;
     let transport = Arc::new(Scripted::default());
-    let scheduler = ExchangeUnitSendScheduler::try_new(narrow, 4, narrow, None).unwrap();
+    let scheduler = ExchangeUnitSendScheduler::try_new(4, narrow, None).unwrap();
     let sender = ExchangeStreamSender::try_new(
         ExchangeStreamSenderConfig {
             stream: stream_in_query(2, 1),
@@ -329,7 +419,6 @@ fn sender_accepts_a_payload_above_the_legacy_constant_inside_its_unit_bound() {
             sender_id: 4,
             backend_number: 5,
             delivery: ExchangeDeliveryRequirement::DemandDriven,
-            retained_window: 64,
             max_unit_bytes: narrow,
             retry_delay: Duration::from_millis(1),
         },
@@ -351,14 +440,11 @@ fn publish(
     bytes: &'static [u8],
     end: bool,
 ) -> PublishedStreamRange {
-    match sender.publish(&Bytes::from_static(bytes), end).unwrap() {
-        ExchangeUnitPublishOutcome::Published(range) => range,
-        ExchangeUnitPublishOutcome::Backpressured => panic!("expected publication capacity"),
-    }
+    sender.publish(&Bytes::from_static(bytes), end).unwrap()
 }
 
 #[test]
-fn grant_precedes_offer_and_shared_activity_and_capacity_wait_spends_no_sequence() {
+fn publishes_several_units_before_grant_and_offers_only_complete_credited_ranges() {
     let transport = Arc::new(Scripted::default());
     let scheduler = scheduler(16);
     let sender = sender(
@@ -380,38 +466,26 @@ fn grant_precedes_offer_and_shared_activity_and_capacity_wait_spends_no_sequence
         Err(ExchangeUnitSenderError::InvalidLimits)
     ));
     assert_eq!(publish(&sender, b"one", false).data_sequence, Some(1));
-    let before = sender.snapshot();
-    let generation = sender.observable().generation();
-    let payload = Bytes::from_static(b"two");
-    assert_eq!(
-        sender.publish(&payload, false),
-        Ok(ExchangeUnitPublishOutcome::Backpressured)
-    );
-    assert_eq!(sender.snapshot(), before);
-    assert_eq!(sender.failure(), None);
-    assert_eq!(sender.observable().generation(), generation);
-    assert_eq!(payload.as_ref(), b"two");
-    assert_eq!(before.retention.produced_through, 1);
-    assert_eq!(before.retention.offered_through, 0);
+    assert_eq!(publish(&sender, b"second", false).data_sequence, Some(2));
+    assert_eq!(sender.snapshot().retention.produced_through, 2);
+    assert_eq!(sender.snapshot().retention.offered_through, 0);
     assert_eq!(scheduler.snapshot().bytes, 0);
     transport.notice(
         sender.config.stream,
         ExchangeGrantNotice::Facts(ExchangeStreamFacts {
-            granted_through: 1,
+            credit_end_offset: 3,
             ..Default::default()
         }),
     );
-    assert_eq!(transport.take().frame.receiver.item.sequence().get(), 1);
-    assert!(sender.observable().generation() > generation);
+    let first = transport.take();
+    let ranges = first.frame.receiver.request_range().unwrap();
+    assert_eq!((ranges.first.get(), ranges.last.get()), (1, 1));
     assert_eq!(
-        sender.publish(&payload, false),
-        Ok(ExchangeUnitPublishOutcome::Published(
-            PublishedStreamRange {
-                data_sequence: Some(2),
-                end_sequence: None,
-            }
-        ))
+        first.frame.receiver.backlog.as_ref().unwrap().start_offset,
+        3
     );
+    assert_eq!(sender.snapshot().retention.offered_through, 1);
+    first.complete(1);
     sender.stop();
 }
 
@@ -450,7 +524,7 @@ fn work_publication_waits_for_original_sender_capacity_and_precedes_sequence() {
             std::num::NonZeroU64::new(limit).unwrap(),
         )
         .unwrap();
-    let transport = Arc::new(Scripted::default());
+    let transport = Scripted::granting();
     let sender = ExchangeStreamSender::try_new_with_work(
         ExchangeStreamSenderConfig {
             stream: stream_in_query(1, 1),
@@ -459,7 +533,6 @@ fn work_publication_waits_for_original_sender_capacity_and_precedes_sequence() {
             sender_id: 4,
             backend_number: 5,
             delivery: ExchangeDeliveryRequirement::DemandDriven,
-            retained_window: 64,
             max_unit_bytes: 1024,
             retry_delay: Duration::from_millis(1),
         },
@@ -471,10 +544,7 @@ fn work_publication_waits_for_original_sender_capacity_and_precedes_sequence() {
     )
     .unwrap();
     let first = Bytes::from_static(b"existing");
-    let ExchangeUnitPublishOutcome::Published(range) = sender.publish(&first, false).unwrap()
-    else {
-        panic!("the original sender has a position");
-    };
+    let range = sender.publish(&first, false).unwrap();
     assert_eq!(range.data_sequence, Some(1));
 
     work.prefund(limit - work.work_committed_bytes().unwrap())
@@ -492,21 +562,6 @@ fn work_publication_waits_for_original_sender_capacity_and_precedes_sequence() {
             })
         })
         .unwrap();
-    let before = sender.snapshot();
-    assert_eq!(
-        sender.publish(&payload, true),
-        Ok(ExchangeUnitPublishOutcome::Backpressured)
-    );
-    assert_eq!(sender.snapshot(), before);
-    assert_eq!(work.work_terminal_failure(), None);
-
-    transport.notice(
-        sender.config.stream,
-        ExchangeGrantNotice::Facts(ExchangeStreamFacts {
-            granted_through: 1,
-            ..Default::default()
-        }),
-    );
     let in_flight = transport.take();
     let before = sender.snapshot();
     let refusal = sender.publish(&payload, true).unwrap_err();
@@ -524,14 +579,14 @@ fn work_publication_waits_for_original_sender_capacity_and_precedes_sequence() {
     assert_eq!(transport.queued(), 0);
     drop(payload);
     assert_eq!(allocator.snapshot().live_bytes, 0);
-    in_flight.complete(1, 1);
+    in_flight.complete(1);
     sender.stop();
 }
 
 #[test]
 fn unknown_retains_bytes_but_actual_exit_unblocks_a_healthy_peer() {
     let transport = Scripted::granting();
-    let scheduler = scheduler(3);
+    let scheduler = scheduler(1);
     let dead = sender(
         transport.clone(),
         scheduler.clone(),
@@ -548,7 +603,7 @@ fn unknown_retains_bytes_but_actual_exit_unblocks_a_healthy_peer() {
     publish(&healthy, b"two", false);
     assert_eq!(transport.queued(), 1);
     let first = transport.take();
-    let pointer = first.frame.receiver.payload.as_ptr();
+    let pointer = first.frame.receiver.units[0].payload.as_ptr();
     (first.done)(ExchangeCallOutcome::Unknown("lost reply".into()));
     assert_eq!(scheduler.snapshot().bytes, 3);
     assert_eq!(dead.snapshot().retention.data_positions, 1);
@@ -557,19 +612,19 @@ fn unknown_retains_bytes_but_actual_exit_unblocks_a_healthy_peer() {
     assert_eq!(healthy_call.frame.receiver.stream, healthy.config.stream);
     transport.retry();
     assert_eq!(transport.queued(), 0);
-    healthy_call.complete(1, 1);
+    healthy_call.complete(1);
     let replay = transport.take();
     assert_eq!(replay.frame.receiver.stream, dead.config.stream);
-    assert_eq!(replay.frame.receiver.item.sequence().get(), 1);
-    assert_eq!(replay.frame.receiver.payload.as_ptr(), pointer);
-    replay.complete(1, 1);
+    assert_eq!(replay.frame.receiver.units[0].range.sequence.get(), 1);
+    assert_eq!(replay.frame.receiver.units[0].payload.as_ptr(), pointer);
+    replay.complete(1);
     assert_eq!(scheduler.snapshot().bytes, 0);
     dead.stop();
     healthy.stop();
 }
 
 #[test]
-fn admitted_but_not_custody_covered_waits_for_subscription_facts() {
+fn out_of_order_admission_waits_for_the_custody_prefix_without_replay() {
     let transport = Scripted::granting();
     let scheduler = scheduler(16);
     let sender = sender(
@@ -579,19 +634,36 @@ fn admitted_but_not_custody_covered_waits_for_subscription_facts() {
         ExchangeDeliveryRequirement::DemandDriven,
     );
     publish(&sender, b"one", false);
-    transport.take().complete(0, 1);
-    assert_eq!(scheduler.snapshot().bytes, 0);
-    assert_eq!(sender.snapshot().retention.data_positions, 1);
+    let first = transport.take();
+    assert_eq!(first.frame.receiver.request_range().unwrap().first.get(), 1);
+    publish(&sender, b"two", false);
+    let later = transport.take();
+    assert_eq!(later.frame.receiver.request_range().unwrap().first.get(), 2);
+    assert_eq!(scheduler.snapshot().calls, 2);
+
+    // The first request stays in flight while the receiver accepts Unit 2.
+    later.complete(0);
+    assert_eq!(scheduler.snapshot().calls, 1);
+    assert_eq!(scheduler.snapshot().bytes, 3);
+    assert_eq!(sender.snapshot().retention.consumed_through, 0);
+    assert_eq!(sender.snapshot().retention.data_positions, 2);
+    assert_eq!(sender.snapshot().retention.payload_bytes, 6);
+    assert!(transport.retries.lock().unwrap().is_empty());
+    assert_eq!(transport.queued(), 0);
     assert!(sender.snapshot().watching);
+
     transport.notice(
         sender.config.stream,
         ExchangeGrantNotice::Facts(ExchangeStreamFacts {
-            custody_through: 1,
-            granted_through: 1,
+            custody_through: 2,
+            credit_end_offset: 6,
             ..Default::default()
         }),
     );
     assert_eq!(sender.snapshot().retention.data_positions, 0);
+    first.complete(2);
+    assert_eq!(scheduler.snapshot().calls, 0);
+    assert!(transport.retries.lock().unwrap().is_empty());
     sender.stop();
 }
 
@@ -614,7 +686,7 @@ fn stop_preserves_actual_call_activity_until_its_real_exit() {
     );
     assert_eq!(sender.snapshot().active_calls, 1);
     assert_eq!(scheduler.snapshot().bytes, 3);
-    assert_eq!(call.frame.receiver.payload.as_ref(), b"one");
+    assert_eq!(call.frame.receiver.units[0].payload.as_ref(), b"one");
     (call.done)(ExchangeCallOutcome::NotProcessed("cancelled".into()));
     assert_eq!(scheduler.snapshot().bytes, 3);
     drop(call.activity);
@@ -648,15 +720,11 @@ fn concurrent_publishers_share_one_contiguous_sequence_domain() {
             std::thread::spawn(move || {
                 let payload = Bytes::from_static(b"x");
                 barrier.wait();
-                loop {
-                    match sender.publish(&payload, false) {
-                        Ok(ExchangeUnitPublishOutcome::Published(range)) => {
-                            break range.data_sequence.unwrap();
-                        }
-                        Ok(ExchangeUnitPublishOutcome::Backpressured) => std::thread::yield_now(),
-                        Err(error) => panic!("unexpected publication failure: {error}"),
-                    }
-                }
+                sender
+                    .publish(&payload, false)
+                    .unwrap()
+                    .data_sequence
+                    .unwrap()
             })
         })
         .collect::<Vec<_>>();
@@ -685,10 +753,12 @@ fn empty_stream_end_needs_no_grant_and_custody_is_not_consumption() {
         ExchangeDeliveryRequirement::DemandDriven,
     );
     assert_eq!(sender.finish().unwrap().end_sequence, Some(1));
-    let call = transport.take();
-    assert!(matches!(call.frame.receiver.item, ExchangeUnitItem::End(_)));
-    assert!(transport.demands.lock().unwrap().is_empty());
-    call.complete(1, 0);
+    assert_eq!(transport.queued(), 0);
+    assert!(matches!(
+        transport.demands.lock().unwrap().as_slice(),
+        [ExchangeDemandEntry { operation: ExchangeDemandOperation::TerminalEnd(end), .. }]
+            if end.sequence == ExchangeUnitSequence::FIRST && end.end_offset == 0
+    ));
     assert_eq!(
         sender.snapshot().status,
         ExchangeStreamSenderStatus::CustodyComplete
@@ -710,20 +780,43 @@ fn unit_and_end_can_be_offered_before_earlier_custody() {
     assert_eq!(publish(&sender, b"two", true).end_sequence, Some(3));
     let first = transport.take();
     let last = transport.take();
-    assert!(matches!(
-        last.frame.receiver.item,
-        ExchangeUnitItem::Unit {
-            end_after_unit: true,
-            ..
-        }
-    ));
-    last.complete(0, 2);
+    assert_eq!(last.frame.receiver.terminal_end.unwrap().sequence.get(), 3);
+    last.complete(0);
     assert_eq!(sender.snapshot().retention.consumed_through, 0);
-    first.complete(3, 2);
+    first.complete(3);
     assert_eq!(
         sender.snapshot().status,
         ExchangeStreamSenderStatus::CustodyComplete
     );
+}
+
+#[test]
+fn saturated_data_message_falls_back_to_registering_the_same_end() {
+    let transport = Scripted::granting();
+    transport.max_data_message.store(4, Ordering::Relaxed);
+    let scheduler = scheduler(1);
+    let sender = sender(
+        transport.clone(),
+        scheduler.clone(),
+        1,
+        ExchangeDeliveryRequirement::MustDrain,
+    );
+    assert_eq!(publish(&sender, b"one", true).end_sequence, Some(2));
+    let call = transport.take();
+    assert!(call.frame.receiver.terminal_end.is_none());
+    assert!(transport.demands.lock().unwrap().iter().any(|entry| {
+        matches!(entry.operation, ExchangeDemandOperation::TerminalEnd(end)
+            if end.sequence.get() == 2 && end.end_offset == 3)
+    }));
+    assert_eq!(scheduler.snapshot().calls, 1);
+    assert_eq!(scheduler.snapshot().dispatch.standalone_ends, 1);
+    assert_eq!(sender.snapshot().retention.consumed_through, 0);
+    call.complete(2);
+    assert_eq!(
+        sender.snapshot().status,
+        ExchangeStreamSenderStatus::CustodyComplete
+    );
+    assert_eq!(scheduler.snapshot().calls, 0);
 }
 
 #[test]
@@ -780,6 +873,7 @@ fn receiver_withdrawal_obeys_delivery_requirement_and_consumed_requires_exact_en
         publish(&sender, b"one", false);
         let call = transport.take();
         (call.done)(ExchangeCallOutcome::Observed(ExchangeUnitReceipt {
+            request_range: call.frame.receiver.request_range().unwrap(),
             verdict: ExchangeAdmissionVerdict::Idempotent,
             facts: ExchangeStreamFacts {
                 receiver_closed: Some(ExchangeUnitCloseDisposition::Withdrawn),
@@ -794,6 +888,14 @@ fn receiver_withdrawal_obeys_delivery_requirement_and_consumed_requires_exact_en
             transport.normal_closes.lock().unwrap().len(),
             usize::from(delivery == ExchangeDeliveryRequirement::DemandDriven)
         );
+        if delivery == ExchangeDeliveryRequirement::DemandDriven {
+            assert_eq!(
+                transport.normal_closes.lock().unwrap()[0]
+                    .facts
+                    .credit_end_offset,
+                3
+            );
+        }
         drop(call.activity);
         assert_eq!(sender.snapshot().retention.data_positions, 0);
     }
@@ -807,10 +909,11 @@ fn receiver_withdrawal_obeys_delivery_requirement_and_consumed_requires_exact_en
     publish(&sender, b"one", true);
     let call = transport.take();
     (call.done)(ExchangeCallOutcome::Observed(ExchangeUnitReceipt {
+        request_range: call.frame.receiver.request_range().unwrap(),
         verdict: ExchangeAdmissionVerdict::Applied,
         facts: ExchangeStreamFacts {
             custody_through: 2,
-            granted_through: 1,
+            credit_end_offset: 3,
             receiver_closed: Some(ExchangeUnitCloseDisposition::Consumed {
                 final_sequence: ExchangeUnitSequence::try_new(1).unwrap(),
             }),
@@ -841,61 +944,108 @@ fn omitted_snapshot_stream_replays_original_demand_and_retained_item() {
     transport.notice(
         sender.config.stream,
         ExchangeGrantNotice::Facts(ExchangeStreamFacts {
-            granted_through: 1,
+            credit_end_offset: 3,
             ..Default::default()
         }),
     );
     let first = transport.take();
-    let bytes = first.frame.receiver.payload.clone();
-    first.complete(0, 1);
+    let bytes = first.frame.receiver.units[0].payload.clone();
+    first.complete(0);
     transport.notice(sender.config.stream, ExchangeGrantNotice::Resynchronize);
     let replay = transport.take();
-    assert_eq!(replay.frame.receiver.payload, bytes);
-    assert_eq!(replay.frame.receiver.item.sequence().get(), 1);
+    assert_eq!(replay.frame.receiver.units[0].payload, bytes);
+    assert_eq!(replay.frame.receiver.units[0].range.sequence.get(), 1);
     assert_eq!(sender.snapshot().retention.consumed_through, 0);
-    replay.complete(1, 1);
+    replay.complete(1);
     sender.stop();
 }
 
 #[test]
-fn oversized_legal_activity_runs_exclusively_and_is_not_starved_by_small_calls() {
-    let transport = Scripted::granting();
-    let scheduler = scheduler(4);
-    let first = sender(
+fn byte_credit_sends_the_longest_complete_message_and_replays_only_the_unacknowledged_suffix() {
+    let transport = Arc::new(Scripted::default());
+    transport.max_data_message.store(8, Ordering::Relaxed);
+    let scheduler = scheduler(1);
+    let sender = sender(
         transport.clone(),
         scheduler.clone(),
         1,
-        ExchangeDeliveryRequirement::DemandDriven,
+        ExchangeDeliveryRequirement::MustDrain,
     );
-    let oversized = sender(
-        transport.clone(),
-        scheduler.clone(),
-        2,
-        ExchangeDeliveryRequirement::DemandDriven,
+    publish(&sender, b"one", false);
+    publish(&sender, b"two", false);
+    publish(&sender, b"end", true);
+    transport.notice(
+        sender.config.stream,
+        ExchangeGrantNotice::Facts(ExchangeStreamFacts {
+            credit_end_offset: 9,
+            ..Default::default()
+        }),
     );
-    let small = sender(
-        transport.clone(),
-        scheduler.clone(),
-        3,
-        ExchangeDeliveryRequirement::DemandDriven,
+    let first = transport.take();
+    assert_eq!(first.frame.receiver.units.len(), 2);
+    assert_eq!(first.frame.receiver.units[0].range.start_offset, 0);
+    assert_eq!(first.frame.receiver.units[1].range.start_offset, 3);
+    assert!(first.frame.receiver.terminal_end.is_none());
+    let unreleased = first.frame.receiver.units[1].payload.as_ptr();
+    transport.notice(
+        sender.config.stream,
+        ExchangeGrantNotice::Facts(ExchangeStreamFacts {
+            custody_through: 1,
+            ..Default::default()
+        }),
     );
-    publish(&first, b"one", false);
-    publish(&oversized, b"123456789", false);
-    publish(&small, b"x", false);
-    assert_eq!(transport.queued(), 1);
-    transport.take().complete(1, 1);
-    assert_eq!(scheduler.snapshot().bytes, 9);
-    assert_eq!(scheduler.snapshot().calls, 1);
-    let large = transport.take();
-    assert_eq!(large.frame.receiver.stream, oversized.config.stream);
-    large.complete(1, 1);
+    (first.done)(ExchangeCallOutcome::Unknown("lost batch reply".into()));
+    drop(first.activity);
+    assert_eq!(sender.snapshot().retention.payload_bytes, 6);
+    transport.retry();
     let last = transport.take();
-    assert_eq!(last.frame.receiver.stream, small.config.stream);
-    last.complete(1, 1);
-    assert_eq!(scheduler.snapshot().bytes, 0);
-    first.stop();
-    oversized.stop();
-    small.stop();
+    assert_eq!(last.frame.receiver.units[0].range.sequence.get(), 3);
+    assert_eq!(last.frame.receiver.terminal_end.unwrap().sequence.get(), 4);
+    last.complete(1);
+    let replay = transport.take();
+    assert_eq!(replay.frame.receiver.units[0].range.sequence.get(), 2);
+    assert_eq!(replay.frame.receiver.units[0].payload.as_ptr(), unreleased);
+    replay.complete(4);
+    assert_eq!(
+        sender.snapshot().status,
+        ExchangeStreamSenderStatus::CustodyComplete
+    );
+    assert_eq!(scheduler.snapshot().calls, 0);
+}
+
+#[cfg(novarocks_dev_controls)]
+#[test]
+fn demand_driven_probe_releases_a_real_sealed_backlog_in_one_batch() {
+    let transport = Scripted::granting();
+    transport.hold_dispatch.store(true, Ordering::Release);
+    let sender = sender(
+        transport.clone(),
+        scheduler(16),
+        1,
+        ExchangeDeliveryRequirement::DemandDriven,
+    );
+    publish(&sender, b"one", false);
+    publish(&sender, b"two", false);
+    assert_eq!(transport.queued(), 0);
+    assert!(transport.demands.lock().unwrap().is_empty());
+    assert!(transport.sealed_backlogs.lock().unwrap().is_empty());
+
+    assert_eq!(sender.finish().unwrap().end_sequence, Some(3));
+    assert_eq!(
+        transport.sealed_backlogs.lock().unwrap().as_slice(),
+        &[(sender.config.stream, 2, 6)]
+    );
+    assert!(transport.demands.lock().unwrap().is_empty());
+    let release = transport.release_dispatch.lock().unwrap().take().unwrap();
+    release();
+    let call = transport.take();
+    assert_eq!(call.frame.receiver.units.len(), 2);
+    assert_eq!(call.frame.receiver.terminal_end.unwrap().sequence.get(), 3);
+    call.complete(3);
+    assert_eq!(
+        sender.snapshot().status,
+        ExchangeStreamSenderStatus::CustodyComplete
+    );
 }
 
 #[test]
@@ -984,7 +1134,7 @@ fn authoritative_route_retirement_ends_stop_retries_without_forging_confirmation
         ExchangeDeliveryRequirement::DemandDriven,
     );
     publish(&sender, b"one", false);
-    transport.take().complete(0, 1);
+    transport.take().complete(0);
     transport
         .stop_replies
         .lock()
@@ -1065,7 +1215,7 @@ fn foreign_lifecycle_retirement_reply_is_refused_for_the_original_stream() {
         ExchangeDeliveryRequirement::DemandDriven,
     );
     publish(&sender, b"one", false);
-    transport.take().complete(0, 1);
+    transport.take().complete(0);
     transport
         .stop_replies
         .lock()
@@ -1096,10 +1246,11 @@ fn exact_consumed_proof_covers_its_end_even_with_an_older_custody_snapshot() {
     publish(&sender, b"one", true);
     let call = transport.take();
     (call.done)(ExchangeCallOutcome::Observed(ExchangeUnitReceipt {
+        request_range: call.frame.receiver.request_range().unwrap(),
         verdict: ExchangeAdmissionVerdict::Idempotent,
         facts: ExchangeStreamFacts {
             custody_through: 1,
-            granted_through: 1,
+            credit_end_offset: 3,
             receiver_closed: Some(ExchangeUnitCloseDisposition::Consumed {
                 final_sequence: ExchangeUnitSequence::try_new(2).unwrap(),
             }),
@@ -1117,7 +1268,7 @@ fn exact_consumed_proof_covers_its_end_even_with_an_older_custody_snapshot() {
 #[test]
 fn a_many_stream_query_does_not_take_the_single_stream_querys_turn() {
     let transport = Scripted::granting();
-    let scheduler = scheduler(3);
+    let scheduler = scheduler(1);
     let active = sender_in_query(
         transport.clone(),
         scheduler.clone(),
@@ -1152,7 +1303,7 @@ fn a_many_stream_query_does_not_take_the_single_stream_querys_turn() {
     );
     publish(&single, b"two", false);
     assert_eq!(transport.queued(), 1);
-    transport.take().complete(1, 1);
+    transport.take().complete(1);
     let first_a = transport.take();
     assert_eq!(
         first_a
@@ -1164,7 +1315,7 @@ fn a_many_stream_query_does_not_take_the_single_stream_querys_turn() {
             .query_execution_id(),
         active.config.stream.source().task().query_execution_id()
     );
-    first_a.complete(1, 1);
+    first_a.complete(1);
     let first_b = transport.take();
     assert_eq!(first_b.frame.receiver.stream, single.config.stream);
     assert!(
@@ -1173,7 +1324,7 @@ fn a_many_stream_query_does_not_take_the_single_stream_querys_turn() {
             .count()
             >= 5
     );
-    first_b.complete(1, 1);
+    first_b.complete(1);
     active.stop();
     single.stop();
     for stream in &many {
@@ -1207,7 +1358,7 @@ fn shared_scheduler_dispatches_the_next_query_under_its_own_observation() {
     let expected = next_owner.explicit_owner().reference().unwrap();
     let transport = Scripted::granting();
     let service = authority.root().create_lane_shards();
-    let scheduler = ExchangeUnitSendScheduler::try_new(3, 64, 1024, Some(service.clone())).unwrap();
+    let scheduler = ExchangeUnitSendScheduler::try_new(1, 1024, Some(service.clone())).unwrap();
     let service_origin = first_owner.run(|| {
         scheduler.update_state(|_| crate::runtime::execution_services::test_attributed_allocation())
     });
@@ -1252,11 +1403,11 @@ fn shared_scheduler_dispatches_the_next_query_under_its_own_observation() {
             unsafe { allocator.dealloc(block, layout) };
         }
     }));
-    first_owner.run(|| transport.take().complete(1, 1));
+    first_owner.run(|| transport.take().complete(1));
     let call = transport.take();
     assert_eq!(call.frame.receiver.stream, next.config.stream);
     assert_eq!(*origin.lock().unwrap(), Some(expected));
-    call.complete(1, 1);
+    call.complete(1);
     assert_eq!(scheduler.snapshot().calls, 0);
 }
 
@@ -1319,9 +1470,9 @@ fn final_owner_exit_removes_watch_and_does_not_restart_queued_retries() {
 }
 
 #[test]
-fn peer_blocked_large_unit_does_not_block_healthy_peer_with_available_bytes() {
+fn peer_blocked_large_unit_does_not_block_a_healthy_peer() {
     let transport = Scripted::granting();
-    let scheduler = ExchangeUnitSendScheduler::try_new(10, 1, 1024, None).unwrap();
+    let scheduler = ExchangeUnitSendScheduler::try_new(1, 1024, None).unwrap();
     let first = sender_in_query(
         transport.clone(),
         scheduler.clone(),
@@ -1347,14 +1498,16 @@ fn peer_blocked_large_unit_does_not_block_healthy_peer_with_available_bytes() {
         None,
     )
     .unwrap();
-    let healthy = sender_in_query(
+    let mut healthy_config = first.config.clone();
+    healthy_config.stream = stream_in_query_at_peer(1, 2, BackendProcessId::new_v7());
+    let healthy = ExchangeStreamSender::try_new(
+        healthy_config,
         transport.clone(),
         scheduler.clone(),
-        1,
-        ExchangeDeliveryRequirement::DemandDriven,
-        2,
+        Arc::new(Observable::new()),
         None,
-    );
+    )
+    .unwrap();
     publish(&first, b"one", false);
     publish(&blocked, b"12345678", false);
     publish(&healthy, b"x", false);
@@ -1363,12 +1516,12 @@ fn peer_blocked_large_unit_does_not_block_healthy_peer_with_available_bytes() {
     let first_call = transport.take();
     let healthy_call = transport.take();
     assert_eq!(healthy_call.frame.receiver.stream, healthy.config.stream);
-    healthy_call.complete(1, 1);
+    healthy_call.complete(1);
     assert_eq!(transport.queued(), 0);
-    first_call.complete(1, 1);
+    first_call.complete(1);
     let blocked_call = transport.take();
     assert_eq!(blocked_call.frame.receiver.stream, blocked.config.stream);
-    blocked_call.complete(1, 1);
+    blocked_call.complete(1);
     first.stop();
     blocked.stop();
     healthy.stop();
@@ -1387,7 +1540,7 @@ fn validated_remote_stop_proofs_avoid_redundant_stop_without_forging_activity_ex
         },
         ExchangeStreamFacts {
             custody_through: 1,
-            granted_through: 1,
+            credit_end_offset: 3,
             receiver_closed: Some(ExchangeUnitCloseDisposition::Consumed {
                 final_sequence: ExchangeUnitSequence::try_new(2).unwrap(),
             }),
@@ -1420,6 +1573,7 @@ fn validated_remote_stop_proofs_avoid_redundant_stop_without_forging_activity_ex
                 "redundant stop must not run".into(),
             ));
         (call.done)(ExchangeCallOutcome::Observed(ExchangeUnitReceipt {
+            request_range: call.frame.receiver.request_range().unwrap(),
             verdict: ExchangeAdmissionVerdict::Idempotent,
             facts,
         }));
@@ -1500,6 +1654,7 @@ fn late_remote_stop_proof_confirms_unknown_stop_without_replaying_custody_or_ret
         assert_eq!(stopped.stop_obligation, ExchangeSenderStopState::Pending);
         assert_eq!(stopped.retention.consumed_through, 0);
         (call.done)(ExchangeCallOutcome::Observed(ExchangeUnitReceipt {
+            request_range: call.frame.receiver.request_range().unwrap(),
             verdict: ExchangeAdmissionVerdict::Idempotent,
             facts: ExchangeStreamFacts {
                 custody_through: if matches!(
@@ -1510,9 +1665,10 @@ fn late_remote_stop_proof_confirms_unknown_stop_without_replaying_custody_or_ret
                 } else {
                     0
                 },
-                granted_through: 1,
+                credit_end_offset: 3,
                 sender_stopped: closed.is_none(),
                 receiver_closed: closed,
+                ..Default::default()
             },
         }));
         let confirmed = sender.snapshot();
@@ -1554,7 +1710,7 @@ fn invalid_stop_proofs() -> [ExchangeStreamFacts; 3] {
         },
         ExchangeStreamFacts {
             custody_through: 1,
-            granted_through: 1,
+            credit_end_offset: 3,
             receiver_closed: Some(ExchangeUnitCloseDisposition::Consumed {
                 final_sequence: ExchangeUnitSequence::try_new(1).unwrap(),
             }),
@@ -1562,7 +1718,7 @@ fn invalid_stop_proofs() -> [ExchangeStreamFacts; 3] {
         },
         ExchangeStreamFacts {
             custody_through: 3,
-            granted_through: 3,
+            credit_end_offset: 30,
             sender_stopped: true,
             ..Default::default()
         },
@@ -1590,6 +1746,7 @@ fn invalid_late_stop_proofs_fail_without_confirming_or_reviving_the_sealed_strea
         sender.stop();
         let stopped = sender.snapshot();
         (call.done)(ExchangeCallOutcome::Observed(ExchangeUnitReceipt {
+            request_range: call.frame.receiver.request_range().unwrap(),
             verdict: ExchangeAdmissionVerdict::Idempotent,
             facts,
         }));
@@ -1631,7 +1788,7 @@ fn a_correlated_route_failure_parks_strict_delivery_until_task_stop() {
     assert!(sender.failure().is_none());
 
     sender.observe(ExchangeGrantNotice::Facts(ExchangeStreamFacts {
-        granted_through: 1,
+        credit_end_offset: 3,
         custody_through: 2,
         ..Default::default()
     }));
@@ -1754,6 +1911,7 @@ fn invalid_active_stop_proofs_do_not_confirm_before_the_full_merge_commits() {
                 "cleanup stop reply lost".into(),
             ));
         (call.done)(ExchangeCallOutcome::Observed(ExchangeUnitReceipt {
+            request_range: call.frame.receiver.request_range().unwrap(),
             verdict: ExchangeAdmissionVerdict::Idempotent,
             facts,
         }));
@@ -2040,7 +2198,7 @@ fn a_demand_retry_keeps_the_sender_group_live_until_the_timer_exits() {
         )
         .unwrap();
     group
-        .publish(stream, &Bytes::from_static(b"one"), false)
+        .publish(stream, &ExchangeRetainedPayload::new(b"one".to_vec(), None))
         .unwrap();
     assert_eq!(transport.retries.lock().unwrap().len(), 1);
     group.cancel();

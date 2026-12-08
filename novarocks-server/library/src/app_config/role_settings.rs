@@ -23,7 +23,9 @@ use novarocks_config_declaration::{
     Component, Policy, PropertyDeclaration, ProtectionOffer, ProtectionRequest, ProtectionVerdict,
     Recovery, UnavailableProtection, judge,
 };
-use novarocks_config_value::{HeapSize, parse_boolean, parse_duration, parse_heap_size};
+use novarocks_config_value::{
+    HeapSize, parse_airlift_data_size, parse_boolean, parse_duration, parse_heap_size,
+};
 use novarocks_memory::{
     NodeQueryMemoryLimit,
     protection::{self, ExecutionHost, ProtectionEnforcement},
@@ -162,6 +164,30 @@ pub(crate) fn public_bool(
     }
 }
 
+fn exchange_buffer_bytes(
+    input: &mut RoleDirectory,
+    key: &str,
+    default: usize,
+) -> Result<usize, Diagnostic> {
+    let declaration = public_declaration(key);
+    if let Some(value) = input.take_public(declaration)? {
+        let error = || invalid(input, &value, "Expected a positive data size in bytes");
+        let parsed = parse_airlift_data_size(value.as_str(), || Ok(()), |_, _| error())?;
+        let bytes = usize::try_from(parsed)
+            .ok()
+            .and_then(std::num::NonZeroUsize::new)
+            .ok_or_else(error)?
+            .get();
+        public_record(input, key, &value, bytes, declaration.description);
+        Ok(bytes)
+    } else {
+        if crate::deployment_config::roles_include(declaration.roles, input.role()) {
+            public_default(input, key, default, declaration.description);
+        }
+        Ok(default)
+    }
+}
+
 fn duration_ms(input: &RoleDirectory, value: &RoleValue) -> Result<u64, Diagnostic> {
     let error = || {
         invalid(
@@ -193,6 +219,16 @@ pub(crate) fn apply_runtime_and_state(
     config: &mut NovaRocksConfig,
 ) -> Result<()> {
     let runtime = &mut config.runtime;
+    runtime.exchange_receive_window_bytes = exchange_buffer_bytes(
+        input,
+        "exchange.max-buffer-size",
+        runtime.exchange_receive_window_bytes,
+    )?;
+    runtime.exchange_send_buffer_bytes = exchange_buffer_bytes(
+        input,
+        "sink.max-buffer-size",
+        runtime.exchange_send_buffer_bytes,
+    )?;
     macro_rules! settings {
         ($prefix:literal, $group:expr, $role:ident, { $($key:literal => $field:ident : $unit:literal),* $(,)? }) => {
             $(
@@ -253,13 +289,8 @@ pub(crate) fn apply_runtime_and_state(
         "query-blocking-queue-capacity" => query_blocking_queue_capacity: "Count",
     });
     settings!("novarocks.runtime.", runtime, Be, {
-        "exchange-instance-floor-slots" => exchange_instance_floor_slots: "Count",
-        "exchange-instance-max-slots" => exchange_instance_max_slots: "Count",
-        "exchange-floating-slots" => exchange_floating_slots: "Count",
-        "exchange-stream-window" => exchange_stream_window: "Count",
         "exchange-transport-timeout-ms" => exchange_transport_timeout_ms: "Milliseconds",
         "exchange-max-transmit-batched-bytes" => exchange_max_transmit_batched_bytes: "Bytes",
-        "exchange-io-max-inflight-bytes" => exchange_io_max_inflight_bytes: "Bytes",
         "catalog-bind-max-failed" => catalog_bind_max_failed: "Count",
         "catalog-bind-failed-retention-ms" => catalog_bind_failed_retention_ms: "Milliseconds",
         "catalog-bind-transient-retry-cooldown-ms" => catalog_bind_transient_retry_cooldown_ms: "Milliseconds",

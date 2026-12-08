@@ -24,14 +24,41 @@ pub trait ExchangeDispatchTestHold: Send {
     );
 }
 
+#[cfg(novarocks_dev_controls)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ExchangeDispatchTestPhase {
+    BeforeDemand,
+    AfterCredit,
+}
+
 /// All implementations explicitly install the Unit/End, demand and observation
 /// contract. Data call activity remains with its actual request owner through
 /// exit, independently of receipt, timeout or cancellation observations.
 pub trait ExchangeFrameTransmitter: Send + Sync + 'static {
+    /// Pure sizing against the effective data message bound for this endpoint.
+    fn exchange_delivery_fits(
+        &self,
+        request: super::exchange_unit::ExchangeDeliverySizing<'_>,
+    ) -> bool;
+    /// Pure sizing against the effective short control message bound.
+    fn exchange_backlog_fits(
+        &self,
+        stream: ExchangeStreamIdentity,
+        backlog: &super::exchange_unit::ExchangeBacklog,
+    ) -> bool;
+    #[cfg(novarocks_dev_controls)]
+    fn test_dispatch_backlog_sealed(
+        &self,
+        _stream: ExchangeStreamIdentity,
+        _retained_units: usize,
+        _retained_wire_bytes: usize,
+    ) {
+    }
     #[cfg(novarocks_dev_controls)]
     fn test_dispatch_hold(
         &self,
         _stream: ExchangeStreamIdentity,
+        _phase: ExchangeDispatchTestPhase,
     ) -> Result<Option<Box<dyn ExchangeDispatchTestHold>>, novarocks_failure_types::FailureFact>
     {
         Ok(None)
@@ -317,6 +344,7 @@ pub(crate) mod test_support {
                 transmitter,
                 result,
                 gates,
+                &self.runtime,
             )
         }
     }
@@ -349,6 +377,12 @@ pub(crate) mod test_support {
         }
     }
     impl ExchangeFrameTransmitter for UnitLoopback {
+        fn exchange_delivery_fits(&self, _: ExchangeDeliverySizing<'_>) -> bool {
+            true
+        }
+        fn exchange_backlog_fits(&self, _: ExchangeStreamIdentity, _: &ExchangeBacklog) -> bool {
+            true
+        }
         fn deliver_unit(
             &self,
             frame: ExchangeUnitFrame,
@@ -429,6 +463,12 @@ pub(crate) mod test_support {
     // fixture immediately instead of manufacturing receiver custody.
     pub(crate) struct UnusedTransport;
     impl ExchangeFrameTransmitter for UnusedTransport {
+        fn exchange_delivery_fits(&self, _: ExchangeDeliverySizing<'_>) -> bool {
+            true
+        }
+        fn exchange_backlog_fits(&self, _: ExchangeStreamIdentity, _: &ExchangeBacklog) -> bool {
+            true
+        }
         fn deliver_unit(
             &self,
             _: ExchangeUnitFrame,
@@ -484,9 +524,7 @@ pub(crate) fn in_process_test_exchange_receiver_port()
 #[cfg(test)]
 mod tests {
     use super::test_support::Fixture;
-    use crate::runtime::task::io::exchange_unit::{
-        ExchangeUnitItem, ExchangeUnitReceiverFrame, ExchangeUnitSequence,
-    };
+    use crate::runtime::task::io::exchange_unit::ExchangeDemandEntry;
     use crate::runtime::task::io::{ExchangeReceiverKey, ExchangeReceiverRegistration};
     use novarocks_types::UniqueId;
 
@@ -519,22 +557,18 @@ mod tests {
         .unwrap();
         fixture.bind(key, &sources);
         for (ordinal, source) in sources.into_iter().enumerate() {
-            port.receive_unit(
+            port.register_unit_demand(
                 key,
-                ExchangeUnitReceiverFrame {
-                    stream: fixture.stream(
+                ExchangeDemandEntry::test_end(
+                    fixture.stream(
                         source,
                         key.task_key,
                         key.node_id,
                         u32::try_from(ordinal).unwrap(),
                     ),
-                    sender_count: 2,
-                    sender_id: 7,
-                    backend_number: 11,
-                    item: ExchangeUnitItem::End(ExchangeUnitSequence::FIRST),
-                    payload: bytes::Bytes::new(),
-                    next_demand: None,
-                },
+                    1,
+                    0,
+                ),
             )
             .unwrap();
         }

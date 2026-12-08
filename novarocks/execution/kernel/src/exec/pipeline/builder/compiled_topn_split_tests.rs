@@ -606,6 +606,20 @@ impl RecordingTransmitter {
 }
 
 impl ExchangeFrameTransmitter for RecordingTransmitter {
+    fn exchange_delivery_fits(
+        &self,
+        request: crate::runtime::task::io::exchange_unit::ExchangeDeliverySizing<'_>,
+    ) -> bool {
+        self.unit.exchange_delivery_fits(request)
+    }
+    fn exchange_backlog_fits(
+        &self,
+        stream: novarocks_execution_contract::ExchangeStreamIdentity,
+        backlog: &crate::runtime::task::io::exchange_unit::ExchangeBacklog,
+    ) -> bool {
+        self.unit.exchange_backlog_fits(stream, backlog)
+    }
+
     fn deliver_unit(
         &self,
         frame: crate::runtime::task::io::exchange_unit::ExchangeUnitFrame,
@@ -613,23 +627,23 @@ impl ExchangeFrameTransmitter for RecordingTransmitter {
         activity: crate::runtime::task::io::exchange_unit::ExchangeCallActivity,
         done: crate::runtime::task::io::exchange_unit::ExchangeDeliveryCallback,
     ) {
-        let mut carried = Vec::new();
-        if !frame.receiver.payload.is_empty() {
-            let key = (
-                frame.receiver.stream.source().task_key(),
-                frame.receiver.stream.destination_node().get(),
-            );
-            let recording = self
-                .recordings
-                .lock()
-                .unwrap()
-                .get(&key)
-                .cloned()
-                .expect("sender installed its exact branch before Unit delivery");
-            for chunk in &recording.chunks(&frame.receiver.payload) {
-                carried.extend(rows_of(chunk));
-            }
-        }
+        let key = (
+            frame.receiver.stream.source().task_key(),
+            frame.receiver.stream.destination_node().get(),
+        );
+        let recording = self
+            .recordings
+            .lock()
+            .unwrap()
+            .get(&key)
+            .cloned()
+            .expect("sender installed its exact branch before Unit delivery");
+        let carried = frame
+            .receiver
+            .units
+            .iter()
+            .flat_map(|unit| recording.chunks(&unit.payload))
+            .flat_map(|chunk| rows_of(&chunk));
         self.rows
             .lock()
             .unwrap()
@@ -914,6 +928,7 @@ fn run_split(keys: Option<&[Key]>, limit: u64, offset: u64) -> SplitRun {
         crate::runtime::task::io::exchange::discard_exchange_transmitter(),
         Some(Box::new(ResultSinkFactory::new(output.clone()))),
         None,
+        &fixture.runtime,
     )
     .expect("compiled result sink");
     run(&fixture, &last, sink, final_bindings, FINAL_FINST);
