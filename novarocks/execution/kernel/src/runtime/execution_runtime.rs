@@ -29,7 +29,6 @@ pub const DEFAULT_EXCHANGE_SEND_BUFFER_BYTES: usize = 32 * 1024 * 1024;
 pub struct ExecutionRuntimeConfig {
     pub driver_threads: usize,
     pub driver_time_slice: Duration,
-    pub
     pub exchange_send_buffer_bytes: usize,
     pub exchange_max_transmit_batched_bytes: usize,
     pub operator_buffer_chunks: usize,

@@ -408,6 +408,7 @@ impl<'a> DriverStep<'a> {
             work: &mut *self.work,
             value_conversions: &mut ValueConversionContext::default(),
             delivery_account: self.delivery_account,
+            control_page_allowed: self.control_page_allowed,
             draining_source: self.draining_source,
             site: self.site,
         })
