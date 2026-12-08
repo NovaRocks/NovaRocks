@@ -397,7 +397,7 @@ mod published_role_catalog_tests {
         let frontend = root.join("roles/coordinator");
         let backends = ["worker0", "worker1", "worker2"].map(|name| root.join("roles").join(name));
         for (role, directory) in std::iter::once(("coordinator", &frontend))
-            .chain(backends.iter().map(|path| ("be", path)))
+            .chain(backends.iter().map(|path| ("worker", path)))
         {
             let scopes = directory.join("novarocks/catalog-extensions");
             std::fs::create_dir_all(&scopes).unwrap();
@@ -436,8 +436,8 @@ mod published_role_catalog_tests {
                 .is_err()
         );
         for (role, prefix) in [
-            (ClusterRole::Fe, "s3://bucket/fe"),
-            (ClusterRole::Be, "s3://bucket/be"),
+            (ClusterRole::Fe, "s3://bucket/coordinator"),
+            (ClusterRole::Be, "s3://bucket/worker"),
         ] {
             let (name, prefixes) = catalogs.node_local_scope(role).unwrap();
             assert_eq!(name, "fixture-role");
