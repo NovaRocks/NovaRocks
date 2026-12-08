@@ -15,8 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Statement projections of the FE topology and query-control owners.
-use crate::topology::ClusterWorkerService;
+//! Statement projections of the coordinator topology and query-control owners.
+use crate::topology::{ClusterWorkerService, CoordinatorNodeIdentity};
 use novarocks_execution_contract::membership::NodeVersion;
 use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
 use novarocks_query::query_control::{ClientQueryColumns, ClientQueryObservation, ClientQueryTime};
@@ -30,10 +30,9 @@ use novarocks_sql::system_table::SystemTableKeyValues;
 use novarocks_type_contract::{
     CompileControlError, TemporalCarrier, TemporalMicros, TemporalValue, TimeZoneKey,
 };
-use novarocks_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_workload_control::{ResultPayloadBytes, WorkError};
 use std::{
-    sync::{Arc, OnceLock},
+    sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -42,37 +41,28 @@ use super::provider::Batches;
 use super::source::SystemValueRef as V;
 
 pub(crate) struct CoordinatorRuntimeMetadata {
-    coordinator: CoordinatorProcessId,
+    coordinator: Arc<CoordinatorNodeIdentity>,
     version: NodeVersion,
-    http: OnceLock<String>,
     serving: CoordinatorServingAdmission,
-    backends: Arc<ClusterWorkerService>,
+    workers: Arc<ClusterWorkerService>,
     queries: QueryControlService,
 }
 
 impl CoordinatorRuntimeMetadata {
     pub(crate) fn new(
-        coordinator: CoordinatorProcessId,
+        coordinator: Arc<CoordinatorNodeIdentity>,
         version: NodeVersion,
         serving: CoordinatorServingAdmission,
-        backends: Arc<ClusterWorkerService>,
+        workers: Arc<ClusterWorkerService>,
         queries: QueryControlService,
     ) -> Self {
         Self {
             coordinator,
             version,
-            http: OnceLock::new(),
             serving,
-            backends,
+            workers,
             queries,
         }
-    }
-
-    /// The FE publishes the actual bound address before announcing readiness.
-    pub(crate) fn publish_http(&self, address: String) -> Result<(), &'static str> {
-        self.http
-            .set(address)
-            .map_err(|_| "Primary HTTP address already published")
     }
 
     pub(super) async fn nodes(
@@ -81,38 +71,40 @@ impl CoordinatorRuntimeMetadata {
         request: &SystemTableRequest<'_>,
         capacity: &QueryResultCapacityBinding,
     ) -> Result<(), SystemTableError> {
-        let mut backends = BackendSnapshot::new(capacity)?;
-        let filter = request.key_constraint.values_for(0);
+        let mut workers = WorkerSnapshot::new(capacity)?;
         let serving = self.serving.snapshot();
-        self.backends.visit_backend_nodes(|node| {
-            request.context.original_operation_control().check_active()?;
-            if matches!(filter, Some(SystemTableKeyValues::Values(ids)) if !ids.iter().any(|id| id.parse() == Ok(node.process_id))) {
-                return Ok(());
-            }
-            backends.push(
-                node.process_id,
-                request.requires(2).then_some(node.node_version),
-                request.requires(1).then_some(node.http_uri).flatten(),
-                node.state.sql_name(),
-            )
-        }).map_err(SystemTableError::Internal)??;
-        if !matches!(filter, Some(SystemTableKeyValues::Values(ids)) if !ids.iter().any(|id| id.parse() == Ok(self.coordinator)))
-        {
-            let http = self.http.get().map(String::as_str);
+        self.workers
+            .visit_worker_nodes(|node| {
+                request
+                    .context
+                    .original_operation_control()
+                    .check_active()?;
+                if !request.key_constraint.allows(0, node.node_id) {
+                    return Ok(());
+                }
+                workers.push(
+                    request.requires(0).then_some(node.node_id),
+                    request.requires(2).then_some(node.node_version),
+                    request.requires(1).then_some(node.http_uri).flatten(),
+                    node.state.sql_name(),
+                )
+            })
+            .map_err(SystemTableError::Internal)??;
+        if request.key_constraint.allows(0, self.coordinator.node_id()) {
             batches
                 .push_values(&[
-                    V::FormattedText(&self.coordinator),
-                    http.into(),
+                    V::Utf8(self.coordinator.node_id()),
+                    self.coordinator.http_uri().into(),
                     V::Utf8(self.version.as_str()),
                     V::Boolean(true),
                     V::Utf8(serving.state.node_state_name()),
                 ])
                 .await?;
         }
-        for node in &backends.rows {
+        for node in &workers.rows {
             batches
                 .push_values(&[
-                    V::FormattedText(&node.id),
+                    node.id.as_deref().into(),
                     node.http_uri.as_deref().into(),
                     node.version.as_deref().into(),
                     V::Boolean(false),
@@ -173,19 +165,19 @@ impl CoordinatorRuntimeMetadata {
     }
 }
 
-struct BackendNode {
-    id: WorkerProcessId,
+struct WorkerNode {
+    id: Option<String>,
     version: Option<String>,
     http_uri: Option<String>,
     state: &'static str,
 }
 
-struct BackendSnapshot {
-    rows: Vec<BackendNode>,
+struct WorkerSnapshot {
+    rows: Vec<WorkerNode>,
     held: ResultPayloadBytes,
 }
 
-impl BackendSnapshot {
+impl WorkerSnapshot {
     fn new(capacity: &QueryResultCapacityBinding) -> Result<Self, SystemTableError> {
         let held = capacity
             .try_window_alias()
@@ -200,7 +192,7 @@ impl BackendSnapshot {
 
     fn push(
         &mut self,
-        id: WorkerProcessId,
+        id: Option<&str>,
         version: Option<&str>,
         http_uri: Option<&str>,
         state: &'static str,
@@ -211,19 +203,20 @@ impl BackendSnapshot {
                 .max(1)
                 .checked_mul(2)
                 .ok_or_else(|| work_error(WorkError::ArithmeticOverflow))?;
-            let planned = array_layout::<BackendNode>(next)?.size();
+            let planned = array_layout::<WorkerNode>(next)?.size();
             self.held.try_grow(planned as u64).map_err(work_error)?;
             self.rows
                 .try_reserve_exact(next - self.rows.len())
                 .map_err(|_| control_error(CompileControlError::ResourceExhausted))?;
-            let previous = array_layout::<BackendNode>(capacity)?.size();
+            let previous = array_layout::<WorkerNode>(capacity)?.size();
             self.held
                 .release_destroyed(previous as u64)
                 .map_err(work_error)?;
         }
+        let id = self.copy_text(id)?;
         let version = self.copy_text(version)?;
         let http_uri = self.copy_text(http_uri)?;
-        self.rows.push(BackendNode {
+        self.rows.push(WorkerNode {
             id,
             version,
             http_uri,

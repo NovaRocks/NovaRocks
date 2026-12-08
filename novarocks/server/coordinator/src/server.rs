@@ -18,7 +18,7 @@
 use novarocks_execution_contract::membership::NodeVersion;
 use novarocks_http_access::{ForwardedPolicy, HttpAccess, HttpRole, NodeInfo, NodeInfoLifecycle};
 use novarocks_rpc_trust::RpcTrust;
-use novarocks_types::{CoordinatorProcessId, ReferenceHost, RpcEndpoint};
+use novarocks_types::{ReferenceHost, RpcEndpoint};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 #[cfg(test)]
@@ -48,7 +48,7 @@ use crate::{
         CoordinatorApplicationError, CoordinatorApplicationHost, CoordinatorCatalogRoleRuntime,
         CoordinatorExecutionConfig,
     },
-    topology::ClusterWorkerOpenConfig,
+    topology::{ClusterWorkerOpenConfig, CoordinatorNodeIdentity},
 };
 
 #[cfg(test)]
@@ -776,7 +776,7 @@ pub struct CoordinatorManagementServer {
     local_routes: axum::Router,
     local_access: HttpAccess,
     primary_endpoint: RpcEndpoint,
-    installation_id: String,
+    identity: Arc<CoordinatorNodeIdentity>,
     environment: String,
 }
 
@@ -815,8 +815,12 @@ pub fn start_coordinator_management_server(
         config.management_read_enabled,
     );
     let local_access = HttpAccess::local_client(config.forwarded);
-    let info = NodeInfo::new(
+    let identity = Arc::new(CoordinatorNodeIdentity::new(
         config.installation_id.clone(),
+        host.coordinator_process_id(),
+    ));
+    let info = NodeInfo::new(
+        identity.node_id().to_owned(),
         config.node_version.as_str().to_owned(),
         config.environment.clone(),
         true,
@@ -833,6 +837,7 @@ pub fn start_coordinator_management_server(
             work.clone(),
             serving_reader.clone(),
             cluster_reader.clone(),
+            identity.clone(),
             #[cfg(novarocks_dev_controls)]
             Some(convergence_reader.clone()),
             Arc::clone(&config.memory_authority),
@@ -884,6 +889,9 @@ pub fn start_coordinator_management_server(
         metrics_http_server.bound_addr().port(),
     )
     .map_err(CoordinatorApplicationError::server)?;
+    identity
+        .publish_http(format!("http://{primary_endpoint}"))
+        .map_err(CoordinatorApplicationError::server)?;
     Ok(CoordinatorManagementServer {
         metrics_registry,
         serving_reader,
@@ -893,7 +901,7 @@ pub fn start_coordinator_management_server(
         local_routes,
         local_access,
         primary_endpoint,
-        installation_id: config.installation_id.clone(),
+        identity,
         environment: config.environment.clone(),
     })
 }
@@ -990,7 +998,7 @@ pub async fn serve_ready_coordinator_session_factory(
         }
     };
     let runtime_metadata = Arc::new(crate::system_tables::CoordinatorRuntimeMetadata::new(
-        host.coordinator_process_id(),
+        management_server.identity.clone(),
         config.node_version.clone(),
         host.serving_lifecycle().admission(),
         host.worker_membership_ingress(),
@@ -999,7 +1007,7 @@ pub async fn serve_ready_coordinator_session_factory(
     let session_factory = match build_coordinator_query_session_factory_from_role_products(
         host,
         &products,
-        Some(runtime_metadata.clone()),
+        Some(runtime_metadata),
     ) {
         Ok(factory) => factory,
         Err(error) => {
@@ -1023,7 +1031,6 @@ pub async fn serve_ready_coordinator_session_factory(
             trino_listener: config.trino_listener,
             session_factory,
             query_control: products.query_control.clone(),
-            runtime_metadata,
         },
         shutdown,
         management_server,
@@ -1045,7 +1052,6 @@ struct ClientListenerInputs {
     trino_listener: novarocks_trino_http::TrinoListenerSettings,
     session_factory: Arc<dyn QuerySessionFactory>,
     query_control: novarocks_query::session_control::QueryControlService,
-    runtime_metadata: Arc<crate::system_tables::CoordinatorRuntimeMetadata>,
 }
 
 async fn run_client_listeners_with_supervision(
@@ -1065,7 +1071,6 @@ async fn run_client_listeners_with_supervision(
         trino_listener,
         session_factory,
         query_control,
-        runtime_metadata,
     } = listeners;
     let mut trino_server = match novarocks_trino_http::TrinoListener::bind_with_access(
         &trino_listener,
@@ -1087,9 +1092,6 @@ async fn run_client_listeners_with_supervision(
             management_server.begin_final_cleanup(host, shutdown, cleanup_timeout);
             return Ok(());
         }
-        runtime_metadata
-            .publish_http(format!("http://{}", management_server.primary_endpoint))
-            .map_err(CoordinatorApplicationError::server)?;
         management_server.metrics_registry.install_query_history(query_control)
             .map_err(CoordinatorApplicationError::server)?;
         management_server.metrics_registry.install_trino(&trino_server.observation())
@@ -1126,7 +1128,6 @@ async fn run_client_listeners_with_supervision(
             trino_server.bound_addr(),
             &trino_listener.user,
             management_server,
-            host.coordinator_process_id(),
         );
         tokio::select! {
             biased;
@@ -1184,20 +1185,20 @@ fn emit_coordinator_trino_ready(
     bind_addr: std::net::SocketAddr,
     user: &str,
     management: &CoordinatorManagementServer,
-    process_id: CoordinatorProcessId,
 ) {
     info!(
         "Coordinator Trino listener bound to {} (user={})",
         bind_addr, user
     );
     println!(
-        "{} role=coordinator trino_port={} pid={} http_port={} node_id={} environment={} process_id={process_id}",
+        "{} role=coordinator trino_port={} pid={} http_port={} node_id={} environment={} process_id={}",
         novarocks_failpoint::observation_marker::READY,
         bind_addr.port(),
         std::process::id(),
         management.primary_endpoint.port(),
-        management.installation_id,
+        management.identity.node_id(),
         management.environment,
+        management.identity.process_id(),
     );
 }
 

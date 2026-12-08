@@ -32,7 +32,10 @@ use novarocks_http_access::{
 };
 
 use crate::query_execution::lifecycle_diagnostics::QueryLifecycleConvergenceReader;
-use crate::topology::{WorkerClusterSnapshot, WorkerClusterSnapshotReader, WorkerTopologyRow};
+use crate::topology::{
+    CoordinatorNodeIdentity, NodeConflict, WorkerClusterSnapshot, WorkerClusterSnapshotReader,
+    WorkerTopologyRow,
+};
 use crate::workload_lifecycle::{
     CoordinatorCatalogServingSnapshot, CoordinatorDrainServingSnapshot, CoordinatorServingSnapshot,
     CoordinatorServingSnapshotReader, CoordinatorWorkloadServingSnapshot,
@@ -51,6 +54,7 @@ struct CoordinatorManagementState {
     work: ManagementWork,
     serving_reader: Arc<dyn CoordinatorServingSnapshotReader>,
     cluster_reader: Arc<dyn WorkerClusterSnapshotReader>,
+    coordinator: Arc<CoordinatorNodeIdentity>,
     memory_authority: Arc<MemoryAuthority>,
     catalog_activity: Option<Weak<dyn novarocks_catalog::CatalogApplicationPort>>,
     #[cfg(novarocks_dev_controls)]
@@ -67,7 +71,14 @@ struct CoordinatorManagementSnapshot {
     catalog: CoordinatorCatalogServingSnapshot,
     workload: CoordinatorWorkloadServingSnapshot,
     drain: CoordinatorDrainServingSnapshot,
+    coordinator: CoordinatorIdentitySnapshot,
     cluster: ClusterManagementSnapshot,
+}
+
+#[derive(serde::Serialize)]
+struct CoordinatorIdentitySnapshot {
+    node_id: String,
+    process_id: String,
 }
 
 #[derive(serde::Serialize)]
@@ -83,32 +94,44 @@ struct ClusterManagementSnapshot {
 struct WorkersManagementSnapshot {
     schema_version: u8,
     workers: Vec<WorkerTopologyRow>,
+    conflicts: Vec<NodeConflict>,
 }
 
 async fn workers(State(state): State<CoordinatorManagementState>) -> axum::response::Response {
     state
         .work
         .clone()
-        .observe(move || match state.cluster_reader.backend_rows() {
-            Ok(workers) => Json(WorkersManagementSnapshot {
-                schema_version: 3,
-                workers,
-            })
-            .into_response(),
-            Err(error) => (StatusCode::SERVICE_UNAVAILABLE, error).into_response(),
-        })
+        .observe(
+            move || match state.cluster_reader.workers_snapshot(&state.coordinator) {
+                Ok(snapshot) => Json(WorkersManagementSnapshot {
+                    schema_version: 4,
+                    workers: snapshot.workers,
+                    conflicts: snapshot.conflicts,
+                })
+                .into_response(),
+                Err(error) => (StatusCode::SERVICE_UNAVAILABLE, error).into_response(),
+            },
+        )
         .await
 }
 
 impl CoordinatorManagementSnapshot {
-    fn compose(serving: CoordinatorServingSnapshot, cluster: WorkerClusterSnapshot) -> Self {
+    fn compose(
+        serving: CoordinatorServingSnapshot,
+        cluster: WorkerClusterSnapshot,
+        coordinator: &CoordinatorNodeIdentity,
+    ) -> Self {
         let ready = serving.base_ready() && cluster.eligible_backend_count() >= 1;
         Self {
-            schema_version: 4,
+            schema_version: 5,
             serving_state: serving.serving_state,
             catalog: serving.catalog,
             workload: serving.workload,
             drain: serving.drain,
+            coordinator: CoordinatorIdentitySnapshot {
+                node_id: coordinator.node_id().to_owned(),
+                process_id: coordinator.process_id().to_string(),
+            },
             cluster: ClusterManagementSnapshot {
                 node_version: cluster.node_version().as_str().to_owned(),
                 topology_revision: cluster.topology_revision(),
@@ -355,6 +378,7 @@ pub(crate) fn coordinator_management_router_with_readers(
     work: ManagementWork,
     serving_reader: Arc<dyn CoordinatorServingSnapshotReader>,
     cluster_reader: Arc<dyn WorkerClusterSnapshotReader>,
+    coordinator: Arc<CoordinatorNodeIdentity>,
     #[cfg(novarocks_dev_controls)] convergence_reader: Option<
         Arc<dyn QueryLifecycleConvergenceReader>,
     >,
@@ -370,6 +394,7 @@ pub(crate) fn coordinator_management_router_with_readers(
         work,
         serving_reader,
         cluster_reader,
+        coordinator,
         memory_authority,
         catalog_activity,
         #[cfg(novarocks_dev_controls)]
@@ -572,6 +597,7 @@ async fn cluster(State(state): State<CoordinatorManagementState>) -> axum::respo
             Json(CoordinatorManagementSnapshot::compose(
                 state.serving_reader.coordinator_serving_snapshot(),
                 state.cluster_reader.backend_cluster_snapshot(),
+                &state.coordinator,
             ))
             .into_response()
         })
@@ -626,7 +652,10 @@ mod tests {
     use crate::query_execution::lifecycle_diagnostics::{
         QueryLifecycleConvergenceReader, QueryLifecycleConvergenceSnapshot,
     };
-    use crate::topology::{WorkerClusterSnapshot, WorkerClusterSnapshotReader};
+    use crate::topology::{
+        CoordinatorNodeIdentity, WorkerClusterSnapshot, WorkerClusterSnapshotReader,
+        WorkerManagementSnapshot,
+    };
     use crate::workload_lifecycle::{
         CoordinatorCatalogCounts, CoordinatorCatalogSnapshotIdentity, CoordinatorCatalogSourceMode,
         CoordinatorServingLifecycle,
@@ -665,8 +694,11 @@ mod tests {
                 .clone()
         }
 
-        fn backend_rows(&self) -> Result<Vec<crate::topology::WorkerTopologyRow>, String> {
-            Ok(Vec::new())
+        fn workers_snapshot(
+            &self,
+            _coordinator: &CoordinatorNodeIdentity,
+        ) -> Result<WorkerManagementSnapshot, String> {
+            Ok(WorkerManagementSnapshot::default())
         }
     }
 
@@ -694,6 +726,13 @@ mod tests {
         Arc::new(authority)
     }
 
+    fn test_coordinator_identity() -> Arc<CoordinatorNodeIdentity> {
+        Arc::new(CoordinatorNodeIdentity::new(
+            "coordinator-west".to_owned(),
+            "01800000-0000-7000-8000-000000000001".parse().unwrap(),
+        ))
+    }
+
     fn test_access() -> HttpAccess {
         HttpAccess::primary(
             novarocks_http_access::HttpRole::Coordinator,
@@ -712,6 +751,7 @@ mod tests {
             ManagementWork::default(),
             lifecycle,
             cluster,
+            test_coordinator_identity(),
             #[cfg(novarocks_dev_controls)]
             Some(Arc::new(EmptyConvergenceReader)),
             test_memory_authority(),
@@ -738,6 +778,7 @@ mod tests {
             ManagementWork::default(),
             Arc::new(CoordinatorServingLifecycle::new()),
             service.clone(),
+            test_coordinator_identity(),
             #[cfg(novarocks_dev_controls)]
             None,
             test_memory_authority(),
@@ -767,7 +808,8 @@ mod tests {
                 .unwrap();
             serde_json::from_slice(&bytes).unwrap()
         });
-        assert_eq!(json["schema_version"], 3);
+        assert_eq!(json["schema_version"], 4);
+        assert_eq!(json["conflicts"], serde_json::json!([]));
         let workers = json["workers"].as_array().expect("worker rows");
         assert_eq!(workers.len(), 1);
         let backend = &workers[0];
@@ -779,8 +821,77 @@ mod tests {
         assert_eq!(backend["control_endpoint"], "127.0.0.1:9071");
         assert_eq!(backend["last_announcer_process_id"], announcer.to_string());
         assert!(backend["process_id"].is_null());
+        assert!(backend["node_id"].is_null());
         assert!(backend["last_heartbeat_ms"].is_null());
         assert_eq!(backend["eligible"], false);
+    }
+
+    #[tokio::test]
+    async fn topology_identity_uses_management_read_access_on_each_listener() {
+        for (access, authorized, expected) in [
+            (test_access(), false, StatusCode::UNAUTHORIZED),
+            (
+                HttpAccess::primary(
+                    novarocks_http_access::HttpRole::Coordinator,
+                    novarocks_http_access::ForwardedPolicy::Reject,
+                    false,
+                ),
+                true,
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                HttpAccess::local_client(novarocks_http_access::ForwardedPolicy::Reject),
+                false,
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                HttpAccess::local_client(novarocks_http_access::ForwardedPolicy::Reject),
+                true,
+                StatusCode::OK,
+            ),
+        ] {
+            let app = coordinator_management_router_with_readers(
+                CoordinatorMetricsRegistry::new().unwrap(),
+                ManagementWork::default(),
+                Arc::new(CoordinatorServingLifecycle::new()),
+                Arc::new(TestClusterReader::new(cluster_snapshot(0, 0))),
+                test_coordinator_identity(),
+                #[cfg(novarocks_dev_controls)]
+                None,
+                test_memory_authority(),
+                None,
+                access,
+                #[cfg(novarocks_dev_controls)]
+                None,
+            );
+            for path in [CLUSTER_PATH, WORKERS_PATH] {
+                let mut request = Request::builder().uri(path);
+                if authorized {
+                    request = request.header("X-Trino-User", "observer");
+                }
+                let response = app
+                    .clone()
+                    .oneshot(request.body(Body::empty()).unwrap())
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), expected);
+                let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                if expected == StatusCode::OK {
+                    let json = serde_json::from_slice::<serde_json::Value>(&bytes).unwrap();
+                    if path == CLUSTER_PATH {
+                        assert_eq!(json["coordinator"]["node_id"], "coordinator-west");
+                        assert_eq!(json["cluster"]["eligible_worker_count"], 0);
+                    } else {
+                        assert_eq!(json["workers"], serde_json::json!([]));
+                        assert_eq!(json["conflicts"], serde_json::json!([]));
+                    }
+                } else {
+                    assert!(!String::from_utf8_lossy(&bytes).contains("coordinator-west"));
+                }
+            }
+        }
     }
 
     #[test]
@@ -839,6 +950,7 @@ mod tests {
             Arc::new(crate::topology::LateBoundWorkerClusterSnapshotReader::new(
                 NodeVersion::try_new("novarocks-00000071").unwrap(),
             )),
+            test_coordinator_identity(),
             #[cfg(novarocks_dev_controls)]
             None,
             test_memory_authority(),
@@ -861,6 +973,7 @@ mod tests {
             .unwrap();
         assert_eq!(mutation.status(), StatusCode::METHOD_NOT_ALLOWED);
         let response = app
+            .clone()
             .oneshot(
                 Request::builder()
                     .uri(WORKERS_PATH)
@@ -871,6 +984,28 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri(CLUSTER_PATH)
+                    .header("X-Trino-User", "observer")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(json["coordinator"]["node_id"], "coordinator-west");
+        assert_eq!(
+            json["coordinator"]["process_id"],
+            "01800000-0000-7000-8000-000000000001"
+        );
+        assert_eq!(json["cluster"]["eligible_worker_count"], 0);
     }
 
     struct ActivityCatalogPort {
@@ -966,6 +1101,7 @@ mod tests {
             ManagementWork::default(),
             lifecycle,
             cluster,
+            test_coordinator_identity(),
             #[cfg(novarocks_dev_controls)]
             None,
             test_memory_authority(),
@@ -1348,7 +1484,14 @@ mod tests {
             .await
             .expect("state body");
         let json: serde_json::Value = serde_json::from_slice(&body).expect("state json");
-        assert_eq!(json["schema_version"], 4);
+        assert_eq!(json["schema_version"], 5);
+        assert_eq!(
+            json["coordinator"],
+            serde_json::json!({
+                "node_id": "coordinator-west",
+                "process_id": "01800000-0000-7000-8000-000000000001"
+            })
+        );
         assert_eq!(json["catalog"]["counts"]["desired"], 2);
         assert!(json.get("properties").is_none());
         assert!(json.to_string().contains("0123456789abcdef"));

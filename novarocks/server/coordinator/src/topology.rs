@@ -40,6 +40,9 @@ use tokio::runtime::Handle;
 use tokio::sync::{Notify, watch};
 
 mod catalog_manifest;
+mod management;
+
+pub(crate) use management::{CoordinatorNodeIdentity, NodeConflict, WorkerManagementSnapshot};
 
 use crate::metrics::{
     publish_worker_topology_metrics, record_worker_announce, record_worker_heartbeat,
@@ -100,7 +103,7 @@ impl WorkerClusterSnapshot {
     }
 }
 
-/// One backend's read-only management and diagnostic facts.
+/// One worker's read-only management and diagnostic facts.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
 pub struct WorkerTopologyRow {
     pub control_endpoint: String,
@@ -108,6 +111,7 @@ pub struct WorkerTopologyRow {
     pub last_announcer_process_id: String,
     pub last_retired_responder_process_id: Option<String>,
     pub process_id: Option<String>,
+    pub node_id: Option<String>,
     pub endpoint: Option<String>,
     pub identity_verified: bool,
     pub reported_state: Option<String>,
@@ -125,13 +129,13 @@ pub struct WorkerTopologyRow {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum BackendNodeState {
+pub(crate) enum WorkerNodeState {
     Active,
     Draining,
     Inactive,
 }
 
-impl BackendNodeState {
+impl WorkerNodeState {
     pub(crate) const fn sql_name(self) -> &'static str {
         match self {
             Self::Active => "active",
@@ -142,17 +146,20 @@ impl BackendNodeState {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct BackendNodeFacts<'a> {
-    pub(crate) process_id: WorkerProcessId,
+pub(crate) struct WorkerNodeFacts<'a> {
+    pub(crate) node_id: &'a str,
     pub(crate) node_version: &'a str,
     pub(crate) http_uri: Option<&'a str>,
-    pub(crate) state: BackendNodeState,
+    pub(crate) state: WorkerNodeState,
 }
 
 /// Read-only topology capability used only by the Coordinator management surface.
-pub trait WorkerClusterSnapshotReader: Send + Sync {
+pub(crate) trait WorkerClusterSnapshotReader: Send + Sync {
     fn backend_cluster_snapshot(&self) -> WorkerClusterSnapshot;
-    fn backend_rows(&self) -> Result<Vec<WorkerTopologyRow>, String>;
+    fn workers_snapshot(
+        &self,
+        coordinator: &CoordinatorNodeIdentity,
+    ) -> Result<WorkerManagementSnapshot, String>;
 }
 
 /// Starts management observability with the Server-materialized node version,
@@ -195,13 +202,16 @@ impl WorkerClusterSnapshotReader for LateBoundWorkerClusterSnapshotReader {
             )
     }
 
-    fn backend_rows(&self) -> Result<Vec<WorkerTopologyRow>, String> {
+    fn workers_snapshot(
+        &self,
+        coordinator: &CoordinatorNodeIdentity,
+    ) -> Result<WorkerManagementSnapshot, String> {
         self.reader
             .read()
             .map_err(|_| "coordinator cluster reader lock poisoned".to_string())?
             .as_ref()
             .ok_or_else(|| "coordinator topology reader is not installed".to_string())?
-            .backend_rows()
+            .workers_snapshot(coordinator)
     }
 }
 
@@ -279,15 +289,15 @@ struct BackendFacts {
 }
 
 impl BackendFacts {
-    fn node_state(&self) -> BackendNodeState {
+    fn node_state(&self) -> WorkerNodeState {
         if self.eligible() {
-            BackendNodeState::Active
+            WorkerNodeState::Active
         } else if self.exact_identity_verified
             && self.reported_state == WorkerReportedState::Draining
         {
-            BackendNodeState::Draining
+            WorkerNodeState::Draining
         } else {
-            BackendNodeState::Inactive
+            WorkerNodeState::Inactive
         }
     }
 
@@ -1101,56 +1111,60 @@ impl ClusterWorkerService {
         }
     }
 
-    /// Captures the row projection under the same topology observation.
+    #[cfg(test)]
     pub fn backend_rows(&self) -> Result<Vec<WorkerTopologyRow>, String> {
-        Ok(self.with_current_state(|state, now| {
-            state
-                .registrations
-                .iter()
-                .map(|(endpoint, row)| {
-                    let process = row.process.as_ref();
-                    let descriptor = process.map(|facts| &facts.descriptor);
-                    let (diagnostic_status, status_detail) =
-                        row_diagnostics(endpoint, row, &self.node_version);
-                    WorkerTopologyRow {
-                        control_endpoint: endpoint.to_string(),
-                        last_announce_age_ms: now
-                            .saturating_duration_since(row.last_announce)
-                            .as_millis()
-                            .try_into()
-                            .unwrap_or(u64::MAX),
-                        last_announcer_process_id: row.last_announcer.to_string(),
-                        last_retired_responder_process_id: row
-                            .last_retired_responder
-                            .map(|id| id.to_string()),
-                        process_id: descriptor.map(|d| d.process_id().to_string()),
-                        endpoint: descriptor.map(|d| d.endpoint().to_string()),
-                        identity_verified: process
-                            .is_some_and(|facts| facts.exact_identity_verified),
-                        reported_state: process.map(|facts| format!("{:?}", facts.reported_state)),
-                        endpoint_owned: process.is_some_and(|facts| facts.endpoint_owned),
-                        eligible: process.is_some_and(BackendFacts::eligible),
-                        scheduled_fragments: process.map_or(0, |facts| facts.scheduled_fragments),
-                        last_heartbeat_ms: row.heartbeat_ms,
-                        last_heartbeat_result: row.heartbeat_result,
-                        consecutive_heartbeat_failures: row.failures,
-                        build_identity: descriptor.map(|d| d.build_identity().to_owned()),
-                        node_version: descriptor.map(|d| d.node_version().as_str().to_owned()),
-                        version_status: process
-                            .map_or("Unknown", |facts| facts.version_status.as_str()),
-                        diagnostic_status,
-                        status_detail,
-                    }
-                })
-                .collect()
-        }))
+        Ok(self.with_current_state(|state, now| self.management_rows(state, now)))
+    }
+
+    fn management_rows(&self, state: &TopologyState, now: Instant) -> Vec<WorkerTopologyRow> {
+        state
+            .registrations
+            .iter()
+            .map(|(endpoint, row)| {
+                let process = row.process.as_ref();
+                let descriptor = process.map(|facts| &facts.descriptor);
+                let (diagnostic_status, status_detail) =
+                    row_diagnostics(endpoint, row, &self.node_version);
+                WorkerTopologyRow {
+                    control_endpoint: endpoint.to_string(),
+                    last_announce_age_ms: now
+                        .saturating_duration_since(row.last_announce)
+                        .as_millis()
+                        .try_into()
+                        .unwrap_or(u64::MAX),
+                    last_announcer_process_id: row.last_announcer.to_string(),
+                    last_retired_responder_process_id: row
+                        .last_retired_responder
+                        .map(|id| id.to_string()),
+                    process_id: descriptor.map(|d| d.process_id().to_string()),
+                    node_id: descriptor
+                        .and_then(WorkerProcessDescriptor::node_id)
+                        .map(|id| id.as_str().to_owned()),
+                    endpoint: descriptor.map(|d| d.endpoint().to_string()),
+                    identity_verified: process.is_some_and(|facts| facts.exact_identity_verified),
+                    reported_state: process.map(|facts| format!("{:?}", facts.reported_state)),
+                    endpoint_owned: process.is_some_and(|facts| facts.endpoint_owned),
+                    eligible: process.is_some_and(BackendFacts::eligible),
+                    scheduled_fragments: process.map_or(0, |facts| facts.scheduled_fragments),
+                    last_heartbeat_ms: row.heartbeat_ms,
+                    last_heartbeat_result: row.heartbeat_result,
+                    consecutive_heartbeat_failures: row.failures,
+                    build_identity: descriptor.map(|d| d.build_identity().to_owned()),
+                    node_version: descriptor.map(|d| d.node_version().as_str().to_owned()),
+                    version_status: process
+                        .map_or("Unknown", |facts| facts.version_status.as_str()),
+                    diagnostic_status,
+                    status_detail,
+                }
+            })
+            .collect()
     }
 
     /// Provides borrowed node facts for bounded statement-local projection.
     /// A registration only contributes after the worker's identity is observed.
-    pub(crate) fn visit_backend_nodes<E>(
+    pub(crate) fn visit_worker_nodes<E>(
         &self,
-        mut visit: impl FnMut(BackendNodeFacts<'_>) -> Result<(), E>,
+        mut visit: impl FnMut(WorkerNodeFacts<'_>) -> Result<(), E>,
     ) -> Result<Result<(), E>, String> {
         Ok(self.with_current_state(|state, _| {
             state
@@ -1159,9 +1173,13 @@ impl ClusterWorkerService {
                 .filter_map(|row| row.process.as_ref())
                 .filter(|facts| facts.version_status == NodeVersionStatus::Match)
                 .try_for_each(|facts| {
-                    visit(BackendNodeFacts {
-                        process_id: facts.descriptor.process_id(),
-                        node_version: facts.descriptor.node_version().as_str(),
+                    let descriptor = &facts.descriptor;
+                    let Some(node_id) = descriptor.node_id() else {
+                        return Ok(());
+                    };
+                    visit(WorkerNodeFacts {
+                        node_id: node_id.as_str(),
+                        node_version: descriptor.node_version().as_str(),
                         http_uri: None,
                         state: facts.node_state(),
                     })
@@ -1186,8 +1204,16 @@ impl WorkerClusterSnapshotReader for ClusterWorkerService {
         })
     }
 
-    fn backend_rows(&self) -> Result<Vec<WorkerTopologyRow>, String> {
-        ClusterWorkerService::backend_rows(self)
+    fn workers_snapshot(
+        &self,
+        coordinator: &CoordinatorNodeIdentity,
+    ) -> Result<WorkerManagementSnapshot, String> {
+        Ok(
+            self.with_current_state(|state, now| WorkerManagementSnapshot {
+                workers: self.management_rows(state, now),
+                conflicts: management::installation_conflicts(state, coordinator),
+            }),
+        )
     }
 }
 
