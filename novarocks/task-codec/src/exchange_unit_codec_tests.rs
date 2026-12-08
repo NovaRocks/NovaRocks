@@ -241,7 +241,6 @@ fn close_requires_observed_end_and_contiguous_custody() {
             receiver_closed: Some(ExchangeUnitCloseDisposition::Consumed {
                 final_sequence: sequence(u64::MAX),
             }),
-            ..Default::default()
         },
     };
     let mut wire = encode_stream_state(value);
@@ -266,8 +265,11 @@ fn register_validates_exact_duplicate_before_any_operation_and_accepts_independe
     };
     let one = encode_demand_request(std::slice::from_ref(&end), path()).unwrap();
     assert_eq!(
-        decode_demand_request(&one, path()).unwrap().entries,
-        [end.clone()]
+        decode_demand_request(&one, path())
+            .unwrap()
+            .entries
+            .as_slice(),
+        std::slice::from_ref(&end)
     );
     for second in [end.clone(), backlog] {
         let mut duplicate = one.clone();
