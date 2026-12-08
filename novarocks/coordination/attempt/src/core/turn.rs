@@ -1667,9 +1667,11 @@ impl Core {
             AttemptInput::Executor(ExecutorFact::PublicationApplied { effect, result }) => {
                 self.verify_source(claim.source, self.sources.publication)?;
                 self.protocol_publication_applied(effect, result);
-                // The successor may need the same publication result position.
-                // Let this input retire before the timer can borrow it again.
-                return Ok(());
+                if self.execution.diagnostics().task_summary_pending() {
+                    // The Task summary uses this same result position.
+                    // Let this receipt retire before publishing it.
+                    return Ok(());
+                }
             }
             AttemptInput::Port(port) => {
                 self.verify_source(claim.source, self.sources.qa)?;
