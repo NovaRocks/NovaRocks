@@ -63,7 +63,10 @@ pub(super) fn drive_probe(
     let cursor = pending
         .as_mut()
         .ok_or_else(|| contract("content probe has no accepted input"))?;
-    let rows = (cursor.input.len() - cursor.next).min(ctx.pages().rows());
+    let limit = ctx.pages().rows();
+    let rows = ctx
+        .step_work()
+        .take(limit, cursor.input.len() - cursor.next);
     let output = if rows == 0 {
         None
     } else {
@@ -401,20 +404,13 @@ pub(super) fn drive_tail(
     }
     let owner = host.owner()?;
     let work = host.work(owner.as_ref())?;
-    let pages = ctx.pages();
-    let conversions = ctx.value_conversions();
     if host.stages.spec()?.verify_only {
-        tail.verify_next(&index, pages, conversions, &work)?;
+        tail.verify_next(&index, ctx, &work)?;
         return Ok(StepResult::new(None, NextStep::Runnable, 0));
     }
-    let page = tail.next_page(
-        &index,
-        host.stages.output_rows,
-        pages,
-        conversions,
-        &work,
-        || host.should_drop_insert(),
-    )?;
+    let page = tail.next_page(&index, host.stages.output_rows, ctx, &work, || {
+        host.should_drop_insert()
+    })?;
     let output = page.map(|page| insertion_chunk(host, page)).transpose()?;
     // A subsequent admitted poll completes the summary after this output
     // (including the last page) has actually transferred to the handoff.

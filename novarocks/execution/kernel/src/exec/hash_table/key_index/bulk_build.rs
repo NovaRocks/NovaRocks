@@ -36,7 +36,7 @@ use crate::{
     exec::{
         phased_work::{PhasedRangeWork, RangeObligation},
         pipeline::{
-            driver_step::{check_work, run_work},
+            driver_step::{StepWork, WorkPages, check_work, run_work},
             operator::{ConstructionFailure, InputConstructionOwner},
         },
     },
@@ -319,36 +319,48 @@ impl BulkBuildGraph {
 
     #[cfg(test)]
     pub(crate) fn claim(&self, work: &DirectWork<'_>) -> ExecutionResult<Claim> {
-        self.claim_with_delivery(work, None)
+        self.0
+            .latch(self.claim_inner(work, None, &mut StepWork::default(), usize::MAX))
+            .map(|claim| claim.expect("the test claim has an unrestricted page"))
     }
 
+    /// A depleted page retains the original claim cursor for the next call.
+    /// Pending is reserved for a genuine dependency on already claimed work.
     pub(crate) fn claim_with_delivery(
         &self,
         work: &DirectWork<'_>,
         account: Option<&Account>,
-    ) -> ExecutionResult<Claim> {
-        self.0.latch(self.claim_inner(work, account))
+        pages: WorkPages,
+        step: &mut StepWork,
+    ) -> ExecutionResult<Option<Claim>> {
+        self.0
+            .latch(self.claim_inner(work, account, step, pages.rows()))
     }
 
     fn claim_inner(
         &self,
         work: &DirectWork<'_>,
         account: Option<&Account>,
-    ) -> ExecutionResult<Claim> {
+        step: &mut StepWork,
+        limit: usize,
+    ) -> ExecutionResult<Option<Claim>> {
         self.0.check(work)?;
         let (lease, seed) = {
             let mut state = self.0.state()?;
             loop {
+                if step.remaining(limit) == 0 {
+                    return Ok(None);
+                }
                 self.cross_barrier(&mut state, work)?;
                 if matches!(state.phase, Phase::Ready | Phase::Published) {
-                    return Ok(Claim::Finished);
+                    return Ok(Some(Claim::Finished));
                 }
                 // A retained route cursor is data custody, not another CPU
                 // position. Let eager merges use the same caller allowance.
                 if state.phase != Phase::HashRoute
                     && (self.0.phases.inflight()? == self.0.workers || state.exhausted)
                 {
-                    return Ok(Claim::Pending);
+                    return Ok(Some(Claim::Pending));
                 }
                 let mut claimed = None;
                 let seed = match state.phase {
@@ -367,7 +379,7 @@ impl BulkBuildGraph {
                             if state.exhausted && self.0.phases.inflight()? == 0 {
                                 continue;
                             }
-                            return Ok(Claim::Pending);
+                            return Ok(Some(Claim::Pending));
                         };
                         Seed::Hash(seed)
                     }
@@ -380,14 +392,15 @@ impl BulkBuildGraph {
                         let State {
                             hash, exhausted, ..
                         } = &mut *state;
-                        let Some(seed) = hash
+                        match hash
                             .as_mut()
                             .ok_or_else(|| invariant(ValueViolation::Layout))?
-                            .claim_partition(phase, exhausted, work)?
-                        else {
-                            continue;
-                        };
-                        Seed::Hash(seed)
+                            .claim_partition(phase, exhausted, step, limit, work)?
+                        {
+                            hash::PartitionClaim::Seed(seed) => Seed::Hash(seed),
+                            hash::PartitionClaim::Exhausted => continue,
+                            hash::PartitionClaim::PagePending => return Ok(None),
+                        }
                     }
                     Phase::Init | Phase::Count | Phase::Prefix | Phase::Fill => {
                         let Some(token) = self.0.phases.claim()? else {
@@ -508,11 +521,11 @@ impl BulkBuildGraph {
                 return Err(cause);
             }
         };
-        Ok(Claim::Step(BulkBuildStep {
+        Ok(Some(Claim::Step(BulkBuildStep {
             body: Some(body),
             output: None,
             obligation: Some(lease),
-        }))
+        })))
     }
 
     /// Taking a completion is exact once even when a caller repeats its

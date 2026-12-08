@@ -48,7 +48,7 @@ use crate::{
                 ExportedKeys, IndexView, KeyEquality, KeyInput, KeySpec, PreparedKeyBatch,
             },
         },
-        pipeline::driver_step::WorkPages,
+        pipeline::driver_step::DriverStep,
         shared_stage::arithmetic,
     },
     runtime::task::{ExecutionFailure, ExecutionResult},
@@ -143,25 +143,26 @@ struct SealedWeights {
 }
 
 impl SealedWeights {
-    fn new(
-        captures: impl IntoIterator<Item = CapturedWeights>,
-        work: &BulkWork<'_>,
-    ) -> ExecutionResult<Self> {
-        let mut runs = HashMap::with_hasher_in(RandomState::new(), work.allocator.clone());
-        let mut rows = 0usize;
-        for capture in captures {
-            work.control.checkpoint(0)?;
-            let Some(id) = capture.run else { continue };
-            rows = rows.checked_add(capture.rows).ok_or_else(arithmetic)?;
-            runs.try_reserve(1).map_err(|source| {
-                work.allocator
-                    .allocation_error("reserve sealed content capture", source)
-            })?;
-            if runs.insert(id, capture).is_some() {
-                return Err(contract("duplicate original content weight capture"));
-            }
+    fn new(work: &BulkWork<'_>) -> Self {
+        Self {
+            runs: HashMap::with_hasher_in(RandomState::new(), work.allocator.clone()),
+            rows: 0,
         }
-        Ok(Self { runs, rows })
+    }
+
+    fn insert(&mut self, capture: CapturedWeights, work: &BulkWork<'_>) -> ExecutionResult<()> {
+        let Some(id) = capture.run else {
+            return Ok(());
+        };
+        self.rows = self.rows.checked_add(capture.rows).ok_or_else(arithmetic)?;
+        self.runs.try_reserve(1).map_err(|source| {
+            work.allocator
+                .allocation_error("reserve sealed content capture", source)
+        })?;
+        if self.runs.insert(id, capture).is_some() {
+            return Err(contract("duplicate original content weight capture"));
+        }
+        Ok(())
     }
 
     fn weight(&self, page: CapturedPageId, offset: usize) -> ExecutionResult<i8> {
@@ -194,23 +195,10 @@ impl KeyWeights {
                 work.allocator
                     .allocation_error("reserve content key partitions", source)
             })?;
-        let mut count = 0usize;
-        for partition in 0..view.partition_count() {
-            work.control.checkpoint(0)?;
-            count = count
-                .checked_add(view.key_count(partition)?)
-                .ok_or_else(arithmetic)?;
-            partition_ends.push(count);
-        }
-        let mut values = AggregateVec::new_in(work.allocator.clone());
-        values.try_reserve_exact(count).map_err(|source| {
-            work.allocator
-                .allocation_error("reserve net content weights", source)
-        })?;
         Ok(Self {
             view,
             partition_ends,
-            values,
+            values: AggregateVec::new_in(work.allocator.clone()),
         })
     }
 
@@ -260,6 +248,7 @@ pub(crate) struct WeightFinalizer {
     keys: KeyWeights,
     assignments: BulkAssignments,
     weights: SealedWeights,
+    pending_weights: std::vec::IntoIter<CapturedWeights>,
     range: usize,
     offset: usize,
     consumed: usize,
@@ -268,14 +257,15 @@ pub(crate) struct WeightFinalizer {
 impl WeightFinalizer {
     pub(crate) fn new(
         ready: BulkReady,
-        weights: impl IntoIterator<Item = CapturedWeights>,
+        weights: Vec<CapturedWeights>,
         work: &BulkWork<'_>,
     ) -> ExecutionResult<Self> {
         let (view, assignments) = ready.into_parts();
         Ok(Self {
             keys: KeyWeights::new(view, work)?,
             assignments,
-            weights: SealedWeights::new(weights, work)?,
+            weights: SealedWeights::new(work),
+            pending_weights: weights.into_iter(),
             range: 0,
             offset: 0,
             consumed: 0,
@@ -285,15 +275,50 @@ impl WeightFinalizer {
     /// Returns true at the end of the original assignment directory.
     pub(crate) fn advance(
         &mut self,
-        pages: WorkPages,
+        ctx: &mut DriverStep<'_>,
         work: &BulkWork<'_>,
     ) -> ExecutionResult<bool> {
-        let mut remaining = pages.rows();
-        while self.keys.values.len() != self.keys.len() {
-            if remaining == 0 {
+        let limit = ctx.pages().rows();
+        while !self.pending_weights.as_slice().is_empty() {
+            if ctx.step_work().take(limit, 1) == 0 {
                 return Ok(false);
             }
-            remaining -= 1;
+            work.control.checkpoint(0)?;
+            self.weights.insert(
+                self.pending_weights
+                    .next()
+                    .expect("remaining original content weights"),
+                work,
+            )?;
+        }
+        while self.keys.partition_ends.len() != self.keys.view.partition_count() {
+            if ctx.step_work().take(limit, 1) == 0 {
+                return Ok(false);
+            }
+            work.control.checkpoint(0)?;
+            let partition = self.keys.partition_ends.len();
+            let end = self
+                .keys
+                .len()
+                .checked_add(self.keys.view.key_count(partition)?)
+                .ok_or_else(arithmetic)?;
+            self.keys.partition_ends.push(end);
+        }
+        let keys = self.keys.len();
+        if self.keys.values.capacity() < keys {
+            let additional = keys - self.keys.values.len();
+            self.keys
+                .values
+                .try_reserve_exact(additional)
+                .map_err(|source| {
+                    work.allocator
+                        .allocation_error("reserve net content weights", source)
+                })?;
+        }
+        while self.keys.values.len() != keys {
+            if ctx.step_work().take(limit, 1) == 0 {
+                return Ok(false);
+            }
             work.control.checkpoint(0)?;
             self.keys.values.push(ContentWeight {
                 net: 0,
@@ -302,11 +327,16 @@ impl WeightFinalizer {
         }
         while self.range != self.assignments.range_count() {
             let assignment = self.assignments.range(self.range)?;
-            while let Some(found) = assignment.matches().get(self.offset) {
-                if remaining == 0 {
+            if assignment.matches().is_empty() {
+                if ctx.step_work().take(limit, 1) == 0 {
                     return Ok(false);
                 }
-                remaining -= 1;
+                work.control.checkpoint(0)?;
+            }
+            while let Some(found) = assignment.matches().get(self.offset) {
+                if ctx.step_work().take(limit, 1) == 0 {
+                    return Ok(false);
+                }
                 work.control.checkpoint(0)?;
                 let BulkMatch::Found(key) = found else {
                     return Err(contract("content equality failed to admit a captured row"));
@@ -335,7 +365,9 @@ impl WeightFinalizer {
 
     pub(crate) fn finish(self, work: &BulkWork<'_>) -> ExecutionResult<ContentApplyIndex> {
         work.control.checkpoint(0)?;
-        if self.keys.values.len() != self.keys.len()
+        if !self.pending_weights.as_slice().is_empty()
+            || self.keys.partition_ends.len() != self.keys.view.partition_count()
+            || self.keys.values.len() != self.keys.len()
             || self.range != self.assignments.range_count()
             || self.consumed != self.weights.rows
         {
@@ -595,8 +627,7 @@ impl ContentApplyTail {
         &mut self,
         index: &ContentApplyIndex,
         page_rows: NonZeroUsize,
-        pages: WorkPages,
-        conversions: &mut ValueConversionContext,
+        ctx: &mut DriverStep<'_>,
         work: &BulkWork<'_>,
         drop_insert: impl FnOnce() -> ExecutionResult<bool>,
     ) -> ExecutionResult<Option<ExportedKeys>> {
@@ -604,16 +635,17 @@ impl ContentApplyTail {
         let mut copies = self.copies;
         let mut counts = self.counts;
         let mut keys = AggregateVec::new_in(work.allocator.clone());
-        for _ in 0..pages.rows() {
-            if next == self.end || keys.len() == page_rows.get() {
-                break;
-            }
+        let limit = ctx.pages().rows();
+        while next != self.end
+            && keys.len() != page_rows.get()
+            && ctx.step_work().take(limit, 1) != 0
+        {
             work.control.checkpoint(0)?;
             let key = index.key_at(next)?;
             if copies == 0 {
                 copies = index.insertion_weight(key)?;
                 if copies == 0 {
-                    let verified = index.verify_key(key, conversions, work)?;
+                    let verified = index.verify_key(key, ctx.value_conversions(), work)?;
                     counts = counts.checked_add(verified).map_err(|_| arithmetic())?;
                     next += 1;
                     continue;
@@ -652,14 +684,13 @@ impl ContentApplyTail {
     pub(crate) fn verify_next(
         &mut self,
         index: &ContentApplyIndex,
-        pages: WorkPages,
-        conversions: &mut ValueConversionContext,
+        ctx: &mut DriverStep<'_>,
         work: &BulkWork<'_>,
     ) -> ExecutionResult<()> {
-        let visits = (self.end - self.next).min(pages.rows());
-        for _ in 0..visits {
+        let limit = ctx.pages().rows();
+        while self.next != self.end && ctx.step_work().take(limit, 1) != 0 {
             let key = index.key_at(self.next)?;
-            let verified = index.verify_key(key, conversions, work)?;
+            let verified = index.verify_key(key, ctx.value_conversions(), work)?;
             self.counts = self
                 .counts
                 .checked_add(verified)

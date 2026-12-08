@@ -231,15 +231,21 @@ impl HashState {
         &mut self,
         phase: Phase,
         exhausted: &mut bool,
+        step: &mut StepWork,
+        limit: usize,
         work: &DirectWork<'_>,
-    ) -> ExecutionResult<Option<HashSeed>> {
+    ) -> ExecutionResult<PartitionClaim> {
         loop {
-            work.control.checkpoint(0)?;
             let p = self.next_partition;
-            let Some(part) = self.partitions.get_mut(p) else {
+            if p == self.partitions.len() {
                 *exhausted = true;
-                return Ok(None);
-            };
+                return Ok(PartitionClaim::Exhausted);
+            }
+            if phase == Phase::HashMaterialize && step.take(limit, 1) == 0 {
+                return Ok(PartitionClaim::PagePending);
+            }
+            work.control.checkpoint(0)?;
+            let part = &mut self.partitions[p];
             if phase == Phase::HashMaterialize {
                 let source = part
                     .source
@@ -252,7 +258,7 @@ impl HashState {
                 }
                 let ordinal = self.next_chunk;
                 self.next_chunk += 1;
-                return Ok(Some(HashSeed::Materialize {
+                return Ok(PartitionClaim::Seed(HashSeed::Materialize {
                     p,
                     ordinal,
                     source: Arc::clone(source),
@@ -260,7 +266,7 @@ impl HashState {
             }
             self.next_partition += 1;
             let missing = || invariant(ValueViolation::RowTransaction);
-            return Ok(Some(match phase {
+            return Ok(PartitionClaim::Seed(match phase {
                 Phase::HashInit => HashSeed::Init {
                     p,
                     accumulator: part.accumulator.take(),
@@ -465,6 +471,12 @@ impl HashState {
             work.control,
         )
     }
+}
+
+pub(super) enum PartitionClaim {
+    Seed(HashSeed),
+    Exhausted,
+    PagePending,
 }
 
 pub(super) enum HashSeed {

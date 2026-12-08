@@ -941,11 +941,16 @@ fn run_content_apply_target_phase(verify_only: bool) {
     let mut turn = DriverTurn::with_pages(std::num::NonZeroU64::MIN, pages);
     let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
     let failure = state.error_state();
-    let mut step = |operator: &mut dyn Operator| {
+    let mut step = |operator: &mut dyn Operator, used: usize| {
         let mut ctx = DriverStep::new(&failure, &mut turn, &mut conversions);
-        operator.drive(&mut ctx)
+        assert_eq!(ctx.step_work().take(pages.rows(), used), used);
+        let result = operator.drive(&mut ctx);
+        assert!(ctx.step_work().visits() <= 1);
+        result
     };
-    assert!((0..4096).any(|_| matches!(step(finalize.as_mut()).unwrap().next, NextStep::Finished)));
+    assert!(
+        (0..4096).any(|_| matches!(step(finalize.as_mut(), 0).unwrap().next, NextStep::Finished))
+    );
     assert_eq!(
         report_demand(),
         ([10, 20].into_iter().collect(), false, Some((0, 2)))
@@ -956,21 +961,22 @@ fn run_content_apply_target_phase(verify_only: bool) {
         InputResult::Accepted(Ok(_))
     ));
     if verify_only {
-        let mut drive_only = |operator: &mut dyn Operator| {
-            let result = step(operator).unwrap();
+        let mut drive_only = |operator: &mut dyn Operator, used| {
+            let result = step(operator, used).unwrap();
             assert!(result.output.is_none(), "verify-only operator emitted data");
             result.next
         };
 
         // The first drive prepares the accepted input and installs the cursor.
         // Each subsequent one-row page probes exactly one of the four rows.
-        assert!(matches!(drive_only(&mut *probe), NextStep::Runnable));
+        assert!(matches!(drive_only(&mut *probe, 0), NextStep::Runnable));
+        assert!(matches!(drive_only(&mut *probe, 1), NextStep::Runnable));
         for _ in 0..3 {
-            assert!(matches!(drive_only(&mut *probe), NextStep::Runnable));
+            assert!(matches!(drive_only(&mut *probe, 0), NextStep::Runnable));
         }
-        assert!(matches!(drive_only(&mut *probe), NextStep::NeedInput));
+        assert!(matches!(drive_only(&mut *probe, 0), NextStep::NeedInput));
         probe.finish_for_test(&state).unwrap();
-        assert!(matches!(drive_only(&mut *probe), NextStep::Finished));
+        assert!(matches!(drive_only(&mut *probe, 0), NextStep::Finished));
         assert!(matches!(
             summary.drive_for_test(&state).unwrap().next,
             NextStep::Wait(_)
@@ -978,19 +984,20 @@ fn run_content_apply_target_phase(verify_only: bool) {
 
         // The four distinct content keys each use one verification page.
         // Completing the last key makes the tail runnable to publish proof.
+        assert!(matches!(drive_only(&mut *tail, 1), NextStep::Runnable));
         for _ in 0..3 {
-            assert!(matches!(drive_only(&mut *tail), NextStep::Runnable));
+            assert!(matches!(drive_only(&mut *tail, 0), NextStep::Runnable));
             assert!(matches!(
                 summary.drive_for_test(&state).unwrap().next,
                 NextStep::Wait(_)
             ));
         }
-        assert!(matches!(drive_only(&mut *tail), NextStep::Runnable));
+        assert!(matches!(drive_only(&mut *tail, 0), NextStep::Runnable));
         assert!(matches!(
             summary.drive_for_test(&state).unwrap().next,
             NextStep::Wait(_)
         ));
-        assert!(matches!(drive_only(&mut *tail), NextStep::Finished));
+        assert!(matches!(drive_only(&mut *tail, 0), NextStep::Finished));
         let verification = summary.drive_for_test(&state).unwrap();
         assert!(matches!(verification.next, NextStep::Finished));
         let verification = verification.output.unwrap();
@@ -1009,7 +1016,7 @@ fn run_content_apply_target_phase(verify_only: bool) {
         return;
     }
     let delete: Chunk = (0..16)
-        .find_map(|_| step(probe.as_mut()).unwrap().output)
+        .find_map(|_| step(probe.as_mut(), 0).unwrap().output)
         .unwrap();
     assert_eq!(delete.columns().len(), 6);
     assert_eq!(

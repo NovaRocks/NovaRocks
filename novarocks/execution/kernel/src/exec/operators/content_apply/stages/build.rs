@@ -204,7 +204,7 @@ pub(super) fn drive_finalize(
             KeyWorkerStep::Progressed => {}
         },
         Finalize::Weights(finalizer) => {
-            if finalizer.advance(ctx.pages(), &work)? {
+            if finalizer.advance(ctx, &work)? {
                 let Finalize::Weights(finalizer) = std::mem::replace(state, Finalize::Done) else {
                     unreachable!()
                 };
@@ -229,7 +229,11 @@ pub(super) fn drive_finalize(
             producer,
         } => {
             if producer.accepts_input() && *next_key < index.len() {
-                let count = (index.len() - *next_key).min(ctx.pages().rows());
+                let limit = ctx.pages().rows();
+                let count = ctx.step_work().take(limit, index.len() - *next_key);
+                if count == 0 {
+                    return Ok(StepResult::new(None, NextStep::Runnable, 0));
+                }
                 let end = *next_key + count;
                 match index.export_demand(*next_key..end, &work) {
                     Ok(demand) => {

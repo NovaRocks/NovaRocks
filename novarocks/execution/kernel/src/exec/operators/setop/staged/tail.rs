@@ -261,9 +261,13 @@ impl TailSource {
         if ctx.drains_source() && self.range.is_none() {
             return Ok(StepResult::new(None, NextStep::Runnable, 0));
         }
+        let page_rows = ctx.pages().rows();
+        let remaining = ctx.step_work().remaining(page_rows);
+        if remaining == 0 {
+            return Ok(StepResult::new(None, NextStep::Runnable, 0));
+        }
         let owner = self.ports.control.construction_owner(&prepared.schema)?;
         let work = self.ports.work(owner.as_ref())?;
-        let page_rows = ctx.pages().rows();
         if self.range.is_none() {
             let range_rows = NonZeroUsize::new(page_rows).expect("nonzero working range");
             match prepared.frame.claim_tail(range_rows, &work)? {
@@ -292,10 +296,11 @@ impl TailSource {
         let data = range.artifact();
         let end = self
             .position
-            .saturating_add(page_rows)
+            .saturating_add(remaining)
             .min(range.rows().end);
         let (partition, base, ids) = data.keys.partition_prefix(self.position..end)?;
         let count = ids.len();
+        ctx.step_work().take(page_rows, count);
         let columns = data.keys.view.export_partition_range(
             partition,
             ids,

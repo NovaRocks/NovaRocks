@@ -608,7 +608,18 @@ impl ExchangeReceiverPin {
         control: &dyn novarocks_functions::KernelEvaluationControl,
     ) -> Result<ExchangeUnitPoll, ExchangeFailure> {
         let owner = self.consumer_owner()?;
-        self.poll_unit_with_owner(&owner, expected_senders, source, control)
+        self.poll_unit_with_owner(&owner, expected_senders, source, control, false)
+            .map(|(poll, _)| poll)
+    }
+
+    pub(crate) fn poll_data_step_unit(
+        &self,
+        expected_senders: usize,
+        source: Option<ExchangeSource>,
+        control: &dyn novarocks_functions::KernelEvaluationControl,
+    ) -> Result<(ExchangeUnitPoll, bool), ExchangeFailure> {
+        let owner = self.consumer_owner()?;
+        self.poll_unit_with_owner(&owner, expected_senders, source, control, true)
     }
 
     pub(crate) fn poll_drained_unit_eof(
@@ -671,26 +682,41 @@ impl ExchangeReceiverPin {
         expected_senders: usize,
         source: Option<ExchangeSource>,
         control: &dyn novarocks_functions::KernelEvaluationControl,
-    ) -> Result<ExchangeUnitPoll, ExchangeFailure> {
+        data_step: bool,
+    ) -> Result<(ExchangeUnitPoll, bool), ExchangeFailure> {
         if let Some(original) = owner.control.error() {
             return Err(ExchangeFailure::Execution(original));
         }
         control.checkpoint(0).map_err(|error| {
             ExchangeFailure::Execution(owner.control.error().unwrap_or_else(|| error.into()))
         })?;
-        let claimed = owner.slots.claim(self.consumer, source);
+        let claimed = if data_step {
+            owner.slots.claim_for_data_step(self.consumer, source)
+        } else {
+            owner
+                .slots
+                .claim(self.consumer, source)
+                .map(|unit| (unit, false))
+        };
         if let Err(ExchangeFailure::Execution(failure)) = &claimed {
             owner.control.set_error(failure.clone());
         }
+        let (unit, end_data_step) = claimed?;
         let Some(ClaimedUnit {
             stream,
             sequence,
             payload,
-        }) = claimed?
+        }) = unit
         else {
-            return self
-                .poll_unit_eof(owner, expected_senders)
-                .map(|end| end.map_or(ExchangeUnitPoll::Pending, ExchangeUnitPoll::Finished));
+            if end_data_step {
+                return Ok((ExchangeUnitPoll::Pending, true));
+            }
+            return self.poll_unit_eof(owner, expected_senders).map(|end| {
+                (
+                    end.map_or(ExchangeUnitPoll::Pending, ExchangeUnitPoll::Finished),
+                    false,
+                )
+            });
         };
         let actual_decode = owner.slots.observe_decoder();
         #[cfg(novarocks_dev_controls)]
@@ -779,11 +805,14 @@ impl ExchangeReceiverPin {
         if let Some(measurement) = &owner.measurement {
             measurement.received_rows(decoded.chunk.len() as u64);
         }
-        Ok(ExchangeUnitPoll::Unit(ExchangeInputUnit {
-            stream,
-            sequence,
-            chunk: decoded.chunk,
-        }))
+        Ok((
+            ExchangeUnitPoll::Unit(ExchangeInputUnit {
+                stream,
+                sequence,
+                chunk: decoded.chunk,
+            }),
+            end_data_step,
+        ))
     }
 
     fn poll_unit_eof(
@@ -825,12 +854,16 @@ impl ExchangeReceiverPin {
         expected_senders: usize,
     ) -> Result<Option<SourcedExchangePopResult>, ExchangeFailure> {
         let owner = self.consumer_owner()?;
-        match self.poll_unit_with_owner(
-            &owner,
-            expected_senders,
-            None,
-            &ReceiverControl(&owner.control),
-        )? {
+        match self
+            .poll_unit_with_owner(
+                &owner,
+                expected_senders,
+                None,
+                &ReceiverControl(&owner.control),
+                false,
+            )?
+            .0
+        {
             ExchangeUnitPoll::Unit(unit) => {
                 if let Some(work) = &owner.delivery {
                     work.check_work_publication().map_err(publication_failure)?;

@@ -23,7 +23,7 @@ use crate::exec::operators::logical_change_summary::{
     SourceBoundSummaryInput, SummaryCoverage, SummaryFailure, SummaryRead, summary_failure,
 };
 use crate::exec::operators::setop::union_all_shared::UnionAllSharedState;
-use crate::exec::pipeline::operator::ConstructionFailure;
+use crate::exec::pipeline::operator::{ConstructionFailure, DriverBlockDeadline};
 use crate::exec::pipeline::{
     input::{RawInput, derived_raw_input},
     shape::{ReceiverPreparation, ReceiverSlot},
@@ -74,6 +74,24 @@ impl OperatorFactory for LogicalTableFinishFactory {
                 "logical finish requires exactly one owner of both inputs",
             ));
         }
+        let summaries =
+            summaries
+                .unwrap_or_else(PerKind::empty)
+                .map(|_, input| FinishSummaryInput {
+                    input,
+                    wait: None,
+                    end: false,
+                    coverage: None,
+                });
+        let services = std::iter::once(FinishService::Writer)
+            .chain(
+                summaries
+                    .iter()
+                    .map(|(kind, _)| FinishService::Summary(kind)),
+            )
+            .chain(std::iter::once(FinishService::Core))
+            .collect::<Vec<_>>();
+        let remaining_summaries = services.len() - 2;
         let observable = Arc::new(Observable::new());
         let writer = UnionAllSourceFactory::new(self.writer.clone(), -1).create(1, 0);
         Box::new(Source::new(LogicalFinish {
@@ -85,17 +103,15 @@ impl OperatorFactory for LogicalTableFinishFactory {
             writer_admission: None,
             writer_end: false,
             receiver: ReceiverSlot::new(HydrateInput::default()),
-            summaries: summaries.unwrap_or_else(PerKind::empty).map(|_, input| {
-                FinishSummaryInput {
-                    input,
-                    wait: None,
-                    end: false,
-                    coverage: None,
-                }
-            }),
+            summaries,
+            remaining_summaries,
             observable,
             subscriptions: Vec::new(),
+            services,
             cursor: 0,
+            selected: None,
+            sweep: None,
+            waiting: None,
             construction: None,
             tracker: None,
             failure,
@@ -115,6 +131,30 @@ impl FinishSummaryInput {
         !self.end && (self.wait.as_ref().is_none_or(WaitFact::is_ready) || self.input.ready())
     }
 }
+#[derive(Clone, Copy)]
+enum FinishService {
+    Writer,
+    Summary(SummaryKind),
+    Core,
+}
+
+struct FinishSweep {
+    generation: u64,
+    remaining: usize,
+    earliest_deadline: Option<DriverBlockDeadline>,
+    changed_by_control: bool,
+}
+
+fn earlier_deadline(
+    first: Option<DriverBlockDeadline>,
+    second: Option<DriverBlockDeadline>,
+) -> Option<DriverBlockDeadline> {
+    first
+        .into_iter()
+        .chain(second)
+        .min_by_key(|deadline| deadline.at())
+}
+
 // Design: ADR-0222 (docs/adr/ADR-0222-typed-task-summaries-and-per-kind-completion.md)
 struct LogicalFinish {
     core: TableFinishOperator,
@@ -126,9 +166,14 @@ struct LogicalFinish {
     writer_end: bool,
     receiver: ReceiverSlot<HydrateInput>,
     summaries: PerKind<FinishSummaryInput>,
+    remaining_summaries: usize,
     observable: Arc<Observable>,
     subscriptions: Vec<ObserverSubscription>,
+    services: Vec<FinishService>,
     cursor: usize,
+    selected: Option<usize>,
+    sweep: Option<FinishSweep>,
+    waiting: Option<WaitFact>,
     construction: Option<Arc<dyn InputConstructionFactory>>,
     tracker: Option<Arc<MemTracker>>,
     failure: Option<ExecutionFailure>,
@@ -167,12 +212,9 @@ impl LogicalFinish {
                 .is_none_or(|a| !matches!(a,AdmissionNext::Wait(w) if !w.is_ready()))
             && (self.writer_pending.is_some() || self.writer.runnable())
     }
-    fn summary_ready(&self) -> bool {
-        self.summaries.iter().any(|(_, input)| input.ready())
-    }
     fn can_finalize(&self) -> bool {
         self.writer_end
-            && self.summaries.iter().all(|(_, input)| input.end)
+            && self.remaining_summaries == 0
             && !self.receiver.is_occupied()
             && self.writer_pending.is_none()
             && matches!(self.core_next, NextStep::NeedInput)
@@ -185,17 +227,40 @@ impl LogicalFinish {
     }
     fn poll_children(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<ControlStep> {
         ctx.checkpoint()?;
-        match self.writer.poll_control(ctx)? {
+        let writer_control = self.writer.poll_control(ctx)?;
+        match writer_control {
             ControlStep::Withdrawn if !self.writer_state.normal_input_exhausted() => {
                 return Err(summary_failure(SummaryFailure::WithdrawnWriter));
             }
             ControlStep::PagePending => return Ok(ControlStep::PagePending),
             _ => {}
         }
-        match TransformKernel::poll_control(&mut self.core, ctx)? {
-            ControlStep::Runnable => self.core_next = NextStep::Runnable,
+        let core_control = TransformKernel::poll_control(&mut self.core, ctx)?;
+        match core_control {
+            ControlStep::Runnable => {
+                if matches!(self.core_next, NextStep::NeedInput)
+                    && self
+                        .selected
+                        .is_some_and(|index| matches!(self.services[index], FinishService::Writer))
+                {
+                    // The core must be driven before taking another writer chunk.
+                    self.selected = None;
+                }
+                self.core_next = NextStep::Runnable;
+            }
             ControlStep::PagePending => return Ok(ControlStep::PagePending),
             _ => {}
+        }
+        let runnable = matches!(core_control, ControlStep::Runnable)
+            || matches!(
+                writer_control,
+                ControlStep::Runnable | ControlStep::Withdrawn
+            ) && self.writer_ready();
+        if runnable {
+            if let Some(sweep) = &mut self.sweep {
+                sweep.changed_by_control = true;
+            }
+            return Ok(ControlStep::Runnable);
         }
         Ok(ControlStep::Active)
     }
@@ -249,6 +314,7 @@ impl LogicalFinish {
             SummaryRead::End => {
                 input.end = true;
                 input.wait = None;
+                self.remaining_summaries -= 1;
             }
         }
         Ok(())
@@ -287,38 +353,76 @@ impl LogicalFinish {
         self.core_next = step.next;
         Ok(step.output)
     }
-    fn next(&self, generation: u64) -> NextStep {
-        if matches!(self.core_next, NextStep::Finished) {
-            return NextStep::Finished;
+    fn service_readiness(&self, service: FinishService) -> (bool, Option<DriverBlockDeadline>) {
+        match service {
+            FinishService::Writer => (
+                self.writer_ready(),
+                earlier_deadline(
+                    self.writer.wait().and_then(|wait| wait.deadline),
+                    match &self.writer_admission {
+                        Some(AdmissionNext::Wait(wait)) => wait.deadline,
+                        _ => None,
+                    },
+                ),
+            ),
+            FinishService::Summary(kind) => {
+                let input = self.summaries.get(kind).expect("installed finish summary");
+                (
+                    input.ready(),
+                    input.wait.as_ref().and_then(|wait| wait.deadline),
+                )
+            }
+            FinishService::Core => (
+                self.core_ready(),
+                match &self.core_next {
+                    NextStep::Wait(wait) => wait.deadline,
+                    _ => None,
+                },
+            ),
         }
-        if self.writer_ready() || self.summary_ready() || self.core_ready() {
-            return NextStep::Runnable;
+    }
+
+    fn select_service(
+        &mut self,
+        ctx: &mut DriverStep<'_>,
+        generation: u64,
+    ) -> ExecutionResult<NextStep> {
+        let limit = ctx.pages().rows();
+        let mut sweep = self.sweep.take().unwrap_or(FinishSweep {
+            generation,
+            remaining: self.services.len(),
+            earliest_deadline: None,
+            changed_by_control: false,
+        });
+        while sweep.remaining != 0 {
+            if ctx.step_work().take(limit, 1) == 0 {
+                self.sweep = Some(sweep);
+                return Ok(NextStep::Runnable);
+            }
+            ctx.checkpoint()?;
+            let index = self.cursor;
+            let (ready, deadline) = self.service_readiness(self.services[index]);
+            self.cursor = (index + 1) % self.services.len();
+            if ready {
+                self.selected = Some(index);
+                return Ok(NextStep::Runnable);
+            }
+            sweep.remaining -= 1;
+            sweep.earliest_deadline = earlier_deadline(sweep.earliest_deadline, deadline);
         }
-        let deadline = self
-            .writer
-            .wait()
-            .and_then(|w| w.deadline)
-            .into_iter()
-            .chain(match &self.core_next {
-                NextStep::Wait(w) => w.deadline,
-                _ => None,
-            })
-            .chain(
-                self.summaries
-                    .iter()
-                    .filter_map(|(_, input)| input.wait.as_ref().and_then(|w| w.deadline)),
-            )
-            .chain(match &self.writer_admission {
-                Some(AdmissionNext::Wait(w)) => w.deadline,
-                _ => None,
-            })
-            .min_by_key(|d| d.at());
-        NextStep::Wait(WaitFact {
+        let wait = WaitFact {
             reason: WaitReason::Input,
             observable: self.observable.clone(),
-            observed_generation: generation,
-            deadline,
-        })
+            observed_generation: sweep.generation,
+            deadline: sweep.earliest_deadline,
+        };
+        // Complete stale sweeps so a hot input cannot continually restart a
+        // one-row page before the other services get checked.
+        if sweep.changed_by_control || wait.is_ready() {
+            return Ok(NextStep::Runnable);
+        }
+        self.waiting = Some(wait.clone());
+        Ok(NextStep::Wait(wait))
     }
 }
 impl SourceKernel for LogicalFinish {
@@ -326,60 +430,57 @@ impl SourceKernel for LogicalFinish {
         Some(self.observable.clone())
     }
     fn poll_control(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<ControlStep> {
-        if matches!(self.poll_children(ctx)?, ControlStep::PagePending) {
-            return Ok(ControlStep::PagePending);
+        let control = self.poll_children(ctx)?;
+        if matches!(control, ControlStep::Active)
+            && self.waiting.as_ref().is_some_and(WaitFact::is_ready)
+        {
+            return Ok(ControlStep::Runnable);
         }
-        Ok(
-            if self.writer_ready() || self.summary_ready() || self.core_ready() {
-                ControlStep::Runnable
-            } else {
-                ControlStep::Active
-            },
-        )
+        Ok(control)
     }
     fn poll_output(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
         if let Some(error) = &self.failure {
             return Err(error.clone());
         }
         ctx.checkpoint()?;
+        self.waiting = None;
         let generation = self.observable.generation();
         if matches!(self.poll_children(ctx)?, ControlStep::PagePending) {
             return Ok(StepResult::new(None, NextStep::Runnable, 0));
         }
-        let mut output = None;
-        let services = self.summaries.iter().count() + 2;
-        for offset in 0..services {
-            let service = (self.cursor + offset) % services;
-            let kind = service
-                .checked_sub(1)
-                .and_then(|index| self.summaries.iter().nth(index).map(|(kind, _)| kind));
-            let ready = if service == 0 {
-                self.writer_ready()
-            } else if let Some(kind) = kind {
-                self.summaries
-                    .get(kind)
-                    .is_some_and(FinishSummaryInput::ready)
-            } else {
-                self.core_ready()
-            };
-            if !ready {
-                continue;
+        if self.selected.is_none() {
+            let next = self.select_service(ctx, generation)?;
+            if self.selected.is_none() {
+                return Ok(StepResult::new(None, next, 0));
             }
-            self.cursor = (service + 1) % services;
-            #[cfg(novarocks_dev_controls)]
-            self.emit_diagnostic("logical_finish_service_enter", Some(service));
-            if service == 0 {
-                self.service_writer(ctx)?;
-            } else if let Some(kind) = kind {
-                self.service_summary(kind, ctx)?;
-            } else {
-                output = self.service_core(ctx)?;
-            }
-            #[cfg(novarocks_dev_controls)]
-            self.emit_diagnostic("logical_finish_service_returned", Some(service));
-            break;
         }
-        let next = self.next(generation);
+        // A selected service keeps its visit across the page boundary. Its
+        // child gets the remaining page and can advance even with a one-row page.
+        let limit = ctx.pages().rows();
+        if ctx.step_work().remaining(limit) == 0 {
+            return Ok(StepResult::new(None, NextStep::Runnable, 0));
+        }
+        let service = self.selected.take().expect("selected finish service");
+        #[cfg(novarocks_dev_controls)]
+        self.emit_diagnostic("logical_finish_service_enter", Some(service));
+        let output = match self.services[service] {
+            FinishService::Writer => {
+                self.service_writer(ctx)?;
+                None
+            }
+            FinishService::Summary(kind) => {
+                self.service_summary(kind, ctx)?;
+                None
+            }
+            FinishService::Core => self.service_core(ctx)?,
+        };
+        #[cfg(novarocks_dev_controls)]
+        self.emit_diagnostic("logical_finish_service_returned", Some(service));
+        let next = if matches!(self.core_next, NextStep::Finished) {
+            NextStep::Finished
+        } else {
+            NextStep::Runnable
+        };
         Ok(StepResult::new(output, next, 0))
     }
 }

@@ -24,6 +24,7 @@ use crate::{
             EvaluatedPage, IndexPurpose,
         },
         pipeline::{
+            driver_step::{DriverTurn, WorkPages},
             operator::{
                 InputConstructionOwner, input_construction::try_runtime_input_construction_factory,
             },
@@ -41,7 +42,7 @@ use arrow::{
 };
 use novarocks_functions::KernelEvaluationControl;
 use novarocks_spi::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroU64};
 
 struct Control;
 
@@ -82,6 +83,19 @@ fn work_pages(rows: u32) -> WorkPages {
         max_rows: NonZeroU32::new(rows).unwrap(),
         ..ENGINE_OUTPUT_POLICY
     })
+}
+
+fn with_content_page<T>(
+    pages: WorkPages,
+    used: usize,
+    conversions: &mut ValueConversionContext,
+    run: impl FnOnce(&mut DriverStep<'_>) -> T,
+) -> T {
+    let control = RuntimeErrorState::default();
+    let mut turn = DriverTurn::with_pages(NonZeroU64::MIN, pages);
+    let mut ctx = DriverStep::new(&control, &mut turn, conversions);
+    assert_eq!(ctx.step_work().take(pages.rows(), used), used);
+    run(&mut ctx)
 }
 
 fn build_index(arrays: &[ArrayRef], events: Vec<i8>, work: &BulkWork<'_>) -> ContentApplyIndex {
@@ -146,15 +160,21 @@ fn build_index(arrays: &[ArrayRef], events: Vec<i8>, work: &BulkWork<'_>) -> Con
     }
     let ready = graph.take_ready(work).unwrap().unwrap();
     let mut finalizer = WeightFinalizer::new(ready, sealed_weights, work).unwrap();
+    let mut conversions = ValueConversionContext::default();
     loop {
-        let previous = finalizer.keys.values.len() + finalizer.consumed;
-        let finished = finalizer.advance(work_pages(2), work).unwrap();
-        let current = finalizer.keys.values.len() + finalizer.consumed;
+        let finished = with_content_page(work_pages(2), 1, &mut conversions, |ctx| {
+            let finished = finalizer.advance(ctx, work).unwrap();
+            let visits = ctx.step_work().visits();
+            if finished {
+                assert!(visits <= 2);
+            } else {
+                assert_eq!(visits, 2);
+            }
+            finished
+        });
         if finished {
-            assert!(current - previous <= 2);
             break;
         }
-        assert_eq!(current - previous, 2);
     }
     finalizer.finish(work).unwrap()
 }
@@ -237,12 +257,11 @@ fn net_weights_drive_distinct_location_selection_and_tail_counts() {
     let page_rows = NonZeroUsize::new(1).unwrap();
     let pages = work_pages(2);
     while tail.counts().is_none() {
-        if let Some(page) = tail
-            .next_page(&index, page_rows, pages, &mut conversions, &work, || {
-                Ok(false)
-            })
-            .unwrap()
-        {
+        let page = with_content_page(pages, 1, &mut conversions, |ctx| {
+            tail.next_page(&index, page_rows, ctx, &work, || Ok(false))
+                .unwrap()
+        });
+        if let Some(page) = page {
             let values = page.arrays()[0]
                 .as_any()
                 .downcast_ref::<Int64Array>()
@@ -281,18 +300,21 @@ fn tail_bounds_zero_weight_visits_in_output_and_verification() {
     let output_rows = NonZeroUsize::new(3).unwrap();
     let pages = work_pages(1);
     for next in 1..=3 {
-        let page = output
-            .next_page(&index, output_rows, pages, &mut conversions, &work, || {
-                panic!("zero insertion weight cannot produce an output candidate")
-            })
-            .unwrap();
-        assert!(page.is_none());
-        assert_eq!(output.next, next);
-
-        prefix
-            .verify_next(&index, pages, &mut conversions, &work)
-            .unwrap();
-        assert_eq!(prefix.next, next);
+        for (already_used, expected) in [(1, next - 1), (0, next)] {
+            with_content_page(pages, already_used, &mut conversions, |ctx| {
+                let page = output
+                    .next_page(&index, output_rows, ctx, &work, || {
+                        panic!("zero insertion weight cannot produce an output candidate")
+                    })
+                    .unwrap();
+                assert!(page.is_none());
+                assert_eq!(output.next, expected);
+            });
+            with_content_page(pages, already_used, &mut conversions, |ctx| {
+                prefix.verify_next(&index, ctx, &work).unwrap();
+                assert_eq!(prefix.next, expected);
+            });
+        }
         assert_eq!(output.counts().is_some(), next == 3);
         assert_eq!(prefix.counts().is_some(), next == 3);
     }
@@ -306,15 +328,11 @@ fn read_only_prefix_survives_later_visible_weight_cancellation() {
     let value = |rows| Arc::new(Int64Array::from(rows)) as ArrayRef;
     let compare = |index: &ContentApplyIndex| {
         let mut proof = ContentApplyTail::new(0..index.len(), index).unwrap();
+        let mut conversions = ValueConversionContext::default();
         while proof.counts().is_none() {
-            proof
-                .verify_next(
-                    index,
-                    work_pages(1),
-                    &mut ValueConversionContext::default(),
-                    &work,
-                )
-                .unwrap();
+            with_content_page(work_pages(1), 0, &mut conversions, |ctx| {
+                proof.verify_next(index, ctx, &work).unwrap();
+            });
         }
         proof.counts().unwrap()
     };

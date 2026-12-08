@@ -2781,29 +2781,20 @@ impl DataStreamSinkOperator {
     }
 
     fn pending_payloads_can_send(&self) -> bool {
-        for (idx, payload) in self.pending_payloads_per_dest.iter().enumerate() {
-            if payload.is_none() {
-                continue;
-            }
-            match self.destination_state_at(idx) {
-                // A payload parked on an edge that has no send permission yet
-                // is the whole of a closed edge's backpressure: it keeps its
-                // single per-destination slot and the sink stops taking input.
-                Some(EdgeSendState::AwaitingPermission) => return false,
-                // A withdrawn edge's payload is dropped on the next flush, so
-                // it must not hold this sink back.
-                Some(EdgeSendState::NormallyCanceled) => continue,
-                None | Some(EdgeSendState::Open) => {}
-            }
-            let destination = &self.destinations()[idx];
-            let Ok(stream) = self.stream_for_destination(destination) else {
-                return true; // A real publication surfaces the typed binding error.
-            };
-            if !self.send_group.can_publish(stream) {
-                return false;
-            }
+        self.pending_payloads_per_dest
+            .iter()
+            .enumerate()
+            .all(|(index, payload)| payload.is_none() || self.can_flush_parked_payload(index))
+    }
+
+    fn can_flush_parked_payload(&self, index: usize) -> bool {
+        match self.destination_state_at(index) {
+            Some(EdgeSendState::AwaitingPermission) => false,
+            Some(EdgeSendState::NormallyCanceled) => true,
+            None | Some(EdgeSendState::Open) => self
+                .stream_for_destination(&self.destinations()[index])
+                .map_or(true, |stream| self.send_group.can_publish(stream)),
         }
-        true
     }
 
     fn should_flush_pending_dest(&self, dest_idx: usize, force: bool) -> bool {
@@ -3617,10 +3608,15 @@ impl DataStreamSinkOperator {
 
     fn flush_pending(&mut self, force: bool) -> ExecutionResult<()> {
         self.ensure_pending_buffers_initialized();
-        let destinations = self.destinations().to_vec();
+        let mut destinations = self
+            .destinations()
+            .iter()
+            .cloned()
+            .map(|destination| (destination, false))
+            .collect::<Vec<_>>();
         // Every staged allocation has already started publication. Move or
         // discard it even if its output is now at the soft threshold.
-        for (index, destination) in destinations.iter().enumerate() {
+        for (index, (destination, retried)) in destinations.iter_mut().enumerate() {
             if Self::is_pseudo_destination(destination) {
                 continue;
             }
@@ -3638,31 +3634,28 @@ impl DataStreamSinkOperator {
             if let Some(payload) = self.pending_payloads_per_dest[index].take() {
                 let outcome = self.try_enqueue_payload(destination, payload)?;
                 self.settle_enqueue(index, outcome)?;
+                *retried = true;
             }
         }
 
         let broadcast = self.input.output_partition_type == DataStreamPartitionType::Unpartitioned;
-        loop {
-            if broadcast && !self.can_start_publication() {
-                return Ok(());
-            }
-            let mut progressed = false;
-            for (index, destination) in destinations.iter().enumerate() {
-                if Self::is_pseudo_destination(destination)
-                    || self.pending_payloads_per_dest[index].is_some()
-                    || self.destination_withdrawn(index)
-                {
-                    continue;
-                }
-                if !broadcast && !self.can_start_publication() {
-                    return Ok(());
-                }
-                progressed |= self.flush_one_unit(index, destination, force)?;
-            }
-            if !force || !progressed {
-                return Ok(());
-            }
+        if broadcast && !self.can_start_publication() {
+            return Ok(());
         }
+        for (index, (destination, retried)) in destinations.iter().enumerate() {
+            if Self::is_pseudo_destination(destination)
+                || (force && *retried)
+                || self.pending_payloads_per_dest[index].is_some()
+                || self.destination_withdrawn(index)
+            {
+                continue;
+            }
+            if !broadcast && !self.can_start_publication() {
+                return Ok(());
+            }
+            self.flush_one_unit(index, destination, force)?;
+        }
+        Ok(())
     }
 
     fn flush_one_unit(
@@ -3670,20 +3663,25 @@ impl DataStreamSinkOperator {
         index: usize,
         destination: &TaskDestination,
         force: bool,
-    ) -> ExecutionResult<bool> {
+    ) -> ExecutionResult<()> {
         while self.should_flush_pending_dest(index, force) {
             let Some(chunk) = self.drain_pending_chunk(index)? else {
-                return Ok(false);
+                break;
             };
             let outcome = self.transmit_partition(destination, &chunk)?;
             if let PayloadEnqueue::Oversized { encoded_len } = outcome {
                 self.requeue_encoded_oversize(index, chunk, encoded_len)?;
+                if force {
+                    // The first original slice is runnable on the next
+                    // finishing step and has not consumed a sequence.
+                    break;
+                }
                 continue;
             }
             self.settle_enqueue(index, outcome)?;
-            return Ok(true);
+            break;
         }
-        Ok(false)
+        Ok(())
     }
 
     fn settle_enqueue(&mut self, index: usize, outcome: PayloadEnqueue) -> ExecutionResult<()> {
@@ -4001,7 +3999,11 @@ impl DataStreamSinkOperator {
             return NextStep::Finished;
         }
         if self.pending_chunks_can_encode(finishing)
-            || (self.has_pending_payloads() && self.pending_payloads_can_send())
+            || self
+                .pending_payloads_per_dest
+                .iter()
+                .enumerate()
+                .any(|(index, payload)| payload.is_some() && self.can_flush_parked_payload(index))
             || (finishing
                 && !self.has_pending_data()
                 && self.owes_end_of_stream()

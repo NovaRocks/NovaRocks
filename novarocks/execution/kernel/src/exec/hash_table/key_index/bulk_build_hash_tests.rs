@@ -194,6 +194,77 @@ fn drive(
 }
 
 #[test]
+fn hash_materialization_charges_each_skipped_partition_to_the_shared_page() {
+    use novarocks_spi::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
+    use std::num::NonZeroU32;
+
+    let (owner, tracker) = fixture();
+    let ports = work(owner.as_ref(), &tracker, &Control);
+    let (input, expected) = bytes_input(
+        IndexPurpose::KeyIds,
+        NullPolicy::Equal,
+        true,
+        1,
+        6,
+        false,
+        &ports,
+    );
+    let partitions = NonZeroUsize::new(8).unwrap();
+    let graph = BulkBuildGraph::begin(input, partitions, NonZeroUsize::MIN, &ports).unwrap();
+    let (_, _, materializing) = drive(&graph, &ports, Some(Phase::HashMaterialize));
+    let materializing = materializing.unwrap_or_else(|| task(&graph, &ports));
+    assert_eq!(materializing.phase(), Phase::HashMaterialize);
+    let pages = WorkPages::new(ScanOutputPolicy {
+        max_rows: NonZeroU32::MIN,
+        ..ENGINE_OUTPUT_POLICY
+    });
+    let mut step = StepWork::default();
+    assert_eq!(step.take(pages.rows(), 1), 1);
+    assert!(
+        graph
+            .claim_with_delivery(&ports, None, pages, &mut step)
+            .unwrap()
+            .is_none()
+    );
+
+    // Hash zero puts one original chunk in partition zero. Its boundary and
+    // the following seven empty partitions each take a whole one-row step.
+    for _ in 0..partitions.get() {
+        let mut step = StepWork::default();
+        assert!(
+            graph
+                .claim_with_delivery(&ports, None, pages, &mut step)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(step.visits(), 1);
+        assert_eq!(graph.phase().unwrap(), Phase::HashMaterialize);
+    }
+    let mut step = StepWork::default();
+    assert!(matches!(
+        graph
+            .claim_with_delivery(&ports, None, pages, &mut step)
+            .unwrap(),
+        Some(Claim::Pending)
+    ));
+    assert_eq!(step.visits(), 0);
+    assert!(graph.take_ready(&ports).unwrap().is_none());
+
+    let mut complete = finish(materializing, &ports);
+    graph.complete(&mut complete, &ports).unwrap();
+    let (ready, _, _) = drive(&graph, &ports, None);
+    let ready = ready.unwrap();
+    let occurrences = ready
+        .assignments()
+        .map(|assignment| assignment.matches().len())
+        .sum::<usize>();
+    assert_eq!(
+        occurrences,
+        expected.iter().map(|(_, rows)| rows.len()).sum::<usize>()
+    );
+}
+
+#[test]
 fn hash_graph_parallel_tasks_close_all_physical_rows_and_compact_fragmented_representatives() {
     for zero_hash in [false, true] {
         let (owner, tracker) = fixture();

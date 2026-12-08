@@ -3985,10 +3985,17 @@ fn typed_finish_waits_for_every_kind_end_and_emits_exact_verification_after_row_
     use crate::exec::operators::{
         logical_change_summary::tests::IngressFixture, setop::union_all_shared::UnionAllSharedState,
     };
-    use crate::exec::pipeline::driver_step::DriverTurn;
+    use crate::exec::pipeline::driver_step::{DriverTurn, WorkPages};
     use novarocks_result_types::{
         DeleteVerificationCounts, LogicalChangeCounts, PerKind, SummaryKind, SummaryValue,
     };
+    use novarocks_spi::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
+    use std::num::{NonZeroU32, NonZeroU64};
+
+    let pages = WorkPages::new(ScanOutputPolicy {
+        max_rows: NonZeroU32::MIN,
+        ..ENGINE_OUTPUT_POLICY
+    });
     for with_counts in [false, true] {
         let state = IngressFixture::task_state(&RuntimeState::default());
         let writers = UnionAllSharedState::new_with_limits(1, 901, 1, 1);
@@ -4023,29 +4030,62 @@ fn typed_finish_waits_for_every_kind_end_and_emits_exact_verification_after_row_
             false,
         );
         let errors = state.error_state();
-        let mut work = DriverTurn::new(std::num::NonZeroU64::MIN);
+        let mut work = DriverTurn::with_pages(NonZeroU64::MIN, pages);
         let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
+        {
+            let mut ctx = DriverStep::new(&errors, &mut work, &mut conversions);
+            assert_eq!(ctx.step_work().take(pages.rows(), 1), 1);
+            let step = source.drive(&mut ctx).unwrap();
+            assert!(step.output.is_none());
+            assert!(matches!(step.next, NextStep::Runnable));
+            assert_eq!(ctx.step_work().visits(), 1);
+        }
+        let mut blocked = None;
         for _ in 0..120 {
-            let step = source
-                .drive(&mut DriverStep::new(&errors, &mut work, &mut conversions))
-                .unwrap();
+            let mut ctx = DriverStep::new(&errors, &mut work, &mut conversions);
+            let step = source.drive(&mut ctx).unwrap();
+            assert!(ctx.step_work().visits() <= 1);
             assert!(
                 step.output.is_none(),
                 "coverage DATA and another kind's EOS cannot finalize verification"
             );
             assert!(!matches!(step.next, NextStep::Finished));
+            if let NextStep::Wait(wait) = step.next {
+                blocked = Some(wait);
+                break;
+            }
+        }
+        let blocked = blocked.expect("the one-row sweep must finish and park on the summary End");
+        assert_eq!(blocked.reason, WaitReason::Input);
+        assert!(
+            Arc::ptr_eq(&blocked.observable, &source.control_observable().unwrap()),
+            "the combined wait must keep the original source observable"
+        );
+        assert!(!blocked.is_ready());
+        {
+            let mut ctx = DriverStep::new(&errors, &mut work, &mut conversions);
+            assert_eq!(source.poll_control(&mut ctx).unwrap(), ControlStep::Active);
+            assert_eq!(ctx.step_work().visits(), 0);
+            assert!(matches!(
+                source.drive(&mut ctx).unwrap().next,
+                NextStep::Wait(wait) if wait.observed_generation == blocked.observed_generation
+            ));
         }
         assert!(
             writers.need_input(),
             "writer input drains independently of verification End"
         );
         verification.send_value(0, 2, None, true);
+        assert!(
+            blocked.is_ready(),
+            "the original End notification wakes the sweep"
+        );
         let mut outputs = Vec::new();
         let mut finished = false;
         for _ in 0..240 {
-            let step = source
-                .drive(&mut DriverStep::new(&errors, &mut work, &mut conversions))
-                .unwrap();
+            let mut ctx = DriverStep::new(&errors, &mut work, &mut conversions);
+            let step = source.drive(&mut ctx).unwrap();
+            assert!(ctx.step_work().visits() <= 1);
             outputs.extend(step.output);
             if matches!(step.next, NextStep::Finished) {
                 finished = true;

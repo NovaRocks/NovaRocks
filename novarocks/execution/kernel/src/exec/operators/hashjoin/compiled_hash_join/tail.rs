@@ -382,6 +382,10 @@ impl SourceKernel for JoinTail {
             if frame.completion.published()?.is_none() {
                 return Ok(self.wait(observable, generation));
             }
+            let page_rows = ctx.pages().rows();
+            if ctx.step_work().remaining(page_rows) == 0 {
+                return Ok(StepResult::new(None, NextStep::Runnable, 0));
+            }
             let prep = self
                 .prepared
                 .as_ref()
@@ -400,9 +404,8 @@ impl SourceKernel for JoinTail {
                     .ok_or(ConstructionFailure::MissingOwner)?,
                 control: &self.control,
             };
-            let pages = ctx.pages();
-            let page_rows = NonZeroUsize::new(pages.rows()).expect("nonzero working range");
-            let ranges = frame.tails(page_rows, &work)?;
+            let range_rows = NonZeroUsize::new(page_rows).expect("nonzero working range");
+            let ranges = frame.tails(range_rows, &work)?;
             if self.obligation.is_none() {
                 match ranges.claim()? {
                     TailClaim::Pending => return Ok(self.wait(observable, generation)),
@@ -431,7 +434,7 @@ impl SourceKernel for JoinTail {
                 build_contract("tail publication has no original fixed match bitmap")
             })?;
             let remaining = lease.rows().end - self.position;
-            let visits = remaining.min(page_rows.get());
+            let visits = ctx.step_work().take(page_rows, remaining);
             let mut pair_page = PairPage::new(work.owner);
             for _ in 0..visits {
                 self.control.checkpoint(0)?;

@@ -1252,12 +1252,21 @@ fn a_closed_edge_does_not_stall_a_destination_that_can_send() {
     op.buffer_chunk(typed_int64_chunk(8)).expect("buffer chunk");
     op.buffer_chunk(typed_int64_chunk(9))
         .expect("buffer buffered tail");
-    op.flush_pending(true).expect("flush pending");
+    op.advance_finish().expect("start finishing");
 
     assert!(
         op.pending_payloads_per_dest[0].is_some(),
         "the closed edge parks its own payload"
     );
+    assert_eq!(op.pending_per_dest[0].len(), 1);
+    assert!(op.pending_payloads_per_dest[1].is_none());
+    assert_eq!(op.pending_per_dest[1].len(), 1);
+    assert!(matches!(
+        op.next_work(op.send_observable.generation()),
+        NextStep::Runnable
+    ));
+    op.advance_finish()
+        .expect("continue flushing the open edge");
     assert_eq!(op.pending_per_dest[0].len(), 1);
     assert!(
         op.pending_payloads_per_dest[1].is_none() && op.pending_per_dest[1].is_empty(),
@@ -1349,6 +1358,85 @@ fn a_closed_edge_holds_at_most_one_payload_and_stops_taking_input() {
     );
 }
 
+#[test]
+fn each_finishing_step_publishes_one_unit_per_stream_before_end() {
+    for partition in [
+        DataStreamPartitionType::Unpartitioned,
+        DataStreamPartitionType::Random,
+    ] {
+        let fixture = Fixture::new();
+        let runtime = fixture.state();
+        let transport = fixture.transport();
+        let mut sink = make_test_operator(&fixture);
+        let broadcast = partition == DataStreamPartitionType::Unpartitioned;
+        sink.input.output_partition_type = partition;
+        gate_destinations(
+            &mut sink,
+            vec![
+                destination_with_task_key(&fixture, 1),
+                destination_with_task_key(&fixture, 2),
+            ],
+        );
+        prepare_test_operator(&fixture, &mut sink);
+        open_edges(&sink, &[edge_id(1), edge_id(2)]);
+        let destinations = sink
+            .destinations()
+            .iter()
+            .map(|destination| *destination.task_key())
+            .collect::<Vec<_>>();
+        for value in 0..if broadcast { 3 } else { 6 } {
+            sink.buffer_chunk(typed_int64_chunk_from(value, 1)).unwrap();
+        }
+        assert_eq!(sink.pending_per_dest[0].len(), 3);
+        assert_eq!(sink.pending_per_dest[1].len(), 3);
+
+        for sequence in 1..=3 {
+            let phase = if sequence == 1 {
+                SinkKernel::finish_for_test(&mut sink, &runtime)
+            } else {
+                SinkKernel::poll_for_test(&mut sink, &runtime)
+            }
+            .unwrap();
+            let frames = transport.take_frames();
+            for (ordinal, destination) in destinations.iter().enumerate() {
+                let [unit] = frames
+                    .iter()
+                    .filter(|frame| frame.receiver.stream.destination_task_key() == *destination)
+                    .flat_map(|frame| &frame.receiver.units)
+                    .collect::<Vec<_>>()[..]
+                else {
+                    panic!("each stream advances exactly one Unit per ending callback")
+                };
+                assert_eq!(unit.range.sequence.get(), sequence);
+                let value = if broadcast {
+                    sequence as i64 - 1
+                } else {
+                    2 * (sequence as i64 - 1) + ordinal as i64
+                };
+                assert_eq!(decoded_int64_rows(&sink, &unit.payload), [value]);
+            }
+            let ends = transport.take_ends();
+            if sequence < 3 {
+                assert!(matches!(phase.next, NextStep::Runnable));
+                assert!(ends.is_empty());
+            } else {
+                assert!(matches!(phase.next, NextStep::Finished));
+                assert_eq!(ends.len(), destinations.len());
+                for destination in &destinations {
+                    let (_, end) = ends
+                        .iter()
+                        .find(|(stream, _)| stream.destination_task_key() == *destination)
+                        .unwrap();
+                    assert_eq!(end.sequence.get(), sequence + 1);
+                }
+            }
+        }
+        assert!(!sink.has_pending_data());
+        assert!(SinkKernel::poll_for_test(&mut sink, &runtime).is_ok());
+        assert!(transport.take_ends().is_empty());
+    }
+}
+
 /// A producer whose input drains before its edge opens is a normal race,
 /// not a failure: the open follows a round trip after every destination
 /// acknowledges creation, and a small fragment can finish reading sooner.
@@ -1361,6 +1449,8 @@ fn finishing_before_an_edge_opens_waits_instead_of_failing() {
     gate_destinations(&mut op, vec![make_test_destination(&fixture)]);
     prepare_test_operator(&fixture, &mut op);
     op.buffer_chunk(typed_int64_chunk(8)).expect("buffer chunk");
+    op.buffer_chunk(typed_int64_chunk_from(8, 2))
+        .expect("buffer next window");
     let parked =
         SinkKernel::finish_for_test(&mut op, &runtime).expect("closed edge parks finalization");
     let NextStep::Wait(wait) = parked.next else {
@@ -1390,9 +1480,32 @@ fn finishing_before_an_edge_opens_waits_instead_of_failing() {
         ),
         "only the worker can drain the now-admitted payload"
     );
-    let completed =
+    let transport = fixture.transport();
+    let resumed =
         SinkKernel::poll_for_test(&mut op, &runtime).expect("resume the same finalization");
+    assert!(matches!(resumed.next, NextStep::Runnable));
+    assert_eq!(op.pending_per_dest[0].len(), 1);
+    assert!(op.pending_payloads_per_dest[0].is_none());
+    let frames = transport.take_frames();
+    assert_eq!(frames.len(), 1);
+    assert_eq!(frames[0].receiver.units.len(), 1);
+    assert_eq!(frames[0].receiver.units[0].range.sequence.get(), 1);
+    assert!(transport.take_ends().is_empty());
+
+    let completed =
+        SinkKernel::poll_for_test(&mut op, &runtime).expect("finish the next original window");
     assert!(matches!(completed.next, NextStep::Finished));
+    let frames = transport.take_frames();
+    assert_eq!(frames.len(), 1);
+    assert_eq!(frames[0].receiver.units.len(), 1);
+    assert_eq!(frames[0].receiver.units[0].range.sequence.get(), 2);
+    assert_eq!(
+        decoded_int64_rows(&op, &frames[0].receiver.units[0].payload),
+        [8, 9]
+    );
+    let ends = transport.take_ends();
+    assert_eq!(ends.len(), 1);
+    assert_eq!(ends[0].1.sequence.get(), 3);
     assert!(!op.has_pending_data());
     assert!(!op.owes_end_of_stream());
 }
@@ -2027,6 +2140,18 @@ fn prepared_destination(fixture: &Fixture) -> DataStreamSinkOperator {
     op
 }
 
+fn flush_split_windows(sink: &mut DataStreamSinkOperator, rows: usize) {
+    // Every oversized attempt splits one window into at least two shorter
+    // windows. A binary split tree has at most twice as many nodes as rows.
+    for _ in 0..2 * rows {
+        if !sink.has_pending_data() {
+            return;
+        }
+        sink.flush_pending(true).unwrap();
+    }
+    panic!("the original split windows did not fully drain");
+}
+
 #[test]
 fn encoded_multirow_over_the_unit_bound_is_split_in_order_without_consuming_a_sequence() {
     let one_row = {
@@ -2054,6 +2179,9 @@ fn encoded_multirow_over_the_unit_bound_is_split_in_order_without_consuming_a_se
     sink.max_unit_payload_bytes = many_rows - 1;
     sink.buffer_chunk(typed_int64_chunk(32)).unwrap();
     sink.flush_pending(true).unwrap();
+    assert!(fixture.transport().frames().is_empty());
+    assert!(sink.pending_per_dest[0].len() > 1);
+    flush_split_windows(&mut sink, 32);
     let frames = fixture.transport().frames();
     assert!(
         frames.len() > 1,
@@ -2176,7 +2304,7 @@ fn real_sender_requeues_nested_dictionary_expansion_using_encoded_window_geometr
     let mut sink = prepared_nested_destination(&fixture, &selected);
     sink.max_unit_payload_bytes = minimum + 256;
     queue_selected_window(&mut sink, selected);
-    sink.flush_pending(true).unwrap();
+    flush_split_windows(&mut sink, 6);
     let frames = fixture.transport().frames();
     assert!(frames.len() > 1);
     let mut labels = Vec::new();
