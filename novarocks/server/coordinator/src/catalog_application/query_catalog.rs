@@ -32,6 +32,7 @@
 use crate::connector::schema_creation::CoordinatorSchemaLoad;
 use std::sync::{Arc, RwLock};
 
+use novarocks_sql::compiler::CatalogRelationMissingKind;
 use novarocks_sql::planning::catalog::PlannerMemoryCatalog;
 
 mod registry;
@@ -51,6 +52,7 @@ pub use service::QueryCatalogService;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CatalogResolutionError {
     Missing {
+        kind: CatalogRelationMissingKind,
         reason: String,
     },
     Failed {
@@ -67,7 +69,12 @@ pub enum CatalogResolutionError {
 
 impl CatalogResolutionError {
     pub fn missing(reason: impl Into<String>) -> Self {
+        Self::missing_with_kind(CatalogRelationMissingKind::Table, reason)
+    }
+
+    pub fn missing_with_kind(kind: CatalogRelationMissingKind, reason: impl Into<String>) -> Self {
         Self::Missing {
+            kind,
             reason: reason.into(),
         }
     }
@@ -146,7 +153,7 @@ impl CatalogResolutionError {
 
     pub fn into_compile(self) -> novarocks_sql::compiler::SqlCompileError {
         match self {
-            Self::Missing { reason } => {
+            Self::Missing { reason, .. } => {
                 novarocks_sql::compiler::SqlCompileError::Compilation(reason)
             }
             Self::Failed { error, .. } => error,
@@ -155,14 +162,14 @@ impl CatalogResolutionError {
 
     pub fn message(&self) -> &str {
         match self {
-            Self::Missing { reason } => reason,
+            Self::Missing { reason, .. } => reason,
             Self::Failed { message, .. } => message,
         }
     }
 
     pub fn into_message(self) -> String {
         match self {
-            Self::Missing { reason } => reason,
+            Self::Missing { reason, .. } => reason,
             Self::Failed { message, .. } => message,
         }
     }
@@ -575,6 +582,7 @@ mod typed_resolution_tests {
         assert_eq!(
             missing,
             CatalogResolutionError::Missing {
+                kind: CatalogRelationMissingKind::Table,
                 reason: "unknown table: sales.orders".to_string(),
             }
         );

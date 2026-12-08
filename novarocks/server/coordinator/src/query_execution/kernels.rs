@@ -729,13 +729,22 @@ impl SessionCatalogPort for SessionCatalogResolver {
             .require_ready(&instance_id)
             .map(|_| ())
             .map_err(|error| {
-                let kind = match error.kind() {
-                    novarocks_catalog::CatalogApplicationErrorKind::Unavailable => {
-                        QueryServiceErrorKind::Unavailable
+                use novarocks_catalog::CatalogApplicationErrorKind;
+                match error.kind() {
+                    CatalogApplicationErrorKind::NotFound => {
+                        novarocks_query::sql::trino_admission::UseAdmitError::catalog_not_found(
+                            catalog_name,
+                        )
                     }
-                    _ => QueryServiceErrorKind::BadDatabase,
-                };
-                QueryServiceError::new(kind, error.to_string())
+                    CatalogApplicationErrorKind::Unavailable => QueryServiceError::new(
+                        QueryServiceErrorKind::Unavailable,
+                        error.to_string(),
+                    ),
+                    _ => QueryServiceError::new(
+                        QueryServiceErrorKind::BadDatabase,
+                        error.to_string(),
+                    ),
+                }
             })
     }
 
@@ -757,7 +766,6 @@ impl SessionCatalogPort for SessionCatalogResolver {
                 .any(|schema| schema == namespace_name));
         }
         if namespace_name == novarocks_types::naming::INFORMATION_SCHEMA {
-            self.require_external_catalog_ready(catalog_name)?;
             return Ok(true);
         }
         crate::connector::metadata_namespace_exists_async(
@@ -767,7 +775,19 @@ impl SessionCatalogPort for SessionCatalogResolver {
             namespace_name,
         )
         .await
-        .map_err(|error| QueryServiceError::new(QueryServiceErrorKind::Internal, error))
+        .map_err(|error| {
+            use novarocks_failure_types::SharedFailureCause;
+            let cause = std::error::Error::source(&error)
+                .and_then(|source| source.downcast_ref::<SharedFailureCause>())
+                .cloned()
+                .unwrap_or_else(|| {
+                    SharedFailureCause::from_static_detail(
+                        error,
+                        "Connector namespace observation failed",
+                    )
+                });
+            QueryServiceError::from_failure_cause(cause)
+        })
     }
 }
 
@@ -885,7 +905,16 @@ mod session_catalog_tests {
         crate::task_execution::blocking_io::tests::until(|| control.snapshot().scopes.is_empty());
         control.close_admission();
         assert!(control.shutdown().is_ok());
-        assert_eq!(error.kind(), QueryServiceErrorKind::Internal);
-        assert!(error.message().contains("connector request was cancelled"));
+        let cause = error
+            .failure_cause()
+            .expect("original namespace cancellation");
+        let connector = cause
+            .downcast_ref::<novarocks_spi::connector::ConnectorError>()
+            .unwrap();
+        assert_eq!(
+            connector.kind(),
+            novarocks_spi::connector::ConnectorErrorKind::Cancelled
+        );
+        assert_eq!(connector.message(), "connector request was cancelled");
     }
 }

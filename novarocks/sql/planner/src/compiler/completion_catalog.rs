@@ -21,11 +21,13 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use novarocks_spi::connector::{ConnectorInstanceId, ConnectorProviderBindingKey};
 use novarocks_sql_parser::ast::{self, Visit};
-use novarocks_types::naming::{TableIdentity, normalize_identifier, resolve_catalog_table_name};
+use novarocks_types::naming::{
+    TableIdentity, normalize_catalog_name, normalize_identifier, resolve_catalog_table_name,
+};
 
 use super::completion::{
-    CatalogLookupTarget, CatalogRelationFact, CatalogRelationNeed, CatalogRelationOutcome,
-    CatalogTableSelection, CompileNeedId,
+    CatalogLookupTarget, CatalogRelationFact, CatalogRelationMissingKind, CatalogRelationNeed,
+    CatalogRelationOutcome, CatalogTableSelection, CompileNeedId,
 };
 use super::{CatalogQualifications, SqlCompileError};
 use crate::catalog::{
@@ -1413,7 +1415,10 @@ enum CatalogEntry {
     ),
     Resolved(Box<ResolvedAnalyzerTable>),
     View(std::sync::Arc<crate::catalog::SqlViewDefinition>),
-    Missing(Box<str>),
+    Missing {
+        kind: CatalogRelationMissingKind,
+        reason: Box<str>,
+    },
     SelectionRefused(Box<crate::analyze_error::AnalyzeError>),
 }
 
@@ -1471,7 +1476,10 @@ impl FactBackedCatalog {
                     CatalogEntry::Resolved(table.clone())
                 }
                 CatalogRelationOutcome::View(view) => CatalogEntry::View(view.clone()),
-                CatalogRelationOutcome::Missing { reason } => CatalogEntry::Missing(reason.clone()),
+                CatalogRelationOutcome::Missing { kind, reason } => CatalogEntry::Missing {
+                    kind: *kind,
+                    reason: reason.clone(),
+                },
                 CatalogRelationOutcome::SelectionRefused(error) => {
                     CatalogEntry::SelectionRefused(error.clone())
                 }
@@ -1575,7 +1583,7 @@ impl FactBackedCatalog {
             definition_context,
         )? {
             CatalogEntry::Resolved(table) => Ok(table.as_ref().clone()),
-            CatalogEntry::Missing(reason) => {
+            CatalogEntry::Missing { reason, .. } => {
                 Err(format!("catalog relation '{table}' is missing: {reason}"))
             }
             CatalogEntry::View(_) => Err(format!(
@@ -1617,7 +1625,7 @@ impl FactBackedCatalog {
             .map_err(AnalyzeError::internal)?
         {
             CatalogEntry::Resolved(table) => Ok(table.as_ref().clone()),
-            CatalogEntry::Missing(reason) => Err(AnalyzeError::unknown_table(
+            CatalogEntry::Missing { reason, .. } => Err(AnalyzeError::unknown_table(
                 reason.to_string(),
                 version.span,
             )),
@@ -1646,7 +1654,11 @@ impl FactBackedCatalog {
         // These names came from SQL syntax, unlike an absent fact for a
         // valid need. Preserve the naming author's capability refusal rather
         // than turning an unsupported quoted identifier into a protocol bug.
-        for name in catalog.into_iter().chain([database, view]) {
+        if let Some(catalog) = catalog {
+            normalize_catalog_name(catalog)
+                .map_err(crate::analyze_error::AnalyzeError::unsupported_expression_without_span)?;
+        }
+        for name in [database, view] {
             normalize_identifier(name)
                 .map_err(crate::analyze_error::AnalyzeError::unsupported_expression_without_span)?;
         }
@@ -1664,9 +1676,9 @@ impl FactBackedCatalog {
             .map_err(crate::analyze_error::AnalyzeError::internal)?;
         Ok(match entry {
             CatalogEntry::View(view) => Some(view.as_ref()),
-            CatalogEntry::Resolved(_) | CatalogEntry::Missing(_) | CatalogEntry::SystemTable(_) => {
-                None
-            }
+            CatalogEntry::Resolved(_)
+            | CatalogEntry::Missing { .. }
+            | CatalogEntry::SystemTable(_) => None,
             CatalogEntry::SelectionRefused(_) => {
                 return Err(crate::analyze_error::AnalyzeError::internal(
                     "historical selection cannot answer a Current view lookup",
@@ -1775,6 +1787,45 @@ impl PlannerTableProvider for FactBackedCatalog {
         )
     }
 
+    fn resolve_table_reference_for_analysis(
+        &self,
+        catalog: Option<&str>,
+        database: &str,
+        table: &str,
+        span: novarocks_sql_parser::Span,
+    ) -> Result<ResolvedAnalyzerTable, crate::analyze_error::AnalyzeError> {
+        use crate::analyze_error::AnalyzeError;
+        let entry = self
+            .entry_selected_in_context(
+                catalog,
+                database,
+                table,
+                CatalogLookupTarget::Table {
+                    mode: self.lookup_mode,
+                },
+                None,
+                !self.root_local_view_shadow,
+            )
+            .map_err(AnalyzeError::internal)?;
+        match entry {
+            CatalogEntry::Resolved(table) => Ok(table.as_ref().clone()),
+            CatalogEntry::Missing { kind, .. } => Err(AnalyzeError::missing_table_reference(
+                *kind,
+                catalog
+                    .or(self.current_catalog.as_deref())
+                    .unwrap_or(novarocks_types::naming::DEFAULT_CATALOG),
+                database,
+                table,
+                span,
+            )),
+            CatalogEntry::View(_)
+            | CatalogEntry::SystemTable(_)
+            | CatalogEntry::SelectionRefused(_) => Err(AnalyzeError::internal(
+                "catalog completion has no ordinary table fact for this reference",
+            )),
+        }
+    }
+
     fn view_definition_target(&self) -> Option<&TableIdentity> {
         self.definition_target.as_ref()
     }
@@ -1861,7 +1912,7 @@ impl PlannerTableProvider for FactBackedCatalog {
         key.quoted_metadata_binding = Some(found.binding.clone());
         let resolved = match self.entries.get(&key) {
             Some(CatalogEntry::Resolved(table)) => Ok(table.as_ref().clone()),
-            Some(CatalogEntry::Missing(reason)) => Err(reason.to_string()),
+            Some(CatalogEntry::Missing { reason, .. }) => Err(reason.to_string()),
             _ => Err(format!(
                 "metadata facts missing for `{}`",
                 found.authored.value

@@ -22,7 +22,8 @@ use crate::connector::schema_creation::CoordinatorSchemaLoad;
 use crate::query_execution::mv_assembly::refresh_preparation::io_gate::MvRefreshPreparationIo;
 use novarocks_spi::connector::*;
 use novarocks_sql::compiler::{
-    CatalogRelationFact, CatalogRelationNeed, CatalogTimeTravelResolution,
+    CatalogRelationFact, CatalogRelationMissingKind, CatalogRelationNeed,
+    CatalogTimeTravelResolution,
 };
 use novarocks_sql::planning::catalog::{
     SqlTimeTravelSnapshotBindingFacts, SqlViewColumn, SqlViewDefinition, SqlViewDialect,
@@ -526,26 +527,34 @@ async fn capture_statement_relation(
                             .map(StatementRelationObservation::View);
                     }
                     Ok(None) => {
-                        return Err(super::connector_table_resolution_error(
+                        return Err(classify_missing_statement_relation(
+                            need,
+                            io,
+                            &planning_pin,
+                            &identity,
+                            &context,
                             error,
-                            &identity.namespace,
-                            &identity.table,
-                        ));
+                        )
+                        .await);
                     }
                     // Connectors with only the ordinary view preparation capability keep it.
                     Err(error) if error.kind() == ConnectorErrorKind::Unsupported => {}
                     Err(error) => {
-                        return Err(super::connector_table_resolution_error(
+                        return Err(classify_missing_statement_relation(
+                            need,
+                            io,
+                            &planning_pin,
+                            &identity,
+                            &context,
                             error,
-                            &identity.namespace,
-                            &identity.table,
-                        ));
+                        )
+                        .await);
                     }
                 }
             }
             let value = match io {
                 StatementCatalogIo::Governed(io) => {
-                    io.view_metadata(&planning_pin, identity.clone(), context)
+                    io.view_metadata(&planning_pin, identity.clone(), context.clone())
                         .await
                 }
                 direct => {
@@ -555,7 +564,7 @@ async fn capture_statement_relation(
                             namespace: identity.namespace.clone(),
                             view: identity.table.clone(),
                         },
-                        context,
+                        context: context.clone(),
                     };
                     match direct {
                         StatementCatalogIo::Synchronous => {
@@ -566,17 +575,78 @@ async fn capture_statement_relation(
                         }
                     }
                 }
+            };
+            match value {
+                Ok(value) => project_view(value, planning_pin, &identity)
+                    .map(StatementRelationObservation::View),
+                Err(error) => Err(classify_missing_statement_relation(
+                    need,
+                    io,
+                    &planning_pin,
+                    &identity,
+                    &context,
+                    error,
+                )
+                .await),
             }
-            .map_err(|error| {
-                super::connector_table_resolution_error(error, &identity.namespace, &identity.table)
-            })?;
-            project_view(value, planning_pin, &identity).map(StatementRelationObservation::View)
         }
         Err(error) => Err(super::connector_table_resolution_error(
             error,
             &identity.namespace,
             &identity.table,
         )),
+    }
+}
+
+/// Only a failed ordinary table and view lookup needs a namespace check.
+/// Carry it out with the already-admitted provider generation and context.
+async fn classify_missing_statement_relation(
+    need: &CatalogRelationNeed,
+    io: StatementCatalogIo<'_>,
+    pin: &ConnectorControlPlanningPin,
+    identity: &ConnectorTableIdentity,
+    context: &ConnectorRequestContext,
+    error: ConnectorError,
+) -> CatalogResolutionError {
+    // Historical selectors and governed MV preparation own their own diagnostics.
+    if error.kind() != ConnectorErrorKind::NotFound
+        || need.version().is_some()
+        || matches!(io, StatementCatalogIo::Governed(_))
+    {
+        return super::connector_table_resolution_error(
+            error,
+            &identity.namespace,
+            &identity.table,
+        );
+    }
+
+    let metadata = pin.binding().metadata();
+    let request = ConnectorNamespaceRequest {
+        namespace: ConnectorNamespaceIdentity {
+            instance_id: identity.instance_id.clone(),
+            namespace: Arc::clone(&identity.namespace),
+        },
+        context: context.clone(),
+    };
+    if let Err(error) = crate::connector::validate_request_context_typed(context) {
+        return CatalogResolutionError::from_connector(error);
+    }
+    let exists = match io {
+        StatementCatalogIo::Synchronous => metadata.namespace_exists(request),
+        _ => metadata.namespace_exists_async(request).await,
+    };
+    match exists.and_then(|exists| {
+        crate::connector::validate_request_context_typed(context)?;
+        Ok(exists)
+    }) {
+        Ok(true) => {
+            super::connector_table_resolution_error(error, &identity.namespace, &identity.table)
+        }
+        Ok(false) => CatalogResolutionError::missing_with_kind(
+            CatalogRelationMissingKind::Schema,
+            format!("unknown database: {}", identity.namespace),
+        ),
+        Err(error) => CatalogResolutionError::from_connector(error),
     }
 }
 

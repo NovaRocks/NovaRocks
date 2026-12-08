@@ -22,6 +22,8 @@ use crate::sql::session::registry::{ResolvedSqlSessionProperty, ValidatedSession
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SetCatalogSchema {
+    /// The catalog written by qualified USE. A schema-only USE keeps the
+    /// current catalog and does not issue a catalog response header.
     pub catalog: Option<String>,
     pub schema: String,
 }
@@ -97,8 +99,14 @@ impl SessionEffects {
     pub fn append(&mut self, mut effects: Self) {
         self.prepared_statements
             .append(&mut effects.prepared_statements);
-        if effects.catalog_schema.is_some() {
-            self.catalog_schema = effects.catalog_schema.take();
+        if let Some(mut names) = effects.catalog_schema.take() {
+            if names.catalog.is_none() {
+                names.catalog = self
+                    .catalog_schema
+                    .take()
+                    .and_then(|current| current.catalog);
+            }
+            self.catalog_schema = Some(names);
         }
         self.properties.append(&mut effects.properties);
         for property in effects.reset_properties {
@@ -126,6 +134,26 @@ mod tests {
         state.apply_effects(&effects).unwrap();
         assert_eq!(state.current_catalog(), Some("lake"));
         assert_eq!(state.current_database(), "analytics");
+    }
+
+    #[test]
+    fn schema_only_use_keeps_the_explicit_local_catalog() {
+        use novarocks_types::naming::DEFAULT_CATALOG;
+
+        let mut state = SessionSqlState::default();
+        assert_eq!(state.explicit_catalog(), None);
+        let mut effects =
+            SessionEffects::set_catalog_schema(Some(DEFAULT_CATALOG.into()), "default".into());
+        effects.append(SessionEffects::set_catalog_schema(None, "analytics".into()));
+        state.apply_effects(&effects).unwrap();
+        assert_eq!(state.explicit_catalog(), Some(DEFAULT_CATALOG));
+        assert_eq!(state.current_catalog(), None);
+        assert_eq!(state.current_database(), "analytics");
+
+        let schema_only = SessionEffects::set_catalog_schema(None, "sales".into());
+        state.apply_effects(&schema_only).unwrap();
+        assert_eq!(state.explicit_catalog(), Some(DEFAULT_CATALOG));
+        assert_eq!(state.current_database(), "sales");
     }
     #[test]
     fn effects_keep_written_order_and_publish_admitted_inputs() {

@@ -1180,6 +1180,109 @@ fn located(line: u32, column: u32) -> QueryServiceError {
     ))
 }
 #[test]
+fn namespace_errors_match_trino_484() {
+    use novarocks_query::sql::trino_admission::UseAdmitError;
+    use novarocks_sql::analyze_error::AnalyzeErrorKind;
+    use novarocks_sql_parser::Span;
+
+    let unqualified_use = "\n  USE sales";
+    for (sql, error, code, name, message, position) in [
+        (
+            "USE lake.missing",
+            UseAdmitError::schema_not_found("lake", "missing"),
+            5,
+            "NOT_FOUND",
+            "Schema does not exist: lake.missing",
+            None,
+        ),
+        (
+            "USE missing_cat.sales",
+            UseAdmitError::catalog_not_found("missing_cat"),
+            44,
+            "CATALOG_NOT_FOUND",
+            "Catalog 'missing_cat' not found",
+            None,
+        ),
+        (
+            unqualified_use,
+            UseAdmitError::missing_catalog_name(unqualified_use, Span::new(3, 12)),
+            56,
+            "MISSING_CATALOG_NAME",
+            "line 2:3: Catalog must be specified when session catalog is not set",
+            Some(TrinoErrorLocation {
+                line_number: 2,
+                column_number: 3,
+            }),
+        ),
+    ] {
+        let wire = query_error(TrinoErrorSource::Service { error: &error, sql });
+        assert_eq!(
+            (wire.error_code, wire.error_name, wire.error_type),
+            (code, name, "USER_ERROR")
+        );
+        assert_eq!(wire.message, message);
+        assert_eq!(wire.error_location, position);
+    }
+
+    for (name, kind, code, wire_name, message) in [
+        (
+            "missing_cat.sales.t",
+            AnalyzeErrorKind::TableReferenceCatalogNotFound,
+            44,
+            "CATALOG_NOT_FOUND",
+            "Catalog 'missing_cat' not found",
+        ),
+        (
+            "lake.missing.t",
+            AnalyzeErrorKind::TableReferenceSchemaNotFound,
+            45,
+            "SCHEMA_NOT_FOUND",
+            "Schema 'missing' does not exist",
+        ),
+        (
+            "lake.sales.absent",
+            AnalyzeErrorKind::TableReferenceNotFound,
+            46,
+            "TABLE_NOT_FOUND",
+            "Table 'lake.sales.absent' does not exist",
+        ),
+    ] {
+        let sql = format!("SELECT * FROM {name}");
+        let span = Span::new(14, sql.len());
+        let error = QueryServiceError::from_user_error(UserError::from_descriptor(
+            kind.descriptor(),
+            message,
+            Some(span.to_user_error_location(&sql)),
+            RetryClass::Never,
+        ));
+        let wire = query_error(TrinoErrorSource::Service {
+            error: &error,
+            sql: &sql,
+        });
+        assert_eq!(
+            (wire.error_code, wire.error_name, wire.error_type),
+            (code, wire_name, "USER_ERROR")
+        );
+        assert_eq!(wire.message, format!("line 1:15: {message}"));
+        assert_eq!(
+            wire.error_location,
+            Some(TrinoErrorLocation {
+                line_number: 1,
+                column_number: 15
+            })
+        );
+    }
+
+    let error = QueryServiceError::new(QueryServiceErrorKind::BadDatabase, "original failure");
+    let wire = query_error(TrinoErrorSource::Service {
+        error: &error,
+        sql: "SHOW TABLES",
+    });
+    assert_eq!((wire.error_name, wire.error_code), ("SCHEMA_NOT_FOUND", 45));
+    assert_eq!(wire.message, "original failure");
+}
+
+#[test]
 fn location_requires_a_positive_real_utf8_boundary_in_the_original_sql() {
     let sql = "SELECT 1;\nSELECT 名";
     let error = located(2, 8);

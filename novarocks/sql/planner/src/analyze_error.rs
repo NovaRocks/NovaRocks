@@ -40,6 +40,21 @@ const UNKNOWN_SCHEMA: ErrorCodeDescriptor = ErrorCodeDescriptor {
     phase: ErrorPhase::Analyze,
     status: ErrorCodeStatus::Active,
 };
+const TABLE_REFERENCE_CATALOG_NOT_FOUND: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.table_reference_catalog_not_found"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
+const TABLE_REFERENCE_SCHEMA_NOT_FOUND: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.table_reference_schema_not_found"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
+const TABLE_REFERENCE_NOT_FOUND: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.table_reference_not_found"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
 const UNKNOWN_COLUMN: ErrorCodeDescriptor = ErrorCodeDescriptor {
     code: ErrorCodeId::new("sql.analyze.unknown_column"),
     phase: ErrorPhase::Analyze,
@@ -236,6 +251,9 @@ pub const ERROR_CODE_DESCRIPTORS: &[ErrorCodeDescriptor] = &[
     UNKNOWN_TABLE,
     UNKNOWN_CATALOG,
     UNKNOWN_SCHEMA,
+    TABLE_REFERENCE_CATALOG_NOT_FOUND,
+    TABLE_REFERENCE_SCHEMA_NOT_FOUND,
+    TABLE_REFERENCE_NOT_FOUND,
     UNKNOWN_COLUMN,
     UNKNOWN_FUNCTION,
     OPERATOR_NOT_FOUND,
@@ -277,6 +295,9 @@ pub enum AnalyzeErrorKind {
     UnknownTable,
     UnknownCatalog,
     UnknownSchema,
+    TableReferenceCatalogNotFound,
+    TableReferenceSchemaNotFound,
+    TableReferenceNotFound,
     UnknownColumn,
     UnknownFunction,
     OperatorNotFound,
@@ -326,6 +347,9 @@ impl AnalyzeErrorKind {
             Self::UnknownTable => UNKNOWN_TABLE,
             Self::UnknownCatalog => UNKNOWN_CATALOG,
             Self::UnknownSchema => UNKNOWN_SCHEMA,
+            Self::TableReferenceCatalogNotFound => TABLE_REFERENCE_CATALOG_NOT_FOUND,
+            Self::TableReferenceSchemaNotFound => TABLE_REFERENCE_SCHEMA_NOT_FOUND,
+            Self::TableReferenceNotFound => TABLE_REFERENCE_NOT_FOUND,
             Self::UnknownColumn => UNKNOWN_COLUMN,
             Self::UnknownFunction => UNKNOWN_FUNCTION,
             Self::OperatorNotFound => OPERATOR_NOT_FOUND,
@@ -672,6 +696,45 @@ impl AnalyzeError {
 
     pub fn unknown_table(message: impl Into<String>, span: Span) -> Self {
         Self::at(AnalyzeErrorKind::UnknownTable, message, span)
+    }
+
+    pub(crate) fn missing_table_reference(
+        missing: crate::compiler::CatalogRelationMissingKind,
+        catalog: &str,
+        schema: &str,
+        table: &str,
+        span: Span,
+    ) -> Self {
+        use crate::compiler::CatalogRelationMissingKind;
+        let (kind, message) = match missing {
+            CatalogRelationMissingKind::Catalog => (
+                AnalyzeErrorKind::TableReferenceCatalogNotFound,
+                format!("Catalog '{catalog}' not found"),
+            ),
+            CatalogRelationMissingKind::Schema => (
+                AnalyzeErrorKind::TableReferenceSchemaNotFound,
+                format!("Schema '{schema}' does not exist"),
+            ),
+            CatalogRelationMissingKind::Table => (
+                AnalyzeErrorKind::TableReferenceNotFound,
+                format!(
+                    "Table '{}' does not exist",
+                    [catalog, schema, table]
+                        .map(|part| {
+                            if part
+                                .bytes()
+                                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+                            {
+                                part.to_owned()
+                            } else {
+                                format!("\"{}\"", part.replace('"', "\"\""))
+                            }
+                        })
+                        .join(".")
+                ),
+            ),
+        };
+        Self::at(kind, message, span)
     }
 
     pub fn invalid_analyze_property(message: impl Into<String>) -> Self {

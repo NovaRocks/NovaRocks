@@ -80,13 +80,13 @@ use novarocks_query::session_outcome::{
 use novarocks_query::session_value::{PreparedStatementSnapshot, StatementSessionError};
 use novarocks_query::sql::catalog::SessionCatalogService;
 use novarocks_query::sql::session::{SessionExecutionSettings, SessionSqlState};
-use novarocks_query::sql::trino_admission::TrinoSessionAction;
+use novarocks_query::sql::trino_admission::{TrinoSessionAction, UseAdmitError};
 use novarocks_query::sql::{PreparedMaintenanceCall, ProductCommandRouter, ProductSqlCommand};
 use novarocks_query::statement_kind::StatementKind;
 use novarocks_sql_parser::ast;
 use novarocks_type_contract::CompileControlError;
 use novarocks_types::ClusterRole;
-use novarocks_types::naming::normalize_identifier;
+use novarocks_types::naming::{normalize_catalog_name, normalize_identifier};
 use novarocks_user_error::UserError;
 #[cfg(test)]
 use novarocks_workload_control::WorkRequest;
@@ -1208,12 +1208,17 @@ impl CoordinatorQuerySession {
         let (governed, deadline) =
             self.begin_session_action(&source, matches!(&work, TrinoSessionWork::Mutation(_)))?;
         let output = match work {
-            TrinoSessionWork::Use { catalog, schema } => {
+            TrinoSessionWork::Use {
+                catalog,
+                schema,
+                span,
+            } => {
                 self.execute_session_use(
                     SessionNamespace {
                         catalog: catalog.as_ref(),
                         schema: &schema,
                         source: &source,
+                        span,
                     },
                     governed,
                 )
@@ -1274,13 +1279,16 @@ impl CoordinatorQuerySession {
         let cancellation =
             QueryCancellationView::governed(governed.cancellation().clone(), governed.timeout_ms());
         match self
-            .init_database_with_cancellation(namespace, cancellation, &governed)
+            .init_database_with_cancellation(namespace, &cancellation, &governed)
             .await
         {
             Ok(effects) => StatementResult::GovernedCompletion(
                 GovernedCompletionStatementResult::with_session_effects(governed, effects),
             ),
-            Err(error) => self.governed_typed_error(error, governed),
+            Err(error) => self.governed_typed_error(
+                error.reconcile_local_stop_observation(&cancellation),
+                governed,
+            ),
         }
     }
 
@@ -1308,7 +1316,7 @@ impl CoordinatorQuerySession {
     async fn init_database_with_cancellation(
         &self,
         namespace: SessionNamespace<'_>,
-        cancellation: QueryCancellationView,
+        cancellation: &QueryCancellationView,
         statement: &GovernedQueryStatementOwner,
     ) -> Result<SessionEffects, QueryServiceError> {
         let capacity =
@@ -1323,11 +1331,11 @@ impl CoordinatorQuerySession {
             .state
             .lock()
             .map_err(poisoned_state)?
-            .current_catalog()
+            .explicit_catalog()
             .map(ToOwned::to_owned);
         let connector_context = crate::connector::connector_request_context_for_query_on_runtime(
             self.service.query_compiler.connector_runtime(),
-            cancellation,
+            cancellation.clone(),
         )
         .map_err(internal_error)?;
         let context = resolve_database_context(
@@ -1338,6 +1346,9 @@ impl CoordinatorQuerySession {
             &capacity,
         )
         .await?;
+        if let Some(reason) = cancellation.reason() {
+            return Err(cancellation_error(reason));
+        }
         let mut state = self.state.lock().map_err(poisoned_state)?;
         let effects = SessionEffects::set_catalog_schema(context.catalog, context.database);
         state.apply_effects(&effects)?;
@@ -1533,6 +1544,7 @@ enum TrinoSessionWork {
     Use {
         catalog: Option<ast::Ident>,
         schema: ast::Ident,
+        span: novarocks_sql_parser::Span,
     },
     Mutation(session_property_computation::ScopedSessionMutation),
     PreparedEffects(SessionEffects),
@@ -1544,10 +1556,14 @@ fn lower_trino_session_action(action: TrinoSessionAction) -> (StatementKind, Tri
         TrinoSessionAction::Use {
             catalog,
             schema,
-            span: _,
+            span,
         } => (
             StatementKind::Use,
-            TrinoSessionWork::Use { catalog, schema },
+            TrinoSessionWork::Use {
+                catalog,
+                schema,
+                span,
+            },
         ),
         TrinoSessionAction::Set { name, value } => (
             StatementKind::SetSession,
@@ -1576,6 +1592,7 @@ struct SessionNamespace<'a> {
     catalog: Option<&'a ast::Ident>,
     schema: &'a ast::Ident,
     source: &'a str,
+    span: novarocks_sql_parser::Span,
 }
 
 fn normalize_session_namespace_part(raw: &str) -> Result<String, QueryServiceError> {
@@ -1597,46 +1614,33 @@ async fn resolve_database_context(
     connector_context: novarocks_spi::connector::ConnectorRequestContext,
     capacity: &novarocks_query::admitted_query_context::QueryResultCapacityBinding,
 ) -> Result<DatabaseContext, QueryServiceError> {
-    let SessionNamespace {
-        catalog,
-        schema,
-        source,
-    } = namespace;
-    let start = catalog.map_or(schema.span.start(), |catalog| catalog.span.start());
-    let display = source.get(start..schema.span.end()).ok_or_else(|| {
-        internal_error("session namespace does not retain its original source range")
-    })?;
-    let catalog = catalog.map(|catalog| catalog.value.as_str());
-    let database = schema.value.as_str();
-    let catalog = match catalog {
-        Some(catalog) => {
-            let normalized = normalize_session_namespace_part(catalog)?;
-            if normalized == DEFAULT_CATALOG {
-                None
-            } else {
-                // This is catalog admission, not a process-local lookup.
-                resolver.require_external_catalog_ready(&normalized)?;
-                Some(normalized)
-            }
-        }
-        None => current_catalog.map(ToOwned::to_owned),
-    };
-    let database = normalize_session_namespace_part(database)?;
-    let exists = match &catalog {
-        Some(catalog) => {
-            resolver
-                .external_namespace_exists(connector_context, capacity, catalog, &database)
-                .await?
-        }
-        None => resolver.database_exists(&database)?,
+    let requested_catalog = namespace
+        .catalog
+        .map(|name| normalize_catalog_name(&name.value))
+        .transpose()
+        .map_err(|error| QueryServiceError::new(QueryServiceErrorKind::BadDatabase, error))?;
+    let catalog = requested_catalog
+        .as_deref()
+        .or(current_catalog)
+        .ok_or_else(|| UseAdmitError::missing_catalog_name(namespace.source, namespace.span))?;
+    if catalog != DEFAULT_CATALOG {
+        resolver.require_external_catalog_ready(catalog)?;
+    }
+    let database = normalize_session_namespace_part(&namespace.schema.value)?;
+    let exists = if catalog == DEFAULT_CATALOG {
+        resolver.database_exists(&database)?
+    } else {
+        resolver
+            .external_namespace_exists(connector_context, capacity, catalog, &database)
+            .await?
     };
     if !exists {
-        return Err(QueryServiceError::new(
-            QueryServiceErrorKind::BadDatabase,
-            format!("unknown database `{display}`"),
-        ));
+        return Err(UseAdmitError::schema_not_found(catalog, &database));
     }
-    Ok(DatabaseContext { catalog, database })
+    Ok(DatabaseContext {
+        catalog: requested_catalog,
+        database,
+    })
 }
 
 fn poisoned_state<T>(_error: std::sync::PoisonError<T>) -> QueryServiceError {

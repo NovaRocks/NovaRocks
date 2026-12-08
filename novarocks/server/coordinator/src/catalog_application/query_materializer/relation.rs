@@ -313,8 +313,8 @@ impl CatalogServiceMaterializer<'_> {
     ) -> CatalogResolutionResult<CatalogRelationFact> {
         match memo {
             Ok(memo) => self.memoized_relation_fact(need, memo).map_err(Into::into),
-            Err(CatalogResolutionError::Missing { reason }) => {
-                CatalogRelationFact::missing(need, reason)
+            Err(CatalogResolutionError::Missing { kind, reason }) => {
+                CatalogRelationFact::missing_with_kind(need, kind, reason)
                     .map_err(fact_error)
                     .map_err(Into::into)
             }
@@ -649,8 +649,9 @@ impl CatalogServiceMaterializer<'_> {
         }
         let observation = match self.require_catalog_admission(&relation.catalog) {
             Ok(observation) => observation,
-            Err(CatalogResolutionError::Missing { reason }) => {
-                return CatalogRelationFact::missing(need, reason).map_err(fact_error);
+            Err(CatalogResolutionError::Missing { kind, reason }) => {
+                return CatalogRelationFact::missing_with_kind(need, kind, reason)
+                    .map_err(fact_error);
             }
             Err(error) => return Err(error.into_compile()),
         };
@@ -726,8 +727,9 @@ impl CatalogServiceMaterializer<'_> {
         }
         let observation = match self.require_catalog_admission(&relation.catalog) {
             Ok(observation) => observation,
-            Err(CatalogResolutionError::Missing { reason }) => {
-                return CatalogRelationFact::missing(need, reason).map_err(fact_error);
+            Err(CatalogResolutionError::Missing { kind, reason }) => {
+                return CatalogRelationFact::missing_with_kind(need, kind, reason)
+                    .map_err(fact_error);
             }
             Err(error) => return Err(error.into_compile()),
         };
@@ -878,35 +880,42 @@ mod tests {
         source: novarocks_sql::compiler::SqlCapturedCatalogPreparation,
         fact: CatalogRelationFact,
         database: &str,
-        missing_name: &str,
+        kind: novarocks_sql::analyze_error::AnalyzeErrorKind,
+        message: &str,
+        start: usize,
     ) {
+        use novarocks_sql::compiler::{
+            SqlAnalyzeRequest, SqlCompileControl, SqlCompileIntent, SqlCompiler,
+            SqlPlanningEnvironment, SqlSessionContext, SqlStatementInput,
+        };
         let source = source
             .continue_catalog(vec![fact].into_boxed_slice())
             .unwrap();
         assert!(source.needs().is_empty());
         let catalog = source.capture(&[]).unwrap();
-        let result = novarocks_sql::compiler::analyze_mv_refresh_input(
-            novarocks_sql::compiler::SqlMvRefreshAnalysisContext {
-                query: Box::new(query),
+        let result = SqlCompiler::analyze(SqlAnalyzeRequest::new(
+            SqlStatementInput::parsed_query(Box::new(query)),
+            SqlCompileIntent::AnalyzeOnly,
+            SqlSessionContext {
+                current_catalog: None,
                 current_database: database.into(),
-                catalog: &catalog,
-                functions: novarocks_sql::compiler::builtin_sql_function_catalog(),
-                sealed_functions:
-                    novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
-                constant_policy: crate::application::test_constant_policy(),
-                control: novarocks_sql::compiler::SqlCompileControl::unbounded(),
+                optimizer_settings: Default::default(),
+                sql_semantics: Default::default(),
             },
-        );
+            SqlPlanningEnvironment::NotApplicable,
+            &catalog,
+            novarocks_sql::compiler::builtin_sql_function_catalog(),
+            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            None,
+            crate::application::test_constant_policy(),
+            SqlCompileControl::unbounded(),
+        ));
         let Err(SqlCompileError::Analyze(error)) = result else {
             panic!("the original SQL analyzer must author the missing relation error")
         };
-        assert_eq!(
-            error.kind(),
-            novarocks_sql::analyze_error::AnalyzeErrorKind::UnknownTable
-        );
-        assert_eq!(error.code().as_str(), "sql.analyze.unknown_table");
-        assert!(error.message().contains(missing_name));
-        assert!(error.span().is_some());
+        assert_eq!(error.kind(), kind);
+        assert_eq!(error.message(), message);
+        assert_eq!(error.span().unwrap().start(), start);
     }
 
     #[tokio::test]
@@ -945,13 +954,24 @@ mod tests {
             assert_eq!(fact.relation(), need.relation());
             assert!(matches!(
                 fact.outcome(),
-                novarocks_sql::compiler::CatalogRelationOutcome::Missing { reason }
+                novarocks_sql::compiler::CatalogRelationOutcome::Missing {
+                    kind: CatalogRelationMissingKind::Catalog,
+                    reason,
+                }
                     if reason.contains("unknown catalog `ice`")
             ));
             assert_eq!(application.calls.load(Ordering::Relaxed), 1);
             assert_eq!(calls.load(Ordering::Relaxed), 0);
             assert!(bindings.captured_bindings().is_empty());
-            assert_missing_reaches_original_analysis(query, source, fact, "db", "ice");
+            assert_missing_reaches_original_analysis(
+                query,
+                source,
+                fact,
+                "db",
+                novarocks_sql::analyze_error::AnalyzeErrorKind::TableReferenceCatalogNotFound,
+                "Catalog 'ice' not found",
+                "SELECT id FROM ".len(),
+            );
         }
     }
 
@@ -1090,13 +1110,42 @@ mod tests {
             .unwrap();
         assert!(matches!(
             fact.outcome(),
-            novarocks_sql::compiler::CatalogRelationOutcome::Missing { reason }
+            novarocks_sql::compiler::CatalogRelationOutcome::Missing {
+                kind: CatalogRelationMissingKind::Table,
+                reason,
+            }
                 if reason.contains("local_probe")
         ));
         assert_eq!(application.calls.load(Ordering::Relaxed), 0);
         assert_eq!(calls.load(Ordering::Relaxed), 0);
         assert!(bindings.captured_bindings().is_empty());
-        assert_missing_reaches_original_analysis(query, source, fact, database, "local_probe");
+        assert_missing_reaches_original_analysis(
+            query,
+            source,
+            fact,
+            database,
+            novarocks_sql::analyze_error::AnalyzeErrorKind::TableReferenceNotFound,
+            &format!("Table 'default_catalog.{database}.local_probe' does not exist"),
+            "SELECT * FROM ".len(),
+        );
+        let (query, source) = query_source(
+            "SELECT * FROM default_catalog.absent.local_probe",
+            None,
+            database,
+        );
+        let fact = materializer
+            .resolve_relation_fact_async(&source.needs()[0])
+            .await
+            .unwrap();
+        assert_missing_reaches_original_analysis(
+            query,
+            source,
+            fact,
+            database,
+            novarocks_sql::analyze_error::AnalyzeErrorKind::TableReferenceSchemaNotFound,
+            "Schema 'absent' does not exist",
+            "SELECT * FROM ".len(),
+        );
     }
 
     fn orders_need(sql: &str) -> CatalogRelationNeed {

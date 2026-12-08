@@ -688,7 +688,9 @@ async fn trino_system_set_and_reset_do_not_consult_the_catalog() {
 #[tokio::test(flavor = "current_thread")]
 async fn trino_use_preserves_identifiers_and_resolves_the_actual_namespace() {
     use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
+    use novarocks_query::session_error::QueryServiceErrorKind;
     use novarocks_query::sql::catalog::{SessionCatalogPort, SessionCatalogService};
+    use novarocks_query::sql::trino_admission::UseAdmitError;
     use novarocks_spi::connector::{ConnectorRequestContext, ConnectorStopOwner};
 
     #[derive(Default)]
@@ -710,7 +712,14 @@ async fn trino_use_preserves_identifiers_and_resolves_the_actual_namespace() {
 
         fn require_external_catalog_ready(&self, catalog: &str) -> Result<(), QueryServiceError> {
             self.0.lock().unwrap().push(format!("ready:{catalog}"));
-            Ok(())
+            match catalog {
+                "missing_cat" | "lake.other" => Err(UseAdmitError::catalog_not_found(catalog)),
+                "forbidden" => Err(QueryServiceError::new(
+                    QueryServiceErrorKind::PermissionDenied,
+                    "original catalog authorization refusal",
+                )),
+                _ => Ok(()),
+            }
         }
 
         async fn external_namespace_exists(
@@ -724,7 +733,18 @@ async fn trino_use_preserves_identifiers_and_resolves_the_actual_namespace() {
                 .lock()
                 .unwrap()
                 .push(format!("external:{catalog}.{database}"));
-            Ok(true)
+            match database {
+                "missing" => Ok(false),
+                "provider_offline" => Err(QueryServiceError::new(
+                    QueryServiceErrorKind::Unavailable,
+                    "original provider failure",
+                )),
+                "cancelled" => Err(QueryServiceError::new(
+                    QueryServiceErrorKind::Interrupted,
+                    "original cancellation",
+                )),
+                _ => Ok(true),
+            }
         }
     }
 
@@ -739,26 +759,91 @@ async fn trino_use_preserves_identifiers_and_resolves_the_actual_namespace() {
         (
             r#"USE "LAKE"."MiXeD""#,
             None,
-            Some((Some("lake"), "mixed")),
+            Ok((Some("lake"), "mixed")),
             &["ready:lake", "external:lake.mixed"][..],
         ),
         (
             "USE db",
             Some("lake"),
-            Some((Some("lake"), "db")),
-            &["external:lake.db"][..],
+            Ok((None, "db")),
+            &["ready:lake", "external:lake.db"][..],
         ),
         (
             "USE default_catalog.db",
             Some("lake"),
-            Some((None, "db")),
+            Ok((Some("default_catalog"), "db")),
             &["local:db"][..],
         ),
-        (r#"USE "lake.other".db"#, None, None, &[][..]),
-        (r#"USE "lake.db""#, None, None, &[][..]),
-        (r#"USE " db ""#, None, None, &[][..]),
+        (
+            "USE db",
+            Some("default_catalog"),
+            Ok((None, "db")),
+            &["local:db"][..],
+        ),
+        (
+            r#"USE "lake.other".db"#,
+            None,
+            Err((
+                QueryServiceErrorKind::Parse,
+                Some("sql.admit.use_catalog_not_found"),
+            )),
+            &["ready:lake.other"][..],
+        ),
+        (
+            "USE missing_cat.db",
+            None,
+            Err((
+                QueryServiceErrorKind::Parse,
+                Some("sql.admit.use_catalog_not_found"),
+            )),
+            &["ready:missing_cat"][..],
+        ),
+        (
+            "USE lake.missing",
+            None,
+            Err((
+                QueryServiceErrorKind::Parse,
+                Some("sql.admit.use_schema_not_found"),
+            )),
+            &["ready:lake", "external:lake.missing"][..],
+        ),
+        (
+            "\n  USE db",
+            None,
+            Err((
+                QueryServiceErrorKind::Parse,
+                Some("sql.admit.use_missing_catalog"),
+            )),
+            &[][..],
+        ),
+        (
+            "USE forbidden.db",
+            None,
+            Err((QueryServiceErrorKind::PermissionDenied, None)),
+            &["ready:forbidden"][..],
+        ),
+        (
+            "USE lake.provider_offline",
+            None,
+            Err((QueryServiceErrorKind::Unavailable, None)),
+            &["ready:lake", "external:lake.provider_offline"][..],
+        ),
+        (
+            "USE lake.cancelled",
+            None,
+            Err((QueryServiceErrorKind::Interrupted, None)),
+            &["ready:lake", "external:lake.cancelled"][..],
+        ),
     ] {
-        let (kind, TrinoSessionWork::Use { catalog, schema }) = parse_session_action(source) else {
+        let (
+            kind,
+            TrinoSessionWork::Use {
+                catalog,
+                schema,
+                span,
+            },
+        ) = parse_session_action(source)
+        else {
             panic!("expected an admitted USE");
         };
         assert_eq!(kind, StatementKind::Use);
@@ -769,6 +854,7 @@ async fn trino_use_preserves_identifiers_and_resolves_the_actual_namespace() {
                 catalog: catalog.as_ref(),
                 schema: &schema,
                 source,
+                span,
             },
             ConnectorRequestContext::try_new(
                 Instant::now() + Duration::from_secs(30),
@@ -780,15 +866,24 @@ async fn trino_use_preserves_identifiers_and_resolves_the_actual_namespace() {
             &capacity,
         )
         .await;
-        if let Some((catalog, database)) = expected {
-            let context = result.unwrap();
-            assert_eq!(context.catalog.as_deref(), catalog);
-            assert_eq!(context.database, database);
-        } else {
-            assert_eq!(
-                result.unwrap_err().kind(),
-                novarocks_query::session_error::QueryServiceErrorKind::BadDatabase
-            );
+        match expected {
+            Ok((catalog, database)) => {
+                let context = result.unwrap();
+                assert_eq!(context.catalog.as_deref(), catalog, "{source}");
+                assert_eq!(context.database, database, "{source}");
+            }
+            Err((kind, code)) => {
+                let error = result.unwrap_err();
+                assert_eq!(error.kind(), kind, "{source}");
+                assert_eq!(error.user_error().map(|error| error.code().as_str()), code);
+                let location = error.user_error().and_then(|error| error.location());
+                if code == Some("sql.admit.use_missing_catalog") {
+                    let location = location.expect("original USE position");
+                    assert_eq!((location.line, location.column), (2, 3));
+                } else {
+                    assert!(location.is_none(), "{source}");
+                }
+            }
         }
         assert_eq!(
             observations.0.lock().unwrap().drain(..).collect::<Vec<_>>(),

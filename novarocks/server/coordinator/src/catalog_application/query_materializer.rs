@@ -44,6 +44,7 @@ use crate::catalog_application::quoted_metadata_qualification::{
     CatalogReadFenceError, QualifiedCatalogRead,
 };
 use novarocks_sql::binding::SqlTableBindingId;
+use novarocks_sql::compiler::CatalogRelationMissingKind;
 use novarocks_sql::planning::catalog::{
     IcebergMetadataTableProvider, PlannerTableProvider, ResolvedAnalyzerTable, TableLookupMode,
 };
@@ -447,10 +448,10 @@ impl<'a> CatalogServiceMaterializer<'a> {
         if phase == CatalogAdmissionPhase::InitialLookup
             && matches!(&admission, novarocks_catalog::CatalogAdmission::Absent)
         {
-            return Err(CatalogResolutionError::missing(format!(
-                "unknown catalog `{}`",
-                instance_id.as_str()
-            )));
+            return Err(CatalogResolutionError::missing_with_kind(
+                CatalogRelationMissingKind::Catalog,
+                format!("unknown catalog `{}`", instance_id.as_str()),
+            ));
         }
         admission
             .require_ready(&instance_id)
@@ -1078,8 +1079,8 @@ fn original_catalog_fact(
     match resolved {
         Ok(table) => CatalogRelationFact::resolved(need, table)
             .map_err(|error| contract_error(error.to_string())),
-        Err(CatalogResolutionError::Missing { reason }) => {
-            CatalogRelationFact::missing(need, reason)
+        Err(CatalogResolutionError::Missing { kind, reason }) => {
+            CatalogRelationFact::missing_with_kind(need, kind, reason)
                 .map_err(|error| contract_error(error.to_string()))
         }
         Err(error) => Err(original_metadata_resolution_error(error)),
@@ -1095,9 +1096,10 @@ fn resolve_local_catalog_table_typed(
         .database_exists(database)
         .map_err(CatalogResolutionError::failed)?;
     if !database_exists {
-        return Err(CatalogResolutionError::missing(format!(
-            "unknown database: {database}"
-        )));
+        return Err(CatalogResolutionError::missing_with_kind(
+            CatalogRelationMissingKind::Schema,
+            format!("unknown database: {database}"),
+        ));
     }
     let normalized_table = novarocks_types::naming::normalize_identifier(table)
         .map_err(CatalogResolutionError::failed)?;
@@ -2145,6 +2147,7 @@ mod tests {
         assert_eq!(
             missing,
             CatalogResolutionError::Missing {
+                kind: CatalogRelationMissingKind::Table,
                 reason: "unknown table: orders".to_string(),
             }
         );
@@ -2507,7 +2510,8 @@ mod async_observation_tests {
         assert!(bindings.resolved_lookup(&key).is_none());
         release.send(()).unwrap();
         let fact = waiting.await.unwrap();
-        let novarocks_sql::compiler::CatalogRelationOutcome::Missing { reason } = fact.outcome()
+        let novarocks_sql::compiler::CatalogRelationOutcome::Missing { reason, .. } =
+            fact.outcome()
         else {
             panic!("original absence")
         };
@@ -2516,7 +2520,7 @@ mod async_observation_tests {
             .await
             .unwrap();
         assert!(
-            matches!(repeated.outcome(), novarocks_sql::compiler::CatalogRelationOutcome::Missing { reason: next } if reason == next)
+            matches!(repeated.outcome(), novarocks_sql::compiler::CatalogRelationOutcome::Missing { reason: next, .. } if reason == next)
         );
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert!(bindings.resolved_lookup(&key).is_none());

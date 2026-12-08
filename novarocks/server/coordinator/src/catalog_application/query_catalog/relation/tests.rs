@@ -42,6 +42,7 @@ struct Counts {
     resolutions: Mutex<Vec<ConnectorTableResolution>>,
     table_requests: Mutex<Vec<ConnectorTableIdentity>>,
     events: Mutex<Vec<&'static str>>,
+    namespace_result: Mutex<Option<Result<bool, ConnectorError>>>,
 }
 struct ObservedMetadata {
     owner: ConnectorInstanceId,
@@ -132,8 +133,24 @@ impl ConnectorMetadata for ObservedMetadata {
             Some(20),
         )
     }
-    fn namespace_exists(&self, _: ConnectorNamespaceRequest) -> Result<bool, ConnectorError> {
-        panic!("no namespace existence probe")
+    fn namespace_exists(&self, request: ConnectorNamespaceRequest) -> Result<bool, ConnectorError> {
+        assert_eq!(request.namespace.instance_id, self.owner);
+        assert_eq!(request.namespace.namespace.as_ref(), "db");
+        self.counts.events.lock().unwrap().push("namespace");
+        self.counts
+            .namespace_result
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("no namespace existence probe expected")
+    }
+    fn namespace_exists_async(
+        &self,
+        request: ConnectorNamespaceRequest,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<bool, ConnectorError>> + Send + '_>,
+    > {
+        Box::pin(async move { self.namespace_exists(request) })
     }
     fn table_exists(&self, _: ConnectorTableRequest) -> Result<bool, ConnectorError> {
         panic!("must use the real table observation")
@@ -382,6 +399,7 @@ impl ConnectorViewMetadata for ObservedView {
         _: &mut ConnectorReadSchemaCreation<'_>,
     ) -> Result<ConnectorViewMetadataValue, PureProviderCompileError<ConnectorError>> {
         self.counts.view_load.fetch_add(1, Ordering::Relaxed);
+        self.counts.events.lock().unwrap().push("view");
         if let Some(error) = &self.error {
             return Err(error.clone().into());
         }
@@ -390,6 +408,7 @@ impl ConnectorViewMetadata for ObservedView {
     fn prepare_view(&self, request: ConnectorViewRequest) -> ConnectorViewPreparationFuture<'_> {
         Box::pin(async move {
             self.counts.view_prepare.fetch_add(1, Ordering::Relaxed);
+            self.counts.events.lock().unwrap().push("view-prepare");
             if let Some(error) = &self.error {
                 return Err(error.clone());
             }
@@ -565,6 +584,7 @@ fn only_actual_table_absence_enters_the_same_generation_view_capability() {
         ConnectorErrorKind::Unavailable,
         ConnectorErrorKind::Unsupported,
         ConnectorErrorKind::CorruptData,
+        ConnectorErrorKind::PermissionDenied,
     ] {
         let resolver = fixture(
             Some(ConnectorError::new(
@@ -587,10 +607,72 @@ fn only_actual_table_absence_enters_the_same_generation_view_capability() {
     };
     assert_eq!(source_kind(error), ConnectorErrorKind::Unsupported);
     let resolver = fixture(Some(absent()), Some(Some(absent())));
+    *resolver.counts.namespace_result.lock().unwrap() = Some(Ok(true));
     assert!(matches!(
         load_relation(&resolver, context(), &need("SELECT x FROM ice.db.orders")),
-        Err(CatalogResolutionError::Missing { .. })
+        Err(CatalogResolutionError::Missing {
+            kind: CatalogRelationMissingKind::Table,
+            ..
+        })
     ));
+}
+
+#[tokio::test]
+async fn ordinary_missing_relations_probe_namespace_after_table_and_view() {
+    use novarocks_failure_types::FailureProjection;
+    let request = need("SELECT * FROM ice.db.orders");
+    for synchronous in [true, false] {
+        for namespace in [
+            Ok(true),
+            Ok(false),
+            Err(ConnectorError::new(
+                ConnectorErrorKind::PermissionDenied,
+                "namespace denied",
+            )),
+            Err(ConnectorError::new(
+                ConnectorErrorKind::Unavailable,
+                "provider offline",
+            )),
+            Err(ConnectorError::observed_cancellation("original cancelled")),
+            Err(ConnectorError::observed_deadline("original deadline")),
+        ] {
+            let resolver = fixture(Some(absent()), Some(Some(absent())));
+            *resolver.counts.namespace_result.lock().unwrap() = Some(namespace.clone());
+            let result = if synchronous {
+                load_relation(&resolver, context(), &request)
+            } else {
+                load_relation_async(&resolver, context(), &request).await
+            };
+            let Err(error) = result else {
+                panic!("no relation was supplied")
+            };
+            match namespace {
+                Ok(exists) => {
+                    let missing = if exists {
+                        CatalogRelationMissingKind::Table
+                    } else {
+                        CatalogRelationMissingKind::Schema
+                    };
+                    assert!(
+                        matches!(error, CatalogResolutionError::Missing { kind, .. } if kind == missing)
+                    );
+                }
+                Err(namespace_error) => {
+                    let (provider, source) =
+                        error.original_provider().expect("typed namespace failure");
+                    assert_eq!(provider, &namespace_error);
+                    assert_eq!(source.failure_fact(), namespace_error.failure_fact());
+                }
+            }
+            assert_eq!(resolver.counts.acquired.load(Ordering::Relaxed), 1);
+            let expected = if synchronous {
+                ["table", "view", "namespace"]
+            } else {
+                ["table-prepare", "view-prepare", "namespace"]
+            };
+            assert_eq!(resolver.counts.events.lock().unwrap().as_slice(), &expected);
+        }
+    }
 }
 #[tokio::test]
 async fn async_view_capture_prepares_then_creates_without_a_joining_reload() {

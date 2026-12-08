@@ -347,16 +347,33 @@ pub(crate) fn query_error_for_query_with_effect(
 
 enum PublicMessage<'a> {
     Borrowed(&'a str),
+    Namespace {
+        message: &'a str,
+        location: Option<TrinoErrorLocation>,
+    },
     ManagementCancellation(&'a ManagementCancellationReceipt),
     AddFilesUnknown(&'a str),
     Session(&'a StatementSessionError),
     Execution(&'a ExecutionFailureInput),
-    OpenPartitionLimit { limit: u64, opening: u64 },
+    OpenPartitionLimit {
+        limit: u64,
+        opening: u64,
+    },
 }
 impl fmt::Display for PublicMessage<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Borrowed(message) => formatter.write_str(message),
+            Self::Namespace { message, location } => {
+                if let Some(location) = location {
+                    write!(
+                        formatter,
+                        "line {}:{}: ",
+                        location.line_number, location.column_number
+                    )?;
+                }
+                formatter.write_str(message)
+            }
             Self::ManagementCancellation(receipt) => {
                 write!(formatter, "Query killed by user '{}'. ", receipt.user())?;
                 match receipt.message().filter(|message| !message.is_empty()) {
@@ -621,6 +638,32 @@ fn service_error(
             })
             .expect("declared row match SQL identity has a standard message");
         return project(code, diagnostics::bound_display(message), None);
+    }
+    if let Some(user) = error.user_error()
+        && matches!(
+            user.code().as_str(),
+            "sql.admit.use_missing_catalog"
+                | "sql.admit.use_catalog_not_found"
+                | "sql.admit.use_schema_not_found"
+                | "sql.analyze.table_reference_catalog_not_found"
+                | "sql.analyze.table_reference_schema_not_found"
+                | "sql.analyze.table_reference_not_found"
+        )
+    {
+        let location = service_location(error, sql);
+        return project_message(
+            query_id,
+            code,
+            PublicMessage::Namespace {
+                message: user.message(),
+                location,
+            },
+            location,
+            StatementExternalEffectDisposition::combine(
+                error.external_effect_disposition(),
+                effect,
+            ),
+        );
     }
     if let Some(user) = error.user_error()
         && user.code().as_str() == "sql.admit.procedure_not_found"
@@ -919,12 +962,20 @@ fn user_code(code: &str) -> Option<Code> {
         "sql.validate.invalid_window_frame_bounds" | "sql.analyze.invalid_window_frame" => {
             InvalidWindowFrame
         }
-        "sql.analyze.unknown_catalog" | "sql.admit.show_catalog_not_found" => CatalogNotFound,
-        "sql.analyze.unknown_schema" | "sql.admit.show_schema_not_found" => SchemaNotFound,
-        "sql.analyze.unknown_table" | "sql.admit.show_table_not_found" => TableNotFound,
-        "sql.admit.show_missing_catalog" | "sql.admit.mv_rename_missing_catalog" => {
-            MissingCatalogName
-        }
+        "sql.analyze.unknown_catalog"
+        | "sql.analyze.table_reference_catalog_not_found"
+        | "sql.admit.show_catalog_not_found"
+        | "sql.admit.use_catalog_not_found" => CatalogNotFound,
+        "sql.analyze.unknown_schema"
+        | "sql.analyze.table_reference_schema_not_found"
+        | "sql.admit.show_schema_not_found" => SchemaNotFound,
+        "sql.analyze.unknown_table"
+        | "sql.analyze.table_reference_not_found"
+        | "sql.admit.show_table_not_found" => TableNotFound,
+        "sql.admit.use_schema_not_found" => NotFound,
+        "sql.admit.show_missing_catalog"
+        | "sql.admit.mv_rename_missing_catalog"
+        | "sql.admit.use_missing_catalog" => MissingCatalogName,
         "sql.admit.show_missing_schema" | "sql.admit.mv_rename_missing_schema" => MissingSchemaName,
         "sql.admit.show_name_too_long" => Syntax,
         "sql.admit.kill_query_arguments" => InvalidArguments,

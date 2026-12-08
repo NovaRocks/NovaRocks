@@ -363,7 +363,7 @@ mod tests {
 
             state
                 .apply_effects(&SessionEffects::set_catalog_schema(
-                    None,
+                    Some(DEFAULT_CATALOG.into()),
                     "after_use".into(),
                 ))
                 .unwrap();

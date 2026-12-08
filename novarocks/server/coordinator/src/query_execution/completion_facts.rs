@@ -503,8 +503,8 @@ pub(crate) fn catalog_fact_from(
 ) -> Result<CatalogRelationFact, novarocks_sql::compiler::SqlCompileError> {
     match resolved {
         Ok(table) => CatalogRelationFact::resolved(need, table),
-        Err(CatalogResolutionError::Missing { reason }) => {
-            CatalogRelationFact::missing(need, reason)
+        Err(CatalogResolutionError::Missing { kind, reason }) => {
+            CatalogRelationFact::missing_with_kind(need, kind, reason)
         }
         Err(error @ CatalogResolutionError::Failed { .. }) => {
             return Err(error.into_compile());

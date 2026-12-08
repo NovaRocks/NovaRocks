@@ -156,11 +156,21 @@ fn ungoverned_connector_deadline() -> Instant {
 }
 
 pub fn validate_request_context(context: &ConnectorRequestContext) -> Result<(), String> {
+    validate_request_context_typed(context).map_err(|error| error.message().to_owned())
+}
+
+pub(crate) fn validate_request_context_typed(
+    context: &ConnectorRequestContext,
+) -> Result<(), ConnectorError> {
     if context.is_cancelled() {
-        return Err("connector request was cancelled".to_string());
+        return Err(ConnectorError::observed_cancellation(
+            "connector request was cancelled",
+        ));
     }
     if Instant::now() >= context.deadline() {
-        return Err("connector request deadline elapsed".to_string());
+        return Err(ConnectorError::observed_deadline(
+            "connector request deadline elapsed",
+        ));
     }
     Ok(())
 }
@@ -347,11 +357,11 @@ pub(crate) async fn metadata_namespace_exists_async(
     context: ConnectorRequestContext,
     catalog: &str,
     namespace: &str,
-) -> Result<bool, String> {
-    validate_request_context(&context)?;
-    let binding = metadata_binding(controls, catalog)?;
+) -> Result<bool, ConnectorError> {
+    validate_request_context_typed(&context)?;
+    let binding = metadata_binding_typed(controls, catalog)?;
     let instance_id = binding.binding().descriptor().instance_id.clone();
-    binding
+    let exists = binding
         .binding()
         .metadata()
         .namespace_exists_async(novarocks_spi::connector::ConnectorNamespaceRequest {
@@ -359,10 +369,11 @@ pub(crate) async fn metadata_namespace_exists_async(
                 instance_id,
                 namespace: Arc::from(namespace),
             },
-            context,
+            context: context.clone(),
         })
-        .await
-        .map_err(|error| error.to_string())
+        .await?;
+    validate_request_context_typed(&context)?;
+    Ok(exists)
 }
 
 /// Attach a query-attempt vended-credential collector to one exact catalog
