@@ -163,7 +163,7 @@ impl DriverTurn {
                     "driver turn generation exhausted",
                 ))
             })?;
-        self.connector_control.begin(started_at + slice);
+        self.connector_control.begin_slice(started_at, slice);
         self.started_at = started_at;
         self.slice = slice;
         self.steps = 0;

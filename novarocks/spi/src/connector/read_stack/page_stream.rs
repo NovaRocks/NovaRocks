@@ -46,7 +46,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use futures::Stream;
 use futures::future::BoxFuture;
@@ -154,6 +154,14 @@ impl ConnectorTurnControl {
         self.0
             .turn_end_nanos
             .store(self.0.elapsed_nanos(turn_end), Ordering::Release);
+    }
+
+    /// Freeze a duration without overflowing the host clock's Instant range.
+    pub fn begin_slice(&mut self, started_at: Instant, slice: Duration) {
+        let end = started_at
+            .checked_add(slice)
+            .map_or(u64::MAX, |end| self.0.elapsed_nanos(end));
+        self.0.turn_end_nanos.store(end, Ordering::Release);
     }
 
     pub fn observation(&self) -> ConnectorTurnObservation {

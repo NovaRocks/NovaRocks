@@ -478,8 +478,12 @@ fn zero_slice_rotates_settlement_pages_through_the_original_dataflow() {
     let operators: Vec<Box<dyn Operator>> = vec![
         LocalExchangeSourceFactory::new(1, 1, exchange).create(1, 0),
         Box::new(SweepStage {
-            primed: Some(chunk(2)),
+            primed: None,
             accepted: accepted_upstream.clone(),
+        }),
+        Box::new(SweepStage {
+            primed: Some(chunk(2)),
+            accepted: Arc::new(AtomicUsize::new(0)),
         }),
         Box::new(Sink {
             operation: Some(PhasedRequest {
@@ -496,8 +500,14 @@ fn zero_slice_rotates_settlement_pages_through_the_original_dataflow() {
     let snapshot = || events.lock().unwrap().clone();
     let ready = DriverState::Ready;
 
-    assert_eq!(driver.process(Duration::ZERO), ready);
-    assert!(snapshot().is_empty(), "only the independent pull has run");
+    for _ in 0..2 {
+        assert_eq!(driver.process(Duration::ZERO), ready);
+        assert!(
+            snapshot().is_empty(),
+            "only the two original pulls have run"
+        );
+        assert_eq!(accepted_upstream.load(Ordering::Relaxed), 0);
+    }
 
     assert_eq!(driver.process(Duration::ZERO), ready);
     let mut expected = vec![
@@ -512,16 +522,20 @@ fn zero_slice_rotates_settlement_pages_through_the_original_dataflow() {
         "the first page belongs to the deferred push"
     );
 
-    // Between zero-slice visits, an upstream pull and push must take their
-    // own turns, the original authorization must be consumed exactly once,
-    // and no round may run two continuation pages.
+    // An independent edge already holds raw input. It gets its own turn
+    // before the next page at the requesting sink's original position.
     let mut after_grant = None;
     for turn in 0..8 {
         let before = snapshot();
+        let accepted_before = accepted_upstream.load(Ordering::Relaxed);
         let state = driver.process(Duration::ZERO);
         let after = snapshot();
         assert!(after.starts_with(&before));
-        assert!(after.len() - before.len() <= 1, "turn {turn}: {after:?}");
+        let accepted_after = accepted_upstream.load(Ordering::Relaxed);
+        assert!(
+            after.len() - before.len() + accepted_after - accepted_before <= 1,
+            "turn {turn}: {after:?}"
+        );
         if after.last() == Some(&Event::Consumed) {
             after_grant = Some(state);
             break;
@@ -530,7 +544,7 @@ fn zero_slice_rotates_settlement_pages_through_the_original_dataflow() {
     }
     expected.extend([
         Event::Page {
-            accepted_upstream: 0,
+            accepted_upstream: 1,
         },
         Event::Page {
             accepted_upstream: 1,
