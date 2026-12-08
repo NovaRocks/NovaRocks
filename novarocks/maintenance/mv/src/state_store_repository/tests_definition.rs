@@ -338,10 +338,14 @@ async fn whole_family_wipe_allows_internal_id_reallocation() {
 }
 
 #[tokio::test]
-async fn whole_family_wipe_removes_an_unknown_current_record_without_decoding_it() {
+async fn whole_family_wipe_removes_unknown_current_records_and_preserves_retired_keys() {
     let (store, repository) = repository().await;
-    let key = Key::try_from(Bytes::from_static(
-        b"novarocks/frontend/mv/accelerator/v4/unknown/future-record",
+    let current = Key::try_from(Bytes::from_static(
+        b"novarocks/coordinator/mv/accelerator/v4/unknown/future-record",
+    ))
+    .unwrap();
+    let retired = Key::try_from(Bytes::from_static(
+        b"novarocks/frontend/mv/accelerator/v4/projection/by-id/0000000000000001",
     ))
     .unwrap();
     let value = Value::try_from(Bytes::from_static(b"opaque-corrupt-record")).unwrap();
@@ -356,7 +360,11 @@ async fn whole_family_wipe_removes_an_unknown_current_record_without_decoding_it
         .await
         .unwrap();
     transaction
-        .put(key.clone(), value, Precondition::Absent)
+        .put(current.clone(), value.clone(), Precondition::Absent)
+        .await
+        .unwrap();
+    transaction
+        .put(retired.clone(), value.clone(), Precondition::Absent)
         .await
         .unwrap();
     assert!(matches!(
@@ -364,11 +372,20 @@ async fn whole_family_wipe_removes_an_unknown_current_record_without_decoding_it
         CommitOutcome::Committed(_)
     ));
 
+    assert!(
+        repository
+            .list_keyed_projections()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
     repository
         .wipe_accelerator(uuid::Uuid::now_v7())
         .await
         .expect("wipe opaque current record");
     let mut read = store.begin_read().await.unwrap();
-    assert!(read.get(&key).await.unwrap().is_none());
+    assert!(read.get(&current).await.unwrap().is_none());
+    assert_eq!(read.get(&retired).await.unwrap().unwrap().value, value);
     read.abort().await.unwrap();
 }

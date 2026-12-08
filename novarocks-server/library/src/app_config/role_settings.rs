@@ -463,7 +463,7 @@ pub(crate) fn apply_runtime_and_state(
                 resolved.path().to_owned()
             }
             None => {
-                let path = input.data_dir().join("novarocks/frontend-state.sqlite");
+                let path = input.data_dir().join("novarocks/coordinator-state.sqlite");
                 input.record_default(
                     FilePurpose::Sidecar,
                     "novarocks.state-store.path",
