@@ -31,13 +31,20 @@ use novarocks_memory::MemoryAuthority;
 use novarocks_native_adapter::role_stop::{RoleStop, role_stop_channel};
 
 fn usage() {
-    eprintln!("Usage:");
-    eprintln!("  novarocks standalone --role fe --etc-dir <FE-etc-dir>");
-    eprintln!("  novarocks standalone --role be --etc-dir <BE-etc-dir>");
-    eprintln!("  Add --print-config [--format table|json] to inspect a role directory.");
-    eprintln!("  novarocks --config-support");
+    eprintln!("Usage: launcher <run|start|stop|restart|kill|status> [options]");
+    eprintln!("  Run options: --etc-dir DIR --data-dir DIR --pid-file FILE -Dnode.id=ID");
+    eprintln!("  Background log options: --launcher-log-file FILE --server-log-file FILE");
+    eprintln!("  Preview: launcher run --print-config [--format table|json]");
+    eprintln!("  Test: novarocks all-in-one --coordinator-etc-dir DIR --worker-etc-dir DIR");
+    eprintln!("  Static information: novarocks --config-support | --build-info");
+    eprintln!("  General options: --verbose --help");
+    eprintln!("  Default etc directory: <installation>/etc");
+    eprintln!("  Default data directory: node.data-dir from node.properties, or <installation>");
     eprintln!(
-        "  novarocks standalone --role all-in-one --fe-etc-dir <FE-etc-dir> --be-etc-dir <BE-etc-dir>"
+        "  Default files under the data directory: var/run/launcher.pid, var/log/launcher.log, var/log/server.log"
+    );
+    eprintln!(
+        "  Use --etc-dir for configuration files; JVM and generic -D options are unsupported."
     );
 }
 
@@ -410,11 +417,10 @@ fn compose_memory_authority(config: &NovaRocksConfig) -> anyhow::Result<Arc<Memo
 }
 
 fn run(
-    args: launch::StandaloneLaunchArgs,
+    resolved: launch::ResolvedServerLaunch,
     build: &crate::build_information::BuildInformation,
 ) -> anyhow::Result<()> {
     let node_version = build.node_version()?;
-    let resolved = launch::resolve_server_launch(args)?;
     let (process_role, other_role) = match &resolved {
         launch::ResolvedServerLaunch::Fe(role) | launch::ResolvedServerLaunch::Be(role) => {
             (role, None)
@@ -536,7 +542,11 @@ fn build_information_value(
 
 pub fn main(build: crate::build_information::BuildInformation) {
     let args = env::args().skip(1).collect::<Vec<_>>();
-    if args.as_slice() == ["--config-support"] {
+    let background = args
+        .first()
+        .is_some_and(|arg| arg == crate::launcher::BACKGROUND_ENTRY);
+    let args = if background { &args[1..] } else { &args[..] };
+    if args == ["--config-support"] {
         match crate::deployment_config::effective::render_support_matrix() {
             Ok(markdown) => print!("{markdown}"),
             Err(error) => {
@@ -546,7 +556,7 @@ pub fn main(build: crate::build_information::BuildInformation) {
         }
         return;
     }
-    if args.as_slice() == ["--build-info"] {
+    if args == ["--build-info"] {
         match build_information_value(&build) {
             Ok(value) => println!("{value}"),
             Err(error) => {
@@ -564,12 +574,7 @@ pub fn main(build: crate::build_information::BuildInformation) {
         usage();
         return;
     }
-    if args.first().is_none_or(|command| command != "standalone") {
-        eprintln!("the only server command is `standalone`");
-        usage();
-        process::exit(1);
-    }
-    let parsed = match launch::parse_standalone_launch_args(&args[1..]) {
+    let parsed = match launch::parse_launch_args(args) {
         Ok(Some(parsed)) => parsed,
         Ok(None) => {
             usage();
@@ -591,9 +596,13 @@ pub fn main(build: crate::build_information::BuildInformation) {
             }
         }
     }
-    if let Err(error) = run(parsed, &build) {
-        eprintln!("{error:#}");
-        process::exit(1);
+    match crate::launcher::dispatch(parsed, args, background, |resolved| run(resolved, &build)) {
+        Ok(0) => {}
+        Ok(code) => process::exit(code),
+        Err(error) => {
+            eprintln!("{error:#}");
+            process::exit(1);
+        }
     }
 }
 

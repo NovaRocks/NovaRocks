@@ -17,6 +17,7 @@
 
 use std::{collections::BTreeMap, fmt};
 
+#[derive(Clone)]
 pub(super) struct RawProperty {
     pub(super) value: Vec<u8>,
     pub(super) line: usize,

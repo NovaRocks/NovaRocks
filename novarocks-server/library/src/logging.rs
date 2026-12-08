@@ -34,8 +34,8 @@ use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::{Registry, fmt as tracing_fmt};
 
 use crate::deployment_config::{
-    DefaultSource, Diagnostic, DiagnosticKind, FilePurpose, Impact, RoleDirectory, RoleValue,
-    RuntimeState, public_declaration,
+    DefaultSource, Diagnostic, DiagnosticKind, FilePurpose, Impact, LauncherOverride,
+    RoleDirectory, RoleValue, RuntimeState, Source, cli_source, public_declaration,
 };
 
 const DEFAULT_MAX_FILE_BYTES: u64 = 100 << 20;
@@ -101,7 +101,10 @@ impl LogLevel {
 }
 
 impl LoggingSettings {
-    pub(crate) fn prepare(input: &mut RoleDirectory) -> Result<Self> {
+    pub(crate) fn prepare_for_launch(
+        input: &mut RoleDirectory,
+        background_log: Option<Option<PathBuf>>,
+    ) -> Result<Self> {
         let console = crate::app_config::role_settings::public_bool(
             input,
             "log.enable-console",
@@ -191,6 +194,51 @@ impl LoggingSettings {
                 }
             }
         }
+        let (console, file) = if let Some(explicit) = background_log {
+            let is_explicit = explicit.is_some();
+            let path = explicit.unwrap_or_else(|| input.data_dir().join("var/log/server.log"));
+            let source = Source {
+                path: path.clone(),
+                ..cli_source("--server-log-file")
+            };
+            let open_diagnostic = input.error(
+                &source,
+                DiagnosticKind::UnreadableFile(io::ErrorKind::Other),
+                Some(if is_explicit {
+                    "Cannot open --server-log-file"
+                } else {
+                    "Cannot open the default background application log"
+                }),
+            );
+            for row in &mut input.report_mut().properties {
+                match row.property.as_str() {
+                    "log.path" => {
+                        row.launcher_override = Some(LauncherOverride {
+                            explicit: is_explicit,
+                            value: path.display().to_string(),
+                        })
+                    }
+                    "log.enable-console" => {
+                        row.launcher_override = Some(LauncherOverride {
+                            explicit: false,
+                            value: "false".to_owned(),
+                        })
+                    }
+                    _ => {}
+                }
+            }
+            (
+                false,
+                Some(LogFile {
+                    path,
+                    max_file_bytes,
+                    max_total_bytes,
+                    open_diagnostic,
+                }),
+            )
+        } else {
+            (console, file)
+        };
         Ok(Self {
             console,
             file,

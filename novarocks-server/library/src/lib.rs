@@ -46,6 +46,7 @@ pub mod deployment_config;
 #[cfg(test)]
 mod env_reference;
 pub mod launch;
+mod launcher;
 pub mod logging;
 pub mod memory_limit;
 pub mod memory_observation;

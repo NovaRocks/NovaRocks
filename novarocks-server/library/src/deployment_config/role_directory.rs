@@ -28,7 +28,9 @@ use novarocks_config_value::{parse_boolean, parse_enum};
 use novarocks_connector_contract::CatalogManagementMode;
 use novarocks_types::ClusterRole;
 
-use super::declarations::{Domain, InventoryKey, KeyKind};
+use crate::launch::{LaunchLocation, role_name};
+
+use super::declarations::{Domain, InventoryKey, KeyKind, retired_role_key};
 use super::properties::{self, RawProperty};
 use super::references::{EnvNamespaces, ReferenceShape, References, WholeReferenceIdentity};
 use super::report::property_report;
@@ -38,6 +40,9 @@ use super::{
     Policy, PropertyDeclaration, PropertyStatus, ReferenceUse, Roles, RuntimeState, Source,
     node_properties, public_declaration, roles_include,
 };
+
+pub(crate) const DEFAULT_COORDINATOR_HINT: &str =
+    "coordinator defaults to true; worker directories must set coordinator=false";
 
 const PUBLIC_SOURCE_PREFIX: &str = "novarocks.public-source.";
 const CATALOG_MANAGEMENT: &str = "catalog.management";
@@ -61,12 +66,76 @@ const PUBLISHED_FIELDS: &[(&str, Roles)] = &[
     ("novarocks.local-client.port", Roles::Fe),
 ];
 
+pub(crate) struct RoleObservation {
+    pub(crate) etc_dir: PathBuf,
+    pub(crate) expected: Option<ClusterRole>,
+    pub(crate) actual: Option<ClusterRole>,
+    pub(crate) catalog_preparation_started: bool,
+    pub(super) properties: Option<ObservedRoleProperties>,
+    restart: Option<RestartSelection>,
+}
+
+struct RestartSelection {
+    node: BTreeMap<String, RawProperty>,
+    data: (PathBuf, Option<Source>),
+}
+
+#[derive(Default)]
+pub(super) struct ObservedRoleProperties {
+    pub(super) node: BTreeMap<String, RawProperty>,
+    pub(super) public: BTreeMap<String, RawProperty>,
+    pub(super) sidecar: BTreeMap<String, RawProperty>,
+}
+
+impl RoleObservation {
+    pub(crate) fn new(etc_dir: PathBuf, expected: Option<ClusterRole>, capture: bool) -> Self {
+        Self {
+            etc_dir,
+            expected,
+            actual: None,
+            catalog_preparation_started: false,
+            properties: capture.then(ObservedRoleProperties::default),
+            restart: None,
+        }
+    }
+
+    pub(crate) fn observe_restart_data_dir(
+        &mut self,
+        location: &LaunchLocation,
+    ) -> Result<PathBuf> {
+        self.pin_publication()?;
+        let source = file_source(FilePurpose::Node, self.etc_dir.join("node.properties"));
+        let node = observe_properties(None, &source, false)?;
+        let data = node.get("node.data-dir").cloned();
+        let data =
+            instance_data_directory(location, None, data, &source).map_err(|(source, kind)| {
+                diagnostic(None, &source, kind, Some("Launcher data directory"))
+            })?;
+        let path = data.0.clone();
+        self.restart = Some(RestartSelection { node, data });
+        Ok(path)
+    }
+
+    fn pin_publication(&mut self) -> Result<(), Diagnostic> {
+        self.etc_dir = self.etc_dir.canonicalize().map_err(|error| {
+            diagnostic(
+                None,
+                &file_source(FilePurpose::Server, self.etc_dir.clone()),
+                DiagnosticKind::UnreadableFile(error.kind()),
+                Some("Selected role configuration directory"),
+            )
+        })?;
+        Ok(())
+    }
+}
+
 /// An observed role input keeps the deployment publication and reference lookup
 /// together until the configuration owners have projected their settings.
 pub(crate) struct RoleDirectory {
     etc_dir: PathBuf,
     data_dir: PathBuf,
-    role: ClusterRole,
+    role: Option<ClusterRole>,
+    defaulted_coordinator: bool,
     mode: CatalogManagementMode,
     registry: &'static DeclarationRegistry,
     public: BTreeMap<String, RoleEntry>,
@@ -165,21 +234,22 @@ impl RolePath {
 
 impl RoleDirectory {
     pub(crate) fn read(
-        etc_dir: &Path,
-        startup_cwd: &Path,
-        install_root: &Path,
-        role: ClusterRole,
+        slot: &mut RoleObservation,
+        location: &LaunchLocation,
+        data_dir: Option<&Path>,
+        node_id: Option<&str>,
     ) -> Result<Self> {
-        Self::read_with_env(
-            etc_dir,
-            startup_cwd,
-            install_root,
-            role,
+        Self::read_observed(
+            slot,
+            location,
+            data_dir,
+            node_id,
             cfg!(novarocks_dev_controls),
             |key| std::env::var_os(key),
         )
     }
 
+    #[cfg(test)]
     pub(super) fn read_with_env(
         etc_dir: &Path,
         startup_cwd: &Path,
@@ -188,116 +258,61 @@ impl RoleDirectory {
         development_controls: bool,
         lookup: impl FnMut(&str) -> Option<OsString> + 'static,
     ) -> Result<Self> {
-        anyhow::ensure!(
-            startup_cwd.is_absolute() && install_root.is_absolute(),
-            "Role configuration requires absolute startup and installation roots"
-        );
-        let selection = startup_cwd.join(etc_dir);
-        let etc_dir = selection.canonicalize().map_err(|error| {
-            diagnostic(
-                role,
-                &file_source(FilePurpose::Server, selection),
-                DiagnosticKind::UnreadableFile(error.kind()),
-                Some("Selected role configuration directory"),
-            )
-        })?;
+        let location = LaunchLocation {
+            cwd: startup_cwd.to_owned(),
+            install_root: install_root.to_owned(),
+        };
+        let mut slot = RoleObservation::new(location.etc_dir(Some(etc_dir)), Some(role), false);
+        Self::read_observed(
+            &mut slot,
+            &location,
+            None,
+            None,
+            development_controls,
+            lookup,
+        )
+    }
+
+    fn read_observed(
+        slot: &mut RoleObservation,
+        location: &LaunchLocation,
+        data_override: Option<&Path>,
+        node_id: Option<&str>,
+        development_controls: bool,
+        lookup: impl FnMut(&str) -> Option<OsString> + 'static,
+    ) -> Result<Self> {
+        let restart = slot.restart.take();
+        if restart.is_none() {
+            slot.pin_publication()?;
+        }
+        let etc_dir = slot.etc_dir.clone();
         let registry = DeclarationRegistry::trino_484()?;
         let config_source = file_source(FilePurpose::Server, etc_dir.join("config.properties"));
         let node_source = file_source(FilePurpose::Node, etc_dir.join("node.properties"));
         let sidecar_source =
             file_source(FilePurpose::Sidecar, etc_dir.join("novarocks.properties"));
         let secrets_source = file_source(FilePurpose::Secrets, etc_dir.join("secrets.toml"));
-        let mut config = observe_properties(role, &config_source, true)?;
-        let mut node = observe_properties(role, &node_source, false)?;
-        let mut sidecar = observe_properties(role, &sidecar_source, false)?;
-        for (key, raw) in &sidecar {
-            if let Some(declaration) = registry.declaration(FilePurpose::Sidecar, key)
-                && let Policy::Unsupported(impact) = declaration.policy
-            {
-                let source = entry_source(&sidecar_source, key, raw.line);
-                return Err(diagnostic(
-                    role,
-                    &source,
-                    DiagnosticKind::Unsupported(impact),
-                    Some(
-                        declaration
-                            .recovery
-                            .map_or(declaration.description, |recovery| recovery.0),
-                    ),
-                )
-                .into());
-            }
+        let mut config = observe_properties(None, &config_source, true)?;
+        let (mut node, data_root) = match restart {
+            Some(selection) => (selection.node, Some(selection.data)),
+            None => (observe_properties(None, &node_source, false)?, None),
+        };
+        let sidecar = observe_properties(None, &sidecar_source, false)?;
+        if let Some(observed) = &mut slot.properties {
+            observed.node.clone_from(&node);
+            observed.public.clone_from(&config);
+            observed.sidecar.clone_from(&sidecar);
         }
         let secrets = read_optional(&secrets_source.path)
-            .map_err(|kind| diagnostic(role, &secrets_source, kind, None))?;
+            .map_err(|kind| diagnostic(None, &secrets_source, kind, None))?;
         let namespaces = EnvNamespaces::parse(secrets.as_deref()).map_err(|error| {
             let mut source = secrets_source;
             source.line = Some(error.line);
-            diagnostic(role, &source, error.kind.into(), None)
+            diagnostic(None, &source, error.kind.into(), None)
         })?;
 
         let data = node.remove("node.data-dir");
-        let data_dir = data
-            .as_ref()
-            .filter(|data| !data.value.is_empty())
-            .map(|data| {
-                node_path(&data.value)
-                    .map(|path| clean_absolute_path(&startup_cwd.join(path)))
-                    .map_err(|kind| {
-                        let source = entry_source(&node_source, "node.data-dir", data.line);
-                        diagnostic(role, &source, kind, Some("Launcher data directory"))
-                    })
-            })
-            .transpose()?
-            .unwrap_or_else(|| install_root.to_owned());
-        if let Some(raw) = config.remove("node.data-dir")
-            && data.is_none()
-        {
-            let source = entry_source(&config_source, "node.data-dir", raw.line);
-            return Err(diagnostic(
-                role,
-                &source,
-                DiagnosticKind::WrongBinding,
-                Some("Launcher selects node.data-dir from node.properties"),
-            )
-            .into());
-        }
-
-        let mut published_sources = BTreeMap::new();
-        for (key, raw) in sidecar.extract_if(.., |key, _| key.starts_with(PUBLIC_SOURCE_PREFIX)) {
-            let field = &key[PUBLIC_SOURCE_PREFIX.len()..];
-            let source = entry_source(&sidecar_source, &key, raw.line);
-            if !published_field_roles(field).is_some_and(|roles| roles_include(roles, role)) {
-                return Err(diagnostic(
-                    role,
-                    &source,
-                    DiagnosticKind::InvalidPublicSource,
-                    Some(
-                        if role == ClusterRole::Fe
-                            && published_field_roles(field) == Some(Roles::Be)
-                            && field.starts_with("novarocks.internal-communication.")
-                        {
-                            "The coordinator has no RPC listener"
-                        } else {
-                            "Expected an exact publishable field for this role"
-                        },
-                    ),
-                )
-                .into());
-            }
-            let identity = std::str::from_utf8(&raw.value)
-                .ok()
-                .and_then(|binding| namespaces.identity_for_binding(binding))
-                .ok_or_else(|| {
-                    diagnostic(
-                        role,
-                        &source,
-                        DiagnosticKind::InvalidPublicSource,
-                        Some("Expected a literal declared environment namespace and variable name"),
-                    )
-                })?;
-            published_sources.insert(field.to_owned(), identity);
-        }
+        let misplaced_data = config.remove("node.data-dir");
 
         // First choose the winning spelling. Alias conflicts are checked after
         // the node layer has replaced same-spelling server properties.
@@ -312,7 +327,7 @@ impl RoleDirectory {
                 .unwrap_or(&key);
             if public.contains_key(canonical) {
                 return Err(diagnostic(
-                    role,
+                    None,
                     &entry.source,
                     DiagnosticKind::AliasConflict,
                     Some("Specify a public property using only one spelling"),
@@ -322,34 +337,134 @@ impl RoleDirectory {
             public.insert(canonical.to_owned(), entry);
         }
 
+        if let Some(id) = node_id {
+            public.insert(
+                "node.id".to_owned(),
+                cli_entry("-Dnode.id", id.as_bytes().to_vec()),
+            );
+        }
         let mut input = Self {
             etc_dir,
-            data_dir,
-            role,
+            data_dir: location.install_root.clone(),
+            role: None,
+            defaulted_coordinator: false,
             mode: CatalogManagementMode::Static,
             registry,
             public,
             sidecar: entries(sidecar, &sidecar_source),
-            published_sources,
+            published_sources: BTreeMap::new(),
             namespaces,
             environment: RoleEnvironment {
                 resolve: Box::new(lookup),
                 observed: BTreeMap::new(),
             },
             report: EffectiveReport {
-                node: match role {
-                    ClusterRole::Fe => "fe",
-                    ClusterRole::Be => "be",
-                }
-                .to_owned(),
-                role,
+                node: String::new(),
                 properties: Vec::new(),
                 catalog_properties: Vec::new(),
                 plugins: Vec::new(),
             },
         };
-        input.record_data_dir(data, &node_source);
-        input.select_role_and_mode(development_controls)?;
+        let role = input.select_role()?;
+        slot.actual = Some(role);
+        if let Some(expected) = slot.expected
+            && role != expected
+        {
+            let source = input
+                .observed_public_source("coordinator")
+                .cloned()
+                .unwrap_or_else(|| input.source(FilePurpose::Server, "coordinator"));
+            return Err(anyhow::Error::new(input.error(
+                &source,
+                DiagnosticKind::WrongBinding,
+                Some("The coordinator property does not match the expected all-in-one role"),
+            ))
+            .context(format!(
+                "Expected {} in the {} directory",
+                role_name(expected),
+                slot.etc_dir.display()
+            )));
+        }
+        if let Some(raw) = misplaced_data
+            && data.is_none()
+        {
+            return Err(input
+                .error(
+                    &entry_source(&config_source, "node.data-dir", raw.line),
+                    DiagnosticKind::WrongBinding,
+                    Some("Launcher selects node.data-dir from node.properties"),
+                )
+                .into());
+        }
+        let (path, source) = match data_root {
+            Some(frozen) => frozen,
+            None => instance_data_directory(location, data_override, data, &node_source).map_err(
+                |(source, kind)| input.error(&source, kind, Some("Launcher data directory")),
+            )?,
+        };
+        input.record_data_directory(path, source);
+        for (key, entry) in &input.sidecar {
+            if let Some(replacement) = retired_role_key(key) {
+                return Err(input
+                    .error(&entry.source, DiagnosticKind::DefunctKey, Some(replacement))
+                    .into());
+            }
+            if let Some(declaration) = registry.declaration(FilePurpose::Sidecar, key)
+                && let Policy::Unsupported(impact) = declaration.policy
+            {
+                return Err(input
+                    .error(
+                        &entry.source,
+                        DiagnosticKind::Unsupported(impact),
+                        Some(
+                            declaration
+                                .recovery
+                                .map_or(declaration.description, |recovery| recovery.0),
+                        ),
+                    )
+                    .into());
+            }
+        }
+        let mut published_sources = BTreeMap::new();
+        let registrations = input
+            .sidecar
+            .extract_if(.., |key, _| key.starts_with(PUBLIC_SOURCE_PREFIX))
+            .collect::<Vec<_>>();
+        for (key, entry) in registrations {
+            let field = &key[PUBLIC_SOURCE_PREFIX.len()..];
+            let source = entry.source;
+            if !published_field_roles(field).is_some_and(|roles| roles_include(roles, role)) {
+                return Err(input
+                    .error(
+                        &source,
+                        DiagnosticKind::InvalidPublicSource,
+                        Some(
+                            if role == ClusterRole::Fe
+                                && published_field_roles(field) == Some(Roles::Be)
+                                && field.starts_with("novarocks.internal-communication.")
+                            {
+                                "The coordinator has no RPC listener"
+                            } else {
+                                "Expected an exact publishable field for this role"
+                            },
+                        ),
+                    )
+                    .into());
+            }
+            let identity = std::str::from_utf8(&entry.raw.value)
+                .ok()
+                .and_then(|binding| input.namespaces.identity_for_binding(binding))
+                .ok_or_else(|| {
+                    input.error(
+                        &source,
+                        DiagnosticKind::InvalidPublicSource,
+                        Some("Expected a literal declared environment namespace and variable name"),
+                    )
+                })?;
+            published_sources.insert(field.to_owned(), identity);
+        }
+        input.published_sources = published_sources;
+        input.select_catalog_mode(development_controls)?;
         Ok(input)
     }
 
@@ -363,6 +478,11 @@ impl RoleDirectory {
 
     pub(crate) fn role(&self) -> ClusterRole {
         self.role
+            .expect("role-dependent preparation follows role selection")
+    }
+
+    pub(crate) fn defaulted_coordinator(&self) -> bool {
+        self.defaulted_coordinator
     }
 
     pub(crate) fn catalog_mode(&self) -> CatalogManagementMode {
@@ -400,6 +520,7 @@ impl RoleDirectory {
             FilePurpose::Sidecar => "novarocks.properties",
             FilePurpose::Secrets => "secrets.toml",
             FilePurpose::Plugin | FilePurpose::Catalog => "",
+            FilePurpose::CommandLine => return cli_source(key),
         };
         Source {
             key: Some(key.to_owned()),
@@ -413,7 +534,10 @@ impl RoleDirectory {
         kind: DiagnosticKind,
         basis: Option<&'static str>,
     ) -> Diagnostic {
-        diagnostic(self.role, source, kind, basis)
+        let mut failure = diagnostic(self.role, source, kind, basis);
+        failure.node.clone_from(&self.report.node);
+        failure.defaulted_coordinator = self.defaulted_coordinator;
+        failure
     }
 
     pub(crate) fn loader_path(&self, value: &str) -> PathBuf {
@@ -467,7 +591,7 @@ impl RoleDirectory {
         let Some(entry) = self.public.remove(declaration.key) else {
             return Ok(None);
         };
-        if !roles_include(declaration.roles, self.role) {
+        if !roles_include(declaration.roles, self.role()) {
             return Err(self.error(
                 &entry.source,
                 DiagnosticKind::WrongBinding,
@@ -499,12 +623,12 @@ impl RoleDirectory {
         let Some(entry) = self.sidecar.remove(declaration.key) else {
             return Ok(None);
         };
-        if !roles_include(declaration.roles, self.role) {
+        if !roles_include(declaration.roles, self.role()) {
             return Err(self.error(
                 &entry.source,
                 DiagnosticKind::WrongBinding,
                 Some(
-                    if self.role == ClusterRole::Fe
+                    if self.role() == ClusterRole::Fe
                         && declaration
                             .key
                             .starts_with("novarocks.internal-communication.")
@@ -528,7 +652,12 @@ impl RoleDirectory {
         let source = &entry.source;
         let value = std::str::from_utf8(&entry.raw.value)
             .map_err(|_| self.error(source, DiagnosticKind::NonUtf8Value, None))?;
-        let reference = References::scan(if literal { "" } else { value });
+        let reference =
+            References::scan(if literal || source.purpose == FilePurpose::CommandLine {
+                ""
+            } else {
+                value
+            });
         let shape = reference_use(reference.shape());
         let published_field = published_field_roles(canonical).is_some();
         if published_field
@@ -549,7 +678,7 @@ impl RoleDirectory {
                 .declaration(source.purpose, canonical)
                 .is_some_and(|entry| entry.sensitive)
             || (!published_field && shape != ReferenceUse::Literal);
-        let text = if literal {
+        let text = if literal || source.purpose == FilePurpose::CommandLine {
             value.to_owned()
         } else {
             reference
@@ -564,11 +693,12 @@ impl RoleDirectory {
         })
     }
 
-    fn record_data_dir(&mut self, data: Option<RawProperty>, node_source: &Source) {
+    fn record_data_directory(&mut self, path: PathBuf, explicit: Option<Source>) {
+        self.data_dir = path;
         let path = RuntimeState::Effective(self.data_dir.to_string_lossy().into_owned());
-        if let Some(data) = data {
+        if let Some(source) = explicit {
             let value = RoleValue {
-                source: entry_source(node_source, "node.data-dir", data.line),
+                source,
                 shape: ReferenceUse::Literal,
                 text: ResolvedText::new(Cow::Borrowed(""), false),
             };
@@ -584,8 +714,12 @@ impl RoleDirectory {
         }
     }
 
-    fn select_role_and_mode(&mut self, development_controls: bool) -> Result<(), Diagnostic> {
-        let coordinator = self.take_public(public_declaration("coordinator"))?;
+    fn select_role(&mut self) -> Result<ClusterRole, Diagnostic> {
+        let coordinator = self
+            .public
+            .remove("coordinator")
+            .map(|entry| self.resolve("coordinator", entry, false))
+            .transpose()?;
         let is_coordinator = coordinator
             .as_ref()
             .map(|value| {
@@ -599,24 +733,24 @@ impl RoleDirectory {
             })
             .transpose()?
             .unwrap_or(true);
-        if is_coordinator != (self.role == ClusterRole::Fe) {
-            let default_source = self.source(FilePurpose::Server, "coordinator");
-            let source = coordinator
-                .as_ref()
-                .map_or(&default_source, |value| &value.source);
-            return Err(self.error(
-                source,
-                DiagnosticKind::WrongBinding,
-                Some("Coordinator configuration does not match the selected role"),
-            ));
-        }
+        let role = if is_coordinator {
+            ClusterRole::Fe
+        } else {
+            ClusterRole::Be
+        };
+        self.defaulted_coordinator = coordinator.is_none();
+        self.role = Some(role);
+        self.report.node = role_name(role).to_owned();
         self.record_control(
             "coordinator",
             coordinator,
             "true",
             "Selected Trino coordinator role",
         );
+        Ok(role)
+    }
 
+    fn select_catalog_mode(&mut self, development_controls: bool) -> Result<(), Diagnostic> {
         let management = self.take_public(public_declaration(CATALOG_MANAGEMENT))?;
         let mode = management
             .as_ref()
@@ -652,7 +786,7 @@ impl RoleDirectory {
             "Selected role catalog mode",
         );
 
-        if self.mode == CatalogManagementMode::Static || self.role == ClusterRole::Be {
+        if self.mode == CatalogManagementMode::Static || self.role() == ClusterRole::Be {
             if let Some(entry) = self.public.get(CATALOG_STORE) {
                 return Err(self.error(
                     &entry.source,
@@ -857,7 +991,10 @@ impl RoleDirectory {
     }
 
     fn declaration(&self, purpose: FilePurpose, key: &str) -> Option<super::PropertyDeclaration> {
-        if matches!(purpose, FilePurpose::Node | FilePurpose::Server) {
+        if matches!(
+            purpose,
+            FilePurpose::Node | FilePurpose::Server | FilePurpose::CommandLine
+        ) {
             self.registry.public_declaration(key)
         } else {
             self.registry.declaration(purpose, key)
@@ -896,7 +1033,7 @@ impl RoleDirectory {
             ));
         }
 
-        let profile = match (self.role, self.mode) {
+        let profile = match (self.role(), self.mode) {
             (ClusterRole::Fe, CatalogManagementMode::Static) => "server-coordinator",
             (ClusterRole::Be, CatalogManagementMode::Static) => "server-worker",
             (ClusterRole::Fe, CatalogManagementMode::DevMemory) => "server-coordinator-dynamic",
@@ -957,22 +1094,36 @@ fn entry_source(file: &Source, key: &str, line: usize) -> Source {
     }
 }
 
+pub(crate) fn cli_source(key: &str) -> Source {
+    Source {
+        purpose: FilePurpose::CommandLine,
+        path: PathBuf::from("command line"),
+        key: Some(key.to_owned()),
+        line: None,
+    }
+}
+
+fn cli_entry(key: &str, value: Vec<u8>) -> RoleEntry {
+    RoleEntry {
+        raw: RawProperty { value, line: 0 },
+        source: cli_source(key),
+        metadata: None,
+    }
+}
+
 fn diagnostic(
-    role: ClusterRole,
+    role: Option<ClusterRole>,
     source: &Source,
     kind: DiagnosticKind,
     basis: Option<&'static str>,
 ) -> Diagnostic {
     Diagnostic {
-        node: match role {
-            ClusterRole::Fe => "fe",
-            ClusterRole::Be => "be",
-        }
-        .to_owned(),
+        node: role.map_or("", role_name).to_owned(),
         role,
         source: source.clone(),
         kind,
         basis,
+        defaulted_coordinator: false,
     }
 }
 
@@ -985,7 +1136,7 @@ fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, DiagnosticKind> {
 }
 
 fn observe_properties(
-    role: ClusterRole,
+    role: Option<ClusterRole>,
     source: &Source,
     required: bool,
 ) -> Result<BTreeMap<String, RawProperty>, Diagnostic> {
@@ -997,7 +1148,7 @@ fn observe_properties(
 }
 
 fn parse_properties(
-    role: ClusterRole,
+    role: Option<ClusterRole>,
     source: &Source,
     bytes: &[u8],
 ) -> Result<BTreeMap<String, RawProperty>, Diagnostic> {
@@ -1091,6 +1242,41 @@ fn node_path(bytes: &[u8]) -> Result<OsString, DiagnosticKind> {
     std::str::from_utf8(bytes)
         .map(OsString::from)
         .map_err(|_| DiagnosticKind::NonUtf8Value)
+}
+
+pub(crate) fn process_data_dir(
+    location: &LaunchLocation,
+    etc_dir: &Path,
+    data_override: Option<&Path>,
+) -> Result<PathBuf> {
+    let source = file_source(FilePurpose::Node, etc_dir.join("node.properties"));
+    let data = if data_override.is_some() {
+        None
+    } else {
+        observe_properties(None, &source, false)?.remove("node.data-dir")
+    };
+    instance_data_directory(location, data_override, data, &source)
+        .map(|(path, _)| path)
+        .map_err(|(source, kind)| {
+            diagnostic(None, &source, kind, Some("Launcher data directory")).into()
+        })
+}
+
+fn instance_data_directory(
+    location: &LaunchLocation,
+    data_override: Option<&Path>,
+    data: Option<RawProperty>,
+    node_source: &Source,
+) -> Result<(PathBuf, Option<Source>), (Source, DiagnosticKind)> {
+    if let Some(path) = data_override {
+        return Ok((location.cwd.join(path), Some(cli_source("--data-dir"))));
+    }
+    if let Some(data) = data.filter(|data| !data.value.is_empty()) {
+        let source = entry_source(node_source, "node.data-dir", data.line);
+        let path = node_path(&data.value).map_err(|kind| (source.clone(), kind))?;
+        return Ok((clean_absolute_path(&location.cwd.join(path)), Some(source)));
+    }
+    Ok((location.install_root.clone(), None))
 }
 
 fn clean_absolute_path(path: &Path) -> PathBuf {
