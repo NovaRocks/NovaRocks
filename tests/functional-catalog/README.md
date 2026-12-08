@@ -176,6 +176,7 @@ Catalog and schema enumeration, metadata visibility, and inspection
 - `sql-case:materialized-view/mv_show_create`
 - `sql-case:materialized-view/mv_show_metadata_shape`
 - `sql-case:materialized-view/system_materialized_views`
+- `sql-case:sql-reject/iceberg_object_lookup`
 - `sql-case:sql-reject/system_catalog_contract`
 
 **System primary**
@@ -184,6 +185,11 @@ Catalog and schema enumeration, metadata visibility, and inspection
 - `system-scenario:catalog/mem-1-m07-real-rest-listing`
 - `system-scenario:catalog/mem-1-m07-sdk-listing`
 - `system-scenario:catalog/mem-1-m07-sdk-listing-cancellation`
+
+**System secondary**
+
+- `system-scenario:membership/duplicate-coordinator-installation`
+- `system-scenario:membership/duplicate-worker-installations`
 
 ### `catalog.placement`
 
@@ -1599,6 +1605,11 @@ Native role settings, directories, and startup readiness
 - `system-scenario:deployment/role-directories-trino-484`
 - `system-scenario:deployment/role-startup-sigterm`
 
+**System secondary**
+
+- `system-scenario:membership/duplicate-coordinator-installation`
+- `system-scenario:membership/duplicate-worker-installations`
+
 ### `role.health`
 
 Native role health discovery and endpoint behavior
@@ -1860,6 +1871,10 @@ SQL session configuration and property semantics
 - `sql-case:session/session_property_registry`
 - `sql-case:session/session_retired_syntax`
 - `sql-case:session/trc5e_trino_session_semantics`
+
+**SQL secondary**
+
+- `sql-case:sql-reject/iceberg_object_lookup`
 
 **System secondary**
 
@@ -2147,6 +2162,8 @@ Backend registration, placement eligibility, and process replacement
 
 - `system-scenario:membership/discovery-iceberg`
 - `system-scenario:membership/drain-and-replacement`
+- `system-scenario:membership/duplicate-coordinator-installation`
+- `system-scenario:membership/duplicate-worker-installations`
 - `system-scenario:membership/self-registration`
 - `system-scenario:membership/worker-drain-shutdown`
 - `system-scenario:query-lifecycle/live-backend-partition`

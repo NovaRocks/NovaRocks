@@ -206,7 +206,7 @@ class RendererTests(RendererCase):
         self.assertNotIn('AWS_REQUEST_CHECKSUM_CALCULATION', env)
         self.assertNotIn('AWS_RESPONSE_CHECKSUM_VALIDATION', env)
         self.assertEqual(env['NOVA_ENV_REST_ENV_FILE'], str(directory / 'env.sh'))
-        self.assertEqual(env['NOVAROCKS_STATE_STORE_PATH'], str(self.entry / 'frontend-state.sqlite'))
+        self.assertEqual(env['NOVAROCKS_STATE_STORE_PATH'], str(self.entry / 'coordinator-state.sqlite'))
         self.assertEqual(env['NOVA_FIXTURE_MACHINE_GENERATION'], self.snapshot['generation'])
         self.assertEqual(env['AWS_S3_ACCESS_KEY_ID'], self.snapshot['credentials']['access_key'])
         self.assertEqual(env['NOVAROCKS_PAIMON_DOCKER_NETWORK'], self.snapshot['network'])
@@ -222,7 +222,7 @@ class RendererTests(RendererCase):
             self.assertEqual(settings["coordinator"], str(instance == "coordinator").lower())
             if instance == "coordinator":
                 self.assertEqual(settings["node-scheduler.include-coordinator"], "false")
-                self.assertEqual(sidecar["novarocks.state-store.path"], str(self.entry / "frontend-state.sqlite"))
+                self.assertEqual(sidecar["novarocks.state-store.path"], str(self.entry / "coordinator-state.sqlite"))
                 bind_ports.add(int(sidecar["novarocks.local-client.port"]))
                 self.assertNotIn("novarocks.internal-communication.port", sidecar)
             else:
@@ -1068,7 +1068,7 @@ class DownPurgeTests(RendererCase):
     def test_release_keeps_sqlite_and_does_not_touch_shared_machine_or_s3(self):
         first = self.bind()
         lock = self.entry / '.entry.lock'; inode = lock.stat().st_ino
-        state = self.entry / 'frontend-state.sqlite'; state.write_text('stable')
+        state = self.entry / 'coordinator-state.sqlite'; state.write_text('stable')
         before = copy.deepcopy(self.backend.events)
         result = entry.release_entry('test-worktree', self.entry, purge=True)
         self.assertFalse(result['ready'])

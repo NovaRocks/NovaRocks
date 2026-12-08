@@ -54,7 +54,7 @@ StateStore 的 MV 记录是带来源的可重建 Accelerator。当前 FE 的 FIF
 2. **按准确发布解释输出。** 当前或历史 snapshot 的读者从该输出的 P 解析所引用的 D/L，校验目标对象、字段和 provider 版本。缺少必需文档、附着、受支持的编码或同代绑定时拒绝；不能静默采用 latest D/L、旧发布或错误剪枝。
 3. **一次目标提交。** 首次、普通、增量、全量、metadata-only 及 repartition 刷新将数据/布局变化与新 P 在同一个目标提交中生效，并保持冻结的 expected main 条件。Metadata-only 也创建准确附着的新 snapshot；C-only 更新只修改配置 metadata。CREATE 在不可见准备获得稳定物理绑定后，以同一 create intent 原子公布所需 D/L/C。
 4. **按所有者解释。** MV 决定计算和文档语义；provider 决定表对象、schema/spec、snapshot/ref、文件、提交条件、附件和保留；FE ManagementEntrance 串行承担同一目标的业务写准入及效果结算。未知提交不凭本地超时推断未提交，旧进程效果未收束时不重新授权相冲突的写。
-5. **只加速，不授权。** Startup、wipe、显式重观察和提交后的投影从准确湖上事实重建 StateStore Accelerator，并按来源 revision 防止旧投影覆盖新投影。目录不完整与单目标文档损坏分开隔离；本地缓存、调度记录和过期观察均不能补齐缺失的持久事实。
+5. **只加速，不授权。** Startup、wipe、显式重观察和提交后的投影从准确湖上事实重建 StateStore Accelerator，并按来源 revision 防止旧投影覆盖新投影。 CFG-3i 使用 `novarocks/coordinator/mv/accelerator/v4` 保存本地加速记录。同一个 SQLite 文件的旧键继续保留，新前缀缺记录时从当前湖上发布重建。目录不完整与单目标文档损坏分开隔离；本地缓存、调度记录和过期观察均不能补齐缺失的持久事实。
 
 ## 接受的妥协（诚实记录）
 

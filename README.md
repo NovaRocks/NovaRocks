@@ -145,10 +145,10 @@ as starting points. Each role reads `config.properties`, `node.properties`,
 and the optional NovaRocks settings in `novarocks.properties` from its own
 directory. Install static Iceberg catalogs under each role's `catalog/` and
 supply each process with its own credentials. Catalog versions and verified
-BE membership determine where the FE can place fragments.
+worker membership determine where the coordinator can place fragments.
 
-The FE uses SQLite for local application state. Its default path is
-`novarocks/frontend-state.sqlite` under the launcher's selected data directory. The
+The coordinator uses SQLite for local application state. Its default path is
+`novarocks/coordinator-state.sqlite` under the launcher's selected data directory. The
 application policy and physical SQLite transaction limits have separate keys
 under `novarocks.application.state-store-policy.*` and
 `novarocks.state-store.limits.*`. Configure RPC trust with the same

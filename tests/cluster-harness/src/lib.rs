@@ -2018,6 +2018,7 @@ pub struct WorkerTopologyRow {
     pub last_heartbeat_ms: Option<i64>,
     pub last_heartbeat_result: Option<String>,
     pub consecutive_heartbeat_failures: u32,
+    pub node_id: Option<String>,
     pub process_id: Option<String>,
     pub identity_verified: bool,
     pub grpc_port: Option<u16>,
@@ -2059,11 +2060,11 @@ impl WorkerTopologyRow {
 #[derive(serde::Deserialize)]
 struct CoordinatorWorkerTopologyWire {
     schema_version: u8,
-    workers: Vec<CoordinatorBackendRowWire>,
+    workers: Vec<CoordinatorWorkerRowWire>,
 }
 
 #[derive(serde::Deserialize)]
-struct CoordinatorBackendRowWire {
+struct CoordinatorWorkerRowWire {
     control_endpoint: String,
     last_announce_age_ms: u64,
     last_announcer_process_id: String,
@@ -2071,6 +2072,7 @@ struct CoordinatorBackendRowWire {
     last_heartbeat_ms: Option<i64>,
     last_heartbeat_result: Option<String>,
     consecutive_heartbeat_failures: u32,
+    node_id: Option<String>,
     process_id: Option<String>,
     identity_verified: bool,
     endpoint: Option<String>,
@@ -2087,7 +2089,7 @@ fn decode_coordinator_worker_topology(
     wire: CoordinatorWorkerTopologyWire,
 ) -> Result<Vec<WorkerTopologyRow>> {
     ensure!(
-        wire.schema_version == 3,
+        wire.schema_version == 4,
         "unsupported coordinator backend topology schema"
     );
     wire.workers
@@ -2116,6 +2118,7 @@ fn decode_coordinator_worker_topology(
                 last_heartbeat_ms: row.last_heartbeat_ms,
                 last_heartbeat_result: row.last_heartbeat_result,
                 consecutive_heartbeat_failures: row.consecutive_heartbeat_failures,
+                node_id: row.node_id,
                 process_id: row.process_id,
                 identity_verified: row.identity_verified,
                 grpc_port,
@@ -3383,10 +3386,10 @@ pub trait TestClusterOwner: Send {
 }
 
 /// File name of the FE durable SQLite StateStore inside a launch runtime dir.
-const FE_STATE_STORE_FILE_NAME: &str = "frontend-state.sqlite";
+const COORDINATOR_STATE_STORE_FILE_NAME: &str = "coordinator-state.sqlite";
 
 /// Every file that belongs to the FE durable SQLite StateStore, relative to
-/// `FE_STATE_STORE_FILE_NAME`.
+/// `COORDINATOR_STATE_STORE_FILE_NAME`.
 ///
 /// The store runs in WAL mode (`novarocks/state-store/sqlite`), so SQLite keeps
 /// the write-ahead journal and the shared-memory index next to the main
@@ -4709,6 +4712,16 @@ impl CrossProcessCluster {
         self.rpc_trust_fixture.probe_trust()
     }
 
+    pub fn rpc_coordinator_probe_trust(
+        &self,
+        process: novarocks_types::CoordinatorProcessId,
+    ) -> Result<RpcTrust> {
+        self.rpc_trust_fixture.fixture.probe_trust(
+            &self.rpc_trust_fixture.shared_secret,
+            RpcProcessIdentity::Coordinator(process),
+        )
+    }
+
     pub fn rpc_backend_probe_trust(&self) -> Result<RpcTrust> {
         self.rpc_trust_fixture.backend_probe_trust()
     }
@@ -4849,7 +4862,7 @@ impl CrossProcessCluster {
     /// The template launcher reserves the StateStore path for this runtime.
     /// Offline mutation also verifies the launched FE actually owns this file.
     pub fn fe_state_store_path(&self) -> PathBuf {
-        self.runtime_dir.join(FE_STATE_STORE_FILE_NAME)
+        self.runtime_dir.join(COORDINATOR_STATE_STORE_FILE_NAME)
     }
 
     /// Observe the original store only after its FE process was reaped.
@@ -4895,7 +4908,7 @@ impl CrossProcessCluster {
             files.shared_memory_bytes,
         ]) {
             if let Some(size) = size {
-                let name = format!("{FE_STATE_STORE_FILE_NAME}{suffix}");
+                let name = format!("{COORDINATOR_STATE_STORE_FILE_NAME}{suffix}");
                 let copied = fs::copy(self.runtime_dir.join(&name), destination.join(&name))
                     .with_context(|| format!("copy offline FE SQLite file {name}"))?;
                 ensure!(copied == size, "offline FE SQLite file {name} changed size");
@@ -4976,12 +4989,53 @@ impl CrossProcessCluster {
         get_coordinator_management(self.runtime.fe_http_port, path, timeout)
     }
 
+    pub fn coordinator_identity(
+        &self,
+        timeout: Duration,
+    ) -> Result<(String, novarocks_types::CoordinatorProcessId)> {
+        let response = self.coordinator_management_get("/novarocks/v1/cluster", timeout)?;
+        ensure!(
+            response.status == 200,
+            "read coordinator identity returned HTTP {}",
+            response.status
+        );
+        let body: serde_json::Value = serde_json::from_str(&response.body)?;
+        ensure!(
+            body["schema_version"] == 5,
+            "unsupported cluster management schema"
+        );
+        let node_id = body["coordinator"]["node_id"]
+            .as_str()
+            .filter(|node_id| !node_id.is_empty())
+            .context("cluster response omitted the coordinator installation ID")?;
+        let process_id = body["coordinator"]["process_id"]
+            .as_str()
+            .context("cluster response omitted the coordinator process ID")?
+            .parse::<novarocks_types::CoordinatorProcessId>()?;
+        Ok((node_id.to_owned(), process_id))
+    }
+
     pub fn coordinator_local_get(
         &self,
         path: &str,
         timeout: Duration,
     ) -> Result<CoordinatorManagementResponse> {
         get_coordinator_management(self.runtime.fe_trino_port, path, timeout)
+    }
+
+    /// Change the installation name of a stopped worker in a generated role directory.
+    pub fn set_stopped_worker_node_id(&self, index: usize, node_id: &str) -> Result<()> {
+        self.ensure_be_index(index)?;
+        ensure!(
+            !self.be_processes[index].is_running()?,
+            "worker must be stopped"
+        );
+        let config = &self.be_config_paths[index];
+        ensure!(
+            config == &role_catalog_directory(&self.runtime_dir, ClusterProcessRole::Worker, index),
+            "worker role directory is not generated by this test run"
+        );
+        role_directory::set_node_id(config, node_id)
     }
 
     fn expected_eligible_backend_ports(&self) -> Vec<u16> {
@@ -6726,6 +6780,7 @@ fn verify_worker_ready_identity(
     ensure!(
         ready.control_endpoint.as_ref() == Some(&row.control_endpoint)
             && row.identity_verified
+            && row.node_id.as_deref() == Some(ready.installation_node_id.as_str())
             && row.process_id.as_deref() == Some(ready.process_id.as_str()),
         "Worker READY process {} differs from the verified worker registration at {} (observed {:?})",
         ready.process_id,
@@ -7114,7 +7169,7 @@ fn remove_fe_state_store(runtime_dir: &Path, fe_config_path: &Path) -> Result<Ve
     require_local_fe_state_store(runtime_dir, fe_config_path)?;
     let mut removed = Vec::new();
     for suffix in FE_STATE_STORE_FILE_SUFFIXES {
-        let path = runtime_dir.join(format!("{FE_STATE_STORE_FILE_NAME}{suffix}"));
+        let path = runtime_dir.join(format!("{COORDINATOR_STATE_STORE_FILE_NAME}{suffix}"));
         match fs::remove_file(&path) {
             Ok(()) => removed.push(path),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -7140,7 +7195,7 @@ fn require_local_fe_state_store(runtime_dir: &Path, fe_config_path: &Path) -> Re
     let expected = preconfigured_catalog::java_properties(&BTreeMap::from([(
         "novarocks.state-store.path".to_owned(),
         runtime_dir
-            .join(FE_STATE_STORE_FILE_NAME)
+            .join(COORDINATOR_STATE_STORE_FILE_NAME)
             .to_str()
             .context("SQLite path must be UTF-8")?
             .to_owned(),
@@ -7159,7 +7214,7 @@ fn require_local_fe_state_store(runtime_dir: &Path, fe_config_path: &Path) -> Re
 
 fn observe_fe_state_store(runtime_dir: &Path) -> Result<FeStateStoreFiles> {
     let [main, wal, shared_memory] = FE_STATE_STORE_FILE_SUFFIXES.map(|suffix| {
-        let path = runtime_dir.join(format!("{FE_STATE_STORE_FILE_NAME}{suffix}"));
+        let path = runtime_dir.join(format!("{COORDINATOR_STATE_STORE_FILE_NAME}{suffix}"));
         match fs::symlink_metadata(&path) {
             Ok(metadata) => {
                 ensure!(
@@ -8287,6 +8342,7 @@ mod tests {
             last_heartbeat_ms: Some(1),
             last_heartbeat_result: Some("Success".to_owned()),
             consecutive_heartbeat_failures: 0,
+            node_id: None,
             process_id: Some(process_id),
             identity_verified: true,
             grpc_port: Some(grpc_port),
@@ -8335,6 +8391,7 @@ mod tests {
 
         let mut row = backend_row(9080, "Live", true);
         row.control_endpoint = ready.control_endpoint.clone().unwrap();
+        row.node_id = Some(ready.installation_node_id.clone());
         row.process_id = Some(process.to_owned());
         verify_worker_ready_identity(&ready, &row).unwrap();
         row.identity_verified = false;
@@ -8347,8 +8404,10 @@ mod tests {
     #[test]
     fn coordinator_backend_projection_parses_membership_diagnostics_by_name() {
         let wire = serde_json::from_value(serde_json::json!({
-            "schema_version": 3,
+            "schema_version": 4,
+            "conflicts": [],
             "workers": [{
+                "node_id": "worker-west",
                 "process_id": "01900000-0000-7000-8000-000000000001",
                 "endpoint": "127.0.0.1:19070",
                 "control_endpoint": "127.0.0.1:19071", "last_announce_age_ms": 5,
@@ -8417,7 +8476,7 @@ mod tests {
                     .unwrap()
                     .starts_with("GET /novarocks/v1/workers HTTP/1.1\r\n")
             );
-            let body = r#"{"schema_version":3,"workers":[]}"#;
+            let body = r#"{"schema_version":4,"workers":[],"conflicts":[]}"#;
             write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
         });
         let rows = query_coordinator_worker_topology("127.0.0.1", port, Duration::from_secs(3));
@@ -8433,7 +8492,7 @@ mod tests {
         };
         assert!(decode_coordinator_worker_topology(schema).is_err());
         assert!(serde_json::from_value::<CoordinatorWorkerTopologyWire>(serde_json::json!({
-            "schema_version":3,"workers":[{"process_id":"p","endpoint":"127.0.0.1:1",
+            "schema_version":4,"workers":[{"node_id":null,"process_id":"p","endpoint":"127.0.0.1:1",
             "eligible":"true","scheduled_fragments":0,"build_identity":"b","node_version":"v","version_status":"Match",
             "diagnostic_status":"Live","status_detail":""}]
         })).is_err());
@@ -8858,9 +8917,9 @@ mod tests {
         ));
         fs::create_dir_all(&dir).expect("create wipe test dir");
 
-        let store = dir.join(FE_STATE_STORE_FILE_NAME);
-        let wal = dir.join(format!("{FE_STATE_STORE_FILE_NAME}-wal"));
-        let shm = dir.join(format!("{FE_STATE_STORE_FILE_NAME}-shm"));
+        let store = dir.join(COORDINATOR_STATE_STORE_FILE_NAME);
+        let wal = dir.join(format!("{COORDINATOR_STATE_STORE_FILE_NAME}-wal"));
+        let shm = dir.join(format!("{COORDINATOR_STATE_STORE_FILE_NAME}-shm"));
         // The wipe must not touch anything else the launch keeps in the same
         // runtime directory: the lake warehouse and the process logs live here.
         let unrelated = dir.join("fe.log");

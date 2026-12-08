@@ -52,6 +52,7 @@ use std::{
 };
 
 mod drain_and_replacement;
+mod node_names;
 mod worker_drain;
 
 const REQUIRED_BACKENDS: usize = 3;
@@ -157,6 +158,12 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(BackendSelfRegistration),
         Box::new(BackendDiscoveryIceberg::default()),
         Box::new(drain_and_replacement::DrainAndReplacement),
+        Box::new(node_names::NodeNames {
+            coordinator_conflict: false,
+        }),
+        Box::new(node_names::NodeNames {
+            coordinator_conflict: true,
+        }),
         Box::new(PreReadyReplan::default()),
         Box::new(PreReadyDmlNoRecovery::default()),
         Box::new(worker_drain::WorkerDrainShutdown::default()),
@@ -533,6 +540,7 @@ fn membership_http_actor(context: &ScenarioContext, launch: &str) -> Result<Trin
 
 #[derive(Debug, Deserialize)]
 struct ObservedBackend {
+    node_id: Option<String>,
     process_id: Option<String>,
     node_version: Option<String>,
     version_status: String,
@@ -574,7 +582,7 @@ fn management_backends(
     );
     let document: serde_json::Value = serde_json::from_str(&response.body)?;
     ensure!(
-        document["schema_version"] == 3,
+        document["schema_version"] == 4,
         "{phase}: unexpected topology document {document}"
     );
     let rows: Vec<ObservedBackend> = serde_json::from_value(document["workers"].clone())?;
@@ -598,6 +606,9 @@ fn require_nodes(
     live_backends: &[WorkerProcessId],
 ) -> Result<CoordinatorProcessId> {
     let before = management_backends(context, &format!("{phase}-before"))?;
+    let (installation, process) = context
+        .handle()
+        .coordinator_identity(Duration::from_secs(1))?;
     let info = actor.get(&format!("{}/v1/info", actor.base()))?;
     ensure!(info.status == 200, "{phase}: FE ServerInfo is unavailable");
     let info = info.json()?;
@@ -658,9 +669,9 @@ fn require_nodes(
                 }),
         "{phase}: unexpected nodes declaration: {columns:?}"
     );
-    let mut coordinator = None;
+    let mut coordinator_rows = 0;
     let mut observed = BTreeSet::new();
-    let mut active = BTreeSet::new();
+    let mut active = Vec::new();
     for row in &rows {
         use serde_json::Value;
         let Some(
@@ -675,33 +686,27 @@ fn require_nodes(
         else {
             bail!("{phase}: wrong nodes row shape: {row:?}");
         };
-        ensure!(
-            observed.insert(id.as_str()),
-            "{phase}: repeated node ID {id}"
-        );
         if *is_coordinator {
+            coordinator_rows += 1;
             let uri = uri
                 .as_str()
                 .context("FE has an HTTP listener but its SQL row has no URI")?;
             let uri = reqwest::Url::parse(uri)?;
             ensure!(
-                uri.scheme() == "http"
+                id == &installation
+                    && info["nodeId"] == installation
+                    && uri.scheme() == "http"
                     && uri.port() == Some(context.fe_http_port())
                     && version == fe_version
                     && state == "active",
                 "{phase}: coordinator projection differs from its original HTTP listener: {row:?}"
             );
-            let id = id
-                .parse::<CoordinatorProcessId>()
-                .map_err(anyhow::Error::msg)?;
-            ensure!(
-                coordinator.replace(id).is_none(),
-                "{phase}: expected exactly one FE row"
-            );
         } else {
             ensure!(uri.is_null(), "{phase}: BE endpoint advertised as HTTP");
-            let matches_management = before.get(id).into_iter().chain(after.get(id)).any(|fact| {
-                fact.version_status == "Match"
+            observed.insert(id.as_str());
+            let matches_management = before.values().chain(after.values()).any(|fact| {
+                fact.node_id.as_deref() == Some(id)
+                    && fact.version_status == "Match"
                     && version == fe_version
                     && Some(version.as_str()) == fact.node_version.as_deref()
                     && state == fact.expected_node_state()
@@ -711,30 +716,45 @@ fn require_nodes(
                 "{phase}: SQL node changed original topology facts: {row:?}"
             );
             if state == "active" {
-                active.insert(id.parse::<WorkerProcessId>().map_err(anyhow::Error::msg)?);
+                active.push(id.as_str());
             }
         }
     }
-    for (id, _) in before.iter().filter(|(id, fact)| {
+    for (id, fact) in before.iter().filter(|(id, fact)| {
         fact.version_status == "Match"
             && after
                 .get(*id)
                 .is_some_and(|after| after.version_status == "Match")
     }) {
         ensure!(
-            observed.contains(id.as_str()),
-            "{phase}: retained BE omitted from nodes: {id}"
+            fact.node_id
+                .as_deref()
+                .is_some_and(|node_id| observed.contains(node_id)),
+            "{phase}: retained worker {id} omitted from nodes"
         );
     }
-    let expected_active = live_backends.iter().copied().collect::<BTreeSet<_>>();
+    let mut expected_active = Vec::new();
+    for worker in live_backends {
+        let worker = worker.to_string();
+        let node_id = after
+            .get(&worker)
+            .or_else(|| before.get(&worker))
+            .and_then(|fact| fact.node_id.as_deref())
+            .with_context(|| {
+                format!("{phase}: exact worker {worker} omitted its installation ID")
+            })?;
+        expected_active.push(node_id);
+    }
+    active.sort_unstable();
+    expected_active.sort_unstable();
     ensure!(
-        active == expected_active,
-        "{phase}: active SQL processes {active:?} != {expected_active:?}"
+        coordinator_rows == 1 && active == expected_active,
+        "{phase}: SQL coordinator rows {coordinator_rows} and active worker names {active:?}; expected active {expected_active:?}"
     );
     context.action(format!(
         "checked FE version and HTTP endpoint, BE topology facts and exact active process IDs at {phase}",
     ));
-    coordinator.with_context(|| format!("{phase}: missing FE node"))
+    Ok(process)
 }
 
 fn require_launch_build_versions(context: &mut ScenarioContext, node_version: &str) -> Result<()> {

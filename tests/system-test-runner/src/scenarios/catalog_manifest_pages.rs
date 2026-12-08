@@ -2,7 +2,6 @@
 
 use super::rpc::{HEARTBEAT_PATH, authorization_header, raw_unary_response_until, raw_unary_until};
 use super::static_catalog_placement::StaticRestCatalogs;
-use crate::actors::sql::{SqlSession, TrinoValue};
 use crate::scenario::{
     Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures, ScenarioLaunchConfig,
 };
@@ -183,8 +182,9 @@ struct ManifestProbe {
 
 impl ManifestProbe {
     fn new(context: &mut ScenarioContext, index: usize) -> Result<Self> {
+        let process = coordinator(context)?;
         let handle = context.handle();
-        let trust = handle.rpc_probe_trust()?;
+        let trust = handle.rpc_coordinator_probe_trust(process)?;
         let connector = handle.rpc_probe_connector(
             handle.rpc_be_control_endpoint(index)?,
             handle.rpc_trust_mode(),
@@ -279,17 +279,10 @@ pub(super) fn read_single_static_catalog(
     Ok(handle.clone())
 }
 
-fn coordinator(context: &ScenarioContext) -> Result<CoordinatorProcessId> {
-    let mut session =
-        SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
-    let result = session.execute("SELECT node_id FROM system.runtime.nodes WHERE coordinator")?;
-    let [row] = result.rows.as_slice() else {
-        anyhow::bail!("expected one exact FE coordinator row");
-    };
-    let [TrinoValue::Text(node_id)] = row.as_slice() else {
-        anyhow::bail!("coordinator did not expose its exact process identity");
-    };
-    Ok(node_id.parse()?)
+fn coordinator(context: &mut ScenarioContext) -> Result<CoordinatorProcessId> {
+    let remaining = context.remaining("read the coordinator process for the manifest request")?;
+    let (_, process) = context.handle().coordinator_identity(remaining)?;
+    Ok(process)
 }
 
 fn fixture_name(ordinal: usize) -> String {

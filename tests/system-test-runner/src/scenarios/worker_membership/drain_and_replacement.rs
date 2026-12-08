@@ -20,9 +20,11 @@
 use super::super::exchange_flow::metric;
 use super::REQUIRED_BACKENDS;
 use crate::actors::sql::{self, SqlSession};
-use crate::scenario::{Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures};
+use crate::scenario::{
+    Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures, ScenarioLaunchConfig,
+};
 use anyhow::{Context, Result, ensure};
-use novarocks_cluster_harness::{TestClusterOwner, WorkerTopologyRow};
+use novarocks_cluster_harness::{RoleFile, RoleTarget, TestClusterOwner, WorkerTopologyRow};
 use serde_json::{Value, json};
 use std::{fs, thread, time::Duration};
 
@@ -45,6 +47,17 @@ impl Scenario for DrainAndReplacement {
         crate::scenarios::declarations::for_container("worker_membership", self.name(), false)
     }
 
+    fn launch_config(&self, _root: &std::path::Path) -> Result<ScenarioLaunchConfig> {
+        let mut launch = ScenarioLaunchConfig::default();
+        launch.config_overlay.set(
+            RoleTarget::Be(REPLACEMENT),
+            RoleFile::Node,
+            "node.id",
+            "worker-west",
+        );
+        Ok(launch)
+    }
+
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
             context.handle().be_count() == REQUIRED_BACKENDS,
@@ -52,6 +65,8 @@ impl Scenario for DrainAndReplacement {
         );
         let initial = context.handle().launched_worker_topology()?;
         let original = &initial[REPLACEMENT];
+        ensure!(original.node_id.as_deref() == Some("worker-west"));
+        require_one_west_row(context)?;
         require_readiness(context, "initial", 200)?;
         write_topology(context, "initial", &initial)?;
         let deadline = context.deadline();
@@ -76,11 +91,23 @@ impl Scenario for DrainAndReplacement {
         ensure!(
             successor.grpc_port == original.grpc_port
                 && successor.process_id != original.process_id
+                && successor.node_id == original.node_id
                 && successor.node_version == original.node_version,
             "replacement did not publish a new process at the original endpoint: {successor:?}"
         );
         write_topology(context, "replaced", &replaced)?;
         require_readiness(context, "replaced", 200)?;
+        require_one_west_row(context)?;
+        let management = context
+            .handle()
+            .coordinator_management_get("/novarocks/v1/workers", Duration::from_secs(1))?;
+        let body: Value = serde_json::from_str(&management.body)?;
+        ensure!(
+            management.status == 200
+                && body["schema_version"] == 4
+                && body["conflicts"] == json!([]),
+            "the retired process appeared as a name conflict: {body}"
+        );
 
         let initial_metrics = context.handle().worker_metrics_text(REPLACEMENT)?;
         let tasks_before = metric(&initial_metrics, TASKS_CREATED, None)?;
@@ -119,6 +146,24 @@ impl Scenario for DrainAndReplacement {
         context.action("distributed SQL completed using the only eligible replacement process");
         Ok(())
     }
+}
+
+fn require_one_west_row(context: &ScenarioContext) -> Result<()> {
+    let mut session =
+        SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
+    let result = session.execute(
+        "SELECT node_id, coordinator FROM system.runtime.nodes WHERE node_id = 'worker-west'",
+    )?;
+    ensure!(
+        result.rows.as_slice()
+            == [vec![
+                sql::TrinoValue::Text("worker-west".to_owned()),
+                sql::TrinoValue::Boolean(false)
+            ]],
+        "installation worker-west was not observable as exactly one worker: {:?}",
+        result.rows
+    );
+    Ok(())
 }
 
 fn wait_for_eligible_count(

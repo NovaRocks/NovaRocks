@@ -23,9 +23,9 @@ use std::{
 use anyhow::{Context, Result, ensure};
 
 use crate::{
-    ClusterProcessRole, CrossProcessConfigOverlay, CrossProcessRuntime, FE_STATE_STORE_FILE_NAME,
-    LaunchProfile, PreparedRpcTrustFixture, RoleFile, RoleOverride, RoleTarget,
-    RpcTrustFixtureMode, SYSTEM_RPC_TRUST_SECRET_ENV,
+    COORDINATOR_STATE_STORE_FILE_NAME, ClusterProcessRole, CrossProcessConfigOverlay,
+    CrossProcessRuntime, LaunchProfile, PreparedRpcTrustFixture, RoleFile, RoleOverride,
+    RoleTarget, RpcTrustFixtureMode, SYSTEM_RPC_TRUST_SECRET_ENV,
     preconfigured_catalog::{java_properties, launcher_property_value},
     role_catalog_directory, stage_role_catalogs,
 };
@@ -81,11 +81,7 @@ pub(crate) fn validate_overlay(
         let reserved = match item.file {
             RoleFile::Node => matches!(
                 item.key.as_str(),
-                "node.id"
-                    | "node.data-dir"
-                    | "node.internal-address"
-                    | "node.bind-ip"
-                    | "node.environment"
+                "node.data-dir" | "node.internal-address" | "node.bind-ip" | "node.environment"
             ),
             RoleFile::Config => matches!(
                 item.key.as_str(),
@@ -188,7 +184,7 @@ impl RoleDirectoryInput<'_> {
             sidecar(
                 &root,
                 "novarocks.state-store.path",
-                path_value(&self.runtime_dir.join(FE_STATE_STORE_FILE_NAME))?,
+                path_value(&self.runtime_dir.join(COORDINATOR_STATE_STORE_FILE_NAME))?,
             )?;
             self.runtime.fe_http_port
         } else {
@@ -343,6 +339,10 @@ fn path_value(path: &Path) -> Result<String> {
 
 fn sidecar(root: &Path, key: &str, value: impl ToString) -> Result<()> {
     set(root, &RoleFile::Sidecar, key, Some(&value.to_string()))
+}
+
+pub(crate) fn set_node_id(root: &Path, node_id: &str) -> Result<()> {
+    set(root, &RoleFile::Node, "node.id", Some(node_id))
 }
 
 fn set(root: &Path, file: &RoleFile, key: &str, value: Option<&str>) -> Result<()> {

@@ -72,7 +72,7 @@ authoritative current list.
 | `session` | `sql.session` | admission<br>catalogs: ice_rest<br>catalogs: ice_rest_parquet_session |
 | `set-op` | `set-operation` | admission<br>catalogs: ice_rest |
 | `sort` | `sort` | admission<br>catalogs: ice_rest |
-| `sql-reject` | `sql.syntax` | admission |
+| `sql-reject` | `sql.syntax` | admission<br>catalogs: ice_rest |
 | `ssb` | `workload-query` | full<br>3 real BEs<br>ssb scale 1 READY<br>dataset: Requires a READY scale 1 SSB dataset. |
 | `statistics` | `statistics` | admission / full<br>3 real BEs<br>runner-owned cross-process<br>catalogs: ice_rest<br>cost: Acceptance of runtime-state cut across an FE restart. |
 | `subquery` | `subquery` | admission<br>catalogs: ice_rest |

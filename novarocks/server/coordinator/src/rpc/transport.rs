@@ -738,6 +738,12 @@ mod routing_tests {
             "routing-test",
             NodeVersion::try_new("novarocks-00000071").unwrap(),
             4096,
+            Some(
+                novarocks_execution_contract::membership::InstallationNodeId::try_new(
+                    "worker-east",
+                )
+                .unwrap(),
+            ),
         )
         .unwrap();
         let runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
@@ -794,6 +800,12 @@ mod routing_tests {
             "lane-test",
             NodeVersion::try_new("novarocks-00000071").unwrap(),
             4096,
+            Some(
+                novarocks_execution_contract::membership::InstallationNodeId::try_new(
+                    "worker-east",
+                )
+                .unwrap(),
+            ),
         )
         .unwrap();
         let runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());

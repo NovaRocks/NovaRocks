@@ -144,7 +144,7 @@ runtime/<env-id>/
     entry.json env.sh manifest.json README.md sql-test.toml
     roles/{coordinator,worker0,worker1,worker2}/
     spark-defaults.conf spark-iceberg-v3-smoke.sql
-  frontend-state.sqlite
+  coordinator-state.sqlite
 ```
 
 每个角色目录包含公共 `config.properties`、`node.properties` 和 `jvm.config`，

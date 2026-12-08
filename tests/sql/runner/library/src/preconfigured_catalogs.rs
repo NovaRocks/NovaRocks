@@ -365,7 +365,7 @@ struct PreparedExternalFixture {
 #[serde(deny_unknown_fields)]
 struct ExternalRoleInput {
     role: String,
-    backend_index: Option<usize>,
+    worker_index: Option<usize>,
     etc_dir: PathBuf,
     sha256: String,
 }
@@ -382,6 +382,8 @@ impl ExternalRoleInput {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ExternalFixtureProof {
+    version: u8,
+    scheme: String,
     prepared: PathBuf,
     host: String,
     port: u16,
@@ -389,17 +391,20 @@ pub(crate) struct ExternalFixtureProof {
     node_id: String,
     process_id: String,
     main_http_port: u16,
-    installation_id: String,
 }
 
 impl ExternalFixtureProof {
     pub fn load(path: &Path) -> Result<Self> {
         let proof: Self = serde_json::from_slice(&std::fs::read(path)?)
             .context("decode external fixture launch proof")?;
+        ensure!(
+            proof.version == 1,
+            "unsupported external fixture launch proof version"
+        );
         let id: novarocks_types::CoordinatorProcessId = proof.process_id.parse()?;
         ensure!(
-            id.to_string() == proof.process_id && proof.node_id == proof.process_id,
-            "External fixture SQL node ID differs from its canonical READY process ID"
+            id.to_string() == proof.process_id,
+            "external fixture launch proof has a noncanonical READY process ID"
         );
         Ok(proof)
     }
@@ -414,7 +419,7 @@ impl ExternalFixtureProof {
         let prepared: PreparedExternalFixture =
             serde_json::from_slice(&std::fs::read(&self.prepared)?)?;
         ensure!(
-            prepared.version == 4
+            prepared.version == 5
                 && serde_json::to_value(&prepared.run_context)?
                     == serde_json::to_value(budget.context())?
                 && prepared.selection_sha256 == selection_sha256
@@ -439,7 +444,7 @@ impl ExternalFixtureProof {
             let expected_directory = root.join("roles").join(ExternalRoleInput::slot_name(index));
             ensure!(
                 role.role == expected_role
-                    && role.backend_index == index
+                    && role.worker_index == index
                     && role.etc_dir == expected_directory
                     && role.etc_dir.canonicalize()? == expected_directory
                     && role.sha256 == role_directory_digest(&role.etc_dir)?,
@@ -462,14 +467,13 @@ impl ExternalFixtureProof {
 
     pub fn require_serving(&self, conn: &ConnectionConfig, deadline: Instant) -> Result<()> {
         ensure!(
-            conn.host == self.host && conn.port.parse::<u16>()? == self.port,
+            self.scheme == "http"
+                && conn.host == self.host
+                && conn.port.parse::<u16>()? == self.port,
             "external fixture target differs from the launcher READY endpoint"
         );
         ensure!(
-            self.pid != 0
-                && self.main_http_port != 0
-                && !self.node_id.is_empty()
-                && !self.installation_id.is_empty(),
+            self.pid != 0 && self.main_http_port != 0 && !self.node_id.is_empty(),
             "external fixture omitted its READY process identity"
         );
         let mut session = TrinoCaseSession::new_with_deadline(conn, Some(deadline))?;
@@ -486,10 +490,53 @@ impl ExternalFixtureProof {
         ensure!(ok, "external fixture coordinator probe failed: {error}");
         let query = query.context("external fixture coordinator identity absent")?;
         ensure!(
-            query.rows.as_slice() == [vec![self.process_id.clone()]],
+            query.rows.as_slice() == [vec![self.node_id.clone()]],
+            "external fixture SQL installation ID differs from launcher READY"
+        );
+        session.finish()?;
+
+        let mut cluster = reqwest::Url::parse("http://localhost/novarocks/v1/cluster")?;
+        cluster.set_host(Some(&conn.host))?;
+        cluster
+            .set_port(Some(self.port))
+            .map_err(|()| anyhow::anyhow!("invalid external fixture SQL port"))?;
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .filter(|time| !time.is_zero())
+            .context("external fixture cluster identity deadline expired")?;
+        let response = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .build()?
+            .get(cluster)
+            .timeout(remaining)
+            .header("X-Trino-User", &conn.user)
+            .send()
+            .context("read cluster identity on the external fixture SQL endpoint")?;
+        ensure!(
+            response.status() == reqwest::StatusCode::OK,
+            "external fixture cluster identity returned HTTP {}",
+            response.status()
+        );
+        let body: serde_json::Value = response
+            .json()
+            .context("decode external fixture cluster identity")?;
+        ensure!(
+            body["schema_version"] == 5,
+            "unsupported external fixture cluster identity schema"
+        );
+        let node_id = body["coordinator"]["node_id"]
+            .as_str()
+            .context("external fixture cluster omitted coordinator node_id")?;
+        let process_id = body["coordinator"]["process_id"]
+            .as_str()
+            .context("external fixture cluster omitted coordinator process_id")?;
+        ensure!(
+            node_id == self.node_id && process_id == self.process_id,
             "external fixture coordinator differs from the launcher READY identity"
         );
-        session.finish()
+        Ok(())
     }
 }
 
@@ -565,7 +612,7 @@ pub(crate) fn prepare_external_fixture(
             .open(node)?;
         writeln!(stream, "\nnode.data-dir={data_path}")?;
         if index.is_none() {
-            let path = directory.join("frontend-state.sqlite");
+            let path = directory.join("coordinator-state.sqlite");
             append_role_property(
                 &destination.join("novarocks.properties"),
                 "novarocks.state-store.path",
@@ -580,13 +627,13 @@ pub(crate) fn prepare_external_fixture(
                 "coordinator"
             }
             .to_owned(),
-            backend_index: index,
+            worker_index: index,
             sha256: role_directory_digest(&destination)?,
             etc_dir: destination,
         });
     }
     let prepared = PreparedExternalFixture {
-        version: 4,
+        version: 5,
         run_context: budget.context().clone(),
         selection_sha256,
         roles,
@@ -655,7 +702,7 @@ mod external_binding_tests {
                         "coordinator"
                     }
                     .to_owned(),
-                    backend_index: index,
+                    worker_index: index,
                     sha256: role_directory_digest(&directory).unwrap(),
                     etc_dir: directory,
                 }
@@ -663,12 +710,14 @@ mod external_binding_tests {
             .collect::<Vec<_>>();
         assert_eq!(roles[1].sha256, roles[2].sha256);
         let mut prepared = PreparedExternalFixture {
-            version: 4,
+            version: 5,
             run_context: budget.context().clone(),
             selection_sha256: "selected-suite".to_owned(),
             roles,
         };
         let proof = ExternalFixtureProof {
+            version: 1,
+            scheme: "http".to_owned(),
             prepared: root.join("prepared.json"),
             host: "127.0.0.1".to_owned(),
             port: 31000,
@@ -676,7 +725,6 @@ mod external_binding_tests {
             node_id: "installation".to_owned(),
             process_id: "01900000-0000-7000-8000-000000000001".to_owned(),
             main_http_port: 32000,
-            installation_id: "installation".to_owned(),
         };
         let save = |prepared: &PreparedExternalFixture| {
             std::fs::write(&proof.prepared, serde_json::to_vec(prepared).unwrap()).unwrap();

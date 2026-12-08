@@ -879,7 +879,7 @@ async fn trino_use_preserves_identifiers_and_resolves_the_actual_namespace() {
                 let location = error.user_error().and_then(|error| error.location());
                 if code == Some("sql.admit.use_missing_catalog") {
                     let location = location.expect("original USE position");
-                    assert_eq!((location.line, location.column), (2, 3));
+                    assert_eq!((location.line(), location.column()), (2, 3));
                 } else {
                     assert!(location.is_none(), "{source}");
                 }

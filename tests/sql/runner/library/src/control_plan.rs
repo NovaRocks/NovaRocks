@@ -623,7 +623,7 @@ pub(crate) fn build(
                 add(
                     refs.get_mut(&fe_key).unwrap(),
                     "mv",
-                    json!({"action":"accelerator-wipe","family":"novarocks/frontend/mv/accelerator/v4"}),
+                    json!({"action":"accelerator-wipe","family":"novarocks/coordinator/mv/accelerator/v4"}),
                 );
             }
             if meta.kill_fe_after_mv_known_committed_before_projector_cas {

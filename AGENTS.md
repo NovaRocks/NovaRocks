@@ -880,7 +880,7 @@ and [role deployment](docs/guides/deployment/standalone.md).
   registered typed settings. `app_config/role_settings.rs` supplies the role,
   units, defaults and original validation of each runtime leaf.
 - FE owns SQLite and its application policy. Its default is
-  `<node-data-directory>/novarocks/frontend-state.sqlite`; its cluster ID is
+  `<node-data-directory>/novarocks/coordinator-state.sqlite`; its cluster ID is
   independent of RPC deployment trust.
 
 - Iceberg catalog 写入属性

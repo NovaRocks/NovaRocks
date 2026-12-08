@@ -582,7 +582,7 @@ mod typed_resolution_tests {
         assert_eq!(
             missing,
             CatalogResolutionError::Missing {
-                kind: CatalogRelationMissingKind::Table,
+                kind: novarocks_sql::compiler::CatalogRelationMissingKind::Table,
                 reason: "unknown table: sales.orders".to_string(),
             }
         );
