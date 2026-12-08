@@ -191,12 +191,20 @@ fn expected_descriptor_name(code: &str) -> &'static str {
         "sql.validate.duplicate_cte_name" => "DUPLICATE_NAMED_QUERY",
         "sql.validate.duplicate_window_name" => "DUPLICATE_WINDOW_NAME",
         "sql.validate.invalid_window_frame_bounds" => "INVALID_WINDOW_FRAME",
-        "sql.analyze.unknown_catalog" | "sql.admit.show_catalog_not_found" => "CATALOG_NOT_FOUND",
-        "sql.analyze.unknown_schema" | "sql.admit.show_schema_not_found" => "SCHEMA_NOT_FOUND",
-        "sql.analyze.unknown_table" | "sql.admit.show_table_not_found" => "TABLE_NOT_FOUND",
-        "sql.admit.show_missing_catalog" | "sql.admit.mv_rename_missing_catalog" => {
-            "MISSING_CATALOG_NAME"
-        }
+        "sql.analyze.unknown_catalog"
+        | "sql.analyze.table_reference_catalog_not_found"
+        | "sql.admit.show_catalog_not_found"
+        | "sql.admit.use_catalog_not_found" => "CATALOG_NOT_FOUND",
+        "sql.analyze.unknown_schema"
+        | "sql.analyze.table_reference_schema_not_found"
+        | "sql.admit.show_schema_not_found" => "SCHEMA_NOT_FOUND",
+        "sql.analyze.unknown_table"
+        | "sql.analyze.table_reference_not_found"
+        | "sql.admit.show_table_not_found" => "TABLE_NOT_FOUND",
+        "sql.admit.use_schema_not_found" => "NOT_FOUND",
+        "sql.admit.show_missing_catalog"
+        | "sql.admit.mv_rename_missing_catalog"
+        | "sql.admit.use_missing_catalog" => "MISSING_CATALOG_NAME",
         "sql.admit.show_missing_schema" | "sql.admit.mv_rename_missing_schema" => {
             "MISSING_SCHEMA_NAME"
         }

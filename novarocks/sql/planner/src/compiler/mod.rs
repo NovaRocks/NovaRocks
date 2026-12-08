@@ -1363,9 +1363,15 @@ impl<'a> SqlAnalyzeRequest<'a> {
         constant_policy: novarocks_functions::ConstantValidation,
         control: SqlCompileControl,
     ) -> Self {
+        let analysis_purpose = match &intent {
+            SqlCompileIntent::IcebergWrite { .. } | SqlCompileIntent::ChangeStreamWrite => {
+                QueryAnalysisPurpose::WriteSource
+            }
+            _ => QueryAnalysisPurpose::Ordinary,
+        };
         Self {
             write_assignments: None,
-            analysis_purpose: QueryAnalysisPurpose::Ordinary,
+            analysis_purpose,
             statement,
             intent,
             session,

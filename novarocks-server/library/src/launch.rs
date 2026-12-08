@@ -989,7 +989,7 @@ mod tests {
         for discovery in [DEFAULT_DISCOVERY, ""] {
             fs::write(&config_path, original.replace(DEFAULT_DISCOVERY, discovery)).unwrap();
             for key in [
-                "novarocks.internal-communication.coordinator-endpoint",
+                "novarocks.internal-communication.frontend-endpoint",
                 "novarocks.cluster.backend-announce-lease-ttl-ms",
                 "novarocks.cluster.backend-announce-interval-ms",
                 "novarocks.cluster.backend-announce-initial-backoff-ms",
