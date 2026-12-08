@@ -1147,7 +1147,6 @@ impl PipelineDriver {
     /// Advance settlement at the original traversal position. After
     /// leaving for funding, do not reopen Work just to yield or to park.
     fn settle_at_frontier(&mut self) -> ExecutionResult<Option<DriverState>> {
-        let after_step = self.turn_work.step_count() != 0;
         loop {
             if let Some(error) = self.active_failure() {
                 return Err(error);
@@ -1171,7 +1170,7 @@ impl PipelineDriver {
             ) else {
                 break;
             };
-            if !after_step && !matches!(action, DataflowAction::Funding(_)) {
+            if self.turn_work.step_count() == 0 && !matches!(action, DataflowAction::Funding(_)) {
                 return Ok(None);
             }
             if self.action_is_runnable(action) {
@@ -1196,7 +1195,7 @@ impl PipelineDriver {
         // Funding waits and their generation checks can settle here. Ordinary
         // EOS, control, and physical exit still use the existing path.
         let pending = self.turn_work.funding.has_pending();
-        if after_step || pending {
+        if self.turn_work.step_count() != 0 || pending {
             let (reason, decision) = self.step_frontier_on_worker();
             match decision {
                 WorkerBlockDecision::Runnable
