@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::actors::sql::{SqlSession, integer_column};
+use crate::actors::trino_protocol::TrinoClient as RawTrinoClient;
 use crate::scenario::{
     Scenario, ScenarioContext, ScenarioDeclaration, ScenarioEnvironmentInput, ScenarioFeatures,
     ScenarioHeavyReason, ScenarioLaunchConfig,
@@ -33,7 +34,7 @@ mod health;
 mod migration;
 pub(super) use health::RoleHealthTrino484;
 
-const INSTANCES: [&str; 4] = ["fe", "be0", "be1", "be2"];
+const INSTANCES: [&str; 4] = ["coordinator", "worker0", "worker1", "worker2"];
 const STOCK_RECEIPT: &str = "trino-cluster.json";
 const NOVA_ROLE_MOUNT: &str = "NOVA_CFG3D_NOVAROCKS_ROLE_MOUNT";
 
@@ -135,14 +136,16 @@ impl Scenario for RoleDirectories {
             "the host has no routable IPv4 address for the cross-namespace probe"
         );
         let deployment = PublishedRoleDirectories {
-            frontend: directories.remove("fe").context("FE role directory")?,
+            frontend: directories
+                .remove("coordinator")
+                .context("FE role directory")?,
             backends: INSTANCES[1..]
                 .iter()
                 .map(|instance| directories.remove(instance).context("BE role directory"))
                 .collect::<Result<_>>()?,
             runtime: CrossProcessRuntime {
-                fe_http_port: port(&roles["fe"], "http_port")?,
-                fe_trino_port: port(&roles["fe"], "local_sql_port")?,
+                fe_http_port: port(&roles["coordinator"], "http_port")?,
+                fe_trino_port: port(&roles["coordinator"], "local_sql_port")?,
                 be: INSTANCES[1..]
                     .iter()
                     .map(|instance| {
@@ -157,7 +160,7 @@ impl Scenario for RoleDirectories {
             working_directory: working_directory.canonicalize()?,
             environment: required_text(settings, "node_environment")?.to_owned(),
             advertise_host: host.to_string(),
-            local_sql_user: required_text(&roles["fe"], "local_sql_user")?.to_owned(),
+            local_sql_user: required_text(&roles["coordinator"], "local_sql_user")?.to_owned(),
         };
         let files: BTreeMap<String, String> =
             serde_json::from_slice(&fs::read(publication.join("files.json"))?)?;
@@ -305,7 +308,7 @@ impl Scenario for RoleDirectories {
                     if *coordinator {
                         coordinators += 1;
                         ensure!(
-                            version == &versions["fe"],
+                            version == &versions["coordinator"],
                             "FE SQL version differs from its HTTP and build observations"
                         );
                         ensure!(
@@ -351,7 +354,7 @@ impl Scenario for RoleDirectories {
             .as_ref()
             .context("official Helm-derived role directories were not provided")?;
         let helm =
-            migration::prepare_helm(context, &prepared.root, [&helm.frontend, &helm.backend])?;
+            migration::prepare_helm(context, &prepared.root, [&helm.coordinator, &helm.worker])?;
         let mut helm_cluster = helm.launch(context, "helm-migration", None)?;
         helm_cluster.shutdown()?;
         let mut migrated = handwritten.launch(
@@ -372,10 +375,35 @@ impl Scenario for RoleDirectories {
         ))?;
         writer.execute(format!("INSERT INTO {table} VALUES (13), (37), (484)"))?;
         let query = format!("SELECT value FROM {table} ORDER BY value");
-        let nova_result = writer.execute(&query)?;
+        let actor = RawTrinoClient::new(
+            migrated.runtime().fe_trino_port,
+            migrated.sql_user(),
+            deadline,
+            &prepared.root.join("nova-physical-select-http"),
+        )?;
+        let pages = super::trino_protocol::success(&actor, &query)?;
+        let terminal = super::trino_protocol::terminal(&pages)?.json()?;
+        let query_id = required_text(&terminal, "id")?;
+        let mut rows = Vec::new();
+        for page in &pages {
+            let body = page.json()?;
+            ensure!(body["id"] == query_id, "physical SELECT changed query ID");
+            if let Some(data) = body["data"].as_array() {
+                rows.extend(data.iter().cloned());
+            }
+        }
         ensure!(
-            integer_column(&nova_result)? == [13, 37, 484],
-            "NovaRocks physical row oracle failed"
+            rows == [json!([13]), json!([37]), json!([484])],
+            "NovaRocks physical row oracle failed: {rows:?}"
+        );
+        ensure!(
+            terminal["stats"]["nodes"]
+                .as_u64()
+                .is_some_and(|nodes| nodes > 0)
+                && terminal["stats"]["physicalInputBytes"]
+                    .as_u64()
+                    .is_some_and(|bytes| bytes > 0),
+            "physical SELECT had no remote input on its successful terminal page: {terminal}"
         );
         let files_query = format!(
             "SELECT file_path, record_count FROM ice_rest.{schema}.\"physical_rows$files\" ORDER BY file_path"
@@ -389,7 +417,7 @@ impl Scenario for RoleDirectories {
             &prepared.root,
             "nova-scan.json",
             &json!({
-                "query_id": nova_result.query_id, "rows": integer_column(&nova_result)?, "data_files": json_rows(&files.rows)?,
+                "query_id": query_id, "rows": rows, "terminal": terminal, "data_files": json_rows(&files.rows)?,
             }),
         )?;
 
@@ -408,7 +436,7 @@ impl Scenario for RoleDirectories {
         let expected: BTreeSet<_> = prepared
             .installation_ids
             .iter()
-            .map(|(role, id)| (id.clone(), *role == "fe"))
+            .map(|(role, id)| (id.clone(), *role == "coordinator"))
             .collect();
         loop {
             prepared.budget.check_work()?;
@@ -627,7 +655,7 @@ fn verify_instances(
                 "stock_read_only": mounted["etc_read_only"],
             }),
         );
-        if instance == "fe" {
+        if instance == "coordinator" {
             ensure!(live.local_sql_port == Some(prepared.deployment.runtime.fe_trino_port));
         } else {
             ensure!(
@@ -700,7 +728,7 @@ fn verify_info(
         &prepared.installation_ids[instance],
         &versions[instance],
         &prepared.deployment.environment,
-        instance == "fe",
+        instance == "coordinator",
     )
     .with_context(|| format!("verify node info for {instance}"))
 }
@@ -755,7 +783,7 @@ fn verify_primary_from_container(
     stock: &Value,
     versions: &BTreeMap<&str, String>,
 ) -> Result<()> {
-    let id = required_text(&stock["instances"]["fe"], "container_id")?;
+    let id = required_text(&stock["instances"]["coordinator"], "container_id")?;
     for (instance, port) in INSTANCES
         .into_iter()
         .zip(primary_ports(&prepared.deployment.runtime))
@@ -771,7 +799,7 @@ fn verify_primary_from_container(
                 "HEAD",
                 "/v1/statement",
                 false,
-                if instance == "fe" { 403 } else { 404 },
+                if instance == "coordinator" { 403 } else { 404 },
             ),
         ] {
             let url = format!("{base}{path}");

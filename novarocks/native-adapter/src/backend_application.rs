@@ -1446,9 +1446,14 @@ impl BackendApplicationHost {
                 })?;
             }
 
+            let control_endpoint: Arc<str> = process_descriptor
+                .control_endpoint()
+                .rpc_endpoint()
+                .to_string()
+                .into();
             let announce_task = BackendAnnounceSupervisor::start(
                 announce,
-                process_descriptor.control_endpoint().rpc_endpoint().clone(),
+                Arc::clone(&control_endpoint),
                 native_trust,
                 #[cfg(novarocks_dev_controls)]
                 test_session.as_ref().is_some_and(|session| {
@@ -1468,10 +1473,10 @@ impl BackendApplicationHost {
                     format!("spawn backend announce service: {error}"),
                 )
             })?;
-            Ok((process_descriptor, announce_task))
+            Ok((process_descriptor, control_endpoint, announce_task))
         })();
 
-        let (process_descriptor, announce_task) = match prepared {
+        let (process_descriptor, control_endpoint, announce_task) = match prepared {
             Ok(prepared) => prepared,
             Err(primary) => {
                 if let Some(http) = &metrics_http_server {
@@ -1512,11 +1517,14 @@ impl BackendApplicationHost {
         let grpc_server = grpc_server.expect("prepared Data server");
         let control_grpc_server = control_grpc_server.expect("prepared Control server");
         let main_http_port = metrics_http_server.bound_addr().port();
+        let grpc_port = grpc_server.bound_addr().port();
+        let control_grpc_port = control_grpc_server.bound_addr().port();
+        let process_id = process_descriptor.process_id();
         Ok(Self {
             #[cfg(novarocks_dev_controls)]
             test_session,
             ready_marker: format!(
-                "{} role=be grpc_port={grpc_port} control_grpc_port={control_grpc_port} advertise_host={} pid={} http_port={main_http_port} node_id={installation_id} environment={environment}",
+                "{} role=worker grpc_port={grpc_port} control_grpc_port={control_grpc_port} advertise_host={} pid={} http_port={main_http_port} node_id={installation_id} environment={environment} process_id={process_id} control_endpoint={control_endpoint}",
                 novarocks_failpoint::observation_marker::READY,
                 advertise_endpoint.host,
                 std::process::id()
@@ -2435,7 +2443,7 @@ mod tests {
     /// process, and its presence on the RPC port a real leak.
     #[test]
     fn application_exposes_metrics_only_on_the_management_listener() {
-        const BACKEND_OWNED_FAMILY: &str = "novarocks_backend_task_execution_tasks_created_total";
+        const BACKEND_OWNED_FAMILY: &str = "novarocks_task_execution_tasks_created_total";
 
         let _live_host = LIVE_HOST_TEST.lock().expect("live host test lock");
         let grpc_port = unused_port();
@@ -2444,6 +2452,42 @@ mod tests {
         config.metrics_http_port = metrics_port;
         let host = BackendApplicationHost::prepare(config, test_data_runtime(), None)
             .expect("backend host starts");
+
+        let mut marker = host.ready_marker().split_whitespace();
+        assert_eq!(
+            marker.next(),
+            Some(novarocks_failpoint::observation_marker::READY)
+        );
+        let fields: std::collections::BTreeMap<_, _> =
+            marker.map(|part| part.split_once('=').unwrap()).collect();
+        let registered = novarocks_failpoint::observation_marker::lookup(
+            novarocks_failpoint::observation_marker::READY,
+        )
+        .unwrap();
+        assert!(fields.keys().all(|key| registered.keys.contains(key)));
+        assert_eq!(fields.len(), 10);
+        assert_eq!(fields["role"], "worker");
+        assert_eq!(fields["pid"], std::process::id().to_string());
+        assert_eq!(fields["node_id"], "backend_test");
+        assert_eq!(fields["environment"], "test");
+        assert_eq!(fields["advertise_host"], "127.0.0.1");
+        assert_eq!(fields["http_port"], metrics_port.to_string());
+        assert_eq!(fields["grpc_port"], grpc_port.to_string());
+        assert_eq!(
+            fields["control_grpc_port"],
+            host.connectable_control_rpc_endpoint().port().to_string()
+        );
+        assert_eq!(
+            fields["process_id"],
+            host.process_descriptor().process_id().to_string()
+        );
+        assert_eq!(
+            fields["control_endpoint"],
+            host.process_descriptor()
+                .control_endpoint()
+                .rpc_endpoint()
+                .to_string()
+        );
 
         if let Ok(rpc_response) = http_get(grpc_port, "/metrics") {
             assert!(!rpc_response.contains(BACKEND_OWNED_FAMILY));
@@ -2454,20 +2498,19 @@ mod tests {
         assert!(management_response.starts_with("HTTP/1.1 200"));
         assert!(management_response.contains(BACKEND_OWNED_FAMILY));
         assert!(
-            management_response
-                .contains("novarocks_backend_process_allocator_info{allocator=\"test\"} 1")
+            management_response.contains("novarocks_process_allocator_info{allocator=\"test\"} 1")
         );
         assert!(
-            management_response
-                .contains("novarocks_backend_process_counted_live_bytes{band=\"small\"} 0")
+            management_response.contains("novarocks_process_counted_live_bytes{band=\"small\"} 0")
         );
         assert!(
-            management_response
-                .contains("novarocks_backend_process_counted_live_bytes{band=\"tagged\"} 0")
+            management_response.contains("novarocks_process_counted_live_bytes{band=\"tagged\"} 0")
         );
-        assert!(management_response.contains(
-            "novarocks_backend_task_preparation{dimension=\"used\",resource=\"positions\"} 0"
-        ));
+        assert!(
+            management_response.contains(
+                "novarocks_task_preparation{dimension=\"used\",resource=\"positions\"} 0"
+            )
+        );
 
         host.shutdown().expect("backend shutdown");
     }

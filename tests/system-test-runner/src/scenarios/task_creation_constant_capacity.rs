@@ -723,7 +723,7 @@ fn record_config(context: &ScenarioContext, group: Group, baseline_build: bool) 
     let (query_limit, query) = read(fe, "query.max-length")?;
     let (result_limit, result) = read(
         fe,
-        "novarocks.runtime.frontend-workload.client-result-all-objects-bytes",
+        "novarocks.runtime.coordinator-workload.client-result-all-objects-bytes",
     )?;
     let query_limit = usize::try_from(query_limit)?;
     let result_limit = usize::try_from(result_limit)?;

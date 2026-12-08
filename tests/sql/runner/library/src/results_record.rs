@@ -2399,6 +2399,7 @@ mod lifecycle_tests {
                     "prepared":root.path().join("prepared.json"), "host":"127.0.0.1",
                     "port":peer.port, "pid":std::process::id(), "node_id":node_id,
                     "main_http_port":8080, "installation_id":"the-same-installed-role",
+                    "process_id":"01900000-0000-7000-8000-000000000001",
                 })
                 .to_string(),
             )
@@ -2479,9 +2480,9 @@ mod lifecycle_tests {
                     let cli = crate::Cli::try_parse_from(common.into_iter().chain([
                         "--prepare-fixture-catalogs",
                         launch_dir.to_str().unwrap(),
-                        "--external-fe-etc-dir",
+                        "--external-coordinator-etc-dir",
                         base_fe.to_str().unwrap(),
-                        "--external-be-etc-dir",
+                        "--external-worker-etc-dir",
                         base_be.to_str().unwrap(),
                         "--results-file",
                         prepare_output.to_str().unwrap(),
@@ -2511,7 +2512,8 @@ mod lifecycle_tests {
                         json!({
                             "prepared":prepared, "host":"127.0.0.1", "port":peer.port,
                             "pid":std::process::id(), "node_id":"unit-coordinator",
-                            "main_http_port":8080, "installation_id":"test-fe"
+                            "main_http_port":8080, "installation_id":"test-fe",
+                            "process_id":"01900000-0000-7000-8000-000000000001"
                         })
                         .to_string(),
                     )

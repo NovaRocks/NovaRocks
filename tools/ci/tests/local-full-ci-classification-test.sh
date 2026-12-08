@@ -21,6 +21,31 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 source "$REPO_ROOT/tools/ci/local-full-ci.sh" --source-only
 test_root="$(mktemp -d)"
 trap 'rm -rf "$test_root"' EXIT
+# Verify field names, exact child identity and the advertised Control endpoint.
+coordinator_ready='NOVAROCKS_READY process_id=019b0000-0000-7000-8000-000000000001 environment=fixture role=coordinator pid=421 node_id=coordinator-main http_port=8300 trino_port=8600'
+worker_ready='NOVAROCKS_READY role=worker node_id=worker-1 http_port=8400 control_endpoint=[2001:db8::1]:19081 environment=fixture grpc_port=9080 pid=421 control_grpc_port=9081 advertise_host=2001:db8::1 process_id=019b0000-0000-7000-8000-000000000002'
+ready_log="$test_root/launcher-ready.log"
+printf '%s\n' "$coordinator_ready" "$worker_ready" > "$ready_log"
+[[ "$(ci_read_all_in_one_ready "$ready_log" 421)" == '8600 8300 coordinator-main 019b0000-0000-7000-8000-000000000001' ]]
+if ci_read_all_in_one_ready "$ready_log" 422; then
+  echo "Accepted READY from another process" >&2
+  exit 1
+fi
+for malformed in \
+  "${worker_ready% process_id=*}" \
+  "${worker_ready/7000-8000/4000-8000}" \
+  "${worker_ready/000000000002/000000000001}" \
+  "${worker_ready/19081/65536}" \
+  "${worker_ready/grpc_port=9080/grpc_port=0}" \
+  "$worker_ready node_id=duplicate"
+do
+  printf '%s\n' "$coordinator_ready" "$malformed" > "$ready_log"
+  if ci_read_all_in_one_ready "$ready_log" 421; then
+    echo "Accepted an invalid worker READY marker" >&2
+    exit 1
+  fi
+done
+
 python3 - "$test_root" <<'FIXTURES'
 import copy,json,sys
 from pathlib import Path
@@ -358,7 +383,7 @@ for expected in 0 75 23; do
     verify_fixture_inputs() { echo 'unexpected verifier' >>"$PREPARE_CALLS"; return 92; }
     python3() { echo 'unexpected probe' >>"$PREPARE_CALLS"; return 93; }
     load_fixture_publication() {
-      NOVAROCKS_FE_ETC_DIR=fe; NOVAROCKS_BE_ETC_DIR=be; NOVAROCKS_SQL_TEST_CONFIG=sql
+      NOVAROCKS_COORDINATOR_ETC_DIR=fe; NOVAROCKS_WORKER_ETC_DIR=be; NOVAROCKS_SQL_TEST_CONFIG=sql
       NOVA_ENV_RUNTIME_DIR=runtime; NOVA_ENV_TRINO_PORT=8080
       NOVAROCKS_ICEBERG_REST_URI=rest; NOVAROCKS_ICEBERG_REST_MV_URI=mv
       NOVA_ENV_REST_ENV_FILE=env; NOVA_ENV_MANIFEST=manifest
@@ -401,8 +426,8 @@ done
   CI_COLLECT_ALL=false
   NOVAROCKS_SQL_TEST_CONFIG=fixture.toml
   NOVA_ENV_REST_ENV_FILE=fixture.env
-  NOVAROCKS_FE_ETC_DIR=fixture-fe
-  NOVAROCKS_BE_ETC_DIR=fixture-be
+  NOVAROCKS_COORDINATOR_ETC_DIR=fixture-fe
+  NOVAROCKS_WORKER_ETC_DIR=fixture-be
   ci_novarocks_binary_path() { printf '/fixture/novarocks\n'; }
   ci_bound_binary() {
     case "$1" in

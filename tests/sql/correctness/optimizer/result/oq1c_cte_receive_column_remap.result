@@ -26,7 +26,7 @@ k
 -- types	varchar
 Explain String
 RUNTIME FILTER GRAPH
-  runtime filter channel 1
+  dynamic filter channel 1
     producer binding 1, fragment = 3, node = 6, expr = (k)
     consumer binding 1, fragment = 3, node = 6, expr = (k), activation = NonBlockingLive(Batch)
 PLAN FRAGMENT 0

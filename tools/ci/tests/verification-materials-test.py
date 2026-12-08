@@ -370,14 +370,14 @@ class Materials(unittest.TestCase):
     def system_evidence(self, name, directory='', outcome='passed'):
         template = str(self.root.resolve() / 'template')
         envelope = {
-            'schema_version': 3,
+            'schema_version': 4,
             'semantics': {
                 'launch_profile': 'fault-scenario', 'cluster_size': 1,
                 'roles': [
                     {'role': role, 'backend_index': index,
-                     'effective_config': {'schema_version': 1, 'outcome': 'prepared',
+                     'effective_config': {'schema_version': 2, 'outcome': 'prepared',
                                           'roles': [{'role': role, 'properties': []}]}}
-                    for role, index in [('fe', None), ('be', 0)]
+                    for role, index in [('coordinator', None), ('worker', 0)]
                 ],
             },
         }
@@ -597,13 +597,13 @@ class Materials(unittest.TestCase):
         path = self.system()
         evidence = json.loads((self.root / 'scenario-evidence.json').read_text())
         semantics = evidence['effective_launch_config']['semantics']
-        semantics['roles'][1]['effective_config']['roles'][0]['role'] = 'fe'
+        semantics['roles'][1]['effective_config']['roles'][0]['role'] = 'coordinator'
         config = self.put('scenario-effective-launch-config.json', evidence['effective_launch_config'])
         digest = hashlib.sha256(config.read_bytes()).hexdigest()
         self.put('scenario-evidence.json', dict(evidence,
             effective_launch_config_sha256=digest, effective_launch_config_semantics_sha256=digest))
         observations, errors = read_invocation(path, 'now')
-        self.assertIn('invalid product effective configuration report for be', errors[0])
+        self.assertIn('invalid product effective configuration report for worker', errors[0])
         self.assertEqual(observations[0].result, 'unknown')
 
     def test_raw_materials_unchanged_and_derived_output_exclusive(self):

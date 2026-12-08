@@ -61,7 +61,7 @@ fn execution_quiescence_observation(rows: &[Value]) -> Result<ExecutionQuiescenc
     let mut idle = true;
     let available = metric(
         rows,
-        "novarocks_backend_execution_quiescence_snapshot_available",
+        "novarocks_execution_quiescence_snapshot_available",
         &[],
     )?;
     ensure!(available <= 1, "invalid execution quiescence availability");
@@ -86,7 +86,7 @@ fn execution_quiescence_observation(rows: &[Value]) -> Result<ExecutionQuiescenc
         ] {
             let used = metric(
                 rows,
-                "novarocks_backend_execution_quiescence",
+                "novarocks_execution_quiescence",
                 &[("resource", resource)],
             )?;
             if !matches!(
@@ -102,7 +102,7 @@ fn execution_quiescence_observation(rows: &[Value]) -> Result<ExecutionQuiescenc
         ensure!(
             !rows
                 .iter()
-                .any(|row| row["tags"]["metric"] == "novarocks_backend_execution_quiescence"),
+                .any(|row| row["tags"]["metric"] == "novarocks_execution_quiescence"),
             "unavailable execution sample published stale values"
         );
         idle = false;
@@ -122,7 +122,7 @@ fn idle_snapshot(
 ) -> Result<(Value, bool)> {
     let response = context
         .handle()
-        .frontend_management_get("/v1/frontend/state", Duration::from_secs(1))?;
+        .frontend_management_get("/novarocks/v1/cluster", Duration::from_secs(1))?;
     std::fs::write(
         context
             .scenario_root()
@@ -134,7 +134,7 @@ fn idle_snapshot(
             .scenario_root()
             .join(format!("{sample_tag}-frontend-http.json")),
         serde_json::to_vec_pretty(
-            &serde_json::json!({"path":"/v1/frontend/state","status":response.status}),
+            &serde_json::json!({"path":"/novarocks/v1/cluster","status":response.status}),
         )?,
     )?;
     ensure!(
@@ -223,7 +223,7 @@ fn idle_snapshot(
             for phase in ["running", "waiting"] {
                 let used = metric(
                     rows,
-                    "novarocks_backend_rpc_ingress_slots",
+                    "novarocks_rpc_ingress_slots",
                     &[("class", class), ("phase", phase), ("dimension", "used")],
                 )?;
                 idle &= used == 0;
@@ -408,11 +408,7 @@ pub(super) async fn original_root_census(
             .context("public backend observation is not an array")?;
         roots[index] = super::result_delivery::root_census(rows)?
             .context("public context-held original_root_census unavailable/busy")?;
-        created[index] = metric(
-            rows,
-            "novarocks_backend_task_execution_tasks_created_total",
-            &[],
-        )?;
+        created[index] = metric(rows, "novarocks_task_execution_tasks_created_total", &[])?;
         let observed = execution_quiescence_observation(rows)?;
         let mut idle = observed.idle;
         execution[index] =
@@ -421,7 +417,7 @@ pub(super) async fn original_root_census(
             for phase in ["running", "waiting"] {
                 idle &= metric(
                     rows,
-                    "novarocks_backend_rpc_ingress_slots",
+                    "novarocks_rpc_ingress_slots",
                     &[("class", class), ("phase", phase), ("dimension", "used")],
                 )? == 0;
             }
@@ -442,7 +438,7 @@ pub(super) async fn await_original_root_idle(
     label: &str,
 ) -> Result<()> {
     for sample in 0..ROOT_OBSERVATION_IDLE_SAMPLES {
-        let state = http_json(context.fe_http_port(), "/v1/frontend/state", deadline).await?;
+        let state = http_json(context.fe_http_port(), "/novarocks/v1/cluster", deadline).await?;
         let governance = &state["workload"]["governance"];
         let windows = governance["result_window_positions"]
             .as_array()
@@ -510,12 +506,12 @@ mod original_root_observation_tests {
     use serde_json::json;
     #[test]
     fn unavailable_execution_observation_never_becomes_idle_or_accepts_stale_values() {
-        let available = json!({"tags":{"metric":"novarocks_backend_execution_quiescence_snapshot_available"},"value":0});
+        let available = json!({"tags":{"metric":"novarocks_execution_quiescence_snapshot_available"},"value":0});
         let observed = execution_quiescence_observation(std::slice::from_ref(&available)).unwrap();
         assert!(!observed.idle && observed.available == 0 && observed.values.is_none());
         assert!(execution_quiescence_observation(&[]).is_err());
         assert!(execution_quiescence_observation(&[available.clone(), available.clone()]).is_err());
-        let stale = json!({"tags":{"metric":"novarocks_backend_execution_quiescence","resource":"root_metadata_holders"},"value":0});
+        let stale = json!({"tags":{"metric":"novarocks_execution_quiescence","resource":"root_metadata_holders"},"value":0});
         assert!(execution_quiescence_observation(&[available, stale]).is_err());
     }
 }

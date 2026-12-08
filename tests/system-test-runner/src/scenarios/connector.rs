@@ -6361,7 +6361,7 @@ mod tests {
     #[test]
     fn a_first_stdout_catalog_marker_remains_complete_and_in_stream_order() {
         let ready = &*format!(
-            "{} role=be\n",
+            "{} role=worker\n",
             novarocks_failpoint::observation_marker::READY
         );
         let started = format!("{CATALOG_INSTALL_STARTED} execution_id=1:2:1 catalog_count=1\n");

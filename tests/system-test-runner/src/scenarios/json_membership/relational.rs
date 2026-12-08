@@ -634,21 +634,12 @@ struct RootDelivery {
     task: Task,
     account: u64,
     committed_at_scope_retirement: u64,
-    // Process-wide, including earlier statements. A positive value cannot
-    // identify the original Work account, and does not prove a live alias
-    // for this Task.
-    process_retired_delivery_records_after_convergence: Option<u64>,
-    // True only when the process sample rules out all tracked retired
-    // delivery backing. An account-specific last-alias event is unavailable.
-    no_tracked_retired_delivery_backing: Option<bool>,
 }
 
 fn observe_root_delivery_backing(
     context: &mut ScenarioContext,
     observed: &Observed,
 ) -> Result<Vec<RootDelivery>> {
-    const RETIRED: &str =
-        "novarocks_backend_memory_delivery_records{state=\"retired_with_backing\"} ";
     ensure!(
         !observed.client_roots.is_empty(),
         "completed Trino result omitted its original ClientRows Work completion"
@@ -657,27 +648,21 @@ fn observe_root_delivery_backing(
     for root in &observed.client_roots {
         let work = observed.require_work(&root.task.backend)?;
         let cluster = context.handle();
-        let mut index = None;
-        for original in 0..cluster.be_count() {
-            if cluster.backend_process_id(original)?.to_string() == root.task.backend {
-                index = Some(original);
+        let mut worker_present = false;
+        for index in 0..cluster.be_count() {
+            if cluster.backend_process_id(index)?.to_string() == root.task.backend {
+                worker_present = true;
                 break;
             }
         }
-        let index = index.context("actual ClientRows BE disappeared before delivery settlement")?;
-        let sample = context.handle().backend_metrics_text(index)?;
-        let records = sample
-            .lines()
-            .find_map(|line| line.strip_prefix(RETIRED))
-            .map(str::parse::<u64>)
-            .transpose()
-            .context("read retired delivery records gauge")?;
+        ensure!(
+            worker_present,
+            "actual ClientRows worker disappeared before delivery settlement"
+        );
         delivery.push(RootDelivery {
             task: root.task.clone(),
             account: root.account,
             committed_at_scope_retirement: work.committed_bytes,
-            process_retired_delivery_records_after_convergence: records,
-            no_tracked_retired_delivery_backing: records.filter(|&count| count == 0).map(|_| true),
         });
     }
     Ok(delivery)

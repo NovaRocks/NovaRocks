@@ -739,7 +739,7 @@ def _read_system_evidence(evidence_path, config_path, invocation, units):
         config = json.loads(raw)
     except (UnicodeError, ValueError) as error:
         raise MaterialError("cannot read effective launch config: " + str(config_path)) from error
-    if not isinstance(config, dict) or config.get("schema_version") != 3:
+    if not isinstance(config, dict) or config.get("schema_version") != 4:
         raise MaterialError("unsupported effective launch config schema")
     if json.dumps(config, sort_keys=True) != json.dumps(evidence.get("effective_launch_config"), sort_keys=True):
         raise MaterialError("effective launch config differs from embedded scenario evidence")
@@ -759,13 +759,13 @@ def _read_system_evidence(evidence_path, config_path, invocation, units):
         if not isinstance(role, dict):
             raise MaterialError("invalid effective launch config role")
         name, index = role.get("role"), role.get("backend_index")
-        if not ((name == "fe" and "backend_index" in role and index is None)
-                or (name == "be" and type(index) is int and 0 <= index < cluster_size)):
+        if not ((name == "coordinator" and "backend_index" in role and index is None)
+                or (name == "worker" and type(index) is int and 0 <= index < cluster_size)):
             raise MaterialError("invalid effective launch config role identity")
         identities.add((name, index))
         report = role.get("effective_config")
         report_roles = report.get("roles") if isinstance(report, dict) else None
-        if (not isinstance(report, dict) or report.get("schema_version") != 1
+        if (not isinstance(report, dict) or report.get("schema_version") != 2
                 or report.get("outcome") != "prepared" or not isinstance(report_roles, list)
                 or len(report_roles) != 1 or not isinstance(report_roles[0], dict)
                 or report_roles[0].get("role") != name):

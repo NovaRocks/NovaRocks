@@ -2568,7 +2568,7 @@ pub(super) fn observation(context: &mut ScenarioContext, label: &str) -> Result<
 fn require_original_statement_held(context: &mut ScenarioContext, label: &str) -> Result<()> {
     let response = context
         .handle()
-        .frontend_management_get("/v1/frontend/state", Duration::from_secs(1))?;
+        .frontend_management_get("/novarocks/v1/cluster", Duration::from_secs(1))?;
     ensure!(
         response.status == 200,
         "original statement observation is unavailable"

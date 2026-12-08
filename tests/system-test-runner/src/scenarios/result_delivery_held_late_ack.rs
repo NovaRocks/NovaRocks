@@ -499,11 +499,11 @@ fn original_role_inventory(
     (frontend, backends): (&ProcessLaunchIdentity, &[ProcessLaunchIdentity]),
 ) -> Result<Value> {
     ensure!(
-        frontend.role == "fe"
+        frontend.role == "coordinator"
             && backends.len() == 3
             && backends
                 .iter()
-                .zip(["be-0", "be-1", "be-2"])
+                .zip(["worker-0", "worker-1", "worker-2"])
                 .all(|(role, name)| role.role == name),
         "original held role inventory differs from the declared topology"
     );

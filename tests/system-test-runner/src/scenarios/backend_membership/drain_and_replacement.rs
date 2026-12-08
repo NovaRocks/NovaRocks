@@ -30,7 +30,7 @@ pub(super) struct DrainAndReplacement;
 
 const QUERY: &str = "SELECT v FROM (SELECT 1 AS v UNION ALL SELECT 2) t ORDER BY v";
 const REPLACEMENT: usize = 2;
-const TASKS_CREATED: &str = "novarocks_backend_task_execution_tasks_created_total";
+const TASKS_CREATED: &str = "novarocks_task_execution_tasks_created_total";
 
 impl Scenario for DrainAndReplacement {
     fn features(&self) -> ScenarioFeatures {

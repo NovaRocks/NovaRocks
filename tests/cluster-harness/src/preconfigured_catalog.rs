@@ -47,11 +47,11 @@ impl PublishedRoleCatalogs {
                 .map(PathBuf::from)
                 .with_context(|| format!("missing published {name} fixture directory"))
         };
-        let frontend = role_input("NOVAROCKS_FE_ETC_DIR")?;
+        let frontend = role_input("NOVAROCKS_COORDINATOR_ETC_DIR")?;
         let backends = [
-            role_input("NOVAROCKS_BE_ETC_DIR")?,
-            role_input("NOVAROCKS_BE1_ETC_DIR")?,
-            role_input("NOVAROCKS_BE2_ETC_DIR")?,
+            role_input("NOVAROCKS_WORKER_ETC_DIR")?,
+            role_input("NOVAROCKS_WORKER1_ETC_DIR")?,
+            role_input("NOVAROCKS_WORKER2_ETC_DIR")?,
         ];
         Self::read(
             env_file,
@@ -115,11 +115,11 @@ impl PublishedRoleCatalogs {
             None
         };
         Ok(Self {
-            frontend: role_config("fe", frontend)?,
+            frontend: role_config("coordinator", frontend)?,
             backends: [
-                role_config("be0", backends[0])?,
-                role_config("be1", backends[1])?,
-                role_config("be2", backends[2])?,
+                role_config("worker0", backends[0])?,
+                role_config("worker1", backends[1])?,
+                role_config("worker2", backends[2])?,
             ],
             oss,
         })
@@ -394,10 +394,10 @@ mod published_role_catalog_tests {
         let root = directory.path().canonicalize().unwrap();
         let env_file = root.join("env.sh");
         std::fs::write(&env_file, "").unwrap();
-        let frontend = root.join("roles/fe");
-        let backends = ["be0", "be1", "be2"].map(|name| root.join("roles").join(name));
-        for (role, directory) in
-            std::iter::once(("fe", &frontend)).chain(backends.iter().map(|path| ("be", path)))
+        let frontend = root.join("roles/coordinator");
+        let backends = ["worker0", "worker1", "worker2"].map(|name| root.join("roles").join(name));
+        for (role, directory) in std::iter::once(("coordinator", &frontend))
+            .chain(backends.iter().map(|path| ("be", path)))
         {
             let scopes = directory.join("novarocks/catalog-extensions");
             std::fs::create_dir_all(&scopes).unwrap();
@@ -418,7 +418,7 @@ mod published_role_catalog_tests {
             serde_json::to_vec(&json!({
                 "ready": true,
                 "runtime": {"publication_dir": root},
-                "novarocks": {"role_etc_dirs": {"fe":frontend,"be0":backends[0],"be1":backends[1],"be2":backends[2]}},
+                "novarocks": {"role_etc_dirs": {"coordinator":frontend,"worker0":backends[0],"worker1":backends[1],"worker2":backends[2]}},
                 "object_store": {
                     "config": {"role_name": "fixture-role"},
                     "native_endpoint": "https://oss-cn-beijing-internal.aliyuncs.com"

@@ -142,15 +142,15 @@ runtime/<env-id>/
   env.sh -> published/env.sh
   publications/<content-id>/
     entry.json env.sh manifest.json README.md sql-test.toml
-    roles/{fe,be0,be1,be2}/
+    roles/{coordinator,worker0,worker1,worker2}/
     spark-defaults.conf spark-iceberg-v3-smoke.sql
   frontend-state.sqlite
 ```
 
 每个角色目录包含公共 `config.properties`、`node.properties` 和 `jvm.config`，
 以及 NovaRocks 的 `novarocks.properties`、catalog 扩展与专有定义。环境变量
-`NOVAROCKS_FE_ETC_DIR`、`NOVAROCKS_BE_ETC_DIR`、`NOVAROCKS_BE1_ETC_DIR`
-与 `NOVAROCKS_BE2_ETC_DIR` 指向本次发布。后续启动重新解析 `published`。
+`NOVAROCKS_COORDINATOR_ETC_DIR`、`NOVAROCKS_WORKER_ETC_DIR`、`NOVAROCKS_WORKER1_ETC_DIR`
+与 `NOVAROCKS_WORKER2_ETC_DIR` 指向本次发布。后续启动重新解析 `published`。
 renderer 升版后发布新目录，既有消费者继续持有原目录和稳定 SQLite 路径。
 
 SQL correctness 的默认 CI 入口为 `tools/ci/local-full-ci.sh`。它按 suite 启动原生 FE/BE。选择 `--cluster-mode all-in-one --cluster-size 1` 时，CI launcher 为每次外部调用分别准备 FE 配置、catalog 快照和运行上下文，并从原进程的 READY 地址取得 coordinator 身份。该 suite 使用这一地址和回执运行。launcher 等待进程完整退出后，再用同一次运行上下文清理 scratch。需要私有 fixture、故障代理或原生重启的 suite 仍由 cross-process runner 负责。运行材料保留在该 suite 日志旁的 `.external` 目录。

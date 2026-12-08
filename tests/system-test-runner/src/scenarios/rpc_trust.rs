@@ -323,13 +323,13 @@ fn assert_encoded_worker_references(
     let timeout = context.remaining("read admitted encoded RPC endpoints")?;
     let response = context
         .handle()
-        .frontend_management_get("/v1/frontend/backends", timeout)?;
+        .frontend_management_get("/novarocks/v1/workers", timeout)?;
     ensure!(
         response.status == 200,
         "failed to read the FE backend projection"
     );
     let snapshot: serde_json::Value = serde_json::from_str(&response.body)?;
-    let announced = snapshot["backends"]
+    let announced = snapshot["workers"]
         .as_array()
         .context("FE backend projection omitted the announced backends")?
         .iter()

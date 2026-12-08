@@ -32,6 +32,10 @@ use axum::{
 pub use identity::ManagementIdentity;
 
 pub const WORKER_ANNOUNCE_PATH: &str = "/novarocks/v1/announce";
+pub const CLUSTER_PATH: &str = "/novarocks/v1/cluster";
+pub const WORKERS_PATH: &str = "/novarocks/v1/workers";
+pub const MEMORY_AUTHORITY_PATH: &str = "/novarocks/v1/memory/authority";
+pub const CATALOG_ACTIVITY_PATH: &str = "/novarocks/v1/catalogs/activity";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum HttpRole {

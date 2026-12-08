@@ -143,11 +143,7 @@ pub(super) fn flow_snapshots(context: &mut ScenarioContext) -> Result<Option<Vec
     let mut snapshots = Vec::new();
     for index in 0..context.handle().be_count() {
         let text = context.handle().backend_metrics_text(index)?;
-        match metric(
-            &text,
-            "novarocks_backend_exchange_flow_snapshot_available",
-            None,
-        )? {
+        match metric(&text, "novarocks_exchange_flow_snapshot_available", None)? {
             0 => return Ok(None),
             1 => {}
             other => bail!("invalid Exchange snapshot availability: {other}"),
@@ -155,21 +151,21 @@ pub(super) fn flow_snapshots(context: &mut ScenarioContext) -> Result<Option<Vec
         let position = |state| {
             metric(
                 &text,
-                "novarocks_backend_exchange_flow_positions",
+                "novarocks_exchange_flow_positions",
                 Some(("state", state)),
             )
         };
         let limit = |name| {
             metric(
                 &text,
-                "novarocks_backend_exchange_flow_limits",
+                "novarocks_exchange_flow_limits",
                 Some(("limit", name)),
             )
         };
         let activity = |name| {
             metric(
                 &text,
-                "novarocks_backend_exchange_send_activity",
+                "novarocks_exchange_send_activity",
                 Some(("resource", name)),
             )
         };
@@ -188,7 +184,7 @@ pub(super) fn flow_snapshots(context: &mut ScenarioContext) -> Result<Option<Vec
             floating: limit("floating")?,
             stream_window: limit("stream_window")?,
             transport_timeout_ms: limit("transport_timeout_ms")?,
-            replays: metric(&text, "novarocks_backend_exchange_unit_replays_total", None)?,
+            replays: metric(&text, "novarocks_exchange_unit_replays_total", None)?,
             calls: activity("calls")?,
             bytes: activity("bytes")?,
             waiting_streams: activity("waiting_streams")?,

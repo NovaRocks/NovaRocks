@@ -169,7 +169,7 @@ marker_registry! {
     REGEXP_SEARCH_PROGRESS => ("NOVAROCKS_REGEXP_SEARCH_PROGRESS", Task, Observation(TaskProtocol), ["execution_id", "offset", "task_key"]),
     REGEXP_SEARCH_STOPPED => ("NOVAROCKS_REGEXP_SEARCH_STOPPED", Task, Observation(TaskProtocol), ["execution_id", "offset", "task_key"]),
     QUERY_PROCESS_NAMESPACE => ("NOVAROCKS_QUERY_PROCESS_NAMESPACE", Frontend, Unconditional, ["query_process_namespace"]),
-    READY => ("NOVAROCKS_READY", Process, Unconditional, ["advertise_host", "control_grpc_port", "grpc_port", "mysql_port", "pid", "role", "trino_port"]),
+    READY => ("NOVAROCKS_READY", Process, Unconditional, ["advertise_host", "control_endpoint", "control_grpc_port", "environment", "grpc_port", "http_port", "node_id", "pid", "process_id", "role", "trino_port"]),
     ICEBERG_MANIFEST_SPLIT_OPEN => ("NOVAROCKS_ICEBERG_MANIFEST_SPLIT_OPEN", Frontend, FaultInjection, ["token", "execution", "fragment_id", "plan_node_id"]),
     RESULT_HANDOFF_TERMINAL_OBSERVED => ("NOVAROCKS_RESULT_HANDOFF_TERMINAL_OBSERVED", Frontend, Unconditional, ["statement", "token"]),
     RF_SPLIT_INITIAL_WAIT_RESOLVED => ("NOVAROCKS_RF_SPLIT_INITIAL_WAIT_RESOLVED", Frontend, Unconditional, ["execution_id", "outcome", "scan"]),

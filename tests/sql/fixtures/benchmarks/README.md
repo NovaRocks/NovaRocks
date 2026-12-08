@@ -72,8 +72,8 @@ Start NovaRocks standalone with the generated worktree config:
 
 ```bash
 NO_PROXY=127.0.0.1,localhost \
-cargo run -p novarocks-server -- standalone --role all-in-one \
-  --fe-etc-dir "$NOVAROCKS_FE_ETC_DIR" --be-etc-dir "$NOVAROCKS_BE_ETC_DIR"
+cargo run -p novarocks-server -- all-in-one \
+  --coordinator-etc-dir "$NOVAROCKS_COORDINATOR_ETC_DIR" --worker-etc-dir "$NOVAROCKS_WORKER_ETC_DIR"
 ```
 
 In another shell, resolve the immutable fixture key and run the bootstrap

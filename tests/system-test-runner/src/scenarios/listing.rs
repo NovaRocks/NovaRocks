@@ -94,7 +94,7 @@ fn require_listing_snapshot_capacity(context: &ScenarioContext) -> Result<()> {
     ensure!(
         effective_unsigned(
             frontend[0],
-            "novarocks.runtime.frontend-workload.client-result-all-objects-bytes"
+            "novarocks.runtime.coordinator-workload.client-result-all-objects-bytes"
         )? == 201326592,
         "listing FE must retain the declared 192 MiB Client budget"
     );
@@ -140,7 +140,7 @@ fn listing_snapshot_launch_config() -> ScenarioLaunchConfig {
     config.config_overlay.set(
         RoleTarget::Fe,
         RoleFile::Sidecar,
-        "novarocks.runtime.frontend-workload.client-result-all-objects-bytes",
+        "novarocks.runtime.coordinator-workload.client-result-all-objects-bytes",
         "201326592",
     );
     config.config_overlay.set(
@@ -1229,7 +1229,7 @@ mod snapshot_configuration_tests {
             RoleFile::Sidecar,
         );
         assert_eq!(
-            fe["novarocks.runtime.frontend-workload.client-result-all-objects-bytes"],
+            fe["novarocks.runtime.coordinator-workload.client-result-all-objects-bytes"],
             Some("201326592")
         );
         assert_eq!(

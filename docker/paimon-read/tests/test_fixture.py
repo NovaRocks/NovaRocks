@@ -71,7 +71,7 @@ class FixtureContractTest(unittest.TestCase):
                 "AWS_S3_ENDPOINT": "http://127.0.0.1:38000",
                 "AWS_S3_ACCESS_KEY_ID": "publication-key",
                 "AWS_S3_SECRET_ACCESS_KEY": "secret with 'quotes' and $literal",
-                "NOVAROCKS_FE_ETC_DIR": str(root / "publication" / "fe"),
+                "NOVAROCKS_COORDINATOR_ETC_DIR": str(root / "publication" / "coordinator"),
                 "NOVAROCKS_SQL_TEST_CONFIG": str(root / "publication" / "sql-test.toml"),
             }
             env_file.write_text(

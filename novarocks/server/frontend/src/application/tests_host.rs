@@ -272,13 +272,13 @@ async fn role_metrics_sample_the_installed_control_ledger_and_omit_it_after_exit
     drop(host);
     let exited = render_metrics(&registry).unwrap();
     let availability =
-        r#"novarocks_frontend_control_runtime_observation_available{source="transport_process"}"#;
+        r#"novarocks_control_runtime_observation_available{source="transport_process"}"#;
     assert!(running.contains(&format!("{availability} 1")));
     assert!(running.contains(
-        r#"novarocks_frontend_control_runtime_transport_process{dimension="1",resource="used"} 0"#
+        r#"novarocks_control_runtime_transport_process{dimension="1",resource="used"} 0"#
     ));
     assert!(exited.contains(&format!("{availability} 0")));
-    assert!(!exited.contains("novarocks_frontend_control_runtime_transport_process{"));
+    assert!(!exited.contains("novarocks_control_runtime_transport_process{"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

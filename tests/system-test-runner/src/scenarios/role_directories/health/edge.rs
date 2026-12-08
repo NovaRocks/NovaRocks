@@ -126,7 +126,7 @@ pub(super) fn verify(prepared: &Prepared, binary: &Path, image: &str, version: &
         "bindedge",
         "Original BE process for dynamic port and restricted HTTP policy",
     )?;
-    let mut command = build_novarocks_command(binary, "be", &etc);
+    let mut command = build_novarocks_command(binary, &etc);
     command
         .env("NOVA_TRINO_NODE_ADDRESS", bind.to_string())
         .current_dir(&root)
@@ -184,7 +184,7 @@ fn verify_live(
             .with_bounded_snapshot_reader(1024 * 1024, |reader, _| {
                 for line in BufReader::new(reader).lines() {
                     let line = line?;
-                    if line.starts_with(&format!("{READY} role=be ")) {
+                    if line.starts_with(&format!("{READY} role=worker ")) {
                         return Ok(line);
                     }
                 }

@@ -254,7 +254,7 @@ internal-communication.shared-secret={}
         ),
     )?;
     fs::write(etc.join("novarocks.properties"), sidecar)?;
-    let mut command = build_novarocks_command(context.primary_binary(), label, &etc);
+    let mut command = build_novarocks_command(context.primary_binary(), &etc);
     command
         .arg("--test-session")
         .arg(&declaration_path)

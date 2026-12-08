@@ -26,7 +26,10 @@ use axum::http::header;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::{Json, Router, routing::get};
-use novarocks_http_access::{AccessLevel, HttpAccess};
+use novarocks_http_access::{
+    AccessLevel, CATALOG_ACTIVITY_PATH, CLUSTER_PATH, HttpAccess, MEMORY_AUTHORITY_PATH,
+    WORKERS_PATH,
+};
 
 use crate::query_execution::lifecycle_diagnostics::QueryLifecycleConvergenceReader;
 use crate::topology::{BackendClusterSnapshot, BackendClusterSnapshotReader, BackendTopologyRow};
@@ -58,40 +61,38 @@ struct FrontendManagementState {
 /// The serving lifecycle remains FE-local; topology remains the membership
 /// authority. This type only joins their already-sanitized observations.
 #[derive(serde::Serialize)]
-struct FrontendManagementSnapshot {
+struct CoordinatorManagementSnapshot {
     schema_version: u8,
     serving_state: FrontendServingState,
     catalog: FrontendCatalogServingSnapshot,
     workload: FrontendWorkloadServingSnapshot,
     drain: FrontendDrainServingSnapshot,
-    cluster: FrontendClusterManagementSnapshot,
+    cluster: ClusterManagementSnapshot,
 }
 
 #[derive(serde::Serialize)]
-struct FrontendClusterManagementSnapshot {
+struct ClusterManagementSnapshot {
     node_version: String,
     topology_revision: u64,
-    eligible_backend_count: usize,
+    eligible_worker_count: usize,
     ready: bool,
 }
 
 /// Management consumes the topology owner's typed rows.
 #[derive(serde::Serialize)]
-struct FrontendBackendsSnapshot {
+struct WorkersManagementSnapshot {
     schema_version: u8,
-    backends: Vec<BackendTopologyRow>,
+    workers: Vec<BackendTopologyRow>,
 }
 
-async fn frontend_backends(
-    State(state): State<FrontendManagementState>,
-) -> axum::response::Response {
+async fn workers(State(state): State<FrontendManagementState>) -> axum::response::Response {
     state
         .work
         .clone()
         .observe(move || match state.cluster_reader.backend_rows() {
-            Ok(backends) => Json(FrontendBackendsSnapshot {
+            Ok(workers) => Json(WorkersManagementSnapshot {
                 schema_version: 3,
-                backends,
+                workers,
             })
             .into_response(),
             Err(error) => (StatusCode::SERVICE_UNAVAILABLE, error).into_response(),
@@ -99,19 +100,19 @@ async fn frontend_backends(
         .await
 }
 
-impl FrontendManagementSnapshot {
+impl CoordinatorManagementSnapshot {
     fn compose(serving: FrontendServingSnapshot, cluster: BackendClusterSnapshot) -> Self {
         let ready = serving.base_ready() && cluster.eligible_backend_count() >= 1;
         Self {
-            schema_version: 3,
+            schema_version: 4,
             serving_state: serving.serving_state,
             catalog: serving.catalog,
             workload: serving.workload,
             drain: serving.drain,
-            cluster: FrontendClusterManagementSnapshot {
+            cluster: ClusterManagementSnapshot {
                 node_version: cluster.node_version().as_str().to_owned(),
                 topology_revision: cluster.topology_revision(),
-                eligible_backend_count: cluster.eligible_backend_count(),
+                eligible_worker_count: cluster.eligible_backend_count(),
                 ready,
             },
         }
@@ -390,25 +391,25 @@ pub(crate) fn frontend_management_router_with_readers(
     );
     let router = access.route(
         router,
-        "/v1/frontend/state",
+        CLUSTER_PATH,
         AccessLevel::ManagementRead,
-        get(frontend_state),
+        get(cluster),
     );
     let router = access.route(
         router,
-        "/v1/frontend/backends",
+        WORKERS_PATH,
         AccessLevel::ManagementRead,
-        get(frontend_backends),
+        get(workers),
     );
     let router = access.route(
         router,
-        "/v1/memory/authority",
+        MEMORY_AUTHORITY_PATH,
         AccessLevel::ManagementRead,
         get(memory_authority_snapshot),
     );
     let router = access.route(
         router,
-        "/v1/catalogs/activity",
+        CATALOG_ACTIVITY_PATH,
         AccessLevel::ManagementRead,
         get(catalog_activity_snapshot),
     );
@@ -563,12 +564,12 @@ async fn readyz(State(state): State<FrontendManagementState>) -> StatusCode {
     }
 }
 
-async fn frontend_state(State(state): State<FrontendManagementState>) -> axum::response::Response {
+async fn cluster(State(state): State<FrontendManagementState>) -> axum::response::Response {
     state
         .work
         .clone()
         .observe(move || {
-            Json(FrontendManagementSnapshot::compose(
+            Json(CoordinatorManagementSnapshot::compose(
                 state.serving_reader.frontend_serving_snapshot(),
                 state.cluster_reader.backend_cluster_snapshot(),
             ))
@@ -613,7 +614,9 @@ mod tests {
 
     use axum::http::{Method, Request, StatusCode};
     use axum::{Router, body::Body};
-    use novarocks_http_access::HttpAccess;
+    use novarocks_http_access::{
+        CATALOG_ACTIVITY_PATH, CLUSTER_PATH, HttpAccess, MEMORY_AUTHORITY_PATH, WORKERS_PATH,
+    };
     use novarocks_native_adapter::management_http::ManagementWork;
     use tower::ServiceExt;
 
@@ -751,7 +754,7 @@ mod tests {
             let response = app
                 .oneshot(
                     Request::builder()
-                        .uri("/v1/frontend/backends")
+                        .uri(WORKERS_PATH)
                         .header("X-Trino-User", "observer")
                         .body(Body::empty())
                         .unwrap(),
@@ -765,9 +768,9 @@ mod tests {
             serde_json::from_slice(&bytes).unwrap()
         });
         assert_eq!(json["schema_version"], 3);
-        let backends = json["backends"].as_array().expect("backend rows");
-        assert_eq!(backends.len(), 1);
-        let backend = &backends[0];
+        let workers = json["workers"].as_array().expect("worker rows");
+        assert_eq!(workers.len(), 1);
+        let backend = &workers[0];
         let mut observed = backend.as_object().unwrap().clone();
         let mut expected = expected[0].as_object().unwrap().clone();
         assert!(observed.remove("last_announce_age_ms").unwrap().is_u64());
@@ -814,7 +817,10 @@ mod tests {
                 TcpStream::connect_timeout(&server.bound_addr(), Duration::from_secs(5))?;
             stream.set_read_timeout(Some(Duration::from_secs(5)))?;
             stream.set_write_timeout(Some(Duration::from_secs(5)))?;
-            stream.write_all(b"GET /v1/frontend/backends HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")?;
+            write!(
+                stream,
+                "GET {WORKERS_PATH} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+            )?;
             let mut response = String::new();
             stream.read_to_string(&mut response)?;
             Ok(response)
@@ -846,7 +852,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .method(Method::POST)
-                    .uri("/v1/frontend/backends")
+                    .uri(WORKERS_PATH)
                     .header("X-Trino-User", "observer")
                     .body(Body::empty())
                     .unwrap(),
@@ -857,7 +863,7 @@ mod tests {
         let response = app
             .oneshot(
                 Request::builder()
-                    .uri("/v1/frontend/backends")
+                    .uri(WORKERS_PATH)
                     .header("X-Trino-User", "observer")
                     .body(Body::empty())
                     .unwrap(),
@@ -977,7 +983,7 @@ mod tests {
             .clone()
             .oneshot(
                 Request::builder()
-                    .uri("/v1/catalogs/activity")
+                    .uri(CATALOG_ACTIVITY_PATH)
                     .header("X-Trino-User", "observer")
                     .body(Body::empty())
                     .unwrap(),
@@ -1053,7 +1059,7 @@ mod tests {
         let retired = app
             .oneshot(
                 Request::builder()
-                    .uri("/v1/catalogs/activity")
+                    .uri(CATALOG_ACTIVITY_PATH)
                     .header("X-Trino-User", "observer")
                     .body(Body::empty())
                     .unwrap(),
@@ -1072,7 +1078,7 @@ mod tests {
         )
         .oneshot(
             Request::builder()
-                .uri("/v1/catalogs/activity")
+                .uri(CATALOG_ACTIVITY_PATH)
                 .header("X-Trino-User", "observer")
                 .body(Body::empty())
                 .unwrap(),
@@ -1089,7 +1095,7 @@ mod tests {
         let response = router(false, lifecycle, cluster)
             .oneshot(
                 axum::http::Request::builder()
-                    .uri("/v1/memory/authority")
+                    .uri(MEMORY_AUTHORITY_PATH)
                     .header("X-Trino-User", "observer")
                     .body(axum::body::Body::empty())
                     .expect("build the authority snapshot request"),
@@ -1205,6 +1211,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn moved_management_routes_require_reader_identity_and_retire_the_old_paths() {
+        let lifecycle = Arc::new(FrontendServingLifecycle::new());
+        let cluster = Arc::new(TestClusterReader::new(cluster_snapshot(3, 0)));
+        let app = router(false, lifecycle, cluster);
+        for path in [
+            CLUSTER_PATH,
+            WORKERS_PATH,
+            MEMORY_AUTHORITY_PATH,
+            CATALOG_ACTIVITY_PATH,
+        ] {
+            let refused = app
+                .clone()
+                .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(refused.status(), StatusCode::UNAUTHORIZED, "{path}");
+        }
+        for path in [
+            "/v1/frontend/state",
+            "/v1/frontend/backends",
+            "/v1/memory/authority",
+            "/v1/catalogs/activity",
+        ] {
+            let retired = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(path)
+                        .header("X-Trino-User", "observer")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(retired.status(), StatusCode::NOT_FOUND, "{path}");
+        }
+    }
+
+    #[tokio::test]
     async fn management_router_serves_metrics_and_gates_lifecycle_debug_route() {
         let lifecycle = Arc::new(FrontendServingLifecycle::new());
         let cluster = Arc::new(TestClusterReader::new(cluster_snapshot(0, 0)));
@@ -1291,7 +1336,7 @@ mod tests {
         let state = router(false, Arc::clone(&lifecycle), Arc::clone(&cluster))
             .oneshot(
                 Request::builder()
-                    .uri("/v1/frontend/state")
+                    .uri(CLUSTER_PATH)
                     .header("X-Trino-User", "observer")
                     .body(Body::empty())
                     .expect("state request"),
@@ -1303,7 +1348,7 @@ mod tests {
             .await
             .expect("state body");
         let json: serde_json::Value = serde_json::from_slice(&body).expect("state json");
-        assert_eq!(json["schema_version"], 3);
+        assert_eq!(json["schema_version"], 4);
         assert_eq!(json["catalog"]["counts"]["desired"], 2);
         assert!(json.get("properties").is_none());
         assert!(json.to_string().contains("0123456789abcdef"));
@@ -1312,7 +1357,7 @@ mod tests {
             serde_json::json!({
                 "node_version": "novarocks-00000071",
                 "topology_revision": 3,
-                "eligible_backend_count": 0,
+                "eligible_worker_count": 0,
                 "ready": false
             })
         );

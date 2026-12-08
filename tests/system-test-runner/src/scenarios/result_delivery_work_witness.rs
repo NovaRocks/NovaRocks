@@ -264,17 +264,17 @@ pub(super) fn observe_process_memory(
             .with_context(|| format!("original BE {index} returned invalid {field}"))
     };
     ensure!(
-        read("novarocks_backend_rpc_transport_attribution_covered")? == 1,
+        read("novarocks_rpc_transport_attribution_covered")? == 1,
         "original BE {index} did not bind RPC transport attribution"
     );
     Ok(ProcessMemory {
         query_tagged_bytes: read(
-            "novarocks_backend_memory_attributed_bytes{band=\"tagged\",class=\"query\"}",
+            "novarocks_memory_attributed_bytes{band=\"tagged\",class=\"query\"}",
         )?,
         residual_tagged_bytes: read(
-            "novarocks_backend_memory_attributed_bytes{band=\"tagged\",class=\"residual\"}",
+            "novarocks_memory_attributed_bytes{band=\"tagged\",class=\"residual\"}",
         )?,
-        transport_tagged_bytes: read("novarocks_backend_rpc_transport_attributed_bytes")?,
+        transport_tagged_bytes: read("novarocks_rpc_transport_attributed_bytes")?,
     })
 }
 

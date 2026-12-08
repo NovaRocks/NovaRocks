@@ -1173,7 +1173,7 @@ mod tests {
         let registry = backend_metrics::BackendMetricsRegistry::new().unwrap();
         let has_used = |rendered: &str, value: i64| {
             rendered.lines().any(|line| {
-                line.starts_with("novarocks_backend_rpc_ingress_slots{")
+                line.starts_with("novarocks_rpc_ingress_slots{")
                     && line.contains("class=\"test_current_holder\"")
                     && line.contains("dimension=\"used\"")
                     && line.contains("phase=\"running\"")

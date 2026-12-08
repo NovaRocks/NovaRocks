@@ -276,10 +276,10 @@ impl Scenario for ObservationFamilies {
                         .with_context(|| format!("BE[{backend}] invalid original gauge {name}"))
                 };
                 ensure!(
-                    read_gauge("novarocks_backend_rpc_transport_attribution_covered")? == 1,
+                    read_gauge("novarocks_rpc_transport_attribution_covered")? == 1,
                     "BE[{backend}] did not bind the RPC transport observation"
                 );
-                read_gauge("novarocks_backend_rpc_transport_attributed_bytes")
+                read_gauge("novarocks_rpc_transport_attributed_bytes")
             })
             .collect::<Result<Vec<_>>>()?;
         fs::write(
@@ -317,7 +317,7 @@ fn work_records(context: &mut ScenarioContext) -> Result<Vec<WorkRecords>> {
         .map(|backend| {
             let sample = context.handle().backend_metrics_text(backend)?;
             let count = |label: &str| -> Result<u64> {
-                let prefix = format!("novarocks_backend_memory_work_records{{state=\"{label}\"}} ");
+                let prefix = format!("novarocks_memory_work_records{{state=\"{label}\"}} ");
                 sample
                     .lines()
                     .find_map(|line| line.strip_prefix(&prefix))

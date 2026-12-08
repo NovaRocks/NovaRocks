@@ -2,10 +2,10 @@
 -- types	varchar
 Explain String
 RUNTIME FILTER GRAPH
-  runtime filter channel 1
+  dynamic filter channel 1
     producer binding 1, fragment = 2, node = 5, expr = (r.k1)
     consumer binding 1, fragment = 2, node = 6, expr = (l.k1), activation = BlockingSnapshot
-  runtime filter channel 2
+  dynamic filter channel 2
     producer binding 2, fragment = 2, node = 5, expr = (r.k2)
     consumer binding 2, fragment = 2, node = 6, expr = (l.k2), activation = BlockingSnapshot
 PLAN FRAGMENT 0

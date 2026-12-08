@@ -1713,28 +1713,28 @@ mod participation_owner_panic {
                     .context("retention metrics are not an array")?;
                 let available = metric(
                     rows,
-                    "novarocks_backend_execution_quiescence_snapshot_available",
+                    "novarocks_execution_quiescence_snapshot_available",
                     &[],
                 )?;
                 ensure!(
                     available <= 1,
                     "invalid original retention snapshot availability"
                 );
-                let records =
-                    if available == 1 {
-                        Some(metric(
-                            rows,
-                            "novarocks_backend_execution_quiescence",
-                            &[("resource", "participation_records")],
-                        )?)
-                    } else {
-                        ensure!(
-                            !rows.iter().any(|row| row["tags"]["metric"]
-                                == "novarocks_backend_execution_quiescence"),
-                            "unavailable retention snapshot exposed stale inventory"
-                        );
-                        None
-                    };
+                let records = if available == 1 {
+                    Some(metric(
+                        rows,
+                        "novarocks_execution_quiescence",
+                        &[("resource", "participation_records")],
+                    )?)
+                } else {
+                    ensure!(
+                        !rows
+                            .iter()
+                            .any(|row| row["tags"]["metric"] == "novarocks_execution_quiescence"),
+                        "unavailable retention snapshot exposed stale inventory"
+                    );
+                    None
+                };
                 samples.push(json!({
                     "sample":sample_tag,"snapshot_available":available,
                     "participation_records":records,
@@ -1764,7 +1764,7 @@ mod participation_owner_panic {
         let evidence = json!({
             "backend_index":0,"url":url,"elapsed_micros":epoch.elapsed().as_micros(),
             "poll_interval_millis":500,"original_scenario_deadline_unchanged":true,
-            "snapshot_family":"novarocks_backend_execution_quiescence",
+            "snapshot_family":"novarocks_execution_quiescence",
             "resource":"participation_records","observed_nonempty_retained_directory":saw_positive,
             "all_original_backend0_participation_records_removed_before_shutdown":outcome.is_ok(),
             "error":outcome.as_ref().err().map(|error| format!("{error:#}")),

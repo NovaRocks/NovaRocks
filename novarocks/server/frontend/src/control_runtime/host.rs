@@ -4628,9 +4628,7 @@ mod tests {
         let gathered = metric_registry.gather();
         let process = gathered
             .iter()
-            .find(|family| {
-                family.get_name() == "novarocks_frontend_control_runtime_transport_process"
-            })
+            .find(|family| family.get_name() == "novarocks_control_runtime_transport_process")
             .unwrap();
         let used_items = process
             .get_metric()

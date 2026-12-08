@@ -21,11 +21,13 @@ mod runtime_control;
 
 use crate::backend_task_execution::RpcQueryExecutionResourceSnapshot;
 use crate::management_http::RoleMetricsRenderer;
+use crate::node_metrics::{ProcessMemoryMetrics, RpcTransportMetrics, register_node_info};
 use novarocks_memory::attribution::readout::{
     AttributionSnapshot, CLASS_LABELS, PRODUCTION_LABELS,
 };
 use novarocks_memory::lane::REGION_LABELS;
 use novarocks_memory::observe::PhysicalMemoryReading;
+use novarocks_types::ClusterRole;
 use once_cell::sync::Lazy;
 use prometheus::{
     HistogramOpts, HistogramVec, IntCounter, IntCounterVec, IntGauge, IntGaugeVec, Opts, Registry,
@@ -74,23 +76,23 @@ struct ExchangeFlowMetrics {
 impl ExchangeFlowMetrics {
     fn new(registry: &Registry) -> Result<Self, String> {
         let available = IntGauge::with_opts(Opts::new(
-            "novarocks_backend_exchange_flow_snapshot_available",
+            "novarocks_exchange_flow_snapshot_available",
             "Whether original receiver ledgers and sender activity were sampled without waiting. Busy is unavailable, never zero usage.",
         )).map_err(|error| format!("construct exchange observation availability: {error}"))?;
         let positions = IntGaugeVec::new(Opts::new(
-            "novarocks_backend_exchange_flow_positions",
+            "novarocks_exchange_flow_positions",
             "Receiver grant positions, custody preparation and active consumer decoders from their original owners.",
         ), &["state"]).map_err(|error| format!("construct exchange position observations: {error}"))?;
         let limits = IntGaugeVec::new(Opts::new(
-            "novarocks_backend_exchange_flow_limits",
+            "novarocks_exchange_flow_limits",
             "Frozen exchange flow configuration; independent of payload and process memory capacity.",
         ), &["limit"]).map_err(|error| format!("construct exchange configuration observations: {error}"))?;
         let activity = IntGaugeVec::new(Opts::new(
-            "novarocks_backend_exchange_send_activity",
+            "novarocks_exchange_send_activity",
             "Original sender scheduler calls and bytes remain charged until actual call guard exit; waiting streams hold no shared permit.",
         ), &["resource"]).map_err(|error| format!("construct exchange sender observations: {error}"))?;
         let replays = IntCounter::with_opts(Opts::new(
-            "novarocks_backend_exchange_unit_replays_total",
+            "novarocks_exchange_unit_replays_total",
             "Idempotent Unit/End admissions observed by the original receiver receipt owner, including replay during retained custody preparation and consumption.",
         )).map_err(|error| format!("construct exchange replay observation: {error}"))?;
         for collector in [
@@ -204,8 +206,7 @@ pub struct ProcessMemoryObservation {
 /// The gauges refreshed from [`ProcessMemoryObservation::sample`]. Owned by
 /// one registry, so two registries in one process never share readings.
 struct ProcessMemoryGauges {
-    physical: IntGaugeVec,
-    allocator: IntGaugeVec,
+    common: ProcessMemoryMetrics,
     counted_live: IntGaugeVec,
     attribution: AttributionGauges,
 }
@@ -269,145 +270,145 @@ impl AttributionGauges {
         Ok(Self {
             operations: counter(
                 registry,
-                "novarocks_backend_process_counted_operations_total",
+                "novarocks_process_counted_operations_total",
                 "Successful alloc, dealloc and realloc calls and failed requests by size band. Cross-band resize is one realloc and never a fabricated alloc/free pair.",
                 &["band", "kind"],
             )?,
             requested: counter(
                 registry,
-                "novarocks_backend_process_counted_requested_bytes_total",
+                "novarocks_process_counted_requested_bytes_total",
                 "Cumulative requested byte flows within each band, including whole-block cross-band migration; token bytes are included. Band flows are not the delta-only process total.",
                 &["band", "flow"],
             )?,
             attributed: gauge(
                 registry,
-                "novarocks_backend_memory_attributed_bytes",
+                "novarocks_memory_attributed_bytes",
                 "Signed independent lane samples by fact band and responsibility class. Pinned batching can temporarily make samples negative; these are not physical measurements.",
                 &["band", "class"],
             )?,
             records: gauge(
                 registry,
-                "novarocks_backend_memory_lane_records",
+                "novarocks_memory_lane_records",
                 "Record counts from a bounded prefix sample by responsibility and production state; not an instantaneous coherent snapshot.",
                 &["class", "production"],
             )?,
             faults: counter(
                 registry,
-                "novarocks_backend_memory_attribution_faults_total",
+                "novarocks_memory_attribution_faults_total",
                 "Cumulative attribution diagnostics sampled from fixed shards; observation never rejects SQL.",
                 &["kind"],
             )?,
             unattributed: gauge(
                 registry,
-                "novarocks_backend_memory_unattributed_bytes",
+                "novarocks_memory_unattributed_bytes",
                 "Signed tagged bytes in immortal unattributed source records by registered thread role.",
                 &["role"],
             )?,
             blind_spot: gauge(
                 registry,
-                "novarocks_backend_memory_ledger_blind_spot_bytes",
+                "novarocks_memory_ledger_blind_spot_bytes",
                 "Signed small-band live request bytes minus explicit R1 small facts; independent samples may transiently be negative.",
                 &[],
             )?,
             reconciliation: gauge(
                 registry,
-                "novarocks_backend_memory_attribution_reconcile_bytes",
+                "novarocks_memory_attribution_reconcile_bytes",
                 "Signed tagged-band live request bytes minus tagged lane facts including unattributed. Pending slot balances and in-flight events can explain a nonzero sample; this is not a settlement proof.",
                 &[],
             )?,
             capacity: gauge(
                 registry,
-                "novarocks_backend_memory_lane_record_capacity",
+                "novarocks_memory_lane_record_capacity",
                 "Maximum record-store positions, including immortal unattributed records.",
                 &[],
             )?,
             region_capacity: gauge(
                 registry,
-                "novarocks_backend_memory_lane_record_region_capacity",
+                "novarocks_memory_lane_record_region_capacity",
                 "Maximum dynamic record-store positions in each isolated region.",
                 &["region"],
             )?,
             region_records: gauge(
                 registry,
-                "novarocks_backend_memory_lane_record_region",
+                "novarocks_memory_lane_record_region",
                 "Independent record occupancy samples by region and retention state; not a coherent heap snapshot.",
                 &["region", "state"],
             )?,
             region_residual: gauge(
                 registry,
-                "novarocks_backend_memory_lane_record_region_residual_bytes",
+                "novarocks_memory_lane_record_region_residual_bytes",
                 "Signed tagged and R1 small byte samples on retained residual records by isolated region; strong handles can retain records with zero bytes.",
                 &["band", "region"],
             )?,
             high_water: gauge(
                 registry,
-                "novarocks_backend_memory_lane_record_high_water",
+                "novarocks_memory_lane_record_high_water",
                 "Sampled total published positions across the immortal prefix and both dynamic regions.",
                 &[],
             )?,
             draining: gauge(
                 registry,
-                "novarocks_backend_memory_lane_records_draining",
+                "novarocks_memory_lane_records_draining",
                 "Hook-external draining queue length sampled independently.",
                 &[],
             )?,
             segment_requested: gauge(
                 registry,
-                "novarocks_backend_memory_lane_record_segment_requested_bytes",
+                "novarocks_memory_lane_record_segment_requested_bytes",
                 "Requested backing of published record segments; excludes inline/control storage and is not resident memory.",
                 &[],
             )?,
             work_records: gauge(
                 registry,
-                "novarocks_backend_memory_work_records",
+                "novarocks_memory_work_records",
                 "Live Work attribution sources and the number with incomplete ordinary coverage.",
                 &["state"],
             )?,
             work_bytes: gauge(
                 registry,
-                "novarocks_backend_memory_work_bytes",
+                "novarocks_memory_work_bytes",
                 "Versioned Work observations. Ordinary samples may be signed. Settled commitment is reported only when coverage is complete. Limit peaks are a sum of per-Work peaks.",
                 &["quantity"],
             )?,
             work_revision: gauge(
                 registry,
-                "novarocks_backend_memory_work_observation_revision",
+                "novarocks_memory_work_observation_revision",
                 "Publication revision of the Work observation.",
                 &[],
             )?,
             metadata: gauge(
                 registry,
-                "novarocks_backend_memory_observation_metadata_bytes",
+                "novarocks_memory_observation_metadata_bytes",
                 "This BE authority's observation-control storage estimate (registry backing and record/lane/member fees), absent when unsupplied. S1 excludes this diagnostic from capacity C.",
                 &[],
             )?,
             batch_threshold: gauge(
                 registry,
-                "novarocks_backend_memory_batch_threshold_bytes",
+                "novarocks_memory_batch_threshold_bytes",
                 "Frozen per-slot batching quantum Q.",
                 &[],
             )?,
             pinned_slots: gauge(
                 registry,
-                "novarocks_backend_memory_batch_pinned_slots",
+                "novarocks_memory_batch_pinned_slots",
                 "Approximate independently sampled slot pins; not an instantaneous concurrent bound.",
                 &[],
             )?,
             slot_estimate: gauge(
                 registry,
-                "novarocks_backend_memory_batch_slot_balance_estimate_bytes",
+                "novarocks_memory_batch_slot_balance_estimate_bytes",
                 "Q times sampled pins, excluding in-flight allocations. This estimate is not an instantaneous or concurrent mathematical upper bound and cannot establish settlement.",
                 &[],
             )?,
             sampled_at: gauge(
                 registry,
-                "novarocks_backend_memory_attribution_sample_unixtime_seconds",
+                "novarocks_memory_attribution_sample_unixtime_seconds",
                 "Attribution sample time, absent when wall-clock time is unavailable; not a coherent snapshot timestamp.",
                 &[],
             )?,
             sequence: gauge(
                 registry,
-                "novarocks_backend_memory_attribution_sequence_sum",
+                "novarocks_memory_attribution_sequence_sum",
                 "Wrapping sum of independently sampled lane publication sequences; not a settlement or freshness proof.",
                 &[],
             )?,
@@ -597,9 +598,11 @@ pub(crate) static RPC_QUERY_RESOURCE_SCRAPE_LOCK: Mutex<()> = Mutex::new(());
 impl BackendMetricsRegistry {
     pub fn new() -> Result<Self, String> {
         let registry = Registry::new();
+        register_node_info(&registry, ClusterRole::Be)?;
+        RPC_TRANSPORT.register(&registry)?;
         let worker_node_gauges = IntGaugeVec::new(
             Opts::new(
-                "novarocks_backend_worker_node_resources",
+                "novarocks_worker_node_resources",
                 "Actual charged units independently sampled from the original Worker Node ledger. Includes retained/exiting holders; not coherent cross-dimension totals, queue/running counts or exit receipts.",
             ),
             &["resource"],
@@ -608,7 +611,7 @@ impl BackendMetricsRegistry {
             .register(Box::new(worker_node_gauges.clone()))
             .map_err(|error| format!("register Worker Node resource metrics: {error}"))?;
         let worker_node_snapshot_available = IntGauge::with_opts(Opts::new(
-            "novarocks_backend_worker_node_snapshot_available",
+            "novarocks_worker_node_snapshot_available",
             "Whether this scrape has the actual Worker Node charged-resource observation owner. Unavailable resource observations are omitted, never reported as zero usage.",
         )).map_err(|error| format!("construct Worker Node snapshot availability: {error}"))?;
         registry
@@ -616,7 +619,7 @@ impl BackendMetricsRegistry {
             .map_err(|error| format!("register Worker Node snapshot availability: {error}"))?;
         let root_ownership_gauges = IntGaugeVec::new(
             Opts::new(
-                "novarocks_backend_root_ownership",
+                "novarocks_root_ownership",
                 "Original registered Root owners over one nonblocking bounded interval. Channel logic shares its own lock; physical counters and Contexts are independent samples, not coherent totals or exit receipts.",
             ),
             &["resource"],
@@ -625,7 +628,7 @@ impl BackendMetricsRegistry {
             .register(Box::new(root_ownership_gauges.clone()))
             .map_err(|error| format!("register original Root ownership metrics: {error}"))?;
         let root_ownership_snapshot_available = IntGauge::with_opts(Opts::new(
-            "novarocks_backend_root_ownership_snapshot_available",
+            "novarocks_root_ownership_snapshot_available",
             "Whether the original Node supplied a complete current Root sample. Busy, moved or unavailable owners omit the whole family; no stale or default zero sample is substituted.",
         )).map_err(|error| format!("construct original Root availability: {error}"))?;
         registry
@@ -633,7 +636,7 @@ impl BackendMetricsRegistry {
             .map_err(|error| format!("register original Root availability: {error}"))?;
         let control_plane_gauges = IntGaugeVec::new(
             Opts::new(
-                "novarocks_backend_control_plane_pollers",
+                "novarocks_control_plane_pollers",
                 "Independent raw samples of actual poller slots. Phase: 0 initializing, 1 timer, 2 Core, 3 host, 4 idle, 5 loop exited (not joined). Timestamps use the original Worker monotonic nanoseconds, not Unix time. Indexed due lateness excludes pending/deferred Tick delivery. No health threshold, coherent snapshot or physical-exit receipt is implied.",
             ),
             &["worker", "resource"],
@@ -642,7 +645,7 @@ impl BackendMetricsRegistry {
             .register(Box::new(control_plane_gauges.clone()))
             .map_err(|error| format!("register original control-plane metrics: {error}"))?;
         let control_plane_snapshot_available = IntGauge::with_opts(Opts::new(
-            "novarocks_backend_control_plane_snapshot_available",
+            "novarocks_control_plane_snapshot_available",
             "Whether this scrape has the original pool's representable raw sample. Missing timestamps/timer samples are omitted; zero Tick is a valid sampled time. Availability is not a health verdict.",
         )).map_err(|error| format!("construct original control-plane availability: {error}"))?;
         registry
@@ -650,7 +653,7 @@ impl BackendMetricsRegistry {
             .map_err(|error| format!("register original control-plane availability: {error}"))?;
         let execution_quiescence_gauges = IntGaugeVec::new(
             Opts::new(
-                "novarocks_backend_execution_quiescence",
+                "novarocks_execution_quiescence",
                 "Original execution custody and physical Root borrows over a bounded interval; participation_records/root_channels/root_metadata_bytes are cold diagnostic inventory, not an exit receipt or a release of their original fees.",
             ), &["resource"],
         ).map_err(|error| format!("construct execution quiescence metrics: {error}"))?;
@@ -658,7 +661,7 @@ impl BackendMetricsRegistry {
             .register(Box::new(execution_quiescence_gauges.clone()))
             .map_err(|error| format!("register execution quiescence metrics: {error}"))?;
         let execution_quiescence_snapshot_available = IntGauge::with_opts(Opts::new(
-            "novarocks_backend_execution_quiescence_snapshot_available",
+            "novarocks_execution_quiescence_snapshot_available",
             "Whether this scrape sampled all original execution custodians. Unavailable omits the whole family, never a stale or default zero observation.",
         )).map_err(|error| format!("construct execution quiescence availability: {error}"))?;
         registry
@@ -666,7 +669,7 @@ impl BackendMetricsRegistry {
             .map_err(|error| format!("register execution quiescence availability: {error}"))?;
         let protocol_retention_gauges = IntGaugeVec::new(
             Opts::new(
-                "novarocks_backend_protocol_retention",
+                "novarocks_protocol_retention",
                 "Original retained-owner records and metadata_bytes_estimate over independent nonblocking samples. Estimates cover documented inline fields/container elements only; indirect Arc backing, tree/hash nodes and allocator overhead are unmeasured, never actual allocation/RSS or capacity. Compact participations and failed custodians may overlap after cold owner failure.",
             ), &["owner", "resource"],
         ).map_err(|error| format!("construct protocol retention metrics: {error}"))?;
@@ -674,7 +677,7 @@ impl BackendMetricsRegistry {
             .register(Box::new(protocol_retention_gauges.clone()))
             .map_err(|error| format!("register protocol retention metrics: {error}"))?;
         let protocol_retention_available = IntGaugeVec::new(
-            Opts::new("novarocks_backend_protocol_retention_snapshot_available", "Whether this scrape obtained the original nonblocking owner inventory. Missing/busy/poisoned owners omit that owner's rows, never stale or default zero records."),
+            Opts::new("novarocks_protocol_retention_snapshot_available", "Whether this scrape obtained the original nonblocking owner inventory. Missing/busy/poisoned owners omit that owner's rows, never stale or default zero records."),
             &["owner"],
         ).map_err(|error| format!("construct protocol retention availability: {error}"))?;
         registry
@@ -682,7 +685,7 @@ impl BackendMetricsRegistry {
             .map_err(|error| format!("register protocol retention availability: {error}"))?;
         let admission_gauges = IntGaugeVec::new(
             Opts::new(
-                "novarocks_backend_worker_admission",
+                "novarocks_worker_admission",
                 "Original committed Issued/Redeemed grants not yet terminal (logical_live_grants). This metadata count grants no capacity and proves no physical exit.",
             ), &[
                 "resource",
@@ -692,21 +695,21 @@ impl BackendMetricsRegistry {
             .register(Box::new(admission_gauges.clone()))
             .map_err(|error| format!("register original admission metrics: {error}"))?;
         let admission_snapshot_available = IntGauge::with_opts(Opts::new(
-            "novarocks_backend_worker_admission_snapshot_available",
+            "novarocks_worker_admission_snapshot_available",
             "Whether all original admission fields were available without blocking. Busy, poisoned or unrepresentable observations omit the whole family; no stale or default zero grant count is substituted.",
         )).map_err(|error| format!("construct original admission availability: {error}"))?;
         registry
             .register(Box::new(admission_snapshot_available.clone()))
             .map_err(|error| format!("register original admission availability: {error}"))?;
         let preparation_gauges = IntGaugeVec::new(
-            Opts::new("novarocks_backend_task_preparation", "Actual preparation charges and independently sampled original physical fair-queue occupancy. Charges include retained/exiting holders; queue/worker counts do not prove whole exit."),
+            Opts::new("novarocks_task_preparation", "Actual preparation charges and independently sampled original physical fair-queue occupancy. Charges include retained/exiting holders; queue/worker counts do not prove whole exit."),
             &["resource", "dimension"],
         ).map_err(|error| format!("construct preparation owner metrics: {error}"))?;
         registry
             .register(Box::new(preparation_gauges.clone()))
             .map_err(|error| format!("register preparation owner metrics: {error}"))?;
         let preparation_snapshot_available = IntGauge::with_opts(Opts::new(
-            "novarocks_backend_task_preparation_snapshot_available", "Whether both original preparation owners supplied a current nonblocking sample. Busy snapshots omit usage and limits; no zero or cached observation is substituted.",
+            "novarocks_task_preparation_snapshot_available", "Whether both original preparation owners supplied a current nonblocking sample. Busy snapshots omit usage and limits; no zero or cached observation is substituted.",
         )).map_err(|error| format!("construct preparation owner availability: {error}"))?;
         registry
             .register(Box::new(preparation_snapshot_available.clone()))
@@ -730,10 +733,6 @@ impl BackendMetricsRegistry {
             Box::new(Lazy::force(&BACKEND_RPC_INGRESS_REQUEST_BYTES).clone()),
             Box::new(Lazy::force(&BACKEND_RPC_INGRESS_FRAME_LIMIT_BYTES).clone()),
             Box::new(Lazy::force(&BACKEND_RPC_RESPONSE_BACKINGS).clone()),
-            Box::new(Lazy::force(&BACKEND_RPC_TRANSPORT_POSITIONS).clone()),
-            Box::new(Lazy::force(&BACKEND_RPC_TRANSPORT_REFUSED).clone()),
-            Box::new(Lazy::force(&BACKEND_RPC_LANE_CONNECTIONS).clone()),
-            Box::new(Lazy::force(&BACKEND_RPC_LANE_STREAMS).clone()),
             Box::new(Lazy::force(&BACKEND_RPC_BLOCKING_QUEUE_WAIT).clone()),
             Box::new(Lazy::force(&BACKEND_EXCHANGE_GRANT_EVENTS).clone()),
             Box::new(Lazy::force(&BACKEND_RPC_ASYNC_FIRST_POLL_LAG).clone()),
@@ -806,37 +805,20 @@ impl BackendMetricsRegistry {
             Ok(gauge)
         };
         let visible = gauge_vec(
-            "novarocks_backend_process_visible_memory_bytes",
-            "The memory bound this Backend process plans against, labelled by what binds it: \
+            "novarocks_process_visible_memory_bytes",
+            "The memory bound this worker process plans against, labelled by what binds it: \
              the cgroup limit or physical memory.",
             "bound",
         )?;
-        let allocator_info = gauge_vec(
-            "novarocks_backend_process_allocator_info",
-            "The allocator serving this Backend process; the value is always 1.",
-            "allocator",
-        )?;
+        let common = ProcessMemoryMetrics::register(registry, observation.allocator)?;
         let allocator_setting = gauge_vec(
-            "novarocks_backend_process_allocator_setting",
-            "Allocator settings that took effect in this Backend process, one series per \
+            "novarocks_process_allocator_setting",
+            "Allocator settings that took effect in this worker process, one series per \
              setting; absent when the allocator publishes none.",
             "setting",
         )?;
-        let physical = gauge_vec(
-            "novarocks_backend_process_physical_memory_bytes",
-            "Physical memory of this Backend process as the operating system reports it, one \
-             series per source. Sources overlap and are not additive; a source that cannot be \
-             read is absent.",
-            "source",
-        )?;
-        let allocator = gauge_vec(
-            "novarocks_backend_process_allocator_memory_bytes",
-            "The process allocator's own statistics, one series per statistic. Statistics \
-             overlap and are not additive; they are absent when the allocator publishes none.",
-            "statistic",
-        )?;
         let counted_live = gauge_vec(
-            "novarocks_backend_process_counted_live_bytes",
+            "novarocks_process_counted_live_bytes",
             "Live inner requested bytes by user-layout size band; tagged includes source-token bytes. Independent counter samples are not physical measurements.",
             "band",
         )?;
@@ -845,17 +827,13 @@ impl BackendMetricsRegistry {
         if let Some((bytes, bound)) = observation.visible_memory {
             visible.with_label_values(&[bound]).set(gauge_value(bytes));
         }
-        allocator_info
-            .with_label_values(&[observation.allocator])
-            .set(1);
         for (setting, value) in &observation.allocator_settings {
             allocator_setting.with_label_values(&[setting]).set(*value);
         }
         self.process_memory = Some((
             observation,
             ProcessMemoryGauges {
-                physical,
-                allocator,
+                common,
                 counted_live,
                 attribution,
             },
@@ -869,12 +847,12 @@ impl BackendMetricsRegistry {
     ) -> Result<Self, String> {
         if let Some(owner) = owner {
             let bytes = IntGauge::new(
-                "novarocks_backend_rpc_transport_attributed_bytes",
+                "novarocks_rpc_transport_attributed_bytes",
                 "Signed tagged allocation bytes observed for the shared RPC transport service.",
             )
             .map_err(|error| error.to_string())?;
             let covered = IntGauge::new(
-                "novarocks_backend_rpc_transport_attribution_covered",
+                "novarocks_rpc_transport_attribution_covered",
                 "Whether the shared RPC transport service obtained observation lanes.",
             )
             .map_err(|error| error.to_string())?;
@@ -1114,24 +1092,22 @@ impl BackendMetricsRegistry {
         }
         let mut families = self.registry.gather();
         if node.is_none() {
-            families
-                .retain(|family| family.get_name() != "novarocks_backend_worker_node_resources");
+            families.retain(|family| family.get_name() != "novarocks_worker_node_resources");
         }
         if roots.is_none() {
-            families.retain(|family| family.get_name() != "novarocks_backend_root_ownership");
+            families.retain(|family| family.get_name() != "novarocks_root_ownership");
         }
         if control_plane.is_none() {
-            families
-                .retain(|family| family.get_name() != "novarocks_backend_control_plane_pollers");
+            families.retain(|family| family.get_name() != "novarocks_control_plane_pollers");
         }
         if execution.is_none() {
-            families.retain(|family| family.get_name() != "novarocks_backend_execution_quiescence");
+            families.retain(|family| family.get_name() != "novarocks_execution_quiescence");
         }
         if preparation.is_none() {
-            families.retain(|family| family.get_name() != "novarocks_backend_task_preparation");
+            families.retain(|family| family.get_name() != "novarocks_task_preparation");
         }
         if admission.is_none() {
-            families.retain(|family| family.get_name() != "novarocks_backend_worker_admission");
+            families.retain(|family| family.get_name() != "novarocks_worker_admission");
         }
         Ok(families)
     }
@@ -1340,18 +1316,18 @@ fn root_ownership_values(
 static BACKEND_QUERY_EXECUTION_RESOURCES: Lazy<IntGaugeVec> = Lazy::new(|| {
     IntGaugeVec::new(
         Opts::new(
-            "novarocks_backend_query_execution_resources",
-            "Backend execution resources as reported by their owning component.",
+            "novarocks_query_execution_resources",
+            "Worker query execution resources as reported by their owning component.",
         ),
         &["resource"],
     )
-    .expect("construct novarocks_backend_query_execution_resources")
+    .expect("construct novarocks_query_execution_resources")
 });
 
 static BACKEND_RPC_INGRESS_SLOTS: Lazy<IntGaugeVec> = Lazy::new(|| {
     IntGaugeVec::new(
         Opts::new(
-            "novarocks_backend_rpc_ingress_slots",
+            "novarocks_rpc_ingress_slots",
             "Current and configured RPC ingress slots by method class and phase.",
         ),
         &["class", "phase", "dimension"],
@@ -1362,7 +1338,7 @@ static BACKEND_RPC_INGRESS_SLOTS: Lazy<IntGaugeVec> = Lazy::new(|| {
 static BACKEND_RPC_INGRESS_WAIT_OLDEST_SINCE: Lazy<IntGaugeVec> = Lazy::new(|| {
     IntGaugeVec::new(
         Opts::new(
-            "novarocks_backend_rpc_ingress_oldest_wait_since_unixtime_seconds",
+            "novarocks_rpc_ingress_oldest_wait_since_unixtime_seconds",
             "Start time of the oldest currently waiting Request, or zero when none.",
         ),
         &["class"],
@@ -1373,7 +1349,7 @@ static BACKEND_RPC_INGRESS_WAIT_OLDEST_SINCE: Lazy<IntGaugeVec> = Lazy::new(|| {
 static BACKEND_RPC_INGRESS_LAST_PROGRESS: Lazy<IntGaugeVec> = Lazy::new(|| {
     IntGaugeVec::new(
         Opts::new(
-            "novarocks_backend_rpc_ingress_last_progress_unixtime_seconds",
+            "novarocks_rpc_ingress_last_progress_unixtime_seconds",
             "Last RPC gate transition, as Unix time seconds.",
         ),
         &["class"],
@@ -1384,7 +1360,7 @@ static BACKEND_RPC_INGRESS_LAST_PROGRESS: Lazy<IntGaugeVec> = Lazy::new(|| {
 static BACKEND_RPC_INGRESS_REJECTIONS: Lazy<prometheus::IntCounterVec> = Lazy::new(|| {
     prometheus::IntCounterVec::new(
         Opts::new(
-            "novarocks_backend_rpc_ingress_rejections_total",
+            "novarocks_rpc_ingress_rejections_total",
             "Cumulative RPC gate and frame rejections.",
         ),
         &["class", "reason"],
@@ -1395,7 +1371,7 @@ static BACKEND_RPC_INGRESS_REJECTIONS: Lazy<prometheus::IntCounterVec> = Lazy::n
 static BACKEND_RPC_INGRESS_WAIT_MICROSECONDS: Lazy<prometheus::IntCounterVec> = Lazy::new(|| {
     prometheus::IntCounterVec::new(
         Opts::new(
-            "novarocks_backend_rpc_ingress_wait_microseconds_total",
+            "novarocks_rpc_ingress_wait_microseconds_total",
             "Cumulative wait for an RPC running slot, in microseconds.",
         ),
         &["class"],
@@ -1405,7 +1381,7 @@ static BACKEND_RPC_INGRESS_WAIT_MICROSECONDS: Lazy<prometheus::IntCounterVec> = 
 
 static BACKEND_RPC_INGRESS_REQUEST_BYTES: Lazy<HistogramVec> = Lazy::new(|| {
     HistogramVec::new(
-        HistogramOpts::new("novarocks_backend_rpc_ingress_request_body_bytes", "Observed RPC unary request body bytes before Prost construction; incomplete bodies are recorded separately.")
+        HistogramOpts::new("novarocks_rpc_ingress_request_body_bytes", "Observed RPC unary request body bytes before Prost construction; incomplete bodies are recorded separately.")
             .buckets(vec![4096.0, 65536.0, 1048576.0, 4194304.0, 16777216.0, 50331648.0, 67108869.0]),
         &["class", "outcome"],
     ).expect("construct RPC request body histogram")
@@ -1413,7 +1389,7 @@ static BACKEND_RPC_INGRESS_REQUEST_BYTES: Lazy<HistogramVec> = Lazy::new(|| {
 
 static BACKEND_RPC_INGRESS_FRAME_LIMIT_BYTES: Lazy<IntGaugeVec> = Lazy::new(|| {
     IntGaugeVec::new(
-        Opts::new("novarocks_backend_rpc_ingress_frame_limit_bytes", "Configured per-message decoded request limit; this is a rule, not concurrent utilization."),
+        Opts::new("novarocks_rpc_ingress_frame_limit_bytes", "Configured per-message decoded request limit; this is a rule, not concurrent utilization."),
         &["class"],
     ).expect("construct RPC frame limit gauge")
 });
@@ -1421,7 +1397,7 @@ static BACKEND_RPC_INGRESS_FRAME_LIMIT_BYTES: Lazy<IntGaugeVec> = Lazy::new(|| {
 static BACKEND_RPC_RESPONSE_BACKINGS: Lazy<IntGaugeVec> = Lazy::new(|| {
     IntGaugeVec::new(
         Opts::new(
-            "novarocks_backend_rpc_response_backings",
+            "novarocks_rpc_response_backings",
             "Response bodies and handed-off DATA backings still retaining their ingress permit.",
         ),
         &["class", "kind"],
@@ -1429,117 +1405,20 @@ static BACKEND_RPC_RESPONSE_BACKINGS: Lazy<IntGaugeVec> = Lazy::new(|| {
     .expect("construct Response backing gauge")
 });
 
-static BACKEND_RPC_TRANSPORT_POSITIONS: Lazy<IntGaugeVec> = Lazy::new(|| {
-    IntGaugeVec::new(
-        Opts::new(
-            "novarocks_backend_rpc_transport_positions",
-            "RPC connection admission positions by class and kind: live connections \
-             (until their IO is dropped) and bootstrapping handshakes, used and limit.",
-        ),
-        &["class", "kind", "dimension"],
-    )
-    .expect("construct RPC transport position gauge")
+static RPC_TRANSPORT: Lazy<std::sync::Arc<RpcTransportMetrics>> = Lazy::new(|| {
+    std::sync::Arc::new(RpcTransportMetrics::new().expect("construct worker RPC transport metrics"))
 });
 
-static BACKEND_RPC_TRANSPORT_REFUSED: Lazy<prometheus::IntCounterVec> = Lazy::new(|| {
-    prometheus::IntCounterVec::new(
-        Opts::new(
-            "novarocks_backend_rpc_transport_refused_connections_total",
-            "RPC connections accepted or dialed and refused for lack of a position.",
-        ),
-        &["class"],
-    )
-    .expect("construct RPC transport refusal counter")
-});
-
-static BACKEND_RPC_LANE_CONNECTIONS: Lazy<IntGaugeVec> = Lazy::new(|| {
-    IntGaugeVec::new(
-        Opts::new(
-            "novarocks_backend_rpc_lane_connections",
-            "Live RPC connections bound to a lane: sealed incoming and established outgoing.",
-        ),
-        &["lane"],
-    )
-    .expect("construct RPC lane connection gauge")
-});
-
-static BACKEND_RPC_LANE_STREAMS: Lazy<IntGaugeVec> = Lazy::new(|| {
-    IntGaugeVec::new(
-        Opts::new(
-            "novarocks_backend_rpc_lane_streams",
-            "RPC stream positions by lane and direction, held until the response body ends \
-             or is dropped; used and limit (an outgoing limit is per connection).",
-        ),
-        &["lane", "direction", "dimension"],
-    )
-    .expect("construct RPC lane stream gauge")
-});
-
-/// Publishes the Backend's Admission transitions. It only writes
-/// gauges; admission never reads them.
-#[derive(Debug, Default)]
-pub struct BackendRpcTransportMetrics;
-
-impl crate::rpc_lane::RpcTransportObserver for BackendRpcTransportMetrics {
-    fn positions(
-        &self,
-        class: crate::rpc_transport_admission::TransportClass,
-        kind: crate::rpc_lane::PositionKind,
-        used: usize,
-        limit: usize,
-    ) {
-        for (dimension, value) in [("used", used), ("limit", limit)] {
-            BACKEND_RPC_TRANSPORT_POSITIONS
-                .with_label_values(&[class.label(), kind.label(), dimension])
-                .set(i64::try_from(value).unwrap_or(i64::MAX));
-        }
-    }
-
-    fn refused(&self, class: crate::rpc_transport_admission::TransportClass) {
-        BACKEND_RPC_TRANSPORT_REFUSED
-            .with_label_values(&[class.label()])
-            .inc();
-    }
-
-    fn lane_connections(&self, lane: crate::rpc_lane::RpcLane, delta: i64) {
-        BACKEND_RPC_LANE_CONNECTIONS
-            .with_label_values(&[lane.label()])
-            .add(delta);
-    }
-
-    fn lane_streams(
-        &self,
-        lane: crate::rpc_lane::RpcLane,
-        direction: crate::rpc_lane::StreamDirection,
-        delta: i64,
-    ) {
-        BACKEND_RPC_LANE_STREAMS
-            .with_label_values(&[lane.label(), direction.label(), "used"])
-            .add(delta);
-    }
-
-    fn lane_stream_limit(
-        &self,
-        lane: crate::rpc_lane::RpcLane,
-        direction: crate::rpc_lane::StreamDirection,
-        limit: usize,
-    ) {
-        BACKEND_RPC_LANE_STREAMS
-            .with_label_values(&[lane.label(), direction.label(), "limit"])
-            .set(i64::try_from(limit).unwrap_or(i64::MAX));
-    }
-}
-
-/// The observer a Backend installs on its process transport admission.
+/// The observer a worker installs on its process transport admission.
 pub fn backend_rpc_transport_observer() -> std::sync::Arc<dyn crate::rpc_lane::RpcTransportObserver>
 {
-    std::sync::Arc::new(BackendRpcTransportMetrics)
+    RPC_TRANSPORT.clone()
 }
 
 static BACKEND_RPC_BLOCKING_QUEUE_WAIT: Lazy<HistogramVec> = Lazy::new(|| {
     HistogramVec::new(
         HistogramOpts::new(
-            "novarocks_backend_rpc_blocking_queue_wait_seconds",
+            "novarocks_rpc_blocking_queue_wait_seconds",
             "Time from ordinary RPC spawn_blocking submission to closure start.",
         )
         .buckets(vec![0.0001, 0.001, 0.01, 0.1, 1.0, 10.0, 300.0]),
@@ -1550,7 +1429,7 @@ static BACKEND_RPC_BLOCKING_QUEUE_WAIT: Lazy<HistogramVec> = Lazy::new(|| {
 
 static BACKEND_EXCHANGE_GRANT_EVENTS: Lazy<IntCounterVec> = Lazy::new(|| {
     IntCounterVec::new(Opts::new(
-        "novarocks_backend_exchange_grant_events_total",
+        "novarocks_exchange_grant_events_total",
         "Exchange observation feed events by fixed protocol event; no query or stream identity labels.",
     ), &["event"]).expect("exchange grant metric")
 });
@@ -1564,7 +1443,7 @@ pub(crate) fn exchange_grant_event(event: &'static str) {
 static BACKEND_RPC_ASYNC_FIRST_POLL_LAG: Lazy<HistogramVec> = Lazy::new(|| {
     HistogramVec::new(
         HistogramOpts::new(
-            "novarocks_backend_rpc_async_first_poll_lag_seconds",
+            "novarocks_rpc_async_first_poll_lag_seconds",
             "Delay between the RPC Tower call and first poll of its admission future.",
         )
         .buckets(vec![0.0001, 0.001, 0.01, 0.1, 1.0, 10.0]),
@@ -1575,7 +1454,7 @@ static BACKEND_RPC_ASYNC_FIRST_POLL_LAG: Lazy<HistogramVec> = Lazy::new(|| {
 
 static BACKEND_SATURATION_SOURCE_AVAILABLE: Lazy<IntGaugeVec> = Lazy::new(|| {
     IntGaugeVec::new(
-        Opts::new("novarocks_backend_saturation_source_available", "Whether a named local saturation source currently has an implemented readout; absent future owners are zero, not free capacity."),
+        Opts::new("novarocks_saturation_source_available", "Whether a named local saturation source currently has an implemented readout; absent future owners are zero, not free capacity."),
         &["source"],
     ).expect("construct saturation source availability gauge")
 });
@@ -1586,10 +1465,10 @@ static BACKEND_SATURATION_SOURCE_AVAILABLE: Lazy<IntGaugeVec> = Lazy::new(|| {
 /// CreateTask replays do not advance this counter.
 static BACKEND_TASK_EXECUTION_TASKS_CREATED: Lazy<IntCounter> = Lazy::new(|| {
     IntCounter::with_opts(Opts::new(
-        "novarocks_backend_task_execution_tasks_created_total",
-        "Cumulative EES tasks first accepted by this backend.",
+        "novarocks_task_execution_tasks_created_total",
+        "Cumulative EES tasks first accepted by this worker.",
     ))
-    .expect("construct novarocks_backend_task_execution_tasks_created_total")
+    .expect("construct novarocks_task_execution_tasks_created_total")
 });
 
 /// Writer opens attempted by this backend's connector write data plane, by
@@ -1597,25 +1476,25 @@ static BACKEND_TASK_EXECUTION_TASKS_CREATED: Lazy<IntCounter> = Lazy::new(|| {
 static BACKEND_CONNECTOR_WRITE_WRITER_OPENS: Lazy<prometheus::IntCounterVec> = Lazy::new(|| {
     prometheus::IntCounterVec::new(
         Opts::new(
-            "novarocks_backend_connector_write_writer_opens_total",
-            "Cumulative connector write writer opens on this backend, by outcome.",
+            "novarocks_connector_write_writer_opens_total",
+            "Cumulative connector write writer opens on this worker, by outcome.",
         ),
         &["outcome"],
     )
-    .expect("construct novarocks_backend_connector_write_writer_opens_total")
+    .expect("construct novarocks_connector_write_writer_opens_total")
 });
 
-/// Rows accepted by finished connector writers on this backend, and the
+/// Rows accepted by finished connector writers on this worker, and the
 /// commit fragments those writers produced.
 static BACKEND_CONNECTOR_WRITE_WRITER_TOTALS: Lazy<prometheus::IntCounterVec> = Lazy::new(|| {
     prometheus::IntCounterVec::new(
         Opts::new(
-            "novarocks_backend_connector_write_writer_totals",
-            "Cumulative connector write writer rows and commit fragments on this backend.",
+            "novarocks_connector_write_writer_totals",
+            "Cumulative connector write writer rows and commit fragments on this worker.",
         ),
         &["unit"],
     )
-    .expect("construct novarocks_backend_connector_write_writer_totals")
+    .expect("construct novarocks_connector_write_writer_totals")
 });
 
 /// Provider writer abort calls completed by this backend, by outcome.
@@ -1626,12 +1505,12 @@ static BACKEND_CONNECTOR_WRITE_WRITER_TOTALS: Lazy<prometheus::IntCounterVec> = 
 static BACKEND_CONNECTOR_WRITE_WRITER_ABORTS: Lazy<prometheus::IntCounterVec> = Lazy::new(|| {
     prometheus::IntCounterVec::new(
         Opts::new(
-            "novarocks_backend_connector_write_writer_aborts_total",
-            "Cumulative completed connector writer abort calls on this backend, by outcome.",
+            "novarocks_connector_write_writer_aborts_total",
+            "Cumulative completed connector writer abort calls on this worker, by outcome.",
         ),
         &["outcome"],
     )
-    .expect("construct novarocks_backend_connector_write_writer_aborts_total")
+    .expect("construct novarocks_connector_write_writer_aborts_total")
 });
 
 /// Debug-only write faults that reached their exact execution boundary.
@@ -1639,12 +1518,12 @@ static BACKEND_CONNECTOR_WRITE_WRITER_ABORTS: Lazy<prometheus::IntCounterVec> = 
 static BACKEND_CONNECTOR_WRITE_DEBUG_FAULTS: Lazy<prometheus::IntCounterVec> = Lazy::new(|| {
     prometheus::IntCounterVec::new(
         Opts::new(
-            "novarocks_backend_connector_write_debug_faults_total",
+            "novarocks_connector_write_debug_faults_total",
             "Cumulative debug-only connector write faults that reached their bound attempt.",
         ),
         &["kind"],
     )
-    .expect("construct novarocks_backend_connector_write_debug_faults_total")
+    .expect("construct novarocks_connector_write_debug_faults_total")
 });
 
 /// Task result sessions that reached one accepted terminal.
@@ -1652,12 +1531,12 @@ static BACKEND_CONNECTOR_WRITE_DEBUG_FAULTS: Lazy<prometheus::IntCounterVec> = L
 static BACKEND_TASK_RESULT_TERMINALS: Lazy<prometheus::IntCounterVec> = Lazy::new(|| {
     prometheus::IntCounterVec::new(
         Opts::new(
-            "novarocks_backend_task_result_terminals_total",
+            "novarocks_task_result_terminals_total",
             "Cumulative accepted task result terminals, by terminal.",
         ),
         &["terminal"],
     )
-    .expect("construct novarocks_backend_task_result_terminals_total")
+    .expect("construct novarocks_task_result_terminals_total")
 });
 
 /// High-water mark of the prepared write set observed by a root aggregation on
@@ -1665,12 +1544,12 @@ static BACKEND_TASK_RESULT_TERMINALS: Lazy<prometheus::IntCounterVec> = Lazy::ne
 static BACKEND_CONNECTOR_WRITE_ROOT_SET_PEAK: Lazy<IntGaugeVec> = Lazy::new(|| {
     IntGaugeVec::new(
         Opts::new(
-            "novarocks_backend_connector_write_root_prepared_set_peak",
-            "Peak prepared write set observed by a root aggregation on this backend.",
+            "novarocks_connector_write_root_prepared_set_peak",
+            "Peak prepared write set observed by a root aggregation on this worker.",
         ),
         &["dimension"],
     )
-    .expect("construct novarocks_backend_connector_write_root_prepared_set_peak")
+    .expect("construct novarocks_connector_write_root_prepared_set_peak")
 });
 
 static BACKEND_CONNECTOR_WRITE_ROOT_SET_PEAK_BYTES: AtomicU64 = AtomicU64::new(0);
@@ -1905,15 +1784,6 @@ fn publish_process_memory(
     counted: AttributionSnapshot,
     physical: PhysicalMemoryReading,
 ) {
-    fn set_or_remove(gauge: &IntGaugeVec, label: &str, value: Option<u64>) {
-        match value {
-            Some(bytes) => gauge.with_label_values(&[label]).set(gauge_value(bytes)),
-            // Absent, not zero: nothing measured this source on this scrape.
-            None => {
-                let _ = gauge.remove_label_values(&[label]);
-            }
-        }
-    }
     gauges
         .counted_live
         .with_label_values(&["small"])
@@ -1923,32 +1793,7 @@ fn publish_process_memory(
         .with_label_values(&["tagged"])
         .set(gauge_value(counted.process.tagged.live_bytes));
     gauges.attribution.publish(counted);
-    set_or_remove(
-        &gauges.physical,
-        "cgroup_anonymous",
-        physical.cgroup_anonymous_bytes,
-    );
-    set_or_remove(
-        &gauges.physical,
-        "process_resident",
-        physical.process_resident_bytes,
-    );
-    let internals = physical.allocator_internals;
-    set_or_remove(
-        &gauges.allocator,
-        "allocated",
-        internals.map(|reading| reading.allocated_bytes),
-    );
-    set_or_remove(
-        &gauges.allocator,
-        "active",
-        internals.map(|reading| reading.active_bytes),
-    );
-    set_or_remove(
-        &gauges.allocator,
-        "resident",
-        internals.map(|reading| reading.resident_bytes),
-    );
+    gauges.common.publish(physical);
 }
 
 /// Byte counts fit an `i64` gauge on any real machine; saturate rather than
@@ -1989,12 +1834,6 @@ fn ensure_backend_metric_label_families() {
     for source in ["native_ingress", "exchange_slot", "memory_charge"] {
         let _ = BACKEND_SATURATION_SOURCE_AVAILABLE.get_metric_with_label_values(&[source]);
     }
-    for lane in crate::rpc_lane::RpcLane::ALL {
-        let _ = BACKEND_RPC_LANE_CONNECTIONS.get_metric_with_label_values(&[lane.label()]);
-    }
-    for class in ["data", "control"] {
-        let _ = BACKEND_RPC_TRANSPORT_REFUSED.get_metric_with_label_values(&[class]);
-    }
     for resource in ["catalog_query_pins", "catalog_handle_pins"] {
         let _ = BACKEND_QUERY_EXECUTION_RESOURCES.get_metric_with_label_values(&[resource]);
     }
@@ -2026,7 +1865,7 @@ mod tests {
         let absent_rows: serde_json::Value =
             serde_json::from_str(&render_metrics_json(&absent).unwrap()).unwrap();
         assert!(absent_rows.as_array().unwrap().iter().any(|row| {
-            row["tags"]["metric"] == "novarocks_backend_exchange_flow_snapshot_available"
+            row["tags"]["metric"] == "novarocks_exchange_flow_snapshot_available"
                 && row["value"].as_f64() == Some(0.0)
         }));
         let mut functions =
@@ -2072,41 +1911,21 @@ mod tests {
         let rows = rows.as_array().unwrap();
         for (metric, label, name, value) in [
             (
-                "novarocks_backend_exchange_flow_limits",
+                "novarocks_exchange_flow_limits",
                 "limit",
                 "instance_floor",
                 2,
             ),
+            ("novarocks_exchange_flow_limits", "limit", "instance_max", 3),
+            ("novarocks_exchange_flow_limits", "limit", "floating", 1),
             (
-                "novarocks_backend_exchange_flow_limits",
-                "limit",
-                "instance_max",
-                3,
-            ),
-            (
-                "novarocks_backend_exchange_flow_limits",
-                "limit",
-                "floating",
-                1,
-            ),
-            (
-                "novarocks_backend_exchange_flow_limits",
+                "novarocks_exchange_flow_limits",
                 "limit",
                 "transport_timeout_ms",
                 7,
             ),
-            (
-                "novarocks_backend_exchange_flow_positions",
-                "state",
-                "in_use",
-                0,
-            ),
-            (
-                "novarocks_backend_exchange_send_activity",
-                "resource",
-                "calls",
-                0,
-            ),
+            ("novarocks_exchange_flow_positions", "state", "in_use", 0),
+            ("novarocks_exchange_send_activity", "resource", "calls", 0),
         ] {
             assert!(
                 rows.iter().any(|row| row["tags"]["metric"] == metric
@@ -2116,7 +1935,7 @@ mod tests {
             );
         }
         assert!(rows.iter().any(|row| row["tags"]["metric"]
-            == "novarocks_backend_exchange_flow_snapshot_available"
+            == "novarocks_exchange_flow_snapshot_available"
             && row["value"].as_f64() == Some(1.0)));
     }
 
@@ -2234,8 +2053,8 @@ mod tests {
         ] {
             let text = render(&absent).unwrap();
             if is_text {
-                assert!(text.contains("novarocks_backend_root_ownership_snapshot_available 0"));
-                assert!(!text.contains("novarocks_backend_root_ownership{"));
+                assert!(text.contains("novarocks_root_ownership_snapshot_available 0"));
+                assert!(!text.contains("novarocks_root_ownership{"));
             } else {
                 let rows: serde_json::Value = serde_json::from_str(&text).unwrap();
                 assert!(
@@ -2243,14 +2062,14 @@ mod tests {
                         .as_array()
                         .unwrap()
                         .iter()
-                        .any(|row| row["tags"]["metric"] == "novarocks_backend_root_ownership")
+                        .any(|row| row["tags"]["metric"] == "novarocks_root_ownership")
                 );
                 assert!(
                     rows.as_array()
                         .unwrap()
                         .iter()
                         .any(|row| row["tags"]["metric"]
-                            == "novarocks_backend_root_ownership_snapshot_available"
+                            == "novarocks_root_ownership_snapshot_available"
                             && row["value"].as_f64() == Some(0.0))
                 );
             }
@@ -2264,30 +2083,30 @@ mod tests {
             render_metrics_json,
         ] {
             let text = render(&backend).unwrap();
-            assert!(text.contains("novarocks_backend_root_ownership"), "{text}");
+            assert!(text.contains("novarocks_root_ownership"), "{text}");
         }
         assert!(
             render_metrics(&backend)
                 .unwrap()
-                .contains("novarocks_backend_root_ownership_snapshot_available 1")
+                .contains("novarocks_root_ownership_snapshot_available 1")
         );
     }
 
     fn assert_preparation_unavailable(prometheus: &str, json: &str) {
-        assert!(prometheus.contains("novarocks_backend_task_preparation_snapshot_available 0"));
+        assert!(prometheus.contains("novarocks_task_preparation_snapshot_available 0"));
         assert!(
-            !prometheus.contains("novarocks_backend_task_preparation{"),
+            !prometheus.contains("novarocks_task_preparation{"),
             "{prometheus}"
         );
         let rows: serde_json::Value = serde_json::from_str(json).expect("metrics JSON");
         let rows = rows.as_array().expect("metric rows");
         assert!(rows.iter().any(|row| row["tags"]["metric"]
-            == "novarocks_backend_task_preparation_snapshot_available"
+            == "novarocks_task_preparation_snapshot_available"
             && row["value"].as_f64() == Some(0.0)));
         assert!(
             !rows
                 .iter()
-                .any(|row| row["tags"]["metric"] == "novarocks_backend_task_preparation")
+                .any(|row| row["tags"]["metric"] == "novarocks_task_preparation")
         );
     }
 
@@ -2307,10 +2126,10 @@ mod tests {
             .with_label_values(&["inbound", "records"])
             .set(123);
         let text = render_metrics(&backend).unwrap();
-        assert!(!text.contains("novarocks_backend_protocol_retention{"));
+        assert!(!text.contains("novarocks_protocol_retention{"));
         for owner in ["participation", "ticket", "control", "inbound"] {
             assert!(text.contains(&format!(
-                "novarocks_backend_protocol_retention_snapshot_available{{owner=\"{owner}\"}} 0"
+                "novarocks_protocol_retention_snapshot_available{{owner=\"{owner}\"}} 0"
             )));
         }
         let json: serde_json::Value =
@@ -2320,7 +2139,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|row| row["tags"]["metric"] == "novarocks_backend_protocol_retention")
+                .any(|row| row["tags"]["metric"] == "novarocks_protocol_retention")
         );
     }
 
@@ -2341,11 +2160,11 @@ mod tests {
             .set(123);
         let prometheus = render_metrics(&backend).expect("exact preparation scrape");
         let json = render_metrics_json(&backend).expect("exact preparation JSON");
-        assert!(prometheus.contains("novarocks_backend_task_preparation_snapshot_available 1"));
+        assert!(prometheus.contains("novarocks_task_preparation_snapshot_available 1"));
         let rows: serde_json::Value = serde_json::from_str(&json).unwrap();
         let rows = rows.as_array().unwrap();
         assert!(rows.iter().any(|row| row["tags"]["metric"]
-            == "novarocks_backend_task_preparation_snapshot_available"
+            == "novarocks_task_preparation_snapshot_available"
             && row["value"].as_f64() == Some(1.0)));
         for (resource, used, limit) in [
             ("positions", snapshot.positions, snapshot.position_limit),
@@ -2363,13 +2182,13 @@ mod tests {
             ("bytes", snapshot.bytes, snapshot.byte_limit),
         ] {
             for (dimension, value) in [("used", used), ("limit", limit)] {
-                assert!(prometheus.contains(&format!("novarocks_backend_task_preparation{{dimension=\"{dimension}\",resource=\"{resource}\"}} {value}")), "{prometheus}");
+                assert!(prometheus.contains(&format!("novarocks_task_preparation{{dimension=\"{dimension}\",resource=\"{resource}\"}} {value}")), "{prometheus}");
                 assert!(
-                    rows.iter().any(|row| row["tags"]["metric"]
-                        == "novarocks_backend_task_preparation"
-                        && row["tags"]["resource"] == resource
-                        && row["tags"]["dimension"] == dimension
-                        && row["value"].as_f64() == Some(value as f64)),
+                    rows.iter()
+                        .any(|row| row["tags"]["metric"] == "novarocks_task_preparation"
+                            && row["tags"]["resource"] == resource
+                            && row["tags"]["dimension"] == dimension
+                            && row["value"].as_f64() == Some(value as f64)),
                     "{json}"
                 );
             }
@@ -2390,13 +2209,13 @@ mod tests {
         publish_backend_query_execution_resource("native_query_contexts_active", 1);
         let rendered = render_metrics(&backend).expect("render refreshed Backend metrics");
         assert!(rendered.contains(
-            "novarocks_backend_query_execution_resources{resource=\"native_query_contexts_active\"} 0"
+            "novarocks_query_execution_resources{resource=\"native_query_contexts_active\"} 0"
         ));
 
         active.store(2, AtomicOrdering::Relaxed);
         let rendered = render_metrics(&backend).expect("render changed Backend metrics");
         assert!(rendered.contains(
-            "novarocks_backend_query_execution_resources{resource=\"native_query_contexts_active\"} 2"
+            "novarocks_query_execution_resources{resource=\"native_query_contexts_active\"} 2"
         ));
     }
 
@@ -2414,19 +2233,23 @@ mod tests {
 
         let backend = BackendMetricsRegistry::new().expect("construct Backend registry");
         let rendered = render_metrics(&backend).expect("render Backend metrics");
-        assert!(rendered.contains("novarocks_backend_query_execution_resources"));
-        assert!(rendered.contains("novarocks_backend_task_execution_tasks_created_total"));
+        assert!(rendered.contains("novarocks_query_execution_resources"));
+        assert!(rendered.contains("novarocks_task_execution_tasks_created_total"));
         assert!(rendered.contains("novarocks_exchange_shuffle_bytes_total"));
         assert!(!rendered.contains("novarocks_frontend_only_fixture"));
-        assert!(rendered.contains(
-            "novarocks_backend_control_runtime_observation_available{source=\"counters\"} 0"
-        ));
-        assert!(!rendered.contains("novarocks_backend_control_runtime_inputs{"));
-        assert!(!rendered.contains("novarocks_backend_control_runtime_inventory{"));
+        let node_samples = rendered
+            .lines()
+            .filter(|line| line.starts_with("novarocks_node_info{"))
+            .collect::<Vec<_>>();
+        assert_eq!(node_samples, [r#"novarocks_node_info{role="worker"} 1"#]);
         assert!(
-            rendered.contains(
-                "novarocks_backend_saturation_source_available{source=\"exchange_slot\"} 0"
-            )
+            rendered
+                .contains("novarocks_control_runtime_observation_available{source=\"counters\"} 0")
+        );
+        assert!(!rendered.contains("novarocks_control_runtime_inputs{"));
+        assert!(!rendered.contains("novarocks_control_runtime_inventory{"));
+        assert!(
+            rendered.contains("novarocks_saturation_source_available{source=\"exchange_slot\"} 0")
         );
     }
 
@@ -2446,20 +2269,27 @@ mod tests {
             ("control", "directory_records"),
             ("inbound", "records"),
         ] {
-            assert!(rendered.contains(&format!(
-                "novarocks_backend_protocol_retention{{owner=\"{owner}\",resource=\"{resource}\"}} 0"
-            )), "{rendered}");
+            assert!(
+                rendered.contains(&format!(
+                    "novarocks_protocol_retention{{owner=\"{owner}\",resource=\"{resource}\"}} 0"
+                )),
+                "{rendered}"
+            );
         }
-        assert!(rendered.contains("novarocks_backend_worker_node_snapshot_available 1"));
-        assert!(rendered.contains(
-            "novarocks_backend_control_runtime_observation_available{source=\"counters\"} 1"
-        ));
-        assert!(rendered.contains(
-            "novarocks_backend_control_runtime_inputs{class=\"lifecycle\",resource=\"steps\"}"
-        ));
-        assert!(rendered.contains(
-            "novarocks_backend_control_runtime_ledger{resource=\"blocking_lock_attempts\"}"
-        ));
+        assert!(rendered.contains("novarocks_worker_node_snapshot_available 1"));
+        assert!(
+            rendered
+                .contains("novarocks_control_runtime_observation_available{source=\"counters\"} 1")
+        );
+        assert!(
+            rendered.contains(
+                "novarocks_control_runtime_inputs{class=\"lifecycle\",resource=\"steps\"}"
+            )
+        );
+        assert!(
+            rendered
+                .contains("novarocks_control_runtime_ledger{resource=\"blocking_lock_attempts\"}")
+        );
         for resource in [
             "active_tasks",
             "preparing_tasks",
@@ -2469,7 +2299,7 @@ mod tests {
         ] {
             assert!(
                 rendered.contains(&format!(
-                    "novarocks_backend_worker_node_resources{{resource=\"{resource}\"}} 0"
+                    "novarocks_worker_node_resources{{resource=\"{resource}\"}} 0"
                 )),
                 "{rendered}"
             );
@@ -2477,19 +2307,19 @@ mod tests {
         let json = render_metrics_json(&backend).expect("render Backend JSON");
         let rows: serde_json::Value = serde_json::from_str(&json).expect("valid JSON");
         assert!(rows.as_array().is_some_and(|rows| rows.iter().any(|row| {
-            row["tags"]["metric"] == "novarocks_backend_control_runtime_inputs"
+            row["tags"]["metric"] == "novarocks_control_runtime_inputs"
                 && row["tags"]["class"] == "control"
                 && row["tags"]["resource"] == "steps"
                 && row["value"].as_f64().is_some_and(|value| value >= 0.0)
         })));
         assert!(rows.as_array().is_some_and(|rows| rows.iter().any(|row| {
-            row["tags"]["metric"] == "novarocks_backend_protocol_retention"
+            row["tags"]["metric"] == "novarocks_protocol_retention"
                 && row["tags"]["owner"] == "ticket"
                 && row["tags"]["resource"] == "ticket_records"
                 && row["value"].as_f64() == Some(0.0)
         })));
         assert!(rows.as_array().is_some_and(|rows| rows.iter().any(|row| {
-            row["tags"]["metric"] == "novarocks_backend_saturation_source_available"
+            row["tags"]["metric"] == "novarocks_saturation_source_available"
                 && row["tags"]["source"] == "exchange_slot"
                 && row["value"].as_f64() == Some(0.0)
         })));
@@ -2505,7 +2335,7 @@ mod tests {
                     .unwrap()
                     .iter()
                     .any(
-                        |row| row["tags"]["metric"] == "novarocks_backend_worker_node_resources"
+                        |row| row["tags"]["metric"] == "novarocks_worker_node_resources"
                             && row["tags"]["resource"] == resource
                             && row["value"].as_f64() == Some(0.0)
                     ),
@@ -2805,7 +2635,7 @@ mod tests {
             ),
             ("memory_attribution_sequence_sum", vec![], 42),
         ] {
-            let name = format!("novarocks_backend_{suffix}");
+            let name = format!("novarocks_{suffix}");
             let text_labels = if labels.is_empty() {
                 String::new()
             } else {
@@ -2844,7 +2674,7 @@ mod tests {
             ("process_counted_operations_total", 8),
             ("process_counted_requested_bytes_total", 4),
         ] {
-            let name = format!("novarocks_backend_{family}");
+            let name = format!("novarocks_{family}");
             assert_eq!(
                 rows.iter()
                     .filter(|row| row["tags"]["metric"] == name)
@@ -2852,9 +2682,9 @@ mod tests {
                 count
             );
         }
-        assert!(!rendered.contains("novarocks_backend_process_counted_live_bytes  "));
-        assert!(!rendered.contains("novarocks_backend_process_counted_live_bytes 80"));
-        assert!(!rendered.contains("novarocks_backend_memory_unattributed_bytes 56"));
+        assert!(!rendered.contains("novarocks_process_counted_live_bytes  "));
+        assert!(!rendered.contains("novarocks_process_counted_live_bytes 80"));
+        assert!(!rendered.contains("novarocks_memory_unattributed_bytes 56"));
         assert!(rendered.contains("excluding in-flight allocations"));
         assert!(rendered.contains("not an instantaneous or concurrent mathematical upper bound"));
     }
@@ -2866,10 +2696,8 @@ mod tests {
         let captured = Arc::clone(&sample);
         let backend = attribution_backend(move || *captured.lock().unwrap());
         let initial = render_metrics(&backend).unwrap();
-        assert!(initial.contains("novarocks_backend_memory_observation_metadata_bytes 2048"));
-        assert!(
-            initial.contains("novarocks_backend_memory_unattributed_bytes{role=\"driver\"} 40")
-        );
+        assert!(initial.contains("novarocks_memory_observation_metadata_bytes 2048"));
+        assert!(initial.contains("novarocks_memory_unattributed_bytes{role=\"driver\"} 40"));
         {
             let mut current = sample.lock().unwrap();
             current.classified[0].tagged_bytes = -5;
@@ -2888,73 +2716,71 @@ mod tests {
         }
         for _ in 0..2 {
             let rendered = render_metrics(&backend).unwrap();
-            assert!(rendered.contains(
-                "novarocks_backend_memory_attributed_bytes{band=\"tagged\",class=\"query\"} -5"
-            ));
-            assert!(rendered.contains("novarocks_backend_memory_ledger_blind_spot_bytes -7"));
-            assert!(rendered.contains("novarocks_backend_memory_attribution_reconcile_bytes 8"));
             assert!(
-                rendered
-                    .contains("novarocks_backend_memory_unattributed_bytes{role=\"unknown\"} -13")
+                rendered.contains(
+                    "novarocks_memory_attributed_bytes{band=\"tagged\",class=\"query\"} -5"
+                )
             );
-            assert!(
-                !rendered.contains("novarocks_backend_memory_unattributed_bytes{role=\"driver\"}")
-            );
+            assert!(rendered.contains("novarocks_memory_ledger_blind_spot_bytes -7"));
+            assert!(rendered.contains("novarocks_memory_attribution_reconcile_bytes 8"));
+            assert!(rendered.contains("novarocks_memory_unattributed_bytes{role=\"unknown\"} -13"));
+            assert!(!rendered.contains("novarocks_memory_unattributed_bytes{role=\"driver\"}"));
             assert!(rendered.contains(
-                "novarocks_backend_memory_lane_record_region{region=\"observation\",state=\"active\"} 0"
+                "novarocks_memory_lane_record_region{region=\"observation\",state=\"active\"} 0"
             ));
             assert!(rendered.contains(
-                "novarocks_backend_memory_lane_record_region_residual_bytes{band=\"tagged\",region=\"observation\"} -17"
+                "novarocks_memory_lane_record_region_residual_bytes{band=\"tagged\",region=\"observation\"} -17"
             ));
             assert!(rendered.contains(
-                "novarocks_backend_memory_lane_record_region_residual_bytes{band=\"r1_small\",region=\"observation\"} -19"
+                "novarocks_memory_lane_record_region_residual_bytes{band=\"r1_small\",region=\"observation\"} -19"
             ));
-            assert!(rendered.contains("novarocks_backend_process_counted_operations_total{band=\"small\",kind=\"dealloc\"} 2"));
-            assert!(!rendered.contains("novarocks_backend_memory_observation_metadata_bytes "));
-            assert!(!rendered.contains("novarocks_backend_memory_work_records{"));
-            assert!(!rendered.contains("novarocks_backend_memory_work_bytes{"));
-            assert!(!rendered.contains("novarocks_backend_memory_work_observation_revision "));
-            assert!(
-                !rendered.contains("novarocks_backend_memory_attribution_sample_unixtime_seconds ")
-            );
+            assert!(rendered.contains(
+                "novarocks_process_counted_operations_total{band=\"small\",kind=\"dealloc\"} 2"
+            ));
+            assert!(!rendered.contains("novarocks_memory_observation_metadata_bytes "));
+            assert!(!rendered.contains("novarocks_memory_work_records{"));
+            assert!(!rendered.contains("novarocks_memory_work_bytes{"));
+            assert!(!rendered.contains("novarocks_memory_work_observation_revision "));
+            assert!(!rendered.contains("novarocks_memory_attribution_sample_unixtime_seconds "));
         }
         let rows: serde_json::Value =
             serde_json::from_str(&render_metrics_json(&backend).unwrap()).unwrap();
         assert!(!rows.as_array().unwrap().iter().any(|row| matches!(
             row["tags"]["metric"].as_str(),
             Some(
-                "novarocks_backend_memory_observation_metadata_bytes"
-                    | "novarocks_backend_memory_attribution_sample_unixtime_seconds"
+                "novarocks_memory_observation_metadata_bytes"
+                    | "novarocks_memory_attribution_sample_unixtime_seconds"
             )
         )));
         assert!(
             rows.as_array()
                 .unwrap()
                 .iter()
-                .any(|row| row["tags"]["metric"]
-                    == "novarocks_backend_memory_ledger_blind_spot_bytes"
-                    && row["value"].as_f64() == Some(-7.0))
+                .any(
+                    |row| row["tags"]["metric"] == "novarocks_memory_ledger_blind_spot_bytes"
+                        && row["value"].as_f64() == Some(-7.0)
+                )
         );
         let rows = rows.as_array().unwrap();
         assert!(!rows.iter().any(|row| row["tags"]["role"] == "driver"));
         for (name, labels, value) in [
             (
-                "novarocks_backend_memory_unattributed_bytes",
+                "novarocks_memory_unattributed_bytes",
                 vec![("role", "unknown")],
                 -13.0,
             ),
             (
-                "novarocks_backend_memory_lane_record_region",
+                "novarocks_memory_lane_record_region",
                 vec![("region", "observation"), ("state", "active")],
                 0.0,
             ),
             (
-                "novarocks_backend_memory_lane_record_region_residual_bytes",
+                "novarocks_memory_lane_record_region_residual_bytes",
                 vec![("band", "tagged"), ("region", "observation")],
                 -17.0,
             ),
             (
-                "novarocks_backend_memory_lane_record_region_residual_bytes",
+                "novarocks_memory_lane_record_region_residual_bytes",
                 vec![("band", "r1_small"), ("region", "observation")],
                 -19.0,
             ),
@@ -2975,16 +2801,16 @@ mod tests {
         assert!(
             render_metrics(&backend)
                 .unwrap()
-                .contains("novarocks_backend_memory_unattributed_bytes{role=\"unknown\"} 16")
+                .contains("novarocks_memory_unattributed_bytes{role=\"unknown\"} 16")
         );
         let empty = BackendMetricsRegistry::new().unwrap();
         let empty_text = render_metrics(&empty).unwrap();
         let empty_json = render_metrics_json(&empty).unwrap();
         for name in [
-            "novarocks_backend_memory_unattributed_bytes",
-            "novarocks_backend_memory_lane_record_region",
-            "novarocks_backend_memory_lane_record_region_capacity",
-            "novarocks_backend_memory_lane_record_region_residual_bytes",
+            "novarocks_memory_unattributed_bytes",
+            "novarocks_memory_lane_record_region",
+            "novarocks_memory_lane_record_region_capacity",
+            "novarocks_memory_lane_record_region_residual_bytes",
         ] {
             assert!(!empty_text.contains(name));
             assert!(!empty_json.contains(name));
@@ -2992,12 +2818,12 @@ mod tests {
         assert!(
             !render_metrics(&empty)
                 .unwrap()
-                .contains("novarocks_backend_memory_attributed_bytes")
+                .contains("novarocks_memory_attributed_bytes")
         );
         assert!(
             !render_metrics_json(&empty)
                 .unwrap()
-                .contains("novarocks_backend_process_counted_live_bytes")
+                .contains("novarocks_process_counted_live_bytes")
         );
         assert_eq!(signed_gauge_value(i128::MIN), i64::MIN);
         assert_eq!(signed_gauge_value(-1), -1);
@@ -3025,16 +2851,16 @@ mod tests {
             .expect("register process memory");
         let rendered = render_metrics(&backend).expect("render Backend metrics");
         for line in [
-            "novarocks_backend_process_visible_memory_bytes{bound=\"cgroup\"} 17179869184",
-            "novarocks_backend_process_allocator_info{allocator=\"jemalloc\"} 1",
-            "novarocks_backend_process_allocator_setting{setting=\"background_thread\"} 1",
-            "novarocks_backend_process_allocator_setting{setting=\"dirty_decay_ms\"} 10000",
-            "novarocks_backend_process_physical_memory_bytes{source=\"cgroup_anonymous\"} 3000",
-            "novarocks_backend_process_allocator_memory_bytes{statistic=\"allocated\"} 100",
-            "novarocks_backend_process_allocator_memory_bytes{statistic=\"active\"} 120",
-            "novarocks_backend_process_allocator_memory_bytes{statistic=\"resident\"} 150",
-            "novarocks_backend_process_counted_live_bytes{band=\"small\"} 1024",
-            "novarocks_backend_process_counted_live_bytes{band=\"tagged\"} 3072",
+            "novarocks_process_visible_memory_bytes{bound=\"cgroup\"} 17179869184",
+            "novarocks_process_allocator_info{allocator=\"jemalloc\"} 1",
+            "novarocks_process_allocator_setting{setting=\"background_thread\"} 1",
+            "novarocks_process_allocator_setting{setting=\"dirty_decay_ms\"} 10000",
+            "novarocks_process_physical_memory_bytes{source=\"cgroup_anonymous\"} 3000",
+            "novarocks_process_allocator_memory_bytes{statistic=\"allocated\"} 100",
+            "novarocks_process_allocator_memory_bytes{statistic=\"active\"} 120",
+            "novarocks_process_allocator_memory_bytes{statistic=\"resident\"} 150",
+            "novarocks_process_counted_live_bytes{band=\"small\"} 1024",
+            "novarocks_process_counted_live_bytes{band=\"tagged\"} 3072",
         ] {
             assert!(rendered.contains(line), "missing {line}\n{rendered}");
         }
@@ -3045,7 +2871,7 @@ mod tests {
         let json = render_metrics_json(&backend).expect("render Backend JSON");
         let rows: serde_json::Value = serde_json::from_str(&json).expect("valid JSON");
         assert!(rows.as_array().is_some_and(|rows| rows.iter().any(|row| {
-            row["tags"]["metric"] == "novarocks_backend_process_allocator_memory_bytes"
+            row["tags"]["metric"] == "novarocks_process_allocator_memory_bytes"
                 && row["tags"]["statistic"] == "resident"
                 && row["value"].as_f64() == Some(150.0)
         })));
@@ -3063,21 +2889,21 @@ mod tests {
             }))
             .expect("register process memory");
         let rendered = render_metrics(&backend).expect("render Backend metrics");
+        assert!(rendered.contains("novarocks_process_allocator_info{allocator=\"system\"} 1"));
         assert!(
-            rendered.contains("novarocks_backend_process_allocator_info{allocator=\"system\"} 1")
+            rendered.contains(
+                "novarocks_process_physical_memory_bytes{source=\"process_resident\"} 5000"
+            )
         );
-        assert!(rendered.contains(
-            "novarocks_backend_process_physical_memory_bytes{source=\"process_resident\"} 5000"
-        ));
         let json = render_metrics_json(&backend).unwrap();
-        assert!(!json.contains("novarocks_backend_process_allocator_memory_bytes"));
-        assert!(!json.contains("novarocks_backend_process_allocator_setting"));
+        assert!(!json.contains("novarocks_process_allocator_memory_bytes"));
+        assert!(!json.contains("novarocks_process_allocator_setting"));
         assert!(
-            !rendered.contains("novarocks_backend_process_allocator_memory_bytes{"),
+            !rendered.contains("novarocks_process_allocator_memory_bytes{"),
             "{rendered}"
         );
         assert!(
-            !rendered.contains("novarocks_backend_process_allocator_setting{"),
+            !rendered.contains("novarocks_process_allocator_setting{"),
             "{rendered}"
         );
     }
@@ -3095,7 +2921,7 @@ mod tests {
                 }
             }))
             .expect("register process memory");
-        let series = "novarocks_backend_process_physical_memory_bytes{source=\"process_resident\"}";
+        let series = "novarocks_process_physical_memory_bytes{source=\"process_resident\"}";
         assert!(render_metrics(&backend).expect("render").contains(series));
         readable.store(false, AtomicOrdering::Relaxed);
         assert!(!render_metrics(&backend).expect("render").contains(series));
@@ -3107,10 +2933,13 @@ mod tests {
         rpc_blocking_queue_wait("apply_task_operations", std::time::Duration::from_millis(3));
         let backend = BackendMetricsRegistry::new().expect("construct Backend registry");
         let rendered = render_metrics(&backend).expect("render Backend metrics");
+        assert!(
+            rendered
+                .contains("novarocks_rpc_async_first_poll_lag_seconds_count{class=\"ordinary\"}")
+        );
         assert!(rendered.contains(
-            "novarocks_backend_rpc_async_first_poll_lag_seconds_count{class=\"ordinary\"}"
+            "novarocks_rpc_blocking_queue_wait_seconds_count{method=\"apply_task_operations\"}"
         ));
-        assert!(rendered.contains("novarocks_backend_rpc_blocking_queue_wait_seconds_count{method=\"apply_task_operations\"}"));
     }
 
     #[test]

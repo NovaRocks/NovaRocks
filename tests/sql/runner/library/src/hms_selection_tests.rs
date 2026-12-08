@@ -91,8 +91,14 @@ fn resource_free_hms_cli_never_invokes_executable_sentinels() {
         .env("PATH", &bin)
         .env("TRC2_D21_SENTINEL_MARKER", root.join("command-called"))
         .env("NOVAROCKS_BIN", bin.join("novarocks"))
-        .env("NOVAROCKS_FE_ETC_DIR", root.join("must-not-read-fe.toml"))
-        .env("NOVAROCKS_BE_ETC_DIR", root.join("must-not-read-be.toml"))
+        .env(
+            "NOVAROCKS_COORDINATOR_ETC_DIR",
+            root.join("must-not-read-fe.toml"),
+        )
+        .env(
+            "NOVAROCKS_WORKER_ETC_DIR",
+            root.join("must-not-read-be.toml"),
+        )
         .env_remove("NOVA_FIXTURE_RUN_CONTEXT")
         .env_remove("NOVA_FIXTURE_RUN_STORAGE")
         .env_remove("NOVA_FIXTURE_CLEANUP_MODE")

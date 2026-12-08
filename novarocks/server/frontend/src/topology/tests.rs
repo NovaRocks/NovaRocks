@@ -96,6 +96,11 @@ fn registration_alone_does_not_establish_a_process_or_wake_the_first_pull_twice(
     assert_eq!(row.last_announcer_process_id, q.process_id().to_string());
     assert!(row.process_id.is_none() && row.last_heartbeat_ms.is_none());
     assert!(!row.eligible);
+    service.with_state_at(Some(now + Duration::from_secs(2)), |state, _| {
+        let observed = metrics_snapshot(state);
+        assert_eq!(observed.entries, 1);
+        assert_eq!(observed.eligible, 0);
+    });
     service
         .visit_backend_nodes(|_| -> Result<(), ()> {
             panic!("unverified registration has no SQL node");
@@ -113,6 +118,11 @@ fn registration_alone_does_not_establish_a_process_or_wake_the_first_pull_twice(
     assert_eq!(row.last_announcer_process_id, q.process_id().to_string());
     assert_eq!(row.endpoint.as_deref(), Some("127.0.0.1:9010"));
     assert_eq!(only_process(&service), p.process_id());
+    service.with_state_at(Some(now + Duration::from_secs(2)), |state, _| {
+        let observed = metrics_snapshot(state);
+        assert_eq!(observed.entries, 1);
+        assert_eq!(observed.eligible, 1);
+    });
 }
 
 #[test]

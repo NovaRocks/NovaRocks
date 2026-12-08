@@ -265,7 +265,7 @@ impl Scenario for TrinoInterop {
             launch.config_overlay.set(
                 RoleTarget::Fe,
                 RoleFile::Sidecar,
-                "novarocks.runtime.frontend-workload.concurrency-limit",
+                "novarocks.runtime.coordinator-workload.concurrency-limit",
                 "1",
             );
         }

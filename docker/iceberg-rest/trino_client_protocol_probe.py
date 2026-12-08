@@ -969,7 +969,7 @@ SELECT 'use_schema', id FROM cli_pages ORDER BY id LIMIT 1;
             "--", self.args.nova, self.args.user, *arguments], label)
 
     def wait_jdbc_workload(self, expected, *, stop=None):
-        endpoint = urllib.parse.urljoin(self.args.metrics, "/v1/frontend/state")
+        endpoint = urllib.parse.urljoin(self.args.metrics, "/novarocks/v1/cluster")
         while stop is None or not stop.is_set():
             self.budget.check(work=True)
             status, _, body = self.request("nova", "GET", endpoint,
@@ -977,6 +977,8 @@ SELECT 'use_schema', id FROM cli_pages ORDER BY id LIMIT 1;
             if status != 200:
                 raise ProbeFailure(f"JDBC admission observation returned HTTP {status}")
             state = json.loads(body)
+            if state.get("schema_version") != 4:
+                raise ProbeFailure("unsupported cluster resource schema in JDBC admission observation")
             workload = state["workload"]
             governance = workload["governance"]
             observed = (workload["active"]["statement"], governance["admitted_queries"],

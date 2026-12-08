@@ -61,6 +61,7 @@ mod exchange_grant_subscription;
 pub mod exchange_transmitter;
 pub mod management_http;
 pub mod metrics_encoding;
+pub mod node_metrics;
 pub mod role_stop;
 #[cfg(novarocks_dev_controls)]
 pub mod role_test_control;

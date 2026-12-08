@@ -131,13 +131,13 @@ pub(super) async fn assert_before_attempt(
     let before_metrics = registry.gather();
     let before_host = gauge(
         &before_metrics,
-        "novarocks_frontend_control_runtime_host_turns",
+        "novarocks_control_runtime_host_turns",
         &[("resource", "turns")],
     )
     .unwrap();
     let before_handoffs = gauge(
         &before_metrics,
-        "novarocks_frontend_control_runtime_host_turns",
+        "novarocks_control_runtime_host_turns",
         &[("resource", "handoffs")],
     )
     .unwrap();
@@ -375,24 +375,29 @@ pub(super) async fn assert_before_attempt(
     for source in ["counters", "effects", "host", "logical"] {
         assert_gauge(
             &families,
-            "novarocks_frontend_control_runtime_observation_available",
+            "novarocks_control_runtime_observation_available",
             &[("source", source)],
             1,
         );
     }
     for current in after.inputs {
-        let class = format!("{:?}", current.class);
+        let class = match current.class {
+            InputClass::Lifecycle => "lifecycle",
+            InputClass::Control => "control",
+            InputClass::Ordinary => "ordinary",
+            InputClass::Timer => "timer",
+        };
         for (resource, value) in [
             ("steps", current.steps),
-            ("credits_held", current.input_credits_held),
+            ("input_credits_held", current.input_credits_held),
             ("charged_work", current.charged_work),
-            ("max_step_work", current.maximum_step_work),
+            ("maximum_step_work", current.maximum_step_work),
             ("panicked_steps", current.panicked_steps),
         ] {
             assert_gauge(
                 &families,
-                "novarocks_frontend_control_runtime_inputs",
-                &[("class", &class), ("resource", resource)],
+                "novarocks_control_runtime_inputs",
+                &[("class", class), ("resource", resource)],
                 value,
             );
         }
@@ -404,13 +409,13 @@ pub(super) async fn assert_before_attempt(
             for (suffix, value) in [
                 ("samples", duration.samples),
                 ("total_ns", duration.total_ns),
-                ("max_ns", duration.maximum_ns),
+                ("maximum_ns", duration.maximum_ns),
             ] {
                 let resource = format!("{kind}_{suffix}");
                 assert_gauge(
                     &families,
-                    "novarocks_frontend_control_runtime_inputs",
-                    &[("class", &class), ("resource", &resource)],
+                    "novarocks_control_runtime_inputs",
+                    &[("class", class), ("resource", &resource)],
                     value,
                 );
             }
@@ -435,7 +440,7 @@ pub(super) async fn assert_before_attempt(
     ] {
         assert_gauge(
             &families,
-            "novarocks_frontend_control_runtime_pending_effects",
+            "novarocks_control_runtime_pending_effects",
             &[("state", state)],
             value,
         );
@@ -451,21 +456,21 @@ pub(super) async fn assert_before_attempt(
     ] {
         assert_gauge(
             &families,
-            "novarocks_frontend_control_runtime_logical",
+            "novarocks_control_runtime_logical",
             &[("resource", resource)],
             value,
         );
     }
     assert_gauge(
         &families,
-        "novarocks_frontend_control_runtime_logical",
+        "novarocks_control_runtime_logical",
         &[("resource", "next_deadline_ns")],
         original_tick.0,
     );
     assert_eq!(
         gauge(
             &families,
-            "novarocks_frontend_control_runtime_host_turns",
+            "novarocks_control_runtime_host_turns",
             &[("resource", "turns")]
         ),
         Some(before_host)
@@ -473,28 +478,19 @@ pub(super) async fn assert_before_attempt(
     assert_eq!(
         gauge(
             &families,
-            "novarocks_frontend_control_runtime_host_turns",
+            "novarocks_control_runtime_host_turns",
             &[("resource", "handoffs")]
         ),
         Some(before_handoffs)
     );
     for (name, allowed) in [
         (
-            "novarocks_frontend_control_runtime_inputs",
+            "novarocks_control_runtime_inputs",
             &["class", "resource"][..],
         ),
-        (
-            "novarocks_frontend_control_runtime_logical",
-            &["resource"][..],
-        ),
-        (
-            "novarocks_frontend_control_runtime_pending_effects",
-            &["state"][..],
-        ),
-        (
-            "novarocks_frontend_control_runtime_host_turns",
-            &["resource"][..],
-        ),
+        ("novarocks_control_runtime_logical", &["resource"][..]),
+        ("novarocks_control_runtime_pending_effects", &["state"][..]),
+        ("novarocks_control_runtime_host_turns", &["resource"][..]),
     ] {
         let family = families
             .iter()

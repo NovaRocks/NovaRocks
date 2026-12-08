@@ -207,7 +207,7 @@ impl Scenario for OuterPreflightRejection {
         for class in ["ordinary", "control"] {
             let header_rejections = metric(
                 &rows,
-                "novarocks_backend_rpc_ingress_rejections_total",
+                "novarocks_rpc_ingress_rejections_total",
                 &[("class", class), ("reason", "body_limit")],
             )?;
             ensure!(
@@ -216,11 +216,7 @@ impl Scenario for OuterPreflightRejection {
             );
         }
         let after_worker = node_hot_resources(&rows)?;
-        let tasks_created = metric(
-            &rows,
-            "novarocks_backend_task_execution_tasks_created_total",
-            &[],
-        )?;
+        let tasks_created = metric(&rows, "novarocks_task_execution_tasks_created_total", &[])?;
         ensure!(
             after_worker == before_worker && tasks_created == 0.0,
             "preflight rejection escaped into Worker: before={before_worker:?} after={after_worker:?} created={tasks_created}"
@@ -386,7 +382,7 @@ impl Scenario for QueryMessageBounds {
         let rows = read_backend_metrics(context, 0)?;
         let limited = metric(
             &rows,
-            "novarocks_backend_rpc_ingress_rejections_total",
+            "novarocks_rpc_ingress_rejections_total",
             &[("class", "control"), ("reason", "body_limit")],
         )?;
         ensure!(
@@ -463,12 +459,12 @@ impl Scenario for CurrentGateObservation {
                 for phase in ["running", "waiting"] {
                     let used = metric(
                         rows,
-                        "novarocks_backend_rpc_ingress_slots",
+                        "novarocks_rpc_ingress_slots",
                         &[("class", class), ("phase", phase), ("dimension", "used")],
                     )?;
                     let limit = metric(
                         rows,
-                        "novarocks_backend_rpc_ingress_slots",
+                        "novarocks_rpc_ingress_slots",
                         &[("class", class), ("phase", phase), ("dimension", "limit")],
                     )?;
                     ensure!(
@@ -479,7 +475,7 @@ impl Scenario for CurrentGateObservation {
                 for kind in ["body", "data_backing"] {
                     let retained = metric(
                         rows,
-                        "novarocks_backend_rpc_response_backings",
+                        "novarocks_rpc_response_backings",
                         &[("class", class), ("kind", kind)],
                     )?;
                     ensure!(
@@ -488,11 +484,7 @@ impl Scenario for CurrentGateObservation {
                     );
                 }
             }
-            let available = metric(
-                rows,
-                "novarocks_backend_worker_node_snapshot_available",
-                &[],
-            )?;
+            let available = metric(rows, "novarocks_worker_node_snapshot_available", &[])?;
             ensure!(
                 available == 1.0,
                 "BE[{index}] original Node resource snapshot is unavailable"
@@ -505,7 +497,7 @@ impl Scenario for CurrentGateObservation {
             ] {
                 let used = metric(
                     rows,
-                    "novarocks_backend_worker_node_resources",
+                    "novarocks_worker_node_resources",
                     &[("resource", resource)],
                 )?;
                 ensure!(
@@ -520,7 +512,7 @@ impl Scenario for CurrentGateObservation {
             ] {
                 let available = metric(
                     rows,
-                    "novarocks_backend_saturation_source_available",
+                    "novarocks_saturation_source_available",
                     &[("source", source)],
                 )?;
                 ensure!(
@@ -693,7 +685,7 @@ impl Scenario for BlockingSaturationControl {
         let before_expiry = wait_execution_custody(context, 2.0)?;
         let running_limit = metric(
             &read_backend_metrics(context, 0)?,
-            "novarocks_backend_rpc_ingress_slots",
+            "novarocks_rpc_ingress_slots",
             &[
                 ("class", "ordinary"),
                 ("phase", "running"),
@@ -727,7 +719,7 @@ impl Scenario for BlockingSaturationControl {
             ensure!(
                 metric(
                     &after_expiry,
-                    "novarocks_backend_rpc_ingress_slots",
+                    "novarocks_rpc_ingress_slots",
                     &[
                         ("class", "ordinary"),
                         ("phase", "running"),
@@ -736,7 +728,7 @@ impl Scenario for BlockingSaturationControl {
                 )? == 8.0
                     && metric(
                         &after_expiry,
-                        "novarocks_backend_rpc_ingress_slots",
+                        "novarocks_rpc_ingress_slots",
                         &[
                             ("class", "ordinary"),
                             ("phase", "waiting"),
@@ -916,7 +908,7 @@ impl Scenario for BlockingSaturationControl {
             ensure!(
                 metric(
                     &still_full,
-                    "novarocks_backend_rpc_ingress_slots",
+                    "novarocks_rpc_ingress_slots",
                     &[
                         ("class", "ordinary"),
                         ("phase", "running"),
@@ -925,7 +917,7 @@ impl Scenario for BlockingSaturationControl {
                 )? == 8.0
                     && metric(
                         &still_full,
-                        "novarocks_backend_rpc_ingress_slots",
+                        "novarocks_rpc_ingress_slots",
                         &[
                             ("class", "ordinary"),
                             ("phase", "waiting"),
@@ -1014,7 +1006,7 @@ impl Scenario for AsyncSchedulingPressure {
             let rows = read_backend_metrics(context, 0)?;
             let ordinary_running = metric(
                 &rows,
-                "novarocks_backend_rpc_ingress_slots",
+                "novarocks_rpc_ingress_slots",
                 &[
                     ("class", "ordinary"),
                     ("phase", "running"),
@@ -1023,7 +1015,7 @@ impl Scenario for AsyncSchedulingPressure {
             )?;
             let ordinary_waiting = metric(
                 &rows,
-                "novarocks_backend_rpc_ingress_slots",
+                "novarocks_rpc_ingress_slots",
                 &[
                     ("class", "ordinary"),
                     ("phase", "waiting"),
@@ -1121,7 +1113,7 @@ impl Scenario for PartialBodyDeadline {
         loop {
             let rows = read_backend_metrics(context, 0)?;
             let rejected = rows.iter().any(|row| {
-                row["tags"]["metric"] == "novarocks_backend_rpc_ingress_rejections_total"
+                row["tags"]["metric"] == "novarocks_rpc_ingress_rejections_total"
                     && row["tags"]["class"] == "ordinary"
                     && row["tags"]["reason"] == "running_deadline"
                     && row["value"].as_f64().is_some_and(|value| value >= 1.0)
@@ -1563,7 +1555,7 @@ fn wait_ingress_slot(
         let rows = read_backend_metrics(context, 0)?;
         let used = metric(
             &rows,
-            "novarocks_backend_rpc_ingress_slots",
+            "novarocks_rpc_ingress_slots",
             &[("class", class), ("phase", phase), ("dimension", "used")],
         )?;
         if used == expected {
@@ -1818,11 +1810,7 @@ fn establish_declared_participation(
 /// recorded before any application input could itself advance that Participation.
 fn node_hot_resources(rows: &[Value]) -> Result<[f64; 4]> {
     ensure!(
-        metric(
-            rows,
-            "novarocks_backend_worker_node_snapshot_available",
-            &[]
-        )? == 1.0,
+        metric(rows, "novarocks_worker_node_snapshot_available", &[])? == 1.0,
         "original Node resource snapshot is unavailable"
     );
     let mut values = [0.0; 4];
@@ -1837,7 +1825,7 @@ fn node_hot_resources(rows: &[Value]) -> Result<[f64; 4]> {
     {
         values[index] = metric(
             rows,
-            "novarocks_backend_worker_node_resources",
+            "novarocks_worker_node_resources",
             &[("resource", resource)],
         )?;
     }
@@ -1852,7 +1840,7 @@ fn wait_execution_custody(context: &mut ScenarioContext, expected: f64) -> Resul
         let rows = read_backend_metrics(context, 0)?;
         let available = metric(
             &rows,
-            "novarocks_backend_execution_quiescence_snapshot_available",
+            "novarocks_execution_quiescence_snapshot_available",
             &[],
         )?;
         ensure!(
@@ -1862,7 +1850,7 @@ fn wait_execution_custody(context: &mut ScenarioContext, expected: f64) -> Resul
         if available == 1.0 {
             let actual = metric(
                 &rows,
-                "novarocks_backend_execution_quiescence",
+                "novarocks_execution_quiescence",
                 &[("resource", "participations_with_execution_custody")],
             )?;
             if actual == expected {

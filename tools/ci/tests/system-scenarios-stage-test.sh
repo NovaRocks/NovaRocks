@@ -100,10 +100,10 @@ if sys.argv[2]!='missing':
 cluster_size = int(sys.argv[7])
 roles = [
     {'role': role, 'backend_index': index,
-     'effective_config': {'schema_version': 1, 'outcome': 'prepared', 'roles': [{'role': role}]}}
-    for role, index in [('fe', None)] + [('be', i) for i in range(cluster_size)]
+     'effective_config': {'schema_version': 2, 'outcome': 'prepared', 'roles': [{'role': role}]}}
+    for role, index in [('coordinator', None)] + [('worker', i) for i in range(cluster_size)]
 ]
-config = {'schema_version': 3, 'semantics': {
+config = {'schema_version': 4, 'semantics': {
     'launch_profile': 'fault-scenario', 'cluster_size': cluster_size, 'roles': roles}}
 raw = json.dumps(config).encode()
 digest = hashlib.sha256(raw).hexdigest()

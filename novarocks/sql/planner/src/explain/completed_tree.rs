@@ -589,12 +589,8 @@ impl<'a> TreeContext<'a> {
         ValueName { name, value }
     }
 
-    /// The filters one side of a join builds for another side to read.
-    ///
-    /// A reader asks two things of a runtime filter: what it carries, and
-    /// where each end of it sits. Both ends name the expression they are
-    /// bound to, because that is what makes a filter checkable against the
-    /// join it came from.
+    /// Render each channel's purpose and the producer and consumer expressions
+    /// that connect it to the operator tree.
     fn render_runtime_filters(&self, out: &mut ExplainRenderOutput) -> Result<(), SqlCompileError> {
         use novarocks_physical_plan::RuntimeFilterDomain;
 
@@ -603,29 +599,24 @@ impl<'a> TreeContext<'a> {
         }
         out.push(format_args!("RUNTIME FILTER GRAPH"))?;
         for filter in self.plan.runtime_filters().values() {
-            match &filter.domain {
-                RuntimeFilterDomain::Membership { .. } => {
-                    out.push(format_args!("  runtime filter channel {}", filter.id.get()))?;
-                }
-                RuntimeFilterDomain::Ordered {
-                    key,
-                    inclusive,
-                    comparator: _,
-                } => {
-                    out.push(format_args!("  runtime filter"))?;
-                    out.push(format_args!(
-                        "    domain = OrderedBound(key={} {} NULLS {}, inclusive={inclusive})",
-                        key.ty.data_type(),
-                        match key.direction {
-                            novarocks_physical_plan::SortDirection::Ascending => "ASC",
-                            novarocks_physical_plan::SortDirection::Descending => "DESC",
-                        },
-                        match key.null_ordering {
-                            novarocks_physical_plan::NullOrdering::First => "FIRST",
-                            novarocks_physical_plan::NullOrdering::Last => "LAST",
-                        }
-                    ))?;
-                }
+            out.push(format_args!(
+                "  {} channel {}",
+                super::runtime_filter_purpose(filter),
+                filter.id.get(),
+            ))?;
+            if let RuntimeFilterDomain::Ordered { key, inclusive, .. } = &filter.domain {
+                out.push(format_args!(
+                    "    domain = OrderedBound(key={} {} NULLS {}, inclusive={inclusive})",
+                    key.ty.data_type(),
+                    match key.direction {
+                        novarocks_physical_plan::SortDirection::Ascending => "ASC",
+                        novarocks_physical_plan::SortDirection::Descending => "DESC",
+                    },
+                    match key.null_ordering {
+                        novarocks_physical_plan::NullOrdering::First => "FIRST",
+                        novarocks_physical_plan::NullOrdering::Last => "LAST",
+                    }
+                ))?;
             }
             for producer in filter.producers.iter() {
                 out.push(format_args!(

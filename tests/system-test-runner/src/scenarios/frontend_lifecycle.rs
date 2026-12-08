@@ -99,7 +99,7 @@ impl Scenario for CatalogPartialReadiness {
             .frontend_management_get("/readyz", Duration::from_secs(2))?;
         let state = context
             .handle()
-            .frontend_management_get("/v1/frontend/state", Duration::from_secs(2))?;
+            .frontend_management_get("/novarocks/v1/cluster", Duration::from_secs(2))?;
         ensure!(
             ready.status == 200,
             "partial catalog failure must not block readiness"
@@ -268,7 +268,7 @@ impl Scenario for StaticFileDisposableCarrier {
         ensure!(rows == vec![(1, 10), (2, 20)]);
         let state_before = context
             .handle()
-            .frontend_management_get("/v1/frontend/state", Duration::from_secs(2))?;
+            .frontend_management_get("/novarocks/v1/cluster", Duration::from_secs(2))?;
         let digest_before = static_snapshot_digest(&state_before.body)?;
         ensure!(
             state_before
@@ -311,7 +311,7 @@ impl Scenario for StaticFileDisposableCarrier {
         );
         let state_after = context
             .handle()
-            .frontend_management_get("/v1/frontend/state", Duration::from_secs(2))?;
+            .frontend_management_get("/novarocks/v1/cluster", Duration::from_secs(2))?;
         ensure!(
             state_after.body.contains("\"source_mode\":\"static-file\"")
                 && static_snapshot_digest(&state_after.body)? == digest_before,
@@ -440,13 +440,13 @@ impl Scenario for ForcedDrain {
                 overlay.set(
                     RoleTarget::Fe,
                     RoleFile::Sidecar,
-                    "novarocks.server.frontend-drain-timeout-ms",
+                    "novarocks.server.coordinator-drain-timeout-ms",
                     "500",
                 );
                 overlay.set(
                     RoleTarget::Fe,
                     RoleFile::Sidecar,
-                    "novarocks.server.frontend-cleanup-timeout-ms",
+                    "novarocks.server.coordinator-cleanup-timeout-ms",
                     "2000",
                 );
                 overlay
@@ -595,7 +595,7 @@ fn wait_for_active_statement(context: &mut ScenarioContext) -> Result<()> {
             .min(Duration::from_secs(1));
         let response = context
             .handle()
-            .frontend_management_get("/v1/frontend/state", timeout)?;
+            .frontend_management_get("/novarocks/v1/cluster", timeout)?;
         if response.status == 200 && response.body.contains("\"statement\":1") {
             return Ok(());
         }
@@ -615,7 +615,7 @@ fn wait_for_drain_observation(context: &mut ScenarioContext) -> Result<()> {
         let live = context.handle().frontend_local_get("/livez", timeout)?;
         let state = context
             .handle()
-            .frontend_local_get("/v1/frontend/state", timeout)?;
+            .frontend_local_get("/novarocks/v1/cluster", timeout)?;
         if ready.status == 503
             && live.status == 200
             && state.status == 200
