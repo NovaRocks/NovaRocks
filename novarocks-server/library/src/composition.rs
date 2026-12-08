@@ -801,7 +801,7 @@ pub(crate) fn compose_coordinator_role_config(
         management: CoordinatorManagementConfig {
             bind_ip: http.bind_ip,
             reference_host: http.reference_host.clone(),
-            installation_id: http.installation_id.clone(),
+            installation_id: http.installation_id.as_str().to_owned(),
             environment: http.environment.clone(),
             node_version: node_version.clone(),
             started_at,

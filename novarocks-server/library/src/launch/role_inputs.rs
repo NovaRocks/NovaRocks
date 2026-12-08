@@ -20,6 +20,7 @@ use std::net::IpAddr;
 
 use anyhow::Result;
 use novarocks_config_value::{parse_boolean, parse_list};
+use novarocks_execution_contract::InstallationNodeId;
 use novarocks_http_access::{ForwardedPolicy, WORKER_ANNOUNCE_PATH};
 use novarocks_rpc_trust::{DeploymentId, RpcTransportMode};
 use novarocks_types::{ClusterRole, ReferenceHost, RpcEndpoint};
@@ -43,7 +44,7 @@ use crate::rpc_trust::{PEM_CERTIFICATE_CHAIN, PEM_PRIVATE_KEY, PEM_TRUST_ROOTS, 
 #[derive(Clone)]
 pub(crate) struct RoleHttpConfig {
     pub environment: String,
-    pub installation_id: String,
+    pub installation_id: InstallationNodeId,
     pub reference_host: ReferenceHost,
     pub bind_ip: IpAddr,
     pub forwarded: ForwardedPolicy,
@@ -84,18 +85,8 @@ pub(super) fn apply_endpoints(
     );
     let installation_id = match input.take_public(public_declaration("node.id"))? {
         Some(value) => {
-            if !value
-                .as_str()
-                .as_bytes()
-                .first()
-                .is_some_and(u8::is_ascii_alphanumeric)
-                || !value
-                    .as_str()
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
-            {
-                return Err(invalid(input, &value, "Expected a Trino installation ID").into());
-            }
+            let id = InstallationNodeId::try_new(value.as_str())
+                .map_err(|_| invalid(input, &value, "Expected a Trino installation ID"))?;
             public_record(
                 input,
                 "node.id",
@@ -103,7 +94,7 @@ pub(super) fn apply_endpoints(
                 value.as_str(),
                 "Public installation ID",
             );
-            value.as_str().to_owned()
+            id
         }
         None => {
             let id = uuid::Uuid::now_v7().to_string();
@@ -114,10 +105,10 @@ pub(super) fn apply_endpoints(
                 DefaultSource::DerivedByOwner,
                 "Generated installation ID",
             );
-            id
+            InstallationNodeId::try_new(&id).expect("a UUID is a valid installation ID")
         }
     };
-    input.report_mut().node.clone_from(&installation_id);
+    input.report_mut().node = installation_id.as_str().to_owned();
     input.record_default(
         FilePurpose::Sidecar,
         "novarocks.effective.internal-communication-domain",

@@ -62,7 +62,8 @@ fn worker_config(grpc_port: u16, advertise_port: u16) -> WorkerServerConfig {
             novarocks_http_access::ForwardedPolicy::Reject,
             true,
         ),
-        installation_id: "backend_test".into(),
+        installation_id: novarocks_execution_contract::InstallationNodeId::try_new("backend_test")
+            .unwrap(),
         environment: "test".into(),
         rpc_ingress: crate::rpc_server::RpcIngressConfig::default(),
         advertise_endpoint: AdvertiseEndpoint {

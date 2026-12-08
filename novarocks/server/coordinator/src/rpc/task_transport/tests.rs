@@ -760,6 +760,11 @@ impl SingleRootLifecycle {
     }
 }
 
+struct HeartbeatFixture {
+    trust: Arc<novarocks_rpc_trust::RpcTrust>,
+    descriptor: proto::WorkerProcessDescriptor,
+}
+
 #[derive(Default)]
 struct PeerState {
     original_root_socket: Option<std::net::SocketAddr>,
@@ -768,7 +773,7 @@ struct PeerState {
     applied: Vec<proto::ApplyTaskOperationsRequest>,
     single_root_abort_refusals: Vec<(TaskOperationId, tonic::Code)>,
     control_requests: usize,
-    heartbeat_descriptor: Option<WorkerProcessDescriptor>,
+    heartbeat: Option<HeartbeatFixture>,
     heartbeats: Vec<proto::HeartbeatRequest>,
     apply_answers: VecDeque<ApplyAnswer>,
     subscribed: Vec<proto::SubscribeTaskStatusRequest>,
@@ -1970,21 +1975,29 @@ impl NovaRocksGrpc for TaskWirePeer {
         }
         let descriptor = {
             let mut state = self.state.lock().expect("peer state");
+            let heartbeat = state
+                .heartbeat
+                .as_ref()
+                .ok_or_else(|| Self::rejected("missing heartbeat fixture"))?;
+            let caller = heartbeat
+                .trust
+                .verify_metadata(request.metadata())
+                .map_err(|_| Status::unauthenticated("caller authentication failed"))?;
+            if !matches!(
+                caller.process_identity(),
+                Some(novarocks_rpc_trust::RpcProcessIdentity::Coordinator(_))
+            ) {
+                return Err(Status::permission_denied(
+                    "heartbeat requires a coordinator",
+                ));
+            }
+            let descriptor = heartbeat.descriptor.clone();
             state.heartbeats.push(request.into_inner());
-            state
-                .heartbeat_descriptor
-                .clone()
-                .ok_or_else(|| Self::rejected("missing heartbeat fixture"))?
+            descriptor
         };
         Ok(Response::new(proto::HeartbeatResponse {
             num_cores: 2,
-            descriptor: Some(
-                novarocks_proto_codec::membership::WorkerProcessDescriptor::from_contract(
-                    descriptor,
-                )
-                .as_proto()
-                .clone(),
-            ),
+            descriptor: Some(descriptor),
             reported_state: proto::WorkerReportedState::Running as i32,
             admission_epoch_capability: Some(
                 novarocks_task_codec::identity::encode_admission_epoch_capability(
@@ -2683,6 +2696,7 @@ fn test_descriptor(
         "task-wire-test",
         novarocks_execution_contract::membership::NodeVersion::try_new("novarocks-test").unwrap(),
         4096,
+        Some(novarocks_execution_contract::InstallationNodeId::try_new("worker-test").unwrap()),
     )
     .expect("independent fixture endpoints")
 }
@@ -3023,6 +3037,20 @@ async fn frozen_descriptor_routes_ordinary_and_control_runs_to_independent_socke
     assert_eq!(fixture.loopback.peer.control_requests(), 1);
 }
 
+fn install_heartbeat_fixture(
+    runtime: &CoordinatorDataRuntime,
+    loopback: &Loopback,
+    descriptor: proto::WorkerProcessDescriptor,
+) {
+    let trust = Arc::clone(runtime.native_trust());
+    trust
+        .bind_process_identity(novarocks_rpc_trust::RpcProcessIdentity::Coordinator(
+            novarocks_types::CoordinatorProcessId::new_v7(),
+        ))
+        .unwrap();
+    loopback.peer.state.lock().unwrap().heartbeat = Some(HeartbeatFixture { trust, descriptor });
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn heartbeat_and_exact_control_share_one_socket_and_keep_the_whole_descriptor() {
     use novarocks_query::api::HeartbeatOutcome;
@@ -3037,9 +3065,18 @@ async fn heartbeat_and_exact_control_share_one_socket_and_keep_the_whole_descrip
         "task-wire-test",
         novarocks_execution_contract::membership::NodeVersion::try_new("novarocks-test").unwrap(),
         4096,
+        Some(novarocks_execution_contract::InstallationNodeId::try_new("worker-test").unwrap()),
     )
     .unwrap();
-    loopback.peer.state.lock().unwrap().heartbeat_descriptor = Some(descriptor.clone());
+    install_heartbeat_fixture(
+        &runtime,
+        &loopback,
+        novarocks_proto_codec::membership::WorkerProcessDescriptor::from_contract(
+            descriptor.clone(),
+        )
+        .as_proto()
+        .clone(),
+    );
     let generation = super::super::data_runtime::HeartbeatChannelGeneration::new();
     let address = loopback.control_endpoint.rpc_endpoint().clone();
     runtime.register_heartbeat_channel(&address, &generation);
@@ -3048,7 +3085,8 @@ async fn heartbeat_and_exact_control_share_one_socket_and_keep_the_whole_descrip
         address,
         generation,
         Duration::from_secs(5),
-        None,
+        descriptor.node_version(),
+        false,
     )
     .await;
     let HeartbeatOutcome::Ok {
@@ -3096,6 +3134,124 @@ async fn heartbeat_and_exact_control_share_one_socket_and_keep_the_whole_descrip
         tonic::Code::FailedPrecondition
     );
     assert_eq!(loopback.peer.state.lock().unwrap().heartbeats.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn heartbeat_transport_keeps_foreign_installation_absence_distinct_from_rejection() {
+    use novarocks_execution_contract::{
+        CatalogManagementMode, CatalogManifestCommitment, CatalogManifestRoot, NodeVersion,
+    };
+    use novarocks_native_adapter::generated::nova_rocks_grpc_client::NovaRocksGrpcClient;
+    use novarocks_proto_codec::membership::WorkerProcessDescriptor as WireDescriptor;
+    use novarocks_query::api::HeartbeatOutcome;
+
+    let runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
+    let mut loopback = Loopback::start().await;
+    let local_version = NodeVersion::try_new("local-release").unwrap();
+    let foreign_version = NodeVersion::try_new("foreign-release").unwrap();
+    let process_id = WorkerProcessId::new_v7();
+    let descriptor = WorkerProcessDescriptor::try_new(
+        process_id,
+        loopback.endpoint.clone(),
+        loopback.control_endpoint.clone(),
+        runtime.native_trust().deployment_id().as_str(),
+        "worker-test-build",
+        local_version.clone(),
+        4096,
+        Some(novarocks_execution_contract::InstallationNodeId::try_new("Worker-west_4").unwrap()),
+    )
+    .unwrap()
+    .with_catalog_manifest(CatalogManifestCommitment::new(
+        CatalogManagementMode::Static,
+        CatalogManifestRoot::from_bytes([0x63; 32]),
+    ))
+    .unwrap();
+    let valid = WireDescriptor::from_contract(descriptor.clone())
+        .as_proto()
+        .clone();
+    install_heartbeat_fixture(&runtime, &loopback, valid);
+
+    let address = loopback.control_endpoint.rpc_endpoint().clone();
+    let channel = tonic::transport::Endpoint::from_shared(format!("http://{address}"))
+        .unwrap()
+        .connect()
+        .await
+        .unwrap();
+    let mut no_auth = NovaRocksGrpcClient::new(channel);
+    let error = no_auth
+        .heartbeat(proto::HeartbeatRequest {})
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), tonic::Code::Unauthenticated);
+    assert!(loopback.peer.state.lock().unwrap().heartbeats.is_empty());
+
+    let generation = super::super::data_runtime::HeartbeatChannelGeneration::new();
+    runtime.register_heartbeat_channel(&address, &generation);
+    let probe = || {
+        super::super::transport::heartbeat(
+            &runtime,
+            address.clone(),
+            generation.clone(),
+            Duration::from_secs(5),
+            &local_version,
+            true,
+        )
+    };
+    let outcome = probe().await;
+    assert!(outcome.channel.is_some());
+    let HeartbeatOutcome::Ok {
+        descriptor: observed,
+        ..
+    } = outcome.outcome
+    else {
+        panic!("authorized same-version worker must report its complete descriptor");
+    };
+    assert_eq!(observed, descriptor);
+    assert_eq!(observed.node_id().unwrap().as_str(), "Worker-west_4");
+    drop(outcome.channel);
+
+    for node_id in [None, Some("invalid node id".into())] {
+        loopback
+            .peer
+            .state
+            .lock()
+            .unwrap()
+            .heartbeat
+            .as_mut()
+            .unwrap()
+            .descriptor
+            .node_id = node_id;
+        let outcome = probe().await;
+        assert!(outcome.channel.is_none());
+        let HeartbeatOutcome::Failed { err } = outcome.outcome else {
+            panic!("invalid same-version descriptor must be rejected");
+        };
+        assert!(err.contains("worker_process_descriptor.node_id"), "{err}");
+    }
+
+    {
+        let mut state = loopback.peer.state.lock().unwrap();
+        let raw = &mut state.heartbeat.as_mut().unwrap().descriptor;
+        raw.node_version = Some(foreign_version.as_str().to_owned());
+        raw.node_id = None;
+    }
+    let outcome = probe().await;
+    assert!(outcome.channel.is_some());
+    let HeartbeatOutcome::Ok {
+        descriptor: observed,
+        ..
+    } = outcome.outcome
+    else {
+        panic!("authorized identifiable foreign worker remains observable");
+    };
+    assert_eq!(observed.process_id(), process_id);
+    assert_eq!(observed.node_version(), &foreign_version);
+    assert!(observed.node_id().is_none());
+    assert!(observed.catalog_manifest().is_none());
+    assert_eq!(loopback.peer.state.lock().unwrap().heartbeats.len(), 4);
+    drop(outcome.channel);
+    drop(no_auth);
+    assert!(loopback.settle().await);
 }
 
 /// Waits for the transport to settle `count` operations.

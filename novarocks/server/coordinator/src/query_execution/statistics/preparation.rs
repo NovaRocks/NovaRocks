@@ -703,6 +703,12 @@ mod tests {
                         )
                         .unwrap(),
                         4096,
+                        Some(
+                            novarocks_execution_contract::InstallationNodeId::try_new(
+                                "worker-test",
+                            )
+                            .unwrap(),
+                        ),
                     )
                     .unwrap(),
                     AdmissionEpochCapability::try_from_bytes([0x61; 16]).unwrap(),

@@ -1977,6 +1977,10 @@ fn protocol_fixture_material(
                     )
                     .unwrap(),
                     4096,
+                    Some(
+                        novarocks_execution_contract::InstallationNodeId::try_new("worker-test")
+                            .unwrap(),
+                    ),
                 )
                 .map_err(|error| contract_error(error.to_string()))?;
                 descriptor
@@ -2135,6 +2139,7 @@ mod tests {
             novarocks_execution_contract::membership::NodeVersion::try_new("novarocks-test")
                 .unwrap(),
             4096,
+            Some(novarocks_execution_contract::InstallationNodeId::try_new("worker-test").unwrap()),
         )
         .expect("valid descriptor");
         LiveWorkerTarget::new(
@@ -3339,6 +3344,7 @@ mod tests {
             novarocks_execution_contract::membership::NodeVersion::try_new("novarocks-test")
                 .unwrap(),
             4096,
+            Some(novarocks_execution_contract::InstallationNodeId::try_new("worker-test").unwrap()),
         )
         .unwrap();
         let selected = full_bind_supported(LiveWorkerTarget::new(

@@ -1264,6 +1264,12 @@ mod tests {
                         )
                         .unwrap(),
                         4096,
+                        Some(
+                            novarocks_execution_contract::InstallationNodeId::try_new(
+                                "worker-test",
+                            )
+                            .unwrap(),
+                        ),
                     )
                     .expect("valid test descriptor"),
                     AdmissionEpochCapability::try_from_bytes(
@@ -1295,6 +1301,10 @@ mod tests {
                     )
                     .unwrap(),
                     4096,
+                    Some(
+                        novarocks_execution_contract::InstallationNodeId::try_new("worker-test")
+                            .unwrap(),
+                    ),
                 )
                 .expect("valid test descriptor"),
                 AdmissionEpochCapability::try_from_bytes([0x61; 16]).expect("nonzero epoch"),

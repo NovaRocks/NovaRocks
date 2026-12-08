@@ -62,6 +62,7 @@ fn backend(
         "test",
         NodeVersion::try_new(version).unwrap(),
         4096,
+        Some(novarocks_execution_contract::InstallationNodeId::try_new("worker-test").unwrap()),
     )
     .unwrap();
     match commitment {

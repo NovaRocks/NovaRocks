@@ -437,22 +437,21 @@ impl ClusterWorkerService {
         let heartbeat_runtime = data_runtime.clone();
         let manifest_runtime = data_runtime.clone();
         let heartbeat_timeout = config.heartbeat_interval();
-        let required_manifest_version = config
-            .catalog_management_mode
-            .is_some()
-            .then(|| config.node_version().clone());
+        let local_version = config.node_version().clone();
+        let require_catalog_manifest = config.catalog_management_mode.is_some();
         let catalog_limits =
             catalog_manifest::CatalogManifestFetchLimits::from_runtime(&data_runtime)?;
         let mut service = Self::new(&config, deployment_id, move |endpoint, generation| {
             let runtime = heartbeat_runtime.clone();
-            let version = required_manifest_version.clone();
+            let version = local_version.clone();
             Box::pin(async move {
                 heartbeat(
                     &runtime,
                     endpoint,
                     generation,
                     heartbeat_timeout,
-                    version.as_ref(),
+                    &version,
+                    require_catalog_manifest,
                 )
                 .await
             })

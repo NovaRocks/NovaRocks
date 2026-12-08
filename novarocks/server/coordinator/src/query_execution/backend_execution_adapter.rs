@@ -3615,6 +3615,10 @@ mod tests {
                     )
                     .unwrap(),
                     8,
+                    Some(
+                        novarocks_execution_contract::InstallationNodeId::try_new("worker-test")
+                            .unwrap(),
+                    ),
                 )
                 .unwrap(),
                 AdmissionEpochCapability::try_from_bytes([index as u8 + 1; 16]).unwrap(),
@@ -3736,6 +3740,10 @@ mod tests {
                     )
                     .unwrap(),
                     8,
+                    Some(
+                        novarocks_execution_contract::InstallationNodeId::try_new("worker-test")
+                            .unwrap(),
+                    ),
                 )
                 .expect("test descriptor");
                 LiveWorkerTarget::new(

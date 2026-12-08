@@ -1027,6 +1027,7 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
         "test",
         novarocks_execution_contract::membership::NodeVersion::try_new("novarocks-test").unwrap(),
         1,
+        Some(novarocks_execution_contract::InstallationNodeId::try_new("worker-test").unwrap()),
     )
     .unwrap();
     let service = crate::worker_rpc_service::WorkerRpcService::new(
@@ -1494,6 +1495,7 @@ fn start_real_unit_receiver_service(
         "test",
         novarocks_execution_contract::membership::NodeVersion::try_new("novarocks-test").unwrap(),
         1,
+        Some(novarocks_execution_contract::InstallationNodeId::try_new("worker-test").unwrap()),
     )
     .unwrap();
     let service = crate::worker_rpc_service::WorkerRpcService::new(
@@ -1838,6 +1840,7 @@ async fn tonic_exchange_accepts_a_unit_above_64_mib_and_refuses_a_smaller_receiv
         "test",
         novarocks_execution_contract::membership::NodeVersion::try_new("novarocks-test").unwrap(),
         1,
+        Some(novarocks_execution_contract::InstallationNodeId::try_new("worker-test").unwrap()),
     )
     .unwrap();
     let service = crate::worker_rpc_service::WorkerRpcService::new(

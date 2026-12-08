@@ -91,7 +91,7 @@ pub struct WorkerServerConfig {
     pub metrics_http_port: u16,
     pub metrics_bind_ip: std::net::IpAddr,
     pub metrics_access: novarocks_http_access::HttpAccess,
-    pub installation_id: String,
+    pub installation_id: novarocks_execution_contract::InstallationNodeId,
     pub environment: String,
     pub rpc_ingress: crate::rpc_server::RpcIngressConfig,
     pub advertise_endpoint: AdvertiseEndpoint,
@@ -1212,6 +1212,7 @@ impl WorkerApplicationHost {
                 &build_identity,
                 node_version,
                 preparation_limits.per_participation(),
+                Some(installation_id.clone()),
             )
             .map_err(|error| {
                 WorkerApplicationError::new(
@@ -1268,7 +1269,7 @@ impl WorkerApplicationHost {
             );
             let serving = services.worker_node.serving_observation();
             let node_info = NodeInfo::new(
-                installation_id.clone(),
+                installation_id.as_str().to_owned(),
                 process_descriptor.node_version().as_str().to_owned(),
                 environment.clone(),
                 false,
@@ -1843,7 +1844,10 @@ mod tests {
                 novarocks_http_access::ForwardedPolicy::Reject,
                 true,
             ),
-            installation_id: "backend_test".into(),
+            installation_id: novarocks_execution_contract::InstallationNodeId::try_new(
+                "backend_test",
+            )
+            .unwrap(),
             environment: "test".into(),
             rpc_ingress: crate::rpc_server::RpcIngressConfig::default(),
             advertise_endpoint: AdvertiseEndpoint {
@@ -2246,7 +2250,9 @@ mod tests {
             let grpc_port = unused_port();
             let mut config = worker_config(grpc_port, grpc_port);
             config.started_at = Instant::now() - Duration::from_secs(1);
-            config.installation_id = "be-deployment-id".into();
+            config.installation_id =
+                novarocks_execution_contract::InstallationNodeId::try_new("be-deployment-id")
+                    .unwrap();
             config.environment = "warehouse_a".into();
             let expected_node_version = config.node_version.clone();
             let metrics_port = config.metrics_http_port;
@@ -2407,6 +2413,10 @@ mod tests {
                 .unwrap()
                 .value,
             host.process_descriptor().process_id().to_bytes()
+        );
+        assert_eq!(
+            heartbeat.descriptor.as_ref().unwrap().node_id.as_deref(),
+            Some("backend_test")
         );
         let capability = heartbeat
             .admission_epoch_capability

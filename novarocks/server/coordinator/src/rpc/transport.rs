@@ -604,7 +604,8 @@ pub(crate) async fn heartbeat(
     endpoint: RpcEndpoint,
     generation: HeartbeatChannelGeneration,
     timeout: Duration,
-    required_manifest_version: Option<&NodeVersion>,
+    local_version: &NodeVersion,
+    require_catalog_manifest: bool,
 ) -> HeartbeatReply {
     let started = Instant::now();
     let outcome = tokio::time::timeout(timeout, async {
@@ -628,7 +629,7 @@ pub(crate) async fn heartbeat(
             completed: false,
         };
         let response = attempt.send().await?;
-        let outcome = decode_heartbeat(response, required_manifest_version)?;
+        let outcome = decode_heartbeat(response, local_version, require_catalog_manifest)?;
         if let HeartbeatOutcome::Ok { descriptor, .. } = &outcome {
             attempt.completed = descriptor.control_endpoint().rpc_endpoint() == &endpoint
                 && descriptor.deployment_id()
@@ -646,7 +647,8 @@ pub(crate) async fn heartbeat(
 
 fn decode_heartbeat(
     response: novarocks_proto::novarocks::HeartbeatResponse,
-    required_manifest_version: Option<&NodeVersion>,
+    local_version: &NodeVersion,
+    require_catalog_manifest: bool,
 ) -> Result<HeartbeatOutcome, String> {
     let reported_state =
         parse_reported_state(response.reported_state).map_err(|error| error.to_string())?;
@@ -664,11 +666,11 @@ fn decode_heartbeat(
     let raw_descriptor = response
         .descriptor
         .ok_or_else(|| "heartbeat response missing descriptor".to_string())?;
-    let descriptor = match required_manifest_version {
-        Some(local) => WorkerProcessDescriptor::parse_for_version(raw_descriptor, local),
-        None => WorkerProcessDescriptor::parse(raw_descriptor),
-    }
-    .and_then(|descriptor| descriptor.to_contract())
+    let descriptor = WorkerProcessDescriptor::decode_for_heartbeat(
+        &raw_descriptor,
+        local_version,
+        require_catalog_manifest,
+    )
     .map_err(|error| error.to_string())?;
     Ok(HeartbeatOutcome::Ok {
         descriptor,

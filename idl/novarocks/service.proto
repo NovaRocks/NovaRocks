@@ -213,9 +213,11 @@ message WorkerProcessDescriptor {
   BoundedRootSupport bounded_root_support = 7;
   // Mandatory independent lifecycle/control endpoint, even without root support.
   QueryControlEndpoint control_endpoint = 8;
-  // The FE requires and interprets this commitment for the same node version.
+  // The coordinator requires and interprets this commitment for the same node version.
   novarocks.catalog.CatalogManifestCommitment catalog_manifest = 9;
   optional string node_version = 10;
+  // Installation identity, required when the worker has the local node version.
+  optional string node_id = 11;
 }
 
 message FetchCatalogManifestPageRequest {

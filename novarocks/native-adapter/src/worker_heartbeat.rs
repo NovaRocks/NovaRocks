@@ -132,6 +132,7 @@ mod tests {
             novarocks_execution_contract::membership::NodeVersion::try_new("novarocks-test")
                 .unwrap(),
             4096,
+            Some(novarocks_execution_contract::InstallationNodeId::try_new("worker-west").unwrap()),
         )
         .expect("descriptor");
         let epoch = AdmissionEpochCapability::try_from_bytes([9; 16]).expect("epoch");
@@ -157,6 +158,7 @@ mod tests {
         .to_contract()
         .unwrap();
         assert_eq!(descriptor.process_id(), process_id);
+        assert_eq!(descriptor.node_id().unwrap().as_str(), "worker-west");
         assert_eq!(
             response.reported_state,
             proto::WorkerReportedState::Running as i32

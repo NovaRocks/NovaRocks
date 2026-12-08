@@ -6,7 +6,7 @@
 
 use crate::lifecycle::QueryControlEndpoint;
 use crate::{FieldPath, ProtocolError, ProtocolErrorKind};
-use novarocks_execution_contract::membership::NodeVersion;
+use novarocks_execution_contract::membership::{InstallationNodeId, NodeVersion};
 use novarocks_execution_contract::{
     CATALOG_MANIFEST_ROOT_BYTES, CatalogManagementMode, CatalogManifestCommitment,
     CatalogManifestRoot, RuntimeEndpoint,
@@ -62,6 +62,7 @@ impl WorkerProcessDescriptor {
         build_identity: impl Into<String>,
         node_version: NodeVersion,
         preparing_positions: usize,
+        node_id: InstallationNodeId,
     ) -> Result<Self, ProtocolError> {
         let endpoint =
             RuntimeEndpoint::new(endpoint.host(), i32::from(endpoint.port())).map_err(|error| {
@@ -86,6 +87,7 @@ impl WorkerProcessDescriptor {
             build_identity,
             node_version,
             preparing_positions,
+            Some(node_id),
         )
         .map(Self::from_contract)
         .map_err(|error| {
@@ -97,21 +99,25 @@ impl WorkerProcessDescriptor {
     }
 
     pub fn parse(raw: novarocks::WorkerProcessDescriptor) -> Result<Self, ProtocolError> {
-        Self::decode(&raw, None).map(Self::from_contract)
+        Self::decode(&raw, None, false).map(Self::from_contract)
     }
 
-    /// A peer with the same version must advertise its manifest. Compare only
-    /// common descriptor facts for a different version.
-    pub fn parse_for_version(
-        raw: novarocks::WorkerProcessDescriptor,
+    /// Decode the original heartbeat wire descriptor directly into its domain
+    /// projection. A same-version peer must advertise its installation ID.
+    /// A foreign-version peer may omit it and contributes no local
+    /// interpretation of its catalog manifest.
+    pub fn decode_for_heartbeat(
+        raw: &novarocks::WorkerProcessDescriptor,
         local_version: &NodeVersion,
-    ) -> Result<Self, ProtocolError> {
-        Self::decode(&raw, Some(local_version)).map(Self::from_contract)
+        require_catalog_manifest: bool,
+    ) -> Result<ContractWorkerProcessDescriptor, ProtocolError> {
+        Self::decode(raw, Some(local_version), require_catalog_manifest)
     }
 
     fn decode(
         raw: &novarocks::WorkerProcessDescriptor,
         local_version: Option<&NodeVersion>,
+        require_catalog_manifest: bool,
     ) -> Result<ContractWorkerProcessDescriptor, ProtocolError> {
         let process_id = required_process_id(
             &raw.process_id,
@@ -133,6 +139,20 @@ impl WorkerProcessDescriptor {
             raw.node_version.as_deref(),
             FieldPath::root("worker_process_descriptor").field("node_version"),
         )?;
+        let path = FieldPath::root("worker_process_descriptor").field("node_id");
+        let node_id = match raw.node_id.as_deref() {
+            Some(id) => Some(
+                InstallationNodeId::try_new(id)
+                    .map_err(|error| invalid(path, error.to_string()))?,
+            ),
+            None if local_version == Some(&node_version) => {
+                return Err(missing(
+                    path,
+                    "a worker with the local node version must advertise its node ID",
+                ));
+            }
+            None => None,
+        };
         let control_endpoint = raw.control_endpoint.clone().ok_or_else(|| {
             missing(
                 FieldPath::root("worker_process_descriptor").field("control_endpoint"),
@@ -184,6 +204,7 @@ impl WorkerProcessDescriptor {
             raw.build_identity.as_str(),
             node_version,
             preparing_positions,
+            node_id,
         )
         .map_err(|error| {
             invalid(
@@ -207,7 +228,7 @@ impl WorkerProcessDescriptor {
         }
         let path = FieldPath::root("worker_process_descriptor").field("catalog_manifest");
         let Some(manifest) = raw.catalog_manifest.as_ref() else {
-            if local_version.is_some() {
+            if require_catalog_manifest {
                 return Err(missing(
                     path,
                     "a backend with the local node version must advertise a catalog manifest",
@@ -257,12 +278,13 @@ impl WorkerProcessDescriptor {
                 deployment_id: descriptor.deployment_id().to_string(),
                 build_identity: descriptor.build_identity().to_string(),
                 node_version: Some(descriptor.node_version().as_str().to_owned()),
+                node_id: descriptor.node_id().map(|id| id.as_str().to_owned()),
             },
         }
     }
 
     pub fn to_contract(&self) -> Result<ContractWorkerProcessDescriptor, ProtocolError> {
-        Self::decode(&self.raw, None)
+        Self::decode(&self.raw, None, false)
     }
 
     pub const fn as_proto(&self) -> &novarocks::WorkerProcessDescriptor {
@@ -563,7 +585,7 @@ fn encode_support_geometry(
 mod tests {
     use super::{WorkerProcessDescriptor, WorkerProcessId};
     use crate::lifecycle::QueryControlEndpoint;
-    use novarocks_execution_contract::membership::NodeVersion;
+    use novarocks_execution_contract::membership::{InstallationNodeId, NodeVersion};
     use novarocks_execution_contract::{
         CatalogManagementMode, CatalogManifestCommitment, CatalogManifestRoot,
     };
@@ -579,6 +601,7 @@ mod tests {
             "build-identity",
             NodeVersion::try_new("NovaRocks-β07").unwrap(),
             4096,
+            InstallationNodeId::try_new("worker-West_05").unwrap(),
         )
         .expect("descriptor")
     }
@@ -617,10 +640,8 @@ mod tests {
             let contract = baseline.clone().with_catalog_manifest(commitment).unwrap();
             let mut raw = WorkerProcessDescriptor::from_contract(contract.clone()).raw;
             raw.endpoint.as_mut().unwrap().host.make_ascii_uppercase();
-            let heartbeat = WorkerProcessDescriptor::parse_for_version(raw, version)
-                .unwrap()
-                .to_contract()
-                .unwrap();
+            let heartbeat =
+                WorkerProcessDescriptor::decode_for_heartbeat(&raw, version, true).unwrap();
             assert_eq!(heartbeat, contract);
             assert_eq!(heartbeat.catalog_manifest(), Some(commitment));
             projected.push(heartbeat);
@@ -643,17 +664,75 @@ mod tests {
         ] {
             let mut raw = descriptor.as_proto().clone();
             raw.catalog_manifest = Some(catalog::CatalogManifestCommitment { mode, root });
-            let error = WorkerProcessDescriptor::parse_for_version(raw.clone(), &matching_version)
-                .unwrap_err();
+            let error =
+                WorkerProcessDescriptor::decode_for_heartbeat(&raw, &matching_version, true)
+                    .unwrap_err();
             assert_eq!(error.kind(), &crate::ProtocolErrorKind::InvalidValue);
             assert_eq!(
                 error.path().to_string(),
                 format!("worker_process_descriptor.catalog_manifest.{invalid_field}")
             );
             let projected =
-                WorkerProcessDescriptor::parse_for_version(raw, &other_version).unwrap();
-            assert_eq!(projected, descriptor);
+                WorkerProcessDescriptor::decode_for_heartbeat(&raw, &other_version, true).unwrap();
+            assert_eq!(projected, descriptor.to_contract().unwrap());
         }
+    }
+
+    #[test]
+    fn heartbeat_requires_installation_id_for_the_local_version() {
+        let descriptor = descriptor();
+        let local = descriptor.node_version().unwrap();
+        let foreign = NodeVersion::try_new("not-the-local-release").unwrap();
+        let mut message = descriptor.as_proto().clone();
+
+        message.node_id = None;
+        let local_error =
+            WorkerProcessDescriptor::decode_for_heartbeat(&message, &local, false).unwrap_err();
+        assert_eq!(local_error.kind(), &crate::ProtocolErrorKind::MissingField);
+        assert_eq!(
+            local_error.path().to_string(),
+            "worker_process_descriptor.node_id"
+        );
+        let projected =
+            WorkerProcessDescriptor::decode_for_heartbeat(&message, &foreign, true).unwrap();
+        assert!(projected.node_id().is_none());
+        assert_eq!(projected.node_version(), &local);
+
+        for invalid in ["", "_bad_start", "has a space", "no/delimiter", "工人"] {
+            message.node_id = Some(invalid.to_owned());
+            for version in [&local, &foreign] {
+                let error = WorkerProcessDescriptor::decode_for_heartbeat(&message, version, false)
+                    .unwrap_err();
+                assert_eq!(error.kind(), &crate::ProtocolErrorKind::InvalidValue);
+                assert_eq!(
+                    error.path().to_string(),
+                    "worker_process_descriptor.node_id"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn heartbeat_keeps_the_case_and_full_length_of_an_installation_id() {
+        let wrapper = descriptor();
+        let mut message = wrapper.as_proto().clone();
+        let installation = "Worker-West_".repeat(30);
+        assert!(installation.len() > 256);
+        message.node_id = Some(installation.clone());
+        let descriptor = WorkerProcessDescriptor::decode_for_heartbeat(
+            &message,
+            &wrapper.node_version().unwrap(),
+            false,
+        )
+        .unwrap();
+        assert_eq!(descriptor.node_id().unwrap().as_str(), installation);
+        assert_eq!(
+            WorkerProcessDescriptor::from_contract(descriptor)
+                .as_proto()
+                .node_id
+                .as_deref(),
+            Some(installation.as_str())
+        );
     }
 
     #[test]

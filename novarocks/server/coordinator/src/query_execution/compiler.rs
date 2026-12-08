@@ -870,6 +870,12 @@ fn test_request_context_with_role(
                         )
                         .unwrap(),
                         4096,
+                        Some(
+                            novarocks_execution_contract::InstallationNodeId::try_new(
+                                "worker-test",
+                            )
+                            .unwrap(),
+                        ),
                     )
                     .expect("valid test descriptor"),
                     novarocks_execution::task_execution::AdmissionEpochCapability::try_from_bytes(

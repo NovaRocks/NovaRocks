@@ -62,6 +62,7 @@ fn descriptor(process_id: WorkerProcessId) -> WorkerProcessDescriptor {
         "fixture-build",
         novarocks_execution_contract::membership::NodeVersion::try_new("novarocks-test").unwrap(),
         4096,
+        Some(novarocks_execution_contract::InstallationNodeId::try_new("worker-test").unwrap()),
     )
     .unwrap()
 }

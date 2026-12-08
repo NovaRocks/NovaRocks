@@ -34,6 +34,10 @@ fn descriptor_at(
         "test-build",
         NodeVersion::try_new(version).unwrap(),
         4096,
+        Some(
+            novarocks_execution_contract::InstallationNodeId::try_new(&format!("worker-{control}"))
+                .unwrap(),
+        ),
     )
     .unwrap()
 }
@@ -401,6 +405,37 @@ fn draining_is_latched_and_admission_epoch_does_not_revise_placement() {
 }
 
 #[test]
+fn same_process_changing_installation_id_is_a_descriptor_conflict() {
+    use novarocks_proto_codec::membership::WorkerProcessDescriptor as WireDescriptor;
+
+    let service = ClusterWorkerService::new_transient_for_test(1);
+    let original = descriptor(9010, 9011);
+    let mut raw = WireDescriptor::from_contract(original.clone())
+        .as_proto()
+        .clone();
+    raw.node_id = Some("changed-installation".into());
+    let changed =
+        WireDescriptor::decode_for_heartbeat(&raw, original.node_version(), false).unwrap();
+    assert_eq!(original.process_id(), changed.process_id());
+
+    let now = Instant::now();
+    register(&service, &original, now);
+    complete(&service, &original, test_heartbeat(&original), now);
+    complete(&service, &original, test_heartbeat(&changed), now);
+
+    let rows = service.backend_rows().unwrap();
+    assert_eq!(rows[0].last_heartbeat_result, Some("descriptor_conflict"));
+    assert!(!rows[0].eligible);
+    service.with_state_at(Some(now), |state, _| {
+        let current = state.registrations[&address(&original)]
+            .process
+            .as_ref()
+            .unwrap();
+        assert_eq!(current.descriptor.node_id(), original.node_id());
+    });
+}
+
+#[test]
 fn version_mismatch_is_visible_without_changing_the_placement_revision() {
     let service = ClusterWorkerService::new_transient_for_test(1);
     let p = descriptor_at(
@@ -410,6 +445,17 @@ fn version_mismatch_is_visible_without_changing_the_placement_revision() {
         "another-release",
         "topology-test",
     );
+    let mut raw = novarocks_proto_codec::membership::WorkerProcessDescriptor::from_contract(p)
+        .as_proto()
+        .clone();
+    raw.node_id = None;
+    let p = novarocks_proto_codec::membership::WorkerProcessDescriptor::decode_for_heartbeat(
+        &raw,
+        &NodeVersion::try_new(VERSION).unwrap(),
+        true,
+    )
+    .expect("recognize a foreign-version worker without a node ID");
+    assert!(p.node_id().is_none());
     let revision = service.subscribe_changes();
     service.observe_backend_for_test(&p);
     assert!(!revision.has_changed().unwrap());

@@ -69,6 +69,49 @@ impl fmt::Display for EmptyNodeVersion {
 
 impl std::error::Error for EmptyNodeVersion {}
 
+/// Installation identity from the effective Trino node configuration.
+/// Independent installations may choose the same value.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InstallationNodeId(Arc<str>);
+
+impl InstallationNodeId {
+    pub fn try_new(value: &str) -> Result<Self, InvalidInstallationNodeId> {
+        if value
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
+        {
+            Ok(Self(Arc::from(value)))
+        } else {
+            Err(InvalidInstallationNodeId)
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for InstallationNodeId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct InvalidInstallationNodeId;
+
+impl fmt::Display for InvalidInstallationNodeId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("expected a Trino installation ID")
+    }
+}
+
+impl std::error::Error for InvalidInstallationNodeId {}
+
 /// The only backend liveness states a membership authority may admit.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WorkerReportedState {
@@ -97,10 +140,11 @@ impl CatalogManifestCommitment {
     }
 }
 
-/// Immutable process facts announced by a backend and confirmed by heartbeat.
+/// Immutable worker process facts read from its heartbeat response.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WorkerProcessDescriptor {
     process_id: WorkerProcessId,
+    node_id: Option<InstallationNodeId>,
     endpoint: RuntimeEndpoint,
     control_endpoint: RuntimeEndpoint,
     deployment_id: String,
@@ -120,6 +164,7 @@ impl WorkerProcessDescriptor {
         build_identity: impl Into<String>,
         node_version: NodeVersion,
         preparing_positions: usize,
+        node_id: Option<InstallationNodeId>,
     ) -> Result<Self, WorkerProcessDescriptorError> {
         if endpoint == control_endpoint {
             return Err(WorkerProcessDescriptorError::IndependentEndpoints);
@@ -141,6 +186,7 @@ impl WorkerProcessDescriptor {
         )?;
         Ok(Self {
             process_id,
+            node_id,
             endpoint,
             control_endpoint,
             deployment_id,
@@ -203,6 +249,11 @@ impl WorkerProcessDescriptor {
 
     pub const fn process_id(&self) -> WorkerProcessId {
         self.process_id
+    }
+
+    /// A foreign-version worker may omit its installation identity.
+    pub fn node_id(&self) -> Option<&InstallationNodeId> {
+        self.node_id.as_ref()
     }
 
     pub fn endpoint(&self) -> &RuntimeEndpoint {
@@ -289,8 +340,8 @@ fn validate_text(
 #[cfg(test)]
 mod tests {
     use super::{
-        CatalogManagementMode, CatalogManifestCommitment, CatalogManifestRoot, NodeVersion,
-        WorkerProcessDescriptor, WorkerProcessDescriptorError,
+        CatalogManagementMode, CatalogManifestCommitment, CatalogManifestRoot, InstallationNodeId,
+        NodeVersion, WorkerProcessDescriptor, WorkerProcessDescriptorError,
     };
     use crate::RuntimeEndpoint;
     use novarocks_types::WorkerProcessId;
@@ -305,6 +356,7 @@ mod tests {
             "build",
             NodeVersion::try_new("novarocks-00000007").unwrap(),
             4096,
+            Some(InstallationNodeId::try_new("worker-test").unwrap()),
         )
         .unwrap();
         let root = CatalogManifestRoot::from_bytes([11; 32]);
@@ -346,6 +398,7 @@ mod tests {
                 "build",
                 NodeVersion::try_new("novarocks-00000007").unwrap(),
                 4096,
+                Some(InstallationNodeId::try_new("worker-test").unwrap()),
             ),
             Err(WorkerProcessDescriptorError::DeploymentId)
         );
@@ -358,6 +411,7 @@ mod tests {
                 "b".repeat(257),
                 NodeVersion::try_new("novarocks-00000007").unwrap(),
                 4096,
+                Some(InstallationNodeId::try_new("worker-test").unwrap()),
             ),
             Err(WorkerProcessDescriptorError::BuildIdentity)
         );
@@ -375,6 +429,7 @@ mod tests {
             "build",
             NodeVersion::try_new("novarocks-00000007").unwrap(),
             4096,
+            Some(InstallationNodeId::try_new("worker-test").unwrap()),
         )
         .unwrap();
         assert_eq!(
@@ -422,6 +477,7 @@ mod tests {
                 "build",
                 NodeVersion::try_new("novarocks-00000007").unwrap(),
                 4096,
+                Some(InstallationNodeId::try_new("worker-test").unwrap()),
             ),
             Err(WorkerProcessDescriptorError::IndependentEndpoints),
         );
@@ -434,6 +490,7 @@ mod tests {
                 "build",
                 NodeVersion::try_new("novarocks-00000007").unwrap(),
                 4096,
+                Some(InstallationNodeId::try_new("worker-test").unwrap()),
             )
             .unwrap()
         };
