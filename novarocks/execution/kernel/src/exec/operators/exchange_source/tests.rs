@@ -1093,6 +1093,12 @@ fn actual_driver_keeps_partial_exchange_units_across_zero_slice_requeues() {
         assert_eq!(output.eof_count(), 0);
     }
 
+    // The edge push admits the raw batch. The sink prepares and consumes it
+    // on its own step in the following slice.
+    assert_eq!(driver.process(Duration::ZERO), DriverState::Ready);
+    assert!(output.take_chunks().is_empty());
+    assert_eq!(output.eof_count(), 0);
+
     assert_eq!(driver.process(Duration::ZERO), DriverState::Ready);
     let batches = output.take_chunks();
     assert_eq!(
