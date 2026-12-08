@@ -307,7 +307,7 @@ impl RootReplyFaultControl {
     ) -> Result<()> {
         ensure!(
             !peers.is_empty() && peers.len() <= 3,
-            "Exchange actor requires the original live backend roster"
+            "Exchange actor requires the original live worker roster"
         );
         ensure!(
             session_deadline > Instant::now(),
@@ -554,7 +554,7 @@ fn authenticate<T>(
         .admit_headers(request.headers())
         .map_err(anyhow::Error::msg)?;
     let Some(RpcProcessIdentity::Worker(process)) = caller.process_identity() else {
-        bail!("Exchange actor requires a signed backend process");
+        bail!("Exchange actor requires a signed worker process");
     };
     let state = core.state.lock().expect("root fault state lock");
     ensure!(
@@ -563,7 +563,7 @@ fn authenticate<T>(
             .peers
             .iter()
             .any(|(_, subject, id)| subject == caller.subject() && *id == process),
-        "Exchange caller subject and process differ from the live backend roster"
+        "Exchange caller subject and process differ from the live worker roster"
     );
     ensure!(
         state
@@ -583,7 +583,7 @@ fn require_pair(
 ) -> Result<()> {
     ensure!(
         pair.sender == caller,
-        "Exchange sender differs from the signed backend process"
+        "Exchange sender differs from the signed worker process"
     );
     let state = core.state.lock().expect("root fault state lock");
     ensure!(
@@ -2469,12 +2469,12 @@ mod tests {
         vec![
             (
                 0,
-                RpcCallerSubject::parse("be").unwrap(),
+                RpcCallerSubject::parse("worker").unwrap(),
                 stream.source().task().worker_process_id(),
             ),
             (
                 1,
-                RpcCallerSubject::parse("be").unwrap(),
+                RpcCallerSubject::parse("worker").unwrap(),
                 stream.destination().worker_process_id(),
             ),
         ]
@@ -2574,6 +2574,10 @@ mod tests {
             (
                 peers(stream)[0].1.clone(),
                 RpcProcessIdentity::Worker(WorkerProcessId::new_v7()),
+            ),
+            (
+                RpcCallerSubject::parse("be")?,
+                RpcProcessIdentity::Worker(caller),
             ),
             (
                 RpcCallerSubject::parse("be@127.0.0.1:3333")?,

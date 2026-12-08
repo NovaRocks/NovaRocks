@@ -1118,7 +1118,7 @@ impl BackendRpcFaultProxies {
             if let Some(root) =
                 root_reply_fault.filter(|root| root.backend_indices.contains(&index))
             {
-                let subject = RpcCallerSubject::parse("fe").map_err(anyhow::Error::msg)?;
+                let subject = RpcCallerSubject::parse("coordinator").map_err(anyhow::Error::msg)?;
                 // This verifier uses the existing deployment trust. It never
                 // replaces the original caller's token on the upstream RPC.
                 let verifier = trust.probe_trust()?.server_admission();
@@ -4670,7 +4670,7 @@ impl CrossProcessCluster {
         for backend in 0..self.runtime.be.len() {
             peers.push((
                 backend,
-                RpcCallerSubject::parse("be").map_err(anyhow::Error::msg)?,
+                RpcCallerSubject::parse("worker").map_err(anyhow::Error::msg)?,
                 self.worker_process_id(backend)?,
             ));
         }
