@@ -664,10 +664,16 @@ fn run_worker_with_input(
         dests,
     )
     .unwrap();
-    let mut sink =
-        DataStreamSinkFactory::new(input, UniqueId::new(1, 2), Some(11), 1, transport.clone())
-            .with_frozen_output(&frozen)
-            .with_edge_gates(gates);
+    let mut sink = DataStreamSinkFactory::new(
+        input,
+        UniqueId::new(1, 2),
+        Some(11),
+        1,
+        transport.clone(),
+        runtime.new_exchange_send_buffer(),
+    )
+    .with_frozen_output(&frozen)
+    .with_edge_gates(gates);
     if let Some(keys) = compiled_keys {
         sink = sink
             .with_compiled_partition_keys(keys)

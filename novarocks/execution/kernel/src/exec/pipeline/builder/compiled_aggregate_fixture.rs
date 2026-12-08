@@ -1254,6 +1254,7 @@ pub(crate) fn result_sink(
         crate::runtime::task::io::exchange::discard_exchange_transmitter(),
         Some(Box::new(ResultSinkFactory::new(output.clone()))),
         None,
+        &crate::runtime::execution_runtime::test_execution_runtime(),
     )
     .expect("compiled result sink")
 }

@@ -947,6 +947,7 @@ fn run_insert(
         crate::runtime::task::io::exchange::discard_exchange_transmitter(),
         Some(Box::new(ResultSinkFactory::new(output.clone()))),
         None,
+        &fixture.runtime,
     )
     .expect("compiled result sink");
     run(

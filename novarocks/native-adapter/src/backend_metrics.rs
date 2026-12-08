@@ -98,7 +98,7 @@ impl ExchangeFlowMetrics {
         ), &["state"]).map_err(|error| format!("construct exchange receive window observations: {error}"))?;
         let send_buffer = IntGaugeVec::new(Opts::new(
             "novarocks_backend_exchange_send_buffer_bytes",
-            "Retained payload bytes across Tasks and the configured per-Task send buffer threshold.",
+            "Retained payload bytes across outputs and the configured per-output send buffer threshold.",
         ), &["state"]).map_err(|error| format!("construct exchange send buffer observations: {error}"))?;
         let credit_events = IntCounterVec::new(
             Opts::new(
@@ -231,7 +231,7 @@ impl ExchangeFlowMetrics {
         for (state, value) in [
             ("retained", runtime.exchange_send_buffer_retained_bytes()),
             (
-                "threshold_per_task",
+                "threshold_per_output",
                 runtime.config().exchange_send_buffer_bytes,
             ),
         ] {
@@ -2211,7 +2211,7 @@ mod tests {
             (
                 "novarocks_backend_exchange_send_buffer_bytes",
                 "state",
-                "threshold_per_task",
+                "threshold_per_output",
                 4096,
             ),
             (

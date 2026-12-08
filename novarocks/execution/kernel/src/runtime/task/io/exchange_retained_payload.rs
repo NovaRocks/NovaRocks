@@ -25,7 +25,7 @@ use bytes::Bytes;
 use crate::runtime::mem_tracker::{MemTracker, TrackedBytes};
 use crate::runtime::observable::Observable;
 
-/// The soft send-buffer threshold shared by every outbound factory of one Task.
+/// The send threshold and retained bytes for one frozen output backpressure domain.
 pub(crate) struct ExchangeSendBuffer {
     limit: usize,
     retained: AtomicUsize,
@@ -43,6 +43,7 @@ impl ExchangeSendBuffer {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn snapshot(&self) -> (usize, usize) {
         (self.retained.load(Ordering::Acquire), self.limit)
     }

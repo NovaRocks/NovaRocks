@@ -771,6 +771,7 @@ fn assert_gather_stream_positionally(programs: Programs, local_nullable: [bool; 
         crate::runtime::task::io::exchange::discard_exchange_transmitter(),
         Some(Box::new(ResultSinkFactory::new(output.clone()))),
         None,
+        &fixture.runtime,
     )
     .expect("compiled result sink");
     run(
@@ -897,6 +898,7 @@ fn compiled_exchange_source_requires_exactly_its_own_receiver_binding() {
 
 #[test]
 fn compiled_sink_materialization_refuses_mismatched_capabilities() {
+    let runtime = crate::runtime::execution_runtime::test_execution_runtime();
     let programs = programs();
     let transmitter = crate::runtime::task::io::exchange::discard_exchange_transmitter;
     let detail = |result: Result<
@@ -914,6 +916,7 @@ fn compiled_sink_materialization_refuses_mismatched_capabilities() {
         transmitter(),
         None,
         None,
+        &runtime,
     ));
     assert!(
         no_result_sink.contains("requires a result sink"),
@@ -927,6 +930,7 @@ fn compiled_sink_materialization_refuses_mismatched_capabilities() {
         transmitter(),
         Some(Box::new(ResultSinkFactory::new(ResultSinkBuffer::new()))),
         None,
+        &runtime,
     ));
     assert!(
         stray_result_sink.contains("cannot take a result sink"),
@@ -940,6 +944,7 @@ fn compiled_sink_materialization_refuses_mismatched_capabilities() {
         transmitter(),
         None,
         None,
+        &runtime,
     ));
     assert!(
         no_destinations.contains("cannot be materialized with assignment none"),
@@ -1070,6 +1075,7 @@ fn compiled_hash_stream_places_rows_by_the_exchange_hash_of_its_key_roots() {
             crate::runtime::task::io::exchange::discard_exchange_transmitter(),
             Some(Box::new(ResultSinkFactory::new(output.clone()))),
             None,
+            &fixture.runtime,
         )
         .expect("compiled result sink");
         run(
@@ -1510,6 +1516,7 @@ fn compiled_receiver_schema_first_memory_refusal_rolls_back_without_registration
 // with their old evaluator; this uses an actual compiled single-branch sink.
 #[test]
 fn compiled_stream_materialization_keeps_its_exact_edge_gate() {
+    let runtime = crate::runtime::execution_runtime::test_execution_runtime();
     let programs = programs();
     let gates =
         crate::runtime::task::io::exchange_edge::ExchangeEdgeGates::try_new(std::iter::empty())
@@ -1522,6 +1529,7 @@ fn compiled_stream_materialization_keeps_its_exact_edge_gate() {
             crate::runtime::task::io::exchange::discard_exchange_transmitter(),
             None,
             gated.then(|| Arc::clone(&gates)),
+            &runtime,
         )
         .unwrap();
         assert_eq!(factory.is_edge_gated(), gated);

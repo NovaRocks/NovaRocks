@@ -11,6 +11,7 @@ use crate::runtime::execution_services::ExecutionServices;
 use crate::runtime::function_set::SealedExecutionFunctionSet;
 use crate::runtime::mem_tracker::{MemTracker, process_mem_tracker};
 use crate::runtime::node_memory::NodeMemory;
+use crate::runtime::task::io::exchange_retained_payload::ExchangeSendBuffer;
 use crate::runtime::task::io::exchange_stream_sender::ExchangeUnitSendScheduler;
 use novarocks_memory::MemoryAuthority;
 
@@ -317,11 +318,14 @@ impl ExecutionRuntime {
         Arc::clone(&self.exchange_unit_scheduler)
     }
 
-    pub(crate) fn exchange_send_buffer_total(&self) -> &Arc<AtomicUsize> {
-        &self.exchange_send_buffer_total
+    pub(crate) fn new_exchange_send_buffer(&self) -> Arc<ExchangeSendBuffer> {
+        Arc::new(ExchangeSendBuffer::new(
+            self.config.exchange_send_buffer_bytes,
+            self.exchange_send_buffer_total.clone(),
+        ))
     }
 
-    /// Process observation of retained Task payload bytes. Admission uses each Task's own ledger.
+    /// Process observation across output buffers. Each output admits against its own ledger.
     pub fn exchange_send_buffer_retained_bytes(&self) -> usize {
         self.exchange_send_buffer_total.load(Ordering::Relaxed)
     }

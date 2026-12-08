@@ -208,7 +208,7 @@ pub(super) fn flow_snapshots(context: &mut ScenarioContext) -> Result<Option<Vec
             max_instance_window_used_bytes: receive("max_instance_used")?,
             receive_window_bytes: receive("limit_per_instance")?,
             retained_send_buffer_bytes: send("retained")?,
-            send_buffer_threshold_bytes: send("threshold_per_task")?,
+            send_buffer_threshold_bytes: send("threshold_per_output")?,
             preparing: operation("preparing")?,
             decoding: operation("decoding")?,
             pending_demands: operation("pending_demands")?,

@@ -928,6 +928,7 @@ fn run_split(keys: Option<&[Key]>, limit: u64, offset: u64) -> SplitRun {
         crate::runtime::task::io::exchange::discard_exchange_transmitter(),
         Some(Box::new(ResultSinkFactory::new(output.clone()))),
         None,
+        &fixture.runtime,
     )
     .expect("compiled result sink");
     run(&fixture, &last, sink, final_bindings, FINAL_FINST);

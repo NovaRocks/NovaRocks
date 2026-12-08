@@ -2026,6 +2026,7 @@ pub struct DataStreamSinkFactory {
     plan_node_id: i32,
     finish_state: Arc<DataStreamSinkFinishState>,
     send_group: Arc<ExchangeSenderGroup>,
+    send_buffer: Arc<ExchangeSendBuffer>,
     edge_gates: Option<Arc<ExchangeEdgeGates>>,
     compiled_partition: Option<CompiledPartitionKeys>,
     multicast_branch: bool,
@@ -2034,12 +2035,13 @@ pub struct DataStreamSinkFactory {
 }
 
 impl DataStreamSinkFactory {
-    pub fn new(
+    pub(crate) fn new(
         input: DataStreamSinkFactoryInput,
         task_key: UniqueId,
         sender_id: Option<i32>,
         plan_node_id: i32,
         transmitter: Arc<dyn ExchangeFrameTransmitter>,
+        send_buffer: Arc<ExchangeSendBuffer>,
     ) -> Self {
         // Align with StarRocks FE ExplainAnalyzer: ExchangeSinkOperator uses the *upstream plan node id*
         // (not the destination exchange node id) as `plan_node_id`.
@@ -2060,6 +2062,7 @@ impl DataStreamSinkFactory {
             plan_node_id,
             finish_state: Arc::new(DataStreamSinkFinishState::default()),
             send_group: ExchangeSenderGroup::new(),
+            send_buffer,
             edge_gates: None,
             compiled_partition: None,
             multicast_branch: false,
@@ -2260,7 +2263,7 @@ impl OperatorFactory for DataStreamSinkFactory {
             pending_payload_mem_tracker: None,
             retained_payload_mem_tracker: None,
             delivery_account: None,
-            send_buffer: None,
+            send_buffer: self.send_buffer.clone(),
             edge_gates: self.edge_gates.clone(),
             compiled_partition: self.compiled_partition.clone().map(|keys| {
                 CompiledPartitionState {
@@ -2357,7 +2360,7 @@ struct DataStreamSinkOperator {
     pending_payload_mem_tracker: Option<Arc<MemTracker>>,
     retained_payload_mem_tracker: Option<Arc<MemTracker>>,
     delivery_account: Option<novarocks_memory::Account>,
-    send_buffer: Option<Arc<ExchangeSendBuffer>>,
+    send_buffer: Arc<ExchangeSendBuffer>,
     edge_gates: Option<Arc<ExchangeEdgeGates>>,
     compiled_partition: Option<CompiledPartitionState>,
     construction_factory:
@@ -2419,9 +2422,6 @@ impl OperatorLifecycle for DataStreamSinkOperator {
     fn bind_runtime_state(&mut self, state: &RuntimeState) -> ExecutionResult<()> {
         self.error_state = Some(state.error_state());
         self.delivery_account = state.query_delivery_account().cloned();
-        self.send_buffer = Some(state.exchange_send_buffer().cloned().ok_or_else(|| {
-            stream_contract("exchange sink requires its original Task send buffer")
-        })?);
         #[cfg(novarocks_dev_controls)]
         {
             self.writer_diagnostics =
@@ -2474,7 +2474,7 @@ impl OperatorLifecycle for DataStreamSinkOperator {
             gates,
             state.memory_observation(),
             self.delivery_account.as_ref(),
-            self.send_buffer.as_ref(),
+            Some(&self.send_buffer),
         )?;
         Ok(())
     }
@@ -3408,10 +3408,7 @@ impl DataStreamSinkOperator {
             .as_ref()
             .map(|tracker| TrackedBytes::new(payload_capacity_bytes, Arc::clone(tracker)));
         let mut retained = ExchangeRetainedPayload::new(payload, accounting);
-        let buffer = self.send_buffer.as_ref().ok_or_else(|| {
-            stream_contract("exchange sink requires its original Task send buffer")
-        })?;
-        if !retained.charge_send_buffer(buffer) {
+        if !retained.charge_send_buffer(&self.send_buffer) {
             return Err(crate::runtime::task::ExecutionFailure::from_domain(
                 novarocks_execution_contract::ordered_retained_stream::StreamError::MetadataArithmetic,
             ));
@@ -3602,16 +3599,14 @@ impl DataStreamSinkOperator {
     }
 
     fn can_start_publication(&self) -> bool {
-        self.send_buffer
-            .as_ref()
-            .is_some_and(|buffer| buffer.can_start_publication())
+        self.send_buffer.can_start_publication()
     }
 
     fn flush_pending(&mut self, force: bool) -> ExecutionResult<()> {
         self.ensure_pending_buffers_initialized();
         let destinations = self.destinations().to_vec();
         // Every staged allocation has already started publication. Move or
-        // discard it even if the Task is now at its soft threshold.
+        // discard it even if its output is now at the soft threshold.
         for (index, destination) in destinations.iter().enumerate() {
             if Self::is_pseudo_destination(destination) {
                 continue;

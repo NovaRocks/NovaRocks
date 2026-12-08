@@ -147,11 +147,11 @@ impl Scenario for RetainedCase {
         let mut config = exchange_launch_config(self.case.receive_window_bytes())?;
         // The exact narrow probe started with a 421-byte Unit. Its complete
         // held streams carried 6,800 bytes for Progress and 20,528 for Cancel.
-        // An 8 KiB Task threshold leaves room for the short held stream and
+        // An 8 KiB output threshold leaves room for the short held stream and
         // bounds the retained reader's intake during the longer hold.
         // QueryLimit's nominated local probe carried 439,038 bytes
-        // across its first five Units. A 512 KiB threshold leaves room
-        // for those Units and a coupled build publication.
+        // across its first five Units. A 512 KiB threshold leaves room for
+        // those Units. The coupled build has its own output threshold.
         config.config_overlay.set(
             RoleTarget::AllBe,
             RoleFile::Config,

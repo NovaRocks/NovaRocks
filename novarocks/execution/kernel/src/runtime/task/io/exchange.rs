@@ -344,6 +344,7 @@ pub(crate) mod test_support {
                 transmitter,
                 result,
                 gates,
+                &self.runtime,
             )
         }
     }
