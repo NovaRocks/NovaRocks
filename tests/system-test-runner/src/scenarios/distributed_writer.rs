@@ -974,11 +974,11 @@ fn require_concurrent_effective_config(context: &ScenarioContext) -> Result<usiz
         .context("missing effective roles for concurrent writer scenario")?;
     let frontend = roles
         .iter()
-        .filter(|role| role["role"] == "fe")
+        .filter(|role| role["role"] == "coordinator")
         .collect::<Vec<_>>();
     anyhow::ensure!(
         frontend.len() == 1,
-        "concurrent writer scenario requires one effective FE config"
+        "concurrent writer scenario requires one effective coordinator config"
     );
     let require_values = |role: &serde_json::Value, expected: &[(&str, u64)]| -> Result<()> {
         for &(key, value) in expected {
@@ -994,11 +994,11 @@ fn require_concurrent_effective_config(context: &ScenarioContext) -> Result<usiz
     require_values(frontend[0], CONCURRENT_FE_PROPERTIES)?;
     let backends = roles
         .iter()
-        .filter(|role| role["role"] == "be")
+        .filter(|role| role["role"] == "worker")
         .collect::<Vec<_>>();
     anyhow::ensure!(
         backends.len() == CONCURRENT_WRITERS,
-        "concurrent writer scenario requires three effective BE configs"
+        "concurrent writer scenario requires three effective worker configs"
     );
     for backend in backends {
         require_values(backend, CONCURRENT_BE_PROPERTIES)?;

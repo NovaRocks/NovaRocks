@@ -19,9 +19,9 @@
 | `hive.delete-schema-locations-fallback` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `hive.metastore-cache-maximum-size` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `hive.metastore-cache-ttl` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `hive.metastore-cache.cache-missing` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `hive.metastore-cache.cache-missing-partitions` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `hive.metastore-cache.cache-missing-stats` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `hive.metastore-cache.cache-missing` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `hive.metastore-cache.cache-partitions` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `hive.metastore-refresh-interval` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `hive.metastore-refresh-max-threads` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
@@ -41,10 +41,10 @@
 | `hive.metastore.thrift.client.read-timeout` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `hive.metastore.thrift.client.socks-proxy` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `hive.metastore.thrift.client.ssl.enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `hive.metastore.thrift.client.ssl.key-password` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `hive.metastore.thrift.client.ssl.key` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `hive.metastore.thrift.client.ssl.trust-certificate-password` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `hive.metastore.thrift.client.ssl.key-password` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `hive.metastore.thrift.client.ssl.trust-certificate` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `hive.metastore.thrift.client.ssl.trust-certificate-password` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `hive.metastore.thrift.delegation-token.cache-maximum-size` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `hive.metastore.thrift.delegation-token.cache-ttl` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `hive.metastore.thrift.delete-files-on-drop` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
@@ -130,16 +130,16 @@
 | `iceberg.parquet-footer-cache.type` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `iceberg.planning-threads` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `iceberg.projection-pushdown-enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `iceberg.query-partition-filter-required-schemas` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `iceberg.query-partition-filter-required` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `iceberg.query-partition-filter-required-schemas` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `iceberg.register-table-procedure.enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `iceberg.remove-orphan-files.min-retention` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Minimum orphan file retention |
 | `iceberg.remove_orphan_files.min-retention` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `iceberg.rest-catalog.case-insensitive-name-matching` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-application | Catalog or object-store configuration |
 | `iceberg.rest-catalog.case-insensitive-name-matching.cache-max-size` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-application | Catalog or object-store configuration |
 | `iceberg.rest-catalog.case-insensitive-name-matching.cache-ttl` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-application | Catalog or object-store configuration |
 | `iceberg.rest-catalog.case-insensitive-name-matching.namespace-cache.enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-application | Catalog or object-store configuration |
 | `iceberg.rest-catalog.case-insensitive-name-matching.namespace-cache.max-size` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-application | Catalog or object-store configuration |
-| `iceberg.rest-catalog.case-insensitive-name-matching` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-application | Catalog or object-store configuration |
 | `iceberg.rest-catalog.connection-timeout` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-application | Catalog or object-store configuration |
 | `iceberg.rest-catalog.http-headers` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Initial REST request headers |
 | `iceberg.rest-catalog.max-retries` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-application | Catalog or object-store configuration |
@@ -148,15 +148,15 @@
 | `iceberg.rest-catalog.oauth2.credential` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Role-local REST OAuth2 client credential |
 | `iceberg.rest-catalog.oauth2.scope` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Role-local REST OAuth2 scope |
 | `iceberg.rest-catalog.oauth2.server-uri` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | REST OAuth2 token endpoint |
+| `iceberg.rest-catalog.oauth2.token` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Role-local REST OAuth2 token |
 | `iceberg.rest-catalog.oauth2.token-exchange-enabled` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Exchange the role-local REST OAuth2 token |
 | `iceberg.rest-catalog.oauth2.token-refresh-enabled` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Refresh the role-local REST OAuth2 token |
-| `iceberg.rest-catalog.oauth2.token` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Role-local REST OAuth2 token |
 | `iceberg.rest-catalog.parent-namespace` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `iceberg.rest-catalog.prefix` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Initial REST catalog prefix |
 | `iceberg.rest-catalog.security` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Select the role-local REST authentication scheme |
 | `iceberg.rest-catalog.server-assigned-table-location-enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-application | Catalog or object-store configuration |
-| `iceberg.rest-catalog.session-timeout` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-application | Catalog or object-store configuration |
 | `iceberg.rest-catalog.session` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | REST session mode supports NONE |
+| `iceberg.rest-catalog.session-timeout` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-application | Catalog or object-store configuration |
 | `iceberg.rest-catalog.sigv4-enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `iceberg.rest-catalog.snapshot-loading-mode` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-application | Catalog or object-store configuration |
 | `iceberg.rest-catalog.socket-timeout` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-application | Catalog or object-store configuration |
@@ -215,12 +215,12 @@
 | `s3.exclusive-create` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `s3.expect-continue-enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-application | Catalog or object-store configuration |
 | `s3.external-id` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-application | Catalog or object-store configuration |
+| `s3.http-proxy` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-application | Catalog or object-store configuration |
 | `s3.http-proxy.non-proxy-hosts` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-application | Catalog or object-store configuration |
 | `s3.http-proxy.password` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-application | Catalog or object-store configuration |
 | `s3.http-proxy.preemptive-basic-auth` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-application | Catalog or object-store configuration |
 | `s3.http-proxy.secure` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-application | Catalog or object-store configuration |
 | `s3.http-proxy.username` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-application | Catalog or object-store configuration |
-| `s3.http-proxy` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-application | Catalog or object-store configuration |
 | `s3.iam-role` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-application | Catalog or object-store configuration |
 | `s3.max-connections` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-application | Catalog or object-store configuration |
 | `s3.max-error-retries` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-application | Catalog or object-store configuration |
@@ -258,10 +258,10 @@
 | `announcer.http-client.buffer-pool-type` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `announcer.http-client.connect-timeout` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `announcer.http-client.destination-idle-timeout` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `announcer.http-client.http-proxy` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `announcer.http-client.http-proxy.password` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `announcer.http-client.http-proxy.secure` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `announcer.http-client.http-proxy.user` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `announcer.http-client.http-proxy` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `announcer.http-client.http2.enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `announcer.http-client.http2.input-buffer-size` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `announcer.http-client.http2.session-receive-window-size` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
@@ -282,8 +282,8 @@
 | `announcer.http-client.log.max-size` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `announcer.http-client.log.path` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `announcer.http-client.log.queue-size` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `announcer.http-client.max-connections-per-server` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `announcer.http-client.max-connections` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
+| `announcer.http-client.max-connections-per-server` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `announcer.http-client.max-content-length` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `announcer.http-client.max-direct-memory` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `announcer.http-client.max-heap-memory` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
@@ -325,10 +325,10 @@
 | `catalog-prune.http-client.buffer-pool-type` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `catalog-prune.http-client.connect-timeout` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `catalog-prune.http-client.destination-idle-timeout` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `catalog-prune.http-client.http-proxy` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `catalog-prune.http-client.http-proxy.password` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `catalog-prune.http-client.http-proxy.secure` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `catalog-prune.http-client.http-proxy.user` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `catalog-prune.http-client.http-proxy` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `catalog-prune.http-client.http2.enabled` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `catalog-prune.http-client.http2.input-buffer-size` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `catalog-prune.http-client.http2.session-receive-window-size` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
@@ -349,8 +349,8 @@
 | `catalog-prune.http-client.log.max-size` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `catalog-prune.http-client.log.path` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `catalog-prune.http-client.log.queue-size` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `catalog-prune.http-client.max-connections-per-server` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `catalog-prune.http-client.max-connections` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
+| `catalog-prune.http-client.max-connections-per-server` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `catalog-prune.http-client.max-content-length` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `catalog-prune.http-client.max-direct-memory` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `catalog-prune.http-client.max-heap-memory` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
@@ -483,10 +483,10 @@
 | `exchange.http-client.buffer-pool-type` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `exchange.http-client.connect-timeout` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `exchange.http-client.destination-idle-timeout` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `exchange.http-client.http-proxy` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `exchange.http-client.http-proxy.password` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `exchange.http-client.http-proxy.secure` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `exchange.http-client.http-proxy.user` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `exchange.http-client.http-proxy` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `exchange.http-client.http2.enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `exchange.http-client.http2.input-buffer-size` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `exchange.http-client.http2.session-receive-window-size` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
@@ -507,8 +507,8 @@
 | `exchange.http-client.log.max-size` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `exchange.http-client.log.path` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `exchange.http-client.log.queue-size` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `exchange.http-client.max-connections-per-server` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `exchange.http-client.max-connections` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
+| `exchange.http-client.max-connections-per-server` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `exchange.http-client.max-content-length` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `exchange.http-client.max-direct-memory` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `exchange.http-client.max-heap-memory` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
@@ -606,8 +606,8 @@
 | `fault-tolerant-execution-max-partition-count` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `fault-tolerant-execution-max-task-split-count` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `fault-tolerant-execution-memory-requirement-increase-on-worker-crash-enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | resource-protection | novarocks-server-application | Resource limits or memory accounting |
-| `fault-tolerant-execution-min-partition-count-for-write` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `fault-tolerant-execution-min-partition-count` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `fault-tolerant-execution-min-partition-count-for-write` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `fault-tolerant-execution-min-source-stage-progress` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `fault-tolerant-execution-partition-count` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `fault-tolerant-execution-runtime-adaptive-partitioning-enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
@@ -624,9 +624,9 @@
 | `fault-tolerant-execution-task-descriptor-storage-high-water-mark` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `fault-tolerant-execution-task-descriptor-storage-low-water-mark` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `fault-tolerant-execution-task-descriptor-storage-max-memory` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `fault-tolerant-execution-task-memory` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | resource-protection | novarocks-server-application | Resource limits or memory accounting |
 | `fault-tolerant-execution-task-memory-estimation-quantile` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | resource-protection | novarocks-server-application | Resource limits or memory accounting |
 | `fault-tolerant-execution-task-memory-growth-factor` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | resource-protection | novarocks-server-application | Resource limits or memory accounting |
-| `fault-tolerant-execution-task-memory` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | resource-protection | novarocks-server-application | Resource limits or memory accounting |
 | `fault-tolerant-execution-task-runtime-memory-estimation-overhead` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | resource-protection | novarocks-server-application | Resource limits or memory accounting |
 | `fault-tolerant-execution.exchange-encryption-enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | result-semantics | novarocks-server-application | Query or SQL behavior |
 | `fault-tolerant-execution.memory-requirement-increase-on-worker-crash-enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | resource-protection | novarocks-server-application | Resource limits or memory accounting |
@@ -681,8 +681,8 @@
 | `http-server.process-forwarded` | `config.properties` | coordinator, worker | supported |  | novarocks-server-application | Policy for forwarded request headers |
 | `http-server.show-stack-trace` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `http-server.stop-timeout` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `http-server.threads.max-idle-time` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `http-server.threads.max` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `http-server.threads.max-idle-time` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `http-server.threads.min` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `http-server.track-memory-allocations` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `http.include-exception-in-response` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
@@ -710,8 +710,8 @@
 | `jetty.log.path` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `jetty.log.retain-days` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `jetty.net.max-idle-time-ms` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
-| `jetty.threads.max-idle-time-ms` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `jetty.threads.max` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
+| `jetty.threads.max-idle-time-ms` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `jetty.threads.min` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `jmx.base-name` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `jmx.rmiregistry.port` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
@@ -729,13 +729,13 @@
 | `log.legacy-implementation.enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `log.levels-file` | `config.properties` | coordinator, worker | supported |  | novarocks-server-application | File specifying levels of individual loggers |
 | `log.max-history` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
-| `log.max-size-in-bytes` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `log.max-size` | `config.properties` | coordinator, worker | supported |  | novarocks-server-application | Maximum active log file size |
+| `log.max-size-in-bytes` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `log.max-total-size` | `config.properties` | coordinator, worker | supported |  | novarocks-server-application | Total log size including retained files |
 | `log.output-file` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `log.path` | `config.properties` | coordinator, worker | supported |  | novarocks-server-application | Console or rolling log destination |
-| `management.user.https-enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | security | novarocks-server-application | Support authenticated management impersonation |
 | `management.user` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | security | novarocks-server-application | Support authenticated management impersonation |
+| `management.user.https-enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | security | novarocks-server-application | Support authenticated management impersonation |
 | `max-memory-per-partition-writer` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | result-semantics | novarocks-server-application | Query or SQL behavior |
 | `max-recursion-depth` | `config.properties` | coordinator | supported |  | novarocks-server-application | Maximum permitted recursive query depth |
 | `max-spill-per-node` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
@@ -751,10 +751,10 @@
 | `memory-manager.http-client.buffer-pool-type` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `memory-manager.http-client.connect-timeout` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `memory-manager.http-client.destination-idle-timeout` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `memory-manager.http-client.http-proxy` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `memory-manager.http-client.http-proxy.password` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `memory-manager.http-client.http-proxy.secure` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `memory-manager.http-client.http-proxy.user` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `memory-manager.http-client.http-proxy` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `memory-manager.http-client.http2.enabled` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `memory-manager.http-client.http2.input-buffer-size` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `memory-manager.http-client.http2.session-receive-window-size` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
@@ -775,8 +775,8 @@
 | `memory-manager.http-client.log.max-size` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `memory-manager.http-client.log.path` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `memory-manager.http-client.log.queue-size` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `memory-manager.http-client.max-connections-per-server` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `memory-manager.http-client.max-connections` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
+| `memory-manager.http-client.max-connections-per-server` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `memory-manager.http-client.max-content-length` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `memory-manager.http-client.max-direct-memory` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `memory-manager.http-client.max-heap-memory` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
@@ -821,10 +821,10 @@
 | `node-manager.http-client.buffer-pool-type` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `node-manager.http-client.connect-timeout` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `node-manager.http-client.destination-idle-timeout` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `node-manager.http-client.http-proxy` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `node-manager.http-client.http-proxy.password` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `node-manager.http-client.http-proxy.secure` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `node-manager.http-client.http-proxy.user` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `node-manager.http-client.http-proxy` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `node-manager.http-client.http2.enabled` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `node-manager.http-client.http2.input-buffer-size` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `node-manager.http-client.http2.session-receive-window-size` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
@@ -845,8 +845,8 @@
 | `node-manager.http-client.log.max-size` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `node-manager.http-client.log.path` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `node-manager.http-client.log.queue-size` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `node-manager.http-client.max-connections-per-server` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `node-manager.http-client.max-connections` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
+| `node-manager.http-client.max-connections-per-server` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `node-manager.http-client.max-content-length` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `node-manager.http-client.max-direct-memory` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `node-manager.http-client.max-heap-memory` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
@@ -906,8 +906,8 @@
 | `node.environment` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `node.external-address` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `node.id` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `node.internal-address-source` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `node.internal-address` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `node.internal-address-source` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `node.ip` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `node.location` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `node.pool` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
@@ -979,8 +979,8 @@
 | `protocol.v1.prepared-statement-compression.min-gain` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `query-manager.initialization-required-workers` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `query-manager.initialization-timeout` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
-| `query-manager.required-workers-max-wait` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `query-manager.required-workers` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `query-manager.required-workers-max-wait` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `query-max-spill-per-node` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `query-results.compression-enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `query-retry-attempts` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
@@ -1003,9 +1003,9 @@
 | `query.max-hash-partition-count` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `query.max-history` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `query.max-length` | `config.properties` | coordinator | supported |  | novarocks-server-application | Maximum SQL text length in UTF-16 code units |
+| `query.max-memory` | `config.properties` | coordinator | resource-protection (delete if unavailable) | resource-protection | novarocks-server-application | Enforce query memory across execution processes |
 | `query.max-memory-per-node` | `config.properties` | coordinator, worker | resource-protection (delete if unavailable) | resource-protection | novarocks-server-application | Provide a process-local query memory ledger for this role |
 | `query.max-memory-per-task` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
-| `query.max-memory` | `config.properties` | coordinator | resource-protection (delete if unavailable) | resource-protection | novarocks-server-application | Enforce query memory across execution processes |
 | `query.max-output-data-size` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `query.max-pending-splits-per-node` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `query.max-planning-time` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
@@ -1015,13 +1015,13 @@
 | `query.max-split-manager-callback-threads` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `query.max-stage-count` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `query.max-state-machine-callback-threads` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `query.max-total-memory-per-node` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `query.max-total-memory` | `config.properties` | coordinator | resource-protection (delete if unavailable) | resource-protection | novarocks-server-application | Enforce combined query and revocable memory across execution processes |
+| `query.max-total-memory-per-node` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `query.max-write-physical-size` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `query.max-writer-task-count` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `query.min-expire-age` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `query.min-hash-partition-count-for-write` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `query.min-hash-partition-count` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `query.min-hash-partition-count-for-write` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `query.min-schedule-split-batch-size` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `query.queue-config-file` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `query.remote-task.enable-adaptive-request-size` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
@@ -1045,8 +1045,8 @@
 | `retry-delay-scale-factor` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `retry-initial-delay` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `retry-max-delay` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `retry-policy.allowed` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `retry-policy` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `retry-policy.allowed` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `scale-writers` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | result-semantics | novarocks-server-application | Query or SQL behavior |
 | `scheduler.http-client.authentication.enabled` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `scheduler.http-client.authentication.krb5.name-type` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
@@ -1056,10 +1056,10 @@
 | `scheduler.http-client.buffer-pool-type` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `scheduler.http-client.connect-timeout` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `scheduler.http-client.destination-idle-timeout` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `scheduler.http-client.http-proxy` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `scheduler.http-client.http-proxy.password` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `scheduler.http-client.http-proxy.secure` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `scheduler.http-client.http-proxy.user` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `scheduler.http-client.http-proxy` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `scheduler.http-client.http2.enabled` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `scheduler.http-client.http2.input-buffer-size` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `scheduler.http-client.http2.session-receive-window-size` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
@@ -1080,8 +1080,8 @@
 | `scheduler.http-client.log.max-size` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `scheduler.http-client.log.path` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `scheduler.http-client.log.queue-size` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `scheduler.http-client.max-connections-per-server` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `scheduler.http-client.max-connections` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
+| `scheduler.http-client.max-connections-per-server` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `scheduler.http-client.max-content-length` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `scheduler.http-client.max-direct-memory` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `scheduler.http-client.max-heap-memory` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
@@ -1162,8 +1162,8 @@
 | `task.max-partial-top-n-memory` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `task.max-worker-threads` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `task.max-writer-count` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `task.min-drivers-per-task` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `task.min-drivers` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `task.min-drivers-per-task` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `task.min-writer-count` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `task.operator-pre-allocated-memory` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `task.partitioned-writer-count` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
@@ -1201,10 +1201,10 @@
 | `worker-info.http-client.buffer-pool-type` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `worker-info.http-client.connect-timeout` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `worker-info.http-client.destination-idle-timeout` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `worker-info.http-client.http-proxy` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `worker-info.http-client.http-proxy.password` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `worker-info.http-client.http-proxy.secure` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `worker-info.http-client.http-proxy.user` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `worker-info.http-client.http-proxy` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `worker-info.http-client.http2.enabled` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `worker-info.http-client.http2.input-buffer-size` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `worker-info.http-client.http2.session-receive-window-size` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
@@ -1225,8 +1225,8 @@
 | `worker-info.http-client.log.max-size` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `worker-info.http-client.log.path` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `worker-info.http-client.log.queue-size` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `worker-info.http-client.max-connections-per-server` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `worker-info.http-client.max-connections` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
+| `worker-info.http-client.max-connections-per-server` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `worker-info.http-client.max-content-length` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `worker-info.http-client.max-direct-memory` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `worker-info.http-client.max-heap-memory` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
@@ -1270,8 +1270,8 @@
 | `node.environment` | `node.properties` | coordinator, worker | required |  | novarocks-server-application | Deployment environment |
 | `node.external-address` | `node.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `node.id` | `node.properties` | coordinator, worker | supported |  | novarocks-server-application | Deployment node identity |
-| `node.internal-address-source` | `node.properties` | coordinator, worker | supported |  | novarocks-server-application | Automatic node address source |
 | `node.internal-address` | `node.properties` | coordinator, worker | supported |  | novarocks-server-application | Address advertised by the role |
+| `node.internal-address-source` | `node.properties` | coordinator, worker | supported |  | novarocks-server-application | Automatic node address source |
 | `node.ip` | `node.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `node.location` | `node.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `node.pool` | `node.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
@@ -1448,8 +1448,8 @@
 | `novarocks.runtime.task-operation-queue-residence-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Milliseconds |
 | `novarocks.runtime.task-operation-update-wait-cap-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Milliseconds |
 | `novarocks.runtime.task-preparation-max-bytes` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Bytes |
-| `novarocks.runtime.task-preparation-max-tasks-per-participation` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Count |
 | `novarocks.runtime.task-preparation-max-tasks` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Count |
+| `novarocks.runtime.task-preparation-max-tasks-per-participation` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Count |
 | `novarocks.runtime.task-preparation-max-workers` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Count |
 | `novarocks.runtime.task-query-backend-max-queued-bytes` | `novarocks.properties` | coordinator | retired (rename explicit key) |  | novarocks-server-application | novarocks.runtime.task-query-worker-max-queued-bytes |
 | `novarocks.runtime.task-query-backend-max-queued-operations` | `novarocks.properties` | coordinator | retired (rename explicit key) |  | novarocks-server-application | novarocks.runtime.task-query-worker-max-queued-operations |

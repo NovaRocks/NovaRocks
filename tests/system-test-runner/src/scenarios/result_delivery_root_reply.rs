@@ -1148,11 +1148,16 @@ fn check_effective(context: &ScenarioContext, evidence: &mut Value) -> Result<()
     let roles = actual["semantics"]["roles"]
         .as_array()
         .context("missing effective role configs")?;
-    let fe: Vec<_> = roles.iter().filter(|r| r["role"] == "fe").collect();
-    ensure!(fe.len() == 1, "effective FE role config is not unique");
+    let coordinators: Vec<_> = roles
+        .iter()
+        .filter(|role| role["role"] == "coordinator")
+        .collect();
+    let [coordinator] = coordinators.as_slice() else {
+        anyhow::bail!("effective coordinator config is not unique");
+    };
     let key = "novarocks.runtime.task-operation-queue-residence-ms";
-    let row = crate::scenario::effective_property(fe[0], key)?;
-    let millis = crate::scenario::effective_unsigned(fe[0], key)?;
+    let row = crate::scenario::effective_property(coordinator, key)?;
+    let millis = crate::scenario::effective_unsigned(coordinator, key)?;
     let source = match row["origin"].as_str() {
         Some("default") => {
             ensure!(

@@ -705,10 +705,10 @@ fn record_config(context: &ScenarioContext, group: Group, baseline_build: bool) 
     let roles = effective["semantics"]["roles"]
         .as_array()
         .context("effective role config is missing")?;
-    let fe = roles
+    let coordinator = roles
         .iter()
-        .find(|entry| entry["role"] == "fe")
-        .context("effective frontend config is missing")?;
+        .find(|entry| entry["role"] == "coordinator")
+        .context("effective coordinator config is missing")?;
 
     let read = |role: &Value, key: &str| -> Result<(u64, Option<u64>)> {
         let row = crate::scenario::effective_property(role, key)?;
@@ -720,9 +720,9 @@ fn record_config(context: &ScenarioContext, group: Group, baseline_build: bool) 
         };
         Ok((value, explicit))
     };
-    let (query_limit, query) = read(fe, "query.max-length")?;
+    let (query_limit, query) = read(coordinator, "query.max-length")?;
     let (result_limit, result) = read(
-        fe,
+        coordinator,
         "novarocks.runtime.coordinator-workload.client-result-all-objects-bytes",
     )?;
     let query_limit = usize::try_from(query_limit)?;

@@ -85,26 +85,26 @@ fn require_listing_snapshot_capacity(context: &ScenarioContext) -> Result<()> {
     use crate::scenario::effective_unsigned;
     let frontend = roles
         .iter()
-        .filter(|role| role["role"] == "fe")
+        .filter(|role| role["role"] == "coordinator")
         .collect::<Vec<_>>();
     ensure!(
         frontend.len() == 1,
-        "listing requires one effective FE config"
+        "listing requires one effective coordinator config"
     );
     ensure!(
         effective_unsigned(
             frontend[0],
             "novarocks.runtime.coordinator-workload.client-result-all-objects-bytes"
         )? == 201326592,
-        "listing FE must retain the declared 192 MiB Client budget"
+        "listing coordinator must retain the declared 192 MiB Client budget"
     );
     let backends = roles
         .iter()
-        .filter(|role| role["role"] == "be")
+        .filter(|role| role["role"] == "worker")
         .collect::<Vec<_>>();
     ensure!(
         backends.len() == 3,
-        "listing requires three effective BE configs"
+        "listing requires three effective worker configs"
     );
     for backend in backends {
         ensure!(
@@ -114,7 +114,7 @@ fn require_listing_snapshot_capacity(context: &ScenarioContext) -> Result<()> {
                     backend,
                     "novarocks.runtime.result-retained-bytes-per-process"
                 )? == 4294967296,
-            "listing BE must retain the declared 256 MiB Root and 4 GiB process budgets"
+            "listing worker must retain the declared 256 MiB Root and 4 GiB process budgets"
         );
     }
     Ok(())
