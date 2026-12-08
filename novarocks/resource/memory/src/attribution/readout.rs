@@ -67,6 +67,7 @@ pub struct AttributionSnapshot {
     /// The reporting authority's observation-control storage estimate. None
     /// means no authority supplied it. S1 never adds this diagnostic to C.
     pub observation_metadata_bytes: Option<u64>,
+    pub settlement: Option<crate::maintenance::SettlementSnapshot>,
     pub faults: FaultSnapshot,
     pub attribution_threshold_bytes: usize,
     pub token_bytes: usize,
@@ -97,6 +98,7 @@ impl Default for AttributionSnapshot {
             record_segment_requested_bytes: 0,
             work_memory: None,
             observation_metadata_bytes: None,
+            settlement: None,
             faults: FaultSnapshot::default(),
             attribution_threshold_bytes: ATTRIBUTION_THRESHOLD_BYTES,
             token_bytes: ATTRIBUTION_TOKEN_BYTES,
@@ -172,6 +174,12 @@ impl AttributionSnapshot {
     #[must_use]
     pub fn with_observation_metadata_bytes(mut self, bytes: u64) -> Self {
         self.observation_metadata_bytes = Some(bytes);
+        self
+    }
+
+    #[must_use]
+    pub fn with_settlement(mut self, sample: crate::maintenance::SettlementSnapshot) -> Self {
+        self.settlement = Some(sample);
         self
     }
 

@@ -21,6 +21,7 @@ mod availability;
 mod lane_observation;
 mod protection;
 mod scope_growth;
+mod settlement_page;
 
 use std::num::NonZeroU64;
 

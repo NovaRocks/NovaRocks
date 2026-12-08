@@ -81,8 +81,14 @@ enum DomainAdmission<'a> {
     NodeRequest {
         first_scope: bool,
         sample: Option<crate::lane::store::WorkMemorySample>,
-        observation_pending: &'a std::cell::Cell<bool>,
+        observation_gap: &'a std::cell::Cell<Option<crate::lane::store::ObservationGap>>,
     },
+}
+
+pub(crate) enum RequestedDomain {
+    Granted(FundingDomain),
+    ObservationPending(crate::lane::store::ObservationGap),
+    Refused(CapacityError),
 }
 
 impl Account {
@@ -117,23 +123,23 @@ impl Account {
         authorized: u64,
         first_scope: bool,
         sample: Option<crate::lane::store::WorkMemorySample>,
-    ) -> Result<Option<FundingDomain>, CapacityError> {
-        let observation_pending = std::cell::Cell::new(false);
+    ) -> RequestedDomain {
+        let observation_gap = std::cell::Cell::new(None);
         let result = self.create_domain_from(
             authorized,
             None,
             DomainAdmission::NodeRequest {
                 first_scope,
                 sample,
-                observation_pending: &observation_pending,
+                observation_gap: &observation_gap,
             },
         );
-        if observation_pending.get() {
-            Ok(None)
-        } else {
-            result
-                .map(Some)
-                .map_err(|error| error.into_cause().with_requested(authorized))
+        if let Some(gap) = observation_gap.get() {
+            return RequestedDomain::ObservationPending(gap);
+        }
+        match result {
+            Ok(domain) => RequestedDomain::Granted(domain),
+            Err(error) => RequestedDomain::Refused(error.into_cause().with_requested(authorized)),
         }
     }
     fn create_domain_from(
@@ -270,11 +276,11 @@ impl Account {
                 DomainAdmission::OptionalScope => crate::account::WorkPressure::Optional,
                 DomainAdmission::NodeRequest {
                     sample,
-                    observation_pending,
+                    observation_gap,
                     ..
                 } => crate::account::WorkPressure::Node {
                     sample,
-                    observation_pending,
+                    observation_gap,
                 },
                 _ => crate::account::WorkPressure::Excluded,
             };

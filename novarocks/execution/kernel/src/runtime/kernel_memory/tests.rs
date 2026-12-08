@@ -101,3 +101,46 @@ fn funded_backing_uses_one_real_origin_and_returns_at_last_alias_exit() {
     assert_eq!(account.work_refund_revision(), Some(refund_generation + 1));
     assert_eq!(allocator.snapshot().live_bytes, 0);
 }
+
+#[test]
+fn legacy_kernel_admission_uses_a_bounded_page_then_reuses_the_work_sample() {
+    use crate::runtime::{
+        kernel_memory::{self, KernelMemoryAdmission},
+        query_memory::QueryMemoryBinding,
+    };
+    use novarocks_memory::ExternalRef;
+    use novarocks_types::identity::{AttemptId, QueryExecutionId, QueryId};
+    use std::{num::NonZeroU64, sync::Arc};
+
+    let authority = Arc::new(authority(65_536));
+    let account = authority
+        .create_governed_work(ExternalRef::NONE, NonZeroU64::new(18_000).unwrap())
+        .unwrap();
+    let execution = QueryExecutionId::new(QueryId::new(3, 39), AttemptId::new(1).unwrap()).unwrap();
+    let binding =
+        QueryMemoryBinding::try_new(execution, Arc::clone(&authority), account.clone()).unwrap();
+    let page = authority.settlement_page(1).unwrap();
+
+    account
+        .run_work_scope_with_boundaries(|scope| {
+            let before = authority.settlement_snapshot().legacy;
+            let KernelMemoryAdmission::Granted(first) =
+                kernel_memory::request_complete_operation(Some(&binding), 608)
+            else {
+                panic!("the legacy call should fund the complete operation in one page");
+            };
+            assert_eq!(scope.boundary().settlement_pages, 1);
+            let after = authority.settlement_snapshot().legacy;
+            assert_eq!(after.pages, before.pages + 1);
+            assert!(after.record_visits - before.record_visits <= page as u64);
+            let KernelMemoryAdmission::Granted(second) =
+                kernel_memory::request_complete_operation(Some(&binding), 608)
+            else {
+                panic!("already covered Work should reuse the original sample");
+            };
+            assert_eq!(scope.boundary().settlement_pages, 0);
+            assert_eq!(authority.settlement_snapshot().legacy, after);
+            (first, second)
+        })
+        .unwrap();
+}

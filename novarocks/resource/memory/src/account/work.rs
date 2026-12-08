@@ -116,6 +116,23 @@ impl WorkBudget {
         })
     }
 
+    #[cfg(not(loom))]
+    fn needs_scope_failure(&self) -> bool {
+        let commitment = self.commitment.get();
+        commitment.is_closed() || commitment.coverage_faults() != 0
+    }
+
+    #[cfg(not(loom))]
+    fn scope_failure(&self, owner: &Account) -> WorkPublicationError {
+        let result = self.can_produce(owner, &mut self.commitment.get().decision.lock().unwrap());
+        result
+            .err()
+            .unwrap_or(CapacityError::Closed {
+                account: owner.id(),
+            })
+            .into()
+    }
+
     fn can_produce(&self, owner: &Account, leaf: &mut WorkDecision) -> Result<(), CapacityError> {
         self.resolve_observed_private_limit(owner, leaf);
         if let Some(error) = &leaf.stopped {
@@ -584,13 +601,21 @@ impl Account {
         run: impl FnOnce() -> T,
     ) -> Result<(T, ScopeGrowth), WorkPublicationError> {
         let work = self.require_work_budget()?;
-        work.can_produce(self, &mut work.commitment.get().decision.lock().unwrap())?;
-        let _scope = work.commitment.get().enter_scope(false).ok_or_else(|| {
-            work.terminal_failure(self)
-                .unwrap_or(CapacityError::Closed { account: self.id() })
-        })?;
-        // The claim above keeps retirement from releasing this source until
-        // the synchronous TLS binding and all its pending facts have left.
+        let nested = crate::attribution::tls::active_work_net(work.ordinary_ref, false)?.is_some();
+        let _scope = if nested {
+            if work.needs_scope_failure() {
+                return Err(work.scope_failure(self));
+            }
+            None
+        } else {
+            work.can_produce(self, &mut work.commitment.get().decision.lock().unwrap())?;
+            Some(work.commitment.get().enter_scope(false).ok_or_else(|| {
+                work.terminal_failure(self)
+                    .unwrap_or(CapacityError::Closed { account: self.id() })
+            })?)
+        };
+        // This scope or the outer scope keeps retirement from releasing the
+        // original source until its synchronous TLS binding has left.
         let result = crate::attribution::tls::with_work_growth(
             work.ordinary_ref,
             work.commitment.get(),
@@ -605,6 +630,25 @@ impl Account {
             return Err(error.into());
         }
         Ok(result)
+    }
+
+    /// Runs synchronous Work with a thread-local view of its step boundaries.
+    #[cfg(not(loom))]
+    pub fn run_work_scope_with_boundaries<T>(
+        &self,
+        run: impl FnOnce(&mut ActiveWorkScope<'_>) -> T,
+    ) -> Result<(T, ScopeGrowth), WorkPublicationError> {
+        let work = self.require_work_budget()?;
+        self.run_work_scope_with_growth(|| {
+            let mut scope = ActiveWorkScope {
+                account: self,
+                work,
+                net_bytes: active_scope_net(work),
+                settlement_pages: crate::attribution::tls::settlement_pages(),
+                _thread: std::marker::PhantomData,
+            };
+            run(&mut scope)
+        })
     }
 
     #[cfg(not(loom))]
@@ -629,3 +673,54 @@ impl ScopeGrowth {
         self.0
     }
 }
+
+/// A non-transferable view of the synchronous ordinary Work binding.
+#[cfg(not(loom))]
+pub struct ActiveWorkScope<'a> {
+    account: &'a Account,
+    work: &'a WorkBudget,
+    net_bytes: i128,
+    settlement_pages: u64,
+    _thread: std::marker::PhantomData<*mut ()>,
+}
+
+/// The state of the bound Work and changes since the last sampled step.
+#[cfg(not(loom))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StepBoundary {
+    pub closed: bool,
+    pub segment_growth: ScopeGrowth,
+    pub settlement_pages: u64,
+}
+
+#[cfg(not(loom))]
+impl ActiveWorkScope<'_> {
+    /// Samples the binding and moves its local baselines without publishing.
+    pub fn boundary(&mut self) -> StepBoundary {
+        let net_bytes = active_scope_net(self.work);
+        let settlement_pages = crate::attribution::tls::settlement_pages();
+        StepBoundary {
+            closed: self.work.needs_scope_failure(),
+            segment_growth: ScopeGrowth::new(
+                net_bytes - std::mem::replace(&mut self.net_bytes, net_bytes),
+            ),
+            settlement_pages: settlement_pages
+                - std::mem::replace(&mut self.settlement_pages, settlement_pages),
+        }
+    }
+
+    /// Resolves the original failure after a boundary reports that Work closed.
+    pub fn failure(&self) -> WorkPublicationError {
+        self.work.scope_failure(self.account)
+    }
+}
+
+#[cfg(not(loom))]
+fn active_scope_net(work: &WorkBudget) -> i128 {
+    crate::attribution::tls::active_work_net(work.ordinary_ref, false)
+        .expect("active Work scope retains TLS")
+        .expect("step boundary belongs to the bound ordinary Work")
+}
+
+#[cfg(all(test, not(loom)))]
+mod tests;

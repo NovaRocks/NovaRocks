@@ -44,7 +44,9 @@ pub mod snapshot;
 mod sync;
 pub use account::{ACCOUNT_METADATA_BYTES, Account, InteractionSnapshot, WorkBackingCredit};
 #[cfg(not(loom))]
-pub use account::{ScopeGrowth, WorkCleanupBinding, WorkPublicationError};
+pub use account::{
+    ActiveWorkScope, ScopeGrowth, StepBoundary, WorkCleanupBinding, WorkPublicationError,
+};
 pub use authority::{AuthorityConfig, CapacityWriter, MemoryAuthority};
 pub use domain::{DomainSnapshot, FundingDomain, OWNER_METADATA_BYTES};
 pub use error::{
@@ -72,6 +74,7 @@ pub use maintenance::{
     MaintenanceReason, RecordVisitBudget, RequestOutcome, SettlementNext, SettlementProgress,
     ShortageReceipt,
 };
+pub use maintenance::{SettlementPageFacts, SettlementSnapshot};
 
 pub mod bound;
 pub mod grant;

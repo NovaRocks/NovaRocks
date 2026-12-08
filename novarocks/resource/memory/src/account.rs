@@ -20,7 +20,9 @@ mod work;
 pub use work::WorkBackingCredit;
 use work::WorkBudget;
 #[cfg(not(loom))]
-pub use work::{ScopeGrowth, WorkCleanupBinding, WorkPublicationError};
+pub use work::{
+    ActiveWorkScope, ScopeGrowth, StepBoundary, WorkCleanupBinding, WorkPublicationError,
+};
 
 use crate::sync::{
     Arc, AtomicU64, Mutex, MutexGuard, Ordering, RwLock, RwLockReadGuard, RwLockWriteGuard,
@@ -603,7 +605,7 @@ pub(crate) enum WorkPressure<'a> {
     Optional,
     Node {
         sample: Option<crate::lane::store::WorkMemorySample>,
-        observation_pending: &'a std::cell::Cell<bool>,
+        observation_gap: &'a std::cell::Cell<Option<crate::lane::store::ObservationGap>>,
     },
 }
 
@@ -645,7 +647,9 @@ pub(crate) fn grow_locked(
             }
             if root && demand != 0 {
                 let shared = &node.0.shared;
-                let (sample, observation_pending) = match work_pressure {
+                use crate::lane::store::ObservationGap;
+
+                let (sample, observation_gap) = match work_pressure {
                     WorkPressure::Excluded => unreachable!("pressure qualification is enabled"),
                     WorkPressure::Optional => {
                         // Optional retention makes one reversible attempt. It
@@ -658,27 +662,31 @@ pub(crate) fn grow_locked(
                     }
                     WorkPressure::Node {
                         sample,
-                        observation_pending,
-                    } => (sample, Some(observation_pending)),
+                        observation_gap,
+                    } => (sample, Some(observation_gap)),
                 };
-                let extra = sample.and_then(|sample| {
+                let extra = sample.ok_or(ObservationGap::NoSample).and_then(|sample| {
                     if sample.revision != shared.work_authority.revision() {
-                        return None;
+                        return Err(ObservationGap::Revision);
                     }
-                    shared.covered_work(sample).or_else(|| {
-                        // Active work uses the existing conservative sum,
-                        // including already funded amounts and thread stock.
-                        sample.conservative_extra(shared.work_authority.activity_epoch())
-                    })
+                    if let Some(extra) = shared.covered_work(sample) {
+                        return Ok(extra);
+                    }
+                    // Active work uses the existing conservative sum,
+                    // including already funded amounts and thread stock.
+                    sample.conservative_extra(shared.work_authority.activity_epoch())
                 });
-                let Some(extra) = extra else {
-                    let decision = request.refusal(node, s, bytes, false);
-                    if matches!(decision, CapacityError::ShortageCandidate(_))
-                        && let Some(observation_pending) = observation_pending
-                    {
-                        observation_pending.set(true);
+                let extra = match extra {
+                    Ok(extra) => extra,
+                    Err(gap) => {
+                        let decision = request.refusal(node, s, bytes, false);
+                        if matches!(decision, CapacityError::ShortageCandidate(_))
+                            && let Some(observation_gap) = observation_gap
+                        {
+                            observation_gap.set(Some(gap));
+                        }
+                        return Err(FundingAdmissionError::Declined(decision));
                     }
-                    return Err(FundingAdmissionError::Declined(decision));
                 };
                 committed = committed.saturating_add(extra);
             }
