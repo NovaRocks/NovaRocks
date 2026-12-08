@@ -35,6 +35,24 @@ fn a_binding() -> novarocks_sql::binding::SqlTableBindingId {
 }
 
 #[test]
+fn detail_qualifies_the_original_relation_name_once() {
+    let data = ProviderReadRelationNeed::Data {
+        relation: identity(),
+        version: ProviderReadVersionNeed::Current,
+    };
+    let files = ProviderReadRelationNeed::Metadata {
+        relation: identity(),
+        kind: MetadataTableKind::Files,
+        version: ProviderReadVersionNeed::Current,
+    };
+    assert_eq!(detail_relation_name(&data).unwrap(), "iceberg.db.orders");
+    assert_eq!(
+        detail_relation_name(&files).unwrap(),
+        "iceberg.db.orders$files"
+    );
+}
+
+#[test]
 fn partitions_cannot_be_frozen_as_a_provider_metadata_relation() {
     assert!(
         metadata_kind(MetadataTableKind::Partitions)
