@@ -1082,7 +1082,9 @@ impl ExchangeSlotInstance {
                 || state.refused.is_some()
                 || state.streams[&candidate.stream].head().is_none()
             {
-                if caller.ends_data_step() && !candidate.necessary && error.is_some() {
+                // A stopped sender can annul the refusal, but the consumer
+                // still closes the step before funding another range.
+                if caller.ends_data_step() && error.is_some() {
                     drop(state);
                     drop(granted);
                     let state = self.state();
@@ -1099,7 +1101,7 @@ impl ExchangeSlotInstance {
                 // The consumer keeps the original range for its next data step.
                 let (range, error) = error.expect("a nonempty candidate was refused");
                 let freed_window = state.occupied_bytes() < candidate.occupied_bytes;
-                if caller.ends_data_step() && !candidate.necessary {
+                if caller.ends_data_step() && (!candidate.necessary || freed_window) {
                     let continuation =
                         freed_window.then_some(RefillContinuation::Retry(candidate.stream, range));
                     return Ok(self.finish_data_refill(state, continuation));
@@ -1127,7 +1129,11 @@ impl ExchangeSlotInstance {
                                 watch();
                             }
                         }
-                        return Ok(RefillProgress::Continue);
+                        return Ok(if caller.ends_data_step() {
+                            RefillProgress::EndDataStep
+                        } else {
+                            RefillProgress::Continue
+                        });
                     }
                     let failure = ExchangeFailure::from(error).into_execution();
                     state.refused = Some(failure.clone());
@@ -1163,7 +1169,7 @@ impl ExchangeSlotInstance {
                 || state.refused.is_some()
                 || state.streams[&candidate.stream].head().is_none()
             {
-                if caller.ends_data_step() && !candidate.necessary && error.is_some() {
+                if caller.ends_data_step() && (error.is_some() || prepared.is_err()) {
                     drop(state);
                     drop(prepared);
                     drop(granted);
@@ -1183,7 +1189,7 @@ impl ExchangeSlotInstance {
                     self.core.work_refused.fetch_add(1, Ordering::Relaxed);
                     let released_records = state.occupied_bytes() < candidate.occupied_bytes
                         || state.streams[&candidate.stream].units.len() < records;
-                    if caller.ends_data_step() && !candidate.necessary {
+                    if caller.ends_data_step() && (!candidate.necessary || released_records) {
                         drop(state);
                         drop(granted);
                         let state = self.state();
