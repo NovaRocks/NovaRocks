@@ -1667,6 +1667,9 @@ impl Core {
             AttemptInput::Executor(ExecutorFact::PublicationApplied { effect, result }) => {
                 self.verify_source(claim.source, self.sources.publication)?;
                 self.protocol_publication_applied(effect, result);
+                // The successor may need the same publication result position.
+                // Let this input retire before the timer can borrow it again.
+                return Ok(());
             }
             AttemptInput::Port(port) => {
                 self.verify_source(claim.source, self.sources.qa)?;
