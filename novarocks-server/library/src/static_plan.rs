@@ -18,12 +18,12 @@
 //! Server-owned production compiled-package interpreter.
 //!
 //! Every role uses the same compiled package and pure-function composition.
-//! The frontend freezes packages under the limits used by the backend.
+//! The coordinator freezes packages under the limits used by the backend.
 
 // Design: ADR-0185 (docs/adr/ADR-0185-compiled-packages-are-the-sole-static-plan-path.md)
 
 use novarocks_execution::runtime::function_set::SealedExecutionFunctionSet;
-use novarocks_native_adapter::backend_application::CompiledStaticPlan;
+use novarocks_native_adapter::worker_application::CompiledStaticPlan;
 use novarocks_type_contract::{CompileControlError, CompilePhase, PureCompileControl};
 
 use crate::compiled_composition::CompiledPackage;
@@ -48,14 +48,14 @@ impl ServerStaticPlan {
         self.compiled.backend_interpreter()
     }
 
-    pub fn frontend_carrier(&self) -> novarocks_frontend::CompiledPackageCarrier {
-        self.compiled.frontend_carrier()
+    pub fn coordinator_carrier(&self) -> novarocks_coordinator::CompiledPackageCarrier {
+        self.compiled.coordinator_carrier()
     }
 
-    pub fn frontend_required_constant_interpreter(
+    pub fn coordinator_required_constant_interpreter(
         &self,
-    ) -> novarocks_frontend::RequiredConstantInterpreter {
-        self.compiled.frontend_required_constant_interpreter()
+    ) -> novarocks_coordinator::RequiredConstantInterpreter {
+        self.compiled.coordinator_required_constant_interpreter()
     }
 }
 
@@ -79,8 +79,8 @@ mod tests {
         let manifest = ServerProviderManifest::seal().expect("provider manifest");
         let plan = ServerStaticPlan::compose(&functions, &manifest).expect("static plan");
         plan.backend_interpreter();
-        let carrier = plan.frontend_carrier();
-        let another_carrier = plan.frontend_carrier();
+        let carrier = plan.coordinator_carrier();
+        let another_carrier = plan.coordinator_carrier();
         assert!(std::sync::Arc::ptr_eq(
             carrier.receiver_model(),
             another_carrier.receiver_model()

@@ -154,7 +154,7 @@ fn prepared_registry(
 ) -> Arc<TrinoQueryRegistry> {
     let control = QueryControlService::new(Arc::new(
         novarocks_query::query_control::QueryApplicationControl::new(
-            novarocks_types::FrontendProcessId::new_v7(),
+            novarocks_types::CoordinatorProcessId::new_v7(),
         ),
     ));
     TrinoQueryRegistry::new(factory, control, "root".into(), timeout)
@@ -203,7 +203,7 @@ async fn primary_refuses_live_cursor_without_consuming_touching_or_cancelling_it
         QueryTextLimit::default(),
         local_access,
     ));
-    let primary_access = HttpAccess::primary(HttpRole::Frontend, ForwardedPolicy::Reject, true);
+    let primary_access = HttpAccess::primary(HttpRole::Coordinator, ForwardedPolicy::Reject, true);
     let primary = primary_access.finish(primary_statement_refusals(primary_access));
     let submission = Request::post(STATEMENT)
         .header(HOST, "localhost:18080")
@@ -255,7 +255,7 @@ async fn submission_access_is_decided_without_polling_a_denied_body() {
         QueryTextLimit::default(),
         local_access,
     ));
-    let primary_access = HttpAccess::primary(HttpRole::Frontend, ForwardedPolicy::Reject, true);
+    let primary_access = HttpAccess::primary(HttpRole::Coordinator, ForwardedPolicy::Reject, true);
     let primary = primary_access.finish(primary_statement_refusals(primary_access));
 
     for (router, authority, user, expected) in [

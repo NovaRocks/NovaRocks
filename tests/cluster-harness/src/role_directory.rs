@@ -33,9 +33,9 @@ use crate::{
 impl RoleTarget {
     fn matches(self, role: ClusterProcessRole, index: usize) -> bool {
         match self {
-            Self::Fe => role == ClusterProcessRole::Fe,
-            Self::AllBe => role == ClusterProcessRole::Be,
-            Self::Be(target) => role == ClusterProcessRole::Be && target == index,
+            Self::Fe => role == ClusterProcessRole::Coordinator,
+            Self::AllBe => role == ClusterProcessRole::Worker,
+            Self::Be(target) => role == ClusterProcessRole::Worker && target == index,
         }
     }
 }
@@ -124,8 +124,8 @@ impl RoleDirectoryInput<'_> {
         index: usize,
         advertised: Option<(u16, u16)>,
     ) -> Result<(PathBuf, Option<PathBuf>)> {
-        let frontend = role == ClusterProcessRole::Fe;
-        let role_base = self.template.join(if frontend { "fe" } else { "be" });
+        let coordinator = role == ClusterProcessRole::Coordinator;
+        let role_base = self.template.join(if coordinator { "fe" } else { "be" });
         let root = role_catalog_directory(self.runtime_dir, role, index);
         fs::create_dir_all(
             root.parent()
@@ -133,7 +133,7 @@ impl RoleDirectoryInput<'_> {
         )?;
         copy_template(&role_base, &root)?;
 
-        let node = if frontend {
+        let node = if coordinator {
             "fe".to_owned()
         } else {
             format!("be-{index}")
@@ -164,9 +164,9 @@ impl RoleDirectoryInput<'_> {
             &root,
             &RoleFile::Config,
             "discovery.uri",
-            (!frontend).then_some(discovery_uri),
+            (!coordinator).then_some(discovery_uri),
         )?;
-        if frontend && self.discovery_uri.is_some() {
+        if coordinator && self.discovery_uri.is_some() {
             set(
                 &root,
                 &RoleFile::Config,
@@ -175,7 +175,7 @@ impl RoleDirectoryInput<'_> {
             )?;
         }
 
-        let http = if frontend {
+        let http = if coordinator {
             ensure!(
                 advertised.is_none(),
                 "only a backend can advertise proxy ports"
@@ -249,7 +249,7 @@ impl RoleDirectoryInput<'_> {
             ),
         ] {
             let client_roots = key == "novarocks.internal-communication.tls.trust-roots-path";
-            let path = (mode == RpcTrustFixtureMode::Pem && (!frontend || client_roots))
+            let path = (mode == RpcTrustFixtureMode::Pem && (!coordinator || client_roots))
                 .then(|| path_value(path))
                 .transpose()?;
             set(&root, &RoleFile::Sidecar, key, path.as_deref())?;
@@ -259,7 +259,7 @@ impl RoleDirectoryInput<'_> {
         let log = read_setting(&root, &RoleFile::Config, "log.path")?
             .map(|path| self.runtime_dir.join(path))
             .or_else(|| {
-                (frontend && self.profile == LaunchProfile::FaultScenario)
+                (coordinator && self.profile == LaunchProfile::FaultScenario)
                     .then(|| self.runtime_dir.join("fe-server-log/novarocks.INFO"))
             });
         if let Some(log) = &log {
@@ -305,7 +305,7 @@ fn apply_overlay(
 ) -> Result<()> {
     // A backend-specific overlay follows the common backend overlay.
     for target in [
-        if role == ClusterProcessRole::Fe {
+        if role == ClusterProcessRole::Coordinator {
             RoleTarget::Fe
         } else {
             RoleTarget::AllBe
@@ -593,10 +593,12 @@ mod tests {
             discovery_uri: None,
             profile: LaunchProfile::FaultScenario,
         };
-        let (fe, log) = input.write(ClusterProcessRole::Fe, 0, None).unwrap();
-        let (be0, _) = input.write(ClusterProcessRole::Be, 0, None).unwrap();
+        let (fe, log) = input
+            .write(ClusterProcessRole::Coordinator, 0, None)
+            .unwrap();
+        let (be0, _) = input.write(ClusterProcessRole::Worker, 0, None).unwrap();
         let (be1, _) = input
-            .write(ClusterProcessRole::Be, 1, Some((21, 22)))
+            .write(ClusterProcessRole::Worker, 1, Some((21, 22)))
             .unwrap();
         let config = |path, file, key| read_setting(path, &file, key).unwrap();
         assert_eq!(

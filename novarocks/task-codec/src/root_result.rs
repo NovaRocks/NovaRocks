@@ -338,9 +338,7 @@ mod tests {
     use bytes::Bytes;
     use novarocks_execution_contract::identity::TaskIdentity;
     use novarocks_result_types::{RootOutputKind, RootProfileId};
-    use novarocks_types::{
-        AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
-    };
+    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
     fn read(wanted: Option<u64>, consumed: u64) -> RootResultRead {
         let execution =
             QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap();
@@ -348,7 +346,7 @@ mod tests {
             execution,
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            BackendProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         );
         RootResultRead::try_new(
             identity,

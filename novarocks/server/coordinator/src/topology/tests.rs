@@ -1,0 +1,529 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+use super::*;
+
+const VERSION: &str = "novarocks-00000071";
+
+fn descriptor_at(
+    id: WorkerProcessId,
+    data: u16,
+    control: u16,
+    version: &str,
+    deployment: &str,
+) -> WorkerProcessDescriptor {
+    WorkerProcessDescriptor::try_new(
+        id,
+        RuntimeEndpoint::new("127.0.0.1", i32::from(data)).unwrap(),
+        RuntimeEndpoint::new("127.0.0.1", i32::from(control)).unwrap(),
+        deployment,
+        "test-build",
+        NodeVersion::try_new(version).unwrap(),
+        4096,
+    )
+    .unwrap()
+}
+
+fn descriptor(data: u16, control: u16) -> WorkerProcessDescriptor {
+    descriptor_at(
+        WorkerProcessId::new_v7(),
+        data,
+        control,
+        VERSION,
+        "topology-test",
+    )
+}
+
+fn address(descriptor: &WorkerProcessDescriptor) -> RpcEndpoint {
+    descriptor.control_endpoint().rpc_endpoint().clone()
+}
+
+fn register(service: &ClusterWorkerService, descriptor: &WorkerProcessDescriptor, now: Instant) {
+    service
+        .register(address(descriptor), descriptor.process_id(), Some(now))
+        .unwrap();
+}
+
+fn complete(
+    service: &ClusterWorkerService,
+    registered: &WorkerProcessDescriptor,
+    outcome: HeartbeatOutcome,
+    now: Instant,
+) {
+    service.complete_probe(
+        &service.test_probe(&address(registered), now),
+        outcome,
+        Some(now),
+    );
+}
+
+fn only_process(service: &ClusterWorkerService) -> WorkerProcessId {
+    let snapshot = service.snapshot().unwrap();
+    let [target] = snapshot.targets() else {
+        panic!("expected exactly one placement target");
+    };
+    target.descriptor().process_id()
+}
+
+#[test]
+fn registration_alone_does_not_establish_a_process_or_wake_the_first_pull_twice() {
+    let service = ClusterWorkerService::new_transient_for_test(1);
+    let p = descriptor(9010, 9011);
+    let q = descriptor(9020, 9011);
+    let now = Instant::now();
+    register(&service, &p, now);
+    let probe = service.test_probe(&address(&p), now);
+    register(&service, &q, now + Duration::from_secs(2));
+    let rows = service.backend_rows().unwrap();
+    let [row] = rows.as_slice() else {
+        panic!("only one registration");
+    };
+    assert_eq!(row.control_endpoint, "127.0.0.1:9011");
+    assert_eq!(row.last_announcer_process_id, q.process_id().to_string());
+    assert!(row.process_id.is_none() && row.last_heartbeat_ms.is_none());
+    assert!(!row.eligible);
+    service.with_state_at(Some(now + Duration::from_secs(2)), |state, _| {
+        let observed = metrics_snapshot(state);
+        assert_eq!(observed.entries, 1);
+        assert_eq!(observed.eligible, 0);
+    });
+    service
+        .visit_backend_nodes(|_| -> Result<(), ()> {
+            panic!("unverified registration has no SQL node");
+        })
+        .unwrap()
+        .unwrap();
+
+    service.complete_probe(
+        &probe,
+        test_heartbeat(&p),
+        Some(now + Duration::from_secs(2)),
+    );
+    let row = &service.backend_rows().unwrap()[0];
+    assert!(row.diagnostic_status.contains("AnnouncerMismatch"));
+    assert_eq!(row.last_announcer_process_id, q.process_id().to_string());
+    assert_eq!(row.endpoint.as_deref(), Some("127.0.0.1:9010"));
+    assert_eq!(only_process(&service), p.process_id());
+    service.with_state_at(Some(now + Duration::from_secs(2)), |state, _| {
+        let observed = metrics_snapshot(state);
+        assert_eq!(observed.entries, 1);
+        assert_eq!(observed.eligible, 1);
+    });
+}
+
+#[test]
+fn registration_expires_at_thirty_seconds_despite_a_successful_pull() {
+    let service = ClusterWorkerService::new_transient_for_test(1);
+    let p = descriptor(9010, 9011);
+    let now = Instant::now() + Duration::from_secs(1);
+    register(&service, &p, now);
+    let just_before = now + REGISTRATION_TTL - Duration::from_nanos(1);
+    complete(&service, &p, test_heartbeat(&p), just_before);
+    let binding = service
+        .bind_process_at_endpoint(p.process_id(), p.endpoint())
+        .unwrap();
+    assert_eq!(
+        binding.observe().unwrap(),
+        WorkerProcessObservation::Current
+    );
+    let old = service.test_probe(&address(&p), just_before);
+    service.with_state_at(Some(now + REGISTRATION_TTL), |state, _| {
+        assert!(state.registrations.is_empty());
+        assert!(state.endpoint_owners.is_empty());
+    });
+    assert_eq!(
+        binding.observe().unwrap(),
+        WorkerProcessObservation::Unobservable
+    );
+    let r = descriptor(9010, 9011);
+    register(&service, &r, now + REGISTRATION_TTL);
+    service.complete_probe(&old, test_heartbeat(&p), Some(now + REGISTRATION_TTL));
+    assert!(service.backend_rows().unwrap()[0].process_id.is_none());
+    complete(&service, &r, test_heartbeat(&r), now + REGISTRATION_TTL);
+    assert_eq!(only_process(&service), r.process_id());
+    assert_eq!(
+        binding.observe().unwrap(),
+        WorkerProcessObservation::Unobservable
+    );
+}
+
+#[test]
+fn replacement_is_single_direction_and_survives_expiry_for_original_observers() {
+    let service = ClusterWorkerService::new_transient_for_test(2);
+    // Allocate IDs in reverse order so ordering cannot determine replacement.
+    let r = descriptor(9030, 9011);
+    let q = descriptor(9020, 9011);
+    let p = descriptor(9010, 9011);
+    let now = Instant::now();
+    register(&service, &p, now);
+    complete(&service, &p, test_heartbeat(&p), now);
+    let p_binding = service
+        .bind_process_at_endpoint(p.process_id(), p.endpoint())
+        .unwrap();
+
+    let before_replacement = service.test_probe(&address(&p), now);
+    complete(&service, &p, test_heartbeat(&q), now);
+    let q_binding = service
+        .bind_process_at_endpoint(q.process_id(), q.endpoint())
+        .unwrap();
+    let prior = service.backend_rows().unwrap().pop().unwrap();
+    service.complete_probe(&before_replacement, test_heartbeat(&p), Some(now));
+    assert_eq!(only_process(&service), q.process_id());
+    assert!(
+        service.backend_rows().unwrap()[0]
+            .last_retired_responder_process_id
+            .is_none()
+    );
+
+    complete(
+        &service,
+        &p,
+        HeartbeatOutcome::Failed {
+            err: "network".into(),
+        },
+        now,
+    );
+    let failed = service.backend_rows().unwrap().pop().unwrap();
+    complete(&service, &p, test_heartbeat(&p), now);
+    let after = service.backend_rows().unwrap().pop().unwrap();
+    assert_eq!(
+        after.last_retired_responder_process_id.as_deref(),
+        Some(p.process_id().to_string().as_str())
+    );
+    assert!(after.diagnostic_status.contains("RetiredResponder"));
+    assert!(after.eligible);
+    assert_eq!(after.process_id, prior.process_id);
+    assert_eq!(after.endpoint, prior.endpoint);
+    assert_eq!(after.last_heartbeat_ms, failed.last_heartbeat_ms);
+    assert_eq!(after.last_heartbeat_result, failed.last_heartbeat_result);
+    assert_eq!(after.consecutive_heartbeat_failures, 1);
+    assert_eq!(
+        q_binding.observe().unwrap(),
+        WorkerProcessObservation::Current
+    );
+
+    complete(&service, &r, test_heartbeat(&r), now);
+    for retired in [&p, &q] {
+        complete(&service, &r, test_heartbeat(retired), now);
+        assert_eq!(only_process(&service), r.process_id());
+    }
+    service.with_state_at(Some(now + REGISTRATION_TTL), |state, _| {
+        assert!(state.registrations.is_empty())
+    });
+    register(&service, &p, now + REGISTRATION_TTL);
+    complete(&service, &p, test_heartbeat(&p), now + REGISTRATION_TTL);
+    assert_eq!(only_process(&service), p.process_id());
+    assert!(
+        service.backend_rows().unwrap()[0]
+            .last_retired_responder_process_id
+            .is_none()
+    );
+    assert_eq!(
+        p_binding.observe().unwrap(),
+        WorkerProcessObservation::Replaced {
+            current_process: q.process_id()
+        }
+    );
+    assert_eq!(
+        q_binding.observe().unwrap(),
+        WorkerProcessObservation::Replaced {
+            current_process: r.process_id()
+        }
+    );
+}
+
+#[test]
+fn failures_update_the_first_observation_and_withdraw_only_new_placement_at_threshold() {
+    let service = ClusterWorkerService::new_transient_for_test(2);
+    let p = descriptor(9010, 9011);
+    let now = Instant::now();
+    register(&service, &p, now);
+    let fail = || {
+        complete(
+            &service,
+            &p,
+            HeartbeatOutcome::Failed {
+                err: "probe timed out".into(),
+            },
+            now,
+        )
+    };
+    fail();
+    let row = &service.backend_rows().unwrap()[0];
+    assert!(row.process_id.is_none());
+    assert!(row.last_heartbeat_ms.is_some());
+    assert_eq!(row.last_heartbeat_result, Some("failed"));
+    assert_eq!(row.consecutive_heartbeat_failures, 1);
+    complete(&service, &p, test_heartbeat(&p), now);
+    let binding = service
+        .bind_process_at_endpoint(p.process_id(), p.endpoint())
+        .unwrap();
+    let mut changes = service.subscribe_changes();
+    fail();
+    assert_eq!(only_process(&service), p.process_id());
+    assert!(!changes.has_changed().unwrap());
+    fail();
+    assert!(service.snapshot().unwrap().targets().is_empty());
+    assert!(changes.has_changed().unwrap());
+    let _ = changes.borrow_and_update();
+    assert_eq!(
+        binding.observe().unwrap(),
+        WorkerProcessObservation::Unobservable
+    );
+    register(&service, &p, now);
+    assert!(!changes.has_changed().unwrap());
+    complete(&service, &p, test_heartbeat(&p), now);
+    assert_eq!(only_process(&service), p.process_id());
+    assert_eq!(
+        binding.observe().unwrap(),
+        WorkerProcessObservation::Current
+    );
+}
+
+#[test]
+fn invalid_endpoint_deployment_and_changed_descriptor_cannot_become_a_successor() {
+    let service = ClusterWorkerService::new_transient_for_test(1);
+    let p = descriptor(9010, 9011);
+    let now = Instant::now();
+    register(&service, &p, now);
+    let foreign_control = descriptor(9020, 9021);
+    complete(&service, &p, test_heartbeat(&foreign_control), now);
+    let row = &service.backend_rows().unwrap()[0];
+    assert!(row.process_id.is_none());
+    assert!(row.status_detail.contains("127.0.0.1:9011"));
+    assert!(row.status_detail.contains("127.0.0.1:9021"));
+
+    complete(&service, &p, test_heartbeat(&p), now);
+    let binding = service
+        .bind_process_at_endpoint(p.process_id(), p.endpoint())
+        .unwrap();
+    let foreign_deployment = descriptor_at(WorkerProcessId::new_v7(), 9020, 9011, VERSION, "other");
+    complete(&service, &p, test_heartbeat(&foreign_deployment), now);
+    assert!(service.snapshot().unwrap().targets().is_empty());
+    assert_eq!(
+        binding.observe().unwrap(),
+        WorkerProcessObservation::Unobservable
+    );
+    let changed_p = descriptor_at(p.process_id(), 9020, 9011, VERSION, "topology-test");
+    complete(&service, &p, test_heartbeat(&changed_p), now);
+    let row = &service.backend_rows().unwrap()[0];
+    assert!(row.diagnostic_status.contains("InvalidDescriptor"));
+    assert_eq!(row.endpoint.as_deref(), Some("127.0.0.1:9010"));
+    complete(&service, &p, test_heartbeat(&p), now);
+    assert_eq!(only_process(&service), p.process_id());
+}
+
+#[test]
+fn a_data_endpoint_conflict_cannot_replace_the_existing_owner() {
+    let service = ClusterWorkerService::new_transient_for_test(1);
+    let p = descriptor(9010, 9011);
+    let q = descriptor(9010, 9012);
+    service.observe_backend_for_test(&p);
+    service.observe_backend_for_test(&q);
+    let binding = service
+        .bind_process_at_endpoint(p.process_id(), p.endpoint())
+        .unwrap();
+    assert_eq!(only_process(&service), p.process_id());
+    let row = &service.backend_rows().unwrap()[1];
+    assert!(row.diagnostic_status.contains("DataEndpointConflict"));
+    assert!(row.identity_verified && !row.endpoint_owned && !row.eligible);
+    let now = Instant::now();
+    complete(
+        &service,
+        &p,
+        HeartbeatOutcome::Failed {
+            err: "network".into(),
+        },
+        now,
+    );
+    assert!(service.snapshot().unwrap().targets().is_empty());
+    complete(&service, &q, test_heartbeat(&q), now);
+    assert_eq!(only_process(&service), q.process_id());
+    assert_eq!(
+        binding.observe().unwrap(),
+        WorkerProcessObservation::Unobservable
+    );
+}
+
+#[test]
+fn draining_is_latched_and_admission_epoch_does_not_revise_placement() {
+    let service = ClusterWorkerService::new_transient_for_test(1);
+    let p = descriptor(9010, 9011);
+    service.observe_backend_for_test(&p);
+    let snapshot = service.snapshot().unwrap();
+    let now = Instant::now();
+    let mut renewed = test_heartbeat(&p);
+    if let HeartbeatOutcome::Ok {
+        admission_epoch_capability,
+        ..
+    } = &mut renewed
+    {
+        *admission_epoch_capability = AdmissionEpochCapability::try_from_bytes([8; 16]).unwrap();
+    }
+    complete(&service, &p, renewed, now);
+    assert_eq!(service.snapshot().unwrap().revision(), snapshot.revision());
+    assert!(service.validate_snapshot(&snapshot).is_ok());
+    let mut drained = test_heartbeat(&p);
+    if let HeartbeatOutcome::Ok { reported_state, .. } = &mut drained {
+        *reported_state = WorkerReportedState::Draining;
+    }
+    complete(&service, &p, drained, now);
+    complete(&service, &p, test_heartbeat(&p), now);
+    assert!(service.snapshot().unwrap().targets().is_empty());
+    assert_eq!(
+        service.backend_rows().unwrap()[0].reported_state.as_deref(),
+        Some("Draining")
+    );
+    service
+        .visit_backend_nodes(|node| {
+            assert_eq!(node.process_id, p.process_id());
+            assert_eq!(node.node_version, VERSION);
+            assert!(node.http_uri.is_none());
+            assert_eq!(node.state, BackendNodeState::Draining);
+            Ok::<_, ()>(())
+        })
+        .unwrap()
+        .unwrap();
+}
+
+#[test]
+fn version_mismatch_is_visible_without_changing_the_placement_revision() {
+    let service = ClusterWorkerService::new_transient_for_test(1);
+    let p = descriptor_at(
+        WorkerProcessId::new_v7(),
+        9010,
+        9011,
+        "another-release",
+        "topology-test",
+    );
+    let revision = service.subscribe_changes();
+    service.observe_backend_for_test(&p);
+    assert!(!revision.has_changed().unwrap());
+    let row = &service.backend_rows().unwrap()[0];
+    assert!(row.identity_verified && !row.eligible);
+    assert_eq!(row.version_status, "Mismatch");
+    assert!(row.status_detail.contains(VERSION) && row.status_detail.contains("another-release"));
+}
+
+#[test]
+fn placement_ordinals_follow_the_owned_data_endpoints() {
+    let service = ClusterWorkerService::new_transient_for_test(1);
+    let higher = descriptor(9012, 9020);
+    let lower = descriptor(9010, 9021);
+    service.observe_backend_for_test(&higher);
+    service.observe_backend_for_test(&lower);
+    let current = service.snapshot().unwrap();
+    assert_eq!(current.targets()[0].process_id(), Ok(lower.process_id()));
+    let replacement = descriptor(9010, 9021);
+    service.observe_backend_for_test(&replacement);
+    assert!(
+        matches!(service.validate_snapshot(&current), Err(WorkerTopologyValidationError::GenerationChanged { backend_idx: 0, captured_generation, current_generation, .. }) if captured_generation == lower.process_id() && current_generation == replacement.process_id())
+    );
+    assert_eq!(
+        service.snapshot().unwrap().targets()[1].process_id(),
+        Ok(higher.process_id())
+    );
+}
+
+#[test]
+fn management_snapshot_switches_from_starting_to_live_topology() {
+    let service = Arc::new(ClusterWorkerService::new_transient_for_test(1));
+    let reader = LateBoundWorkerClusterSnapshotReader::new(NodeVersion::try_new(VERSION).unwrap());
+    assert_eq!(
+        reader.backend_cluster_snapshot().eligible_backend_count(),
+        0
+    );
+    assert!(reader.backend_rows().is_err());
+    let p = descriptor(9010, 9011);
+    service.observe_backend_for_test(&p);
+    reader.install(service).unwrap();
+    assert_eq!(
+        reader.backend_cluster_snapshot().eligible_backend_count(),
+        1
+    );
+    assert!(reader.backend_rows().unwrap()[0].eligible);
+}
+
+#[tokio::test]
+async fn a_pending_address_does_not_serialize_periodic_and_first_pulls() {
+    let p = descriptor(9010, 9011);
+    let q = descriptor(9012, 9013);
+    let r = descriptor(9014, 9015);
+    let p_addr = address(&p);
+    let responders = BTreeMap::from([(address(&q), q.clone()), (address(&r), r.clone())]);
+    let (witness, mut probes) = tokio::sync::mpsc::unbounded_channel();
+    let mut service = ClusterWorkerService::new(
+        &ClusterWorkerOpenConfig::new(
+            ClusterRole::Coordinator,
+            NodeVersion::try_new(VERSION).unwrap(),
+            Duration::from_millis(20),
+            1,
+        )
+        .unwrap(),
+        "topology-test".into(),
+        move |endpoint, _| {
+            witness.send(endpoint.clone()).unwrap();
+            if endpoint == p_addr {
+                return Box::pin(std::future::pending());
+            }
+            let outcome = test_heartbeat(&responders[&endpoint]);
+            Box::pin(async move { outcome.into() })
+        },
+    );
+    service.runtime = Some(Handle::current());
+    let service = Arc::new(service);
+    register(&service, &p, Instant::now());
+    register(&service, &q, Instant::now());
+    service.start_heartbeat_manager().unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        let mut seen_q = 0;
+        while seen_q < 2 {
+            if probes.recv().await.unwrap() == address(&q) {
+                seen_q += 1;
+            }
+        }
+        register(&service, &r, Instant::now());
+        while probes.recv().await.unwrap() != address(&r) {}
+    })
+    .await
+    .unwrap();
+    service
+        .stop_heartbeat_manager_until(Instant::now() + Duration::from_secs(2))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn shared_deadline_retains_the_same_heartbeat_join_for_retry() {
+    let service = ClusterWorkerService::new_transient_for_test(1);
+    let (release, held) = tokio::sync::oneshot::channel();
+    *service.heartbeat_task.lock().unwrap() = Some(tokio::spawn(async {
+        held.await.unwrap();
+    }));
+    let error = service
+        .stop_heartbeat_manager_until(Instant::now())
+        .await
+        .unwrap_err();
+    assert!(error.contains("shared shutdown deadline"));
+    assert!(service.heartbeat_task.lock().unwrap().is_some());
+    release.send(()).unwrap();
+    service
+        .stop_heartbeat_manager_until(Instant::now() + Duration::from_secs(1))
+        .await
+        .unwrap();
+    assert!(service.heartbeat_task.lock().unwrap().is_none());
+}

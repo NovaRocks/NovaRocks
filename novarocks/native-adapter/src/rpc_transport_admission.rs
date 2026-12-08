@@ -37,7 +37,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use novarocks_execution_contract::result_support::ResultSupportGeometry;
-use novarocks_proto_codec::rpc::{FrontendRpcLane, RpcMethod};
+use novarocks_proto_codec::rpc::{CoordinatorRpcLane, RpcMethod};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 
 use crate::rpc_channel_identity::InlineRpcChannelIdentity;
@@ -111,18 +111,21 @@ impl AdmissionDimensions {
     /// every legal FE lane and both peer directions with their connecting and
     /// closing headroom, plus the handshake positions of each class.
     pub fn backend(g: &ResultSupportGeometry) -> io::Result<Self> {
-        let frontends = value(g.transport_authenticated_live_frontends_per_backend)?;
+        let coordinators = value(g.transport_authenticated_live_coordinators_per_worker)?;
         let connecting = value(g.transport_connecting_positions_per_lane)?;
         let closing = value(g.transport_closing_positions_per_lane)?;
         let fe_live = add(
             add(
-                value(g.transport_connections_per_frontend_backend_result)?,
-                value(g.transport_connections_per_frontend_backend_observation)?,
+                value(g.transport_connections_per_coordinator_worker_result)?,
+                value(g.transport_connections_per_coordinator_worker_observation)?,
             )?,
-            value(g.transport_connections_per_frontend_backend_submission)?,
+            value(g.transport_connections_per_coordinator_worker_submission)?,
         )?;
-        // FE data is incoming only: frontends * (live + 3 lanes * (connecting + closing)).
-        let incoming_fe_data = mul(frontends, add(fe_live, mul(3, add(connecting, closing)?)?)?)?;
+        // FE data is incoming only: coordinators * (live + 3 lanes * (connecting + closing)).
+        let incoming_fe_data = mul(
+            coordinators,
+            add(fe_live, mul(3, add(connecting, closing)?)?)?,
+        )?;
         let exchange = add(
             value(g.transport_exchange_connections_per_peer)?,
             add(
@@ -139,17 +142,17 @@ impl AdmissionDimensions {
         )?;
         // Both peer directions conservatively include every live peer.
         let peer_data = mul(
-            mul(2, value(g.transport_maximum_live_backends)?)?,
+            mul(2, value(g.transport_maximum_live_workers)?)?,
             add(exchange, filters)?,
         )?;
         let data_handshakes = value(g.transport_data_handshake_positions)?;
         let control_handshakes = value(g.transport_control_handshake_positions)?;
         let data_floor = add(add(incoming_fe_data, peer_data)?, data_handshakes)?;
-        // Incoming lifecycle lane per frontend, with connecting/closing headroom.
+        // Incoming lifecycle lane per coordinator, with connecting/closing headroom.
         let control_lane = mul(
-            frontends,
+            coordinators,
             add(
-                value(g.transport_connections_per_frontend_backend_lifecycle_control)?,
+                value(g.transport_connections_per_coordinator_worker_lifecycle_control)?,
                 add(connecting, closing)?,
             )?,
         )?;
@@ -169,23 +172,23 @@ impl AdmissionDimensions {
         })
     }
 
-    /// Checked arithmetic over a Frontend's outgoing lanes: for every live
+    /// Checked arithmetic over a Coordinator's outgoing lanes: for every live
     /// Backend, each lane's connections with their connecting and closing
     /// headroom. A dial (including Tonic's internal reconnect) holds one
     /// handshake position until its IO is established; each lane of each
     /// Backend may have its connecting positions in flight at once.
-    pub fn frontend(g: &ResultSupportGeometry) -> io::Result<Self> {
-        let backends = value(g.transport_maximum_live_backends)?;
+    pub fn coordinator(g: &ResultSupportGeometry) -> io::Result<Self> {
+        let backends = value(g.transport_maximum_live_workers)?;
         let connecting = value(g.transport_connecting_positions_per_lane)?;
         let tails = add(connecting, value(g.transport_closing_positions_per_lane)?)?;
         let data_live = add(
             add(
-                value(g.transport_connections_per_frontend_backend_result)?,
-                value(g.transport_connections_per_frontend_backend_observation)?,
+                value(g.transport_connections_per_coordinator_worker_result)?,
+                value(g.transport_connections_per_coordinator_worker_observation)?,
             )?,
-            value(g.transport_connections_per_frontend_backend_submission)?,
+            value(g.transport_connections_per_coordinator_worker_submission)?,
         )?;
-        let control_live = value(g.transport_connections_per_frontend_backend_lifecycle_control)?;
+        let control_live = value(g.transport_connections_per_coordinator_worker_lifecycle_control)?;
         let data_positions = mul(backends, add(data_live, mul(3, tails)?)?)?;
         let control_positions = mul(backends, add(control_live, tails)?)?;
         let data_handshakes = mul(backends, mul(3, connecting)?)?;
@@ -209,11 +212,11 @@ impl AdmissionDimensions {
 }
 
 /// Which role's lanes an admission serves. A Backend serves RPC lanes and
-/// dials its peers. A Frontend dials Backend lanes.
+/// dials its peers. A Coordinator dials Backend lanes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TransportRole {
-    Backend,
-    Frontend,
+    Worker,
+    Coordinator,
 }
 
 struct ClassState {
@@ -236,16 +239,16 @@ impl ClassState {
     }
 }
 
-// Fixed observations of the original Frontend call/body holders, not capacity.
+// Fixed observations of the original Coordinator call/body holders, not capacity.
 #[derive(Default)]
-struct FrontendOutgoingState {
+struct CoordinatorOutgoingState {
     closed: bool,
     requests: [usize; 4],
 }
 
-/// Frontend outgoing public-exit observations.
+/// Coordinator outgoing public-exit observations.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct FrontendOutgoingSnapshot {
+pub struct CoordinatorOutgoingSnapshot {
     pub closed: bool,
     pub data_connections: usize,
     pub control_connections: usize,
@@ -255,7 +258,7 @@ pub struct FrontendOutgoingSnapshot {
     pub requests: [usize; 4],
 }
 
-impl FrontendOutgoingSnapshot {
+impl CoordinatorOutgoingSnapshot {
     pub fn is_drained(&self) -> bool {
         self.closed
             && self.data_connections == 0
@@ -275,8 +278,8 @@ struct Core {
     incoming_streams: [RpcLaneStreamGate; RpcLane::COUNT],
     root_result_ingress_owners: usize,
     observer: SharedObserver,
-    frontend_outgoing: Mutex<FrontendOutgoingState>,
-    frontend_outgoing_changed: Arc<Notify>,
+    coordinator_outgoing: Mutex<CoordinatorOutgoingState>,
+    coordinator_outgoing_changed: Arc<Notify>,
 }
 
 /// Stream positions a Backend serves per lane: every legal connection of the
@@ -286,27 +289,27 @@ pub fn incoming_lane_stream_limit(
     lane: RpcLane,
     g: &ResultSupportGeometry,
 ) -> io::Result<usize> {
-    if role == TransportRole::Frontend {
+    if role == TransportRole::Coordinator {
         return Ok(0);
     }
-    let frontends = value(g.transport_authenticated_live_frontends_per_backend)?;
-    let backends = value(g.transport_maximum_live_backends)?;
+    let coordinators = value(g.transport_authenticated_live_coordinators_per_worker)?;
+    let backends = value(g.transport_maximum_live_workers)?;
     let connections = match lane {
         RpcLane::ResultData => mul(
-            frontends,
-            value(g.transport_connections_per_frontend_backend_result)?,
+            coordinators,
+            value(g.transport_connections_per_coordinator_worker_result)?,
         )?,
         RpcLane::Submission => mul(
-            frontends,
-            value(g.transport_connections_per_frontend_backend_submission)?,
+            coordinators,
+            value(g.transport_connections_per_coordinator_worker_submission)?,
         )?,
         RpcLane::Observation => mul(
-            frontends,
-            value(g.transport_connections_per_frontend_backend_observation)?,
+            coordinators,
+            value(g.transport_connections_per_coordinator_worker_observation)?,
         )?,
         RpcLane::LifecycleControl => mul(
-            frontends,
-            value(g.transport_connections_per_frontend_backend_lifecycle_control)?,
+            coordinators,
+            value(g.transport_connections_per_coordinator_worker_lifecycle_control)?,
         )?,
         RpcLane::Exchange => mul(backends, value(g.transport_exchange_connections_per_peer)?)?,
         RpcLane::RuntimeFilter => mul(
@@ -326,12 +329,12 @@ pub fn root_result_ingress_owner_limit(
     role: TransportRole,
     g: &ResultSupportGeometry,
 ) -> io::Result<usize> {
-    if role == TransportRole::Frontend {
+    if role == TransportRole::Coordinator {
         return Ok(0);
     }
     let roots = mul(
-        value(g.transport_authenticated_live_frontends_per_backend)?,
-        value(g.transport_worst_case_roots_per_frontend_per_backend)?,
+        value(g.transport_authenticated_live_coordinators_per_worker)?,
+        value(g.transport_worst_case_roots_per_coordinator_per_worker)?,
     )?;
     // Retain the existing tail allowance for the ingress gate and Worker
     // request pool. The extra send-holder term is sizing headroom, not a
@@ -375,23 +378,23 @@ impl RpcTransportAdmission {
     /// The Backend role's admission from the frozen geometry.
     pub fn backend(observer: Option<Arc<dyn RpcTransportObserver>>) -> io::Result<Self> {
         Self::with_parts(
-            TransportRole::Backend,
+            TransportRole::Worker,
             AdmissionDimensions::frozen()?,
             observer,
         )
     }
 
-    /// The Frontend role's outgoing and incoming membership admission from the frozen geometry.
-    pub fn frontend(observer: Option<Arc<dyn RpcTransportObserver>>) -> io::Result<Self> {
+    /// The Coordinator role's outgoing and incoming membership admission from the frozen geometry.
+    pub fn coordinator(observer: Option<Arc<dyn RpcTransportObserver>>) -> io::Result<Self> {
         Self::with_parts(
-            TransportRole::Frontend,
-            AdmissionDimensions::frontend(&ResultSupportGeometry::V1)?,
+            TransportRole::Coordinator,
+            AdmissionDimensions::coordinator(&ResultSupportGeometry::V1)?,
             observer,
         )
     }
 
     pub fn with_dimensions(dimensions: AdmissionDimensions) -> io::Result<Self> {
-        Self::with_parts(TransportRole::Backend, dimensions, None)
+        Self::with_parts(TransportRole::Worker, dimensions, None)
     }
 
     pub(crate) fn with_parts(
@@ -426,8 +429,8 @@ impl RpcTransportAdmission {
                 incoming_streams,
                 root_result_ingress_owners,
                 observer,
-                frontend_outgoing: Mutex::new(FrontendOutgoingState::default()),
-                frontend_outgoing_changed: Arc::new(Notify::new()),
+                coordinator_outgoing: Mutex::new(CoordinatorOutgoingState::default()),
+                coordinator_outgoing_changed: Arc::new(Notify::new()),
             }),
         };
         for class in [TransportClass::Data, TransportClass::Control] {
@@ -437,16 +440,16 @@ impl RpcTransportAdmission {
         Ok(admission)
     }
 
-    /// Close only this Frontend's outgoing RPC capability. Existing holders
+    /// Close only this Coordinator's outgoing RPC capability. Existing holders
     /// retain their original positions until their public exits.
-    pub fn close_frontend_outgoing(&self) -> io::Result<()> {
-        if self.core.role != TransportRole::Frontend {
+    pub fn close_coordinator_outgoing(&self) -> io::Result<()> {
+        if self.core.role != TransportRole::Coordinator {
             return Err(invalid());
         }
         {
             let mut state = self
                 .core
-                .frontend_outgoing
+                .coordinator_outgoing
                 .lock()
                 .expect("outgoing state lock");
             // The same lock linearizes call registration against close. Dial
@@ -457,20 +460,20 @@ impl RpcTransportAdmission {
             }
             state.closed = true;
         }
-        self.core.frontend_outgoing_changed.notify_waiters();
+        self.core.coordinator_outgoing_changed.notify_waiters();
         Ok(())
     }
 
-    pub fn frontend_outgoing_snapshot(&self) -> io::Result<FrontendOutgoingSnapshot> {
-        if self.core.role != TransportRole::Frontend {
+    pub fn coordinator_outgoing_snapshot(&self) -> io::Result<CoordinatorOutgoingSnapshot> {
+        if self.core.role != TransportRole::Coordinator {
             return Err(invalid());
         }
         let state = self
             .core
-            .frontend_outgoing
+            .coordinator_outgoing
             .lock()
             .expect("outgoing state lock");
-        Ok(FrontendOutgoingSnapshot {
+        Ok(CoordinatorOutgoingSnapshot {
             closed: state.closed,
             data_connections: self.positions(TransportClass::Data)
                 - self.available_positions(TransportClass::Data),
@@ -486,21 +489,21 @@ impl RpcTransportAdmission {
 
     /// Observe the closed role's original exits using the caller's original
     /// absolute deadline. A timeout consumes no holder and permits retry.
-    pub async fn wait_frontend_outgoing_until(
+    pub async fn wait_coordinator_outgoing_until(
         &self,
         deadline: tokio::time::Instant,
     ) -> io::Result<()> {
-        if self.core.role != TransportRole::Frontend {
+        if self.core.role != TransportRole::Coordinator {
             return Err(invalid());
         }
         loop {
             if tokio::time::Instant::now() >= deadline {
                 return Err(io::ErrorKind::TimedOut.into());
             }
-            let changed = self.core.frontend_outgoing_changed.notified();
+            let changed = self.core.coordinator_outgoing_changed.notified();
             tokio::pin!(changed);
             changed.as_mut().enable();
-            if self.frontend_outgoing_snapshot()?.is_drained() {
+            if self.coordinator_outgoing_snapshot()?.is_drained() {
                 if tokio::time::Instant::now() >= deadline {
                     return Err(io::ErrorKind::TimedOut.into());
                 }
@@ -512,9 +515,9 @@ impl RpcTransportAdmission {
         }
     }
 
-    pub(crate) fn frontend_outgoing_is_closed(&self) -> bool {
+    pub(crate) fn coordinator_outgoing_is_closed(&self) -> bool {
         self.core
-            .frontend_outgoing
+            .coordinator_outgoing
             .lock()
             .expect("outgoing state lock")
             .closed
@@ -523,23 +526,23 @@ impl RpcTransportAdmission {
     /// Read-only readiness hint from actual original outgoing permit exits or
     /// close. Notification grants no dial/call position; callers retry the
     /// same typed admission transaction after registering before its attempt.
-    pub fn frontend_outgoing_notified(&self) -> tokio::sync::futures::OwnedNotified {
-        Arc::clone(&self.core.frontend_outgoing_changed).notified_owned()
+    pub fn coordinator_outgoing_notified(&self) -> tokio::sync::futures::OwnedNotified {
+        Arc::clone(&self.core.coordinator_outgoing_changed).notified_owned()
     }
 
     /// Register the original outgoing request at its actual dispatch boundary.
     /// This is an exit observation, not another admission position or wallet.
-    pub(crate) fn register_frontend_outgoing_call(
+    pub(crate) fn register_coordinator_outgoing_call(
         &self,
         lane: RpcLane,
-    ) -> io::Result<FrontendOutgoingCallExit> {
-        if self.core.role != TransportRole::Frontend || lane.index() >= 4 {
+    ) -> io::Result<CoordinatorOutgoingCallExit> {
+        if self.core.role != TransportRole::Coordinator || lane.index() >= 4 {
             return Err(invalid());
         }
         {
             let mut state = self
                 .core
-                .frontend_outgoing
+                .coordinator_outgoing
                 .lock()
                 .expect("outgoing state lock");
             if state.closed {
@@ -549,7 +552,7 @@ impl RpcTransportAdmission {
                 .checked_add(1)
                 .ok_or_else(invalid)?;
         }
-        Ok(FrontendOutgoingCallExit {
+        Ok(CoordinatorOutgoingCallExit {
             admission: self.clone(),
             lane,
         })
@@ -720,9 +723,9 @@ impl RpcTransportAdmission {
         })
     }
 
-    /// Admit one Frontend dial of `lane`, before any IO.
-    pub(crate) fn try_dial_lane(&self, lane: FrontendRpcLane) -> io::Result<DialAdmission> {
-        let lane = RpcLane::frontend(lane);
+    /// Admit one Coordinator dial of `lane`, before any IO.
+    pub(crate) fn try_dial_lane(&self, lane: CoordinatorRpcLane) -> io::Result<DialAdmission> {
+        let lane = RpcLane::coordinator(lane);
         let (physical, handshake) = self.try_positions(lane.class())?;
         Ok(DialAdmission {
             connection: RpcConnectionPermit {
@@ -751,7 +754,7 @@ impl Drop for ClassPermit {
         // Wake from the original permit return, before optional diagnostics.
         self.admission
             .core
-            .frontend_outgoing_changed
+            .coordinator_outgoing_changed
             .notify_waiters();
         self.admission.publish(self.class, self.kind);
     }
@@ -759,18 +762,18 @@ impl Drop for ClassPermit {
 
 /// An observation carried by the existing original stream holder. It grants
 /// no position and drops only at that holder's public exit.
-pub(crate) struct FrontendOutgoingCallExit {
+pub(crate) struct CoordinatorOutgoingCallExit {
     admission: RpcTransportAdmission,
     lane: RpcLane,
 }
 
-impl Drop for FrontendOutgoingCallExit {
+impl Drop for CoordinatorOutgoingCallExit {
     fn drop(&mut self) {
         {
             let mut state = self
                 .admission
                 .core
-                .frontend_outgoing
+                .coordinator_outgoing
                 .lock()
                 .expect("outgoing state lock");
             state.requests[self.lane.index()] = state.requests[self.lane.index()]
@@ -779,7 +782,7 @@ impl Drop for FrontendOutgoingCallExit {
         }
         self.admission
             .core
-            .frontend_outgoing_changed
+            .coordinator_outgoing_changed
             .notify_waiters();
     }
 }
@@ -990,19 +993,19 @@ mod tests {
     fn root_ingress_owner_geometry_covers_live_streams_and_both_root_tail_owners() {
         let g = ResultSupportGeometry::V1;
         assert_eq!(
-            root_result_ingress_owner_limit(TransportRole::Backend, &g).unwrap(),
+            root_result_ingress_owner_limit(TransportRole::Worker, &g).unwrap(),
             45_184
         );
         assert_eq!(
-            root_result_ingress_owner_limit(TransportRole::Frontend, &g).unwrap(),
+            root_result_ingress_owner_limit(TransportRole::Coordinator, &g).unwrap(),
             0
         );
         let mut invalid = g;
-        invalid.transport_worst_case_roots_per_frontend_per_backend = u64::MAX;
-        assert!(root_result_ingress_owner_limit(TransportRole::Backend, &invalid).is_err());
+        invalid.transport_worst_case_roots_per_coordinator_per_worker = u64::MAX;
+        assert!(root_result_ingress_owner_limit(TransportRole::Worker, &invalid).is_err());
         invalid = g;
         invalid.root_maximum_root_drivers = u64::MAX;
-        assert!(root_result_ingress_owner_limit(TransportRole::Backend, &invalid).is_err());
+        assert!(root_result_ingress_owner_limit(TransportRole::Worker, &invalid).is_err());
     }
 
     fn small() -> RpcTransportAdmission {

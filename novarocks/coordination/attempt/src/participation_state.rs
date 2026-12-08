@@ -19,7 +19,7 @@ use novarocks_execution_contract::ParticipationState;
 
 /// An event in the coordinator's view of a remote query context.
 ///
-/// This state machine governs what the frontend may send or conclude. It does
+/// This state machine governs what the coordinator may send or conclude. It does
 /// not authorize a Worker-side lifecycle mutation.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum ParticipationEvent {

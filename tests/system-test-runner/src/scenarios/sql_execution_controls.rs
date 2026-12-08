@@ -394,7 +394,7 @@ impl SqlIntentOwner {
         let root = plan.reserve_transport("query-lifecycle-faults")?;
         let mut launches = BTreeMap::new();
         for role in
-            std::iter::once(RoleSlot::Frontend).chain((0..cluster_size).map(RoleSlot::Backend))
+            std::iter::once(RoleSlot::Coordinator).chain((0..cluster_size).map(RoleSlot::Backend))
         {
             launches.insert(
                 role,
@@ -406,13 +406,13 @@ impl SqlIntentOwner {
         }
         let secret = plan.fresh_domain_secret()?;
         add(
-            launches.get_mut(&RoleSlot::Frontend).unwrap(),
+            launches.get_mut(&RoleSlot::Coordinator).unwrap(),
             "statement-observation",
             json!({"action":"observe","bearer_secret":secret}),
         );
         if matches!(refinement, Some(StatementRefinement::RootObservation)) {
             add(
-                launches.get_mut(&RoleSlot::Frontend).unwrap(),
+                launches.get_mut(&RoleSlot::Coordinator).unwrap(),
                 "root-observation",
                 json!({"action":"observe"}),
             );
@@ -437,7 +437,7 @@ impl SqlIntentOwner {
             if let Some(StatementRefinement::ManifestSplitOpen(targets)) = refinement {
                 let target = &targets[statement_index];
                 add(
-                    launches.get_mut(&RoleSlot::Frontend).unwrap(),
+                    launches.get_mut(&RoleSlot::Coordinator).unwrap(),
                     "iceberg-manifest-pruning",
                     json!({
                         "action": "hold-split-open",
@@ -453,7 +453,7 @@ impl SqlIntentOwner {
                 && statement_index == 0
             {
                 add(
-                    launches.get_mut(&RoleSlot::Frontend).unwrap(),
+                    launches.get_mut(&RoleSlot::Coordinator).unwrap(),
                     "result-handoff",
                     json!({"action":"await-terminal-before-protocol", "statement_run_token":token}),
                 );
@@ -486,7 +486,7 @@ impl SqlIntentOwner {
                     fault["hold_split_consumption_until_replay"] = json!(true);
                 }
                 add(
-                    launches.get_mut(&RoleSlot::Frontend).unwrap(),
+                    launches.get_mut(&RoleSlot::Coordinator).unwrap(),
                     "native",
                     bind,
                 );
@@ -521,7 +521,7 @@ impl SqlIntentOwner {
                     observe["attempt_id"] = json!(attempt);
                 }
                 add(
-                    launches.get_mut(&RoleSlot::Frontend).unwrap(),
+                    launches.get_mut(&RoleSlot::Coordinator).unwrap(),
                     "execution-observation",
                     bind,
                 );
@@ -547,7 +547,7 @@ impl SqlIntentOwner {
                 plan.authorize_ordinary_launch(&launch.reference)?;
             } else {
                 let owner = match role {
-                    RoleSlot::Frontend => "novarocks-frontend",
+                    RoleSlot::Coordinator => "novarocks-coordinator",
                     RoleSlot::Backend(_) => "novarocks-native-adapter",
                 };
                 plan.authorize_launch(
@@ -724,17 +724,17 @@ mod tests {
         let summaries = plan.planned_launch_summaries();
         let launches = summaries.as_array().unwrap();
         for index in 0..3 {
-            let backend_launches = launches
+            let worker_launches = launches
                 .iter()
                 .filter(|launch| launch["role"] == format!("be-{index}"))
                 .collect::<Vec<_>>();
-            assert_eq!(backend_launches.len(), 2);
+            assert_eq!(worker_launches.len(), 2);
             assert_ne!(
-                backend_launches[0]["session_id"],
-                backend_launches[1]["session_id"]
+                worker_launches[0]["session_id"],
+                worker_launches[1]["session_id"]
             );
-            assert_eq!(backend_launches[1]["ordinary"], true);
-            assert!(backend_launches[1]["grants"].as_array().unwrap().is_empty());
+            assert_eq!(worker_launches[1]["ordinary"], true);
+            assert!(worker_launches[1]["grants"].as_array().unwrap().is_empty());
         }
         let frozen = owner.0.lock().unwrap();
         assert_eq!(frozen.as_ref().unwrap()._replacement_references.len(), 3);

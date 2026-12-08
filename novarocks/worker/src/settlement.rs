@@ -603,7 +603,7 @@ mod tests {
             .unwrap(),
             novarocks_types::identity::StageId::new(1).unwrap(),
             novarocks_types::identity::TaskId::new(1).unwrap(),
-            novarocks_types::identity::BackendProcessId::new_v7(),
+            novarocks_types::identity::WorkerProcessId::new_v7(),
         );
         let (settlement_custody, permit) = SettlementCustody::from_admitted(
             identity,

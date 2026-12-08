@@ -133,7 +133,7 @@ impl Scenario for AggregateResetColdRecovery {
             conn,
             Arm::OldT5,
         )?;
-        restart_frontend(
+        restart_coordinator(
             context,
             "launch the separate original A with the single T6 hold",
         )?;

@@ -39,10 +39,11 @@ fn node_wins_before_reference_resolution_and_data_root_is_literal() {
     .unwrap();
     fs::write(etc.join("jvm.config"), b"-Dhttp-server.http.port=18081\n").unwrap();
 
-    let mut role = RoleDirectory::read_with_env(&etc, &cwd, &cwd, ClusterRole::Fe, true, |key| {
-        panic!("Unexpected lookup {key}")
-    })
-    .unwrap();
+    let mut role =
+        RoleDirectory::read_with_env(&etc, &cwd, &cwd, ClusterRole::Coordinator, true, |key| {
+            panic!("Unexpected lookup {key}")
+        })
+        .unwrap();
     let env = role
         .take_public(public_declaration("node.environment"))
         .unwrap()
@@ -97,13 +98,19 @@ fn a_whole_reference_has_field_specific_visibility_and_one_lookup() {
 
     let lookups = Rc::new(Cell::new(0));
     let observations = Rc::clone(&lookups);
-    let mut role =
-        RoleDirectory::read_with_env(&cwd, &cwd, &cwd, ClusterRole::Fe, true, move |key| {
+    let mut role = RoleDirectory::read_with_env(
+        &cwd,
+        &cwd,
+        &cwd,
+        ClusterRole::Coordinator,
+        true,
+        move |key| {
             assert_eq!(key, "NAME");
             observations.set(observations.get() + 1);
             Some(OsString::from("public_canary"))
-        })
-        .unwrap();
+        },
+    )
+    .unwrap();
     let public = role
         .take_public(public_declaration("node.environment"))
         .unwrap()
@@ -154,7 +161,7 @@ fn wrong_field_and_mixed_or_case_changed_reference_refuse_without_lookup() {
     let temp = tempfile::tempdir().unwrap();
     let cwd = temp.path().canonicalize().unwrap();
     let read = || {
-        RoleDirectory::read_with_env(&cwd, &cwd, &cwd, ClusterRole::Fe, true, |key| {
+        RoleDirectory::read_with_env(&cwd, &cwd, &cwd, ClusterRole::Coordinator, true, |key| {
             panic!("Unexpected lookup {key}")
         })
     };
@@ -205,31 +212,31 @@ fn role_and_catalog_mode_refuse_before_unselected_reference_resolution() {
     let cwd = temporary.path().canonicalize().unwrap();
     for (role, development_controls, settings, expected_key) in [
         (
-            ClusterRole::Be,
+            ClusterRole::Worker,
             true,
             "catalog.management=${ENV:MODE}",
             "coordinator",
         ),
         (
-            ClusterRole::Fe,
+            ClusterRole::Coordinator,
             false,
             "catalog.management=dynamic\ncatalog.store=${ENV:STORE}",
             CATALOG_MANAGEMENT,
         ),
         (
-            ClusterRole::Fe,
+            ClusterRole::Coordinator,
             true,
             "catalog.store=${ENV:STORE}",
             CATALOG_STORE,
         ),
         (
-            ClusterRole::Be,
+            ClusterRole::Worker,
             true,
             "coordinator=false\ncatalog.management=dynamic\ncatalog.store=${ENV:STORE}",
             CATALOG_STORE,
         ),
         (
-            ClusterRole::Fe,
+            ClusterRole::Coordinator,
             true,
             "catalog.management=dynamic\ncatalog.store=memory\nplugin.config-dir=${ENV:CATALOG_DIR}",
             "plugin.config-dir",
@@ -287,14 +294,20 @@ fn selected_publication_pins_sidecar_catalog_root_and_level_file() {
 
     let switch = active.clone();
     let replacement = second.clone();
-    let mut role =
-        RoleDirectory::read_with_env(&active, &cwd, &cwd, ClusterRole::Fe, true, move |key| {
+    let mut role = RoleDirectory::read_with_env(
+        &active,
+        &cwd,
+        &cwd,
+        ClusterRole::Coordinator,
+        true,
+        move |key| {
             assert_eq!(key, "SELECT_ROLE");
             fs::remove_file(&switch).unwrap();
             symlink(&replacement, &switch).unwrap();
             Some(OsString::from("true"))
-        })
-        .unwrap();
+        },
+    )
+    .unwrap();
     assert_eq!(role.etc_dir(), first);
     assert!(role.loader_path("etc/catalog/first.properties").is_file());
     let local_user = role
@@ -316,7 +329,7 @@ fn selected_publication_pins_sidecar_catalog_root_and_level_file() {
         &active,
         &cwd,
         &cwd,
-        ClusterRole::Fe,
+        ClusterRole::Coordinator,
         cfg!(novarocks_dev_controls),
         |key| std::env::var_os(key),
     )
@@ -341,12 +354,18 @@ fn an_explicit_private_log_file_error_retains_source_without_expanded_path() {
     let canary = "private_logging_path";
     fs::create_dir(cwd.join(canary)).unwrap();
 
-    let mut role =
-        RoleDirectory::read_with_env(&cwd, &cwd, &cwd, ClusterRole::Fe, true, move |key| {
+    let mut role = RoleDirectory::read_with_env(
+        &cwd,
+        &cwd,
+        &cwd,
+        ClusterRole::Coordinator,
+        true,
+        move |key| {
             assert_eq!(key, "LOG");
             Some(OsString::from(canary))
-        })
-        .unwrap();
+        },
+    )
+    .unwrap();
     assert_eq!(
         role.take_public(public_declaration("log.path"))
             .unwrap()
@@ -390,12 +409,18 @@ fn malformed_private_log_settings_are_attributed_to_the_winning_path_setting() {
         ),
     ] {
         fs::write(cwd.join(private_path), content).unwrap();
-        let mut role =
-            RoleDirectory::read_with_env(&cwd, &cwd, &cwd, ClusterRole::Fe, true, move |key| {
+        let mut role = RoleDirectory::read_with_env(
+            &cwd,
+            &cwd,
+            &cwd,
+            ClusterRole::Coordinator,
+            true,
+            move |key| {
                 assert_eq!(key, "LOG");
                 Some(OsString::from(private_path))
-            })
-            .unwrap();
+            },
+        )
+        .unwrap();
         let error = role.take_logging_levels().err().unwrap();
         assert_eq!(error.kind, kind);
         assert_eq!(error.source.path, config);
@@ -426,7 +451,7 @@ fn consumed_public_winner_remains_available_for_later_diagnostics() {
         &cwd,
         &cwd,
         &cwd,
-        ClusterRole::Fe,
+        ClusterRole::Coordinator,
         cfg!(novarocks_dev_controls),
         |key| std::env::var_os(key),
     )
@@ -459,7 +484,7 @@ fn alias_conflicts_and_sidecar_wrong_domain_are_rejected() {
         &cwd,
         &cwd,
         &cwd,
-        ClusterRole::Fe,
+        ClusterRole::Coordinator,
         cfg!(novarocks_dev_controls),
         |key| std::env::var_os(key),
     )
@@ -476,7 +501,7 @@ fn alias_conflicts_and_sidecar_wrong_domain_are_rejected() {
         &cwd,
         &cwd,
         &cwd,
-        ClusterRole::Fe,
+        ClusterRole::Coordinator,
         cfg!(novarocks_dev_controls),
         |key| std::env::var_os(key),
     )

@@ -193,13 +193,13 @@ impl Owner {
         let root = plan.reserve_transport("connector-observations")?;
         let mut launches: BTreeMap<(RoleSlot, usize), (RoleLaunchReference, Vec<DomainGrant>)> =
             BTreeMap::new();
-        for role in std::iter::once(RoleSlot::Frontend).chain((0..3).map(RoleSlot::Backend)) {
+        for role in std::iter::once(RoleSlot::Coordinator).chain((0..3).map(RoleSlot::Backend)) {
             launches.insert((role, 0), (plan.reserve_launch(role)?, vec![]));
         }
         if fe_restart {
             launches.insert(
-                (RoleSlot::Frontend, 1),
-                (plan.reserve_launch(RoleSlot::Frontend)?, vec![]),
+                (RoleSlot::Coordinator, 1),
+                (plan.reserve_launch(RoleSlot::Coordinator)?, vec![]),
             );
         }
         let mut replacements = BTreeSet::new();
@@ -218,7 +218,7 @@ impl Owner {
                 !spec.sql.trim().is_empty(),
                 "connector statement SQL must be complete"
             );
-            let fe = (RoleSlot::Frontend, spec.fe_launch);
+            let fe = (RoleSlot::Coordinator, spec.fe_launch);
             ensure!(
                 launches.contains_key(&fe),
                 "connector query lacks its reserved FE launch"
@@ -305,10 +305,10 @@ impl Owner {
             if grants.is_empty() {
                 plan.authorize_ordinary_launch(&reference)?;
             } else {
-                let owners = if role == RoleSlot::Frontend {
+                let owners = if role == RoleSlot::Coordinator {
                     &[
                         "novarocks-server",
-                        "novarocks-frontend",
+                        "novarocks-coordinator",
                         "novarocks-native-adapter",
                     ][..]
                 } else {
@@ -1017,13 +1017,13 @@ mod tests {
             )
             .unwrap();
         let summary = plan.planned_launch_summaries();
-        let frontend = summary
+        let coordinator = summary
             .as_array()
             .unwrap()
             .iter()
             .find(|role| role["role"] == "fe")
             .unwrap();
-        assert_eq!(frontend["grants"].as_array().unwrap().len(), 45);
+        assert_eq!(coordinator["grants"].as_array().unwrap().len(), 45);
     }
 
     #[test]

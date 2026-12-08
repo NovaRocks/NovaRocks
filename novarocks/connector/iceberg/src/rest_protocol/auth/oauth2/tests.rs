@@ -52,7 +52,7 @@ fn owner(
         http_headers: None,
         server_routing_headers: None,
         allowed_credential_origins: Default::default(),
-        vended_credentials_enabled: role == ClusterRole::Be,
+        vended_credentials_enabled: role == ClusterRole::Worker,
         authentication: IcebergRestDeploymentAuthentication::OAuth2(oauth2),
     })
     .unwrap();
@@ -90,7 +90,7 @@ fn bearer_jwt(exp: i64) -> String {
 async fn secret_only_omits_client_id_and_opaque_token_is_reused() {
     let server = TestServer::start(Script::new().on("POST", PATH, Reply::token("opaque-result")));
     let owner = owner(
-        ClusterRole::Fe,
+        ClusterRole::Coordinator,
         &server,
         IcebergOAuth2DeploymentInput {
             credential: Some("local-secret"),
@@ -119,21 +119,21 @@ async fn secret_only_omits_client_id_and_opaque_token_is_reused() {
 }
 
 #[tokio::test]
-async fn frontend_initializes_with_bearer_and_credential_while_backend_uses_its_bearer() {
+async fn coordinator_initializes_with_bearer_and_credential_while_backend_uses_its_bearer() {
     let server =
-        TestServer::start(Script::new().on("POST", PATH, Reply::token("frontend-session")));
+        TestServer::start(Script::new().on("POST", PATH, Reply::token("coordinator-session")));
     let input = || IcebergOAuth2DeploymentInput {
         credential: Some("id:role-secret"),
         token: Some("configured-token"),
         ..Default::default()
     };
-    let fe = owner(ClusterRole::Fe, &server, input());
-    let be = owner(ClusterRole::Be, &server, input());
+    let fe = owner(ClusterRole::Coordinator, &server, input());
+    let be = owner(ClusterRole::Worker, &server, input());
 
     assert_eq!(authorization(&be).await, "Bearer configured-token");
     assert!(server.requests().is_empty());
-    assert_eq!(authorization(&fe).await, "Bearer frontend-session");
-    assert_eq!(authorization(&fe).await, "Bearer frontend-session");
+    assert_eq!(authorization(&fe).await, "Bearer coordinator-session");
+    assert_eq!(authorization(&fe).await, "Bearer coordinator-session");
     assert_eq!(authorization(&be).await, "Bearer configured-token");
 
     let requests = server.requests_to("POST", PATH);
@@ -160,7 +160,7 @@ async fn expired_bearer_uses_only_the_selected_renewal_grant() {
     for exchange_enabled in [true, false] {
         let server = TestServer::start(Script::new().on("POST", PATH, Reply::token("renewed")));
         let owner = owner(
-            ClusterRole::Be,
+            ClusterRole::Worker,
             &server,
             IcebergOAuth2DeploymentInput {
                 credential: Some("id:local-secret"),
@@ -212,7 +212,7 @@ async fn disabled_refresh_and_unrenewable_expired_bearer_dispatch_nothing() {
     let server = TestServer::start(Script::new());
     for (credential, refresh) in [(Some("secret"), Some(false)), (None, None)] {
         let owner = owner(
-            ClusterRole::Be,
+            ClusterRole::Worker,
             &server,
             IcebergOAuth2DeploymentInput {
                 credential,
@@ -251,7 +251,7 @@ async fn known_expiry_renewal_shares_one_attempt_and_respects_issued_token_type(
         ],
     ));
     let owner = owner(
-        ClusterRole::Be,
+        ClusterRole::Worker,
         &server,
         IcebergOAuth2DeploymentInput {
             credential: Some("local-secret"),
@@ -297,7 +297,7 @@ async fn cancelling_an_unobserved_renewal_cannot_install_its_result() {
         ],
     ));
     let owner = owner(
-        ClusterRole::Be,
+        ClusterRole::Worker,
         &server,
         IcebergOAuth2DeploymentInput {
             credential: Some("local-secret"),

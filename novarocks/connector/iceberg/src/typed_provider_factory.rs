@@ -330,7 +330,7 @@ mod tests {
             vec![
                 CatalogCredentialBinding::try_new(
                     CatalogCredentialPurpose::ObjectStoreData,
-                    CredentialConsumerRole::Backend,
+                    CredentialConsumerRole::Worker,
                     CatalogCredentialMode::Vended,
                 )
                 .expect("vended binding"),

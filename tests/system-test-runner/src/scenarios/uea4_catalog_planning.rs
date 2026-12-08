@@ -779,8 +779,8 @@ impl Scenario for IcebergHeldReadCancellation {
     }
 }
 
-fn frontend_governance_snapshot(context: &mut ScenarioContext) -> Result<String> {
-    let state = frontend_workload_state(context)?;
+fn coordinator_governance_snapshot(context: &mut ScenarioContext) -> Result<String> {
+    let state = coordinator_workload_state(context)?;
     Ok(format!(
         "active={} governance={}",
         state
@@ -792,13 +792,13 @@ fn frontend_governance_snapshot(context: &mut ScenarioContext) -> Result<String>
     ))
 }
 
-fn frontend_workload_state(context: &mut ScenarioContext) -> Result<serde_json::Value> {
+fn coordinator_workload_state(context: &mut ScenarioContext) -> Result<serde_json::Value> {
     let timeout = context
         .remaining("read FE workload state")?
         .min(Duration::from_secs(2));
     let response = context
         .handle()
-        .frontend_management_get("/novarocks/v1/cluster", timeout)?;
+        .coordinator_management_get("/novarocks/v1/cluster", timeout)?;
     ensure!(
         response.status == 200,
         "FE workload HTTP {}",
@@ -807,13 +807,13 @@ fn frontend_workload_state(context: &mut ScenarioContext) -> Result<serde_json::
     serde_json::from_str(&response.body).context("decode FE workload state")
 }
 
-pub(super) fn await_frontend_local_exit(
+pub(super) fn await_coordinator_local_exit(
     context: &mut ScenarioContext,
     operation: &str,
 ) -> Result<()> {
     let deadline = Instant::now() + context.remaining(operation)?.min(Duration::from_secs(45));
     loop {
-        let state = frontend_workload_state(context)?;
+        let state = coordinator_workload_state(context)?;
         let counts = [
             "/workload/active/statement",
             "/workload/governance/root_responsibilities",
@@ -890,7 +890,7 @@ fn run_iceberg_held_deadline(
             return Err(anyhow::Error::new(error)
                 .context("held Iceberg query did not return its original deadline terminal"));
         }
-        let state = frontend_workload_state(context)?;
+        let state = coordinator_workload_state(context)?;
         ensure!(
             state
                 .pointer("/workload/governance/admitted_queries")
@@ -921,7 +921,7 @@ fn run_iceberg_held_deadline(
             .with_context(|| {
                 format!(
                     "Q2 failed before Q1 read release; FE workload: {}",
-                    frontend_governance_snapshot(context)
+                    coordinator_governance_snapshot(context)
                         .unwrap_or_else(|error| format!("unavailable: {error:#}"))
                 )
             })?;
@@ -983,7 +983,7 @@ fn run_iceberg_held_deadline(
     collect_actor_cleanup(
         &mut cleanup,
         "FE exit",
-        await_frontend_local_exit(context, "Iceberg held deadline"),
+        await_coordinator_local_exit(context, "Iceberg held deadline"),
     );
     collect_actor_cleanup(
         &mut cleanup,
@@ -1163,7 +1163,7 @@ fn run_held_provider_read(
     collect_actor_cleanup(
         &mut cleanup,
         "FE exit",
-        await_frontend_local_exit(context, &label),
+        await_coordinator_local_exit(context, &label),
     );
     collect_actor_cleanup(
         &mut cleanup,
@@ -1274,7 +1274,7 @@ impl Scenario for CatalogPlanningSmoke {
             }
         }
         drop(connection);
-        await_frontend_local_exit(context, "provider smoke")?;
+        await_coordinator_local_exit(context, "provider smoke")?;
         await_resource_convergence(context, &baseline, "provider smoke")?;
         context.action("verified independent complete Iceberg and Paimon fixture rows through normal and proxy catalogs");
         Ok(())
@@ -1411,7 +1411,7 @@ fn run_queued_provider(
                 .remaining("observe provider admission queue")?
                 .min(Duration::from_secs(30));
         loop {
-            let state = frontend_workload_state(context)?;
+            let state = coordinator_workload_state(context)?;
             let admitted = state
                 .pointer("/workload/governance/admitted_queries")
                 .and_then(serde_json::Value::as_u64);
@@ -1504,7 +1504,7 @@ fn run_queued_provider(
     collect_actor_cleanup(
         &mut cleanup,
         "FE exit",
-        await_frontend_local_exit(context, "queued provider reads"),
+        await_coordinator_local_exit(context, "queued provider reads"),
     );
     collect_actor_cleanup(
         &mut cleanup,

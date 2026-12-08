@@ -27,7 +27,7 @@ use novarocks_spi::connector::write_stack::WriteTargetOrdinal;
 ///
 /// The handles are already canonical and already charged against the query's
 /// unique-handle budget, so the bytes submitted are exactly the bytes the
-/// frontend accounted for.
+/// coordinator accounted for.
 #[derive(Clone, Debug)]
 pub struct SealedWriteTargets {
     catalog_handle: CatalogHandle,

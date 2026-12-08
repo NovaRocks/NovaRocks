@@ -24,7 +24,7 @@
 //! from the recipe's own payload by the installed write execution of exactly
 //! the recipe's binding, and the decoded handle must name that same binding.
 //! Each finish gets the Task's canonical carrier validator. Commit authority
-//! never reaches a backend: it stays with the frontend's write session.
+//! never reaches a backend: it stays with the coordinator's write session.
 //!
 //! The writer ordinal is pinned to 0: the compiler admits exactly one writer
 //! per fragment, so no consumer can distinguish another ordinal. Operator
@@ -63,8 +63,8 @@ pub(crate) struct CompiledWriteTaskFacts<'a> {
     pub(crate) test_controls: Option<Arc<crate::test_controls::RpcTestControls>>,
     #[cfg(novarocks_dev_controls)]
     pub(crate) observation_controls:
-        Option<Arc<crate::test_observation_controls::BackendObservationControls>>,
-    pub(crate) backend_process_id: novarocks_types::BackendProcessId,
+        Option<Arc<crate::test_observation_controls::WorkerObservationControls>>,
+    pub(crate) worker_process_id: novarocks_types::WorkerProcessId,
     pub(crate) runtime: &'a TypedScanRuntime,
     pub(crate) task_key: UniqueId,
     pub(crate) query_options: &'a QueryOptions,
@@ -394,7 +394,7 @@ pub(crate) fn bind_compiled_writer(
     let node_id = display_id(id)?;
 
     // Only the single-handle cap: the query-wide unique-handle budget is the
-    // frontend's, the only owner that sees the whole unique set.
+    // coordinator's, the only owner that sees the whole unique set.
     validate_writer_handle_bytes(draft.payload().payload().len())
         .map_err(|source| CompiledWriterBindingError::at_domain(id, source))?;
     let binding = task
@@ -435,7 +435,7 @@ pub(crate) fn bind_compiled_writer(
         execution_id,
         node_id,
         Arc::new({
-            let observer = BackendConnectorWriteObservationPort::new(task.backend_process_id);
+            let observer = BackendConnectorWriteObservationPort::new(task.worker_process_id);
             #[cfg(novarocks_dev_controls)]
             let observer = if let Some(controls) = task.test_controls.as_ref() {
                 observer.with_test_controls(Arc::clone(controls))

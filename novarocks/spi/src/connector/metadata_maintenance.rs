@@ -430,7 +430,7 @@ impl ConnectorMetadataMaintenancePlan {
         })
     }
 
-    /// Rebuilds a plan previously persisted by the frontend operation owner.
+    /// Rebuilds a plan previously persisted by the coordinator operation owner.
     ///
     /// The caller must already have recovered the exact owner from its durable
     /// record. This constructor validates every bounded carrier field and the

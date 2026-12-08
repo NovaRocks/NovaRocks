@@ -58,7 +58,7 @@ impl CompletionFixture {
                 task.query_execution_id(),
                 task.stage_id(),
                 TaskId::new(999).unwrap(),
-                task.backend_process_id(),
+                task.worker_process_id(),
             );
             let refusal = supervisor
                 .reserve_task_slot(foreign, descriptor.task_key(), reporter, exit)

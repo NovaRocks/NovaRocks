@@ -167,10 +167,10 @@ fn actual_three_ack_bytes_and_four_original_owner_lines_match_collector_literals
         format!(
             concat!(
                 "{fence} phase=prepared sequence=1\n",
-                "{owner} role=fe dev=7 ino=1\n",
-                "{owner} role=be-0 dev=7 ino=2\n",
-                "{owner} role=be-1 dev=7 ino=3\n",
-                "{owner} role=be-2 dev=7 ino=4\n",
+                "{owner} role=coordinator dev=7 ino=1\n",
+                "{owner} role=worker-0 dev=7 ino=2\n",
+                "{owner} role=worker-1 dev=7 ino=3\n",
+                "{owner} role=worker-2 dev=7 ino=4\n",
                 "{fence} phase=baseline sequence=2 sizes=0,7,2097152\n",
                 "{fence} phase=target sequence=3 sizes=12,8,2097152\n",
             ),

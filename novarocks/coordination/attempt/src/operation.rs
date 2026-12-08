@@ -20,7 +20,7 @@ use novarocks_execution_contract::OperationOutcome;
 /// A verdict that was actually produced by a Worker operation.
 ///
 /// The execution contract now contains only the closed Worker verdict set.
-/// This wrapper keeps receipt settlement distinct from frontend transport and
+/// This wrapper keeps receipt settlement distinct from coordinator transport and
 /// observation results at the query coordination boundary.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct WorkerReceiptOutcome(OperationOutcome);
@@ -60,7 +60,7 @@ pub enum OperationDispatchResult {
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum FrontendAction {
+pub enum CoordinatorAction {
     Settled,
     RetryExactRequest,
     FailOperationClosed,
@@ -69,25 +69,25 @@ pub enum FrontendAction {
     StopSendingAndReconcile,
 }
 
-pub fn frontend_action(result: OperationDispatchResult) -> FrontendAction {
+pub fn coordinator_action(result: OperationDispatchResult) -> CoordinatorAction {
     let receipt = match result {
         OperationDispatchResult::WorkerReceipt(receipt) => receipt,
         // Current Task admission fails this attempt closed. D06 may retry a
         // provably pre-admission busy response only with a bounded owner.
-        OperationDispatchResult::IngressRejected(_) => return FrontendAction::FailAttempt,
-        OperationDispatchResult::NonWorkerRejected => return FrontendAction::FailAttempt,
-        OperationDispatchResult::TransportUnknown => return FrontendAction::RetryExactRequest,
+        OperationDispatchResult::IngressRejected(_) => return CoordinatorAction::FailAttempt,
+        OperationDispatchResult::NonWorkerRejected => return CoordinatorAction::FailAttempt,
+        OperationDispatchResult::TransportUnknown => return CoordinatorAction::RetryExactRequest,
     };
     match receipt.outcome() {
-        OperationOutcome::Accepted | OperationOutcome::Idempotent => FrontendAction::Settled,
-        OperationOutcome::OperationTimedOut => FrontendAction::FailOperationClosed,
+        OperationOutcome::Accepted | OperationOutcome::Idempotent => CoordinatorAction::Settled,
+        OperationOutcome::OperationTimedOut => CoordinatorAction::FailOperationClosed,
         OperationOutcome::ReleaseNotReady
         | OperationOutcome::AdmissionTicketStillActive
         | OperationOutcome::NotReady
-        | OperationOutcome::PreparationBusy => FrontendAction::RetryAfterProgress,
+        | OperationOutcome::PreparationBusy => CoordinatorAction::RetryAfterProgress,
         OperationOutcome::ParticipationTerminalReceipt
         | OperationOutcome::Gone
-        | OperationOutcome::TerminalRejected => FrontendAction::StopSendingAndReconcile,
+        | OperationOutcome::TerminalRejected => CoordinatorAction::StopSendingAndReconcile,
         OperationOutcome::OwnerFailed
         | OperationOutcome::IdentityMismatch
         | OperationOutcome::ParticipationNotEstablished
@@ -95,7 +95,7 @@ pub fn frontend_action(result: OperationDispatchResult) -> FrontendAction {
         | OperationOutcome::DomainConflict
         | OperationOutcome::LeaseExpired
         | OperationOutcome::InvalidStateOrRequest
-        | OperationOutcome::ResourceExhausted => FrontendAction::FailAttempt,
+        | OperationOutcome::ResourceExhausted => CoordinatorAction::FailAttempt,
     }
 }
 #[cfg(test)]
@@ -109,46 +109,46 @@ mod tests {
     #[test]
     fn terminal_receipts_reconcile_instead_of_overriding_task_status() {
         assert_eq!(
-            frontend_action(receipt(OperationOutcome::ParticipationTerminalReceipt)),
-            FrontendAction::StopSendingAndReconcile
+            coordinator_action(receipt(OperationOutcome::ParticipationTerminalReceipt)),
+            CoordinatorAction::StopSendingAndReconcile
         );
         assert_eq!(
-            frontend_action(receipt(OperationOutcome::TerminalRejected)),
-            FrontendAction::StopSendingAndReconcile
+            coordinator_action(receipt(OperationOutcome::TerminalRejected)),
+            CoordinatorAction::StopSendingAndReconcile
         );
     }
 
     #[test]
     fn owner_failure_fails_the_attempt_without_replaying_or_reconciling() {
         assert_eq!(
-            frontend_action(receipt(OperationOutcome::OwnerFailed)),
-            FrontendAction::FailAttempt
+            coordinator_action(receipt(OperationOutcome::OwnerFailed)),
+            CoordinatorAction::FailAttempt
         );
     }
 
     #[test]
     fn only_transport_unknown_replays_the_exact_operation() {
         assert_eq!(
-            frontend_action(OperationDispatchResult::TransportUnknown),
-            FrontendAction::RetryExactRequest
+            coordinator_action(OperationDispatchResult::TransportUnknown),
+            CoordinatorAction::RetryExactRequest
         );
         assert_eq!(
-            frontend_action(receipt(OperationOutcome::ResourceExhausted)),
-            FrontendAction::FailAttempt
+            coordinator_action(receipt(OperationOutcome::ResourceExhausted)),
+            CoordinatorAction::FailAttempt
         );
         assert_eq!(
-            frontend_action(OperationDispatchResult::IngressRejected(
+            coordinator_action(OperationDispatchResult::IngressRejected(
                 IngressRejection::WaitingCapacity,
             )),
-            FrontendAction::FailAttempt
+            CoordinatorAction::FailAttempt
         );
         assert_eq!(
-            frontend_action(OperationDispatchResult::NonWorkerRejected),
-            FrontendAction::FailAttempt
+            coordinator_action(OperationDispatchResult::NonWorkerRejected),
+            CoordinatorAction::FailAttempt
         );
         assert_eq!(
-            frontend_action(receipt(OperationOutcome::AdmissionTicketStillActive)),
-            FrontendAction::RetryAfterProgress
+            coordinator_action(receipt(OperationOutcome::AdmissionTicketStillActive)),
+            CoordinatorAction::RetryAfterProgress
         );
     }
 }

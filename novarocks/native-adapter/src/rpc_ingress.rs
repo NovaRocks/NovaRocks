@@ -36,10 +36,10 @@ use tonic::codegen::Body as HttpBody;
 use tonic::{Code, Status};
 use tower::{Service, ServiceExt};
 
-use crate::backend_metrics;
 use crate::rpc_lane::RpcLaneStreamBody;
 use crate::rpc_server::RpcIngressConfig;
 use crate::rpc_transport_admission::RpcTransportAdmission;
+use crate::worker_metrics;
 
 const LOCAL_ENTRY_CAP: Duration = Duration::from_secs(300);
 const GRPC_FRAME_HEADER_BYTES: usize = 5;
@@ -132,7 +132,7 @@ impl Gate {
         request_limit: usize,
     ) -> Self {
         if metrics {
-            backend_metrics::initialize_rpc_ingress_class(class, running, waiting, request_limit);
+            worker_metrics::initialize_rpc_ingress_class(class, running, waiting, request_limit);
         }
         Self {
             running: Arc::new(Semaphore::new(running)),
@@ -187,7 +187,7 @@ impl Gate {
 
     fn reject(&self, reason: &'static str) {
         if self.metrics {
-            backend_metrics::rpc_ingress_rejected(self.class, reason);
+            worker_metrics::rpc_ingress_rejected(self.class, reason);
         }
     }
 }
@@ -207,7 +207,7 @@ struct RunningPermit {
 impl RunningPermit {
     fn new(permit: OwnedSemaphorePermit, class: &'static str, metrics: bool) -> Self {
         if metrics {
-            backend_metrics::rpc_ingress_slot_change(class, "running", 1);
+            worker_metrics::rpc_ingress_slot_change(class, "running", 1);
         }
         Self {
             _permit: permit,
@@ -220,7 +220,7 @@ impl RunningPermit {
 impl Drop for RunningPermit {
     fn drop(&mut self) {
         if self.metrics {
-            backend_metrics::rpc_ingress_slot_change(self.class, "running", -1);
+            worker_metrics::rpc_ingress_slot_change(self.class, "running", -1);
         }
     }
 }
@@ -239,9 +239,9 @@ impl WaitingPermit {
         if gate.metrics {
             let mut started_waits = gate.wait_started.lock().expect("RPC metrics wait lock");
             started_waits.insert(id, unix_time_seconds());
-            backend_metrics::rpc_ingress_slot_change(gate.class, "waiting", 1);
+            worker_metrics::rpc_ingress_slot_change(gate.class, "waiting", 1);
             let oldest = started_waits.values().copied().min().unwrap_or(0);
-            backend_metrics::rpc_ingress_oldest_wait_since(gate.class, oldest);
+            worker_metrics::rpc_ingress_oldest_wait_since(gate.class, oldest);
         }
         Self {
             _permit: permit,
@@ -261,10 +261,10 @@ impl Drop for WaitingPermit {
                 .lock()
                 .expect("RPC metrics wait lock");
             started_waits.remove(&self.id);
-            backend_metrics::rpc_ingress_slot_change(self.gate.class, "waiting", -1);
+            worker_metrics::rpc_ingress_slot_change(self.gate.class, "waiting", -1);
             let oldest = started_waits.values().copied().min().unwrap_or(0);
-            backend_metrics::rpc_ingress_oldest_wait_since(self.gate.class, oldest);
-            backend_metrics::rpc_ingress_waited(self.gate.class, self.started.elapsed());
+            worker_metrics::rpc_ingress_oldest_wait_since(self.gate.class, oldest);
+            worker_metrics::rpc_ingress_waited(self.gate.class, self.started.elapsed());
         }
     }
 }
@@ -294,42 +294,42 @@ pub struct RpcIngressService<S> {
     control: Gate,
     config: RpcIngressConfig,
     domain: RpcEndpointDomain,
-    backend_metrics: bool,
+    worker_metrics: bool,
     lane_streams: Option<RpcTransportAdmission>,
 }
 
 impl<S> RpcIngressService<S> {
     /// Install one explicit endpoint domain. The service name is diagnostic;
     /// only exact frozen manifest paths admit requests. Metrics never select
-    /// admission behavior or the frontend bypass.
+    /// admission behavior or the coordinator bypass.
     pub fn new(
         inner: S,
         config: RpcIngressConfig,
         _service_name: &str,
-        backend_metrics: bool,
+        worker_metrics: bool,
         domain: RpcEndpointDomain,
     ) -> Self {
         Self {
             inner,
             ordinary: Gate::new(
-                if domain == RpcEndpointDomain::BackendData {
+                if domain == RpcEndpointDomain::WorkerData {
                     config.ordinary_running
                 } else {
                     0
                 },
-                if domain == RpcEndpointDomain::BackendData {
+                if domain == RpcEndpointDomain::WorkerData {
                     config.ordinary_waiting
                 } else {
                     0
                 },
                 "ordinary",
-                backend_metrics && domain == RpcEndpointDomain::BackendData,
+                worker_metrics && domain == RpcEndpointDomain::WorkerData,
                 config.ordinary_request_max_bytes,
             ),
             root_result: Gate::new(
-                if domain == RpcEndpointDomain::BackendData {
+                if domain == RpcEndpointDomain::WorkerData {
                     crate::rpc_transport_admission::root_result_ingress_owner_limit(
-                        crate::rpc_transport_admission::TransportRole::Backend,
+                        crate::rpc_transport_admission::TransportRole::Worker,
                         &novarocks_execution_contract::result_support::ResultSupportGeometry::V1,
                     )
                     .expect("frozen root ingress geometry fits the target")
@@ -338,27 +338,27 @@ impl<S> RpcIngressService<S> {
                 },
                 0,
                 "root_result",
-                backend_metrics && domain == RpcEndpointDomain::BackendData,
+                worker_metrics && domain == RpcEndpointDomain::WorkerData,
                 novarocks_result_types::RootProfileV1::ENVELOPE_BYTES,
             ),
             control: Gate::new(
-                if domain == RpcEndpointDomain::BackendControl {
+                if domain == RpcEndpointDomain::WorkerControl {
                     config.control_running
                 } else {
                     0
                 },
-                if domain == RpcEndpointDomain::BackendControl {
+                if domain == RpcEndpointDomain::WorkerControl {
                     config.control_waiting
                 } else {
                     0
                 },
                 "control",
-                backend_metrics && domain == RpcEndpointDomain::BackendControl,
+                worker_metrics && domain == RpcEndpointDomain::WorkerControl,
                 config.control_request_max_bytes,
             ),
             config,
             domain,
-            backend_metrics,
+            worker_metrics,
             lane_streams: None,
         }
     }
@@ -366,14 +366,14 @@ impl<S> RpcIngressService<S> {
     /// Hold each request's lane stream position from `admission` until its
     /// response body exits.
     pub fn with_lane_streams(mut self, admission: Option<RpcTransportAdmission>) -> Self {
-        if self.domain == RpcEndpointDomain::BackendData
+        if self.domain == RpcEndpointDomain::WorkerData
             && let Some(admission) = &admission
         {
             self.root_result = Gate::new(
                 admission.root_result_ingress_owner_limit(),
                 0,
                 "root_result",
-                self.backend_metrics,
+                self.worker_metrics,
                 novarocks_result_types::RootProfileV1::ENVELOPE_BYTES,
             );
         }
@@ -382,7 +382,7 @@ impl<S> RpcIngressService<S> {
     }
 
     fn classify(&self, method: RpcMethod) -> MethodClass {
-        if self.domain == RpcEndpointDomain::BackendControl {
+        if self.domain == RpcEndpointDomain::WorkerControl {
             MethodClass::Control
         } else if method == RpcMethod::FetchRootResult {
             MethodClass::RootResult
@@ -459,11 +459,11 @@ where
             MethodClass::Ordinary | MethodClass::Stream => self.ordinary.clone(),
         };
         let config = self.config;
-        let backend_metrics = self.backend_metrics;
+        let worker_metrics = self.worker_metrics;
         let mut inner = self.inner.clone();
         let admitted = async move {
-            if backend_metrics {
-                backend_metrics::rpc_async_first_poll_lag(gate.class, arrival.elapsed());
+            if worker_metrics {
+                worker_metrics::rpc_async_first_poll_lag(gate.class, arrival.elapsed());
             }
             let deadline = match entry_deadline(request.headers(), arrival) {
                 Ok(deadline) => deadline,
@@ -520,7 +520,7 @@ where
                         body,
                         total_limit,
                         gate.class,
-                        backend_metrics,
+                        worker_metrics,
                     )),
                 );
             }
@@ -551,7 +551,7 @@ where
                     body,
                     ownership,
                     gate.class,
-                    backend_metrics,
+                    worker_metrics,
                 ))
             }))
         };
@@ -651,11 +651,7 @@ impl LimitedRequestBody {
 impl Drop for LimitedRequestBody {
     fn drop(&mut self) {
         if self.metrics {
-            backend_metrics::rpc_ingress_request_body_bytes(
-                self.class,
-                self.outcome,
-                self.observed,
-            );
+            worker_metrics::rpc_ingress_request_body_bytes(self.class, self.outcome, self.observed);
         }
     }
 }
@@ -678,7 +674,7 @@ impl HttpBody for LimitedRequestBody {
                         self.outcome = "over_limit";
                         self.terminal = true;
                         if self.metrics {
-                            backend_metrics::rpc_ingress_rejected(self.class, "body_limit");
+                            worker_metrics::rpc_ingress_rejected(self.class, "body_limit");
                         }
                         return Poll::Ready(Some(Err(ingress_capacity_status(
                             "RPC request body exceeds method limit",
@@ -720,7 +716,7 @@ impl OwnedResponseBody {
         metrics: bool,
     ) -> Self {
         if metrics {
-            backend_metrics::rpc_response_backing_change(class, "body", 1);
+            worker_metrics::rpc_response_backing_change(class, "body", 1);
         }
         Self {
             inner: Box::pin(inner),
@@ -734,7 +730,7 @@ impl OwnedResponseBody {
 impl Drop for OwnedResponseBody {
     fn drop(&mut self) {
         if self.metrics {
-            backend_metrics::rpc_response_backing_change(self.class, "body", -1);
+            worker_metrics::rpc_response_backing_change(self.class, "body", -1);
         }
     }
 }
@@ -792,7 +788,7 @@ impl OwnedResponseBytes {
         metrics: bool,
     ) -> Self {
         if metrics {
-            backend_metrics::rpc_response_backing_change(class, "data_backing", 1);
+            worker_metrics::rpc_response_backing_change(class, "data_backing", 1);
         }
         Self {
             bytes,
@@ -812,7 +808,7 @@ impl AsRef<[u8]> for OwnedResponseBytes {
 impl Drop for OwnedResponseBytes {
     fn drop(&mut self) {
         if self.metrics {
-            backend_metrics::rpc_response_backing_change(self.class, "data_backing", -1);
+            worker_metrics::rpc_response_backing_change(self.class, "data_backing", -1);
         }
     }
 }
@@ -843,14 +839,14 @@ mod tests {
             RpcIngressConfig::default(),
             "Ignored",
             false,
-            RpcEndpointDomain::BackendData,
+            RpcEndpointDomain::WorkerData,
         );
         let control = RpcIngressService::new(
             (),
             RpcIngressConfig::default(),
             "Ignored",
             false,
-            RpcEndpointDomain::BackendControl,
+            RpcEndpointDomain::WorkerControl,
         );
         for method in [RpcMethod::Heartbeat, RpcMethod::ApplyTaskControlOperations] {
             assert!(matches!(control.classify(method), MethodClass::Control));
@@ -863,8 +859,8 @@ mod tests {
             assert!(matches!(data.classify(method), MethodClass::Ordinary));
         }
         for endpoint in [
-            RpcEndpointDomain::BackendData,
-            RpcEndpointDomain::BackendControl,
+            RpcEndpointDomain::WorkerData,
+            RpcEndpointDomain::WorkerControl,
         ] {
             assert!(!RpcMethod::RetiredFetchTaskResult.is_allowed_at(endpoint));
         }
@@ -902,7 +898,7 @@ mod tests {
             config,
             "test",
             false,
-            RpcEndpointDomain::BackendData,
+            RpcEndpointDomain::WorkerData,
         )
         .with_lane_streams(Some(admission.clone()));
         let request = |method: RpcMethod| {
@@ -943,7 +939,7 @@ mod tests {
             config,
             "test",
             false,
-            RpcEndpointDomain::BackendControl,
+            RpcEndpointDomain::WorkerControl,
         )
         .with_lane_streams(Some(admission.clone()));
         let response = control
@@ -1007,7 +1003,7 @@ mod tests {
             RpcIngressConfig::default(),
             "test",
             false,
-            RpcEndpointDomain::BackendData,
+            RpcEndpointDomain::WorkerData,
         );
         let available = ingress.root_result.running.available_permits();
         let response = ingress
@@ -1080,7 +1076,7 @@ mod tests {
             RpcIngressConfig::default(),
             "test",
             false,
-            RpcEndpointDomain::BackendData,
+            RpcEndpointDomain::WorkerData,
         );
         let capacity = ingress.root_result.running.available_permits();
         let running = Arc::clone(&ingress.root_result.running);
@@ -1170,7 +1166,7 @@ mod tests {
     async fn current_gate_observation_tracks_holder_without_a_rejection() {
         let class = "test_current_holder";
         let gate = Gate::new(1, 0, class, true, 1024);
-        let registry = backend_metrics::BackendMetricsRegistry::new().unwrap();
+        let registry = worker_metrics::WorkerMetricsRegistry::new().unwrap();
         let has_used = |rendered: &str, value: i64| {
             rendered.lines().any(|line| {
                 line.starts_with("novarocks_rpc_ingress_slots{")
@@ -1180,16 +1176,16 @@ mod tests {
                     && line.ends_with(&format!(" {value}"))
             })
         };
-        let rendered = backend_metrics::render_metrics(&registry).unwrap();
+        let rendered = worker_metrics::render_metrics(&registry).unwrap();
         assert!(has_used(&rendered, 0));
         let permit = gate
             .acquire(Instant::now() + Duration::from_secs(1))
             .await
             .unwrap();
-        let rendered = backend_metrics::render_metrics(&registry).unwrap();
+        let rendered = worker_metrics::render_metrics(&registry).unwrap();
         assert!(has_used(&rendered, 1));
         drop(permit);
-        let rendered = backend_metrics::render_metrics(&registry).unwrap();
+        let rendered = worker_metrics::render_metrics(&registry).unwrap();
         assert!(has_used(&rendered, 0));
     }
 
@@ -1221,7 +1217,7 @@ mod tests {
             config,
             "Ignored",
             true,
-            RpcEndpointDomain::BackendData,
+            RpcEndpointDomain::WorkerData,
         );
         let future = ingress.call(request);
         tokio::time::sleep(Duration::from_millis(20)).await;

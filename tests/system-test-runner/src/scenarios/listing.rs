@@ -83,17 +83,17 @@ fn require_listing_snapshot_capacity(context: &ScenarioContext) -> Result<()> {
         .as_array()
         .context("missing effective listing role configurations")?;
     use crate::scenario::effective_unsigned;
-    let frontend = roles
+    let coordinator = roles
         .iter()
         .filter(|role| role["role"] == "coordinator")
         .collect::<Vec<_>>();
     ensure!(
-        frontend.len() == 1,
+        coordinator.len() == 1,
         "listing requires one effective coordinator config"
     );
     ensure!(
         effective_unsigned(
-            frontend[0],
+            coordinator[0],
             "novarocks.runtime.coordinator-workload.client-result-all-objects-bytes"
         )? == 201326592,
         "listing coordinator must retain the declared 192 MiB Client budget"

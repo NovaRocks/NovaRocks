@@ -24,13 +24,13 @@ use novarocks_control_runtime_core::{
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct GroupKey {
     query: u64,
-    frontend: u64,
+    coordinator: u64,
     backend: u64,
 }
 fn group(query: u64) -> GroupKey {
     GroupKey {
         query,
-        frontend: 7,
+        coordinator: 7,
         backend: 9,
     }
 }
@@ -140,7 +140,10 @@ fn full_group_value_and_non_default_key_types_are_preserved_without_projection()
     #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
     struct NonDefaultJob(u64);
     let a = group(1);
-    let b = GroupKey { frontend: 8, ..a };
+    let b = GroupKey {
+        coordinator: 8,
+        ..a
+    };
     let c = GroupKey { backend: 10, ..a };
     let mut queue = FairWorkQueue::<GroupKey, NonDefaultJob>::new(3, 1);
     let expected = [

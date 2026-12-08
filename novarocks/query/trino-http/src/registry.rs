@@ -101,7 +101,7 @@ impl TrinoQueryRegistry {
                 None,
                 Some(query_error_for_query(
                     id.as_str(),
-                    TrinoErrorSource::FrontendDraining,
+                    TrinoErrorSource::CoordinatorDraining,
                 )),
             )
         } else if entries.contains_key(id.as_str()) {
@@ -352,7 +352,7 @@ impl TrinoQueryRegistry {
         if matches!(state.phase, Phase::Registered) {
             if self.draining.load(Ordering::Acquire) {
                 let error =
-                    query_error_for_query(entry.id.as_str(), TrinoErrorSource::FrontendDraining);
+                    query_error_for_query(entry.id.as_str(), TrinoErrorSource::CoordinatorDraining);
                 return Ok(registered_terminal(&self.control, entry, &mut state, error));
             }
             let claim = match self

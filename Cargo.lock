@@ -3510,7 +3510,7 @@ name = "novarocks-failure-types"
 version = "0.1.0"
 
 [[package]]
-name = "novarocks-frontend"
+name = "novarocks-coordinator"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -4154,7 +4154,7 @@ dependencies = [
  "novarocks-expression",
  "novarocks-expression-types",
  "novarocks-failpoint",
- "novarocks-frontend",
+ "novarocks-coordinator",
  "novarocks-fs",
  "novarocks-functions",
  "novarocks-http-access",

@@ -1,0 +1,311 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Original-statement description of a table_changes call.
+
+use super::*;
+use crate::catalog_application::query_bindings::{
+    QueryScanMaterialization, QueryTableBinding, QueryTableBindingAdmission, QueryTableBindingKey,
+};
+use crate::connector::schema_creation;
+use novarocks_failure_types::SharedFailureCause;
+use novarocks_query::preparation::TableChangesFactPort;
+use novarocks_spi::connector::{
+    ConnectorError, ConnectorErrorKind, ConnectorReadSelector, ConnectorTableIdentity,
+    ConnectorTableRequest, ConnectorTableResolution,
+    read_stack::{
+        ConnectorReadChangeWindow, ConnectorReadOriginalTableObservation,
+        ConnectorReadRelationPreparationKind, ConnectorReadRelationPreparationRequest,
+        SchemaTableName,
+    },
+};
+use novarocks_sql::compiler::{TableChangesFact, TableChangesNeed, TableChangesSelectors};
+use novarocks_types::schema::ColumnDef;
+
+pub(super) struct CoordinatorTableChangesFacts {
+    pub(super) owners: CompletionFactOwners,
+    pub(super) scope: StatementFactScope,
+    pub(super) session: ConnectorSession,
+}
+
+fn connector_failure(error: ConnectorError) -> SqlCompileError {
+    SqlCompileError::CompilationSource(SharedFailureCause::new(error))
+}
+
+#[async_trait]
+impl TableChangesFactPort for CoordinatorTableChangesFacts {
+    async fn resolve_table_changes(
+        &self,
+        needs: &[TableChangesNeed],
+    ) -> Result<Vec<TableChangesFact>, SqlCompileError> {
+        let cpu = self
+            .scope
+            .planning
+            .as_ref()
+            .and_then(|input| input.cpu.as_ref())
+            .ok_or_else(|| {
+                SqlCompileError::InvalidRequest(
+                    "table_changes requires the original planning CPU".into(),
+                )
+            })?;
+        let mut facts = Vec::with_capacity(needs.len());
+        let mut calls = self.scope.bindings.table_changes_calls.lock().await;
+        for need in needs {
+            if let Some((_, selectors)) = calls
+                .iter()
+                .find(|(original, _)| original == need.invocation())
+            {
+                facts.push(self.describe(cpu, need, selectors).await?);
+                continue;
+            }
+            self.scope
+                .bindings
+                .require_catalog_observation_allowed()
+                .map_err(SqlCompileError::Compilation)?;
+            let selectors = cpu
+                .table_changes_arguments(
+                    Arc::clone(&self.owners.required_constants),
+                    self.scope
+                        .capacity
+                        .try_clone()
+                        .map_err(super::super::required_constant_eval::work_error_to_compile)?,
+                    need.clone(),
+                )
+                .await
+                .map_err(|health| {
+                    SqlCompileError::Compilation(format!(
+                        "table_changes argument CPU failed: {health:?}"
+                    ))
+                })??;
+            facts.push(self.describe(cpu, need, &selectors).await?);
+            calls.push((need.invocation().clone(), selectors));
+        }
+        Ok(facts)
+    }
+}
+
+impl CoordinatorTableChangesFacts {
+    async fn describe(
+        &self,
+        cpu: &CoordinatorPlanningCpuSource,
+        need: &TableChangesNeed,
+        selectors: &TableChangesSelectors,
+    ) -> Result<TableChangesFact, SqlCompileError> {
+        let bindings = &self.scope.bindings;
+        let key = QueryTableBindingKey::table_changes(selectors, need);
+        if let Some(id) = bindings
+            .known_table_changes_binding(&key)
+            .map_err(SqlCompileError::Compilation)?
+        {
+            let known = bindings.binding(id).map_err(SqlCompileError::Compilation)?;
+            let table = novarocks_sql::planning::catalog::catalog_table(&known.resolved);
+            return TableChangesFact::new(need, selectors, id, table.columns);
+        }
+        bindings
+            .require_catalog_observation_allowed()
+            .map_err(SqlCompileError::Compilation)?;
+        let context = &self.scope.connector_context;
+        let name = &selectors.relation;
+        let (original, pin) = {
+            let mut sources = bindings.table_changes_sources.lock().await;
+            if let Some(pair) = sources.get(name) {
+                pair.clone()
+            } else {
+                let catalogs = self.owners.catalog_application.as_deref().ok_or_else(|| {
+                    SqlCompileError::InvalidRequest(
+                        "table_changes has no original catalog application".into(),
+                    )
+                })?;
+                let pin = bindings
+                    .acquire_table_changes_pin(
+                        need.catalog_binding(),
+                        catalogs,
+                        self.owners.connector_control.as_ref(),
+                    )
+                    .map_err(CatalogResolutionError::into_compile)?;
+                let identity = ConnectorTableIdentity {
+                    instance_id: need.catalog_binding().instance_id.clone(),
+                    namespace: Arc::from(name.namespace.as_str()),
+                    table: Arc::from(name.table.as_str()),
+                };
+                let control = pin.binding().metadata();
+                let original = schema_creation::load_coordinator_source_table_async(
+                    control.as_ref(),
+                    ConnectorTableRequest {
+                        table: identity.clone(),
+                        resolution: ConnectorTableResolution::StrictBaseTable,
+                        context: context.clone(),
+                    },
+                )
+                .await
+                .map_err(connector_failure)?;
+                if original.identity != identity {
+                    return Err(connector_failure(ConnectorError::new(
+                        ConnectorErrorKind::CorruptData,
+                        "table_changes original table observation returned another relation",
+                    )));
+                }
+                bindings
+                    .verify_table_changes_pin(need.catalog_binding(), catalogs, &pin)
+                    .map_err(CatalogResolutionError::into_compile)?;
+                sources.insert(name.clone(), (original.clone(), pin.clone()));
+                (original, pin)
+            }
+        };
+        let read = self
+            .owners
+            .connector_control
+            .typed_read_for_planning_pin(&pin)
+            .map_err(connector_failure)?;
+        let read = super::super::provider_read_facts::request_control_for(&read, context).map_err(
+            |error| {
+                error.into_original_cause().map_or_else(
+                    |error| SqlCompileError::Compilation(error.to_string()),
+                    SqlCompileError::CompilationSource,
+                )
+            },
+        )?;
+        let metadata = read.metadata();
+        let source = original.source_read_facts().cloned().ok_or_else(|| {
+            SqlCompileError::Compilation(
+                "table_changes table observation has no original source facts".into(),
+            )
+        })?;
+        let request = ConnectorReadRelationPreparationRequest::new(
+            SchemaTableName::try_new(&name.namespace, &name.table).map_err(connector_failure)?,
+            ConnectorReadRelationPreparationKind::TableChanges {
+                window: ConnectorReadChangeWindow::new(
+                    selectors.start_snapshot_id,
+                    selectors.end_snapshot_id,
+                ),
+            },
+        )
+        .with_original_table(ConnectorReadOriginalTableObservation {
+            table: original.table.clone(),
+            source,
+        });
+        let missing = || {
+            SqlCompileError::Compilation(
+                "table_changes cannot recover its original table observation".into(),
+            )
+        };
+        let preparation = metadata
+            .prepare_relation(&self.session, &request)
+            .await
+            .map_err(connector_failure)?
+            .ok_or_else(missing)?;
+        let columns = cpu
+            .table_changes_description(TableChangesDescriptionInput {
+                metadata,
+                preparation,
+                session: self.session.clone(),
+                context: context.clone(),
+            })
+            .await
+            .map_err(|health| {
+                SqlCompileError::Compilation(format!(
+                    "table_changes description CPU failed: {health:?}"
+                ))
+            })??;
+        let id = bindings
+            .resolve_or_insert_with_id(key, |id| {
+                let fact = TableChangesFact::new(need, selectors, id, columns.clone())
+                    .map_err(|error| error.to_string())?;
+                Ok(QueryTableBinding {
+                    resolved: fact.resolved().clone(),
+                    statistics_pin: None,
+                    admission: QueryTableBindingAdmission::Exact(pin.clone()),
+                    source_metadata: Some(original.clone()),
+                    scan_materialization: Some(QueryScanMaterialization {
+                        table: original.table.clone(),
+                        selector: ConnectorReadSelector::Current,
+                        mv_partition_selection: None,
+                        planning_pin: pin.clone(),
+                    }),
+                    mv_target_read: None,
+                    write_target_admission: None,
+                    frozen_cohort_read: None,
+                    frozen_snapshot_materializations: Default::default(),
+                    prepared_source_reads: Default::default(),
+                })
+            })
+            .map_err(SqlCompileError::Compilation)?;
+        TableChangesFact::new(need, selectors, id, columns)
+    }
+}
+
+pub(super) struct TableChangesDescriptionInput {
+    metadata: Arc<dyn novarocks_spi::connector::read_stack::ConnectorReadMetadata>,
+    preparation: novarocks_spi::connector::read_stack::ConnectorReadRelationPreparation,
+    session: ConnectorSession,
+    context: ConnectorRequestContext,
+}
+
+impl TableChangesDescriptionInput {
+    pub(super) fn describe(self) -> Result<Vec<ColumnDef>, SqlCompileError> {
+        let Self {
+            metadata,
+            preparation,
+            session,
+            context,
+        } = self;
+        let (handle, _) = metadata
+            .create_prepared_relation(preparation)
+            .map_err(connector_failure)?
+            .ok_or_else(|| {
+                SqlCompileError::Compilation(
+                    "table_changes cannot recover its original table observation".into(),
+                )
+            })?
+            .into_parts();
+        let columns = metadata
+            .get_column_bindings(&session, &handle)
+            .map_err(connector_failure)?;
+        let columns = columns
+            .iter()
+            .filter(|column| !column.is_hidden())
+            .map(|column| column.column().clone())
+            .collect::<Vec<_>>();
+        let public = schema_creation::with_schema_creation(&context, |creation| {
+            metadata.read_public_schema(&session, &handle, &columns, creation)
+        })
+        .map_err(schema_creation::connector_schema_error)
+        .map_err(connector_failure)?;
+        let execution = public.execution_schema().ok_or_else(|| {
+            SqlCompileError::Compilation(
+                "table_changes description lacks exact execution types".into(),
+            )
+        })?;
+        if execution.bindings().len() != columns.len()
+            || public.schema().fields().len() != columns.len()
+        {
+            return Err(SqlCompileError::Compilation(
+                "table_changes description differs from its ordered column bindings".into(),
+            ));
+        }
+        public
+            .schema()
+            .fields()
+            .iter()
+            .zip(execution.bindings())
+            .map(|(field, ty)| {
+                ColumnDef::from_value_type(field.name().clone(), ty.clone(), None)
+                    .map_err(|error| SqlCompileError::Compilation(error.to_string()))
+            })
+            .collect()
+    }
+}

@@ -38,7 +38,7 @@ use novarocks_types::UniqueId;
 
 use super::{
     BackendChannelIdentity, BackendConsumerSubscriptionIdentity, BackendRouteEdgeId,
-    BackendRuntimeFilterEvent, BackendRuntimeFilterEventObserver,
+    WorkerRuntimeFilterEvent, WorkerRuntimeFilterEventObserver,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -68,7 +68,7 @@ enum BlockingState {
 
 pub struct BackendBlockingSubscription {
     identity: BackendConsumerSubscriptionIdentity,
-    events: Arc<dyn BackendRuntimeFilterEventObserver>,
+    events: Arc<dyn WorkerRuntimeFilterEventObserver>,
     state: Mutex<BlockingState>,
     /// Notified once, when the outcome is published.
     published: Arc<Observable>,
@@ -79,7 +79,7 @@ pub struct BackendBlockingSubscription {
 impl BackendBlockingSubscription {
     fn new(
         identity: BackendConsumerSubscriptionIdentity,
-        events: Arc<dyn BackendRuntimeFilterEventObserver>,
+        events: Arc<dyn WorkerRuntimeFilterEventObserver>,
     ) -> Self {
         Self {
             identity,
@@ -108,27 +108,27 @@ impl BackendBlockingSubscription {
     fn emit(&self, outcome: &SnapshotAcquireOutcome) {
         let event = match outcome {
             SnapshotAcquireOutcome::Published(snapshot) => {
-                BackendRuntimeFilterEvent::SubscriptionAcquired {
+                WorkerRuntimeFilterEvent::SubscriptionAcquired {
                     identity: self.identity,
                     version: snapshot.logical_version(),
                 }
             }
             SnapshotAcquireOutcome::Unsupported(reason) => {
-                BackendRuntimeFilterEvent::SubscriptionUnsupported {
+                WorkerRuntimeFilterEvent::SubscriptionUnsupported {
                     identity: self.identity,
                     reason: *reason,
                 }
             }
             SnapshotAcquireOutcome::Unavailable(reason) => {
-                BackendRuntimeFilterEvent::SubscriptionUnavailable {
+                WorkerRuntimeFilterEvent::SubscriptionUnavailable {
                     identity: self.identity,
                     reason: *reason,
                 }
             }
-            SnapshotAcquireOutcome::Cancelled => BackendRuntimeFilterEvent::SubscriptionCancelled {
+            SnapshotAcquireOutcome::Cancelled => WorkerRuntimeFilterEvent::SubscriptionCancelled {
                 identity: self.identity,
             },
-            SnapshotAcquireOutcome::TimedOut => BackendRuntimeFilterEvent::SubscriptionTimedOut {
+            SnapshotAcquireOutcome::TimedOut => WorkerRuntimeFilterEvent::SubscriptionTimedOut {
                 identity: self.identity,
             },
         };
@@ -180,14 +180,14 @@ struct LiveState {
 
 pub struct BackendLiveSubscription {
     identity: BackendConsumerSubscriptionIdentity,
-    events: Arc<dyn BackendRuntimeFilterEventObserver>,
+    events: Arc<dyn WorkerRuntimeFilterEventObserver>,
     state: Mutex<LiveState>,
 }
 
 impl BackendLiveSubscription {
     fn new(
         identity: BackendConsumerSubscriptionIdentity,
-        events: Arc<dyn BackendRuntimeFilterEventObserver>,
+        events: Arc<dyn WorkerRuntimeFilterEventObserver>,
     ) -> Self {
         Self {
             identity,
@@ -234,7 +234,7 @@ impl BackendLiveSubscription {
         };
         if let Some(terminal) = emit_terminal {
             self.events
-                .record(BackendRuntimeFilterEvent::LiveSubscriptionTerminal {
+                .record(WorkerRuntimeFilterEvent::LiveSubscriptionTerminal {
                     identity: self.identity,
                     terminal,
                     retained_version,
@@ -259,7 +259,7 @@ impl BackendLiveSubscription {
         };
         if let Some(terminal) = changed {
             self.events
-                .record(BackendRuntimeFilterEvent::LiveSubscriptionTerminal {
+                .record(WorkerRuntimeFilterEvent::LiveSubscriptionTerminal {
                     identity: self.identity,
                     terminal,
                     retained_version,
@@ -287,7 +287,7 @@ impl NonBlockingLiveSubscription for BackendLiveSubscription {
                 if observed.is_none_or(|version| snapshot.logical_version() > version) =>
             {
                 self.events
-                    .record(BackendRuntimeFilterEvent::LiveSubscriptionUpdated {
+                    .record(WorkerRuntimeFilterEvent::LiveSubscriptionUpdated {
                         identity: self.identity,
                         version: snapshot.logical_version(),
                         terminal,
@@ -296,7 +296,7 @@ impl NonBlockingLiveSubscription for BackendLiveSubscription {
             }
             latest => {
                 self.events
-                    .record(BackendRuntimeFilterEvent::LiveSubscriptionIdle {
+                    .record(WorkerRuntimeFilterEvent::LiveSubscriptionIdle {
                         identity: self.identity,
                         latest_version: latest.as_ref().map(|snapshot| snapshot.logical_version()),
                         terminal,
@@ -350,7 +350,7 @@ impl BackendSubscriptionGroup {
         activation: ConsumerActivation,
         route_edge_ids: impl IntoIterator<Item = BackendRouteEdgeId>,
         instances: impl IntoIterator<Item = UniqueId>,
-        events: Arc<dyn BackendRuntimeFilterEventObserver>,
+        events: Arc<dyn WorkerRuntimeFilterEventObserver>,
     ) -> Self {
         let slots = instances
             .into_iter()
@@ -476,7 +476,7 @@ mod tests {
 
     use super::*;
     use crate::runtime_filter::domain::{
-        BackendParticipantIdentity, CollectingBackendRuntimeFilterEventObserver,
+        BackendParticipantIdentity, CollectingWorkerRuntimeFilterEventObserver,
     };
 
     fn group(
@@ -484,7 +484,7 @@ mod tests {
     ) -> (
         BackendSubscriptionGroup,
         BackendRouteEdgeId,
-        Arc<CollectingBackendRuntimeFilterEventObserver>,
+        Arc<CollectingWorkerRuntimeFilterEventObserver>,
     ) {
         let participant = BackendParticipantIdentity::new(UniqueId::new(1, 2), 3);
         let channel = BackendChannelIdentity::new(
@@ -493,7 +493,7 @@ mod tests {
             RuntimeFilterChannelId::new(9),
         );
         let route = BackendRouteEdgeId::new(11);
-        let events = Arc::new(CollectingBackendRuntimeFilterEventObserver::default());
+        let events = Arc::new(CollectingWorkerRuntimeFilterEventObserver::default());
         (
             BackendSubscriptionGroup::new(
                 channel,
@@ -531,7 +531,7 @@ mod tests {
         slot.record_consumer_outcome(&acquired);
         assert!(events.events().iter().any(|event| matches!(
             event,
-            BackendRuntimeFilterEvent::SubscriptionUnavailable { .. }
+            WorkerRuntimeFilterEvent::SubscriptionUnavailable { .. }
         )));
     }
 

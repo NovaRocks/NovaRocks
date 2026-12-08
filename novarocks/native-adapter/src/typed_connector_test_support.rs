@@ -495,7 +495,7 @@ pub mod test_support {
             std::sync::Arc::new(|| Ok(None)),
             std::sync::Arc::new(TaskReadBindingRegistry::new()),
             std::sync::Arc::new(NoVendedStorageResolver),
-            crate::backend_test_support::test_scan_stream_host(),
+            crate::worker_test_support::test_scan_stream_host(),
         )
     }
 
@@ -1222,7 +1222,7 @@ mod tests {
             live_dynamic_filter_factory(),
             #[cfg(novarocks_dev_controls)]
             None,
-            crate::backend_test_support::test_scan_stream_host(),
+            crate::worker_test_support::test_scan_stream_host(),
         )
     }
 
@@ -1232,7 +1232,7 @@ mod tests {
     }
 
     fn close_now(stream: ObservedTestOutput) {
-        crate::backend_test_support::test_scan_stream_runtime()
+        crate::worker_test_support::test_scan_stream_runtime()
             .block_on(close_observed(stream))
             .expect("close the scan's stream and its actual source");
     }
@@ -1571,7 +1571,7 @@ mod tests {
         // An operation the scan admitted and that is still running.
         let running = operations.admit(Arc::new(|| {})).expect("admitted");
 
-        let runtime = crate::backend_test_support::test_scan_stream_runtime();
+        let runtime = crate::worker_test_support::test_scan_stream_runtime();
         let mut closed = close_observed(stream);
         assert!(operations.is_sealed());
         assert!(queues.queue(NODE).is_closed());

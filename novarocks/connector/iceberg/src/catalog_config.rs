@@ -79,8 +79,8 @@ pub struct IcebergEcsStorageScopes {
 impl IcebergEcsStorageScopes {
     pub fn for_role(&self, role: ClusterRole) -> &AliyunEcsStorageScope {
         match role {
-            ClusterRole::Fe => &self.metadata,
-            ClusterRole::Be => &self.data,
+            ClusterRole::Coordinator => &self.metadata,
+            ClusterRole::Worker => &self.data,
         }
     }
 }

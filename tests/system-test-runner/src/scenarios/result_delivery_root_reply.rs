@@ -37,7 +37,7 @@ use novarocks_proto_codec::FieldPath;
 use novarocks_task_codec::budget::TransportBudget;
 use novarocks_task_codec::identity::decode_task_identity;
 use novarocks_test_trino_client::{Column, TrinoError, TypeArgument};
-use novarocks_types::{BackendProcessId, FrontendProcessId};
+use novarocks_types::{CoordinatorProcessId, WorkerProcessId};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -429,7 +429,7 @@ impl Scenario for RootReplyRefusal {
             zero_roots(context, "before-capture", &mut evidence)?;
             let before = logs(context)?;
             let processes = (0..3)
-                .map(|index| context.handle().backend_process_id(index))
+                .map(|index| context.handle().worker_process_id(index))
                 .collect::<Result<Vec<_>>>()?;
             ensure!(
                 context.remaining("absolute capture and original Trino join")? >= CLIENT,
@@ -438,9 +438,9 @@ impl Scenario for RootReplyRefusal {
             let started = Instant::now();
             let query_deadline = started + CLIENT;
             let deadline = started + CAPTURE;
-            let frontend = context
+            let coordinator = context
                 .handle()
-                .original_root_observation_frontend_identity(query_deadline)?;
+                .original_root_observation_coordinator_identity(query_deadline)?;
             let actor = TrinoClient::new(
                 context.trino_port(),
                 context.sql_user(),
@@ -529,33 +529,33 @@ impl Scenario for RootReplyRefusal {
                             })
                         {
                             let after = logs(context)?;
-                            let (task, observed_frontend) =
+                            let (task, observed_coordinator) =
                                 independent_target(&before, &after, *backend, &processes)?;
                             ensure!(
-                                task == installed.root && observed_frontend == frontend,
-                                "original FE Installed identity differs from independent Task/backend/frontend facts"
+                                task == installed.root && observed_coordinator == coordinator,
+                                "original FE Installed identity differs from independent Task/backend/coordinator facts"
                             );
                             context.recheck_live_process_launch_identities()?;
                             if let Some(candidate) = control.candidate() {
                                 ensure!(
                                     candidate.backend_index == *backend
-                                        && candidate.caller == frontend
+                                        && candidate.caller == coordinator
                                         && candidate.read.root_task() == task
                                         && candidate.read.profile().get() == 1
                                         && candidate.read.kind()
                                             == novarocks_result_types::RootOutputKind::ClientRows
                                         && candidate.read.consumed() == 0
                                         && candidate.read.wanted().map(|n| n.get()) == Some(1),
-                                    "candidate differs from original Installed Task/frontend/root"
+                                    "candidate differs from original Installed Task/coordinator/root"
                                 );
-                                evidence["exact_target"] = json!({"backend_index":backend,"backend_process":processes[*backend].to_string(),
-                                    "task":task.to_string(),"frontend_process":frontend.to_string(),"client_query_id":query_id,
+                                evidence["exact_target"] = json!({"backend_index":backend,"worker_process":processes[*backend].to_string(),
+                                    "task":task.to_string(),"coordinator_process":coordinator.to_string(),"client_query_id":query_id,
                                     "installed_status_version":installed.status_version.get(),"independent_markers":appended_markers(&before,&after)?,
                                     "known_root_profile":1,"known_root_kind":"ClientRows","independent_value_length":64,
                                     "candidate_request_sha256":candidate.request_sha256});
                                 control.arm_exact(
                                     task,
-                                    frontend,
+                                    coordinator,
                                     *backend,
                                     self.case.mutation(),
                                 )?;
@@ -739,13 +739,13 @@ fn validate_suffix_freeze(freeze: &Freeze, case: Case) -> Result<()> {
 }
 fn positive_query(context: &mut ScenarioContext, sql: &str) -> Result<StatementResult> {
     let before = (0..3)
-        .map(|index| context.handle().backend_task_execution_tasks_created(index))
+        .map(|index| context.handle().worker_task_execution_tasks_created(index))
         .collect::<Result<Vec<_>>>()?;
     let deadline = context.deadline().min(Instant::now() + CLIENT);
     let observed =
         SqlSession::new(context.sql_user(), context.trino_port(), deadline)?.execute(sql)?;
     let after = (0..3)
-        .map(|index| context.handle().backend_task_execution_tasks_created(index))
+        .map(|index| context.handle().worker_task_execution_tasks_created(index))
         .collect::<Result<Vec<_>>>()?;
     ensure!(
         before
@@ -930,8 +930,8 @@ fn independent_target(
     before: &[String],
     after: &[String],
     occupied: usize,
-    processes: &[BackendProcessId],
-) -> Result<(TaskIdentity, FrontendProcessId)> {
+    processes: &[WorkerProcessId],
+) -> Result<(TaskIdentity, CoordinatorProcessId)> {
     ensure!(
         processes.len() == 3 && occupied < processes.len(),
         "actual backend process inventory is not three BEs"
@@ -967,7 +967,7 @@ fn independent_target(
         for candidate in parse_created_task_candidates(&empty_logs, &marker_logs, be)? {
             let task = decode_task_identity(&candidate, FieldPath::root("independent_sql_task"))?;
             ensure!(
-                task.backend_process_id() == processes[be],
+                task.worker_process_id() == processes[be],
                 "created task backend UUID differs from actual process/descriptor"
             );
             tasks.push((be, task));
@@ -997,7 +997,7 @@ fn independent_target(
     );
     let task = decode_prepared_root_marker(roots[0].1)?;
     ensure!(
-        task.backend_process_id() == processes[occupied] && tasks.contains(&(occupied, task)),
+        task.worker_process_id() == processes[occupied] && tasks.contains(&(occupied, task)),
         "prepared root is not an exact created task on its actual backend"
     );
     let participation_markers: Vec<_> = markers
@@ -1025,7 +1025,7 @@ fn independent_target(
         execution.attempt_id().get()
     );
     let mut seen_participations = [false; 3];
-    let mut frontend = None;
+    let mut coordinator = None;
     for (be, line) in participation_markers {
         ensure!(
             participating[be] && !seen_participations[be],
@@ -1037,22 +1037,22 @@ fn independent_target(
             fields.len() == 4 && fields[0] == ESTABLISH && fields[1] == expected,
             "participation establish execution differs from SQL task execution"
         );
-        let frontend_text = fields[2]
-            .strip_prefix("frontend=")
-            .context("missing canonical frontend identity")?;
-        let observed_frontend: FrontendProcessId = frontend_text.parse()?;
+        let coordinator_text = fields[2]
+            .strip_prefix("coordinator=")
+            .context("missing canonical coordinator identity")?;
+        let observed_coordinator: CoordinatorProcessId = coordinator_text.parse()?;
         ensure!(
-            observed_frontend.to_string() == frontend_text
+            observed_coordinator.to_string() == coordinator_text
                 && fields[3] == format!("backend={}", processes[be]),
-            "participation establish has noncanonical frontend or different backend UUID"
+            "participation establish has noncanonical coordinator or different backend UUID"
         );
-        if let Some(frontend) = frontend {
+        if let Some(coordinator) = coordinator {
             ensure!(
-                frontend == observed_frontend,
-                "fresh participations span multiple frontend UUIDs"
+                coordinator == observed_coordinator,
+                "fresh participations span multiple coordinator UUIDs"
             );
         } else {
-            frontend = Some(observed_frontend);
+            coordinator = Some(observed_coordinator);
         }
     }
     ensure!(
@@ -1061,7 +1061,7 @@ fn independent_target(
     );
     Ok((
         task,
-        frontend.context("missing independent frontend participation identity")?,
+        coordinator.context("missing independent coordinator participation identity")?,
     ))
 }
 fn census(
@@ -1163,7 +1163,7 @@ fn check_effective(context: &ScenarioContext, evidence: &mut Value) -> Result<()
             ensure!(
                 u128::from(millis)
                     == TransportBudget::DEFAULT
-                        .frontend_queue_residence()
+                        .coordinator_queue_residence()
                         .as_millis(),
                 "effective FE RPC queue grace differs from the Transport budget default"
             );
@@ -1220,8 +1220,8 @@ mod root_reply_predicate_tests {
 
     fn identity_oracle_fixture(
         split_tasks: bool,
-    ) -> (Vec<String>, Vec<String>, Vec<BackendProcessId>) {
-        let processes: Vec<BackendProcessId> = [
+    ) -> (Vec<String>, Vec<String>, Vec<WorkerProcessId>) {
+        let processes: Vec<WorkerProcessId> = [
             "01900000-0000-7000-8000-000000000001",
             "01900000-0000-7000-8000-000000000002",
             "01900000-0000-7000-8000-000000000003",
@@ -1243,7 +1243,7 @@ mod root_reply_predicate_tests {
         for be in 0..3 {
             if !after[be].is_empty() {
                 after[be].push_str(&format!(
-                    "{ESTABLISH} execution_id=-7:23:2 frontend=01900000-0000-7000-8000-000000000004 backend={}\n",
+                    "{ESTABLISH} execution_id=-7:23:2 coordinator=01900000-0000-7000-8000-000000000004 backend={}\n",
                     processes[be]
                 ));
             }
@@ -1272,12 +1272,15 @@ mod root_reply_predicate_tests {
     fn two_created_tasks_resolve_only_the_unique_prepared_root() {
         for split in [false, true] {
             let (before, after, processes) = identity_oracle_fixture(split);
-            let (root, frontend) =
+            let (root, coordinator) =
                 independent_target(&before, &after, 1, &processes).expect("independent root");
             assert_eq!(root.stage_id().get(), 2);
             assert_eq!(root.task_id().get(), 2);
-            assert_eq!(root.backend_process_id(), processes[1]);
-            assert_eq!(frontend.to_string(), "01900000-0000-7000-8000-000000000004");
+            assert_eq!(root.worker_process_id(), processes[1]);
+            assert_eq!(
+                coordinator.to_string(),
+                "01900000-0000-7000-8000-000000000004"
+            );
             if !split {
                 // Root selection follows an exact marker even for a lower stage.
                 let lower =
@@ -1349,7 +1352,7 @@ mod root_reply_predicate_tests {
         assert!(independent_target(&before, &after, 0, &processes).is_err());
     }
     #[test]
-    fn participation_membership_execution_and_full_frontend_must_match() {
+    fn participation_membership_execution_and_full_coordinator_must_match() {
         let (before, after, processes) = identity_oracle_fixture(true);
         for mode in 0..5 {
             let mut changed = after.clone();

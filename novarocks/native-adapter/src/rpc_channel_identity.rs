@@ -21,7 +21,7 @@ use std::io;
 use std::net::IpAddr;
 
 use novarocks_proto_codec::rpc::{RpcMethod, RpcTrafficClass};
-use novarocks_types::{BackendProcessId, ReferenceHost, RpcEndpoint};
+use novarocks_types::{ReferenceHost, RpcEndpoint, WorkerProcessId};
 
 const MAX_HOST_BYTES: usize = 253;
 
@@ -48,7 +48,7 @@ pub(crate) enum InlineRpcReferenceHostKind {
 /// owns no allocation, transport capability, membership fact or generation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub(crate) struct InlineRpcChannelIdentity {
-    peer: Option<BackendProcessId>,
+    peer: Option<WorkerProcessId>,
     host: [u8; MAX_HOST_BYTES],
     host_len: u8,
     port: u16,
@@ -59,13 +59,13 @@ pub(crate) struct InlineRpcChannelIdentity {
 impl InlineRpcChannelIdentity {
     /// Borrow and copy only validated canonical bytes; no endpoint clone occurs.
     pub(crate) fn from_parts(
-        peer: Option<BackendProcessId>,
+        peer: Option<WorkerProcessId>,
         endpoint: &RpcEndpoint,
         method: RpcMethod,
     ) -> io::Result<Self> {
         match (method.contract().traffic, peer) {
             (RpcTrafficClass::Exchange | RpcTrafficClass::RuntimeFilter, Some(peer)) => {
-                BackendProcessId::try_from_uuid(peer.as_uuid())
+                WorkerProcessId::try_from_uuid(peer.as_uuid())
                     .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
             }
             _ => return Err(io::ErrorKind::InvalidInput.into()),
@@ -91,7 +91,7 @@ impl InlineRpcChannelIdentity {
         })
     }
 
-    pub(crate) const fn peer(&self) -> Option<BackendProcessId> {
+    pub(crate) const fn peer(&self) -> Option<WorkerProcessId> {
         self.peer
     }
 
@@ -135,12 +135,12 @@ mod tests {
     use novarocks_proto_codec::rpc::RPC_METHODS;
     use novarocks_types::CanonicalDnsName;
 
-    fn peer(suffix: u8) -> BackendProcessId {
+    fn peer(suffix: u8) -> WorkerProcessId {
         let mut bytes = [0; 16];
         bytes[6] = 0x70;
         bytes[8] = 0x80;
         bytes[15] = suffix;
-        BackendProcessId::try_from_bytes(bytes).unwrap()
+        WorkerProcessId::try_from_bytes(bytes).unwrap()
     }
 
     #[test]

@@ -21,18 +21,18 @@ use crate::effect::{OPERATION_FIXED_BYTES, OperationIntent, TaskDomainIntent};
 use novarocks_execution_contract::{
     OperationEnvelope, OperationKind, RequestError, TaskIdentity, TaskOperationId,
 };
-use novarocks_types::BackendProcessId;
+use novarocks_types::WorkerProcessId;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TaskOperationQueueRequest {
-    pub backend: BackendProcessId,
+    pub backend: WorkerProcessId,
     pub lane: DispatchLane,
     pub control_progress: bool,
     pub queued_bytes: usize,
 }
 impl TaskOperationQueueRequest {
-    pub const fn create_task(backend: BackendProcessId, queued_bytes: usize) -> Self {
+    pub const fn create_task(backend: WorkerProcessId, queued_bytes: usize) -> Self {
         Self {
             backend,
             lane: DispatchLane::Create,
@@ -40,7 +40,7 @@ impl TaskOperationQueueRequest {
             queued_bytes,
         }
     }
-    pub fn task_update(backend: BackendProcessId, domain: &TaskDomainIntent) -> Self {
+    pub fn task_update(backend: WorkerProcessId, domain: &TaskDomainIntent) -> Self {
         Self {
             backend,
             lane: DispatchLane::Update,
@@ -51,7 +51,7 @@ impl TaskOperationQueueRequest {
     pub const fn lane(self) -> DispatchLane {
         self.lane
     }
-    pub const fn backend_process_id(self) -> BackendProcessId {
+    pub const fn worker_process_id(self) -> WorkerProcessId {
         self.backend
     }
     pub const fn requires_control_progress(self) -> bool {
@@ -110,7 +110,7 @@ impl TaskUpdateRequest {
     pub fn queue_request(&self) -> TaskOperationQueueRequest {
         let intent = self.intent();
         TaskOperationQueueRequest {
-            backend: self.identity.backend_process_id(),
+            backend: self.identity.worker_process_id(),
             lane: DispatchBudget::lane_of(intent.shape()),
             control_progress: intent.requires_control_progress(),
             queued_bytes: intent.queued_bytes(),
@@ -120,7 +120,7 @@ impl TaskUpdateRequest {
 
 impl crate::effect::DispatchBatch {
     pub fn with_queued_at(
-        backend: BackendProcessId,
+        backend: WorkerProcessId,
         lane: DispatchLane,
         operations: Vec<OperationIntent>,
         queue_permits: Vec<crate::input::QueuedInputGrantRef>,
@@ -151,7 +151,7 @@ impl crate::effect::DispatchBatch {
             queued_at,
         }
     }
-    pub const fn backend(&self) -> BackendProcessId {
+    pub const fn backend(&self) -> WorkerProcessId {
         self.backend
     }
     pub const fn lane(&self) -> DispatchLane {
@@ -175,7 +175,7 @@ impl crate::effect::DispatchBatch {
 impl OperationIntent {
     pub fn queue_request(&self) -> TaskOperationQueueRequest {
         TaskOperationQueueRequest {
-            backend: self.backend_process_id(),
+            backend: self.worker_process_id(),
             lane: self.lane(),
             control_progress: self.requires_control_progress(),
             queued_bytes: self.queued_bytes(),

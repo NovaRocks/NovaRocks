@@ -951,8 +951,8 @@ fn real_parent_fence_uses_one_prepaid_participation_role_and_failed_owner_abando
         .fill(WorkerMessage::Control(ControlMessage::Command {
             work: f.metadata_resources[2].work.reference(),
             request: None,
-            command: ControlInput::FenceFrontend {
-                frontend: f.identity.frontend_process_id(),
+            command: ControlInput::FenceCoordinator {
+                coordinator: f.identity.coordinator_process_id(),
             },
         }))
         .unwrap();

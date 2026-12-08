@@ -17,5 +17,5 @@
 
 //! Server-owned role runners over role-local application hosts.
 
-pub mod backend;
-pub mod frontend;
+pub mod coordinator;
+pub mod worker;

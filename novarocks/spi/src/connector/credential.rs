@@ -42,11 +42,11 @@ const STORAGE_ACCESS_DOMAIN: &[u8] = b"novarocks.storage.access-domain.v2\0";
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum CatalogCredentialPurpose {
-    /// Frontend access to a provider's catalog control API.
+    /// Coordinator access to a provider's catalog control API.
     CatalogControl,
     /// Backend access to table data for one execution attempt.
     ObjectStoreData,
-    /// Frontend access to metadata, manifests, and statistics files.
+    /// Coordinator access to metadata, manifests, and statistics files.
     ObjectStoreMetadata,
     /// The catalog identity an execution node holds for the sole purpose of
     /// obtaining data credentials.
@@ -69,9 +69,9 @@ pub enum CatalogCredentialPurpose {
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum CredentialConsumerRole {
-    Frontend,
-    Backend,
-    FrontendAndBackend,
+    Coordinator,
+    Worker,
+    CoordinatorAndWorker,
 }
 
 /// Immutable operator-managed identity for one role-local secret value.
@@ -152,23 +152,23 @@ impl CatalogCredentialBinding {
             (&purpose, &consumer_role, &mode),
             (
                 CatalogCredentialPurpose::CatalogControl,
-                CredentialConsumerRole::Frontend,
+                CredentialConsumerRole::Coordinator,
                 CatalogCredentialMode::Static(_)
             ) | (
                 CatalogCredentialPurpose::ObjectStoreData,
-                CredentialConsumerRole::Backend,
+                CredentialConsumerRole::Worker,
                 CatalogCredentialMode::Static(_)
                     | CatalogCredentialMode::Vended
                     | CatalogCredentialMode::NodeLocal(_)
             ) | (
                 CatalogCredentialPurpose::ObjectStoreMetadata,
-                CredentialConsumerRole::Frontend,
+                CredentialConsumerRole::Coordinator,
                 CatalogCredentialMode::Static(_) | CatalogCredentialMode::NodeLocal(_)
             ) | (
                 // Static only: this is a deployment-configured principal, not
                 // something a catalog vends.
                 CatalogCredentialPurpose::DataCredentialVending,
-                CredentialConsumerRole::Backend,
+                CredentialConsumerRole::Worker,
                 CatalogCredentialMode::Static(_)
             )
         );
@@ -274,9 +274,9 @@ pub fn canonical_catalog_credential_binding_bytes(
             CatalogCredentialPurpose::DataCredentialVending => 3,
         });
         output.push(match binding.consumer_role {
-            CredentialConsumerRole::Frontend => 0,
-            CredentialConsumerRole::Backend => 1,
-            CredentialConsumerRole::FrontendAndBackend => 2,
+            CredentialConsumerRole::Coordinator => 0,
+            CredentialConsumerRole::Worker => 1,
+            CredentialConsumerRole::CoordinatorAndWorker => 2,
         });
         match binding.mode {
             CatalogCredentialMode::Static(reference) => {
@@ -429,10 +429,10 @@ impl CatalogStorageAccessDomainInput {
             (storage_binding.purpose, storage_binding.consumer_role),
             (
                 CatalogCredentialPurpose::ObjectStoreData,
-                CredentialConsumerRole::Backend
+                CredentialConsumerRole::Worker
             ) | (
                 CatalogCredentialPurpose::ObjectStoreMetadata,
-                CredentialConsumerRole::Frontend
+                CredentialConsumerRole::Coordinator
             )
         ) {
             return Err(invalid("storage credential binding"));
@@ -650,9 +650,9 @@ const fn credential_purpose_discriminant(purpose: CatalogCredentialPurpose) -> u
 
 const fn consumer_role_discriminant(role: CredentialConsumerRole) -> u8 {
     match role {
-        CredentialConsumerRole::Frontend => 0,
-        CredentialConsumerRole::Backend => 1,
-        CredentialConsumerRole::FrontendAndBackend => 2,
+        CredentialConsumerRole::Coordinator => 0,
+        CredentialConsumerRole::Worker => 1,
+        CredentialConsumerRole::CoordinatorAndWorker => 2,
     }
 }
 
@@ -765,7 +765,7 @@ mod tests {
     fn node_local_data_binding(generation: &str) -> CatalogCredentialBinding {
         CatalogCredentialBinding::try_new(
             CatalogCredentialPurpose::ObjectStoreData,
-            CredentialConsumerRole::Backend,
+            CredentialConsumerRole::Worker,
             CatalogCredentialMode::NodeLocal(
                 NodeLocalCredentialReference::try_new("warehouse-reader", generation).unwrap(),
             ),
@@ -779,11 +779,11 @@ mod tests {
         for (purpose, role) in [
             (
                 CatalogCredentialPurpose::ObjectStoreData,
-                CredentialConsumerRole::Backend,
+                CredentialConsumerRole::Worker,
             ),
             (
                 CatalogCredentialPurpose::ObjectStoreMetadata,
-                CredentialConsumerRole::Frontend,
+                CredentialConsumerRole::Coordinator,
             ),
         ] {
             let binding = CatalogCredentialBinding::try_new(
@@ -798,23 +798,23 @@ mod tests {
         for (purpose, role) in [
             (
                 CatalogCredentialPurpose::CatalogControl,
-                CredentialConsumerRole::Frontend,
+                CredentialConsumerRole::Coordinator,
             ),
             (
                 CatalogCredentialPurpose::DataCredentialVending,
-                CredentialConsumerRole::Backend,
+                CredentialConsumerRole::Worker,
             ),
             (
                 CatalogCredentialPurpose::ObjectStoreMetadata,
-                CredentialConsumerRole::Backend,
+                CredentialConsumerRole::Worker,
             ),
             (
                 CatalogCredentialPurpose::ObjectStoreData,
-                CredentialConsumerRole::Frontend,
+                CredentialConsumerRole::Coordinator,
             ),
             (
                 CatalogCredentialPurpose::ObjectStoreData,
-                CredentialConsumerRole::FrontendAndBackend,
+                CredentialConsumerRole::CoordinatorAndWorker,
             ),
         ] {
             assert!(
@@ -882,7 +882,7 @@ mod tests {
     fn static_data_binding(generation: &str) -> CatalogCredentialBinding {
         CatalogCredentialBinding::try_new(
             CatalogCredentialPurpose::ObjectStoreData,
-            CredentialConsumerRole::Backend,
+            CredentialConsumerRole::Worker,
             CatalogCredentialMode::Static(static_reference(generation)),
         )
         .unwrap()
@@ -891,7 +891,7 @@ mod tests {
     fn control_binding() -> CatalogCredentialBinding {
         CatalogCredentialBinding::try_new(
             CatalogCredentialPurpose::CatalogControl,
-            CredentialConsumerRole::Frontend,
+            CredentialConsumerRole::Coordinator,
             CatalogCredentialMode::Static(
                 StaticCredentialReference::try_new("rest-control", "blue").unwrap(),
             ),
@@ -902,7 +902,7 @@ mod tests {
     fn metadata_binding() -> CatalogCredentialBinding {
         CatalogCredentialBinding::try_new(
             CatalogCredentialPurpose::ObjectStoreMetadata,
-            CredentialConsumerRole::Frontend,
+            CredentialConsumerRole::Coordinator,
             CatalogCredentialMode::Static(
                 StaticCredentialReference::try_new("warehouse-metadata", "blue").unwrap(),
             ),
@@ -932,7 +932,7 @@ mod tests {
     fn control_binding_named(name: &str) -> CatalogCredentialBinding {
         CatalogCredentialBinding::try_new(
             CatalogCredentialPurpose::CatalogControl,
-            CredentialConsumerRole::Frontend,
+            CredentialConsumerRole::Coordinator,
             CatalogCredentialMode::Static(named_reference(name)),
         )
         .unwrap()
@@ -941,7 +941,7 @@ mod tests {
     fn vending_binding(name: &str) -> CatalogCredentialBinding {
         CatalogCredentialBinding::try_new(
             CatalogCredentialPurpose::DataCredentialVending,
-            CredentialConsumerRole::Backend,
+            CredentialConsumerRole::Worker,
             CatalogCredentialMode::Static(named_reference(name)),
         )
         .unwrap()
@@ -955,22 +955,22 @@ mod tests {
         assert!(
             CatalogCredentialBinding::try_new(
                 CatalogCredentialPurpose::DataCredentialVending,
-                CredentialConsumerRole::Backend,
+                CredentialConsumerRole::Worker,
                 CatalogCredentialMode::Static(named_reference("executor")),
             )
             .is_ok()
         );
         for rejected in [
             (
-                CredentialConsumerRole::Frontend,
+                CredentialConsumerRole::Coordinator,
                 CatalogCredentialMode::Static(named_reference("x")),
             ),
             (
-                CredentialConsumerRole::Backend,
+                CredentialConsumerRole::Worker,
                 CatalogCredentialMode::Vended,
             ),
             (
-                CredentialConsumerRole::FrontendAndBackend,
+                CredentialConsumerRole::CoordinatorAndWorker,
                 CatalogCredentialMode::Static(named_reference("x")),
             ),
         ] {
@@ -1025,7 +1025,7 @@ mod tests {
         assert!(
             CatalogCredentialBinding::try_new(
                 CatalogCredentialPurpose::CatalogControl,
-                CredentialConsumerRole::Backend,
+                CredentialConsumerRole::Worker,
                 CatalogCredentialMode::Static(static_reference("one")),
             )
             .is_err()
@@ -1033,7 +1033,7 @@ mod tests {
         assert!(
             CatalogCredentialBinding::try_new(
                 CatalogCredentialPurpose::CatalogControl,
-                CredentialConsumerRole::Frontend,
+                CredentialConsumerRole::Coordinator,
                 CatalogCredentialMode::Vended,
             )
             .is_err()
@@ -1041,7 +1041,7 @@ mod tests {
         assert!(
             CatalogCredentialBinding::try_new(
                 CatalogCredentialPurpose::ObjectStoreData,
-                CredentialConsumerRole::Frontend,
+                CredentialConsumerRole::Coordinator,
                 CatalogCredentialMode::Static(static_reference("one")),
             )
             .is_err()
@@ -1049,7 +1049,7 @@ mod tests {
         assert!(
             CatalogCredentialBinding::try_new(
                 CatalogCredentialPurpose::ObjectStoreData,
-                CredentialConsumerRole::FrontendAndBackend,
+                CredentialConsumerRole::CoordinatorAndWorker,
                 CatalogCredentialMode::Static(static_reference("one")),
             )
             .is_err()
@@ -1057,7 +1057,7 @@ mod tests {
         assert!(
             CatalogCredentialBinding::try_new(
                 CatalogCredentialPurpose::ObjectStoreData,
-                CredentialConsumerRole::Backend,
+                CredentialConsumerRole::Worker,
                 CatalogCredentialMode::Static(static_reference("one")),
             )
             .is_ok()
@@ -1065,7 +1065,7 @@ mod tests {
         assert!(
             CatalogCredentialBinding::try_new(
                 CatalogCredentialPurpose::ObjectStoreMetadata,
-                CredentialConsumerRole::Frontend,
+                CredentialConsumerRole::Coordinator,
                 CatalogCredentialMode::Static(static_reference("one")),
             )
             .is_ok()
@@ -1073,7 +1073,7 @@ mod tests {
         assert!(
             CatalogCredentialBinding::try_new(
                 CatalogCredentialPurpose::ObjectStoreMetadata,
-                CredentialConsumerRole::FrontendAndBackend,
+                CredentialConsumerRole::CoordinatorAndWorker,
                 CatalogCredentialMode::Static(static_reference("one")),
             )
             .is_err()
@@ -1081,7 +1081,7 @@ mod tests {
         assert!(
             CatalogCredentialBinding::try_new(
                 CatalogCredentialPurpose::ObjectStoreMetadata,
-                CredentialConsumerRole::Frontend,
+                CredentialConsumerRole::Coordinator,
                 CatalogCredentialMode::Vended,
             )
             .is_err()
@@ -1169,7 +1169,7 @@ mod tests {
             vec![],
             CatalogCredentialBinding::try_new(
                 CatalogCredentialPurpose::ObjectStoreMetadata,
-                CredentialConsumerRole::Frontend,
+                CredentialConsumerRole::Coordinator,
                 CatalogCredentialMode::Static(static_reference("blue")),
             )
             .unwrap(),
@@ -1187,7 +1187,7 @@ mod tests {
         let second = StorageCredentialScopePrefix::try_from_normalized("s3://bucket/b/").unwrap();
         let vended = CatalogCredentialBinding::try_new(
             CatalogCredentialPurpose::ObjectStoreData,
-            CredentialConsumerRole::Backend,
+            CredentialConsumerRole::Worker,
             CatalogCredentialMode::Vended,
         )
         .unwrap();
@@ -1207,7 +1207,7 @@ mod tests {
             vec![],
             CatalogCredentialBinding::try_new(
                 CatalogCredentialPurpose::ObjectStoreData,
-                CredentialConsumerRole::Backend,
+                CredentialConsumerRole::Worker,
                 CatalogCredentialMode::Vended,
             )
             .unwrap(),

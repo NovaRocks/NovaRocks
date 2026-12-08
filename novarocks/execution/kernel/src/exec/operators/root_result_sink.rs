@@ -813,9 +813,7 @@ mod tests {
     use arrow::array::Int32Array;
     use novarocks_execution_contract::TaskIdentity;
     use novarocks_result_types::{FrozenRootOutput, RootOutputContract, RootProfileId};
-    use novarocks_types::{
-        AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
-    };
+    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicUsize};
     use std::time::Duration;
@@ -848,7 +846,7 @@ mod tests {
                         .unwrap(),
                     StageId::new(1).unwrap(),
                     TaskId::new(1).unwrap(),
-                    BackendProcessId::new_v7(),
+                    WorkerProcessId::new_v7(),
                 ),
                 contract: Arc::new(RootOutputContract::new(
                     RootProfileId::V1,

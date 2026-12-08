@@ -18,7 +18,7 @@
 //! The single owner of one participation on one backend.
 //!
 //! Exactly one of these exists per [`ParticipationRef`], and it is the only
-//! thing in the frontend that mints a lease sequence, sends a renewal, or
+//! thing in the coordinator that mints a lease sequence, sends a renewal, or
 //! sends a release. Stages and remote tasks publish facts to it — a create
 //! was acknowledged, a task drained, an output responsibility closed — and
 //! never touch the lease themselves. That is what keeps a stalled domain
@@ -28,7 +28,7 @@
 use std::{sync::Arc, time::Duration};
 
 use crate::lease::{RenewSchedule, RequestedLeaseDurations};
-use crate::operation::{FrontendAction, OperationDispatchResult, frontend_action};
+use crate::operation::{CoordinatorAction, OperationDispatchResult, coordinator_action};
 use crate::participation_state::{
     ParticipationEvent, ParticipationTransition, classify_participation_transition,
     participation_state_is_closed,
@@ -61,7 +61,7 @@ const RELEASE_RETRY_MAX: Duration = Duration::from_secs(1);
 /// How long query coordination asks a Worker to hold an unconsumed ticket.
 ///
 /// This is a query-side policy. Worker retention limits remain Worker-owned
-/// and are not imported into the frontend.
+/// and are not imported into the coordinator.
 pub(crate) const ADMISSION_TICKET_VALID_FOR: Duration = Duration::from_secs(10);
 
 /// The original finite horizon that may outlive a rejected Create.
@@ -101,7 +101,7 @@ pub struct ParticipationEstablishFacts {
 struct InFlightRenewal {
     request: RenewParticipationLease,
     sequence: LeaseSequence,
-    /// The earliest frontend-local send time of this immutable request.
+    /// The earliest coordinator-local send time of this immutable request.
     ///
     /// A retry keeps the first send time on purpose. The backend's own timer
     /// starts when it applies the request, which can be as early as the first
@@ -145,7 +145,7 @@ struct GrantedAdmission {
     /// Present only when this Task owner captured the actual admission
     /// request's first send. An adopted ticket has no same-clock send fact.
     observation_expiry: Option<MonotonicInstant>,
-    /// A frontend-local upper bound on the Worker's ticket expiry.
+    /// A coordinator-local upper bound on the Worker's ticket expiry.
     ///
     /// The Worker issued the ticket no later than the receipt reached this
     /// owner. Waiting one full validity window from that observation therefore
@@ -167,7 +167,7 @@ pub enum ReleaseSettlement {
     FailedClosed(OperationOutcome),
 }
 
-/// The frontend's owner of one participation.
+/// The coordinator's owner of one participation.
 #[derive(Debug)]
 pub struct ParticipationOwner {
     participation: ParticipationRef,
@@ -213,7 +213,7 @@ pub struct ParticipationOwner {
     /// The sealed runtime-filter observation this backend reported on the
     /// release that took its shared facts down.
     ///
-    /// This owner is the only frontend holder of it: the release
+    /// This owner is the only coordinator holder of it: the release
     /// acknowledgement is the only message that carries it, and it is settled
     /// here. `None` after a release means the backend installed no
     /// participant for this query.
@@ -952,8 +952,8 @@ impl ParticipationOwner {
             return Ok(());
         }
         if matches!(
-            frontend_action(ack.dispatch_result()),
-            FrontendAction::RetryExactRequest
+            coordinator_action(ack.dispatch_result()),
+            CoordinatorAction::RetryExactRequest
         ) {
             self.admission_remote_unknown = true;
             return Ok(());
@@ -1101,7 +1101,7 @@ impl ParticipationOwner {
                     },
                 });
             }
-            // The schedule comes from the frontend-local send time plus the
+            // The schedule comes from the coordinator-local send time plus the
             // duration the backend made effective. The requested value never
             // takes part: a clamped lease is shorter than what was asked for,
             // and scheduling from the request would renew too late.
@@ -1141,8 +1141,8 @@ impl ParticipationOwner {
             return Ok(());
         }
         if matches!(
-            frontend_action(ack.dispatch_result()),
-            FrontendAction::RetryExactRequest
+            coordinator_action(ack.dispatch_result()),
+            CoordinatorAction::RetryExactRequest
         ) {
             // The retained request keeps its first send time, so the identical
             // retry cannot inflate the lease it schedules from.
@@ -1255,7 +1255,7 @@ impl ParticipationOwner {
                     // Not applied and not first-wins, so the identical request
                     // is resent after local progress or a bounded backoff. A
                     // backend-local operation can finish without producing a
-                    // new frontend progress fact, so progress alone cannot be
+                    // new coordinator progress fact, so progress alone cannot be
                     // the retry trigger. The lease keeps being renewed in the
                     // meantime.
                     self.defer_release_retry(now);

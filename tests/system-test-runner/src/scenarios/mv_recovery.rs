@@ -155,7 +155,7 @@ impl Scenario for MvExternallyTriggeredRefresh {
             deadline,
         )?;
         for _ in 0..2 {
-            control_plan::append_recovery_frontend(&mut plan, Vec::new())?;
+            control_plan::append_recovery_coordinator(&mut plan, Vec::new())?;
         }
         for erase_store in [false, true] {
             for (token, phase) in private_aggregate::COLD_STOPS {
@@ -171,9 +171,9 @@ impl Scenario for MvExternallyTriggeredRefresh {
                     &token,
                     &directory,
                 )?;
-                control_plan::append_recovery_frontend(&mut plan, vec![grant])?;
+                control_plan::append_recovery_coordinator(&mut plan, vec![grant])?;
             }
-            control_plan::append_recovery_frontend(&mut plan, Vec::new())?;
+            control_plan::append_recovery_coordinator(&mut plan, Vec::new())?;
         }
         for grants in [
             Vec::new(),
@@ -181,7 +181,7 @@ impl Scenario for MvExternallyTriggeredRefresh {
             vec![private_aggregate_withdrawal::healthy_grant(scenario_root)?],
             Vec::new(),
         ] {
-            control_plan::append_recovery_frontend(&mut plan, grants)?;
+            control_plan::append_recovery_coordinator(&mut plan, grants)?;
         }
         plan.validate_selected_intents(cluster_size)?;
         Ok(Some(plan))
@@ -248,7 +248,7 @@ impl Scenario for MvExternallyTriggeredRefresh {
         let created_tasks = |context: &mut ScenarioContext| -> Result<Vec<f64>> {
             let cluster = context.handle();
             (0..cluster.be_count())
-                .map(|index| cluster.backend_task_execution_tasks_created(index))
+                .map(|index| cluster.worker_task_execution_tasks_created(index))
                 .collect()
         };
         let before_tasks = created_tasks(context)?;
@@ -649,7 +649,7 @@ fn verify_nested_rebuild(
     );
     context.handle().kill_fe()?;
     expect_refresh_failure_after_fe_exit(context, original, "join held nested REFRESH")?;
-    restart_frontend(
+    restart_coordinator(
         context,
         "restart with the downstream obligation still active",
     )?;
@@ -1382,7 +1382,7 @@ impl Scenario for MvConcurrentExternalRefresh {
                     actor_b,
                 )?;
             }
-            restart_frontend(
+            restart_coordinator(
                 context,
                 "restart actor A with the same production environment and its original RPC key",
             )?;
@@ -1493,7 +1493,7 @@ fn verify_late_definition_publication(
 
         let hold = owner_proxy.arm_wire_target(
             named_view_target(CatalogWireAction::ReplaceView, "ns", &name),
-            PublicationFault::BeforeDispatchHoldAcrossFrontendExit,
+            PublicationFault::BeforeDispatchHoldAcrossCoordinatorExit,
         )?;
         let replacement_sql = format!(
             "CREATE OR REPLACE MATERIALIZED VIEW {target}{grace} AS SELECT SUM(amount) AS total FROM {source} WHERE amount > 10"
@@ -1645,7 +1645,7 @@ fn replay_replaced_aggregate_after_state_commit(
         "ns",
         &state,
         RetainedMvCommit::AggregateState,
-        PublicationFault::AfterCommitHoldForFrontendKill,
+        PublicationFault::AfterCommitHoldForCoordinatorKill,
     )?;
     let original = spawn_refresh(
         context.sql_user().to_owned(),
@@ -1702,7 +1702,7 @@ fn replay_replaced_aggregate_after_state_commit(
     ensure!(load_metadata(context, rest, "ns", storage)? == *old_result);
     ensure!(load_metadata(context, rest, "ns", &state)? == completed_t);
     let t_commits = proxy.mutation_counts("ns", &state).table_commit_forwarded;
-    restart_frontend(
+    restart_coordinator(
         context,
         "start the successor after the V2 private state commit",
     )?;
@@ -1728,7 +1728,7 @@ fn replay_replaced_aggregate_after_state_commit(
         serde_json::to_vec_pretty(&serde_json::json!({
             "v1": old_version,
             "v2": new_version,
-            "original_frontend_exit": {
+            "original_coordinator_exit": {
                 "pid": exit.pid,
                 "status_raw": exit.status_raw,
                 "signal": exit.signal,
@@ -2015,13 +2015,13 @@ fn verify_distinct_pending_rebuild(
     context.handle().kill_fe()?;
     ensure!(
         a_request
-            .recv_timeout_after_original_frontend_exit(
+            .recv_timeout_after_original_coordinator_exit(
                 context.remaining("observe original actor A after the kill")?
             )?
             .is_err(),
         "the original actor A returned success before publishing"
     );
-    restart_frontend(
+    restart_coordinator(
         context,
         "restart actor A with ordinary catalog configuration",
     )?;
@@ -2420,7 +2420,7 @@ fn verify_cold_pending_replay(
         context.handle().kill_fe()?;
         ensure!(
             original
-                .recv_timeout_after_original_frontend_exit(
+                .recv_timeout_after_original_coordinator_exit(
                     context.remaining("confirm the original Pending owner exited")?,
                 )?
                 .is_err(),
@@ -2600,7 +2600,7 @@ impl Scenario for MvNameGraceRestart {
 
         let fault = proxy.arm_wire_target(
             named_view_target(CatalogWireAction::DropView, "ns", TARGET),
-            PublicationFault::BeforeDispatchHoldAcrossFrontendExit,
+            PublicationFault::BeforeDispatchHoldAcrossCoordinatorExit,
         )?;
         let user = context.sql_user().to_owned();
         let port = context.trino_port();
@@ -2626,7 +2626,7 @@ impl Scenario for MvNameGraceRestart {
             "join the original DROP client after FE exit",
         )?;
         drop(conn);
-        restart_frontend(
+        restart_coordinator(
             context,
             "restart FE while the original DROP remains retained",
         )?;
@@ -2847,7 +2847,7 @@ impl Scenario for MvContentEffect {
             deadline,
         )?;
         if !self.unknown {
-            let successor = plan.reserve_launch(RoleSlot::Frontend)?;
+            let successor = plan.reserve_launch(RoleSlot::Coordinator)?;
             plan.authorize_ordinary_launch(&successor)?;
         }
         plan.validate_selected_intents(cluster_size)?;
@@ -2941,7 +2941,7 @@ impl Scenario for MvContentEffect {
             "join the old refresh after the FE exits",
         )?;
         drop(conn);
-        restart_frontend(context, "replace FE while the stale request remains held")?;
+        restart_coordinator(context, "replace FE while the stale request remains held")?;
 
         let mut conn = connect(context)?;
         select_catalog_and_database(context, &mut conn, CATALOG)?;
@@ -3714,7 +3714,7 @@ impl Scenario for MvContentPendingRecovery {
         }
 
         drop(conn);
-        restart_frontend(
+        restart_coordinator(
             context,
             "replace the FE while the original content window is Pending",
         )?;
@@ -4025,7 +4025,7 @@ impl MvContentPendingRecovery {
             "join the original ContentLocate client after FE exit",
         )?;
         drop(conn);
-        restart_frontend(context, "restart after the committed ContentLocate Action")?;
+        restart_coordinator(context, "restart after the committed ContentLocate Action")?;
         let mut conn = connect(context)?;
         select_catalog_and_database(context, &mut conn, Self::CATALOG)?;
         assert_rows(
@@ -4200,7 +4200,7 @@ fn wait_for_strict_replay_action_exit(
                         .and_then(|n| n.parse().ok())
                         == Some(statement_generation)
                     && strict_replay_marker_field(exit, "backend")
-                        == Some(identity.backend_process_id().to_string().as_str())
+                        == Some(identity.worker_process_id().to_string().as_str())
                     && strict_replay_marker_field(exit, "stage").and_then(|n| n.parse().ok())
                         == Some(identity.stage_id().get())
                     && strict_replay_marker_field(exit, "task").and_then(|n| n.parse().ok())
@@ -4239,7 +4239,7 @@ fn strict_replay_summary_evidence(
             binding.execution()? == root.query_execution_id(),
             "writer observation attached a foreign Execution"
         );
-        if binding.process()? == root.backend_process_id() {
+        if binding.process()? == root.worker_process_id() {
             ensure!(
                 root_index.replace(index).is_none(),
                 "the strict-replay Root matched multiple writer observers"
@@ -4450,7 +4450,7 @@ impl Scenario for MvStateStoreRestart {
         )?;
         drop(conn);
 
-        restart_frontend(context, "restart FE with the persisted StateStore")?;
+        restart_coordinator(context, "restart FE with the persisted StateStore")?;
         let mut conn = connect(context)?;
         select_catalog_and_database(context, &mut conn, catalog)?;
         assert_rows(
@@ -5802,7 +5802,7 @@ impl Scenario for MvStagedPublishedRecovery {
         // A canonical publication is one commit: the rows and the publication
         // document land together, so there is no staged-but-unpublished state
         // to crash into. What this window still proves is that a crash between
-        // that commit and the frontend's own record of it leaves the committed
+        // that commit and the coordinator's own record of it leaves the committed
         // publication visible and re-refreshable.
         let staged = FileTrigger::create(
             &fault_dir.join("mv-refresh-at-write-committed.trigger"),
@@ -5836,7 +5836,7 @@ impl Scenario for MvStagedPublishedRecovery {
             staged_refresh,
             "staged refresh client after FE termination",
         )?;
-        restart_frontend(context, "restart FE after committed-before-record crash")?;
+        restart_coordinator(context, "restart FE after committed-before-record crash")?;
         let mut conn = connect(context)?;
         select_catalog_and_database(context, &mut conn, catalog)?;
         assert_rows(
@@ -5893,7 +5893,7 @@ impl Scenario for MvStagedPublishedRecovery {
             published_refresh,
             "publication refresh client after FE termination",
         )?;
-        restart_frontend(context, "restart FE after publication-committed crash")?;
+        restart_coordinator(context, "restart FE after publication-committed crash")?;
         let mut conn = connect(context)?;
         select_catalog_and_database(context, &mut conn, catalog)?;
         assert_rows(
@@ -6312,7 +6312,7 @@ impl Scenario for MvBaseIdentityReplacement {
             "the restart fixture did not create a distinct unpublished source identity"
         );
 
-        restart_frontend(context, "restart FE after same-name base replacement")?;
+        restart_coordinator(context, "restart FE after same-name base replacement")?;
         let mut conn = connect(context)?;
         select_catalog_and_database(context, &mut conn, catalog)?;
         execute(
@@ -6468,7 +6468,7 @@ impl Scenario for MvLakePublicationRestartRebuild {
         context.handle().begin_fe_drain()?;
         context.handle().wait_fe_exit_until(deadline)?;
         context.handle().remove_stopped_fe_state_store()?;
-        restart_frontend(
+        restart_coordinator(
             context,
             "start a normal FE with empty SQLite and the preconfigured catalog",
         )?;
@@ -6896,7 +6896,7 @@ fn assert_rows(
 
 /// Retain the original domain fact in the error chain. Display is the producer's
 /// safe canonical projection, explicitly not an observed client SQL response.
-fn restart_frontend(context: &mut ScenarioContext, action: &str) -> Result<()> {
+fn restart_coordinator(context: &mut ScenarioContext, action: &str) -> Result<()> {
     context.action(action);
     let deadline = context.deadline();
     let action = action.to_owned();
@@ -7026,15 +7026,22 @@ impl JoinedSqlResult {
     }
     // Only the two crash scenarios call this after kill_fe has actually waited
     // for this original FE and its role session to exit, before any restart.
-    fn recv_timeout_after_original_frontend_exit(&self, timeout: Duration) -> Result<Result<()>> {
+    fn recv_timeout_after_original_coordinator_exit(
+        &self,
+        timeout: Duration,
+    ) -> Result<Result<()>> {
         self.recv_timeout_inner(timeout, true)
     }
-    fn recv_timeout_inner(&self, timeout: Duration, frontend_exited: bool) -> Result<Result<()>> {
+    fn recv_timeout_inner(
+        &self,
+        timeout: Duration,
+        coordinator_exited: bool,
+    ) -> Result<Result<()>> {
         let result = self
             .result
             .recv_timeout(timeout)
             .context("receive original MV SQL result");
-        let cleanup = if frontend_exited {
+        let cleanup = if coordinator_exited {
             let joined = self.join_reader();
             let retired = self
                 .cancellation
@@ -7209,7 +7216,7 @@ fn expect_refresh_failure_after_fe_exit(
     context.action(action);
     let timeout = context.remaining(action)?;
     let original = receiver
-        .recv_timeout_after_original_frontend_exit(timeout)
+        .recv_timeout_after_original_coordinator_exit(timeout)
         .with_context(|| format!("receive and join original MV refresh after FE exit: {action}"))?;
     match original {
         Err(error)
@@ -7326,7 +7333,7 @@ mod control_plan_tests {
             plan.planned_launch_summaries()
         }
     }
-    fn frontend_launches(value: &Value) -> Vec<&Value> {
+    fn coordinator_launches(value: &Value) -> Vec<&Value> {
         value
             .as_array()
             .unwrap()
@@ -7358,7 +7365,7 @@ mod control_plan_tests {
     fn staged_recovery_grants_follow_the_two_actual_restart_boundaries() {
         let input = PlanInputs::new();
         let value = input.summaries(&MvStagedPublishedRecovery::default());
-        let launches = frontend_launches(&value);
+        let launches = coordinator_launches(&value);
         assert_eq!(launches.len(), 3);
         assert_eq!(actions(launches[0]), ["recovery-hold"]);
         assert_eq!(actions(launches[1]), ["recovery-hold"]);
@@ -7374,7 +7381,7 @@ mod control_plan_tests {
     fn lake_wipe_uses_ordinary_launches() {
         let input = PlanInputs::new();
         let value = input.summaries(&MvLakePublicationRestartRebuild::default());
-        let launches = frontend_launches(&value);
+        let launches = coordinator_launches(&value);
         assert_eq!(launches.len(), 2);
         for launch in launches {
             assert_eq!(launch["ordinary"], true);
@@ -7387,7 +7394,7 @@ mod control_plan_tests {
     fn retained_state_restart_does_not_request_any_control_capability() {
         let input = PlanInputs::new();
         let value = input.summaries(&MvStateStoreRestart::default());
-        assert_eq!(frontend_launches(&value).len(), 2);
+        assert_eq!(coordinator_launches(&value).len(), 2);
         for launch in value.as_array().unwrap() {
             assert_eq!(launch["ordinary"], true);
             assert!(actions(launch).is_empty());
@@ -7395,16 +7402,16 @@ mod control_plan_tests {
     }
 
     #[test]
-    fn first_refresh_fault_targets_only_the_selected_backend_launch() {
+    fn first_refresh_fault_targets_only_the_selected_worker_launch() {
         let input = PlanInputs::new();
         let value = input.summaries(&MvFirstRefreshStaging::default());
         let launches = value.as_array().unwrap();
-        let frontend = launches
+        let coordinator = launches
             .iter()
             .find(|launch| launch["role"] == "fe")
             .unwrap();
         assert_eq!(
-            actions(frontend),
+            actions(coordinator),
             ["bind-task-execution-failure", "observe"]
         );
         let backend = launches
@@ -7433,7 +7440,7 @@ mod control_plan_tests {
         let input = PlanInputs::new();
         let value =
             input.summaries(&crate::scenarios::mv_uea7_storage::MvStorageContract::default());
-        let launches = frontend_launches(&value);
+        let launches = coordinator_launches(&value);
         assert_eq!(launches.len(), 2);
         assert_eq!(actions(launches[0]), ["rewrite-hold", "observe"]);
         assert_eq!(launches[1]["ordinary"], true);

@@ -166,7 +166,7 @@ impl Scenario for ReplacementMemory {
             )?;
         }
         let baseline = resource_snapshot(context)?;
-        let idle = FrontendCreationGauges::scrape(context)?;
+        let idle = CoordinatorCreationGauges::scrape(context)?;
         let clean = self.intent.take(0)?;
         let (reference, reference_binding) = creation_arm(context, &session, &clean)?;
         let deadline = context.deadline();
@@ -186,7 +186,7 @@ impl Scenario for ReplacementMemory {
             .drain_query_lifecycle_statement_binding(&reference_binding, deadline);
         creation_merge(ran_cleanly, drained)?;
         await_idle_gauges(context, &idle, "the reference read")?;
-        let before = FrontendCreationGauges::scrape(context)?.static_fragments_frozen;
+        let before = CoordinatorCreationGauges::scrape(context)?.static_fragments_frozen;
         let reference_static = before - idle.static_fragments_frozen;
         ensure!(reference_static > 0, "reference froze no static plan");
 
@@ -282,7 +282,8 @@ impl Scenario for ReplacementMemory {
             })();
             let backing = self.verify_backing(context, &selected.token, &old, query);
             creation_merge(creation_merge(wire, observed_terminal), backing)?;
-            let frozen = FrontendCreationGauges::scrape(context)?.static_fragments_frozen - before;
+            let frozen =
+                CoordinatorCreationGauges::scrape(context)?.static_fragments_frozen - before;
             ensure!(
                 frozen == reference_static,
                 "replacement encoded its own static plan"
@@ -365,7 +366,7 @@ impl ReplacementMemory {
             bail!("replacement failure lost its original Task preparation: {terminal:?}");
         };
         ensure!(
-            identity.backend_process_id().to_string() == field(old, "backend")?
+            identity.worker_process_id().to_string() == field(old, "backend")?
                 && identity.query_execution_id().attempt_id().get() == 2
                 && identity.query_execution_id().query_id() == query,
             "replacement failure was attributed to another process or attempt"

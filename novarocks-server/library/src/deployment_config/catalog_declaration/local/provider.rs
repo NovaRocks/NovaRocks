@@ -77,10 +77,10 @@ impl IcebergRoleInputs {
         Ok(Some(prepared))
     }
 
-    /// Only the frontend owns Hive metastore access. Workers use the
+    /// Only the coordinator owns Hive metastore access. Workers use the
     /// role-local storage inputs for the actual task.
     pub fn prepare_hms_control(&self) -> Result<Option<IcebergCatalogConfiguration>> {
-        if self.kind != IcebergCatalogKind::Hive || self.role != ClusterRole::Fe {
+        if self.kind != IcebergCatalogKind::Hive || self.role != ClusterRole::Coordinator {
             return Ok(None);
         }
         let mut prepared = prepare_hms_deployment_configuration(

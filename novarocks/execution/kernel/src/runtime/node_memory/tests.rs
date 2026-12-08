@@ -228,7 +228,7 @@ fn shared_shortage_fails_with_original_receipt_before_enforcement() {
 #[test]
 fn release_observations_keep_original_work_and_constraint_separate_from_cpu_readiness() {
     use novarocks_types::{AttemptId, QueryExecutionId, QueryId};
-    use novarocks_types::{BackendProcessId, FrontendProcessId};
+    use novarocks_types::{CoordinatorProcessId, WorkerProcessId};
 
     let authority = authority();
     let node = Arc::new(NodeMemory::new(authority.clone()));
@@ -263,8 +263,8 @@ fn release_observations_keep_original_work_and_constraint_separate_from_cpu_read
 
     let participation = ParticipationRef::new(
         QueryExecutionId::new(QueryId::new(23, 1), AttemptId::new(1).unwrap()).unwrap(),
-        FrontendProcessId::new_v7(),
-        BackendProcessId::new_v7(),
+        CoordinatorProcessId::new_v7(),
+        WorkerProcessId::new_v7(),
     );
     let original = node
         .observe_participation(local.clone(), participation)

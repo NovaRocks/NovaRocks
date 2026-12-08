@@ -441,7 +441,7 @@ async fn dropping_latest_waiter_does_not_steal_previous_original_wakeup() {
 
 #[tokio::test]
 async fn successor_convergence_uses_exact_activation_beyond_initial_empty_roster() {
-    use novarocks_types::identity::{BackendProcessId, FrontendProcessId};
+    use novarocks_types::identity::{CoordinatorProcessId, WorkerProcessId};
     let mut registry = LogicalExecutionRuntimeRegistry::new();
     let handle = registry.handle();
     let reservation = handle.reserve(execution(), vec![]).unwrap();
@@ -471,8 +471,8 @@ async fn successor_convergence_uses_exact_activation_beyond_initial_empty_roster
         back[8] = 0x81;
         let participation = ParticipationRef::new(
             successor,
-            FrontendProcessId::try_from_bytes(front).unwrap(),
-            BackendProcessId::try_from_bytes(back).unwrap(),
+            CoordinatorProcessId::try_from_bytes(front).unwrap(),
+            WorkerProcessId::try_from_bytes(back).unwrap(),
         );
         handle
             .observe_participation_never_established(&installed._registration, participation)
@@ -781,8 +781,8 @@ async fn runtime_receipt_refusal_returns_original_proof_and_stale_generation_is_
 fn participation(execution: QueryExecutionId) -> ParticipationRef {
     ParticipationRef::new(
         execution,
-        novarocks_types::identity::FrontendProcessId::new_v7(),
-        novarocks_types::identity::BackendProcessId::new_v7(),
+        novarocks_types::identity::CoordinatorProcessId::new_v7(),
+        novarocks_types::identity::WorkerProcessId::new_v7(),
     )
 }
 
@@ -814,7 +814,7 @@ fn return_only_backend(
         participation.query_execution_id(),
         novarocks_types::StageId::new(1).unwrap(),
         novarocks_types::TaskId::new(1).unwrap(),
-        participation.backend_process_id(),
+        participation.worker_process_id(),
     );
     reservation
         .stage_activated_in(activation, root, &mut pending)
@@ -914,7 +914,7 @@ async fn unproven_original_backend_return_keeps_registration_while_healthy_runti
     assert_eq!(observer.view().unwrap().pending_backend_returns(), 1);
     assert!(
         handle
-            .active_backend_registration_health(&registration)
+            .active_worker_registration_health(&registration)
             .is_some()
     );
     registry.abandon_for_process_exit();

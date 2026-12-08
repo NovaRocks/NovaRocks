@@ -37,8 +37,8 @@ use novarocks_memory::{
     AuthorityConfig, ExternalRef, MemoryAuthority,
     lane::{RecordRef, global_store},
 };
-use novarocks_native_adapter::backend_task_execution::node_test_support::RpcNodePreparation;
-use novarocks_native_adapter::backend_task_execution::{
+use novarocks_native_adapter::worker_task_execution::node_test_support::RpcNodePreparation;
+use novarocks_native_adapter::worker_task_execution::{
     CompiledPackageInterpreter, CompiledTaskOptions, CompiledTaskProgram,
     PreparedWindowMetadataForTest, ProjectMetadataHost, ProjectMetadataJournal,
     TypeMaterializationHost, TypeMaterializationJournal, prepare_window_metadata_for_test,
@@ -373,7 +373,7 @@ fn compile(
     let mut project_host = ProjectMetadataHost::new(preparation, journal);
     let before = binding.authority().funding_domains_created();
     let program = binding.run_attributed(|| {
-        novarocks_native_adapter::backend_task_execution::compile_rpc_package_with_metadata_hosts_for_test(
+        novarocks_native_adapter::worker_task_execution::compile_rpc_package_with_metadata_hosts_for_test(
             &interpreter(),
             bytes,
             CompiledTaskOptions {
@@ -633,11 +633,11 @@ fn analytic_actual_private_host_and_original_builder_capture_separate_occurrence
 fn preparation_identity(
     execution: novarocks_types::identity::QueryExecutionId,
 ) -> novarocks_execution_contract::TaskIdentity {
-    use novarocks_types::identity::{BackendProcessId, StageId, TaskId};
+    use novarocks_types::identity::{StageId, TaskId, WorkerProcessId};
     novarocks_execution_contract::TaskIdentity::new(
         execution,
         StageId::new(1).unwrap(),
         TaskId::new(1).unwrap(),
-        BackendProcessId::new_v7(),
+        WorkerProcessId::new_v7(),
     )
 }

@@ -62,16 +62,16 @@ pub(crate) async fn wait_until_requests(
     }
 }
 
-/// A frontend REST session composed with the production auth owner, endpoints
+/// A coordinator REST session composed with the production auth owner, endpoints
 /// and shared establishment gate; no SDK session or probe is constructed.
-pub(crate) struct FrontendFixture {
+pub(crate) struct CoordinatorFixture {
     pub(crate) owner: Arc<super::auth::RestAuthOwner>,
     pub(crate) gate: Arc<super::attempt::SessionGate>,
     pub(crate) endpoints: Arc<super::endpoints::RestEndpoints>,
     properties: Arc<HashMap<String, String>>,
 }
 
-impl FrontendFixture {
+impl CoordinatorFixture {
     /// `properties` is the persistent definition as handed to upstream
     /// (`uri` included).
     pub(crate) async fn new(
@@ -85,7 +85,7 @@ impl FrontendFixture {
             .collect();
         let persistent = super::auth::PersistentRestConfig::from_properties(&properties)
             .expect("valid persistent REST definition");
-        let owner = super::auth::RestAuthOwner::frontend(identity, persistent, http)
+        let owner = super::auth::RestAuthOwner::coordinator(identity, persistent, http)
             .expect("valid identity");
         let properties = Arc::new(properties);
         let gate = Arc::new(super::attempt::SessionGate::default());
@@ -165,7 +165,7 @@ async fn view_endpoint_declarations_override_fallback_and_do_not_grant_storage_t
                 .on("GET", view_path, Reply::status(404))
                 .on("HEAD", view_path, Reply::status(404)),
         );
-        let endpoints = FrontendFixture::new(
+        let endpoints = CoordinatorFixture::new(
             &[
                 ("uri", &server.url()),
                 (

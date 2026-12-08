@@ -94,7 +94,7 @@ pub(crate) fn test_job_observation() -> &'static LaneShards {
     static TEST: OnceLock<(Arc<MemoryAuthority>, LaneShards)> = OnceLock::new();
     &TEST
         .get_or_init(|| {
-            let authority = crate::backend_test_support::test_memory_authority();
+            let authority = crate::worker_test_support::test_memory_authority();
             let account = authority
                 .create_account(AccountKind::Work, ExternalRef::NONE)
                 .unwrap();
@@ -1726,7 +1726,7 @@ mod tests {
             }
         }
 
-        let authority = crate::backend_test_support::test_memory_authority();
+        let authority = crate::worker_test_support::test_memory_authority();
         let owner = authority
             .create_account(AccountKind::Work, ExternalRef::NONE)
             .unwrap()
@@ -1841,7 +1841,7 @@ mod tests {
         use novarocks_execution_contract::TaskIdentity;
         use novarocks_result_types::{FrozenRootOutput, RootOutputContract, RootProfileId};
         use novarocks_types::{
-            AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+            AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
         };
         let limits = novarocks_worker::WorkerResultRetainedLimits::try_new(
             256 * 1024 * 1024,
@@ -1856,7 +1856,7 @@ mod tests {
                         .unwrap(),
                     StageId::new(1).unwrap(),
                     TaskId::new(1).unwrap(),
-                    BackendProcessId::new_v7(),
+                    WorkerProcessId::new_v7(),
                 ),
                 contract: Arc::new(RootOutputContract::new(
                     RootProfileId::V1,

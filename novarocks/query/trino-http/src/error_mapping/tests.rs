@@ -480,7 +480,7 @@ fn service_kinds_are_typed_and_do_not_inspect_catalog_words() {
         (Timeout, "EXCEEDED_TIME_LIMIT"),
         (InvalidValue, "GENERIC_USER_ERROR"),
         (Unavailable, "SERVER_STARTING_UP"),
-        (FrontendDraining, "SERVER_SHUTTING_DOWN"),
+        (CoordinatorDraining, "SERVER_SHUTTING_DOWN"),
         (Internal, "GENERIC_INTERNAL_ERROR"),
     ] {
         let error = QueryServiceError::new(kind, "Catalog missing; syntax unsupported timeout");
@@ -535,7 +535,7 @@ fn cancellations_preserve_the_original_requester_category() {
         ),
         (DeadlineExceeded { timeout_ms: 10 }, "EXCEEDED_TIME_LIMIT"),
         (
-            FrontendDrainDeadlineExceeded { timeout_ms: 10 },
+            CoordinatorDrainDeadlineExceeded { timeout_ms: 10 },
             "EXCEEDED_TIME_LIMIT",
         ),
         (ServerShutdown, "SERVER_SHUTTING_DOWN"),
@@ -556,7 +556,7 @@ fn cancellations_preserve_the_original_requester_category() {
 
 #[test]
 fn original_deadline_projects_its_typed_detail_and_effect() {
-    use QueryCancellationReason::{DeadlineExceeded, FrontendDrainDeadlineExceeded};
+    use QueryCancellationReason::{CoordinatorDrainDeadlineExceeded, DeadlineExceeded};
     let deadline = query_error_for_query_with_effect(
         "original-query",
         TrinoErrorSource::OriginalCancellation(DeadlineExceeded { timeout_ms: 1_000 }),
@@ -569,12 +569,12 @@ fn original_deadline_projects_its_typed_detail_and_effect() {
     );
     for timeout_ms in [0, 500] {
         let drain = query_error(TrinoErrorSource::OriginalCancellation(
-            FrontendDrainDeadlineExceeded { timeout_ms },
+            CoordinatorDrainDeadlineExceeded { timeout_ms },
         ));
         assert_wire(&drain, "EXCEEDED_TIME_LIMIT");
         assert_eq!(
             drain.message,
-            "[query.execution.deadline_exceeded] FRONTEND_DRAIN_DEADLINE_EXCEEDED: frontend drain deadline exceeded"
+            "[query.execution.deadline_exceeded] COORDINATOR_DRAIN_DEADLINE_EXCEEDED: coordinator drain deadline exceeded"
         );
     }
 }
@@ -794,15 +794,13 @@ fn local_catalog_unavailability_has_a_distinct_standard_trino_code() {
     use novarocks_execution_contract::{
         TaskFailurePhase, TaskIdentity, descriptor::CATALOG_NOT_AVAILABLE_REASON,
     };
-    use novarocks_types::{
-        AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
-    };
+    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
     let execution = QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap();
     let task = TaskIdentity::new(
         execution,
         StageId::new(1).unwrap(),
         TaskId::new(1).unwrap(),
-        BackendProcessId::new_v7(),
+        WorkerProcessId::new_v7(),
     );
     let detail = "no static catalog is installed for lake";
     let input = ExecutionFailureInput::new(
@@ -1409,7 +1407,7 @@ fn session_and_adapter_sources_have_their_own_typed_projection() {
         "GENERIC_INSUFFICIENT_RESOURCES",
     );
     assert_wire(
-        &query_error(TrinoErrorSource::FrontendDraining),
+        &query_error(TrinoErrorSource::CoordinatorDraining),
         "SERVER_SHUTTING_DOWN",
     );
 }

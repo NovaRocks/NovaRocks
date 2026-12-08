@@ -174,7 +174,8 @@ mod tests {
     };
     use novarocks_execution_contract::task_execution::transition::ParticipationState;
     use novarocks_types::identity::{
-        AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+        AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+        WorkerProcessId,
     };
 
     fn participation() -> ParticipationRef {
@@ -184,8 +185,8 @@ mod tests {
                 AttemptId::new(1).expect("attempt is nonzero"),
             )
             .expect("query id is nonzero"),
-            FrontendProcessId::new_v7(),
-            BackendProcessId::new_v7(),
+            CoordinatorProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         )
     }
 
@@ -194,7 +195,7 @@ mod tests {
             participation.query_execution_id(),
             StageId::new(1).expect("stage is nonzero"),
             TaskId::new(1).expect("task is nonzero"),
-            participation.backend_process_id(),
+            participation.worker_process_id(),
         )
     }
 

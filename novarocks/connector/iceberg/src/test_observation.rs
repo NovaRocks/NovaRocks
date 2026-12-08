@@ -113,7 +113,7 @@ fn valid_token(token: &str) -> bool {
 fn same_nomination(a: &StatementWorkNomination, b: &StatementWorkNomination) -> bool {
     a.target_session_id == b.target_session_id
         && a.statement_run_token == b.statement_run_token
-        && a.frontend_process_id == b.frontend_process_id
+        && a.coordinator_process_id == b.coordinator_process_id
         && a.session_key == b.session_key
         && a.statement_generation == b.statement_generation
 }
@@ -151,7 +151,7 @@ impl IcebergObservationSlot {
                 return Err("Iceberg observation marker bound is invalid");
             }
             if parameters.reader()
-                != matches!(grant.cancellation().process(), ProcessBinding::Backend(_))
+                != matches!(grant.cancellation().process(), ProcessBinding::Worker(_))
             {
                 return Err("Iceberg observation action belongs to another role");
             }
@@ -279,13 +279,13 @@ impl IcebergObservationSlot {
         input: &StatementInputNomination,
     ) -> Result<(), String> {
         let cancellation = observation.grant.cancellation();
-        let ProcessBinding::Frontend(frontend) = cancellation.process() else {
+        let ProcessBinding::Coordinator(coordinator) = cancellation.process() else {
             return Err("Iceberg writer input role mismatch".into());
         };
         if !cancellation.is_active()
             || input.target_session_id != cancellation.session_id()
             || input.target_launch_id != cancellation.launch_id()
-            || input.frontend_process_id != frontend.to_string()
+            || input.coordinator_process_id != coordinator.to_string()
         {
             return Err("Iceberg writer input belongs to another role launch".into());
         }
@@ -484,7 +484,7 @@ impl IcebergObservationSlot {
                     ..
                 } => {
                     let cancellation = observation.grant.cancellation();
-                    let ProcessBinding::Backend(backend) = cancellation.process() else {
+                    let ProcessBinding::Worker(backend) = cancellation.process() else {
                         return false;
                     };
                     let path =
@@ -585,7 +585,7 @@ mod exact_statement_tests {
             schema_version: DECLARATION_VERSION,
             session_id: "writer-session".into(),
             launch_id: "writer-launch".into(),
-            role: SessionRole::Fe,
+            role: SessionRole::Coordinator,
             lifetime_millis: 10_000,
             liveness_socket: root.join("live.sock"),
             handshake_secret: "abcdefghijklmnopqrstuvwxyz0123456789".into(),
@@ -606,10 +606,13 @@ mod exact_statement_tests {
         declaration.domain_grants.push(foreign);
         let path = root.join("declaration.json");
         declaration.write_private(&path).unwrap();
-        let prepared = PreparedRoleSession::read_and_claim(&path, SessionRole::Fe).unwrap();
+        let prepared =
+            PreparedRoleSession::read_and_claim(&path, SessionRole::Coordinator).unwrap();
         let mut runner = RunnerSession::start(declaration).unwrap();
-        let frontend = novarocks_types::FrontendProcessId::new_v7();
-        let mut role = prepared.bind(ProcessBinding::Frontend(frontend)).unwrap();
+        let coordinator = novarocks_types::CoordinatorProcessId::new_v7();
+        let mut role = prepared
+            .bind(ProcessBinding::Coordinator(coordinator))
+            .unwrap();
         assert!(
             IcebergObservationSlot::default()
                 .activate(role.scope().grants_for("foreign-domain"))
@@ -621,7 +624,7 @@ mod exact_statement_tests {
         let nomination = StatementWorkNomination {
             target_session_id: "writer-session".into(),
             statement_run_token: "selected".into(),
-            frontend_process_id: frontend.to_string(),
+            coordinator_process_id: coordinator.to_string(),
             session_key: 1,
             statement_generation: 3,
         };
@@ -629,7 +632,7 @@ mod exact_statement_tests {
             target_session_id: "writer-session".into(),
             target_launch_id: "writer-launch".into(),
             statement_run_token: "selected".into(),
-            frontend_process_id: frontend.to_string(),
+            coordinator_process_id: coordinator.to_string(),
             session_key: 1,
             sql_sha256: [1; 32],
         };
@@ -646,7 +649,7 @@ mod exact_statement_tests {
                 ..input.clone()
             },
             StatementInputNomination {
-                frontend_process_id: novarocks_types::FrontendProcessId::new_v7().to_string(),
+                coordinator_process_id: novarocks_types::CoordinatorProcessId::new_v7().to_string(),
                 ..input.clone()
             },
         ] {
@@ -689,7 +692,7 @@ mod exact_statement_tests {
                 ..input.clone()
             },
             StatementInputNomination {
-                frontend_process_id: novarocks_types::FrontendProcessId::new_v7().to_string(),
+                coordinator_process_id: novarocks_types::CoordinatorProcessId::new_v7().to_string(),
                 ..input.clone()
             },
         ] {
@@ -701,7 +704,7 @@ mod exact_statement_tests {
             let replacement_nomination = StatementWorkNomination {
                 target_session_id: replacement_input.target_session_id.clone(),
                 statement_run_token: replacement_input.statement_run_token.clone(),
-                frontend_process_id: replacement_input.frontend_process_id.clone(),
+                coordinator_process_id: replacement_input.coordinator_process_id.clone(),
                 session_key: replacement_input.session_key,
                 statement_generation: nomination.statement_generation,
             };
@@ -856,7 +859,7 @@ mod mixed_launch_tests {
                     "same-launch"
                 }
                 .into(),
-                role: SessionRole::Fe,
+                role: SessionRole::Coordinator,
                 lifetime_millis: 10_000,
                 liveness_socket: root.join(format!("live{index}.sock")),
                 handshake_secret: "abcdefghijklmnopqrstuvwxyz0123456789".into(),
@@ -872,18 +875,24 @@ mod mixed_launch_tests {
             let path1 = root.join("declaration1.json");
             declaration0.write_private(&path0).unwrap();
             declaration1.write_private(&path1).unwrap();
-            let prepared0 = PreparedRoleSession::read_and_claim(&path0, SessionRole::Fe).unwrap();
-            let prepared1 = PreparedRoleSession::read_and_claim(&path1, SessionRole::Fe).unwrap();
+            let prepared0 =
+                PreparedRoleSession::read_and_claim(&path0, SessionRole::Coordinator).unwrap();
+            let prepared1 =
+                PreparedRoleSession::read_and_claim(&path1, SessionRole::Coordinator).unwrap();
             let mut runner0 = RunnerSession::start(declaration0).unwrap();
             let mut runner1 = RunnerSession::start(declaration1).unwrap();
-            let frontend0 = novarocks_types::FrontendProcessId::new_v7();
-            let frontend1 = if case == 0 {
-                novarocks_types::FrontendProcessId::new_v7()
+            let coordinator0 = novarocks_types::CoordinatorProcessId::new_v7();
+            let coordinator1 = if case == 0 {
+                novarocks_types::CoordinatorProcessId::new_v7()
             } else {
-                frontend0
+                coordinator0
             };
-            let mut role0 = prepared0.bind(ProcessBinding::Frontend(frontend0)).unwrap();
-            let mut role1 = prepared1.bind(ProcessBinding::Frontend(frontend1)).unwrap();
+            let mut role0 = prepared0
+                .bind(ProcessBinding::Coordinator(coordinator0))
+                .unwrap();
+            let mut role1 = prepared1
+                .bind(ProcessBinding::Coordinator(coordinator1))
+                .unwrap();
             let mut mixed = role0.scope().grants_for(IcebergObservationSlot::DOMAIN);
             mixed.extend(role1.scope().grants_for(IcebergObservationSlot::DOMAIN));
             let slot = IcebergObservationSlot::default();

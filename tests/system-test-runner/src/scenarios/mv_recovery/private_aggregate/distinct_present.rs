@@ -304,7 +304,7 @@ pub(super) fn verify(
     fs::write(
         artifact.join("publication.json"),
         serde_json::to_vec_pretty(&json!({
-            "backend_process_count": topology_bes, "physical_endpoints": publication,
+            "worker_process_count": topology_bes, "physical_endpoints": publication,
             "plan": plans, "scope_resolution": resolution, "source_hot_history": hot,
             "source_cold_history": cold, "source_appended": appended, "source_successful_reads": successful,
             "quoted_hot_to_bytes": quoted_bytes, "query_id": outcome.query_id, "pages": outcome.pages,

@@ -89,7 +89,7 @@ impl QueryTaskExecution {
     }
 
     fn create_window_available(&self, task: TaskIdentity) -> bool {
-        let backend = task.backend_process_id();
+        let backend = task.worker_process_id();
         self.deployment_window
             .get(&backend)
             .is_none_or(|positions| {
@@ -233,7 +233,7 @@ impl QueryTaskExecution {
             },
         );
         self.deployment_window
-            .entry(task.backend_process_id())
+            .entry(task.worker_process_id())
             .or_default()
             .insert(task);
         self.create_granted.remove(&operation);

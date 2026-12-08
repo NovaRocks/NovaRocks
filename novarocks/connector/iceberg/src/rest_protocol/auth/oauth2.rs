@@ -141,7 +141,7 @@ impl RoleOAuth2Policy {
         now: Instant,
     ) -> Result<Selection<'a>, BindingStepError> {
         if previous.is_none()
-            && self.role == ClusterRole::Fe
+            && self.role == ClusterRole::Coordinator
             && let Some(credential) = &self.credential
         {
             return Ok(Selection::Request(Grant::ClientCredentials {

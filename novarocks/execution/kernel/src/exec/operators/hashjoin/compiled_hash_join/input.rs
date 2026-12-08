@@ -42,13 +42,13 @@ pub(crate) struct CompiledJoinInputSinkFactory {
     name: String,
     declaration: Arc<CompiledJoinFrame>,
     error: Arc<RuntimeErrorState>,
-    producers: Option<Arc<BackendRuntimeFilterProducerFactory>>,
+    producers: Option<Arc<WorkerRuntimeFilterProducerFactory>>,
 }
 impl CompiledJoinInputSinkFactory {
     pub(crate) fn new(
         declaration: Arc<CompiledJoinFrame>,
         error: Arc<RuntimeErrorState>,
-        producers: Option<Arc<BackendRuntimeFilterProducerFactory>>,
+        producers: Option<Arc<WorkerRuntimeFilterProducerFactory>>,
     ) -> Self {
         Self {
             name: format!("COMPILED_JOIN_INPUT (node={})", declaration.node().index()),
@@ -145,7 +145,7 @@ struct JoinInputSink {
     scope_sites: Vec<ProgramRootRef>,
     scope_bindings: Vec<FunctionValueType>,
     conversions: ValueConversionContext,
-    producers: Option<BackendRuntimeFilterProducerSet>,
+    producers: Option<WorkerRuntimeFilterProducerSet>,
     producer_count: Option<u32>,
     normal: bool,
     exited: bool,

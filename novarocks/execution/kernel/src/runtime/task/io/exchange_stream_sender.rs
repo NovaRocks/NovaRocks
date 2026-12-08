@@ -40,7 +40,7 @@ use novarocks_execution_contract::ordered_retained_stream::{
 };
 use novarocks_execution_contract::{ExchangeDeliveryRequirement, ExchangeStreamIdentity};
 use novarocks_memory::{Account, WorkPublicationError};
-use novarocks_types::identity::{BackendProcessId, QueryExecutionId};
+use novarocks_types::identity::{QueryExecutionId, WorkerProcessId};
 use tokio_util::sync::CancellationToken;
 
 use crate::runtime::endpoint::RuntimeEndpoint;
@@ -130,7 +130,7 @@ pub struct ExchangeSendActivitySnapshot {
 struct ScheduleState {
     bytes: usize,
     calls: usize,
-    peers: HashMap<BackendProcessId, usize>,
+    peers: HashMap<WorkerProcessId, usize>,
     waiting:
         BTreeMap<QueryExecutionId, VecDeque<(ExchangeStreamIdentity, Weak<ExchangeStreamSender>)>>,
     queries: VecDeque<QueryExecutionId>,
@@ -286,7 +286,7 @@ impl ExchangeUnitSendScheduler {
                 let Some(candidate) = sender.candidate() else {
                     continue;
                 };
-                let peer = stream.destination().backend_process_id();
+                let peer = stream.destination().worker_process_id();
                 let (reserved, wait_for_bytes) = self.update_state(|state| {
                     let peer_calls = state.peers.get(&peer).copied().unwrap_or(0);
                     let fits = state
@@ -338,7 +338,7 @@ impl ExchangeUnitSendScheduler {
 
 struct SendPermit {
     scheduler: Arc<ExchangeUnitSendScheduler>,
-    peer: BackendProcessId,
+    peer: WorkerProcessId,
     bytes: usize,
 }
 impl Drop for SendPermit {

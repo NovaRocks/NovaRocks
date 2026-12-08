@@ -749,7 +749,7 @@ fn withdrawing_after_a_target_page_cannot_publish_delete_verification() {
         rf::RuntimeFilterExecutionContract::Membership(schema),
     )
     .unwrap();
-    let demand = crate::exec::operators::hashjoin::rpc_runtime_filter::BackendRuntimeFilterProducerFactory::from_content_demand(
+    let demand = crate::exec::operators::hashjoin::rpc_runtime_filter::WorkerRuntimeFilterProducerFactory::from_content_demand(
         &[(0, contract)], |_| Ok(DataType::Int64), session,
     ).unwrap();
     let kind = SummaryKind::DeleteVerification;

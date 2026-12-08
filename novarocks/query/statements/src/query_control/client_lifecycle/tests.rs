@@ -33,7 +33,7 @@ struct Fixture {
 
 impl Fixture {
     fn new(history: Option<ClientQueryHistoryConfig>) -> Self {
-        let process = novarocks_types::FrontendProcessId::new_v7();
+        let process = novarocks_types::CoordinatorProcessId::new_v7();
         let control = Arc::new(match history {
             Some(history) => QueryApplicationControl::with_client_query_history(process, history),
             None => QueryApplicationControl::new(process),

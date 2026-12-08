@@ -254,7 +254,7 @@ pub(crate) mod tests {
     };
     use novarocks_execution_contract::descriptor::FragmentNodeId;
     use novarocks_execution_contract::{ExchangeDeliveryRequirement, ExchangeEdgeId, TaskIdentity};
-    use novarocks_types::{BackendProcessId, TaskId, UniqueId};
+    use novarocks_types::{TaskId, UniqueId, WorkerProcessId};
     use std::num::NonZeroU64;
     struct Turn(usize);
     impl StepContext for Turn {
@@ -270,7 +270,7 @@ pub(crate) mod tests {
             &mut self,
             _: DispatchLane,
             _: bool,
-            _: BackendProcessId,
+            _: WorkerProcessId,
             _: usize,
             _: usize,
         ) -> QueueStage {
@@ -309,7 +309,7 @@ pub(crate) mod tests {
                 sample.identity().query_execution_id(),
                 stage,
                 id,
-                sample.identity().backend_process_id(),
+                sample.identity().worker_process_id(),
             );
             identities.push(identity);
             tasks.insert(

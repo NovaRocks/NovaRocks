@@ -18,7 +18,7 @@
 use super::*;
 use novarocks_physical_plan::PlanVersionId;
 use novarocks_result_types::RootOutputKind;
-use novarocks_types::{AttemptId, BackendProcessId, StageId, TaskId};
+use novarocks_types::{AttemptId, StageId, TaskId, WorkerProcessId};
 use std::{future::Future, pin::Pin, task::Poll, time::Duration};
 use tokio::sync::mpsc;
 
@@ -34,7 +34,7 @@ fn root(a: AttemptActivationIdentity) -> TaskIdentity {
         a.execution(),
         StageId::new(1).unwrap(),
         TaskId::new(1).unwrap(),
-        BackendProcessId::new_v7(),
+        WorkerProcessId::new_v7(),
     )
 }
 fn end() -> RootResultEnd {

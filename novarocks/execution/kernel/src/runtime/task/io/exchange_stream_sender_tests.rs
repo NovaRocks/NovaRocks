@@ -237,11 +237,11 @@ fn stream_in_query(ordinal: u32, query: i64) -> ExchangeStreamIdentity {
     };
     ExchangeStreamIdentity::try_new(
         ExchangeSource::new(
-            task(1, BackendProcessId::new_v7()),
+            task(1, WorkerProcessId::new_v7()),
             UniqueId::new(1, i64::from(ordinal) + 1),
             ordinal,
         ),
-        task(2, BackendProcessId::new_v7()),
+        task(2, WorkerProcessId::new_v7()),
         UniqueId::new(2, 2),
         FragmentNodeId::new(7),
     )

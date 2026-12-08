@@ -40,7 +40,7 @@ use novarocks_execution_contract::{
     LeaseValidFor, OperationOutcome, ParticipationRef, TaskOperationId,
 };
 use novarocks_types::{
-    AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
 };
 use novarocks_worker_decisions::participation::ParticipationCommand;
 use novarocks_worker_decisions::{
@@ -57,8 +57,8 @@ pub(in crate::control_runtime) fn actor() -> ActorId {
 fn participation() -> ParticipationRef {
     ParticipationRef::new(
         QueryExecutionId::new(QueryId::new(7301, 7302), AttemptId::new(1).unwrap()).unwrap(),
-        FrontendProcessId::new_v7(),
-        BackendProcessId::new_v7(),
+        CoordinatorProcessId::new_v7(),
+        WorkerProcessId::new_v7(),
     )
 }
 pub(in crate::control_runtime) fn task(c: ParticipationRef, n: u32) -> TaskIdentity {
@@ -66,7 +66,7 @@ pub(in crate::control_runtime) fn task(c: ParticipationRef, n: u32) -> TaskIdent
         c.query_execution_id(),
         StageId::new(1).unwrap(),
         TaskId::new(n).unwrap(),
-        c.backend_process_id(),
+        c.worker_process_id(),
     )
 }
 pub(in crate::control_runtime) fn operation(n: u8) -> TaskOperationId {
@@ -1616,7 +1616,7 @@ fn process_control_and_participation_share_one_scheduler_with_independent_origin
         roles.push((work, capacity));
     }
     let core = ControlCore::new(
-        f.identity.backend_process_id(),
+        f.identity.worker_process_id(),
         ControlConfig {
             max_pending_requests: 8,
             step_budget: ControlCore::MAX_STEP_WORK,
@@ -1663,8 +1663,8 @@ fn process_control_and_participation_share_one_scheduler_with_independent_origin
     let c = f.identity;
     let next = ParticipationRef::new(
         QueryExecutionId::new(QueryId::new(7401, 7402), AttemptId::new(1).unwrap()).unwrap(),
-        c.frontend_process_id(),
-        c.backend_process_id(),
+        c.coordinator_process_id(),
+        c.worker_process_id(),
     );
     let ticket_id = AdmissionTicketId::try_from_bytes([4; 16]).unwrap();
     let send = |f: &mut Fixture, command, request: Option<TaskOperationId>| {
@@ -1815,8 +1815,8 @@ fn process_control_and_participation_share_one_scheduler_with_independent_origin
     assert_eq!(f.ledger.used(Dimension::PreparingTasks.id()), 1);
     let healthy_participation = ParticipationRef::new(
         QueryExecutionId::new(QueryId::new(7403, 7404), AttemptId::new(1).unwrap()).unwrap(),
-        c.frontend_process_id(),
-        c.backend_process_id(),
+        c.coordinator_process_id(),
+        c.worker_process_id(),
     );
     let healthy_reply = send(
         &mut f,

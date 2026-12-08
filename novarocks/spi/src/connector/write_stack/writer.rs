@@ -151,7 +151,7 @@ pub trait ConnectorPreparedWriterFinish: Send {
 /// Every lifecycle future is polled by the writer's single-owner I/O task, never
 /// by the pipeline driver. `finish` returns zero or more independent commit fragments — one per written
 /// artifact — instead of a single opaque report document. A writer that fails
-/// any step must leave no committed external effect; the frontend is the only
+/// any step must leave no committed external effect; the coordinator is the only
 /// owner of external commit.
 #[async_trait::async_trait]
 pub trait ConnectorBatchWriter: Send {

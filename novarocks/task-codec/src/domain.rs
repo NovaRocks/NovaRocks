@@ -349,7 +349,7 @@ impl DecodedTaskDomain {
 /// The split-domain offer one wire assignment names.
 ///
 /// Both sides of the boundary derive the offer here, from the same message the
-/// frontend puts on the wire and the backend takes off it. A second derivation
+/// coordinator puts on the wire and the backend takes off it. A second derivation
 /// -- however carefully mirrored -- would be a second authority over one wire
 /// fact, and the two sides would then classify the same assignment against
 /// different watermarks.
@@ -630,7 +630,7 @@ pub fn wire_split_assignment(
 /// Wraps one runtime filter envelope as the codec-owned payload a task's
 /// dynamic filter domain carries.
 ///
-/// The same tag serves both directions of that domain: a frontend push decodes
+/// The same tag serves both directions of that domain: a coordinator push decodes
 /// through [`decode_task_domain`], and a backend that advertised a domain
 /// retains this so [`encode_task_dynamic_filter_domain`] can project it back
 /// onto a fetch response. Keeping the tag private is what stops a producer from
@@ -875,7 +875,7 @@ impl novarocks_execution_contract::failure::FailureProjection for DynamicFilterP
 /// This is the read side of [`decode_task_domain`]'s filter branch: the owner
 /// retains what a task advertised as codec-owned content, and this recovers
 /// the envelope that content actually is. The version travels with it because
-/// a domain payload without its token would not tell the frontend what it just
+/// a domain payload without its token would not tell the coordinator what it just
 /// acknowledged.
 pub fn encode_task_dynamic_filter_domain(
     version: DomainVersion,
@@ -954,7 +954,7 @@ mod tests {
         CredentialRoutingContext, StorageAccessDomainId, StorageCredentialScopePrefix,
     };
     use novarocks_types::identity::{
-        AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+        AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
     };
 
     #[test]
@@ -964,7 +964,7 @@ mod tests {
                 .expect("query"),
             StageId::new(2).expect("stage"),
             TaskId::new(3).expect("task"),
-            BackendProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         );
         let update = TaskDomainUpdate::CloseExchangeDestination {
             version: DomainVersion::FIRST,

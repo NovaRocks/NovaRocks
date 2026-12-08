@@ -289,9 +289,9 @@ fn establish_declared(
         context,
         backend_index,
         query.query_id,
-        query.frontend,
+        query.coordinator,
     )?;
-    intent.verify_backend(backend_index, session.backend)?;
+    intent.verify_worker(backend_index, session.backend)?;
     Ok(session)
 }
 

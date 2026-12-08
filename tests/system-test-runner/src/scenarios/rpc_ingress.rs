@@ -31,7 +31,7 @@ use novarocks_cluster_harness::TestClusterOwner;
 use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use novarocks_proto::novarocks as proto;
 use novarocks_rpc_trust::RpcEndpointConnector;
-use novarocks_types::BackendProcessId;
+use novarocks_types::WorkerProcessId;
 use prost::Message;
 use reqwest::blocking::Client;
 use serde_json::Value;
@@ -134,7 +134,7 @@ impl Scenario for OuterPreflightRejection {
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         let (connector, control_connector, authorization, _) = probe(context)?;
-        let before_worker = node_hot_resources(&read_backend_metrics(context, 0)?)?;
+        let before_worker = node_hot_resources(&read_worker_metrics(context, 0)?)?;
         let bad_timeout = header_rejection(
             &control_connector,
             HEARTBEAT_PATH,
@@ -203,7 +203,7 @@ impl Scenario for OuterPreflightRejection {
             response.grpc_message
         );
         context.action("33-item batch rejected by the raw codec resource preflight");
-        let rows = read_backend_metrics(context, 0)?;
+        let rows = read_worker_metrics(context, 0)?;
         for class in ["ordinary", "control"] {
             let header_rejections = metric(
                 &rows,
@@ -325,7 +325,7 @@ impl Scenario for QueryMessageBounds {
                         query_execution_id: raw_participation(backend).query_execution_id,
                         stage_id: 1,
                         task_id: 1,
-                        backend_process_id: Some(proto::BackendProcessId {
+                        worker_process_id: Some(proto::WorkerProcessId {
                             value: backend.to_bytes().to_vec(),
                         }),
                     }),
@@ -379,7 +379,7 @@ impl Scenario for QueryMessageBounds {
         context.action(format!(
             "control over-limit DATA with legal frame length returned grpc_status={streamed_status}"
         ));
-        let rows = read_backend_metrics(context, 0)?;
+        let rows = read_worker_metrics(context, 0)?;
         let limited = metric(
             &rows,
             "novarocks_rpc_ingress_rejections_total",
@@ -453,7 +453,7 @@ impl Scenario for CurrentGateObservation {
             "current gate observation requires a real 1FE+3BE cluster"
         );
         for index in 0..REQUIRED_BACKENDS {
-            let rows = read_backend_metrics(context, index)?;
+            let rows = read_worker_metrics(context, index)?;
             let rows = rows.as_slice();
             for class in ["ordinary", "control"] {
                 for phase in ["running", "waiting"] {
@@ -524,7 +524,7 @@ impl Scenario for CurrentGateObservation {
         }
         let (connector, control_connector, authorization, backend) = probe(context)?;
         let intent = self.intent.get()?;
-        intent.verify_backend(0, backend)?;
+        intent.verify_worker(0, backend)?;
         ensure!(
             context.deadline() == intent.deadline,
             "RPC ingress deadline changed after freeze"
@@ -643,7 +643,7 @@ impl Scenario for BlockingSaturationControl {
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         let (connector, control_connector, authorization, backend) = probe(context)?;
         let intent = self.intent.get()?;
-        intent.verify_backend(0, backend)?;
+        intent.verify_worker(0, backend)?;
         ensure!(
             context.deadline() == intent.deadline,
             "RPC ingress deadline changed after freeze"
@@ -684,7 +684,7 @@ impl Scenario for BlockingSaturationControl {
         )?;
         let before_expiry = wait_execution_custody(context, 2.0)?;
         let running_limit = metric(
-            &read_backend_metrics(context, 0)?,
+            &read_worker_metrics(context, 0)?,
             "novarocks_rpc_ingress_slots",
             &[
                 ("class", "ordinary"),
@@ -904,7 +904,7 @@ impl Scenario for BlockingSaturationControl {
             "Release of the exact quiesced, task-free participation returned Released and TerminalRetained under ordinary saturation",
         );
 
-            let still_full = read_backend_metrics(context, 0)?;
+            let still_full = read_worker_metrics(context, 0)?;
             ensure!(
                 metric(
                     &still_full,
@@ -1003,7 +1003,7 @@ impl Scenario for AsyncSchedulingPressure {
         let deadline = Instant::now() + Duration::from_secs(10);
         let (active_shuffle, ordinary_running, ordinary_waiting) = loop {
             let active_shuffle = total_shuffle_bytes(context)?;
-            let rows = read_backend_metrics(context, 0)?;
+            let rows = read_worker_metrics(context, 0)?;
             let ordinary_running = metric(
                 &rows,
                 "novarocks_rpc_ingress_slots",
@@ -1111,7 +1111,7 @@ impl Scenario for PartialBodyDeadline {
         );
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            let rows = read_backend_metrics(context, 0)?;
+            let rows = read_worker_metrics(context, 0)?;
             let rejected = rows.iter().any(|row| {
                 row["tags"]["metric"] == "novarocks_rpc_ingress_rejections_total"
                     && row["tags"]["class"] == "ordinary"
@@ -1215,8 +1215,8 @@ impl Scenario for RegistryContentionControl {
             .first()
             .context("missing held Participation identity")?;
         let held =
-            RawBackendSession::establish_declared(context, 0, query.query_id, query.frontend)?;
-        intent.verify_backend(0, held.backend)?;
+            RawBackendSession::establish_declared(context, 0, query.query_id, query.coordinator)?;
+        intent.verify_worker(0, held.backend)?;
         let mut create = RawCreate::values(&held, 1);
         // Reuse the existing capacity receiver shape: it remains live until
         // its own normal fence, rather than completing an unrelated query.
@@ -1231,8 +1231,8 @@ impl Scenario for RegistryContentionControl {
             .get(1)
             .context("missing sibling Participation identity")?;
         let sibling =
-            RawBackendSession::establish_declared(context, 0, query.query_id, query.frontend)?;
-        intent.verify_backend(0, sibling.backend)?;
+            RawBackendSession::establish_declared(context, 0, query.query_id, query.coordinator)?;
+        intent.verify_worker(0, sibling.backend)?;
         ensure!(
             held.backend == sibling.backend && held.query_id != sibling.query_id,
             "host-action isolation must use two actual Participations on the same backend"
@@ -1262,7 +1262,7 @@ impl Scenario for RegistryContentionControl {
             &sibling,
             proto::task_control_operation::Control::RenewLease(
                 proto::RenewParticipationLeaseRequest {
-                    participation: Some(sibling.participation_under(sibling.frontend, 1)),
+                    participation: Some(sibling.participation_under(sibling.coordinator, 1)),
                     lease: Some(lease),
                 },
             ),
@@ -1281,7 +1281,8 @@ impl Scenario for RegistryContentionControl {
             .as_ref()
             .context("sibling renewal omitted its lease receipt")?;
         ensure!(
-            ack.participation.as_ref() == Some(&sibling.participation_under(sibling.frontend, 1))
+            ack.participation.as_ref()
+                == Some(&sibling.participation_under(sibling.coordinator, 1))
                 && ack.state == proto::ParticipationState::Active as i32
                 && receipt.sequence == lease.sequence
                 && receipt.requested_valid_for_millis == lease.valid_for_millis
@@ -1509,13 +1510,13 @@ fn partial_body_deadline(
 fn total_shuffle_bytes(context: &mut ScenarioContext) -> Result<f64> {
     let mut total = 0.0;
     for index in 0..REQUIRED_BACKENDS {
-        let rows = read_backend_metrics(context, index)?;
+        let rows = read_worker_metrics(context, index)?;
         total += metric(&rows, "novarocks_exchange_shuffle_bytes_total", &[])?;
     }
     Ok(total)
 }
 
-fn read_backend_metrics(context: &mut ScenarioContext, index: usize) -> Result<Vec<Value>> {
+fn read_worker_metrics(context: &mut ScenarioContext, index: usize) -> Result<Vec<Value>> {
     let port = context
         .handle()
         .runtime()
@@ -1552,7 +1553,7 @@ fn wait_ingress_slot(
         .deadline()
         .min(Instant::now() + Duration::from_secs(10));
     loop {
-        let rows = read_backend_metrics(context, 0)?;
+        let rows = read_worker_metrics(context, 0)?;
         let used = metric(
             &rows,
             "novarocks_rpc_ingress_slots",
@@ -1573,7 +1574,7 @@ fn held_operations(
     intent: &DirectIntent,
     connector: &RpcEndpointConnector,
     authorization: &str,
-    backend: BackendProcessId,
+    backend: WorkerProcessId,
 ) -> Result<Vec<(proto::TaskOperation, String)>> {
     let heartbeat: RawUnaryResponse<proto::HeartbeatResponse> = raw_unary_response_until(
         connector,
@@ -1614,7 +1615,7 @@ fn held_operations(
 fn ticket_operation(
     control_connector: &RpcEndpointConnector,
     authorization: &str,
-    backend: BackendProcessId,
+    backend: WorkerProcessId,
     deadline: Instant,
 ) -> Result<(
     proto::TaskOperation,
@@ -1647,7 +1648,7 @@ fn establish_declared_participation(
     connector: &RpcEndpointConnector,
     control_connector: &RpcEndpointConnector,
     authorization: &str,
-    backend: BackendProcessId,
+    backend: WorkerProcessId,
     declared: (proto::ParticipationRef, Option<u64>),
     deadline: Instant,
 ) -> Result<(proto::ParticipationRef, proto::ParticipationLeaseReceipt)> {
@@ -1837,7 +1838,7 @@ fn wait_execution_custody(context: &mut ScenarioContext, expected: f64) -> Resul
         .deadline()
         .min(Instant::now() + Duration::from_secs(10));
     loop {
-        let rows = read_backend_metrics(context, 0)?;
+        let rows = read_worker_metrics(context, 0)?;
         let available = metric(
             &rows,
             "novarocks_execution_quiescence_snapshot_available",
@@ -1869,7 +1870,7 @@ fn wait_execution_custody(context: &mut ScenarioContext, expected: f64) -> Resul
     }
 }
 
-fn control_cancel(backend: BackendProcessId) -> proto::ApplyTaskControlOperationsRequest {
+fn control_cancel(backend: WorkerProcessId) -> proto::ApplyTaskControlOperationsRequest {
     proto::ApplyTaskControlOperationsRequest {
         operations: vec![proto::TaskControlOperation {
             envelope: Some(raw_operation_envelope(15_000)),
@@ -1879,7 +1880,7 @@ fn control_cancel(backend: BackendProcessId) -> proto::ApplyTaskControlOperation
                         query_execution_id: raw_participation(backend).query_execution_id,
                         stage_id: 1,
                         task_id: 1,
-                        backend_process_id: Some(proto::BackendProcessId {
+                        worker_process_id: Some(proto::WorkerProcessId {
                             value: backend.to_bytes().to_vec(),
                         }),
                     }),
@@ -1963,7 +1964,7 @@ struct HeldCall {
 
 struct HeldOrdinary {
     calls: Vec<HeldCall>,
-    backend: BackendProcessId,
+    backend: WorkerProcessId,
     deadline: Instant,
     connection: RawUnaryConnection,
     waiter:
@@ -1975,7 +1976,7 @@ impl HeldOrdinary {
         connector: &RpcEndpointConnector,
         authorization: &str,
         operations: Vec<(proto::TaskOperation, String)>,
-        backend: BackendProcessId,
+        backend: WorkerProcessId,
         deadline: Instant,
     ) -> Result<Self> {
         let mut held = Self {
@@ -2176,7 +2177,7 @@ fn probe(
     RpcEndpointConnector,
     RpcEndpointConnector,
     String,
-    BackendProcessId,
+    WorkerProcessId,
 )> {
     ensure!(
         context.handle().be_count() == REQUIRED_BACKENDS,
@@ -2190,7 +2191,7 @@ fn probe(
         "RPC data and control endpoints must be distinct"
     );
     let port = endpoint.port();
-    let rows = context.handle().frontend_backend_topology()?;
+    let rows = context.handle().coordinator_worker_topology()?;
     let row = rows
         .iter()
         .find(|row| row.grpc_port == Some(port))

@@ -21,7 +21,7 @@ use crate::exec::operators::NoopSinkFactory;
 use crate::exec::operators::content_apply::{
     ContentApplyFactory, ContentApplyPhase, ContentApplyStages,
 };
-use crate::exec::operators::hashjoin::rpc_runtime_filter::BackendRuntimeFilterProducerFactory;
+use crate::exec::operators::hashjoin::rpc_runtime_filter::WorkerRuntimeFilterProducerFactory;
 use crate::exec::pipeline::operator::ConstructionFailure;
 use crate::exec::shared_stage::{arithmetic, stage_completion::StageParticipants};
 use novarocks_local_program::StaticSummaryAuthor;
@@ -89,7 +89,7 @@ pub(super) fn assemble(
             .map(|(ordinal, producer)| Ok((*ordinal, runtime_filter_producer(producer)?)))
             .collect::<ExecutionResult<Vec<_>>>()?;
         let layout = program.graph().nodes()[spec.weighted_input.index()].output_layout();
-        Some(BackendRuntimeFilterProducerFactory::from_content_demand(
+        Some(WorkerRuntimeFilterProducerFactory::from_content_demand(
             &contracts,
             |ordinal| {
                 spec.weighted_content

@@ -27,7 +27,7 @@
 //! binding, the original request and the frozen call effects; the display
 //! name copied into a local call is a diagnostic tag only.
 //!
-//! The frontend freezes the writer's actual materialized Value context. Its
+//! The coordinator freezes the writer's actual materialized Value context. Its
 //! root domain belongs to the original flow, while its use is not an expression
 //! invocation. Both carriers borrow that receipt through one preparation
 //! body; this compiler never reconstructs a substitute context.

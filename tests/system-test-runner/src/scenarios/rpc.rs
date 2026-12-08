@@ -24,22 +24,22 @@ use http::{Request, header};
 use novarocks_execution_contract::CatalogManagementMode;
 use novarocks_proto::{catalog, common, novarocks as proto};
 use novarocks_rpc_trust::{RpcEndpointConnector, RpcTrust};
-use novarocks_types::identity::{BackendProcessId, FrontendProcessId};
+use novarocks_types::identity::{CoordinatorProcessId, WorkerProcessId};
 use prost::Message;
 use std::sync::Arc;
 
 pub(super) const HEARTBEAT_PATH: &str = "/novarocks.NovaRocksGrpc/Heartbeat";
 
-pub(super) fn raw_participation(backend: BackendProcessId) -> proto::ParticipationRef {
+pub(super) fn raw_participation(backend: WorkerProcessId) -> proto::ParticipationRef {
     proto::ParticipationRef {
         query_execution_id: Some(proto::QueryExecutionId {
             query_id: Some(common::UniqueId { hi: 91, lo: 92 }),
             attempt_id: 1,
         }),
-        frontend_process_id: Some(proto::FrontendProcessId {
-            value: FrontendProcessId::new_v7().to_bytes().to_vec(),
+        coordinator_process_id: Some(proto::CoordinatorProcessId {
+            value: CoordinatorProcessId::new_v7().to_bytes().to_vec(),
         }),
-        backend_process_id: Some(proto::BackendProcessId {
+        worker_process_id: Some(proto::WorkerProcessId {
             value: backend.to_bytes().to_vec(),
         }),
     }
@@ -48,7 +48,7 @@ pub(super) fn raw_participation(backend: BackendProcessId) -> proto::Participati
 pub(super) fn raw_operation_envelope(max_wait_millis: u64) -> proto::TaskOperationEnvelope {
     proto::TaskOperationEnvelope {
         operation_id: Some(proto::TaskOperationId {
-            value: FrontendProcessId::new_v7().to_bytes().to_vec(),
+            value: CoordinatorProcessId::new_v7().to_bytes().to_vec(),
         }),
         max_wait_millis,
     }
@@ -108,7 +108,7 @@ pub(super) fn raw_establish(
 
 pub(super) fn verify_heartbeat_process(
     heartbeat: &proto::HeartbeatResponse,
-    expected: BackendProcessId,
+    expected: WorkerProcessId,
 ) -> Result<()> {
     let process = heartbeat
         .descriptor

@@ -39,7 +39,7 @@ impl RoleMetricsRenderer for StaticMetrics {
 fn listener_reads_only_the_role_renderer() {
     let server = MetricsHttpServer::start(
         "127.0.0.1:0".parse::<SocketAddr>().unwrap(),
-        HttpAccess::primary(HttpRole::Backend, ForwardedPolicy::Reject, true),
+        HttpAccess::primary(HttpRole::Worker, ForwardedPolicy::Reject, true),
         Arc::new(StaticMetrics),
         axum::Router::new(),
         ManagementWork::default(),
@@ -69,7 +69,7 @@ fn listener_reads_only_the_role_renderer() {
 fn stopping_preserves_an_unreported_worker_failure() {
     let mut server = MetricsHttpServer::start(
         "127.0.0.1:0".parse().unwrap(),
-        HttpAccess::primary(HttpRole::Backend, ForwardedPolicy::Reject, true),
+        HttpAccess::primary(HttpRole::Worker, ForwardedPolicy::Reject, true),
         Arc::new(StaticMetrics),
         axum::Router::new(),
         ManagementWork::default(),
@@ -102,7 +102,7 @@ fn one_shutdown_deadline_closes_a_partially_written_management_response() {
         });
         Body::from_stream(first.chain(futures::stream::pending()))
     });
-    let policy = HttpAccess::primary(HttpRole::Backend, ForwardedPolicy::Reject, true);
+    let policy = HttpAccess::primary(HttpRole::Worker, ForwardedPolicy::Reject, true);
     let routes = policy.finish(policy.route(
         axum::Router::new().route("/livez", get(|| async { "live" })),
         "/metrics",

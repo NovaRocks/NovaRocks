@@ -241,9 +241,9 @@ fn prepared_join_tasks(
             QueryLifecycleFailureSite::Task { identity, .. }
             | QueryLifecycleFailureSite::TaskControl { identity }
             | QueryLifecycleFailureSite::RootRead { root: identity },
-        ) => Some(identity.backend_process_id()),
+        ) => Some(identity.worker_process_id()),
         Some(QueryLifecycleFailureSite::Operation { participation, .. }) => {
-            Some(participation.backend_process_id())
+            Some(participation.worker_process_id())
         }
         Some(QueryLifecycleFailureSite::Backend { process }) => Some(*process),
         _ => None,
@@ -283,7 +283,7 @@ fn prepared_join_tasks(
             }
             let backend = field("backend")
                 .context("prepared Task omitted its process identity")?
-                .parse::<novarocks_types::BackendProcessId>()?;
+                .parse::<novarocks_types::WorkerProcessId>()?;
             let original = binding
                 .as_ref()
                 .context("prepared Task lacked its original binding")?;
@@ -312,7 +312,7 @@ fn prepared_join_tasks(
             tasks.len() >= 2 && rejecting_process.is_none_or(|failed| Some(failed) == process);
         inventory.push(json!({
             "backend_index":index,
-            "backend_process":process.map(|id| id.to_string()),
+            "worker_process":process.map(|id| id.to_string()),
             "tasks":tasks,
         }));
     }
@@ -494,7 +494,7 @@ fn run_rejection_body(
         replacement_observed |= replacement.is_some();
         let binding_json =
             |binding: novarocks_failpoint::target_binding::StatementExecutionBinding| {
-                json!({"backend_index":binding.backend_index,"backend_process_id":binding.backend_process_id,
+                json!({"backend_index":binding.backend_index,"worker_process_id":binding.worker_process_id,
                 "query_id_hi":binding.query_id_hi,"query_id_lo":binding.query_id_lo,"attempt_id":binding.attempt_id})
             };
         execution_observations.push(json!({"backend_index":index,

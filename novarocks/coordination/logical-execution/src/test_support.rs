@@ -25,7 +25,7 @@ use novarocks_coordination_types::{
 };
 use novarocks_execution_contract::{TaskIdentity, TaskOperationId, root_result::RootResultEnd};
 use novarocks_result_types::RootOutputKind;
-use novarocks_types::{AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId};
+use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
 use std::{num::NonZeroU64, time::Duration};
 pub fn operation(seed: u128) -> TaskOperationId {
     OperationIds::new(IdSeed::new(seed, 100)).issue()
@@ -42,7 +42,7 @@ pub fn root(attempt: u64) -> TaskIdentity {
         activation(attempt).execution(),
         StageId::new(1).unwrap(),
         TaskId::new(1).unwrap(),
-        BackendProcessId::try_from_bytes(operation(23).to_bytes()).unwrap(),
+        WorkerProcessId::try_from_bytes(operation(23).to_bytes()).unwrap(),
     )
 }
 pub fn end(packets: u64, rows: u64) -> RootResultEnd {

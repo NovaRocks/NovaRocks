@@ -570,7 +570,7 @@ impl ParticipationWorkRegistry {
                         target: "novarocks::query_work",
                         query = %execution.query_id(),
                         attempt = execution.attempt_id().get(),
-                        backend = %self.0.participation.backend_process_id(),
+                        backend = %self.0.participation.worker_process_id(),
                         account = obligation.0.id().get(),
                         committed_bytes,
                         peak_committed_bytes,

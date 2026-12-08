@@ -17,7 +17,7 @@
 
 //! Generation-local Iceberg control capabilities.
 //!
-//! This module is the provider implementation behind one frontend control
+//! This module is the provider implementation behind one coordinator control
 //! binding. It owns opaque table payloads and uses only the catalog client and
 //! runtime injected into that exact generation.
 
@@ -80,7 +80,7 @@ use novarocks_spi::connector::{
     CONNECTOR_MV_HIDDEN_COLUMNS_PROPERTY as HIDDEN_COLUMNS_PROPERTY,
 };
 
-/// Owns the frontend-local read registration for one Iceberg generation.
+/// Owns the coordinator-local read registration for one Iceberg generation.
 ///
 /// The registry sees only a weak edge.  Every clone of `IcebergMetadata`
 /// shares this owner, including the metadata/planning instances that cross a
@@ -174,7 +174,7 @@ impl IcebergMetadata {
         &self.runtime
     }
 
-    /// Retain the exact frontend registration only after the caller has
+    /// Retain the exact coordinator registration only after the caller has
     /// assembled and validated the complete control binding.  The strong edge
     /// remains private to this provider generation; roles retain weak edges
     /// and have no authority to renew or retire it.

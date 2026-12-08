@@ -31,7 +31,7 @@ Task 的 wire/lifecycle、创建载体、按 identity 重放与一次激活以 A
 ADR-0198 的统一执行契约已接受；源码索引反映旧同步协调路径退役后的组合，
 不构成整族分布式验收或最终验证完成证明。ADR 保持 implementation pending，已记录失败仍须单独处置。
 
-当前入口可从 `novarocks/server/frontend/src/query/statement_action.rs` 的稳定语句 custody，
+当前入口可从 `novarocks/server/coordinator/src/query/statement_action.rs` 的稳定语句 custody，
 `read_action.rs`、`write_action.rs`、`mutation_action.rs` 和 `ctas_action.rs` 的实际 Action，以及
 `statement_computation.rs`、`statement_publication.rs` 的共享接缝核对。Query Application 的
 `coordination/supervisor.rs` 拥有统一 query-id 来源、逻辑驱动与恢复；Frontend 的
@@ -51,7 +51,7 @@ Statistics 的 Action 与只读入口在 Frontend 的
 `novarocks/maintenance/tables/src/product.rs`。`query/mv_action.rs` 保管同 SQL Root 的多步骤 MV
 编排，数据步骤借共享分布式计算，控制/publication 由相应原 Source 推进；
 `query/mv_read_action.rs` 保只读 EXPLAIN 与原本地结果交接；MV 状态由类型化系统表 Source 提供。FE 的
-`novarocks/server/frontend/src/mv/service.rs` 组装就绪检查、Provider activation 与领域服务，
+`novarocks/server/coordinator/src/mv/service.rs` 组装就绪检查、Provider activation 与领域服务，
 `novarocks/maintenance/mv/src/process_runtime.rs` 管理本进程的目标就绪与发布归属。
 未触及的 CALL/Host 辅助入口不在此处承诺全域异步完成；最终分布式接线、全工作区验证和
 失败处置仍须逐项取证。
@@ -69,7 +69,7 @@ Statistics 的 Action 与只读入口在 Frontend 的
 | Execution Contract | `novarocks-execution-contract` | 不可变 identity、descriptor、operation、receipt 与纯验证 | registry、重试循环、资源 owner、transport 或执行 kernel |
 | Coordination Contract | `novarocks-coordination-types` | FE owner 之间实际共用的身份、时间、消息与中立事实 | Tokio、运行资源、领域载荷、任意 callback 或恢复算法 |
 | Query Application | `novarocks-query` | request-local 观察/准备，各分布式意图的逻辑执行、attempt 恢复、可见性与计算就绪 | 产品业务结果、publication/GC 策略、角色实现、wire codec 或 Server 配置 |
-| Frontend Application | `novarocks-frontend` | FE 装配、prepare 前语句监督、BE attempt 驱动、领域就绪证明与 SQL/Trino 结果接线 | BE Task registry、第二套逻辑执行 policy 或第二份 Provider 提交真相 |
+| Frontend Application | `novarocks-coordinator` | FE 装配、prepare 前语句监督、BE attempt 驱动、领域就绪证明与 SQL/Trino 结果接线 | BE Task registry、第二套逻辑执行 policy 或第二份 Provider 提交真相 |
 | Worker | `novarocks-worker` | BE 本地 Task/Participation 准入、租约、入站围栏、实际停止与收敛 | FE 观察、编译、逻辑恢复政策或产品状态 |
 | Workload Control | `novarocks-workload-control` | 进程内 scope、责任/完整依赖事实及原结果预算授权 | MV/Statistics/Maintenance 的业务锁、外部提交或 durable truth |
 | Catalog Application | `novarocks-catalog` | 长期 Catalog generation 与退休 | 查询局部 compiler 映射或 Connector execution instance |

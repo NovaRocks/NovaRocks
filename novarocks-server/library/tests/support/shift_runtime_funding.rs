@@ -38,8 +38,8 @@ use novarocks_functions::{
     FunctionResultType, InstalledPureKernel, PureEngineFunctionCatalog,
 };
 use novarocks_local_program::{LocalProgram, ProgramNodeKind, ProgramRootRef};
-use novarocks_native_adapter::backend_task_execution::node_test_support::RpcNodePreparation;
-use novarocks_native_adapter::backend_task_execution::{
+use novarocks_native_adapter::worker_task_execution::node_test_support::RpcNodePreparation;
+use novarocks_native_adapter::worker_task_execution::{
     CompiledPackageInterpreter, CompiledTaskOptions, PreparedProjectMetadataForTest,
     ProjectMetadataHost, ProjectMetadataJournal, TypeMaterializationHost,
     TypeMaterializationJournal, prepare_project_metadata_for_test,
@@ -50,7 +50,7 @@ use novarocks_plan_codec::{
     resource_preflight_v2::FragmentDecodeResourceModel,
 };
 use novarocks_type_contract::*;
-use novarocks_types::identity::{BackendProcessId, StageId, TaskId};
+use novarocks_types::identity::{StageId, TaskId, WorkerProcessId};
 use prost::Message;
 use std::{collections::BTreeMap, num::NonZeroUsize, sync::Arc};
 
@@ -129,7 +129,7 @@ pub(super) fn task(binding: &QueryMemoryBinding) -> TaskIdentity {
         binding.execution(),
         StageId::new(1).unwrap(),
         TaskId::new(1).unwrap(),
-        BackendProcessId::new_v7(),
+        WorkerProcessId::new_v7(),
     )
 }
 
@@ -359,7 +359,7 @@ pub(super) fn program_for_arguments(
         "shift funding type construction",
     );
     tracker.install_limit_once(64 << 20).unwrap();
-    let compiled = novarocks_native_adapter::backend_task_execution::compile_rpc_package_with_metadata_hosts_for_test(
+    let compiled = novarocks_native_adapter::worker_task_execution::compile_rpc_package_with_metadata_hosts_for_test(
             &interpreter,
             &bytes,
             CompiledTaskOptions {
@@ -416,11 +416,11 @@ pub(super) fn batch_for_arguments(program: &LocalProgram, columns: Vec<ArrayRef>
 fn preparation_identity(
     execution: novarocks_types::identity::QueryExecutionId,
 ) -> novarocks_execution_contract::TaskIdentity {
-    use novarocks_types::identity::{BackendProcessId, StageId, TaskId};
+    use novarocks_types::identity::{StageId, TaskId, WorkerProcessId};
     novarocks_execution_contract::TaskIdentity::new(
         execution,
         StageId::new(1).unwrap(),
         TaskId::new(1).unwrap(),
-        BackendProcessId::new_v7(),
+        WorkerProcessId::new_v7(),
     )
 }

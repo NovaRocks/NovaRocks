@@ -31,7 +31,7 @@ use novarocks_task_codec::exchange_unit_codec::{
     ExchangeProcessPair,
 };
 use novarocks_types::identity::QueryExecutionId;
-use novarocks_types::{BackendProcessId, StageId};
+use novarocks_types::{StageId, WorkerProcessId};
 use std::num::NonZeroU64;
 
 const DELIVER: &str = "/novarocks.NovaRocksGrpc/DeliverExchangeUnit";
@@ -68,7 +68,7 @@ impl ExchangeFaultSelector {
                 .destination_stage
                 .is_none_or(|stage| stage == destination.stage_id())
             && (!self.cross_backend_only
-                || source.backend_process_id() != destination.backend_process_id())
+                || source.worker_process_id() != destination.worker_process_id())
             && self.backend_index.is_none_or(|index| index == backend)
             && self
                 .query_execution_id
@@ -128,7 +128,7 @@ impl Serialize for ExchangeFaultTarget {
 pub struct ExchangeFaultCandidate {
     pub target: ExchangeFaultTarget,
     pub backend_index: usize,
-    pub caller: BackendProcessId,
+    pub caller: WorkerProcessId,
     pub downstream_stream: u32,
     pub request_sha256: String,
 }
@@ -194,7 +194,7 @@ pub struct ExchangeFaultObservation {
 
 #[derive(Default)]
 pub(super) struct ExchangeState {
-    peers: Vec<(usize, RpcCallerSubject, BackendProcessId)>,
+    peers: Vec<(usize, RpcCallerSubject, WorkerProcessId)>,
     session_deadline: Option<Instant>,
     capture: Option<CaptureState>,
 }
@@ -302,7 +302,7 @@ impl ExchangeState {
 impl RootReplyFaultControl {
     pub(crate) fn bind_exchange_peers(
         &self,
-        peers: Vec<(usize, RpcCallerSubject, BackendProcessId)>,
+        peers: Vec<(usize, RpcCallerSubject, WorkerProcessId)>,
         session_deadline: Instant,
     ) -> Result<()> {
         ensure!(
@@ -544,7 +544,7 @@ fn authenticate<T>(
     core: &Core,
     request: &Request<T>,
     backend_index: usize,
-) -> Result<BackendProcessId> {
+) -> Result<WorkerProcessId> {
     ensure!(
         request.method() == http::Method::POST,
         "Exchange actor requires POST"
@@ -553,7 +553,7 @@ fn authenticate<T>(
         .verifier
         .admit_headers(request.headers())
         .map_err(anyhow::Error::msg)?;
-    let Some(RpcProcessIdentity::Backend(process)) = caller.process_identity() else {
+    let Some(RpcProcessIdentity::Worker(process)) = caller.process_identity() else {
         bail!("Exchange actor requires a signed backend process");
     };
     let state = core.state.lock().expect("root fault state lock");
@@ -578,7 +578,7 @@ fn authenticate<T>(
 fn require_pair(
     core: &Core,
     pair: ExchangeProcessPair,
-    caller: BackendProcessId,
+    caller: WorkerProcessId,
     index: usize,
 ) -> Result<()> {
     ensure!(
@@ -856,7 +856,7 @@ fn peer_cancel(error: &anyhow::Error) -> bool {
 #[derive(Clone, Copy, Debug)]
 struct VerifiedGrantHeaderScope {
     expected: DecodedExchangeGrantSubscription,
-    caller: BackendProcessId,
+    caller: WorkerProcessId,
     backend_index: usize,
     downstream: u32,
 }
@@ -1234,7 +1234,7 @@ async fn forward_grant_output(
 struct VerifiedDeliveryScope {
     stream: ExchangeStreamIdentity,
     item: ExchangeUnitItem,
-    caller: BackendProcessId,
+    caller: WorkerProcessId,
     backend_index: usize,
     downstream: u32,
     session_deadline: Instant,
@@ -1245,7 +1245,7 @@ struct VerifiedDeliveryScope {
 fn verified_delivery_scope(
     core: &Core,
     frame: &codec::DecodedExchangeUnitFrame,
-    caller: BackendProcessId,
+    caller: WorkerProcessId,
     backend_index: usize,
     downstream: u32,
     tracked_attempt: bool,
@@ -2449,13 +2449,13 @@ mod tests {
             query,
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            BackendProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         );
         let destination = TaskIdentity::new(
             query,
             StageId::new(2).unwrap(),
             TaskId::new(2).unwrap(),
-            BackendProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         );
         ExchangeStreamIdentity::try_new(
             ExchangeSource::new(source, UniqueId::new(3, 4), 0),
@@ -2465,17 +2465,17 @@ mod tests {
         )
         .unwrap()
     }
-    fn peers(stream: ExchangeStreamIdentity) -> Vec<(usize, RpcCallerSubject, BackendProcessId)> {
+    fn peers(stream: ExchangeStreamIdentity) -> Vec<(usize, RpcCallerSubject, WorkerProcessId)> {
         vec![
             (
                 0,
                 RpcCallerSubject::parse("be").unwrap(),
-                stream.source().task().backend_process_id(),
+                stream.source().task().worker_process_id(),
             ),
             (
                 1,
                 RpcCallerSubject::parse("be").unwrap(),
-                stream.destination().backend_process_id(),
+                stream.destination().worker_process_id(),
             ),
         ]
     }
@@ -2532,7 +2532,7 @@ mod tests {
         let request = signed_request(
             DELIVER,
             peers(stream)[0].1.clone(),
-            RpcProcessIdentity::Backend(stream.source().task().backend_process_id()),
+            RpcProcessIdentity::Worker(stream.source().task().worker_process_id()),
         )?;
         let mut sender = sender.ready().await?;
         let (reply, mut send) = sender.send_request(request, false)?;
@@ -2555,17 +2555,17 @@ mod tests {
         let request = signed_request(
             DELIVER,
             peers(stream)[0].1.clone(),
-            RpcProcessIdentity::Backend(stream.source().task().backend_process_id()),
+            RpcProcessIdentity::Worker(stream.source().task().worker_process_id()),
         )?;
         let caller = authenticate(&core, &request, 1)?;
-        assert_eq!(caller, stream.source().task().backend_process_id());
+        assert_eq!(caller, stream.source().task().worker_process_id());
         require_pair(&core, ExchangeProcessPair::for_stream(stream), caller, 1)?;
         assert!(require_pair(&core, ExchangeProcessPair::for_stream(stream), caller, 0).is_err());
         assert!(
             require_pair(
                 &core,
                 ExchangeProcessPair::for_stream(stream),
-                BackendProcessId::new_v7(),
+                WorkerProcessId::new_v7(),
                 1
             )
             .is_err()
@@ -2573,15 +2573,15 @@ mod tests {
         for (subject, identity) in [
             (
                 peers(stream)[0].1.clone(),
-                RpcProcessIdentity::Backend(BackendProcessId::new_v7()),
+                RpcProcessIdentity::Worker(WorkerProcessId::new_v7()),
             ),
             (
                 RpcCallerSubject::parse("be@127.0.0.1:3333")?,
-                RpcProcessIdentity::Backend(caller),
+                RpcProcessIdentity::Worker(caller),
             ),
             (
                 peers(stream)[0].1.clone(),
-                RpcProcessIdentity::Frontend(FrontendProcessId::new_v7()),
+                RpcProcessIdentity::Coordinator(CoordinatorProcessId::new_v7()),
             ),
         ] {
             assert!(authenticate(&core, &signed_request(DELIVER, subject, identity)?, 1).is_err());
@@ -2626,7 +2626,7 @@ mod tests {
                 sequence: ExchangeUnitSequence::FIRST,
             },
             backend_index: 1,
-            caller: stream.source().task().backend_process_id(),
+            caller: stream.source().task().worker_process_id(),
             downstream_stream: 1,
             request_sha256: hash(&data(stream)),
         };
@@ -2641,14 +2641,14 @@ mod tests {
             destination.query_execution_id(),
             StageId::new(3)?,
             destination.task_id(),
-            destination.backend_process_id(),
+            destination.worker_process_id(),
         );
         let local_source = ExchangeSource::new(
             TaskIdentity::new(
                 source.task().query_execution_id(),
                 source.task().stage_id(),
                 source.task().task_id(),
-                destination.backend_process_id(),
+                destination.worker_process_id(),
             ),
             source.task_key(),
             source.sender_ordinal(),
@@ -2661,7 +2661,7 @@ mod tests {
                 stream.destination_node(),
             )?;
             let mut different = exact.clone();
-            different.caller = sender.task().backend_process_id();
+            different.caller = sender.task().worker_process_id();
             different.target = ExchangeFaultTarget::Unit {
                 stream: other_stream,
                 sequence: ExchangeUnitSequence::FIRST,
@@ -2706,7 +2706,7 @@ mod tests {
         let core = super::super::tests::core();
         let control = RootReplyFaultControl { core: core.clone() };
         let stream = stream();
-        let caller = FrontendProcessId::new_v7();
+        let caller = CoordinatorProcessId::new_v7();
         {
             let state = core.state.lock().unwrap();
             assert_eq!(
@@ -2771,7 +2771,7 @@ mod tests {
         let request = signed_request(
             GRANTS,
             peers(stream)[0].1.clone(),
-            RpcProcessIdentity::Backend(stream.source().task().backend_process_id()),
+            RpcProcessIdentity::Worker(stream.source().task().worker_process_id()),
         )?;
         let mut sender = sender.ready().await?;
         let (reply, mut send) = sender.send_request(request, false)?;
@@ -2960,7 +2960,7 @@ mod tests {
         };
         let captured = candidate(&control).await?;
         assert_eq!(captured.target.stream(), stream);
-        assert_eq!(captured.caller, stream.source().task().backend_process_id());
+        assert_eq!(captured.caller, stream.source().task().worker_process_id());
         control.arm_exchange_exact(&captured)?;
         if action == ExchangeFaultAction::DropAcceptedReply {
             let failure = first.await?.expect_err("accepted response must be lost");
@@ -3148,7 +3148,7 @@ mod tests {
         let root = signed_request(
             ROOT_PATH,
             fixture_core.normal_subject.clone(),
-            RpcProcessIdentity::Frontend(FrontendProcessId::new_v7()),
+            RpcProcessIdentity::Coordinator(CoordinatorProcessId::new_v7()),
         )?;
         let mut root_sender = sender.clone().ready().await?;
         let (root_reply, mut root_send) = root_sender.send_request(root, false)?;
@@ -3286,7 +3286,7 @@ mod tests {
                 let mut connection=server::handshake::<_>(down_server).await?;
                 let (request,response)=connection.accept().await.context("ordinary grant downstream request absent")??;
                 assert!(enabled_method(&downstream_core,&request));
-                assert!(authenticated_normal_frontend(&request,&downstream_core).is_none());
+                assert!(authenticated_normal_coordinator(&request,&downstream_core).is_none());
                 let forwarding=async {
                     let outcome=forward_stream(request,response,up_sender,1,downstream_core).await;
                     let _=outcome_tx.send(outcome);
@@ -3302,7 +3302,7 @@ mod tests {
             let mut builder=client::Builder::new();builder.initial_window_size(0);
             let (mut sender,driver)=builder.handshake::<_,Bytes>(down_client).await?;
             drivers.spawn(async move {driver.await.context("ordinary grant downstream driver")});
-            let request=signed_request(GRANTS,peers(stream)[0].1.clone(),RpcProcessIdentity::Backend(expected.pair.sender))?;
+            let request=signed_request(GRANTS,peers(stream)[0].1.clone(),RpcProcessIdentity::Worker(expected.pair.sender))?;
             let (reply,mut send)=sender.send_request(request,false)?;
             send.send_data(encoded(codec::encode_grant_subscription(expected)),true)?;
             let reply=reply.await?;assert_eq!(reply.status(),http::StatusCode::OK);send.send_reset(h2::Reason::CANCEL);
@@ -3388,7 +3388,7 @@ mod tests {
             drivers.spawn(async move { down_driver.await.context("delivery ingress downstream driver") });
             down_sender = down_sender.ready().await?;
             let request = signed_request(DELIVER, peers(stream)[0].1.clone(),
-                RpcProcessIdentity::Backend(stream.source().task().backend_process_id()))?;
+                RpcProcessIdentity::Worker(stream.source().task().worker_process_id()))?;
             let (reply, mut send) = down_sender.send_request(request, false)?;
             // Suppress EOF so the actor cannot decode, select or dispatch a Unit.
             send.send_data(data(stream).slice(..5), false)?;
@@ -3585,7 +3585,7 @@ mod tests {
                 sequence: ExchangeUnitSequence::FIRST,
             },
             backend_index: 1,
-            caller: stream.source().task().backend_process_id(),
+            caller: stream.source().task().worker_process_id(),
             downstream_stream: 1,
             request_sha256: hash(&data(stream)),
         };
@@ -3952,7 +3952,7 @@ mod tests {
                         downstream: response.stream_id().as_u32(),
                     };
                     if case == GrantHeaderCase::ForeignScope {
-                        scope.caller = BackendProcessId::new_v7();
+                        scope.caller = WorkerProcessId::new_v7();
                     }
                     let mut up_sender = up_sender.ready().await?;
                     let (up_reply, mut sending) =
@@ -4105,7 +4105,7 @@ mod tests {
             let request = signed_request(
                 GRANTS,
                 peers(stream)[0].1.clone(),
-                RpcProcessIdentity::Backend(expected.pair.sender),
+                RpcProcessIdentity::Worker(expected.pair.sender),
             )?;
             let (reply, mut send) = sender.send_request(request, false)?;
             send.send_data(encoded(codec::encode_grant_subscription(expected)), true)?;
@@ -4309,7 +4309,7 @@ mod tests {
         let core = super::super::tests::core();
         let control = RootReplyFaultControl { core: core.clone() };
         let stream = stream();
-        let caller = FrontendProcessId::new_v7();
+        let caller = CoordinatorProcessId::new_v7();
         if class == StreamClass::NonTarget {
             control.bind_exchange_peers(peers(stream), Instant::now() + Duration::from_secs(5))?;
             control.begin_exchange_capture(
@@ -4336,7 +4336,7 @@ mod tests {
                 let work = async {
                     assert_eq!(request.uri().path(), ROOT_PATH);
                     assert_eq!(
-                        authenticated_normal_frontend(&request, &server_core),
+                        authenticated_normal_coordinator(&request, &server_core),
                         Some(caller)
                     );
                     let mut inbound = request.into_body();
@@ -4405,7 +4405,7 @@ mod tests {
             let request = signed_request(
                 ROOT_PATH,
                 core.normal_subject.clone(),
-                RpcProcessIdentity::Frontend(caller),
+                RpcProcessIdentity::Coordinator(caller),
             )?;
             let (reply, mut send) = sender.send_request(request, false)?;
             send.send_data(
@@ -4583,7 +4583,7 @@ mod tests {
                     }
                 },
                 backend_index: 1,
-                caller: selected.source().task().backend_process_id(),
+                caller: selected.source().task().worker_process_id(),
                 downstream_stream: 1,
                 request_sha256: hash(&data(selected)),
             };
@@ -4704,7 +4704,7 @@ mod tests {
                         }
                         DeliveryResetCase::ReplacedPeer => {
                             let mut state = downstream_core.state.lock().unwrap();
-                            state.exchange.peers.iter_mut().find(|(index, _, _)| *index == 1).unwrap().2 = BackendProcessId::new_v7();
+                            state.exchange.peers.iter_mut().find(|(index, _, _)| *index == 1).unwrap().2 = WorkerProcessId::new_v7();
                         }
                         DeliveryResetCase::Selected | DeliveryResetCase::SameStreamEnd |
                         DeliveryResetCase::SameStreamSuccessor | DeliveryResetCase::Custody | DeliveryResetCase::Subscription | DeliveryResetCase::Unknown => {
@@ -4779,7 +4779,7 @@ mod tests {
             let (mut sender, driver) = client::handshake(down_client).await?;
             drivers.spawn(async move { driver.await.context("delivery downstream driver") });
             let request = signed_request(DELIVER, peers(selected)[0].1.clone(),
-                RpcProcessIdentity::Backend(request_stream.source().task().backend_process_id()))?;
+                RpcProcessIdentity::Worker(request_stream.source().task().worker_process_id()))?;
             let (reply, mut send) = sender.send_request(request, false)?;
             send.send_data(request_body, true)?;
             ready_rx.await?;
@@ -5008,7 +5008,7 @@ mod tests {
             let request = signed_request(
                 DEMAND,
                 peers(stream)[0].1.clone(),
-                RpcProcessIdentity::Backend(stream.source().task().backend_process_id()),
+                RpcProcessIdentity::Worker(stream.source().task().worker_process_id()),
             )?;
             let (reply, mut send) = sender.send_request(request, false)?;
             send.send_data(payload, true)?;

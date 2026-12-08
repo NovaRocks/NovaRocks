@@ -24,7 +24,9 @@ use novarocks_execution_contract::{
     OperationKind, ParticipationRef, SafeDetail,
     failure::{FailureClass, FailureFact, FailureProjection},
 };
-use novarocks_types::{AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId};
+use novarocks_types::{
+    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
+};
 
 fn recoverable<'a>() -> RecoveryInput<'a> {
     RecoveryInput {
@@ -103,8 +105,8 @@ fn witnessed_identity_refusal_adds_a_basis_without_reclassifying_or_bypassing_po
     let mut ids = OperationIds::new(IdSeed::new(1, 100));
     let participation = ParticipationRef::new(
         QueryExecutionId::new(QueryId::new(17, 19), AttemptId::new(1).unwrap()).unwrap(),
-        FrontendProcessId::try_from_bytes(ids.issue().to_bytes()).unwrap(),
-        BackendProcessId::try_from_bytes(ids.issue().to_bytes()).unwrap(),
+        CoordinatorProcessId::try_from_bytes(ids.issue().to_bytes()).unwrap(),
+        WorkerProcessId::try_from_bytes(ids.issue().to_bytes()).unwrap(),
     );
     let operation_id = ids.issue();
     let input = ExecutionFailureInput::new(
@@ -123,7 +125,7 @@ fn witnessed_identity_refusal_adds_a_basis_without_reclassifying_or_bypassing_po
         &input,
         participation,
         operation_id,
-        BackendProcessId::try_from_bytes(ids.issue().to_bytes()).unwrap(),
+        WorkerProcessId::try_from_bytes(ids.issue().to_bytes()).unwrap(),
     )
     .unwrap();
     let mut failure = ExecutionFailure::from_input(input);

@@ -29,12 +29,12 @@ fn path() -> FieldPath {
 
 fn pair() -> ExchangeProcessPair {
     ExchangeProcessPair {
-        sender: BackendProcessId::new_v7(),
-        receiver: BackendProcessId::new_v7(),
+        sender: WorkerProcessId::new_v7(),
+        receiver: WorkerProcessId::new_v7(),
     }
 }
 
-fn task(process: BackendProcessId, ordinal: u32) -> TaskIdentity {
+fn task(process: WorkerProcessId, ordinal: u32) -> TaskIdentity {
     TaskIdentity::new(
         QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap(),
         StageId::new(ordinal).unwrap(),
@@ -331,7 +331,7 @@ fn demand_batches_accept_more_than_a_publication_page_and_preserve_identity_chec
     let mut crossed = encoded.clone();
     crossed.entries[1].stream = Some(encode_stream(stream(
         ExchangeProcessPair {
-            sender: BackendProcessId::new_v7(),
+            sender: WorkerProcessId::new_v7(),
             ..pair
         },
         1,
@@ -475,7 +475,7 @@ fn assert_worst_case_envelope(request: &wire::DeliverExchangeUnitRequest) {
         assert_eq!(execution.attempt_id, u64::MAX);
         assert_eq!(task.stage_id, u32::MAX);
         assert_eq!(task.task_id, u32::MAX);
-        let backend = task.backend_process_id.as_ref().expect("backend process");
+        let backend = task.worker_process_id.as_ref().expect("backend process");
         assert_eq!(backend.value.as_slice(), &[0xff; 16]);
     }
     let demand = request.next_demand.expect("next demand");

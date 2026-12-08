@@ -2341,7 +2341,7 @@ fn lower_with_creation<
             (StaticSinkProgram::Noop, ())
         }
         (None, None) => {
-            // The published layout's names are the result's: the frontend
+            // The published layout's names are the result's: the coordinator
             // checks them against the declared schema. Any root other than a
             // provider scan publishes a layout some node labeled from the
             // result port. A provider layout cannot be relabeled -- its fields

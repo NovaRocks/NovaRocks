@@ -1270,7 +1270,7 @@ mod tests {
         ParticipationState, TaskOperationId,
     };
     use novarocks_types::{
-        AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId,
+        AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
     };
     use novarocks_worker_decisions::{
         admission::AdmissionTicketConfig,
@@ -1444,8 +1444,8 @@ mod tests {
                 ParticipationRef::new(
                     QueryExecutionId::new(QueryId::new(8701, 8702), AttemptId::new(1).unwrap())
                         .unwrap(),
-                    FrontendProcessId::new_v7(),
-                    BackendProcessId::new_v7(),
+                    CoordinatorProcessId::new_v7(),
+                    WorkerProcessId::new_v7(),
                 )
             });
             let storage = AdmissionStorage {
@@ -1454,7 +1454,7 @@ mod tests {
                 participation: participation_storage.resources().unwrap(),
             };
             let core = ControlCore::new(
-                identity.backend_process_id(),
+                identity.worker_process_id(),
                 ControlConfig {
                     max_pending_requests: requests + 4,
                     step_budget: ControlCore::MAX_STEP_WORK,

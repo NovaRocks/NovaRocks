@@ -152,7 +152,7 @@ impl LogicalExecutionCore {
                 ) => SuccessorTopology::ExcludeProcess(process),
                 _ => SuccessorTopology::LiveSnapshot,
             },
-            |w| SuccessorTopology::ExcludeProcess(w.participation().backend_process_id()),
+            |w| SuccessorTopology::ExcludeProcess(w.participation().worker_process_id()),
         );
         self.recovery = Some(Recovery {
             failed: activation,

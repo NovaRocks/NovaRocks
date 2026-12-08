@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The frontend-only Iceberg write session control.
+//! The coordinator-only Iceberg write session control.
 //!
 //! `begin_write` completes admission and freezes the recipe with no external
 //! side effect. `finish_write` validates a *complete* prepared write set and
@@ -224,7 +224,7 @@ pub(crate) fn decode_write_recovery_facts_for_test(
     serde_json::to_value(payload).map_err(|error| corrupt(error.to_string()))
 }
 
-/// The frontend-only Iceberg write authority of one exact catalog generation.
+/// The coordinator-only Iceberg write authority of one exact catalog generation.
 // Design: ADR-0136 (docs/adr/ADR-0136-ordinary-aggregate-statistics-dataflow.md)
 pub struct IcebergWriteSessionControl {
     #[cfg(novarocks_dev_controls)]

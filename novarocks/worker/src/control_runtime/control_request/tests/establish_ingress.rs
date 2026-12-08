@@ -803,7 +803,7 @@ fn a_foreign_root_rejection_cannot_take_the_original_establish_raw_disposal() {
     );
     let foreign_actor = ActorId::new(2).unwrap();
     let foreign_core = ControlCore::new(
-        f.participation.backend_process_id(),
+        f.participation.worker_process_id(),
         ControlConfig {
             max_pending_requests: 1,
             step_budget: ControlCore::MAX_STEP_WORK,
@@ -1075,8 +1075,8 @@ fn two_physical_ingress_workers_keep_same_participation_rpcs_serial_and_progress
         request(&f, Some(second_gate.clone()), None, false);
     let other_participation = ParticipationRef::new(
         QueryExecutionId::new(QueryId::new(17001, 17002), AttemptId::new(1).unwrap()).unwrap(),
-        original_participation.frontend_process_id(),
-        original_participation.backend_process_id(),
+        original_participation.coordinator_process_id(),
+        original_participation.worker_process_id(),
     );
     f.participation = other_participation;
     let (other_raw, other_getters, other_drops) =

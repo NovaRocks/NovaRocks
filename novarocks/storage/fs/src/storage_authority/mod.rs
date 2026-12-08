@@ -31,7 +31,7 @@
 //! This module is connector-neutral on purpose: both the Iceberg and Paimon
 //! providers reach object storage through the same `FsAccessHandle` and
 //! operator pool, so the authority that authorizes those requests cannot live
-//! in a connector crate, in the frontend application, or in the worker.
+//! in a connector crate, in the coordinator application, or in the worker.
 
 use std::fmt::{Debug, Formatter};
 use std::sync::atomic::{AtomicU64, Ordering};

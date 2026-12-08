@@ -19,7 +19,7 @@
 //!
 //! These values retain the RPC envelope's route and byte semantics but do
 //! not own RPC encoding.  The RPC adapter is responsible for translating a
-//! validated [`BackendRuntimeFilterEnvelope`] to the unchanged wire DTO.
+//! validated [`WorkerRuntimeFilterEnvelope`] to the unchanged wire DTO.
 
 use std::fmt;
 use std::num::NonZeroU32;
@@ -353,7 +353,7 @@ impl novarocks_execution_contract::failure::FailureProjection for BackendTranspo
     dead_code,
     reason = "Retained for staged backend runtime-filter domain and materialization integration."
 )]
-pub struct BackendRuntimeFilterEnvelope {
+pub struct WorkerRuntimeFilterEnvelope {
     kind: BackendEnvelopeKind,
     channel: BackendChannelIdentity,
     route_identity: BackendRouteIdentity,
@@ -363,7 +363,7 @@ pub struct BackendRuntimeFilterEnvelope {
     payload: Arc<[u8]>,
 }
 
-impl BackendRuntimeFilterEnvelope {
+impl WorkerRuntimeFilterEnvelope {
     #[allow(
         dead_code,
         reason = "Retained for staged backend runtime-filter domain and materialization integration."
@@ -568,7 +568,7 @@ impl BackendIngressResult {
     reason = "Retained for staged backend runtime-filter domain and materialization integration."
 )]
 pub struct BackendTransportEnvelope {
-    envelope: Arc<BackendRuntimeFilterEnvelope>,
+    envelope: Arc<WorkerRuntimeFilterEnvelope>,
     rpc_deadline: Duration,
 }
 
@@ -578,7 +578,7 @@ impl BackendTransportEnvelope {
         reason = "Retained for staged backend runtime-filter domain and materialization integration."
     )]
     pub fn new(
-        envelope: Arc<BackendRuntimeFilterEnvelope>,
+        envelope: Arc<WorkerRuntimeFilterEnvelope>,
         rpc_deadline: Duration,
     ) -> Result<Self, BackendTransportError> {
         if rpc_deadline.is_zero() {
@@ -594,7 +594,7 @@ impl BackendTransportEnvelope {
         dead_code,
         reason = "Retained for staged backend runtime-filter domain and materialization integration."
     )]
-    pub const fn envelope(&self) -> &Arc<BackendRuntimeFilterEnvelope> {
+    pub const fn envelope(&self) -> &Arc<WorkerRuntimeFilterEnvelope> {
         &self.envelope
     }
 
@@ -889,7 +889,7 @@ mod tests {
         Arc::new(
             BackendTransportEnvelope::new(
                 Arc::new(
-                    BackendRuntimeFilterEnvelope::new(
+                    WorkerRuntimeFilterEnvelope::new(
                         BackendEnvelopeKind::Artifact,
                         channel,
                         route,
@@ -913,7 +913,7 @@ mod tests {
     #[test]
     fn envelope_rejects_route_and_payload_shape_drift() {
         let frame = delivery_frame(1);
-        let bad = BackendRuntimeFilterEnvelope::new(
+        let bad = WorkerRuntimeFilterEnvelope::new(
             BackendEnvelopeKind::Contribution,
             frame.envelope().channel(),
             frame.envelope().route_identity(),

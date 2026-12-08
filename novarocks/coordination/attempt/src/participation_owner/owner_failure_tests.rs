@@ -22,7 +22,7 @@ use novarocks_types::identity::{AttemptId, QueryExecutionId, QueryId};
 fn owner() -> ParticipationOwner {
     let participation = ParticipationRef::new(
         QueryExecutionId::new(QueryId::new(7101, 7102), AttemptId::new(1).unwrap()).unwrap(),
-        novarocks_types::identity::FrontendProcessId::try_from_bytes(
+        novarocks_types::identity::CoordinatorProcessId::try_from_bytes(
             crate::test_support::backend(700).to_bytes(),
         )
         .unwrap(),

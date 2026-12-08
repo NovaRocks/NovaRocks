@@ -23,12 +23,12 @@ use novarocks_cluster_harness::test_sessions::{
 };
 use novarocks_failpoint::{session::DomainGrant, target_binding::RoleProcessReceipt};
 use novarocks_proto::common;
-use novarocks_types::{BackendProcessId, FrontendProcessId};
+use novarocks_types::{CoordinatorProcessId, WorkerProcessId};
 use serde_json::json;
 use std::{sync::Mutex, time::Instant};
 
 struct Frozen {
-    identity: (common::UniqueId, FrontendProcessId),
+    identity: (common::UniqueId, CoordinatorProcessId),
     reference: RoleLaunchReference,
     deadline: Instant,
     selected: bool,
@@ -47,8 +47,8 @@ impl RawCreationObservationOwner {
         let identity = RawBackendSession::declare_identity();
         let mut plan = ClusterTestSessionPlan::new(deadline)?;
         let root = plan.reserve_transport("execution-raw-observations")?;
-        let frontend = plan.reserve_launch(RoleSlot::Frontend)?;
-        plan.authorize_ordinary_launch(&frontend)?;
+        let coordinator = plan.reserve_launch(RoleSlot::Coordinator)?;
+        plan.authorize_ordinary_launch(&coordinator)?;
         let backend = plan.reserve_launch(RoleSlot::Backend(0))?;
         let parameters = json!({"action":novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol.as_str(),"root":root,"backend_index":0,
             "target_session_id":backend.session_id,"max_events":16384,
@@ -85,7 +85,7 @@ impl RawCreationObservationOwner {
     pub fn take_identity(
         &self,
         deadline: Instant,
-    ) -> Result<(common::UniqueId, FrontendProcessId)> {
+    ) -> Result<(common::UniqueId, CoordinatorProcessId)> {
         let mut owner = self
             .0
             .lock()
@@ -101,7 +101,7 @@ impl RawCreationObservationOwner {
         frozen.selected = true;
         Ok(frozen.identity)
     }
-    pub fn verify_backend(&self, actual: BackendProcessId) -> Result<()> {
+    pub fn verify_worker(&self, actual: WorkerProcessId) -> Result<()> {
         let owner = self
             .0
             .lock()
@@ -119,7 +119,7 @@ impl RawCreationObservationOwner {
             "raw creation receipt session mismatch"
         );
         ensure!(
-            receipt.backend_process()? == actual,
+            receipt.worker_process()? == actual,
             "raw creation target differs from its actual declared backend process"
         );
         Ok(())
@@ -138,18 +138,18 @@ mod tests {
         assert_eq!(original.0.hi, 0x5b5b);
         assert_eq!(owner.take_identity(plan.deadline()).unwrap(), original);
         assert!(owner.take_identity(plan.deadline()).is_err());
-        let process = BackendProcessId::new_v7();
+        let process = WorkerProcessId::new_v7();
         let reference = owner.0.lock().unwrap().as_ref().unwrap().reference.clone();
         RoleProcessReceipt {
             schema_version: 1,
             session_id: reference.session_id.clone(),
             launch_id: "raw-test-launch".into(),
-            role: novarocks_failpoint::session::SessionRole::Be,
+            role: novarocks_failpoint::session::SessionRole::Worker,
             process_id: process.to_string(),
         }
         .write_private(&reference.process_receipt)
         .unwrap();
-        assert!(owner.verify_backend(process).is_ok());
-        assert!(owner.verify_backend(BackendProcessId::new_v7()).is_err());
+        assert!(owner.verify_worker(process).is_ok());
+        assert!(owner.verify_worker(WorkerProcessId::new_v7()).is_err());
     }
 }

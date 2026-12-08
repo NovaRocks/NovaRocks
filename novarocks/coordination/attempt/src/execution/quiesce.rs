@@ -265,7 +265,7 @@ impl QueryTaskExecution {
                 &mut self,
                 _: crate::config::DispatchLane,
                 _: bool,
-                _: novarocks_types::BackendProcessId,
+                _: novarocks_types::WorkerProcessId,
                 _: usize,
                 _: usize,
             ) -> crate::capacity::QueueStage {

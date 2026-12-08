@@ -197,7 +197,7 @@ impl Retained {
             registration.runtime_registration(),
             initial,
             Arc::new(schedule()),
-            FrontendProcessId::try_from_bytes(
+            CoordinatorProcessId::try_from_bytes(
                 OperationIds::new(IdSeed::new(93, 100)).issue().to_bytes(),
             )
             .unwrap(),

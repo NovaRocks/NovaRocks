@@ -35,7 +35,7 @@ use crate::catalog_runtime::{REST_CONNECT_TIMEOUT, REST_READ_TIMEOUT};
 
 /// The HTTP client every REST request of one role goes through.
 ///
-/// The frontend session, catalog reads, mutations and token exchange share
+/// The coordinator session, catalog reads, mutations and token exchange share
 /// one role-local connection pool. Clones retain the same pool.
 #[derive(Clone)]
 pub(crate) struct RestHttpClient {
@@ -797,7 +797,7 @@ mod tests {
 mod original_admission_tests {
     use super::*;
     use crate::rest_protocol::test_server::{
-        FrontendFixture, Reply, Script, TestServer, oauth2_identity,
+        CoordinatorFixture, Reply, Script, TestServer, oauth2_identity,
     };
     use novarocks_spi::connector::{
         ConnectorError, ConnectorErrorKind, ConnectorIoAdmissionPort, ConnectorIoCleanupFuture,
@@ -997,7 +997,7 @@ mod original_admission_tests {
                 "/v1/config",
                 Reply::config(&[], &[], None),
             ));
-            let fixture = FrontendFixture::new(
+            let fixture = CoordinatorFixture::new(
                 &[("uri", &server.url())],
                 identity,
                 RestHttpClient::new().unwrap(),
@@ -1018,7 +1018,7 @@ mod original_admission_tests {
     #[tokio::test]
     async fn shared_auth_waiter_receives_the_actual_attempt_cause_after_starter_drop() {
         let server = TestServer::start(Script::new());
-        let fixture = FrontendFixture::new(
+        let fixture = CoordinatorFixture::new(
             &[("uri", &server.url())],
             Some(oauth2_identity("client", "private-secret")),
             RestHttpClient::new().unwrap(),

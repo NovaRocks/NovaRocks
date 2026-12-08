@@ -1672,7 +1672,7 @@ pub struct BusinessPermit {
 
 /// One non-copyable warehouse query-concurrency grant. It is intentionally
 /// independent of thread execution and remote cleanup; its owner releases it
-/// when the logical query reaches a Frontend terminal outcome.
+/// when the logical query reaches a Coordinator terminal outcome.
 pub struct QueryConcurrencyPermit {
     pub(crate) scope: Option<WorkScope>,
 }
@@ -2263,16 +2263,16 @@ mod tests {
             .expect("second cancellation");
 
         assert_eq!(
-            control.cancel_active_roots(CancellationReason::FrontendDrainDeadlineExceeded),
+            control.cancel_active_roots(CancellationReason::CoordinatorDrainDeadlineExceeded),
             2
         );
         assert_eq!(
             first_cancellation.reason(),
-            Some(CancellationReason::FrontendDrainDeadlineExceeded)
+            Some(CancellationReason::CoordinatorDrainDeadlineExceeded)
         );
         assert_eq!(
             second_cancellation.reason(),
-            Some(CancellationReason::FrontendDrainDeadlineExceeded)
+            Some(CancellationReason::CoordinatorDrainDeadlineExceeded)
         );
         assert_eq!(
             control.cancel_active_roots(CancellationReason::ServerShutdown),
@@ -2328,14 +2328,14 @@ mod tests {
             .expect("admit query root");
         control.close_admission();
         assert_eq!(
-            control.cancel_active_roots(CancellationReason::FrontendDrainDeadlineExceeded),
+            control.cancel_active_roots(CancellationReason::CoordinatorDrainDeadlineExceeded),
             1
         );
         drop(work.business);
         work.owner.complete();
 
         let snapshot = control.snapshot().root_lifecycle;
-        assert_eq!(snapshot.frontend_drain_deadline_cancelled.query, 1);
+        assert_eq!(snapshot.coordinator_drain_deadline_cancelled.query, 1);
         assert_eq!(snapshot.completed_after_admission_closed.query, 1);
     }
 

@@ -603,7 +603,7 @@ mod tests {
     use novarocks_execution_contract::{
         AbortCause, ParticipationReceipt, operation::OperationResult,
     };
-    use novarocks_types::BackendProcessId;
+    use novarocks_types::WorkerProcessId;
     use std::num::NonZeroU64;
 
     fn id(value: u64) -> NonZeroU64 {
@@ -618,7 +618,7 @@ mod tests {
             &mut self,
             _: DispatchLane,
             control: bool,
-            _: BackendProcessId,
+            _: WorkerProcessId,
             _: usize,
             _: usize,
         ) -> QueueStage {

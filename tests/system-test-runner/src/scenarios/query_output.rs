@@ -435,7 +435,7 @@ fn json_value_exchange_metrics(
                 samples.next().is_none(),
                 "duplicate BE exchange bytes metric"
             );
-            let tasks = handle.backend_task_execution_tasks_created(index)?;
+            let tasks = handle.worker_task_execution_tasks_created(index)?;
             Ok((tasks, bytes))
         })
         .collect()
@@ -801,7 +801,7 @@ fn json_path_binding(
         return Ok(None);
     };
     ensure!(
-        task == exchange && task.process()? == handle.backend_process_id(index)?,
+        task == exchange && task.process()? == handle.worker_process_id(index)?,
         "JSON path observation grants differ from the original BE process"
     );
     Ok(Some(task))
@@ -865,13 +865,12 @@ fn verify_json_path_route(
                 let Some(route) = route else { continue };
                 if line.contains(EXCHANGE_GRANT_ONLY_PROBE)
                     && marker_field(line, "event") == Some("data_custody_received")
-                    && marker_field(line, "source") == Some(binding.backend_process_id.as_str())
+                    && marker_field(line, "source") == Some(binding.worker_process_id.as_str())
                 {
                     custody.insert(route);
                 } else if line.contains(EXCHANGE_SNAPSHOT)
                     && marker_field(line, "event") == Some("receiver_consumed")
-                    && marker_field(line, "destination")
-                        == Some(binding.backend_process_id.as_str())
+                    && marker_field(line, "destination") == Some(binding.worker_process_id.as_str())
                 {
                     consumed.insert(route);
                 }
@@ -928,12 +927,12 @@ fn arm_json_path_fault(
             let destination = stream.destination();
             ensure!(
                 source.query_execution_id() == destination.query_execution_id()
-                    && source.backend_process_id() != destination.backend_process_id()
-                    && source.backend_process_id() == candidate.caller
-                    && destination.backend_process_id()
+                    && source.worker_process_id() != destination.worker_process_id()
+                    && source.worker_process_id() == candidate.caller
+                    && destination.worker_process_id()
                         == context
                             .handle()
-                            .backend_process_id(candidate.backend_index)?
+                            .worker_process_id(candidate.backend_index)?
                     && source.stage_id().get() == edge.source_stage
                     && destination.stage_id().get() == edge.destination_stage
                     && stream.destination_node().get() == edge.node,
@@ -941,9 +940,9 @@ fn arm_json_path_fault(
             );
             let mut granted = BTreeSet::new();
             for index in 0..context.handle().be_count() {
-                let process = context.handle().backend_process_id(index)?;
-                if process != source.backend_process_id()
-                    && process != destination.backend_process_id()
+                let process = context.handle().worker_process_id(index)?;
+                if process != source.worker_process_id()
+                    && process != destination.worker_process_id()
                 {
                     continue;
                 }
@@ -1422,7 +1421,7 @@ fn ordered_aggregate_pages(
     let tasks = |context: &mut ScenarioContext| {
         let owner = context.handle();
         (0..owner.be_count())
-            .map(|i| owner.backend_task_execution_tasks_created(i))
+            .map(|i| owner.worker_task_execution_tasks_created(i))
             .collect::<Result<Vec<_>>>()
     };
     let before = tasks(context)?;
@@ -1580,8 +1579,7 @@ fn verify_ordered_input_routes(
                     || marker_field(line, "source_stage") != Some(source_stage)
                     || marker_field(line, "destination_stage") != Some(destination_stage)
                     || marker_field(line, "node_id") != Some(node_id)
-                    || marker_field(line, "destination")
-                        != Some(binding.backend_process_id.as_str())
+                    || marker_field(line, "destination") != Some(binding.worker_process_id.as_str())
                     || !marker_field(line, "sequence")
                         .and_then(|sequence| sequence.parse::<u64>().ok())
                         .is_some_and(|sequence| sequence > 1)
@@ -1592,7 +1590,7 @@ fn verify_ordered_input_routes(
                 let task = marker_field(line, "destination_task")
                     .context("raw input has no owning Task")?;
                 receivers
-                    .entry((binding.backend_process_id.clone(), task.to_owned()))
+                    .entry((binding.worker_process_id.clone(), task.to_owned()))
                     .or_default()
                     .insert(source.to_owned());
                 records.push(line);
@@ -1765,7 +1763,7 @@ fn deep_wide_pages(
         pool_references.extend(wide_references);
     }
 
-    let before_roles = context.handle().launched_backend_topology()?;
+    let before_roles = context.handle().launched_worker_topology()?;
     let before = deep_exchange_metrics(context, &root, "before")?;
     let pages = if let Some(selected) = selected {
         observe_statement(context, &client, selected, &query)?
@@ -1773,7 +1771,7 @@ fn deep_wide_pages(
         client.execute(&query)?
     };
     let after = deep_exchange_metrics(context, &root, "after")?;
-    let after_roles = context.handle().launched_backend_topology()?;
+    let after_roles = context.handle().launched_worker_topology()?;
     ensure!(
         before_roles
             .iter()
@@ -1975,13 +1973,12 @@ fn verify_deep_type_observations(
                 }
                 if line.contains(EXCHANGE_GRANT_ONLY_PROBE)
                     && marker_field(line, "event") == Some("data_custody_received")
-                    && marker_field(line, "source") == Some(binding.backend_process_id.as_str())
+                    && marker_field(line, "source") == Some(binding.worker_process_id.as_str())
                 {
                     data_routes.insert(route);
                 } else if line.contains(EXCHANGE_SNAPSHOT)
                     && marker_field(line, "event") == Some("receiver_consumed")
-                    && marker_field(line, "destination")
-                        == Some(binding.backend_process_id.as_str())
+                    && marker_field(line, "destination") == Some(binding.worker_process_id.as_str())
                 {
                     consumed_routes.insert(route);
                 }
@@ -2014,7 +2011,7 @@ fn verify_deep_type_refusal(context: &mut ScenarioContext) -> Result<()> {
     let measure = |context: &mut ScenarioContext| {
         let owner = context.handle();
         (0..owner.be_count())
-            .map(|i| owner.backend_task_execution_tasks_created(i))
+            .map(|i| owner.worker_task_execution_tasks_created(i))
             .collect::<Result<Vec<_>>>()
     };
     let before = measure(context)?;

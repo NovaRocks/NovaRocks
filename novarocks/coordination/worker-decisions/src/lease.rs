@@ -63,7 +63,7 @@ impl LeaseBounds {
     /// Initial lease requested while shared Participation facts materialize.
     pub const INITIAL_REQUEST: Duration = Duration::from_secs(30);
 
-    /// Steady-state lease requested by the frontend owner.
+    /// Steady-state lease requested by the coordinator owner.
     pub const STEADY_REQUEST: Duration = Duration::from_secs(5);
 
     pub fn new(min: Duration, max: Duration) -> Option<Self> {
@@ -191,7 +191,7 @@ impl InstalledLease {
 /// The maximum legal arrival horizon retained by one worker.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct RequestHorizon {
-    frontend_queue_residence: Duration,
+    coordinator_queue_residence: Duration,
     server_wait: Duration,
     unknown_outcome_retry: Duration,
     observation_budget: Duration,
@@ -200,7 +200,7 @@ pub struct RequestHorizon {
 
 impl RequestHorizon {
     pub const DEFAULT: Self = Self {
-        frontend_queue_residence: Duration::from_secs(15),
+        coordinator_queue_residence: Duration::from_secs(15),
         server_wait: Duration::from_secs(15),
         unknown_outcome_retry: Duration::from_secs(30),
         observation_budget: Duration::from_secs(30),
@@ -208,15 +208,15 @@ impl RequestHorizon {
     };
 
     pub fn total(self) -> Duration {
-        self.frontend_queue_residence
+        self.coordinator_queue_residence
             .saturating_add(self.server_wait)
             .saturating_add(self.unknown_outcome_retry)
             .saturating_add(self.observation_budget)
             .saturating_add(self.safety_margin)
     }
 
-    pub const fn frontend_queue_residence(self) -> Duration {
-        self.frontend_queue_residence
+    pub const fn coordinator_queue_residence(self) -> Duration {
+        self.coordinator_queue_residence
     }
 
     pub const fn server_wait(self) -> Duration {

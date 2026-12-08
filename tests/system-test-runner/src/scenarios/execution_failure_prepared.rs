@@ -146,19 +146,23 @@ impl Scenario for AcceptedPreparedFailureDelayedExit {
         let mut sessions = Vec::new();
         let result = (|| -> Result<()> {
             let query = &intent.queries[0];
-            let session =
-                RawBackendSession::establish_declared(context, 0, query.query_id, query.frontend)?;
+            let session = RawBackendSession::establish_declared(
+                context,
+                0,
+                query.query_id,
+                query.coordinator,
+            )?;
             sessions.push((session, proto::TaskState::Failed));
-            intent.verify_backend(0, sessions[0].0.backend)?;
+            intent.verify_worker(0, sessions[0].0.backend)?;
             let sibling_query = &intent.queries[1];
             let sibling = RawBackendSession::establish_declared(
                 context,
                 0,
                 sibling_query.query_id,
-                sibling_query.frontend,
+                sibling_query.coordinator,
             )?;
             sessions.push((sibling, proto::TaskState::Finished));
-            intent.verify_backend(0, sessions[1].0.backend)?;
+            intent.verify_worker(0, sessions[1].0.backend)?;
             let session = &sessions[0].0;
             let sibling = &sessions[1].0;
             let mut failed = RawCreate::values(session, 1);
@@ -424,7 +428,7 @@ fn observe_prepared_status(
         FieldPath::root("prepared_expected"),
     )?;
     let request = proto::SubscribeTaskStatusRequest {
-        participation: Some(session.participation_under(session.frontend, 1)),
+        participation: Some(session.participation_under(session.coordinator, 1)),
         generation: 1,
         required_identities: vec![expected_wire],
         ..Default::default()
@@ -782,7 +786,7 @@ mod participation_owner_panic {
         );
         for (key, value) in [
             ("", "INFO"),
-            ("novarocks_native_adapter::backend_application", "DEBUG"),
+            ("novarocks_native_adapter::worker_application", "DEBUG"),
             ("novarocks_worker::control_runtime::node_bootstrap", "DEBUG"),
             ("novarocks_worker::control_runtime::node", "DEBUG"),
             ("novarocks_worker::control_runtime::task", "DEBUG"),
@@ -896,11 +900,12 @@ mod participation_owner_panic {
             let baseline = resource_snapshot(context)?;
             let processes = context.recheck_live_process_launch_identities()?;
             let a = &intent.queries[0];
-            let failed = RawBackendSession::establish_declared(context, 0, a.query_id, a.frontend)?;
-            intent.verify_backend(0, failed.backend)?;
+            let failed =
+                RawBackendSession::establish_declared(context, 0, a.query_id, a.coordinator)?;
+            intent.verify_worker(0, failed.backend)?;
             let b = &intent.queries[1];
             let sibling =
-                RawBackendSession::establish_declared(context, 0, b.query_id, b.frontend)?;
+                RawBackendSession::establish_declared(context, 0, b.query_id, b.coordinator)?;
             let mut receiver = RawCreate::values(&failed, 1);
             receiver.pipeline_dop = 1;
             receiver.exchange_input = true;
@@ -1085,7 +1090,7 @@ mod participation_owner_panic {
             await_resource_convergence(context, &baseline)?;
             let c = &intent.queries[2];
             let recovered =
-                RawBackendSession::establish_declared(context, 0, c.query_id, c.frontend)?;
+                RawBackendSession::establish_declared(context, 0, c.query_id, c.coordinator)?;
             let mut replacement = RawCreate::values(&recovered, 3);
             replacement.pipeline_dop = 1;
             replacement.exchange_input = true;
@@ -1200,9 +1205,9 @@ mod participation_owner_panic {
                 context,
                 0,
                 original.query_id,
-                original.frontend,
+                original.coordinator,
             )?;
-            intent.verify_backend(0, retained.backend)?;
+            intent.verify_worker(0, retained.backend)?;
             let mut completed = RawCreate::values(&retained, 1);
             completed.pipeline_dop = 1;
             ensure_accepted(&retained, &completed)?;
@@ -1307,9 +1312,9 @@ mod participation_owner_panic {
                 context,
                 0,
                 healthy.query_id,
-                healthy.frontend,
+                healthy.coordinator,
             )?;
-            intent.verify_backend(0, sibling.backend)?;
+            intent.verify_worker(0, sibling.backend)?;
             ensure!(
                 sibling.backend == retained.backend,
                 "the recovery Participation moved to another BE process"
@@ -1827,7 +1832,9 @@ mod participation_owner_panic {
                     envelope: Some(envelope),
                     control: Some(proto::task_control_operation::Control::RenewLease(
                         proto::RenewParticipationLeaseRequest {
-                            participation: Some(session.participation_under(session.frontend, 1)),
+                            participation: Some(
+                                session.participation_under(session.coordinator, 1),
+                            ),
                             lease: Some(proto::ParticipationLeaseGrant {
                                 sequence,
                                 valid_for_millis: 30_000,

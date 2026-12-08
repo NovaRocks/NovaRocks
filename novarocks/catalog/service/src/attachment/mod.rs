@@ -34,13 +34,13 @@ use novarocks_state_store_runtime::PersistentStateFamily;
 
 /// Stable StateStore identity for dynamic catalog desired state.
 ///
-/// The bytes intentionally retain their historic `frontend` namespace: they
+/// The bytes intentionally retain their historic `coordinator` namespace: they
 /// are already deployed StateStore keys, whereas their Rust owner is now the
 /// Catalog application. The descriptor is the sole definition point for both
 /// the prefix and the record version.
 pub const CATALOG_DESIRED_STATE_FAMILY: PersistentStateFamily = PersistentStateFamily::new(
     "catalog/desired-state",
-    "novarocks/frontend/catalog/v1/attachment/by-instance/",
+    "novarocks/coordinator/catalog/v1/attachment/by-instance/",
     3,
 );
 

@@ -22,10 +22,10 @@ use novarocks_execution_contract::{
     TaskIdentity, TaskOutputFacts, TaskState, TaskStatus, TaskStatusVersion,
 };
 use novarocks_types::{
-    AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
 };
 
-fn task(attempt: u64, stage: u32, task: u32, backend: BackendProcessId) -> TaskIdentity {
+fn task(attempt: u64, stage: u32, task: u32, backend: WorkerProcessId) -> TaskIdentity {
     TaskIdentity::new(
         QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(attempt).unwrap()).unwrap(),
         StageId::new(stage).unwrap(),
@@ -85,7 +85,7 @@ fn stage_preserves_flushing_and_known_failure_while_peers_exit() {
         .service
         .statement_execution_writer(statement.token())
         .unwrap();
-    let backend = BackendProcessId::new_v7();
+    let backend = WorkerProcessId::new_v7();
     let first = task(1, 1, 1, backend);
     let peer = task(1, 1, 2, backend);
     writer
@@ -167,7 +167,7 @@ fn success_compatible_task_cancellation_preserves_the_actual_stage_state() {
         .service
         .statement_execution_writer(statement.token())
         .unwrap();
-    let backend = BackendProcessId::new_v7();
+    let backend = WorkerProcessId::new_v7();
     let first = task(1, 1, 1, backend);
     let peer = task(1, 1, 2, backend);
     writer
@@ -229,7 +229,7 @@ async fn success_waits_for_receipt_and_combines_actual_replacement_work_once() {
         .service
         .statement_execution_writer(statement.token())
         .unwrap();
-    let backend = BackendProcessId::new_v7();
+    let backend = WorkerProcessId::new_v7();
     let first = task(1, 1, 1, backend);
     let replacement = task(2, 1, 1, backend);
     writer
@@ -256,7 +256,7 @@ async fn success_waits_for_receipt_and_combines_actual_replacement_work_once() {
             Arc::new(AttemptConvergenceClosure::Evidence(vec![(
                 ParticipationRef::new(
                     replacement.query_execution_id(),
-                    FrontendProcessId::new_v7(),
+                    CoordinatorProcessId::new_v7(),
                     backend,
                 ),
                 AttemptParticipationConvergence::WorkerStoppedAndParticipationFenced,
@@ -320,7 +320,7 @@ async fn error_snapshot_preserves_exact_nodes_without_waiting_for_writer_exit() 
         .service
         .statement_execution_writer(statement.token())
         .unwrap();
-    let backend = BackendProcessId::new_v7();
+    let backend = WorkerProcessId::new_v7();
     let writing = task(1, 1, 1, backend);
     let unresolved = task(1, 1, 2, backend);
     writer
@@ -374,9 +374,9 @@ async fn successful_observation_closure_preserves_missing_fields_and_known_zero(
         .service
         .statement_execution_writer(statement.token())
         .unwrap();
-    let prepared = task(1, 1, 1, BackendProcessId::new_v7());
-    let rejected = task(1, 1, 2, BackendProcessId::new_v7());
-    let without_io_measurement = task(1, 1, 3, BackendProcessId::new_v7());
+    let prepared = task(1, 1, 1, WorkerProcessId::new_v7());
+    let rejected = task(1, 1, 2, WorkerProcessId::new_v7());
+    let without_io_measurement = task(1, 1, 3, WorkerProcessId::new_v7());
     writer
         .register_attempt(
             prepared,
@@ -435,7 +435,7 @@ async fn expiry_uses_the_existing_observation_deadline_after_success_settlement(
         .service
         .statement_execution_writer(statement.token())
         .unwrap();
-    let lost = task(1, 1, 1, BackendProcessId::new_v7());
+    let lost = task(1, 1, 1, WorkerProcessId::new_v7());
     let original_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     writer
         .register_attempt(
@@ -475,7 +475,7 @@ async fn installed_attempt_without_retention_keeps_success_and_omits_unavailable
         .service
         .statement_execution_writer(statement.token())
         .unwrap();
-    let earlier = task(1, 1, 1, BackendProcessId::new_v7());
+    let earlier = task(1, 1, 1, WorkerProcessId::new_v7());
     writer
         .register_attempt(earlier, one_stage(&[earlier], true), true, None)
         .unwrap();
@@ -518,7 +518,7 @@ async fn administrator_can_win_before_client_success_and_read_the_original_error
         .service
         .statement_execution_writer(statement.token())
         .unwrap();
-    let writing = task(1, 1, 1, BackendProcessId::new_v7());
+    let writing = task(1, 1, 1, WorkerProcessId::new_v7());
     writer
         .register_attempt(writing, one_stage(&[writing], true), true, None)
         .unwrap();
@@ -580,7 +580,7 @@ fn refusal_before_original_startup_release_proves_no_worker_work() {
         .service
         .statement_execution_writer(statement.token())
         .unwrap();
-    let task = task(1, 1, 1, BackendProcessId::new_v7());
+    let task = task(1, 1, 1, WorkerProcessId::new_v7());
     writer
         .register_attempt(task, one_stage(&[task], true), true, None)
         .unwrap();

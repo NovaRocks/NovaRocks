@@ -42,7 +42,7 @@ mod tests {
         let key = attachment_key(&id).expect("attachment key");
         assert_eq!(
             std::str::from_utf8(key.as_bytes()).expect("utf8 key"),
-            "novarocks/frontend/catalog/v1/attachment/by-instance/77617265686f7573652e6d61696e"
+            "novarocks/coordinator/catalog/v1/attachment/by-instance/77617265686f7573652e6d61696e"
         );
     }
 }

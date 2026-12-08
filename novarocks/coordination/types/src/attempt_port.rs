@@ -28,7 +28,7 @@ use novarocks_execution_contract::{
     OperationOutcome, ParticipationAdmissionTicketReceipt, ParticipationRef, TaskIdentity,
     TaskStatus,
 };
-use novarocks_types::BackendProcessId;
+use novarocks_types::WorkerProcessId;
 use std::num::NonZeroU64;
 
 /// Process-local request identity in the original activation.
@@ -190,6 +190,6 @@ pub enum AttemptIssueSettlement {
 /// These references grant no authority to read or retain the original data.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RuntimeFilterDiagnostic {
-    pub contributions: Vec<(BackendProcessId, NonZeroU64)>,
+    pub contributions: Vec<(WorkerProcessId, NonZeroU64)>,
     pub complete: bool,
 }

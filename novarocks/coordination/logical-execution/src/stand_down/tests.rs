@@ -19,7 +19,9 @@
 //! rich receipt retention, actual transport exit and physical request aliases.
 use super::*;
 use novarocks_coordination_types::IdSeed;
-use novarocks_types::{AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId};
+use novarocks_types::{
+    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
+};
 use std::time::Duration;
 
 struct Budget(usize);
@@ -49,8 +51,8 @@ fn p(n: u8) -> ParticipationRef {
     bytes[15] = n;
     ParticipationRef::new(
         execution(),
-        FrontendProcessId::try_from_bytes(bytes).unwrap(),
-        BackendProcessId::try_from_bytes(bytes).unwrap(),
+        CoordinatorProcessId::try_from_bytes(bytes).unwrap(),
+        WorkerProcessId::try_from_bytes(bytes).unwrap(),
     )
 }
 fn action(n: u64) -> AttemptActionId {
@@ -164,8 +166,8 @@ fn initialization_is_incremental_and_rejects_duplicates_missing_and_foreign_rows
     );
     let foreign = ParticipationRef::new(
         QueryExecutionId::new(QueryId::new(3, 4), AttemptId::new(1).unwrap()).unwrap(),
-        p(1).frontend_process_id(),
-        p(1).backend_process_id(),
+        p(1).coordinator_process_id(),
+        p(1).worker_process_id(),
     );
     assert_eq!(
         l.initialize_participation(foreign, EstablishStandDownFact::NoGrant),

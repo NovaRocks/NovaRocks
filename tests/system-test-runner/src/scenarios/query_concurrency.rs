@@ -209,7 +209,7 @@ impl Scenario for TerminalReleasesSlot {
 
         let second = start_follow_up_query(context)?;
         let _restore = restore;
-        await_frontend_state(context, "observe q2 waiting behind q1", |state| {
+        await_coordinator_state(context, "observe q2 waiting behind q1", |state| {
             state.workload.active.statement == 2
                 && state.workload.governance.admitted_queries == 1
                 && state.workload.governance.waiting_records > 0
@@ -218,7 +218,7 @@ impl Scenario for TerminalReleasesSlot {
 
         assert_trino_timeout(first.finish(context)?, "q1")?;
         let state =
-            await_frontend_state(context, "observe q1 terminal releases its slot", |state| {
+            await_coordinator_state(context, "observe q1 terminal releases its slot", |state| {
                 state.workload.governance.admitted_queries == 1
                     && state.workload.governance.waiting_records == 0
             })?;
@@ -251,7 +251,7 @@ impl Scenario for TerminalReleasesSlot {
     }
 }
 
-/// The Frontend may end its local remote-observation record after the cleanup
+/// The Coordinator may end its local remote-observation record after the cleanup
 /// deadline, but it must not fabricate a Worker stop or require endpoint
 /// replacement to make that local retirement possible.
 #[derive(Default)]
@@ -312,7 +312,7 @@ impl Scenario for RemoteCleanupRetires {
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
         let baseline_resources = query_resources(context)?;
-        let baseline_governance = frontend_state(context)?.workload.governance;
+        let baseline_governance = coordinator_state(context)?.workload.governance;
         let creates = task_create_counts(context)?;
         let selected = self.intent.take(0)?;
         let (query, observation) = start_timed_hold(context, &selected)?;
@@ -325,7 +325,7 @@ impl Scenario for RemoteCleanupRetires {
         await_resource_activity(context, &baseline_resources)?;
         assert_trino_timeout(query.finish(context)?, "partitioned query")?;
 
-        let retired = await_frontend_state(
+        let retired = await_coordinator_state(
             context,
             "await finite remote tracking retirement",
             |state| {
@@ -426,7 +426,7 @@ impl Scenario for LateParticipationLeaseExpiry {
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
         let baseline_resources = query_resources(context)?;
-        let baseline_governance = frontend_state(context)?.workload.governance;
+        let baseline_governance = coordinator_state(context)?.workload.governance;
         let creates = task_create_counts(context)?;
         let selected = self.intent.take(0)?;
         let (query, observation) = start_timed_hold(context, &selected)?;
@@ -438,7 +438,7 @@ impl Scenario for LateParticipationLeaseExpiry {
         let _restore = Restore(proxy.clone());
         await_resource_activity(context, &baseline_resources)?;
         assert_trino_timeout(query.finish(context)?, "late-work query")?;
-        await_frontend_state(
+        await_coordinator_state(
             context,
             "await FE retirement before lease expiry",
             |state| {
@@ -466,7 +466,7 @@ impl Scenario for LateParticipationLeaseExpiry {
         );
 
         resume(&proxy);
-        let state = frontend_state(context)?;
+        let state = coordinator_state(context)?;
         ensure!(
             state.workload.active.statement == 0 && state.workload.governance.admitted_queries == 0,
             "late RPC traffic revived a retired query: {}",
@@ -541,13 +541,13 @@ impl Scenario for QueryConcurrency {
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
-struct FrontendState {
-    workload: FrontendWorkload,
+struct CoordinatorState {
+    workload: CoordinatorWorkload,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
-struct FrontendWorkload {
+struct CoordinatorWorkload {
     active: ActiveWorkloads,
     governance: Governance,
 }
@@ -578,7 +578,7 @@ struct Governance {
     control_inflight: usize,
 }
 
-impl FrontendState {
+impl CoordinatorState {
     fn diagnostic(&self) -> String {
         let workload = &self.workload;
         let governance = &workload.governance;
@@ -651,7 +651,7 @@ fn run_tier(
     }
 
     if !terminal_failures.is_empty() {
-        let state = frontend_state(context)
+        let state = coordinator_state(context)
             .map(|state| state.diagnostic())
             .unwrap_or_else(|error| format!("unavailable: {error:#}"));
         bail!(
@@ -680,14 +680,14 @@ fn verify_zero_timeout_with_occupied_permits(
     readers: &[TierReader],
     tier: usize,
 ) -> Result<()> {
-    let queue_occupied = |state: &FrontendState| {
+    let queue_occupied = |state: &CoordinatorState| {
         state.workload.active.statement == tier
             && state.workload.governance.admitted_queries == CONCURRENCY_LIMIT
             && state.workload.governance.waiting_records == tier - CONCURRENCY_LIMIT
     };
     let reader_exited = || readers.iter().any(|reader| reader.is_finished());
     let await_queue = |context: &mut ScenarioContext, operation| {
-        await_frontend_state(context, operation, |state| {
+        await_coordinator_state(context, operation, |state| {
             queue_occupied(state) || reader_exited()
         })
     };
@@ -823,14 +823,14 @@ async fn read_timeout_outcomes(reads: Vec<TierReader>) -> Vec<Result<()>> {
     outcomes
 }
 
-fn frontend_state(context: &mut ScenarioContext) -> Result<FrontendState> {
-    let timeout = bounded_io_timeout(context, "read Frontend workload state")?;
+fn coordinator_state(context: &mut ScenarioContext) -> Result<CoordinatorState> {
+    let timeout = bounded_io_timeout(context, "read Coordinator workload state")?;
     let response = context
         .handle()
-        .frontend_management_get("/novarocks/v1/cluster", timeout)?;
+        .coordinator_management_get("/novarocks/v1/cluster", timeout)?;
     ensure!(
         response.status == 200,
-        "Frontend workload state returned HTTP {}",
+        "Coordinator workload state returned HTTP {}",
         response.status
     );
     Ok(serde_json::from_str(&response.body)?)
@@ -844,7 +844,7 @@ fn await_governance(
     let mut peak_active = 0;
     let mut peak_roots = 0;
     loop {
-        let state = frontend_state(context).with_context(|| {
+        let state = coordinator_state(context).with_context(|| {
             format!(
                 "observe exact {tier}-root admission (peak_active={peak_active}, peak_roots={peak_roots}, finished_readers={})",
                 readers.iter().filter(|reader| reader.is_finished()).count()
@@ -904,7 +904,7 @@ fn assert_bounds(snapshot: &Governance, tier: usize) -> Result<()> {
 
 fn await_convergence(context: &mut ScenarioContext) -> Result<()> {
     loop {
-        let state = frontend_state(context)?;
+        let state = coordinator_state(context)?;
         if state.workload.active.statement == 0
             && state.workload.governance.root_responsibilities == 0
             && state.workload.governance.waiting_records == 0
@@ -916,7 +916,7 @@ fn await_convergence(context: &mut ScenarioContext) -> Result<()> {
             Ok(remaining) => remaining,
             Err(error) => {
                 context.action(format!(
-                    "cancellation convergence timed out with Frontend workload state: {:?}",
+                    "cancellation convergence timed out with Coordinator workload state: {:?}",
                     state.workload
                 ));
                 return Err(error).context("await workload convergence after cancellation");
@@ -1340,13 +1340,13 @@ fn assert_trino_timeout(response: QueryResponse, query: &str) -> Result<()> {
     }
 }
 
-fn await_frontend_state(
+fn await_coordinator_state(
     context: &mut ScenarioContext,
     operation: &str,
-    mut predicate: impl FnMut(&FrontendState) -> bool,
-) -> Result<FrontendState> {
+    mut predicate: impl FnMut(&CoordinatorState) -> bool,
+) -> Result<CoordinatorState> {
     loop {
-        let state = frontend_state(context)?;
+        let state = coordinator_state(context)?;
         if predicate(&state) {
             return Ok(state);
         }
@@ -1367,7 +1367,7 @@ fn await_backend_revoked_for_future_admission(
         );
         let eligible = context
             .handle()
-            .frontend_backend_topology()?
+            .coordinator_worker_topology()?
             .iter()
             .any(|row| row.grpc_port == Some(advertised_port) && row.is_eligible_live());
         if !eligible {

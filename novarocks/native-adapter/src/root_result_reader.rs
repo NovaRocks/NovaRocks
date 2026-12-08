@@ -130,7 +130,7 @@ pub struct RpcRootResultReader {
     #[cfg(novarocks_dev_controls)]
     test_controls: Option<Arc<crate::test_controls::RpcTestControls>>,
     #[cfg(novarocks_dev_controls)]
-    observation_controls: Option<Arc<crate::test_observation_controls::BackendObservationControls>>,
+    observation_controls: Option<Arc<crate::test_observation_controls::WorkerObservationControls>>,
 }
 
 impl RpcRootResultReader {
@@ -156,7 +156,7 @@ impl RpcRootResultReader {
     #[cfg(novarocks_dev_controls)]
     pub fn with_observation_controls(
         mut self,
-        controls: Option<Arc<crate::test_observation_controls::BackendObservationControls>>,
+        controls: Option<Arc<crate::test_observation_controls::WorkerObservationControls>>,
     ) -> Self {
         self.observation_controls = controls;
         self
@@ -170,7 +170,7 @@ impl RpcRootResultReader {
             return;
         };
         let identity = request.root_task();
-        if !controls.owns_backend(identity.backend_process_id()) {
+        if !controls.owns_backend(identity.worker_process_id()) {
             return;
         }
         let observer = match controls.observation_for(
@@ -220,7 +220,7 @@ impl RpcRootResultReader {
         };
         let claim = match controls.claim_dormant_after_visible_prefix(
             identity.query_execution_id(),
-            identity.backend_process_id(),
+            identity.worker_process_id(),
         ) {
             Ok(Some(claim)) => claim,
             Ok(None) => return false,
@@ -301,7 +301,7 @@ impl RpcRootResultReader {
                         execution.attempt_id().get(),
                         identity.stage_id().get(),
                         identity.task_id().get(),
-                        identity.backend_process_id(),
+                        identity.worker_process_id(),
                         claim.token,
                         consumed
                     );
@@ -454,7 +454,7 @@ fn root_marker_identity(
         execution.attempt_id().get(),
         identity.stage_id().get(),
         identity.task_id().get(),
-        identity.backend_process_id(),
+        identity.worker_process_id(),
     )
 }
 
@@ -570,7 +570,7 @@ fn write_root_read_fault(
         && let Some(claim) = controls.claim(
             novarocks_failpoint::QueryLifecycleFaultKind::ConnectorWriteRootReadBeforeDataFailure,
             root.query_execution_id(),
-            root.backend_process_id(),
+            root.worker_process_id(),
             true,
         )?
     {
@@ -589,7 +589,7 @@ fn write_root_read_fault(
     let Some(claim) = controls.claim(
         novarocks_failpoint::QueryLifecycleFaultKind::ConnectorWriteRootReadAfterPrefixFailure,
         root.query_execution_id(),
-        root.backend_process_id(),
+        root.worker_process_id(),
         true,
     )?
     else {
@@ -832,9 +832,7 @@ mod observation_marker_tests {
     };
     use novarocks_execution_contract::task_execution::identity::TaskIdentity;
     use novarocks_result_types::{RootOutputKind, RootProfileId};
-    use novarocks_types::{
-        AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
-    };
+    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
     use std::num::NonZeroU64;
 
     fn sequence(value: u64) -> NonZeroU64 {
@@ -847,7 +845,7 @@ mod observation_marker_tests {
                 QueryExecutionId::new(QueryId::new(7, 9), AttemptId::new(2).unwrap()).unwrap(),
                 StageId::new(3).unwrap(),
                 TaskId::new(4).unwrap(),
-                BackendProcessId::new_v7(),
+                WorkerProcessId::new_v7(),
             ),
             profile: RootProfileId::V1,
             kind: RootOutputKind::ClientRows,
@@ -864,7 +862,7 @@ mod observation_marker_tests {
         }));
         let marker = root_reply_marker(&reply).unwrap();
         assert!(marker.contains("query_hi=7 query_lo=9 attempt=2 stage=3 task=4"));
-        assert!(marker.contains(&format!("backend={}", reply.root_task.backend_process_id())));
+        assert!(marker.contains(&format!("backend={}", reply.root_task.worker_process_id())));
         assert!(marker.contains(
             "protocol=root-v1 outcome=end sequence=1 eos=true output_rows=0 payload_bytes=0"
         ));

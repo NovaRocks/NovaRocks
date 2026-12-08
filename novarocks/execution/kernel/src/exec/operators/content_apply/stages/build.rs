@@ -26,7 +26,7 @@ use crate::exec::{
         BulkBuildGraph, BulkInput, CaptureBuilder, CaptureWork, CompleteInput, EvaluatedPage,
         IndexPurpose,
     },
-    operators::hashjoin::rpc_runtime_filter::BackendRuntimeFilterProducerSet,
+    operators::hashjoin::rpc_runtime_filter::WorkerRuntimeFilterProducerSet,
     pipeline::{
         driver_step::DriverStep,
         step::{NextStep, StepResult},
@@ -51,7 +51,7 @@ pub(super) enum Finalize {
     Demand {
         index: ContentApplyIndex,
         next_key: usize,
-        producer: BackendRuntimeFilterProducerSet,
+        producer: WorkerRuntimeFilterProducerSet,
     },
     Done,
 }

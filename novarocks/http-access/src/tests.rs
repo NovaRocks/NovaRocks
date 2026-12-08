@@ -95,7 +95,7 @@ fn app(access: HttpAccess, calls: Arc<AtomicUsize>) -> Router {
 
 #[tokio::test]
 async fn primary_access_is_independent_of_loopback_and_checks_implicit_head() {
-    let access = HttpAccess::primary(HttpRole::Frontend, ForwardedPolicy::Reject, true);
+    let access = HttpAccess::primary(HttpRole::Coordinator, ForwardedPolicy::Reject, true);
     let calls = Arc::new(AtomicUsize::new(0));
     let router = app(access, Arc::clone(&calls));
     for method in [Method::GET, Method::HEAD] {
@@ -158,7 +158,7 @@ async fn primary_access_is_independent_of_loopback_and_checks_implicit_head() {
 
 #[tokio::test]
 async fn disabled_backend_self_report_is_forbidden_for_declared_reads() {
-    let access = HttpAccess::primary(HttpRole::Backend, ForwardedPolicy::Reject, false);
+    let access = HttpAccess::primary(HttpRole::Worker, ForwardedPolicy::Reject, false);
     let router = app(access, Default::default());
     for method in [Method::GET, Method::HEAD] {
         assert_eq!(

@@ -54,7 +54,7 @@ pub enum AttemptFailureSite {
         root: TaskIdentity,
     },
     Backend {
-        process: novarocks_types::BackendProcessId,
+        process: novarocks_types::WorkerProcessId,
     },
     Operation {
         participation: ParticipationRef,
@@ -92,7 +92,7 @@ impl std::error::Error for HostProjectedFailure {}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AttemptFailure {
-    /// The frontend attempt owner failed internally and cannot be recovered.
+    /// The coordinator attempt owner failed internally and cannot be recovered.
     OwnerFailed,
     Protocol(ProtocolFailure),
     /// The logical owner already selected this complete passive failure.
@@ -112,8 +112,8 @@ pub enum AttemptFailure {
     /// Positive replacement at the original frozen endpoint. The bridge uses
     /// the existing BackendLost author; this is not heartbeat/admission loss.
     BackendReplaced {
-        original: novarocks_types::BackendProcessId,
-        replacement: novarocks_types::BackendProcessId,
+        original: novarocks_types::WorkerProcessId,
+        replacement: novarocks_types::WorkerProcessId,
     },
     /// Independent accepted replacement evidence beside the SAME definitive
     /// refusal. The bridge still invokes QA's existing witness validation and
@@ -123,7 +123,7 @@ pub enum AttemptFailure {
         participation: ParticipationRef,
         operation_id: TaskOperationId,
         kind: OperationKind,
-        replacement: novarocks_types::BackendProcessId,
+        replacement: novarocks_types::WorkerProcessId,
     },
 }
 

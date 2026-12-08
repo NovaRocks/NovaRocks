@@ -3444,7 +3444,7 @@ mod tests {
     /// The consequence is a query that hangs with no failure anywhere. The one
     /// producer holding rows parks with the payload in hand, never sends its
     /// end of stream, the receiving exchange counts senders until the
-    /// statement deadline, and the frontend's read completion -- which waits
+    /// statement deadline, and the coordinator's read completion -- which waits
     /// on the root task's FINISHED and its own end of stream, neither of which
     /// fails on absence -- waits with it. Measured on a real 1FE+3BE cluster
     /// as a distributed `SELECT ... ORDER BY` timing out after 120 s: two of
@@ -3454,7 +3454,7 @@ mod tests {
     fn a_parked_driver_is_re_readied_once_its_sink_can_push_the_output_it_owes() {
         let runtime_state = Arc::new(RuntimeState::default());
         // The edge is closed: the sink is waiting for a decision only the
-        // frontend can make.
+        // coordinator can make.
         let wait = Arc::new(Mutex::new(FinalizationState::ExternalEvent));
         let sink = ScriptedSink::new(Arc::clone(&wait));
         let calls = Arc::clone(&sink.finalization_steps);
@@ -5930,14 +5930,14 @@ mod root_quantum_retirement_tests {
         state: Arc<RuntimeState>,
     ) -> Fixture {
         use novarocks_types::{
-            AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+            AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
         };
         let task = state.error_state().task_identity().unwrap_or_else(|| {
             novarocks_execution_contract::TaskIdentity::new(
                 QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap(),
                 StageId::new(1).unwrap(),
                 TaskId::new(1).unwrap(),
-                BackendProcessId::new_v7(),
+                WorkerProcessId::new_v7(),
             )
         });
         let spec = RootResultWriteSpec {
@@ -6075,7 +6075,7 @@ mod root_quantum_retirement_tests {
                     None,
                     None,
                     Some(task_key),
-                    state.backend_num(),
+                    state.instance_ordinal(),
                     state.mem_tracker(),
                     Some(fixture.runtime.clone()),
                     state.error_state(),

@@ -16,7 +16,7 @@
 // under the License.
 
 //! Exact finite FE responsibility in the original paid ClaimRecord.
-//! Pure metadata remains after its last frontend handle; Drop is never cleanup.
+//! Pure metadata remains after its last coordinator handle; Drop is never cleanup.
 use super::*;
 use std::num::{NonZeroU64, NonZeroUsize};
 

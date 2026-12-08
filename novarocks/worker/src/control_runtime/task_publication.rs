@@ -206,7 +206,8 @@ mod tests {
         failure::{FailureClass, FailureFact, FailureProjection},
     };
     use novarocks_types::{
-        AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+        AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+        WorkerProcessId,
     };
     use novarocks_worker_decisions::participation::ParticipationCommand;
     use novarocks_worker_decisions::{
@@ -288,14 +289,14 @@ mod tests {
             }
             let participation = ParticipationRef::new(
                 QueryExecutionId::new(QueryId::new(551, 552), AttemptId::new(1).unwrap()).unwrap(),
-                FrontendProcessId::new_v7(),
-                BackendProcessId::new_v7(),
+                CoordinatorProcessId::new_v7(),
+                WorkerProcessId::new_v7(),
             );
             let task = TaskIdentity::new(
                 participation.query_execution_id(),
                 StageId::new(1).unwrap(),
                 TaskId::new(1).unwrap(),
-                participation.backend_process_id(),
+                participation.worker_process_id(),
             );
             let config = ParticipationConfig {
                 request_horizon: crate::RequestHorizon::DEFAULT,
@@ -995,7 +996,7 @@ mod tests {
                     f.participation.query_execution_id(),
                     StageId::new(1).unwrap(),
                     TaskId::new(999).unwrap(),
-                    f.participation.backend_process_id(),
+                    f.participation.worker_process_id(),
                 );
                 let original = f.send(ParticipationInput::Installed { task: unknown_task }, None);
                 assert!(f.runtime.snapshot(actor()).unwrap().failed);

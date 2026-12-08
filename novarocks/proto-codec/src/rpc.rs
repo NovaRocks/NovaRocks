@@ -22,7 +22,7 @@
 use novarocks_execution_contract::operation::OperationShape;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-pub enum FrontendRpcLane {
+pub enum CoordinatorRpcLane {
     ResultData,
     Submission,
     Observation,
@@ -30,17 +30,17 @@ pub enum FrontendRpcLane {
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RpcEndpointDomain {
-    BackendData,
-    BackendControl,
+    WorkerData,
+    WorkerControl,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RpcDirection {
-    FrontendToBackend,
-    BackendToBackend,
+    CoordinatorToWorker,
+    WorkerToWorker,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RpcTrafficClass {
-    Frontend(FrontendRpcLane),
+    Coordinator(CoordinatorRpcLane),
     Exchange,
     RuntimeFilter,
     Retired,
@@ -92,135 +92,135 @@ macro_rules! contract {
         }
     };
 }
-use FrontendRpcLane::{LifecycleControl, Observation, ResultData, Submission};
-use RpcTrafficClass::Frontend;
+use CoordinatorRpcLane::{LifecycleControl, Observation, ResultData, Submission};
+use RpcTrafficClass::Coordinator;
 pub const RPC_METHODS: [RpcMethodContract; 16] = [
     contract!(
         RetiredFetchTaskResult,
         "FetchTaskResult",
         RpcTrafficClass::Retired,
-        BackendData,
-        FrontendToBackend,
+        WorkerData,
+        CoordinatorToWorker,
         Unary
     ),
     contract!(
         FetchRootResult,
         "FetchRootResult",
-        Frontend(ResultData),
-        BackendData,
-        FrontendToBackend,
+        Coordinator(ResultData),
+        WorkerData,
+        CoordinatorToWorker,
         Unary
     ),
     contract!(
         ApplyTaskOperations,
         "ApplyTaskOperations",
-        Frontend(Submission),
-        BackendData,
-        FrontendToBackend,
+        Coordinator(Submission),
+        WorkerData,
+        CoordinatorToWorker,
         Unary
     ),
     contract!(
         ApplyTaskControlOperations,
         "ApplyTaskControlOperations",
-        Frontend(LifecycleControl),
-        BackendControl,
-        FrontendToBackend,
+        Coordinator(LifecycleControl),
+        WorkerControl,
+        CoordinatorToWorker,
         Unary
     ),
     contract!(
         SubscribeTaskStatus,
         "SubscribeTaskStatus",
-        Frontend(Observation),
-        BackendData,
-        FrontendToBackend,
+        Coordinator(Observation),
+        WorkerData,
+        CoordinatorToWorker,
         ServerStream
     ),
     contract!(
         FetchTaskDynamicFilters,
         "FetchTaskDynamicFilters",
-        Frontend(Observation),
-        BackendData,
-        FrontendToBackend,
+        Coordinator(Observation),
+        WorkerData,
+        CoordinatorToWorker,
         Unary
     ),
     contract!(
         GetFinalTaskInfo,
         "GetFinalTaskInfo",
-        Frontend(Observation),
-        BackendData,
-        FrontendToBackend,
+        Coordinator(Observation),
+        WorkerData,
+        CoordinatorToWorker,
         Unary
     ),
     contract!(
         Heartbeat,
         "Heartbeat",
-        Frontend(LifecycleControl),
-        BackendControl,
-        FrontendToBackend,
+        Coordinator(LifecycleControl),
+        WorkerControl,
+        CoordinatorToWorker,
         Unary
     ),
     contract!(
         FetchCatalogManifestPage,
         "FetchCatalogManifestPage",
-        Frontend(LifecycleControl),
-        BackendControl,
-        FrontendToBackend,
+        Coordinator(LifecycleControl),
+        WorkerControl,
+        CoordinatorToWorker,
         Unary
     ),
     contract!(
         PruneCatalogs,
         "PruneCatalogs",
-        Frontend(Submission),
-        BackendData,
-        FrontendToBackend,
+        Coordinator(Submission),
+        WorkerData,
+        CoordinatorToWorker,
         Unary
     ),
     contract!(
         DeliverExchangeUnit,
         "DeliverExchangeUnit",
         RpcTrafficClass::Exchange,
-        BackendData,
-        BackendToBackend,
+        WorkerData,
+        WorkerToWorker,
         Unary
     ),
     contract!(
         RegisterExchangeDemand,
         "RegisterExchangeDemand",
         RpcTrafficClass::Exchange,
-        BackendData,
-        BackendToBackend,
+        WorkerData,
+        WorkerToWorker,
         Unary
     ),
     contract!(
         SubscribeExchangeGrants,
         "SubscribeExchangeGrants",
         RpcTrafficClass::Exchange,
-        BackendData,
-        BackendToBackend,
+        WorkerData,
+        WorkerToWorker,
         ServerStream
     ),
     contract!(
         TransmitRuntimeFilterEnvelope,
         "TransmitRuntimeFilterEnvelope",
         RpcTrafficClass::RuntimeFilter,
-        BackendData,
-        BackendToBackend,
+        WorkerData,
+        WorkerToWorker,
         Unary
     ),
     contract!(
         RetiredExchange,
         "Exchange",
         RpcTrafficClass::Retired,
-        BackendData,
-        BackendToBackend,
+        WorkerData,
+        WorkerToWorker,
         RetiredStream
     ),
     contract!(
         RetiredFetchResult,
         "FetchResult",
         RpcTrafficClass::Retired,
-        BackendData,
-        FrontendToBackend,
+        WorkerData,
+        CoordinatorToWorker,
         Unary
     ),
 ];
@@ -296,19 +296,17 @@ mod tests {
     }
     #[test]
     fn endpoint_domains_do_not_fall_back() {
-        assert!(RpcMethod::Heartbeat.is_allowed_at(RpcEndpointDomain::BackendControl));
-        assert!(!RpcMethod::Heartbeat.is_allowed_at(RpcEndpointDomain::BackendData));
-        assert!(
-            !RpcMethod::RetiredFetchTaskResult.is_allowed_at(RpcEndpointDomain::BackendControl)
-        );
-        assert!(RpcMethod::FetchRootResult.is_allowed_at(RpcEndpointDomain::BackendData));
-        assert!(!RpcMethod::FetchRootResult.is_allowed_at(RpcEndpointDomain::BackendControl));
+        assert!(RpcMethod::Heartbeat.is_allowed_at(RpcEndpointDomain::WorkerControl));
+        assert!(!RpcMethod::Heartbeat.is_allowed_at(RpcEndpointDomain::WorkerData));
+        assert!(!RpcMethod::RetiredFetchTaskResult.is_allowed_at(RpcEndpointDomain::WorkerControl));
+        assert!(RpcMethod::FetchRootResult.is_allowed_at(RpcEndpointDomain::WorkerData));
+        assert!(!RpcMethod::FetchRootResult.is_allowed_at(RpcEndpointDomain::WorkerControl));
         assert_eq!(
             RpcMethod::FetchRootResult.contract().traffic,
-            RpcTrafficClass::Frontend(FrontendRpcLane::ResultData)
+            RpcTrafficClass::Coordinator(CoordinatorRpcLane::ResultData)
         );
-        assert!(!RpcMethod::RetiredExchange.is_allowed_at(RpcEndpointDomain::BackendData));
-        assert!(!RpcMethod::RetiredFetchTaskResult.is_allowed_at(RpcEndpointDomain::BackendData));
+        assert!(!RpcMethod::RetiredExchange.is_allowed_at(RpcEndpointDomain::WorkerData));
+        assert!(!RpcMethod::RetiredFetchTaskResult.is_allowed_at(RpcEndpointDomain::WorkerData));
         assert_eq!(
             RpcMethod::RetiredFetchTaskResult.contract().traffic,
             RpcTrafficClass::Retired
@@ -321,10 +319,13 @@ mod tests {
     #[test]
     fn manifest_pages_use_only_the_authenticated_backend_control_route() {
         let method = RpcMethod::FetchCatalogManifestPage;
-        assert!(method.is_allowed_at(RpcEndpointDomain::BackendControl));
-        assert!(!method.is_allowed_at(RpcEndpointDomain::BackendData));
-        assert_eq!(method.contract().traffic, Frontend(LifecycleControl));
-        assert_eq!(method.contract().direction, RpcDirection::FrontendToBackend);
+        assert!(method.is_allowed_at(RpcEndpointDomain::WorkerControl));
+        assert!(!method.is_allowed_at(RpcEndpointDomain::WorkerData));
+        assert_eq!(method.contract().traffic, Coordinator(LifecycleControl));
+        assert_eq!(
+            method.contract().direction,
+            RpcDirection::CoordinatorToWorker
+        );
         assert_eq!(method.contract().body, RpcBodyKind::Unary);
     }
 
@@ -340,8 +341,8 @@ mod tests {
             );
             assert_eq!(method.contract().traffic, RpcTrafficClass::Retired);
             for endpoint in [
-                RpcEndpointDomain::BackendData,
-                RpcEndpointDomain::BackendControl,
+                RpcEndpointDomain::WorkerData,
+                RpcEndpointDomain::WorkerControl,
             ] {
                 assert!(!method.is_allowed_at(endpoint));
             }
@@ -367,9 +368,9 @@ mod tests {
             RpcMethod::SubscribeExchangeGrants,
         ] {
             assert_eq!(method.contract().traffic, RpcTrafficClass::Exchange);
-            assert_eq!(method.contract().direction, RpcDirection::BackendToBackend);
-            assert!(method.is_allowed_at(RpcEndpointDomain::BackendData));
-            assert!(!method.is_allowed_at(RpcEndpointDomain::BackendControl));
+            assert_eq!(method.contract().direction, RpcDirection::WorkerToWorker);
+            assert!(method.is_allowed_at(RpcEndpointDomain::WorkerData));
+            assert!(!method.is_allowed_at(RpcEndpointDomain::WorkerControl));
         }
         assert_eq!(
             RpcMethod::SubscribeExchangeGrants.contract().body,

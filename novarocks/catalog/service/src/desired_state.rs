@@ -32,7 +32,7 @@ use novarocks_spi::connector::{
     MAX_CATALOG_NON_SECRET_PROPERTIES, canonical_catalog_credential_binding_bytes,
     canonicalize_catalog_credential_bindings,
 };
-use novarocks_types::FrontendProcessId;
+use novarocks_types::CoordinatorProcessId;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -42,15 +42,15 @@ mod dev_memory;
 pub use dev_memory::{DevMemoryCatalogEntry, DevMemoryCatalogSource, PreparedDevMemoryCatalog};
 
 /// Domain separator for the snapshot identity digest.
-const SNAPSHOT_IDENTITY_DOMAIN: &[u8] = b"novarocks/frontend/catalog/desired-state/snapshot/v3";
+const SNAPSHOT_IDENTITY_DOMAIN: &[u8] = b"novarocks/coordinator/catalog/desired-state/snapshot/v3";
 
 /// Domain separator for a catalog execution definition version.
 ///
 /// This deliberately differs from [`SNAPSHOT_IDENTITY_DOMAIN`]: a snapshot
 /// identity describes the complete desired set for diagnostics, while a
 /// catalog version identifies one credential-free execution definition that a
-/// backend may materialize and retain after a Frontend restart.
-const CATALOG_VERSION_DOMAIN: &[u8] = b"novarocks/frontend/catalog/execution-definition/v2";
+/// backend may materialize and retain after a Coordinator restart.
+const CATALOG_VERSION_DOMAIN: &[u8] = b"novarocks/coordinator/catalog/execution-definition/v2";
 
 const STATIC_DEPLOYMENT_PUBLIC_FORMAT_VERSION: u8 = 1;
 
@@ -570,7 +570,7 @@ impl CatalogDesiredStateSourceInput {
     }
 }
 
-/// The desired-state source this frontend was composed with.
+/// The desired-state source this coordinator was composed with.
 ///
 /// A source is bound once, from one mode, and never rebound: the type holds no
 /// interior mutability and the port that owns it takes it by value at
@@ -590,20 +590,20 @@ impl CatalogDesiredStateSource {
     /// Binds an already validated composition input to its sole authority.
     pub fn from_input(
         input: CatalogDesiredStateSourceInput,
-        frontend: FrontendProcessId,
+        coordinator: CoordinatorProcessId,
     ) -> Result<Self, CatalogApplicationError> {
         input.mode().require_implemented()?;
         match input {
-            CatalogDesiredStateSourceInput::DevMemory => Ok(Self::development_memory(frontend)),
+            CatalogDesiredStateSourceInput::DevMemory => Ok(Self::development_memory(coordinator)),
             CatalogDesiredStateSourceInput::StaticFile(snapshot) => Self::static_file(snapshot),
         }
     }
 
-    fn development_memory(frontend: FrontendProcessId) -> Self {
+    fn development_memory(coordinator: CoordinatorProcessId) -> Self {
         Self {
             mode: CatalogDesiredStateSourceMode::DevMemory,
             authority: CatalogDesiredStateAuthority::DevMemory(DevMemoryCatalogSource::new(
-                frontend,
+                coordinator,
             )),
         }
     }
@@ -763,8 +763,8 @@ mod tests {
 
     #[tokio::test]
     async fn development_desired_state_projects_its_own_versions_and_restarts_empty() {
-        let frontend = FrontendProcessId::new_v7();
-        let source = CatalogDesiredStateSource::development_memory(frontend);
+        let coordinator = CoordinatorProcessId::new_v7();
+        let source = CatalogDesiredStateSource::development_memory(coordinator);
         let desired = source.development_authority().unwrap();
         let name = ConnectorInstanceId::parse("warehouse").unwrap();
         let config = CatalogLogicalConfig::try_new(
@@ -787,7 +787,8 @@ mod tests {
         let located = source.locate(&name).unwrap().unwrap();
         assert_eq!(located.identity(), entry.desired().identity());
 
-        let restarted = CatalogDesiredStateSource::development_memory(FrontendProcessId::new_v7());
+        let restarted =
+            CatalogDesiredStateSource::development_memory(CoordinatorProcessId::new_v7());
         assert!(restarted.enumerate().unwrap().is_empty());
     }
 

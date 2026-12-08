@@ -2536,7 +2536,7 @@ mod session_tests {
         );
     }
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    enum FrontendFaultMode {
+    enum CoordinatorFaultMode {
         Confirmed,
         MissingMarker,
         FailKill,
@@ -2544,12 +2544,12 @@ mod session_tests {
         FailRestart,
     }
 
-    struct FrontendBoundaryServer {
-        mode: FrontendFaultMode,
+    struct CoordinatorBoundaryServer {
+        mode: CoordinatorFaultMode,
         gate: Arc<FaultPeerGate>,
         calls: Arc<Mutex<[usize; 3]>>,
     }
-    impl crate::cluster::TestClusterOwner for FrontendBoundaryServer {
+    impl crate::cluster::TestClusterOwner for CoordinatorBoundaryServer {
         fn target_host(&self) -> Option<&str> {
             None
         }
@@ -2564,7 +2564,7 @@ mod session_tests {
         }
         fn be_log_count(&self, _index: usize, _needle: &str) -> anyhow::Result<usize> {
             Ok(
-                if self.mode != FrontendFaultMode::MissingMarker
+                if self.mode != CoordinatorFaultMode::MissingMarker
                     && self.gate.request_seen.load(Ordering::Acquire)
                 {
                     1
@@ -2581,7 +2581,7 @@ mod session_tests {
         }
         fn kill_fe(&mut self) -> anyhow::Result<()> {
             self.calls.lock().unwrap()[0] += 1;
-            if self.mode == FrontendFaultMode::FailKill {
+            if self.mode == CoordinatorFaultMode::FailKill {
                 self.gate.action_done.store(true, Ordering::Release);
                 anyhow::bail!("boundary original FE kill failed");
             }
@@ -2589,7 +2589,7 @@ mod session_tests {
         }
         fn clear_query_lifecycle_faults(&mut self) -> anyhow::Result<()> {
             self.calls.lock().unwrap()[1] += 1;
-            if self.mode == FrontendFaultMode::FailClear {
+            if self.mode == CoordinatorFaultMode::FailClear {
                 self.gate.action_done.store(true, Ordering::Release);
                 anyhow::bail!("boundary original fault clear failed");
             }
@@ -2598,7 +2598,7 @@ mod session_tests {
         fn restart_fe_until(&mut self, _deadline: Instant) -> anyhow::Result<()> {
             self.calls.lock().unwrap()[2] += 1;
             self.gate.action_done.store(true, Ordering::Release);
-            if self.mode == FrontendFaultMode::FailRestart {
+            if self.mode == CoordinatorFaultMode::FailRestart {
                 anyhow::bail!("boundary original FE restart failed");
             }
             Ok(())
@@ -2912,8 +2912,8 @@ mod session_tests {
                 convert,
                 steps,
                 Some(initial),
-                Box::new(FrontendBoundaryServer {
-                    mode: FrontendFaultMode::Confirmed,
+                Box::new(CoordinatorBoundaryServer {
+                    mode: CoordinatorFaultMode::Confirmed,
                     gate,
                     calls: Arc::clone(&calls),
                 }),
@@ -2944,16 +2944,16 @@ mod session_tests {
     #[test]
     fn outer_unconfirmed_or_failed_fe_fault_never_authorizes_expected_disconnect() {
         for mode in [
-            FrontendFaultMode::MissingMarker,
-            FrontendFaultMode::FailKill,
-            FrontendFaultMode::FailClear,
-            FrontendFaultMode::FailRestart,
+            CoordinatorFaultMode::MissingMarker,
+            CoordinatorFaultMode::FailKill,
+            CoordinatorFaultMode::FailClear,
+            CoordinatorFaultMode::FailRestart,
         ] {
             for (runner_mode, convert) in
                 [(crate::Mode::Verify, false), (crate::Mode::Record, true)]
             {
                 let gate = Arc::new(FaultPeerGate {
-                    wait_for_action: mode != FrontendFaultMode::MissingMarker,
+                    wait_for_action: mode != CoordinatorFaultMode::MissingMarker,
                     ..Default::default()
                 });
                 let calls = Arc::new(Mutex::new([0; 3]));
@@ -2991,7 +2991,7 @@ mod session_tests {
                     convert,
                     steps,
                     Some(initial),
-                    Box::new(FrontendBoundaryServer {
+                    Box::new(CoordinatorBoundaryServer {
                         mode,
                         gate,
                         calls: Arc::clone(&calls),
@@ -3011,11 +3011,11 @@ mod session_tests {
                 assert_eq!(std::fs::read_to_string(golden).unwrap(), initial);
                 // The outer step guard also clears after any failed fault.
                 let expected = match mode {
-                    FrontendFaultMode::MissingMarker => [0, 1, 0],
-                    FrontendFaultMode::FailKill => [1, 1, 0],
-                    FrontendFaultMode::FailClear => [1, 2, 0],
-                    FrontendFaultMode::FailRestart => [1, 2, 1],
-                    FrontendFaultMode::Confirmed => unreachable!(),
+                    CoordinatorFaultMode::MissingMarker => [0, 1, 0],
+                    CoordinatorFaultMode::FailKill => [1, 1, 0],
+                    CoordinatorFaultMode::FailClear => [1, 2, 0],
+                    CoordinatorFaultMode::FailRestart => [1, 2, 1],
+                    CoordinatorFaultMode::Confirmed => unreachable!(),
                 };
                 assert_eq!(*calls.lock().unwrap(), expected);
             }
@@ -3065,8 +3065,8 @@ mod session_tests {
                     convert,
                     steps,
                     Some(initial),
-                    Box::new(FrontendBoundaryServer {
-                        mode: FrontendFaultMode::Confirmed,
+                    Box::new(CoordinatorBoundaryServer {
+                        mode: CoordinatorFaultMode::Confirmed,
                         gate,
                         calls: Arc::clone(&calls),
                     }),
@@ -3583,7 +3583,7 @@ mod session_tests {
                             },
                         ),
                         publication_catalog_fault_timing: Some(
-                            PublicationCatalogFaultTiming::AfterFrontendExit,
+                            PublicationCatalogFaultTiming::AfterCoordinatorExit,
                         ),
                         ..Default::default()
                     },
@@ -3631,7 +3631,7 @@ mod session_tests {
             assert_eq!(
                 outcome
                     .log
-                    .matches("armed after original frontend exit")
+                    .matches("armed after original coordinator exit")
                     .count(),
                 1
             );
@@ -3704,7 +3704,7 @@ mod session_tests {
                             },
                         ),
                         publication_catalog_fault_timing: Some(
-                            PublicationCatalogFaultTiming::AfterFrontendExit,
+                            PublicationCatalogFaultTiming::AfterCoordinatorExit,
                         ),
                         ..Default::default()
                     },
@@ -4642,7 +4642,7 @@ mod session_tests {
                 QueryMeta {
                     publication_catalog_fault: Some(PublicationCatalogFaultDirective {
                         action: PublicationCatalogAction::TableCommit,
-                        fault: PublicationCatalogFault::AfterCommitHoldForFrontendKill,
+                        fault: PublicationCatalogFault::AfterCommitHoldForCoordinatorKill,
                     }),
                     skip_result_check: !convert,
                     // No retry can mint a later success or replace the tuple.
@@ -4852,7 +4852,7 @@ mod session_tests {
             assert!(
                 outcome
                     .log
-                    .contains("statement unexpectedly survived frontend kill")
+                    .contains("statement unexpectedly survived coordinator kill")
             );
             assert_eq!(
                 publication_kill_diagnostic(&evidence)["original_query_ok"],
@@ -5182,8 +5182,8 @@ mod session_tests {
             true,
             steps,
             Some(initial),
-            Box::new(FrontendBoundaryServer {
-                mode: FrontendFaultMode::Confirmed,
+            Box::new(CoordinatorBoundaryServer {
+                mode: CoordinatorFaultMode::Confirmed,
                 gate,
                 calls: Arc::clone(&calls),
             }),

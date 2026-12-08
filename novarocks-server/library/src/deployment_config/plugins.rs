@@ -62,8 +62,8 @@ pub(super) fn inspect_role(
     registry: &DeclarationRegistry,
 ) -> Result<(), Diagnostic> {
     let role = match directory.role() {
-        ClusterRole::Fe => TrinoRole::Coordinator,
-        ClusterRole::Be => TrinoRole::Worker,
+        ClusterRole::Coordinator => TrinoRole::Coordinator,
+        ClusterRole::Worker => TrinoRole::Worker,
     };
     let dynamic = directory.catalog_mode() == CatalogManagementMode::DevMemory;
     for rule in &registry.upstream.plugin_files {

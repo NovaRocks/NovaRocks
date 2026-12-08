@@ -28,7 +28,7 @@ use novarocks_execution_contract::{
     PlanNodeId, TaskIdentity,
 };
 use novarocks_result_types::PerKind;
-use novarocks_types::{BackendProcessId, StageId, TaskId, UniqueId};
+use novarocks_types::{StageId, TaskId, UniqueId, WorkerProcessId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::{NonZeroU64, NonZeroUsize};
 
@@ -88,8 +88,8 @@ pub struct FrozenAttemptPlan {
     pub writers: BTreeSet<TaskIdentity>,
     /// Independent obligations per summary kind; never collapse their union.
     pub summary_sources: PerKind<BTreeSet<TaskIdentity>>,
-    pub admission_epochs: BTreeMap<BackendProcessId, AdmissionEpochCapability>,
-    pub preparation_positions: BTreeMap<BackendProcessId, NonZeroUsize>,
+    pub admission_epochs: BTreeMap<WorkerProcessId, AdmissionEpochCapability>,
+    pub preparation_positions: BTreeMap<WorkerProcessId, NonZeroUsize>,
     pub deployment_window: NonZeroUsize,
     /// Frozen original binding material, resolved only by the host executor.
     pub establish_material: BTreeMap<ParticipationRef, FrozenEstablish>,

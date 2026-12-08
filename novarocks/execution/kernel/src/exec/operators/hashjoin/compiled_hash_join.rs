@@ -41,7 +41,7 @@ use novarocks_local_program::{
 
 use super::build_requirements::{BuildComponentRequirements, required_build_components};
 use super::rpc_runtime_filter::{
-    BackendRuntimeFilterProducerFactory, BackendRuntimeFilterProducerSet,
+    WorkerRuntimeFilterProducerFactory, WorkerRuntimeFilterProducerSet,
 };
 use super::typed_gather::JoinGatherError;
 use crate::exec::chunk::{Chunk, ChunkSchemaRef};

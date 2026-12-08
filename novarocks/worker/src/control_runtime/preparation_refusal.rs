@@ -403,9 +403,7 @@ mod tests {
         CreationContent, FrozenBytes, TaskCreationInput, TaskFailureCategory,
         failure::FailureProjection,
     };
-    use novarocks_types::{
-        AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
-    };
+    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
     use std::sync::atomic::{AtomicUsize, Ordering};
     struct Pending;
     impl TaskPendingNotice for Pending {
@@ -498,7 +496,7 @@ mod tests {
             QueryExecutionId::new(QueryId::new(9971, 9972), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            BackendProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         );
         let pending: Arc<dyn TaskPendingNotice> = Arc::new(Pending);
         let health = Arc::new(ExecutionHealth::default());

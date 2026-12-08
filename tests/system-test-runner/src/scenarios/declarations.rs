@@ -48,7 +48,7 @@ pub(super) fn for_definition(
     };
     let private_rest_warehouse = uses_private_rest_warehouse(module, name);
     let env: &[(&str, &str)] = match module {
-        "frontend_lifecycle" if private_rest_warehouse => &[],
+        "coordinator_lifecycle" if private_rest_warehouse => &[],
         "query_tool" => &[("NOVA_CI_ARTIFACT_RECEIPT", "file-content")],
         "paimon" => &[
             ("NOVAROCKS_PAIMON_FIXTURE_MANIFEST", "file-content"),
@@ -73,7 +73,7 @@ pub(super) fn for_definition(
             ("AWS_S3_ACCESS_KEY_ID", "value"),
             ("AWS_S3_SECRET_ACCESS_KEY", "value"),
         ],
-        "frontend_lifecycle" => &[
+        "coordinator_lifecycle" => &[
             ("NOVAROCKS_ICEBERG_REST_URI", "value"),
             ("NOVAROCKS_ICEBERG_REST_WAREHOUSE", "value"),
             ("AWS_S3_ENDPOINT", "value"),
@@ -166,7 +166,7 @@ pub(super) fn for_definition(
                 | "catalog_publication"
                 | "table_maintenance"
                 | "listing_real_rest"
-                | "frontend_lifecycle"
+                | "coordinator_lifecycle"
         ) || name.contains("vended-")
             || name == "catalog-state/drop-blocked-by-mv"
             || module == "rpc_trust"
@@ -213,8 +213,8 @@ fn uses_private_rest_warehouse(module: &str, name: &str) -> bool {
                 | "connector/static-credential-generation"
                 | "connector/static-page-index-defaults"
                 | "connector/uea5d-multi-split-dop"
-                | "frontend-lifecycle/catalog-partial-readiness"
-                | "frontend-lifecycle/static-file-disposable-carrier"
+                | "coordinator-lifecycle/catalog-partial-readiness"
+                | "coordinator-lifecycle/static-file-disposable-carrier"
                 | "membership/catalog-manifest-pages"
                 | "membership/discovery-iceberg"
                 | "membership/pre-ready-dml-no-recovery"

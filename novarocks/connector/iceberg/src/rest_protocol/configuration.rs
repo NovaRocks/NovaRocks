@@ -265,7 +265,7 @@ mod tests {
     #[tokio::test]
     async fn the_config_request_and_effective_route_follow_the_upstream_special_merge() {
         use super::super::http::RestHttpClient;
-        use super::super::test_server::{FrontendFixture, Reply, Script, TestServer};
+        use super::super::test_server::{CoordinatorFixture, Reply, Script, TestServer};
         // Defaults may not replace URI; URI override is removed before the
         // ordinary defaults < client < overrides merge. Warehouse remains in it.
         for override_uri in [false, true] {
@@ -277,7 +277,7 @@ mod tests {
                     "overrides":overrides, "idempotency-key-lifetime":"PT24H"
                 }))
             }));
-            let fixture = FrontendFixture::new(
+            let fixture = CoordinatorFixture::new(
                 &[
                     ("uri", &server.url()),
                     ("warehouse", "client warehouse/&"),
@@ -316,7 +316,7 @@ mod tests {
     #[tokio::test]
     async fn advertised_paths_are_opaque_capabilities_and_do_not_select_request_destinations() {
         use super::super::http::RestHttpClient;
-        use super::super::test_server::{FrontendFixture, Reply, Script, TestServer};
+        use super::super::test_server::{CoordinatorFixture, Reply, Script, TestServer};
         let advertised = [
             "POST v1/oauth/tokens",
             "POST https://auth-server.com/token",
@@ -332,7 +332,7 @@ mod tests {
                 )
                 .on("HEAD", "/v1/namespaces/db", Reply::bytes(200, Vec::new())),
         );
-        let fixture = FrontendFixture::new(
+        let fixture = CoordinatorFixture::new(
             &[("uri", &server.url())],
             None,
             RestHttpClient::new().unwrap(),
@@ -357,14 +357,14 @@ mod tests {
     #[tokio::test]
     async fn malformed_advertised_endpoints_refuse_the_session_before_catalog_requests() {
         use super::super::http::RestHttpClient;
-        use super::super::test_server::{FrontendFixture, Reply, Script, TestServer};
+        use super::super::test_server::{CoordinatorFixture, Reply, Script, TestServer};
         for malformed in ["GET", "GET ", " /v1", "GET  /v1", "GET /v1 extra", ""] {
             let server = TestServer::start(Script::new().on(
                 "GET",
                 "/v1/config",
                 Reply::config(&[], &[], Some(&[malformed])),
             ));
-            let fixture = FrontendFixture::new(
+            let fixture = CoordinatorFixture::new(
                 &[("uri", &server.url())],
                 None,
                 RestHttpClient::new().unwrap(),
@@ -381,7 +381,7 @@ mod tests {
     #[tokio::test]
     async fn optional_capability_and_headers_do_not_change_configuration_authority() {
         use super::super::http::RestHttpClient;
-        use super::super::test_server::{FrontendFixture, Reply, Script, TestServer};
+        use super::super::test_server::{CoordinatorFixture, Reply, Script, TestServer};
         let server = TestServer::start(Script::new().on(
             "GET",
             "/v1/config",
@@ -394,7 +394,7 @@ mod tests {
                 None,
             ),
         ));
-        let fixture = FrontendFixture::new(
+        let fixture = CoordinatorFixture::new(
             &[("uri", &server.url())],
             None,
             RestHttpClient::new().unwrap(),

@@ -299,8 +299,8 @@ impl IcebergReadBinding {
         development_catalogs: bool,
     ) -> Self {
         let credential_purpose = match role {
-            ClusterRole::Fe => CatalogCredentialPurpose::ObjectStoreMetadata,
-            ClusterRole::Be => CatalogCredentialPurpose::ObjectStoreData,
+            ClusterRole::Coordinator => CatalogCredentialPurpose::ObjectStoreMetadata,
+            ClusterRole::Worker => CatalogCredentialPurpose::ObjectStoreData,
         };
         Self {
             credential_purpose,
@@ -523,7 +523,7 @@ impl IcebergReadBinding {
         if let Some(authority) = &self.execution_rest_authority
             && (authority.handle() != owner
                 || !storage.is_some_and(|storage| {
-                    storage.role() == ClusterRole::Be
+                    storage.role() == ClusterRole::Worker
                         && matches!(storage.authority(), IcebergS3DeploymentAuthority::Vended)
                 }))
         {
@@ -556,8 +556,8 @@ impl IcebergReadBinding {
     ) -> Result<(), ConnectorError> {
         let owner = properties.handle();
         self.credential_purpose = match storage.role() {
-            ClusterRole::Fe => CatalogCredentialPurpose::ObjectStoreMetadata,
-            ClusterRole::Be => CatalogCredentialPurpose::ObjectStoreData,
+            ClusterRole::Coordinator => CatalogCredentialPurpose::ObjectStoreMetadata,
+            ClusterRole::Worker => CatalogCredentialPurpose::ObjectStoreData,
         };
         let (kind, material) = match storage.authority() {
             IcebergS3DeploymentAuthority::Unbound => return Ok(()),
@@ -568,7 +568,8 @@ impl IcebergReadBinding {
                 ("ecs", DeploymentS3Material::Ecs(definition.clone()))
             }
             IcebergS3DeploymentAuthority::Vended => {
-                if storage.role() == ClusterRole::Be && self.execution_rest_authority.is_none() {
+                if storage.role() == ClusterRole::Worker && self.execution_rest_authority.is_none()
+                {
                     return Err(invalid(
                         "Iceberg BE vended storage requires an exact local REST authority",
                     ));
@@ -588,8 +589,8 @@ impl IcebergReadBinding {
         domain.bytes(owner.version().as_bytes());
         domain.text(kind);
         domain.u32(match storage.role() {
-            ClusterRole::Fe => 0,
-            ClusterRole::Be => 1,
+            ClusterRole::Coordinator => 0,
+            ClusterRole::Worker => 1,
         });
         let access_domain =
             StorageAccessDomainId::from_bytes(Sha256::digest(domain.finish()).into());
@@ -2209,7 +2210,7 @@ mod tests {
             vec![
                 CatalogCredentialBinding::try_new(
                     CatalogCredentialPurpose::ObjectStoreData,
-                    CredentialConsumerRole::Backend,
+                    CredentialConsumerRole::Worker,
                     CatalogCredentialMode::Vended,
                 )
                 .expect("vended binding"),
@@ -2236,13 +2237,13 @@ mod tests {
             vec![
                 CatalogCredentialBinding::try_new(
                     CatalogCredentialPurpose::ObjectStoreData,
-                    CredentialConsumerRole::Backend,
+                    CredentialConsumerRole::Worker,
                     CatalogCredentialMode::Vended,
                 )
                 .expect("vended binding"),
                 CatalogCredentialBinding::try_new(
                     CatalogCredentialPurpose::DataCredentialVending,
-                    CredentialConsumerRole::Backend,
+                    CredentialConsumerRole::Worker,
                     CatalogCredentialMode::Static(
                         StaticCredentialReference::try_new("executor", "v1")
                             .expect("vending reference"),
@@ -2703,13 +2704,13 @@ mod catalog_control_tests {
         let mut bindings = vec![
             CatalogCredentialBinding::try_new(
                 CatalogCredentialPurpose::ObjectStoreData,
-                CredentialConsumerRole::Backend,
+                CredentialConsumerRole::Worker,
                 CatalogCredentialMode::Vended,
             )
             .expect("vended binding"),
             CatalogCredentialBinding::try_new(
                 CatalogCredentialPurpose::DataCredentialVending,
-                CredentialConsumerRole::Backend,
+                CredentialConsumerRole::Worker,
                 CatalogCredentialMode::Static(
                     StaticCredentialReference::try_new("executor", "v1").expect("reference"),
                 ),
@@ -2717,7 +2718,7 @@ mod catalog_control_tests {
             .expect("vending binding"),
             CatalogCredentialBinding::try_new(
                 CatalogCredentialPurpose::ObjectStoreMetadata,
-                CredentialConsumerRole::Frontend,
+                CredentialConsumerRole::Coordinator,
                 CatalogCredentialMode::Static(
                     StaticCredentialReference::try_new("metadata", "v1").expect("reference"),
                 ),
@@ -2728,7 +2729,7 @@ mod catalog_control_tests {
             bindings.push(
                 CatalogCredentialBinding::try_new(
                     CatalogCredentialPurpose::CatalogControl,
-                    CredentialConsumerRole::Frontend,
+                    CredentialConsumerRole::Coordinator,
                     CatalogCredentialMode::Static(control_reference()),
                 )
                 .expect("control binding"),
@@ -2968,7 +2969,7 @@ mod node_local_tests {
             vec![
                 CatalogCredentialBinding::try_new(
                     CatalogCredentialPurpose::ObjectStoreData,
-                    CredentialConsumerRole::Backend,
+                    CredentialConsumerRole::Worker,
                     CatalogCredentialMode::NodeLocal(
                         NodeLocalCredentialReference::try_new("ecs-data", "v1").unwrap(),
                     ),
@@ -3097,7 +3098,7 @@ mod deployment_tests {
             vec![],
         )
         .unwrap();
-        for role in [ClusterRole::Fe, ClusterRole::Be] {
+        for role in [ClusterRole::Coordinator, ClusterRole::Worker] {
             let template = IcebergReadBinding::for_role_resources(resources.clone(), role, true);
             assert!(template.bind_role_deployment(&public, None).is_err());
             let binding = template.bind_catalog(&dynamic).unwrap();
@@ -3149,7 +3150,10 @@ mod deployment_tests {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let template = template(&runtime);
         let definition_v1 = definition(1);
-        for (role, key) in [(ClusterRole::Fe, "fe-key"), (ClusterRole::Be, "be-key")] {
+        for (role, key) in [
+            (ClusterRole::Coordinator, "fe-key"),
+            (ClusterRole::Worker, "be-key"),
+        ] {
             let mut settings = input(role, &endpoint);
             settings.access_key = Some(key);
             settings.secret_key = Some("private-key");
@@ -3231,12 +3235,12 @@ mod deployment_tests {
         };
         for (role, allowed, refused) in [
             (
-                ClusterRole::Fe,
+                ClusterRole::Coordinator,
                 "s3://bucket/metadata/a",
                 "s3://bucket/data/a",
             ),
             (
-                ClusterRole::Be,
+                ClusterRole::Worker,
                 "s3://bucket/data/a",
                 "s3://bucket/metadata/a",
             ),

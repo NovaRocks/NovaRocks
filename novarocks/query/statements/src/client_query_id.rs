@@ -17,7 +17,7 @@
 
 //! Client-facing query identity belongs to Query Application, not a transport.
 use crate::session_control::ClientQueryId;
-use novarocks_types::FrontendProcessId;
+use novarocks_types::CoordinatorProcessId;
 use std::sync::Mutex;
 
 pub(crate) struct ClientQueryIdGenerator {
@@ -25,7 +25,7 @@ pub(crate) struct ClientQueryIdGenerator {
     clock: Mutex<(i64, u32)>,
 }
 impl ClientQueryIdGenerator {
-    pub(crate) fn new(process: FrontendProcessId) -> Self {
+    pub(crate) fn new(process: CoordinatorProcessId) -> Self {
         let bytes = process.to_bytes();
         let mut bits = u32::from_be_bytes(bytes[12..16].try_into().expect("UUID tail"));
         let mut suffix = [0; 5];
@@ -75,7 +75,7 @@ mod tests {
     use super::*;
     #[test]
     fn ids_have_trino_shape_and_strictly_increasing_ordinals() {
-        let generator = ClientQueryIdGenerator::new(FrontendProcessId::new_v7());
+        let generator = ClientQueryIdGenerator::new(CoordinatorProcessId::new_v7());
         let first = generator.mint();
         let second = generator.mint();
         assert_eq!(first.as_str().len(), 27);
@@ -89,7 +89,7 @@ mod tests {
     }
     #[test]
     fn external_id_parser_requires_the_query_application_shape() {
-        let valid = ClientQueryIdGenerator::new(FrontendProcessId::new_v7()).mint();
+        let valid = ClientQueryIdGenerator::new(CoordinatorProcessId::new_v7()).mint();
         assert_eq!(ClientQueryId::parse(valid.as_str()).unwrap(), valid);
         for malformed in [
             "",

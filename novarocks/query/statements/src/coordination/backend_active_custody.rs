@@ -453,7 +453,7 @@ impl BackendActivationReservationObligation {
         if let Some(rows) = original.rows()
             && (rows.binding.frontier.root() != expected_root
                 || !custody.slot.participations.iter().any(|p| {
-                    p.backend_process_id() == rows.binding.frontier.root().backend_process_id()
+                    p.worker_process_id() == rows.binding.frontier.root().worker_process_id()
                 }))
         {
             return Err(protocol(
@@ -623,7 +623,7 @@ fn protocol(detail: &'static str) -> QueryExecutionError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_types::{BackendProcessId, FrontendProcessId, StageId, TaskId};
+    use novarocks_types::{CoordinatorProcessId, StageId, TaskId, WorkerProcessId};
 
     fn execution(query: QueryId) -> QueryExecutionId {
         QueryExecutionId::new(query, AttemptId::new(1).unwrap()).unwrap()
@@ -644,15 +644,15 @@ mod tests {
         };
         let participation = ParticipationRef::new(
             initial,
-            FrontendProcessId::new_v7(),
-            BackendProcessId::new_v7(),
+            CoordinatorProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         );
         let activation = AttemptActivationIdentity::from_parts(19, initial, 23);
         let root = TaskIdentity::new(
             initial,
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            participation.backend_process_id(),
+            participation.worker_process_id(),
         );
         let table = BackendActiveCustodyRegistry::new(
             LogicalExecutionHealth::new(Arc::new(Notify::new())),
@@ -789,8 +789,8 @@ mod tests {
         ] {
             let participation = ParticipationRef::new(
                 key.execution,
-                original_participation.frontend_process_id(),
-                original_participation.backend_process_id(),
+                original_participation.coordinator_process_id(),
+                original_participation.worker_process_id(),
             );
             reservations.push(
                 registry
@@ -876,8 +876,8 @@ mod tests {
             let exact = execution(query);
             let participation = ParticipationRef::new(
                 exact,
-                FrontendProcessId::new_v7(),
-                BackendProcessId::new_v7(),
+                CoordinatorProcessId::new_v7(),
+                WorkerProcessId::new_v7(),
             );
             reservations.push(
                 table

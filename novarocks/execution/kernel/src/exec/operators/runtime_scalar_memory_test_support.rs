@@ -48,7 +48,7 @@ fn task_state(
         query_options: None,
         query_id: Some(task.query_execution_id().query_id()),
         task_key: None,
-        backend_num: None,
+        instance_ordinal: None,
         mem_tracker: None,
         runtime_filter_session: None,
         execution_runtime: Some(runtime),

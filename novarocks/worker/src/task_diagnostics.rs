@@ -16,7 +16,7 @@
 // under the License.
 
 //! Bounded Worker-local secondary facts, separate from Task acceptance and exit.
-//! Retired Task export and wire/Frontend projection are not connected here.
+//! Retired Task export and wire/Coordinator projection are not connected here.
 
 use novarocks_execution::runtime::task::ExecutionFailure;
 use novarocks_execution_contract::failure::FailureFact;

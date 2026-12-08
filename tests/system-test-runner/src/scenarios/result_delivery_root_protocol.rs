@@ -37,7 +37,7 @@ use novarocks_proto::{common, novarocks as proto};
 use novarocks_proto_codec::FieldPath;
 use novarocks_task_codec::identity::decode_task_identity;
 use novarocks_task_codec::root_result::{decode_read, decode_response};
-use novarocks_types::{BackendProcessId, RpcEndpoint};
+use novarocks_types::{RpcEndpoint, WorkerProcessId};
 use prost::Message;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -173,7 +173,7 @@ fn parse_created_line(line: &str) -> Result<proto::TaskIdentity> {
     let backend_text = fields[4]
         .strip_prefix("backend=")
         .context("missing backend process identity")?;
-    let backend: BackendProcessId = backend_text
+    let backend: WorkerProcessId = backend_text
         .parse()
         .context("invalid backend process UUIDv7")?;
     ensure!(
@@ -187,7 +187,7 @@ fn parse_created_line(line: &str) -> Result<proto::TaskIdentity> {
         }),
         stage_id: stage,
         task_id: task,
-        backend_process_id: Some(proto::BackendProcessId {
+        worker_process_id: Some(proto::WorkerProcessId {
             value: backend.to_bytes().to_vec(),
         }),
     };
@@ -431,7 +431,7 @@ fn identity_observation(identity: novarocks_execution_contract::TaskIdentity) ->
     let execution = identity.query_execution_id();
     serde_json::json!({"query_hi": execution.query_id().high(), "query_lo": execution.query_id().low(),
         "attempt": execution.attempt_id().get(), "stage": identity.stage_id().get(),
-        "task": identity.task_id().get(), "backend": identity.backend_process_id().to_string()})
+        "task": identity.task_id().get(), "backend": identity.worker_process_id().to_string()})
 }
 
 /// Abort on error/timeout as well as success; dropping a JoinHandle detaches.

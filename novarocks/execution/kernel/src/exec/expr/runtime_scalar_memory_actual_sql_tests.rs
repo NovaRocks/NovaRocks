@@ -97,14 +97,14 @@ fn runtime_scalar_memory_actual_sql_window_target_uses_same_binding() {
             execution,
             novarocks_types::identity::StageId::new(1).unwrap(),
             novarocks_types::identity::TaskId::new(1).unwrap(),
-            novarocks_types::identity::BackendProcessId::new_v7(),
+            novarocks_types::identity::WorkerProcessId::new_v7(),
         );
         let state = crate::runtime::task::runtime_state::build_runtime_state(
             crate::runtime::task::runtime_state::RuntimeStateInputs {
                 query_options: None,
                 query_id: Some(execution.query_id()),
                 task_key: None,
-                backend_num: None,
+                instance_ordinal: None,
                 mem_tracker: None,
                 runtime_filter_session: None,
                 execution_runtime: Some(runtime),

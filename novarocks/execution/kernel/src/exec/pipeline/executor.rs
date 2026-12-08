@@ -548,7 +548,7 @@ fn prepare_pipeline_execution_from_graph(
     runtime_state: Arc<RuntimeState>,
     query_id: Option<novarocks_types::QueryId>,
     fe_addr: Option<RuntimeEndpoint>,
-    backend_num: Option<i32>,
+    instance_ordinal: Option<i32>,
     event_sink: Arc<dyn TaskEventSink>,
     report_neutral: bool,
     mut schema_preparation: Option<
@@ -569,7 +569,7 @@ fn prepare_pipeline_execution_from_graph(
             exchange_finst_id,
             query_id,
             fe_addr,
-            backend_num,
+            instance_ordinal,
         )
     });
     if let Some(account) = runtime_state.query_delivery_account() {

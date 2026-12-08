@@ -17,7 +17,7 @@
 
 //! Provider-owned Iceberg REST session, transport, wire models and endpoints.
 //! One configuration handshake establishes the generation's immutable route,
-//! authentication provenance and capabilities. Every frontend request shares
+//! authentication provenance and capabilities. Every coordinator request shares
 //! that session; backend credential acquisition uses its frozen routing facts.
 //!
 //! Design: ADR-0175 (docs/adr/ADR-0175-iceberg-rest-session-authority-and-mutation-evidence.md)

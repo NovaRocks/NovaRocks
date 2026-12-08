@@ -1187,7 +1187,7 @@ pub(crate) mod tests {
                 state.cache_options().cloned(),
                 None,
                 Some(UniqueId::new(946801, 946802)),
-                state.backend_num(),
+                state.instance_ordinal(),
                 state.mem_tracker(),
                 Some(runtime),
                 control,
@@ -1232,7 +1232,7 @@ pub(crate) mod tests {
                         novarocks_types::identity::StageId::new(99).unwrap(),
                         novarocks_types::identity::TaskId::new(u32::try_from(i + 1).unwrap())
                             .unwrap(),
-                        target.backend_process_id(),
+                        target.worker_process_id(),
                     );
                     ExchangeStreamIdentity::try_new(
                         novarocks_execution_contract::ExchangeSource::new(

@@ -18,7 +18,7 @@
 //! Statement-local proof that an automatic topology retry is still safe.
 //!
 //! This is deliberately not a publication journal and does not alter LNP-1
-//! disposition/OCC ownership.  It is only a monotonic frontend admission
+//! disposition/OCC ownership.  It is only a monotonic coordinator admission
 //! permit: an external dispatch, an unknown boundary, or ControlReady closes
 //! the permit forever for this statement.
 

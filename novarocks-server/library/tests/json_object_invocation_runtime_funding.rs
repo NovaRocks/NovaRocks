@@ -723,7 +723,7 @@ fn static_path_package(
     use novarocks_test_compile_to_execute::compiler_results::source_packages;
     use novarocks_types::{
         UniqueId,
-        identity::{BackendProcessId, StageId, TaskId},
+        identity::{StageId, TaskId, WorkerProcessId},
     };
     use prost::Message;
 
@@ -759,7 +759,7 @@ fn static_path_package(
             execution,
             StageId::new(2).unwrap(),
             TaskId::new(2).unwrap(),
-            BackendProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         ),
         UniqueId::new(1, 3),
         RuntimeEndpoint::new("127.0.0.1", 1).unwrap(),
@@ -786,8 +786,8 @@ fn observe_preparation(
     package: Vec<u8>,
     topology: novarocks_execution_contract::ExchangeTopology,
     functions: &[&str],
-) -> novarocks_native_adapter::backend_task_execution::NativePreparationMemoryObservation {
-    use novarocks_native_adapter::backend_task_execution::{
+) -> novarocks_native_adapter::worker_task_execution::NativePreparationMemoryObservation {
+    use novarocks_native_adapter::worker_task_execution::{
         CompiledPackageInterpreter, observe_original_native_preparation,
     };
     use novarocks_plan_codec::{

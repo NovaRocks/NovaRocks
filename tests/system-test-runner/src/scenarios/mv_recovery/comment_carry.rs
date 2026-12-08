@@ -124,7 +124,7 @@ pub(super) fn verify_comment_carry_cold_exit(
         let held = held.finish()?;
         ensure!(load_metadata(context, rest, "ns", &storage)? == old_s);
         ensure!(proxy.mutation_counts("ns", &storage).table_commit_forwarded == original_forwarded);
-        restart_frontend(
+        restart_coordinator(
             context,
             "start a cold FE after V committed and S carry was discarded",
         )?;

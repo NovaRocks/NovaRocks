@@ -1,10 +1,10 @@
 use crate::scenario::Scenario;
 
-mod backend_membership;
 mod catalog_manifest_pages;
 mod catalog_publication;
 mod catalog_state;
 mod connector;
+mod coordinator_lifecycle;
 mod declarations;
 mod direct_execution_controls;
 mod distributed_writer;
@@ -16,7 +16,6 @@ mod execution_failure;
 mod execution_failure_prepared;
 mod execution_failure_representation;
 mod execution_failure_streaming;
-mod frontend_lifecycle;
 mod iceberg_complex_defaults;
 mod iceberg_delete_applicability;
 mod iceberg_delete_oracle;
@@ -78,11 +77,12 @@ mod trino_protocol;
 mod uea4_catalog_planning;
 mod uea4_range_reads;
 mod uea4_scan_readiness;
+mod worker_membership;
 mod writer_statement_actor;
 
 pub fn all() -> Vec<Box<dyn Scenario>> {
     let mut scenarios = Vec::new();
-    scenarios.extend(backend_membership::scenarios());
+    scenarios.extend(worker_membership::scenarios());
     scenarios.extend(query_lifecycle::scenarios());
     scenarios.extend(json_membership::scenarios());
     scenarios.extend(query_concurrency::scenarios());
@@ -118,7 +118,7 @@ pub fn all() -> Vec<Box<dyn Scenario>> {
         managed_output_storage::ManagedOutputStorage::default(),
     ));
     scenarios.extend(distributed_writer::scenarios());
-    scenarios.extend(frontend_lifecycle::scenarios());
+    scenarios.extend(coordinator_lifecycle::scenarios());
     scenarios.extend(catalog_state::scenarios());
     scenarios.extend(catalog_publication::scenarios());
     scenarios.push(Box::new(

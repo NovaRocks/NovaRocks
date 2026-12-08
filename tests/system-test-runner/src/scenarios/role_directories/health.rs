@@ -299,11 +299,11 @@ fn verify_restart(
     versions: &std::collections::BTreeMap<&str, String>,
     prior: &ProcessLaunchIdentity,
 ) -> Result<()> {
-    let previous_process_id = context.handle().backend_process_id(0)?;
+    let previous_process_id = context.handle().worker_process_id(0)?;
     let original_start = Instant::now();
     let deadline = context.deadline();
     context.handle().restart_be_until(0, deadline)?;
-    let replacement_process_id = context.handle().backend_process_id(0)?;
+    let replacement_process_id = context.handle().worker_process_id(0)?;
     let current = context.recheck_live_process_launch_identities()?;
     let replacement = current
         .get(1)

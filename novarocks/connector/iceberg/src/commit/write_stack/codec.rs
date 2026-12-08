@@ -327,7 +327,7 @@ impl IcebergWriteValueCodec {
     /// The carrier names a codec, not a codec *and* a level.
     ///
     /// A non-default level therefore has nowhere to go, and silently writing it
-    /// at the default level would produce files the frontend did not ask for.
+    /// at the default level would produce files the coordinator did not ask for.
     /// Rejecting is the only honest answer; the production path freezes SNAPPY.
     fn encode_compression(
         &self,
@@ -1546,7 +1546,7 @@ impl ConnectorWriteHandleWireEncoder for IcebergWriteHandleEncoder {
     ) -> Result<ConnectorEncodedPayload, ConnectorCodecError> {
         // The adapter is the only door to the domain value, and it is bound to
         // this exact generation: a handle another generation minted cannot be
-        // encoded here, so a frontend cannot launder a foreign recipe onto the
+        // encoded here, so a coordinator cannot launder a foreign recipe onto the
         // wire under this catalog's name.
         let handle = self.0.adapter.writer_handle(handle).map_err(|error| {
             spi_codec_error(
@@ -3703,7 +3703,7 @@ mod tests {
     /// The equality-delete recipe survives the FE -> BE carrier.
     ///
     /// The backend cannot invent a match key: the field ids only exist because
-    /// the frontend resolved them against the frozen schema, so a recipe that
+    /// the coordinator resolved them against the frozen schema, so a recipe that
     /// did not round-trip would leave the writer with nothing to match on.
     #[test]
     fn an_equality_delete_writer_handle_round_trips_through_its_carrier() {

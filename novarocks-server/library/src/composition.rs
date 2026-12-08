@@ -20,18 +20,19 @@ use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use crate::app_config::NovaRocksConfig;
-use crate::roles::frontend::FrontendRoleConfig;
+use crate::roles::coordinator::CoordinatorRoleConfig;
 use crate::rpc_trust::{RpcTrustSnapshot, RpcTrustTransport};
 use crate::state_store_config::SQLITE_STATE_STORE_PROVIDER_ID;
 use crate::state_store_limits::resolve_state_store_limits;
 use novarocks_attempt::config::{CoordinationBudgets, DispatchBudget, TaskUpdateRetryPolicy};
-use novarocks_execution::runtime::execution_runtime::ExecutionRuntimeConfig;
-use novarocks_frontend::{
-    ClusterBackendOpenConfig, FrontendApplicationOpenConfig, FrontendCapacityInputs,
-    FrontendExecutionConfig, FrontendLogicalExecutionRuntimeConfig, FrontendManagementConfig,
-    FrontendQueryControlTimeouts, FrontendResultCapacityProfile, FrontendServingConfig,
-    FrontendWorkloadCapacityConfig, FrontendWorkloadCapacityProfile,
+use novarocks_coordinator::{
+    ClusterWorkerOpenConfig, CoordinatorApplicationOpenConfig, CoordinatorCapacityInputs,
+    CoordinatorExecutionConfig, CoordinatorLogicalExecutionRuntimeConfig,
+    CoordinatorManagementConfig, CoordinatorQueryControlTimeouts, CoordinatorResultCapacityProfile,
+    CoordinatorServingConfig, CoordinatorWorkloadCapacityConfig,
+    CoordinatorWorkloadCapacityProfile,
 };
+use novarocks_execution::runtime::execution_runtime::ExecutionRuntimeConfig;
 use novarocks_fs::{
     FsAccessResolver, FsAccessResources, ObjectStoreProviderPool, ObjectStoreProviderPoolOptions,
     TokioFileIoRuntime, TokioFileIoSpawner,
@@ -41,10 +42,8 @@ use novarocks_iceberg::resources::IcebergExecutionResources;
 use novarocks_iceberg::storage_inspector::{
     IcebergStorageInspector, IcebergStoragePartitionTransform,
 };
-use novarocks_native_adapter::FrontendTaskTransportBudget;
-use novarocks_native_adapter::backend_application::{
-    BackendCatalogDeployment, BackendServerConfig,
-};
+use novarocks_native_adapter::CoordinatorTaskTransportBudget;
+use novarocks_native_adapter::worker_application::{BackendCatalogDeployment, WorkerServerConfig};
 use novarocks_query::coordination::{LogicalExecutionRowsConfig, LogicalExecutionSupervisorConfig};
 use novarocks_query::cpu::{QueryBlockingExecutorConfig, QueryCpuExecutorConfig};
 use novarocks_spi::connector::{
@@ -413,12 +412,12 @@ impl MvStorageObservationPort for IcebergMvStorageObservationAdapter {
 ///
 /// This is intentionally the only Server-to-Backend projection: Backend
 /// receives no root configuration and therefore cannot observe unrelated
-/// Frontend, StateStore, or connector wire sections.
+/// Coordinator, StateStore, or connector wire sections.
 #[expect(
     clippy::too_many_arguments,
     reason = "This public BE composition boundary validates independently owned startup inputs; an aggregate request would add a second composition schema without a shared invariant."
 )]
-pub(crate) fn compose_backend_server_config(
+pub(crate) fn compose_worker_server_config(
     config: &NovaRocksConfig,
     build: &crate::build_information::BuildInformation,
     native_trust: &RpcTrustSnapshot,
@@ -439,7 +438,7 @@ pub(crate) fn compose_backend_server_config(
     #[cfg(novarocks_dev_controls)] test_session: Option<
         novarocks_failpoint::liveness::PreparedRoleSession,
     >,
-) -> anyhow::Result<BackendServerConfig> {
+) -> anyhow::Result<WorkerServerConfig> {
     let worker_trust = native_trust
         .worker()
         .ok_or_else(|| anyhow!("BE RPC trust snapshot requires worker listener material"))?;
@@ -464,7 +463,7 @@ pub(crate) fn compose_backend_server_config(
         host: worker_trust.advertised_endpoint().host().to_string(),
         port: worker_trust.advertised_endpoint().port(),
     };
-    let announce = novarocks_native_adapter::backend_announce::BackendAnnounceConfig::prepare(
+    let announce = novarocks_native_adapter::worker_announce::WorkerAnnounceConfig::prepare(
         discovery_announce_urls,
     )
     .map_err(|error| anyhow!("{error}"))?;
@@ -477,20 +476,20 @@ pub(crate) fn compose_backend_server_config(
         Some(snapshot) => BackendCatalogDeployment::Static(snapshot.catalog_properties()?),
         None => {
             tracing::warn!(
-                role = "be",
+                role = "worker",
                 "Development catalog management ignores static catalog directories"
             );
             BackendCatalogDeployment::DevMemory
         }
     };
-    Ok(BackendServerConfig {
+    Ok(WorkerServerConfig {
         build_identity: build.build_identity.to_owned(),
         started_at,
         catalog_deployment: Some(catalog_deployment),
         #[cfg(novarocks_dev_controls)]
         test_session: test_session.map(|prepared| {
             let slots = test_slots.clone();
-            novarocks_native_adapter::backend_test_session::BackendTestSessionConfig::new(prepared)
+            novarocks_native_adapter::worker_test_session::BackendTestSessionConfig::new(prepared)
                 .with_provider_bind(std::sync::Arc::new(move |scope| slots.bind_backend(scope)))
         }),
         bind_host: listeners.bind_ip.to_string(),
@@ -499,7 +498,7 @@ pub(crate) fn compose_backend_server_config(
         metrics_http_port: config.server.http_port,
         metrics_bind_ip: http.bind_ip,
         metrics_access: novarocks_http_access::HttpAccess::primary(
-            novarocks_http_access::HttpRole::Backend,
+            novarocks_http_access::HttpRole::Worker,
             http.forwarded,
             http.management_read_enabled,
         ),
@@ -569,16 +568,16 @@ pub(crate) fn compose_backend_server_config(
             &test_slots,
         )?,
         static_plan_interpreter: static_plan.backend_interpreter(),
-        process_memory: backend_process_memory_observation(memory_authority),
+        process_memory: worker_process_memory_observation(memory_authority),
     })
 }
 
 /// What the Backend `/metrics` endpoint reports about this process's memory:
 /// the allocator and the settings that took effect, the visible memory, and a
 /// sampler for the physical readings.
-fn backend_process_memory_observation(
+fn worker_process_memory_observation(
     memory_authority: std::sync::Arc<novarocks_memory::MemoryAuthority>,
-) -> novarocks_native_adapter::backend_metrics::ProcessMemoryObservation {
+) -> novarocks_native_adapter::worker_metrics::ProcessMemoryObservation {
     // An unreadable jemalloc configuration was already logged at start-up;
     // its settings are then not exported rather than guessed.
     let allocator_settings = match crate::memory_observation::jemalloc_configuration() {
@@ -592,7 +591,7 @@ fn backend_process_memory_observation(
         ],
         Ok(None) | Err(_) => Vec::new(),
     };
-    novarocks_native_adapter::backend_metrics::ProcessMemoryObservation {
+    novarocks_native_adapter::worker_metrics::ProcessMemoryObservation {
         allocator: crate::memory_observation::process_allocator().label(),
         allocator_settings,
         visible_memory: crate::memory_limit::visible_memory()
@@ -608,22 +607,23 @@ fn backend_process_memory_observation(
     }
 }
 
-/// What the Frontend `/metrics` endpoint reports about this process's memory:
-/// the allocator and its physical readings. The Frontend has no memory ledger;
+/// What the Coordinator `/metrics` endpoint reports about this process's memory:
+/// the allocator and its physical readings. The Coordinator has no memory ledger;
 /// these readings serve the measured bound of its third-party internals.
-fn frontend_process_memory_observation() -> novarocks_frontend::FrontendProcessMemoryObservation {
-    novarocks_frontend::FrontendProcessMemoryObservation {
+fn coordinator_process_memory_observation()
+-> novarocks_coordinator::CoordinatorProcessMemoryObservation {
+    novarocks_coordinator::CoordinatorProcessMemoryObservation {
         allocator: crate::memory_observation::process_allocator().label(),
         sample: std::sync::Arc::new(crate::memory_observation::sample_physical),
     }
 }
 
-/// Resolve every Frontend startup input from the application wire configuration.
+/// Resolve every Coordinator startup input from the application wire configuration.
 #[expect(
     clippy::too_many_arguments,
     reason = "This public FE composition boundary validates independently owned startup inputs; an aggregate request would add a second composition schema without a shared invariant."
 )]
-pub(crate) fn compose_frontend_role_config(
+pub(crate) fn compose_coordinator_role_config(
     config: &NovaRocksConfig,
     native_trust: &RpcTrustSnapshot,
     http: &crate::launch::RoleHttpConfig,
@@ -638,7 +638,7 @@ pub(crate) fn compose_frontend_role_config(
     #[cfg(novarocks_dev_controls)] test_session: Option<
         novarocks_failpoint::liveness::PreparedRoleSession,
     >,
-) -> anyhow::Result<FrontendRoleConfig> {
+) -> anyhow::Result<CoordinatorRoleConfig> {
     let trino_settings = config
         .standalone_server
         .as_ref()
@@ -647,13 +647,15 @@ pub(crate) fn compose_frontend_role_config(
     let default_time_zone = trino_settings.validated_trino_time_zone()?;
     let runtime_config = &config.runtime;
     let runtime_filter_worker_count = NonZeroUsize::new(runtime_config.actual_exec_threads())
-        .ok_or_else(|| anyhow::anyhow!("frontend runtime-filter worker count must be nonzero"))?;
+        .ok_or_else(|| {
+            anyhow::anyhow!("coordinator runtime-filter worker count must be nonzero")
+        })?;
     let deployment = config.require_prepared_catalogs()?;
     let catalog_source = match deployment.static_desired_state_snapshot()? {
         Some(snapshot) => novarocks_catalog::CatalogDesiredStateSourceInput::StaticFile(snapshot),
         None => {
             tracing::warn!(
-                role = "fe",
+                role = "coordinator",
                 "Development catalog management ignores static catalog directories"
             );
             novarocks_catalog::CatalogDesiredStateSourceInput::DevMemory
@@ -661,38 +663,37 @@ pub(crate) fn compose_frontend_role_config(
     };
     let task_execution_budgets = compose_task_execution_budgets(config)?;
     let (logical_supervisor, workload, result_profile, capacity_inputs) =
-        compose_frontend_workload_runtime(runtime_config)?;
+        compose_coordinator_workload_runtime(runtime_config)?;
     // Runtime settings come from the same original ingress and owners.
-    let capacity_profile = FrontendWorkloadCapacityProfile::try_for(
+    let capacity_profile = CoordinatorWorkloadCapacityProfile::try_for(
         capacity_inputs,
         &workload,
         result_profile,
         task_execution_budgets.transport,
     )
-    .context("compose frontend original-source workload capacity profile")?;
+    .context("compose coordinator original-source workload capacity profile")?;
     // The fifth input and the actual pool consume one frozen configuration.
     let query_blocking_config = capacity_profile.inputs().query_blocking_capacity();
-    let logical_runtime = FrontendLogicalExecutionRuntimeConfig::new(
+    let logical_runtime = CoordinatorLogicalExecutionRuntimeConfig::new(
         logical_supervisor,
         workload,
         result_profile,
         capacity_profile,
     );
-    // The frontend freezes packages under the same structural admission
+    // The coordinator freezes packages under the same structural admission
     // the backend receiver uses.
-    let execution = FrontendExecutionConfig::new(
+    let execution = CoordinatorExecutionConfig::new(
         runtime_filter_worker_count,
         function_catalog,
         logical_runtime,
         novarocks_functions::ConstantValidation::INPUT_DERIVED,
-        static_plan.frontend_carrier(),
-        std::sync::Arc::new(static_plan.frontend_required_constant_interpreter()),
+        static_plan.coordinator_carrier(),
+        std::sync::Arc::new(static_plan.coordinator_required_constant_interpreter()),
         std::sync::Arc::new(
             provider_manifest.compose_configured_session_property_registry(
-                config
-                    .prepared_session_defaults
-                    .clone()
-                    .context("frontend session defaults were not prepared by the role directory")?,
+                config.prepared_session_defaults.clone().context(
+                    "coordinator session defaults were not prepared by the role directory",
+                )?,
             )?,
         ),
     )
@@ -719,7 +720,7 @@ pub(crate) fn compose_frontend_role_config(
             anyhow::anyhow!("construct catalog materialization configuration: {error}")
         })?,
     )
-    .with_query_control_timeouts(FrontendQueryControlTimeouts {
+    .with_query_control_timeouts(CoordinatorQueryControlTimeouts {
         pre_start_timeout_ms: runtime_config.query_control_pre_start_timeout_ms,
     })
     .with_task_update_retry_policy(
@@ -740,16 +741,20 @@ pub(crate) fn compose_frontend_role_config(
         task_execution_budgets.transport,
     )
     .with_query_cpu_executor_config(QueryCpuExecutorConfig::with_idle_keepalive(
-        Duration::from_millis(runtime_config.frontend_workload.planning_idle_keepalive_ms),
+        Duration::from_millis(
+            runtime_config
+                .coordinator_workload
+                .planning_idle_keepalive_ms,
+        ),
     ))
     .with_query_blocking_executor_config(query_blocking_config);
-    let backend_open = ClusterBackendOpenConfig::new(
+    let backend_open = ClusterWorkerOpenConfig::new(
         config.cluster.role,
         node_version.clone(),
         Duration::from_millis(config.cluster.heartbeat_interval_ms()),
         config.cluster.heartbeat_timeout_retries(),
     )
-    .map_err(|error| anyhow::anyhow!("open frontend backend cluster configuration: {error}"))?;
+    .map_err(|error| anyhow::anyhow!("open coordinator backend cluster configuration: {error}"))?;
     let backend_open = backend_open.with_required_catalog_manifest(deployment.mode());
     let trino_listener = novarocks_trino_http::TrinoListenerSettings {
         port: trino_settings.trino_port,
@@ -765,15 +770,17 @@ pub(crate) fn compose_frontend_role_config(
     let execution = if let Some(prepared) = test_session {
         let slots = test_slots.clone();
         execution.with_test_session(
-            novarocks_frontend::test_session::FrontendTestSessionConfig::new(prepared)
-                .with_provider_bind(std::sync::Arc::new(move |scope| slots.bind_frontend(scope))),
+            novarocks_coordinator::test_session::CoordinatorTestSessionConfig::new(prepared)
+                .with_provider_bind(std::sync::Arc::new(move |scope| {
+                    slots.bind_coordinator(scope)
+                })),
         )
     } else {
         execution
     };
-    Ok(FrontendRoleConfig {
+    Ok(CoordinatorRoleConfig {
         memory_authority: std::sync::Arc::clone(&memory_authority),
-        application: FrontendApplicationOpenConfig {
+        application: CoordinatorApplicationOpenConfig {
             execution,
             backend_open,
             connector_control_role_factories: provider_manifest.compose_control_factories(
@@ -791,7 +798,7 @@ pub(crate) fn compose_frontend_role_config(
                 .context("prepared coordinator RPC client transport")?
                 .clone(),
         },
-        management: FrontendManagementConfig {
+        management: CoordinatorManagementConfig {
             bind_ip: http.bind_ip,
             reference_host: http.reference_host.clone(),
             installation_id: http.installation_id.clone(),
@@ -802,17 +809,19 @@ pub(crate) fn compose_frontend_role_config(
             management_read_enabled: http.management_read_enabled,
             http_port: config.server.http_port,
             memory_authority: std::sync::Arc::clone(&memory_authority),
-            process_memory: Some(frontend_process_memory_observation()),
+            process_memory: Some(coordinator_process_memory_observation()),
         },
-        serving: FrontendServingConfig {
+        serving: CoordinatorServingConfig {
             node_version,
-            frontend_drain_timeout: Duration::from_millis(config.server.frontend_drain_timeout_ms),
-            frontend_cleanup_timeout: Duration::from_millis(
-                config.server.frontend_cleanup_timeout_ms,
+            coordinator_drain_timeout: Duration::from_millis(
+                config.server.coordinator_drain_timeout_ms,
+            ),
+            coordinator_cleanup_timeout: Duration::from_millis(
+                config.server.coordinator_cleanup_timeout_ms,
             ),
             trino_listener,
             client_query_history: runtime_config
-                .frontend_workload
+                .coordinator_workload
                 .query_history
                 .as_ref()
                 .map(|history| history.client_query_history())
@@ -839,30 +848,30 @@ struct ComposedTaskExecutionBudgets {
     coordination: CoordinationBudgets,
     wait_caps: OperationWaitCaps,
     lease_bounds: LeaseBounds,
-    transport: FrontendTaskTransportBudget,
+    transport: CoordinatorTaskTransportBudget,
 }
 
-fn compose_frontend_capacity_config(
+fn compose_coordinator_capacity_config(
     runtime: &crate::app_config::RuntimeConfig,
-) -> anyhow::Result<FrontendWorkloadCapacityConfig> {
-    let input = &runtime.frontend_workload;
-    FrontendWorkloadCapacityConfig::try_new(
+) -> anyhow::Result<CoordinatorWorkloadCapacityConfig> {
+    let input = &runtime.coordinator_workload;
+    CoordinatorWorkloadCapacityConfig::try_new(
         input.scope_records_limit,
         NonZeroUsize::new(input.joint_progress_turn_budget)
-            .ok_or_else(|| anyhow!("frontend responsibility turn budget must be nonzero"))?,
+            .ok_or_else(|| anyhow!("coordinator responsibility turn budget must be nonzero"))?,
         Duration::from_millis(input.retired_backing_recheck_ms),
     )
-    .context("construct frontend workload runtime configuration")
+    .context("construct coordinator workload runtime configuration")
 }
 
-fn compose_frontend_workload_policy(
+fn compose_coordinator_workload_policy(
     runtime: &crate::app_config::RuntimeConfig,
 ) -> anyhow::Result<WorkloadConfig> {
-    let input = &runtime.frontend_workload;
-    let scope_limit = compose_frontend_capacity_config(runtime)?.scope_limit();
+    let input = &runtime.coordinator_workload;
+    let scope_limit = compose_coordinator_capacity_config(runtime)?.scope_limit();
     let workload = WorkloadConfig {
         // These generic bookkeeping ceilings protect finite in-process state.
-        // Frontend compute roots use `query_concurrency_limit` below as their
+        // Coordinator compute roots use `query_concurrency_limit` below as their
         // single operational queue; these do not form a second FE workload
         // admission policy.
         root_limit: scope_limit,
@@ -888,47 +897,50 @@ fn compose_frontend_workload_policy(
     };
     workload
         .validate()
-        .context("construct frontend workload policy")?;
+        .context("construct coordinator workload policy")?;
     Ok(workload)
 }
 
-fn compose_frontend_result_profile(
+fn compose_coordinator_result_profile(
     runtime: &crate::app_config::RuntimeConfig,
-) -> anyhow::Result<FrontendResultCapacityProfile> {
+) -> anyhow::Result<CoordinatorResultCapacityProfile> {
     let mut capacity = novarocks_workload_control::ResultCapacityConfig::V1;
-    capacity.all_objects_bytes[0] = runtime.frontend_workload.client_result_all_objects_bytes;
-    capacity.positions[2] = runtime.frontend_workload.internal_result_positions;
-    capacity.all_objects_bytes[2] = runtime.frontend_workload.internal_result_all_objects_bytes;
-    FrontendResultCapacityProfile::try_new(capacity).context("construct frontend result capacity")
+    capacity.all_objects_bytes[0] = runtime.coordinator_workload.client_result_all_objects_bytes;
+    capacity.positions[2] = runtime.coordinator_workload.internal_result_positions;
+    capacity.all_objects_bytes[2] = runtime
+        .coordinator_workload
+        .internal_result_all_objects_bytes;
+    CoordinatorResultCapacityProfile::try_new(capacity)
+        .context("construct coordinator result capacity")
 }
 
 /// Pure validation of the actual runtime configuration used by composition.
-pub(crate) fn validate_frontend_joint_startup(
+pub(crate) fn validate_coordinator_joint_startup(
     runtime: &crate::app_config::RuntimeConfig,
 ) -> anyhow::Result<()> {
-    let workload = compose_frontend_workload_policy(runtime)?;
-    let result = compose_frontend_result_profile(runtime)?;
+    let workload = compose_coordinator_workload_policy(runtime)?;
+    let result = compose_coordinator_result_profile(runtime)?;
     if workload.query_concurrency_limit > result.declared().client_compute_positions {
-        anyhow::bail!("frontend query concurrency exceeds its actual Client result positions");
+        anyhow::bail!("coordinator query concurrency exceeds its actual Client result positions");
     }
     Ok(())
 }
 
-fn compose_frontend_workload_runtime(
+fn compose_coordinator_workload_runtime(
     runtime: &crate::app_config::RuntimeConfig,
 ) -> anyhow::Result<(
     LogicalExecutionSupervisorConfig,
     WorkloadConfig,
-    FrontendResultCapacityProfile,
-    FrontendCapacityInputs,
+    CoordinatorResultCapacityProfile,
+    CoordinatorCapacityInputs,
 )> {
-    let input = &runtime.frontend_workload;
-    let workload = compose_frontend_workload_policy(runtime)?;
-    let result_profile = compose_frontend_result_profile(runtime)?;
-    validate_frontend_joint_startup(runtime)?;
+    let input = &runtime.coordinator_workload;
+    let workload = compose_coordinator_workload_policy(runtime)?;
+    let result_profile = compose_coordinator_result_profile(runtime)?;
+    validate_coordinator_joint_startup(runtime)?;
     let nonzero = |field: &'static str, value: usize| {
         NonZeroUsize::new(value)
-            .ok_or_else(|| anyhow::anyhow!("runtime.frontend_workload.{field} must be nonzero"))
+            .ok_or_else(|| anyhow::anyhow!("runtime.coordinator_workload.{field} must be nonzero"))
     };
     let max_attempts = input
         .restarts_per_work
@@ -937,21 +949,21 @@ fn compose_frontend_workload_runtime(
         .and_then(std::num::NonZeroU32::new)
         .ok_or_else(|| {
             anyhow::anyhow!(
-                "runtime.frontend_workload.restarts_per_work cannot form a nonzero u32 attempt bound"
+                "runtime.coordinator_workload.restarts_per_work cannot form a nonzero u32 attempt bound"
             )
         })?;
     if input.logical_replacement_reservation_ms == 0 {
         anyhow::bail!(
-            "runtime.frontend_workload.logical_replacement_reservation_ms must be nonzero"
+            "runtime.coordinator_workload.logical_replacement_reservation_ms must be nonzero"
         );
     }
     if input.logical_remote_cleanup_timeout_ms == 0 {
         anyhow::bail!(
-            "runtime.frontend_workload.logical_remote_cleanup_timeout_ms must be nonzero"
+            "runtime.coordinator_workload.logical_remote_cleanup_timeout_ms must be nonzero"
         );
     }
     if input.planning_idle_keepalive_ms == 0 {
-        anyhow::bail!("runtime.frontend_workload.planning_idle_keepalive_ms must be nonzero");
+        anyhow::bail!("runtime.coordinator_workload.planning_idle_keepalive_ms must be nonzero");
     }
     let rows = LogicalExecutionRowsConfig::new(
         nonzero(
@@ -981,9 +993,11 @@ fn compose_frontend_workload_runtime(
         NonZeroUsize::new(runtime.query_blocking_queue_capacity)
             .ok_or_else(|| anyhow!("runtime.query_blocking_queue_capacity must be nonzero"))?,
     );
-    let capacity_inputs =
-        FrontendCapacityInputs::try_new(compose_frontend_capacity_config(runtime)?, query_blocking)
-            .context("construct unvalidated frontend RPC capacity inputs")?;
+    let capacity_inputs = CoordinatorCapacityInputs::try_new(
+        compose_coordinator_capacity_config(runtime)?,
+        query_blocking,
+    )
+    .context("construct unvalidated coordinator RPC capacity inputs")?;
     Ok((supervisor, workload, result_profile, capacity_inputs))
 }
 
@@ -1012,7 +1026,7 @@ fn compose_task_execution_budgets(
     .ok_or_else(|| {
         anyhow::anyhow!("construct task lease bounds: the accepted range must not be inverted")
     })?;
-    let transport = FrontendTaskTransportBudget::try_new(
+    let transport = CoordinatorTaskTransportBudget::try_new(
         runtime.task_operation_max_batch_items,
         runtime.task_operation_batch_target_encoded_bytes,
         runtime.native_ingress.message_limits(),
@@ -1029,7 +1043,7 @@ fn compose_task_execution_budgets(
             "construct task transport budget: queue counts, message lengths and nonzero policy must be valid"
         )
     })?;
-    novarocks_frontend::RequestWindows::for_transport(transport.into_codec())
+    novarocks_coordinator::RequestWindows::for_transport(transport.into_codec())
         .map_err(|error| anyhow::anyhow!("construct task transport request windows: {error}"))?;
     Ok(ComposedTaskExecutionBudgets {
         coordination: CoordinationBudgets {
@@ -1044,14 +1058,14 @@ fn compose_task_execution_budgets(
 
 fn backend_rpc_transport(
     transport: &RpcTrustTransport,
-) -> novarocks_native_adapter::BackendRpcTransport {
+) -> novarocks_native_adapter::WorkerRpcTransport {
     match transport {
-        RpcTrustTransport::Plaintext => novarocks_native_adapter::BackendRpcTransport::Plaintext,
+        RpcTrustTransport::Plaintext => novarocks_native_adapter::WorkerRpcTransport::Plaintext,
         RpcTrustTransport::Automatic(material) => {
-            novarocks_native_adapter::BackendRpcTransport::Automatic(material.clone())
+            novarocks_native_adapter::WorkerRpcTransport::Automatic(material.clone())
         }
         RpcTrustTransport::Pem(material) => {
-            novarocks_native_adapter::BackendRpcTransport::Pem(material.clone())
+            novarocks_native_adapter::WorkerRpcTransport::Pem(material.clone())
         }
     }
 }
@@ -1090,13 +1104,13 @@ pub fn compose_iceberg_execution_resources(
         write_resources.with_file_io(scan_io.file_runtime(), scan_io.file_io_spawner());
     let read_binding = IcebergReadBinding::for_role_resources(
         read_resources,
-        novarocks_types::ClusterRole::Be,
+        novarocks_types::ClusterRole::Worker,
         development_catalogs,
     )
     .with_range_service(scan_io.range_service());
     let write_binding = IcebergReadBinding::for_role_resources(
         write_resources,
-        novarocks_types::ClusterRole::Be,
+        novarocks_types::ClusterRole::Worker,
         development_catalogs,
     );
     IcebergExecutionResources::new(
@@ -1182,13 +1196,13 @@ pub fn state_store_provider_registry(
 #[cfg(test)]
 mod tests {
     use super::{
-        FrontendWorkloadCapacityProfile, compose_frontend_workload_runtime,
+        CoordinatorWorkloadCapacityProfile, compose_coordinator_workload_runtime,
         compose_task_execution_budgets,
     };
 
     use novarocks_attempt::config::DispatchBudget;
     use novarocks_execution_contract::{MaxWait, OperationKind};
-    use novarocks_native_adapter::FrontendTaskTransportBudget;
+    use novarocks_native_adapter::CoordinatorTaskTransportBudget;
     use novarocks_worker::LeaseBounds;
     use std::time::Duration;
 
@@ -1220,8 +1234,8 @@ mod tests {
         );
 
         let mut byte_starved = crate::app_config::NovaRocksConfig::default();
-        let windows = novarocks_frontend::RequestWindows::for_transport(
-            FrontendTaskTransportBudget::DEFAULT.into_codec(),
+        let windows = novarocks_coordinator::RequestWindows::for_transport(
+            CoordinatorTaskTransportBudget::DEFAULT.into_codec(),
         )
         .unwrap();
         let ordinary = windows.ordinary_queued_max_bytes + windows.ordinary_request_max_bytes;
@@ -1252,7 +1266,7 @@ mod tests {
 
         assert_eq!(budgets.coordination.dispatch, DispatchBudget::DEFAULT);
         assert_eq!(budgets.lease_bounds, LeaseBounds::DEFAULT);
-        let frozen = FrontendTaskTransportBudget::DEFAULT;
+        let frozen = CoordinatorTaskTransportBudget::DEFAULT;
         assert_eq!(
             budgets.transport.max_batch_items(),
             frozen.max_batch_items()
@@ -1290,8 +1304,8 @@ mod tests {
             frozen.max_active_tasks_per_backend()
         );
         assert_eq!(
-            budgets.transport.frontend_queue_residence(),
-            frozen.frontend_queue_residence()
+            budgets.transport.coordinator_queue_residence(),
+            frozen.coordinator_queue_residence()
         );
         // `OperationWaitCaps` has no accessors, so the caps are compared
         // through the clamp they exist for.
@@ -1313,15 +1327,16 @@ mod tests {
     }
 
     #[test]
-    fn frontend_configuration_with_one_worker_does_not_derive_a_topology_limit() {
+    fn coordinator_configuration_with_one_worker_does_not_derive_a_topology_limit() {
         let mut config = crate::app_config::NovaRocksConfig::default();
         config.runtime.query_blocking_worker_threads = 1;
         config.runtime.query_blocking_queue_capacity = 1;
         let (_, workload, result, inputs) =
-            compose_frontend_workload_runtime(&config.runtime).unwrap();
+            compose_coordinator_workload_runtime(&config.runtime).unwrap();
         let transport = compose_task_execution_budgets(&config).unwrap().transport;
         let profile =
-            FrontendWorkloadCapacityProfile::try_for(inputs, &workload, result, transport).unwrap();
+            CoordinatorWorkloadCapacityProfile::try_for(inputs, &workload, result, transport)
+                .unwrap();
         assert_eq!(
             profile
                 .inputs()
@@ -1335,11 +1350,11 @@ mod tests {
     }
 
     #[test]
-    fn frontend_workload_runtime_is_built_from_validated_server_fields() {
+    fn coordinator_workload_runtime_is_built_from_validated_server_fields() {
         let mut config = crate::app_config::NovaRocksConfig::default();
         config.runtime.mem_limit = "1G".to_string();
-        let (_, workload, _, inputs) = compose_frontend_workload_runtime(&config.runtime)
-            .expect("explicit frontend workload fields compose");
+        let (_, workload, _, inputs) = compose_coordinator_workload_runtime(&config.runtime)
+            .expect("explicit coordinator workload fields compose");
         assert_eq!(workload.query_concurrency_limit, 256);
         assert_eq!(workload.execution_limit, workload.scope_records_limit);
         assert_eq!(inputs.policy().scope_limit(), 8192);
@@ -1351,10 +1366,10 @@ mod tests {
 
         config
             .runtime
-            .frontend_workload
+            .coordinator_workload
             .logical_replacement_reservation_ms = 0;
         assert!(
-            compose_frontend_workload_runtime(&config.runtime)
+            compose_coordinator_workload_runtime(&config.runtime)
                 .expect_err("zero replacement reservation must fail preflight")
                 .to_string()
                 .contains("logical_replacement_reservation_ms")
@@ -1362,24 +1377,24 @@ mod tests {
 
         config
             .runtime
-            .frontend_workload
+            .coordinator_workload
             .logical_replacement_reservation_ms = 30_000;
         // FE admission no longer derives an allocation budget from mem_limit.
         config.runtime.mem_limit = "64M".to_string();
-        assert!(compose_frontend_workload_runtime(&config.runtime).is_ok());
+        assert!(compose_coordinator_workload_runtime(&config.runtime).is_ok());
     }
 }
 
 #[cfg(test)]
-mod frontend_runtime_policy_tests {
+mod coordinator_runtime_policy_tests {
     use super::*;
     #[test]
     fn configured_client_bytes_reach_only_the_original_client_budget() {
         let defaults = novarocks_workload_control::ResultCapacityConfig::V1;
         let mut runtime: crate::app_config::RuntimeConfig =
-            toml::from_str("[frontend_workload]\nclient_result_all_objects_bytes = 201326592\n")
+            toml::from_str("[coordinator_workload]\nclient_result_all_objects_bytes = 201326592\n")
                 .unwrap();
-        let (_, _, installed, _) = compose_frontend_workload_runtime(&runtime).unwrap();
+        let (_, _, installed, _) = compose_coordinator_workload_runtime(&runtime).unwrap();
         let installed = installed.declared();
         assert_eq!(installed.all_objects_bytes[0], 192 * 1024 * 1024);
         assert_eq!(
@@ -1389,37 +1404,39 @@ mod frontend_runtime_policy_tests {
         assert_eq!(installed.positions, defaults.positions);
         let default_runtime: crate::app_config::RuntimeConfig = toml::from_str("").unwrap();
         assert_eq!(
-            compose_frontend_result_profile(&default_runtime)
+            compose_coordinator_result_profile(&default_runtime)
                 .unwrap()
                 .declared()
                 .all_objects_bytes[0],
             8 * 1024 * 1024
         );
-        runtime.frontend_workload.client_result_all_objects_bytes = 0;
-        assert!(validate_frontend_joint_startup(&runtime).is_err());
-        assert!(compose_frontend_workload_runtime(&runtime).is_err());
+        runtime.coordinator_workload.client_result_all_objects_bytes = 0;
+        assert!(validate_coordinator_joint_startup(&runtime).is_err());
+        assert!(compose_coordinator_workload_runtime(&runtime).is_err());
     }
     #[test]
     fn configured_internal_capacity_reaches_the_actual_runtime_projection() {
         let mut runtime = crate::app_config::RuntimeConfig::default();
-        runtime.frontend_workload.internal_result_positions = 1;
-        runtime.frontend_workload.internal_result_all_objects_bytes = 2 * 1024 * 1024 * 1024;
-        validate_frontend_joint_startup(&runtime).unwrap();
-        let (_, _, installed, _) = compose_frontend_workload_runtime(&runtime).unwrap();
+        runtime.coordinator_workload.internal_result_positions = 1;
+        runtime
+            .coordinator_workload
+            .internal_result_all_objects_bytes = 2 * 1024 * 1024 * 1024;
+        validate_coordinator_joint_startup(&runtime).unwrap();
+        let (_, _, installed, _) = compose_coordinator_workload_runtime(&runtime).unwrap();
         assert_eq!(installed.declared().positions[2], 1);
         assert_eq!(
             installed.declared().all_objects_bytes[2],
             2 * 1024 * 1024 * 1024
         );
-        runtime.frontend_workload.internal_result_positions = 0;
-        assert!(validate_frontend_joint_startup(&runtime).is_err());
-        assert!(compose_frontend_workload_runtime(&runtime).is_err());
+        runtime.coordinator_workload.internal_result_positions = 0;
+        assert!(validate_coordinator_joint_startup(&runtime).is_err());
+        assert!(compose_coordinator_workload_runtime(&runtime).is_err());
     }
     #[test]
     fn original_invalid_workload_configuration_preserves_the_owner_error() {
         let mut runtime = crate::app_config::RuntimeConfig::default();
-        runtime.frontend_workload.waiting_limit = 0;
-        let error = validate_frontend_joint_startup(&runtime).unwrap_err();
+        runtime.coordinator_workload.waiting_limit = 0;
+        let error = validate_coordinator_joint_startup(&runtime).unwrap_err();
         assert!(
             error
                 .downcast_ref::<novarocks_workload_control::WorkError>()
@@ -1429,19 +1446,19 @@ mod frontend_runtime_policy_tests {
     #[test]
     fn actual_client_result_positions_still_bound_query_concurrency() {
         let mut runtime = crate::app_config::RuntimeConfig::default();
-        runtime.frontend_workload.concurrency_limit = 257;
-        assert!(validate_frontend_joint_startup(&runtime).is_err());
-        assert!(compose_frontend_workload_runtime(&runtime).is_err());
+        runtime.coordinator_workload.concurrency_limit = 257;
+        assert!(validate_coordinator_joint_startup(&runtime).is_err());
+        assert!(compose_coordinator_workload_runtime(&runtime).is_err());
     }
     #[test]
     fn global_scope_inventory_reaches_the_original_workload() {
         let mut runtime = crate::app_config::RuntimeConfig::default();
-        runtime.frontend_workload.scope_records_limit = 5000;
-        let (_, workload, _, inputs) = compose_frontend_workload_runtime(&runtime).unwrap();
+        runtime.coordinator_workload.scope_records_limit = 5000;
+        let (_, workload, _, inputs) = compose_coordinator_workload_runtime(&runtime).unwrap();
         assert_eq!(workload.scope_records_limit, 5000);
         assert_eq!(workload.root_limit, 5000);
         assert_eq!(inputs.policy().scope_limit(), 5000);
-        runtime.frontend_workload.scope_records_limit = 0;
-        assert!(compose_frontend_workload_runtime(&runtime).is_err());
+        runtime.coordinator_workload.scope_records_limit = 0;
+        assert!(compose_coordinator_workload_runtime(&runtime).is_err());
     }
 }

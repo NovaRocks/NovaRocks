@@ -18,7 +18,7 @@
 //! Creation carrier codec.
 //!
 //! A create request carries two immutable byte fields. The static fragment is
-//! one fragment's plan, encoded once per plan version by the frontend and sent
+//! one fragment's plan, encoded once per plan version by the coordinator and sent
 //! unchanged to every task of that fragment. The creation metadata is the
 //! task-local half: its participation, descriptor, initial domains and assignment,
 //! each fact with exactly one owner.
@@ -264,7 +264,7 @@ pub fn decode_static_package(
 
 /// Builds the task-local creation carrier from its single owners.
 ///
-/// The frontend calls this once to learn the carrier's exact length and once
+/// The coordinator calls this once to learn the carrier's exact length and once
 /// to freeze it, and discards the returned message both times.
 pub fn encode_creation_metadata(
     participation: ParticipationRef,
@@ -342,7 +342,7 @@ mod tests {
     use novarocks_execution_contract::task_execution::operation::OperationKind;
     use novarocks_types::UniqueId;
     use novarocks_types::identity::{
-        AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+        AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
     };
     use prost::bytes::Bytes;
     use std::num::NonZeroUsize;
@@ -356,7 +356,7 @@ mod tests {
                 execution,
                 StageId::new(1).expect("nonzero"),
                 TaskId::new(1).expect("nonzero"),
-                BackendProcessId::new_v7(),
+                WorkerProcessId::new_v7(),
             ),
             UniqueId::new(1, 1),
             NonZeroUsize::new(2).expect("nonzero"),

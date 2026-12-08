@@ -23,16 +23,16 @@ use novarocks_execution_contract::{
     AcquireParticipationAdmissionTicket, AdmissionEpochCapability, AdmissionTicketId,
     LeaseValidFor, OperationOutcome, ParticipationAdmissionTicketReceipt, ParticipationRef,
 };
-use novarocks_types::{BackendProcessId, FrontendProcessId};
+use novarocks_types::{CoordinatorProcessId, WorkerProcessId};
 use std::{num::NonZeroU64, time::Duration};
 fn participation(index: u128) -> ParticipationRef {
     ParticipationRef::new(
         activation(1).execution(),
-        FrontendProcessId::try_from_bytes(
+        CoordinatorProcessId::try_from_bytes(
             OperationIds::new(IdSeed::new(900, 100)).issue().to_bytes(),
         )
         .unwrap(),
-        BackendProcessId::try_from_bytes(
+        WorkerProcessId::try_from_bytes(
             OperationIds::new(IdSeed::new(1000 + index, 100))
                 .issue()
                 .to_bytes(),

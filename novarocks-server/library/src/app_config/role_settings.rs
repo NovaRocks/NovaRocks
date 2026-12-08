@@ -32,7 +32,7 @@ use novarocks_trino_http::QueryTextLimit;
 
 use super::{
     NovaRocksConfig, StandaloneServerConfig, validate_application_configuration,
-    validate_frontend_shutdown_timeouts,
+    validate_coordinator_shutdown_timeouts,
 };
 use crate::deployment_config::{
     CapacityBasis, DefaultSource, Diagnostic, DiagnosticKind, FilePurpose, ProtectionConstraint,
@@ -216,7 +216,7 @@ pub(crate) fn apply_runtime_and_state(
         "data-runtime-worker-threads" => data_runtime_worker_threads: "Count",
         "data-runtime-max-blocking-threads" => data_runtime_max_blocking_threads: "Count",
     });
-    settings!("novarocks.runtime.", runtime, Fe, {
+    settings!("novarocks.runtime.", runtime, Coordinator, {
         "catalog-prune-interval-ms" => catalog_prune_interval_ms: "Milliseconds",
         "catalog-prune-rpc-timeout-ms" => catalog_prune_rpc_timeout_ms: "Milliseconds",
         "catalog-prune-max-inflight" => catalog_prune_max_inflight: "Count",
@@ -252,7 +252,7 @@ pub(crate) fn apply_runtime_and_state(
         "query-blocking-worker-threads" => query_blocking_worker_threads: "Count",
         "query-blocking-queue-capacity" => query_blocking_queue_capacity: "Count",
     });
-    settings!("novarocks.runtime.", runtime, Be, {
+    settings!("novarocks.runtime.", runtime, Worker, {
         "exchange-instance-floor-slots" => exchange_instance_floor_slots: "Count",
         "exchange-instance-max-slots" => exchange_instance_max_slots: "Count",
         "exchange-floating-slots" => exchange_floating_slots: "Count",
@@ -303,12 +303,12 @@ pub(crate) fn apply_runtime_and_state(
         "control-request-max-bytes" => control_request_max_bytes: "Bytes",
         "control-response-max-bytes" => control_response_max_bytes: "Bytes",
     });
-    settings!("novarocks.runtime.internal-communication-ingress.", runtime.native_ingress, Be, {
+    settings!("novarocks.runtime.internal-communication-ingress.", runtime.native_ingress, Worker, {
         "control-worker-threads" => control_worker_threads: "Count",
         "control-running" => control_running: "Count",
         "control-waiting" => control_waiting: "Count",
     });
-    settings!("novarocks.runtime.coordinator-workload.", runtime.frontend_workload, Fe, {
+    settings!("novarocks.runtime.coordinator-workload.", runtime.coordinator_workload, Coordinator, {
         "concurrency-limit" => concurrency_limit: "Count",
         "client-result-all-objects-bytes" => client_result_all_objects_bytes: "Bytes",
         "internal-result-positions" => internal_result_positions: "Count",
@@ -332,7 +332,7 @@ pub(crate) fn apply_runtime_and_state(
         "logical-remote-cleanup-timeout-ms" => logical_remote_cleanup_timeout_ms: "Milliseconds",
         "planning-idle-keepalive-ms" => planning_idle_keepalive_ms: "Milliseconds",
     });
-    settings!("novarocks.runtime.cache.", runtime.cache, Be, {
+    settings!("novarocks.runtime.cache.", runtime.cache, Worker, {
         "page-cache-enable" => page_cache_enable: "Boolean",
         "page-cache-capacity" => page_cache_capacity: "Count",
         "page-cache-evict-probability" => page_cache_evict_probability: "Percentage",
@@ -340,25 +340,25 @@ pub(crate) fn apply_runtime_and_state(
         "parquet-meta-cache-ttl-seconds" => parquet_meta_cache_ttl_seconds: "Seconds",
         "parquet-page-cache-enable" => parquet_page_cache_enable: "Boolean",
     });
-    settings!("novarocks.runtime.execution-services.", runtime.execution_services, Be, {
+    settings!("novarocks.runtime.execution-services.", runtime.execution_services, Worker, {
         "sink-io-worker-threads" => sink_io_worker_threads: "Count",
         "sink-io-max-blocking-threads" => sink_io_max_blocking_threads: "Count",
     });
     settings!("novarocks.runtime.memory.", runtime.memory, Both, {
         "control-bytes" => control_bytes: "Bytes",
     });
-    settings!("novarocks.server.", config.server, Fe, {
-        "coordinator-drain-timeout-ms" => frontend_drain_timeout_ms: "Milliseconds",
-        "coordinator-cleanup-timeout-ms" => frontend_cleanup_timeout_ms: "Milliseconds",
+    settings!("novarocks.server.", config.server, Coordinator, {
+        "coordinator-drain-timeout-ms" => coordinator_drain_timeout_ms: "Milliseconds",
+        "coordinator-cleanup-timeout-ms" => coordinator_cleanup_timeout_ms: "Milliseconds",
     });
-    optional_settings!("novarocks.runtime.", runtime, Be, {
+    optional_settings!("novarocks.runtime.", runtime, Worker, {
         "runtime-filter-scan-wait-time-ms-override" => runtime_filter_scan_wait_time_ms_override: "Milliseconds",
         "runtime-filter-wait-timeout-ms-override" => runtime_filter_wait_timeout_ms_override: "Milliseconds",
     });
     optional_settings!("novarocks.runtime.memory.", runtime.memory, Both, {
         "capacity-bytes" => capacity_bytes: "Bytes",
     });
-    optional_settings!("novarocks.cluster.", config.cluster, Fe, {
+    optional_settings!("novarocks.cluster.", config.cluster, Coordinator, {
         "heartbeat-interval-ms" => heartbeat_interval_ms: "Milliseconds",
         "heartbeat-timeout-retries" => heartbeat_timeout_retries: "Count",
     });
@@ -416,9 +416,9 @@ pub(crate) fn apply_runtime_and_state(
         None,
         "Milliseconds of client query history",
     )?;
-    runtime.frontend_workload.query_history = match (max_bytes, max_age_ms) {
+    runtime.coordinator_workload.query_history = match (max_bytes, max_age_ms) {
         (None, None) => None,
-        (Some(max_bytes), Some(max_age_ms)) => Some(super::FrontendQueryHistoryRuntimeConfig {
+        (Some(max_bytes), Some(max_age_ms)) => Some(super::CoordinatorQueryHistoryRuntimeConfig {
             max_bytes,
             max_age_ms,
         }),
@@ -428,7 +428,7 @@ pub(crate) fn apply_runtime_and_state(
     };
 
     let mut state_limits = StateStoreLimitOverrides::default();
-    optional_settings!("novarocks.state-store.limits.", state_limits, Fe, {
+    optional_settings!("novarocks.state-store.limits.", state_limits, Coordinator, {
         "max-key-bytes" => max_key_bytes: "Bytes",
         "max-value-bytes" => max_value_bytes: "Bytes",
         "max-page-size" => max_page_size: "Items",
@@ -436,7 +436,7 @@ pub(crate) fn apply_runtime_and_state(
         "max-transaction-bytes" => max_transaction_bytes: "Bytes",
         "transaction-timeout-ms" => transaction_timeout_ms: "Milliseconds",
     });
-    optional_settings!("novarocks.application.state-store-policy.", config.application.state_store_policy, Fe, {
+    optional_settings!("novarocks.application.state-store-policy.", config.application.state_store_policy, Coordinator, {
         "operation-timeout-ms" => operation_timeout_ms: "Milliseconds",
         "max-attempts" => max_attempts: "Attempts",
     });
@@ -446,7 +446,7 @@ pub(crate) fn apply_runtime_and_state(
         FilePurpose::Sidecar,
         "novarocks.state-store.cluster-id",
     ))?;
-    if input.role() == ClusterRole::Fe {
+    if input.role() == ClusterRole::Coordinator {
         let path = match state_path {
             Some(ref value) => {
                 if value.as_str().is_empty() {
@@ -524,7 +524,7 @@ pub(crate) fn apply_runtime_and_state(
     if let Some(store) = &config.state_store {
         store.validate()?;
     }
-    validate_frontend_shutdown_timeouts(config)?;
+    validate_coordinator_shutdown_timeouts(config)?;
     Ok(())
 }
 
@@ -565,7 +565,7 @@ fn project_memory(
         "The process control floor exceeds governed capacity"
     );
 
-    let backend = input.role() == ClusterRole::Be;
+    let backend = input.role() == ClusterRole::Worker;
     let node_limit = public_declaration("query.max-memory-per-node");
     let (raw_node, node_bytes, node_percentage) = if backend {
         let raw = input.take_public(node_limit)?;
@@ -867,7 +867,7 @@ pub(crate) fn apply_query_settings(
     local: &mut StandaloneServerConfig,
 ) -> Result<novarocks_query::sql::session::registry::SessionPropertyBaseline> {
     for key in ["query.client.timeout", "query.max-length"] {
-        if input.role() != ClusterRole::Fe {
+        if input.role() != ClusterRole::Coordinator {
             continue;
         }
         let value = input.take_public(public_declaration(key))?;

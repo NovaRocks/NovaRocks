@@ -725,7 +725,7 @@ fn required_changes(
     }
     for declaration in super::declarations::DECLARATIONS.properties {
         let required = declaration.default == DefaultPolicy::Required
-            || (declaration.key == DISCOVERY_URI && role == ClusterRole::Be);
+            || (declaration.key == DISCOVERY_URI && role == ClusterRole::Worker);
         if !required || !roles_include(declaration.roles, role) || present.contains(declaration.key)
         {
             continue;

@@ -18,7 +18,7 @@
 //! Provider-neutral distributed writer contract.
 //! Design: ADR-0048 (docs/adr/ADR-0048-connector-write-admission-and-terminal-facts.md)
 //!
-//! The frontend owns planning and external commit state. Backend execution
+//! The coordinator owns planning and external commit state. Backend execution
 //! bindings can only stage Arrow batches and return bounded opaque reports.
 
 use std::collections::{BTreeSet, HashSet};
@@ -1292,7 +1292,7 @@ impl ConnectorWriteActivationRequest {
 /// Provider-owned request for a proof that the activation and placement-plan
 /// steps for one write operation cannot create an external effect before every
 /// participant reaches ControlReady. It is intentionally separate from a
-/// write activation: Frontend must ask before it relies on a topology retry.
+/// write activation: Coordinator must ask before it relies on a topology retry.
 #[derive(Clone)]
 pub struct ConnectorPreReadyWritePlanningRequest {
     activation: ConnectorWriteActivationRequest,
@@ -1852,7 +1852,7 @@ pub trait ConnectorWriteControl: Send + Sync {
     /// the matching activation and all later `plan_write` calls remain free of
     /// staging, object, catalog, publication, and other external effects until
     /// ControlReady. Providers that cannot prove this must keep the default
-    /// rejection; Frontend then reports `TopologyRetryUnsupported` for DML.
+    /// rejection; Coordinator then reports `TopologyRetryUnsupported` for DML.
     fn certify_pre_ready_write_planning(
         &self,
         _request: ConnectorPreReadyWritePlanningRequest,
@@ -1871,7 +1871,7 @@ pub struct ConnectorWrite {
     /// handle and the provider-private generation key below.
     control_runtime_id: ConnectorControlRuntimeId,
     /// Provider-private proof used only to validate opaque provider facts.
-    /// Frontend application code must use `control_runtime_id` for ownership;
+    /// Coordinator application code must use `control_runtime_id` for ownership;
     /// it must not select a provider generation directly.
     provider_binding_key: ConnectorProviderBindingKey,
     /// Exact immutable BE runtime materialization input. This remains separate

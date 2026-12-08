@@ -46,7 +46,7 @@ impl fmt::Display for ExecutionExitOrigin {
                     query.attempt_id().get(),
                     identity.stage_id(),
                     identity.task_id(),
-                    identity.backend_process_id(),
+                    identity.worker_process_id(),
                     phase
                 )
             }
@@ -129,9 +129,7 @@ mod tests {
         FailureClass, FailureProjection, FailureReason, ResourceDimension, ResourceFacts,
         ResourceScope, domain,
     };
-    use novarocks_types::{
-        AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
-    };
+    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
     use std::{
         num::NonZeroU16,
         sync::{
@@ -152,7 +150,7 @@ mod tests {
             QueryExecutionId::new(QueryId::new(741, 742), AttemptId::new(23).unwrap()).unwrap(),
             StageId::new(7).unwrap(),
             TaskId::new(19).unwrap(),
-            BackendProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         )
     }
 
@@ -289,7 +287,7 @@ mod tests {
         );
         let rendered = format!("{copy}");
         assert!(rendered.contains("attempt=23"));
-        assert!(rendered.contains(&format!("backend={}", task.backend_process_id())));
+        assert!(rendered.contains(&format!("backend={}", task.worker_process_id())));
         assert!(!rendered.contains("private-task-source-marker"));
         assert_eq!(formats.load(Ordering::SeqCst), original_formats);
         assert_eq!(drops.load(Ordering::SeqCst), 1);

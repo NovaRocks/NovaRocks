@@ -19,12 +19,12 @@
 //! split source.
 //!
 //! A system relation is read from one immutable metadata file, not from the
-//! catalog. The frontend freezes the exact metadata file location, the table
+//! catalog. The coordinator freezes the exact metadata file location, the table
 //! UUID, and -- when the relation is snapshot-scoped -- the selected snapshot
 //! ID; the selected backend loads that file through its local connector
 //! binding and verifies both identities before it emits a single row. It never
 //! re-resolves the table, never falls back to the current snapshot, and never
-//! accepts frontend-serialized rows: either of those would make the answer
+//! accepts coordinator-serialized rows: either of those would make the answer
 //! depend on when the read happened rather than on what was planned.
 
 use std::collections::{BTreeMap, VecDeque};
@@ -100,11 +100,11 @@ impl IcebergSystemTableType {
             "$history" => Ok(Self::History),
             "$refs" => Ok(Self::Refs),
             "$manifests" => Ok(Self::Manifests),
-            // `$partitions` exists, but only as a frontend-local view over this
+            // `$partitions` exists, but only as a coordinator-local view over this
             // same pinned snapshot's `$files`. Naming it here would create a
             // second aggregation owner on the worker side.
             "$partitions" => Err(unsupported(
-                "iceberg $partitions is a frontend-local view over $files, not a worker relation",
+                "iceberg $partitions is a coordinator-local view over $files, not a worker relation",
             )),
             // Relations Iceberg defines and this stack does not implement. They
             // fail as unsupported rather than as unknown so the message stays
@@ -207,7 +207,7 @@ impl IcebergSystemTableReference {
         }
         // Parsing here is the fail-fast point: a malformed UUID could never
         // match loaded metadata, and finding that out on a backend would waste
-        // a scheduled task to learn a fact the frontend already had.
+        // a scheduled task to learn a fact the coordinator already had.
         let table_uuid = uuid::Uuid::parse_str(&table_uuid)
             .map_err(|error| invalid(format!("iceberg table uuid is invalid: {error}")))?;
         Ok(Self {

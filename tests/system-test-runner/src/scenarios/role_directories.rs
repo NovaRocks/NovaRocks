@@ -136,7 +136,7 @@ impl Scenario for RoleDirectories {
             "the host has no routable IPv4 address for the cross-namespace probe"
         );
         let deployment = PublishedRoleDirectories {
-            frontend: directories
+            coordinator: directories
                 .remove("coordinator")
                 .context("FE role directory")?,
             backends: INSTANCES[1..]
@@ -287,7 +287,7 @@ impl Scenario for RoleDirectories {
             .iter()
             .enumerate()
             .map(|(index, instance)| {
-                let process = context.handle().backend_process_id(index)?;
+                let process = context.handle().worker_process_id(index)?;
                 Ok((process.to_string(), &versions[instance]))
             })
             .collect::<Result<BTreeMap<_, _>>>()?;

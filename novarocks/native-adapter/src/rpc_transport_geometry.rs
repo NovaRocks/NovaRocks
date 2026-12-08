@@ -133,11 +133,11 @@ impl RpcTransportEnvelope {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RpcTransportGeometryReport {
     pub backend_admission: AdmissionDimensions,
-    pub frontend_admission: AdmissionDimensions,
+    pub coordinator_admission: AdmissionDimensions,
     pub backend: RpcTransportEnvelope,
-    pub frontend: RpcTransportEnvelope,
+    pub coordinator: RpcTransportEnvelope,
     pub backend_socket_positions: u64,
-    pub frontend_socket_positions: u64,
+    pub coordinator_socket_positions: u64,
 }
 
 /// Requested-byte bounds using the BE's effective Root wallet and ingress limit.
@@ -246,20 +246,20 @@ pub fn validate_rpc_transport_geometry(
     )?;
     for (name, value) in [
         (
-            "transport_connections_per_frontend_backend_result",
-            g.transport_connections_per_frontend_backend_result,
+            "transport_connections_per_coordinator_worker_result",
+            g.transport_connections_per_coordinator_worker_result,
         ),
         (
-            "transport_connections_per_frontend_backend_observation",
-            g.transport_connections_per_frontend_backend_observation,
+            "transport_connections_per_coordinator_worker_observation",
+            g.transport_connections_per_coordinator_worker_observation,
         ),
         (
-            "transport_connections_per_frontend_backend_submission",
-            g.transport_connections_per_frontend_backend_submission,
+            "transport_connections_per_coordinator_worker_submission",
+            g.transport_connections_per_coordinator_worker_submission,
         ),
         (
-            "transport_connections_per_frontend_backend_lifecycle_control",
-            g.transport_connections_per_frontend_backend_lifecycle_control,
+            "transport_connections_per_coordinator_worker_lifecycle_control",
+            g.transport_connections_per_coordinator_worker_lifecycle_control,
         ),
         (
             "transport_exchange_connections_per_peer",
@@ -270,12 +270,12 @@ pub fn validate_rpc_transport_geometry(
             g.transport_runtime_filter_connections_per_peer,
         ),
         (
-            "transport_authenticated_live_frontends_per_backend",
-            g.transport_authenticated_live_frontends_per_backend,
+            "transport_authenticated_live_coordinators_per_worker",
+            g.transport_authenticated_live_coordinators_per_worker,
         ),
         (
-            "transport_maximum_live_backends",
-            g.transport_maximum_live_backends,
+            "transport_maximum_live_workers",
+            g.transport_maximum_live_workers,
         ),
         (
             "transport_connecting_positions_per_lane",
@@ -344,43 +344,46 @@ pub fn validate_rpc_transport_geometry(
     }
     // The supported root peak of one FE on one BE must fit the result lane's
     // actual stream positions; nothing waits in a hidden transport queue.
-    let result_streams = mul(g.transport_connections_per_frontend_backend_result, streams)?;
-    if result_streams < g.transport_worst_case_roots_per_frontend_per_backend {
+    let result_streams = mul(
+        g.transport_connections_per_coordinator_worker_result,
+        streams,
+    )?;
+    if result_streams < g.transport_worst_case_roots_per_coordinator_per_worker {
         return Err(refuse(format!(
             "result lane carries {result_streams} streams per FE and BE, below the \
              supported {} roots",
-            g.transport_worst_case_roots_per_frontend_per_backend
+            g.transport_worst_case_roots_per_coordinator_per_worker
         )));
     }
     let backend_admission = AdmissionDimensions::backend(g)
         .map_err(|_| refuse("Backend connection admission overflows"))?;
-    let frontend_admission = AdmissionDimensions::frontend(g)
-        .map_err(|_| refuse("Frontend connection admission overflows"))?;
-    let backend = envelope(TransportRole::Backend, g, &backend_admission)?;
-    let frontend = envelope(TransportRole::Frontend, g, &frontend_admission)?;
+    let coordinator_admission = AdmissionDimensions::coordinator(g)
+        .map_err(|_| refuse("Coordinator connection admission overflows"))?;
+    let backend = envelope(TransportRole::Worker, g, &backend_admission)?;
+    let coordinator = envelope(TransportRole::Coordinator, g, &coordinator_admission)?;
     let backend_socket_positions = crate::rpc_fd_capacity::backend_socket_positions(g)?;
-    let frontend_socket_positions = crate::rpc_fd_capacity::frontend_socket_positions(g)?;
-    if backend_socket_positions > g.backend_minimum_open_file_limit {
+    let coordinator_socket_positions = crate::rpc_fd_capacity::coordinator_socket_positions(g)?;
+    if backend_socket_positions > g.worker_minimum_open_file_limit {
         return Err(refuse(format!(
             "Backend RPC sockets {backend_socket_positions} exceed the \
              {} descriptor baseline",
-            g.backend_minimum_open_file_limit
+            g.worker_minimum_open_file_limit
         )));
     }
-    if frontend_socket_positions > g.frontend_minimum_open_file_limit {
+    if coordinator_socket_positions > g.coordinator_minimum_open_file_limit {
         return Err(refuse(format!(
-            "Frontend RPC sockets {frontend_socket_positions} exceed the \
+            "Coordinator RPC sockets {coordinator_socket_positions} exceed the \
              {} descriptor baseline",
-            g.frontend_minimum_open_file_limit
+            g.coordinator_minimum_open_file_limit
         )));
     }
     Ok(RpcTransportGeometryReport {
         backend_admission,
-        frontend_admission,
+        coordinator_admission,
         backend,
-        frontend,
+        coordinator,
         backend_socket_positions,
-        frontend_socket_positions,
+        coordinator_socket_positions,
     })
 }
 
@@ -393,19 +396,19 @@ fn per_peer_connections(g: &ResultSupportGeometry, lane: RpcLane) -> io::Result<
     )?;
     match lane {
         RpcLane::ResultData => add(
-            g.transport_connections_per_frontend_backend_result,
+            g.transport_connections_per_coordinator_worker_result,
             fe_tails,
         ),
         RpcLane::Submission => add(
-            g.transport_connections_per_frontend_backend_submission,
+            g.transport_connections_per_coordinator_worker_submission,
             fe_tails,
         ),
         RpcLane::Observation => add(
-            g.transport_connections_per_frontend_backend_observation,
+            g.transport_connections_per_coordinator_worker_observation,
             fe_tails,
         ),
         RpcLane::LifecycleControl => add(
-            g.transport_connections_per_frontend_backend_lifecycle_control,
+            g.transport_connections_per_coordinator_worker_lifecycle_control,
             fe_tails,
         ),
         RpcLane::Exchange => add(
@@ -432,21 +435,21 @@ fn envelope(
 ) -> io::Result<RpcTransportEnvelope> {
     use RpcLane::*;
     use StreamDirection::*;
-    let frontends = g.transport_authenticated_live_frontends_per_backend;
-    let backends = g.transport_maximum_live_backends;
+    let coordinators = g.transport_authenticated_live_coordinators_per_worker;
+    let backends = g.transport_maximum_live_workers;
     // (lane, direction, peers): the peers a lane's connections can come from.
     let lanes: &[(RpcLane, StreamDirection, u64)] = match role {
-        TransportRole::Backend => &[
-            (ResultData, Incoming, frontends),
-            (Submission, Incoming, frontends),
-            (Observation, Incoming, frontends),
-            (LifecycleControl, Incoming, frontends),
+        TransportRole::Worker => &[
+            (ResultData, Incoming, coordinators),
+            (Submission, Incoming, coordinators),
+            (Observation, Incoming, coordinators),
+            (LifecycleControl, Incoming, coordinators),
             (Exchange, Incoming, backends),
             (RuntimeFilter, Incoming, backends),
             (Exchange, Outgoing, backends),
             (RuntimeFilter, Outgoing, backends),
         ],
-        TransportRole::Frontend => &[
+        TransportRole::Coordinator => &[
             (ResultData, Outgoing, backends),
             (Submission, Outgoing, backends),
             (Observation, Outgoing, backends),
@@ -520,7 +523,7 @@ mod tests {
         assert_eq!(report.backend.coefficients, None);
         assert_eq!(report.backend.total_bytes().unwrap(), None);
         let result = report
-            .frontend
+            .coordinator
             .lanes
             .iter()
             .find(|lane| lane.lane == RpcLane::ResultData)
@@ -553,9 +556,9 @@ mod tests {
                 .sum::<u64>()
         );
         assert_eq!(report.backend.handshake_positions, 40);
-        assert_eq!(report.frontend.handshake_positions, 128);
+        assert_eq!(report.coordinator.handshake_positions, 128);
         assert!(report.backend_socket_positions <= 1024);
-        assert!(report.frontend_socket_positions <= 2048);
+        assert!(report.coordinator_socket_positions <= 2048);
     }
 
     #[test]
@@ -564,7 +567,7 @@ mod tests {
 
         let geometry = ResultSupportGeometry::V1;
         let report = validate_rpc_transport_geometry(&geometry).unwrap();
-        let ingress = root_result_ingress_owner_limit(TransportRole::Backend, &geometry).unwrap();
+        let ingress = root_result_ingress_owner_limit(TransportRole::Worker, &geometry).unwrap();
         assert_eq!(
             ROOT_DATA_FRAME_MAX_BYTES as u64,
             geometry.root_segment_backing_capacity_bytes
@@ -620,7 +623,7 @@ mod tests {
     fn coefficients_extend_the_structural_part_with_checked_arithmetic() {
         let mut envelope = validate_rpc_transport_geometry(&ResultSupportGeometry::V1)
             .unwrap()
-            .frontend;
+            .coordinator;
         envelope.coefficients = Some(RpcTransportCoefficients {
             per_connection_bytes: 1,
             per_stream_bytes: 1,
@@ -649,9 +652,9 @@ mod tests {
     #[test]
     fn geometry_overflow_is_refused_at_startup() {
         for mutate in [
-            |g: &mut ResultSupportGeometry| g.transport_maximum_live_backends = u64::MAX,
+            |g: &mut ResultSupportGeometry| g.transport_maximum_live_workers = u64::MAX,
             |g: &mut ResultSupportGeometry| {
-                g.transport_connections_per_frontend_backend_result = u64::MAX
+                g.transport_connections_per_coordinator_worker_result = u64::MAX
             },
             |g: &mut ResultSupportGeometry| g.transport_h2_send_buffer_bytes = u64::MAX,
             |g: &mut ResultSupportGeometry| {
@@ -672,7 +675,7 @@ mod tests {
             (|g| g.transport_streams_per_connection = 0, "streams"),
             (|g| g.transport_tonic_pending_per_connection = 0, "pending"),
             (
-                |g| g.transport_connections_per_frontend_backend_observation = 0,
+                |g| g.transport_connections_per_coordinator_worker_observation = 0,
                 "observation",
             ),
             (|g| g.transport_h2_frame_bytes = 1024, "frame"),
@@ -686,10 +689,10 @@ mod tests {
             ),
             (|g| g.transport_h2_adaptive_window = true, "adaptive"),
             (
-                |g| g.transport_worst_case_roots_per_frontend_per_backend = 513,
+                |g| g.transport_worst_case_roots_per_coordinator_per_worker = 513,
                 "roots",
             ),
-            (|g| g.backend_minimum_open_file_limit = 256, "descriptor"),
+            (|g| g.worker_minimum_open_file_limit = 256, "descriptor"),
         ];
         for (mutate, expected) in cases {
             let mut g = ResultSupportGeometry::V1;

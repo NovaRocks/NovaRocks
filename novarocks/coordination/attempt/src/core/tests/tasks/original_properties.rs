@@ -172,7 +172,7 @@ fn original_two_producer_trace() -> (DrainTrace, TaskIdentity) {
         root.query_execution_id(),
         root.stage_id(),
         root.task_id(),
-        producer.backend_process_id(),
+        producer.worker_process_id(),
     );
     graph.root = root;
     let root_task = graph.tasks.get_mut(&root.task_id()).unwrap();
@@ -182,7 +182,7 @@ fn original_two_producer_trace() -> (DrainTrace, TaskIdentity) {
         producer.query_execution_id(),
         producer.stage_id(),
         TaskId::new(4).unwrap(),
-        middle.backend_process_id(),
+        middle.worker_process_id(),
     );
     let mut peer_task = graph.tasks[&producer.task_id()].clone();
     peer_task.identity = peer;
@@ -214,11 +214,11 @@ fn original_two_producer_trace() -> (DrainTrace, TaskIdentity) {
     start
         .plan
         .admission_epochs
-        .remove(&original_root_participation.backend_process_id());
+        .remove(&original_root_participation.worker_process_id());
     start
         .plan
         .preparation_positions
-        .remove(&original_root_participation.backend_process_id());
+        .remove(&original_root_participation.worker_process_id());
     let tasks = graph.tasks.values().map(|task| task.identity).collect();
     let mut trace = DrainTrace {
         core: Core::new(start).unwrap(),

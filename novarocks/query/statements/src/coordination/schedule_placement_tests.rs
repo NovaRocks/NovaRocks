@@ -61,11 +61,11 @@ fn independently_placed_write(work: BackendScanWork) -> ExecutionSchedulingFacts
 
 fn place(
     plan: &ExecutionSchedulingFacts,
-    backends: &[BackendProcessId],
+    backends: &[WorkerProcessId],
 ) -> Result<AttemptSchedule, AttemptScheduleError> {
     build_attempt_schedule(
         execution(7),
-        FrontendProcessId::new_v7(),
+        CoordinatorProcessId::new_v7(),
         backends,
         plan,
         #[cfg(novarocks_dev_controls)]
@@ -98,12 +98,12 @@ fn independent_writer_widths_ignore_source_width_and_registry_order() {
             assert_eq!(
                 left.tasks()
                     .iter()
-                    .map(|t| t.identity().backend_process_id())
+                    .map(|t| t.identity().worker_process_id())
                     .collect::<Vec<_>>(),
                 right
                     .tasks()
                     .iter()
-                    .map(|t| t.identity().backend_process_id())
+                    .map(|t| t.identity().worker_process_id())
                     .collect::<Vec<_>>()
             );
         }
@@ -221,15 +221,15 @@ fn catalog_backend(
     index: usize,
     manifest: Option<(CatalogManagementMode, &[CatalogHandle])>,
     verified: bool,
-) -> crate::api::LiveBackendTarget {
-    use crate::api::LiveBackendTarget;
+) -> crate::api::LiveWorkerTarget {
+    use crate::api::LiveWorkerTarget;
     use novarocks_execution_contract::{
-        AdmissionEpochCapability, BackendProcessDescriptor, CatalogManifest,
+        AdmissionEpochCapability, WorkerProcessDescriptor, CatalogManifest,
         CatalogManifestCommitment, CatalogManifestProgress, CatalogManifestReader, RuntimeEndpoint,
     };
 
-    let process = BackendProcessId::new_v7();
-    let descriptor = BackendProcessDescriptor::try_new(
+    let process = WorkerProcessId::new_v7();
+    let descriptor = WorkerProcessDescriptor::try_new(
         process,
         RuntimeEndpoint::new("endpoint.test.invalid", 7900).unwrap(),
         RuntimeEndpoint::new("control.test.invalid", 7901).unwrap(),
@@ -242,13 +242,13 @@ fn catalog_backend(
     let epoch = AdmissionEpochCapability::try_from_bytes([0x61; 16]).unwrap();
     let Some((mode, handles)) = manifest else {
         assert!(!verified);
-        return LiveBackendTarget::new(index, descriptor, epoch);
+        return LiveWorkerTarget::new(index, descriptor, epoch);
     };
     let manifest = CatalogManifest::try_from_handles(handles.iter().cloned()).unwrap();
     let descriptor = descriptor
         .with_catalog_manifest(CatalogManifestCommitment::new(mode, manifest.root()))
         .unwrap();
-    let target = LiveBackendTarget::new(index, descriptor, epoch);
+    let target = LiveWorkerTarget::new(index, descriptor, epoch);
     if !verified {
         return target;
     }
@@ -266,7 +266,7 @@ fn catalog_backend(
 fn catalog_placement(
     mode: CatalogManagementMode,
     plan: &ExecutionSchedulingFacts,
-    targets: &[crate::api::LiveBackendTarget],
+    targets: &[crate::api::LiveWorkerTarget],
 ) -> Result<AttemptSchedule, AttemptScheduleError> {
     let eligible_backends: Vec<_> = targets
         .iter()
@@ -274,7 +274,7 @@ fn catalog_placement(
         .collect();
     build_attempt_schedule_with_catalogs(
         execution(7),
-        FrontendProcessId::new_v7(),
+        CoordinatorProcessId::new_v7(),
         &eligible_backends,
         plan,
         Some(CatalogPlacementFacts::new(mode, targets)),
@@ -283,7 +283,7 @@ fn catalog_placement(
     )
 }
 
-fn processes(schedule: &AttemptSchedule, fragment_id: u32) -> BTreeSet<BackendProcessId> {
+fn processes(schedule: &AttemptSchedule, fragment_id: u32) -> BTreeSet<WorkerProcessId> {
     schedule
         .fragments()
         .iter()
@@ -291,7 +291,7 @@ fn processes(schedule: &AttemptSchedule, fragment_id: u32) -> BTreeSet<BackendPr
         .unwrap()
         .tasks()
         .iter()
-        .map(|task| task.identity().backend_process_id())
+        .map(|task| task.identity().worker_process_id())
         .collect()
 }
 

@@ -43,7 +43,7 @@ pub struct RpcQueryContextRuntime {
     #[cfg(novarocks_dev_controls)]
     test_controls: Option<Arc<crate::test_controls::RpcTestControls>>,
     #[cfg(novarocks_dev_controls)]
-    observation_controls: Option<Arc<crate::test_observation_controls::BackendObservationControls>>,
+    observation_controls: Option<Arc<crate::test_observation_controls::WorkerObservationControls>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -147,7 +147,7 @@ impl RpcQueryContextRuntime {
     #[cfg(novarocks_dev_controls)]
     pub fn with_observation_controls(
         mut self,
-        controls: Option<Arc<crate::test_observation_controls::BackendObservationControls>>,
+        controls: Option<Arc<crate::test_observation_controls::WorkerObservationControls>>,
     ) -> Self {
         self.observation_controls = controls;
         self
@@ -155,7 +155,7 @@ impl RpcQueryContextRuntime {
     #[cfg(novarocks_dev_controls)]
     pub fn observation_controls(
         &self,
-    ) -> Option<Arc<crate::test_observation_controls::BackendObservationControls>> {
+    ) -> Option<Arc<crate::test_observation_controls::WorkerObservationControls>> {
         self.observation_controls.clone()
     }
 

@@ -20,7 +20,7 @@
 
 use std::{sync::Arc, time::Instant};
 
-use crate::api::BackendTopologySnapshot;
+use crate::api::WorkerTopologySnapshot;
 use crate::cancellation::QueryCancellationView;
 use crate::request_session::RequestSessionContext;
 use crate::sql::session::registry::SessionPropertyInputs;
@@ -28,7 +28,7 @@ use novarocks_sql::compiler::{SessionOptimizerSettings, SqlFoldDependencyObserve
 use novarocks_types::ClusterRole;
 use novarocks_workload_control::{ResultWindowAlias, ResultWindowClass, WorkError, WorkScope};
 
-/// All inputs accepted at the frontend statement-admission boundary.
+/// All inputs accepted at the coordinator statement-admission boundary.
 ///
 /// The contained values are moved into an immutable [`RequestContext`]; the
 /// individual projection constructors intentionally remain private.
@@ -36,7 +36,7 @@ pub struct RequestAdmission {
     current_catalog: Option<String>,
     current_database: String,
     role: ClusterRole,
-    topology: BackendTopologySnapshot,
+    topology: WorkerTopologySnapshot,
     deadline: Option<Instant>,
     cancellation: QueryCancellationView,
     optimizer_settings: SessionOptimizerSettings,
@@ -50,7 +50,7 @@ impl RequestAdmission {
         current_catalog: Option<String>,
         current_database: String,
         role: ClusterRole,
-        topology: BackendTopologySnapshot,
+        topology: WorkerTopologySnapshot,
         deadline: Option<Instant>,
         cancellation: QueryCancellationView,
         optimizer_settings: SessionOptimizerSettings,
@@ -167,7 +167,7 @@ impl StatementAdmissionContext {
     /// Derive the compiler/coordinator projection for exactly one frozen
     /// topology round.  Semantic session state, deadline, and cancellation
     /// identity remain those admitted for the original statement.
-    pub fn for_topology(&self, topology: BackendTopologySnapshot) -> RequestContext {
+    pub fn for_topology(&self, topology: WorkerTopologySnapshot) -> RequestContext {
         let mut execution = QueryExecutionContext::new(
             self.role,
             topology,
@@ -704,7 +704,7 @@ impl QueryResultCapacityBinding {
 /// coordinator submission.
 ///
 /// CLS-R2 boundary: request admission — deciding these inputs once per
-/// statement — is frontend authority and moves there. The immutable value
+/// statement — is coordinator authority and moves there. The immutable value
 /// itself stays with the aggregate package because `mv` and `connector` still
 /// receive it as a parameter. Those consumers leave with CLS-R3 and CLS-R5.
 #[derive(Clone)]
@@ -716,7 +716,7 @@ pub struct QueryExecutionContext {
         Option<Arc<novarocks_failpoint::target_binding::StatementWorkNomination>>,
     result_capacity: Option<QueryResultCapacityBinding>,
     role: ClusterRole,
-    topology: BackendTopologySnapshot,
+    topology: WorkerTopologySnapshot,
     deadline: Option<Instant>,
     cancellation: QueryCancellationView,
     optimizer_settings: SessionOptimizerSettings,
@@ -750,7 +750,7 @@ impl QueryExecutionContext {
 
     pub fn new(
         role: ClusterRole,
-        topology: BackendTopologySnapshot,
+        topology: WorkerTopologySnapshot,
         deadline: Option<Instant>,
         cancellation: QueryCancellationView,
         mut optimizer_settings: SessionOptimizerSettings,
@@ -885,7 +885,7 @@ impl QueryExecutionContext {
     /// predicate decision, preserving the original statement's capacity.
     pub fn with_first_compute_topology(
         mut self,
-        topology: BackendTopologySnapshot,
+        topology: WorkerTopologySnapshot,
     ) -> Result<Self, WorkError> {
         if !self.topology.targets().is_empty() || topology.targets().is_empty() {
             return Err(WorkError::Conflict);
@@ -905,7 +905,7 @@ impl QueryExecutionContext {
         Ok(self)
     }
 
-    pub fn topology(&self) -> &BackendTopologySnapshot {
+    pub fn topology(&self) -> &WorkerTopologySnapshot {
         &self.topology
     }
 
@@ -934,7 +934,7 @@ impl QueryExecutionContext {
     }
 }
 
-/// Complete immutable statement context.  The frontend application admits a
+/// Complete immutable statement context.  The coordinator application admits a
 /// statement once, then consumers receive only narrow projections.
 #[derive(Clone)]
 pub struct RequestContext {
@@ -944,7 +944,7 @@ pub struct RequestContext {
 
 #[allow(
     dead_code,
-    reason = "Retained for target-specific frontend integration and regression coverage."
+    reason = "Retained for target-specific coordinator integration and regression coverage."
 )]
 impl RequestContext {
     /// Preserve admitted session overrides on the immutable statement context.
@@ -980,7 +980,7 @@ impl RequestContext {
 
     /// Freeze one statement's context.
     ///
-    /// The cost budget arrives inside `optimizer_settings`: the frontend query
+    /// The cost budget arrives inside `optimizer_settings`: the coordinator query
     /// service and the MV worker each carry the value resolved from `[runtime]`
     /// at composition, so admission never reads a process-global configuration.
     /// A settings value of `None` means "no budget", which leaves optimizer
@@ -1054,12 +1054,12 @@ impl<'a> QueryPreparationContext<'a> {
 #[cfg(test)]
 mod tests {
     use novarocks_execution_contract::{
-        AdmissionEpochCapability, BackendProcessDescriptor, RuntimeEndpoint,
+        AdmissionEpochCapability, RuntimeEndpoint, WorkerProcessDescriptor,
     };
-    use novarocks_types::BackendProcessId;
+    use novarocks_types::WorkerProcessId;
 
     use super::*;
-    use crate::api::LiveBackendTarget;
+    use crate::api::LiveWorkerTarget;
     use crate::cancellation::QueryCancellationSource;
 
     fn capacity_control() -> (
@@ -1100,7 +1100,7 @@ mod tests {
             RequestAdmission::new(
                 None,
                 "db1".to_owned(),
-                ClusterRole::Fe,
+                ClusterRole::Coordinator,
                 topology(7, 3),
                 None,
                 QueryCancellationSource::new().view(),
@@ -1136,7 +1136,7 @@ mod tests {
         let context = RequestContext::admit(RequestAdmission::new(
             None,
             "db1".to_string(),
-            ClusterRole::Fe,
+            ClusterRole::Coordinator,
             topology(7, 3),
             None,
             QueryCancellationSource::new().view(),
@@ -1243,13 +1243,13 @@ mod tests {
         other.business.release();
     }
 
-    fn topology(revision: u64, backend_count: usize) -> BackendTopologySnapshot {
+    fn topology(revision: u64, backend_count: usize) -> WorkerTopologySnapshot {
         let targets = (0..backend_count)
             .map(|backend_idx| {
-                LiveBackendTarget::new(
+                LiveWorkerTarget::new(
                     backend_idx,
-                    BackendProcessDescriptor::try_new(
-                        BackendProcessId::new_v7(),
+                    WorkerProcessDescriptor::try_new(
+                        WorkerProcessId::new_v7(),
                         RuntimeEndpoint::new(
                             "127.0.0.1",
                             9030 + i32::try_from(backend_idx).expect("fixture backend index"),
@@ -1273,18 +1273,18 @@ mod tests {
                 )
             })
             .collect();
-        BackendTopologySnapshot::try_new(revision, targets).expect("valid topology")
+        WorkerTopologySnapshot::try_new(revision, targets).expect("valid topology")
     }
 
     #[test]
     fn projections_share_one_cancellation_and_topology_identity() {
         let cancellation = QueryCancellationSource::new();
-        let snapshot = BackendTopologySnapshot::try_new(
+        let snapshot = WorkerTopologySnapshot::try_new(
             9,
-            vec![LiveBackendTarget::new(
+            vec![LiveWorkerTarget::new(
                 7,
-                BackendProcessDescriptor::try_new(
-                    BackendProcessId::new_v7(),
+                WorkerProcessDescriptor::try_new(
+                    WorkerProcessId::new_v7(),
                     RuntimeEndpoint::new("127.0.0.1", 9030).expect("valid loopback endpoint"),
                     RuntimeEndpoint::new("control.test.invalid", 19061)
                         .expect("valid control endpoint"),
@@ -1318,7 +1318,7 @@ mod tests {
                 )),
             ),
             QueryExecutionContext::new(
-                ClusterRole::Fe,
+                ClusterRole::Coordinator,
                 snapshot,
                 None,
                 cancellation.view(),
@@ -1359,8 +1359,8 @@ mod tests {
                 )),
             ),
             QueryExecutionContext::new(
-                ClusterRole::Fe,
-                BackendTopologySnapshot::empty(4),
+                ClusterRole::Coordinator,
+                WorkerTopologySnapshot::empty(4),
                 Some(deadline),
                 QueryCancellationSource::new().view(),
                 admitted_settings.clone(),
@@ -1399,7 +1399,7 @@ mod tests {
             QueryResultCapacityBinding::try_new(&root.owner.scope(), window.retain_alias())
                 .unwrap();
         let initial = QueryExecutionContext::new(
-            ClusterRole::Fe,
+            ClusterRole::Coordinator,
             topology(7, 0),
             None,
             QueryCancellationSource::new().view(),
@@ -1450,7 +1450,7 @@ mod tests {
         let first = RequestContext::admit(RequestAdmission::new(
             None,
             "db1".to_string(),
-            ClusterRole::Fe,
+            ClusterRole::Coordinator,
             topology(7, 3),
             None,
             QueryCancellationSource::new().view(),
@@ -1515,7 +1515,7 @@ mod tests {
         let first = RequestContext::admit(RequestAdmission::new(
             None,
             "db1".to_string(),
-            ClusterRole::Fe,
+            ClusterRole::Coordinator,
             topology(7, 3),
             None,
             QueryCancellationSource::new().view(),
@@ -1577,7 +1577,7 @@ mod tests {
         let context = RequestContext::admit(RequestAdmission::new(
             None,
             "db1".to_string(),
-            ClusterRole::Fe,
+            ClusterRole::Coordinator,
             topology(7, 3),
             None,
             QueryCancellationSource::new().view(),
@@ -1611,8 +1611,8 @@ mod tests {
         let context = RequestContext::admit(RequestAdmission::new(
             None,
             "db1".to_string(),
-            ClusterRole::Fe,
-            BackendTopologySnapshot::empty(7),
+            ClusterRole::Coordinator,
+            WorkerTopologySnapshot::empty(7),
             None,
             QueryCancellationSource::new().view(),
             SessionOptimizerSettings {
@@ -1645,8 +1645,8 @@ mod tests {
         let context = RequestContext::admit(RequestAdmission::new(
             None,
             "db1".to_string(),
-            ClusterRole::Fe,
-            BackendTopologySnapshot::empty(7),
+            ClusterRole::Coordinator,
+            WorkerTopologySnapshot::empty(7),
             None,
             QueryCancellationSource::new().view(),
             SessionOptimizerSettings::default(),
@@ -1681,7 +1681,7 @@ mod tests {
         let first = RequestContext::admit(RequestAdmission::new(
             None,
             "db1".to_owned(),
-            ClusterRole::Fe,
+            ClusterRole::Coordinator,
             topology(7, 3),
             None,
             QueryCancellationSource::new().view(),

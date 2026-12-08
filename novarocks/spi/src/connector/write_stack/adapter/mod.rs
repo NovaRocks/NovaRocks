@@ -39,7 +39,7 @@ use crate::connector::{
 
 /// One provider's concrete write domain, bound to one exact catalog generation.
 pub trait ProviderWriteRuntime: Send + Sync + 'static {
-    /// The provider's frontend-only write transaction or session.
+    /// The provider's coordinator-only write transaction or session.
     type CommitSession: Debug + Send + Sync + 'static;
     /// The provider's immutable logical write recipe. It is `Clone` because one
     /// logical target is copied to every physical writer placement.
@@ -83,7 +83,7 @@ impl<P: ProviderWriteRuntime> WriteRuntimeAdapter<P> {
         &self.binding
     }
 
-    /// Wrap a provider commit session. The result never leaves the frontend.
+    /// Wrap a provider commit session. The result never leaves the coordinator.
     pub fn wrap_commit_session(&self, commit: P::CommitSession) -> ConnectorWriteCommitSession {
         ConnectorWriteCommitSession::from_parts(
             self.binding.clone(),

@@ -778,12 +778,12 @@ impl RuntimeFilterProcessorConsumers {
     }
 }
 
-pub(crate) struct BackendRuntimeFilterProcessorFactory {
+pub(crate) struct WorkerRuntimeFilterProcessorFactory {
     name: String,
     consumers: Arc<CompiledRuntimeFilterConsumers>,
 }
 
-impl BackendRuntimeFilterProcessorFactory {
+impl WorkerRuntimeFilterProcessorFactory {
     pub(crate) fn new_compiled(
         owner_node_id: i32,
         consumers: Arc<CompiledRuntimeFilterConsumers>,
@@ -795,14 +795,14 @@ impl BackendRuntimeFilterProcessorFactory {
     }
 }
 
-impl OperatorFactory for BackendRuntimeFilterProcessorFactory {
+impl OperatorFactory for WorkerRuntimeFilterProcessorFactory {
     fn name(&self) -> &str {
         &self.name
     }
 
     fn create(&self, _dop: i32, _driver_id: i32) -> Box<dyn Operator> {
         Box::new(crate::exec::pipeline::shape::Transform::hydrating(
-            BackendRuntimeFilterProcessor {
+            WorkerRuntimeFilterProcessor {
                 name: self.name.clone(),
                 consumers: RuntimeFilterProcessorConsumers {
                     state: self.consumers.state().clone(),
@@ -815,14 +815,14 @@ impl OperatorFactory for BackendRuntimeFilterProcessorFactory {
     }
 }
 
-struct BackendRuntimeFilterProcessor {
+struct WorkerRuntimeFilterProcessor {
     name: String,
     consumers: RuntimeFilterProcessorConsumers,
     event_sink: Arc<dyn TaskEventSink>,
     construction: Option<Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>>,
 }
 
-impl OperatorLifecycle for BackendRuntimeFilterProcessor {
+impl OperatorLifecycle for WorkerRuntimeFilterProcessor {
     fn creates_typed_storage(&self) -> bool {
         true
     }
@@ -856,8 +856,8 @@ impl OperatorLifecycle for BackendRuntimeFilterProcessor {
         self.consumers.state().bind(state)
     }
 }
-impl crate::exec::pipeline::operator::InputEncodingPolicy for BackendRuntimeFilterProcessor {}
-impl crate::exec::pipeline::shape::TransformKernel for BackendRuntimeFilterProcessor {
+impl crate::exec::pipeline::operator::InputEncodingPolicy for WorkerRuntimeFilterProcessor {}
+impl crate::exec::pipeline::shape::TransformKernel for WorkerRuntimeFilterProcessor {
     fn admission(
         &self,
         _ctx: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
@@ -1432,7 +1432,7 @@ mod tests {
     #[test]
     fn processor_defers_subscription_until_activation() {
         let error = RuntimeState::default().error_state();
-        let factory = BackendRuntimeFilterProcessorFactory::new_compiled(
+        let factory = WorkerRuntimeFilterProcessorFactory::new_compiled(
             7,
             compiled_consumers(error).consumers,
         );
@@ -1944,7 +1944,7 @@ mod tests {
             .with_runtime_filter_session(session),
         );
         let fixture = compiled_consumers(state.error_state());
-        let factory = BackendRuntimeFilterProcessorFactory::new_compiled(5, fixture.consumers);
+        let factory = WorkerRuntimeFilterProcessorFactory::new_compiled(5, fixture.consumers);
         let mut processor = factory.create(1, 0);
         processor.set_construction_factory(actual_evaluation_factory(&state));
         processor

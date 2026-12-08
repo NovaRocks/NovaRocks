@@ -20,12 +20,12 @@
 //! A create is decided by its exact task identity: the first legal round wins
 //! and prepares the task, and every later request for that identity is
 //! answered from the task that round created, whatever body it carries. The
-//! frontend freezes each static plan once per statement, freezes a create's
+//! coordinator freezes each static plan once per statement, freezes a create's
 //! metadata once when the create is first admitted, resends exactly those
 //! bytes, and lets go of them once the create is answered.
 //!
 //! The backend half is observed through its own receipts and the create
-//! markers it prints; the frontend half through the task-creation gauges it
+//! markers it prints; the coordinator half through the task-creation gauges it
 //! exports, which fall only when a payload's last holder drops it.
 
 use std::sync::Arc;
@@ -42,7 +42,7 @@ use novarocks_test_trino_client::{
     CancelHandle, PendingStatement, StatementFailure, StatementResult, TrinoError, TrinoValue,
 };
 use novarocks_types::RpcEndpoint;
-use novarocks_types::identity::{BackendProcessId, FrontendProcessId};
+use novarocks_types::identity::{CoordinatorProcessId, WorkerProcessId};
 
 use crate::actors::sql::SqlSession;
 use crate::actors::trino_protocol::{HeldHttpResponse, TrinoClient as RawTrinoClient};
@@ -119,7 +119,7 @@ fn require_three_backends(context: &mut ScenarioContext) -> Result<()> {
 /// identical create again, and a create for the same identity whose every
 /// body fact differs. The first wins; both replays are answered with the
 /// winner's identity and a current status, without interpreting the replay a
-/// second time. A request under another frontend process, another attempt or
+/// second time. A request under another coordinator process, another attempt or
 /// another backend's identity never reads that receipt. A create whose initial
 /// domain names a member its descriptor never froze is accepted, then fails
 /// preparation while retaining its identity. After
@@ -158,9 +158,9 @@ impl Scenario for FrozenReplayAndMembership {
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
-        let (query_id, frontend) = self.observation.take_identity(context.deadline())?;
-        let session = RawBackendSession::establish_declared(context, 0, query_id, frontend)?;
-        self.observation.verify_backend(session.backend)?;
+        let (query_id, coordinator) = self.observation.take_identity(context.deadline())?;
+        let session = RawBackendSession::establish_declared(context, 0, query_id, coordinator)?;
+        self.observation.verify_worker(session.backend)?;
         let applied = |context: &mut ScenarioContext| session.marker_count(context, CREATE_APPLIED);
         let idempotent =
             |context: &mut ScenarioContext| session.marker_count(context, CREATE_IDEMPOTENT);
@@ -192,7 +192,7 @@ impl Scenario for FrozenReplayAndMembership {
         };
         ensure!(
             active_ack.participation.as_ref()
-                == Some(&session.participation_under(session.frontend, 1))
+                == Some(&session.participation_under(session.coordinator, 1))
                 && active_ack.state == proto::ParticipationState::Active as i32,
             "active Establish replay changed the actual Context: {active_ack:?}"
         );
@@ -216,7 +216,7 @@ impl Scenario for FrozenReplayAndMembership {
         };
         ensure!(
             stale_ack.participation.as_ref()
-                == Some(&session.participation_under(session.frontend, 1))
+                == Some(&session.participation_under(session.coordinator, 1))
                 && stale_ack.state == proto::ParticipationState::Active as i32,
             "conflicting original Establish changed the active Context: {stale_ack:?}"
         );
@@ -229,7 +229,7 @@ impl Scenario for FrozenReplayAndMembership {
             serde_json::to_vec_pretty(&serde_json::json!({
                 "query_id_high": session.query_id.hi,
                 "query_id_low": session.query_id.lo,
-                "backend_process": session.backend.to_string(),
+                "worker_process": session.backend.to_string(),
                 "original_operation_preserved": true,
                 "active_replay": "Idempotent",
                 "credential_advance": "Apply",
@@ -298,17 +298,17 @@ impl Scenario for FrozenReplayAndMembership {
         );
 
         // Another scope never reads this identity's receipt.
-        let mut foreign_frontend = first.clone();
-        foreign_frontend.participation =
-            session.participation_under(FrontendProcessId::new_v7(), 1);
+        let mut foreign_coordinator = first.clone();
+        foreign_coordinator.participation =
+            session.participation_under(CoordinatorProcessId::new_v7(), 1);
         let mut next_attempt = first.clone();
-        next_attempt.participation = session.participation_under(session.frontend, 2);
+        next_attempt.participation = session.participation_under(session.coordinator, 2);
         let mut foreign_backend = first.clone();
-        let stranger = BackendProcessId::new_v7();
+        let stranger = WorkerProcessId::new_v7();
         foreign_backend.backend_override = Some(stranger);
         let mut scope_outcomes = Vec::new();
         for (label, mut request) in [
-            ("another frontend process", foreign_frontend),
+            ("another coordinator process", foreign_coordinator),
             ("another attempt", next_attempt),
             ("another backend's identity", foreign_backend),
         ] {
@@ -423,8 +423,8 @@ pub(super) struct RawBackendSession {
     pub(super) connector: RpcEndpointConnector,
     pub(super) control_connector: RpcEndpointConnector,
     pub(super) authorization: String,
-    pub(super) backend: BackendProcessId,
-    pub(super) frontend: FrontendProcessId,
+    pub(super) backend: WorkerProcessId,
+    pub(super) coordinator: CoordinatorProcessId,
     pub(super) query_id: common::UniqueId,
     pub(super) establish_request: Option<proto::TaskOperation>,
     pub(super) original_deadline: std::time::Instant,
@@ -436,14 +436,14 @@ impl RawBackendSession {
     }
 
     /// Allocate the existing fixture identity once, before role launch when declared.
-    pub(super) fn declare_identity() -> (common::UniqueId, FrontendProcessId) {
+    pub(super) fn declare_identity() -> (common::UniqueId, CoordinatorProcessId) {
         static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
         let query_id = common::UniqueId {
             hi: 0x5b5b,
             lo: ((u64::from(std::process::id()) << 32)
                 | NEXT_SESSION.fetch_add(1, Ordering::Relaxed)) as i64,
         };
-        (query_id, FrontendProcessId::new_v7())
+        (query_id, CoordinatorProcessId::new_v7())
     }
 
     /// Use the request identities fixed by this direct consumer before role launch.
@@ -451,9 +451,9 @@ impl RawBackendSession {
         context: &mut ScenarioContext,
         index: usize,
         query_id: common::UniqueId,
-        frontend: FrontendProcessId,
+        coordinator: CoordinatorProcessId,
     ) -> Result<Self> {
-        Self::establish_with_identity(context, index, Some((query_id, frontend)), None)
+        Self::establish_with_identity(context, index, Some((query_id, coordinator)), None)
     }
 
     /// Establish on the authenticated process's installed listeners. This
@@ -462,23 +462,23 @@ impl RawBackendSession {
         context: &mut ScenarioContext,
         index: usize,
         query_id: common::UniqueId,
-        frontend: FrontendProcessId,
-        backend: BackendProcessId,
+        coordinator: CoordinatorProcessId,
+        backend: WorkerProcessId,
     ) -> Result<Self> {
-        Self::establish_with_identity(context, index, Some((query_id, frontend)), Some(backend))
+        Self::establish_with_identity(context, index, Some((query_id, coordinator)), Some(backend))
     }
 
     fn establish_with_identity(
         context: &mut ScenarioContext,
         index: usize,
-        shared: Option<(common::UniqueId, FrontendProcessId)>,
-        expected_backend: Option<BackendProcessId>,
+        shared: Option<(common::UniqueId, CoordinatorProcessId)>,
+        expected_backend: Option<WorkerProcessId>,
     ) -> Result<Self> {
         // FE topology uses the harness-advertised endpoint, which can be a
         // proxy listener separate from the original installed Data endpoint.
         let endpoint = context.handle().rpc_be_endpoint(index)?;
         let port = endpoint.port();
-        let rows = context.handle().frontend_backend_topology()?;
+        let rows = context.handle().coordinator_worker_topology()?;
         let row = rows
             .iter()
             .find(|row| row.grpc_port == Some(port))
@@ -525,7 +525,7 @@ impl RawBackendSession {
         let admission_epoch = heartbeat
             .admission_epoch_capability
             .context("the target heartbeat omitted its admission epoch capability")?;
-        let (query_id, frontend) = shared.unwrap_or_else(Self::declare_identity);
+        let (query_id, coordinator) = shared.unwrap_or_else(Self::declare_identity);
         let mut session = Self {
             index,
             original_deadline: context.deadline(),
@@ -533,11 +533,11 @@ impl RawBackendSession {
             control_connector,
             authorization,
             backend,
-            frontend,
+            coordinator,
             establish_request: None,
             query_id,
         };
-        let target_participation = session.participation_under(session.frontend, 1);
+        let target_participation = session.participation_under(session.coordinator, 1);
         let acquisition = session.apply(
             raw_acquire_admission_ticket(target_participation.clone(), admission_epoch),
             "admission ticket acquisition",
@@ -583,7 +583,7 @@ impl RawBackendSession {
             .clone()
             .context("the original Establish omitted its exact Context")?;
         ensure!(
-            target_participation == self.participation_under(self.frontend, 1),
+            target_participation == self.participation_under(self.coordinator, 1),
             "the original Establish belongs to a different Context"
         );
         let mut credential = establish
@@ -646,10 +646,10 @@ impl RawBackendSession {
         Ok(credential)
     }
 
-    /// This session's query context, under `frontend` and `attempt`.
+    /// This session's query context, under `coordinator` and `attempt`.
     pub(super) fn participation_under(
         &self,
-        frontend: FrontendProcessId,
+        coordinator: CoordinatorProcessId,
         attempt: u64,
     ) -> proto::ParticipationRef {
         proto::ParticipationRef {
@@ -657,10 +657,10 @@ impl RawBackendSession {
                 query_id: Some(self.query_id),
                 attempt_id: attempt,
             }),
-            frontend_process_id: Some(proto::FrontendProcessId {
-                value: frontend.to_bytes().to_vec(),
+            coordinator_process_id: Some(proto::CoordinatorProcessId {
+                value: coordinator.to_bytes().to_vec(),
             }),
-            backend_process_id: Some(proto::BackendProcessId {
+            worker_process_id: Some(proto::WorkerProcessId {
                 value: self.backend.to_bytes().to_vec(),
             }),
         }
@@ -708,7 +708,7 @@ impl RawBackendSession {
                     control: Some(
                         proto::task_control_operation::Control::QuiesceParticipation(
                             proto::QuiesceParticipationRequest {
-                                participation: Some(self.participation_under(self.frontend, 1)),
+                                participation: Some(self.participation_under(self.coordinator, 1)),
                             },
                         ),
                     ),
@@ -743,7 +743,7 @@ impl RawBackendSession {
                                 proto::task_control_operation::Control::ReleaseParticipation(
                                     proto::ReleaseParticipationRequest {
                                         participation: Some(
-                                            self.participation_under(self.frontend, 1),
+                                            self.participation_under(self.coordinator, 1),
                                         ),
                                     },
                                 ),
@@ -1073,7 +1073,7 @@ pub(super) fn compiled_fragment(
 pub(super) struct RawCreate {
     pub(super) participation: proto::ParticipationRef,
     pub(super) task_id: u32,
-    pub(super) backend_override: Option<BackendProcessId>,
+    pub(super) backend_override: Option<WorkerProcessId>,
     pub(super) kernel_key_low: i64,
     pub(super) pipeline_dop: u32,
     pub(super) sink: RawSink,
@@ -1081,7 +1081,7 @@ pub(super) struct RawCreate {
     pub(super) initial_domains: Vec<proto::TaskDomainUpdate>,
     pub(super) max_wait_millis: u64,
     pub(super) exchange_input: bool,
-    pub(super) exchange_source_backend: Option<BackendProcessId>,
+    pub(super) exchange_source_backend: Option<WorkerProcessId>,
 }
 
 impl RawCreate {
@@ -1089,7 +1089,7 @@ impl RawCreate {
     /// frozen for exactly its own parallelism.
     pub(super) fn values(session: &RawBackendSession, task_id: u32) -> Self {
         Self {
-            participation: session.participation_under(session.frontend, 1),
+            participation: session.participation_under(session.coordinator, 1),
             task_id,
             backend_override: None,
             kernel_key_low: session
@@ -1117,14 +1117,14 @@ impl RawCreate {
         let mut participation = self.participation.clone();
         let backend = match self.backend_override {
             Some(backend) => {
-                let backend = proto::BackendProcessId {
+                let backend = proto::WorkerProcessId {
                     value: backend.to_bytes().to_vec(),
                 };
-                participation.backend_process_id = Some(backend.clone());
+                participation.worker_process_id = Some(backend.clone());
                 backend
             }
             None => participation
-                .backend_process_id
+                .worker_process_id
                 .clone()
                 .expect("a raw context carries its backend"),
         };
@@ -1143,7 +1143,7 @@ impl RawCreate {
                     query_execution_id: Some(execution),
                     stage_id: 1,
                     task_id: self.task_id,
-                    backend_process_id: Some(backend),
+                    worker_process_id: Some(backend),
                 }),
                 task_key: Some(common::UniqueId {
                     hi: 0x5b,
@@ -1163,12 +1163,12 @@ impl RawCreate {
                                     query_execution_id: Some(execution),
                                     stage_id: 2,
                                     task_id: self.task_id,
-                                    backend_process_id: self
+                                    worker_process_id: self
                                         .exchange_source_backend
-                                        .map(|process| proto::BackendProcessId {
+                                        .map(|process| proto::WorkerProcessId {
                                             value: process.to_bytes().to_vec(),
                                         })
-                                        .or_else(|| self.participation.backend_process_id.clone()),
+                                        .or_else(|| self.participation.worker_process_id.clone()),
                                 }),
                                 task_key: Some(common::UniqueId {
                                     hi: 0x5c,
@@ -1286,7 +1286,7 @@ fn await_count(
 // task-creation/creation-payload-lifetime
 // ---------------------------------------------------------------------------
 
-/// Where the frontend's creation payloads are, through the real statement
+/// Where the coordinator's creation payloads are, through the real statement
 /// path.
 ///
 /// An exactly answered create releases its FE replay payload while the statement runs;
@@ -1359,8 +1359,8 @@ impl Scenario for CreationPayloadLifetime {
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
         let baseline = resource_snapshot(context)?;
-        let idle = FrontendCreationGauges::scrape(context)?;
-        context.action(format!("idle frontend creation gauges: {idle:?}"));
+        let idle = CoordinatorCreationGauges::scrape(context)?;
+        context.action(format!("idle coordinator creation gauges: {idle:?}"));
 
         // Exact acknowledgements release the payload mid-statement.
         let mut pending = PendingRead::start(context, self.intent.take(0)?)?;
@@ -1368,7 +1368,7 @@ impl Scenario for CreationPayloadLifetime {
         let phase = (|| -> Result<()> {
             let mut peak_payloads = 0;
             loop {
-                let now = FrontendCreationGauges::scrape(context)?;
+                let now = CoordinatorCreationGauges::scrape(context)?;
                 peak_payloads = peak_payloads.max(now.create_payloads_retained);
                 if now.creates_frozen > idle.creates_frozen
                     && now.create_payloads_retained == idle.create_payloads_retained
@@ -1416,7 +1416,7 @@ impl Scenario for CreationPayloadLifetime {
 
         // A lost acknowledgement can settle through covered Installed/terminal
         // facts or an exact replay; nothing is frozen or applied twice.
-        let before = FrontendCreationGauges::scrape(context)?;
+        let before = CoordinatorCreationGauges::scrape(context)?;
         let applied_before = backend_marker_total(context, CREATE_APPLIED)?;
         let idempotent_before = backend_marker_total(context, CREATE_IDEMPOTENT)?;
         let selected = self.intent.take(1)?;
@@ -1428,7 +1428,7 @@ impl Scenario for CreationPayloadLifetime {
             .context("clear create-task-ack-drop tokens");
         creation_merge(result, cleared)?;
         let dropped_on = await_token_scoped_marker(context, CREATE_ACK_DROPPED, &tokens)?;
-        let after = FrontendCreationGauges::scrape(context)?;
+        let after = CoordinatorCreationGauges::scrape(context)?;
         let applied = backend_marker_total(context, CREATE_APPLIED)? - applied_before;
         let replayed = backend_marker_total(context, CREATE_IDEMPOTENT)? - idempotent_before;
         let frozen = after.creates_frozen - before.creates_frozen;
@@ -1494,9 +1494,9 @@ impl Scenario for CreationPayloadLifetime {
     }
 }
 
-/// The frontend's task-creation gauges and counters at one instant.
+/// The coordinator's task-creation gauges and counters at one instant.
 #[derive(Clone, Copy, Debug)]
-struct FrontendCreationGauges {
+struct CoordinatorCreationGauges {
     static_fragments_frozen: i64,
     static_fragments_retained: i64,
     creates_priced: i64,
@@ -1504,9 +1504,9 @@ struct FrontendCreationGauges {
     create_payloads_retained: i64,
 }
 
-impl FrontendCreationGauges {
+impl CoordinatorCreationGauges {
     fn scrape(context: &mut ScenarioContext) -> Result<Self> {
-        let body = scrape_frontend_metrics(context)?;
+        let body = scrape_coordinator_metrics(context)?;
         Ok(Self {
             static_fragments_frozen: metric(&body, STATIC_FRAGMENTS_FROZEN)?,
             static_fragments_retained: metric(&body, STATIC_FRAGMENTS_RETAINED)?,
@@ -1518,7 +1518,7 @@ impl FrontendCreationGauges {
 }
 
 fn completed_statement_freeze_bytes(context: &mut ScenarioContext) -> Result<(i64, i64)> {
-    let body = scrape_frontend_metrics(context)?;
+    let body = scrape_coordinator_metrics(context)?;
     Ok((
         metric(
             &body,
@@ -1528,7 +1528,7 @@ fn completed_statement_freeze_bytes(context: &mut ScenarioContext) -> Result<(i6
     ))
 }
 
-fn scrape_frontend_metrics(context: &mut ScenarioContext) -> Result<String> {
+fn scrape_coordinator_metrics(context: &mut ScenarioContext) -> Result<String> {
     let port = context.handle().runtime().fe_http_port;
     reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(5))
@@ -1562,15 +1562,15 @@ fn metric(body: &str, name: &str) -> Result<i64> {
     Ok(value as i64)
 }
 
-/// Waits until the frontend holds no more creation payload or static plan
+/// Waits until the coordinator holds no more creation payload or static plan
 /// than it did while idle.
 fn await_idle_gauges(
     context: &mut ScenarioContext,
-    idle: &FrontendCreationGauges,
+    idle: &CoordinatorCreationGauges,
     subject: &str,
 ) -> Result<()> {
     loop {
-        let now = FrontendCreationGauges::scrape(context)?;
+        let now = CoordinatorCreationGauges::scrape(context)?;
         if now.create_payloads_retained == idle.create_payloads_retained
             && now.static_fragments_retained == idle.static_fragments_retained
         {
@@ -1929,7 +1929,7 @@ impl Drop for PendingRead {
 /// The same delayed read runs once cleanly and once with the backend that
 /// admitted its first task killed before any result was read. The second
 /// completes on replacement attempt 2 through the real actor authorization
-/// and recovery path, and the frontend freezes exactly as many static plans
+/// and recovery path, and the coordinator freezes exactly as many static plans
 /// for it as for the clean run: the recovery attempt encoded none of its own.
 #[derive(Default)]
 struct FixedPlanRecovery {
@@ -1974,7 +1974,7 @@ impl Scenario for FixedPlanRecovery {
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
         let baseline = resource_snapshot(context)?;
-        let idle = FrontendCreationGauges::scrape(context)?;
+        let idle = CoordinatorCreationGauges::scrape(context)?;
 
         // The reference: how many static plans one clean run freezes.
         let pending = PendingRead::start(context, self.intent.take(0)?)?;
@@ -1997,7 +1997,7 @@ impl Scenario for FixedPlanRecovery {
             "the clean read unexpectedly ran attempt {}",
             clean_terminal.attempt_id
         );
-        let after_clean = FrontendCreationGauges::scrape(context)?;
+        let after_clean = CoordinatorCreationGauges::scrape(context)?;
         let clean_static = after_clean.static_fragments_frozen - idle.static_fragments_frozen;
         ensure!(
             clean_static > 0,
@@ -2010,7 +2010,7 @@ impl Scenario for FixedPlanRecovery {
 
         // The recovery: kill the backend that admitted a task before any row
         // is read, so the statement must complete on a replacement attempt.
-        let frozen_before = FrontendCreationGauges::scrape(context)?;
+        let frozen_before = CoordinatorCreationGauges::scrape(context)?;
         let created_before = (0..context.handle().be_count())
             .map(|index| context.handle().be_log_count(index, CREATE_APPLIED))
             .collect::<Result<Vec<_>>>()?;
@@ -2120,7 +2120,7 @@ impl Scenario for FixedPlanRecovery {
             phase,
             creation_merge(original_body, creation_merge(cancellation, drain)),
         )?;
-        let recovered = FrontendCreationGauges::scrape(context)?;
+        let recovered = CoordinatorCreationGauges::scrape(context)?;
         let recovered_static =
             recovered.static_fragments_frozen - frozen_before.static_fragments_frozen;
         ensure!(
@@ -2180,7 +2180,7 @@ impl Scenario for NormalCloseRetainedAdmission {
         let exchange_trust = context.handle().rpc_backend_probe_trust()?;
         let exchange_authorization = authorization_header(&exchange_trust)?;
         let source_process = match exchange_trust.local_process_identity() {
-            Some(novarocks_rpc_trust::RpcProcessIdentity::Backend(process)) => process,
+            Some(novarocks_rpc_trust::RpcProcessIdentity::Worker(process)) => process,
             _ => bail!("Exchange probe requires its authenticated backend process"),
         };
         let retained = RawBackendSession::establish(context, 0)?;
@@ -2655,7 +2655,7 @@ pub(super) fn raw_create_identity(create: &RawCreate) -> proto::TaskIdentity {
         query_execution_id: create.participation.query_execution_id,
         stage_id: 1,
         task_id: create.task_id,
-        backend_process_id: create.participation.backend_process_id.clone(),
+        worker_process_id: create.participation.worker_process_id.clone(),
     }
 }
 
@@ -2687,7 +2687,7 @@ pub(super) fn quiesce_session(
         session,
         proto::task_control_operation::Control::QuiesceParticipation(
             proto::QuiesceParticipationRequest {
-                participation: Some(session.participation_under(session.frontend, 1)),
+                participation: Some(session.participation_under(session.coordinator, 1)),
             },
         ),
     )?;
@@ -2708,7 +2708,7 @@ fn reject_invalid_covered_subscriptions(
     identities: &[proto::TaskIdentity],
 ) -> Result<()> {
     use prost::Message;
-    let target_participation = session.participation_under(session.frontend, 1);
+    let target_participation = session.participation_under(session.coordinator, 1);
     let base = proto::SubscribeTaskStatusRequest {
         participation: Some(target_participation.clone()),
         generation: 1,
@@ -2735,7 +2735,7 @@ fn reject_invalid_covered_subscriptions(
     let mut foreign_participation = base;
     foreign_participation.participation_convergence_cursor =
         Some(proto::ParticipationConvergenceCursor {
-            participation: Some(session.participation_under(session.frontend, 2)),
+            participation: Some(session.participation_under(session.coordinator, 2)),
             current_version: 0,
         });
     let requests = [
@@ -2886,7 +2886,7 @@ fn observe_terminal_stop_and_fence_with_failure(
     let expected = identities.to_vec();
     let fence = fence.cloned();
     let request = proto::SubscribeTaskStatusRequest {
-        participation: Some(session.participation_under(session.frontend, 1)),
+        participation: Some(session.participation_under(session.coordinator, 1)),
         generation: 1,
         required_identities: expected.clone(),
         ..Default::default()

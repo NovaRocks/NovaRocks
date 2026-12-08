@@ -208,14 +208,15 @@ mod tests {
     use novarocks_control_runtime::transaction::RuntimeLedger;
     use novarocks_execution_contract::TaskIdentity;
     use novarocks_types::{
-        AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+        AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+        WorkerProcessId,
     };
 
     fn participation() -> ParticipationRef {
         ParticipationRef::new(
             QueryExecutionId::new(QueryId::new(391, 392), AttemptId::new(1).unwrap()).unwrap(),
-            FrontendProcessId::new_v7(),
-            BackendProcessId::new_v7(),
+            CoordinatorProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         )
     }
     fn task(participation: ParticipationRef) -> TaskIdentity {
@@ -223,7 +224,7 @@ mod tests {
             participation.query_execution_id(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            participation.backend_process_id(),
+            participation.worker_process_id(),
         )
     }
     fn generation() -> Generation {
@@ -343,8 +344,8 @@ mod tests {
         let first = participation();
         let second = ParticipationRef::new(
             QueryExecutionId::new(QueryId::new(393, 394), AttemptId::new(1).unwrap()).unwrap(),
-            FrontendProcessId::new_v7(),
-            first.backend_process_id(),
+            CoordinatorProcessId::new_v7(),
+            first.worker_process_id(),
         );
         let mut a = port(&ledger, first);
         let mut b = port(&ledger, second);

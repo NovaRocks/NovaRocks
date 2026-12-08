@@ -1,8 +1,8 @@
 //! Deterministic identities for original protocol assertions.
 #[cfg(test)]
-pub(crate) fn backend(value: u64) -> novarocks_types::BackendProcessId {
+pub(crate) fn backend(value: u64) -> novarocks_types::WorkerProcessId {
     let raw = (7u128 << 76) | (2u128 << 62) | u128::from(value);
-    novarocks_types::BackendProcessId::try_from_bytes(raw.to_be_bytes()).expect("test UUIDv7")
+    novarocks_types::WorkerProcessId::try_from_bytes(raw.to_be_bytes()).expect("test UUIDv7")
 }
 
 #[cfg(test)]
@@ -10,7 +10,7 @@ pub(crate) fn remote(value: u32) -> crate::remote_task::RemoteTask {
     use crate::start::{FrozenCreation, FrozenTask, FrozenTaskGraph, PayloadRef};
     use novarocks_execution_contract::{ParticipationRef, TaskIdentity};
     use novarocks_types::{
-        AttemptId, FrontendProcessId, QueryExecutionId, QueryId, StageId, TaskId, UniqueId,
+        AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId, UniqueId,
     };
     use std::{collections::BTreeMap, num::NonZeroU64};
     let execution =
@@ -20,8 +20,8 @@ pub(crate) fn remote(value: u32) -> crate::remote_task::RemoteTask {
     let identity = TaskIdentity::new(execution, stage, id, backend(u64::from(value)));
     let participation = ParticipationRef::new(
         execution,
-        FrontendProcessId::try_from_bytes(backend(700).to_bytes()).unwrap(),
-        identity.backend_process_id(),
+        CoordinatorProcessId::try_from_bytes(backend(700).to_bytes()).unwrap(),
+        identity.worker_process_id(),
     );
     let creation = FrozenCreation {
         resource: PayloadRef(NonZeroU64::new(u64::from(value)).unwrap()),
@@ -62,7 +62,7 @@ use novarocks_execution_contract::{
     ExchangeDeliveryRequirement, ExchangeEdgeId, ParticipationRef, TaskIdentity,
 };
 use novarocks_types::{
-    AttemptId, FrontendProcessId, QueryExecutionId, QueryId, StageId, TaskId, UniqueId,
+    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId, UniqueId,
 };
 use std::{collections::BTreeMap, num::NonZeroU64};
 pub(crate) fn graph_with_strict_input(
@@ -77,8 +77,8 @@ pub(crate) fn frozen_graph_with_strict_input(
 ) -> (FrozenTaskGraph, AttemptActivationIdentity) {
     let execution =
         QueryExecutionId::new(QueryId::new(71, 72), AttemptId::new(1).unwrap()).unwrap();
-    let frontend =
-        FrontendProcessId::try_from_bytes(crate::test_support::backend(700).to_bytes()).unwrap();
+    let coordinator =
+        CoordinatorProcessId::try_from_bytes(crate::test_support::backend(700).to_bytes()).unwrap();
     let mut tasks = BTreeMap::new();
     let mut stages = BTreeMap::new();
     let mut identities = Vec::new();
@@ -92,7 +92,7 @@ pub(crate) fn frozen_graph_with_strict_input(
             id,
             FrozenTask {
                 identity,
-                participation: ParticipationRef::new(execution, frontend, backend),
+                participation: ParticipationRef::new(execution, coordinator, backend),
                 task_key: UniqueId::new(i64::from(index), 1),
                 fragment_id: index,
                 split_plan_nodes: Box::new([]),
@@ -154,7 +154,7 @@ pub(crate) fn execution_with_graph(graph: TaskGraph) -> crate::execution::QueryT
         .participations()
         .map(|p| {
             (
-                p.backend_process_id(),
+                p.worker_process_id(),
                 novarocks_execution_contract::AdmissionEpochCapability::try_from_bytes([0x61; 16])
                     .unwrap(),
             )
@@ -174,7 +174,7 @@ pub(crate) fn execution_with_graph(graph: TaskGraph) -> crate::execution::QueryT
         max_backend_queued_bytes: 4_194_304,
         max_tasks_per_participation: 1024,
         max_active_tasks_per_backend: 1024,
-        frontend_queue_residence: std::time::Duration::from_secs(5),
+        coordinator_queue_residence: std::time::Duration::from_secs(5),
     };
     crate::execution::QueryTaskExecution::new(
         graph,

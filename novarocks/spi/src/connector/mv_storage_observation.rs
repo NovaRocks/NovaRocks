@@ -272,7 +272,7 @@ pub enum MvSourceFormatVersion {
 
 /// A provider projection from the same exact planning pin and metadata
 /// generation and its selected source schema. Target partition layout and OCC
-/// are separate observations. Frontend stamps SQL relation occurrences onto
+/// are separate observations. Coordinator stamps SQL relation occurrences onto
 /// these fields; providers never receive or infer SQL aliases.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MvSourceSchemaObservation {
@@ -425,7 +425,7 @@ impl MvObservedField {
     }
 }
 
-/// Provider-neutral partition transform consumed by the frontend converter.
+/// Provider-neutral partition transform consumed by the coordinator converter.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum MvObservedPartitionTransform {
     Identity,
@@ -868,7 +868,7 @@ impl MvRefreshTargetObservation {
 
     /// All refresh markers carried by this bounded observation.
     ///
-    /// The frontend converts these provider-neutral facts into its durable
+    /// The coordinator converts these provider-neutral facts into its durable
     /// refresh application representation; it does not resolve any additional
     /// metadata while doing so.
     pub fn snapshot_markers(&self) -> &BTreeMap<i64, MvObservedRefreshMarker> {

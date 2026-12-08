@@ -330,7 +330,7 @@ impl CaseRequirements {
             ensure!(
                 !meta.kill_fe_after_step
                     || (!meta.restart_fe_after_step && meta.imv_accelerator_wipe_restart.is_none()),
-                "query {}: kill_fe_after_step already restarts the frontend",
+                "query {}: kill_fe_after_step already restarts the coordinator",
                 step.query_number,
             );
             ensure!(

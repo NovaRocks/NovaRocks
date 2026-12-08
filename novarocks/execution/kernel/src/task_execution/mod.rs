@@ -23,9 +23,9 @@
 //! status, the query execution lease, and the pure transitions that classify
 //! every one of them.
 //!
-//! It deliberately depends on neither generated protobuf, gRPC, the frontend,
+//! It deliberately depends on neither generated protobuf, gRPC, the coordinator,
 //! the backend, nor any connector provider implementation. The wire grammar is
-//! a separate representation of these types, and the frontend and backend own
+//! a separate representation of these types, and the coordinator and backend own
 //! their own runtime state machines built on top of them; only immutable
 //! values, this module's pure validation, and the central codec are shared
 //! across the process boundary.

@@ -429,7 +429,7 @@ pub(crate) struct ScanMembershipKey {
 
 impl ScanMembershipKey {
     pub(crate) fn new(layout: &StaticLayout) -> Self {
-        use crate::backend_task_execution::execution_host::tests::compiled_package_host::{
+        use crate::worker_task_execution::execution_host::tests::compiled_package_host::{
             constants, sealed_rand_subset,
         };
         use novarocks_expression::{
@@ -794,7 +794,7 @@ fn dynamic_filters_that_do_not_match_the_consumer_bindings_are_refused_before_re
         };
         assert_eq!(error.scan_node(), Some(SCAN_NODE));
         assert_eq!(
-            crate::backend_test_support::find_source::<Refusal>(&error),
+            crate::worker_test_support::find_source::<Refusal>(&error),
             Some(&expected)
         );
         use novarocks_execution_contract::failure::FailureProjection;

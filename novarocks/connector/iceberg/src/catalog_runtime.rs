@@ -171,12 +171,12 @@ async fn assemble_rest_generation(
     use crate::rest_protocol::auth::RestAuthOwner;
     let (owner, deployment_access) = match access {
         RestGenerationAccess::Legacy(identity) => (
-            RestAuthOwner::frontend_observed(identity, persistent, http, activity)?,
+            RestAuthOwner::coordinator_observed(identity, persistent, http, activity)?,
             None,
         ),
         RestGenerationAccess::Deployed(access) => (
             RestAuthOwner::for_deployment(
-                novarocks_types::ClusterRole::Fe,
+                novarocks_types::ClusterRole::Coordinator,
                 access.oauth2(),
                 persistent,
                 http,

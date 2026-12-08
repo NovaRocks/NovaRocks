@@ -123,7 +123,7 @@ struct StatementRootStatusWire {
     execution_id: String,
     stage_id: u32,
     task_id: u32,
-    backend_process_id: String,
+    worker_process_id: String,
     installed: bool,
     status_version: u64,
 }
@@ -168,10 +168,10 @@ fn decode_installed_statement_root(
     )?;
     let execution = novarocks_types::QueryExecutionId::new(query, attempt)?;
     let backend = root
-        .backend_process_id
-        .parse::<novarocks_types::BackendProcessId>()?;
+        .worker_process_id
+        .parse::<novarocks_types::WorkerProcessId>()?;
     ensure!(
-        backend.to_string() == root.backend_process_id,
+        backend.to_string() == root.worker_process_id,
         "root status backend identity is not canonical"
     );
     let identity = novarocks_execution_contract::TaskIdentity::new(
@@ -568,8 +568,8 @@ fn decode_query_process_namespace(value: &str) -> Result<u64> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClusterProcessRole {
-    Fe,
-    Be,
+    Coordinator,
+    Worker,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -590,7 +590,7 @@ pub struct CrossProcessRuntime {
 /// lifecycle scenario. The harness exposes it read-only; it has no drain or
 /// administration mutation endpoint.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FrontendManagementResponse {
+pub struct CoordinatorManagementResponse {
     pub status: u16,
     pub body: String,
 }
@@ -731,7 +731,7 @@ impl RpcTrustFixture {
 }
 
 fn fixture_environment() -> String {
-    let id = novarocks_types::BackendProcessId::new_v7()
+    let id = novarocks_types::WorkerProcessId::new_v7()
         .to_string()
         .replace('-', "");
     format!("novarocks_system_{id}")
@@ -748,8 +748,8 @@ struct RpcTrustPemPaths {
 struct PreparedRpcTrustFixture {
     fixture: RpcTrustFixture,
     shared_secret: String,
-    probe_frontend: novarocks_types::FrontendProcessId,
-    probe_backend: novarocks_types::BackendProcessId,
+    probe_coordinator: novarocks_types::CoordinatorProcessId,
+    probe_backend: novarocks_types::WorkerProcessId,
     pem_paths: RpcTrustPemPaths,
 }
 
@@ -769,8 +769,8 @@ impl PreparedRpcTrustFixture {
         Ok(Self {
             fixture,
             shared_secret,
-            probe_frontend: novarocks_types::FrontendProcessId::new_v7(),
-            probe_backend: novarocks_types::BackendProcessId::new_v7(),
+            probe_coordinator: novarocks_types::CoordinatorProcessId::new_v7(),
+            probe_backend: novarocks_types::WorkerProcessId::new_v7(),
             pem_paths,
         })
     }
@@ -826,14 +826,14 @@ impl PreparedRpcTrustFixture {
     fn probe_trust(&self) -> Result<RpcTrust> {
         self.fixture.probe_trust(
             &self.shared_secret,
-            RpcProcessIdentity::Frontend(self.probe_frontend),
+            RpcProcessIdentity::Coordinator(self.probe_coordinator),
         )
     }
 
     fn backend_probe_trust(&self) -> Result<RpcTrust> {
         self.fixture.probe_trust(
             &self.shared_secret,
-            RpcProcessIdentity::Backend(self.probe_backend),
+            RpcProcessIdentity::Worker(self.probe_backend),
         )
     }
 
@@ -1003,7 +1003,7 @@ impl CrossProcessConfigOverlay {
 
 #[derive(Debug, Clone)]
 pub struct PublishedRoleDirectories {
-    pub frontend: PathBuf,
+    pub coordinator: PathBuf,
     pub backends: Vec<PathBuf>,
     pub runtime: CrossProcessRuntime,
     pub working_directory: PathBuf,
@@ -1040,7 +1040,7 @@ impl std::str::FromStr for LaunchProfile {
 #[derive(Debug, Clone)]
 pub struct CrossProcessClusterOptions {
     pub binary: PathBuf,
-    /// Directory containing the frontend and backend role templates.
+    /// Directory containing the coordinator and backend role templates.
     pub role_template_dir: PathBuf,
     pub runtime_root: PathBuf,
     pub cluster_size: usize,
@@ -1311,7 +1311,7 @@ pub enum QueryLifecycleFailureSite {
         root: novarocks_execution_contract::TaskIdentity,
     },
     Backend {
-        process: novarocks_types::BackendProcessId,
+        process: novarocks_types::WorkerProcessId,
     },
     Coordinator,
 }
@@ -2010,7 +2010,7 @@ impl QueryLifecyclePhase {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct BackendTopologyRow {
+pub struct WorkerTopologyRow {
     pub control_endpoint: RpcEndpoint,
     pub last_announce_age_ms: u64,
     pub last_announcer_process_id: String,
@@ -2030,7 +2030,7 @@ pub struct BackendTopologyRow {
     pub status_detail: String,
 }
 
-impl BackendTopologyRow {
+impl WorkerTopologyRow {
     pub fn is_eligible_live(&self) -> bool {
         self.alive
             && self.identity_verified
@@ -2042,12 +2042,12 @@ impl BackendTopologyRow {
                 .is_some_and(|value| !value.is_empty())
     }
 
-    pub fn verified_process_id(&self) -> Result<novarocks_types::BackendProcessId> {
+    pub fn verified_process_id(&self) -> Result<novarocks_types::WorkerProcessId> {
         let raw = self
             .process_id
             .as_deref()
             .context("backend registration has no verified process")?;
-        let process = raw.parse::<novarocks_types::BackendProcessId>()?;
+        let process = raw.parse::<novarocks_types::WorkerProcessId>()?;
         ensure!(
             process.to_string() == raw,
             "noncanonical backend process id in management response"
@@ -2057,13 +2057,13 @@ impl BackendTopologyRow {
 }
 
 #[derive(serde::Deserialize)]
-struct FrontendBackendTopologyWire {
+struct CoordinatorWorkerTopologyWire {
     schema_version: u8,
-    workers: Vec<FrontendBackendRowWire>,
+    workers: Vec<CoordinatorBackendRowWire>,
 }
 
 #[derive(serde::Deserialize)]
-struct FrontendBackendRowWire {
+struct CoordinatorBackendRowWire {
     control_endpoint: String,
     last_announce_age_ms: u64,
     last_announcer_process_id: String,
@@ -2083,12 +2083,12 @@ struct FrontendBackendRowWire {
     status_detail: String,
 }
 
-fn decode_frontend_backend_topology(
-    wire: FrontendBackendTopologyWire,
-) -> Result<Vec<BackendTopologyRow>> {
+fn decode_coordinator_worker_topology(
+    wire: CoordinatorWorkerTopologyWire,
+) -> Result<Vec<WorkerTopologyRow>> {
     ensure!(
         wire.schema_version == 3,
-        "unsupported frontend backend topology schema"
+        "unsupported coordinator backend topology schema"
     );
     wire.workers
         .into_iter()
@@ -2097,7 +2097,7 @@ fn decode_frontend_backend_topology(
                 .control_endpoint
                 .parse::<RpcEndpoint>()
                 .map_err(anyhow::Error::msg)
-                .context("parse frontend registration control endpoint")?;
+                .context("parse coordinator registration control endpoint")?;
             let grpc_port = row
                 .endpoint
                 .map(|endpoint| {
@@ -2107,8 +2107,8 @@ fn decode_frontend_backend_topology(
                 })
                 .transpose()
                 .map_err(anyhow::Error::msg)
-                .context("parse frontend backend data endpoint")?;
-            Ok(BackendTopologyRow {
+                .context("parse coordinator backend data endpoint")?;
+            Ok(WorkerTopologyRow {
                 control_endpoint,
                 last_announce_age_ms: row.last_announce_age_ms,
                 last_announcer_process_id: row.last_announcer_process_id,
@@ -2131,30 +2131,30 @@ fn decode_frontend_backend_topology(
         .collect()
 }
 
-fn query_frontend_backend_topology(
+fn query_coordinator_worker_topology(
     host: &str,
     http_port: u16,
     io_timeout: Duration,
-) -> Result<Vec<BackendTopologyRow>> {
+) -> Result<Vec<WorkerTopologyRow>> {
     let response = reqwest::blocking::Client::builder()
         .timeout(io_timeout)
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
         .build()
-        .context("build frontend backend topology client")?
+        .context("build coordinator backend topology client")?
         .get(format!("http://{host}:{http_port}/novarocks/v1/workers"))
         .header("X-Trino-User", "novarocks-test")
         .send()
-        .context("read frontend backend topology projection")?;
+        .context("read coordinator backend topology projection")?;
     ensure!(
         response.status().is_success(),
-        "frontend backend topology returned HTTP {}",
+        "coordinator backend topology returned HTTP {}",
         response.status()
     );
     let wire = response
         .json()
-        .context("decode frontend backend topology projection")?;
-    decode_frontend_backend_topology(wire)
+        .context("decode coordinator backend topology projection")?;
+    decode_coordinator_worker_topology(wire)
 }
 
 const BACKEND_TOPOLOGY_TIMEOUT_CAP: Duration = Duration::from_secs(120);
@@ -2229,12 +2229,12 @@ impl QueryExecutionResourceSnapshot {
     }
 }
 
-fn bounded_backend_topology_timeout(requested: Duration) -> Duration {
+fn bounded_worker_topology_timeout(requested: Duration) -> Duration {
     requested.min(BACKEND_TOPOLOGY_TIMEOUT_CAP)
 }
 
-fn backend_topology_deadline(now: Instant, requested: Duration) -> Instant {
-    now.checked_add(bounded_backend_topology_timeout(requested))
+fn worker_topology_deadline(now: Instant, requested: Duration) -> Instant {
+    now.checked_add(bounded_worker_topology_timeout(requested))
         .unwrap_or(now)
 }
 
@@ -2252,10 +2252,7 @@ fn remaining_until(deadline: Instant, operation: &str) -> Result<Duration> {
     Ok(remaining)
 }
 
-fn validate_live_backend_topology(
-    expected_ports: &[u16],
-    rows: &[BackendTopologyRow],
-) -> Result<()> {
+fn validate_live_worker_topology(expected_ports: &[u16], rows: &[WorkerTopologyRow]) -> Result<()> {
     let expected = expected_ports.len();
     let mut configured_ports = expected_ports.to_vec();
     configured_ports.sort_unstable();
@@ -2289,7 +2286,7 @@ fn validate_live_backend_topology(
         .collect::<Vec<_>>()
         .join(",");
     bail!(
-        "frontend backend topology is not ready: registered={} expected={}; live={} expected={}; configured_ports={configured_ports:?} observed_ports={observed_ports:?}; rows=[{}]",
+        "coordinator backend topology is not ready: registered={} expected={}; live={} expected={}; configured_ports={configured_ports:?} observed_ports={observed_ports:?}; rows=[{}]",
         rows.len(),
         expected,
         live,
@@ -2298,39 +2295,40 @@ fn validate_live_backend_topology(
     )
 }
 
-fn wait_for_live_backend_topology_with<Q, S, H>(
+fn wait_for_live_worker_topology_with<Q, S, H>(
     expected_ports: &[u16],
     timeout: Duration,
     mut process_health: H,
     mut query: Q,
     mut sleep: S,
-) -> Result<Vec<BackendTopologyRow>>
+) -> Result<Vec<WorkerTopologyRow>>
 where
-    Q: FnMut(Duration) -> Result<Vec<BackendTopologyRow>>,
+    Q: FnMut(Duration) -> Result<Vec<WorkerTopologyRow>>,
     S: FnMut(Duration),
     H: FnMut() -> Result<String>,
 {
     let expected = expected_ports.len();
-    let deadline = backend_topology_deadline(Instant::now(), timeout);
+    let deadline = worker_topology_deadline(Instant::now(), timeout);
     loop {
-        process_health()
-            .context("cross-process FE/BE exited before frontend backend topology became ready")?;
+        process_health().context(
+            "cross-process FE/BE exited before coordinator backend topology became ready",
+        )?;
         let remaining = deadline.saturating_duration_since(Instant::now());
         let io_timeout = topology_io_timeout(remaining);
         let last_observation = match query(io_timeout) {
-            Ok(rows) => match validate_live_backend_topology(expected_ports, &rows) {
+            Ok(rows) => match validate_live_worker_topology(expected_ports, &rows) {
                 Ok(()) => return Ok(rows),
                 Err(error) => error.to_string(),
             },
-            Err(error) => format!("frontend backend topology query failed: {error:#}"),
+            Err(error) => format!("coordinator backend topology query failed: {error:#}"),
         };
 
         if Instant::now() >= deadline {
             let process_diagnostics = process_health().context(
-                "cross-process FE/BE exited during the bounded frontend backend topology query",
+                "cross-process FE/BE exited during the bounded coordinator backend topology query",
             )?;
             bail!(
-                "timed out waiting for frontend backend topology {expected}/{expected} Live; last_observation={last_observation}; {}",
+                "timed out waiting for coordinator backend topology {expected}/{expected} Live; last_observation={last_observation}; {}",
                 process_diagnostics
             );
         }
@@ -2342,7 +2340,7 @@ where
     }
 }
 
-struct LiveBackendTopologyWait<'a> {
+struct LiveWorkerTopologyWait<'a> {
     runtime: &'a CrossProcessRuntime,
     expected_ports: &'a [u16],
     launches: &'a [process_resources::ProcessLaunchIdentity],
@@ -2352,15 +2350,15 @@ struct LiveBackendTopologyWait<'a> {
     timeout: Duration,
 }
 
-fn wait_for_live_backend_topology(
-    wait: LiveBackendTopologyWait<'_>,
+fn wait_for_live_worker_topology(
+    wait: LiveWorkerTopologyWait<'_>,
     fe_process: &mut ManagedProcess,
     be_processes: &mut [ManagedProcess],
 ) -> Result<()> {
     let expected = wait.expected_ports.len();
     let host = "127.0.0.1";
     let port = wait.runtime.fe_http_port;
-    let rows = wait_for_live_backend_topology_with(
+    let rows = wait_for_live_worker_topology_with(
         wait.expected_ports,
         wait.timeout,
         || {
@@ -2374,7 +2372,7 @@ fn wait_for_live_backend_topology(
             )
         },
         |io_timeout| {
-            let rows = query_frontend_backend_topology(host, port, io_timeout)?;
+            let rows = query_coordinator_worker_topology(host, port, io_timeout)?;
             for (index, launch) in wait.launches.iter().enumerate() {
                 if wait.drained_backends.contains(&index) {
                     continue;
@@ -2420,7 +2418,7 @@ fn wait_for_live_backend_topology(
         .map(|row| row.status_detail.as_str())
         .collect::<BTreeSet<_>>();
     println!(
-        "cross-process topology barrier PASS: frontend backend topology {}/{} Live; build_identities={build_identities:?}; node_versions={node_versions:?}; status_details={status_details:?}; {}",
+        "cross-process topology barrier PASS: coordinator backend topology {}/{} Live; build_identities={build_identities:?}; node_versions={node_versions:?}; status_details={status_details:?}; {}",
         rows.iter().filter(|row| row.alive).count(),
         expected,
         diagnostics
@@ -2462,18 +2460,18 @@ fn scrape_prometheus_metrics(port: u16) -> Result<String> {
     Ok(body.to_string())
 }
 
-fn get_frontend_management(
+fn get_coordinator_management(
     port: u16,
     path: &str,
     timeout: Duration,
-) -> Result<FrontendManagementResponse> {
+) -> Result<CoordinatorManagementResponse> {
     if !path.starts_with('/') || path.contains('\r') || path.contains('\n') {
-        bail!("invalid frontend management path {path:?}");
+        bail!("invalid coordinator management path {path:?}");
     }
     let address = format!("127.0.0.1:{port}");
     let socket = address
         .parse()
-        .with_context(|| format!("parse frontend management address {address}"))?;
+        .with_context(|| format!("parse coordinator management address {address}"))?;
     let mut stream = TcpStream::connect_timeout(&socket, timeout)
         .with_context(|| format!("connect FE management endpoint {address}{path}"))?;
     stream
@@ -2501,13 +2499,13 @@ fn get_frontend_management(
         .context("missing FE management HTTP status")?
         .parse::<u16>()
         .context("parse FE management HTTP status")?;
-    Ok(FrontendManagementResponse {
+    Ok(CoordinatorManagementResponse {
         status,
         body: body.to_string(),
     })
 }
 
-const FRONTEND_METRIC_FAMILIES: [&str; 8] = [
+const COORDINATOR_METRIC_FAMILIES: [&str; 8] = [
     "novarocks_task_scheduled_total",
     "novarocks_heartbeat_rtt_seconds",
     "novarocks_worker_registrations",
@@ -2565,14 +2563,14 @@ fn assert_role_scoped_metrics(
             }
         }
     };
-    let frontend = scrape(runtime.fe_http_port).context("scrape cross-process FE /metrics")?;
+    let coordinator = scrape(runtime.fe_http_port).context("scrape cross-process FE /metrics")?;
     assert_contains_metric_families(
-        &frontend,
-        &FRONTEND_METRIC_FAMILIES,
+        &coordinator,
+        &COORDINATOR_METRIC_FAMILIES,
         "cross-process FE /metrics",
     )?;
     assert_excludes_metric_families(
-        &frontend,
+        &coordinator,
         &BACKEND_METRIC_FAMILIES,
         "cross-process FE /metrics",
     )?;
@@ -2582,7 +2580,7 @@ fn assert_role_scoped_metrics(
             .with_context(|| format!("scrape cross-process BE[{index}] /metrics"))?;
         let endpoint = format!("cross-process BE[{index}] /metrics");
         assert_contains_metric_families(&backend, &BACKEND_METRIC_FAMILIES, &endpoint)?;
-        assert_excludes_metric_families(&backend, &FRONTEND_METRIC_FAMILIES, &endpoint)?;
+        assert_excludes_metric_families(&backend, &COORDINATOR_METRIC_FAMILIES, &endpoint)?;
     }
     println!(
         "cross-process role-scoped metrics barrier PASS: FE={} BE={}",
@@ -3102,7 +3100,7 @@ pub trait TestClusterOwner: Send {
     ) -> Result<()> {
         bail!("an after-exit restart hook requires the original cross-process owner")
     }
-    fn backend_process_id(&self, index: usize) -> Result<novarocks_types::BackendProcessId> {
+    fn worker_process_id(&self, index: usize) -> Result<novarocks_types::WorkerProcessId> {
         bail!("backend process identity is unsupported by this server mode (index={index})")
     }
     fn fe_log_count(&self, needle: &str) -> Result<usize> {
@@ -3770,7 +3768,11 @@ impl CrossProcessCluster {
             .test_sessions
             .as_ref()
             .context("statement observations require an explicit role test session")?
-            .domain_secret(RoleSlot::Frontend, "statement-observation", "bearer_secret")?
+            .domain_secret(
+                RoleSlot::Coordinator,
+                "statement-observation",
+                "bearer_secret",
+            )?
             .context("statement observations require the selected domain grant")?;
         let deadline = deadline.min(
             self.test_sessions
@@ -4077,43 +4079,44 @@ impl CrossProcessCluster {
         );
         let initial_deadline =
             fixture_deadline.map_or(initial_deadline, |end| end.min(initial_deadline));
-        let (fe_config_path, be_config_paths, sql_user, fe_server_info_log) =
-            if let Some(roles) = published {
-                (
-                    roles.frontend.clone(),
-                    roles.backends.clone(),
-                    roles.local_sql_user.clone(),
-                    None,
-                )
-            } else {
-                let input = role_directory::RoleDirectoryInput {
-                    template: &role_template_dir,
-                    runtime: &runtime,
-                    runtime_dir: runtime_dir.path(),
-                    overlay: &config_overlay,
-                    rpc_trust: &rpc_trust_fixture,
-                    discovery_uri: discovery_uri.as_deref(),
-                    profile: launch_profile,
-                };
-                let (frontend, info_log) = input.write(ClusterProcessRole::Fe, 0, None)?;
-                let backends = (0..cluster_size)
-                    .map(|index| {
-                        let advertised = fault_proxies
-                            .advertised_port(index)
-                            .zip(fault_proxies.advertised_control_port(index));
-                        input
-                            .write(ClusterProcessRole::Be, index, advertised)
-                            .map(|(path, _)| path)
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                let user = role_directory::read_setting(
-                    &frontend,
-                    &RoleFile::Sidecar,
-                    "novarocks.local-client.user",
-                )?
-                .unwrap_or_else(|| "root".to_owned());
-                (frontend, backends, user, info_log)
+        let (fe_config_path, be_config_paths, sql_user, fe_server_info_log) = if let Some(roles) =
+            published
+        {
+            (
+                roles.coordinator.clone(),
+                roles.backends.clone(),
+                roles.local_sql_user.clone(),
+                None,
+            )
+        } else {
+            let input = role_directory::RoleDirectoryInput {
+                template: &role_template_dir,
+                runtime: &runtime,
+                runtime_dir: runtime_dir.path(),
+                overlay: &config_overlay,
+                rpc_trust: &rpc_trust_fixture,
+                discovery_uri: discovery_uri.as_deref(),
+                profile: launch_profile,
             };
+            let (coordinator, info_log) = input.write(ClusterProcessRole::Coordinator, 0, None)?;
+            let backends = (0..cluster_size)
+                .map(|index| {
+                    let advertised = fault_proxies
+                        .advertised_port(index)
+                        .zip(fault_proxies.advertised_control_port(index));
+                    input
+                        .write(ClusterProcessRole::Worker, index, advertised)
+                        .map(|(path, _)| path)
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let user = role_directory::read_setting(
+                &coordinator,
+                &RoleFile::Sidecar,
+                "novarocks.local-client.user",
+            )?
+            .unwrap_or_else(|| "root".to_owned());
+            (coordinator, backends, user, info_log)
+        };
 
         let effective_launch_config_evidence =
             effective_launch_config::build_effective_launch_config_evidence(
@@ -4123,9 +4126,9 @@ impl CrossProcessCluster {
                     runtime_dir: runtime_dir.path(),
                     working_directory: role_working_directory.as_deref(),
                     deadline: initial_deadline,
-                    frontend_config: &fe_config_path,
-                    backend_configs: &be_config_paths,
-                    frontend_environment: &fe_environment,
+                    coordinator_config: &fe_config_path,
+                    worker_configs: &be_config_paths,
+                    coordinator_environment: &fe_environment,
                     backend_environments: &be_environments,
                     rpc_proxy_config: &rpc_proxy_config,
                     rpc_root_reply_fault: root_reply_fault_config.as_ref(),
@@ -4136,7 +4139,7 @@ impl CrossProcessCluster {
         }
         let fe_declaration = if let Some(plan) = &mut test_sessions {
             plan.prepare_launch(
-                RoleSlot::Frontend,
+                RoleSlot::Coordinator,
                 &binary,
                 &runtime_dir.path().join("fe.build-info.json"),
                 initial_deadline,
@@ -4290,8 +4293,8 @@ impl CrossProcessCluster {
                 be_launch_identities.push(be_launch_identity);
             }
 
-            wait_for_live_backend_topology(
-                LiveBackendTopologyWait {
+            wait_for_live_worker_topology(
+                LiveWorkerTopologyWait {
                     runtime: &runtime,
                     expected_ports: &be_grpc_ports,
                     launches: &be_launch_identities,
@@ -4405,41 +4408,41 @@ impl CrossProcessCluster {
     /// Operating-system process identifiers owned by this ephemeral cluster.
     pub fn process_ids(&self) -> process_resources::ClusterProcessIds {
         process_resources::ClusterProcessIds {
-            frontend: self.fe_process.pid(),
+            coordinator: self.fe_process.pid(),
             backends: self.be_processes.iter().map(ManagedProcess::pid).collect(),
         }
     }
 
     /// Strong kill and original monitor evidence for an exact FE launch.
-    pub fn kill_original_frontend_until(
+    pub fn kill_original_coordinator_until(
         &mut self,
         original: &process_resources::ProcessLaunchIdentity,
         deadline: Instant,
     ) -> Result<(novarocks_test_support::ManagedKillReceipt, Result<()>)> {
         ensure!(
             &self.fe_launch_identity == original && self.fe_process.pid() == original.pid,
-            "requested frontend kill names a different launch"
+            "requested coordinator kill names a different launch"
         );
         process_resources::recheck_process_launch_identity(original)?;
         let stopped = self
             .fe_process
             .kill_live_until(deadline)
-            .context("kill original managed frontend and observe its exit");
+            .context("kill original managed coordinator and observe its exit");
         let cleanup = self
             .test_sessions
             .as_mut()
-            .map(|plan| plan.end_role(RoleSlot::Frontend))
+            .map(|plan| plan.end_role(RoleSlot::Coordinator))
             .transpose();
         match (stopped, cleanup) {
             (Ok(final_record), role_exit) => Ok((
                 final_record,
                 role_exit
                     .map(|_| ())
-                    .context("close the original frontend role session"),
+                    .context("close the original coordinator role session"),
             )),
             (Err(primary), Ok(_)) => Err(primary),
             (Err(primary), Err(cleanup)) => Err(primary.context(format!(
-                "also failed to close the original frontend role session: {cleanup:#}"
+                "also failed to close the original coordinator role session: {cleanup:#}"
             ))),
         }
     }
@@ -4514,11 +4517,11 @@ impl CrossProcessCluster {
         );
         ensure!(
             self.fe_process.is_running()?,
-            "frontend process is not live during launch identity recheck"
+            "coordinator process is not live during launch identity recheck"
         );
         ensure!(
             self.fe_process.pid() == self.fe_launch_identity.pid,
-            "frontend managed-process pid differs from its frozen launch identity"
+            "coordinator managed-process pid differs from its frozen launch identity"
         );
         let mut observed = Vec::with_capacity(self.be_launch_identities.len() + 1);
         observed.push(process_resources::recheck_process_launch_identity(
@@ -4564,9 +4567,9 @@ impl CrossProcessCluster {
             .observations())
     }
 
-    /// Read the frontend's current backend topology projection and diagnostics.
-    pub fn frontend_backend_topology(&self) -> Result<Vec<BackendTopologyRow>> {
-        query_frontend_backend_topology(
+    /// Read the coordinator's current backend topology projection and diagnostics.
+    pub fn coordinator_worker_topology(&self) -> Result<Vec<WorkerTopologyRow>> {
+        query_coordinator_worker_topology(
             &self.target_host,
             self.runtime.fe_http_port,
             TOPOLOGY_IO_TIMEOUT_CAP,
@@ -4576,8 +4579,8 @@ impl CrossProcessCluster {
     /// Resolve each harness-launched backend to its exact live topology row in
     /// launch order. The advertised gRPC port is the stable join between the
     /// operating-system process owned by the harness and the FE projection.
-    pub fn launched_backend_topology(&self) -> Result<Vec<BackendTopologyRow>> {
-        let rows = self.frontend_backend_topology()?;
+    pub fn launched_worker_topology(&self) -> Result<Vec<WorkerTopologyRow>> {
+        let rows = self.coordinator_worker_topology()?;
         self.be_grpc_ports
             .iter()
             .enumerate()
@@ -4587,7 +4590,7 @@ impl CrossProcessCluster {
                     .cloned()
                     .with_context(|| {
                         format!(
-                            "frontend backend topology has no eligible live row for launched BE[{index}] grpc_port={port}"
+                            "coordinator backend topology has no eligible live row for launched BE[{index}] grpc_port={port}"
                         )
                     })
             })
@@ -4665,7 +4668,7 @@ impl CrossProcessCluster {
             peers.push((
                 backend,
                 RpcCallerSubject::parse("be").map_err(anyhow::Error::msg)?,
-                self.backend_process_id(backend)?,
+                self.worker_process_id(backend)?,
             ));
         }
         control.bind_exchange_peers(peers, session_deadline)?;
@@ -4673,7 +4676,7 @@ impl CrossProcessCluster {
     }
 
     /// Read the original backend registry without synthesizing missing samples.
-    pub fn backend_metrics_text(&self, index: usize) -> Result<String> {
+    pub fn worker_metrics_text(&self, index: usize) -> Result<String> {
         self.ensure_be_index(index)?;
         scrape_prometheus_metrics(self.runtime.be[index].http)
     }
@@ -4726,7 +4729,7 @@ impl CrossProcessCluster {
     /// This is the task registry's replacement for legacy fragment-admission
     /// log evidence. Because idempotent CreateTask replays do not advance the
     /// counter, a statement-level delta proves new work was admitted here.
-    pub fn backend_task_execution_tasks_created(&self, index: usize) -> Result<f64> {
+    pub fn worker_task_execution_tasks_created(&self, index: usize) -> Result<f64> {
         self.ensure_be_index(index)?;
         let metrics = scrape_prometheus_metrics(self.runtime.be[index].http)
             .with_context(|| format!("scrape cross-process BE[{index}] /metrics"))?;
@@ -4797,20 +4800,20 @@ impl CrossProcessCluster {
         }
     }
 
-    /// Read one frontend DML publication terminal counter.
+    /// Read one coordinator DML publication terminal counter.
     ///
-    /// This is the frontend's published record of how a statement's external
+    /// This is the coordinator's published record of how a statement's external
     /// publication ended. `phase` is the part a write scenario cannot infer any
     /// other way: `pre_dispatch` means the terminal was assigned before the
     /// statement could possibly have asked a provider to commit, so a
     /// `pre_dispatch` / `known_uncommitted` terminal is the process-boundary
     /// form of "the connector's commit was invoked zero times".
     ///
-    /// The frontend pre-creates every label combination on each scrape, so a
+    /// The coordinator pre-creates every label combination on each scrape, so a
     /// combination that has never happened reads as zero rather than being
-    /// absent; a missing sample therefore means the frontend changed its
+    /// absent; a missing sample therefore means the coordinator changed its
     /// vocabulary and is reported as an error rather than silently as zero.
-    pub fn frontend_dml_publication_terminal(
+    pub fn coordinator_dml_publication_terminal(
         &self,
         family: &str,
         phase: &str,
@@ -4965,20 +4968,20 @@ impl CrossProcessCluster {
     }
 
     /// Reads one FE management endpoint with a caller-owned deadline.
-    pub fn frontend_management_get(
+    pub fn coordinator_management_get(
         &self,
         path: &str,
         timeout: Duration,
-    ) -> Result<FrontendManagementResponse> {
-        get_frontend_management(self.runtime.fe_http_port, path, timeout)
+    ) -> Result<CoordinatorManagementResponse> {
+        get_coordinator_management(self.runtime.fe_http_port, path, timeout)
     }
 
-    pub fn frontend_local_get(
+    pub fn coordinator_local_get(
         &self,
         path: &str,
         timeout: Duration,
-    ) -> Result<FrontendManagementResponse> {
-        get_frontend_management(self.runtime.fe_trino_port, path, timeout)
+    ) -> Result<CoordinatorManagementResponse> {
+        get_coordinator_management(self.runtime.fe_trino_port, path, timeout)
     }
 
     fn expected_eligible_backend_ports(&self) -> Vec<u16> {
@@ -5024,11 +5027,11 @@ impl CrossProcessCluster {
 
     /// Neutral, selected stdout source; never falls back to an exact gate marker.
     #[cfg(unix)]
-    pub fn original_root_observation_frontend_identity(
+    pub fn original_root_observation_coordinator_identity(
         &self,
         deadline: Instant,
-    ) -> Result<novarocks_types::FrontendProcessId> {
-        self.with_original_frontend_log_snapshot(deadline, |reader, length| {
+    ) -> Result<novarocks_types::CoordinatorProcessId> {
+        self.with_original_coordinator_log_snapshot(deadline, |reader, length| {
             root_observation_identity::scan(reader, length, deadline)
         })
     }
@@ -5218,7 +5221,7 @@ impl CrossProcessCluster {
         }
     }
 
-    fn restart_frontend_until(
+    fn restart_coordinator_until(
         &mut self,
         deadline: Instant,
         after_exit: Option<&mut dyn FnMut() -> Result<()>>,
@@ -5234,7 +5237,7 @@ impl CrossProcessCluster {
         let controller_cleanup = self
             .test_sessions
             .as_mut()
-            .map(|plan| plan.end_role(RoleSlot::Frontend))
+            .map(|plan| plan.end_role(RoleSlot::Coordinator))
             .transpose();
         let prior_log = self
             .fe_process
@@ -5251,7 +5254,7 @@ impl CrossProcessCluster {
         if let Some(after_exit) = after_exit {
             let _ = remaining_until(deadline, "after-exit restart hook")?;
             after_exit()
-                .context("after the original frontend exit, before its successor launch")?;
+                .context("after the original coordinator exit, before its successor launch")?;
         }
         let marker = &format!(
             "{} role=coordinator trino_port=",
@@ -5274,7 +5277,7 @@ impl CrossProcessCluster {
         self.role_sessions_joined = false;
         if let Some(plan) = &mut self.test_sessions {
             if let Some(declaration) =
-                plan.prepare_launch(RoleSlot::Frontend, &self.binary, &evidence, deadline)?
+                plan.prepare_launch(RoleSlot::Coordinator, &self.binary, &evidence, deadline)?
             {
                 command.arg("--test-session").arg(declaration);
             }
@@ -5313,8 +5316,8 @@ impl CrossProcessCluster {
             self.fe_config_path.display()
         );
         self.fault_proxies.disconnect_all();
-        wait_for_live_backend_topology(
-            LiveBackendTopologyWait {
+        wait_for_live_worker_topology(
+            LiveWorkerTopologyWait {
                 runtime: &self.runtime,
                 expected_ports: &self.expected_eligible_backend_ports(),
                 launches: &self.be_launch_identities,
@@ -5425,7 +5428,11 @@ impl TestClusterOwner for CrossProcessCluster {
     ) -> Result<Option<QueryLifecycleStructuredSnapshot>> {
         let (bearer, deadline) = match self.test_sessions.as_ref() {
             Some(plan) => (
-                plan.domain_secret(RoleSlot::Frontend, "statement-observation", "bearer_secret")?,
+                plan.domain_secret(
+                    RoleSlot::Coordinator,
+                    "statement-observation",
+                    "bearer_secret",
+                )?,
                 plan.deadline(),
             ),
             None => (None, Instant::now() + TOPOLOGY_IO_TIMEOUT_CAP),
@@ -5860,10 +5867,10 @@ impl TestClusterOwner for CrossProcessCluster {
             .with_context(|| format!("release BE kill lifecycle phase barrier {}", phase.as_str()))
     }
 
-    fn backend_process_id(&self, index: usize) -> Result<novarocks_types::BackendProcessId> {
+    fn worker_process_id(&self, index: usize) -> Result<novarocks_types::WorkerProcessId> {
         self.ensure_be_index(index)?;
         let grpc_port = self.be_grpc_ports[index];
-        let rows = query_frontend_backend_topology(
+        let rows = query_coordinator_worker_topology(
             &self.target_host,
             self.runtime.fe_http_port,
             TOPOLOGY_IO_TIMEOUT_CAP,
@@ -5877,12 +5884,12 @@ impl TestClusterOwner for CrossProcessCluster {
             .or_else(|| rows.iter().find(|row| row.grpc_port == Some(grpc_port)))
             .ok_or_else(|| {
                 anyhow::anyhow!(
-                    "frontend backend topology has no row for cross-process BE[{index}] grpc_port={grpc_port}"
+                    "coordinator backend topology has no row for cross-process BE[{index}] grpc_port={grpc_port}"
                 )
             })?
             .verified_process_id()
             .with_context(|| {
-                format!("frontend backend topology process_id for BE[{index}] is not a backend process id")
+                format!("coordinator backend topology process_id for BE[{index}] is not a backend process id")
             })
     }
 
@@ -6122,7 +6129,7 @@ impl TestClusterOwner for CrossProcessCluster {
             .fixture_budget
             .as_ref()
             .map_or(deadline, |budget| deadline.min(budget.work_deadline()));
-        let old_process_id = self.backend_process_id(index);
+        let old_process_id = self.worker_process_id(index);
         let prior_log = self.be_processes[index]
             .log_contents()
             .with_context(|| format!("preserve cross-process BE[{index}] log before restart"));
@@ -6221,8 +6228,8 @@ impl TestClusterOwner for CrossProcessCluster {
         );
         self.be_launch_identities[index] = launch_identity;
         self.drained_backends.remove(&index);
-        wait_for_live_backend_topology(
-            LiveBackendTopologyWait {
+        wait_for_live_worker_topology(
+            LiveWorkerTopologyWait {
                 runtime: &self.runtime,
                 expected_ports: &self.expected_eligible_backend_ports(),
                 launches: &self.be_launch_identities,
@@ -6237,7 +6244,7 @@ impl TestClusterOwner for CrossProcessCluster {
         .context("cross-process backend topology barrier after BE restart")?;
         loop {
             let remaining = remaining_until(deadline, "BE process-identity barrier")?;
-            let observed = query_frontend_backend_topology(
+            let observed = query_coordinator_worker_topology(
                 &self.target_host,
                 self.runtime.fe_http_port,
                 topology_io_timeout(remaining),
@@ -6301,12 +6308,12 @@ impl TestClusterOwner for CrossProcessCluster {
         let expected_ports = self.expected_eligible_backend_ports();
         let expected_eligible = expected_ports.len();
         loop {
-            let rows = query_frontend_backend_topology(
+            let rows = query_coordinator_worker_topology(
                 &self.target_host,
                 self.runtime.fe_http_port,
                 topology_io_timeout(remaining_until(deadline, "drain topology query")?),
             )?;
-            if validate_live_backend_topology(&expected_ports, &rows).is_ok() {
+            if validate_live_worker_topology(&expected_ports, &rows).is_ok() {
                 println!(
                     "cross-process BE[{index}] drain barrier PASS: eligible_backends={expected_eligible}"
                 );
@@ -6333,7 +6340,7 @@ impl TestClusterOwner for CrossProcessCluster {
         let cleanup = self
             .test_sessions
             .as_mut()
-            .map(|plan| plan.end_role(RoleSlot::Frontend))
+            .map(|plan| plan.end_role(RoleSlot::Coordinator))
             .transpose();
         combine_role_cleanup(stopped, cleanup.map(|_| ()))?;
         println!("killed cross-process FE");
@@ -6345,7 +6352,7 @@ impl TestClusterOwner for CrossProcessCluster {
         deadline: Instant,
     ) -> Result<novarocks_test_support::ManagedKillReceipt> {
         let original = self.fe_launch_identity.clone();
-        let (receipt, role_exit) = self.kill_original_frontend_until(&original, deadline)?;
+        let (receipt, role_exit) = self.kill_original_coordinator_until(&original, deadline)?;
         role_exit?;
         Ok(receipt)
     }
@@ -6355,14 +6362,14 @@ impl TestClusterOwner for CrossProcessCluster {
     }
 
     fn restart_fe_until(&mut self, deadline: Instant) -> Result<()> {
-        self.restart_frontend_until(deadline, None)
+        self.restart_coordinator_until(deadline, None)
     }
 
     fn restart_fe_with_after_exit_hook(
         &mut self,
         after_exit: &mut dyn FnMut() -> Result<()>,
     ) -> Result<()> {
-        self.restart_frontend_until(Instant::now() + self.startup_timeout, Some(after_exit))
+        self.restart_coordinator_until(Instant::now() + self.startup_timeout, Some(after_exit))
     }
 
     fn writer_exit_observed(&self) -> bool {
@@ -6667,14 +6674,14 @@ fn parse_ready_fields(
     let process_id = required("process_id")?;
     let (local_sql_port, native_data_port, native_control_port, control_endpoint) =
         if public_role == "coordinator" {
-            let identity: novarocks_types::FrontendProcessId = process_id.parse()?;
+            let identity: novarocks_types::CoordinatorProcessId = process_id.parse()?;
             ensure!(
                 identity.to_string() == process_id,
                 "READY process_id is not canonical"
             );
             (Some(port("trino_port")?), None, None, None)
         } else {
-            let identity: novarocks_types::BackendProcessId = process_id.parse()?;
+            let identity: novarocks_types::WorkerProcessId = process_id.parse()?;
             ensure!(
                 identity.to_string() == process_id,
                 "READY process_id is not canonical"
@@ -6714,7 +6721,7 @@ fn parse_ready_fields(
 
 fn verify_worker_ready_identity(
     ready: &process_resources::RoleDirectoryLaunch,
-    row: &BackendTopologyRow,
+    row: &WorkerTopologyRow,
 ) -> Result<()> {
     ensure!(
         ready.control_endpoint.as_ref() == Some(&row.control_endpoint)
@@ -6856,8 +6863,8 @@ fn sensitive_environment_name(name: &str) -> bool {
 fn role_catalog_directory(runtime: &Path, role: ClusterProcessRole, index: usize) -> PathBuf {
     let roles = runtime.join("roles");
     match role {
-        ClusterProcessRole::Fe => roles.join("fe"),
-        ClusterProcessRole::Be => roles.join(format!("be-{index}")),
+        ClusterProcessRole::Coordinator => roles.join("fe"),
+        ClusterProcessRole::Worker => roles.join(format!("be-{index}")),
     }
 }
 
@@ -7028,7 +7035,7 @@ pub fn startup_timeout_from_env(raw: Option<&str>) -> Duration {
         .and_then(|raw| raw.trim().parse::<u64>().ok())
         .filter(|secs| *secs > 0)
         .unwrap_or(120);
-    bounded_backend_topology_timeout(Duration::from_secs(timeout_secs))
+    bounded_worker_topology_timeout(Duration::from_secs(timeout_secs))
 }
 
 struct ReservedBePorts {
@@ -7628,7 +7635,7 @@ mod tests {
         value["snapshot"] = serde_json::Value::Null;
         value["root_status"] = serde_json::json!({
             "execution_id":"11:12:13", "stage_id":2, "task_id":3,
-            "backend_process_id":novarocks_types::BackendProcessId::new_v7().to_string(),
+            "worker_process_id":novarocks_types::WorkerProcessId::new_v7().to_string(),
             "installed":installed, "status_version":7,
         });
         value
@@ -7658,8 +7665,8 @@ mod tests {
         assert_eq!(root.root.stage_id().get(), 2);
         assert_eq!(root.root.task_id().get(), 3);
         assert_eq!(
-            root.root.backend_process_id().to_string(),
-            value["root_status"]["backend_process_id"].as_str().unwrap()
+            root.root.worker_process_id().to_string(),
+            value["root_status"]["worker_process_id"].as_str().unwrap()
         );
         assert_eq!(root.status_version.get(), 7);
         assert_eq!(root.root.query_execution_id().attempt_id().get(), 13);
@@ -7694,7 +7701,7 @@ mod tests {
             ("task_id", serde_json::json!(0)),
             ("status_version", serde_json::json!(0)),
             (
-                "backend_process_id",
+                "worker_process_id",
                 serde_json::json!("00000000-0000-0000-0000-000000000000"),
             ),
         ] {
@@ -8270,9 +8277,9 @@ mod tests {
         assert!(format!("{error:#}").contains("latest_execution_id=Some(\"old\")"));
     }
 
-    pub(super) fn backend_row(grpc_port: u16, state: &str, alive: bool) -> BackendTopologyRow {
+    pub(super) fn backend_row(grpc_port: u16, state: &str, alive: bool) -> WorkerTopologyRow {
         let process_id = format!("01900000-0000-7000-8000-{grpc_port:012x}");
-        BackendTopologyRow {
+        WorkerTopologyRow {
             control_endpoint: RpcEndpoint::from_host_port("127.0.0.1", grpc_port + 1).unwrap(),
             last_announce_age_ms: 0,
             last_announcer_process_id: process_id.clone(),
@@ -8338,7 +8345,7 @@ mod tests {
     }
 
     #[test]
-    fn frontend_backend_projection_parses_membership_diagnostics_by_name() {
+    fn coordinator_backend_projection_parses_membership_diagnostics_by_name() {
         let wire = serde_json::from_value(serde_json::json!({
             "schema_version": 3,
             "workers": [{
@@ -8355,7 +8362,7 @@ mod tests {
             }]
         }))
         .unwrap();
-        let rows = decode_frontend_backend_topology(wire).unwrap();
+        let rows = decode_coordinator_worker_topology(wire).unwrap();
         let row = &rows[0];
         assert_eq!(
             row.process_id.as_deref(),
@@ -8372,7 +8379,7 @@ mod tests {
     }
 
     #[test]
-    fn backend_topology_is_read_from_the_management_http_route() {
+    fn worker_topology_is_read_from_the_management_http_route() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         listener.set_nonblocking(true).unwrap();
@@ -8413,19 +8420,19 @@ mod tests {
             let body = r#"{"schema_version":3,"workers":[]}"#;
             write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
         });
-        let rows = query_frontend_backend_topology("127.0.0.1", port, Duration::from_secs(3));
+        let rows = query_coordinator_worker_topology("127.0.0.1", port, Duration::from_secs(3));
         server.join().unwrap();
         assert!(rows.unwrap().is_empty());
     }
 
     #[test]
-    fn backend_topology_projection_rejects_unknown_schema_and_untyped_eligibility() {
-        let schema = FrontendBackendTopologyWire {
+    fn worker_topology_projection_rejects_unknown_schema_and_untyped_eligibility() {
+        let schema = CoordinatorWorkerTopologyWire {
             schema_version: 1,
             workers: vec![],
         };
-        assert!(decode_frontend_backend_topology(schema).is_err());
-        assert!(serde_json::from_value::<FrontendBackendTopologyWire>(serde_json::json!({
+        assert!(decode_coordinator_worker_topology(schema).is_err());
+        assert!(serde_json::from_value::<CoordinatorWorkerTopologyWire>(serde_json::json!({
             "schema_version":3,"workers":[{"process_id":"p","endpoint":"127.0.0.1:1",
             "eligible":"true","scheduled_fragments":0,"build_identity":"b","node_version":"v","version_status":"Match",
             "diagnostic_status":"Live","status_detail":""}]
@@ -8433,20 +8440,20 @@ mod tests {
     }
 
     #[test]
-    fn live_backend_topology_requires_exact_configured_count_and_all_live() {
+    fn live_worker_topology_requires_exact_configured_count_and_all_live() {
         let expected = [19070, 19071];
         let ready = vec![
             backend_row(19070, "Live", true),
             backend_row(19071, "Live", true),
         ];
-        validate_live_backend_topology(&expected, &ready).expect("2/2 Live should pass");
+        validate_live_worker_topology(&expected, &ready).expect("2/2 Live should pass");
 
         let extra = vec![
             backend_row(19070, "Live", true),
             backend_row(19071, "Live", true),
             backend_row(19072, "Live", true),
         ];
-        let err = validate_live_backend_topology(&expected, &extra)
+        let err = validate_live_worker_topology(&expected, &extra)
             .expect_err("an extra registered backend must fail the exact topology");
         assert!(err.to_string().contains("registered=3 expected=2"), "{err}");
 
@@ -8454,7 +8461,7 @@ mod tests {
             backend_row(19070, "Live", true),
             backend_row(19071, "Registering", false),
         ];
-        let err = validate_live_backend_topology(&expected, &registering)
+        let err = validate_live_worker_topology(&expected, &registering)
             .expect_err("a non-Live configured backend must fail readiness");
         assert!(err.to_string().contains("live=1 expected=2"), "{err}");
         assert!(err.to_string().contains("19071:Registering:false"), "{err}");
@@ -8463,7 +8470,7 @@ mod tests {
             backend_row(19070, "Live", true),
             backend_row(19072, "Live", true),
         ];
-        let err = validate_live_backend_topology(&expected, &stale_replacement)
+        let err = validate_live_worker_topology(&expected, &stale_replacement)
             .expect_err("a stale Live backend must not replace a configured endpoint");
         assert!(
             err.to_string()
@@ -8473,19 +8480,19 @@ mod tests {
 
         let version_mismatch = vec![
             backend_row(19070, "Live", true),
-            BackendTopologyRow {
+            WorkerTopologyRow {
                 state: "VersionMismatch".to_string(),
                 alive: false,
                 status_detail: "node version mismatch".to_string(),
                 ..backend_row(19071, "Live", true)
             },
         ];
-        assert!(validate_live_backend_topology(&expected, &version_mismatch).is_err());
+        assert!(validate_live_worker_topology(&expected, &version_mismatch).is_err());
 
         let mut retained_replacement = ready;
         retained_replacement[1].last_retired_responder_process_id =
             Some("01900000-0000-7000-8000-000000000099".to_string());
-        validate_live_backend_topology(&expected, &retained_replacement)
+        validate_live_worker_topology(&expected, &retained_replacement)
             .expect("retired responder diagnostics must not alter live topology");
     }
 
@@ -8496,21 +8503,21 @@ mod tests {
             backend_row(19071, "Live", true),
             backend_row(19072, "Stale", false),
         ];
-        validate_live_backend_topology(&[19070, 19071], &rows)
+        validate_live_worker_topology(&[19070, 19071], &rows)
             .expect("the two non-drained endpoints satisfy readiness");
-        assert!(validate_live_backend_topology(&[19071, 19072], &rows).is_err());
+        assert!(validate_live_worker_topology(&[19071, 19072], &rows).is_err());
     }
 
     #[test]
     fn zero_eligible_backends_ignores_retained_history() {
-        validate_live_backend_topology(&[], &[])
+        validate_live_worker_topology(&[], &[])
             .expect("an empty self-registration registry should be ready before any BE announces");
 
         let retained = [backend_row(19070, "Stale", false)];
-        validate_live_backend_topology(&[], &retained).expect("retain the drained process");
+        validate_live_worker_topology(&[], &retained).expect("retain the drained process");
 
         let unexpected = vec![backend_row(19070, "Live", true)];
-        let error = validate_live_backend_topology(&[], &unexpected)
+        let error = validate_live_worker_topology(&[], &unexpected)
             .expect_err("an empty topology expectation must reject an announced backend row");
         assert!(
             error.to_string().contains("registered=1 expected=0"),
@@ -8519,10 +8526,10 @@ mod tests {
     }
 
     #[test]
-    fn backend_topology_barrier_retries_until_general_n_is_live() {
+    fn worker_topology_barrier_retries_until_general_n_is_live() {
         let mut attempts = 0;
         let mut io_timeouts = Vec::new();
-        let snapshot = wait_for_live_backend_topology_with(
+        let snapshot = wait_for_live_worker_topology_with(
             &[19070, 19071],
             Duration::from_secs(1),
             || Ok("fe=running be=[running,running]".to_string()),
@@ -8556,8 +8563,8 @@ mod tests {
     }
 
     #[test]
-    fn backend_topology_barrier_timeout_includes_pid_and_endpoint_diagnostics() {
-        let err = wait_for_live_backend_topology_with(
+    fn worker_topology_barrier_timeout_includes_pid_and_endpoint_diagnostics() {
+        let err = wait_for_live_worker_topology_with(
             &[19070, 19071, 19072],
             Duration::ZERO,
             || Ok("fe_pid=11 be_pids=[21,22,23] fe_mysql=127.0.0.1:29030 be_grpc=[127.0.0.1:19070,127.0.0.1:19071,127.0.0.1:19072]".to_string()),
@@ -8568,7 +8575,7 @@ mod tests {
 
         let message = format!("{err:#}");
         assert!(
-            message.contains("timed out waiting for frontend backend topology 3/3 Live"),
+            message.contains("timed out waiting for coordinator backend topology 3/3 Live"),
             "{message}"
         );
         assert!(message.contains("registered=1 expected=3"), "{message}");
@@ -8579,9 +8586,9 @@ mod tests {
     }
 
     #[test]
-    fn backend_topology_barrier_fails_before_query_when_a_process_exits() {
+    fn worker_topology_barrier_fails_before_query_when_a_process_exits() {
         let mut queries = 0;
-        let err = wait_for_live_backend_topology_with(
+        let err = wait_for_live_worker_topology_with(
             &[19070],
             Duration::from_secs(30),
             || {
@@ -8599,7 +8606,7 @@ mod tests {
 
         assert_eq!(
             queries, 0,
-            "frontend backend topology must not run after process exit"
+            "coordinator backend topology must not run after process exit"
         );
         let message = format!("{err:#}");
         assert!(
@@ -8611,9 +8618,9 @@ mod tests {
     }
 
     #[test]
-    fn backend_topology_timeout_refreshes_process_health_after_query() {
+    fn worker_topology_timeout_refreshes_process_health_after_query() {
         let mut health_checks = 0;
-        let err = wait_for_live_backend_topology_with(
+        let err = wait_for_live_worker_topology_with(
             &[19070],
             Duration::ZERO,
             || {
@@ -8646,7 +8653,7 @@ mod tests {
     #[test]
     fn topology_timeouts_are_bounded_and_deadline_addition_cannot_panic() {
         assert_eq!(
-            bounded_backend_topology_timeout(Duration::MAX),
+            bounded_worker_topology_timeout(Duration::MAX),
             Duration::from_secs(120)
         );
         assert_eq!(
@@ -8662,7 +8669,7 @@ mod tests {
             Duration::from_millis(1)
         );
         let now = Instant::now();
-        let deadline = backend_topology_deadline(now, Duration::MAX);
+        let deadline = worker_topology_deadline(now, Duration::MAX);
         assert!(deadline >= now);
         assert!(deadline.duration_since(now) <= Duration::from_secs(120));
     }
@@ -8781,7 +8788,7 @@ mod tests {
     }
 
     #[test]
-    fn rpc_proxy_rejects_invalid_backend_configuration() {
+    fn rpc_proxy_rejects_invalid_worker_configuration() {
         let runtime = make_runtime_1be();
         let directory = tempfile::tempdir().unwrap();
         let trust =
@@ -9054,7 +9061,7 @@ mod tests {
             .expect("read the exact publication terminal sample"),
             4.0
         );
-        // A combination the frontend has not published is an error rather than
+        // A combination the coordinator has not published is an error rather than
         // a zero: reading it as zero would turn a renamed label into a
         // permanently satisfied assertion.
         assert!(
@@ -9084,25 +9091,25 @@ mod tests {
 
     #[test]
     fn role_scoped_metrics_reject_foreign_role_families() {
-        let frontend = FRONTEND_METRIC_FAMILIES.join("\n");
-        assert_contains_metric_families(&frontend, &FRONTEND_METRIC_FAMILIES, "FE")
-            .expect("frontend body includes every frontend family");
-        assert_excludes_metric_families(&frontend, &BACKEND_METRIC_FAMILIES, "FE")
-            .expect("frontend body excludes backend families");
+        let coordinator = COORDINATOR_METRIC_FAMILIES.join("\n");
+        assert_contains_metric_families(&coordinator, &COORDINATOR_METRIC_FAMILIES, "FE")
+            .expect("coordinator body includes every coordinator family");
+        assert_excludes_metric_families(&coordinator, &BACKEND_METRIC_FAMILIES, "FE")
+            .expect("coordinator body excludes backend families");
 
         let backend = BACKEND_METRIC_FAMILIES.join("\n");
         assert_contains_metric_families(&backend, &BACKEND_METRIC_FAMILIES, "BE")
             .expect("backend body includes every backend family");
-        assert_excludes_metric_families(&backend, &FRONTEND_METRIC_FAMILIES, "BE")
-            .expect("backend body excludes frontend families");
+        assert_excludes_metric_families(&backend, &COORDINATOR_METRIC_FAMILIES, "BE")
+            .expect("backend body excludes coordinator families");
         let error = assert_excludes_metric_families(
-            &format!("{backend}\n{}", FRONTEND_METRIC_FAMILIES[0]),
-            &FRONTEND_METRIC_FAMILIES,
+            &format!("{backend}\n{}", COORDINATOR_METRIC_FAMILIES[0]),
+            &COORDINATOR_METRIC_FAMILIES,
             "BE",
         )
         .expect_err("backend leak must fail the role boundary");
         assert!(
-            error.to_string().contains(FRONTEND_METRIC_FAMILIES[0]),
+            error.to_string().contains(COORDINATOR_METRIC_FAMILIES[0]),
             "{error:#}"
         );
     }

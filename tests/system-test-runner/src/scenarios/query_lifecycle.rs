@@ -65,8 +65,8 @@ fn fault_statement(sql: &str, fault: &'static str) -> StatementSpec {
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
         Box::new(DistributedBaseline::default()),
-        Box::new(fe_crash::FrontendCrash::slow_read()),
-        Box::new(fe_crash::FrontendCrash::retained_build()),
+        Box::new(fe_crash::CoordinatorCrash::slow_read()),
+        Box::new(fe_crash::CoordinatorCrash::retained_build()),
         Box::new(ClientAbandonment),
         Box::new(QueryTimeout),
         Box::new(NoEffectReadAfterBackendExit::default()),
@@ -94,7 +94,7 @@ struct LiveBackendPartition {
 
 impl Scenario for LiveBackendPartition {
     fn features(&self) -> ScenarioFeatures {
-        ScenarioFeatures::primary("backend.membership")
+        ScenarioFeatures::primary("worker.membership")
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
@@ -285,7 +285,7 @@ fn assert_partition_read_pending(
     }
 }
 
-fn ordinary_frontend_has_test_controls(records: &serde_json::Value) -> Result<bool> {
+fn ordinary_coordinator_has_test_controls(records: &serde_json::Value) -> Result<bool> {
     let mut captures = records
         .as_array()
         .context("ordinary peer build captures are not an array")?
@@ -307,7 +307,7 @@ fn ordinary_frontend_has_test_controls(records: &serde_json::Value) -> Result<bo
         .as_array()
         .context("ordinary FE omitted owner capabilities")?
         .iter()
-        .filter(|owner| owner["owner"] == "novarocks-frontend");
+        .filter(|owner| owner["owner"] == "novarocks-coordinator");
     let owner = owners
         .next()
         .context("ordinary FE omitted application capabilities")?;
@@ -346,11 +346,11 @@ impl DistributedBaseline {
 
         let deadline = context.deadline();
         let mut plan = ClusterTestSessionPlan::new(deadline)?;
-        let frontend = plan.reserve_launch(RoleSlot::Frontend)?;
+        let coordinator = plan.reserve_launch(RoleSlot::Coordinator)?;
         let backends = (0..REQUIRED_BACKENDS)
             .map(|index| plan.reserve_launch(RoleSlot::Backend(index)))
             .collect::<Result<Vec<_>>>()?;
-        plan.authorize_ordinary_launch(&frontend)?;
+        plan.authorize_ordinary_launch(&coordinator)?;
         for backend in &backends {
             plan.authorize_ordinary_launch(backend)?;
         }
@@ -366,7 +366,7 @@ impl DistributedBaseline {
                 peer.be_count()
             );
             let controls_compiled =
-                ordinary_frontend_has_test_controls(&peer.build_information_evidence()?)?;
+                ordinary_coordinator_has_test_controls(&peer.build_information_evidence()?)?;
             let baseline = peer
                 .query_execution_resource_snapshot()?
                 .context("binary baseline peer did not expose the public query-resource oracle")?;
@@ -997,7 +997,7 @@ impl Scenario for NoEffectReadAfterBackendExit {
 }
 
 /// One NID-2 identity fence, expressed as the wire value a backend misstates
-/// and the frontend refusal that must follow.
+/// and the coordinator refusal that must follow.
 struct Nid2Fence {
     /// The runner-owned fault kind, armed by name through the cluster harness.
     fault: &'static str,
@@ -1037,15 +1037,15 @@ struct Nid2Fence {
 /// The fence itself did not move far. `CreateTask` is the task protocol's
 /// single per-task admission point, and `InvalidStateOrRequest` is still the
 /// refusal a first creation receives when the backend rejects its body, so the
-/// fault answers an admitted create with that verdict. The frontend half is
+/// fault answers an admitted create with that verdict. The coordinator half is
 /// `RemoteTask::on_create_ack` reporting `CreateSettlement::FailedClosed` and
 /// `QueryTaskExecution::acknowledge_task` turning it into
 /// `TaskExecutionError::OperationFailed`
-/// (`novarocks/server/frontend/src/task_execution/execution.rs`).
+/// (`novarocks/server/coordinator/src/task_execution/execution.rs`).
 ///
 /// What is preserved verbatim is the "after apply" half, which is the whole
 /// reason this case can fail: the task is admitted and running on that backend,
-/// so a frontend that retried the refusal or ignored it would find working
+/// so a coordinator that retried the refusal or ignored it would find working
 /// state behind the lie and the statement would return rows.
 #[derive(Default)]
 struct Nid2CreateRejected {
@@ -1105,7 +1105,7 @@ impl Scenario for Nid2CreateRejected {
     }
 }
 
-/// A `CreateTask` acknowledgement that names a task the frontend never asked
+/// A `CreateTask` acknowledgement that names a task the coordinator never asked
 /// about.
 ///
 /// # Why the digest this replaces has no counterpart
@@ -1136,7 +1136,7 @@ impl Scenario for Nid2CreateRejected {
 /// value whose identity and context are checked against each other at
 /// construction and therefore cannot be built inconsistent.
 ///
-/// A frontend that adopted the foreign receipt would mark this attempt's task
+/// A coordinator that adopted the foreign receipt would mark this attempt's task
 /// created and the statement would return rows, so the refusal is what the case
 /// rests on.
 #[derive(Default)]
@@ -1187,7 +1187,7 @@ impl Scenario for Nid2CreateReceiptForeignTask {
                 fault: "create-task-receipt-foreign-task",
                 marker: novarocks_failpoint::observation_marker::TASK_CREATE_RECEIPT_FOREIGN_TASK,
                 subject: "a CreateTask acknowledgement naming a task the request never addressed",
-                // A foreign Accepted receipt is refused by the frontend
+                // A foreign Accepted receipt is refused by the coordinator
                 // decoder, not a Worker InvalidStateOrRequest verdict. Keep
                 // the exact original protocol invariant on attempt 1.
                 expected_failure_fact: Some(FailureFact::new(
@@ -1196,7 +1196,7 @@ impl Scenario for Nid2CreateReceiptForeignTask {
                 )),
                 error_fragments: &[
                     "[query.execution.invariant]",
-                    "frontend task protocol could not continue",
+                    "coordinator task protocol could not continue",
                 ],
             },
         )
@@ -1209,7 +1209,7 @@ impl Scenario for Nid2CreateReceiptForeignTask {
 ///
 /// This case was `nid-2-post-init-foreign-ref`. Its fault replaced the
 /// participant reference of a fragment observation published on the retired
-/// control stream, and the frontend dropped that observation before it could
+/// control stream, and the coordinator dropped that observation before it could
 /// reach mutable telemetry state --- so the old case asserted that the
 /// statement *succeeded* while the forged reference was refused. That stream,
 /// and the `observation-foreign-participant` fault kind with it, have since
@@ -1218,7 +1218,7 @@ impl Scenario for Nid2CreateReceiptForeignTask {
 /// The surviving observation channel is `SubscribeTaskStatus`. It names no
 /// participant of its own, so the forgeable fact is the backend process inside
 /// the event's `TaskIdentity`, and the fence is `observe_event`
-/// (`novarocks/server/frontend/src/rpc/task_transport.rs`) comparing it against the
+/// (`novarocks/server/coordinator/src/rpc/task_transport.rs`) comparing it against the
 /// subscription's own query context.
 ///
 /// The verdict is genuinely different, and this case now asserts the new one
@@ -1289,7 +1289,7 @@ impl Scenario for Nid2ForeignStatusProcess {
                 )),
                 error_fragments: &[
                     "[query.execution.invariant]",
-                    "frontend task protocol could not continue",
+                    "coordinator task protocol could not continue",
                 ],
             },
         )
@@ -1299,7 +1299,7 @@ impl Scenario for Nid2ForeignStatusProcess {
 /// Drives one identity fence: arm, run, prove the refusal, disarm, converge.
 ///
 /// The arming is cleared on every path, including a failed assertion, and that
-/// is not tidiness. An arm the frontend has already bound to this attempt is
+/// is not tidiness. An arm the coordinator has already bound to this attempt is
 /// harmless -- its trigger names a dead execution identity and can never match
 /// again -- but a case that fails before its statement is scheduled leaves
 /// three *unbound* arms behind, and the scheduler binds whatever it finds to
@@ -1382,7 +1382,7 @@ fn run_nid2_fence(
     let (backend, error) = combine(observed, combine(cancelled, combine(cleared, drained)))?;
     await_resource_convergence(context, &baseline)?;
     context.action(format!(
-        "BE[{backend}] published {} and the frontend fenced {}: {error}",
+        "BE[{backend}] published {} and the coordinator fenced {}: {error}",
         fence.marker, fence.subject
     ));
     Ok(())
@@ -1541,7 +1541,7 @@ fn await_backend_revoked_for_future_admission(
         );
         let still_eligible = context
             .handle()
-            .frontend_backend_topology()?
+            .coordinator_worker_topology()?
             .iter()
             .any(|row| row.grpc_port == Some(advertised_port) && row.is_eligible_live());
         if !still_eligible {
@@ -1649,12 +1649,12 @@ fn assert_process_attribution(snapshots: &[&QueryLifecycleStructuredSnapshot]) -
         // empty, it held no more entries than the topology, and every entry
         // was a positive proof. All three are retired rather than restated,
         // because their subject no longer exists: the task protocol mints no
-        // `ParticipantTerminalOutcome` at all, and the frontend deliberately
+        // `ParticipantTerminalOutcome` at all, and the coordinator deliberately
         // publishes an empty list instead of inventing proofs the protocol
         // never made (ADR-0135). What they were proving -- that a backend
         // really executed the attempt and its work completed -- is now proved
         // per query by `assert_query_completed_across_boundary`, from the
-        // establish and release receipts and the frontend's own report that
+        // establish and release receipts and the coordinator's own report that
         // every placed context answered.
     }
     ensure!(
@@ -1697,7 +1697,7 @@ fn assert_process_attribution_diagnostics(
     //
     // The replacement is scoped to the attempt instead of to the cluster.
     // Backend markers carry the execution identity, whose high and low halves
-    // are the namespace and local sequence the frontend published, so an
+    // are the namespace and local sequence the coordinator published, so an
     // establish admitted under this identity is the same cross-process
     // attribution fact the retired `namespace_field` assertion was making --
     // now provably about this query.
@@ -1756,23 +1756,23 @@ mod ordinary_call_authorization_tests {
     fn captures(capabilities: serde_json::Value) -> serde_json::Value {
         serde_json::json!([{"launch_capture":"fe.build-info.json", "build_info":{
             "schema_version":1, "package":"novarocks-server", "capabilities":[{
-                "owner":"novarocks-frontend", "compiled_capabilities":capabilities
+                "owner":"novarocks-coordinator", "compiled_capabilities":capabilities
             }]
         }}])
     }
 
     #[test]
-    fn ordinary_negative_call_uses_the_actual_frontend_capability_without_granting_mv() {
+    fn ordinary_negative_call_uses_the_actual_coordinator_capability_without_granting_mv() {
         assert!(
-            ordinary_frontend_has_test_controls(&captures(serde_json::json!(["test-controls"])))
+            ordinary_coordinator_has_test_controls(&captures(serde_json::json!(["test-controls"])))
                 .unwrap()
         );
-        assert!(!ordinary_frontend_has_test_controls(&captures(serde_json::json!([]))).unwrap());
-        assert!(ordinary_frontend_has_test_controls(&serde_json::json!([])).is_err());
-        assert!(ordinary_frontend_has_test_controls(&captures(serde_json::json!([7]))).is_err());
+        assert!(!ordinary_coordinator_has_test_controls(&captures(serde_json::json!([]))).unwrap());
+        assert!(ordinary_coordinator_has_test_controls(&serde_json::json!([])).is_err());
+        assert!(ordinary_coordinator_has_test_controls(&captures(serde_json::json!([7]))).is_err());
         let duplicate = captures(serde_json::json!([]))[0].clone();
         assert!(
-            ordinary_frontend_has_test_controls(&serde_json::json!([duplicate, duplicate]))
+            ordinary_coordinator_has_test_controls(&serde_json::json!([duplicate, duplicate]))
                 .is_err()
         );
         let authorized_only = "MV test CALL requires explicit authorization";

@@ -20,7 +20,7 @@
 //! Reading this record grants no control. Each domain must independently
 //! validate its session grant, token, process, action and once budget.
 use crate::session::invalid;
-use novarocks_types::{AttemptId, BackendProcessId, QueryExecutionId, QueryId};
+use novarocks_types::{AttemptId, QueryExecutionId, QueryId, WorkerProcessId};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Write};
 use std::path::Path;
@@ -166,7 +166,7 @@ pub struct StatementExecutionBinding {
     pub target_session_id: String,
     pub statement_run_token: String,
     pub backend_index: usize,
-    pub backend_process_id: String,
+    pub worker_process_id: String,
     pub query_id_hi: i64,
     pub query_id_lo: i64,
     pub attempt_id: u64,
@@ -176,7 +176,7 @@ impl StatementExecutionBinding {
         target_session_id: String,
         statement_run_token: String,
         backend_index: usize,
-        process: BackendProcessId,
+        process: WorkerProcessId,
         execution: QueryExecutionId,
     ) -> io::Result<Self> {
         let binding = Self {
@@ -184,7 +184,7 @@ impl StatementExecutionBinding {
             target_session_id,
             statement_run_token,
             backend_index,
-            backend_process_id: process.to_string(),
+            worker_process_id: process.to_string(),
             query_id_hi: execution.query_id().high(),
             query_id_lo: execution.query_id().low(),
             attempt_id: execution.attempt_id().get(),
@@ -200,8 +200,8 @@ impl StatementExecutionBinding {
         )
         .map_err(|_| invalid("invalid nominated query execution identity"))
     }
-    pub fn process(&self) -> io::Result<BackendProcessId> {
-        self.backend_process_id
+    pub fn process(&self) -> io::Result<WorkerProcessId> {
+        self.worker_process_id
             .parse()
             .map_err(|_| invalid("invalid nominated backend process identity"))
     }
@@ -258,7 +258,7 @@ impl StatementTaskBinding {
         statement: StatementExecutionBinding,
         stage: novarocks_types::StageId,
         task: novarocks_types::TaskId,
-        remote_destination: BackendProcessId,
+        remote_destination: WorkerProcessId,
     ) -> io::Result<Self> {
         let selected = Self {
             statement,
@@ -274,7 +274,7 @@ impl StatementTaskBinding {
         novarocks_types::StageId::new(self.stage_id)
             .map_err(|_| invalid("invalid selected stage"))?;
         novarocks_types::TaskId::new(self.task_id).map_err(|_| invalid("invalid selected task"))?;
-        let destination: BackendProcessId = self
+        let destination: WorkerProcessId = self
             .remote_destination_process_id
             .parse()
             .map_err(|_| invalid("invalid selected remote destination"))?;
@@ -305,20 +305,20 @@ impl StatementTaskBinding {
 mod tests {
     use super::*;
     #[test]
-    fn statement_input_extends_only_the_same_internal_session_and_frontend() {
-        let process = novarocks_types::FrontendProcessId::new_v7().to_string();
+    fn statement_input_extends_only_the_same_internal_session_and_coordinator() {
+        let process = novarocks_types::CoordinatorProcessId::new_v7().to_string();
         let input = StatementInputNomination {
             target_session_id: "role-session".into(),
             target_launch_id: "role-launch".into(),
             statement_run_token: "selected".into(),
-            frontend_process_id: process.clone(),
+            coordinator_process_id: process.clone(),
             session_key: 7,
             sql_sha256: [1; 32],
         };
         let work = StatementWorkNomination {
             target_session_id: "role-session".into(),
             statement_run_token: "selected".into(),
-            frontend_process_id: process,
+            coordinator_process_id: process,
             session_key: 7,
             statement_generation: 9,
         };
@@ -328,8 +328,8 @@ mod tests {
             match field {
                 0 => other.session_key += 1,
                 1 => {
-                    other.frontend_process_id =
-                        novarocks_types::FrontendProcessId::new_v7().to_string()
+                    other.coordinator_process_id =
+                        novarocks_types::CoordinatorProcessId::new_v7().to_string()
                 }
                 2 => other.statement_run_token.push_str("-other"),
                 _ => other.target_session_id.push_str("-other"),
@@ -363,7 +363,7 @@ mod tests {
             .create(&root)
             .unwrap();
         let path = root.join("binding.json");
-        let process = BackendProcessId::new_v7();
+        let process = WorkerProcessId::new_v7();
         let execution =
             QueryExecutionId::new(QueryId::new(7, 9), AttemptId::new(3).unwrap()).unwrap();
         let binding = StatementExecutionBinding::new(
@@ -384,7 +384,7 @@ mod tests {
             "other-session".into(),
             "statement-two".into(),
             2,
-            BackendProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
             execution,
         )
         .unwrap();
@@ -405,7 +405,7 @@ mod tests {
 
         let root = std::env::temp_dir().join(format!(
             "g2-target-concurrent-{}",
-            BackendProcessId::new_v7()
+            WorkerProcessId::new_v7()
         ));
         std::fs::DirBuilder::new()
             .mode(0o700)
@@ -418,7 +418,7 @@ mod tests {
             "first-session".into(),
             "first-statement".into(),
             0,
-            BackendProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
             execution,
         )
         .unwrap();
@@ -426,7 +426,7 @@ mod tests {
             "second-session".into(),
             "second-statement".into(),
             0,
-            BackendProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
             execution,
         )
         .unwrap();
@@ -481,14 +481,14 @@ mod tests {
     #[test]
     fn selected_task_record_is_private_exact_and_requires_a_remote_destination() {
         let root =
-            std::env::temp_dir().join(format!("g2-selected-task-{}", BackendProcessId::new_v7()));
+            std::env::temp_dir().join(format!("g2-selected-task-{}", WorkerProcessId::new_v7()));
         use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
         std::fs::DirBuilder::new()
             .mode(0o700)
             .create(&root)
             .unwrap();
         let path = root.join("selected.task.json");
-        let process = BackendProcessId::new_v7();
+        let process = WorkerProcessId::new_v7();
         let statement = StatementExecutionBinding::new(
             "selected-session".into(),
             "selected-statement".into(),
@@ -501,7 +501,7 @@ mod tests {
         let task = novarocks_types::TaskId::new(4).unwrap();
         assert!(StatementTaskBinding::new(statement.clone(), stage, task, process).is_err());
         let selected =
-            StatementTaskBinding::new(statement, stage, task, BackendProcessId::new_v7()).unwrap();
+            StatementTaskBinding::new(statement, stage, task, WorkerProcessId::new_v7()).unwrap();
         selected.write_private(&path).unwrap();
         assert_eq!(StatementTaskBinding::read_private(&path).unwrap(), selected);
         assert!(selected.write_private(&path).is_err());
@@ -522,7 +522,7 @@ mod tests {
             "session".into(),
             "statement".into(),
             0,
-            BackendProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
             QueryExecutionId::new(QueryId::new(7, 9), AttemptId::new(1).unwrap()).unwrap(),
         )
         .unwrap();
@@ -530,7 +530,7 @@ mod tests {
         wrong.attempt_id = 0;
         assert!(wrong.validate().is_err());
         wrong = binding.clone();
-        wrong.backend_process_id = "not-a-process".into();
+        wrong.worker_process_id = "not-a-process".into();
         assert!(wrong.validate().is_err());
         wrong = binding.clone();
         wrong.statement_run_token = "../../another".into();
@@ -548,15 +548,15 @@ mod tests {
 pub struct StatementWorkNomination {
     pub target_session_id: String,
     pub statement_run_token: String,
-    pub frontend_process_id: String,
+    pub coordinator_process_id: String,
     pub session_key: u64,
     pub statement_generation: u64,
 }
 impl StatementWorkNomination {
-    pub fn frontend_process(&self) -> io::Result<novarocks_types::FrontendProcessId> {
-        self.frontend_process_id
+    pub fn coordinator_process(&self) -> io::Result<novarocks_types::CoordinatorProcessId> {
+        self.coordinator_process_id
             .parse()
-            .map_err(|_| invalid("invalid nominated frontend process identity"))
+            .map_err(|_| invalid("invalid nominated coordinator process identity"))
     }
     pub fn validate(&self) -> io::Result<()> {
         let identifier = |id: &str| {
@@ -573,7 +573,7 @@ impl StatementWorkNomination {
         {
             return Err(invalid("invalid exact statement work nomination"));
         }
-        self.frontend_process()?;
+        self.coordinator_process()?;
         Ok(())
     }
 }
@@ -585,15 +585,15 @@ pub struct StatementInputNomination {
     pub target_session_id: String,
     pub target_launch_id: String,
     pub statement_run_token: String,
-    pub frontend_process_id: String,
+    pub coordinator_process_id: String,
     pub session_key: u64,
     pub sql_sha256: [u8; 32],
 }
 impl StatementInputNomination {
-    pub fn frontend_process(&self) -> io::Result<novarocks_types::FrontendProcessId> {
-        self.frontend_process_id
+    pub fn coordinator_process(&self) -> io::Result<novarocks_types::CoordinatorProcessId> {
+        self.coordinator_process_id
             .parse()
-            .map_err(|_| invalid("invalid statement input frontend process identity"))
+            .map_err(|_| invalid("invalid statement input coordinator process identity"))
     }
     pub fn validate(&self) -> io::Result<()> {
         let identifier = |id: &str| {
@@ -610,7 +610,7 @@ impl StatementInputNomination {
         {
             return Err(invalid("invalid exact statement input nomination"));
         }
-        self.frontend_process()?;
+        self.coordinator_process()?;
         Ok(())
     }
     /// The domain separately compares actual input with its frozen SQL digest.
@@ -620,7 +620,7 @@ impl StatementInputNomination {
         statement.validate()?;
         if self.target_session_id != statement.target_session_id
             || self.statement_run_token != statement.statement_run_token
-            || self.frontend_process_id != statement.frontend_process_id
+            || self.coordinator_process_id != statement.coordinator_process_id
             || self.session_key != statement.session_key
         {
             return Err(invalid(
@@ -667,19 +667,19 @@ impl RoleProcessReceipt {
             return Err(invalid("invalid authenticated role receipt envelope"));
         }
         match self.role {
-            crate::session::SessionRole::Fe => {
+            crate::session::SessionRole::Coordinator => {
                 self.process_id
-                    .parse::<novarocks_types::FrontendProcessId>()
-                    .map_err(|_| invalid("invalid role receipt frontend process"))?;
+                    .parse::<novarocks_types::CoordinatorProcessId>()
+                    .map_err(|_| invalid("invalid role receipt coordinator process"))?;
             }
-            crate::session::SessionRole::Be => {
-                self.backend_process()?;
+            crate::session::SessionRole::Worker => {
+                self.worker_process()?;
             }
         }
         Ok(())
     }
-    pub fn backend_process(&self) -> io::Result<BackendProcessId> {
-        if self.role != crate::session::SessionRole::Be {
+    pub fn worker_process(&self) -> io::Result<WorkerProcessId> {
+        if self.role != crate::session::SessionRole::Worker {
             return Err(invalid("role receipt does not name a backend"));
         }
         self.process_id
@@ -770,11 +770,11 @@ mod role_receipt_tests {
             schema_version: 1,
             session_id: "ordinary-runner-session".into(),
             launch_id: "original-backend-launch".into(),
-            role: SessionRole::Be,
-            process_id: novarocks_types::BackendProcessId::new_v7().to_string(),
+            role: SessionRole::Worker,
+            process_id: novarocks_types::WorkerProcessId::new_v7().to_string(),
         };
         let replacement = RoleProcessReceipt {
-            process_id: novarocks_types::BackendProcessId::new_v7().to_string(),
+            process_id: novarocks_types::WorkerProcessId::new_v7().to_string(),
             ..first.clone()
         };
         first.write_private(&path).unwrap();
@@ -797,8 +797,8 @@ mod role_receipt_tests {
             schema_version: 1,
             session_id: "ordinary-runner-session".into(),
             launch_id: "original-backend-launch".into(),
-            role: SessionRole::Be,
-            process_id: novarocks_types::BackendProcessId::new_v7().to_string(),
+            role: SessionRole::Worker,
+            process_id: novarocks_types::WorkerProcessId::new_v7().to_string(),
         };
         let path = root.0.join("process.json");
         receipt.write_private(&path).unwrap();

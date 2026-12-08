@@ -14,7 +14,7 @@ use std::{
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use hmac::{Hmac, Mac};
 use http::HeaderMap;
-use novarocks_types::{BackendProcessId, FrontendProcessId};
+use novarocks_types::{CoordinatorProcessId, WorkerProcessId};
 use serde::{Deserialize, Deserializer};
 use sha2::Sha256;
 use tonic::{Request, Status, service::Interceptor};
@@ -125,8 +125,8 @@ impl fmt::Display for RpcCallerSubject {
 /// derives a role from the diagnostic subject.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum RpcProcessIdentity {
-    Frontend(FrontendProcessId),
-    Backend(BackendProcessId),
+    Coordinator(CoordinatorProcessId),
+    Worker(WorkerProcessId),
 }
 
 /// Successful deployment authentication and its optional signed process claim.
@@ -319,7 +319,7 @@ impl RpcTrust {
     pub fn worker_announce_token(&self) -> Result<String, RpcTrustFailureKind> {
         if !matches!(
             self.local_process_identity(),
-            Some(RpcProcessIdentity::Backend(_))
+            Some(RpcProcessIdentity::Worker(_))
         ) {
             return Err(RpcTrustFailureKind::InvalidClaims);
         }
@@ -330,9 +330,9 @@ impl RpcTrust {
     pub fn verify_worker_announce_token(
         &self,
         token: &str,
-    ) -> Result<BackendProcessId, RpcTrustFailureKind> {
+    ) -> Result<WorkerProcessId, RpcTrustFailureKind> {
         match self.verify_token(token)?.process_identity() {
-            Some(RpcProcessIdentity::Backend(process)) => Ok(process),
+            Some(RpcProcessIdentity::Worker(process)) => Ok(process),
             _ => Err(RpcTrustFailureKind::InvalidClaims),
         }
     }
@@ -412,16 +412,16 @@ impl RpcTrust {
                 issued_at,
                 expires_at
             ),
-            Some(RpcProcessIdentity::Frontend(process)) => format!(
-                r#"{{"aud":"{}","sub":"{}","iat":{},"exp":{},"role":"frontend","process_id":"{}"}}"#,
+            Some(RpcProcessIdentity::Coordinator(process)) => format!(
+                r#"{{"aud":"{}","sub":"{}","iat":{},"exp":{},"role":"coordinator","process_id":"{}"}}"#,
                 self.inner.deployment_id.as_str(),
                 self.inner.local_subject.as_str(),
                 issued_at,
                 expires_at,
                 process
             ),
-            Some(RpcProcessIdentity::Backend(process)) => format!(
-                r#"{{"aud":"{}","sub":"{}","iat":{},"exp":{},"role":"backend","process_id":"{}"}}"#,
+            Some(RpcProcessIdentity::Worker(process)) => format!(
+                r#"{{"aud":"{}","sub":"{}","iat":{},"exp":{},"role":"worker","process_id":"{}"}}"#,
                 self.inner.deployment_id.as_str(),
                 self.inner.local_subject.as_str(),
                 issued_at,
@@ -721,12 +721,12 @@ impl JwtClaims {
             (ProcessStringClaim::Missing, ProcessStringClaim::Missing) => Ok(None),
             (ProcessStringClaim::Present(role), ProcessStringClaim::Present(process)) => {
                 let identity = match role.as_str() {
-                    "frontend" => RpcProcessIdentity::Frontend(
+                    "coordinator" => RpcProcessIdentity::Coordinator(
                         process
                             .parse()
                             .map_err(|_| RpcTrustFailureKind::InvalidClaims)?,
                     ),
-                    "backend" => RpcProcessIdentity::Backend(
+                    "worker" => RpcProcessIdentity::Worker(
                         process
                             .parse()
                             .map_err(|_| RpcTrustFailureKind::InvalidClaims)?,
@@ -803,16 +803,16 @@ mod tests {
         headers
     }
 
-    fn frontend_identity() -> RpcProcessIdentity {
-        RpcProcessIdentity::Frontend(
+    fn coordinator_identity() -> RpcProcessIdentity {
+        RpcProcessIdentity::Coordinator(
             "018bcfe5-6800-7000-8000-000000000001"
                 .parse()
-                .expect("explicit UUIDv7 frontend fixture"),
+                .expect("explicit UUIDv7 coordinator fixture"),
         )
     }
 
     fn backend_identity() -> RpcProcessIdentity {
-        RpcProcessIdentity::Backend(
+        RpcProcessIdentity::Worker(
             "018bcfe5-6800-7000-8000-000000000002"
                 .parse()
                 .expect("explicit UUIDv7 backend fixture"),
@@ -824,7 +824,7 @@ mod tests {
         let clock = Arc::new(ManualClock::new(1_700_000_000));
         let receiver = trust(clock.clone());
         let worker = trust(clock.clone());
-        let RpcProcessIdentity::Backend(process) = backend_identity() else {
+        let RpcProcessIdentity::Worker(process) = backend_identity() else {
             unreachable!();
         };
         let unbound = worker.current_token().unwrap();
@@ -834,11 +834,13 @@ mod tests {
         );
         assert!(worker.worker_announce_token().is_err());
 
-        let frontend = trust(clock.clone());
-        frontend.bind_process_identity(frontend_identity()).unwrap();
-        assert!(frontend.worker_announce_token().is_err());
+        let coordinator = trust(clock.clone());
+        coordinator
+            .bind_process_identity(coordinator_identity())
+            .unwrap();
+        assert!(coordinator.worker_announce_token().is_err());
         assert_eq!(
-            receiver.verify_worker_announce_token(&frontend.current_token().unwrap()),
+            receiver.verify_worker_announce_token(&coordinator.current_token().unwrap()),
             Err(RpcTrustFailureKind::InvalidClaims)
         );
         worker.bind_process_identity(backend_identity()).unwrap();
@@ -930,7 +932,7 @@ mod tests {
                 .extensions_mut()
                 .insert(super::AuthenticatedRpcCaller {
                     subject: RpcCallerSubject::parse("stale-local-value").unwrap(),
-                    process_identity: Some(frontend_identity()),
+                    process_identity: Some(coordinator_identity()),
                 });
             service.call(request).await.unwrap();
             assert_eq!(observed.lock().unwrap().last(), Some(&expected));
@@ -968,33 +970,37 @@ mod tests {
             None
         );
 
-        clone.bind_process_identity(frontend_identity()).unwrap();
+        clone.bind_process_identity(coordinator_identity()).unwrap();
         let bound = trust.current_token().unwrap();
         assert_ne!(bound, legacy);
-        assert_eq!(trust.local_process_identity(), Some(frontend_identity()));
+        assert_eq!(trust.local_process_identity(), Some(coordinator_identity()));
         let authenticated = clone.verify_headers(&authorization(&bound)).unwrap();
-        assert_eq!(authenticated.process_identity(), Some(frontend_identity()));
+        assert_eq!(
+            authenticated.process_identity(),
+            Some(coordinator_identity())
+        );
         assert_eq!(authenticated.subject().as_str(), "fe@127.0.0.1:9080");
         let payload = URL_SAFE_NO_PAD
             .decode(bound.split('.').nth(1).unwrap())
             .unwrap();
         let claims: serde_json::Value = serde_json::from_slice(&payload).unwrap();
-        assert_eq!(claims["role"], "frontend");
+        assert_eq!(claims["role"], "coordinator");
         assert_eq!(claims["process_id"], "018bcfe5-6800-7000-8000-000000000001");
 
-        clone.bind_process_identity(frontend_identity()).unwrap();
+        clone.bind_process_identity(coordinator_identity()).unwrap();
         assert_eq!(clone.current_token().unwrap(), bound);
         assert_eq!(
             clone.bind_process_identity(backend_identity()),
             Err(RpcTrustFailureKind::ProcessIdentityConflict)
         );
-        let another_frontend =
-            RpcProcessIdentity::Frontend("018bcfe5-6800-7000-8000-000000000003".parse().unwrap());
+        let another_coordinator = RpcProcessIdentity::Coordinator(
+            "018bcfe5-6800-7000-8000-000000000003".parse().unwrap(),
+        );
         assert_eq!(
-            trust.bind_process_identity(another_frontend),
+            trust.bind_process_identity(another_coordinator),
             Err(RpcTrustFailureKind::ProcessIdentityConflict)
         );
-        assert_eq!(clone.local_process_identity(), Some(frontend_identity()));
+        assert_eq!(clone.local_process_identity(), Some(coordinator_identity()));
         assert_eq!(trust.current_token().unwrap(), bound);
     }
 
@@ -1004,7 +1010,9 @@ mod tests {
         let issuer = trust(clock.clone());
         issuer.bind_process_identity(backend_identity()).unwrap();
         let verifier = trust(clock.clone());
-        verifier.bind_process_identity(frontend_identity()).unwrap();
+        verifier
+            .bind_process_identity(coordinator_identity())
+            .unwrap();
         let first = issuer.current_token().unwrap();
         assert_eq!(
             verifier
@@ -1041,23 +1049,25 @@ mod tests {
     fn actual_signed_process_claims_reject_partial_null_duplicate_and_invalid_identity() {
         let trust = trust(Arc::new(ManualClock::new(1_700_000_001)));
         let malformed = [
-            r#", "role":"frontend""#,
+            r#", "role":"coordinator""#,
             r#", "process_id":"018bcfe5-6800-7000-8000-000000000001""#,
             r#", "role":null, "process_id":null"#,
             r#", "role":null"#,
             r#", "process_id":null"#,
-            r#", "role":"frontend", "process_id":null"#,
+            r#", "role":"coordinator", "process_id":null"#,
             r#", "role":0, "process_id":"018bcfe5-6800-7000-8000-000000000001""#,
-            r#", "role":"frontend", "process_id":[]"#,
+            r#", "role":"coordinator", "process_id":[]"#,
             r#", "role":"fe", "process_id":"018bcfe5-6800-7000-8000-000000000001""#,
             r#", "role":"unknown", "process_id":"018bcfe5-6800-7000-8000-000000000001""#,
-            r#", "role":"frontend", "process_id":"00000000-0000-0000-0000-000000000000""#,
-            r#", "role":"backend", "process_id":"018bcfe5-6800-4000-8000-000000000001""#,
-            r#", "role":"backend", "process_id":"not-a-uuid""#,
-            r#", "role":"frontend", "process_id":"""#,
-            r#", "role":"frontend", "role":"backend", "process_id":"018bcfe5-6800-7000-8000-000000000001""#,
-            r#", "role":"frontend", "process_id":"018bcfe5-6800-7000-8000-000000000001", "process_id":"018bcfe5-6800-7000-8000-000000000002""#,
-            r#", "role":"frontend", "process_id":"018bcfe5-6800-7000-8000-000000000001", "extra":true"#,
+            r#", "role":"frontend", "process_id":"018bcfe5-6800-7000-8000-000000000001""#,
+            r#", "role":"backend", "process_id":"018bcfe5-6800-7000-8000-000000000001""#,
+            r#", "role":"coordinator", "process_id":"00000000-0000-0000-0000-000000000000""#,
+            r#", "role":"worker", "process_id":"018bcfe5-6800-4000-8000-000000000001""#,
+            r#", "role":"worker", "process_id":"not-a-uuid""#,
+            r#", "role":"coordinator", "process_id":"""#,
+            r#", "role":"coordinator", "role":"worker", "process_id":"018bcfe5-6800-7000-8000-000000000001""#,
+            r#", "role":"coordinator", "process_id":"018bcfe5-6800-7000-8000-000000000001", "process_id":"018bcfe5-6800-7000-8000-000000000002""#,
+            r#", "role":"coordinator", "process_id":"018bcfe5-6800-7000-8000-000000000001", "extra":true"#,
         ];
         for extra in malformed {
             let claims = format!(
@@ -1075,7 +1085,7 @@ mod tests {
     #[test]
     fn valid_process_claim_substitution_requires_a_new_signature() {
         let trust = trust(Arc::new(ManualClock::new(1_700_000_001)));
-        trust.bind_process_identity(frontend_identity()).unwrap();
+        trust.bind_process_identity(coordinator_identity()).unwrap();
         let token = trust.current_token().unwrap();
         let parts: Vec<_> = token.split('.').collect();
         let payload = String::from_utf8(URL_SAFE_NO_PAD.decode(parts[1]).unwrap()).unwrap();
@@ -1099,7 +1109,7 @@ mod tests {
                 .verify_headers(&authorization(&signed))
                 .unwrap()
                 .process_identity(),
-            Some(RpcProcessIdentity::Frontend(
+            Some(RpcProcessIdentity::Coordinator(
                 "018bcfe5-6800-7000-8000-000000000003".parse().unwrap()
             ))
         );
@@ -1111,7 +1121,7 @@ mod tests {
         trust.current_token().unwrap();
         let barrier = Arc::new(std::sync::Barrier::new(3));
         let mut threads = Vec::new();
-        for identity in [frontend_identity(), backend_identity()] {
+        for identity in [coordinator_identity(), backend_identity()] {
             let clone = trust.clone();
             let barrier = Arc::clone(&barrier);
             threads.push(std::thread::spawn(move || {

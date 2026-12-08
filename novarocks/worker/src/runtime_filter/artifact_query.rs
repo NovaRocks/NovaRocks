@@ -45,7 +45,7 @@ use crate::runtime_filter::codec::leaf::{
 
 /// Immutable adapter over one Backend artifact bundle. It has no Arrow batch,
 /// scan-unit fact, reader, provider, outcome, or Effect API.
-pub enum BackendRuntimeFilterArtifactQuery {
+pub enum WorkerRuntimeFilterArtifactQuery {
     Membership {
         artifact: Arc<PhysicalArtifact>,
         data_type: DataType,
@@ -73,7 +73,7 @@ fn legacy_query_error(error: RuntimeFilterControlledQueryError) -> RuntimeFilter
     }
 }
 
-impl BackendRuntimeFilterArtifactQuery {
+impl WorkerRuntimeFilterArtifactQuery {
     pub fn membership(
         bundle: &ArtifactBundle,
         data_type: DataType,
@@ -249,7 +249,7 @@ impl BackendRuntimeFilterArtifactQuery {
     }
 }
 
-impl RuntimeFilterArtifactQuery for BackendRuntimeFilterArtifactQuery {
+impl RuntimeFilterArtifactQuery for WorkerRuntimeFilterArtifactQuery {
     fn temporal_type(&self) -> Option<novarocks_type_contract::TemporalType> {
         match self {
             Self::Membership { temporal, .. } | Self::Ordered { temporal, .. } => *temporal,
@@ -375,7 +375,7 @@ impl RuntimeFilterArtifactQuery for BackendRuntimeFilterArtifactQuery {
     }
 }
 
-impl RuntimeFilterControlledScalarQuery for BackendRuntimeFilterArtifactQuery {
+impl RuntimeFilterControlledScalarQuery for WorkerRuntimeFilterArtifactQuery {
     fn matches_null_controlled(
         &self,
         control: &dyn KernelEvaluationControl,
@@ -670,7 +670,7 @@ mod tests {
         direction: RuntimeOrderSortDirection,
         null_order: RuntimeOrderNullOrder,
         bound: Option<OrderedScalar>,
-    ) -> BackendRuntimeFilterArtifactQuery {
+    ) -> WorkerRuntimeFilterArtifactQuery {
         let contract = RuntimeOrderContract::from_frozen(
             [RuntimeOrderKey::with_order(
                 data_type.clone(),
@@ -688,7 +688,7 @@ mod tests {
         .unwrap();
         let (artifact, _) =
             decode_range_leaf(&bytes, &contract, LogicalVersion::FIRST, bytes.len()).unwrap();
-        BackendRuntimeFilterArtifactQuery::Ordered {
+        WorkerRuntimeFilterArtifactQuery::Ordered {
             artifact,
             data_type,
             temporal: None,
@@ -824,7 +824,7 @@ mod tests {
             decode_range_leaf(&encoded, &foreign, LogicalVersion::FIRST, encoded.len()),
             Err(ArtifactCodecError::ContractViolation)
         ));
-        let query = BackendRuntimeFilterArtifactQuery::Ordered {
+        let query = WorkerRuntimeFilterArtifactQuery::Ordered {
             artifact,
             data_type: ty.carrier(),
             temporal: Some(ty),

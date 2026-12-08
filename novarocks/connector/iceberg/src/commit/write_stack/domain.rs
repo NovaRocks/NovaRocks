@@ -20,7 +20,7 @@
 //! Three values live here, and each one owns its cross-field validation in its
 //! constructor so an invalid value cannot be built at all:
 //!
-//! * [`IcebergWriteCommitSession`] is the frontend-only write session. It carries the
+//! * [`IcebergWriteCommitSession`] is the coordinator-only write session. It carries the
 //!   sealed logical target set, the frozen table/ref/base facts, and the single
 //!   terminal state a commit may reach.
 //! * [`IcebergWriterHandle`] is one logical write recipe. It carries table
@@ -433,7 +433,7 @@ impl IcebergFrozenRewriteBranchInput {
 
 /// What an *empty* prepared write set means for one sealed session.
 ///
-/// The decision stays inside the provider on purpose. A generic frontend that
+/// The decision stays inside the provider on purpose. A generic coordinator that
 /// guessed from "there were no fragments" would have to invent a policy for a
 /// publication that asked to abort, and would turn a rewrite with nothing to
 /// rewrite into a failure.
@@ -2179,7 +2179,7 @@ impl IcebergSealedWriteTarget {
     }
 }
 
-/// The frontend-only write session identity.
+/// The coordinator-only write session identity.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct IcebergWriteSessionId([u8; 16]);
 
@@ -2209,7 +2209,7 @@ impl std::fmt::Display for IcebergWriteSessionId {
     }
 }
 
-/// The frontend-only Iceberg write session.
+/// The coordinator-only Iceberg write session.
 ///
 /// It is never `Clone`: exactly one owner may finish, abort, or reconcile it.
 /// Receiving and terminal claims share a mutex because the neutral contract

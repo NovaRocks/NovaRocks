@@ -34,10 +34,10 @@ use novarocks_types::UniqueId;
 use crate::RuntimeFilterContractError;
 
 use super::domain::{
-    BackendChannelIdentity, BackendConsumerSubscriptionIdentity, BackendFrontendFeedbackSink,
-    BackendIngressDedupe, BackendIngressResult, BackendMaterializedDeliverySink,
-    BackendParticipantInstall, BackendRuntimeFilterEvent, BackendRuntimeFilterEventObserver,
-    BackendRuntimeFilterSession,
+    BackendChannelIdentity, BackendConsumerSubscriptionIdentity, BackendIngressDedupe,
+    BackendIngressResult, BackendMaterializedDeliverySink, BackendParticipantInstall,
+    WorkerCoordinatorFeedbackSink, WorkerRuntimeFilterEvent, WorkerRuntimeFilterEventObserver,
+    WorkerRuntimeFilterSession,
 };
 use super::execution_session::{
     RuntimeFilterParticipantOutbound, WorkerRuntimeFilterExecutionSession,
@@ -149,8 +149,8 @@ impl RuntimeFilterWorkDelivery {
 pub struct WorkerRuntimeFilterParticipant {
     install: BackendParticipantInstall,
     observation: Arc<RuntimeFilterObservationEmitter>,
-    producer_sessions: BTreeMap<RuntimeFilterBindingId, Arc<BackendRuntimeFilterSession>>,
-    consumer_sessions: BTreeMap<RuntimeFilterBindingId, Arc<BackendRuntimeFilterSession>>,
+    producer_sessions: BTreeMap<RuntimeFilterBindingId, Arc<WorkerRuntimeFilterSession>>,
+    consumer_sessions: BTreeMap<RuntimeFilterBindingId, Arc<WorkerRuntimeFilterSession>>,
     delivery_dedupe: Arc<BackendIngressDedupe>,
     cancelled: Arc<AtomicBool>,
     _memory: Option<Arc<MemTracker>>,
@@ -206,13 +206,13 @@ impl WorkerRuntimeFilterParticipant {
     ) -> Result<Self, RuntimeFilterContractError> {
         let participant = install.participant();
         let observation = RuntimeFilterObservationEmitter::from_install(&install, None);
-        observation.record(BackendRuntimeFilterEvent::DeploymentInstalled { participant });
-        let events: Arc<dyn BackendRuntimeFilterEventObserver> = observation.clone();
+        observation.record(WorkerRuntimeFilterEvent::DeploymentInstalled { participant });
+        let events: Arc<dyn WorkerRuntimeFilterEventObserver> = observation.clone();
         let mut producer_sessions = BTreeMap::new();
         let mut consumer_sessions = BTreeMap::new();
         for channel in install.channels().values() {
             let session = Arc::new(
-                BackendRuntimeFilterSession::from_channel_install(
+                WorkerRuntimeFilterSession::from_channel_install(
                     participant,
                     channel.clone(),
                     Arc::clone(&events),
@@ -271,8 +271,8 @@ impl WorkerRuntimeFilterParticipant {
     pub fn new(
         install: BackendParticipantInstall,
         observation: Arc<RuntimeFilterObservationEmitter>,
-        producer_sessions: BTreeMap<RuntimeFilterBindingId, Arc<BackendRuntimeFilterSession>>,
-        consumer_sessions: BTreeMap<RuntimeFilterBindingId, Arc<BackendRuntimeFilterSession>>,
+        producer_sessions: BTreeMap<RuntimeFilterBindingId, Arc<WorkerRuntimeFilterSession>>,
+        consumer_sessions: BTreeMap<RuntimeFilterBindingId, Arc<WorkerRuntimeFilterSession>>,
         delivery_dedupe: Arc<BackendIngressDedupe>,
         cancelled: Arc<AtomicBool>,
         memory: impl Into<Option<Arc<MemTracker>>>,
@@ -374,13 +374,13 @@ impl WorkerRuntimeFilterParticipant {
     pub fn close(&self) {
         self.cancelled.store(true, Ordering::Release);
         for session in self.producer_sessions.values() {
-            session.clear_frontend_feedback_sink();
+            session.clear_coordinator_feedback_sink();
         }
     }
 
-    pub fn set_frontend_feedback_sink(&self, sink: Weak<dyn BackendFrontendFeedbackSink>) {
+    pub fn set_coordinator_feedback_sink(&self, sink: Weak<dyn WorkerCoordinatorFeedbackSink>) {
         for session in self.producer_sessions.values() {
-            session.set_frontend_feedback_sink(sink.clone());
+            session.set_coordinator_feedback_sink(sink.clone());
         }
     }
 
@@ -404,7 +404,7 @@ impl WorkerRuntimeFilterParticipant {
             return;
         };
         self.observation
-            .record(BackendRuntimeFilterEvent::ConsumerRowsEvaluated {
+            .record(WorkerRuntimeFilterEvent::ConsumerRowsEvaluated {
                 identity,
                 logical_version: effect.logical_version(),
                 input_rows: effect.input_rows(),

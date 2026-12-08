@@ -140,7 +140,7 @@ pub(in crate::scenarios) fn rewrite_for(
 }
 
 fn mv_requirements() -> Vec<(String, String)> {
-    ["novarocks-server", "novarocks-frontend", "novarocks-mv"]
+    ["novarocks-server", "novarocks-coordinator", "novarocks-mv"]
         .into_iter()
         .map(|owner| (owner.into(), "test-controls".into()))
         .collect()
@@ -155,11 +155,11 @@ fn statement_observer(plan: &ClusterTestSessionPlan) -> Result<DomainGrant> {
 }
 
 /// Append MV recovery launches after an independently authorized initial FE.
-pub(in crate::scenarios) fn append_recovery_frontend(
+pub(in crate::scenarios) fn append_recovery_coordinator(
     plan: &mut ClusterTestSessionPlan,
     grants: Vec<DomainGrant>,
 ) -> Result<()> {
-    let reference = plan.reserve_launch(RoleSlot::Frontend)?;
+    let reference = plan.reserve_launch(RoleSlot::Coordinator)?;
     if grants.is_empty() {
         return plan.authorize_ordinary_launch(&reference);
     }
@@ -171,18 +171,20 @@ pub(in crate::scenarios) fn append_recovery_frontend(
 pub(in crate::scenarios) fn plan(
     cluster_size: usize,
     original_deadline: Instant,
-    frontend_launches: Vec<FeLaunchIntent>,
+    coordinator_launches: Vec<FeLaunchIntent>,
 ) -> Result<ClusterTestSessionPlan> {
     ensure!(cluster_size == 3, "MV scenarios require 1FE+3BE");
     ensure!(
-        !frontend_launches.is_empty(),
-        "MV plan has no frontend launch"
+        !coordinator_launches.is_empty(),
+        "MV plan has no coordinator launch"
     );
     let mut plan = ClusterTestSessionPlan::new(original_deadline)?;
-    let mut observed_writer = frontend_launches.iter().filter_map(|launch| match launch {
-        FeLaunchIntent::ObservedMvWriter { token, .. } => Some(*token),
-        _ => None,
-    });
+    let mut observed_writer = coordinator_launches
+        .iter()
+        .filter_map(|launch| match launch {
+            FeLaunchIntent::ObservedMvWriter { token, .. } => Some(*token),
+            _ => None,
+        });
     let writer_token = observed_writer.next();
     ensure!(
         observed_writer.next().is_none(),
@@ -220,8 +222,8 @@ pub(in crate::scenarios) fn plan(
         };
         backends.push((backend, grant));
     }
-    for intent in frontend_launches {
-        let reference = plan.reserve_launch(RoleSlot::Frontend)?;
+    for intent in coordinator_launches {
+        let reference = plan.reserve_launch(RoleSlot::Coordinator)?;
         let grants = match intent {
             FeLaunchIntent::Ordinary => {
                 plan.authorize_ordinary_launch(&reference)?;
@@ -269,7 +271,7 @@ pub(in crate::scenarios) fn first_refresh_plan(
     ensure!(cluster_size == 3, "MV first refresh requires 1FE+3BE");
     let mut plan = ClusterTestSessionPlan::new(original_deadline)?;
     let root = plan.reserve_transport("query-lifecycle-faults")?;
-    let frontend = plan.reserve_launch(RoleSlot::Frontend)?;
+    let coordinator = plan.reserve_launch(RoleSlot::Coordinator)?;
     let backend = plan.reserve_launch(RoleSlot::Backend(0))?;
     let parameters = json!({"action":"bind-task-execution-failure","root":root,"backend_index":0,
         "statement_run_token":FIRST_REFRESH_TOKEN,"target_session_id":backend.session_id,
@@ -282,7 +284,7 @@ pub(in crate::scenarios) fn first_refresh_plan(
     grants.push(statement_observer(&plan)?);
     let mut requirements = mv_requirements();
     requirements.push(("novarocks-native-adapter".into(), "test-controls".into()));
-    plan.authorize_launch(&frontend, grants, requirements)?;
+    plan.authorize_launch(&coordinator, grants, requirements)?;
     plan.authorize_launch(
         &backend,
         vec![DomainGrant {

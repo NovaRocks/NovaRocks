@@ -329,7 +329,7 @@ message CatalogTableHandle {
   reserved 14;
   reserved "table_execute";
   // Immutable content identity for the catalog runtime this relation requires.
-  // It is deliberately distinct from any Frontend-local control runtime.
+  // It is deliberately distinct from any Coordinator-local control runtime.
   novarocks.catalog.CatalogHandle catalog_handle = 1;
   ConnectorTransactionHandle transaction = 2;
   oneof relation {

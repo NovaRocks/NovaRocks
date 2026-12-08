@@ -564,7 +564,7 @@ fn backend_logs(context: &mut ScenarioContext) -> Result<Vec<BackendLog>> {
             let work = fs::read_to_string(&work_path)
                 .with_context(|| format!("read original BE Work at {}", work_path.display()))?;
             Ok(BackendLog {
-                process: cluster.backend_process_id(index)?.to_string(),
+                process: cluster.worker_process_id(index)?.to_string(),
                 managed: cluster.be_log_contents(index)?,
                 work,
             })
@@ -650,7 +650,7 @@ fn observe_root_delivery_backing(
         let cluster = context.handle();
         let mut worker_present = false;
         for index in 0..cluster.be_count() {
-            if cluster.backend_process_id(index)?.to_string() == root.task.backend {
+            if cluster.worker_process_id(index)?.to_string() == root.task.backend {
                 worker_present = true;
                 break;
             }

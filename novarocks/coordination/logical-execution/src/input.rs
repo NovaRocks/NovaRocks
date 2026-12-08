@@ -30,7 +30,7 @@ use novarocks_execution_contract::{
     AcquireParticipationAdmissionTicket, ParticipationAdmissionTicketReceipt, ParticipationRef,
     TaskIdentity, root_result::RootResultEnd,
 };
-use novarocks_types::{BackendProcessId, QueryExecutionId};
+use novarocks_types::{QueryExecutionId, WorkerProcessId};
 
 /// Logical failure and the failed attempt's accepted original cause are distinct.
 /// A successor preparation failure must not overwrite an earlier attempt cause.
@@ -54,7 +54,7 @@ impl FailureReport {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SuccessorTopology {
     LiveSnapshot,
-    ExcludeProcess(BackendProcessId),
+    ExcludeProcess(WorkerProcessId),
 }
 
 /// Identity of one qualification round, never a reservation capability.

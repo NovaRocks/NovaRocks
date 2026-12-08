@@ -28,7 +28,7 @@ pub use novarocks_logical_execution::{
     EffectSink, LogicalActionId, LogicalExecutionCore, LogicalRequestToken, LogicalSourceId,
     StepBudget, effect::*, input::*, start::*,
 };
-use novarocks_types::{AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId};
+use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
 use std::{
     num::{NonZeroU32, NonZeroU64, NonZeroUsize},
     time::Duration,
@@ -46,7 +46,7 @@ pub fn root(n: u64) -> TaskIdentity {
         activation(n).execution(),
         StageId::new(1).unwrap(),
         TaskId::new(1).unwrap(),
-        BackendProcessId::try_from_bytes(ids.issue().to_bytes()).unwrap(),
+        WorkerProcessId::try_from_bytes(ids.issue().to_bytes()).unwrap(),
     )
 }
 pub fn end(packets: u64, rows: u64) -> RootResultEnd {

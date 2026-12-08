@@ -23,7 +23,7 @@ use novarocks_cluster_harness::test_sessions::{
 };
 use novarocks_failpoint::{session::DomainGrant, target_binding::RoleProcessReceipt};
 use novarocks_proto::{common, novarocks as proto};
-use novarocks_types::{BackendProcessId, FrontendProcessId};
+use novarocks_types::{CoordinatorProcessId, WorkerProcessId};
 use serde_json::json;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -34,30 +34,30 @@ use std::{
 #[derive(Clone)]
 pub(super) struct DeclaredQuery {
     pub query_id: common::UniqueId,
-    pub frontend: FrontendProcessId,
+    pub coordinator: CoordinatorProcessId,
 }
 impl DeclaredQuery {
     fn fresh() -> Self {
-        let frontend = FrontendProcessId::new_v7();
-        let bytes = frontend.to_bytes();
+        let coordinator = CoordinatorProcessId::new_v7();
+        let bytes = coordinator.to_bytes();
         Self {
             query_id: common::UniqueId {
                 hi: i64::from_be_bytes(bytes[..8].try_into().expect("identity width")),
                 lo: i64::from_be_bytes(bytes[8..].try_into().expect("identity width")),
             },
-            frontend,
+            coordinator,
         }
     }
-    pub fn participation(&self, backend: BackendProcessId) -> proto::ParticipationRef {
+    pub fn participation(&self, backend: WorkerProcessId) -> proto::ParticipationRef {
         proto::ParticipationRef {
             query_execution_id: Some(proto::QueryExecutionId {
                 query_id: Some(self.query_id),
                 attempt_id: 1,
             }),
-            frontend_process_id: Some(proto::FrontendProcessId {
-                value: self.frontend.to_bytes().to_vec(),
+            coordinator_process_id: Some(proto::CoordinatorProcessId {
+                value: self.coordinator.to_bytes().to_vec(),
             }),
-            backend_process_id: Some(proto::BackendProcessId {
+            worker_process_id: Some(proto::WorkerProcessId {
                 value: backend.to_bytes().to_vec(),
             }),
         }
@@ -122,7 +122,7 @@ impl DirectIntentOwner {
             "Direct execution grant count outside finite bound"
         );
         let mut plan = ClusterTestSessionPlan::new(deadline)?;
-        let fe = plan.reserve_launch(RoleSlot::Frontend)?;
+        let fe = plan.reserve_launch(RoleSlot::Coordinator)?;
         plan.authorize_ordinary_launch(&fe)?;
         ensure!(
             query_count > 0 && query_count <= 64,
@@ -181,7 +181,7 @@ impl DirectIntentOwner {
                 parameters["stage_id"] = json!(1);
                 parameters["task_id"] = json!(task_id);
             } else {
-                parameters["frontend_process_id"] = json!(query.frontend.to_string());
+                parameters["coordinator_process_id"] = json!(query.coordinator.to_string());
             }
             let trigger_operation = (action == "participation-owner-panic-on-renew")
                 .then(|| novarocks_execution_contract::TaskOperationId::new_v7().to_bytes());
@@ -232,7 +232,7 @@ impl DirectIntentOwner {
     }
 }
 impl DirectIntent {
-    pub fn verify_backend(&self, index: usize, actual: BackendProcessId) -> Result<()> {
+    pub fn verify_worker(&self, index: usize, actual: WorkerProcessId) -> Result<()> {
         ensure!(Instant::now() < self.deadline, "Original deadline expired");
         let reference = self
             .references
@@ -244,7 +244,7 @@ impl DirectIntent {
             "Role receipt session mismatch"
         );
         ensure!(
-            receipt.backend_process()? == actual,
+            receipt.worker_process()? == actual,
             "Direct RPC target is not the authenticated declared process"
         );
         Ok(())
@@ -349,7 +349,7 @@ mod tests {
     #[test]
     fn saturation_participations_have_distinct_complete_identities() {
         let queries = (0..8).map(|_| DeclaredQuery::fresh()).collect::<Vec<_>>();
-        let backend = BackendProcessId::new_v7();
+        let backend = WorkerProcessId::new_v7();
         for (index, query) in queries.iter().enumerate() {
             let participation = query.participation(backend);
             assert_eq!(
@@ -362,7 +362,7 @@ mod tests {
             );
             for other in &queries[..index] {
                 assert_ne!(query.query_id, other.query_id);
-                assert_ne!(query.frontend, other.frontend);
+                assert_ne!(query.coordinator, other.coordinator);
                 assert_ne!(participation, other.participation(backend));
             }
         }
@@ -402,22 +402,18 @@ mod tests {
                 .is_err()
         );
         let reference = &intent.references[&0];
-        let process = BackendProcessId::new_v7();
+        let process = WorkerProcessId::new_v7();
         RoleProcessReceipt {
             schema_version: 1,
             session_id: reference.session_id.clone(),
             launch_id: "test-launch".into(),
-            role: novarocks_failpoint::session::SessionRole::Be,
+            role: novarocks_failpoint::session::SessionRole::Worker,
             process_id: process.to_string(),
         }
         .write_private(&reference.process_receipt)
         .unwrap();
-        assert!(intent.verify_backend(0, process).is_ok());
-        assert!(
-            intent
-                .verify_backend(0, BackendProcessId::new_v7())
-                .is_err()
-        );
+        assert!(intent.verify_worker(0, process).is_ok());
+        assert!(intent.verify_worker(0, WorkerProcessId::new_v7()).is_err());
     }
     #[test]
     fn duplicate_tasks_are_refused_before_launch() {

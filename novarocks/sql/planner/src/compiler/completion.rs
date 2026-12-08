@@ -1903,7 +1903,7 @@ impl ProviderReadPredicateFact {
 }
 
 /// Frozen static provider read contract. Runtime capabilities stay in the
-/// frontend sidecar keyed by `sql_binding` and `read.binding`.
+/// coordinator sidecar keyed by `sql_binding` and `read.binding`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ProviderReadLimitFact {
     NotRequested,

@@ -24,7 +24,7 @@ use novarocks_spi::connector::{
     DevMemoryCatalogDefinition, DevMemoryCatalogDefinitionError,
     canonical_dev_memory_catalog_properties,
 };
-use novarocks_types::FrontendProcessId;
+use novarocks_types::CoordinatorProcessId;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -33,7 +33,7 @@ use super::{
 };
 use crate::{CatalogApplicationError, CatalogApplicationErrorKind, validate_catalog_create_name};
 
-const DEV_MEMORY_VERSION_DOMAIN: &[u8] = b"novarocks/frontend/catalog/dev-memory-definition/v1";
+const DEV_MEMORY_VERSION_DOMAIN: &[u8] = b"novarocks/coordinator/catalog/dev-memory-definition/v1";
 
 /// The exact desired entry and its immutable execution definition.
 #[derive(Debug)]
@@ -60,7 +60,7 @@ impl DevMemoryCatalogEntry {
 /// configuration before consuming this value to publish the new entry.
 #[derive(Debug)]
 pub struct PreparedDevMemoryCatalog {
-    frontend: FrontendProcessId,
+    coordinator: CoordinatorProcessId,
     entry: DevMemoryCatalogEntry,
 }
 
@@ -73,14 +73,14 @@ impl PreparedDevMemoryCatalog {
 /// The process-local desired authority used by development dynamic catalogs.
 /// Construction always starts empty and takes no StateStore repository.
 pub struct DevMemoryCatalogSource {
-    frontend: FrontendProcessId,
+    coordinator: CoordinatorProcessId,
     entries: Mutex<BTreeMap<ConnectorInstanceId, Arc<DevMemoryCatalogEntry>>>,
 }
 
 impl DevMemoryCatalogSource {
-    pub fn new(frontend: FrontendProcessId) -> Self {
+    pub fn new(coordinator: CoordinatorProcessId) -> Self {
         Self {
-            frontend,
+            coordinator,
             entries: Mutex::new(BTreeMap::new()),
         }
     }
@@ -114,7 +114,7 @@ impl DevMemoryCatalogSource {
             config.config_format_version,
         )?;
         let creation = CatalogSourceEntryIdentity::new(Uuid::now_v7());
-        let version = version(self.frontend, creation, &config)?;
+        let version = version(self.coordinator, creation, &config)?;
         let handle = CatalogHandle::new(config.instance_id().clone(), version);
         let properties = config
             .durable_properties()
@@ -134,7 +134,7 @@ impl DevMemoryCatalogSource {
         let definition =
             DevMemoryCatalogDefinition::try_new(&handle, properties).map_err(definition_error)?;
         Ok(PreparedDevMemoryCatalog {
-            frontend: self.frontend,
+            coordinator: self.coordinator,
             entry: DevMemoryCatalogEntry {
                 desired: CatalogDesiredStateEntry {
                     development_version: Some(version),
@@ -149,10 +149,10 @@ impl DevMemoryCatalogSource {
         &self,
         prepared: PreparedDevMemoryCatalog,
     ) -> Result<Arc<DevMemoryCatalogEntry>, CatalogApplicationError> {
-        if prepared.frontend != self.frontend {
+        if prepared.coordinator != self.coordinator {
             return Err(CatalogApplicationError::new(
                 CatalogApplicationErrorKind::Conflict,
-                "catalog CREATE candidate belongs to a different frontend incarnation",
+                "catalog CREATE candidate belongs to a different coordinator incarnation",
             ));
         }
         let entry = Arc::new(prepared.entry);
@@ -235,13 +235,13 @@ fn definition_error(error: DevMemoryCatalogDefinitionError) -> CatalogApplicatio
 }
 
 fn version(
-    frontend: FrontendProcessId,
+    coordinator: CoordinatorProcessId,
     creation: CatalogSourceEntryIdentity,
     config: &CatalogLogicalConfig,
 ) -> Result<CatalogVersion, CatalogApplicationError> {
     let mut hasher = Sha256::new();
     hasher.update(DEV_MEMORY_VERSION_DOMAIN);
-    hasher.update(frontend.to_bytes());
+    hasher.update(coordinator.to_bytes());
     hasher.update(creation.as_uuid().as_bytes());
     config.update_digest(&mut hasher)?;
     Ok(CatalogVersion::from_bytes(hasher.finalize().into()))
@@ -290,7 +290,7 @@ mod tests {
 
     #[test]
     fn preparing_has_no_effect_and_publication_does_not_overwrite() {
-        let source = DevMemoryCatalogSource::new(FrontendProcessId::new_v7());
+        let source = DevMemoryCatalogSource::new(CoordinatorProcessId::new_v7());
         let catalog = config("iceberg-local");
         let first = source.prepare_create(catalog.clone()).unwrap();
         let concurrent = source.prepare_create(catalog.clone()).unwrap();
@@ -306,7 +306,7 @@ mod tests {
 
     #[test]
     fn drop_with_an_old_observation_preserves_same_name_recreation() {
-        let source = DevMemoryCatalogSource::new(FrontendProcessId::new_v7());
+        let source = DevMemoryCatalogSource::new(CoordinatorProcessId::new_v7());
         let catalog = config("iceberg-local");
         let old = create(&source, catalog.clone());
         let observed_before_ref_check = source.locate(catalog.instance_id()).unwrap().unwrap();
@@ -326,7 +326,7 @@ mod tests {
 
     #[test]
     fn same_name_recreation_keeps_the_original_runtime_pin() {
-        let source = DevMemoryCatalogSource::new(FrontendProcessId::new_v7());
+        let source = DevMemoryCatalogSource::new(CoordinatorProcessId::new_v7());
         let catalog = config("iceberg-local");
         let name = catalog.instance_id();
         let generations = CatalogGenerationOwner::new();
@@ -376,9 +376,9 @@ mod tests {
     }
 
     #[test]
-    fn new_frontend_starts_empty_and_cannot_publish_an_old_candidate() {
-        let first_process = FrontendProcessId::new_v7();
-        let second_process = FrontendProcessId::new_v7();
+    fn new_coordinator_starts_empty_and_cannot_publish_an_old_candidate() {
+        let first_process = CoordinatorProcessId::new_v7();
+        let second_process = CoordinatorProcessId::new_v7();
         let config = config("iceberg-local");
         let first = DevMemoryCatalogSource::new(first_process);
         let previous = create(&first, config.clone());
@@ -403,7 +403,7 @@ mod tests {
 
     #[test]
     fn rejects_deployment_references_before_publishing() {
-        let source = DevMemoryCatalogSource::new(FrontendProcessId::new_v7());
+        let source = DevMemoryCatalogSource::new(CoordinatorProcessId::new_v7());
         let catalog = CatalogLogicalConfig::try_new(
             ConnectorInstanceId::parse("lake").unwrap(),
             ConnectorProviderId::parse("iceberg").unwrap(),
@@ -422,7 +422,7 @@ mod tests {
 
     #[test]
     fn publishes_only_the_canonical_no_auth_definition() {
-        let source = DevMemoryCatalogSource::new(FrontendProcessId::new_v7());
+        let source = DevMemoryCatalogSource::new(CoordinatorProcessId::new_v7());
         let prepare = |mut properties: Vec<(String, String)>| {
             properties.extend([
                 ("iceberg.catalog.type".into(), "REST".into()),

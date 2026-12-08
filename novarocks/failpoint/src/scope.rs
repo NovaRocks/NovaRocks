@@ -18,7 +18,7 @@
 //! Role-bound, finite once grants. Domain owners validate their own targets.
 
 use crate::session::{SessionDeclaration, SessionRole, invalid};
-use novarocks_types::{BackendProcessId, FrontendProcessId};
+use novarocks_types::{CoordinatorProcessId, WorkerProcessId};
 use serde::Serialize;
 use std::io;
 use std::sync::{Arc, Condvar, Mutex};
@@ -27,21 +27,21 @@ use tokio::sync::Notify;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ProcessBinding {
-    Frontend(FrontendProcessId),
-    Backend(BackendProcessId),
+    Coordinator(CoordinatorProcessId),
+    Worker(WorkerProcessId),
 }
 
 impl ProcessBinding {
     pub fn role(self) -> SessionRole {
         match self {
-            Self::Frontend(_) => SessionRole::Fe,
-            Self::Backend(_) => SessionRole::Be,
+            Self::Coordinator(_) => SessionRole::Coordinator,
+            Self::Worker(_) => SessionRole::Worker,
         }
     }
     pub fn process_id(self) -> String {
         match self {
-            Self::Frontend(id) => id.to_string(),
-            Self::Backend(id) => id.to_string(),
+            Self::Coordinator(id) => id.to_string(),
+            Self::Worker(id) => id.to_string(),
         }
     }
 }
@@ -405,13 +405,13 @@ mod tests {
                 parameters: serde_json::json!({}),
             })
             .collect();
-        let process = ProcessBinding::Backend(BackendProcessId::new_v7());
+        let process = ProcessBinding::Worker(WorkerProcessId::new_v7());
         let scope = SessionScope::bind(
             SessionDeclaration {
                 schema_version: 1,
                 session_id: "writer-session".into(),
                 launch_id: "writer-launch".into(),
-                role: SessionRole::Be,
+                role: SessionRole::Worker,
                 lifetime_millis: 5000,
                 liveness_socket: "/tmp/novarocks-observation-test.sock".into(),
                 handshake_secret: "x".repeat(32),

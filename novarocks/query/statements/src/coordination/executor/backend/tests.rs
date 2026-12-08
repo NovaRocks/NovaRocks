@@ -22,7 +22,7 @@ use crate::coordination::replacement::{
 };
 use novarocks_coordination_types::{IdSeed, LogicalExecutionActorId, OperationIds};
 use novarocks_execution_contract::{ParticipationRef, failure::FailureClass};
-use novarocks_types::{AttemptId, BackendProcessId, QueryId, StageId, TaskId};
+use novarocks_types::{AttemptId, QueryId, StageId, TaskId, WorkerProcessId};
 use std::{
     future::Future,
     pin::Pin,
@@ -38,7 +38,7 @@ fn activation() -> AttemptActivationIdentity {
 }
 fn root() -> TaskIdentity {
     let process =
-        BackendProcessId::try_from_bytes(OperationIds::new(IdSeed::new(72, 10)).issue().to_bytes())
+        WorkerProcessId::try_from_bytes(OperationIds::new(IdSeed::new(72, 10)).issue().to_bytes())
             .unwrap();
     TaskIdentity::new(
         execution(1),
@@ -579,8 +579,8 @@ fn schedule_for(execution: QueryExecutionId) -> AttemptSchedule {
     };
     build_attempt_schedule(
         execution,
-        FrontendProcessId::new_v7(),
-        &[root().backend_process_id()],
+        CoordinatorProcessId::new_v7(),
+        &[root().worker_process_id()],
         &facts,
         #[cfg(novarocks_dev_controls)]
         Ok(None),
@@ -628,7 +628,7 @@ impl Drop for ActivationFuture {
     }
 }
 impl crate::api::DormantAttemptOwner for DormantFixture {
-    fn eligible_backends(&self) -> &[BackendProcessId] {
+    fn eligible_backends(&self) -> &[WorkerProcessId] {
         &[]
     }
     fn poll_bind_qualification(
@@ -726,7 +726,7 @@ async fn activation_health_reaches_original_custody_before_future_drop_without_a
         drop_panic: bool,
     }
     impl crate::api::DormantAttemptOwner for HealthDormant {
-        fn eligible_backends(&self) -> &[BackendProcessId] {
+        fn eligible_backends(&self) -> &[WorkerProcessId] {
             &[]
         }
         fn poll_bind_qualification(
@@ -1276,7 +1276,7 @@ fn backend_failure() -> novarocks_coordination_types::ExecutionFailure {
         QueryFailureReason::BackendLost.failure_fact(),
         SafeDetail::truncating("original backend process lost"),
         ExecutionFailureSite::Backend {
-            process: root().backend_process_id(),
+            process: root().worker_process_id(),
         },
     ))
 }
@@ -1369,7 +1369,7 @@ async fn protocol_closed_startup_callback_keeps_the_separate_ap_backend_loss_rec
         assert_eq!(
             original.input().site(),
             ExecutionFailureSite::Backend {
-                process: root().backend_process_id()
+                process: root().worker_process_id()
             }
         );
         assert_eq!(
@@ -1498,7 +1498,7 @@ struct BindingFixture {
     observed: Arc<AtomicUsize>,
 }
 impl crate::api::DormantAttemptOwner for BindingFixture {
-    fn eligible_backends(&self) -> &[BackendProcessId] {
+    fn eligible_backends(&self) -> &[WorkerProcessId] {
         &[]
     }
     fn poll_bind_qualification(
@@ -2112,7 +2112,7 @@ async fn original_old_and_successor_consumer_causes_stay_separate_through_their_
             identity.execution(),
             root().stage_id(),
             root().task_id(),
-            root().backend_process_id(),
+            root().worker_process_id(),
         );
         let (entered, entry) = tokio::sync::oneshot::channel();
         let (release, gate) = tokio::sync::oneshot::channel();
@@ -2781,7 +2781,7 @@ async fn retire_preparation_keeps_real_reply_transport_and_consumer_aliases_unti
         registration,
         initial,
         Arc::new(schedule()),
-        FrontendProcessId::try_from_bytes(
+        CoordinatorProcessId::try_from_bytes(
             OperationIds::new(IdSeed::new(93, 100)).issue().to_bytes(),
         )
         .unwrap(),
@@ -2853,7 +2853,7 @@ async fn cleanup_adopts_actual_completed_activation_without_reissuing_and_keeps_
         }
     }
     impl crate::api::DormantAttemptOwner for DropDormant {
-        fn eligible_backends(&self) -> &[BackendProcessId] {
+        fn eligible_backends(&self) -> &[WorkerProcessId] {
             self.inner.eligible_backends()
         }
         fn poll_bind_qualification(
@@ -2920,7 +2920,7 @@ async fn cleanup_adopts_actual_completed_activation_without_reissuing_and_keeps_
             registration.clone(),
             initial_activation,
             schedule,
-            FrontendProcessId::try_from_bytes(
+            CoordinatorProcessId::try_from_bytes(
                 OperationIds::new(IdSeed::new(100, 3)).issue().to_bytes(),
             )
             .unwrap(),
@@ -3523,7 +3523,7 @@ async fn initial_and_successor_rows_stay_in_same_original_return_slot_after_dorm
         }
     }
     impl crate::api::DormantAttemptOwner for OriginalRowsDormant {
-        fn eligible_backends(&self) -> &[BackendProcessId] {
+        fn eligible_backends(&self) -> &[WorkerProcessId] {
             &[]
         }
         fn poll_bind_qualification(
@@ -3626,16 +3626,16 @@ async fn initial_and_successor_rows_stay_in_same_original_return_slot_after_dorm
         };
         let exact_schedule = build_attempt_schedule(
             execution(ordinal),
-            initial_schedule.participations()[0].frontend_process_id(),
-            &[initial_schedule.root().backend_process_id()],
+            initial_schedule.participations()[0].coordinator_process_id(),
+            &[initial_schedule.root().worker_process_id()],
             &original_facts,
             #[cfg(novarocks_dev_controls)]
             Ok(None),
         )
         .unwrap();
         assert_eq!(
-            exact_schedule.participations()[0].frontend_process_id(),
-            initial_schedule.participations()[0].frontend_process_id()
+            exact_schedule.participations()[0].coordinator_process_id(),
+            initial_schedule.participations()[0].coordinator_process_id()
         );
         let expected = AttemptActivationIdentity::from_parts(
             issued.actor().get(),

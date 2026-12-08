@@ -601,7 +601,7 @@ fn cancellation_closes_pre_ready_permission_without_replacing_the_accepted_origi
         &original,
         p,
         operation(7000),
-        roster(2)[1].backend_process_id(),
+        roster(2)[1].worker_process_id(),
     )
     .unwrap();
     refusal.attach_pre_ready_replacement(witness).unwrap();

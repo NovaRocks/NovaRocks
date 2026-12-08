@@ -39,8 +39,8 @@ pub const CATALOG_ACTIVITY_PATH: &str = "/novarocks/v1/catalogs/activity";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum HttpRole {
-    Frontend,
-    Backend,
+    Coordinator,
+    Worker,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -117,7 +117,7 @@ impl HttpAccess {
     {
         if level == AccessLevel::ManagementWrite
             || level == AccessLevel::AuthenticatedUser
-                && self.purpose == ListenerPurpose::Primary(HttpRole::Backend)
+                && self.purpose == ListenerPurpose::Primary(HttpRole::Worker)
         {
             return router;
         }
@@ -196,7 +196,7 @@ impl HttpAccess {
     where
         S: Clone + Send + Sync + 'static,
     {
-        if self.purpose == ListenerPurpose::Primary(HttpRole::Frontend) {
+        if self.purpose == ListenerPurpose::Primary(HttpRole::Coordinator) {
             router.route(WORKER_ANNOUNCE_PATH, method)
         } else {
             router

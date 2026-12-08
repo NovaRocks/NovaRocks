@@ -28,10 +28,10 @@
 //!   same backend completes before the hold is released. A scan whose one
 //!   row group decodes into more pages than a turn allows yields its turn on
 //!   its backend. A scan waiting for a split that has not come is not held
-//!   here: the frontend enumerates a table's splits before it creates the
+//!   here: the coordinator enumerates a table's splits before it creates the
 //!   tasks, so no backend task exists while its enumeration reads are held.
 //! * `uea4/scan-producer-cancel`: `KILL QUERY` while the scan's object read
-//!   is held. The query reports its cancellation, and every frontend and
+//!   is held. The query reports its cancellation, and every coordinator and
 //!   backend query resource converges while the read is still held: a
 //!   scan's close stops and observes its reads instead of waiting for their
 //!   bytes.
@@ -53,7 +53,7 @@ use super::connector::{
 use super::paimon::scan_statement_actor::{ScanActor, combine};
 use super::paimon::{Fixture as PaimonFixture, load_shared_fixture};
 use super::sql_execution_controls::{SelectedStatement, SqlIntentOwner, StatementSpec};
-use super::uea4_catalog_planning::await_frontend_local_exit;
+use super::uea4_catalog_planning::await_coordinator_local_exit;
 use crate::actors::sql::{self, SqlSession, StatementFailure, StatementResult, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use anyhow::{Context, Result, bail, ensure};
@@ -1097,7 +1097,7 @@ fn run_cancel_case(
             )));
         }
         // The read is still held: every owner must finish without its bytes.
-        await_frontend_local_exit(context, &format!("{phase} while held"))?;
+        await_coordinator_local_exit(context, &format!("{phase} while held"))?;
         let deadline = Instant::now() + CONVERGENCE_TIMEOUT;
         context
             .handle()

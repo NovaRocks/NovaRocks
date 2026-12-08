@@ -80,8 +80,8 @@ fn project_reason(reason: CancellationReason) -> LogicalCancellationReason {
     use CancellationReason as R;
     match reason {
         R::DeadlineExceeded => LogicalCancellationReason::DeadlineExceeded,
-        R::FrontendDrainDeadlineExceeded => {
-            LogicalCancellationReason::FrontendDrainDeadlineExceeded
+        R::CoordinatorDrainDeadlineExceeded => {
+            LogicalCancellationReason::CoordinatorDrainDeadlineExceeded
         }
         R::ServerShutdown => LogicalCancellationReason::ServerShutdown,
         R::OwnerDropped => LogicalCancellationReason::OwnerDropped,

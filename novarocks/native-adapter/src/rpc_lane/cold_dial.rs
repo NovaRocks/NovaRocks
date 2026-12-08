@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Transfer one original Frontend dial admission into the actual connector.
+//! Transfer one original Coordinator dial admission into the actual connector.
 //!
 //! Endpoint::connect_with_connector does not require Clone. Its reconnect
 //! service keeps this same closure: the first call takes the supplied original
@@ -23,17 +23,17 @@
 
 use super::*;
 
-/// The original process physical+handshake holder for one Frontend lane.
+/// The original process physical+handshake holder for one Coordinator lane.
 /// This is not a Work/Joint grant, and its fields cannot be extracted or cloned.
-pub struct FrontendDialReservation {
+pub struct CoordinatorDialReservation {
     original: crate::rpc_transport_admission::DialAdmission,
     admission: RpcTransportAdmission,
-    lane: FrontendRpcLane,
+    lane: CoordinatorRpcLane,
 }
 
-impl fmt::Debug for FrontendDialReservation {
+impl fmt::Debug for CoordinatorDialReservation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("FrontendDialReservation")
+        f.debug_struct("CoordinatorDialReservation")
             .field("lane", &self.lane)
             .finish_non_exhaustive()
     }
@@ -43,28 +43,28 @@ impl RpcTransportAdmission {
     /// Take the original physical and handshake positions without waiting or
     /// IO. Call outside every State/cache/receiver lock: the original author
     /// publishes observer transitions and permit Drop may wake another task.
-    pub fn try_reserve_frontend_dial(
+    pub fn try_reserve_coordinator_dial(
         &self,
-        lane: FrontendRpcLane,
-    ) -> std::io::Result<FrontendDialReservation> {
-        if self.role() != TransportRole::Frontend {
+        lane: CoordinatorRpcLane,
+    ) -> std::io::Result<CoordinatorDialReservation> {
+        if self.role() != TransportRole::Coordinator {
             return Err(std::io::ErrorKind::InvalidInput.into());
         }
-        if self.frontend_outgoing_is_closed() {
+        if self.coordinator_outgoing_is_closed() {
             return Err(std::io::ErrorKind::ConnectionAborted.into());
         }
         let original = match self.try_dial_lane(lane) {
             Ok(original) => original,
-            Err(_) if self.frontend_outgoing_is_closed() => {
+            Err(_) if self.coordinator_outgoing_is_closed() => {
                 return Err(std::io::ErrorKind::ConnectionAborted.into());
             }
             Err(error) => return Err(error),
         };
-        if self.frontend_outgoing_is_closed() {
+        if self.coordinator_outgoing_is_closed() {
             drop(original);
             return Err(std::io::ErrorKind::ConnectionAborted.into());
         }
-        Ok(FrontendDialReservation {
+        Ok(CoordinatorDialReservation {
             original,
             admission: self.clone(),
             lane,
@@ -72,7 +72,7 @@ impl RpcTransportAdmission {
     }
 }
 
-impl FrontendDialReservation {
+impl CoordinatorDialReservation {
     /// MOVE the exact original holder into Tonic's connector. The first call
     /// does not acquire again; reconnect uses the same original author and
     /// refuses immediately if no local position exists. No hidden local wait,
@@ -115,7 +115,7 @@ impl FrontendDialReservation {
                 // Original Semaphore::close prevents new reconnect holders.
                 // A first holder reserved before close is checked again before
                 // starting IO. A later close does not counterfeit its exit.
-                if admission.frontend_outgoing_is_closed() {
+                if admission.coordinator_outgoing_is_closed() {
                     return Err(std::io::ErrorKind::ConnectionAborted.into());
                 }
                 let io = connector.connect().await.map_err(std::io::Error::other)?;

@@ -41,7 +41,7 @@ const ADMINISTRATIVE: (i64, &str, &str) = (38, "ADMINISTRATIVELY_KILLED", "USER_
 const NOT_FOUND: (i64, &str, &str) = (5, "NOT_FOUND", "USER_ERROR");
 const NOT_SUPPORTED: (i64, &str, &str) = (13, "NOT_SUPPORTED", "USER_ERROR");
 
-pub(super) fn apply_frontend_overrides(
+pub(super) fn apply_coordinator_overrides(
     overlay: &mut novarocks_cluster_harness::CrossProcessConfigOverlay,
 ) {
     use novarocks_cluster_harness::{RoleFile, RoleTarget};

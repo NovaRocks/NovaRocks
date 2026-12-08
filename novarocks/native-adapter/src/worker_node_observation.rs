@@ -339,7 +339,7 @@ impl NodeObservationStream {
                 execution.attempt_id().get(),
                 identity.stage_id().get(),
                 identity.task_id().get(),
-                identity.backend_process_id(),
+                identity.worker_process_id(),
                 receipt.version().get(),
                 claim.token,
             );

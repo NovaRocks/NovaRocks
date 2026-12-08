@@ -43,7 +43,7 @@ pub enum QueryCancellationReason {
     },
     /// The bounded FE-local drain deadline expired before the attempt
     /// completed. This remains distinct from an ordinary statement deadline.
-    FrontendDrainDeadlineExceeded {
+    CoordinatorDrainDeadlineExceeded {
         timeout_ms: u64,
     },
     ServerShutdown,
@@ -93,7 +93,7 @@ impl QueryCancellationSource {
 /// A cloned, read-only observation capability for one statement.
 ///
 /// CLS-R2 boundary: the cancellation *authority* (who admits a statement and
-/// who trips it) moves to the frontend; this read-only observation value stays
+/// who trips it) moves to the coordinator; this read-only observation value stays
 /// with the aggregate package because `connector` and `server` still observe
 /// it. Those consumers leave with CLS-R5 and CLS-R4 respectively.
 #[derive(Clone)]
@@ -215,8 +215,8 @@ fn governed_reason(
                 timeout_ms: timeout_ms.unwrap_or(0),
             }
         }
-        novarocks_workload_control::CancellationReason::FrontendDrainDeadlineExceeded => {
-            QueryCancellationReason::FrontendDrainDeadlineExceeded {
+        novarocks_workload_control::CancellationReason::CoordinatorDrainDeadlineExceeded => {
+            QueryCancellationReason::CoordinatorDrainDeadlineExceeded {
                 timeout_ms: timeout_ms.unwrap_or(0),
             }
         }

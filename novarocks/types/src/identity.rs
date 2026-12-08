@@ -24,16 +24,16 @@ use uuid::Uuid;
 /// A backend generates this identifier once during process startup. It is not
 /// a durable membership id and is never reused after a restart.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
-pub struct BackendProcessId(Uuid);
+pub struct WorkerProcessId(Uuid);
 
 /// Transport-neutral validation failure for a backend process identity.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum BackendProcessIdentityError {
+pub enum WorkerProcessIdentityError {
     Nil,
     NotUuidV7,
 }
 
-impl fmt::Display for BackendProcessIdentityError {
+impl fmt::Display for WorkerProcessIdentityError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
             Self::Nil => "backend process id must not be nil",
@@ -42,25 +42,25 @@ impl fmt::Display for BackendProcessIdentityError {
     }
 }
 
-impl std::error::Error for BackendProcessIdentityError {}
+impl std::error::Error for WorkerProcessIdentityError {}
 
-impl BackendProcessId {
+impl WorkerProcessId {
     /// Allocates a fresh process-lifetime UUIDv7 identity.
     pub fn new_v7() -> Self {
         Self(Uuid::now_v7())
     }
 
-    pub fn try_from_uuid(value: Uuid) -> Result<Self, BackendProcessIdentityError> {
+    pub fn try_from_uuid(value: Uuid) -> Result<Self, WorkerProcessIdentityError> {
         if value.is_nil() {
-            return Err(BackendProcessIdentityError::Nil);
+            return Err(WorkerProcessIdentityError::Nil);
         }
         if value.get_version_num() != 7 {
-            return Err(BackendProcessIdentityError::NotUuidV7);
+            return Err(WorkerProcessIdentityError::NotUuidV7);
         }
         Ok(Self(value))
     }
 
-    pub fn try_from_bytes(value: [u8; 16]) -> Result<Self, BackendProcessIdentityError> {
+    pub fn try_from_bytes(value: [u8; 16]) -> Result<Self, WorkerProcessIdentityError> {
         Self::try_from_uuid(Uuid::from_bytes(value))
     }
 
@@ -73,65 +73,65 @@ impl BackendProcessId {
     }
 }
 
-impl fmt::Display for BackendProcessId {
+impl fmt::Display for WorkerProcessId {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(formatter)
     }
 }
 
-impl std::str::FromStr for BackendProcessId {
-    type Err = BackendProcessIdentityError;
+impl std::str::FromStr for WorkerProcessId {
+    type Err = WorkerProcessIdentityError;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        let value = Uuid::parse_str(value).map_err(|_| BackendProcessIdentityError::NotUuidV7)?;
+        let value = Uuid::parse_str(value).map_err(|_| WorkerProcessIdentityError::NotUuidV7)?;
         Self::try_from_uuid(value)
     }
 }
 
-/// Process-lifetime identity for one frontend process.
+/// Process-lifetime identity for one coordinator process.
 ///
-/// A frontend mints this identifier once per process start. It fences query
-/// context ownership across frontend restarts so that a request from a dead
-/// frontend incarnation can never be applied under a live owner. It is not a
+/// A coordinator mints this identifier once per process start. It fences query
+/// context ownership across coordinator restarts so that a request from a dead
+/// coordinator incarnation can never be applied under a live owner. It is not a
 /// health proof: application liveness is carried by the query execution lease.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
-pub struct FrontendProcessId(Uuid);
+pub struct CoordinatorProcessId(Uuid);
 
-/// Transport-neutral validation failure for a frontend process identity.
+/// Transport-neutral validation failure for a coordinator process identity.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum FrontendProcessIdentityError {
+pub enum CoordinatorProcessIdentityError {
     Nil,
     NotUuidV7,
 }
 
-impl fmt::Display for FrontendProcessIdentityError {
+impl fmt::Display for CoordinatorProcessIdentityError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
-            Self::Nil => "frontend process id must not be nil",
-            Self::NotUuidV7 => "frontend process id must be UUIDv7",
+            Self::Nil => "coordinator process id must not be nil",
+            Self::NotUuidV7 => "coordinator process id must be UUIDv7",
         })
     }
 }
 
-impl std::error::Error for FrontendProcessIdentityError {}
+impl std::error::Error for CoordinatorProcessIdentityError {}
 
-impl FrontendProcessId {
+impl CoordinatorProcessId {
     /// Allocates a fresh process-lifetime UUIDv7 identity.
     pub fn new_v7() -> Self {
         Self(Uuid::now_v7())
     }
 
-    pub fn try_from_uuid(value: Uuid) -> Result<Self, FrontendProcessIdentityError> {
+    pub fn try_from_uuid(value: Uuid) -> Result<Self, CoordinatorProcessIdentityError> {
         if value.is_nil() {
-            return Err(FrontendProcessIdentityError::Nil);
+            return Err(CoordinatorProcessIdentityError::Nil);
         }
         if value.get_version_num() != 7 {
-            return Err(FrontendProcessIdentityError::NotUuidV7);
+            return Err(CoordinatorProcessIdentityError::NotUuidV7);
         }
         Ok(Self(value))
     }
 
-    pub fn try_from_bytes(value: [u8; 16]) -> Result<Self, FrontendProcessIdentityError> {
+    pub fn try_from_bytes(value: [u8; 16]) -> Result<Self, CoordinatorProcessIdentityError> {
         Self::try_from_uuid(Uuid::from_bytes(value))
     }
 
@@ -144,17 +144,18 @@ impl FrontendProcessId {
     }
 }
 
-impl fmt::Display for FrontendProcessId {
+impl fmt::Display for CoordinatorProcessId {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(formatter)
     }
 }
 
-impl std::str::FromStr for FrontendProcessId {
-    type Err = FrontendProcessIdentityError;
+impl std::str::FromStr for CoordinatorProcessId {
+    type Err = CoordinatorProcessIdentityError;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        let value = Uuid::parse_str(value).map_err(|_| FrontendProcessIdentityError::NotUuidV7)?;
+        let value =
+            Uuid::parse_str(value).map_err(|_| CoordinatorProcessIdentityError::NotUuidV7)?;
         Self::try_from_uuid(value)
     }
 }
@@ -211,7 +212,7 @@ impl QueryId {
     }
 
     /// Returns the process attribution carried by a query id allocated by the
-    /// frontend allocator.  A non-positive low half is not an
+    /// coordinator allocator.  A non-positive low half is not an
     /// attributable local sequence and is therefore rejected rather than
     /// guessed.
     pub const fn process_attribution(self) -> Option<QueryIdAttribution> {
@@ -312,7 +313,7 @@ impl PartialOrd for QueryExecutionId {
 
 /// Nonzero, never-reused logical stage identity inside one query execution.
 ///
-/// The frontend planner and coordinator freeze stage ids; a transport retry
+/// The coordinator planner and coordinator freeze stage ids; a transport retry
 /// never re-mints one, and an id is never reused inside the same
 /// [`QueryExecutionId`].
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -490,24 +491,24 @@ mod tests {
     use std::collections::{BTreeSet, HashSet};
 
     use super::{
-        AttemptId, BackendProcessId, BackendProcessIdentityError, ExecutionIdentityError,
-        FrontendProcessId, FrontendProcessIdentityError, LocalQuerySequence, QueryExecutionId,
-        QueryId, QueryIdAttribution, QueryProcessNamespace, StageId, TaskId, UniqueId, format_uuid,
+        AttemptId, CoordinatorProcessId, CoordinatorProcessIdentityError, ExecutionIdentityError,
+        LocalQuerySequence, QueryExecutionId, QueryId, QueryIdAttribution, QueryProcessNamespace,
+        StageId, TaskId, UniqueId, WorkerProcessId, WorkerProcessIdentityError, format_uuid,
     };
     use uuid::Uuid;
 
     #[test]
-    fn backend_process_id_is_exact_uuid_v7_and_non_nil() {
-        let id = BackendProcessId::new_v7();
-        assert_eq!(BackendProcessId::try_from_bytes(id.to_bytes()), Ok(id));
+    fn worker_process_id_is_exact_uuid_v7_and_non_nil() {
+        let id = WorkerProcessId::new_v7();
+        assert_eq!(WorkerProcessId::try_from_bytes(id.to_bytes()), Ok(id));
         assert_eq!(id.as_uuid().get_version_num(), 7);
         assert_eq!(
-            BackendProcessId::try_from_uuid(Uuid::nil()),
-            Err(BackendProcessIdentityError::Nil)
+            WorkerProcessId::try_from_uuid(Uuid::nil()),
+            Err(WorkerProcessIdentityError::Nil)
         );
         assert_eq!(
-            BackendProcessId::try_from_uuid(Uuid::new_v4()),
-            Err(BackendProcessIdentityError::NotUuidV7)
+            WorkerProcessId::try_from_uuid(Uuid::new_v4()),
+            Err(WorkerProcessIdentityError::NotUuidV7)
         );
     }
 
@@ -594,19 +595,19 @@ mod tests {
     }
 
     #[test]
-    fn frontend_process_id_is_exact_uuid_v7_and_non_nil() {
-        let id = FrontendProcessId::new_v7();
-        assert_eq!(FrontendProcessId::try_from_bytes(id.to_bytes()), Ok(id));
+    fn coordinator_process_id_is_exact_uuid_v7_and_non_nil() {
+        let id = CoordinatorProcessId::new_v7();
+        assert_eq!(CoordinatorProcessId::try_from_bytes(id.to_bytes()), Ok(id));
         assert_eq!(id.as_uuid().get_version_num(), 7);
         assert_eq!(
-            FrontendProcessId::try_from_uuid(Uuid::nil()),
-            Err(FrontendProcessIdentityError::Nil)
+            CoordinatorProcessId::try_from_uuid(Uuid::nil()),
+            Err(CoordinatorProcessIdentityError::Nil)
         );
         assert_eq!(
-            FrontendProcessId::try_from_uuid(Uuid::new_v4()),
-            Err(FrontendProcessIdentityError::NotUuidV7)
+            CoordinatorProcessId::try_from_uuid(Uuid::new_v4()),
+            Err(CoordinatorProcessIdentityError::NotUuidV7)
         );
-        assert_ne!(FrontendProcessId::new_v7(), id);
+        assert_ne!(CoordinatorProcessId::new_v7(), id);
     }
 
     #[test]

@@ -17,7 +17,7 @@
 
 //! Explicit custody in the original ledger, independent of consumer exit.
 //!
-//! Private substrate only: a Frontend receiver must separately keep its exact
+//! Private substrate only: a Coordinator receiver must separately keep its exact
 //! cohort/proof and this unique capability in a finite, funded stable location.
 
 use super::*;

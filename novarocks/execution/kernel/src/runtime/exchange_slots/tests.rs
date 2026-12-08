@@ -40,7 +40,7 @@ fn limits(floor: usize, cap: usize, floating: usize) -> ExchangeFlowLimits {
 fn registration(query: i64, ordinal: u32, senders: u32) -> ExchangeSlotRegistration {
     let execution =
         QueryExecutionId::new(QueryId::new(1, query), AttemptId::new(1).unwrap()).unwrap();
-    static BACKEND: LazyLock<BackendProcessId> = LazyLock::new(BackendProcessId::new_v7);
+    static BACKEND: LazyLock<WorkerProcessId> = LazyLock::new(WorkerProcessId::new_v7);
     let backend = *BACKEND;
     let destination = TaskIdentity::new(
         execution,
@@ -50,7 +50,7 @@ fn registration(query: i64, ordinal: u32, senders: u32) -> ExchangeSlotRegistrat
     );
     let kernel = UniqueId::new(query, i64::from(ordinal));
     let node = FragmentNodeId::new(7);
-    let source_backend = BackendProcessId::new_v7();
+    let source_backend = WorkerProcessId::new_v7();
     let streams = (0..senders)
         .map(|sender| {
             ExchangeStreamIdentity::try_new(
@@ -651,7 +651,7 @@ fn listener_callbacks_reenter_reads_and_retain_the_final_close_facts() {
     );
     assert!(
         registry
-            .sender_states(stream.source().task().backend_process_id(), None, 1)
+            .sender_states(stream.source().task().worker_process_id(), None, 1)
             .is_empty()
     );
     assert_eq!(registry.snapshot().registered_instances, 0);
@@ -661,7 +661,7 @@ fn listener_callbacks_reenter_reads_and_retain_the_final_close_facts() {
 fn sender_state_pages_are_bounded_and_use_exact_sender_processes() {
     let registry = ExchangeSlotRegistry::new(limits(1, 1, 0));
     let config = registration(1, 1, 3);
-    let sender = config.streams[0].source().task().backend_process_id();
+    let sender = config.streams[0].source().task().worker_process_id();
     let instance = registry.register(config.clone()).unwrap();
     let first = registry.sender_states(sender, None, 2);
     assert_eq!(first.len(), 2);
@@ -674,7 +674,7 @@ fn sender_state_pages_are_bounded_and_use_exact_sender_processes() {
     );
     assert!(
         registry
-            .sender_states(BackendProcessId::new_v7(), None, 2)
+            .sender_states(WorkerProcessId::new_v7(), None, 2)
             .is_empty()
     );
     retire(&instance, &config.streams);

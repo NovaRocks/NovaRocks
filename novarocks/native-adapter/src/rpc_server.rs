@@ -276,13 +276,13 @@ impl RpcListener {
                     listener_admission.admission.role()
                 ),
                 (
-                    RpcEndpointDomain::BackendData,
+                    RpcEndpointDomain::WorkerData,
                     TransportClass::Data,
-                    TransportRole::Backend
+                    TransportRole::Worker
                 ) | (
-                    RpcEndpointDomain::BackendControl,
+                    RpcEndpointDomain::WorkerControl,
                     TransportClass::Control,
-                    TransportRole::Backend
+                    TransportRole::Worker
                 )
             );
             if !compatible {
@@ -291,7 +291,7 @@ impl RpcListener {
         }
         let descriptor_capacity =
             crate::rpc_fd_capacity::verify_rpc_file_descriptor_capacity_for_role(
-                novarocks_types::ClusterRole::Be,
+                novarocks_types::ClusterRole::Worker,
             )
             .map_err(|error| format!("verify {role_label} RPC descriptor capacity: {error}"))?;
         tracing::info!(
@@ -329,7 +329,7 @@ impl RpcListener {
                     let runtime = tokio::runtime::Builder::new_multi_thread()
                         .enable_all()
                         .worker_threads(match domain {
-                            RpcEndpointDomain::BackendControl => {
+                            RpcEndpointDomain::WorkerControl => {
                                 ingress_config.control_worker_threads
                             }
                             _ => ingress_config.worker_threads,
@@ -353,11 +353,11 @@ impl RpcListener {
                             // The explicit endpoint domain owns runtime admission
                             // and generated-service limits. Labels are diagnostic.
                             let (request_limit, response_limit) = match domain {
-                                RpcEndpointDomain::BackendData => (
+                                RpcEndpointDomain::WorkerData => (
                                     ingress_config.ordinary_request_max_bytes,
                                     ingress_config.ordinary_response_max_bytes,
                                 ),
-                                RpcEndpointDomain::BackendControl => (
+                                RpcEndpointDomain::WorkerControl => (
                                     ingress_config.control_request_max_bytes,
                                     ingress_config.control_response_max_bytes,
                                 ),
@@ -1107,7 +1107,7 @@ mod tests {
             async { Ok::<_, std::convert::Infallible>(tonic::Status::ok("").into_http()) }
         });
         let rejected = failures.clone();
-        let mut service = crate::backend_test_support::test_backend_rpc_trust()
+        let mut service = crate::worker_test_support::test_backend_rpc_trust()
             .server_admission()
             .listener_layer()
             .with_authentication_failure_observer(Arc::new(move || {

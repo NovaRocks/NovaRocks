@@ -170,7 +170,7 @@ impl ExchangeReceiverPort for TestPort {
     }
     fn unit_sender_states(
         &self,
-        sender: BackendProcessId,
+        sender: WorkerProcessId,
         after: Option<ExchangeStreamIdentity>,
         limit: usize,
     ) -> Result<Vec<ExchangeStreamObservation>, FailureFact> {
@@ -180,7 +180,7 @@ impl ExchangeReceiverPort for TestPort {
             .unwrap()
             .iter()
             .filter(|(stream, _)| {
-                stream.source().task().backend_process_id() == sender
+                stream.source().task().worker_process_id() == sender
                     && after.is_none_or(|after| **stream > after)
             })
             .take(limit)
@@ -311,7 +311,7 @@ fn feed_publication_uses_the_service_origin_inside_query_work() {
         }
     }
 
-    let authority = crate::backend_test_support::test_memory_authority();
+    let authority = crate::worker_test_support::test_memory_authority();
     let service = authority
         .create_account(AccountKind::Service, ExternalRef::NONE)
         .unwrap();
@@ -509,7 +509,7 @@ fn observation_peer_metadata_uses_lifecycles_without_a_second_peer_quota() {
     let feeds = (0..33)
         .map(|_| {
             let mut request = subscription(base, 1);
-            request.pair.sender = BackendProcessId::new_v7();
+            request.pair.sender = WorkerProcessId::new_v7();
             publisher.subscribe(request, None).unwrap()
         })
         .collect::<Vec<_>>();
@@ -710,7 +710,7 @@ fn installed_plane(
         crate::exchange_data_plane::RpcExchangeDataPlane::new(
             port,
             capabilities.clone(),
-            stream.destination().backend_process_id(),
+            stream.destination().worker_process_id(),
         ),
         capabilities,
     )
@@ -731,7 +731,7 @@ fn worker_exact_route_authorizes_unit_piggyback_demand_and_stop_roundtrips() {
     .unwrap();
     let port = Arc::new(TestPort::default());
     let (plane, _capabilities) = installed_plane(stream, port.clone());
-    let sender = stream.source().task().backend_process_id();
+    let sender = stream.source().task().worker_process_id();
     let first = ExchangeUnitDemand {
         sequence: ExchangeUnitSequence::try_new(1).unwrap(),
         wire_bytes: 3,
@@ -816,17 +816,17 @@ fn worker_exact_route_authorizes_unit_piggyback_demand_and_stop_roundtrips() {
 #[test]
 fn subscription_validates_authenticated_pair_zero_generation_and_missing_receiver_owner() {
     let base = base_stream();
-    let sender = base.source().task().backend_process_id();
+    let sender = base.source().task().worker_process_id();
     let port = Arc::new(TestPort::default());
     let plane = crate::exchange_data_plane::RpcExchangeDataPlane::new(
         port,
         novarocks_worker::TaskInboundCapabilities::new(),
-        base.destination().backend_process_id(),
+        base.destination().worker_process_id(),
     );
     let request = codec::encode_grant_subscription(subscription(base, 1));
     assert_eq!(
         plane
-            .subscribe_unit_grants(request.clone(), BackendProcessId::new_v7(), None)
+            .subscribe_unit_grants(request.clone(), WorkerProcessId::new_v7(), None)
             .err()
             .unwrap()
             .code(),
@@ -845,7 +845,7 @@ fn subscription_validates_authenticated_pair_zero_generation_and_missing_receive
     let unavailable = crate::exchange_data_plane::RpcExchangeDataPlane::new(
         Arc::new(UnavailableExchangeReceiverPort),
         novarocks_worker::TaskInboundCapabilities::new(),
-        base.destination().backend_process_id(),
+        base.destination().worker_process_id(),
     );
     let error = unavailable
         .subscribe_unit_grants(request, sender, None)
@@ -863,7 +863,7 @@ fn caller_projection_requires_verified_backend_extension() {
         DeploymentId, RpcCallerSubject, RpcProcessIdentity, RpcServerAdmission, RpcTransportMode,
         RpcTrust, ValidatedSharedSecret,
     };
-    let process = BackendProcessId::new_v7();
+    let process = WorkerProcessId::new_v7();
     let trust = RpcTrust::new(
         DeploymentId::parse("unit-test").unwrap(),
         ValidatedSharedSecret::new(novarocks_secret::SecretValue::new(
@@ -874,7 +874,7 @@ fn caller_projection_requires_verified_backend_extension() {
         RpcTransportMode::Disabled,
     );
     trust
-        .bind_process_identity(RpcProcessIdentity::Backend(process))
+        .bind_process_identity(RpcProcessIdentity::Worker(process))
         .unwrap();
     let mut request = tonic::Request::new(());
     assert_eq!(
@@ -965,10 +965,10 @@ impl crate::catalog_prune_rpc::CatalogReachabilityAuthority for UnusedIngress {
         unreachable!()
     }
 }
-impl crate::runtime_filter_rpc::BackendRuntimeFilterEnvelopeIngress for UnusedIngress {
+impl crate::runtime_filter_rpc::WorkerRuntimeFilterEnvelopeIngress for UnusedIngress {
     fn accept(
         &self,
-        _: crate::runtime_filter_rpc::BackendRuntimeFilterEnvelope,
+        _: crate::runtime_filter_rpc::WorkerRuntimeFilterEnvelope,
     ) -> novarocks_worker::runtime_filter::domain::BackendIngressResult {
         unreachable!()
     }
@@ -988,7 +988,7 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
     use novarocks_proto_codec::rpc::RpcEndpointDomain;
     use novarocks_rpc_trust::{RpcIncomingAdapter, RpcProcessIdentity};
 
-    let authority = crate::backend_test_support::test_memory_authority();
+    let authority = crate::worker_test_support::test_memory_authority();
     let peer_service = authority
         .create_account(
             novarocks_memory::AccountKind::Service,
@@ -1007,20 +1007,20 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
     .unwrap();
     let port = Arc::new(TestPort::default());
     let (_, capabilities) = installed_plane(stream, port.clone());
-    let trust = crate::backend_test_support::test_backend_rpc_trust();
+    let trust = crate::worker_test_support::test_backend_rpc_trust();
     trust
-        .bind_process_identity(RpcProcessIdentity::Backend(
-            stream.source().task().backend_process_id(),
+        .bind_process_identity(RpcProcessIdentity::Worker(
+            stream.source().task().worker_process_id(),
         ))
         .unwrap();
-    let receiver_trust = crate::backend_test_support::test_backend_rpc_trust();
+    let receiver_trust = crate::worker_test_support::test_backend_rpc_trust();
     receiver_trust
-        .bind_process_identity(RpcProcessIdentity::Backend(
-            stream.destination().backend_process_id(),
+        .bind_process_identity(RpcProcessIdentity::Worker(
+            stream.destination().worker_process_id(),
         ))
         .unwrap();
-    let descriptor = novarocks_execution_contract::BackendProcessDescriptor::try_new(
-        stream.destination().backend_process_id(),
+    let descriptor = novarocks_execution_contract::WorkerProcessDescriptor::try_new(
+        stream.destination().worker_process_id(),
         RuntimeEndpoint::new("127.0.0.1", 9090).unwrap(),
         RuntimeEndpoint::new("127.0.0.1", 9091).unwrap(),
         "test",
@@ -1029,13 +1029,13 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
         1,
     )
     .unwrap();
-    let service = crate::backend_rpc_service::BackendRpcService::new(
+    let service = crate::worker_rpc_service::WorkerRpcService::new(
         Arc::new(UnusedIngress),
         Arc::new(UnusedIngress),
         Arc::new(UnusedIngress),
         port.clone(),
         capabilities.clone(),
-        crate::backend_heartbeat::BackendHeartbeatResponder::new(
+        crate::worker_heartbeat::WorkerHeartbeatResponder::new(
             descriptor,
             Arc::new(novarocks_worker::WorkerDrainState::new()),
             Arc::new(UnusedIngress),
@@ -1048,7 +1048,7 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
         receiver_trust,
         RpcIncomingAdapter::plaintext(),
         "exchange-unit-test",
-        RpcEndpointDomain::BackendData,
+        RpcEndpointDomain::WorkerData,
         "exchange-unit-test",
         || {},
         || {},
@@ -1061,10 +1061,10 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
         None,
     )
     .unwrap();
-    let runtime = BackendDataRuntime::new(
+    let runtime = WorkerDataRuntime::new(
         tokio::runtime::Handle::current(),
         trust,
-        crate::BackendRpcTransport::Plaintext,
+        crate::WorkerRpcTransport::Plaintext,
         crate::TransportMessageLimits::DEFAULT,
     )
     .with_transport_memory_observation(peer_observation);
@@ -1073,7 +1073,7 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
         RuntimeEndpoint::from_socket_addr(server.bound_addr())
             .rpc_endpoint()
             .clone(),
-        stream.destination().backend_process_id(),
+        stream.destination().worker_process_id(),
     );
     let result = tokio::time::timeout(Duration::from_secs(8), async {
         let first = ExchangeUnitDemand { sequence: ExchangeUnitSequence::try_new(1).unwrap(), wire_bytes: 3 };
@@ -1160,7 +1160,7 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
         ] {
             let destination = TaskIdentity::new(
                 stream.destination().query_execution_id(), stream.destination().stage_id(),
-                novarocks_types::TaskId::new(ordinal).unwrap(), stream.destination().backend_process_id(),
+                novarocks_types::TaskId::new(ordinal).unwrap(), stream.destination().worker_process_id(),
             );
             let closed = ExchangeStreamIdentity::try_new(
                 stream.source(), destination, UniqueId::new(91844, i64::from(ordinal)), stream.destination_node(),
@@ -1225,7 +1225,7 @@ fn all_three_unit_methods_share_one_frozen_exchange_connection_quota() {
     use crate::rpc_channel_identity::InlineRpcChannelIdentity;
     use crate::rpc_connection_key_capacity::RpcConnectionKeyCapacity;
     use novarocks_proto_codec::rpc::RpcMethod;
-    let peer = BackendProcessId::new_v7();
+    let peer = WorkerProcessId::new_v7();
     let endpoint = RuntimeEndpoint::new("127.0.0.1", 9090).unwrap();
     let identity = |method| {
         InlineRpcChannelIdentity::from_parts(Some(peer), endpoint.rpc_endpoint(), method).unwrap()
@@ -1342,7 +1342,7 @@ struct RealUnitReceiverFixture {
     key: ExchangeReceiverKey,
     registry_key: novarocks_execution::runtime::exchange::ExchangeKey,
     descriptor: Arc<novarocks_execution_contract::TaskDescriptor>,
-    _preparation: crate::backend_task_execution::node_test_support::RpcNodePreparation,
+    _preparation: crate::worker_task_execution::node_test_support::RpcNodePreparation,
 }
 
 #[cfg(novarocks_dev_controls)]
@@ -1384,11 +1384,11 @@ fn real_unit_receiver_fixture(
                 sink_io_max_blocking_threads: 1,
             },
             Arc::new(functions.seal().unwrap()),
-            crate::backend_test_support::test_memory_authority(),
+            crate::worker_test_support::test_memory_authority(),
         )
         .unwrap(),
     );
-    let preparation = crate::backend_task_execution::node_test_support::RpcNodePreparation::new(
+    let preparation = crate::worker_task_execution::node_test_support::RpcNodePreparation::new(
         stream.destination(),
     );
     let owner = Arc::new(
@@ -1474,20 +1474,20 @@ fn start_real_unit_receiver_service(
     use novarocks_rpc_trust::{RpcIncomingAdapter, RpcProcessIdentity};
     let capabilities = novarocks_worker::TaskInboundCapabilities::new();
     capabilities.install(descriptor).unwrap();
-    let trust = crate::backend_test_support::test_backend_rpc_trust();
+    let trust = crate::worker_test_support::test_backend_rpc_trust();
     trust
-        .bind_process_identity(RpcProcessIdentity::Backend(
-            stream.source().task().backend_process_id(),
+        .bind_process_identity(RpcProcessIdentity::Worker(
+            stream.source().task().worker_process_id(),
         ))
         .unwrap();
-    let receiver_trust = crate::backend_test_support::test_backend_rpc_trust();
+    let receiver_trust = crate::worker_test_support::test_backend_rpc_trust();
     receiver_trust
-        .bind_process_identity(RpcProcessIdentity::Backend(
-            stream.destination().backend_process_id(),
+        .bind_process_identity(RpcProcessIdentity::Worker(
+            stream.destination().worker_process_id(),
         ))
         .unwrap();
-    let backend = novarocks_execution_contract::BackendProcessDescriptor::try_new(
-        stream.destination().backend_process_id(),
+    let backend = novarocks_execution_contract::WorkerProcessDescriptor::try_new(
+        stream.destination().worker_process_id(),
         RuntimeEndpoint::new("127.0.0.1", 9090).unwrap(),
         RuntimeEndpoint::new("127.0.0.1", 9091).unwrap(),
         "test",
@@ -1496,13 +1496,13 @@ fn start_real_unit_receiver_service(
         1,
     )
     .unwrap();
-    let service = crate::backend_rpc_service::BackendRpcService::new(
+    let service = crate::worker_rpc_service::WorkerRpcService::new(
         Arc::new(UnusedIngress),
         Arc::new(UnusedIngress),
         Arc::new(UnusedIngress),
         port.clone(),
         capabilities.clone(),
-        crate::backend_heartbeat::BackendHeartbeatResponder::new(
+        crate::worker_heartbeat::WorkerHeartbeatResponder::new(
             backend,
             Arc::new(novarocks_worker::WorkerDrainState::new()),
             Arc::new(UnusedIngress),
@@ -1515,7 +1515,7 @@ fn start_real_unit_receiver_service(
         receiver_trust,
         RpcIncomingAdapter::plaintext(),
         "real-exchange-unit-test",
-        RpcEndpointDomain::BackendData,
+        RpcEndpointDomain::WorkerData,
         "real-exchange-unit-test",
         || {},
         || {},
@@ -1528,10 +1528,10 @@ fn start_real_unit_receiver_service(
         None,
     )
     .unwrap();
-    let runtime = BackendDataRuntime::new(
+    let runtime = WorkerDataRuntime::new(
         tokio::runtime::Handle::current(),
         trust,
-        crate::BackendRpcTransport::Plaintext,
+        crate::WorkerRpcTransport::Plaintext,
         crate::TransportMessageLimits::DEFAULT,
     );
     let client = Arc::new(RpcClient::new_backend_endpoint(
@@ -1539,7 +1539,7 @@ fn start_real_unit_receiver_service(
         RuntimeEndpoint::from_socket_addr(server.bound_addr())
             .rpc_endpoint()
             .clone(),
-        stream.destination().backend_process_id(),
+        stream.destination().worker_process_id(),
     ));
     (server, client, capabilities)
 }
@@ -1547,7 +1547,7 @@ fn start_real_unit_receiver_service(
 #[cfg(novarocks_dev_controls)]
 #[tokio::test]
 async fn authenticated_tonic_unknown_reply_preserves_custody_and_consumer_decoder_failure() {
-    use crate::backend_task_execution::execution_host::tests::{
+    use crate::worker_task_execution::execution_host::tests::{
         declared_exchange_recipe, encode_declared_exchange_unit,
     };
     use novarocks_execution::exec::chunk::Chunk;
@@ -1664,7 +1664,7 @@ async fn authenticated_tonic_unknown_reply_preserves_custody_and_consumer_decode
         assert!(original.detail().contains("IPC fixed-width values are too short"), "the original unit body geometry guard must author the failure: {original}");
         assert!(!original.detail().contains("recipe digest or version differs"), "the valid receiver header must reach body validation: {original}");
         assert_eq!(observation.exits.load(Ordering::Acquire), 1);
-        assert_eq!(registry.unit_sender_states(stream.source().task().backend_process_id(), None, 1)[0].facts.custody_through, 1);
+        assert_eq!(registry.unit_sender_states(stream.source().task().worker_process_id(), None, 1)[0].facts.custody_through, 1);
         assert_eq!(port.stream_close_facts(key, &[stream]).unwrap()[0].disposition, ExchangeCloseDisposition::Withdrawn);
     }).await;
     drop(release_on_exit);
@@ -1712,7 +1712,7 @@ async fn authenticated_tonic_stop_before_first_demand_fences_the_real_frozen_rec
     let (mut server, client, capabilities) =
         start_real_unit_receiver_service(stream, fixture.port.clone(), fixture.descriptor.clone());
     let result = tokio::time::timeout(Duration::from_secs(8), async {
-        let initial = registry.unit_sender_states(stream.source().task().backend_process_id(), None, 2);
+        let initial = registry.unit_sender_states(stream.source().task().worker_process_id(), None, 2);
         assert_eq!(initial.len(), 1);
         assert_eq!(initial[0].stream, stream);
         assert_eq!(initial[0].facts, facts(0, 0));
@@ -1748,7 +1748,7 @@ async fn authenticated_tonic_stop_before_first_demand_fences_the_real_frozen_rec
         let foreign_task = TaskIdentity::new(
             original.query_execution_id(), original.stage_id(),
             novarocks_types::TaskId::new(original.task_id().get().checked_add(1).unwrap()).unwrap(),
-            original.backend_process_id(),
+            original.worker_process_id(),
         );
         let foreign = ExchangeStreamIdentity::try_new(
             ExchangeSource::new(foreign_task, stream.source().task_key(), stream.source().sender_ordinal()),
@@ -1757,7 +1757,7 @@ async fn authenticated_tonic_stop_before_first_demand_fences_the_real_frozen_rec
         for absent in [foreign, sibling(stream, stream.destination_node().get() as usize + 1)] {
             assert!(demand(&client, absent, codec::ExchangeDemandOperation::StopSender).await.is_err());
         }
-        assert_eq!(registry.unit_sender_states(original.backend_process_id(), None, 2), vec![ExchangeStreamObservation { stream, facts: stopped }]);
+        assert_eq!(registry.unit_sender_states(original.worker_process_id(), None, 2), vec![ExchangeStreamObservation { stream, facts: stopped }]);
         let flow = registry.try_flow_snapshot().expect("original real slot ledger is observable");
         assert_eq!(flow.live_instances, 1);
         assert_eq!((flow.in_use, flow.decoding, flow.pending_demands, flow.floating_in_use, flow.max_instance_in_use), (0, 0, 0, 0, 0));
@@ -1818,20 +1818,20 @@ async fn tonic_exchange_accepts_a_unit_above_64_mib_and_refuses_a_smaller_receiv
     let port = Arc::new(TestPort::default());
     port.grantable.store(wide as u64, Ordering::Relaxed);
     let (_, capabilities) = installed_plane(stream, port.clone());
-    let trust = crate::backend_test_support::test_backend_rpc_trust();
+    let trust = crate::worker_test_support::test_backend_rpc_trust();
     trust
-        .bind_process_identity(RpcProcessIdentity::Backend(
-            stream.source().task().backend_process_id(),
+        .bind_process_identity(RpcProcessIdentity::Worker(
+            stream.source().task().worker_process_id(),
         ))
         .unwrap();
-    let receiver_trust = crate::backend_test_support::test_backend_rpc_trust();
+    let receiver_trust = crate::worker_test_support::test_backend_rpc_trust();
     receiver_trust
-        .bind_process_identity(RpcProcessIdentity::Backend(
-            stream.destination().backend_process_id(),
+        .bind_process_identity(RpcProcessIdentity::Worker(
+            stream.destination().worker_process_id(),
         ))
         .unwrap();
-    let descriptor = novarocks_execution_contract::BackendProcessDescriptor::try_new(
-        stream.destination().backend_process_id(),
+    let descriptor = novarocks_execution_contract::WorkerProcessDescriptor::try_new(
+        stream.destination().worker_process_id(),
         RuntimeEndpoint::new("127.0.0.1", 9090).unwrap(),
         RuntimeEndpoint::new("127.0.0.1", 9091).unwrap(),
         "test",
@@ -1840,13 +1840,13 @@ async fn tonic_exchange_accepts_a_unit_above_64_mib_and_refuses_a_smaller_receiv
         1,
     )
     .unwrap();
-    let service = crate::backend_rpc_service::BackendRpcService::new(
+    let service = crate::worker_rpc_service::WorkerRpcService::new(
         Arc::new(UnusedIngress),
         Arc::new(UnusedIngress),
         Arc::new(UnusedIngress),
         port.clone(),
         capabilities,
-        crate::backend_heartbeat::BackendHeartbeatResponder::new(
+        crate::worker_heartbeat::WorkerHeartbeatResponder::new(
             descriptor,
             Arc::new(novarocks_worker::WorkerDrainState::new()),
             Arc::new(UnusedIngress),
@@ -1859,7 +1859,7 @@ async fn tonic_exchange_accepts_a_unit_above_64_mib_and_refuses_a_smaller_receiv
         receiver_trust,
         RpcIncomingAdapter::plaintext(),
         "exchange-wide-unit-test",
-        RpcEndpointDomain::BackendData,
+        RpcEndpointDomain::WorkerData,
         "exchange-wide-unit-test",
         || {},
         || {},
@@ -1875,10 +1875,10 @@ async fn tonic_exchange_accepts_a_unit_above_64_mib_and_refuses_a_smaller_receiv
         None,
     )
     .unwrap();
-    let runtime = BackendDataRuntime::new(
+    let runtime = WorkerDataRuntime::new(
         tokio::runtime::Handle::current(),
         trust,
-        crate::BackendRpcTransport::Plaintext,
+        crate::WorkerRpcTransport::Plaintext,
         crate::TransportMessageLimits {
             ordinary_request_max_bytes: wide,
             ordinary_response_max_bytes: wide,
@@ -1891,7 +1891,7 @@ async fn tonic_exchange_accepts_a_unit_above_64_mib_and_refuses_a_smaller_receiv
         RuntimeEndpoint::from_socket_addr(server.bound_addr())
             .rpc_endpoint()
             .clone(),
-        stream.destination().backend_process_id(),
+        stream.destination().worker_process_id(),
     );
     let payload = Bytes::from(vec![7u8; payload_len]);
     let demand = ExchangeUnitDemand {

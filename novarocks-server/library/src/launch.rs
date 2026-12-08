@@ -351,12 +351,12 @@ pub(crate) fn role_observations(
         vec![
             RoleObservation::new(
                 location.etc_dir(args.coordinator_etc_dir.as_deref()),
-                Some(ClusterRole::Fe),
+                Some(ClusterRole::Coordinator),
                 capture,
             ),
             RoleObservation::new(
                 location.etc_dir(args.worker_etc_dir.as_deref()),
-                Some(ClusterRole::Be),
+                Some(ClusterRole::Worker),
                 capture,
             ),
         ]
@@ -389,8 +389,8 @@ pub(crate) fn prepare_launch(
             )?;
             role.pid_file = Some(location.pid_file(args.pid_file.as_deref(), &role.data_dir));
             match role.role {
-                ClusterRole::Fe => ResolvedServerLaunch::Fe(role),
-                ClusterRole::Be => ResolvedServerLaunch::Be(role),
+                ClusterRole::Coordinator => ResolvedServerLaunch::Fe(role),
+                ClusterRole::Worker => ResolvedServerLaunch::Be(role),
             }
         }
         [coordinator, worker] => {
@@ -431,8 +431,8 @@ fn assign_test_sessions(resolved: &mut ResolvedServerLaunch, paths: Vec<PathBuf>
         }
         let valid = matches!(
             (&*resolved, declaration.role),
-            (ResolvedServerLaunch::Fe(_), SessionRole::Fe)
-                | (ResolvedServerLaunch::Be(_), SessionRole::Be)
+            (ResolvedServerLaunch::Fe(_), SessionRole::Coordinator)
+                | (ResolvedServerLaunch::Be(_), SessionRole::Worker)
                 | (ResolvedServerLaunch::AllInOne { .. }, _)
         );
         if !valid {
@@ -445,10 +445,10 @@ fn assign_test_sessions(resolved: &mut ResolvedServerLaunch, paths: Vec<PathBuf>
         let prepared =
             novarocks_failpoint::liveness::PreparedRoleSession::read_and_claim(&path, role)?;
         match (resolved as &mut ResolvedServerLaunch, role) {
-            (ResolvedServerLaunch::Fe(config), SessionRole::Fe)
-            | (ResolvedServerLaunch::AllInOne { fe: config, .. }, SessionRole::Fe)
-            | (ResolvedServerLaunch::Be(config), SessionRole::Be)
-            | (ResolvedServerLaunch::AllInOne { be: config, .. }, SessionRole::Be) => {
+            (ResolvedServerLaunch::Fe(config), SessionRole::Coordinator)
+            | (ResolvedServerLaunch::AllInOne { fe: config, .. }, SessionRole::Coordinator)
+            | (ResolvedServerLaunch::Be(config), SessionRole::Worker)
+            | (ResolvedServerLaunch::AllInOne { be: config, .. }, SessionRole::Worker) => {
                 config.test_session = Some(prepared)
             }
             _ => unreachable!("validated test-session role set"),
@@ -573,8 +573,8 @@ fn prepare_role_config(
 
 pub(crate) fn role_name(role: ClusterRole) -> &'static str {
     match role {
-        ClusterRole::Fe => "coordinator",
-        ClusterRole::Be => "worker",
+        ClusterRole::Coordinator => "coordinator",
+        ClusterRole::Worker => "worker",
     }
 }
 
@@ -842,7 +842,7 @@ mod tests {
             "catalog.config-dir=missing\n",
             "",
         );
-        let message = launch_error(single(ClusterRole::Fe, &path));
+        let message = launch_error(single(ClusterRole::Coordinator, &path));
         assert!(
             message.contains("coordinator") && message.contains("WrongBinding"),
             "{message}"
@@ -856,7 +856,9 @@ mod tests {
         let fe = fixture.path().join("fe");
         let be = fixture.path().join("be");
         write_config(&fe, true, "127.0.0.1", (19080, 19030, 19030), "", "");
-        assert!(launch_error(single(ClusterRole::Fe, &fe)).contains("bind endpoint conflict"));
+        assert!(
+            launch_error(single(ClusterRole::Coordinator, &fe)).contains("bind endpoint conflict")
+        );
 
         write_config(&fe, true, "0.0.0.0", (19080, 19080, 19030), "", "");
         write_config(&be, false, "127.0.0.1", (19081, 18041, 19080), "", "");
@@ -876,12 +878,15 @@ mod tests {
 
     #[test]
     fn ipv6_wildcard_overlaps_loopback_ipv4_only_with_dual_stack_coverage() {
-        let fixed =
-            BindEndpoint::observe(ClusterRole::Fe, "SQL", "127.0.0.1:18180".parse().unwrap())
-                .unwrap();
+        let fixed = BindEndpoint::observe(
+            ClusterRole::Coordinator,
+            "SQL",
+            "127.0.0.1:18180".parse().unwrap(),
+        )
+        .unwrap();
         for ipv6_only in [false, true] {
             let wildcard = BindEndpoint {
-                role: ClusterRole::Be,
+                role: ClusterRole::Worker,
                 kind: "primary",
                 address: "[::]:18180".parse().unwrap(),
                 ipv6_only,
@@ -902,14 +907,14 @@ mod tests {
                 "",
                 "",
             );
-            assert!(single(ClusterRole::Be, fixture.path()).is_err());
+            assert!(single(ClusterRole::Worker, fixture.path()).is_err());
         }
         fs::write(
             fixture.path().join("novarocks.properties"),
             "novarocks.internal-communication.port=9081\n",
         )
         .unwrap();
-        let message = launch_error(single(ClusterRole::Be, fixture.path()));
+        let message = launch_error(single(ClusterRole::Worker, fixture.path()));
         assert!(
             message.contains("novarocks.internal-communication.control-port"),
             "{message}"
@@ -923,7 +928,7 @@ mod tests {
         write_config(root, false, "127.0.0.1", (19081, 18041, 19082), "", "");
         let sidecar = root.join("novarocks.properties");
         fs::remove_file(&sidecar).unwrap();
-        let role = single(ClusterRole::Be, root).unwrap();
+        let role = single(ClusterRole::Worker, root).unwrap();
         let listeners = role.worker_rpc_listeners.unwrap();
         let published = role.rpc_trust.worker().unwrap();
         assert_eq!(listeners.bind_ip, IpAddr::V4(Ipv4Addr::LOCALHOST));
@@ -941,7 +946,7 @@ mod tests {
             &sidecar,
             "novarocks.internal-communication.port=10080\nnovarocks.internal-communication.bind-ip=127.0.0.2\nnovarocks.internal-communication.advertise-port=29080\nnovarocks.internal-communication.advertise-control-port=29081\n",
         ).unwrap();
-        let role = single(ClusterRole::Be, root).unwrap();
+        let role = single(ClusterRole::Worker, root).unwrap();
         let listeners = role.worker_rpc_listeners.unwrap();
         let published = role.rpc_trust.worker().unwrap();
         assert_eq!(listeners.bind_ip, "127.0.0.2".parse::<IpAddr>().unwrap());
@@ -961,7 +966,7 @@ mod tests {
         )
         .unwrap();
         assert!(
-            launch_error(single(ClusterRole::Be, root))
+            launch_error(single(ClusterRole::Worker, root))
                 .contains("advertised Control port must differ")
         );
         fs::write(
@@ -969,7 +974,9 @@ mod tests {
             "novarocks.internal-communication.advertise-port=0\n",
         )
         .unwrap();
-        assert!(launch_error(single(ClusterRole::Be, root)).contains("RPC port must be nonzero"));
+        assert!(
+            launch_error(single(ClusterRole::Worker, root)).contains("RPC port must be nonzero")
+        );
     }
 
     #[test]
@@ -982,7 +989,7 @@ mod tests {
         for discovery in [DEFAULT_DISCOVERY, ""] {
             fs::write(&config_path, original.replace(DEFAULT_DISCOVERY, discovery)).unwrap();
             for key in [
-                "novarocks.internal-communication.frontend-endpoint",
+                "novarocks.internal-communication.coordinator-endpoint",
                 "novarocks.cluster.backend-announce-lease-ttl-ms",
                 "novarocks.cluster.backend-announce-interval-ms",
                 "novarocks.cluster.backend-announce-initial-backoff-ms",
@@ -993,7 +1000,7 @@ mod tests {
                     format!("{key}=value-canary\n"),
                 )
                 .unwrap();
-                let diagnostic = launch_error(single(ClusterRole::Be, root));
+                let diagnostic = launch_error(single(ClusterRole::Worker, root));
                 assert!(
                     diagnostic.contains(key) && diagnostic.contains("Remove this key"),
                     "{diagnostic}"
@@ -1008,7 +1015,7 @@ mod tests {
         let fixture = tempfile::tempdir().unwrap();
         let root = fixture.path();
         write_config(root, true, "127.0.0.1", (19080, 18040, 19030), "", "");
-        let role = single(ClusterRole::Fe, root).unwrap();
+        let role = single(ClusterRole::Coordinator, root).unwrap();
         assert!(role.discovery_announce_urls.is_empty());
         assert!(role.worker_rpc_listeners.is_none());
         assert!(role.rpc_trust.worker().is_none());
@@ -1016,14 +1023,14 @@ mod tests {
         let config_path = root.join("config.properties");
         let original = fs::read_to_string(&config_path).unwrap();
         fs::write(&config_path, format!("{original}{DEFAULT_DISCOVERY}")).unwrap();
-        let role = single(ClusterRole::Fe, root).unwrap();
+        let role = single(ClusterRole::Coordinator, root).unwrap();
         assert!(role.discovery_announce_urls.is_empty());
         fs::write(
             &config_path,
             format!("{original}discovery.uri=/not-absolute\n"),
         )
         .unwrap();
-        assert!(launch_error(single(ClusterRole::Fe, root)).contains("discovery.uri"));
+        assert!(launch_error(single(ClusterRole::Coordinator, root)).contains("discovery.uri"));
         fs::write(&config_path, original).unwrap();
 
         for key in [
@@ -1041,7 +1048,7 @@ mod tests {
                 format!("novarocks.local-client.port=19030\n{key}=value-canary\n"),
             )
             .unwrap();
-            let diagnostic = launch_error(single(ClusterRole::Fe, root));
+            let diagnostic = launch_error(single(ClusterRole::Coordinator, root));
             assert!(
                 diagnostic.contains(key) && diagnostic.contains("coordinator has no RPC listener"),
                 "{diagnostic}"
@@ -1065,7 +1072,7 @@ mod tests {
         let config_path = root.join("config.properties");
         let original = fs::read_to_string(&config_path).unwrap();
         fs::write(&config_path, original.replace(DEFAULT_DISCOVERY, "")).unwrap();
-        let diagnostic = launch_error(single(ClusterRole::Be, root));
+        let diagnostic = launch_error(single(ClusterRole::Worker, root));
         assert!(diagnostic.contains("MissingValue") && diagnostic.contains("discovery.uri"));
         for invalid_uri in [
             "",
@@ -1089,7 +1096,7 @@ mod tests {
                 original.replace(DEFAULT_DISCOVERY, &format!("discovery.uri={invalid_uri}\n")),
             )
             .unwrap();
-            let diagnostic = launch_error(single(ClusterRole::Be, root));
+            let diagnostic = launch_error(single(ClusterRole::Worker, root));
             assert!(
                 diagnostic.contains("discovery.uri"),
                 "{invalid_uri}: {diagnostic}"
@@ -1104,14 +1111,14 @@ mod tests {
         )
         .unwrap();
         fs::write(&config_path, &original).unwrap();
-        let diagnostic = launch_error(single(ClusterRole::Be, root));
+        let diagnostic = launch_error(single(ClusterRole::Worker, root));
         assert!(diagnostic.contains("must use HTTPS"), "{diagnostic}");
         fs::write(&sidecar_path, sidecar).unwrap();
         fs::write(&config_path, original.replace(
             DEFAULT_DISCOVERY,
             "discovery.uri=https://ENTRY.test:443/analytics/, https://entry.test/analytics, https://[2001:db8::1]:8443/prefix%2Fpart/\n",
         )).unwrap();
-        let role = single(ClusterRole::Be, root).unwrap();
+        let role = single(ClusterRole::Worker, root).unwrap();
         assert_eq!(
             role.discovery_announce_urls
                 .iter()
@@ -1157,7 +1164,7 @@ mod tests {
             "",
             "novarocks.runtime.memory.capacity-bytes=1073741824\n",
         );
-        let role = single(ClusterRole::Be, fixture.path()).unwrap();
+        let role = single(ClusterRole::Worker, fixture.path()).unwrap();
         let authority = role.config.runtime.effective_authority_config().unwrap();
         let work = role
             .config
@@ -1193,7 +1200,7 @@ mod tests {
             "query.max-memory-per-node=100MB\n",
             "novarocks.runtime.memory.capacity-bytes=1073741824\n",
         );
-        let role = single(ClusterRole::Be, fixture.path()).unwrap();
+        let role = single(ClusterRole::Worker, fixture.path()).unwrap();
         assert_eq!(
             role.config
                 .runtime
@@ -1220,7 +1227,7 @@ mod tests {
             "memory.heap-headroom-per-node=25%\nquery.max-memory-per-node=25%\n",
             "novarocks.runtime.mem-limit=1G\nnovarocks.runtime.memory.capacity-bytes=536870912\n",
         );
-        let role = single(ClusterRole::Be, fixture.path()).unwrap();
+        let role = single(ClusterRole::Worker, fixture.path()).unwrap();
         let authority = role.config.runtime.effective_authority_config().unwrap();
         for (name, basis) in [
             (
@@ -1244,7 +1251,7 @@ mod tests {
     }
 
     #[test]
-    fn frontend_rejects_an_explicit_node_query_limit_without_a_local_owner() {
+    fn coordinator_rejects_an_explicit_node_query_limit_without_a_local_owner() {
         let fixture = tempfile::tempdir().unwrap();
         write_config(
             fixture.path(),
@@ -1254,7 +1261,7 @@ mod tests {
             "query.max-memory-per-node=100MB\n",
             "",
         );
-        let message = launch_error(single(ClusterRole::Fe, fixture.path()));
+        let message = launch_error(single(ClusterRole::Coordinator, fixture.path()));
         assert!(
             message.contains("query.max-memory-per-node")
                 && message.contains("UnfulfilledProtection"),
@@ -1274,7 +1281,7 @@ mod tests {
                 &format!("{key}=tcp://logbox:5514\n"),
                 "",
             );
-            let message = launch_error(single(ClusterRole::Fe, fixture.path()));
+            let message = launch_error(single(ClusterRole::Coordinator, fixture.path()));
             assert!(
                 message.contains(key) && message.contains("TCP log targets"),
                 "{message}"

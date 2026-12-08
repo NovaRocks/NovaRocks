@@ -21,14 +21,14 @@
 //! not prove authentication or per-lane admission limits.
 
 use super::{RpcChannelKey, get_or_create_channel};
-use crate::backend_test_support::test_backend_data_runtime;
 use crate::rpc_transport_admission::{RpcTransportAdmission, TransportClass};
+use crate::worker_test_support::test_worker_data_runtime;
 use hyper::http::{Request, Response};
 use hyper::rt::Executor;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use novarocks_proto_codec::rpc::RpcMethod;
-use novarocks_types::{BackendProcessId, RpcEndpoint};
+use novarocks_types::{RpcEndpoint, WorkerProcessId};
 use std::convert::Infallible;
 use std::future::Future;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -156,9 +156,9 @@ async fn connection_id(channel: Channel, method: RpcMethod) -> usize {
 
 #[tokio::test]
 async fn unit_methods_reuse_one_exact_peer_connection_without_changing_the_rpc_path() {
-    let runtime = test_backend_data_runtime();
+    let runtime = test_worker_data_runtime();
     let server = Server::start(1).await;
-    let peer = BackendProcessId::new_v7();
+    let peer = WorkerProcessId::new_v7();
     let methods = [
         RpcMethod::DeliverExchangeUnit,
         RpcMethod::RegisterExchangeDemand,
@@ -184,11 +184,11 @@ async fn unit_methods_reuse_one_exact_peer_connection_without_changing_the_rpc_p
 
 #[tokio::test]
 async fn actual_cached_channels_separate_process_endpoint_and_manifest_method() {
-    let runtime = test_backend_data_runtime();
+    let runtime = test_worker_data_runtime();
     let first = Server::start(1).await;
     let other = Server::start(100).await;
-    let old = BackendProcessId::new_v7();
-    let replacement = BackendProcessId::new_v7();
+    let old = WorkerProcessId::new_v7();
+    let replacement = WorkerProcessId::new_v7();
     let exchange = RpcMethod::DeliverExchangeUnit;
     let filter = RpcMethod::TransmitRuntimeFilterEnvelope;
     let old_exchange = RpcChannelKey::new(Some(old), first.endpoint.clone(), exchange).unwrap();
@@ -241,9 +241,9 @@ async fn actual_cached_channels_separate_process_endpoint_and_manifest_method() 
 }
 
 #[test]
-fn channel_key_refuses_missing_or_foreign_peer_domains_and_frontend_methods() {
+fn channel_key_refuses_missing_or_foreign_peer_domains_and_coordinator_methods() {
     let endpoint = RpcEndpoint::from_host_port("127.0.0.1", 9010).unwrap();
-    let process = BackendProcessId::new_v7();
+    let process = WorkerProcessId::new_v7();
     assert!(RpcChannelKey::new(None, endpoint.clone(), RpcMethod::DeliverExchangeUnit).is_err());
     assert!(
         RpcChannelKey::new(
@@ -265,13 +265,13 @@ fn channel_key_refuses_missing_or_foreign_peer_domains_and_frontend_methods() {
 }
 
 struct FundedRuntime {
-    runtime: crate::BackendDataRuntime,
+    runtime: crate::WorkerDataRuntime,
     admission: RpcTransportAdmission,
 }
 impl FundedRuntime {
     fn new() -> Self {
         let admission = RpcTransportAdmission::new().unwrap();
-        let runtime = test_backend_data_runtime()
+        let runtime = test_worker_data_runtime()
             .with_transport_admission(admission.clone())
             .unwrap();
         Self { runtime, admission }
@@ -307,8 +307,8 @@ async fn funded_singleflight_nine_real_callers_share_one_dial_and_exact_peer_key
     let funded = FundedRuntime::new();
     let first = Server::start(1).await;
     let other = Server::start(100).await;
-    let old = BackendProcessId::new_v7();
-    let replacement = BackendProcessId::new_v7();
+    let old = WorkerProcessId::new_v7();
+    let replacement = WorkerProcessId::new_v7();
     let exchange = RpcMethod::DeliverExchangeUnit;
     let filter = RpcMethod::TransmitRuntimeFilterEnvelope;
     let key = RpcChannelKey::new(Some(old), first.endpoint.clone(), exchange).unwrap();

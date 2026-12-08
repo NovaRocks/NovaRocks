@@ -24,7 +24,7 @@ use novarocks_execution_contract::TaskIdentity;
 use novarocks_memory::{AccountKind, ExternalRef};
 use novarocks_types::{
     QueryId,
-    identity::{AttemptId, BackendProcessId, QueryExecutionId, StageId, TaskId},
+    identity::{AttemptId, QueryExecutionId, StageId, TaskId, WorkerProcessId},
 };
 
 #[test]
@@ -46,13 +46,13 @@ fn by_runtime_memory_ready_actual_compiled_window_operator_borrows_prepared_task
         execution,
         StageId::new(1).unwrap(),
         TaskId::new(1).unwrap(),
-        BackendProcessId::new_v7(),
+        WorkerProcessId::new_v7(),
     );
     let state = build_runtime_state(RuntimeStateInputs {
         query_options: None,
         query_id: Some(execution.query_id()),
         task_key: None,
-        backend_num: None,
+        instance_ordinal: None,
         mem_tracker: None,
         runtime_filter_session: None,
         execution_runtime: Some(runtime),

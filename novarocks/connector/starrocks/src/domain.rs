@@ -26,7 +26,7 @@ use crate::STARROCKS_CONTRACT_VERSION;
 
 /// Names one process-local StarRocks execution binding.
 ///
-/// The frontend declares this name; a backend resolves it against its own
+/// The coordinator declares this name; a backend resolves it against its own
 /// startup composition. It never carries an endpoint or a credential.
 #[derive(Clone, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct StarRocksLocalBindingRef(Arc<str>);

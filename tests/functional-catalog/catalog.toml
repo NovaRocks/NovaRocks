@@ -20,7 +20,7 @@ id = "aggregate"
 description = "Group formation, aggregate evaluation, and partial-state merging"
 
 [[feature]]
-id = "backend.membership"
+id = "worker.membership"
 description = "Backend registration, placement eligibility, and process replacement"
 
 [[feature]]
@@ -97,8 +97,8 @@ id = "filter"
 description = "Predicate evaluation, coercion, and SQL three-valued filtering"
 
 [[feature]]
-id = "frontend.lifecycle"
-description = "Frontend start, drain, shutdown, and in-flight control"
+id = "coordinator.lifecycle"
+description = "Coordinator start, drain, shutdown, and in-flight control"
 
 [[feature]]
 id = "iceberg.ddl"
@@ -348,7 +348,7 @@ description = "SQL parsing, syntax boundaries, and unsupported command forms"
 
 [[feature]]
 id = "state.lifecycle"
-description = "Frontend state lifecycle and restart behavior"
+description = "Coordinator state lifecycle and restart behavior"
 
 [[feature]]
 id = "statistics"

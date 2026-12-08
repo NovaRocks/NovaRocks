@@ -32,19 +32,19 @@ use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum RoleSlot {
-    Frontend,
+    Coordinator,
     Backend(usize),
 }
 impl RoleSlot {
     fn role(self) -> SessionRole {
         match self {
-            Self::Frontend => SessionRole::Fe,
-            Self::Backend(_) => SessionRole::Be,
+            Self::Coordinator => SessionRole::Coordinator,
+            Self::Backend(_) => SessionRole::Worker,
         }
     }
     fn label(self) -> String {
         match self {
-            Self::Frontend => "fe".into(),
+            Self::Coordinator => "fe".into(),
             Self::Backend(index) => format!("be-{index}"),
         }
     }
@@ -547,7 +547,7 @@ impl ClusterTestSessionPlan {
         );
         let active = self
             .active
-            .get(&RoleSlot::Frontend)
+            .get(&RoleSlot::Coordinator)
             .context("MV expiry observation has no active FE session")?;
         let mut matching = active
             .grants
@@ -570,10 +570,10 @@ impl ClusterTestSessionPlan {
             .bound_process()?
             .context("MV expiry observation precedes authenticated FE Hello")?;
         let receipt = self
-            .process_receipt(RoleSlot::Frontend)?
+            .process_receipt(RoleSlot::Coordinator)?
             .context("MV expiry observation has no current FE process receipt")?;
         ensure!(
-            receipt.role == SessionRole::Fe
+            receipt.role == SessionRole::Coordinator
                 && receipt.session_id == active.runner.declaration().session_id
                 && receipt.launch_id == active.runner.declaration().launch_id
                 && receipt.process_id == process,
@@ -659,7 +659,7 @@ impl ClusterTestSessionPlan {
                 && receipt.process_id == process_id,
             "Action selection differs from authenticated role receipt"
         );
-        receipt.backend_process()?;
+        receipt.worker_process()?;
         let root = PathBuf::from(
             grant
                 .parameters
@@ -744,7 +744,7 @@ impl ClusterTestSessionPlan {
             binding.target_session_id == selected.session_id
                 && binding.statement_run_token == selected.token
                 && binding.backend_index == selected.index
-                && binding.backend_process_id == selected.process_id,
+                && binding.worker_process_id == selected.process_id,
             "deferred activation differs from original selected process/statement"
         );
         publish_private_action_json(&path.with_extension("enable.json"), &value)
@@ -780,7 +780,7 @@ impl ClusterTestSessionPlan {
             binding.target_session_id == selected.session_id
                 && binding.statement_run_token == token
                 && binding.backend_index == index
-                && selected.process_id == binding.backend_process_id,
+                && selected.process_id == binding.worker_process_id,
             "Action hit names another role process or request"
         );
         ensure!(
@@ -953,7 +953,7 @@ impl ClusterTestSessionPlan {
                 && binding.statement_run_token == token
                 && binding.backend_index == index
                 && active.runner.bound_process()?.as_deref()
-                    == Some(binding.backend_process_id.as_str())
+                    == Some(binding.worker_process_id.as_str())
                 && !attempt.is_some_and(|id| binding.attempt_id != id),
             "observation binding names another process/request/attempt"
         );
@@ -995,7 +995,7 @@ impl ClusterTestSessionPlan {
                     binding.target_session_id == selected.session_id
                         && binding.statement_run_token == selected.token
                         && binding.backend_index == selected.index
-                        && binding.backend_process_id == selected.process_id,
+                        && binding.worker_process_id == selected.process_id,
                     "Action end names another original session/process/request"
                 );
                 Ok(value)
@@ -1005,7 +1005,7 @@ impl ClusterTestSessionPlan {
         // no invented query identity and never claims query/task actual exit.
         let retirement = serde_json::json!({"schema_version":1,"event":"grant-retired","domain":"native",
             "action":selected.action,"target_session_id":selected.session_id,"target_launch_id":selected.launch_id,
-            "statement_run_token":selected.token,"backend_index":selected.index,"backend_process_id":selected.process_id});
+            "statement_run_token":selected.token,"backend_index":selected.index,"worker_process_id":selected.process_id});
         publish_private_action_json(&path.with_extension("retired.json"), &retirement)?;
         if let Some(binding) = binding {
             publish_private_action_json(&path.with_extension("end.json"), &binding)?;
@@ -1421,7 +1421,7 @@ mod tests {
         .unwrap();
         let body=serde_json::to_vec(&serde_json::json!({"kind":"hello","session_id":declaration.session_id,
             "launch_id":declaration.launch_id,"role":declaration.role,
-            "process_id":match role { RoleSlot::Frontend => novarocks_types::FrontendProcessId::new_v7().to_string(), RoleSlot::Backend(_) => novarocks_types::BackendProcessId::new_v7().to_string() },"handshake_secret":declaration.handshake_secret})).unwrap();
+            "process_id":match role { RoleSlot::Coordinator => novarocks_types::CoordinatorProcessId::new_v7().to_string(), RoleSlot::Backend(_) => novarocks_types::WorkerProcessId::new_v7().to_string() },"handshake_secret":declaration.handshake_secret})).unwrap();
         peer.write_all(&(body.len() as u32).to_be_bytes()).unwrap();
         peer.write_all(&body).unwrap();
         while runner.bound_process().unwrap().is_none() {
@@ -1442,7 +1442,7 @@ mod tests {
         let mut plan =
             ClusterTestSessionPlan::new(Instant::now() + Duration::from_secs(10)).unwrap();
         let directory = plan.reserve_transport("mv-outcome-test").unwrap();
-        let reference = plan.reserve_launch(RoleSlot::Frontend).unwrap();
+        let reference = plan.reserve_launch(RoleSlot::Coordinator).unwrap();
         plan.authorize_launch(&reference, vec![DomainGrant { domain:"mv".into(), grant_id:"outcome-a".into(),
             parameters:serde_json::json!({"action":"document-expiry","token":"expiry-proof","catalog":"ice","namespace":"ns","mv":"orders","directory":directory}) }], vec![]).unwrap();
         // Merely planning a matching grant is insufficient.
@@ -1450,14 +1450,16 @@ mod tests {
             plan.mv_document_expiry_binding("outcome-a", "ice", "ns", "orders", &directory)
                 .is_err()
         );
-        let peer = start_role_hello_at(&mut plan, RoleSlot::Frontend);
+        let peer = start_role_hello_at(&mut plan, RoleSlot::Coordinator);
         let receipt = plan
             .mv_document_expiry_binding("outcome-a", "ice", "ns", "orders", &directory)
             .unwrap();
         assert_eq!(receipt.session_id, reference.session_id);
         assert_eq!(
             receipt,
-            plan.process_receipt(RoleSlot::Frontend).unwrap().unwrap()
+            plan.process_receipt(RoleSlot::Coordinator)
+                .unwrap()
+                .unwrap()
         );
         for (grant, catalog, namespace, mv, path) in [
             ("different", "ice", "ns", "orders", directory.clone()),
@@ -1471,20 +1473,20 @@ mod tests {
                     .is_err()
             );
         }
-        plan.active.get_mut(&RoleSlot::Frontend).unwrap().grants[0].domain =
+        plan.active.get_mut(&RoleSlot::Coordinator).unwrap().grants[0].domain =
             "another-domain".into();
         assert!(
             plan.mv_document_expiry_binding("outcome-a", "ice", "ns", "orders", &directory)
                 .is_err()
         );
-        plan.active.get_mut(&RoleSlot::Frontend).unwrap().grants[0].domain = "mv".into();
-        plan.active.get_mut(&RoleSlot::Frontend).unwrap().grants[0].parameters["action"] =
+        plan.active.get_mut(&RoleSlot::Coordinator).unwrap().grants[0].domain = "mv".into();
+        plan.active.get_mut(&RoleSlot::Coordinator).unwrap().grants[0].parameters["action"] =
             serde_json::json!("recovery-hold");
         assert!(
             plan.mv_document_expiry_binding("outcome-a", "ice", "ns", "orders", &directory)
                 .is_err()
         );
-        plan.end_role(RoleSlot::Frontend).unwrap();
+        plan.end_role(RoleSlot::Coordinator).unwrap();
         assert!(
             plan.mv_document_expiry_binding("outcome-a", "ice", "ns", "orders", &directory)
                 .is_err()
@@ -1654,10 +1656,10 @@ mod tests {
             parameters: serde_json::json!({"action":"document-expiry","token":"expiry-proof","catalog":"ice","namespace":"ns","mv":name,"directory":directory}),
         };
         let a = plan
-            .declare_launch(RoleSlot::Frontend, vec![grant("a")], vec![])
+            .declare_launch(RoleSlot::Coordinator, vec![grant("a")], vec![])
             .unwrap();
         let b = plan
-            .declare_launch(RoleSlot::Frontend, vec![grant("b")], vec![])
+            .declare_launch(RoleSlot::Coordinator, vec![grant("b")], vec![])
             .unwrap();
         plan.validate_and_freeze(1).unwrap();
         let foreign = RoleLaunchReference {
@@ -1665,7 +1667,7 @@ mod tests {
             process_receipt: directory.join("foreign.process.json"),
         };
         assert!(
-            plan.retire_unissued_role_launch(RoleSlot::Frontend, &foreign)
+            plan.retire_unissued_role_launch(RoleSlot::Coordinator, &foreign)
                 .is_err()
         );
         assert!(
@@ -1673,7 +1675,8 @@ mod tests {
                 .is_err()
         );
         assert_eq!(
-            plan.role_launch_progress(RoleSlot::Frontend, &a).unwrap(),
+            plan.role_launch_progress(RoleSlot::Coordinator, &a)
+                .unwrap(),
             RoleLaunchProgress::Reserved
         );
         assert!(!a.process_receipt.exists());
@@ -1682,7 +1685,7 @@ mod tests {
         let missing_binary = probe.path().join("never-created-server");
         assert!(
             plan.prepare_launch(
-                RoleSlot::Frontend,
+                RoleSlot::Coordinator,
                 &missing_binary,
                 &probe.path().join("failed-build-info.json"),
                 plan.deadline,
@@ -1690,7 +1693,8 @@ mod tests {
             .is_err()
         );
         assert_eq!(
-            plan.role_launch_progress(RoleSlot::Frontend, &a).unwrap(),
+            plan.role_launch_progress(RoleSlot::Coordinator, &a)
+                .unwrap(),
             RoleLaunchProgress::Reserved
         );
         assert!(!a.process_receipt.exists());
@@ -1699,7 +1703,7 @@ mod tests {
         assert!(
             crate::TestClusterOwner::retire_unissued_role_launch_if_reserved(
                 &mut owner,
-                RoleSlot::Frontend,
+                RoleSlot::Coordinator,
                 &foreign,
             )
             .is_err()
@@ -1715,22 +1719,24 @@ mod tests {
         assert!(
             crate::TestClusterOwner::retire_unissued_role_launch_if_reserved(
                 &mut owner,
-                RoleSlot::Frontend,
+                RoleSlot::Coordinator,
                 &a,
             )
             .unwrap()
         );
         let plan = &mut owner.0;
         assert_eq!(
-            plan.role_launch_progress(RoleSlot::Frontend, &a).unwrap(),
+            plan.role_launch_progress(RoleSlot::Coordinator, &a)
+                .unwrap(),
             RoleLaunchProgress::RetiredUnissued
         );
         assert!(
-            plan.retire_unissued_role_launch(RoleSlot::Frontend, &a)
+            plan.retire_unissued_role_launch(RoleSlot::Coordinator, &a)
                 .is_err()
         );
         assert_eq!(
-            plan.role_launch_progress(RoleSlot::Frontend, &b).unwrap(),
+            plan.role_launch_progress(RoleSlot::Coordinator, &b)
+                .unwrap(),
             RoleLaunchProgress::Reserved
         );
         assert!(
@@ -1738,13 +1744,14 @@ mod tests {
                 .is_err()
         );
         // The original next-role author binds B, never A's skipped declaration.
-        let peer = start_role_hello_at(plan, RoleSlot::Frontend);
+        let peer = start_role_hello_at(plan, RoleSlot::Coordinator);
         let receipt = plan
             .mv_document_expiry_binding("outcome-b", "ice", "ns", "b", &directory)
             .unwrap();
         assert_eq!(receipt.session_id, b.session_id);
         assert_eq!(
-            plan.role_launch_progress(RoleSlot::Frontend, &b).unwrap(),
+            plan.role_launch_progress(RoleSlot::Coordinator, &b)
+                .unwrap(),
             RoleLaunchProgress::Issued
         );
         assert!(
@@ -1752,11 +1759,13 @@ mod tests {
                 .is_err()
         );
         assert!(
-            plan.retire_unissued_role_launch(RoleSlot::Frontend, &b)
+            plan.retire_unissued_role_launch(RoleSlot::Coordinator, &b)
                 .is_err()
         );
         assert_eq!(
-            plan.process_receipt(RoleSlot::Frontend).unwrap().unwrap(),
+            plan.process_receipt(RoleSlot::Coordinator)
+                .unwrap()
+                .unwrap(),
             receipt
         );
         assert_eq!(
@@ -1764,9 +1773,9 @@ mod tests {
                 .unwrap(),
             receipt
         );
-        plan.end_role(RoleSlot::Frontend).unwrap();
+        plan.end_role(RoleSlot::Coordinator).unwrap();
         assert!(
-            plan.retire_unissued_role_launch(RoleSlot::Frontend, &b)
+            plan.retire_unissued_role_launch(RoleSlot::Coordinator, &b)
                 .is_err()
         );
         assert!(
@@ -1776,7 +1785,7 @@ mod tests {
         assert!(
             !crate::TestClusterOwner::retire_unissued_role_launch_if_reserved(
                 &mut owner,
-                RoleSlot::Frontend,
+                RoleSlot::Coordinator,
                 &b,
             )
             .unwrap()
@@ -1788,13 +1797,13 @@ mod tests {
     fn an_ordinary_unissued_slot_can_retire_without_changing_the_next_controlled_slot() {
         let mut plan =
             ClusterTestSessionPlan::new(Instant::now() + Duration::from_secs(2)).unwrap();
-        let issued_ordinary = plan.reserve_launch(RoleSlot::Frontend).unwrap();
+        let issued_ordinary = plan.reserve_launch(RoleSlot::Coordinator).unwrap();
         plan.authorize_ordinary_launch(&issued_ordinary).unwrap();
-        let a = plan.reserve_launch(RoleSlot::Frontend).unwrap();
+        let a = plan.reserve_launch(RoleSlot::Coordinator).unwrap();
         plan.authorize_ordinary_launch(&a).unwrap();
         let b = plan
             .declare_launch(
-                RoleSlot::Frontend,
+                RoleSlot::Coordinator,
                 vec![DomainGrant {
                     domain: "statement-observation".into(),
                     grant_id: "original-b".into(),
@@ -1804,35 +1813,37 @@ mod tests {
             )
             .unwrap();
         plan.validate_and_freeze(1).unwrap();
-        let original = plan.take_next_launch(RoleSlot::Frontend).unwrap();
+        let original = plan.take_next_launch(RoleSlot::Coordinator).unwrap();
         assert!(original.ordinary);
         assert_eq!(original.reference.session_id, issued_ordinary.session_id);
         assert!(
-            plan.retire_unissued_role_launch(RoleSlot::Frontend, &issued_ordinary)
+            plan.retire_unissued_role_launch(RoleSlot::Coordinator, &issued_ordinary)
                 .is_err()
         );
         assert_eq!(
-            plan.role_launch_progress(RoleSlot::Frontend, &issued_ordinary)
+            plan.role_launch_progress(RoleSlot::Coordinator, &issued_ordinary)
                 .unwrap(),
             RoleLaunchProgress::Issued
         );
-        plan.retire_unissued_role_launch(RoleSlot::Frontend, &a)
+        plan.retire_unissued_role_launch(RoleSlot::Coordinator, &a)
             .unwrap();
-        let next = plan.take_next_launch(RoleSlot::Frontend).unwrap();
+        let next = plan.take_next_launch(RoleSlot::Coordinator).unwrap();
         assert_eq!(next.reference.session_id, b.session_id);
         assert_eq!(next.reference.process_receipt, b.process_receipt);
         assert!(!next.ordinary);
         assert_eq!(next.declaration.domain_grants[0].grant_id, "original-b");
         assert_eq!(
-            plan.role_launch_progress(RoleSlot::Frontend, &a).unwrap(),
+            plan.role_launch_progress(RoleSlot::Coordinator, &a)
+                .unwrap(),
             RoleLaunchProgress::RetiredUnissued
         );
         assert_eq!(
-            plan.role_launch_progress(RoleSlot::Frontend, &b).unwrap(),
+            plan.role_launch_progress(RoleSlot::Coordinator, &b)
+                .unwrap(),
             RoleLaunchProgress::Issued
         );
         assert!(
-            plan.retire_unissued_role_launch(RoleSlot::Frontend, &b)
+            plan.retire_unissued_role_launch(RoleSlot::Coordinator, &b)
                 .is_err()
         );
         assert!(
@@ -1842,16 +1853,16 @@ mod tests {
     }
 
     #[test]
-    fn skipped_backend_launch_keeps_its_successor_and_the_issued_frontend_original() {
+    fn skipped_worker_launch_keeps_its_successor_and_the_issued_coordinator_original() {
         let mut plan =
             ClusterTestSessionPlan::new(Instant::now() + Duration::from_secs(10)).unwrap();
-        let fe = plan.reserve_launch(RoleSlot::Frontend).unwrap();
+        let fe = plan.reserve_launch(RoleSlot::Coordinator).unwrap();
         plan.authorize_ordinary_launch(&fe).unwrap();
         let a = reserve_rpc_role(&mut plan, 1, &["statement-a"]);
         let a_post = reserve_rpc_role(&mut plan, 1, &["statement-a-post"]);
         let b = reserve_rpc_role(&mut plan, 1, &["statement-b"]);
         plan.validate_and_freeze(2).unwrap();
-        let original_fe = plan.take_next_launch(RoleSlot::Frontend).unwrap();
+        let original_fe = plan.take_next_launch(RoleSlot::Coordinator).unwrap();
         assert_eq!(original_fe.reference.session_id, fe.session_id);
         assert!(!fe.process_receipt.exists(), "issued is not process start");
         let probe = tempfile::TempDir::new().unwrap();
@@ -1872,7 +1883,7 @@ mod tests {
         assert!(
             crate::TestClusterOwner::retire_unissued_role_launch_if_reserved(
                 &mut owner,
-                RoleSlot::Frontend,
+                RoleSlot::Coordinator,
                 &a,
             )
             .is_err()
@@ -1924,7 +1935,7 @@ mod tests {
         assert!(
             !crate::TestClusterOwner::retire_unissued_role_launch_if_reserved(
                 &mut owner,
-                RoleSlot::Frontend,
+                RoleSlot::Coordinator,
                 &fe,
             )
             .unwrap()
@@ -1932,7 +1943,7 @@ mod tests {
         assert_eq!(
             owner
                 .0
-                .role_launch_progress(RoleSlot::Frontend, &fe)
+                .role_launch_progress(RoleSlot::Coordinator, &fe)
                 .unwrap(),
             RoleLaunchProgress::Issued
         );
@@ -1965,7 +1976,7 @@ mod tests {
         assert_eq!(
             owner
                 .0
-                .role_launch_progress(RoleSlot::Frontend, &fe)
+                .role_launch_progress(RoleSlot::Coordinator, &fe)
                 .unwrap(),
             RoleLaunchProgress::Issued
         );
@@ -2008,7 +2019,7 @@ mod tests {
         assert!(!reference.process_receipt.exists());
         plan.validate_and_freeze(1).unwrap();
         assert!(
-            plan.declare_launch(RoleSlot::Frontend, vec![], vec![])
+            plan.declare_launch(RoleSlot::Coordinator, vec![], vec![])
                 .is_err()
         );
         assert!(plan.validate_and_freeze(1).is_err());
@@ -2017,7 +2028,7 @@ mod tests {
     fn missing_authorization_and_foreign_launch_references_fail_before_start() {
         let mut plan =
             ClusterTestSessionPlan::new(Instant::now() + Duration::from_secs(2)).unwrap();
-        let reference = plan.reserve_launch(RoleSlot::Frontend).unwrap();
+        let reference = plan.reserve_launch(RoleSlot::Coordinator).unwrap();
         assert!(plan.validate_and_freeze(1).is_err());
         assert!(!reference.process_receipt.exists());
         let foreign = RoleLaunchReference {

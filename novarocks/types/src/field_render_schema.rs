@@ -21,7 +21,7 @@ use crate::PrimitiveType;
 ///
 /// This is a value description of an Arrow field, not a protocol encoder.  It
 /// belongs in the neutral type layer so fragment execution can request a
-/// result session without depending on a Core/Frontend rendering owner.
+/// result session without depending on a Core/Coordinator rendering owner.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FieldRenderSchema {
     primitive: Option<PrimitiveType>,

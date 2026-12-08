@@ -126,7 +126,7 @@ impl CatalogPurpose {
 /// Holds the frozen catalog file until the launched FE and fixture have exited.
 pub(crate) struct FixtureCatalogs {
     _source_dir: Option<tempfile::TempDir>,
-    frontend: PreparedRoleCatalogDirectory,
+    coordinator: PreparedRoleCatalogDirectory,
     backend: PreparedRoleCatalogDirectory,
     environment: CrossProcessChildEnvironment,
     catalogs: Vec<CatalogPurpose>,
@@ -292,11 +292,11 @@ impl FixtureCatalogs {
             ),
             None => PreparedRoleCatalogDirectory::prepare(&directory.join(role), &entries),
         };
-        let frontend = write_role("fe-catalogs")?;
+        let coordinator = write_role("fe-catalogs")?;
         let backend = write_role("be-catalogs")?;
         Ok(Self {
             _source_dir: source_dir,
-            frontend,
+            coordinator,
             backend,
             environment: access.map(|access| access.environment).unwrap_or_default(),
             catalogs: purposes.into_iter().collect(),
@@ -305,12 +305,13 @@ impl FixtureCatalogs {
     }
 
     pub fn evidence(&self) -> serde_json::Value {
-        serde_json::json!({"frontend_catalog_sha256":self.frontend.sha256(),"backend_catalog_sha256":self.backend.sha256(),"bindings":self.bindings})
+        serde_json::json!({"coordinator_catalog_sha256":self.coordinator.sha256(),"backend_catalog_sha256":self.backend.sha256(),"bindings":self.bindings})
     }
 
     pub fn launch_inputs(&self) -> (CrossProcessConfigOverlay, CrossProcessChildEnvironment) {
         let mut overlay = CrossProcessConfigOverlay::default();
-        self.frontend.apply_to_overlay(&mut overlay, RoleTarget::Fe);
+        self.coordinator
+            .apply_to_overlay(&mut overlay, RoleTarget::Fe);
         self.backend
             .apply_to_overlay(&mut overlay, RoleTarget::AllBe);
         (overlay, self.environment.clone())
@@ -395,7 +396,7 @@ impl ExternalFixtureProof {
     pub fn load(path: &Path) -> Result<Self> {
         let proof: Self = serde_json::from_slice(&std::fs::read(path)?)
             .context("decode external fixture launch proof")?;
-        let id: novarocks_types::FrontendProcessId = proof.process_id.parse()?;
+        let id: novarocks_types::CoordinatorProcessId = proof.process_id.parse()?;
         ensure!(
             id.to_string() == proof.process_id && proof.node_id == proof.process_id,
             "External fixture SQL node ID differs from its canonical READY process ID"
@@ -448,7 +449,7 @@ impl ExternalFixtureProof {
                 let expected = if index.is_some() {
                     &catalogs.backend
                 } else {
-                    &catalogs.frontend
+                    &catalogs.coordinator
                 };
                 ensure!(
                     PreparedRoleCatalogDirectory::digest(&role.etc_dir)? == expected.sha256(),
@@ -539,7 +540,7 @@ pub(crate) fn prepare_external_fixture(
             if index.is_some() {
                 catalogs.backend.root()
             } else {
-                catalogs.frontend.root()
+                catalogs.coordinator.root()
             }
         });
         novarocks_cluster_harness::stage_role_catalogs(&destination, catalog_source)?;

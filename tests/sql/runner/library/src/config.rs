@@ -444,8 +444,12 @@ impl FixtureEndpoints {
                     .extension
                     .insert("s3.role-name".into(), "${ENV:NOVA_OSS_ROLE_NAME}".into());
                 for (role, purpose, target) in [
-                    (ClusterRole::Fe, "metadata", &mut access.environment.fe),
-                    (ClusterRole::Be, "data", &mut access.environment.be),
+                    (
+                        ClusterRole::Coordinator,
+                        "metadata",
+                        &mut access.environment.fe,
+                    ),
+                    (ClusterRole::Worker, "data", &mut access.environment.be),
                 ] {
                     let (role_name, prefixes) = published.node_local_scope(role)?;
                     target.insert("NOVA_OSS_ROLE_NAME".into(), role_name.into());

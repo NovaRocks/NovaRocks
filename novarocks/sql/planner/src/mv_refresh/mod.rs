@@ -92,9 +92,9 @@ mod aggregate_vocabulary_tests {
     }
 }
 
-/// SQL facts that the frontend needs to atomically finalize the MV definition
+/// SQL facts that the coordinator needs to atomically finalize the MV definition
 /// after provider publication. The values are observed during preparation;
-/// the frontend never resolves catalog metadata itself.
+/// the coordinator never resolves catalog metadata itself.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MvRefreshFinalizeFacts {
     pub mv_id: i64,

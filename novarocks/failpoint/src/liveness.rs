@@ -314,14 +314,14 @@ impl RunnerSession {
                     }
                     // Validate canonical UUIDv7 using the existing identity owner.
                     match role {
-                        SessionRole::Fe => {
+                        SessionRole::Coordinator => {
                             process_id
-                                .parse::<novarocks_types::FrontendProcessId>()
-                                .map_err(|_| invalid("invalid frontend process identity"))?;
+                                .parse::<novarocks_types::CoordinatorProcessId>()
+                                .map_err(|_| invalid("invalid coordinator process identity"))?;
                         }
-                        SessionRole::Be => {
+                        SessionRole::Worker => {
                             process_id
-                                .parse::<novarocks_types::BackendProcessId>()
+                                .parse::<novarocks_types::WorkerProcessId>()
                                 .map_err(|_| invalid("invalid backend process identity"))?;
                         }
                     }
@@ -633,7 +633,7 @@ mod tests {
                 schema_version: 1,
                 session_id: "panic-test".into(),
                 launch_id: "panic-launch".into(),
-                role: SessionRole::Be,
+                role: SessionRole::Worker,
                 lifetime_millis: 1000,
                 liveness_socket: socket.clone(),
                 handshake_secret: "a".repeat(32),

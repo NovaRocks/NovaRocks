@@ -35,20 +35,20 @@ use novarocks_execution_contract::{
     operation::OperationResult,
 };
 use novarocks_types::{
-    AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
 };
 use std::num::NonZeroU64;
 
 fn operation(seed: u128) -> TaskOperationId {
     OperationIds::new(IdSeed::new(seed, 100)).issue()
 }
-fn backend(seed: u128) -> BackendProcessId {
-    BackendProcessId::try_from_bytes(operation(seed).to_bytes()).unwrap()
+fn backend(seed: u128) -> WorkerProcessId {
+    WorkerProcessId::try_from_bytes(operation(seed).to_bytes()).unwrap()
 }
 fn participation() -> ParticipationRef {
     ParticipationRef::new(
         QueryExecutionId::new(QueryId::new(0x7a5c, 6), AttemptId::new(1).unwrap()).unwrap(),
-        FrontendProcessId::try_from_bytes(operation(700).to_bytes()).unwrap(),
+        CoordinatorProcessId::try_from_bytes(operation(700).to_bytes()).unwrap(),
         backend(1),
     )
 }
@@ -67,7 +67,7 @@ fn replacement_keeps_the_original_establish_or_create_refusal() {
         original.query_execution_id(),
         StageId::new(1).unwrap(),
         TaskId::new(1).unwrap(),
-        original.backend_process_id(),
+        original.worker_process_id(),
     );
     for (kind, refused) in [
         (

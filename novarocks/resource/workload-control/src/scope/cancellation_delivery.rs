@@ -156,10 +156,10 @@ pub(super) fn cancel_active_roots(inner: &Inner, reason: CancellationReason) -> 
             let (outcome, effective) = cancellation.record_root_request(reason.clone());
             if outcome == CancellationRequestOutcome::Requested {
                 requested += 1;
-                if reason == CancellationReason::FrontendDrainDeadlineExceeded {
+                if reason == CancellationReason::CoordinatorDrainDeadlineExceeded {
                     state
                         .root_lifecycle
-                        .frontend_drain_deadline_cancelled
+                        .coordinator_drain_deadline_cancelled
                         .increment(class);
                 }
             }

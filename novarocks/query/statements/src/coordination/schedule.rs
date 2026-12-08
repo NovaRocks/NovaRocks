@@ -31,7 +31,7 @@ use novarocks_execution_contract::{
 };
 use novarocks_spi::connector::CatalogHandle;
 use novarocks_types::identity::{
-    BackendProcessId, FrontendProcessId, QueryExecutionId, StageId, TaskId,
+    CoordinatorProcessId, QueryExecutionId, StageId, TaskId, WorkerProcessId,
 };
 
 use crate::api::{
@@ -287,14 +287,14 @@ impl AttemptSchedule {
 #[cfg(any(test, novarocks_dev_controls))]
 pub(crate) fn build_attempt_schedule(
     execution: QueryExecutionId,
-    frontend_process_id: FrontendProcessId,
-    eligible_backends: &[BackendProcessId],
+    coordinator_process_id: CoordinatorProcessId,
+    eligible_backends: &[WorkerProcessId],
     plan: &ExecutionSchedulingFacts,
-    #[cfg(novarocks_dev_controls)] preferred_process: Result<Option<BackendProcessId>, String>,
+    #[cfg(novarocks_dev_controls)] preferred_process: Result<Option<WorkerProcessId>, String>,
 ) -> Result<AttemptSchedule, AttemptScheduleError> {
     build_attempt_schedule_with_catalogs(
         execution,
-        frontend_process_id,
+        coordinator_process_id,
         eligible_backends,
         plan,
         None,
@@ -305,11 +305,11 @@ pub(crate) fn build_attempt_schedule(
 
 pub(crate) fn build_attempt_schedule_with_catalogs(
     execution: QueryExecutionId,
-    frontend_process_id: FrontendProcessId,
-    eligible_backends: &[BackendProcessId],
+    coordinator_process_id: CoordinatorProcessId,
+    eligible_backends: &[WorkerProcessId],
     plan: &ExecutionSchedulingFacts,
     catalog_placement: Option<CatalogPlacementFacts<'_>>,
-    #[cfg(novarocks_dev_controls)] preferred_process: Result<Option<BackendProcessId>, String>,
+    #[cfg(novarocks_dev_controls)] preferred_process: Result<Option<WorkerProcessId>, String>,
 ) -> Result<AttemptSchedule, AttemptScheduleError> {
     if eligible_backends.is_empty() && catalog_placement.is_none() {
         return Err(AttemptScheduleError::new(
@@ -431,7 +431,7 @@ pub(crate) fn build_attempt_schedule_with_catalogs(
         None => preferred,
     };
 
-    let mut placements = BTreeMap::<u32, Vec<BackendProcessId>>::new();
+    let mut placements = BTreeMap::<u32, Vec<WorkerProcessId>>::new();
     for &fragment_id in &plan.topological_fragment_order {
         let fragment = fragments_by_id[&fragment_id];
         if gathers.contains(&fragment_id) && fragment.placement != StagePlacementPolicy::Singleton {
@@ -542,7 +542,7 @@ pub(crate) fn build_attempt_schedule_with_catalogs(
             next_task = next_task
                 .checked_add(1)
                 .ok_or_else(|| AttemptScheduleError::new("attempt task id space exhausted"))?;
-            let participation = ParticipationRef::new(execution, frontend_process_id, backend);
+            let participation = ParticipationRef::new(execution, coordinator_process_id, backend);
             participations.insert(participation);
             tasks.push(ScheduledTask {
                 identity: TaskIdentity::new(execution, stage_id, task_id, backend),
@@ -582,8 +582,8 @@ struct CatalogPlacementShortage<'a> {
     fragment_id: u32,
     width: usize,
     requirements: &'a BTreeSet<CatalogHandle>,
-    backends: &'a [BackendProcessId],
-    candidates: &'a [BackendProcessId],
+    backends: &'a [WorkerProcessId],
+    candidates: &'a [WorkerProcessId],
 }
 
 impl fmt::Display for CatalogPlacementShortage<'_> {
@@ -621,9 +621,9 @@ impl fmt::Display for CatalogPlacementShortage<'_> {
 #[cfg(novarocks_dev_controls)]
 pub(crate) fn protocol_fixture_schedule(
     execution: QueryExecutionId,
-    frontend: FrontendProcessId,
+    coordinator: CoordinatorProcessId,
     plan: &ExecutionSchedulingFacts,
-    placements: &BTreeMap<u32, Vec<BackendProcessId>>,
+    placements: &BTreeMap<u32, Vec<WorkerProcessId>>,
 ) -> Result<AttemptSchedule, AttemptScheduleError> {
     let facts = plan
         .fragments
@@ -656,7 +656,7 @@ pub(crate) fn protocol_fixture_schedule(
             next_task = next_task.checked_add(1).ok_or_else(|| {
                 AttemptScheduleError::new("protocol fixture task space exhausted")
             })?;
-            let participation = ParticipationRef::new(execution, frontend, backend);
+            let participation = ParticipationRef::new(execution, coordinator, backend);
             participations.insert(participation);
             tasks.push(ScheduledTask {
                 identity: TaskIdentity::new(execution, stage, id, backend),
@@ -867,8 +867,8 @@ mod tests {
         QueryExecutionId::new(QueryId::new(91, 92), AttemptId::new(attempt).unwrap()).unwrap()
     }
 
-    fn backends(count: usize) -> Vec<BackendProcessId> {
-        (0..count).map(|_| BackendProcessId::new_v7()).collect()
+    fn backends(count: usize) -> Vec<WorkerProcessId> {
+        (0..count).map(|_| WorkerProcessId::new_v7()).collect()
     }
 
     /// Two fragments with one completed scan and one gather boundary. The
@@ -906,13 +906,13 @@ mod tests {
 
     fn build_scan_edge(
         execution: QueryExecutionId,
-        frontend: FrontendProcessId,
-        backends: &[BackendProcessId],
+        coordinator: CoordinatorProcessId,
+        backends: &[WorkerProcessId],
         work: BackendScanWork,
     ) -> AttemptSchedule {
         build_attempt_schedule(
             execution,
-            frontend,
+            coordinator,
             backends,
             &scan_edge_inputs(work),
             #[cfg(novarocks_dev_controls)]
@@ -925,7 +925,7 @@ mod tests {
     fn empty_eligible_backend_set_refuses_distributed_scheduling() {
         let error = build_attempt_schedule(
             execution(1),
-            FrontendProcessId::new_v7(),
+            CoordinatorProcessId::new_v7(),
             &[],
             &scan_edge_inputs(BackendScanWork::RuntimeSplits {
                 placement: RuntimeSplitPlacement::Spread,
@@ -943,11 +943,11 @@ mod tests {
     #[test]
     fn runtime_splits_fan_out_and_freeze_exchange_membership() {
         let execution = execution(1);
-        let frontend = FrontendProcessId::new_v7();
+        let coordinator = CoordinatorProcessId::new_v7();
         let backends = backends(3);
         let schedule = build_scan_edge(
             execution,
-            frontend,
+            coordinator,
             &backends,
             BackendScanWork::RuntimeSplits {
                 placement: RuntimeSplitPlacement::Spread,
@@ -981,7 +981,7 @@ mod tests {
         assert_eq!(schedule.participations().len(), 3);
         assert!(schedule.participations().iter().all(|participation| {
             participation.query_execution_id() == execution
-                && participation.frontend_process_id() == frontend
+                && participation.coordinator_process_id() == coordinator
         }));
 
         let edge = &schedule.edges()[0];
@@ -1002,7 +1002,7 @@ mod tests {
     fn single_unit_runtime_scan_uses_one_task_with_runtime_assignment() {
         let schedule = build_scan_edge(
             execution(1),
-            FrontendProcessId::new_v7(),
+            CoordinatorProcessId::new_v7(),
             &backends(3),
             BackendScanWork::RuntimeSplits {
                 placement: RuntimeSplitPlacement::SingleUnit,
@@ -1032,7 +1032,7 @@ mod tests {
         });
         let schedule = build_attempt_schedule(
             execution(1),
-            FrontendProcessId::new_v7(),
+            CoordinatorProcessId::new_v7(),
             &backends(3),
             &inputs,
             #[cfg(novarocks_dev_controls)]
@@ -1067,7 +1067,7 @@ mod tests {
         };
         let schedule = build_attempt_schedule(
             execution(1),
-            FrontendProcessId::new_v7(),
+            CoordinatorProcessId::new_v7(),
             &backends(3),
             &inputs,
             #[cfg(novarocks_dev_controls)]
@@ -1086,11 +1086,11 @@ mod tests {
 
     #[test]
     fn frozen_units_have_exact_task_assignments() {
-        let frontend = FrontendProcessId::new_v7();
+        let coordinator = CoordinatorProcessId::new_v7();
         let backends = backends(3);
         let frozen = build_scan_edge(
             execution(2),
-            frontend,
+            coordinator,
             &backends,
             BackendScanWork::FrozenUnits {
                 count: std::num::NonZeroUsize::new(5).unwrap(),
@@ -1120,7 +1120,7 @@ mod tests {
     #[test]
     fn empty_static_scan_keeps_one_fragment_task_without_scan_assignment() {
         let execution = execution(1);
-        let frontend = FrontendProcessId::new_v7();
+        let coordinator = CoordinatorProcessId::new_v7();
         let backends = backends(3);
         let scheduling = scan_edge_inputs(BackendScanWork::Empty);
         let scan_fragment_id = scheduling
@@ -1131,7 +1131,7 @@ mod tests {
             .fragment_id;
         let schedule = build_attempt_schedule(
             execution,
-            frontend,
+            coordinator,
             &backends,
             &scheduling,
             #[cfg(novarocks_dev_controls)]
@@ -1156,7 +1156,7 @@ mod tests {
             .find_map(|fragment| fragment.scans.first().map(|scan| scan.scan))
             .expect("the stream-edge fixture reads one provider");
         let execution = execution(1);
-        let frontend = FrontendProcessId::new_v7();
+        let coordinator = CoordinatorProcessId::new_v7();
         let backends = backends(3);
         let stage = StageId::new(1).unwrap();
         let mut tasks = backends
@@ -1169,7 +1169,7 @@ mod tests {
                     TaskId::new((index + 1) as u32).unwrap(),
                     backend,
                 ),
-                participation: ParticipationRef::new(execution, frontend, backend),
+                participation: ParticipationRef::new(execution, coordinator, backend),
                 instance_index: index,
                 scan_work: Box::new([]),
             })
@@ -1199,11 +1199,11 @@ mod tests {
 
     #[test]
     fn maximum_frozen_unit_count_stays_compact_and_exact() {
-        let frontend = FrontendProcessId::new_v7();
+        let coordinator = CoordinatorProcessId::new_v7();
         let backends = backends(3);
         let schedule = build_scan_edge(
             execution(1),
-            frontend,
+            coordinator,
             &backends,
             BackendScanWork::FrozenUnits {
                 count: NonZeroUsize::new(usize::MAX).unwrap(),
@@ -1237,11 +1237,11 @@ mod tests {
 
     #[test]
     fn a_new_attempt_mints_an_entirely_new_identity_manifest() {
-        let frontend = FrontendProcessId::new_v7();
+        let coordinator = CoordinatorProcessId::new_v7();
         let backends = backends(3);
         let first = build_scan_edge(
             execution(1),
-            frontend,
+            coordinator,
             &backends,
             BackendScanWork::RuntimeSplits {
                 placement: RuntimeSplitPlacement::Spread,
@@ -1249,7 +1249,7 @@ mod tests {
         );
         let second = build_scan_edge(
             execution(2),
-            frontend,
+            coordinator,
             &backends,
             BackendScanWork::RuntimeSplits {
                 placement: RuntimeSplitPlacement::Spread,
@@ -1288,14 +1288,14 @@ mod tests {
     #[test]
     fn eligible_backend_set_order_cannot_change_the_schedule() {
         let execution = execution(1);
-        let frontend = FrontendProcessId::new_v7();
+        let coordinator = CoordinatorProcessId::new_v7();
         let mut forward = backends(3);
         let mut reverse = forward.clone();
         reverse.reverse();
 
         let first = build_scan_edge(
             execution,
-            frontend,
+            coordinator,
             &forward,
             BackendScanWork::RuntimeSplits {
                 placement: RuntimeSplitPlacement::Spread,
@@ -1303,7 +1303,7 @@ mod tests {
         );
         let second = build_scan_edge(
             execution,
-            frontend,
+            coordinator,
             &reverse,
             BackendScanWork::RuntimeSplits {
                 placement: RuntimeSplitPlacement::Spread,
@@ -1337,7 +1337,7 @@ mod tests {
             first.participations(),
             forward
                 .into_iter()
-                .map(|backend| ParticipationRef::new(execution, frontend, backend))
+                .map(|backend| ParticipationRef::new(execution, coordinator, backend))
                 .collect::<Vec<_>>()
         );
     }
@@ -1353,7 +1353,7 @@ mod tests {
 
         let schedule = build_scan_edge(
             execution(1),
-            FrontendProcessId::new_v7(),
+            CoordinatorProcessId::new_v7(),
             &backends(1),
             BackendScanWork::Empty,
         );
@@ -1378,18 +1378,23 @@ mod tests {
     fn controlled_single_fragment_placement_requires_the_retained_exact_process() {
         let execution =
             QueryExecutionId::new(QueryId::new(53, 59), AttemptId::new(1).unwrap()).unwrap();
-        let frontend = FrontendProcessId::new_v7();
+        let coordinator = CoordinatorProcessId::new_v7();
         let backends = [
-            BackendProcessId::new_v7(),
-            BackendProcessId::new_v7(),
-            BackendProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         ];
         let plan = scan_edge_inputs(BackendScanWork::RuntimeSplits {
             placement: RuntimeSplitPlacement::SingleUnit,
         });
-        let schedule =
-            build_attempt_schedule(execution, frontend, &backends, &plan, Ok(Some(backends[2])))
-                .unwrap();
+        let schedule = build_attempt_schedule(
+            execution,
+            coordinator,
+            &backends,
+            &plan,
+            Ok(Some(backends[2])),
+        )
+        .unwrap();
         assert_eq!(
             schedule.participations().len(),
             1,
@@ -1400,15 +1405,15 @@ mod tests {
                 .fragments()
                 .iter()
                 .flat_map(ScheduledFragment::tasks)
-                .all(|task| task.identity().backend_process_id() == backends[2])
+                .all(|task| task.identity().worker_process_id() == backends[2])
         );
         assert!(
             build_attempt_schedule(
                 execution,
-                frontend,
+                coordinator,
                 &backends,
                 &plan,
-                Ok(Some(BackendProcessId::new_v7()))
+                Ok(Some(WorkerProcessId::new_v7()))
             )
             .unwrap_err()
             .to_string()
@@ -1417,7 +1422,7 @@ mod tests {
         assert!(
             build_attempt_schedule(
                 execution,
-                frontend,
+                coordinator,
                 &backends,
                 &plan,
                 Err("owner preference failed".into())

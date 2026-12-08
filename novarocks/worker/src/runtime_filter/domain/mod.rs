@@ -40,10 +40,10 @@ pub use coverage::{
 pub(crate) use dedupe::BackendDeliveryPreparation;
 pub use dedupe::{BackendDeliveryAdmission, BackendIngressDedupe};
 #[cfg(test)]
-pub use events::CollectingBackendRuntimeFilterEventObserver;
+pub use events::CollectingWorkerRuntimeFilterEventObserver;
 pub use events::{
-    BackendRuntimeFilterEvent, BackendRuntimeFilterEventObserver, BackendTransportEventIdentity,
-    BackendTransportEventKind,
+    BackendTransportEventIdentity, BackendTransportEventKind, WorkerRuntimeFilterEvent,
+    WorkerRuntimeFilterEventObserver,
 };
 pub use identity::{
     BackendChannelIdentity, BackendConsumerSubscriptionIdentity, BackendParticipantIdentity,
@@ -52,8 +52,8 @@ pub use identity::{
 pub use install::{BackendInstallPolicy, BackendInstallPolicyError};
 pub use participant_install::{
     BackendChannelInstall, BackendChannelLifecycle, BackendConsumerInstall,
-    BackendFrontendFeedbackPublication, BackendMaterializationOwner, BackendMaterializationPolicy,
-    BackendOutboundMaterializationGroup, BackendParticipantInstall, BackendProducerInstall,
+    BackendMaterializationOwner, BackendMaterializationPolicy, BackendOutboundMaterializationGroup,
+    BackendParticipantInstall, BackendProducerInstall, WorkerCoordinatorFeedbackPublication,
 };
 pub use reducer::{MembershipReducer, ReducerError};
 pub use reduction_state::{
@@ -65,8 +65,8 @@ pub use routing::{
     BackendRoutingShard,
 };
 pub use session::{
-    BackendFrontendFeedbackOutcome, BackendFrontendFeedbackSink, BackendMaterializedDelivery,
-    BackendMaterializedDeliverySink, BackendRuntimeFilterSession,
+    BackendMaterializedDelivery, BackendMaterializedDeliverySink, WorkerCoordinatorFeedbackOutcome,
+    WorkerCoordinatorFeedbackSink, WorkerRuntimeFilterSession,
 };
 #[cfg(test)]
 pub use snapshot::BackendLogicalSnapshot;

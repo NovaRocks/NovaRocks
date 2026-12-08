@@ -853,7 +853,7 @@ impl CatalogAttachmentRepository {
     ///   check. An unreadable read is therefore *not* an error: it produced no
     ///   observation, and this check refuses only on an observation.
     /// * The concurrency it appeared to exclude was never excluded. MV DDL on
-    ///   another frontend and an external catalog desired-state controller are
+    ///   another coordinator and an external catalog desired-state controller are
     ///   not participants in the attachment transaction, so a reference could
     ///   always appear immediately after the scan.
     ///
@@ -1161,9 +1161,9 @@ fn stored_binding_from(binding: &CatalogCredentialBinding) -> StoredCredentialBi
         }
         .to_string(),
         consumer_role: match binding.consumer_role() {
-            CredentialConsumerRole::Frontend => "frontend",
-            CredentialConsumerRole::Backend => "backend",
-            CredentialConsumerRole::FrontendAndBackend => "frontend-and-backend",
+            CredentialConsumerRole::Coordinator => "frontend",
+            CredentialConsumerRole::Worker => "backend",
+            CredentialConsumerRole::CoordinatorAndWorker => "frontend-and-backend",
         }
         .to_string(),
         mode: mode.to_string(),
@@ -1183,9 +1183,9 @@ fn binding_from_stored(
         _ => return Err(corruption("unknown catalog credential purpose")),
     };
     let consumer_role = match stored.consumer_role.as_str() {
-        "frontend" => CredentialConsumerRole::Frontend,
-        "backend" => CredentialConsumerRole::Backend,
-        "frontend-and-backend" => CredentialConsumerRole::FrontendAndBackend,
+        "frontend" => CredentialConsumerRole::Coordinator,
+        "backend" => CredentialConsumerRole::Worker,
+        "frontend-and-backend" => CredentialConsumerRole::CoordinatorAndWorker,
         _ => return Err(corruption("unknown catalog credential consumer role")),
     };
     let mode = match stored.mode.as_str() {
@@ -1311,7 +1311,7 @@ mod tests {
     fn node_local_source_reference_survives_attachment_storage() {
         let binding = CatalogCredentialBinding::try_new(
             CatalogCredentialPurpose::ObjectStoreData,
-            CredentialConsumerRole::Backend,
+            CredentialConsumerRole::Worker,
             CatalogCredentialMode::NodeLocal(
                 NodeLocalCredentialReference::try_new("worker-source", "blue").unwrap(),
             ),
@@ -1419,7 +1419,7 @@ mod tests {
     fn object_store_binding(generation: &str) -> CatalogCredentialBinding {
         CatalogCredentialBinding::try_new(
             CatalogCredentialPurpose::ObjectStoreData,
-            CredentialConsumerRole::Backend,
+            CredentialConsumerRole::Worker,
             CatalogCredentialMode::Static(
                 StaticCredentialReference::try_new("warehouse-data", generation)
                     .expect("credential reference"),
@@ -1431,7 +1431,7 @@ mod tests {
     fn metadata_store_binding(generation: &str) -> CatalogCredentialBinding {
         CatalogCredentialBinding::try_new(
             CatalogCredentialPurpose::ObjectStoreMetadata,
-            CredentialConsumerRole::Frontend,
+            CredentialConsumerRole::Coordinator,
             CatalogCredentialMode::Static(
                 StaticCredentialReference::try_new("warehouse-metadata", generation)
                     .expect("credential reference"),

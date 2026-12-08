@@ -64,7 +64,7 @@ fn execution_key(root: TaskIdentity) -> String {
 
 fn parse_completion(log: impl BufRead, root: TaskIdentity) -> Result<Completion> {
     let execution = execution_key(root);
-    let expected_backend = root.backend_process_id().to_string();
+    let expected_backend = root.worker_process_id().to_string();
     let mut completion = None;
     for line in log.lines() {
         let line = line?;
@@ -254,7 +254,7 @@ pub(super) fn observe_process_memory(
     context: &mut ScenarioContext,
     index: usize,
 ) -> Result<ProcessMemory> {
-    let sample = context.handle().backend_metrics_text(index)?;
+    let sample = context.handle().worker_metrics_text(index)?;
     let read = |field: &str| -> Result<i64> {
         sample
             .lines()
@@ -281,16 +281,14 @@ pub(super) fn observe_process_memory(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_types::{
-        AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
-    };
+    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
 
     fn root() -> TaskIdentity {
         TaskIdentity::new(
             QueryExecutionId::new(QueryId::new(13, 27), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(2).unwrap(),
             TaskId::new(3).unwrap(),
-            BackendProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         )
     }
 
@@ -301,7 +299,7 @@ mod tests {
             before_produced=1 after_produced=3 before_offered=1 before_consumed=0 after_consumed=0 \
             before_positions=1 after_positions=2 end_sequence=3\n",
             execution_key(root),
-            root.backend_process_id()
+            root.worker_process_id()
         )
     }
 
@@ -332,7 +330,7 @@ mod tests {
             "debug: {QUERY_WORK_RETIREMENT} query={} attempt=1 backend={} \
             account=9 committed_bytes=0 peak_committed_bytes=3500000 limit_bytes=4194304\n",
             root.query_execution_id().query_id(),
-            root.backend_process_id()
+            root.worker_process_id()
         );
         let retired = parse_retirement(line.as_bytes(), root, &completion)
             .unwrap()

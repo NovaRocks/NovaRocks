@@ -520,7 +520,7 @@ pub fn encode_operation_receipt<T>(
 /// this is the wire boundary. A `tonic::Status` here means the request could
 /// not be understood at all; a request that was understood and refused comes
 /// back as a typed receipt or outcome inside a successful response, which is
-/// what lets a frontend classify it without reading an error message.
+/// what lets a coordinator classify it without reading an error message.
 #[tonic::async_trait]
 pub trait TaskExecutionIngress: Send + Sync {
     /// Test-only rendezvous under the actual Worker registry mutex.
@@ -607,7 +607,8 @@ mod tests {
         encode_covered_subscribe_task_status,
     };
     use novarocks_types::{
-        AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+        AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+        WorkerProcessId,
     };
     use novarocks_worker_decisions::observation::{
         CoveredObservationFact, CoveredObservationFrame, CoveredSubscriptionRequest,
@@ -629,7 +630,7 @@ mod tests {
                     .unwrap(),
                     StageId::new(u32::MAX).unwrap(),
                     TaskId::new(u32::MAX).unwrap(),
-                    BackendProcessId::new_v7(),
+                    WorkerProcessId::new_v7(),
                 ),
             )),
             profile_id: novarocks_result_types::RootProfileId::V1.get(),
@@ -738,8 +739,9 @@ mod tests {
             AttemptId::new(1).expect("nonzero attempt"),
         )
         .expect("nonzero query");
-        let backend = BackendProcessId::new_v7();
-        let participation = ParticipationRef::new(execution, FrontendProcessId::new_v7(), backend);
+        let backend = WorkerProcessId::new_v7();
+        let participation =
+            ParticipationRef::new(execution, CoordinatorProcessId::new_v7(), backend);
         let identity = |task| {
             TaskIdentity::new(
                 execution,
@@ -900,8 +902,8 @@ mod tests {
         let mut foreign_participation = covered_request(fixture.participation, vec![task]);
         let foreign = ParticipationRef::new(
             fixture.participation.query_execution_id(),
-            FrontendProcessId::new_v7(),
-            fixture.participation.backend_process_id(),
+            CoordinatorProcessId::new_v7(),
+            fixture.participation.worker_process_id(),
         );
         foreign_participation.participation_convergence_cursor =
             Some(proto::ParticipationConvergenceCursor {
@@ -937,7 +939,7 @@ mod tests {
                     a.query_execution_id(),
                     a.stage_id(),
                     TaskId::new(task).unwrap(),
-                    a.backend_process_id(),
+                    a.worker_process_id(),
                 )
             })
             .collect();
@@ -958,7 +960,7 @@ mod tests {
             a.query_execution_id(),
             a.stage_id(),
             TaskId::new(4097).unwrap(),
-            a.backend_process_id(),
+            a.worker_process_id(),
         ));
         let rejected = encode_frame(
             &CoveredObservationFrame::CatchUp(CoveredObservationFact::Quiesce(Arc::new(

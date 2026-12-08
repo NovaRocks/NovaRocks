@@ -401,7 +401,7 @@ mod tests {
     }
 
     fn executor(
-        _backend: novarocks_types::BackendProcessId,
+        _backend: novarocks_types::WorkerProcessId,
     ) -> HostExecutor<LoadingHostJob, fn(LoadingHostJob)> {
         let limits =
             HostExecutorLimits::for_loading(1, 1, 1).expect("the same actual fixed-Task inventory");
@@ -419,7 +419,7 @@ mod tests {
     #[test]
     fn refused_submission_retains_the_original_task_job_until_indexed_physical_retry() {
         let (mut f, mut host, payload, getters, drops) = setup_payload();
-        let closed = executor(f.identity.backend_process_id());
+        let closed = executor(f.identity.worker_process_id());
         let closed_handle = closed.handle();
         closed_handle.close_external();
         let submitted = host
@@ -446,7 +446,7 @@ mod tests {
 
         // Replacing only the physical executor neither reissues admission nor
         // replaces the Task's original input, Work, author or report cell.
-        let live = executor(f.identity.backend_process_id());
+        let live = executor(f.identity.worker_process_id());
         let handle = live.handle();
         assert_eq!(
             host.retry_loading_submission(&handle),

@@ -1307,7 +1307,7 @@ fn session_authority_close_is_exact_once_and_observer_is_joined() {
         schema_version: 1,
         session_id: "authority-test".into(),
         launch_id: "authority-launch".into(),
-        role: SessionRole::Be,
+        role: SessionRole::Worker,
         lifetime_millis: 10_000,
         liveness_socket: directory.path().join("live.sock"),
         handshake_secret: "01234567890123456789012345678901".into(),
@@ -1324,9 +1324,9 @@ fn session_authority_close_is_exact_once_and_observer_is_joined() {
     declaration.write_private(&path).unwrap();
     let mut runner = RunnerSession::start(declaration).unwrap();
     let process = "018f0000-0000-7000-8000-000000000001".parse().unwrap();
-    let mut role = PreparedRoleSession::read_and_claim(&path, SessionRole::Be)
+    let mut role = PreparedRoleSession::read_and_claim(&path, SessionRole::Worker)
         .unwrap()
-        .bind(ProcessBinding::Backend(process))
+        .bind(ProcessBinding::Worker(process))
         .unwrap();
     let controls = super::StorageAuthorityCloseControls::from_grants(
         role.scope().grants_for("storage-authority"),
@@ -1433,7 +1433,7 @@ fn authority_control_session_for_test(
         schema_version: 1,
         session_id: "close-cleanup".into(),
         launch_id: "close-cleanup-launch".into(),
-        role: SessionRole::Be,
+        role: SessionRole::Worker,
         lifetime_millis: 10_000,
         liveness_socket: directory.path().join("live.sock"),
         handshake_secret: "01234567890123456789012345678901".into(),
@@ -1450,9 +1450,9 @@ fn authority_control_session_for_test(
     declaration.write_private(&path).unwrap();
     let runner = RunnerSession::start(declaration).unwrap();
     let process = "018f0000-0000-7000-8000-000000000001".parse().unwrap();
-    let role = PreparedRoleSession::read_and_claim(&path, SessionRole::Be)
+    let role = PreparedRoleSession::read_and_claim(&path, SessionRole::Worker)
         .unwrap()
-        .bind(ProcessBinding::Backend(process))
+        .bind(ProcessBinding::Worker(process))
         .unwrap();
     let controls = super::StorageAuthorityCloseControls::from_grants(
         role.scope().grants_for("storage-authority"),
@@ -1793,7 +1793,7 @@ fn authority_controls_reject_missing_or_conflicting_predeclared_intent_before_ac
             schema_version: 1,
             session_id: "authority-invalid".into(),
             launch_id: "authority-invalid-launch".into(),
-            role: SessionRole::Be,
+            role: SessionRole::Worker,
             lifetime_millis: 10_000,
             liveness_socket: directory.path().join("live.sock"),
             handshake_secret: "01234567890123456789012345678901".into(),
@@ -1803,9 +1803,9 @@ fn authority_controls_reject_missing_or_conflicting_predeclared_intent_before_ac
         declaration.write_private(&path).unwrap();
         let mut runner = RunnerSession::start(declaration).unwrap();
         let process = "018f0000-0000-7000-8000-000000000001".parse().unwrap();
-        let mut role = PreparedRoleSession::read_and_claim(&path, SessionRole::Be)
+        let mut role = PreparedRoleSession::read_and_claim(&path, SessionRole::Worker)
             .unwrap()
-            .bind(ProcessBinding::Backend(process))
+            .bind(ProcessBinding::Worker(process))
             .unwrap();
         let error = super::StorageAuthorityCloseControls::from_grants(
             role.scope().grants_for("storage-authority"),

@@ -38,8 +38,8 @@ pub(crate) const DISCOVERY_URI: &str = "discovery.uri";
 
 pub(crate) const fn role_of(role: ClusterRole) -> Role {
     match role {
-        ClusterRole::Fe => Role::Fe,
-        ClusterRole::Be => Role::Be,
+        ClusterRole::Coordinator => Role::Fe,
+        ClusterRole::Worker => Role::Be,
     }
 }
 
@@ -496,7 +496,7 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
     Server, "catalog.management", Both, Supported(Enum(&["static", "dynamic"])), Trino("static"),
         "Role catalog management source";
     Server, "catalog.store", Fe, Supported(Enum(&["memory"])), Unavailable,
-        "Dynamic catalog store used by the development frontend";
+        "Dynamic catalog store used by the development coordinator";
     Server, "catalog.config-dir", Both, Supported(NonEmptyText), Trino("etc/catalog"),
         "Directory of public static catalog definitions";
     Server, "catalog.disabled-catalogs", Both, Supported(List), Unavailable,
@@ -567,7 +567,7 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "RPC bind address";
     Sidecar, "novarocks.internal-communication.control-port", Be, Supported(Text), Fixed("9081"),
         "Worker RPC Control listen port, default 9081";
-    Sidecar, "novarocks.internal-communication.frontend-endpoint", Both, Policy::Unsupported(Impact::Result), Unavailable,
+    Sidecar, "novarocks.internal-communication.coordinator-endpoint", Both, Policy::Unsupported(Impact::Result), Unavailable,
         "Retired coordinator RPC endpoint" => "Remove this key and set discovery.uri in the worker config.properties to the coordinator's primary HTTP(S) endpoint";
     Sidecar, "novarocks.internal-communication.port", Be, Supported(Text), Fixed("9080"),
         "Worker RPC Data listen port, default 9080";
@@ -1018,99 +1018,99 @@ mod binding_tests {
 /// Deployment property spellings retired when the launcher adopted coordinator / worker.
 pub(super) const RETIRED_ROLE_KEYS: &[(&str, &str)] = &[
     (
-        "novarocks.runtime.frontend-workload.capacity-wait-timeout-ms",
+        "novarocks.runtime.coordinator-workload.capacity-wait-timeout-ms",
         "novarocks.runtime.coordinator-workload.capacity-wait-timeout-ms",
     ),
     (
-        "novarocks.runtime.frontend-workload.client-result-all-objects-bytes",
+        "novarocks.runtime.coordinator-workload.client-result-all-objects-bytes",
         "novarocks.runtime.coordinator-workload.client-result-all-objects-bytes",
     ),
     (
-        "novarocks.runtime.frontend-workload.concurrency-limit",
+        "novarocks.runtime.coordinator-workload.concurrency-limit",
         "novarocks.runtime.coordinator-workload.concurrency-limit",
     ),
     (
-        "novarocks.runtime.frontend-workload.control-inflight-limit",
+        "novarocks.runtime.coordinator-workload.control-inflight-limit",
         "novarocks.runtime.coordinator-workload.control-inflight-limit",
     ),
     (
-        "novarocks.runtime.frontend-workload.control-ready-limit",
+        "novarocks.runtime.coordinator-workload.control-ready-limit",
         "novarocks.runtime.coordinator-workload.control-ready-limit",
     ),
     (
-        "novarocks.runtime.frontend-workload.internal-result-all-objects-bytes",
+        "novarocks.runtime.coordinator-workload.internal-result-all-objects-bytes",
         "novarocks.runtime.coordinator-workload.internal-result-all-objects-bytes",
     ),
     (
-        "novarocks.runtime.frontend-workload.internal-result-positions",
+        "novarocks.runtime.coordinator-workload.internal-result-positions",
         "novarocks.runtime.coordinator-workload.internal-result-positions",
     ),
     (
-        "novarocks.runtime.frontend-workload.joint-progress-turn-budget",
+        "novarocks.runtime.coordinator-workload.joint-progress-turn-budget",
         "novarocks.runtime.coordinator-workload.joint-progress-turn-budget",
     ),
     (
-        "novarocks.runtime.frontend-workload.logical-participation-admission-issue-capacity",
+        "novarocks.runtime.coordinator-workload.logical-participation-admission-issue-capacity",
         "novarocks.runtime.coordinator-workload.logical-participation-admission-issue-capacity",
     ),
     (
-        "novarocks.runtime.frontend-workload.logical-participation-establish-capacity",
+        "novarocks.runtime.coordinator-workload.logical-participation-establish-capacity",
         "novarocks.runtime.coordinator-workload.logical-participation-establish-capacity",
     ),
     (
-        "novarocks.runtime.frontend-workload.logical-remote-cleanup-timeout-ms",
+        "novarocks.runtime.coordinator-workload.logical-remote-cleanup-timeout-ms",
         "novarocks.runtime.coordinator-workload.logical-remote-cleanup-timeout-ms",
     ),
     (
-        "novarocks.runtime.frontend-workload.logical-replacement-reservation-ms",
+        "novarocks.runtime.coordinator-workload.logical-replacement-reservation-ms",
         "novarocks.runtime.coordinator-workload.logical-replacement-reservation-ms",
     ),
     (
-        "novarocks.runtime.frontend-workload.logical-rows-delivery-capacity",
+        "novarocks.runtime.coordinator-workload.logical-rows-delivery-capacity",
         "novarocks.runtime.coordinator-workload.logical-rows-delivery-capacity",
     ),
     (
-        "novarocks.runtime.frontend-workload.obligation-records-limit",
+        "novarocks.runtime.coordinator-workload.obligation-records-limit",
         "novarocks.runtime.coordinator-workload.obligation-records-limit",
     ),
     (
-        "novarocks.runtime.frontend-workload.old-attempts-limit",
+        "novarocks.runtime.coordinator-workload.old-attempts-limit",
         "novarocks.runtime.coordinator-workload.old-attempts-limit",
     ),
     (
-        "novarocks.runtime.frontend-workload.old-attempts-per-work",
+        "novarocks.runtime.coordinator-workload.old-attempts-per-work",
         "novarocks.runtime.coordinator-workload.old-attempts-per-work",
     ),
     (
-        "novarocks.runtime.frontend-workload.planning-idle-keepalive-ms",
+        "novarocks.runtime.coordinator-workload.planning-idle-keepalive-ms",
         "novarocks.runtime.coordinator-workload.planning-idle-keepalive-ms",
     ),
     (
-        "novarocks.runtime.frontend-workload.query-history.max-age-ms",
+        "novarocks.runtime.coordinator-workload.query-history.max-age-ms",
         "novarocks.runtime.coordinator-workload.query-history.max-age-ms",
     ),
     (
-        "novarocks.runtime.frontend-workload.query-history.max-bytes",
+        "novarocks.runtime.coordinator-workload.query-history.max-bytes",
         "novarocks.runtime.coordinator-workload.query-history.max-bytes",
     ),
     (
-        "novarocks.runtime.frontend-workload.restarts-per-work",
+        "novarocks.runtime.coordinator-workload.restarts-per-work",
         "novarocks.runtime.coordinator-workload.restarts-per-work",
     ),
     (
-        "novarocks.runtime.frontend-workload.retired-backing-recheck-ms",
+        "novarocks.runtime.coordinator-workload.retired-backing-recheck-ms",
         "novarocks.runtime.coordinator-workload.retired-backing-recheck-ms",
     ),
     (
-        "novarocks.runtime.frontend-workload.scope-records-limit",
+        "novarocks.runtime.coordinator-workload.scope-records-limit",
         "novarocks.runtime.coordinator-workload.scope-records-limit",
     ),
     (
-        "novarocks.runtime.frontend-workload.unknown-creates-limit",
+        "novarocks.runtime.coordinator-workload.unknown-creates-limit",
         "novarocks.runtime.coordinator-workload.unknown-creates-limit",
     ),
     (
-        "novarocks.runtime.frontend-workload.waiting-limit",
+        "novarocks.runtime.coordinator-workload.waiting-limit",
         "novarocks.runtime.coordinator-workload.waiting-limit",
     ),
     (
@@ -1134,11 +1134,11 @@ pub(super) const RETIRED_ROLE_KEYS: &[(&str, &str)] = &[
         "novarocks.runtime.task-query-worker-max-queued-operations",
     ),
     (
-        "novarocks.server.frontend-cleanup-timeout-ms",
+        "novarocks.server.coordinator-cleanup-timeout-ms",
         "novarocks.server.coordinator-cleanup-timeout-ms",
     ),
     (
-        "novarocks.server.frontend-drain-timeout-ms",
+        "novarocks.server.coordinator-drain-timeout-ms",
         "novarocks.server.coordinator-drain-timeout-ms",
     ),
 ];

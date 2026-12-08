@@ -24,7 +24,7 @@ use novarocks_coordination_types::{AttemptStopReason, QueryExecutionError, Query
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LogicalCancellationReason {
     DeadlineExceeded,
-    FrontendDrainDeadlineExceeded,
+    CoordinatorDrainDeadlineExceeded,
     ServerShutdown,
     OwnerDropped,
     Requested,
@@ -53,12 +53,12 @@ pub fn cancellation_decision(reason: LogicalCancellationReason) -> CancellationD
                 "logical execution deadline expired before success EOF",
             ),
         ),
-        R::FrontendDrainDeadlineExceeded => (
+        R::CoordinatorDrainDeadlineExceeded => (
             LogicalConclusion::Failed,
             AttemptStopReason::DrainDeadline,
             query_failure(
                 QueryFailureReason::DeadlineExceeded,
-                "FRONTEND_DRAIN_DEADLINE_EXCEEDED: frontend drain deadline exceeded",
+                "COORDINATOR_DRAIN_DEADLINE_EXCEEDED: coordinator drain deadline exceeded",
             ),
         ),
         R::ServerShutdown | R::OwnerDropped => (

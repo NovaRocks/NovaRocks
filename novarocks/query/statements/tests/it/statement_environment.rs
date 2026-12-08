@@ -16,7 +16,7 @@
 // under the License.
 use novarocks_query::{
     admitted_query_context::{RequestAdmission, RequestContext, StatementAdmissionContext},
-    api::BackendTopologySnapshot,
+    api::WorkerTopologySnapshot,
     cancellation::{QueryCancellationReason, QueryCancellationSource},
 };
 use novarocks_sql::{
@@ -45,8 +45,8 @@ fn statement_environment_survives_initial_admission_and_later_topology_rounds() 
     let initial = RequestContext::admit(RequestAdmission::new(
         None,
         "db".into(),
-        ClusterRole::Fe,
-        BackendTopologySnapshot::empty(7),
+        ClusterRole::Coordinator,
+        WorkerTopologySnapshot::empty(7),
         deadline,
         cancellation.view(),
         SessionOptimizerSettings::default(),
@@ -63,10 +63,10 @@ fn statement_environment_survives_initial_admission_and_later_topology_rounds() 
         initial.session().sql_semantics().clone(),
         None,
     );
-    let round = statement.for_topology(BackendTopologySnapshot::empty(8));
+    let round = statement.for_topology(WorkerTopologySnapshot::empty(8));
     let derived_round = statement
         .clone()
-        .for_topology(BackendTopologySnapshot::empty(9));
+        .for_topology(WorkerTopologySnapshot::empty(9));
     cancellation.request(QueryCancellationReason::ClientDisconnected);
     for (context, revision) in [(initial, 7), (round, 8), (derived_round, 9)] {
         assert_eq!(context.execution().topology().revision(), revision);

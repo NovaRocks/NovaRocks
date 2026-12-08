@@ -1193,7 +1193,7 @@ mod tests {
             root_result::{RootReadOutcome, RootResultData, RootResultReply},
         };
         use novarocks_result_types::RootProfileId;
-        use novarocks_types::{BackendProcessId, StageId, TaskId};
+        use novarocks_types::{StageId, TaskId, WorkerProcessId};
         let window = capacity
             .try_acquire(&root.owner.scope(), ResultWindowClass::Client)
             .unwrap();
@@ -1203,7 +1203,7 @@ mod tests {
                     id,
                     StageId::new(1).unwrap(),
                     TaskId::new(1).unwrap(),
-                    BackendProcessId::new_v7(),
+                    WorkerProcessId::new_v7(),
                 ),
                 profile: RootProfileId::V1,
                 kind: RootOutputKind::ClientRows,
@@ -1284,7 +1284,7 @@ mod tests {
             },
         };
         use novarocks_result_types::{ClientBodyError, RootProfileId};
-        use novarocks_types::{BackendProcessId, StageId, TaskId};
+        use novarocks_types::{StageId, TaskId, WorkerProcessId};
         let (control, capacity) = workload();
         let root = control
             .try_begin_root(WorkRequest::new(WorkClass::Query))
@@ -1294,7 +1294,7 @@ mod tests {
             id,
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            BackendProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         );
         let mut observations = Vec::new();
         for case in 0..5 {

@@ -81,7 +81,7 @@ impl fmt::Debug for WorkerIngressResponsibility {
 pub struct WorkerTaskControl {
     node: Arc<WorkerNodeHost>,
     clock: Arc<dyn crate::WorkerMonotonicClock>,
-    backend: novarocks_types::BackendProcessId,
+    backend: novarocks_types::WorkerProcessId,
 }
 impl crate::WorkerAdmissionEpochAuthority for WorkerTaskControl {
     fn admission_epoch_capability(&self) -> novarocks_execution_contract::AdmissionEpochCapability {
@@ -274,7 +274,7 @@ impl WorkerTaskControl {
     pub(crate) fn from_node(
         node: Arc<WorkerNodeHost>,
         clock: Arc<dyn crate::WorkerMonotonicClock>,
-        backend: novarocks_types::BackendProcessId,
+        backend: novarocks_types::WorkerProcessId,
     ) -> Self {
         Self {
             node,
@@ -577,7 +577,7 @@ impl WorkerTaskControl {
         deadline: WorkerMonotonicInstant,
         request: &RootResultRead,
     ) -> Result<WorkerRootRead, WorkerRootReadError> {
-        if request.root_task().backend_process_id() != self.backend {
+        if request.root_task().worker_process_id() != self.backend {
             return Err(WorkerRootReadError::from_original(
                 RootReadError::ForeignProcess,
             ));
@@ -600,7 +600,7 @@ impl WorkerTaskControl {
         deadline: WorkerMonotonicInstant,
         request: &RootResultRead,
     ) -> Result<WorkerRootRead, WorkerRootReadError> {
-        if request.root_task().backend_process_id() != self.backend {
+        if request.root_task().worker_process_id() != self.backend {
             return Err(WorkerRootReadError::from_original(
                 RootReadError::ForeignProcess,
             ));

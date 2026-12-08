@@ -34,16 +34,16 @@ use novarocks_task_codec::operation::{
     CoveredStatusStreamFact, decode_covered_status_event, encode_covered_status_event,
 };
 use novarocks_types::identity::{
-    AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
 };
 use prost::Message;
 
 fn participation_and_task() -> (ParticipationRef, TaskIdentity) {
     let execution =
         QueryExecutionId::new(QueryId::new(13, 14), AttemptId::new(1).unwrap()).unwrap();
-    let backend = BackendProcessId::new_v7();
+    let backend = WorkerProcessId::new_v7();
     (
-        ParticipationRef::new(execution, FrontendProcessId::new_v7(), backend),
+        ParticipationRef::new(execution, CoordinatorProcessId::new_v7(), backend),
         TaskIdentity::new(
             execution,
             StageId::new(1).unwrap(),

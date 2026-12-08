@@ -44,7 +44,7 @@ fn pair(bound: u32) -> (ParticipationRef, TaskIdentity) {
             task.query_execution_id(),
             StageId::new(bound).unwrap(),
             TaskId::new(bound).unwrap(),
-            task.backend_process_id(),
+            task.worker_process_id(),
         ),
     )
 }

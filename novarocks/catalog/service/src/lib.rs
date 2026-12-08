@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Long-lived frontend Catalog application state.
+//! Long-lived coordinator Catalog application state.
 //!
 //! This crate owns process-local Catalog generations and their retirement.
 //! Query-local compiler mappings and Connector execution instances belong to

@@ -328,9 +328,9 @@ impl HeldRootResponse {
         );
         let backends = context
             .handle()
-            .original_backend_process_ids(original_deadline)?;
+            .original_worker_process_ids(original_deadline)?;
         ensure!(
-            backends[backend] == proof.root_task().backend_process_id(),
+            backends[backend] == proof.root_task().worker_process_id(),
             "held Root differs from independently actual backend process"
         );
         let actual = decode_read(request, FieldPath::root("held_original_replay_request"))?;

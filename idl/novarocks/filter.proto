@@ -186,9 +186,9 @@ message RuntimeFilterOutboundMaterializationGroup {
 }
 
 // A sealed participant may publish one terminal, logical membership outcome
-// back to the owning Frontend. This is deliberately separate from physical
-// artifact materialization: the Frontend never receives bloom/filter bytes.
-message RuntimeFilterFrontendFeedbackPublication {
+// back to the owning Coordinator. This is deliberately separate from physical
+// artifact materialization: the Coordinator never receives bloom/filter bytes.
+message RuntimeFilterCoordinatorFeedbackPublication {
   RuntimeFilterOutboundMaterializationOwner publisher_owner = 1;
   bytes contract_digest = 2;
   uint64 max_encoded_domain_bytes = 3;
@@ -223,7 +223,7 @@ message RuntimeFilterChannelDeployment {
   repeated RuntimeFilterProducerDeployment producers = 12;
   repeated RuntimeFilterConsumerDeployment consumers = 13;
   repeated RuntimeFilterOutboundMaterializationGroup outbound_materialization_groups = 14;
-  RuntimeFilterFrontendFeedbackPublication frontend_feedback_publication = 15;
+  RuntimeFilterCoordinatorFeedbackPublication coordinator_feedback_publication = 15;
 }
 
 message RuntimeFilterRouteRole {
@@ -244,7 +244,7 @@ message RuntimeFilterRemotePeer {
   uint32 participant_id = 1;
   string endpoint = 2;
   // Exactly 16 non-nil UUID-v7 bytes from the frozen backend topology.
-  bytes backend_process_id = 3;
+  bytes worker_process_id = 3;
 }
 
 message RuntimeFilterRoutePeer {

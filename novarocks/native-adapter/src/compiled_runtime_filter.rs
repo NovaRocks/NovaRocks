@@ -267,7 +267,7 @@ impl novarocks_execution_contract::failure::FailureProjection
 impl CompiledRuntimeFilterEndpoints {
     /// Projects the task-executed bindings of the package's cuts.
     /// Every binding still resolves to one of the package's own endpoints
-    /// in this fragment, including frontend-only scan activation gates.
+    /// in this fragment, including coordinator-only scan activation gates.
     pub fn from_package(
         package: &FragmentPackage,
     ) -> Result<Self, CompiledRuntimeFilterBindingError> {
@@ -373,7 +373,7 @@ impl CompiledRuntimeFilterEndpoints {
 /// bindings it executes; Execution separately proves each one has exactly one
 /// site. A program that requires a binding its package never numbered, or
 /// that drops one of those bindings, would bind a session that disagrees
-/// with what the frontend deployed for this fragment, so both are refused.
+/// with what the coordinator deployed for this fragment, so both are refused.
 /// An empty answer is the ordinary case: the task binds no runtime filter.
 pub fn program_runtime_filter_bindings(
     requirements: &BindingRequirements,

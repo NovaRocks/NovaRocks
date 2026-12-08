@@ -24,12 +24,12 @@ use hyper_util::rt::TokioIo;
 use novarocks_proto::{filter, novarocks as proto};
 use novarocks_proto_codec::rpc::{RpcMethod, RpcTrafficClass};
 use novarocks_rpc_trust::{RpcClientAuthInterceptor, RpcTrust};
-use novarocks_types::{BackendProcessId, RpcEndpoint};
+use novarocks_types::{RpcEndpoint, WorkerProcessId};
 use tokio_util::sync::CancellationToken;
 use tonic::Request;
 use tonic::service::interceptor::InterceptedService;
 
-use crate::BackendDataRuntime;
+use crate::WorkerDataRuntime;
 use crate::generated::nova_rocks_grpc_client::NovaRocksGrpcClient;
 use crate::rpc_lane::{RpcDial, RpcLane, RpcLaneChannel, admitted_connector_service};
 use crate::rpc_transport_admission::TransportClass;
@@ -46,9 +46,9 @@ type AuthenticatedNovaRocksGrpcClient =
     NovaRocksGrpcClient<InterceptedService<RpcLaneChannel, RpcClientAuthInterceptor>>;
 
 pub struct RpcClient {
-    runtime: BackendDataRuntime,
+    runtime: WorkerDataRuntime,
     endpoint: RpcEndpoint,
-    backend_process_id: Option<BackendProcessId>,
+    worker_process_id: Option<WorkerProcessId>,
 }
 
 /// Classification is made at the local dispatch boundary, never by parsing
@@ -75,7 +75,7 @@ fn exchange_rpc_status(status: tonic::Status) -> ExchangeRpcFailure {
 /// physical connection owner; manifest routing still names the exact RPC.
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub(crate) struct RpcChannelKey {
-    backend_process_id: Option<BackendProcessId>,
+    worker_process_id: Option<WorkerProcessId>,
     endpoint: RpcEndpoint,
     method: RpcMethod,
 }
@@ -85,19 +85,19 @@ impl RpcChannelKey {
         &self,
     ) -> io::Result<crate::rpc_channel_identity::InlineRpcChannelIdentity> {
         crate::rpc_channel_identity::InlineRpcChannelIdentity::from_parts(
-            self.backend_process_id,
+            self.worker_process_id,
             &self.endpoint,
             self.method,
         )
     }
     fn new(
-        backend_process_id: Option<BackendProcessId>,
+        worker_process_id: Option<WorkerProcessId>,
         endpoint: RpcEndpoint,
         method: RpcMethod,
     ) -> Result<Self, String> {
-        match (method.contract().traffic, backend_process_id) {
+        match (method.contract().traffic, worker_process_id) {
             (RpcTrafficClass::Exchange | RpcTrafficClass::RuntimeFilter, Some(_)) => Ok(Self {
-                backend_process_id,
+                worker_process_id,
                 endpoint,
                 method: crate::rpc_channel_identity::connection_owner_method(method),
             }),
@@ -231,14 +231,14 @@ impl RpcClient {
     }
 
     pub fn new_backend_endpoint(
-        runtime: BackendDataRuntime,
+        runtime: WorkerDataRuntime,
         endpoint: RpcEndpoint,
-        backend_process_id: BackendProcessId,
+        worker_process_id: WorkerProcessId,
     ) -> Self {
         Self {
             runtime,
             endpoint,
-            backend_process_id: Some(backend_process_id),
+            worker_process_id: Some(worker_process_id),
         }
     }
 
@@ -248,7 +248,7 @@ impl RpcClient {
         method: RpcMethod,
         deadline_at: tokio::time::Instant,
     ) -> Result<AuthenticatedNovaRocksGrpcClient, String> {
-        let key = RpcChannelKey::new(self.backend_process_id, self.endpoint.clone(), method)?;
+        let key = RpcChannelKey::new(self.worker_process_id, self.endpoint.clone(), method)?;
         tokio::time::timeout_at(deadline_at, get_or_create_channel(&self.runtime, key))
             .await
             .map_err(|_| format!("{operation} deadline exceeded during channel acquisition"))?
@@ -310,7 +310,7 @@ fn channel_endpoint(
 /// set bound what Hyper/H2 allocate, and the transport measurement gate covers
 /// the rest (spec v6 §5.9).
 pub(crate) fn rpc_endpoint(
-    runtime: &BackendDataRuntime,
+    runtime: &WorkerDataRuntime,
     endpoint: &RpcEndpoint,
 ) -> Result<tonic::transport::Endpoint, String> {
     let endpoint =
@@ -335,7 +335,7 @@ pub(crate) fn rpc_endpoint(
 /// reconnect; a refused attempt opens no socket, and the physical position of
 /// an established connection follows its IO until the IO is dropped.
 pub(crate) fn admitted_connector(
-    runtime: &BackendDataRuntime,
+    runtime: &WorkerDataRuntime,
     endpoint: &RpcEndpoint,
     class: TransportClass,
     key: Option<crate::rpc_channel_identity::InlineRpcChannelIdentity>,
@@ -354,7 +354,7 @@ pub(crate) fn admitted_connector(
     Ok(admitted_connector_service(
         connector,
         runtime.transport_admission().cloned(),
-        RpcDial::Backend(class, key),
+        RpcDial::Worker(class, key),
     ))
 }
 
@@ -369,7 +369,7 @@ fn client_from_channel(
 }
 
 async fn get_or_create_channel(
-    runtime: &BackendDataRuntime,
+    runtime: &WorkerDataRuntime,
     key: RpcChannelKey,
 ) -> Result<RpcLaneChannel, String> {
     let identity = key
@@ -425,9 +425,9 @@ mod tests {
         };
 
         let client = RpcClient::new_backend_endpoint(
-            crate::backend_test_support::test_backend_data_runtime(),
+            crate::worker_test_support::test_worker_data_runtime(),
             novarocks_types::RpcEndpoint::from_host_port("127.0.0.1", port).unwrap(),
-            novarocks_types::BackendProcessId::new_v7(),
+            novarocks_types::WorkerProcessId::new_v7(),
         );
         let frame = DecodedExchangeUnitFrame {
             stream: crate::exchange_transmitter::tests::unit_frame()
@@ -595,9 +595,9 @@ mod exchange_unit_call_tests {
             novarocks_types::RpcEndpoint::from_socket_addr(listener.local_addr().unwrap())
         };
         let client = RpcClient::new_backend_endpoint(
-            crate::backend_test_support::test_backend_data_runtime(),
+            crate::worker_test_support::test_worker_data_runtime(),
             endpoint,
-            BackendProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         );
         let result = client
             .deliver_exchange_unit_async(

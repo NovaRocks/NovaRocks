@@ -20,19 +20,21 @@
 //! exit, physical execution or process-owner lifecycle transition.
 
 use super::*;
-use novarocks_types::{AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId};
+use novarocks_types::{
+    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
+};
 
 fn participation(sequence: i64) -> ParticipationRef {
-    let mut frontend = [1; 16];
-    frontend[6] = 0x70;
-    frontend[8] = 0x80;
+    let mut coordinator = [1; 16];
+    coordinator[6] = 0x70;
+    coordinator[8] = 0x80;
     let mut backend = [2; 16];
     backend[6] = 0x70;
     backend[8] = 0x80;
     ParticipationRef::new(
         QueryExecutionId::new(QueryId::new(9471, sequence), AttemptId::new(1).unwrap()).unwrap(),
-        FrontendProcessId::try_from_bytes(frontend).unwrap(),
-        BackendProcessId::try_from_bytes(backend).unwrap(),
+        CoordinatorProcessId::try_from_bytes(coordinator).unwrap(),
+        WorkerProcessId::try_from_bytes(backend).unwrap(),
     )
 }
 fn queue(positions: usize) -> ReadyRoutes {

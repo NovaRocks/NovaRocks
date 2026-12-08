@@ -147,7 +147,7 @@ fn every_original_abort_receipt_axis_is_checked_before_positive_projection() {
                 let (_, p, _) = identity();
                 let foreign = ParticipationRef::new(
                     p.query_execution_id(),
-                    p.frontend_process_id(),
+                    p.coordinator_process_id(),
                     crate::test_support::backend(999),
                 );
                 original.receipt = Some(ParticipationReceipt::new(
@@ -285,7 +285,7 @@ fn logical_selected_task_input_roundtrips_without_host_reference_or_fact_downgra
         a.execution(),
         novarocks_types::StageId::new(1).unwrap(),
         novarocks_types::TaskId::new(1).unwrap(),
-        p.backend_process_id(),
+        p.worker_process_id(),
     );
     let selected = SelectedTaskTermination::new(
         task,
@@ -412,7 +412,7 @@ fn authoritative_root_projection_retains_complete_selected_task_beside_original_
         a.execution(),
         novarocks_types::StageId::new(1).unwrap(),
         novarocks_types::TaskId::new(1).unwrap(),
-        p.backend_process_id(),
+        p.worker_process_id(),
     );
     let selected = SelectedTaskTermination::new(
         task,

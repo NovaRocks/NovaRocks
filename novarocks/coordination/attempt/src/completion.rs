@@ -97,7 +97,7 @@ impl std::fmt::Display for WriteVerdict {
     }
 }
 
-/// The frontend's own view of one distributed write attempt's completion.
+/// The coordinator's own view of one distributed write attempt's completion.
 ///
 /// The writer set is declared at construction from the frozen write plan and
 /// never inferred from what the statuses happen to report: writer facts are
@@ -278,7 +278,7 @@ mod tests {
         TaskStatus, TaskStatusVersion, TaskWriterFacts, TerminationDetail,
     };
     use novarocks_types::identity::{
-        AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+        AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
     };
     use std::collections::BTreeSet;
 
@@ -296,7 +296,7 @@ mod tests {
             .expect("nonzero query")
     }
 
-    fn identity(stage: u32, task: u32, backend: BackendProcessId) -> TaskIdentity {
+    fn identity(stage: u32, task: u32, backend: WorkerProcessId) -> TaskIdentity {
         TaskIdentity::new(
             execution(),
             StageId::new(stage).expect("nonzero stage"),

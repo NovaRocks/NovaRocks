@@ -25,20 +25,22 @@ use novarocks_execution_contract::{
     OperationKind, ParticipationRef, SafeDetail, TaskOperationId,
     failure::{FailureClass, FailureFact},
 };
-use novarocks_types::{AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId};
+use novarocks_types::{
+    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
+};
 
 fn operation(seed: u128) -> TaskOperationId {
     OperationIds::new(IdSeed::new(seed, 100)).issue()
 }
-fn backend(seed: u128) -> BackendProcessId {
-    BackendProcessId::try_from_bytes(operation(seed).to_bytes()).unwrap()
+fn backend(seed: u128) -> WorkerProcessId {
+    WorkerProcessId::try_from_bytes(operation(seed).to_bytes()).unwrap()
 }
 
 #[test]
 fn exact_replacement_evidence_rejects_foreign_operation_site_and_process() {
     let participation = ParticipationRef::new(
         QueryExecutionId::new(QueryId::new(29, 31), AttemptId::new(1).unwrap()).unwrap(),
-        FrontendProcessId::try_from_bytes(operation(700).to_bytes()).unwrap(),
+        CoordinatorProcessId::try_from_bytes(operation(700).to_bytes()).unwrap(),
         backend(1),
     );
     let original_operation = operation(100);

@@ -252,8 +252,8 @@ type Error = IcebergRestDeploymentPreflightError;
 pub fn prepare_role_rest_deployment_configuration(
     input: IcebergRestDeploymentInput<'_>,
 ) -> Result<PreparedIcebergRestDeployment, IcebergRestDeploymentPreflightError> {
-    let frontend = input.role == ClusterRole::Fe;
-    let (uri, deployed_origin, oauth2) = if frontend || input.vended_credentials_enabled {
+    let coordinator = input.role == ClusterRole::Coordinator;
+    let (uri, deployed_origin, oauth2) = if coordinator || input.vended_credentials_enabled {
         let uri = input.uri.ok_or(Error::MissingUri)?;
         let endpoint = local_http_url(uri.value)
             .filter(|endpoint| endpoint.query().is_none())
@@ -272,7 +272,7 @@ pub fn prepare_role_rest_deployment_configuration(
     let mut private_headers = BTreeSet::new();
     let mut warehouse_private = false;
     let mut prefix_private = false;
-    if frontend {
+    if coordinator {
         if let Some(warehouse) = input.warehouse {
             warehouse_private = warehouse.sensitive;
             properties.insert("warehouse".to_owned(), warehouse.value.to_owned());
@@ -475,7 +475,10 @@ mod tests {
 
     #[test]
     fn only_the_role_that_uses_rest_requires_its_endpoint() {
-        for (role, vending) in [(ClusterRole::Fe, false), (ClusterRole::Be, true)] {
+        for (role, vending) in [
+            (ClusterRole::Coordinator, false),
+            (ClusterRole::Worker, true),
+        ] {
             let mut settings = input(role);
             settings.vended_credentials_enabled = vending;
             settings.uri = None;
@@ -484,7 +487,7 @@ mod tests {
                 Error::MissingUri
             );
         }
-        let mut settings = input(ClusterRole::Be);
+        let mut settings = input(ClusterRole::Worker);
         settings.uri = None;
         settings.warehouse = private("unused-warehouse");
         settings.prefix = private("unused-prefix");
@@ -510,8 +513,8 @@ mod tests {
     }
 
     #[test]
-    fn frontend_retains_optional_settings_and_each_header_source() {
-        let mut settings = input(ClusterRole::Fe);
+    fn coordinator_retains_optional_settings_and_each_header_source() {
+        let mut settings = input(ClusterRole::Coordinator);
         settings.uri = private("https://private-lake.example/v1");
         settings.prefix = private("private-prefix");
         let headers = "X-Public: literal:with:colon, X-Private:redact-value, X-Blank:";
@@ -583,7 +586,7 @@ mod tests {
             ("Authorization:bearer", None, Error::InvalidHeaders),
             ("Accept:application/json", None, Error::InvalidHeaders),
         ] {
-            let mut settings = input(ClusterRole::Fe);
+            let mut settings = input(ClusterRole::Coordinator);
             settings.http_headers = Some(IcebergRestDeploymentHeaders {
                 value: header,
                 private_ranges: ranges.as_slice(),
@@ -597,7 +600,7 @@ mod tests {
 
     #[test]
     fn credential_recipients_come_only_from_this_roles_deployment() {
-        let mut settings = input(ClusterRole::Be);
+        let mut settings = input(ClusterRole::Worker);
         settings.vended_credentials_enabled = true;
         settings.uri = private("https://BE-local.example:443/runtime");
         settings.allowed_credential_origins =
@@ -626,7 +629,7 @@ mod tests {
 
     #[test]
     fn oauth_keeps_a_credential_and_bearer_with_independent_renewal_switches() {
-        let mut settings = input(ClusterRole::Fe);
+        let mut settings = input(ClusterRole::Coordinator);
         settings.authentication =
             IcebergRestDeploymentAuthentication::OAuth2(IcebergOAuth2DeploymentInput {
                 credential: Some("private-secret"),
@@ -662,7 +665,7 @@ mod tests {
                     .any(|(_, value)| value.contains(marker))
             );
         }
-        let mut settings = input(ClusterRole::Fe);
+        let mut settings = input(ClusterRole::Coordinator);
         settings.authentication =
             IcebergRestDeploymentAuthentication::OAuth2(IcebergOAuth2DeploymentInput {
                 credential: Some("client:secret"),
@@ -729,7 +732,7 @@ mod tests {
                 "server-uri",
             ),
         ] {
-            let mut settings = input(ClusterRole::Fe);
+            let mut settings = input(ClusterRole::Coordinator);
             settings.authentication = IcebergRestDeploymentAuthentication::OAuth2(oauth);
             let error = prepare_role_rest_deployment_configuration(settings).unwrap_err();
             assert_eq!(error, expected);

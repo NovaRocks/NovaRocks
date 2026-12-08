@@ -1206,9 +1206,9 @@ mod tests {
         ActorId::new(1).unwrap()
     }
     fn core() -> ControlCore {
-        core_with_backend(novarocks_types::BackendProcessId::new_v7())
+        core_with_backend(novarocks_types::WorkerProcessId::new_v7())
     }
-    fn core_with_backend(backend: novarocks_types::BackendProcessId) -> ControlCore {
+    fn core_with_backend(backend: novarocks_types::WorkerProcessId) -> ControlCore {
         ControlCore::new(
             backend,
             ControlConfig {
@@ -1323,7 +1323,7 @@ mod tests {
         };
         use novarocks_control_runtime::actor_turn::TimerSourceState;
         use novarocks_control_runtime_core::{identity::Tick, mailbox::InputClass};
-        use novarocks_types::FrontendProcessId;
+        use novarocks_types::CoordinatorProcessId;
         use novarocks_worker_decisions::control::ControlEffect;
 
         let seed_storage = StorageNeed {
@@ -1369,8 +1369,8 @@ mod tests {
                 .fill(WorkerMessage::Control(ControlMessage::Command {
                     work: seed_work.reference(),
                     request: None,
-                    command: ControlInput::FenceFrontend {
-                        frontend: FrontendProcessId::new_v7(),
+                    command: ControlInput::FenceCoordinator {
+                        coordinator: CoordinatorProcessId::new_v7(),
                     },
                 }))
                 .unwrap();
@@ -1617,7 +1617,7 @@ mod tests {
             ParticipationRef, TaskOperationId,
         };
         use novarocks_types::{
-            AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId,
+            AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
         };
         use novarocks_worker_decisions::control::{ControlEffect, ControlInput};
 
@@ -1630,7 +1630,7 @@ mod tests {
             .unwrap();
         let ledger = RuntimeLedger::new(limits.quota);
         let runtime = ActorRuntime::new();
-        let backend = BackendProcessId::new_v7();
+        let backend = WorkerProcessId::new_v7();
         let core = core_with_backend(backend);
         let capability = core.admission().capability();
         let mut owner = ProcessControlOwner::bootstrap(&runtime, &ledger, core, binding()).unwrap();
@@ -1658,7 +1658,7 @@ mod tests {
         let mut advanced_expiry = None;
         let participation = ParticipationRef::new(
             QueryExecutionId::new(QueryId::new(7101, 7102), AttemptId::new(1).unwrap()).unwrap(),
-            FrontendProcessId::new_v7(),
+            CoordinatorProcessId::new_v7(),
             backend,
         );
         let mut bytes = [17; 16];
@@ -1923,7 +1923,7 @@ mod tests {
         use novarocks_control_runtime_core::{identity::Tick, mailbox::InputClass};
         use novarocks_execution_contract::ParticipationRef;
         use novarocks_types::{
-            AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId,
+            AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
         };
         use novarocks_worker_decisions::control::ControlInput;
         use std::os::unix::process::ExitStatusExt;
@@ -1961,8 +1961,8 @@ mod tests {
             let unknown = ParticipationRef::new(
                 QueryExecutionId::new(QueryId::new(9901, 9902), AttemptId::new(1).unwrap())
                     .unwrap(),
-                FrontendProcessId::new_v7(),
-                BackendProcessId::new_v7(),
+                CoordinatorProcessId::new_v7(),
+                WorkerProcessId::new_v7(),
             );
             runtime
                 .reserve_input(actor(), ActorId::new(2).unwrap(), InputClass::Ordinary)

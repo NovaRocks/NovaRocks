@@ -19,8 +19,8 @@
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ClusterRole {
-    Fe,
-    Be,
+    Coordinator,
+    Worker,
 }
 
 #[cfg(test)]
@@ -36,16 +36,16 @@ mod tests {
     fn deserializes_kebab_case_roles() {
         assert!(toml::from_str::<RoleWire>("role = \"all-in-one\"").is_err());
         assert_eq!(
-            toml::from_str::<RoleWire>("role = \"fe\"")
+            toml::from_str::<RoleWire>("role = \"coordinator\"")
                 .expect("parse role")
                 .role,
-            ClusterRole::Fe,
+            ClusterRole::Coordinator,
         );
         assert_eq!(
-            toml::from_str::<RoleWire>("role = \"be\"")
+            toml::from_str::<RoleWire>("role = \"worker\"")
                 .expect("parse role")
                 .role,
-            ClusterRole::Be,
+            ClusterRole::Worker,
         );
     }
 }

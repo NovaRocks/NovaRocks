@@ -20,7 +20,7 @@
 use std::fmt;
 
 use novarocks_types::identity::{
-    BackendProcessId, FrontendProcessId, QueryExecutionId, StageId, TaskId,
+    CoordinatorProcessId, QueryExecutionId, StageId, TaskId, WorkerProcessId,
 };
 use uuid::Uuid;
 
@@ -148,12 +148,12 @@ impl fmt::Debug for AdmissionTicketId {
 ///
 /// Comparing the stamp rather than the whole value is what makes the
 /// capability usable at all. A worker reclaims continuously once its retention
-/// window starts expiring, while a frontend only learns the capability from
-/// heartbeats; if any reclaim invalidated the published value, the frontend's
+/// window starts expiring, while a coordinator only learns the capability from
+/// heartbeats; if any reclaim invalidated the published value, the coordinator's
 /// copy would be stale from the moment it arrived and could never be made
 /// current. The reclaim frontier instead trails the published stamp by the
 /// whole retention window, so an ordinary request clears it by that margin and
-/// only a frontend that has been out of touch for longer than the window is
+/// only a coordinator that has been out of touch for longer than the window is
 /// refused -- which is precisely the case the check exists for.
 #[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct AdmissionEpochCapability([u8; 16]);
@@ -232,7 +232,7 @@ pub enum IdentityField {
     Stage,
     Task,
     BackendProcess,
-    FrontendProcess,
+    CoordinatorProcess,
 }
 
 impl IdentityField {
@@ -242,7 +242,7 @@ impl IdentityField {
             Self::Stage => "stage id",
             Self::Task => "task id",
             Self::BackendProcess => "backend process id",
-            Self::FrontendProcess => "frontend process id",
+            Self::CoordinatorProcess => "coordinator process id",
         }
     }
 }
@@ -283,7 +283,7 @@ impl std::error::Error for IdentityMismatch {}
 
 /// The logical stage a task belongs to.
 ///
-/// Stage state is a frontend-derived aggregate observation over a stage's
+/// Stage state is a coordinator-derived aggregate observation over a stage's
 /// complete, frozen task set. It is never a wire authority, so this reference
 /// exists only to group tasks inside one query execution.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -323,7 +323,7 @@ impl fmt::Display for StageRef {
 /// The indivisible wire identity of one task.
 ///
 /// Exactly this tuple addresses every task update, status, final info, and
-/// termination request. `BackendProcessId` is part of the identity, so a
+/// termination request. `WorkerProcessId` is part of the identity, so a
 /// restarted backend that reuses an endpoint can never accept or impersonate a
 /// request minted for its predecessor.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -331,7 +331,7 @@ pub struct TaskIdentity {
     query_execution_id: QueryExecutionId,
     stage_id: StageId,
     task_id: TaskId,
-    backend_process_id: BackendProcessId,
+    worker_process_id: WorkerProcessId,
 }
 
 impl TaskIdentity {
@@ -339,13 +339,13 @@ impl TaskIdentity {
         query_execution_id: QueryExecutionId,
         stage_id: StageId,
         task_id: TaskId,
-        backend_process_id: BackendProcessId,
+        worker_process_id: WorkerProcessId,
     ) -> Self {
         Self {
             query_execution_id,
             stage_id,
             task_id,
-            backend_process_id,
+            worker_process_id,
         }
     }
 
@@ -361,8 +361,8 @@ impl TaskIdentity {
         self.task_id
     }
 
-    pub const fn backend_process_id(self) -> BackendProcessId {
-        self.backend_process_id
+    pub const fn worker_process_id(self) -> WorkerProcessId {
+        self.worker_process_id
     }
 
     pub const fn stage_ref(self) -> StageRef {
@@ -384,7 +384,7 @@ impl TaskIdentity {
         if self.task_id != other.task_id {
             return Err(IdentityMismatch::new(IdentityField::Task));
         }
-        if self.backend_process_id != other.backend_process_id {
+        if self.worker_process_id != other.worker_process_id {
             return Err(IdentityMismatch::new(IdentityField::BackendProcess));
         }
         Ok(())
@@ -393,7 +393,7 @@ impl TaskIdentity {
     /// Verifies that a create request's query context reference addresses the
     /// same query execution and the same backend process as this task.
     ///
-    /// The frontend process id is deliberately not part of a task identity, so
+    /// The coordinator process id is deliberately not part of a task identity, so
     /// it is not compared here: a query context reference carries it, and the
     /// backend fences it against the context it owns.
     pub fn verify_participation(
@@ -403,7 +403,7 @@ impl TaskIdentity {
         if self.query_execution_id != participation.query_execution_id() {
             return Err(IdentityMismatch::new(IdentityField::QueryExecution));
         }
-        if self.backend_process_id != participation.backend_process_id() {
+        if self.worker_process_id != participation.worker_process_id() {
             return Err(IdentityMismatch::new(IdentityField::BackendProcess));
         }
         Ok(())
@@ -418,7 +418,7 @@ impl fmt::Display for TaskIdentity {
             self.query_execution_id.query_id(),
             self.stage_id,
             self.task_id,
-            self.backend_process_id
+            self.worker_process_id
         )
     }
 }
@@ -432,20 +432,20 @@ impl fmt::Display for TaskIdentity {
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct ParticipationRef {
     query_execution_id: QueryExecutionId,
-    frontend_process_id: FrontendProcessId,
-    backend_process_id: BackendProcessId,
+    coordinator_process_id: CoordinatorProcessId,
+    worker_process_id: WorkerProcessId,
 }
 
 impl ParticipationRef {
     pub const fn new(
         query_execution_id: QueryExecutionId,
-        frontend_process_id: FrontendProcessId,
-        backend_process_id: BackendProcessId,
+        coordinator_process_id: CoordinatorProcessId,
+        worker_process_id: WorkerProcessId,
     ) -> Self {
         Self {
             query_execution_id,
-            frontend_process_id,
-            backend_process_id,
+            coordinator_process_id,
+            worker_process_id,
         }
     }
 
@@ -453,12 +453,12 @@ impl ParticipationRef {
         self.query_execution_id
     }
 
-    pub const fn frontend_process_id(self) -> FrontendProcessId {
-        self.frontend_process_id
+    pub const fn coordinator_process_id(self) -> CoordinatorProcessId {
+        self.coordinator_process_id
     }
 
-    pub const fn backend_process_id(self) -> BackendProcessId {
-        self.backend_process_id
+    pub const fn worker_process_id(self) -> WorkerProcessId {
+        self.worker_process_id
     }
 
     /// Compares two context references component by component.
@@ -466,10 +466,10 @@ impl ParticipationRef {
         if self.query_execution_id != other.query_execution_id {
             return Err(IdentityMismatch::new(IdentityField::QueryExecution));
         }
-        if self.frontend_process_id != other.frontend_process_id {
-            return Err(IdentityMismatch::new(IdentityField::FrontendProcess));
+        if self.coordinator_process_id != other.coordinator_process_id {
+            return Err(IdentityMismatch::new(IdentityField::CoordinatorProcess));
         }
-        if self.backend_process_id != other.backend_process_id {
+        if self.worker_process_id != other.worker_process_id {
             return Err(IdentityMismatch::new(IdentityField::BackendProcess));
         }
         Ok(())
@@ -482,8 +482,8 @@ impl fmt::Display for ParticipationRef {
             formatter,
             "{}@fe-{}/be-{}",
             self.query_execution_id.query_id(),
-            self.frontend_process_id,
-            self.backend_process_id
+            self.coordinator_process_id,
+            self.worker_process_id
         )
     }
 }
@@ -496,7 +496,8 @@ mod tests {
         TaskOperationId, TaskOperationIdError,
     };
     use novarocks_types::identity::{
-        AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+        AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+        WorkerProcessId,
     };
     use uuid::Uuid;
 
@@ -512,7 +513,7 @@ mod tests {
         execution_id: QueryExecutionId,
         stage: u32,
         task: u32,
-        backend: BackendProcessId,
+        backend: WorkerProcessId,
     ) -> TaskIdentity {
         TaskIdentity::new(
             execution_id,
@@ -564,7 +565,7 @@ mod tests {
 
     #[test]
     fn task_identity_reports_the_first_mismatching_component() {
-        let backend = BackendProcessId::new_v7();
+        let backend = WorkerProcessId::new_v7();
         let base = identity(execution(1), 2, 3, backend);
 
         assert_eq!(base.verify_matches(base), Ok(()));
@@ -581,37 +582,37 @@ mod tests {
             Err(IdentityMismatch::new(IdentityField::Task))
         );
         assert_eq!(
-            base.verify_matches(identity(execution(1), 2, 3, BackendProcessId::new_v7())),
+            base.verify_matches(identity(execution(1), 2, 3, WorkerProcessId::new_v7())),
             Err(IdentityMismatch::new(IdentityField::BackendProcess))
         );
     }
 
     #[test]
     fn create_requires_a_participation_ref_matching_query_and_backend_exactly() {
-        let backend = BackendProcessId::new_v7();
-        let frontend = FrontendProcessId::new_v7();
+        let backend = WorkerProcessId::new_v7();
+        let coordinator = CoordinatorProcessId::new_v7();
         let task = identity(execution(1), 2, 3, backend);
-        let participation = ParticipationRef::new(execution(1), frontend, backend);
+        let participation = ParticipationRef::new(execution(1), coordinator, backend);
 
         assert_eq!(task.verify_participation(participation), Ok(()));
         assert_eq!(
-            task.verify_participation(ParticipationRef::new(execution(2), frontend, backend)),
+            task.verify_participation(ParticipationRef::new(execution(2), coordinator, backend)),
             Err(IdentityMismatch::new(IdentityField::QueryExecution))
         );
         assert_eq!(
             task.verify_participation(ParticipationRef::new(
                 execution(1),
-                frontend,
-                BackendProcessId::new_v7()
+                coordinator,
+                WorkerProcessId::new_v7()
             )),
             Err(IdentityMismatch::new(IdentityField::BackendProcess))
         );
-        // A different frontend incarnation is fenced by the context owner, not
+        // A different coordinator incarnation is fenced by the context owner, not
         // by the task identity: the task tuple never carries it.
         assert_eq!(
             task.verify_participation(ParticipationRef::new(
                 execution(1),
-                FrontendProcessId::new_v7(),
+                CoordinatorProcessId::new_v7(),
                 backend
             )),
             Ok(())
@@ -619,25 +620,25 @@ mod tests {
     }
 
     #[test]
-    fn participation_ref_fences_the_frontend_incarnation() {
-        let backend = BackendProcessId::new_v7();
-        let frontend = FrontendProcessId::new_v7();
-        let base = ParticipationRef::new(execution(1), frontend, backend);
+    fn participation_ref_fences_the_coordinator_incarnation() {
+        let backend = WorkerProcessId::new_v7();
+        let coordinator = CoordinatorProcessId::new_v7();
+        let base = ParticipationRef::new(execution(1), coordinator, backend);
 
         assert_eq!(base.verify_matches(base), Ok(()));
         assert_eq!(
             base.verify_matches(ParticipationRef::new(
                 execution(1),
-                FrontendProcessId::new_v7(),
+                CoordinatorProcessId::new_v7(),
                 backend
             )),
-            Err(IdentityMismatch::new(IdentityField::FrontendProcess))
+            Err(IdentityMismatch::new(IdentityField::CoordinatorProcess))
         );
     }
 
     #[test]
     fn identities_render_every_component() {
-        let backend = BackendProcessId::new_v7();
+        let backend = WorkerProcessId::new_v7();
         let task = identity(execution(1), 2, 3, backend);
         let rendered = task.to_string();
         assert!(rendered.contains("stage-2"), "{rendered}");

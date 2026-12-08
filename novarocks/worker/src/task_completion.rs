@@ -1032,7 +1032,7 @@ mod admitted_exit_tests {
     };
     use novarocks_types::{
         UniqueId,
-        identity::{AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId},
+        identity::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId},
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1042,7 +1042,7 @@ mod admitted_exit_tests {
                 .unwrap(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            BackendProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         )
     }
     struct Capture {
@@ -1313,7 +1313,7 @@ mod tests {
     use novarocks_execution_contract::task_execution::identity::TaskIdentity;
     use novarocks_types::UniqueId;
     use novarocks_types::identity::{
-        AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+        AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
     };
 
     use super::TaskCompletionSupervisor;
@@ -1334,7 +1334,7 @@ mod tests {
             .expect("nonzero query"),
             StageId::new(1).expect("nonzero stage"),
             TaskId::new(task).expect("nonzero task"),
-            BackendProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         )
     }
 

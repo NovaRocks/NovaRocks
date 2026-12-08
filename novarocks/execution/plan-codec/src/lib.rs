@@ -17,7 +17,7 @@
 
 //! Deterministic final-physical-plan-to-protobuf encoding for the FE/BE
 //! boundary. The encoder consumes a completed physical plan and exact frozen
-//! provider facts. It has no SQL compiler or Frontend runtime dependency.
+//! provider facts. It has no SQL compiler or Coordinator runtime dependency.
 
 mod allocation_exit_v2;
 mod arrow_metadata_v2;

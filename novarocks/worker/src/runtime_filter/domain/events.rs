@@ -64,7 +64,7 @@ pub enum BackendTransportEventKind {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum BackendRuntimeFilterEvent {
+pub enum WorkerRuntimeFilterEvent {
     DeploymentInstalled {
         participant: super::BackendParticipantIdentity,
     },
@@ -158,8 +158,8 @@ pub enum BackendRuntimeFilterEvent {
     },
 }
 
-pub trait BackendRuntimeFilterEventObserver: Send + Sync {
-    fn record(&self, event: BackendRuntimeFilterEvent);
+pub trait WorkerRuntimeFilterEventObserver: Send + Sync {
+    fn record(&self, event: WorkerRuntimeFilterEvent);
 }
 
 /// A no-op diagnostic observer. Production observation is owned by the
@@ -169,21 +169,21 @@ pub trait BackendRuntimeFilterEventObserver: Send + Sync {
     dead_code,
     reason = "Retained for staged backend runtime-filter domain and materialization integration."
 )]
-pub struct DiscardBackendRuntimeFilterEventObserver;
+pub struct DiscardWorkerRuntimeFilterEventObserver;
 
-impl BackendRuntimeFilterEventObserver for DiscardBackendRuntimeFilterEventObserver {
-    fn record(&self, _: BackendRuntimeFilterEvent) {}
+impl WorkerRuntimeFilterEventObserver for DiscardWorkerRuntimeFilterEventObserver {
+    fn record(&self, _: WorkerRuntimeFilterEvent) {}
 }
 
 #[cfg(test)]
 #[derive(Default)]
-pub struct CollectingBackendRuntimeFilterEventObserver(
-    std::sync::Mutex<Vec<BackendRuntimeFilterEvent>>,
+pub struct CollectingWorkerRuntimeFilterEventObserver(
+    std::sync::Mutex<Vec<WorkerRuntimeFilterEvent>>,
 );
 
 #[cfg(test)]
-impl CollectingBackendRuntimeFilterEventObserver {
-    pub fn events(&self) -> Vec<BackendRuntimeFilterEvent> {
+impl CollectingWorkerRuntimeFilterEventObserver {
+    pub fn events(&self) -> Vec<WorkerRuntimeFilterEvent> {
         self.0
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -192,8 +192,8 @@ impl CollectingBackendRuntimeFilterEventObserver {
 }
 
 #[cfg(test)]
-impl BackendRuntimeFilterEventObserver for CollectingBackendRuntimeFilterEventObserver {
-    fn record(&self, event: BackendRuntimeFilterEvent) {
+impl WorkerRuntimeFilterEventObserver for CollectingWorkerRuntimeFilterEventObserver {
+    fn record(&self, event: WorkerRuntimeFilterEvent) {
         self.0
             .lock()
             .unwrap_or_else(|error| error.into_inner())

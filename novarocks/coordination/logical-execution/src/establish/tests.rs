@@ -23,7 +23,9 @@ use novarocks_execution_contract::{
     CodecOwnedContent, ConfidentialContent, ContentFingerprint, CredentialDomainId,
     CredentialEpoch, CredentialUpdate, EstablishParticipation,
 };
-use novarocks_types::{AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId};
+use novarocks_types::{
+    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
+};
 use std::{sync::Arc, time::Duration};
 
 fn time(seconds: u64) -> MonotonicInstant {
@@ -47,8 +49,8 @@ fn activation() -> AttemptActivationIdentity {
 fn participation(tag: u8) -> ParticipationRef {
     ParticipationRef::new(
         execution(),
-        FrontendProcessId::try_from_bytes(uuid_bytes(1)).unwrap(),
-        BackendProcessId::try_from_bytes(uuid_bytes(tag)).unwrap(),
+        CoordinatorProcessId::try_from_bytes(uuid_bytes(1)).unwrap(),
+        WorkerProcessId::try_from_bytes(uuid_bytes(tag)).unwrap(),
     )
 }
 fn ledger(

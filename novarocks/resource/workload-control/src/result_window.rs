@@ -1447,11 +1447,11 @@ mod tests {
                 ));
             } else {
                 root.owner
-                    .cancel(crate::CancellationReason::FrontendDrainDeadlineExceeded);
+                    .cancel(crate::CancellationReason::CoordinatorDrainDeadlineExceeded);
                 assert!(matches!(
                     capacity.try_acquire(&scope, ResultWindowClass::Local),
                     Err(WorkError::Cancelled(
-                        crate::CancellationReason::FrontendDrainDeadlineExceeded
+                        crate::CancellationReason::CoordinatorDrainDeadlineExceeded
                     ))
                 ));
             }
@@ -1507,7 +1507,8 @@ mod tests {
         ));
         assert_eq!(capacity.snapshot().held_positions, [0; 4]);
         assert_eq!(
-            control.cancel_active_roots(crate::CancellationReason::FrontendDrainDeadlineExceeded),
+            control
+                .cancel_active_roots(crate::CancellationReason::CoordinatorDrainDeadlineExceeded),
             1
         );
         let closing = capacity

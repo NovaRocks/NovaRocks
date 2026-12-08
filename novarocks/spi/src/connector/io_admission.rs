@@ -18,7 +18,7 @@
 //! Request-local delegation to the original action's fixed I/O cells.
 //!
 //! These receipts carry custody of an existing cell, never Work authority.
-//! The frontend drives the same Root's paid proposal outside provider polls.
+//! The coordinator drives the same Root's paid proposal outside provider polls.
 
 use super::{ConnectorError, ConnectorOperationControl, ConnectorRequestContext};
 pub use novarocks_resource_contract::{

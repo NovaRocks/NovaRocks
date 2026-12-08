@@ -235,7 +235,7 @@ fn test_supervisor_with_clock<F>(
     runtime: Handle,
     backend: Arc<dyn LogicalExecutionBackendPort>,
     namespace: QueryProcessNamespace,
-    frontend_process_id: FrontendProcessId,
+    coordinator_process_id: CoordinatorProcessId,
     config: LogicalExecutionSupervisorConfig,
     clock: Arc<dyn MonotonicClock>,
 ) -> (LogicalExecutionSupervisor, QueryExecutionClient)
@@ -256,7 +256,7 @@ where
         runtime,
         backend,
         namespace,
-        frontend_process_id,
+        coordinator_process_id,
         config,
         clock,
     )
@@ -267,7 +267,7 @@ fn test_supervisor<F>(
     runtime: Handle,
     backend: Arc<dyn LogicalExecutionBackendPort>,
     namespace: QueryProcessNamespace,
-    frontend_process_id: FrontendProcessId,
+    coordinator_process_id: CoordinatorProcessId,
     config: LogicalExecutionSupervisorConfig,
 ) -> (LogicalExecutionSupervisor, QueryExecutionClient)
 where
@@ -278,7 +278,7 @@ where
         runtime,
         backend,
         namespace,
-        frontend_process_id,
+        coordinator_process_id,
         config,
         Arc::new(super::super::ProcessMonotonicClock::new()),
     )
@@ -409,7 +409,7 @@ where
             0x50,
         ))),
         backend,
-        frontend_process_id: FrontendProcessId::new_v7(),
+        coordinator_process_id: CoordinatorProcessId::new_v7(),
         config: supervisor_config(),
         clock: Arc::new(super::super::ProcessMonotonicClock::new()),
         registry: registry.handle(),

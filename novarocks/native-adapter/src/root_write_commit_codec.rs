@@ -34,7 +34,7 @@
 //! before writing a row's header. Exactly one ROW_COUNT is required: a second one is refused
 //! before emission, and its absence is refused by [`WriteCommitTotals::finish`]
 //! at the sealed End. Field-ID/property-key uniqueness, the frozen target and
-//! artifact sets, and commit authority stay with the frontend decoder, which
+//! artifact sets, and commit authority stay with the coordinator decoder, which
 //! owns those frozen facts.
 //!
 //! Each step examines at most 64KiB and performs at most 1024 work operations.

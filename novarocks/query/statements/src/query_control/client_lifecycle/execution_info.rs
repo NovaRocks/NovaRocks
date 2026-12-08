@@ -22,7 +22,7 @@ use novarocks_execution_contract::{
     FinalTaskInfo, TaskConvergenceReceipt, TaskExecutionCounters, TaskIdentity, TaskState,
     TaskStatus,
 };
-use novarocks_types::{BackendProcessId, QueryExecutionId, StageId};
+use novarocks_types::{QueryExecutionId, StageId, WorkerProcessId};
 use novarocks_workload_control::ResultPayloadBytes;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
@@ -519,11 +519,11 @@ impl StatementExecutionWriter {
                 .iter()
                 .filter_map(|(participation, fact)| {
                     (*fact == AttemptParticipationConvergence::NeverEstablished)
-                        .then_some(participation.backend_process_id())
+                        .then_some(participation.worker_process_id())
                 })
                 .collect();
             let affected = |record: &TaskObservation| {
-                never_established.contains(&record.task.backend_process_id())
+                never_established.contains(&record.task.worker_process_id())
             };
             if graph
                 .tasks()
@@ -541,7 +541,7 @@ impl StatementExecutionWriter {
                 .iter()
                 .filter_map(|(participation, fact)| {
                     (*fact == AttemptParticipationConvergence::WorkerProcessReplaced)
-                        .then_some(participation.backend_process_id())
+                        .then_some(participation.worker_process_id())
                 })
                 .collect();
         }
@@ -733,7 +733,7 @@ struct AttemptObservation {
     closure: Option<Arc<AttemptConvergenceClosure>>,
     installation_refused: bool,
     local_observation_closed: bool,
-    replaced_processes: BTreeSet<BackendProcessId>,
+    replaced_processes: BTreeSet<WorkerProcessId>,
     retention: Option<Arc<Mutex<ResultPayloadBytes>>>,
 }
 
@@ -828,7 +828,7 @@ impl AttemptObservation {
                     && record.convergence.is_none()
                     // The Worker can prove actual stop and fencing before its
                     // exact Task receipt is delivered to FE.
-                    && !self.replaced_processes.contains(&record.task.backend_process_id())
+                    && !self.replaced_processes.contains(&record.task.worker_process_id())
             })
     }
 
@@ -1094,8 +1094,8 @@ impl TaskObservation {
 }
 
 struct Aggregation {
-    confirmed: BTreeSet<BackendProcessId>,
-    possible: BTreeSet<BackendProcessId>,
+    confirmed: BTreeSet<WorkerProcessId>,
+    possible: BTreeSet<WorkerProcessId>,
     counters: TaskExecutionCounters,
 }
 
@@ -1111,7 +1111,7 @@ impl Default for Aggregation {
 
 impl Aggregation {
     fn accumulate(&mut self, record: &TaskObservation, final_values: bool, include_rows: bool) {
-        let backend = record.task.backend_process_id();
+        let backend = record.task.worker_process_id();
         match record.create {
             CreateEvidence::Accepted => {
                 self.confirmed.insert(backend);

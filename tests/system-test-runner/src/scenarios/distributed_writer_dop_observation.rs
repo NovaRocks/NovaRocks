@@ -445,7 +445,7 @@ fn inventory(
         );
         let process = binding.process()?;
         anyhow::ensure!(
-            field(&fields, "backend")?.parse::<novarocks_types::BackendProcessId>()? == process,
+            field(&fields, "backend")?.parse::<novarocks_types::WorkerProcessId>()? == process,
             "prepared Task marker names another BE process"
         );
         let identity = TaskIdentity::new(
@@ -600,7 +600,7 @@ fn inventory(
             "schema_version":binding.schema_version,
             "target_session_id":binding.target_session_id,
             "backend_index":binding.backend_index,
-            "backend_process_id":binding.backend_process_id,
+            "worker_process_id":binding.worker_process_id,
             "query_id_hi":binding.query_id_hi,"query_id_lo":binding.query_id_lo,
             "attempt_id":binding.attempt_id,
         })
@@ -663,14 +663,14 @@ fn reader_inventory(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_types::{AttemptId, BackendProcessId, QueryExecutionId, QueryId};
+    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, WorkerProcessId};
 
     fn binding() -> StatementExecutionBinding {
         StatementExecutionBinding::new(
             "row-level-be".into(),
             "row-level-statement".into(),
             0,
-            BackendProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
             QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap(),
         )
         .unwrap()
@@ -678,7 +678,7 @@ mod tests {
     fn prepared(binding: &StatementExecutionBinding, task_key: &str, dop: i32) -> String {
         format!(
             "{PREPARED} execution_id=1:2:1 stage=1 task=2 backend={} task_key={task_key} dop={dop}\n",
-            binding.backend_process_id
+            binding.worker_process_id
         )
     }
     fn writer(task_key: &str, driver: u32) -> String {
@@ -728,8 +728,8 @@ mod tests {
         }
         assert!(inventory(&log, Some(&binding), "1:2:1", 4).is_err());
         let wrong = log.replace(
-            &binding.backend_process_id,
-            &BackendProcessId::new_v7().to_string(),
+            &binding.worker_process_id,
+            &WorkerProcessId::new_v7().to_string(),
         );
         assert!(inventory(&wrong, Some(&binding), "1:2:1", 4).is_err());
     }

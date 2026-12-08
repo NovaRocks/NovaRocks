@@ -24,7 +24,7 @@ struct TestIds {
     operations: OperationIds,
     grant: u64,
 }
-fn identity(task: u32, backend: novarocks_types::BackendProcessId) -> TaskIdentity {
+fn identity(task: u32, backend: novarocks_types::WorkerProcessId) -> TaskIdentity {
     TaskIdentity::new(
         crate::test_support::remote(1)
             .identity()
@@ -42,7 +42,7 @@ fn producer_with_two_destinations() -> (
     TestIds,
 ) {
     let mut producer = crate::test_support::remote(1);
-    let backend = producer.identity.backend_process_id();
+    let backend = producer.identity.worker_process_id();
     let target = identity(2, backend);
     let sibling = identity(3, backend);
     let edge = ExchangeEdgeId::new(1).unwrap();
@@ -167,7 +167,7 @@ fn rejected_create_snapshot_is_not_renewed_by_late_receipts_or_owned_tasks() {
 #[test]
 fn destination_close_rejects_nonmembers_and_versions_each_exact_member() {
     let (mut producer, edge, target, sibling, mut ids) = producer_with_two_destinations();
-    let outsider = identity(4, target.backend_process_id());
+    let outsider = identity(4, target.worker_process_id());
     let invalid = producer.prepare_destination_close(edge, outsider).unwrap();
     assert!(matches!(
         enqueue(&mut producer, &mut ids, invalid),
@@ -356,7 +356,7 @@ fn destination_close_reservation_matches_frozen_control_class() {
     let (mut producer, edge, target, _, mut ids) = producer_with_two_destinations();
     let close = producer.prepare_destination_close(edge, target).unwrap();
     let preview =
-        TaskOperationQueueRequest::task_update(producer.identity().backend_process_id(), &close);
+        TaskOperationQueueRequest::task_update(producer.identity().worker_process_id(), &close);
     assert!(preview.requires_control_progress());
     assert_eq!(preview.lane(), crate::config::DispatchLane::Update);
     enqueue(&mut producer, &mut ids, close).unwrap();
@@ -370,7 +370,7 @@ fn destination_close_reservation_matches_frozen_control_class() {
     let (mut ordinary_producer, edge, _, _, mut ordinary_ids) = producer_with_two_destinations();
     let open = ordinary_producer.prepare_edge_open(edge).unwrap();
     let ordinary_preview = TaskOperationQueueRequest::task_update(
-        ordinary_producer.identity().backend_process_id(),
+        ordinary_producer.identity().worker_process_id(),
         &open,
     );
     assert!(!ordinary_preview.requires_control_progress());

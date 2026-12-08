@@ -47,13 +47,13 @@ use novarocks_memory::lane::LaneShards;
 use novarocks_proto::novarocks as wire;
 use novarocks_proto_codec::FieldPath;
 use novarocks_task_codec::exchange_unit_codec::{self as codec, ExchangeProcessPair};
-use novarocks_types::BackendProcessId;
+use novarocks_types::WorkerProcessId;
 use prost::Message;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use tonic::{Code, Status};
 
-use crate::BackendDataRuntime;
+use crate::WorkerDataRuntime;
 use crate::rpc_client::RpcClient;
 use crate::rpc_ingress::RpcIngressOwnership;
 
@@ -170,7 +170,7 @@ struct PeerFeed {
 
 pub(crate) struct ExchangeGrantPublisher {
     port: Arc<dyn ExchangeReceiverPort>,
-    peers: Mutex<BTreeMap<BackendProcessId, PeerFeed>>,
+    peers: Mutex<BTreeMap<WorkerProcessId, PeerFeed>>,
     observation: Option<LaneShards>,
 }
 
@@ -185,7 +185,7 @@ impl ExchangeUnitStateListener for PublisherListener {
             .peers
             .lock()
             .expect("exchange grant publishers")
-            .get(&observation.stream.source().task().backend_process_id())
+            .get(&observation.stream.source().task().worker_process_id())
             .and_then(|peer| peer.active.upgrade());
         if let Some(feed) = feed {
             // The caller can be a query's decode or consumption turn. The
@@ -282,7 +282,7 @@ impl ExchangeGrantPublisher {
             ));
         }
         drop(peers);
-        crate::backend_metrics::exchange_grant_event("opened");
+        crate::worker_metrics::exchange_grant_event("opened");
         Ok(ExchangeGrantStream {
             publisher: Arc::clone(self),
             subscription,
@@ -321,7 +321,7 @@ impl ExchangeGrantStream {
             self.finished = true;
             return Err(status);
         }
-        crate::backend_metrics::exchange_grant_event(if snapshot { "snapshot" } else { "delta" });
+        crate::worker_metrics::exchange_grant_event(if snapshot { "snapshot" } else { "delta" });
         let result = codec::encode_grant_batch(
             &codec::DecodedExchangeGrantBatch {
                 generation: self.feed.generation,
@@ -559,14 +559,14 @@ impl ClientPeer {
 /// The generation counter belongs to this process-level client owner, rather
 /// than a peer entry: removing the last watch never resets a reconnect to 1.
 pub(crate) struct ExchangeGrantClients {
-    runtime: BackendDataRuntime,
+    runtime: WorkerDataRuntime,
     timeout: Duration,
     generations: Arc<AtomicU64>,
-    peers: Mutex<BTreeMap<BackendProcessId, Arc<ClientPeer>>>,
+    peers: Mutex<BTreeMap<WorkerProcessId, Arc<ClientPeer>>>,
 }
 
 impl ExchangeGrantClients {
-    pub(crate) fn new(runtime: BackendDataRuntime, timeout: Duration) -> Arc<Self> {
+    pub(crate) fn new(runtime: WorkerDataRuntime, timeout: Duration) -> Arc<Self> {
         Arc::new(Self {
             runtime,
             timeout,
@@ -599,7 +599,7 @@ impl ExchangeGrantClients {
         wake: ExchangeGrantWake,
     ) -> Result<(), FailureFact> {
         let sender = match self.runtime.native_trust().local_process_identity() {
-            Some(novarocks_rpc_trust::RpcProcessIdentity::Backend(sender)) => sender,
+            Some(novarocks_rpc_trust::RpcProcessIdentity::Worker(sender)) => sender,
             _ => return Err(exchange_failure(FailureClass::Data, 451)),
         };
         let pair = ExchangeProcessPair::for_stream(stream);
@@ -675,7 +675,7 @@ impl ExchangeGrantClients {
     }
 
     fn forget_peer_watch(&self, stream: ExchangeStreamIdentity) {
-        let receiver = stream.destination().backend_process_id();
+        let receiver = stream.destination().worker_process_id();
         let mut peers = self.peers.lock().expect("exchange grant client peers");
         let Some(peer) = peers.get(&receiver).cloned() else {
             return;
@@ -718,13 +718,13 @@ async fn reconnect_delay(peer: &ClientPeer) -> bool {
 }
 
 async fn run_client(
-    runtime: BackendDataRuntime,
+    runtime: WorkerDataRuntime,
     timeout: Duration,
     generations: Arc<AtomicU64>,
     peer: Arc<ClientPeer>,
 ) {
     while !peer.stop.is_cancelled() {
-        crate::backend_metrics::exchange_grant_event("rebuild");
+        crate::worker_metrics::exchange_grant_event("rebuild");
         let generation =
             match generations.fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
                 old.checked_add(1)

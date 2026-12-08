@@ -80,7 +80,7 @@ fn original_ap_seal_refusal() -> ExecutionFailure {
     // consumes it without decoding the schedule error or inventing a cause.
     ExecutionFailure::from_input(ExecutionFailureInput::new(
         QueryFailureReason::PreparationProtocol.failure_fact(),
-        SafeDetail::truncating("frontend task protocol could not continue"),
+        SafeDetail::truncating("coordinator task protocol could not continue"),
         ExecutionFailureSite::Coordinator,
     ))
 }
@@ -183,7 +183,7 @@ fn authoritative_attempt_failure_latched_before_seal_refusal_keeps_original_task
         activation(1).execution(),
         novarocks_types::StageId::new(2).unwrap(),
         novarocks_types::TaskId::new(1).unwrap(),
-        root(1).backend_process_id(),
+        root(1).worker_process_id(),
     );
     let selected = SelectedTaskTermination::new(
         producer,
@@ -231,7 +231,7 @@ fn foreign_root_observation_cannot_advance_the_registered_root_or_request_succes
         activation(1).execution(),
         root(1).stage_id(),
         root(1).task_id(),
-        novarocks_types::BackendProcessId::try_from_bytes(
+        novarocks_types::WorkerProcessId::try_from_bytes(
             OperationIds::new(IdSeed::new(9000, 10)).issue().to_bytes(),
         )
         .unwrap(),

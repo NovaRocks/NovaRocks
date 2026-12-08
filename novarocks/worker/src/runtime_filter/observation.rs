@@ -37,8 +37,8 @@ use novarocks_types::UniqueId;
 use super::domain::{
     BackendChannelIdentity, BackendConsumerSubscriptionIdentity, BackendEnvelopeKind,
     BackendParticipantIdentity, BackendParticipantInstall, BackendProducerStreamIdentity,
-    BackendRuntimeFilterEvent, BackendRuntimeFilterEventObserver, BackendTransportEventIdentity,
-    BackendTransportEventKind,
+    BackendTransportEventIdentity, BackendTransportEventKind, WorkerRuntimeFilterEvent,
+    WorkerRuntimeFilterEventObserver,
 };
 
 thread_local! {
@@ -686,7 +686,7 @@ impl RuntimeFilterObservationStore {
         }
     }
 
-    pub fn fold(&self, event: &BackendRuntimeFilterEvent) {
+    pub fn fold(&self, event: &WorkerRuntimeFilterEvent) {
         let mut state = self.lock();
         if state.sealed.is_some() {
             increment_field(&mut state.anomalies.late_after_seal, 1, &self.saturated);
@@ -744,7 +744,7 @@ impl RuntimeFilterObservationStore {
         &self,
     ) -> (
         RuntimeFilterObservationSnapshot,
-        Vec<BackendRuntimeFilterEvent>,
+        Vec<WorkerRuntimeFilterEvent>,
     ) {
         let mut state = self.lock();
         if let Some(snapshot) = &state.sealed {
@@ -770,7 +770,7 @@ impl RuntimeFilterObservationStore {
             frozen,
             channels
                 .into_iter()
-                .map(|channel| BackendRuntimeFilterEvent::ChannelCancelled { channel })
+                .map(|channel| WorkerRuntimeFilterEvent::ChannelCancelled { channel })
                 .collect(),
         )
     }
@@ -782,13 +782,13 @@ impl RuntimeFilterObservationStore {
 
 pub struct RuntimeFilterObservationEmitter {
     store: Arc<RuntimeFilterObservationStore>,
-    observer: Option<Arc<dyn BackendRuntimeFilterEventObserver>>,
+    observer: Option<Arc<dyn WorkerRuntimeFilterEventObserver>>,
 }
 
 impl RuntimeFilterObservationEmitter {
     pub fn from_install(
         install: &BackendParticipantInstall,
-        observer: Option<Arc<dyn BackendRuntimeFilterEventObserver>>,
+        observer: Option<Arc<dyn WorkerRuntimeFilterEventObserver>>,
     ) -> Arc<Self> {
         Arc::new(Self {
             store: Arc::new(RuntimeFilterObservationStore::from_install(install)),
@@ -839,8 +839,8 @@ impl RuntimeFilterObservationEmitter {
     }
 }
 
-impl BackendRuntimeFilterEventObserver for RuntimeFilterObservationEmitter {
-    fn record(&self, event: BackendRuntimeFilterEvent) {
+impl WorkerRuntimeFilterEventObserver for RuntimeFilterObservationEmitter {
+    fn record(&self, event: WorkerRuntimeFilterEvent) {
         if OBSERVER_CALLBACK_DEPTH.with(|depth| depth.get() != 0) {
             return;
         }
@@ -850,7 +850,7 @@ impl BackendRuntimeFilterEventObserver for RuntimeFilterObservationEmitter {
 }
 
 impl RuntimeFilterObservationEmitter {
-    fn notify(&self, event: BackendRuntimeFilterEvent) {
+    fn notify(&self, event: WorkerRuntimeFilterEvent) {
         if OBSERVER_CALLBACK_DEPTH.with(|depth| depth.get() != 0) {
             return;
         }
@@ -867,19 +867,19 @@ impl RuntimeFilterObservationEmitter {
 
 fn fold_event(
     state: &mut ObservationState,
-    event: &BackendRuntimeFilterEvent,
+    event: &WorkerRuntimeFilterEvent,
     saturated: &AtomicU64,
 ) -> Result<(), RuntimeFilterObservationError> {
     match event {
-        BackendRuntimeFilterEvent::DeploymentInstalled { participant } => {
+        WorkerRuntimeFilterEvent::DeploymentInstalled { participant } => {
             if *participant != state.participant {
                 return Err(RuntimeFilterObservationError::UnknownParticipant);
             }
         }
-        BackendRuntimeFilterEvent::ChannelPlanned { channel } => {
+        WorkerRuntimeFilterEvent::ChannelPlanned { channel } => {
             channel_mut(state, *channel)?;
         }
-        BackendRuntimeFilterEvent::ContributionAccepted { stream, sequence } => {
+        WorkerRuntimeFilterEvent::ContributionAccepted { stream, sequence } => {
             let identity = *stream;
             let stream = producer_stream_mut(state, *stream)?;
             if stream
@@ -894,29 +894,29 @@ fn fold_event(
                 max_option(stream.latest_accepted_sequence, *sequence);
             stream.accepted = increment(stream.accepted, 1, saturated);
         }
-        BackendRuntimeFilterEvent::ContributionDuplicateIgnored { stream, .. } => {
+        WorkerRuntimeFilterEvent::ContributionDuplicateIgnored { stream, .. } => {
             let stream = producer_stream_mut(state, *stream)?;
             stream.duplicate = increment(stream.duplicate, 1, saturated);
         }
-        BackendRuntimeFilterEvent::ContributionStaleIgnored { stream, .. } => {
+        WorkerRuntimeFilterEvent::ContributionStaleIgnored { stream, .. } => {
             let stream = producer_stream_mut(state, *stream)?;
             stream.stale = increment(stream.stale, 1, saturated);
         }
-        BackendRuntimeFilterEvent::ContributionConflictRejected { stream, .. } => {
+        WorkerRuntimeFilterEvent::ContributionConflictRejected { stream, .. } => {
             let stream = producer_stream_mut(state, *stream)?;
             stream.conflict = increment(stream.conflict, 1, saturated);
         }
-        BackendRuntimeFilterEvent::ContributionResourceLimitRejected { stream, .. } => {
+        WorkerRuntimeFilterEvent::ContributionResourceLimitRejected { stream, .. } => {
             let stream = producer_stream_mut(state, *stream)?;
             stream.resource_limit = increment(stream.resource_limit, 1, saturated);
         }
-        BackendRuntimeFilterEvent::LogicalVersionPublished { channel, version } => {
+        WorkerRuntimeFilterEvent::LogicalVersionPublished { channel, version } => {
             let channel = channel_mut(state, *channel)?;
             channel.latest_published_version =
                 max_option(channel.latest_published_version, *version);
             channel.published = increment(channel.published, 1, saturated);
         }
-        BackendRuntimeFilterEvent::ChannelCompleted { channel, version } => {
+        WorkerRuntimeFilterEvent::ChannelCompleted { channel, version } => {
             let conflicted = {
                 let channel = channel_mut(state, *channel)?;
                 channel.latest_published_version =
@@ -935,7 +935,7 @@ fn fold_event(
                 );
             }
         }
-        BackendRuntimeFilterEvent::ChannelUnavailable { channel, reason } => {
+        WorkerRuntimeFilterEvent::ChannelUnavailable { channel, reason } => {
             let conflicted = {
                 let channel = channel_mut(state, *channel)?;
                 channel.unavailable = increment(channel.unavailable, 1, saturated);
@@ -952,7 +952,7 @@ fn fold_event(
                 );
             }
         }
-        BackendRuntimeFilterEvent::ChannelCancelled { channel } => {
+        WorkerRuntimeFilterEvent::ChannelCancelled { channel } => {
             let conflicted = {
                 let channel = channel_mut(state, *channel)?;
                 channel.cancelled = increment(channel.cancelled, 1, saturated);
@@ -969,7 +969,7 @@ fn fold_event(
                 );
             }
         }
-        BackendRuntimeFilterEvent::TransportEnvelope {
+        WorkerRuntimeFilterEvent::TransportEnvelope {
             identity,
             kind,
             bytes,
@@ -1020,7 +1020,7 @@ fn fold_event(
             }
             route.bytes = increment(route.bytes, bytes, saturated);
         }
-        BackendRuntimeFilterEvent::SubscriptionAcquired { identity, version } => {
+        WorkerRuntimeFilterEvent::SubscriptionAcquired { identity, version } => {
             let conflicted = {
                 let consumer = consumer_mut(state, *identity)?;
                 consumer.latest_delivered_version =
@@ -1040,7 +1040,7 @@ fn fold_event(
                 );
             }
         }
-        BackendRuntimeFilterEvent::SubscriptionTimedOut { identity } => {
+        WorkerRuntimeFilterEvent::SubscriptionTimedOut { identity } => {
             let conflicted = join_consumer_outcome(
                 consumer_mut(state, *identity)?,
                 RuntimeFilterConsumerOutcome::TimedOut,
@@ -1058,7 +1058,7 @@ fn fold_event(
                 );
             }
         }
-        BackendRuntimeFilterEvent::SubscriptionUnavailable { identity, reason } => {
+        WorkerRuntimeFilterEvent::SubscriptionUnavailable { identity, reason } => {
             let conflicted = join_consumer_outcome(
                 consumer_mut(state, *identity)?,
                 RuntimeFilterConsumerOutcome::Unavailable(*reason),
@@ -1076,7 +1076,7 @@ fn fold_event(
                 );
             }
         }
-        BackendRuntimeFilterEvent::SubscriptionUnsupported { identity, reason } => {
+        WorkerRuntimeFilterEvent::SubscriptionUnsupported { identity, reason } => {
             let conflicted = join_consumer_outcome(
                 consumer_mut(state, *identity)?,
                 RuntimeFilterConsumerOutcome::Unsupported(*reason),
@@ -1094,7 +1094,7 @@ fn fold_event(
                 );
             }
         }
-        BackendRuntimeFilterEvent::SubscriptionCancelled { identity } => {
+        WorkerRuntimeFilterEvent::SubscriptionCancelled { identity } => {
             let conflicted = join_consumer_outcome(
                 consumer_mut(state, *identity)?,
                 RuntimeFilterConsumerOutcome::Cancelled,
@@ -1112,7 +1112,7 @@ fn fold_event(
                 );
             }
         }
-        BackendRuntimeFilterEvent::LiveSubscriptionUpdated {
+        WorkerRuntimeFilterEvent::LiveSubscriptionUpdated {
             identity,
             version,
             terminal,
@@ -1152,7 +1152,7 @@ fn fold_event(
                 );
             }
         }
-        BackendRuntimeFilterEvent::LiveSubscriptionIdle {
+        WorkerRuntimeFilterEvent::LiveSubscriptionIdle {
             identity,
             latest_version,
             terminal,
@@ -1178,7 +1178,7 @@ fn fold_event(
                 );
             }
         }
-        BackendRuntimeFilterEvent::LiveSubscriptionTerminal {
+        WorkerRuntimeFilterEvent::LiveSubscriptionTerminal {
             identity,
             terminal,
             retained_version,
@@ -1204,7 +1204,7 @@ fn fold_event(
                 );
             }
         }
-        BackendRuntimeFilterEvent::LoopbackDelivered {
+        WorkerRuntimeFilterEvent::LoopbackDelivered {
             channel,
             consumer_binding_id,
             route_edge_id,
@@ -1219,7 +1219,7 @@ fn fold_event(
                 return Err(RuntimeFilterObservationError::UnknownTransportRoute(route));
             }
         }
-        BackendRuntimeFilterEvent::ConsumerRowsEvaluated {
+        WorkerRuntimeFilterEvent::ConsumerRowsEvaluated {
             identity,
             logical_version,
             input_rows,
@@ -1588,7 +1588,7 @@ mod tests {
         BackendConsumerInstall, BackendCoverageWitnessId, BackendMaterializationPolicy,
         BackendProducerInstall, BackendRouteEdgeId, BackendRoutingShard,
     };
-    use crate::runtime_filter::fixture::BackendRuntimeFilterFixture;
+    use crate::runtime_filter::fixture::WorkerRuntimeFilterFixture;
 
     struct Fixture {
         install: BackendParticipantInstall,
@@ -1599,7 +1599,7 @@ mod tests {
     }
 
     fn fixture() -> Fixture {
-        let fixture = BackendRuntimeFilterFixture::membership();
+        let fixture = WorkerRuntimeFilterFixture::membership();
         let participant = fixture.identity();
         let producer = fixture.producer_contract();
         let producer_instance = UniqueId::new(101, 102);
@@ -1673,7 +1673,7 @@ mod tests {
         identity: BackendConsumerSubscriptionIdentity,
         version: LogicalVersion,
     ) {
-        emitter.record(BackendRuntimeFilterEvent::SubscriptionAcquired { identity, version });
+        emitter.record(WorkerRuntimeFilterEvent::SubscriptionAcquired { identity, version });
     }
 
     #[test]
@@ -1686,38 +1686,38 @@ mod tests {
             fixture.producer_instance,
             PartitionId::new(1),
         );
-        emitter.record(BackendRuntimeFilterEvent::ContributionAccepted {
+        emitter.record(WorkerRuntimeFilterEvent::ContributionAccepted {
             stream,
             sequence: 3,
         });
-        emitter.record(BackendRuntimeFilterEvent::ContributionDuplicateIgnored {
+        emitter.record(WorkerRuntimeFilterEvent::ContributionDuplicateIgnored {
             stream,
             sequence: 3,
         });
-        emitter.record(BackendRuntimeFilterEvent::ContributionStaleIgnored {
+        emitter.record(WorkerRuntimeFilterEvent::ContributionStaleIgnored {
             stream,
             sequence: 2,
         });
         for _ in 0..2 {
-            emitter.record(BackendRuntimeFilterEvent::LogicalVersionPublished {
+            emitter.record(WorkerRuntimeFilterEvent::LogicalVersionPublished {
                 channel: fixture.producer_channel,
                 version: LogicalVersion::FIRST,
             });
-            emitter.record(BackendRuntimeFilterEvent::ChannelCompleted {
+            emitter.record(WorkerRuntimeFilterEvent::ChannelCompleted {
                 channel: fixture.producer_channel,
                 version: LogicalVersion::FIRST,
             });
         }
-        emitter.record(BackendRuntimeFilterEvent::TransportEnvelope {
+        emitter.record(WorkerRuntimeFilterEvent::TransportEnvelope {
             identity: fixture.route,
             kind: BackendTransportEventKind::Sent,
             bytes: 17,
         });
-        emitter.record(BackendRuntimeFilterEvent::SubscriptionAcquired {
+        emitter.record(WorkerRuntimeFilterEvent::SubscriptionAcquired {
             identity: fixture.consumer,
             version: LogicalVersion::FIRST,
         });
-        emitter.record(BackendRuntimeFilterEvent::ConsumerRowsEvaluated {
+        emitter.record(WorkerRuntimeFilterEvent::ConsumerRowsEvaluated {
             identity: fixture.consumer,
             logical_version: LogicalVersion::FIRST,
             input_rows: 100,
@@ -1745,7 +1745,7 @@ mod tests {
         assert_eq!(frozen.consumers()[0].row_input(), 100);
         assert_eq!(frozen.consumers()[0].row_output(), 20);
 
-        emitter.record(BackendRuntimeFilterEvent::ConsumerRowsEvaluated {
+        emitter.record(WorkerRuntimeFilterEvent::ConsumerRowsEvaluated {
             identity: fixture.consumer,
             logical_version: LogicalVersion::FIRST,
             input_rows: 10,
@@ -1760,11 +1760,11 @@ mod tests {
         for completed_first in [false, true] {
             let fixture = fixture();
             let emitter = RuntimeFilterObservationEmitter::from_install(&fixture.install, None);
-            let incomplete = BackendRuntimeFilterEvent::ChannelUnavailable {
+            let incomplete = WorkerRuntimeFilterEvent::ChannelUnavailable {
                 channel: fixture.producer_channel,
                 reason: UnavailableReason::IncompleteCoverage,
             };
-            let completed = BackendRuntimeFilterEvent::ChannelCompleted {
+            let completed = WorkerRuntimeFilterEvent::ChannelCompleted {
                 channel: fixture.producer_channel,
                 version: LogicalVersion::FIRST,
             };
@@ -1798,11 +1798,11 @@ mod tests {
         for completed_first in [false, true] {
             let fixture = fixture();
             let emitter = RuntimeFilterObservationEmitter::from_install(&fixture.install, None);
-            let completed = BackendRuntimeFilterEvent::ChannelCompleted {
+            let completed = WorkerRuntimeFilterEvent::ChannelCompleted {
                 channel: fixture.producer_channel,
                 version: LogicalVersion::FIRST,
             };
-            let cancelled = BackendRuntimeFilterEvent::ChannelCancelled {
+            let cancelled = WorkerRuntimeFilterEvent::ChannelCancelled {
                 channel: fixture.producer_channel,
             };
             if completed_first {
@@ -1836,11 +1836,11 @@ mod tests {
         for completed_first in [false, true] {
             let fixture = fixture();
             let emitter = RuntimeFilterObservationEmitter::from_install(&fixture.install, None);
-            let completed = BackendRuntimeFilterEvent::ChannelCompleted {
+            let completed = WorkerRuntimeFilterEvent::ChannelCompleted {
                 channel: fixture.producer_channel,
                 version: LogicalVersion::FIRST,
             };
-            let unavailable = BackendRuntimeFilterEvent::ChannelUnavailable {
+            let unavailable = WorkerRuntimeFilterEvent::ChannelUnavailable {
                 channel: fixture.producer_channel,
                 reason: UnavailableReason::MaterializationFailed,
             };
@@ -1875,7 +1875,7 @@ mod tests {
         let emitter = RuntimeFilterObservationEmitter::from_install(&fixture.install, None);
         record_delivery(&emitter, fixture.consumer, LogicalVersion::new(2));
         for version in [LogicalVersion::new(2), LogicalVersion::FIRST] {
-            emitter.record(BackendRuntimeFilterEvent::ConsumerRowsEvaluated {
+            emitter.record(WorkerRuntimeFilterEvent::ConsumerRowsEvaluated {
                 identity: fixture.consumer,
                 logical_version: version,
                 input_rows: 1,
@@ -1904,7 +1904,7 @@ mod tests {
             fixture.producer_instance,
             PartitionId::new(0),
         );
-        emitter.record(BackendRuntimeFilterEvent::ContributionAccepted {
+        emitter.record(WorkerRuntimeFilterEvent::ContributionAccepted {
             stream,
             sequence: 1,
         });
@@ -1929,11 +1929,11 @@ mod tests {
             fixture.producer_instance,
             PartitionId::new(0),
         );
-        emitter.record(BackendRuntimeFilterEvent::ContributionAccepted {
+        emitter.record(WorkerRuntimeFilterEvent::ContributionAccepted {
             stream,
             sequence: 2,
         });
-        emitter.record(BackendRuntimeFilterEvent::ContributionAccepted {
+        emitter.record(WorkerRuntimeFilterEvent::ContributionAccepted {
             stream,
             sequence: 1,
         });
@@ -1955,7 +1955,7 @@ mod tests {
     fn acknowledgement_cannot_exceed_the_recorded_delivery() {
         let fixture = fixture();
         let emitter = RuntimeFilterObservationEmitter::from_install(&fixture.install, None);
-        emitter.record(BackendRuntimeFilterEvent::TransportEnvelope {
+        emitter.record(WorkerRuntimeFilterEvent::TransportEnvelope {
             identity: fixture.route,
             kind: BackendTransportEventKind::Acked(BackendAcceptStatus::Accepted),
             bytes: 17,
@@ -1974,7 +1974,7 @@ mod tests {
     fn applying_a_version_without_delivery_is_sticky_and_does_not_fold_rows() {
         let fixture = fixture();
         let emitter = RuntimeFilterObservationEmitter::from_install(&fixture.install, None);
-        emitter.record(BackendRuntimeFilterEvent::ConsumerRowsEvaluated {
+        emitter.record(WorkerRuntimeFilterEvent::ConsumerRowsEvaluated {
             identity: fixture.consumer,
             logical_version: LogicalVersion::FIRST,
             input_rows: 4,
@@ -2000,7 +2000,7 @@ mod tests {
             fixture.producer_instance,
             PartitionId::new(1),
         );
-        emitter.record(BackendRuntimeFilterEvent::ContributionAccepted {
+        emitter.record(WorkerRuntimeFilterEvent::ContributionAccepted {
             stream: out_of_bound,
             sequence: 1,
         });
@@ -2010,8 +2010,8 @@ mod tests {
 
     struct PanickingObserver;
 
-    impl BackendRuntimeFilterEventObserver for PanickingObserver {
-        fn record(&self, _: BackendRuntimeFilterEvent) {
+    impl WorkerRuntimeFilterEventObserver for PanickingObserver {
+        fn record(&self, _: WorkerRuntimeFilterEvent) {
             panic!("diagnostic observer panic");
         }
     }
@@ -2019,11 +2019,11 @@ mod tests {
     #[test]
     fn diagnostic_observer_panic_cannot_erase_store_state() {
         let fixture = fixture();
-        let observer: Arc<dyn BackendRuntimeFilterEventObserver> = Arc::new(PanickingObserver);
+        let observer: Arc<dyn WorkerRuntimeFilterEventObserver> = Arc::new(PanickingObserver);
         let emitter =
             RuntimeFilterObservationEmitter::from_install(&fixture.install, Some(observer));
         record_delivery(&emitter, fixture.consumer, LogicalVersion::FIRST);
-        emitter.record(BackendRuntimeFilterEvent::ConsumerRowsEvaluated {
+        emitter.record(WorkerRuntimeFilterEvent::ConsumerRowsEvaluated {
             identity: fixture.consumer,
             logical_version: LogicalVersion::FIRST,
             input_rows: 10,
@@ -2034,11 +2034,11 @@ mod tests {
 
     struct ReentrantObserver {
         emitter: Mutex<Weak<RuntimeFilterObservationEmitter>>,
-        event: BackendRuntimeFilterEvent,
+        event: WorkerRuntimeFilterEvent,
     }
 
-    impl BackendRuntimeFilterEventObserver for ReentrantObserver {
-        fn record(&self, _: BackendRuntimeFilterEvent) {
+    impl WorkerRuntimeFilterEventObserver for ReentrantObserver {
+        fn record(&self, _: WorkerRuntimeFilterEvent) {
             if let Some(emitter) = self.emitter.lock().unwrap().upgrade() {
                 emitter.record(self.event.clone());
             }
@@ -2048,7 +2048,7 @@ mod tests {
     #[test]
     fn diagnostic_observer_reentrancy_cannot_double_fold() {
         let fixture = fixture();
-        let event = BackendRuntimeFilterEvent::ConsumerRowsEvaluated {
+        let event = WorkerRuntimeFilterEvent::ConsumerRowsEvaluated {
             identity: fixture.consumer,
             logical_version: LogicalVersion::FIRST,
             input_rows: 10,
@@ -2080,7 +2080,7 @@ mod tests {
             let identity = fixture.consumer;
             workers.push(thread::spawn(move || {
                 for _ in 0..100 {
-                    emitter.record(BackendRuntimeFilterEvent::ConsumerRowsEvaluated {
+                    emitter.record(WorkerRuntimeFilterEvent::ConsumerRowsEvaluated {
                         identity,
                         logical_version: LogicalVersion::FIRST,
                         input_rows: 1,
@@ -2114,11 +2114,11 @@ mod tests {
                 .expect("installed consumer")
                 .row_input = u64::MAX;
         }
-        store.fold(&BackendRuntimeFilterEvent::SubscriptionAcquired {
+        store.fold(&WorkerRuntimeFilterEvent::SubscriptionAcquired {
             identity: fixture.consumer,
             version: LogicalVersion::FIRST,
         });
-        store.fold(&BackendRuntimeFilterEvent::ConsumerRowsEvaluated {
+        store.fold(&WorkerRuntimeFilterEvent::ConsumerRowsEvaluated {
             identity: fixture.consumer,
             logical_version: LogicalVersion::FIRST,
             input_rows: 1,
@@ -2137,11 +2137,11 @@ mod tests {
     fn invalid_row_effect_is_a_first_wins_correctness_failure() {
         let fixture = fixture();
         let store = RuntimeFilterObservationStore::from_install(&fixture.install);
-        store.fold(&BackendRuntimeFilterEvent::SubscriptionAcquired {
+        store.fold(&WorkerRuntimeFilterEvent::SubscriptionAcquired {
             identity: fixture.consumer,
             version: LogicalVersion::FIRST,
         });
-        store.fold(&BackendRuntimeFilterEvent::ConsumerRowsEvaluated {
+        store.fold(&WorkerRuntimeFilterEvent::ConsumerRowsEvaluated {
             identity: fixture.consumer,
             logical_version: LogicalVersion::FIRST,
             input_rows: 1,
@@ -2163,23 +2163,23 @@ mod tests {
         record_delivery(&first, fixture.consumer, LogicalVersion::new(2));
         record_delivery(&second, fixture.consumer, LogicalVersion::new(2));
         let events = [
-            BackendRuntimeFilterEvent::ConsumerRowsEvaluated {
+            WorkerRuntimeFilterEvent::ConsumerRowsEvaluated {
                 identity: fixture.consumer,
                 logical_version: LogicalVersion::new(2),
                 input_rows: 10,
                 output_rows: 4,
             },
-            BackendRuntimeFilterEvent::ConsumerRowsEvaluated {
+            WorkerRuntimeFilterEvent::ConsumerRowsEvaluated {
                 identity: fixture.consumer,
                 logical_version: LogicalVersion::FIRST,
                 input_rows: 3,
                 output_rows: 1,
             },
-            BackendRuntimeFilterEvent::LogicalVersionPublished {
+            WorkerRuntimeFilterEvent::LogicalVersionPublished {
                 channel: fixture.producer_channel,
                 version: LogicalVersion::new(2),
             },
-            BackendRuntimeFilterEvent::LogicalVersionPublished {
+            WorkerRuntimeFilterEvent::LogicalVersionPublished {
                 channel: fixture.producer_channel,
                 version: LogicalVersion::FIRST,
             },
@@ -2198,14 +2198,14 @@ mod tests {
         let fixture = fixture();
         let emitter = RuntimeFilterObservationEmitter::from_install(&fixture.install, None);
         record_delivery(&emitter, fixture.consumer, LogicalVersion::FIRST);
-        emitter.record(BackendRuntimeFilterEvent::ConsumerRowsEvaluated {
+        emitter.record(WorkerRuntimeFilterEvent::ConsumerRowsEvaluated {
             identity: fixture.consumer,
             logical_version: LogicalVersion::FIRST,
             input_rows: 10,
             output_rows: 4,
         });
         let frozen = emitter.seal();
-        emitter.record(BackendRuntimeFilterEvent::ConsumerRowsEvaluated {
+        emitter.record(WorkerRuntimeFilterEvent::ConsumerRowsEvaluated {
             identity: fixture.consumer,
             logical_version: LogicalVersion::new(2),
             input_rows: 5,

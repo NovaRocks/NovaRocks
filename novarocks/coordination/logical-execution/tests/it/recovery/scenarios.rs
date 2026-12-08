@@ -137,7 +137,7 @@ fn two_real_recoveries_reuse_first_preparation_deadline_and_never_activate_expir
     assert_eq!(replacement, activation(3).execution());
     assert_eq!(
         topology,
-        SuccessorTopology::ExcludeProcess(root(2).backend_process_id())
+        SuccessorTopology::ExcludeProcess(root(2).worker_process_id())
     );
     assert_eq!(
         deadline,
@@ -407,7 +407,7 @@ fn accepted_scope_cancellation_wins_over_late_initial_activation_failure() {
             LogicalEffectBody::Backend(BackendEffect::ActivateAttempt { .. })
         )
     });
-    f.send(LogicalInput::Cancelled(novarocks_logical_execution::cancel::LogicalCancellationReason::FrontendDrainDeadlineExceeded));
+    f.send(LogicalInput::Cancelled(novarocks_logical_execution::cancel::LogicalCancellationReason::CoordinatorDrainDeadlineExceeded));
     let original = f.core.facts().failure().unwrap().clone();
     let late = backend_failure(1, "late activation failure");
     f.ack(
@@ -451,7 +451,7 @@ fn backend_failure_without_any_root_status_excludes_its_original_process() {
         )
     });
     assert!(
-        matches!(prepare.body,LogicalEffectBody::Backend(BackendEffect::PrepareSuccessor{failed,topology:SuccessorTopology::ExcludeProcess(process),..})if failed==activation(1).execution() && process==root(1).backend_process_id())
+        matches!(prepare.body,LogicalEffectBody::Backend(BackendEffect::PrepareSuccessor{failed,topology:SuccessorTopology::ExcludeProcess(process),..})if failed==activation(1).execution() && process==root(1).worker_process_id())
     );
     assert_old_failure(&r, &original);
     assert_eq!(r.f.core.facts().conclusion(), None);
@@ -490,7 +490,7 @@ fn witnessed(r: &mut RecoveryFixture, observed: bool) -> (Option<Issued>, Execut
         &input,
         p,
         op,
-        participant(2, 3).backend_process_id(),
+        participant(2, 3).worker_process_id(),
     )
     .unwrap();
     let mut original = ExecutionFailure::from_input(input);
@@ -509,7 +509,7 @@ fn witnessed_identity_refusal_uses_exclude_process_and_preserves_original_failur
     let replacement = vec![participant(2, 3), participant(2, 4)];
     let (d, topology) = r.prepare(replacement.clone());
     assert!(
-        matches!(topology,SuccessorTopology::ExcludeProcess(process)if process==participant(1,1).backend_process_id())
+        matches!(topology,SuccessorTopology::ExcludeProcess(process)if process==participant(1,1).worker_process_id())
     );
     assert_eq!(d.replacement.as_ref(), replacement);
     assert_eq!(d.expires_at, at(50));
@@ -866,7 +866,7 @@ fn accepted_scope_cancellation_during_recovery_overrides_client_fallback_exactly
     for reason in [
         LogicalCancellationReason::Requested,
         LogicalCancellationReason::DeadlineExceeded,
-        LogicalCancellationReason::FrontendDrainDeadlineExceeded,
+        LogicalCancellationReason::CoordinatorDrainDeadlineExceeded,
     ] {
         for qualification in [false, true] {
             let (mut r, _, first) = first_unknown();
@@ -1172,9 +1172,9 @@ fn original_setup_scope_cancellation_waits_for_observer_to_select_exact_reason_a
         ),
         (
             QueryFailureReason::DeadlineExceeded,
-            LogicalCancellationReason::FrontendDrainDeadlineExceeded,
+            LogicalCancellationReason::CoordinatorDrainDeadlineExceeded,
             AttemptFailureClass::DeadlineExceeded,
-            "FRONTEND_DRAIN_DEADLINE_EXCEEDED: frontend drain deadline exceeded",
+            "COORDINATOR_DRAIN_DEADLINE_EXCEEDED: coordinator drain deadline exceeded",
         ),
     ] {
         for qualification in [false, true] {

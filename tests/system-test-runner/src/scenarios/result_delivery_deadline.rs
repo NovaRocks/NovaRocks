@@ -104,7 +104,7 @@ impl Scenario for ResponseDeadline {
                 .map(|backend| {
                     context
                         .handle()
-                        .backend_task_execution_tasks_created(backend)
+                        .worker_task_execution_tasks_created(backend)
                 })
                 .collect::<Result<Vec<_>>>()?;
             query_sent_us = Some(epoch.elapsed().as_micros());
@@ -156,7 +156,7 @@ impl Scenario for ResponseDeadline {
                 .map(|backend| {
                     context
                         .handle()
-                        .backend_task_execution_tasks_created(backend)
+                        .worker_task_execution_tasks_created(backend)
                 })
                 .collect::<Result<Vec<_>>>()?;
             ensure!(

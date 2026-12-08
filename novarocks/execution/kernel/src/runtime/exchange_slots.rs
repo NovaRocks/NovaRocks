@@ -48,7 +48,7 @@ use novarocks_execution_contract::{ExchangeStreamIdentity, FragmentNodeId, TaskI
 use novarocks_memory::attribution::{ATTRIBUTION_THRESHOLD_BYTES, ATTRIBUTION_TOKEN_BYTES};
 use novarocks_memory::{Account, CapacityError, CoverageReceipt, WorkPublicationError};
 use novarocks_memory_failure::WorkPublicationFailure;
-use novarocks_types::{BackendProcessId, QueryExecutionId, UniqueId};
+use novarocks_types::{QueryExecutionId, UniqueId, WorkerProcessId};
 
 use super::exchange::online_unit::{
     ExchangeConstructionFunding, ExchangeFundingUnavailable, ExchangeRecipe, ExchangeStreamFunding,
@@ -1359,7 +1359,7 @@ impl ExchangeSlotRegistry {
     /// absent; its sender must use the subscription Resynchronize recovery.
     pub fn sender_states(
         &self,
-        sender: BackendProcessId,
+        sender: WorkerProcessId,
         after: Option<ExchangeStreamIdentity>,
         limit: usize,
     ) -> Vec<ExchangeStreamObservation> {
@@ -1381,7 +1381,7 @@ impl ExchangeSlotRegistry {
                 continue;
             }
             for (stream, receipt) in &state.streams {
-                if stream.source().task().backend_process_id() != sender
+                if stream.source().task().worker_process_id() != sender
                     || after.is_some_and(|after| *stream <= after)
                 {
                     continue;

@@ -1688,7 +1688,7 @@ enum ExecutionFailureOrigin {
     // It remains infrastructure until a specific completed control owner accepts it.
     Transport,
     Infrastructure,
-    InjectedFrontendDisconnect,
+    InjectedCoordinatorDisconnect,
     ShellCommand,
 }
 
@@ -1908,7 +1908,7 @@ fn execute_target_query_with_selected_control(
         // Only this invocation's completed fault owner and typed transport
         // failure authorize the injected disconnect. Neither a configured
         // directive nor a diagnostic string can grant this provenance.
-        result.3 = Some(ExecutionFailureOrigin::InjectedFrontendDisconnect);
+        result.3 = Some(ExecutionFailureOrigin::InjectedCoordinatorDisconnect);
     }
     result
 }
@@ -1984,7 +1984,7 @@ fn retain_publication_kill_query(
             ExecutionFailureOrigin::Transport => "transport",
             ExecutionFailureOrigin::Infrastructure => "infrastructure",
             ExecutionFailureOrigin::Statement => "statement",
-            ExecutionFailureOrigin::InjectedFrontendDisconnect => "injected_frontend_disconnect",
+            ExecutionFailureOrigin::InjectedCoordinatorDisconnect => "injected_coordinator_disconnect",
             ExecutionFailureOrigin::ShellCommand => "shell_command",
         }),
         "original_transport_only":query.is_some_and(|q| q.3 == Some(ExecutionFailureOrigin::Transport)),
@@ -2102,14 +2102,14 @@ fn execute_case_step(request: CaseStepDispatch<'_>) -> SqlStepOutcome {
         && step
             .meta
             .publication_catalog_fault
-            .is_some_and(|directive| directive.fault.requires_inflight_frontend_kill())
+            .is_some_and(|directive| directive.fault.requires_inflight_coordinator_kill())
     {
         let Some(fault_guard) = publication_catalog_fault_guard.as_mut() else {
             unreachable!("in-flight publication kill requires an armed fixture guard");
         };
         let mut original_query = None;
-        let outcome = execute_target_query_with_inflight_publication_frontend_kill(
-            InflightPublicationFrontendKill {
+        let outcome = execute_target_query_with_inflight_publication_coordinator_kill(
+            InflightPublicationCoordinatorKill {
                 namespace_guard: step_guard(),
                 meta: &step.meta,
                 cluster_owner: &ctx.cluster_owner,
@@ -2155,7 +2155,7 @@ fn execute_case_step(request: CaseStepDispatch<'_>) -> SqlStepOutcome {
     }
 }
 
-struct InflightPublicationFrontendKill<'a> {
+struct InflightPublicationCoordinatorKill<'a> {
     namespace_guard: namespace_guard::NamespaceGuard,
     meta: &'a QueryMeta,
     cluster_owner: &'a Arc<Mutex<Box<dyn TestClusterOwner>>>,
@@ -2602,10 +2602,10 @@ fn execute_target_query_with_inflight_publication_concurrent_shell(
     }
 }
 
-fn execute_target_query_with_inflight_publication_frontend_kill(
-    request: InflightPublicationFrontendKill<'_>,
+fn execute_target_query_with_inflight_publication_coordinator_kill(
+    request: InflightPublicationCoordinatorKill<'_>,
 ) -> SqlStepOutcome {
-    let InflightPublicationFrontendKill {
+    let InflightPublicationCoordinatorKill {
         namespace_guard,
         meta,
         cluster_owner,
@@ -2640,7 +2640,7 @@ fn execute_target_query_with_inflight_publication_frontend_kill(
         return SqlStepOutcome::infrastructure((
             false,
             None,
-            "FAIL (runner publication hold): requires a runner-owned cross-process frontend"
+            "FAIL (runner publication hold): requires a runner-owned cross-process coordinator"
                 .to_string(),
         ));
     }
@@ -2701,10 +2701,10 @@ fn execute_target_query_with_inflight_publication_frontend_kill(
         .and_then(|mut server| {
             server
                 .kill_fe()
-                .context("kill frontend during publication response hold")?;
+                .context("kill coordinator during publication response hold")?;
             server
                 .restart_fe_until(deadline)
-                .context("restart frontend after in-flight publication kill")
+                .context("restart coordinator after in-flight publication kill")
         });
     if let Err(error) = restart_result {
         let _ = fault_guard.release();
@@ -2716,7 +2716,7 @@ fn execute_target_query_with_inflight_publication_frontend_kill(
             None,
             fault_timeout_diagnostics(
                 cluster_owner,
-                &format!("publication in-flight frontend kill failed: {error:#}"),
+                &format!("publication in-flight coordinator kill failed: {error:#}"),
             ),
         ));
     }
@@ -2744,7 +2744,7 @@ fn execute_target_query_with_inflight_publication_frontend_kill(
         return SqlStepOutcome::infrastructure((
             false,
             None,
-            "FAIL (runner publication hold): statement unexpectedly survived frontend kill"
+            "FAIL (runner publication hold): statement unexpectedly survived coordinator kill"
                 .to_string(),
         ));
     }
@@ -2753,7 +2753,7 @@ fn execute_target_query_with_inflight_publication_frontend_kill(
             false,
             None,
             format!(
-                "FAIL (runner publication hold): conversion requires the original transport-only query failure after frontend kill; original query: {query_error}"
+                "FAIL (runner publication hold): conversion requires the original transport-only query failure after coordinator kill; original query: {query_error}"
             ),
         ));
     }
@@ -2763,7 +2763,7 @@ fn execute_target_query_with_inflight_publication_frontend_kill(
             None,
             fault_timeout_diagnostics(
                 cluster_owner,
-                &format!("reconnect runner session after in-flight frontend kill: {error:#}"),
+                &format!("reconnect runner session after in-flight coordinator kill: {error:#}"),
             ),
         ));
     }
@@ -4176,7 +4176,7 @@ fn run_case_observed(
         let mut publication_catalog_fault_guard = None;
         if let Some(directive) = step.meta.publication_catalog_fault
             && step.meta.publication_catalog_fault_timing
-                != Some(PublicationCatalogFaultTiming::AfterFrontendExit)
+                != Some(PublicationCatalogFaultTiming::AfterCoordinatorExit)
         {
             match arm_publication_catalog_fault(
                 step,
@@ -6168,7 +6168,7 @@ fn format_case_timings(timings: &[CaseTiming]) -> String {
 }
 
 /// Every action a successful step asks the runner to perform on the server
-/// itself: an Accelerator wipe, a frontend restart, and the operator
+/// itself: an Accelerator wipe, a coordinator restart, and the operator
 /// declaration that retires a restart barrier.
 fn run_post_step_server_actions(
     step: &SqlStep,
@@ -6179,11 +6179,11 @@ fn run_post_step_server_actions(
     log: &mut String,
 ) -> Result<()> {
     if step.meta.publication_catalog_fault_timing
-        == Some(PublicationCatalogFaultTiming::AfterFrontendExit)
+        == Some(PublicationCatalogFaultTiming::AfterCoordinatorExit)
     {
         ensure!(
             step.meta.restart_fe_after_step && step.meta.imv_accelerator_wipe_restart.is_none(),
-            "after-frontend-exit timing requires the original explicit frontend restart"
+            "after-coordinator-exit timing requires the original explicit coordinator restart"
         );
         let mut called = false;
         let namespace_guard = session.namespace_guard().cloned();
@@ -6191,7 +6191,7 @@ fn run_post_step_server_actions(
             let mut after_exit = || {
                 ensure!(
                     !called,
-                    "after-frontend-exit hook was invoked more than once"
+                    "after-coordinator-exit hook was invoked more than once"
                 );
                 called = true;
                 ensure!(
@@ -6206,7 +6206,7 @@ fn run_post_step_server_actions(
                 )?);
                 Ok(())
             };
-            restart_frontend_after_step(
+            restart_coordinator_after_step(
                 step,
                 &ctx.cluster_owner,
                 step_deadline,
@@ -6218,16 +6218,23 @@ fn run_post_step_server_actions(
         if publication_fault.is_some() {
             let _ = writeln!(
                 log,
-                "    @publication_catalog_fault armed after original frontend exit"
+                "    @publication_catalog_fault armed after original coordinator exit"
             );
         }
         result?;
         ensure!(
             called,
-            "frontend restart did not invoke its required after-exit hook"
+            "coordinator restart did not invoke its required after-exit hook"
         );
     } else {
-        restart_frontend_after_step(step, &ctx.cluster_owner, step_deadline, session, None, log)?;
+        restart_coordinator_after_step(
+            step,
+            &ctx.cluster_owner,
+            step_deadline,
+            session,
+            None,
+            log,
+        )?;
     }
     resume_mv_management_after_step(step, session, log)
 }
@@ -6282,7 +6289,7 @@ fn resume_mv_management_after_step(
     let resume_sql = format!(
         "CALL novarocks_mv_resume_management('{}', '{}', '{}', '{challenge}', \
          '{old_incarnation}', 'sql-test-runner', \
-         'the runner replaced the declared frontend process before this statement')",
+         'the runner replaced the declared coordinator process before this statement')",
         resume.catalog, resume.database, resume.mv
     );
     let result = execute_required_query(session, 60, &resume_sql)
@@ -6304,7 +6311,7 @@ fn resume_mv_management_after_step(
     Ok(())
 }
 
-fn restart_frontend_after_step(
+fn restart_coordinator_after_step(
     step: &SqlStep,
     cluster_owner: &Arc<Mutex<Box<dyn TestClusterOwner>>>,
     step_deadline: Instant,
@@ -6325,11 +6332,14 @@ fn restart_frontend_after_step(
             .map_err(|_| anyhow::anyhow!("server handle mutex is poisoned"))?;
         ensure!(
             server.be_count() != 0,
-            "{directive} requires a runner-owned cross-process frontend"
+            "{directive} requires a runner-owned cross-process coordinator"
         );
         if step.meta.kill_fe_after_step {
             let receipt = server.kill_fe_until(step_deadline)?;
-            let _ = writeln!(log, "    {directive} original frontend exit: {receipt:?}");
+            let _ = writeln!(
+                log,
+                "    {directive} original coordinator exit: {receipt:?}"
+            );
             ensure!(
                 receipt.signal == Some(9)
                     && receipt.group_exit_observed
@@ -6337,7 +6347,7 @@ fn restart_frontend_after_step(
                     && !receipt.owner_lost
                     && !receipt.lifetime_expired
                     && receipt.errors.is_empty(),
-                "the original frontend must have a clean, observed SIGKILL exit"
+                "the original coordinator must have a clean, observed SIGKILL exit"
             );
             server.restart_fe_until(step_deadline)
         } else {
@@ -6346,11 +6356,11 @@ fn restart_frontend_after_step(
                 None => server.restart_fe(),
             }
         }
-        .context("restart frontend after successful SQL step")?;
+        .context("restart coordinator after successful SQL step")?;
         drop(server);
         session
             .reconnect()
-            .context("reconnect target SQL session after frontend restart")?;
+            .context("reconnect target SQL session after coordinator restart")?;
         let _ = writeln!(log, "    {directive} PASS");
         return Ok(());
     };
@@ -6375,17 +6385,17 @@ fn restart_frontend_after_step(
         .lock()
         .map_err(|_| anyhow::anyhow!("server handle mutex is poisoned"))?;
     if server.be_count() == 0 {
-        bail!("@imv_accelerator_wipe_restart requires a runner-owned cross-process frontend");
+        bail!("@imv_accelerator_wipe_restart requires a runner-owned cross-process coordinator");
     }
     match after_exit {
         Some(after_exit) => server.restart_fe_with_after_exit_hook(after_exit),
         None => server.restart_fe(),
     }
-    .context("restart frontend after Accelerator wipe")?;
+    .context("restart coordinator after Accelerator wipe")?;
     drop(server);
     session
         .reconnect()
-        .context("reconnect target SQL session after frontend restart")?;
+        .context("reconnect target SQL session after coordinator restart")?;
     let _ = writeln!(log, "    @imv_accelerator_wipe_restart PASS");
     Ok(())
 }
@@ -6409,7 +6419,7 @@ fn validate_publication_step(
         bail!("publication_catalog_fault_timing requires its original fault directive");
     }
     if meta.publication_catalog_fault_timing
-        == Some(PublicationCatalogFaultTiming::AfterFrontendExit)
+        == Some(PublicationCatalogFaultTiming::AfterCoordinatorExit)
         && (!matches!(
             meta.publication_catalog_fault,
             Some(PublicationCatalogFaultDirective {
@@ -6423,7 +6433,7 @@ fn validate_publication_step(
             || cluster_mode != ClusterMode::CrossProcess)
     {
         bail!(
-            "after-frontend-exit timing requires an exact table-load,corrupt-package fault and explicit cross-process frontend restart in verify or strict conversion mode"
+            "after-coordinator-exit timing requires an exact table-load,corrupt-package fault and explicit cross-process coordinator restart in verify or strict conversion mode"
         );
     }
     let scoped_lost_response = matches!(
@@ -6505,11 +6515,11 @@ fn validate_publication_step(
     }
     if meta
         .publication_catalog_fault
-        .is_some_and(|directive| directive.fault.requires_inflight_frontend_kill())
+        .is_some_and(|directive| directive.fault.requires_inflight_coordinator_kill())
         && cluster_mode != ClusterMode::CrossProcess
     {
         bail!(
-            "@publication_catalog_fault=table-commit,after-commit-hold-for-frontend-kill requires --cluster-mode cross-process"
+            "@publication_catalog_fault=table-commit,after-commit-hold-for-coordinator-kill requires --cluster-mode cross-process"
         );
     }
     Ok(())
@@ -7881,7 +7891,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                                 ensure!(
                                     !step.meta.restart_fe_after_step
                                         && step.meta.imv_accelerator_wipe_restart.is_none(),
-                                    "@kill_fe_after_step already restarts the frontend"
+                                    "@kill_fe_after_step already restarts the coordinator"
                                 );
                             }
                         }
@@ -9033,7 +9043,7 @@ mod tests {
         use crate::types::PublicationCatalogFaultTiming;
         let mut case = test_case_with_meta(QueryMeta {
             publication_catalog_fault_timing: Some(
-                PublicationCatalogFaultTiming::AfterFrontendExit,
+                PublicationCatalogFaultTiming::AfterCoordinatorExit,
             ),
             ..Default::default()
         });
@@ -11895,7 +11905,7 @@ oss_sk = "private-secret"
                 table: "a_mv".into(),
             }),
             publication_catalog_fault_timing: Some(
-                PublicationCatalogFaultTiming::AfterFrontendExit,
+                PublicationCatalogFaultTiming::AfterCoordinatorExit,
             ),
             restart_fe_after_step: true,
             ..Default::default()

@@ -74,7 +74,7 @@ pub(crate) enum TrinoErrorSource<'a> {
     RowTooLarge {
         message: &'a str,
     },
-    FrontendDraining,
+    CoordinatorDraining,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -439,10 +439,10 @@ fn project_source(
         TrinoErrorSource::OriginalCancellation(reason) => {
             let code = cancellation_code(&reason);
             let input = match reason {
-                // The drain timeout belongs to the frontend lifecycle.
-                QueryCancellationReason::FrontendDrainDeadlineExceeded { .. } => {
+                // The drain timeout belongs to the coordinator lifecycle.
+                QueryCancellationReason::CoordinatorDrainDeadlineExceeded { .. } => {
                     governed_cancellation_failure_input(
-                        WorkCancellationReason::FrontendDrainDeadlineExceeded,
+                        WorkCancellationReason::CoordinatorDrainDeadlineExceeded,
                     )
                 }
                 reason => cancellation_failure_input(reason),
@@ -473,9 +473,9 @@ fn project_source(
             PublicMessage::Borrowed(message),
             None,
         ),
-        TrinoErrorSource::FrontendDraining => (
+        TrinoErrorSource::CoordinatorDraining => (
             Code::ServerShuttingDown,
-            PublicMessage::Borrowed(QueryServiceError::FRONTEND_DRAINING_MESSAGE),
+            PublicMessage::Borrowed(QueryServiceError::COORDINATOR_DRAINING_MESSAGE),
             None,
         ),
     };
@@ -606,7 +606,7 @@ fn service_error(
             QueryServiceErrorKind::Timeout => Code::ExceededTimeLimit,
             QueryServiceErrorKind::InvalidValue => Code::GenericUser,
             QueryServiceErrorKind::Unavailable => Code::ServerStartingUp,
-            QueryServiceErrorKind::FrontendDraining => Code::ServerShuttingDown,
+            QueryServiceErrorKind::CoordinatorDraining => Code::ServerShuttingDown,
             QueryServiceErrorKind::Internal => Code::GenericInternal,
         }
     };
@@ -679,7 +679,9 @@ fn cancellation_code(reason: &QueryCancellationReason) -> Code {
         QueryCancellationReason::ExplicitKill { .. }
         | QueryCancellationReason::ExplicitKillConnection { .. } => Code::AdministrativelyKilled,
         QueryCancellationReason::DeadlineExceeded { .. }
-        | QueryCancellationReason::FrontendDrainDeadlineExceeded { .. } => Code::ExceededTimeLimit,
+        | QueryCancellationReason::CoordinatorDrainDeadlineExceeded { .. } => {
+            Code::ExceededTimeLimit
+        }
         QueryCancellationReason::ServerShutdown => Code::ServerShuttingDown,
     }
 }

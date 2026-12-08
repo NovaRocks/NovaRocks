@@ -16,15 +16,15 @@
 // under the License.
 
 //! Immutable observations borrow only the original live role/log owners.
-use super::{BackendTopologyRow, process_resources};
-use super::{CrossProcessCluster, TOPOLOGY_IO_TIMEOUT_CAP, query_frontend_backend_topology};
+use super::{CrossProcessCluster, TOPOLOGY_IO_TIMEOUT_CAP, query_coordinator_worker_topology};
+use super::{WorkerTopologyRow, process_resources};
 use anyhow::{Context, Result, ensure};
-use novarocks_types::BackendProcessId;
+use novarocks_types::WorkerProcessId;
 use std::time::Instant;
 
 impl CrossProcessCluster {
     /// One original FE durable snapshot, checked before and after the caller's visit.
-    pub fn with_original_frontend_log_snapshot<T>(
+    pub fn with_original_coordinator_log_snapshot<T>(
         &self,
         original_deadline: Instant,
         visitor: impl FnOnce(&mut dyn std::io::Read, u64) -> Result<T>,
@@ -68,10 +68,10 @@ impl CrossProcessCluster {
     }
     /// One strict live descriptor inventory; no drain fallback and no root/task request.
     #[cfg(unix)]
-    pub fn original_backend_process_ids(
+    pub fn original_worker_process_ids(
         &self,
         original_deadline: Instant,
-    ) -> Result<[novarocks_types::BackendProcessId; 3]> {
+    ) -> Result<[novarocks_types::WorkerProcessId; 3]> {
         ensure!(
             self.be_processes.len() == 3
                 && self.be_launch_identities.len() == 3
@@ -93,8 +93,11 @@ impl CrossProcessCluster {
             !timeout.is_zero(),
             "original root descriptor clock expired before query"
         );
-        let rows =
-            query_frontend_backend_topology(&self.target_host, self.runtime.fe_http_port, timeout)?;
+        let rows = query_coordinator_worker_topology(
+            &self.target_host,
+            self.runtime.fe_http_port,
+            timeout,
+        )?;
         ensure!(
             Instant::now() < original_deadline,
             "original root descriptor clock expired after query"
@@ -168,9 +171,9 @@ impl CrossProcessCluster {
 }
 
 fn original_backend_inventory(
-    rows: &[BackendTopologyRow],
+    rows: &[WorkerTopologyRow],
     ports: &[u16],
-) -> Result<[BackendProcessId; 3]> {
+) -> Result<[WorkerProcessId; 3]> {
     ensure!(
         ports.len() == 3 && ports[0] != ports[1] && ports[0] != ports[2] && ports[1] != ports[2],
         "original backend endpoint inventory is not three distinct endpoints"
@@ -208,7 +211,7 @@ fn original_backend_inventory(
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn rows() -> Vec<BackendTopologyRow> {
+    fn rows() -> Vec<WorkerTopologyRow> {
         (0..3)
             .map(|index| crate::tests::backend_row(19000 + index, "Live", true))
             .collect()

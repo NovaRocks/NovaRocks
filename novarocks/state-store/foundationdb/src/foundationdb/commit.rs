@@ -39,7 +39,7 @@
 //! Two cases do not release, and both are worth naming rather than hiding:
 //!
 //! * An attempt abandoned while dispatched is released only when a host drives
-//!   `AttemptSupervisor::drain_abandoned_attempts`, which the frontend drives
+//!   `AttemptSupervisor::drain_abandoned_attempts`, which the coordinator drives
 //!   on a cadence and once more at shutdown. Until a sweep runs, such an
 //!   attempt keeps both its key and its capacity slot.
 //! * An attempt whose caller was told `CommitUnknown` and which

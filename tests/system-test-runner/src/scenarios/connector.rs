@@ -920,7 +920,7 @@ impl Scenario for CatalogReadyLifecycle {
                 // anything at all. Asserting it first splits a single opaque failure
                 // into two different diagnoses -- an abort that never reached a
                 // backend parked in its establish, versus one that did while the
-                // frontend still failed to report the interrupt.
+                // coordinator still failed to report the interrupt.
                 //
                 // And it must precede lifting the hold: the held install ends on
                 // either the abort or the hold file, so lifting the file first would
@@ -933,13 +933,13 @@ impl Scenario for CatalogReadyLifecycle {
                     "observe the abort reach every Backend holding a cold catalog install",
                 )?;
                 // Original query cancellation owes this client typed USER_CANCELED, and owes it only once the
-                // coordinator's worker has unwound: the frontend deliberately
+                // coordinator's worker has unwound: the coordinator deliberately
                 // withholds the interrupt until the statement generation is released,
                 // so that the probe below can reuse this connection
                 // (`cancellation_requires_statement_fence` in
-                // `novarocks/server/frontend/src/query.rs`). By this line the abort has
+                // `novarocks/server/coordinator/src/query.rs`). By this line the abort has
                 // already reached every installing Backend, so anything other than a
-                // prompt USER_CANCELED is the frontend failing to report an interrupt it owes,
+                // prompt USER_CANCELED is the coordinator failing to report an interrupt it owes,
                 // never the expectation being wrong.
                 assert_held_query_interrupted(
                     &cancelled.done,
@@ -1331,13 +1331,13 @@ impl Scenario for CatalogReadWriteRuntime {
             context.action(
                 "replace one Backend and rebuild its catalog runtime from CatalogProperties",
             );
-            let original_process = context.handle().backend_process_id(0)?;
+            let original_process = context.handle().worker_process_id(0)?;
             let deadline = context.deadline();
             context
                 .handle()
                 .restart_be_until(0, deadline)
                 .context("restart BE[0] for catalog runtime reconstruction")?;
-            let replacement_process = context.handle().backend_process_id(0)?;
+            let replacement_process = context.handle().worker_process_id(0)?;
             if replacement_process == original_process {
                 bail!("replacement BE[0] retained its previous process identity");
             }
@@ -3327,7 +3327,7 @@ fn debug_close_counter(record: &BTreeMap<String, String>, field: &str) -> Result
         .with_context(|| format!("parse debug close {field}"))
 }
 
-/// Proves a Frontend restart reloads the same role-local catalog
+/// Proves a Coordinator restart reloads the same role-local catalog
 /// without invalidating catalog runtimes retained by the live Backends.
 #[derive(Default)]
 struct CatalogFeRestartCache {
@@ -3438,7 +3438,7 @@ impl Scenario for CatalogFeRestartCache {
             let warm_versions = reader_catalog_versions(&warm_logs, catalog)?;
             let materializations_before = catalog_materialization_counts(&warm_logs);
 
-            context.action("start an in-flight query before the Frontend restart");
+            context.action("start an in-flight query before the Coordinator restart");
             let selected = self.controls.take(4)?;
             let owned =
                 connector_control_plan::Reader::start(context, &selected, &user, port, None)?;
@@ -3457,8 +3457,9 @@ impl Scenario for CatalogFeRestartCache {
                     AwaitedRead::new(target, "the in-flight FE restart reader"),
                 )?;
 
-                context
-                    .action("restart the Frontend and require its in-flight client query to fail");
+                context.action(
+                    "restart the Coordinator and require its in-flight client query to fail",
+                );
                 let deadline = context.deadline();
                 context
                     .handle()
@@ -3483,7 +3484,7 @@ impl Scenario for CatalogFeRestartCache {
                 owned.finish_after(context, &mut control, phase)?;
             }
 
-            context.action("read through the restored Frontend catalog projection");
+            context.action("read through the restored Coordinator catalog projection");
             let before_restored_read = backend_log_snapshots(context)?;
             let mut restored = SqlSession::new(&user, port, context.deadline())?;
             (|| -> Result<()> {
@@ -4941,13 +4942,13 @@ fn connector_vended_catalog(
 pub(super) fn configure_vended_callers(
     config: &mut ScenarioLaunchConfig,
     bearer_environment: &str,
-    frontend: &str,
+    coordinator: &str,
     backends: impl IntoIterator<Item = String>,
 ) {
     config
         .child_environment
         .fe
-        .insert(bearer_environment.into(), frontend.into());
+        .insert(bearer_environment.into(), coordinator.into());
     for (index, bearer) in backends.into_iter().enumerate() {
         config
             .child_environment
@@ -5315,12 +5316,12 @@ fn release_connector_read(target: &ConnectorRead) -> Result<()> {
 /// How long a `KILL QUERY` may take to reach the client that issued the
 /// statement, once every Backend has already applied the abort.
 ///
-/// The frontend withholds the interrupt until the coordinator's worker has
+/// The coordinator withholds the interrupt until the coordinator's worker has
 /// unwound, which is a bounded amount of local work: the drain loop notices
 /// cancellation within its five-millisecond idle wait, releases the aborts to
 /// the transport without waiting for their acknowledgements, and returns. Five
 /// seconds is therefore three orders of magnitude of slack on the expected
-/// path, while still landing below the frontend's own fifteen-second transport
+/// path, while still landing below the coordinator's own fifteen-second transport
 /// queue-residence bound and the thirty-second initial query execution lease.
 /// That gap is the point: an interrupt that only arrives after one of those
 /// elapses is a cancellation that waited out a timeout rather than one that
@@ -5346,7 +5347,7 @@ fn assert_held_query_interrupted(
         Ok(result) => result,
         Err(_) => bail!(
             "the killed statement produced no answer within {} ms of its KILL QUERY, although \
-             every installing Backend had already applied the abort; the frontend withholds a \
+             every installing Backend had already applied the abort; the coordinator withholds a \
              KILL QUERY interrupt until its coordinator worker unwinds, so this is that worker \
              failing to unwind rather than a client-side wait",
             budget.as_millis()

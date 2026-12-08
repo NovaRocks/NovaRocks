@@ -125,7 +125,7 @@ fn bind(
             test_controls: None,
             #[cfg(novarocks_dev_controls)]
             observation_controls: None,
-            backend_process_id: novarocks_types::BackendProcessId::new_v7(),
+            worker_process_id: novarocks_types::WorkerProcessId::new_v7(),
             runtime,
             task_key: FINST,
             query_options: &options,
@@ -169,7 +169,7 @@ fn a_recipe_for_an_uninstalled_catalog_is_refused() {
     };
     assert_eq!(error.node(), Some(1));
     use novarocks_worker::CatalogExecutionAccessError;
-    let actual = crate::backend_test_support::find_source::<CatalogExecutionAccessError>(&error)
+    let actual = crate::worker_test_support::find_source::<CatalogExecutionAccessError>(&error)
         .expect("original query-leased catalog lookup");
     assert_eq!(
         actual,
@@ -196,7 +196,7 @@ fn a_handle_the_installed_decoder_refuses_is_refused() {
     use novarocks_spi::connector::{
         ConnectorCodecError, ConnectorCodecErrorKind, ConnectorFieldPath,
     };
-    let actual = crate::backend_test_support::find_source::<ConnectorCodecError>(&error)
+    let actual = crate::worker_test_support::find_source::<ConnectorCodecError>(&error)
         .expect("the installed decoder's actual source");
     assert_eq!(actual.kind(), &ConnectorCodecErrorKind::InvalidValue);
     assert_eq!(
@@ -226,7 +226,7 @@ fn a_compiled_finish_binds_the_canonical_carrier_validator() {
             test_controls: None,
             #[cfg(novarocks_dev_controls)]
             observation_controls: None,
-            backend_process_id: novarocks_types::BackendProcessId::new_v7(),
+            worker_process_id: novarocks_types::WorkerProcessId::new_v7(),
             runtime: &runtime,
             task_key: FINST,
             query_options: &options,

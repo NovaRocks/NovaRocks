@@ -136,7 +136,7 @@ impl RootControl {
         let withdrawals = graph
             .participations()
             .filter(|p| {
-                p.backend_process_id() != root.backend_process_id()
+                p.worker_process_id() != root.worker_process_id()
                     && participation.get(p) == Some(&true)
             })
             .map(|&p| ResultParticipationWithdrawal::new(activation, root, p))
@@ -261,7 +261,7 @@ mod tests {
         let result = control.evaluate(ready(true)).unwrap().result.unwrap();
         assert_eq!(result.len(), 1);
         assert_eq!(
-            result[0].participation().backend_process_id(),
+            result[0].participation().worker_process_id(),
             crate::test_support::backend(2)
         );
         assert_eq!(result[0].root(), graph.root_identity());

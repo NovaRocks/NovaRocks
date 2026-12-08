@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use crate::rpc_transport_admission::{AdmissionDimensions, FrontendOutgoingSnapshot};
+use crate::rpc_transport_admission::{AdmissionDimensions, CoordinatorOutgoingSnapshot};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::{mpsc, oneshot};
@@ -28,9 +28,9 @@ type FixtureResult<T> = Result<T, String>;
 type Frames = mpsc::Sender<Result<Bytes, std::io::Error>>;
 type HeadReply = oneshot::Sender<hyper::http::Response<PeerBody>>;
 
-fn small_frontend() -> RpcTransportAdmission {
+fn small_coordinator() -> RpcTransportAdmission {
     RpcTransportAdmission::with_parts(
-        TransportRole::Frontend,
+        TransportRole::Coordinator,
         AdmissionDimensions {
             data_positions: 2,
             control_positions: 1,
@@ -122,10 +122,10 @@ impl OriginalH2Peer {
 
     async fn channel(&self, admission: &RpcTransportAdmission) -> FixtureResult<RpcLaneChannel> {
         let rpc_endpoint = novarocks_types::RpcEndpoint::from_socket_addr(self.address);
-        let connector = frontend_lane_connector(
+        let connector = coordinator_lane_connector(
             novarocks_rpc_trust::RpcEndpointConnector::plaintext(rpc_endpoint),
             admission.clone(),
-            FrontendRpcLane::ResultData,
+            CoordinatorRpcLane::ResultData,
         );
         let endpoint = tonic::transport::Endpoint::from_shared(format!("http://{}", self.address))
             .map_err(|_| "endpoint construction failed".to_owned())?;
@@ -188,11 +188,11 @@ async fn headers(
 async fn actual_io_exit(admission: &RpcTransportAdmission) -> FixtureResult<()> {
     let deadline = tokio::time::Instant::now() + FIXTURE_DEADLINE;
     loop {
-        let changed = admission.frontend_outgoing_notified();
+        let changed = admission.coordinator_outgoing_notified();
         tokio::pin!(changed);
         changed.as_mut().enable();
         let snapshot = admission
-            .frontend_outgoing_snapshot()
+            .coordinator_outgoing_snapshot()
             .map_err(|_| "snapshot failed".to_owned())?;
         if snapshot.data_connections == 0
             && snapshot.control_connections == 0
@@ -209,14 +209,14 @@ async fn actual_io_exit(admission: &RpcTransportAdmission) -> FixtureResult<()> 
 
 #[tokio::test(flavor = "current_thread")]
 async fn outgoing_close_keeps_actual_io_until_drop_and_does_not_close_membership() {
-    let admission = small_frontend();
+    let admission = small_coordinator();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let rpc_endpoint =
         novarocks_types::RpcEndpoint::from_socket_addr(listener.local_addr().unwrap());
-    let connector = frontend_lane_connector(
+    let connector = coordinator_lane_connector(
         novarocks_rpc_trust::RpcEndpointConnector::plaintext(rpc_endpoint),
         admission.clone(),
-        FrontendRpcLane::ResultData,
+        CoordinatorRpcLane::ResultData,
     );
     let uri: hyper::http::Uri = "http://original-outgoing.test".parse().unwrap();
     let io = bounded(connector.clone().oneshot(uri.clone()))
@@ -224,11 +224,11 @@ async fn outgoing_close_keeps_actual_io_until_drop_and_does_not_close_membership
         .unwrap()
         .unwrap();
     let (peer, _) = bounded(listener.accept()).await.unwrap().unwrap();
-    admission.close_frontend_outgoing().unwrap();
-    let held = admission.frontend_outgoing_snapshot().unwrap();
+    admission.close_coordinator_outgoing().unwrap();
+    let held = admission.coordinator_outgoing_snapshot().unwrap();
     let deadline = tokio::time::Instant::now() + Duration::from_millis(30);
     let timed_out = admission
-        .wait_frontend_outgoing_until(deadline)
+        .wait_coordinator_outgoing_until(deadline)
         .await
         .err()
         .map(|e| e.kind());
@@ -244,12 +244,12 @@ async fn outgoing_close_keeps_actual_io_until_drop_and_does_not_close_membership
     drop(io);
     drop(peer);
     let late_same_deadline = admission
-        .wait_frontend_outgoing_until(deadline)
+        .wait_coordinator_outgoing_until(deadline)
         .await
         .err()
         .map(|e| e.kind());
     let retry = admission
-        .wait_frontend_outgoing_until(tokio::time::Instant::now() + FIXTURE_DEADLINE)
+        .wait_coordinator_outgoing_until(tokio::time::Instant::now() + FIXTURE_DEADLINE)
         .await;
     drop(listener);
     assert_eq!(held.data_connections, 1);
@@ -263,12 +263,15 @@ async fn outgoing_close_keeps_actual_io_until_drop_and_does_not_close_membership
 
 #[tokio::test(flavor = "current_thread")]
 async fn an_already_expired_original_deadline_never_returns_empty_success() {
-    let admission = small_frontend();
-    admission.close_frontend_outgoing().unwrap();
+    let admission = small_coordinator();
+    admission.close_coordinator_outgoing().unwrap();
     let original_deadline = tokio::time::Instant::now();
-    let empty = admission.frontend_outgoing_snapshot().unwrap().is_drained();
+    let empty = admission
+        .coordinator_outgoing_snapshot()
+        .unwrap()
+        .is_drained();
     let result = admission
-        .wait_frontend_outgoing_until(original_deadline)
+        .wait_coordinator_outgoing_until(original_deadline)
         .await;
     assert!(empty);
     assert_eq!(result.err().unwrap().kind(), std::io::ErrorKind::TimedOut);
@@ -277,7 +280,7 @@ async fn an_already_expired_original_deadline_never_returns_empty_success() {
 #[tokio::test(flavor = "current_thread")]
 async fn closed_poll_ready_destroys_the_original_hidden_acquire_qualification() {
     // Unit test of the real PollSemaphore reservation state. No RPC IO claim.
-    let admission = small_frontend();
+    let admission = small_coordinator();
     let lazy = tonic::transport::Endpoint::from_static("http://127.0.0.1:1").connect_lazy();
     let mut lane = RpcLaneChannel::new(lazy, RpcLane::ResultData, Some(&admission));
     let count = lane.stream_limit();
@@ -293,7 +296,7 @@ async fn closed_poll_ready_destroys_the_original_hidden_acquire_qualification() 
         .is_pending();
     drop(held); // Assigns one qualification to the pending original acquire future.
     let hidden = lane.available_streams();
-    admission.close_frontend_outgoing().unwrap();
+    admission.close_coordinator_outgoing().unwrap();
     let rejected = matches!(
         lane.poll_ready(&mut Context::from_waker(std::task::Waker::noop())),
         Poll::Ready(Err(_))
@@ -308,7 +311,7 @@ async fn closed_poll_ready_destroys_the_original_hidden_acquire_qualification() 
 #[tokio::test(flavor = "current_thread")]
 async fn original_hidden_readiness_qualification_exits_on_channel_drop_without_repoll() {
     // Unit-only: the real PollSemaphore and original gate, with no RPC IO.
-    let admission = small_frontend();
+    let admission = small_coordinator();
     let lazy = tonic::transport::Endpoint::from_static("http://127.0.0.1:1").connect_lazy();
     let mut lane = RpcLaneChannel::new(lazy, RpcLane::ResultData, Some(&admission));
     let count = lane.stream_limit();
@@ -323,10 +326,10 @@ async fn original_hidden_readiness_qualification_exits_on_channel_drop_without_r
         .is_pending();
     drop(held); // Assigns one qualification inside this original acquire future.
     let assigned = original_streams.available_permits();
-    admission.close_frontend_outgoing().unwrap();
+    admission.close_coordinator_outgoing().unwrap();
     // Do not poll_ready or call again: cancellation must drop this very holder.
     let after_close = original_streams.available_permits();
-    let public_exits = admission.frontend_outgoing_snapshot().unwrap();
+    let public_exits = admission.coordinator_outgoing_snapshot().unwrap();
     drop(lane);
     let after_original_drop = original_streams.available_permits();
 
@@ -339,20 +342,20 @@ async fn original_hidden_readiness_qualification_exits_on_channel_drop_without_r
 
 #[tokio::test(flavor = "current_thread")]
 async fn escaped_ready_channel_cannot_dispatch_after_the_original_role_close() {
-    let admission = small_frontend();
+    let admission = small_coordinator();
     let mut peer = OriginalH2Peer::start().await.unwrap();
-    let facts: FixtureResult<(bool, bool, FrontendOutgoingSnapshot)> = async {
+    let facts: FixtureResult<(bool, bool, CoordinatorOutgoingSnapshot)> = async {
         let mut lane = peer.channel(&admission).await?;
         bounded(lane.ready())
             .await?
             .map_err(|_| "original poll_ready failed".to_owned())?;
         admission
-            .close_frontend_outgoing()
+            .close_coordinator_outgoing()
             .map_err(|_| "close failed".to_owned())?;
         let rejected = bounded(lane.call(request())).await?.is_err();
         let no_request = matches!(peer.heads.try_recv(), Err(mpsc::error::TryRecvError::Empty));
         let snapshot = admission
-            .frontend_outgoing_snapshot()
+            .coordinator_outgoing_snapshot()
             .map_err(|_| "snapshot failed".to_owned())?;
         drop(lane);
         Ok((rejected, no_request, snapshot))
@@ -360,7 +363,7 @@ async fn escaped_ready_channel_cannot_dispatch_after_the_original_role_close() {
     .await;
     let original_peer_join = peer.stop().await;
     let drained = admission
-        .wait_frontend_outgoing_until(tokio::time::Instant::now() + FIXTURE_DEADLINE)
+        .wait_coordinator_outgoing_until(tokio::time::Instant::now() + FIXTURE_DEADLINE)
         .await;
     assert!(original_peer_join.is_ok());
     assert!(drained.is_ok());
@@ -371,21 +374,21 @@ async fn escaped_ready_channel_cannot_dispatch_after_the_original_role_close() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn real_headers_and_io_exit_do_not_retire_a_held_response_body() {
-    let admission = small_frontend();
+    let admission = small_coordinator();
     let mut peer = Some(OriginalH2Peer::start().await.unwrap());
     let body_dropped = Arc::new(AtomicBool::new(false));
     let facts: FixtureResult<(
-        FrontendOutgoingSnapshot,
-        FrontendOutgoingSnapshot,
-        FrontendOutgoingSnapshot,
+        CoordinatorOutgoingSnapshot,
+        CoordinatorOutgoingSnapshot,
+        CoordinatorOutgoingSnapshot,
     )> = async {
         let mut lane = peer.as_ref().unwrap().channel(&admission).await?;
         let (response, frames) = headers(&mut lane, peer.as_mut().unwrap()).await?;
         admission
-            .close_frontend_outgoing()
+            .close_coordinator_outgoing()
             .map_err(|_| "close failed".to_owned())?;
         let at_headers = admission
-            .frontend_outgoing_snapshot()
+            .coordinator_outgoing_snapshot()
             .map_err(|_| "snapshot failed".to_owned())?;
         let body = response.into_body();
         drop(lane);
@@ -397,13 +400,13 @@ async fn real_headers_and_io_exit_do_not_retire_a_held_response_body() {
         }
         actual_io_exit(&admission).await?;
         let io_only = admission
-            .frontend_outgoing_snapshot()
+            .coordinator_outgoing_snapshot()
             .map_err(|_| "snapshot failed".to_owned())?;
         drop(frames);
         drop(body);
         body_dropped.store(true, Ordering::Release);
         let last = admission
-            .frontend_outgoing_snapshot()
+            .coordinator_outgoing_snapshot()
             .map_err(|_| "snapshot failed".to_owned())?;
         Ok((at_headers, io_only, last))
     }
@@ -415,7 +418,7 @@ async fn real_headers_and_io_exit_do_not_retire_a_held_response_body() {
     };
     // No assertion is made until the original body/IO ownership is gone.
     let drained = admission
-        .wait_frontend_outgoing_until(tokio::time::Instant::now() + FIXTURE_DEADLINE)
+        .wait_coordinator_outgoing_until(tokio::time::Instant::now() + FIXTURE_DEADLINE)
         .await;
     let (at_headers, io_only, last) = facts.unwrap();
     assert!(rescue_join.is_ok() && drained.is_ok() && body_dropped.load(Ordering::Acquire));
@@ -428,59 +431,60 @@ async fn real_headers_and_io_exit_do_not_retire_a_held_response_body() {
 #[tokio::test(flavor = "current_thread")]
 async fn actual_body_eof_and_reset_each_retire_the_original_call_before_io_exit() {
     for reset in [false, true] {
-        let admission = small_frontend();
+        let admission = small_coordinator();
         let mut peer = OriginalH2Peer::start().await.unwrap();
-        let facts: FixtureResult<(FrontendOutgoingSnapshot, FrontendOutgoingSnapshot)> = async {
-            let mut lane = peer.channel(&admission).await?;
-            let (response, frames) = headers(&mut lane, &mut peer).await?;
-            admission
-                .close_frontend_outgoing()
-                .map_err(|_| "close failed".to_owned())?;
-            let at_headers = admission
-                .frontend_outgoing_snapshot()
-                .map_err(|_| "snapshot failed".to_owned())?;
-            let mut body = response.into_body();
-            if reset {
-                frames
-                    .send(Err(std::io::ErrorKind::ConnectionReset.into()))
-                    .await
-                    .map_err(|_| "actual peer body was gone".to_owned())?;
-            }
-            drop(frames);
-            let mut ended = false;
-            for _ in 0..4 {
-                match bounded(std::future::poll_fn(|cx| {
-                    Pin::new(&mut body).poll_frame(cx)
-                }))
-                .await?
-                {
-                    None => {
-                        ended = true;
-                        break;
-                    }
-                    Some(Err(_)) if reset => {
-                        ended = true;
-                        break;
-                    }
-                    Some(Err(_)) => return Err("unexpected actual EOF error".to_owned()),
-                    Some(Ok(frame)) if frame.data_ref().is_some_and(Bytes::is_empty) => {}
-                    Some(Ok(_)) => return Err("unexpected actual peer frame".to_owned()),
+        let facts: FixtureResult<(CoordinatorOutgoingSnapshot, CoordinatorOutgoingSnapshot)> =
+            async {
+                let mut lane = peer.channel(&admission).await?;
+                let (response, frames) = headers(&mut lane, &mut peer).await?;
+                admission
+                    .close_coordinator_outgoing()
+                    .map_err(|_| "close failed".to_owned())?;
+                let at_headers = admission
+                    .coordinator_outgoing_snapshot()
+                    .map_err(|_| "snapshot failed".to_owned())?;
+                let mut body = response.into_body();
+                if reset {
+                    frames
+                        .send(Err(std::io::ErrorKind::ConnectionReset.into()))
+                        .await
+                        .map_err(|_| "actual peer body was gone".to_owned())?;
                 }
+                drop(frames);
+                let mut ended = false;
+                for _ in 0..4 {
+                    match bounded(std::future::poll_fn(|cx| {
+                        Pin::new(&mut body).poll_frame(cx)
+                    }))
+                    .await?
+                    {
+                        None => {
+                            ended = true;
+                            break;
+                        }
+                        Some(Err(_)) if reset => {
+                            ended = true;
+                            break;
+                        }
+                        Some(Err(_)) => return Err("unexpected actual EOF error".to_owned()),
+                        Some(Ok(frame)) if frame.data_ref().is_some_and(Bytes::is_empty) => {}
+                        Some(Ok(_)) => return Err("unexpected actual peer frame".to_owned()),
+                    }
+                }
+                if !ended {
+                    return Err("actual body public exit missing".to_owned());
+                }
+                let at_body_exit = admission
+                    .coordinator_outgoing_snapshot()
+                    .map_err(|_| "snapshot failed".to_owned())?;
+                drop(body);
+                drop(lane);
+                Ok((at_headers, at_body_exit))
             }
-            if !ended {
-                return Err("actual body public exit missing".to_owned());
-            }
-            let at_body_exit = admission
-                .frontend_outgoing_snapshot()
-                .map_err(|_| "snapshot failed".to_owned())?;
-            drop(body);
-            drop(lane);
-            Ok((at_headers, at_body_exit))
-        }
-        .await;
+            .await;
         let joined = peer.stop().await;
         let drained = admission
-            .wait_frontend_outgoing_until(tokio::time::Instant::now() + FIXTURE_DEADLINE)
+            .wait_coordinator_outgoing_until(tokio::time::Instant::now() + FIXTURE_DEADLINE)
             .await;
         assert!(joined.is_ok() && drained.is_ok());
         let (at_headers, at_body_exit) = facts.unwrap();
@@ -492,13 +496,13 @@ async fn actual_body_eof_and_reset_each_retire_the_original_call_before_io_exit(
 
 #[tokio::test(flavor = "current_thread")]
 async fn an_entered_original_response_future_survives_close_until_actual_waiter_drop() {
-    let admission = small_frontend();
+    let admission = small_coordinator();
     let mut peer = OriginalH2Peer::start().await.unwrap();
     let mut original: Option<
         tokio::task::JoinHandle<Result<hyper::http::Response<BoxBody>, StdError>>,
     > = None;
     let mut reply: Option<HeadReply> = None;
-    let facts: FixtureResult<(FrontendOutgoingSnapshot, FrontendOutgoingSnapshot)> = async {
+    let facts: FixtureResult<(CoordinatorOutgoingSnapshot, CoordinatorOutgoingSnapshot)> = async {
         let mut lane = peer.channel(&admission).await?;
         bounded(lane.ready())
             .await?
@@ -510,10 +514,10 @@ async fn an_entered_original_response_future_survives_close_until_actual_waiter_
                 .ok_or_else(|| "original request absent".to_owned())?,
         );
         admission
-            .close_frontend_outgoing()
+            .close_coordinator_outgoing()
             .map_err(|_| "close failed".to_owned())?;
         let entered = admission
-            .frontend_outgoing_snapshot()
+            .coordinator_outgoing_snapshot()
             .map_err(|_| "snapshot failed".to_owned())?;
         original.as_ref().unwrap().abort();
         let joined = bounded(original.as_mut().unwrap()).await?;
@@ -522,7 +526,7 @@ async fn an_entered_original_response_future_survives_close_until_actual_waiter_
             return Err("original waiter did not cancel".to_owned());
         }
         let exited = admission
-            .frontend_outgoing_snapshot()
+            .coordinator_outgoing_snapshot()
             .map_err(|_| "snapshot failed".to_owned())?;
         drop(lane);
         Ok((entered, exited))
@@ -539,7 +543,7 @@ async fn an_entered_original_response_future_survives_close_until_actual_waiter_
     drop(reply.take());
     let joined = peer.stop().await;
     let drained = admission
-        .wait_frontend_outgoing_until(tokio::time::Instant::now() + FIXTURE_DEADLINE)
+        .wait_coordinator_outgoing_until(tokio::time::Instant::now() + FIXTURE_DEADLINE)
         .await;
     assert!(rescue_join == Ok(true) && joined.is_ok() && drained.is_ok());
     let (entered, exited) = facts.unwrap();
@@ -561,7 +565,7 @@ struct PublicQueueFacts {
     connector_released: bool,
     before_original_deadline: bool,
     rpc_available: usize,
-    outgoing: FrontendOutgoingSnapshot,
+    outgoing: CoordinatorOutgoingSnapshot,
     completed_responses: usize,
     after_ninth_drop_available: usize,
 }
@@ -744,7 +748,7 @@ async fn public_queue_recipe(ready_only: bool) -> Result<QueueRun, StdError> {
     // original 2s timeout remains; T is conservatively earlier, never reset.
     let deadline =
         tokio::time::Instant::now() + Duration::from_millis(geometry.transport_connect_deadline_ms);
-    let admission = RpcTransportAdmission::frontend(None)?;
+    let admission = RpcTransportAdmission::coordinator(None)?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
     let (stop, stop_rx) = oneshot::channel();
@@ -775,7 +779,7 @@ async fn public_queue_recipe(ready_only: bool) -> Result<QueueRun, StdError> {
                     "queue recipe attempted a second connector".into(),
                 );
             }
-            let dial = admission.try_dial_lane(FrontendRpcLane::ResultData)?;
+            let dial = admission.try_dial_lane(CoordinatorRpcLane::ResultData)?;
             let mut released = signals
                 .release
                 .lock()
@@ -860,7 +864,7 @@ async fn public_queue_recipe(ready_only: bool) -> Result<QueueRun, StdError> {
             connector_released: signals.released.load(Ordering::Acquire),
             before_original_deadline: tokio::time::Instant::now() < deadline,
             rpc_available: lane.available_streams(),
-            outgoing: admission.frontend_outgoing_snapshot()?,
+            outgoing: admission.coordinator_outgoing_snapshot()?,
             completed_responses: 0,
             after_ninth_drop_available: 0,
         };
@@ -889,7 +893,7 @@ async fn public_queue_recipe(ready_only: bool) -> Result<QueueRun, StdError> {
             facts.after_ninth_drop_available = lane.available_streams();
             if facts.completed_responses != 8
                 || facts.after_ninth_drop_available != 128
-                || admission.frontend_outgoing_snapshot()?.requests != [0; 4]
+                || admission.coordinator_outgoing_snapshot()?.requests != [0; 4]
             {
                 return Err("original queue response/body/ninth qualification exits differ".into());
             }
@@ -912,7 +916,7 @@ async fn public_queue_recipe(ready_only: bool) -> Result<QueueRun, StdError> {
     drop(ninth.take());
     drop(release.take());
     let mut cleanup: [Option<StdError>; 4] = std::array::from_fn(|_| None);
-    if let Err(error) = admission.close_frontend_outgoing() {
+    if let Err(error) = admission.close_coordinator_outgoing() {
         cleanup[0] = Some(Box::new(error));
     }
     let _ = stop.send(());
@@ -941,13 +945,14 @@ async fn public_queue_recipe(ready_only: bool) -> Result<QueueRun, StdError> {
     // Keep the original Channel alive until its peer's normal close has been
     // polled and joined. Dropping the client first races the peer's GOAWAY write.
     drop(original.take());
-    let public_io_and_calls_drained = match admission.wait_frontend_outgoing_until(deadline).await {
-        Ok(()) => true,
-        Err(error) => {
-            cleanup[3] = Some(Box::new(error));
-            false
-        }
-    };
+    let public_io_and_calls_drained =
+        match admission.wait_coordinator_outgoing_until(deadline).await {
+            Ok(()) => true,
+            Err(error) => {
+                cleanup[3] = Some(Box::new(error));
+                false
+            }
+        };
     // No late settlement is accepted. The original deadline is never renewed,
     // even though mandatory abort/join cleanup may finish after it.
     if tokio::time::Instant::now() >= deadline && cleanup[3].is_none() {
@@ -1090,7 +1095,7 @@ async fn selected_call_cannot_borrow_a_different_connection_gate() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn selected_call_moves_ready_channel_into_generated_grpc_and_body_exit() {
-    let admission = small_frontend();
+    let admission = small_coordinator();
     let mut peer = OriginalH2Peer::start().await.unwrap();
     let mut original = None;
     // Original peer/join remains outside this cancellable operation. All
@@ -1174,7 +1179,7 @@ async fn selected_call_moves_ready_channel_into_generated_grpc_and_body_exit() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn selected_call_role_close_refuses_an_already_ready_carrier() {
-    let admission = small_frontend();
+    let admission = small_coordinator();
     let mut lane = lazy_selected_lane(1);
     lane.outgoing_admission = Some(admission.clone());
     let selected = lane.select_local_call();
@@ -1182,7 +1187,7 @@ async fn selected_call_role_close_refuses_an_already_ready_carrier() {
         Poll::Ready(Ok(call)) => call,
         other => panic!("initial qualification unexpectedly refused: {other:?}"),
     };
-    admission.close_frontend_outgoing().unwrap();
+    admission.close_coordinator_outgoing().unwrap();
     assert!(matches!(
         std::future::poll_fn(|cx| Poll::Ready(held.poll_ready(cx))).await,
         Poll::Ready(Err(_)),
@@ -1191,7 +1196,7 @@ async fn selected_call_role_close_refuses_an_already_ready_carrier() {
     drop(held);
     assert_eq!(lane.available_streams(), 1);
     assert_eq!(
-        admission.frontend_outgoing_snapshot().unwrap().requests,
+        admission.coordinator_outgoing_snapshot().unwrap().requests,
         [0; 4]
     );
 }

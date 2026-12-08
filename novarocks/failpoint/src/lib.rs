@@ -79,7 +79,7 @@ pub enum QueryLifecycleFaultKind {
     /// Drop one positive output row produced by the MV content author.
     MvContentApplyDropInsert,
     /// Drops the acknowledgement of one `EstablishParticipation` after the
-    /// backend has installed the context. The context exists and the frontend
+    /// backend has installed the context. The context exists and the coordinator
     /// does not know it, which is the unknown-outcome case the protocol's
     /// idempotent replay exists to survive.
     EstablishParticipationAckDrop,
@@ -102,7 +102,7 @@ pub enum QueryLifecycleFaultKind {
     /// than dropping one acknowledgement. The lease then genuinely expires and
     /// the backend must stand its tasks down -- the failure path the retired
     /// protocol's heartbeat-loss case asserted, which a single dropped
-    /// acknowledgement cannot reach because the frontend simply resends it.
+    /// acknowledgement cannot reach because the coordinator simply resends it.
     LeaseRenewalStop,
     /// Fails one task's local execution after the task started.
     ///
@@ -130,10 +130,10 @@ pub enum QueryLifecycleFaultKind {
     /// installed. It fabricates nothing -- it publishes a token-scoped marker
     /// and waits to be killed.
     ///
-    /// Its arming is matched rather than consumed. The frontend's own operation
+    /// Its arming is matched rather than consumed. The coordinator's own operation
     /// wait is shorter than the hold, so it replays the establish while the
     /// rendezvous is still waiting, and answering that replay would tell the
-    /// frontend this backend is ready moments before the harness replaces it.
+    /// coordinator this backend is ready moments before the harness replaces it.
     RestartAfterEstablishParticipation,
     /// Answers one admitted `CreateTask` with the protocol's first-creation
     /// refusal, `InvalidStateOrRequest`.
@@ -141,8 +141,8 @@ pub enum QueryLifecycleFaultKind {
     /// The successor of the retired `StageConflictAfterApply`, and the same shape: the
     /// operation really applied -- the task is admitted and running on this
     /// backend -- and only the answer says otherwise. That is what makes the
-    /// resulting failure a statement about the frontend's fence rather than
-    /// about the backend's state, because a frontend that retried or ignored a
+    /// resulting failure a statement about the coordinator's fence rather than
+    /// about the backend's state, because a coordinator that retried or ignored a
     /// refused create would find a working task and the query would succeed.
     ///
     /// A create replay is decided by task identity and never answers with a
@@ -175,10 +175,10 @@ pub enum QueryLifecycleFaultKind {
     /// It replaces the retired `RuntimeFilterFeedbackForeignParticipant`,
     /// which swapped the publisher's `ParticipantAttemptRef` on the control
     /// stream. The task carrier names no publisher on the wire -- the
-    /// frontend derives it from the `TaskIdentity` it fetched from -- so that
+    /// coordinator derives it from the `TaskIdentity` it fetched from -- so that
     /// forgery has no expression on the surviving carrier. The attempt the
     /// publication claims is the part a backend can still misstate, and the
-    /// frontend fences it ahead of the pruning winner.
+    /// coordinator fences it ahead of the pruning winner.
     RuntimeFilterFeedbackForeignAttempt,
     /// Fails one connector writer at commit-fragment egress. It only fails a
     /// writer that already staged its artifacts; it never substitutes a
@@ -585,7 +585,7 @@ static NEXT_CLAIM: AtomicU64 = AtomicU64::new(1);
 #[cfg(feature = "typed")]
 mod typed {
     use super::*;
-    use novarocks_types::{AttemptId, BackendProcessId, QueryExecutionId};
+    use novarocks_types::{AttemptId, QueryExecutionId, WorkerProcessId};
     use std::collections::BTreeMap;
     use std::io::Write;
 
@@ -594,7 +594,7 @@ mod typed {
         pub token: String,
         pub execution_id: QueryExecutionId,
         pub backend_index: usize,
-        pub process_id: BackendProcessId,
+        pub process_id: WorkerProcessId,
     }
 
     pub fn bind_armed_fault(
@@ -602,7 +602,7 @@ mod typed {
         kind: QueryLifecycleFaultKind,
         execution_id: QueryExecutionId,
         backend_index: usize,
-        process_id: BackendProcessId,
+        process_id: WorkerProcessId,
     ) -> Result<Option<QueryLifecycleFaultScope>, String> {
         let arm = arm_path(root, backend_index, kind);
         // Consume eligibility before publishing: a BE may claim the trigger
@@ -668,7 +668,7 @@ mod typed {
         kind: QueryLifecycleFaultKind,
         execution_id: QueryExecutionId,
         backend_index: usize,
-        process_id: BackendProcessId,
+        process_id: WorkerProcessId,
     ) -> Result<Option<QueryLifecycleFaultScope>, String> {
         let trigger = trigger_path(root, backend_index, kind);
         let contents = match fs::read_to_string(&trigger) {
@@ -691,7 +691,7 @@ mod typed {
         kind: QueryLifecycleFaultKind,
         execution_id: QueryExecutionId,
         backend_index: usize,
-        process_id: BackendProcessId,
+        process_id: WorkerProcessId,
     ) -> Result<Option<QueryLifecycleFaultScope>, String> {
         let trigger = trigger_path(root, backend_index, kind);
         let contents = match fs::read_to_string(&trigger) {
@@ -716,7 +716,7 @@ mod typed {
         root: &Path,
         kind: QueryLifecycleFaultKind,
         execution_id: QueryExecutionId,
-        process_id: BackendProcessId,
+        process_id: WorkerProcessId,
     ) -> Result<Option<QueryLifecycleFaultScope>, String> {
         let suffix = format!(".{}.trigger", kind.file_stem());
         for entry in
@@ -842,7 +842,7 @@ mod typed {
         kind: QueryLifecycleFaultKind,
         execution_id: QueryExecutionId,
         backend_index: usize,
-        process_id: BackendProcessId,
+        process_id: WorkerProcessId,
     ) -> Result<Option<QueryLifecycleFaultScope>, String> {
         let trigger = trigger_path(root, backend_index, kind);
         let contents = match fs::read_to_string(&trigger) {
@@ -866,7 +866,7 @@ mod typed {
         let root = super::tests::unique_temp_root("replaced-trigger");
         fs::create_dir_all(&root).unwrap();
         let kind = QueryLifecycleFaultKind::ConnectorWriteAppendHold;
-        let process = BackendProcessId::new_v7();
+        let process = WorkerProcessId::new_v7();
         let execution = QueryExecutionId::new(
             novarocks_types::QueryId::new(7, 9),
             AttemptId::new(1).unwrap(),
@@ -925,7 +925,7 @@ mod typed {
             process_id: fields
                 .get("process_id")
                 .ok_or_else(|| "missing fault field \"process_id\"".to_string())?
-                .parse::<BackendProcessId>()
+                .parse::<WorkerProcessId>()
                 .map_err(|error| format!("invalid fault process_id: {error}"))?,
         })
     }
@@ -1171,7 +1171,7 @@ mod tests {
     #[cfg(feature = "typed")]
     #[test]
     fn typed_scope_keeps_the_existing_token_text_and_identity_contract() {
-        use novarocks_types::{AttemptId, BackendProcessId, QueryExecutionId};
+        use novarocks_types::{AttemptId, QueryExecutionId, WorkerProcessId};
 
         let root = unique_temp_root("scope");
         std::fs::create_dir_all(&root).expect("create root");
@@ -1184,7 +1184,7 @@ mod tests {
         )
         .expect("execution id");
         let process_id = "018f3d8a-2b4c-7d6e-8f90-123456789abc"
-            .parse::<BackendProcessId>()
+            .parse::<WorkerProcessId>()
             .expect("UUIDv7 process id");
         let scope = bind_armed_fault(&root, kind, execution_id, 1, process_id)
             .expect("bind")
@@ -1205,13 +1205,13 @@ mod tests {
     #[cfg(feature = "typed")]
     #[test]
     fn concurrent_binders_cannot_republish_a_consumed_token() {
-        use novarocks_types::{AttemptId, BackendProcessId, QueryExecutionId, QueryId};
+        use novarocks_types::{AttemptId, QueryExecutionId, QueryId, WorkerProcessId};
         use std::sync::{Arc, Barrier};
 
         let root = unique_temp_root("concurrent-bind");
         std::fs::create_dir_all(&root).unwrap();
         let kind = QueryLifecycleFaultKind::ConnectorWriteAppendHold;
-        let process = BackendProcessId::new_v7();
+        let process = WorkerProcessId::new_v7();
         for round in 0..32 {
             let execution =
                 QueryExecutionId::new(QueryId::new(7, round), AttemptId::new(1).unwrap()).unwrap();
@@ -1250,14 +1250,14 @@ mod tests {
     #[cfg(feature = "typed")]
     #[test]
     fn failed_binding_restores_the_arm_without_overwriting_a_trigger() {
-        use novarocks_types::{AttemptId, BackendProcessId, QueryExecutionId, QueryId};
+        use novarocks_types::{AttemptId, QueryExecutionId, QueryId, WorkerProcessId};
 
         let root = unique_temp_root("refused-bind");
         std::fs::create_dir_all(&root).unwrap();
         let kind = QueryLifecycleFaultKind::ConnectorWriteAppendHold;
         let execution =
             QueryExecutionId::new(QueryId::new(7, 9), AttemptId::new(1).unwrap()).unwrap();
-        let process = BackendProcessId::new_v7();
+        let process = WorkerProcessId::new_v7();
         let arm = arm_path(&root, 0, kind);
         let trigger = trigger_path(&root, 0, kind);
         std::fs::write(&arm, "token=next\nbackend_index=0\n").unwrap();
@@ -1284,7 +1284,7 @@ mod tests {
     #[cfg(feature = "typed")]
     #[test]
     fn receiver_agnostic_contribution_fault_claims_once_for_the_exact_execution() {
-        use novarocks_types::{AttemptId, BackendProcessId, QueryExecutionId};
+        use novarocks_types::{AttemptId, QueryExecutionId, WorkerProcessId};
 
         let root = unique_temp_root("receiver-agnostic");
         std::fs::create_dir_all(&root).expect("create root");
@@ -1305,7 +1305,7 @@ mod tests {
         )
         .expect("other execution id");
         let process_id = "018f3d8a-2b4c-7d6e-8f90-123456789abc"
-            .parse::<BackendProcessId>()
+            .parse::<WorkerProcessId>()
             .expect("UUIDv7 process id");
         bind_armed_fault(&root, kind, execution_id, 1, process_id)
             .expect("bind")

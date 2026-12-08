@@ -226,17 +226,17 @@ impl Scenario for RpcTrustPositive {
         // and the task protocol cannot restate that through queries: a query
         // context is established only where the scheduler placed a task, and
         // the constant query above places tasks on one backend. Reading the
-        // frontend's registry proves this reach independently of placement.
+        // coordinator's registry proves this reach independently of placement.
         // Eligibility follows authenticated HTTP registration and a successful
         // RPC pull over the worker transport profile under test.
         let topology = context
             .handle()
-            .frontend_backend_topology()
-            .context("read the frontend backend registry over the RPC trust profile")?;
+            .coordinator_worker_topology()
+            .context("read the coordinator backend registry over the RPC trust profile")?;
         ensure!(
             topology.len() == REQUIRED_BACKENDS
                 && topology.iter().all(|row| row.is_eligible_live()),
-            "frontend registry does not hold {REQUIRED_BACKENDS} eligible-live backends over transport={:?}: {topology:?}",
+            "coordinator registry does not hold {REQUIRED_BACKENDS} eligible-live backends over transport={:?}: {topology:?}",
             self.fixture.mode()
         );
         if matches!(self.name, AUTOMATIC_ENCODED_IP | PEM_ENCODED_IP) {
@@ -296,7 +296,7 @@ fn assert_node_environment(context: &mut ScenarioContext, expected: &str) -> Res
     let timeout = context.remaining("read the FE node environment")?;
     let response = context
         .handle()
-        .frontend_management_get("/v1/info", timeout)?;
+        .coordinator_management_get("/v1/info", timeout)?;
     ensure!(response.status == 200, "failed to read FE node info");
     let info: serde_json::Value = serde_json::from_str(&response.body)?;
     ensure!(
@@ -323,7 +323,7 @@ fn assert_encoded_worker_references(
     let timeout = context.remaining("read admitted encoded RPC endpoints")?;
     let response = context
         .handle()
-        .frontend_management_get("/novarocks/v1/workers", timeout)?;
+        .coordinator_management_get("/novarocks/v1/workers", timeout)?;
     ensure!(
         response.status == 200,
         "failed to read the FE backend projection"

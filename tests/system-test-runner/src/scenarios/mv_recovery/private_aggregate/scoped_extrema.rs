@@ -532,11 +532,11 @@ fn refresh(
         vec![TrinoValue::Integer(2), TrinoValue::Integer(50)],
     ];
     ensure!(visible.rows == known && full.rows == known);
-    let backend_process_count = context.handle().be_count();
+    let worker_process_count = context.handle().be_count();
     fs::write(
         artifact.join("publication.json"),
         serde_json::to_vec_pretty(&json!({
-            "backend_process_count": backend_process_count, "function": case.function,
+            "worker_process_count": worker_process_count, "function": case.function,
             "source_uuid": uuid(source)?, "source_from": from, "source_to": to,
             "t_uuid": initial.state_uuid, "t_from": initial.h, "t_to": t,
             "s_uuid": initial.result_uuid, "s_from": initial.s0, "s_to": s, "p": [t, to],

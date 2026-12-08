@@ -28,7 +28,7 @@ fn manifest_of_length(length: usize) -> CatalogManifest {
 }
 
 fn request(
-    process: DomainBackendProcessId,
+    process: DomainWorkerProcessId,
     manifest: &CatalogManifest,
     offset: u64,
     limit: usize,
@@ -57,7 +57,7 @@ fn expected_response(
 
 #[test]
 fn the_grant_is_quoted_by_the_actual_message_at_offset_and_length_boundaries() {
-    let process = DomainBackendProcessId::new_v7();
+    let process = DomainWorkerProcessId::new_v7();
     for offset in [0, 1, 127, 128, 16_383, 16_384] {
         for length in [1, 126, 127, 128, 129, 16_383, 16_384] {
             let manifest = manifest_of_length((offset as usize + length + 2).max(41));
@@ -101,7 +101,7 @@ fn the_grant_is_quoted_by_the_actual_message_at_offset_and_length_boundaries() {
 
 #[test]
 fn terminal_flag_bytes_are_admitted_before_the_last_page_is_sent() {
-    let process = DomainBackendProcessId::new_v7();
+    let process = DomainWorkerProcessId::new_v7();
     let manifest = manifest_of_length(128);
     let complete = expected_response(request(process, &manifest, 0, 512), 128, true);
     let complete_budget = complete.encoded_len();
@@ -149,7 +149,7 @@ fn terminal_flag_bytes_are_admitted_before_the_last_page_is_sent() {
 
 #[test]
 fn an_empty_manifest_still_costs_its_complete_terminal_envelope() {
-    let process = DomainBackendProcessId::new_v7();
+    let process = DomainWorkerProcessId::new_v7();
     let empty = CatalogManifest::try_from_handles([]).unwrap();
     let budget = expected_response(request(process, &empty, 0, 512), 0, true).encoded_len();
     let exactly = request(process, &empty, 0, budget);
@@ -165,9 +165,9 @@ fn an_empty_manifest_still_costs_its_complete_terminal_envelope() {
             Ok(CatalogManifestProgress::Verified(verified)) if verified.handles().is_empty())
     );
 
-    for (frontend, backend) in [(budget - 1, budget), (budget, budget - 1)] {
+    for (coordinator, backend) in [(budget - 1, budget), (budget, budget - 1)] {
         assert_eq!(
-            request(process, &empty, 0, frontend)
+            request(process, &empty, 0, coordinator)
                 .respond(process, &empty, backend)
                 .unwrap_err()
                 .kind(),
@@ -185,11 +185,11 @@ fn an_empty_manifest_still_costs_its_complete_terminal_envelope() {
 
 #[test]
 fn a_request_can_only_read_the_named_process_and_root_at_a_real_offset() {
-    let process = DomainBackendProcessId::new_v7();
+    let process = DomainWorkerProcessId::new_v7();
     let manifest = manifest_of_length(41);
     let valid = request(process, &manifest, 0, 1024);
     let error = valid
-        .respond(DomainBackendProcessId::new_v7(), &manifest, 1024)
+        .respond(DomainWorkerProcessId::new_v7(), &manifest, 1024)
         .unwrap_err();
     assert_eq!(error.kind(), &ProtocolErrorKind::Conflict);
     assert_eq!(
@@ -240,8 +240,8 @@ fn a_request_can_only_read_the_named_process_and_root_at_a_real_offset() {
 }
 
 #[test]
-fn the_frontend_checks_the_reply_against_the_original_admitted_request() {
-    let process = DomainBackendProcessId::new_v7();
+fn the_coordinator_checks_the_reply_against_the_original_admitted_request() {
+    let process = DomainWorkerProcessId::new_v7();
     let manifest = manifest_of_length(41);
     let first = request(process, &manifest, 0, 1024);
     let raw = first
@@ -254,7 +254,7 @@ fn the_frontend_checks_the_reply_against_the_original_admitted_request() {
             "process_id",
             wire::FetchCatalogManifestPageResponse {
                 process_id: Some(
-                    BackendProcessId::from_domain(DomainBackendProcessId::new_v7())
+                    WorkerProcessId::from_domain(DomainWorkerProcessId::new_v7())
                         .as_proto()
                         .clone(),
                 ),

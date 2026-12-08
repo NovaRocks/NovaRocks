@@ -4411,7 +4411,7 @@ fn reader_visible_storage_properties(
 /// Each one is addressable by name but never part of `SELECT *`. The name is
 /// the engine's own spelling -- `_file`, `_pos`, `_row_id`,
 /// `_last_updated_sequence_number` -- because that is what a query writes and
-/// what the frontend asks this relation to bind. Both the name and the declared
+/// what the coordinator asks this relation to bind. Both the name and the declared
 /// type come from [`IcebergMetadataColumn`], which is also what the reader binds
 /// against, so a published identity and a readable one cannot drift apart.
 ///

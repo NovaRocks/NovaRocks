@@ -277,7 +277,7 @@ mod tests {
     /// mirrored here for no coverage in return.
     fn store(limits: StateStoreLimits) -> DurableRecordStore {
         DurableRecordStore::new(Arc::new(InMemoryStateStore::with_limits(
-            "frontend-durable-record",
+            "coordinator-durable-record",
             limits,
         )))
     }

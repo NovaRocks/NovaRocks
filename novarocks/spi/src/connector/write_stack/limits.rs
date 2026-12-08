@@ -31,7 +31,7 @@
 pub use novarocks_connector_contract::MAX_CONNECTOR_WRITER_HANDLE_BYTES;
 
 /// The largest total canonical encoding of all unique logical writer handles in
-/// one sealed query plan. The frontend is the only owner of this budget: a
+/// one sealed query plan. The coordinator is the only owner of this budget: a
 /// backend sees one carrier at a time and cannot reconstruct the query-wide
 /// unique set.
 pub const MAX_CONNECTOR_UNIQUE_WRITER_HANDLE_BYTES: usize = 64 * 1024 * 1024;

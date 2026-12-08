@@ -15,14 +15,14 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The frontend-owned writer-handle budget.
+//! The coordinator-owned writer-handle budget.
 //!
 //! A logical writer handle is charged once, when the sealed plan first uses its
 //! target ordinal. Copying that same canonical handle into more physical writer
 //! placements does not charge again, because the copies describe the same
 //! logical write and cause no additional provider planning.
 //!
-//! Only the frontend can own this budget: a backend decodes one carrier at a
+//! Only the coordinator can own this budget: a backend decodes one carrier at a
 //! time and can never reconstruct the query-wide unique set, so it re-verifies
 //! the single-handle cap and nothing more.
 
@@ -36,7 +36,7 @@ use crate::connector::{ConnectorError, ConnectorErrorKind};
 
 /// Verify one canonical writer-handle encoding against the single-handle cap.
 ///
-/// Both the frontend at codec egress and the backend at carrier ingress call
+/// Both the coordinator at codec egress and the backend at carrier ingress call
 /// this; the backend deliberately calls only this and never the unique-set
 /// total.
 pub fn validate_writer_handle_bytes(encoded_len: usize) -> Result<(), ConnectorError> {
@@ -49,7 +49,7 @@ pub fn validate_writer_handle_bytes(encoded_len: usize) -> Result<(), ConnectorE
     Ok(())
 }
 
-/// Frontend-only accounting of every unique logical writer handle in one query.
+/// Coordinator-only accounting of every unique logical writer handle in one query.
 #[derive(Clone, Debug, Default)]
 pub struct UniqueWriterHandleLedger {
     charged: BTreeSet<WriteTargetOrdinal>,
@@ -117,7 +117,7 @@ mod tests {
         );
     }
 
-    /// The free function is what both sides call, but the frontend reaches the
+    /// The free function is what both sides call, but the coordinator reaches the
     /// cap through the ledger, so the ledger's own boundary is asserted too --
     /// and a refused handle must leave nothing charged behind it.
     #[test]

@@ -20,7 +20,7 @@ use std::{fmt, mem};
 use novarocks_connector_contract::{
     CATALOG_VERSION_BYTES, CatalogHandle, CatalogVersion, ConnectorInstanceId,
 };
-use novarocks_types::BackendProcessId;
+use novarocks_types::WorkerProcessId;
 use sha2::{Digest, Sha256};
 
 const MANIFEST_DOMAIN: &[u8] = b"novarocks.catalog-manifest.v1\0";
@@ -87,7 +87,7 @@ impl CatalogManifest {
     /// budget after admitting the requested response envelope.
     pub fn page(
         &self,
-        process_id: BackendProcessId,
+        process_id: WorkerProcessId,
         offset: u64,
         maximum_payload_bytes: usize,
     ) -> Result<CatalogManifestPage<'_>, CatalogManifestError> {
@@ -123,7 +123,7 @@ impl fmt::Debug for CatalogManifest {
 /// One page projected from the authenticated backend transport.
 #[derive(Clone, Copy)]
 pub struct CatalogManifestPage<'a> {
-    pub process_id: BackendProcessId,
+    pub process_id: WorkerProcessId,
     pub root: CatalogManifestRoot,
     pub offset: u64,
     pub bytes: &'a [u8],
@@ -133,7 +133,7 @@ pub struct CatalogManifestPage<'a> {
 /// The receiver owns only parsed facts and any one incomplete entry.
 /// Accepting an invalid page consumes the reader and discards those facts.
 pub struct CatalogManifestReader {
-    process_id: BackendProcessId,
+    process_id: WorkerProcessId,
     expected_root: CatalogManifestRoot,
     next_offset: u64,
     digest: Sha256,
@@ -147,7 +147,7 @@ pub enum CatalogManifestProgress {
 }
 
 impl CatalogManifestReader {
-    pub fn new(process_id: BackendProcessId, expected_root: CatalogManifestRoot) -> Self {
+    pub fn new(process_id: WorkerProcessId, expected_root: CatalogManifestRoot) -> Self {
         Self {
             process_id,
             expected_root,
@@ -274,13 +274,13 @@ fn entry_length(bytes: &[u8]) -> Result<Option<usize>, CatalogManifestError> {
 /// Complete, validated remote facts usable by the backend topology owner.
 #[derive(Debug, Eq, PartialEq)]
 pub struct VerifiedCatalogManifest {
-    process_id: BackendProcessId,
+    process_id: WorkerProcessId,
     root: CatalogManifestRoot,
     handles: Vec<CatalogHandle>,
 }
 
 impl VerifiedCatalogManifest {
-    pub const fn process_id(&self) -> BackendProcessId {
+    pub const fn process_id(&self) -> WorkerProcessId {
         self.process_id
     }
 

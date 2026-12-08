@@ -21,7 +21,7 @@
 //! listeners and dialers enforce. A Backend counts every physical connection
 //! position of both classes (handshakes are a subset of those), its two
 //! listeners, one accepted-then-refused socket per listener, and one resolver
-//! descriptor per DNS position. A Frontend counts its outgoing lane and DNS
+//! descriptor per DNS position. A Coordinator counts its outgoing lane and DNS
 //! positions. Remaining baseline headroom is arithmetic,
 //! not a reservation for connectors, files, scheduler activity, or unrelated
 //! process users. This module neither changes a process limit nor acquires a
@@ -53,10 +53,10 @@ pub struct RpcFileDescriptorCapacityReport {
     pub backend_rpc_socket_positions: u64,
     /// The BE baseline minus the complete RPC socket envelope, not free FDs.
     pub backend_baseline_headroom: u64,
-    pub frontend_outgoing_socket_positions: u64,
-    pub frontend_rpc_socket_positions: u64,
+    pub coordinator_outgoing_socket_positions: u64,
+    pub coordinator_rpc_socket_positions: u64,
     /// The FE baseline minus the complete RPC socket envelope.
-    pub frontend_baseline_headroom: u64,
+    pub coordinator_baseline_headroom: u64,
 }
 
 /// Query `RLIMIT_NOFILE` without changing it, then check the frozen role baseline.
@@ -169,9 +169,9 @@ pub fn backend_socket_positions(g: &ResultSupportGeometry) -> io::Result<u64> {
     )
 }
 
-/// A Frontend's outbound RPC lanes and resolver descriptors.
-pub fn frontend_socket_positions(g: &ResultSupportGeometry) -> io::Result<u64> {
-    let (data, control) = counts(AdmissionDimensions::frontend(g)?)?;
+/// A Coordinator's outbound RPC lanes and resolver descriptors.
+pub fn coordinator_socket_positions(g: &ResultSupportGeometry) -> io::Result<u64> {
+    let (data, control) = counts(AdmissionDimensions::coordinator(g)?)?;
     add(add(data, control)?, dns_positions()?)
 }
 
@@ -185,8 +185,8 @@ fn validate_limits(
         return Err(io::ErrorKind::InvalidData.into());
     }
     let required_soft_limit = match role {
-        ClusterRole::Be => g.backend_minimum_open_file_limit,
-        ClusterRole::Fe => g.frontend_minimum_open_file_limit,
+        ClusterRole::Worker => g.worker_minimum_open_file_limit,
+        ClusterRole::Coordinator => g.coordinator_minimum_open_file_limit,
     };
     if required_soft_limit == 0 || soft.value() < required_soft_limit {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -197,14 +197,14 @@ fn validate_limits(
         counts(AdmissionDimensions::backend(&g)?)?;
     let backend_rpc_socket_positions = backend_socket_positions(&g)?;
     let backend_baseline_headroom = g
-        .backend_minimum_open_file_limit
+        .worker_minimum_open_file_limit
         .checked_sub(backend_rpc_socket_positions)
         .ok_or(io::ErrorKind::InvalidInput)?;
-    let (frontend_data, frontend_control) = counts(AdmissionDimensions::frontend(&g)?)?;
-    let frontend_rpc_socket_positions = frontend_socket_positions(&g)?;
-    let frontend_baseline_headroom = g
-        .frontend_minimum_open_file_limit
-        .checked_sub(frontend_rpc_socket_positions)
+    let (coordinator_data, coordinator_control) = counts(AdmissionDimensions::coordinator(&g)?)?;
+    let coordinator_rpc_socket_positions = coordinator_socket_positions(&g)?;
+    let coordinator_baseline_headroom = g
+        .coordinator_minimum_open_file_limit
+        .checked_sub(coordinator_rpc_socket_positions)
         .ok_or(io::ErrorKind::InvalidInput)?;
 
     Ok(RpcFileDescriptorCapacityReport {
@@ -220,9 +220,9 @@ fn validate_limits(
         dns_resolution_positions: dns_positions()?,
         backend_rpc_socket_positions,
         backend_baseline_headroom,
-        frontend_outgoing_socket_positions: add(frontend_data, frontend_control)?,
-        frontend_rpc_socket_positions,
-        frontend_baseline_headroom,
+        coordinator_outgoing_socket_positions: add(coordinator_data, coordinator_control)?,
+        coordinator_rpc_socket_positions,
+        coordinator_baseline_headroom,
     })
 }
 
@@ -241,7 +241,7 @@ mod tests {
     #[test]
     fn frozen_backend_envelope_preserves_control_and_operational_headroom() {
         {
-            let report = check(ClusterRole::Be, 1024, ResultSupportGeometry::V1).unwrap();
+            let report = check(ClusterRole::Worker, 1024, ResultSupportGeometry::V1).unwrap();
             assert_eq!(report.required_soft_limit, 1024);
             assert_eq!(report.backend_data_socket_positions, 518);
             assert_eq!(report.backend_control_socket_positions, 20);
@@ -251,9 +251,9 @@ mod tests {
             assert_eq!(report.backend_rpc_socket_positions, 546);
             assert_eq!(report.backend_baseline_headroom, 478);
             // 32 BEs * (10 data + 3 lanes * 2 tails) + 32 * (1 control + 2 tails).
-            assert_eq!(report.frontend_outgoing_socket_positions, 512 + 96);
-            assert_eq!(report.frontend_rpc_socket_positions, 608 + 4);
-            assert_eq!(report.frontend_baseline_headroom, 2048 - 612);
+            assert_eq!(report.coordinator_outgoing_socket_positions, 512 + 96);
+            assert_eq!(report.coordinator_rpc_socket_positions, 608 + 4);
+            assert_eq!(report.coordinator_baseline_headroom, 2048 - 612);
             assert_eq!(report.soft_limit, 1024);
             assert!(!report.soft_unlimited);
             assert_eq!(report.hard_limit, u64::MAX);
@@ -263,7 +263,10 @@ mod tests {
 
     #[test]
     fn role_baselines_refuse_low_limits_and_accept_the_exact_boundary() {
-        for (role, minimum) in [(ClusterRole::Be, 1024), (ClusterRole::Fe, 2048)] {
+        for (role, minimum) in [
+            (ClusterRole::Worker, 1024),
+            (ClusterRole::Coordinator, 2048),
+        ] {
             assert_eq!(
                 check(role, minimum - 1, ResultSupportGeometry::V1)
                     .unwrap_err()
@@ -294,7 +297,7 @@ mod tests {
             io::ErrorKind::InvalidData
         );
         let report = validate_limits(
-            ClusterRole::Fe,
+            ClusterRole::Coordinator,
             Limit::Unlimited,
             Limit::Unlimited,
             ResultSupportGeometry::V1,
@@ -311,7 +314,7 @@ mod tests {
             (Limit::Unlimited, Limit::Finite(u64::MAX)),
         ] {
             assert_eq!(
-                validate_limits(ClusterRole::Be, soft, hard, ResultSupportGeometry::V1,)
+                validate_limits(ClusterRole::Worker, soft, hard, ResultSupportGeometry::V1,)
                     .unwrap_err()
                     .kind(),
                 io::ErrorKind::InvalidData
@@ -323,14 +326,14 @@ mod tests {
     fn peer_and_control_geometry_remain_distinct() {
         let mut control = ResultSupportGeometry::V1;
         control.transport_control_handshake_positions = 9;
-        let report = check(ClusterRole::Be, 1024, control).unwrap();
+        let report = check(ClusterRole::Worker, 1024, control).unwrap();
         assert_eq!(report.backend_data_socket_positions, 518);
         assert_eq!(report.backend_control_socket_positions, 21);
         assert_eq!(report.backend_baseline_headroom, 477);
 
         let mut peer = ResultSupportGeometry::V1;
-        peer.transport_maximum_live_backends = 33;
-        let report = check(ClusterRole::Be, 1024, peer).unwrap();
+        peer.transport_maximum_live_workers = 33;
+        let report = check(ClusterRole::Worker, 1024, peer).unwrap();
         assert_eq!(report.backend_data_socket_positions, 532);
         assert_eq!(report.backend_control_socket_positions, 20);
         assert_eq!(report.backend_rpc_socket_positions, 560);
@@ -340,16 +343,16 @@ mod tests {
     #[test]
     fn overflowing_or_underfunded_geometry_is_rejected() {
         let mut multiply = ResultSupportGeometry::V1;
-        multiply.transport_maximum_live_backends = u64::MAX;
+        multiply.transport_maximum_live_workers = u64::MAX;
         let mut addition = ResultSupportGeometry::V1;
-        addition.transport_connections_per_frontend_backend_result = u64::MAX;
+        addition.transport_connections_per_coordinator_worker_result = u64::MAX;
         let mut headroom = ResultSupportGeometry::V1;
-        headroom.backend_minimum_open_file_limit = 545;
-        let mut frontend_headroom = ResultSupportGeometry::V1;
-        frontend_headroom.frontend_minimum_open_file_limit = 611;
-        for g in [multiply, addition, headroom, frontend_headroom] {
+        headroom.worker_minimum_open_file_limit = 545;
+        let mut coordinator_headroom = ResultSupportGeometry::V1;
+        coordinator_headroom.coordinator_minimum_open_file_limit = 611;
+        for g in [multiply, addition, headroom, coordinator_headroom] {
             assert_eq!(
-                check(ClusterRole::Be, u64::MAX, g).unwrap_err().kind(),
+                check(ClusterRole::Worker, u64::MAX, g).unwrap_err().kind(),
                 io::ErrorKind::InvalidInput
             );
         }

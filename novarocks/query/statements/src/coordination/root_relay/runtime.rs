@@ -53,7 +53,7 @@ impl RootResultFetchFailure {
             || self.input().topology_requirement(),
             |witness| {
                 AttemptTopologyRequirement::ExcludeProcess(
-                    witness.participation().backend_process_id(),
+                    witness.participation().worker_process_id(),
                 )
             },
         )

@@ -77,7 +77,7 @@ pub(crate) struct CompiledScanTaskFacts<'a> {
     pub(crate) runtime: &'a TypedScanRuntime,
     #[cfg(novarocks_dev_controls)]
     pub(crate) observation_controls:
-        Option<Arc<crate::test_observation_controls::BackendObservationControls>>,
+        Option<Arc<crate::test_observation_controls::WorkerObservationControls>>,
     pub(crate) scan_sources: novarocks_worker::TaskScanSourceIssuer,
     pub(crate) query_options: &'a QueryOptions,
     pub(crate) stop: ConnectorStopView,

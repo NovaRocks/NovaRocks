@@ -34,9 +34,9 @@ Iceberg branch 和 tag 是命名的 snapshot ref。可以在分支内隔离写�
 实现入口：
 
 - 分支语句：`novarocks/sql/parser/src/parser/branch_statement.rs` 和 `novarocks/query/statements/src/sql/trino_table_command.rs`。
-- 标签过程：`novarocks/query/statements/src/sql/table_procedure.rs` 和 `novarocks/server/frontend/src/mv/domain/ref_flow.rs`。
+- 标签过程：`novarocks/query/statements/src/sql/table_procedure.rs` 和 `novarocks/server/coordinator/src/mv/domain/ref_flow.rs`。
 - 引用提交：`novarocks/connector/iceberg/src/commit/ref_action.rs`。
-- 行变更准备：`novarocks/server/frontend/src/dml/mutation/mod.rs` 和 `novarocks/connector/iceberg/src/commit/row_mutation_preparation.rs`。
+- 行变更准备：`novarocks/server/coordinator/src/dml/mutation/mod.rs` 和 `novarocks/connector/iceberg/src/commit/row_mutation_preparation.rs`。
 
 ## 创建 branch 或 tag
 

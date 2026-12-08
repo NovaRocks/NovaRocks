@@ -93,7 +93,7 @@ fn step_restarts_fe(meta: &QueryMeta) -> bool {
         || meta.kill_fe_after_be_log_contains.is_some()
         || meta
             .publication_catalog_fault
-            .is_some_and(|fault| fault.fault.requires_inflight_frontend_kill())
+            .is_some_and(|fault| fault.fault.requires_inflight_coordinator_kill())
 }
 fn step_restarts_be(meta: &QueryMeta) -> Option<usize> {
     meta.restart_be_after_establish_participation_index
@@ -471,7 +471,8 @@ pub(crate) fn build(
     let transport = plan.reserve_transport("query-lifecycle-faults")?;
     let mut refs = BTreeMap::<(RoleSlot, usize), Launch>::new();
     let mut generation = BTreeMap::<RoleSlot, usize>::new();
-    for role in std::iter::once(RoleSlot::Frontend).chain((0..cluster_size).map(RoleSlot::Backend))
+    for role in
+        std::iter::once(RoleSlot::Coordinator).chain((0..cluster_size).map(RoleSlot::Backend))
     {
         refs.insert(
             (role, 0),
@@ -575,7 +576,7 @@ pub(crate) fn build(
                     },
                 );
             }
-            let fe_key = (RoleSlot::Frontend, generation[&RoleSlot::Frontend]);
+            let fe_key = (RoleSlot::Coordinator, generation[&RoleSlot::Coordinator]);
             let mut step_context = context.clone();
             if let Some(db) = &meta.db {
                 match db.split_once('.') {
@@ -790,7 +791,7 @@ pub(crate) fn build(
                 );
             }
             context = step_context;
-            for role in std::iter::once(RoleSlot::Frontend)
+            for role in std::iter::once(RoleSlot::Coordinator)
                 .filter(|_| step_restarts_fe(meta))
                 .chain(step_restarts_be(meta).map(RoleSlot::Backend))
             {
@@ -837,7 +838,7 @@ pub(crate) fn build(
             let mut owners = vec![("novarocks-server".into(), "test-controls".into())];
             owners.push((
                 match role {
-                    RoleSlot::Frontend => "novarocks-frontend",
+                    RoleSlot::Coordinator => "novarocks-coordinator",
                     RoleSlot::Backend(_) => "novarocks-native-adapter",
                 }
                 .into(),
@@ -1050,12 +1051,12 @@ mod tests {
             .map(|submission| (submission.transient_attempt, submission.statement_index))
             .collect::<Vec<_>>();
         assert_eq!(submission_slots, [(0, 0), (0, 1), (1, 0), (1, 1)]);
-        let frontend = control
+        let coordinator = control
             .planned_launches
             .iter()
-            .find(|launch| launch.role == RoleSlot::Frontend)
+            .find(|launch| launch.role == RoleSlot::Coordinator)
             .unwrap();
-        let grants = frontend
+        let grants = coordinator
             .grants
             .iter()
             .filter(|grant| grant.domain == "iceberg-observation")
@@ -1389,13 +1390,13 @@ mod tests {
                 .len(),
             launches.len()
         );
-        for role in std::iter::once(RoleSlot::Frontend).chain((0..3).map(RoleSlot::Backend)) {
+        for role in std::iter::once(RoleSlot::Coordinator).chain((0..3).map(RoleSlot::Backend)) {
             let explicit_restarts = input[0]
                 .cases
                 .iter()
                 .flat_map(|case| &case.steps)
                 .map(|step| match role {
-                    RoleSlot::Frontend => usize::from(step_restarts_fe(&step.meta)),
+                    RoleSlot::Coordinator => usize::from(step_restarts_fe(&step.meta)),
                     RoleSlot::Backend(index) => {
                         usize::from(step_restarts_be(&step.meta) == Some(index))
                             + usize::from(
@@ -1426,7 +1427,7 @@ mod tests {
                 let Some(applied_action) = action.strip_prefix("bind-") else {
                     continue;
                 };
-                assert_eq!(launch.role, RoleSlot::Frontend);
+                assert_eq!(launch.role, RoleSlot::Coordinator);
                 let target_id = grant.parameters["target_session_id"].as_str().unwrap();
                 let target = references[target_id];
                 let index = grant.parameters["backend_index"].as_u64().unwrap() as usize;
@@ -1625,7 +1626,7 @@ mod tests {
             execution
                 .step_role_launches
                 .values()
-                .all(|launches| { launches.len() == 1 && launches[0].0 == RoleSlot::Frontend })
+                .all(|launches| { launches.len() == 1 && launches[0].0 == RoleSlot::Coordinator })
         );
         assert_ne!(a.session_id, b.session_id);
         assert_ne!(a.process_receipt, b.process_receipt);
@@ -1634,7 +1635,9 @@ mod tests {
             let original = execution
                 .planned_launches
                 .iter()
-                .find(|launch| launch.role == RoleSlot::Frontend && launch.generation == generation)
+                .find(|launch| {
+                    launch.role == RoleSlot::Coordinator && launch.generation == generation
+                })
                 .unwrap();
             assert_eq!(reference.session_id, original.reference.session_id);
             assert_eq!(
@@ -1644,7 +1647,7 @@ mod tests {
         }
     }
     #[test]
-    fn same_step_post_role_references_preserve_backend_and_frontend_originals() {
+    fn same_step_post_role_references_preserve_backend_and_coordinator_originals() {
         let mut input = inputs(vec![step(
             4,
             "SELECT 1",
@@ -1669,7 +1672,7 @@ mod tests {
             assert_eq!(launches.len(), 3);
             let expected = [
                 (RoleSlot::Backend(1), be_first_generation),
-                (RoleSlot::Frontend, fe_generation),
+                (RoleSlot::Coordinator, fe_generation),
                 (RoleSlot::Backend(1), be_first_generation + 1),
             ];
             for ((role, reference), (expected_role, generation)) in launches.iter().zip(expected) {

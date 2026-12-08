@@ -28,7 +28,7 @@
 //! The execution contract supplies immutable cross-process facts. This crate
 //! decides how one worker admits those facts, advances local lifecycle state,
 //! fences exchange input, and accounts for its process-local time. It owns no
-//! transport model and has no dependency on a query application or frontend.
+//! transport model and has no dependency on a query application or coordinator.
 
 /// Capabilities compiled by this owner; activation still requires a role session.
 pub const fn compiled_test_capabilities() -> (&'static str, &'static [&'static str]) {

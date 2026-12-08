@@ -168,7 +168,7 @@ impl Fixture {
             registration.clone(),
             activation,
             schedule.clone(),
-            FrontendProcessId::new_v7(),
+            CoordinatorProcessId::new_v7(),
             Arc::new(FixedClock(MonotonicInstant::ORIGIN)),
             work.owner.scope().cancellation().unwrap(),
         ));
@@ -327,13 +327,13 @@ async fn foreign_read_close_does_not_consume_original_port_or_poison_its_later_c
             r.query_execution_id(),
             StageId::new(2).unwrap(),
             r.task_id(),
-            r.backend_process_id(),
+            r.worker_process_id(),
         ),
         TaskIdentity::new(
             execution(2),
             r.stage_id(),
             r.task_id(),
-            r.backend_process_id(),
+            r.worker_process_id(),
         ),
     ] {
         let _ = failure(

@@ -705,7 +705,7 @@ fn verify_healthy(
     expect_refresh_failure_after_fe_exit(context, original, "reap healthy A while withholding S")?;
     trigger.remove()?;
     context.handle().remove_stopped_fe_state_store()?;
-    restart_frontend(context, "start healthy B with an empty StateStore")?;
+    restart_coordinator(context, "start healthy B with an empty StateStore")?;
     let mut successor = connect(context)?;
     let b_before = observation(proxy, &prepared)?;
     let info = context.handle().fe_server_info_log()?;
@@ -862,7 +862,7 @@ fn restart_with_empty_store(context: &mut ScenarioContext, conn: SqlSession) -> 
     drop(conn);
     context.handle().kill_fe()?;
     context.handle().remove_stopped_fe_state_store()?;
-    restart_frontend(
+    restart_coordinator(
         context,
         "restart B from external T and S with no saved StateStore",
     )?;

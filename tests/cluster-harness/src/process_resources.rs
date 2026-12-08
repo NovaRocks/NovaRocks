@@ -136,20 +136,20 @@ pub struct ProcessResourceIdentity {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClusterProcessIds {
-    pub frontend: u32,
+    pub coordinator: u32,
     pub backends: Vec<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClusterProcessIdentities {
-    pub frontend: ProcessResourceIdentity,
+    pub coordinator: ProcessResourceIdentity,
     pub backends: Vec<ProcessResourceIdentity>,
 }
 
 impl ClusterProcessIds {
     fn role_pid_map(&self) -> Result<BTreeMap<String, u32>> {
         let mut processes = BTreeMap::new();
-        processes.insert("fe".to_string(), self.frontend);
+        processes.insert("fe".to_string(), self.coordinator);
         for (index, pid) in self.backends.iter().copied().enumerate() {
             processes.insert(format!("be-{index}"), pid);
         }
@@ -185,13 +185,13 @@ impl ClusterProcessIds {
 
 impl ClusterProcessIdentities {
     pub fn from_launch_identities(
-        frontend: &ProcessLaunchIdentity,
+        coordinator: &ProcessLaunchIdentity,
         backends: &[ProcessLaunchIdentity],
     ) -> Result<Self> {
-        if frontend.role != "coordinator" {
+        if coordinator.role != "coordinator" {
             bail!(
-                "frontend launch identity has unexpected role {}",
-                frontend.role
+                "coordinator launch identity has unexpected role {}",
+                coordinator.role
             );
         }
         let backends = backends
@@ -212,9 +212,9 @@ impl ClusterProcessIdentities {
             })
             .collect::<Result<Vec<_>>>()?;
         let identities = Self {
-            frontend: ProcessResourceIdentity {
-                pid: frontend.pid,
-                process_start_token: frontend.process_start_token.clone(),
+            coordinator: ProcessResourceIdentity {
+                pid: coordinator.pid,
+                process_start_token: coordinator.process_start_token.clone(),
             },
             backends,
         };
@@ -224,7 +224,7 @@ impl ClusterProcessIdentities {
 
     fn role_process_map(&self) -> Result<BTreeMap<String, ProcessResourceIdentity>> {
         let mut processes = BTreeMap::new();
-        processes.insert("fe".to_string(), self.frontend.clone());
+        processes.insert("fe".to_string(), self.coordinator.clone());
         for (index, identity) in self.backends.iter().cloned().enumerate() {
             processes.insert(format!("be-{index}"), identity);
         }
@@ -750,7 +750,7 @@ mod tests {
         fs::create_dir_all(&root).expect("create sample directory");
         let monitor = ProcessResourceMonitor::start(
             ClusterProcessIds {
-                frontend: std::process::id(),
+                coordinator: std::process::id(),
                 backends: Vec::new(),
             },
             "run-1",
@@ -821,7 +821,7 @@ mod tests {
     fn rejects_ambiguous_process_identity() {
         let pid = std::process::id();
         let error = ClusterProcessIds {
-            frontend: pid,
+            coordinator: pid,
             backends: vec![pid],
         }
         .role_pid_map()
@@ -830,9 +830,9 @@ mod tests {
     }
 
     #[test]
-    fn freezes_exact_frontend_and_backend_role_map() {
+    fn freezes_exact_coordinator_and_worker_role_map() {
         let processes = ClusterProcessIds {
-            frontend: 11,
+            coordinator: 11,
             backends: vec![21, 22, 23],
         }
         .role_pid_map()
@@ -870,18 +870,18 @@ mod tests {
 
     #[test]
     fn resource_identities_preserve_frozen_launch_birth_tokens() {
-        let frontend = capture_process_launch_identity("coordinator", std::process::id())
-            .expect("capture frontend identity");
-        let identities = ClusterProcessIdentities::from_launch_identities(&frontend, &[])
+        let coordinator = capture_process_launch_identity("coordinator", std::process::id())
+            .expect("capture coordinator identity");
+        let identities = ClusterProcessIdentities::from_launch_identities(&coordinator, &[])
             .expect("build exact resource identities");
-        assert_eq!(identities.frontend.pid, frontend.pid);
+        assert_eq!(identities.coordinator.pid, coordinator.pid);
         assert_eq!(
-            identities.frontend.process_start_token,
-            frontend.process_start_token
+            identities.coordinator.process_start_token,
+            coordinator.process_start_token
         );
         let role_map = identities
             .role_process_map()
             .expect("freeze resource role map");
-        assert_eq!(role_map["fe"], identities.frontend);
+        assert_eq!(role_map["fe"], identities.coordinator);
     }
 }

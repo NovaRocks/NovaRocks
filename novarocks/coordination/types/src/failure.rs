@@ -22,7 +22,7 @@ use novarocks_execution_contract::{
     failure::{FailureClass, FailureFact, FailureProjection, FailureReason, domain},
     operation::OperationKind,
 };
-use novarocks_types::BackendProcessId;
+use novarocks_types::WorkerProcessId;
 use std::{error::Error, fmt, num::NonZeroU16, sync::Arc};
 
 /// Shared identity-refusal reason authored by the FE Task protocol projector.
@@ -50,7 +50,7 @@ pub enum ExecutionFailureSite {
         root: TaskIdentity,
     },
     Backend {
-        process: BackendProcessId,
+        process: WorkerProcessId,
     },
     /// A local coordinator failure with no Task/operation acceptance claim.
     Coordinator,
@@ -321,7 +321,7 @@ struct PreReadyProcessReplacementFacts {
     participation: novarocks_execution_contract::ParticipationRef,
     operation_id: novarocks_execution_contract::TaskOperationId,
     kind: novarocks_execution_contract::OperationKind,
-    replacement: BackendProcessId,
+    replacement: WorkerProcessId,
     refusal_fact: novarocks_execution_contract::failure::FailureFact,
 }
 impl PreReadyProcessReplacementWitness {
@@ -329,7 +329,7 @@ impl PreReadyProcessReplacementWitness {
         input: &crate::failure::ExecutionFailureInput,
         participation: novarocks_execution_contract::ParticipationRef,
         operation_id: novarocks_execution_contract::TaskOperationId,
-        replacement: BackendProcessId,
+        replacement: WorkerProcessId,
     ) -> Result<Self, &'static str> {
         let Some((original_participation, original_operation, kind)) =
             Self::refusal_operation(input)
@@ -338,7 +338,7 @@ impl PreReadyProcessReplacementWitness {
         };
         if original_participation != participation
             || original_operation != operation_id
-            || replacement == participation.backend_process_id()
+            || replacement == participation.worker_process_id()
         {
             return Err("pre-ready replacement evidence does not match its original refusal");
         }
@@ -383,7 +383,7 @@ impl PreReadyProcessReplacementWitness {
     pub fn operation_id(&self) -> novarocks_execution_contract::TaskOperationId {
         self.facts.operation_id
     }
-    pub fn replacement_process(&self) -> BackendProcessId {
+    pub fn replacement_process(&self) -> WorkerProcessId {
         self.facts.replacement
     }
     pub fn matches_input(&self, input: &crate::failure::ExecutionFailureInput) -> bool {

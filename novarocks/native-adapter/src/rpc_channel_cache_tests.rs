@@ -21,7 +21,7 @@
 
 use super::*;
 use novarocks_proto_codec::rpc::RpcMethod;
-use novarocks_types::{BackendProcessId, RpcEndpoint};
+use novarocks_types::{RpcEndpoint, WorkerProcessId};
 use std::mem::ManuallyDrop;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Weak;
@@ -46,7 +46,7 @@ fn identity(suffix: u8, port: u16, method: RpcMethod) -> InlineRpcChannelIdentit
     bytes[6] = 0x70;
     bytes[8] = 0x80;
     bytes[15] = suffix;
-    let peer = BackendProcessId::try_from_bytes(bytes).unwrap();
+    let peer = WorkerProcessId::try_from_bytes(bytes).unwrap();
     let endpoint = RpcEndpoint::from_host_port("cache.example.com", port).unwrap();
     InlineRpcChannelIdentity::from_parts(Some(peer), &endpoint, method).unwrap()
 }

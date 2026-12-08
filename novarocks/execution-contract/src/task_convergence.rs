@@ -101,7 +101,7 @@ impl TaskConvergenceReceipt {
     }
 }
 
-/// A frontend's replay position for one exact Task identity.
+/// A coordinator's replay position for one exact Task identity.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct TaskConvergenceCursor {
     identity: TaskIdentity,

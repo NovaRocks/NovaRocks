@@ -20,14 +20,14 @@
 //! Most faults here drop an acknowledgement the backend already earned: the
 //! operation linearized, its receipt exists, and only the answer is lost. That
 //! is the whole point of that group. A fault that skipped the operation would
-//! leave the backend and the frontend agreeing that nothing happened, which no
+//! leave the backend and the coordinator agreeing that nothing happened, which no
 //! replay rule has to survive; losing the answer to work that *did* happen is
 //! the unknown outcome the protocol's exact-request replay exists for.
 //!
-//! Loss is reported as `DEADLINE_EXCEEDED`, which the frontend's
+//! Loss is reported as `DEADLINE_EXCEEDED`, which the coordinator's
 //! `classify_apply_status` maps to a transport-unknown dispatch result, whose
-//! prescribed frontend action is exact-request replay. Anything else would
-//! tell the frontend the backend had answered.
+//! prescribed coordinator action is exact-request replay. Anything else would
+//! tell the coordinator the backend had answered.
 //!
 //! Two faults deliberately are not acknowledgement drops, because for them the
 //! answer arriving is not what the case is about.
@@ -42,7 +42,7 @@
 //! A third group perturbs the dynamic-filter feedback this backend publishes
 //! ([`corrupt_feedback_contract_digest`], [`force_feedback_unavailable`],
 //! [`forge_feedback_foreign_attempt`]). They are not acknowledgement drops
-//! either: feedback is a retained payload the frontend polls, so there is no
+//! either: feedback is a retained payload the coordinator polls, so there is no
 //! answer to lose. They perturb the payload's own facts and are claimed at the
 //! publication rather than where the sink is installed, because a fault
 //! claimed at install time would say only that a carrier exists.
@@ -52,9 +52,9 @@
 //! [`create_task_receipt_foreign_task`], [`task_status_foreign_process`]).
 //! They are the task protocol's identity fences seen from the outside: the
 //! backend's own state is untouched and correct, and only the value the
-//! frontend is told is wrong -- a verdict, an acknowledgement's task, or an
+//! coordinator is told is wrong -- a verdict, an acknowledgement's task, or an
 //! event's backend process. Requiring the operation to have applied first is
-//! what makes them provable rather than merely red: a frontend that failed to
+//! what makes them provable rather than merely red: a coordinator that failed to
 //! fence any of the three would find real, working state behind the lie and
 //! the query would succeed.
 //!
@@ -62,7 +62,7 @@
 //! claim, so the replay that follows reaches an untouched boundary and settles
 //! on the owner's idempotent verdict.
 //!
-//! Two deliberately do not, and both are cases where the frontend's *own*
+//! Two deliberately do not, and both are cases where the coordinator's *own*
 //! replay is what the fault has to survive. [`lease_renewal_stopped`] must
 //! refuse every renewal or the lease never expires, and
 //! [`restart_after_establish_participation`] must withhold every establish of its
@@ -86,7 +86,7 @@ use novarocks_execution_contract::task_execution::identity::{ParticipationRef, T
 use novarocks_execution_contract::task_execution::operation::OperationOutcome;
 use novarocks_failpoint::QueryLifecycleFaultKind;
 use novarocks_proto::novarocks as proto;
-use novarocks_types::identity::{BackendProcessId, QueryExecutionId};
+use novarocks_types::identity::{QueryExecutionId, WorkerProcessId};
 
 /// Selects a finite direct hold only for the exact nominated admission participation.
 pub fn claim_rpc_ingress_hold(
@@ -354,7 +354,7 @@ pub fn task_execution_failure_injected(
         controls,
         QueryLifecycleFaultKind::RootTaskExecutionFailureBeforeData,
         identity.query_execution_id(),
-        identity.backend_process_id(),
+        identity.worker_process_id(),
     )
 }
 #[derive(Debug)]
@@ -446,15 +446,15 @@ pub fn record_task_execution_failure(
 /// # Why the arming is matched rather than consumed
 ///
 /// The hold has to cover every establish of this attempt, not just the one it
-/// started on, and the protocol guarantees there will be more. The frontend
+/// started on, and the protocol guarantees there will be more. The coordinator
 /// requests `MaxWait::DEFAULT_CREATE` (15 s) for an `UpdateParticipation` while
-/// this rendezvous waits up to 30 s, so a hold that outlasts the frontend's own
+/// this rendezvous waits up to 30 s, so a hold that outlasts the coordinator's own
 /// wait is the normal case: the operation times out client-side and
 /// `ParticipationOwner` replays the exact same request.
 ///
 /// That replay reaches a process whose participation is already installed, so the
 /// registry answers `Idempotent` -- and `is_applied()` counts `Idempotent`, so
-/// the frontend would mark the establish acknowledged, `contexts_established()`
+/// the coordinator would mark the establish acknowledged, `contexts_established()`
 /// would flip, and `close_after_control_ready()` would shut the pre-ready retry
 /// window. The kill that follows would then be a post-ControlReady loss, which
 /// is correctly not replannable. The case asserting the replan would be
@@ -464,7 +464,7 @@ pub fn record_task_execution_failure(
 /// So a one-shot claim is the wrong shape here. The arming is matched without
 /// being consumed, and every establish delivery is withheld until the process
 /// is replaced. Returning an immediate deadline for an idempotent replay would
-/// let the frontend mint another establish authorization before the runner can
+/// let the coordinator mint another establish authorization before the runner can
 /// complete the replacement, turning this process-loss rendezvous into an
 /// artificial authorization-budget failure.
 ///
@@ -482,7 +482,7 @@ pub fn arm_restart_after_establish_participation(
         controls,
         QueryLifecycleFaultKind::RestartAfterEstablishParticipation,
         execution,
-        participation.backend_process_id(),
+        participation.worker_process_id(),
     )?
     else {
         return Ok(());
@@ -765,7 +765,7 @@ fn wait_for_runner_owned_restart(scope: &RpcFaultClaim) {
 /// action before leaving the RPC handler.
 ///
 /// A log marker is proof, not synchronization: a polling harness can observe
-/// it after the frontend already spent its exact request's authorization
+/// it after the coordinator already spent its exact request's authorization
 /// budget. The socket is bound before the query begins. The BE writes its
 /// token and waits for EOF; the runner deliberately keeps the connection open
 /// until it has completed the restart action, whose first operation kills this
@@ -837,7 +837,7 @@ pub fn lease_renewal_ack_dropped(
 /// armed, so the lease genuinely expires.
 ///
 /// This is the failure path a single dropped acknowledgement cannot reach: the
-/// frontend resends a lost renewal and the lease survives, which is exactly
+/// coordinator resends a lost renewal and the lease survives, which is exactly
 /// what `lease-renewal-ack-drop` asserts. Letting the lease run out instead is
 /// what makes the backend stand its tasks down, and the arming is therefore
 /// matched without being consumed -- consuming it would let the second renewal
@@ -850,7 +850,7 @@ pub fn lease_renewal_stopped(
         controls,
         QueryLifecycleFaultKind::LeaseRenewalStop,
         participation.query_execution_id(),
-        participation.backend_process_id(),
+        participation.worker_process_id(),
     )?
     else {
         return Ok(false);
@@ -903,7 +903,7 @@ pub fn task_update_terminal_ack_dropped(
         controls,
         QueryLifecycleFaultKind::TaskUpdateTerminalAckDrop,
         execution,
-        identity.backend_process_id(),
+        identity.worker_process_id(),
     )?
     else {
         return Ok(());
@@ -967,7 +967,7 @@ pub async fn create_task_before_worker_hold_async(
         identity.stage_id().get(),
         identity.task_id().get(),
         scope.backend_index,
-        identity.backend_process_id(),
+        identity.worker_process_id(),
         outbound_edges,
     );
     let path = novarocks_failpoint::create_before_worker_rendezvous_socket_path(&scope.token)
@@ -1065,7 +1065,7 @@ pub fn create_task_before_worker_hold(
             identity.stage_id().get(),
             identity.task_id().get(),
             scope.backend_index,
-            identity.backend_process_id(),
+            identity.worker_process_id(),
             outbound_edges,
         );
         let path = novarocks_failpoint::create_before_worker_rendezvous_socket_path(&scope.token)
@@ -1146,7 +1146,7 @@ pub fn create_task_ack_dropped(
         controls,
         QueryLifecycleFaultKind::CreateTaskAckDrop,
         execution,
-        identity.backend_process_id(),
+        identity.worker_process_id(),
     )?
     else {
         return Ok(());
@@ -1195,14 +1195,14 @@ const CREATE_REJECTED_AFTER_APPLY_DETAIL: &str =
 /// # Why the operation must really have applied
 ///
 /// This is what makes the case it serves impossible to satisfy by accident. The
-/// task is admitted and running on this backend, so a frontend that retried the
+/// task is admitted and running on this backend, so a coordinator that retried the
 /// refusal, or ignored it, would find a working task and the query would
-/// return rows. Only a frontend that treats a refused create as fatal can fail
+/// return rows. Only a coordinator that treats a refused create as fatal can fail
 /// the statement -- which is the fence being asserted.
 ///
 /// The receipt is rewritten into the exact shape a genuine refusal has: a
 /// rejection carries no acknowledgement body, so leaving the applied one
-/// attached would be a wire value no owner can produce, and the frontend would
+/// attached would be a wire value no owner can produce, and the coordinator would
 /// refuse it for its shape instead of for its verdict.
 pub fn create_task_rejected_after_apply(
     controls: &RpcTestControls,
@@ -1218,7 +1218,7 @@ pub fn create_task_rejected_after_apply(
         controls,
         QueryLifecycleFaultKind::CreateTaskRejectedAfterApply,
         execution,
-        identity.backend_process_id(),
+        identity.worker_process_id(),
     )?
     else {
         return Ok(());
@@ -1264,7 +1264,7 @@ pub fn create_task_rejected_after_apply(
 /// and again by `RemoteTask::on_create_ack`. So the forged value is the
 /// acknowledgement's task, and only that field: forging the carried status
 /// identity as well would move the refusal onto the status cross-check and the
-/// case would no longer be about the identity the frontend asked for.
+/// case would no longer be about the identity the coordinator asked for.
 ///
 /// Claimed only once the applied acknowledgement is present, so a malformed or
 /// refused create leaves the arming for the create that really admitted a task.
@@ -1292,7 +1292,7 @@ pub fn create_task_receipt_foreign_task(
         controls,
         QueryLifecycleFaultKind::CreateTaskReceiptForeignTask,
         execution,
-        identity.backend_process_id(),
+        identity.worker_process_id(),
     )?
     else {
         return Ok(());
@@ -1356,7 +1356,7 @@ pub fn task_status_foreign_process(
         controls,
         QueryLifecycleFaultKind::TaskStatusForeignProcess,
         execution,
-        identity.backend_process_id(),
+        identity.worker_process_id(),
     ) {
         Ok(Some(scope)) => scope,
         Ok(None) => return,
@@ -1369,7 +1369,7 @@ pub fn task_status_foreign_process(
             return;
         }
     };
-    let foreign = BackendProcessId::new_v7();
+    let foreign = WorkerProcessId::new_v7();
     if let Err(error) = scope.record_hit() {
         tracing::warn!(%error,"record Fault hit failed");
         return;
@@ -1382,12 +1382,12 @@ pub fn task_status_foreign_process(
         execution.attempt_id().get(),
         identity.stage_id().get(),
         identity.task_id().get(),
-        identity.backend_process_id(),
+        identity.worker_process_id(),
         scope.backend_index,
         scope.token,
     );
     if let Some(wire_identity) = wire_status_identity(encoded) {
-        wire_identity.backend_process_id = Some(proto::BackendProcessId {
+        wire_identity.worker_process_id = Some(proto::WorkerProcessId {
             value: foreign.to_bytes().to_vec(),
         });
     }
@@ -1420,13 +1420,13 @@ fn wire_status_identity(
 /// Corrupts the contract digest of one terminal logical feedback publication.
 ///
 /// The retired protocol claimed this fault inside its control-stream
-/// `BackendFrontendFeedbackSink`. The cutover moved the feedback carrier onto
+/// `WorkerCoordinatorFeedbackSink`. The cutover moved the feedback carrier onto
 /// the task substrate, so the claim has to move with it -- otherwise the fault
 /// is armed, nothing consumes it, the query succeeds untouched, and the case
 /// asserting the fail-closed rejection waits out its whole budget for a
 /// perturbation that no longer has a producer.
 ///
-/// The digest is the frontend's fence: `admit_terminal` refuses a publication
+/// The digest is the coordinator's fence: `admit_terminal` refuses a publication
 /// whose digest is not the contract it declared. Corrupting it therefore has
 /// to fail the query closed rather than prune on a domain nobody declared.
 pub fn corrupt_feedback_contract_digest(controls: &RpcTestControls, carrier: TaskIdentity) -> bool {
@@ -1442,7 +1442,7 @@ pub fn corrupt_feedback_contract_digest(controls: &RpcTestControls, carrier: Tas
 ///
 /// Moved from the retired sink for the same reason as the digest fault. This
 /// one is the fail-*open* half of the pair: an unavailable channel is a
-/// statement the frontend admits, and the split source then enumerates
+/// statement the coordinator admits, and the split source then enumerates
 /// unpruned. Correctness may not move; only the pruning optimization may.
 pub fn force_feedback_unavailable(controls: &RpcTestControls, carrier: TaskIdentity) -> bool {
     claim_feedback_perturbation(
@@ -1458,10 +1458,10 @@ pub fn force_feedback_unavailable(controls: &RpcTestControls, carrier: TaskIdent
 /// This is the task carrier's whole forgeable share of the retired
 /// `runtime-filter-feedback-foreign-participant` fault, and the rename is not
 /// cosmetic. That fault replaced the publisher's `ParticipantAttemptRef` on
-/// the wire, because the control stream *named* its publisher and the frontend
+/// the wire, because the control stream *named* its publisher and the coordinator
 /// then checked the name against the authenticated process. The task carrier
 /// names no publisher at all: `RuntimeFilterEnvelope` has no participant
-/// field the frontend reads, and `DynamicFilterFeedbackPump` derives the
+/// field the coordinator reads, and `DynamicFilterFeedbackPump` derives the
 /// publisher from the `TaskIdentity` it fetched from. A backend cannot claim
 /// another process's publisher slot because the claim never travels, so that
 /// injection has no expression here and inventing one would assert a threat
@@ -1483,7 +1483,7 @@ pub fn forge_feedback_foreign_attempt(controls: &RpcTestControls, carrier: TaskI
 /// The claim the three feedback perturbations share.
 ///
 /// It is process-scoped like every other task-protocol fault: the carrier that
-/// publishes is the backend the frontend reads this domain from, so there is
+/// publishes is the backend the coordinator reads this domain from, so there is
 /// no third party whose arming this could consume. A malformed arming is
 /// reported rather than silently read as "not armed" -- a publication may not
 /// fail because a test file was wrong, but a fault that never fires must not
@@ -1495,7 +1495,7 @@ fn claim_feedback_perturbation(
     carrier: TaskIdentity,
 ) -> bool {
     let execution = carrier.query_execution_id();
-    let scope = match claim_by_detail(controls, kind, execution, carrier.backend_process_id()) {
+    let scope = match claim_by_detail(controls, kind, execution, carrier.worker_process_id()) {
         Ok(Some(scope)) => scope,
         Ok(None) => return false,
         Err(detail) => {
@@ -1530,7 +1530,7 @@ fn claim_feedback_perturbation(
 /// Reported as `Ok(true)`, not as an error: the subscription really was
 /// established, so the drop belongs to the stream body rather than to the call
 /// that opened it. Nothing was consumed — the per-task cursors are read-only —
-/// so the frontend's resubscription sees exactly what this stream would have
+/// so the coordinator's resubscription sees exactly what this stream would have
 /// carried.
 pub fn task_status_subscription_dropped(
     controls: &RpcTestControls,
@@ -1541,7 +1541,7 @@ pub fn task_status_subscription_dropped(
         controls,
         QueryLifecycleFaultKind::TaskStatusSubscriptionDrop,
         execution,
-        participation.backend_process_id(),
+        participation.worker_process_id(),
     )?
     else {
         return Ok(false);
@@ -1569,13 +1569,7 @@ fn drop_participation_ack(
     participation: ParticipationRef,
 ) -> Result<(), tonic::Status> {
     let execution = participation.query_execution_id();
-    let Some(scope) = claim(
-        controls,
-        kind,
-        execution,
-        participation.backend_process_id(),
-    )?
-    else {
+    let Some(scope) = claim(controls, kind, execution, participation.worker_process_id())? else {
         return Ok(());
     };
     scope
@@ -1596,7 +1590,7 @@ fn match_persistent(
     controls: &RpcTestControls,
     kind: QueryLifecycleFaultKind,
     execution_id: QueryExecutionId,
-    process_id: BackendProcessId,
+    process_id: WorkerProcessId,
 ) -> Result<Option<RpcFaultClaim>, tonic::Status> {
     controls
         .claim(kind, execution_id, process_id, true)
@@ -1606,7 +1600,7 @@ fn claim(
     controls: &RpcTestControls,
     kind: QueryLifecycleFaultKind,
     execution_id: QueryExecutionId,
-    process_id: BackendProcessId,
+    process_id: WorkerProcessId,
 ) -> Result<Option<RpcFaultClaim>, tonic::Status> {
     controls
         .claim(kind, execution_id, process_id, false)
@@ -1616,7 +1610,7 @@ fn claim_by_detail(
     controls: &RpcTestControls,
     kind: QueryLifecycleFaultKind,
     execution_id: QueryExecutionId,
-    process_id: BackendProcessId,
+    process_id: WorkerProcessId,
 ) -> Result<Option<RpcFaultClaim>, String> {
     controls.claim(kind, execution_id, process_id, false)
 }
@@ -1635,7 +1629,7 @@ pub fn hold_rpc_task_preparation(
     let execution = identity.query_execution_id();
     let marker = format!(
         "NTP1 {} {} {} {} {} {} {}\n",
-        identity.backend_process_id(),
+        identity.worker_process_id(),
         execution.query_id().high(),
         execution.query_id().low(),
         execution.attempt_id().get(),
@@ -1697,7 +1691,7 @@ mod tests {
                 execution.attempt_id().get(),
                 identity.stage_id().get(),
                 identity.task_id().get(),
-                identity.backend_process_id(),
+                identity.worker_process_id(),
             )
         );
         std::future::poll_fn(|cx| match std::future::Future::poll(held.as_mut(), cx) {
@@ -2059,8 +2053,8 @@ mod tests {
         let exact = participation(&fixture);
         let other = ParticipationRef::new(
             fixture.execution,
-            fixture.frontend,
-            BackendProcessId::new_v7(),
+            fixture.coordinator,
+            WorkerProcessId::new_v7(),
         );
         arm_restart_after_establish_participation(&fixture.controls, exact).unwrap();
         assert!(restart_after_establish_participation_holds_task_creation(
@@ -2142,8 +2136,8 @@ mod tests {
         .await;
         let foreign = ParticipationRef::new(
             fixture.execution,
-            fixture.frontend,
-            BackendProcessId::new_v7(),
+            fixture.coordinator,
+            WorkerProcessId::new_v7(),
         );
         wait_for_restart_after_establish_participation_async(&fixture.controls, foreign, deadline)
             .await

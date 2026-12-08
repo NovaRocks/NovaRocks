@@ -36,7 +36,7 @@ pub(crate) struct ExchangeRouteQuery {
 pub struct RpcExchangeDataPlane {
     receiver_port: Arc<dyn ExchangeReceiverPort>,
     unit_capabilities: Arc<TaskInboundCapabilities>,
-    unit_backend: novarocks_types::BackendProcessId,
+    unit_backend: novarocks_types::WorkerProcessId,
     transport_observation: Option<novarocks_memory::lane::LaneShards>,
     unit_publisher: Arc<
         OnceLock<
@@ -52,7 +52,7 @@ impl RpcExchangeDataPlane {
     pub fn new(
         receiver_port: Arc<dyn ExchangeReceiverPort>,
         capabilities: Arc<TaskInboundCapabilities>,
-        backend: novarocks_types::BackendProcessId,
+        backend: novarocks_types::WorkerProcessId,
     ) -> Self {
         Self::new_with_observation(receiver_port, capabilities, backend, None)
     }
@@ -60,7 +60,7 @@ impl RpcExchangeDataPlane {
     pub(crate) fn new_with_observation(
         receiver_port: Arc<dyn ExchangeReceiverPort>,
         capabilities: Arc<TaskInboundCapabilities>,
-        backend: novarocks_types::BackendProcessId,
+        backend: novarocks_types::WorkerProcessId,
         transport_observation: Option<novarocks_memory::lane::LaneShards>,
     ) -> Self {
         Self {
@@ -93,7 +93,7 @@ impl RpcExchangeDataPlane {
     pub(crate) fn deliver_unit(
         &self,
         raw: proto::novarocks::DeliverExchangeUnitRequest,
-        caller: novarocks_types::BackendProcessId,
+        caller: novarocks_types::WorkerProcessId,
     ) -> Result<proto::novarocks::DeliverExchangeUnitResponse, tonic::Status> {
         use novarocks_execution::runtime::task::io::exchange_unit::{
             ExchangeDemandEntry, ExchangeDemandOperation, ExchangeUnitReceiverFrame,
@@ -180,7 +180,7 @@ impl RpcExchangeDataPlane {
     pub(crate) fn register_unit_demands(
         &self,
         raw: proto::novarocks::RegisterExchangeDemandRequest,
-        caller: novarocks_types::BackendProcessId,
+        caller: novarocks_types::WorkerProcessId,
     ) -> Result<proto::novarocks::RegisterExchangeDemandResponse, tonic::Status> {
         use novarocks_execution::runtime::task::io::exchange_unit::{
             ExchangeDemandEntry, ExchangeDemandOperation,
@@ -236,7 +236,7 @@ impl RpcExchangeDataPlane {
     pub(crate) fn subscribe_unit_grants(
         &self,
         raw: proto::novarocks::SubscribeExchangeGrantsRequest,
-        caller: novarocks_types::BackendProcessId,
+        caller: novarocks_types::WorkerProcessId,
         ownership: Option<Arc<crate::rpc_ingress::RpcIngressOwnership>>,
     ) -> Result<crate::exchange_grant_subscription::ExchangeGrantStream, tonic::Status> {
         use novarocks_task_codec::exchange_unit_codec as codec;
@@ -255,7 +255,7 @@ impl RpcExchangeDataPlane {
     fn check_unit_pair(
         &self,
         pair: novarocks_task_codec::exchange_unit_codec::ExchangeProcessPair,
-        caller: novarocks_types::BackendProcessId,
+        caller: novarocks_types::WorkerProcessId,
     ) -> Result<(), tonic::Status> {
         if caller != pair.sender {
             return Err(tonic::Status::permission_denied(
@@ -274,13 +274,13 @@ impl RpcExchangeDataPlane {
 
 pub(crate) fn authenticated_unit_sender<T>(
     request: &tonic::Request<T>,
-) -> Result<novarocks_types::BackendProcessId, tonic::Status> {
+) -> Result<novarocks_types::WorkerProcessId, tonic::Status> {
     match request
         .extensions()
         .get::<novarocks_rpc_trust::AuthenticatedRpcCaller>()
         .and_then(|caller| caller.process_identity())
     {
-        Some(novarocks_rpc_trust::RpcProcessIdentity::Backend(sender)) => Ok(sender),
+        Some(novarocks_rpc_trust::RpcProcessIdentity::Worker(sender)) => Ok(sender),
         _ => Err(tonic::Status::unauthenticated(
             "exchange requires an authenticated backend process identity",
         )),
@@ -378,7 +378,7 @@ mod tests {
         RpcExchangeDataPlane::new(
             Arc::new(UnavailableExchangeReceiverPort),
             TaskInboundCapabilities::new(),
-            frame.stream.destination().backend_process_id(),
+            frame.stream.destination().worker_process_id(),
         )
     }
     #[test]
@@ -388,7 +388,7 @@ mod tests {
         let reply = plane
             .deliver_unit(
                 codec::encode_delivery_request(frame.clone()),
-                frame.stream.source().task().backend_process_id(),
+                frame.stream.source().task().worker_process_id(),
             )
             .unwrap();
         let outcome = codec::decode_delivery_response(
@@ -417,7 +417,7 @@ mod tests {
             .unwrap();
         plane.unit_capabilities.stop_failed_task(&descriptor);
         plane.unit_capabilities.remove(&descriptor);
-        let caller = stream.source().task().backend_process_id();
+        let caller = stream.source().task().worker_process_id();
         let request = codec::encode_delivery_request(frame.clone());
         let response = plane.deliver_unit(request, caller).unwrap();
         assert!(matches!(
@@ -487,7 +487,7 @@ mod tests {
             }
             assert_eq!(
                 plane
-                    .deliver_unit(raw, frame.stream.source().task().backend_process_id())
+                    .deliver_unit(raw, frame.stream.source().task().worker_process_id())
                     .unwrap_err()
                     .code(),
                 tonic::Code::InvalidArgument
@@ -500,7 +500,7 @@ mod tests {
         let raw = codec::encode_delivery_request(frame.clone());
         assert_eq!(
             plane(&frame)
-                .deliver_unit(raw.clone(), novarocks_types::BackendProcessId::new_v7())
+                .deliver_unit(raw.clone(), novarocks_types::WorkerProcessId::new_v7())
                 .unwrap_err()
                 .code(),
             tonic::Code::PermissionDenied
@@ -508,11 +508,11 @@ mod tests {
         let wrong = RpcExchangeDataPlane::new(
             Arc::new(UnavailableExchangeReceiverPort),
             TaskInboundCapabilities::new(),
-            novarocks_types::BackendProcessId::new_v7(),
+            novarocks_types::WorkerProcessId::new_v7(),
         );
         assert_eq!(
             wrong
-                .deliver_unit(raw, frame.stream.source().task().backend_process_id())
+                .deliver_unit(raw, frame.stream.source().task().worker_process_id())
                 .unwrap_err()
                 .code(),
             tonic::Code::FailedPrecondition

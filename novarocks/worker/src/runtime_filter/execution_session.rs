@@ -38,7 +38,7 @@ use novarocks_types::UniqueId;
 
 use super::domain::{
     BackendChannelIdentity, BackendParticipantIdentity, BackendProducerStreamIdentity,
-    BackendRuntimeFilterEvent, BackendRuntimeFilterEventObserver, BackendRuntimeFilterSession,
+    WorkerRuntimeFilterEvent, WorkerRuntimeFilterEventObserver, WorkerRuntimeFilterSession,
 };
 use super::final_domain::WorkerRuntimeFilterFinalDomainCompletion;
 use super::observation::RuntimeFilterObservationEmitter;
@@ -83,8 +83,8 @@ pub trait RuntimeFilterParticipantOutbound: Send + Sync {
 pub struct WorkerRuntimeFilterExecutionSession {
     task_key: UniqueId,
     participant: BackendParticipantIdentity,
-    producers: BTreeMap<RuntimeFilterBindingId, Arc<BackendRuntimeFilterSession>>,
-    consumers: BTreeMap<RuntimeFilterBindingId, Arc<BackendRuntimeFilterSession>>,
+    producers: BTreeMap<RuntimeFilterBindingId, Arc<WorkerRuntimeFilterSession>>,
+    consumers: BTreeMap<RuntimeFilterBindingId, Arc<WorkerRuntimeFilterSession>>,
     outbound: Arc<dyn RuntimeFilterParticipantOutbound>,
     observation: Arc<RuntimeFilterObservationEmitter>,
     cancelled: Arc<AtomicBool>,
@@ -94,8 +94,8 @@ impl WorkerRuntimeFilterExecutionSession {
     pub fn new(
         task_key: UniqueId,
         participant: BackendParticipantIdentity,
-        producers: BTreeMap<RuntimeFilterBindingId, Arc<BackendRuntimeFilterSession>>,
-        consumers: BTreeMap<RuntimeFilterBindingId, Arc<BackendRuntimeFilterSession>>,
+        producers: BTreeMap<RuntimeFilterBindingId, Arc<WorkerRuntimeFilterSession>>,
+        consumers: BTreeMap<RuntimeFilterBindingId, Arc<WorkerRuntimeFilterSession>>,
         outbound: Arc<dyn RuntimeFilterParticipantOutbound>,
         observation: Arc<RuntimeFilterObservationEmitter>,
         cancelled: Arc<AtomicBool>,
@@ -269,12 +269,12 @@ impl RuntimeFilterProducer for WorkerRuntimeFilterProducer {
             Err(error) => {
                 self.observation.record(
                     if error.kind() == RuntimeFilterContractViolationKind::ResourceLimit {
-                        BackendRuntimeFilterEvent::ContributionResourceLimitRejected {
+                        WorkerRuntimeFilterEvent::ContributionResourceLimitRejected {
                             stream,
                             sequence: sequence.get(),
                         }
                     } else {
-                        BackendRuntimeFilterEvent::ContributionConflictRejected {
+                        WorkerRuntimeFilterEvent::ContributionConflictRejected {
                             stream,
                             sequence: sequence.get(),
                         }
@@ -285,18 +285,18 @@ impl RuntimeFilterProducer for WorkerRuntimeFilterProducer {
         };
         self.observation.record(match outcome {
             RuntimeFilterSubmitOutcome::Duplicate => {
-                BackendRuntimeFilterEvent::ContributionDuplicateIgnored {
+                WorkerRuntimeFilterEvent::ContributionDuplicateIgnored {
                     stream,
                     sequence: sequence.get(),
                 }
             }
             RuntimeFilterSubmitOutcome::Stale => {
-                BackendRuntimeFilterEvent::ContributionStaleIgnored {
+                WorkerRuntimeFilterEvent::ContributionStaleIgnored {
                     stream,
                     sequence: sequence.get(),
                 }
             }
-            _ => BackendRuntimeFilterEvent::ContributionAccepted {
+            _ => WorkerRuntimeFilterEvent::ContributionAccepted {
                 stream,
                 sequence: sequence.get(),
             },

@@ -39,7 +39,7 @@ use novarocks_attempt::config::{DEFAULT_STATUS_SUBSCRIPTION_ERROR_BUDGET, Dispat
 use novarocks_execution::runtime::execution_runtime::ExchangeFlowLimits;
 use novarocks_execution_contract::{LeaseValidFor, MaxWait};
 use novarocks_memory::{AuthorityConfig, ConfigError as MemoryConfigError};
-use novarocks_native_adapter::FrontendTaskTransportBudget;
+use novarocks_native_adapter::CoordinatorTaskTransportBudget;
 use novarocks_rpc_trust::RpcTransportMode;
 use novarocks_secret::SecretValue;
 use novarocks_state_store_runtime::StateStoreRunPolicy;
@@ -48,8 +48,8 @@ use novarocks_worker::LeaseBounds;
 
 pub use crate::memory_limit::DEFAULT_MEM_LIMIT_SPEC;
 
-pub const DEFAULT_FRONTEND_DRAIN_TIMEOUT_MS: u64 = 300_000;
-pub const DEFAULT_FRONTEND_CLEANUP_TIMEOUT_MS: u64 = 30_000;
+pub const DEFAULT_COORDINATOR_DRAIN_TIMEOUT_MS: u64 = 300_000;
+pub const DEFAULT_COORDINATOR_CLEANUP_TIMEOUT_MS: u64 = 30_000;
 #[cfg(test)]
 const RETIRED_STARROCKS_CONFIG_ERROR: &str = "[connector.starrocks] is no longer supported; this binary's sealed providers are `iceberg` and `paimon`";
 #[cfg(test)]
@@ -202,7 +202,7 @@ fn default_heartbeat_timeout_retries() -> u32 {
 impl Default for ClusterConfig {
     fn default() -> Self {
         Self {
-            role: ClusterRole::Fe,
+            role: ClusterRole::Coordinator,
             heartbeat_interval_ms: None,
             heartbeat_timeout_retries: None,
         }
@@ -213,12 +213,12 @@ impl ClusterConfig {
     /// Validate cluster config consistency. Called at startup after parsing.
     pub fn validate(&self) -> Result<(), String> {
         match self.role {
-            ClusterRole::Fe
+            ClusterRole::Coordinator
                 if self.heartbeat_interval_ms() == 0 || self.heartbeat_timeout_retries() == 0 =>
             {
                 return Err("Coordinator heartbeat settings must be nonzero".to_string());
             }
-            ClusterRole::Be
+            ClusterRole::Worker
                 if self.heartbeat_interval_ms.is_some()
                     || self.heartbeat_timeout_retries.is_some() =>
             {
@@ -254,7 +254,7 @@ mod cluster_hb_tests {
     #[test]
     fn cluster_config_parses_heartbeat_overrides() {
         let toml = r#"
-            role = "fe"
+            role = "coordinator"
             heartbeat_interval_ms = 2000
             heartbeat_timeout_retries = 5
         "#;
@@ -576,26 +576,26 @@ fn validate_state_store_configuration(config: &NovaRocksConfig) -> Result<()> {
 /// read by more than the startup path, and a value that can never be honoured
 /// should be refused where it is written, not where it is first used.
 fn validate_application_configuration(config: &NovaRocksConfig) -> Result<()> {
-    if config.cluster.role == ClusterRole::Fe {
-        crate::composition::validate_frontend_joint_startup(&config.runtime)?;
+    if config.cluster.role == ClusterRole::Coordinator {
+        crate::composition::validate_coordinator_joint_startup(&config.runtime)?;
     }
     config.application.state_store_policy.resolve()?;
     Ok(())
 }
 
-fn validate_frontend_shutdown_timeouts(config: &NovaRocksConfig) -> Result<()> {
-    let drain = config.server.frontend_drain_timeout_ms;
-    let cleanup = config.server.frontend_cleanup_timeout_ms;
-    if config.cluster.role == ClusterRole::Be {
+fn validate_coordinator_shutdown_timeouts(config: &NovaRocksConfig) -> Result<()> {
+    let drain = config.server.coordinator_drain_timeout_ms;
+    let cleanup = config.server.coordinator_cleanup_timeout_ms;
+    if config.cluster.role == ClusterRole::Worker {
         anyhow::ensure!(
-            drain == DEFAULT_FRONTEND_DRAIN_TIMEOUT_MS
-                && cleanup == DEFAULT_FRONTEND_CLEANUP_TIMEOUT_MS,
-            "frontend drain timeouts are only valid for [cluster].role=fe",
+            drain == DEFAULT_COORDINATOR_DRAIN_TIMEOUT_MS
+                && cleanup == DEFAULT_COORDINATOR_CLEANUP_TIMEOUT_MS,
+            "coordinator drain timeouts are only valid for [cluster].role=coordinator",
         );
     } else {
         anyhow::ensure!(
             drain != 0 && cleanup != 0 && drain.checked_add(cleanup).is_some(),
-            "frontend drain and cleanup timeouts must be non-zero and their sum must not overflow",
+            "coordinator drain and cleanup timeouts must be non-zero and their sum must not overflow",
         );
     }
     Ok(())
@@ -605,28 +605,28 @@ fn validate_frontend_shutdown_timeouts(config: &NovaRocksConfig) -> Result<()> {
 pub struct ServerConfig {
     #[serde(default = "default_http_port")]
     pub http_port: u16,
-    #[serde(default = "default_frontend_drain_timeout_ms")]
-    pub frontend_drain_timeout_ms: u64,
-    #[serde(default = "default_frontend_cleanup_timeout_ms")]
-    pub frontend_cleanup_timeout_ms: u64,
+    #[serde(default = "default_coordinator_drain_timeout_ms")]
+    pub coordinator_drain_timeout_ms: u64,
+    #[serde(default = "default_coordinator_cleanup_timeout_ms")]
+    pub coordinator_cleanup_timeout_ms: u64,
 }
 
 fn default_http_port() -> u16 {
     8040
 }
-fn default_frontend_drain_timeout_ms() -> u64 {
-    DEFAULT_FRONTEND_DRAIN_TIMEOUT_MS
+fn default_coordinator_drain_timeout_ms() -> u64 {
+    DEFAULT_COORDINATOR_DRAIN_TIMEOUT_MS
 }
-fn default_frontend_cleanup_timeout_ms() -> u64 {
-    DEFAULT_FRONTEND_CLEANUP_TIMEOUT_MS
+fn default_coordinator_cleanup_timeout_ms() -> u64 {
+    DEFAULT_COORDINATOR_CLEANUP_TIMEOUT_MS
 }
 
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {
             http_port: default_http_port(),
-            frontend_drain_timeout_ms: default_frontend_drain_timeout_ms(),
-            frontend_cleanup_timeout_ms: default_frontend_cleanup_timeout_ms(),
+            coordinator_drain_timeout_ms: default_coordinator_drain_timeout_ms(),
+            coordinator_cleanup_timeout_ms: default_coordinator_cleanup_timeout_ms(),
         }
     }
 }
@@ -730,19 +730,19 @@ impl Default for StandaloneServerConfig {
 /// The recent-query diagnostic budget of a single FE process.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct FrontendQueryHistoryRuntimeConfig {
+pub struct CoordinatorQueryHistoryRuntimeConfig {
     pub max_bytes: std::num::NonZeroUsize,
     pub max_age_ms: std::num::NonZeroU64,
 }
 
-impl FrontendQueryHistoryRuntimeConfig {
+impl CoordinatorQueryHistoryRuntimeConfig {
     pub(crate) fn client_query_history(
         &self,
     ) -> anyhow::Result<novarocks_query::query_control::ClientQueryHistoryConfig> {
         let max_age = std::time::Duration::from_millis(self.max_age_ms.get());
         anyhow::ensure!(
             std::time::Instant::now().checked_add(max_age).is_some(),
-            "runtime.frontend_workload.query_history.max_age_ms exceeds the monotonic clock range"
+            "runtime.coordinator_workload.query_history.max_age_ms exceeds the monotonic clock range"
         );
         Ok(novarocks_query::query_control::ClientQueryHistoryConfig {
             max_bytes: self.max_bytes.get(),
@@ -752,12 +752,12 @@ impl FrontendQueryHistoryRuntimeConfig {
 }
 
 /// Explicit FE-local governance bounds. These are Server configuration facts,
-/// not defaults manufactured by the Frontend application host.
+/// not defaults manufactured by the Coordinator application host.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct FrontendWorkloadRuntimeConfig {
-    pub query_history: Option<FrontendQueryHistoryRuntimeConfig>,
-    /// Warehouse-wide admitted compute queries. This is the Frontend's only
+pub struct CoordinatorWorkloadRuntimeConfig {
+    pub query_history: Option<CoordinatorQueryHistoryRuntimeConfig>,
+    /// Warehouse-wide admitted compute queries. This is the Coordinator's only
     /// query-load control: it covers planning through protocol terminality.
     pub concurrency_limit: usize,
     /// Complete retained backing allowance per original Client holder.
@@ -789,10 +789,10 @@ pub struct FrontendWorkloadRuntimeConfig {
     pub planning_idle_keepalive_ms: u64,
 }
 
-impl Default for FrontendWorkloadRuntimeConfig {
+impl Default for CoordinatorWorkloadRuntimeConfig {
     fn default() -> Self {
         Self {
-            query_history: Some(FrontendQueryHistoryRuntimeConfig {
+            query_history: Some(CoordinatorQueryHistoryRuntimeConfig {
                 max_bytes: std::num::NonZeroUsize::new(16 * 1024 * 1024)
                     .expect("positive history byte budget"),
                 max_age_ms: std::num::NonZeroU64::new(60_000).expect("positive history age"),
@@ -935,7 +935,7 @@ pub struct RuntimeConfig {
     #[serde(default = "default_optimizer_query_mem_limit_bytes")]
     pub optimizer_query_mem_limit_bytes: u64,
     #[serde(default)]
-    pub frontend_workload: FrontendWorkloadRuntimeConfig,
+    pub coordinator_workload: CoordinatorWorkloadRuntimeConfig,
     /// Maximum time a connector split source may wait for its first usable
     /// runtime-filter feedback domain. Zero disables this optimization wait.
     #[serde(default = "default_connector_split_initial_dynamic_filter_wait_cap_ms")]
@@ -1504,35 +1504,35 @@ fn default_task_dispatch_control_permits() -> usize {
 }
 
 fn default_task_operation_max_batch_items() -> usize {
-    FrontendTaskTransportBudget::DEFAULT.max_batch_items()
+    CoordinatorTaskTransportBudget::DEFAULT.max_batch_items()
 }
 
 fn default_task_operation_batch_target_encoded_bytes() -> usize {
-    FrontendTaskTransportBudget::DEFAULT.batch_target_encoded_bytes()
+    CoordinatorTaskTransportBudget::DEFAULT.batch_target_encoded_bytes()
 }
 
 fn default_task_query_backend_max_queued_operations() -> usize {
-    FrontendTaskTransportBudget::DEFAULT.max_query_backend_queued_operations()
+    CoordinatorTaskTransportBudget::DEFAULT.max_query_backend_queued_operations()
 }
 
 fn default_task_query_backend_max_queued_bytes() -> usize {
-    FrontendTaskTransportBudget::DEFAULT.max_query_backend_queued_bytes()
+    CoordinatorTaskTransportBudget::DEFAULT.max_query_backend_queued_bytes()
 }
 
 fn default_task_backend_max_queued_operations() -> usize {
-    FrontendTaskTransportBudget::DEFAULT.max_backend_queued_operations()
+    CoordinatorTaskTransportBudget::DEFAULT.max_backend_queued_operations()
 }
 
 fn default_task_backend_max_queued_bytes() -> usize {
-    FrontendTaskTransportBudget::DEFAULT.max_backend_queued_bytes()
+    CoordinatorTaskTransportBudget::DEFAULT.max_backend_queued_bytes()
 }
 
 fn default_task_max_tasks_per_participation() -> usize {
-    FrontendTaskTransportBudget::DEFAULT.max_tasks_per_participation()
+    CoordinatorTaskTransportBudget::DEFAULT.max_tasks_per_participation()
 }
 
 fn default_task_max_active_tasks_per_backend() -> usize {
-    FrontendTaskTransportBudget::DEFAULT.max_active_tasks_per_backend()
+    CoordinatorTaskTransportBudget::DEFAULT.max_active_tasks_per_backend()
 }
 
 fn default_task_preparation_max_tasks_per_participation() -> usize {
@@ -1552,7 +1552,7 @@ fn default_task_preparation_max_workers() -> usize {
 }
 
 fn default_task_operation_queue_residence_ms() -> u64 {
-    duration_millis(FrontendTaskTransportBudget::DEFAULT.frontend_queue_residence())
+    duration_millis(CoordinatorTaskTransportBudget::DEFAULT.coordinator_queue_residence())
 }
 
 /// `OperationWaitCaps` exposes no accessor for either cap, so both defaults
@@ -1727,7 +1727,7 @@ fn validate_task_execution_config(runtime: &RuntimeConfig) -> Result<()> {
             "runtime.task_backend_max_queued_operations must fit one maximum ordinary batch and one maximum control batch"
         );
     }
-    let transport = FrontendTaskTransportBudget::try_new(
+    let transport = CoordinatorTaskTransportBudget::try_new(
         runtime.task_operation_max_batch_items,
         runtime.task_operation_batch_target_encoded_bytes,
         runtime.native_ingress.message_limits(),
@@ -1740,7 +1740,7 @@ fn validate_task_execution_config(runtime: &RuntimeConfig) -> Result<()> {
         Duration::from_millis(runtime.task_operation_queue_residence_ms),
     )
     .ok_or_else(|| anyhow::anyhow!("invalid runtime task transport policy"))?;
-    novarocks_frontend::RequestWindows::for_transport(transport.into_codec())
+    novarocks_coordinator::RequestWindows::for_transport(transport.into_codec())
         .map_err(|error| anyhow::anyhow!("runtime.task_backend_max_queued_bytes / runtime.task_query_backend_max_queued_bytes: {error}"))?;
     let wait_ceiling = duration_millis(MaxWait::MAX_REPRESENTABLE);
     if runtime.task_operation_create_wait_cap_ms > wait_ceiling
@@ -2124,7 +2124,7 @@ impl Default for RuntimeConfig {
             memory: RuntimeMemoryConfig::default(),
             be_mem_limit_bytes: default_be_mem_limit_bytes(),
             optimizer_query_mem_limit_bytes: default_optimizer_query_mem_limit_bytes(),
-            frontend_workload: FrontendWorkloadRuntimeConfig::default(),
+            coordinator_workload: CoordinatorWorkloadRuntimeConfig::default(),
             connector_split_initial_dynamic_filter_wait_cap_ms:
                 default_connector_split_initial_dynamic_filter_wait_cap_ms(),
             optimizer_effective_backend_count: default_optimizer_effective_backend_count(),
@@ -2502,19 +2502,21 @@ mod tests {
     #[test]
     fn internal_result_capacity_uses_explicit_runtime_values_and_original_defaults() {
         let configured: RuntimeConfig = toml::from_str(
-            "[frontend_workload]\ninternal_result_positions = 1\ninternal_result_all_objects_bytes = 2147483648\n"
+            "[coordinator_workload]\ninternal_result_positions = 1\ninternal_result_all_objects_bytes = 2147483648\n"
         ).unwrap();
-        assert_eq!(configured.frontend_workload.internal_result_positions, 1);
+        assert_eq!(configured.coordinator_workload.internal_result_positions, 1);
         assert_eq!(
             configured
-                .frontend_workload
+                .coordinator_workload
                 .internal_result_all_objects_bytes,
             2147483648
         );
         let defaults: RuntimeConfig = toml::from_str("").unwrap();
-        assert_eq!(defaults.frontend_workload.internal_result_positions, 4);
+        assert_eq!(defaults.coordinator_workload.internal_result_positions, 4);
         assert_eq!(
-            defaults.frontend_workload.internal_result_all_objects_bytes,
+            defaults
+                .coordinator_workload
+                .internal_result_all_objects_bytes,
             1073741824
         );
     }
@@ -2623,7 +2625,7 @@ mod tests {
             64 * 1024 * 1024
         );
     }
-    use novarocks_native_adapter::FrontendTaskTransportBudget;
+    use novarocks_native_adapter::CoordinatorTaskTransportBudget;
     use novarocks_types::ClusterRole;
 
     #[test]
@@ -2838,7 +2840,7 @@ mod tests {
     }
 
     #[test]
-    fn frontend_workload_rejects_retired_capacity_switches() {
+    fn coordinator_workload_rejects_retired_capacity_switches() {
         for field in [
             "root_limit",
             "business_limit",
@@ -2853,7 +2855,7 @@ mod tests {
             "control_bytes",
             "per_scope_bytes",
         ] {
-            let document = format!("[runtime.frontend_workload]\n{field} = 1\n",);
+            let document = format!("[runtime.coordinator_workload]\n{field} = 1\n",);
             let error = match toml::from_str::<NovaRocksConfig>(&document) {
                 Ok(_) => panic!("retired FE capacity configuration must be rejected: {field}"),
                 Err(error) => error.to_string(),
@@ -2875,13 +2877,13 @@ mod tests {
         for document in [
             r#"
 [cluster]
-role = "fe"
+role = "coordinator"
 
 [connector.starrocks]
 "#,
             r#"
 [cluster]
-role = "be"
+role = "worker"
 
 [[connector.starrocks.local_bindings]]
 local_binding = "legacy"
@@ -2901,7 +2903,7 @@ password = "secret-canary"
             deployable.path(),
             r#"
 [cluster]
-role = "fe"
+role = "coordinator"
 
 [[connector.starrocks.local_bindings]]
 password = "${ENV:RETIRED_STARROCKS_SECRET_MUST_NOT_BE_RESOLVED}"
@@ -2921,7 +2923,7 @@ password = "${ENV:RETIRED_STARROCKS_SECRET_MUST_NOT_BE_RESOLVED}"
 
     #[test]
     fn retired_client_port_is_rejected_before_environment_resolution_for_both_roles() {
-        for role in ["fe", "be"] {
+        for role in ["coordinator", "worker"] {
             let document = format!(
                 "[cluster]\nrole = \"{role}\"\n\n[standalone_server]\nmysql_port = 9030\nuser = \"${{ENV:RETIRED_CLIENT_PORT_SECRET_MUST_NOT_BE_RESOLVED}}\"\n"
             );
@@ -2946,7 +2948,7 @@ password = "${ENV:RETIRED_STARROCKS_SECRET_MUST_NOT_BE_RESOLVED}"
     #[test]
     fn retired_catalog_inputs_are_rejected_before_environment_resolution_for_both_roles() {
         let config = tempfile::NamedTempFile::new().expect("temporary config");
-        for role in ["fe", "be"] {
+        for role in ["coordinator", "worker"] {
             for (section, migration) in [
                 (
                     "[catalog_source]\nstatic_file_path = '${ENV:RETIRED_CATALOG_SECRET_MUST_NOT_BE_RESOLVED}'\n",
@@ -3127,7 +3129,7 @@ password = "${ENV:RETIRED_STARROCKS_SECRET_MUST_NOT_BE_RESOLVED}"
     #[test]
     fn task_execution_config_uses_frozen_wire_and_server_queue_policy() {
         let runtime = RuntimeConfig::default();
-        let frozen = FrontendTaskTransportBudget::DEFAULT;
+        let frozen = CoordinatorTaskTransportBudget::DEFAULT;
 
         assert_eq!(
             runtime.task_dispatch_create_permits,
@@ -3176,7 +3178,7 @@ password = "${ENV:RETIRED_STARROCKS_SECRET_MUST_NOT_BE_RESOLVED}"
         );
         assert_eq!(
             runtime.task_operation_queue_residence_ms,
-            frozen.frontend_queue_residence().as_millis() as u64
+            frozen.coordinator_queue_residence().as_millis() as u64
         );
         assert_eq!(
             runtime.task_operation_create_wait_cap_ms,
@@ -3615,7 +3617,7 @@ max_key_bytes = {max_key_bytes}
     }
 
     #[test]
-    fn standalone_server_config_validates_the_frontend_statement_time_zone() {
+    fn standalone_server_config_validates_the_coordinator_statement_time_zone() {
         let defaults: StandaloneServerConfig = toml::from_str("").unwrap();
         assert_eq!(defaults.validated_trino_time_zone().unwrap().name(), "UTC");
         for (setting, canonical) in [
@@ -4079,20 +4081,20 @@ mem_limit = "0"
     }
 
     #[test]
-    fn test_cluster_builder_default_is_frontend_only() {
+    fn test_cluster_builder_default_is_coordinator_only() {
         let toml = r#"
 [server]
 host = "127.0.0.1"
 "#;
         let cfg: NovaRocksConfig = toml::from_str(toml).expect("parse default");
-        assert_eq!(cfg.cluster.role, super::ClusterRole::Fe);
+        assert_eq!(cfg.cluster.role, super::ClusterRole::Coordinator);
     }
 
     #[test]
     fn test_cluster_role_fe_rejects_legacy_backend_seeds() {
         let toml = r#"
 [cluster]
-role = "fe"
+role = "coordinator"
 backends = ["127.0.0.1:9070"]
 "#;
         assert!(toml::from_str::<NovaRocksConfig>(toml).is_err());
@@ -4102,7 +4104,7 @@ backends = ["127.0.0.1:9070"]
     fn test_cluster_heartbeat_settings_are_coordinator_only_and_nonzero() {
         for cluster in [
             ClusterConfig {
-                role: ClusterRole::Be,
+                role: ClusterRole::Worker,
                 heartbeat_interval_ms: Some(1000),
                 ..ClusterConfig::default()
             },
@@ -4119,7 +4121,7 @@ backends = ["127.0.0.1:9070"]
         }
         assert!(
             ClusterConfig {
-                role: ClusterRole::Be,
+                role: ClusterRole::Worker,
                 ..ClusterConfig::default()
             }
             .validate()
@@ -4152,15 +4154,15 @@ role = "leader"
         let geometry = novarocks_execution_contract::result_support::ResultSupportGeometry::V1;
         let report = super::validate_rpc_transport_geometry(&geometry).unwrap();
         assert!(report.backend.structural_bytes > 0);
-        assert!(report.frontend.structural_bytes > 0);
+        assert!(report.coordinator.structural_bytes > 0);
         assert_eq!(report.backend.coefficients, None);
-        assert_eq!(report.frontend.total_bytes().unwrap(), None);
+        assert_eq!(report.coordinator.total_bytes().unwrap(), None);
     }
 
     #[test]
     fn rpc_transport_geometry_overflow_and_inconsistency_are_refused_at_startup() {
         let mut overflow = novarocks_execution_contract::result_support::ResultSupportGeometry::V1;
-        overflow.transport_maximum_live_backends = u64::MAX;
+        overflow.transport_maximum_live_workers = u64::MAX;
         let mut windows = novarocks_execution_contract::result_support::ResultSupportGeometry::V1;
         windows.transport_h2_stream_receive_window_bytes =
             windows.transport_h2_connection_receive_window_bytes + 1;
@@ -4185,20 +4187,20 @@ mod joint_startup_load_tests {
     #[test]
     fn fe_application_load_checks_unsupported_concurrency_before_composition() {
         let mut config = NovaRocksConfig::default();
-        config.cluster.role = ClusterRole::Fe;
-        config.runtime.frontend_workload.concurrency_limit = 257;
+        config.cluster.role = ClusterRole::Coordinator;
+        config.runtime.coordinator_workload.concurrency_limit = 257;
         assert!(validate_application_configuration(&config).is_err());
-        config.runtime.frontend_workload.concurrency_limit = 16;
+        config.runtime.coordinator_workload.concurrency_limit = 16;
         validate_application_configuration(&config).expect("supported FE policy");
     }
 
     #[test]
-    fn backend_load_does_not_apply_frontend_workload_policy() {
+    fn backend_load_does_not_apply_coordinator_workload_policy() {
         let mut config = NovaRocksConfig::default();
-        config.cluster.role = ClusterRole::Be;
-        config.runtime.frontend_workload.concurrency_limit = 257;
+        config.cluster.role = ClusterRole::Worker;
+        config.runtime.coordinator_workload.concurrency_limit = 257;
         validate_application_configuration(&config)
-            .expect("BE load does not apply the frontend workload policy");
+            .expect("BE load does not apply the coordinator workload policy");
     }
 }
 
@@ -4221,25 +4223,25 @@ mod frontend_constant_policy_tests {
 }
 
 #[cfg(test)]
-mod frontend_workload_runtime_config_tests {
+mod coordinator_workload_runtime_config_tests {
     use super::*;
     #[test]
     fn actual_global_scope_and_queue_configuration_are_preserved() {
-        let configured: RuntimeConfig=toml::from_str("task_backend_max_queued_bytes = 268435456\n[frontend_workload]\nscope_records_limit = 5000\n").unwrap();
+        let configured: RuntimeConfig=toml::from_str("task_backend_max_queued_bytes = 268435456\n[coordinator_workload]\nscope_records_limit = 5000\n").unwrap();
         assert_eq!(configured.task_backend_max_queued_bytes, 256 * 1024 * 1024);
-        assert_eq!(configured.frontend_workload.scope_records_limit, 5000);
+        assert_eq!(configured.coordinator_workload.scope_records_limit, 5000);
         let defaults = RuntimeConfig::default();
-        assert_eq!(defaults.frontend_workload.scope_records_limit, 8192);
+        assert_eq!(defaults.coordinator_workload.scope_records_limit, 8192);
         assert_eq!(defaults.task_backend_max_queued_bytes, 512 * 1024 * 1024);
     }
     #[test]
     fn query_history_config_applies_defaults_and_honors_explicit_bounds() {
-        let default: FrontendWorkloadRuntimeConfig = toml::from_str("").expect("default config");
+        let default: CoordinatorWorkloadRuntimeConfig = toml::from_str("").expect("default config");
         let default = default.query_history.expect("default history is enabled");
         assert_eq!(default.max_bytes.get(), 16 * 1024 * 1024);
         assert_eq!(default.max_age_ms.get(), 60_000);
 
-        let configured: FrontendWorkloadRuntimeConfig =
+        let configured: CoordinatorWorkloadRuntimeConfig =
             toml::from_str("[query_history]\nmax_bytes = 2048\nmax_age_ms = 5000")
                 .expect("explicit history config");
         let configured = configured.query_history.expect("explicit history config");
@@ -4256,7 +4258,7 @@ mod frontend_workload_runtime_config_tests {
             "work_per_turn = 7",
         ] {
             assert!(
-                toml::from_str::<FrontendWorkloadRuntimeConfig>(document).is_err(),
+                toml::from_str::<CoordinatorWorkloadRuntimeConfig>(document).is_err(),
                 "{document}"
             );
         }

@@ -56,7 +56,7 @@ use novarocks_types::arrow_metadata_owner::{
     ArrowMetadataOwner, FieldMetadataOrigins, MetadataOwnedField, MetadataOwnerLimits,
 };
 use novarocks_types::{
-    AttemptId, BackendProcessId, QueryExecutionId, QueryId, SlotId, StageId, TaskId,
+    AttemptId, QueryExecutionId, QueryId, SlotId, StageId, TaskId, WorkerProcessId,
 };
 use novarocks_worker::WorkerResultRetainedLimits;
 use novarocks_worker::result_buffer::ResultRetainedBudget;
@@ -69,7 +69,7 @@ fn task() -> TaskIdentity {
         QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap(),
         StageId::new(1).unwrap(),
         TaskId::new(1).unwrap(),
-        BackendProcessId::new_v7(),
+        WorkerProcessId::new_v7(),
     )
 }
 

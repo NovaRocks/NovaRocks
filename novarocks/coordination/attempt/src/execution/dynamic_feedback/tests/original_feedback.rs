@@ -31,7 +31,7 @@ fn same_backend_tasks() -> (QueryTaskExecution, TaskIdentity, TaskIdentity) {
         original.query_execution_id(),
         original.stage_id(),
         original.task_id(),
-        first.backend_process_id(),
+        first.worker_process_id(),
     );
     let participation = frozen.tasks[&first.task_id()].participation;
     let node = frozen.tasks.get_mut(&second.task_id()).unwrap();
@@ -63,7 +63,7 @@ fn same_backend_tasks() -> (QueryTaskExecution, TaskIdentity, TaskIdentity) {
 #[test]
 fn original_two_tasks_on_one_backend_keep_independent_feedback_cursors() {
     let (mut execution, first, second) = same_backend_tasks();
-    assert_eq!(first.backend_process_id(), second.backend_process_id());
+    assert_eq!(first.worker_process_id(), second.worker_process_id());
     assert_ne!(first, second);
     let source = PayloadRef(key(11));
     execution.bind_dynamic_feedback(Some(source));

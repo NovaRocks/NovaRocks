@@ -1338,8 +1338,8 @@ fn load_fixture(path: &Path, expected_stage: &str) -> Result<Fixture> {
         metadata_binding
             .get("consumer_role")
             .and_then(Value::as_str)
-            == Some("frontend"),
-        "Paimon metadata credential binding is not frontend-owned"
+            == Some("coordinator"),
+        "Paimon metadata credential binding is not coordinator-owned"
     );
     ensure!(
         data_binding.get("consumer_role").and_then(Value::as_str) == Some("backend"),

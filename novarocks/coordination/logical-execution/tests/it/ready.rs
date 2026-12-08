@@ -260,7 +260,7 @@ fn original_task_failure() -> novarocks_coordination_types::ExecutionFailure {
         activation(1).execution(),
         novarocks_types::StageId::new(2).unwrap(),
         novarocks_types::TaskId::new(1).unwrap(),
-        root(1).backend_process_id(),
+        root(1).worker_process_id(),
     );
     let selected = SelectedTaskTermination::new(
         producer,
@@ -405,11 +405,11 @@ fn registry_close_queued_after_seal_waits_for_original_scope_verdict_without_rea
         LogicalEffectBody::Governance(GovernanceEffect::RequestShutdownCancellation)
     )));
     f.send(LogicalInput::Cancelled(
-        novarocks_logical_execution::cancel::LogicalCancellationReason::FrontendDrainDeadlineExceeded,
+        novarocks_logical_execution::cancel::LogicalCancellationReason::CoordinatorDrainDeadlineExceeded,
     ));
     let expected = novarocks_logical_execution::failure::query_failure(
         QueryFailureReason::DeadlineExceeded,
-        "FRONTEND_DRAIN_DEADLINE_EXCEEDED: frontend drain deadline exceeded",
+        "COORDINATOR_DRAIN_DEADLINE_EXCEEDED: coordinator drain deadline exceeded",
     );
     assert_no_ready(&f);
     assert_eq!(f.core.facts().conclusion(), Some(LogicalConclusion::Failed));
@@ -434,9 +434,9 @@ fn governed_cancellation_rejects_pending_end_with_exact_reason_site_and_detail()
             "logical execution deadline expired before success EOF",
         ),
         (
-            R::FrontendDrainDeadlineExceeded,
+            R::CoordinatorDrainDeadlineExceeded,
             QueryFailureReason::DeadlineExceeded,
-            "FRONTEND_DRAIN_DEADLINE_EXCEEDED: frontend drain deadline exceeded",
+            "COORDINATOR_DRAIN_DEADLINE_EXCEEDED: coordinator drain deadline exceeded",
         ),
         (
             R::ClientCancelRequested,

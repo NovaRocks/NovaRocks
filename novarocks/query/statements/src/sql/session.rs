@@ -65,7 +65,7 @@ impl SessionSqlState {
         &self.sql_semantics
     }
 
-    /// Retain the principal already checked by the frontend session boundary.
+    /// Retain the principal already checked by the coordinator session boundary.
     pub fn with_client_principal(mut self, principal: Arc<str>) -> Self {
         self.principal = Some(principal);
         self

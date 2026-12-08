@@ -240,7 +240,7 @@ fn node_version_is_optional_on_the_wire_and_retired_identity_tags_are_reserved()
     let pool =
         DescriptorPool::decode(FILE_DESCRIPTOR_SET).expect("protocol descriptor set must decode");
     for (message_name, retired_tag) in [
-        ("novarocks.BackendProcessDescriptor", 5),
+        ("novarocks.WorkerProcessDescriptor", 5),
         ("novarocks.AcquireParticipationAdmissionTicketRequest", 3),
         ("novarocks.EstablishParticipationRequest", 7),
     ] {
@@ -257,7 +257,7 @@ fn node_version_is_optional_on_the_wire_and_retired_identity_tags_are_reserved()
         );
     }
     let descriptor = pool
-        .get_message_by_name("novarocks.BackendProcessDescriptor")
+        .get_message_by_name("novarocks.WorkerProcessDescriptor")
         .unwrap();
     let version = descriptor.get_field_by_name("node_version").unwrap();
     assert_eq!(version.number(), 10);
@@ -1799,7 +1799,7 @@ fn establish_installs_shared_facts_without_a_task_manifest_or_digest() {
     assert_eq!(
         release_fields,
         vec!["participation".to_owned()],
-        "release is the frontend's closure statement, not a manifest"
+        "release is the coordinator's closure statement, not a manifest"
     );
 }
 

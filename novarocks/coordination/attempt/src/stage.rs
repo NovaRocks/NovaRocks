@@ -173,7 +173,7 @@ impl Drop for TaskMutation<'_> {
     }
 }
 
-/// The frontend's owner of one stage.
+/// The coordinator's owner of one stage.
 #[derive(Debug)]
 pub struct StageExecution {
     stage: StageRef,
@@ -319,7 +319,7 @@ impl StageExecution {
         // the attempt drain wait out its whole budget on every query with an
         // early-terminating branch: a cross or semi join that stops reading, a
         // non-root task stood down normally. The tasks were terminal, their
-        // resources released by that terminal, and the frontend sat waiting
+        // resources released by that terminal, and the coordinator sat waiting
         // fifteen seconds for a fact that could not arrive.
         self.tasks
             .values()

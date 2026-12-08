@@ -101,8 +101,8 @@ mod tests {
 
         fs::write(dir.join("data.json"), br#"["s3://warehouse/changed/"]"#).unwrap();
         for (role, prefix) in [
-            (ClusterRole::Fe, "s3://warehouse/meta/"),
-            (ClusterRole::Be, "s3://warehouse/data/"),
+            (ClusterRole::Coordinator, "s3://warehouse/meta/"),
+            (ClusterRole::Worker, "s3://warehouse/data/"),
         ] {
             let local = declaration
                 .resolve_role_inputs(registry, role, None, |_| {

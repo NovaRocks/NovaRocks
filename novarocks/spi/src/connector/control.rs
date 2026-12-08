@@ -93,7 +93,7 @@ pub trait ConnectorExecutionDistribution: Send + Sync {
     ) -> Result<ConnectorProviderBinding, ConnectorError>;
 }
 
-/// Process-local input used by a frontend composition root when a catalog
+/// Process-local input used by a coordinator composition root when a catalog
 /// attachment is created or restored. Properties are intentionally kept out of
 /// the RPC wire contract; the provider uses them to resolve local clients
 /// and credentials before returning a control binding.
@@ -256,7 +256,7 @@ fn validate_durable_properties(properties: &[(String, String)]) -> Result<(), Co
     Ok(())
 }
 
-/// Provider-owned factory for one frontend control generation.
+/// Provider-owned factory for one coordinator control generation.
 pub trait ConnectorControlFactory: Send + Sync {
     fn provider_id(&self) -> &ConnectorProviderId;
 
@@ -266,7 +266,7 @@ pub trait ConnectorControlFactory: Send + Sync {
     ) -> Result<ConnectorControlCreation, ConnectorError>;
 }
 
-/// Narrow frontend port used by Core restore and attachment code. The
+/// Narrow coordinator port used by Core restore and attachment code. The
 /// resolver owns provider lookup, duplicate rejection, and returned-binding
 /// validation; Core only submits this typed request.
 pub trait ConnectorControlFactoryResolver: Send + Sync {
@@ -886,12 +886,12 @@ impl ConnectorControlBinding {
 }
 
 /// Narrow consumer port used by core planning code. Its implementation belongs
-/// to the frontend process; core neither owns the control registry nor creates
+/// to the coordinator process; core neither owns the control registry nor creates
 /// a control binding.
 pub trait ConnectorControlResolver: Send + Sync {
     /// Read the active binding identity without retaining a generation. SQL
     /// preparation uses this only as an observation to be checked again when
-    /// the frontend acquires its exact lifecycle lease.
+    /// the coordinator acquires its exact lifecycle lease.
     fn observe_current_binding(
         &self,
         instance_id: &ConnectorInstanceId,
@@ -911,7 +911,7 @@ pub trait ConnectorControlResolver: Send + Sync {
     ) -> Result<ConnectorControlPlanningPin, ConnectorError>;
 }
 
-/// Lifecycle port owned by the frontend composition root. Core may register
+/// Lifecycle port owned by the coordinator composition root. Core may register
 /// or retire a logical control generation, but it never owns the registry.
 pub trait ConnectorControlRegistry:
     ConnectorControlResolver
@@ -929,7 +929,7 @@ pub trait ConnectorControlRegistry:
 
 /// Keeps one control generation live from metadata/planning until the caller
 /// completes the execution-binding barrier. The opaque release action is
-/// frontend-owned and is never part of a wire contract.
+/// coordinator-owned and is never part of a wire contract.
 #[derive(Clone)]
 pub struct ConnectorControlPlanningPin {
     binding: Arc<ConnectorControlBinding>,

@@ -29,7 +29,7 @@ use novarocks_execution_contract::{
     TaskOperationId,
 };
 use novarocks_types::identity::{
-    AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId,
+    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
 };
 use novarocks_worker_decisions::{
     admission::AdmissionTicketConfig,
@@ -81,8 +81,8 @@ fn participation(value: u64) -> ParticipationRef {
             AttemptId::new(1).unwrap(),
         )
         .unwrap(),
-        FrontendProcessId::try_from_bytes(bytes(1)).unwrap(),
-        BackendProcessId::try_from_bytes(bytes(2)).unwrap(),
+        CoordinatorProcessId::try_from_bytes(bytes(1)).unwrap(),
+        WorkerProcessId::try_from_bytes(bytes(2)).unwrap(),
     )
 }
 fn request(token: u64, operation: TaskOperationId, deadline: u64) -> RequestReplyTag {
@@ -125,7 +125,7 @@ struct Fixture {
 impl Fixture {
     fn new(max_pending: usize, original_deadline: u64) -> Self {
         let root = ControlCore::new(
-            participation(1).backend_process_id(),
+            participation(1).worker_process_id(),
             ControlConfig {
                 max_pending_requests: max_pending,
                 step_budget: ControlCore::MAX_STEP_WORK,
@@ -529,8 +529,8 @@ fn permanent_fence_and_original_participation_expiry_win_until_actual_route_remo
     let mut f = Fixture::new(1, 100);
     f.event(
         2,
-        ControlInput::FenceFrontend {
-            frontend: participation(1).frontend_process_id(),
+        ControlInput::FenceCoordinator {
+            coordinator: participation(1).coordinator_process_id(),
         },
     );
     let probe = request(3, f.original.operation, 2);
@@ -694,8 +694,8 @@ fn foreign_process_rpc_requests_are_fenced_before_admission_or_context_lookup() 
     let local = participation(1);
     let foreign = ParticipationRef::new(
         local.query_execution_id(),
-        local.frontend_process_id(),
-        BackendProcessId::try_from_bytes(bytes(3)).unwrap(),
+        local.coordinator_process_id(),
+        WorkerProcessId::try_from_bytes(bytes(3)).unwrap(),
     );
     let calls = f.capacity.calls.clone();
     let grants = f.root.admission().logical_live_grants();
@@ -750,7 +750,7 @@ fn foreign_process_rpc_requests_are_fenced_before_admission_or_context_lookup() 
         foreign.query_execution_id(),
         novarocks_types::StageId::new(1).unwrap(),
         novarocks_types::TaskId::new(1).unwrap(),
-        foreign.backend_process_id(),
+        foreign.worker_process_id(),
     );
     let create = f
         .root
@@ -774,7 +774,7 @@ fn foreign_process_rpc_requests_are_fenced_before_admission_or_context_lookup() 
     assert_eq!(f.root.admission().logical_live_grants(), grants);
 
     // The actual receiver still owns ordinary absence. Do not turn a stale
-    // local ticket into process-loss evidence or broaden frontend retries.
+    // local ticket into process-loss evidence or broaden coordinator retries.
     let missing = f
         .root
         .handle_request(
@@ -805,8 +805,8 @@ fn administrative_control_inputs_keep_the_same_process_fence() {
     let local = participation(1);
     let foreign = ParticipationRef::new(
         local.query_execution_id(),
-        local.frontend_process_id(),
-        BackendProcessId::try_from_bytes(bytes(3)).unwrap(),
+        local.coordinator_process_id(),
+        WorkerProcessId::try_from_bytes(bytes(3)).unwrap(),
     );
     let calls = f.capacity.calls.clone();
     let grants = f.root.admission().logical_live_grants();

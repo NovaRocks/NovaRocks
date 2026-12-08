@@ -17,10 +17,10 @@
 
 //! Development session output for Worker-authored Participation facts.
 
-use super::{Action, Authorized, BackendObservationControls};
+use super::{Action, Authorized, WorkerObservationControls};
 use novarocks_failpoint::scope::ProcessBinding;
 use novarocks_failpoint::target_binding::ParticipationObservationRecord;
-use novarocks_types::BackendProcessId;
+use novarocks_types::WorkerProcessId;
 use novarocks_worker::{
     ParticipationAbortOrigin, ParticipationLifecycleEvent, ParticipationLifecycleFact,
     ParticipationLifecycleObserver,
@@ -37,7 +37,7 @@ struct OutputState {
 }
 
 struct Ingress {
-    process: BackendProcessId,
+    process: WorkerProcessId,
     state: Arc<OutputState>,
     sender: mpsc::SyncSender<ParticipationLifecycleEvent>,
     worker: thread::Thread,
@@ -45,7 +45,7 @@ struct Ingress {
 
 impl ParticipationLifecycleObserver for Ingress {
     fn try_observe(&self, event: ParticipationLifecycleEvent) {
-        if event.participation.backend_process_id() != self.process
+        if event.participation.worker_process_id() != self.process
             || self.state.closed.load(Ordering::Acquire)
         {
             return;
@@ -68,8 +68,8 @@ impl ParticipationObservationOutput {
         clippy::disallowed_methods,
         reason = "The development role session closes and joins its independent observation output."
     )]
-    pub(crate) fn start(controls: Arc<BackendObservationControls>) -> Result<Option<Self>, String> {
-        let ProcessBinding::Backend(process) = controls.process else {
+    pub(crate) fn start(controls: Arc<WorkerObservationControls>) -> Result<Option<Self>, String> {
+        let ProcessBinding::Worker(process) = controls.process else {
             return Err("Participation output requires a BE role".into());
         };
         let grants = controls
@@ -133,7 +133,7 @@ impl Drop for ParticipationObservationOutput {
 }
 
 fn run_output(
-    controls: Arc<BackendObservationControls>,
+    controls: Arc<WorkerObservationControls>,
     receiver: mpsc::Receiver<ParticipationLifecycleEvent>,
     state: &OutputState,
 ) -> Result<(), String> {
@@ -250,13 +250,13 @@ fn marker_line(kind: ParticipationObservationRecord, event: ParticipationLifecyc
     let participation = event.participation;
     let execution = participation.query_execution_id();
     let mut line = format!(
-        "{} execution_id={}:{}:{} frontend={} backend={} close_epoch={}",
+        "{} execution_id={}:{}:{} coordinator={} backend={} close_epoch={}",
         kind.marker(),
         execution.query_id().high(),
         execution.query_id().low(),
         execution.attempt_id().get(),
-        participation.frontend_process_id(),
-        participation.backend_process_id(),
+        participation.coordinator_process_id(),
+        participation.worker_process_id(),
         event.close_epoch,
     );
     if let ParticipationLifecycleFact::AbortConverged(origin) = event.fact {
@@ -270,17 +270,17 @@ fn marker_line(kind: ParticipationObservationRecord, event: ParticipationLifecyc
 mod tests {
     use super::*;
     use novarocks_execution_contract::task_execution::identity::ParticipationRef;
-    use novarocks_types::{AttemptId, FrontendProcessId, QueryExecutionId, QueryId};
+    use novarocks_types::{AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId};
 
     #[test]
     fn full_participation_observation_queue_does_not_wait_for_the_reader() {
-        let process = BackendProcessId::new_v7();
+        let process = WorkerProcessId::new_v7();
         let state = Arc::new(OutputState::default());
         let (sender, receiver) = mpsc::sync_channel(2);
         let event = ParticipationLifecycleEvent {
             participation: ParticipationRef::new(
                 QueryExecutionId::new(QueryId::new(7, 9), AttemptId::new(1).unwrap()).unwrap(),
-                FrontendProcessId::new_v7(),
+                CoordinatorProcessId::new_v7(),
                 process,
             ),
             close_epoch: 2,

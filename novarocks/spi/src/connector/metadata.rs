@@ -75,7 +75,7 @@ pub struct ConnectorTableIdentity {
 }
 
 /// Maximum durable payload size for one provider-owned physical table object
-/// identifier. This is deliberately far below a frontend durable record budget
+/// identifier. This is deliberately far below a coordinator durable record budget
 /// and is independent from table-handle wire bounds.
 pub const MAX_CONNECTOR_TABLE_OBJECT_ID_BYTES: usize = 256;
 
@@ -83,7 +83,7 @@ pub const MAX_CONNECTOR_TABLE_OBJECT_ID_BYTES: usize = 256;
 ///
 /// Unlike [`ConnectorTableIdentity`], which is a logical name triplet used for
 /// catalog lookup, this value answers whether a lookup still denotes the same
-/// physical object across versions. Core and frontend may compare and persist
+/// physical object across versions. Core and coordinator may compare and persist
 /// it, but must not parse or rewrite its bytes.
 // Design: ADR-0097 (docs/adr/ADR-0097-durable-base-object-identities-remain-opaque.md)
 #[derive(Clone, Eq, Hash, PartialEq)]

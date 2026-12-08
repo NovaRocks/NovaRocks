@@ -494,7 +494,8 @@ mod tests {
         CancelReason, OperationOutcome, ParticipationRef, TaskConclusionProposal, TaskOperationId,
     };
     use novarocks_types::{
-        AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+        AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+        WorkerProcessId,
     };
     use novarocks_worker_decisions::{
         creation::{CreationCost, PayloadId},
@@ -518,8 +519,8 @@ mod tests {
     fn participation() -> ParticipationRef {
         ParticipationRef::new(
             QueryExecutionId::new(QueryId::new(7301, 7302), AttemptId::new(1).unwrap()).unwrap(),
-            FrontendProcessId::new_v7(),
-            BackendProcessId::new_v7(),
+            CoordinatorProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         )
     }
     fn task(c: ParticipationRef, n: u32) -> TaskIdentity {
@@ -527,7 +528,7 @@ mod tests {
             c.query_execution_id(),
             StageId::new(1).unwrap(),
             TaskId::new(n).unwrap(),
-            c.backend_process_id(),
+            c.worker_process_id(),
         )
     }
     fn operation(n: u8) -> TaskOperationId {

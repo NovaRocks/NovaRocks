@@ -40,7 +40,7 @@ pub(super) fn created_for(line: &str, binding: &StatementExecutionBinding) -> Re
         "{}:{}:{}",
         binding.query_id_hi, binding.query_id_lo, binding.attempt_id
     );
-    if field("execution_id")? != execution || field("backend")? != binding.backend_process_id {
+    if field("execution_id")? != execution || field("backend")? != binding.worker_process_id {
         return Ok(false);
     }
     ensure!(
@@ -70,13 +70,13 @@ impl<T> Drop for JoinedThread<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_types::{AttemptId, BackendProcessId, QueryExecutionId, QueryId};
+    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, WorkerProcessId};
     fn binding() -> StatementExecutionBinding {
         StatementExecutionBinding::new(
             "exact-session".into(),
             "q1".into(),
             0,
-            BackendProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
             QueryExecutionId::new(QueryId::new(10, 20), AttemptId::new(1).unwrap()).unwrap(),
         )
         .unwrap()
@@ -87,15 +87,15 @@ mod tests {
         let line = format!(
             "{} execution_id=10:20:1 stage=2 task=3 backend={}",
             novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED,
-            binding.backend_process_id
+            binding.worker_process_id
         );
         assert!(created_for(&line, &binding).unwrap());
         assert!(!created_for(&line.replace("10:20:1", "10:21:1"), &binding).unwrap());
         assert!(
             !created_for(
                 &line.replace(
-                    &binding.backend_process_id,
-                    &BackendProcessId::new_v7().to_string()
+                    &binding.worker_process_id,
+                    &WorkerProcessId::new_v7().to_string()
                 ),
                 &binding
             )

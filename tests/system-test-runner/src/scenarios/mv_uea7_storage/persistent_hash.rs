@@ -72,7 +72,7 @@ struct CreatedView {
 #[derive(Serialize, Eq, PartialEq)]
 struct ProcessInventory {
     roles: Vec<ProcessLaunchIdentity>,
-    backend_process_ids: Vec<String>,
+    worker_process_ids: Vec<String>,
 }
 
 pub(super) fn verify(
@@ -154,9 +154,9 @@ pub(super) fn verify(
                     .iter()
                     .all(|a| peer_processes.roles.iter().all(|b| a.pid != b.pid))
                     && primary_processes
-                        .backend_process_ids
+                        .worker_process_ids
                         .iter()
-                        .all(|id| !peer_processes.backend_process_ids.contains(id)),
+                        .all(|id| !peer_processes.worker_process_ids.contains(id)),
                 "persistent hash writers did not use two distinct process sets"
             );
             let mut session = SqlSession::new(
@@ -359,26 +359,26 @@ fn require_frozen_hash_layout(
 
 fn inventory(cluster: &CrossProcessCluster) -> Result<ProcessInventory> {
     let roles = cluster.recheck_live_process_launch_identities()?;
-    let topology = cluster.launched_backend_topology()?;
+    let topology = cluster.launched_worker_topology()?;
     ensure!(
         roles.len() == 4
             && topology.len() == 3
             && topology.iter().all(|row| row.is_eligible_live())
     );
-    let backend_process_ids = topology
+    let worker_process_ids = topology
         .into_iter()
         .map(|row| row.verified_process_id().map(|id| id.to_string()))
         .collect::<Result<_>>()?;
     ensure!(roles == cluster.recheck_live_process_launch_identities()?);
     Ok(ProcessInventory {
         roles,
-        backend_process_ids,
+        worker_process_ids,
     })
 }
 
 fn tasks(cluster: &CrossProcessCluster) -> Result<Vec<f64>> {
     (0..cluster.be_count())
-        .map(|index| cluster.backend_task_execution_tasks_created(index))
+        .map(|index| cluster.worker_task_execution_tasks_created(index))
         .collect()
 }
 

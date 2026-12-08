@@ -161,7 +161,7 @@ impl QueryCpuExecutorConfig {
     }
 }
 
-/// The Frontend process holds this unique owner for its entire lifetime.
+/// The Coordinator process holds this unique owner for its entire lifetime.
 ///
 /// Query sessions receive only [`QueryCpuExecutor`], so closing or dropping a
 /// session cannot close the CPU queue or join its fixed workers.

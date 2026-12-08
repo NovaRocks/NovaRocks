@@ -1271,7 +1271,7 @@ mod scan_split {
         // Final: the frozen window over every gathered partial row.
         assert_eq!(window(&consumer), (0, Some(2), 1, false, true));
         // The Final publishes the receiver's layout unchanged, so the
-        // receiver carries the result labels the frontend declared.
+        // receiver carries the result labels the coordinator declared.
         assert_eq!(
             consumer.graph().nodes()[0]
                 .output_layout()

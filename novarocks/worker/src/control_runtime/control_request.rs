@@ -1755,7 +1755,7 @@ mod tests {
         AcquireParticipationAdmissionTicket, AdmissionEpochCapability, AdmissionTicketId,
     };
     use novarocks_types::{
-        AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId,
+        AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, WorkerProcessId,
     };
     use novarocks_worker_decisions::{admission::AdmissionTicketConfig, control::ControlConfig};
     use std::{collections::BTreeMap, num::NonZeroUsize, time::Duration};
@@ -1835,7 +1835,7 @@ mod tests {
             )
             .unwrap();
             let runtime = ActorRuntime::new();
-            let backend = BackendProcessId::new_v7();
+            let backend = WorkerProcessId::new_v7();
             let core = ControlCore::new(
                 backend,
                 ControlConfig {
@@ -1874,7 +1874,7 @@ mod tests {
             let participation = ParticipationRef::new(
                 QueryExecutionId::new(QueryId::new(7001, 7002), AttemptId::new(1).unwrap())
                     .unwrap(),
-                FrontendProcessId::new_v7(),
+                CoordinatorProcessId::new_v7(),
                 backend,
             );
             Self {

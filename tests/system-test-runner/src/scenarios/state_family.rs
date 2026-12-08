@@ -9,9 +9,9 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![Box::new(WipeStartRebuild)]
 }
 
-/// Destroy the whole frontend durable store and prove the lake is the truth.
+/// Destroy the whole coordinator durable store and prove the lake is the truth.
 ///
-/// The frontend's durable store carries only a catalog desired-state projection
+/// The coordinator's durable store carries only a catalog desired-state projection
 /// and rebuildable accelerators. Wiping it must therefore lose the *attachment*
 /// while losing none of the *data*: re-attaching the same warehouse has to
 /// reproduce every row from the lake alone.
@@ -21,7 +21,7 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
 /// the wipe did anything at all — a wipe that silently removed nothing would
 /// otherwise let every later assertion pass for the wrong reason. Second, the
 /// post-wipe catalog is a brand-new attachment, so its connector incarnation is
-/// freshly minted and the rows it serves cannot have come from frontend state
+/// freshly minted and the rows it serves cannot have come from coordinator state
 /// that survived. The backends are deliberately left running, so their warm
 /// connector bindings are exactly the thing a weaker assertion would mistake
 /// for recovery.
@@ -45,7 +45,7 @@ impl Scenario for WipeStartRebuild {
     }
 
     // No `launch_config` override is needed: backends self-register, so the
-    // restarted frontend rebuilds membership from their announcements and the
+    // restarted coordinator rebuilds membership from their announcements and the
     // destroyed store contributes nothing to the topology barrier.
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
@@ -81,7 +81,7 @@ impl Scenario for WipeStartRebuild {
 
         // A local view in a non-external catalog is the one user-visible
         // behaviour this series changes: it is process runtime state now, so it
-        // must not survive the frontend that defined it. Its body is
+        // must not survive the coordinator that defined it. Its body is
         // catalog-free on purpose, so its later absence is attributable to the
         // registry being process-local rather than to the attachment going away.
         connection
@@ -96,7 +96,7 @@ impl Scenario for WipeStartRebuild {
             local == vec![1],
             "unexpected local view rows before the wipe: {local:?}"
         );
-        context.action("defined a local view that resolves on the defining frontend");
+        context.action("defined a local view that resolves on the defining coordinator");
 
         drop(connection);
         let deadline = context.deadline();
@@ -145,11 +145,11 @@ impl Scenario for WipeStartRebuild {
         context.action("re-attached the same warehouse and reproduced every row from the lake");
 
         // The local view must be gone, and for the right reason: the registry
-        // never outlives its frontend.
+        // never outlives its coordinator.
         let local_after = connection.execute("SELECT * FROM local_probe");
         let local_error = match local_after {
             Ok(rows) => anyhow::bail!(
-                "a local view outlived the frontend incarnation that defined it: {rows:?}"
+                "a local view outlived the coordinator incarnation that defined it: {rows:?}"
             ),
             Err(StatementFailure::Trino(error)) => error.message,
             Err(error) => return Err(error.into()),
@@ -158,7 +158,7 @@ impl Scenario for WipeStartRebuild {
             local_error.contains("local_probe"),
             "expected the local view to be unresolvable after the restart, got: {local_error}"
         );
-        context.action("verified the local view did not outlive its frontend");
+        context.action("verified the local view did not outlive its coordinator");
 
         connection
             .execute("DROP CATALOG wipe_after")

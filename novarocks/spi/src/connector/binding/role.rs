@@ -211,7 +211,7 @@ impl ConnectorReadAttemptCapabilities {
 /// would produce writes it could never commit. Completeness is therefore a
 /// property of the type, not a runtime check a caller might skip.
 ///
-/// The directions here are the frontend's half of the pair: it encodes the
+/// The directions here are the coordinator's half of the pair: it encodes the
 /// handles it sends and decodes the fragments it receives. It is given no way
 /// to forge a fragment or to interpret a handle.
 #[derive(Clone)]
@@ -242,7 +242,7 @@ impl ConnectorControlWriteBinding {
     }
 
     /// The begin/finish/abort/reconcile authority for this generation. It is
-    /// the only path to an external commit, and it lives on the frontend only.
+    /// the only path to an external commit, and it lives on the coordinator only.
     pub fn session(&self) -> Arc<dyn ConnectorWriteSessionControl> {
         Arc::clone(&self.session)
     }
@@ -452,7 +452,7 @@ pub trait ConnectorWriteLayoutExecution: Send + Sync {
 
 /// The complete BE write group for one exact execution generation.
 ///
-/// Like its frontend counterpart every member is required, so a backend cannot
+/// Like its coordinator counterpart every member is required, so a backend cannot
 /// open writers it has no way to describe the results of. The directions are
 /// the mirror image: the backend decodes the handles it is given and encodes
 /// the fragments it produces, and it is given no commit authority at all.

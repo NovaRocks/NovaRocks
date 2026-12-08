@@ -87,7 +87,7 @@ impl QueryTaskExecution {
         };
         self.dispatcher
             .validate_queue_request(TaskOperationQueueRequest::task_update(
-                producer.backend_process_id(),
+                producer.worker_process_id(),
                 &input,
             ))?;
         let stage = self

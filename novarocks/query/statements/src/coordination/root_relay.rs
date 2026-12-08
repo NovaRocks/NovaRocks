@@ -15,12 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The Frontend side of one ordered root stream, independent of transport.
+//! The Coordinator side of one ordered root stream, independent of transport.
 //!
 //! The frontier decides the next read, accepts each reply in sequence and
 //! records delivery receipts. It keeps three frontiers apart:
 //!
-//! * `next_wanted` -- the next item this Frontend asks for;
+//! * `next_wanted` -- the next item this Coordinator asks for;
 //! * validated -- data accepted and handed to delivery, at most
 //!   [`ROOT_RELAY_WINDOW`] items ahead of consumption;
 //! * `consumed_through` -- the last data item whose delivery receipt completed,
@@ -65,7 +65,7 @@ pub enum RootRelayError {
     /// An item kind this read could not produce (for example ACK-only to a
     /// data request, or data for CountOnly).
     UnexpectedOutcome,
-    /// The wanted item was retired before this Frontend read it.
+    /// The wanted item was retired before this Coordinator read it.
     Retired,
     /// End does not match the rows or row boundary delivered before it.
     EndMismatch,
@@ -157,7 +157,7 @@ pub enum RootRelayStep {
     Acknowledged,
 }
 
-/// One root stream's Frontend frontiers.
+/// One root stream's Coordinator frontiers.
 #[derive(Clone, Debug)]
 pub struct RootRelayFrontier {
     root: TaskIdentity,
@@ -410,16 +410,14 @@ mod tests {
     use bytes::Bytes;
     use novarocks_execution_contract::root_result::{RootResultData, RootResultReply};
     use novarocks_result_types::RootProfileId;
-    use novarocks_types::{
-        AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
-    };
+    use novarocks_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId};
 
     fn root() -> TaskIdentity {
         TaskIdentity::new(
             QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            BackendProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         )
     }
     fn seq(value: u64) -> NonZeroU64 {

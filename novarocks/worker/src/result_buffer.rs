@@ -1630,7 +1630,7 @@ mod tests {
     use novarocks_execution::runtime::task::io::ResultAbort;
     use novarocks_types::SlotId;
     use novarocks_types::identity::{
-        AttemptId, BackendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+        AttemptId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
     };
 
     fn granted_result_credit(admission: ResultWriteAdmission) -> ResultWriteCredit {
@@ -2057,7 +2057,7 @@ mod tests {
             query_execution,
             StageId::new(seed).expect("nonzero stage"),
             TaskId::new(seed).expect("nonzero task"),
-            BackendProcessId::new_v7(),
+            WorkerProcessId::new_v7(),
         )
     }
 

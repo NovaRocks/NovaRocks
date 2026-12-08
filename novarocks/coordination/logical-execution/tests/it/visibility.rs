@@ -232,7 +232,7 @@ fn stop_observation_never_replaces_original_authoritative_failure() {
         activation(1).execution(),
         novarocks_types::StageId::new(2).unwrap(),
         novarocks_types::TaskId::new(1).unwrap(),
-        root(1).backend_process_id(),
+        root(1).worker_process_id(),
     );
     let selected = SelectedTaskTermination::new(
         producer,
@@ -293,7 +293,7 @@ fn finish_with_original_failure(
             activation(1).execution(),
             novarocks_types::StageId::new(2).unwrap(),
             novarocks_types::TaskId::new(1).unwrap(),
-            root(1).backend_process_id(),
+            root(1).worker_process_id(),
         ),
         selected_original_failure().detail().clone(),
     );

@@ -37,27 +37,26 @@ use novarocks_proto_codec::lifecycle::{QueryExecutionId, QueryTerminationReason}
 use novarocks_types::UniqueId;
 
 use crate::{
-    BackendDataRuntime,
+    WorkerDataRuntime,
     runtime_filter_install::DecodedRuntimeFilterContribution,
     runtime_filter_rpc::{
-        BackendRpcContributionRouteIdentity, BackendRpcDeliveryRouteIdentity,
-        BackendRpcProducerInstanceRouteIdentity, BackendRpcRouteIdentity,
-        BackendRuntimeFilterEnvelope, BackendRuntimeFilterEnvelopeIngress,
-        runtime_filter_envelope_encoded_len,
+        BackendRpcDeliveryRouteIdentity, BackendRpcProducerInstanceRouteIdentity,
+        WorkerRpcContributionRouteIdentity, WorkerRpcRouteIdentity, WorkerRuntimeFilterEnvelope,
+        WorkerRuntimeFilterEnvelopeIngress, runtime_filter_envelope_encoded_len,
     },
     runtime_filter_transport::{
-        BackendRpcRuntimeFilterTransportEnvelope, BackendRuntimeFilterEnvelopeSink,
-        BackendRuntimeFilterRetryPolicy, BackendRuntimeFilterSinkCompletion,
-        BackendRuntimeFilterSinkSubmitOutcome, BackendRuntimeFilterTransportFailureReason,
-        GrpcRuntimeFilterEnvelopeSink,
+        BackendRpcRuntimeFilterTransportEnvelope, GrpcRuntimeFilterEnvelopeSink,
+        WorkerRuntimeFilterEnvelopeSink, WorkerRuntimeFilterRetryPolicy,
+        WorkerRuntimeFilterSinkCompletion, WorkerRuntimeFilterSinkSubmitOutcome,
+        WorkerRuntimeFilterTransportFailureReason,
     },
 };
 use novarocks_worker::runtime_filter::domain::{
-    BackendChannelIdentity, BackendEnvelopeKind, BackendFrontendFeedbackSink, BackendIngressResult,
-    BackendMaterializedDelivery, BackendMaterializedDeliverySink, BackendParticipantInstall,
-    BackendRouteDecision, BackendRoutingError, BackendRuntimeFilterEvent,
-    BackendRuntimeFilterEventObserver, BackendTransportEventIdentity, BackendTransportEventKind,
-    BackendTransportFailOpenReason,
+    BackendChannelIdentity, BackendEnvelopeKind, BackendIngressResult, BackendMaterializedDelivery,
+    BackendMaterializedDeliverySink, BackendParticipantInstall, BackendRouteDecision,
+    BackendRoutingError, BackendTransportEventIdentity, BackendTransportEventKind,
+    BackendTransportFailOpenReason, WorkerCoordinatorFeedbackSink, WorkerRuntimeFilterEvent,
+    WorkerRuntimeFilterEventObserver,
 };
 use novarocks_worker::runtime_filter::execution_session::RuntimeFilterParticipantOutbound;
 use novarocks_worker::runtime_filter::observation::{
@@ -80,12 +79,12 @@ const DELIVERY_REJECTION: &str = "runtime filter ingress rejected [artifact-deli
 /// This factory materializes only the Worker participant's sealed RPC
 /// envelope/transport bridge. It owns neither the attempt registry nor the
 /// exact-context lookup used to decide which participant may receive a frame.
-pub struct BackendRuntimeFilterParticipantFactory {
-    runtime: BackendDataRuntime,
+pub struct WorkerRuntimeFilterParticipantFactory {
+    runtime: WorkerDataRuntime,
 }
 
-impl BackendRuntimeFilterParticipantFactory {
-    pub fn new(runtime: BackendDataRuntime) -> Self {
+impl WorkerRuntimeFilterParticipantFactory {
+    pub fn new(runtime: WorkerDataRuntime) -> Self {
         Self { runtime }
     }
 
@@ -109,7 +108,7 @@ impl BackendRuntimeFilterParticipantFactory {
                 "runtime filter install does not match the query execution attempt",
             ));
         }
-        let transport_policy = BackendRuntimeFilterRetryPolicy::new(
+        let transport_policy = WorkerRuntimeFilterRetryPolicy::new(
             lifecycle.transport_retry_interval,
             lifecycle.transport_max_attempts,
             lifecycle.transport_deadline,
@@ -190,7 +189,7 @@ enum AcceptedContributionRetryRendezvousState {
     Idle,
     Armed {
         channel_id: RuntimeFilterChannelId,
-        route: BackendRpcContributionRouteIdentity,
+        route: WorkerRpcContributionRouteIdentity,
     },
     DuplicateObserved,
 }
@@ -208,7 +207,7 @@ impl AcceptedContributionRetryRendezvous {
     fn arm(
         &self,
         channel_id: RuntimeFilterChannelId,
-        route: BackendRpcContributionRouteIdentity,
+        route: WorkerRpcContributionRouteIdentity,
         claim: crate::test_controls::RpcFaultClaim,
     ) {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
@@ -220,7 +219,7 @@ impl AcceptedContributionRetryRendezvous {
         &self,
         kind: BackendEnvelopeKind,
         channel_id: RuntimeFilterChannelId,
-        route: BackendRpcRouteIdentity,
+        route: WorkerRpcRouteIdentity,
     ) {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         let AcceptedContributionRetryRendezvousState::Armed {
@@ -232,7 +231,7 @@ impl AcceptedContributionRetryRendezvous {
         };
         if kind == BackendEnvelopeKind::Contribution
             && channel_id == armed_channel_id
-            && route == BackendRpcRouteIdentity::Contribution(armed_route)
+            && route == WorkerRpcRouteIdentity::Contribution(armed_route)
         {
             *state = AcceptedContributionRetryRendezvousState::DuplicateObserved;
             self.changed.notify_all();
@@ -277,8 +276,8 @@ impl RuntimeFilterParticipant {
         execution_id: QueryExecutionId,
         install: BackendParticipantInstall,
         state: Arc<WorkerRuntimeFilterParticipant>,
-        transport_policy: BackendRuntimeFilterRetryPolicy,
-        transport_sink: Arc<dyn BackendRuntimeFilterEnvelopeSink>,
+        transport_policy: WorkerRuntimeFilterRetryPolicy,
+        transport_sink: Arc<dyn WorkerRuntimeFilterEnvelopeSink>,
         observation: Option<novarocks_memory::LaneShards>,
     ) -> Result<Arc<Self>, RuntimeFilterContractError> {
         let outbound = Arc::new(BackendParticipantOutbound::new(
@@ -345,7 +344,7 @@ impl RuntimeFilterParticipant {
         bindings
     }
 
-    pub(crate) fn admits_frontend_feedback_carrier(&self, task_key: UniqueId) -> bool {
+    pub(crate) fn admits_coordinator_feedback_carrier(&self, task_key: UniqueId) -> bool {
         self.outbound
             .install
             .required_scope_feedback_task()
@@ -354,7 +353,7 @@ impl RuntimeFilterParticipant {
 
     /// The session of a fragment whose program binds exactly `bindings`.
     ///
-    /// The frontend deploys every binding of a fragment to each of its
+    /// The coordinator deploys every binding of a fragment to each of its
     /// instances, so the program's bindings and the ones installed here for
     /// this instance must be the same set. A program binding this participant
     /// does not host would find no channel to bind, and a hosted binding the
@@ -383,10 +382,7 @@ impl RuntimeFilterParticipant {
         self.session_for_task(execution_id, task_key, !bindings.is_empty())
     }
 
-    pub fn dispatch_envelope(
-        &self,
-        envelope: BackendRuntimeFilterEnvelope,
-    ) -> BackendIngressResult {
+    pub fn dispatch_envelope(&self, envelope: WorkerRuntimeFilterEnvelope) -> BackendIngressResult {
         let closed = self
             .dispatch_closed
             .read()
@@ -412,7 +408,7 @@ impl RuntimeFilterParticipant {
 
     fn dispatch_admitted_envelope(
         &self,
-        envelope: BackendRuntimeFilterEnvelope,
+        envelope: WorkerRuntimeFilterEnvelope,
     ) -> BackendIngressResult {
         let kind = envelope.kind();
         let channel_id = envelope.channel_id();
@@ -445,7 +441,7 @@ impl RuntimeFilterParticipant {
     pub fn arm_accepted_contribution_retry_rendezvous(
         &self,
         channel_id: RuntimeFilterChannelId,
-        route: BackendRpcContributionRouteIdentity,
+        route: WorkerRpcContributionRouteIdentity,
         claim: crate::test_controls::RpcFaultClaim,
     ) {
         self.accepted_contribution_retry_rendezvous
@@ -462,7 +458,7 @@ impl RuntimeFilterParticipant {
 
     fn dispatch_delivery_envelope(
         &self,
-        envelope: BackendRuntimeFilterEnvelope,
+        envelope: WorkerRuntimeFilterEnvelope,
     ) -> BackendIngressResult {
         let Some(identity) = envelope.route_identity().as_delivery() else {
             return rejected(DELIVERY_REJECTION);
@@ -483,7 +479,7 @@ impl RuntimeFilterParticipant {
 
     fn dispatch_producer_envelope(
         &self,
-        envelope: BackendRuntimeFilterEnvelope,
+        envelope: WorkerRuntimeFilterEnvelope,
     ) -> BackendIngressResult {
         let Some(identity) = envelope.route_identity().as_contribution() else {
             return rejected(
@@ -520,7 +516,7 @@ impl RuntimeFilterParticipant {
 
     fn dispatch_producer_failure(
         &self,
-        envelope: BackendRuntimeFilterEnvelope,
+        envelope: WorkerRuntimeFilterEnvelope,
     ) -> BackendIngressResult {
         let Some(identity) = envelope.route_identity().as_producer_instance() else {
             return rejected(
@@ -549,8 +545,8 @@ impl RuntimeFilterParticipant {
     /// The attempt owner installs a weak egress only after control attachment.
     /// A participant never owns that queue, so lifecycle retirement cannot form
     /// a query-retention cycle through a background feedback publisher.
-    pub fn set_frontend_feedback_sink(&self, sink: Weak<dyn BackendFrontendFeedbackSink>) {
-        self.state.set_frontend_feedback_sink(sink);
+    pub fn set_coordinator_feedback_sink(&self, sink: Weak<dyn WorkerCoordinatorFeedbackSink>) {
+        self.state.set_coordinator_feedback_sink(sink);
     }
 
     #[allow(
@@ -601,28 +597,28 @@ impl RuntimeFilterParticipant {
     }
 }
 
-impl BackendRuntimeFilterEnvelopeIngress for RuntimeFilterParticipant {
-    fn accept(&self, envelope: BackendRuntimeFilterEnvelope) -> BackendIngressResult {
+impl WorkerRuntimeFilterEnvelopeIngress for RuntimeFilterParticipant {
+    fn accept(&self, envelope: WorkerRuntimeFilterEnvelope) -> BackendIngressResult {
         self.dispatch_envelope(envelope)
     }
 }
 
 struct BackendParticipantOutbound {
     install: BackendParticipantInstall,
-    transport_policy: BackendRuntimeFilterRetryPolicy,
-    transport_sink: Arc<dyn BackendRuntimeFilterEnvelopeSink>,
+    transport_policy: WorkerRuntimeFilterRetryPolicy,
+    transport_sink: Arc<dyn WorkerRuntimeFilterEnvelopeSink>,
     next_delivery_sequence: AtomicU64,
     observation: Arc<RuntimeFilterObservationEmitter>,
     memory_delivery: Option<RuntimeFilterWorkDelivery>,
     pending_transport:
-        Mutex<BTreeMap<BackendRpcRouteIdentity, VecDeque<(BackendTransportEventIdentity, usize)>>>,
+        Mutex<BTreeMap<WorkerRpcRouteIdentity, VecDeque<(BackendTransportEventIdentity, usize)>>>,
 }
 
 impl BackendParticipantOutbound {
     fn new(
         install: BackendParticipantInstall,
-        transport_policy: BackendRuntimeFilterRetryPolicy,
-        transport_sink: Arc<dyn BackendRuntimeFilterEnvelopeSink>,
+        transport_policy: WorkerRuntimeFilterRetryPolicy,
+        transport_sink: Arc<dyn WorkerRuntimeFilterEnvelopeSink>,
         observation: Arc<RuntimeFilterObservationEmitter>,
         memory_delivery: Option<RuntimeFilterWorkDelivery>,
     ) -> Self {
@@ -647,11 +643,11 @@ impl BackendParticipantOutbound {
         local_partition_count: u32,
         contribution: novarocks_execution::runtime_filter::RuntimeFilterContribution,
     ) -> Result<(), RuntimeFilterContractViolation> {
-        let envelope = BackendRuntimeFilterEnvelope::new(
+        let envelope = WorkerRuntimeFilterEnvelope::new(
             BackendEnvelopeKind::Contribution,
             self.install.participant(),
             channel_id,
-            BackendRpcRouteIdentity::contribution(BackendRpcContributionRouteIdentity::new(
+            WorkerRpcRouteIdentity::contribution(WorkerRpcContributionRouteIdentity::new(
                 binding_id,
                 task_key,
                 partition,
@@ -687,11 +683,11 @@ impl BackendParticipantOutbound {
         sequence: novarocks_execution::runtime_filter::ProducerSequence,
         local_partition_count: u32,
     ) -> Result<(), RuntimeFilterContractViolation> {
-        let envelope = BackendRuntimeFilterEnvelope::new(
+        let envelope = WorkerRuntimeFilterEnvelope::new(
             BackendEnvelopeKind::ProducerClosed,
             self.install.participant(),
             channel_id,
-            BackendRpcRouteIdentity::contribution(BackendRpcContributionRouteIdentity::new(
+            WorkerRpcRouteIdentity::contribution(WorkerRpcContributionRouteIdentity::new(
                 binding_id,
                 task_key,
                 partition,
@@ -725,11 +721,11 @@ impl BackendParticipantOutbound {
         task_key: UniqueId,
         reason: novarocks_execution::runtime_filter::RuntimeFilterProducerFailure,
     ) -> Result<(), RuntimeFilterContractViolation> {
-        let envelope = BackendRuntimeFilterEnvelope::new(
+        let envelope = WorkerRuntimeFilterEnvelope::new(
             BackendEnvelopeKind::ProducerUnavailable,
             self.install.participant(),
             channel_id,
-            BackendRpcRouteIdentity::producer_instance(
+            WorkerRpcRouteIdentity::producer_instance(
                 BackendRpcProducerInstanceRouteIdentity::new(binding_id, task_key),
             ),
             None,
@@ -751,7 +747,7 @@ impl BackendParticipantOutbound {
         channel_id: novarocks_execution::runtime_filter::RuntimeFilterChannelId,
         binding_id: novarocks_execution::runtime_filter::RuntimeFilterBindingId,
         kind: BackendEnvelopeKind,
-        envelope: BackendRuntimeFilterEnvelope,
+        envelope: WorkerRuntimeFilterEnvelope,
     ) -> Result<(), RuntimeFilterContractViolation> {
         let decision = match self
             .install
@@ -796,12 +792,12 @@ impl BackendParticipantOutbound {
         delivery: &BackendMaterializedDelivery,
         route_edge_id: novarocks_worker::runtime_filter::domain::BackendRouteEdgeId,
         sequence: novarocks_worker::runtime_filter::domain::BackendTransportSequence,
-    ) -> Result<BackendRuntimeFilterEnvelope, RuntimeFilterContractViolation> {
-        BackendRuntimeFilterEnvelope::new(
+    ) -> Result<WorkerRuntimeFilterEnvelope, RuntimeFilterContractViolation> {
+        WorkerRuntimeFilterEnvelope::new(
             delivery.kind(),
             self.install.participant(),
             delivery.channel_id(),
-            BackendRpcRouteIdentity::delivery(BackendRpcDeliveryRouteIdentity::new(
+            WorkerRpcRouteIdentity::delivery(BackendRpcDeliveryRouteIdentity::new(
                 route_edge_id,
                 sequence,
             )),
@@ -824,7 +820,7 @@ impl BackendParticipantOutbound {
     fn dispatch_remote_envelope_decision(
         &self,
         decision: &BackendRouteDecision,
-        envelope: BackendRuntimeFilterEnvelope,
+        envelope: WorkerRuntimeFilterEnvelope,
         binding_id: novarocks_execution::runtime_filter::RuntimeFilterBindingId,
     ) -> Result<(), RuntimeFilterContractViolation> {
         for route in decision.remote_routes() {
@@ -836,7 +832,7 @@ impl BackendParticipantOutbound {
     fn submit_remote(
         &self,
         route: novarocks_worker::runtime_filter::domain::BackendRemoteRoute,
-        envelope: BackendRuntimeFilterEnvelope,
+        envelope: WorkerRuntimeFilterEnvelope,
         binding_id: novarocks_execution::runtime_filter::RuntimeFilterBindingId,
     ) -> Result<(), RuntimeFilterContractViolation> {
         self.drain_transport_completions();
@@ -874,7 +870,7 @@ impl BackendParticipantOutbound {
             return Ok(());
         };
         match self.transport_sink.try_send(route, envelope) {
-            BackendRuntimeFilterSinkSubmitOutcome::Submitted => {
+            WorkerRuntimeFilterSinkSubmitOutcome::Submitted => {
                 self.pending_transport
                     .lock()
                     .unwrap_or_else(|error| error.into_inner())
@@ -883,8 +879,8 @@ impl BackendParticipantOutbound {
                     .push_back((identity, bytes));
                 self.record_transport(identity, BackendTransportEventKind::Sent, bytes);
             }
-            BackendRuntimeFilterSinkSubmitOutcome::QueueFull
-            | BackendRuntimeFilterSinkSubmitOutcome::Shutdown => {
+            WorkerRuntimeFilterSinkSubmitOutcome::QueueFull
+            | WorkerRuntimeFilterSinkSubmitOutcome::Shutdown => {
                 self.record_transport(
                     identity,
                     BackendTransportEventKind::FailedOpen(BackendTransportFailOpenReason::Deadline),
@@ -915,7 +911,7 @@ impl BackendParticipantOutbound {
         bytes: usize,
     ) {
         self.observation
-            .record(BackendRuntimeFilterEvent::TransportEnvelope {
+            .record(WorkerRuntimeFilterEvent::TransportEnvelope {
                 identity,
                 kind,
                 bytes,
@@ -925,23 +921,23 @@ impl BackendParticipantOutbound {
     fn drain_transport_completions(&self) {
         while let Some(completion) = self.transport_sink.try_recv_completion() {
             let (route_identity, kind, terminal) = match completion {
-                BackendRuntimeFilterSinkCompletion::Ack(route_identity, status) => (
+                WorkerRuntimeFilterSinkCompletion::Ack(route_identity, status) => (
                     route_identity,
                     BackendTransportEventKind::Acked(status),
                     true,
                 ),
-                BackendRuntimeFilterSinkCompletion::Retried(route_identity) => {
+                WorkerRuntimeFilterSinkCompletion::Retried(route_identity) => {
                     (route_identity, BackendTransportEventKind::Retried, false)
                 }
-                BackendRuntimeFilterSinkCompletion::TransportFailure(route_identity, _, reason) => {
+                WorkerRuntimeFilterSinkCompletion::TransportFailure(route_identity, _, reason) => {
                     let reason = match reason {
-                        BackendRuntimeFilterTransportFailureReason::Deadline => {
+                        WorkerRuntimeFilterTransportFailureReason::Deadline => {
                             BackendTransportFailOpenReason::Deadline
                         }
-                        BackendRuntimeFilterTransportFailureReason::AttemptsExhausted => {
+                        WorkerRuntimeFilterTransportFailureReason::AttemptsExhausted => {
                             BackendTransportFailOpenReason::AttemptsExhausted
                         }
-                        BackendRuntimeFilterTransportFailureReason::ContractRejected => {
+                        WorkerRuntimeFilterTransportFailureReason::ContractRejected => {
                             BackendTransportFailOpenReason::ContractRejected
                         }
                     };
@@ -1097,7 +1093,7 @@ mod tests {
 
     use super::*;
     use crate::runtime_filter_transport::{
-        BackendRuntimeFilterSinkCompletion, BackendRuntimeFilterSinkSubmitOutcome,
+        WorkerRuntimeFilterSinkCompletion, WorkerRuntimeFilterSinkSubmitOutcome,
     };
     use novarocks_worker::runtime_filter::artifact::{ArtifactKind, ConsumerArtifactProfile};
     use novarocks_worker::runtime_filter::codec::artifact as artifact_codec;
@@ -1107,26 +1103,26 @@ mod tests {
         BackendOutboundMaterializationGroup, BackendParticipantIdentity,
         BackendProducerOpenMetadata, BackendRemoteRoute, BackendRouteEdgeId, BackendRouteEndpoint,
         BackendRoutePeer, BackendRouteRole, BackendRoutingChannel, BackendRoutingEdge,
-        BackendRoutingShard, BackendRuntimeFilterSession,
+        BackendRoutingShard, WorkerRuntimeFilterSession,
     };
-    use novarocks_worker::runtime_filter::fixture::BackendRuntimeFilterFixture;
+    use novarocks_worker::runtime_filter::fixture::WorkerRuntimeFilterFixture;
 
     impl RuntimeFilterParticipant {
         fn from_test_parts(
             execution_id: QueryExecutionId,
             install: BackendParticipantInstall,
             observation: Arc<RuntimeFilterObservationEmitter>,
-            transport_policy: BackendRuntimeFilterRetryPolicy,
+            transport_policy: WorkerRuntimeFilterRetryPolicy,
             producer_sessions: BTreeMap<
                 novarocks_execution::runtime_filter::RuntimeFilterBindingId,
-                Arc<BackendRuntimeFilterSession>,
+                Arc<WorkerRuntimeFilterSession>,
             >,
             consumer_sessions: BTreeMap<
                 novarocks_execution::runtime_filter::RuntimeFilterBindingId,
-                Arc<BackendRuntimeFilterSession>,
+                Arc<WorkerRuntimeFilterSession>,
             >,
             memory: Arc<MemTracker>,
-            transport_sink: Arc<dyn BackendRuntimeFilterEnvelopeSink>,
+            transport_sink: Arc<dyn WorkerRuntimeFilterEnvelopeSink>,
         ) -> Result<Arc<Self>, RuntimeFilterContractError> {
             let state = Arc::new(WorkerRuntimeFilterParticipant::new(
                 install.clone(),
@@ -1152,12 +1148,12 @@ mod tests {
         target: Arc<RuntimeFilterParticipant>,
     }
 
-    impl BackendRuntimeFilterEnvelopeSink for ForwardingSink {
+    impl WorkerRuntimeFilterEnvelopeSink for ForwardingSink {
         fn try_send(
             &self,
             _route: BackendRemoteRoute,
             envelope: BackendRpcRuntimeFilterTransportEnvelope,
-        ) -> BackendRuntimeFilterSinkSubmitOutcome {
+        ) -> WorkerRuntimeFilterSinkSubmitOutcome {
             let (envelope, _) = envelope.into_parts();
             let result = self.target.dispatch_envelope((*envelope).clone());
             assert!(
@@ -1179,10 +1175,10 @@ mod tests {
                 "replayed remote envelope rejected: {:?}",
                 replay.rejection_reason()
             );
-            BackendRuntimeFilterSinkSubmitOutcome::Submitted
+            WorkerRuntimeFilterSinkSubmitOutcome::Submitted
         }
 
-        fn try_recv_completion(&self) -> Option<BackendRuntimeFilterSinkCompletion> {
+        fn try_recv_completion(&self) -> Option<WorkerRuntimeFilterSinkCompletion> {
             None
         }
 
@@ -1191,16 +1187,16 @@ mod tests {
 
     struct DiscardSink;
 
-    impl BackendRuntimeFilterEnvelopeSink for DiscardSink {
+    impl WorkerRuntimeFilterEnvelopeSink for DiscardSink {
         fn try_send(
             &self,
             _route: BackendRemoteRoute,
             _envelope: BackendRpcRuntimeFilterTransportEnvelope,
-        ) -> BackendRuntimeFilterSinkSubmitOutcome {
-            BackendRuntimeFilterSinkSubmitOutcome::Submitted
+        ) -> WorkerRuntimeFilterSinkSubmitOutcome {
+            WorkerRuntimeFilterSinkSubmitOutcome::Submitted
         }
 
-        fn try_recv_completion(&self) -> Option<BackendRuntimeFilterSinkCompletion> {
+        fn try_recv_completion(&self) -> Option<WorkerRuntimeFilterSinkCompletion> {
             None
         }
 
@@ -1215,8 +1211,8 @@ mod tests {
         .expect("valid execution id")
     }
 
-    fn transport_policy() -> BackendRuntimeFilterRetryPolicy {
-        BackendRuntimeFilterRetryPolicy::new(
+    fn transport_policy() -> WorkerRuntimeFilterRetryPolicy {
+        WorkerRuntimeFilterRetryPolicy::new(
             Duration::from_millis(1),
             3,
             Duration::from_secs(1),
@@ -1294,7 +1290,7 @@ mod tests {
             .expect("FinalDomain participant install");
         let observation = RuntimeFilterObservationEmitter::from_install(&install, None);
         let session = Arc::new(
-            BackendRuntimeFilterSession::from_channel_install(
+            WorkerRuntimeFilterSession::from_channel_install(
                 participant_identity,
                 install.channels()[&producer.channel_id()].clone(),
                 observation.clone(),
@@ -1528,7 +1524,7 @@ mod tests {
         participant
             .outbound
             .observation
-            .record(BackendRuntimeFilterEvent::ChannelCancelled {
+            .record(WorkerRuntimeFilterEvent::ChannelCancelled {
                 channel: late_channel,
             });
 
@@ -1553,7 +1549,7 @@ mod tests {
         participant
             .outbound
             .observation
-            .record(BackendRuntimeFilterEvent::ChannelCompleted {
+            .record(WorkerRuntimeFilterEvent::ChannelCompleted {
                 channel,
                 version: LogicalVersion::FIRST,
             });
@@ -1710,7 +1706,7 @@ mod tests {
 
     #[test]
     fn direct_source_materialization_reaches_remote_blocking_consumer() {
-        let fixture = BackendRuntimeFilterFixture::membership();
+        let fixture = WorkerRuntimeFilterFixture::membership();
         let identity = fixture.identity();
         let source_instance = UniqueId::new(101, 102);
         let consumer_instance = UniqueId::new(201, 202);
@@ -1743,7 +1739,7 @@ mod tests {
             source_endpoint.clone(),
             target_endpoint.clone(),
             BackendRoutePeer::Remote {
-                backend_process_id: novarocks_types::BackendProcessId::new_v7(),
+                worker_process_id: novarocks_types::WorkerProcessId::new_v7(),
                 participant_id: 2,
                 endpoint: endpoint(9072),
             },
@@ -1758,7 +1754,7 @@ mod tests {
             source_endpoint,
             target_endpoint,
             BackendRoutePeer::Remote {
-                backend_process_id: novarocks_types::BackendProcessId::new_v7(),
+                worker_process_id: novarocks_types::WorkerProcessId::new_v7(),
                 participant_id: 1,
                 endpoint: endpoint(9071),
             },
@@ -1854,7 +1850,7 @@ mod tests {
         let target_observation =
             RuntimeFilterObservationEmitter::from_install(&target_install, None);
         let target_session = Arc::new(
-            BackendRuntimeFilterSession::from_channel_install(
+            WorkerRuntimeFilterSession::from_channel_install(
                 identity,
                 target_install.channels()[&producer.channel_id()].clone(),
                 target_observation.clone(),
@@ -1875,7 +1871,7 @@ mod tests {
         let source_observation =
             RuntimeFilterObservationEmitter::from_install(&source_install, None);
         let source_session = Arc::new(
-            BackendRuntimeFilterSession::from_channel_install(
+            WorkerRuntimeFilterSession::from_channel_install(
                 identity,
                 source_install.channels()[&producer.channel_id()].clone(),
                 source_observation.clone(),
@@ -1971,9 +1967,9 @@ mod tests {
     }
 
     fn inbound_contribution_participant(
-        observer: Option<Arc<dyn BackendRuntimeFilterEventObserver>>,
-    ) -> (Arc<RuntimeFilterParticipant>, BackendRuntimeFilterEnvelope) {
-        let fixture = BackendRuntimeFilterFixture::membership();
+        observer: Option<Arc<dyn WorkerRuntimeFilterEventObserver>>,
+    ) -> (Arc<RuntimeFilterParticipant>, WorkerRuntimeFilterEnvelope) {
+        let fixture = WorkerRuntimeFilterFixture::membership();
         let identity = fixture.identity();
         let producer = fixture.producer_contract();
         let source_instance = UniqueId::new(101, 102);
@@ -1989,7 +1985,7 @@ mod tests {
             source_endpoint,
             target_endpoint,
             BackendRoutePeer::Remote {
-                backend_process_id: novarocks_types::BackendProcessId::new_v7(),
+                worker_process_id: novarocks_types::WorkerProcessId::new_v7(),
                 participant_id: 1,
                 endpoint: endpoint(9071),
             },
@@ -2036,7 +2032,7 @@ mod tests {
             .expect("aggregator install");
         let observation = RuntimeFilterObservationEmitter::from_install(&install, observer);
         let session = Arc::new(
-            BackendRuntimeFilterSession::from_channel_install(
+            WorkerRuntimeFilterSession::from_channel_install(
                 identity,
                 install.channels()[&producer.channel_id()].clone(),
                 observation.clone(),
@@ -2061,11 +2057,11 @@ mod tests {
         .expect("aggregator participant");
         let contribution = fixture.membership_contribution();
         let envelope = {
-            BackendRuntimeFilterEnvelope::new(
+            WorkerRuntimeFilterEnvelope::new(
                 BackendEnvelopeKind::Contribution,
                 identity,
                 producer.channel_id(),
-                BackendRpcRouteIdentity::contribution(BackendRpcContributionRouteIdentity::new(
+                WorkerRpcRouteIdentity::contribution(WorkerRpcContributionRouteIdentity::new(
                     producer.binding_id(),
                     source_instance,
                     novarocks_execution::runtime_filter::PartitionId::new(0),
@@ -2115,12 +2111,9 @@ mod tests {
             entered: std::sync::mpsc::SyncSender<()>,
             proceed: Mutex<std::sync::mpsc::Receiver<()>>,
         }
-        impl BackendRuntimeFilterEventObserver for BlockingObserver {
-            fn record(&self, event: BackendRuntimeFilterEvent) {
-                if matches!(
-                    event,
-                    BackendRuntimeFilterEvent::ContributionAccepted { .. }
-                ) {
+        impl WorkerRuntimeFilterEventObserver for BlockingObserver {
+            fn record(&self, event: WorkerRuntimeFilterEvent) {
+                if matches!(event, WorkerRuntimeFilterEvent::ContributionAccepted { .. }) {
                     self.entered.send(()).unwrap();
                     self.proceed
                         .lock()
@@ -2180,7 +2173,7 @@ mod tests {
 
     #[test]
     fn unavailable_artifact_frame_reaches_remote_blocking_consumer() {
-        let fixture = BackendRuntimeFilterFixture::membership();
+        let fixture = WorkerRuntimeFilterFixture::membership();
         let identity = fixture.identity();
         let consumer_instance = UniqueId::new(201, 202);
         let producer = fixture.producer_contract();
@@ -2211,7 +2204,7 @@ mod tests {
             source_endpoint,
             target_endpoint,
             BackendRoutePeer::Remote {
-                backend_process_id: novarocks_types::BackendProcessId::new_v7(),
+                worker_process_id: novarocks_types::WorkerProcessId::new_v7(),
                 participant_id: 1,
                 endpoint: endpoint(9071),
             },
@@ -2261,7 +2254,7 @@ mod tests {
         let target_observation =
             RuntimeFilterObservationEmitter::from_install(&target_install, None);
         let target_session = Arc::new(
-            BackendRuntimeFilterSession::from_channel_install(
+            WorkerRuntimeFilterSession::from_channel_install(
                 identity,
                 target_install.channels()[&producer.channel_id()].clone(),
                 target_observation.clone(),
@@ -2296,11 +2289,11 @@ mod tests {
             4096,
         )
         .expect("unavailable artifact frame");
-        let envelope = BackendRuntimeFilterEnvelope::new(
+        let envelope = WorkerRuntimeFilterEnvelope::new(
             BackendEnvelopeKind::Unavailable,
             identity,
             producer.channel_id(),
-            BackendRpcRouteIdentity::delivery(BackendRpcDeliveryRouteIdentity::new(
+            WorkerRpcRouteIdentity::delivery(BackendRpcDeliveryRouteIdentity::new(
                 edge_id,
                 novarocks_worker::runtime_filter::domain::BackendTransportSequence::new(1),
             )),
@@ -2353,7 +2346,7 @@ mod session_rendezvous_tests {
             .unwrap()
             .unwrap();
         let rendezvous = Arc::new(AcceptedContributionRetryRendezvous::new());
-        let route = BackendRpcContributionRouteIdentity::new(
+        let route = WorkerRpcContributionRouteIdentity::new(
             novarocks_execution::runtime_filter::RuntimeFilterBindingId::new(1),
             UniqueId::new(3, 5),
             novarocks_execution::runtime_filter::PartitionId::new(0),

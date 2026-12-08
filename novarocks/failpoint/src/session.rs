@@ -37,8 +37,8 @@ pub const HEARTBEAT_LOSS: Duration = Duration::from_secs(30);
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SessionRole {
-    Fe,
-    Be,
+    Coordinator,
+    Worker,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -266,7 +266,7 @@ mod capacity_tests {
             schema_version: DECLARATION_VERSION,
             session_id: "capacity-session".into(),
             launch_id: "capacity-launch".into(),
-            role: SessionRole::Fe,
+            role: SessionRole::Coordinator,
             lifetime_millis: 1000,
             liveness_socket: PathBuf::from("/tmp/capacity.sock"),
             handshake_secret: "abcdefghijklmnopqrstuvwxyz0123456789".into(),

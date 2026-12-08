@@ -18,7 +18,7 @@
 //! The per-role auth owner (L16): the only component that sets
 //! `Authorization` on a REST request of its role.
 //!
-//! The frontend owner authenticates the one configuration handshake and all
+//! The coordinator owner authenticates the one configuration handshake and all
 //! later requests of its generation. The backend owner authorizes only its
 //! routed credential requests and never establishes a catalog session. Token
 //! acquisition and renewal share one attempt per local role and generation.
@@ -281,8 +281,8 @@ pub(crate) struct RestAuthOwner {
     http: RestHttpClient,
     /// Successful acquisition cache for the legacy catalog owner.
     token: AttemptCell<HeaderValue, AttemptFailure>,
-    /// Frontend only: state of the current establishment attempt.
-    frontend: bool,
+    /// Coordinator only: state of the current establishment attempt.
+    coordinator: bool,
     activity: Option<Arc<crate::activity::GenerationActivity>>,
 }
 
@@ -293,7 +293,11 @@ impl fmt::Debug for RestAuthOwner {
             Credential::Bearer(_) => "bearer",
             Credential::ClientCredentials { .. } | Credential::Deployment(_) => "oauth2",
         };
-        let role = if self.frontend { "frontend" } else { "backend" };
+        let role = if self.coordinator {
+            "coordinator"
+        } else {
+            "backend"
+        };
         formatter
             .debug_struct("RestAuthOwner")
             .field("role", &role)
@@ -304,15 +308,15 @@ impl fmt::Debug for RestAuthOwner {
 }
 
 impl RestAuthOwner {
-    /// The frontend role's sole authentication authority.
-    pub(crate) fn frontend(
+    /// The coordinator role's sole authentication authority.
+    pub(crate) fn coordinator(
         identity: Option<IcebergRestAuthMaterial>,
         persistent: PersistentRestConfig,
         http: RestHttpClient,
     ) -> Result<Arc<Self>, String> {
-        Self::frontend_observed(identity, persistent, http, None)
+        Self::coordinator_observed(identity, persistent, http, None)
     }
-    pub(crate) fn frontend_observed(
+    pub(crate) fn coordinator_observed(
         identity: Option<IcebergRestAuthMaterial>,
         persistent: PersistentRestConfig,
         http: RestHttpClient,
@@ -348,7 +352,7 @@ impl RestAuthOwner {
             persistent: Arc::new(persistent),
             http,
             token: AttemptCell::default(),
-            frontend: role == ClusterRole::Fe,
+            coordinator: role == ClusterRole::Coordinator,
             activity,
         }))
     }
@@ -370,7 +374,7 @@ impl RestAuthOwner {
         identity: Option<IcebergRestAuthMaterial>,
         persistent: PersistentRestConfig,
         http: RestHttpClient,
-        frontend: bool,
+        coordinator: bool,
     ) -> Result<Self, String> {
         let credential = match identity {
             None => Credential::Anonymous,
@@ -391,7 +395,7 @@ impl RestAuthOwner {
             persistent: Arc::new(persistent),
             http,
             token: AttemptCell::default(),
-            frontend,
+            coordinator,
             activity: None,
         })
     }
@@ -694,7 +698,7 @@ mod tests {
     fn debug_output_carries_no_principal_or_secret() {
         let definition = properties(&[("uri", "http://catalog"), ("header.x-tenant", "t-canary")]);
         let persistent = PersistentRestConfig::from_properties(&definition).unwrap();
-        let owner = RestAuthOwner::frontend(
+        let owner = RestAuthOwner::coordinator(
             Some(oauth2_identity("principal-canary", "secret-canary")),
             persistent.clone(),
             client(),

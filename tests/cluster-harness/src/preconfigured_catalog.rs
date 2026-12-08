@@ -30,7 +30,7 @@ use crate::effective_launch_config::sha256_bytes;
 
 /// Exact role-local inputs owned by one generated READY fixture publication.
 pub struct PublishedRoleCatalogs {
-    frontend: PathBuf,
+    coordinator: PathBuf,
     backends: [PathBuf; 3],
     oss: Option<PublishedOssStorage>,
 }
@@ -47,7 +47,7 @@ impl PublishedRoleCatalogs {
                 .map(PathBuf::from)
                 .with_context(|| format!("missing published {name} fixture directory"))
         };
-        let frontend = role_input("NOVAROCKS_COORDINATOR_ETC_DIR")?;
+        let coordinator = role_input("NOVAROCKS_COORDINATOR_ETC_DIR")?;
         let backends = [
             role_input("NOVAROCKS_WORKER_ETC_DIR")?,
             role_input("NOVAROCKS_WORKER1_ETC_DIR")?,
@@ -55,12 +55,12 @@ impl PublishedRoleCatalogs {
         ];
         Self::read(
             env_file,
-            &frontend,
+            &coordinator,
             backends.each_ref().map(PathBuf::as_path),
         )
     }
 
-    fn read(env_file: &Path, frontend: &Path, backends: [&Path; 3]) -> Result<Self> {
+    fn read(env_file: &Path, coordinator: &Path, backends: [&Path; 3]) -> Result<Self> {
         let env_file = env_file.canonicalize()?;
         let root = env_file.parent().context("fixture publication directory")?;
         let manifest: serde_json::Value =
@@ -115,7 +115,7 @@ impl PublishedRoleCatalogs {
             None
         };
         Ok(Self {
-            frontend: role_config("coordinator", frontend)?,
+            coordinator: role_config("coordinator", coordinator)?,
             backends: [
                 role_config("worker0", backends[0])?,
                 role_config("worker1", backends[1])?,
@@ -149,8 +149,8 @@ impl PublishedRoleCatalogs {
             .role_name
             .as_str();
         let directories: &[PathBuf] = match role {
-            ClusterRole::Fe => std::slice::from_ref(&self.frontend),
-            ClusterRole::Be => self.backends.as_slice(),
+            ClusterRole::Coordinator => std::slice::from_ref(&self.coordinator),
+            ClusterRole::Worker => self.backends.as_slice(),
         };
         let read_scope = |role_directory: &Path| -> Result<Vec<String>> {
             let scope = role_directory.join("novarocks/catalog-extensions/storage-scope.json");
@@ -394,9 +394,9 @@ mod published_role_catalog_tests {
         let root = directory.path().canonicalize().unwrap();
         let env_file = root.join("env.sh");
         std::fs::write(&env_file, "").unwrap();
-        let frontend = root.join("roles/coordinator");
+        let coordinator = root.join("roles/coordinator");
         let backends = ["worker0", "worker1", "worker2"].map(|name| root.join("roles").join(name));
-        for (role, directory) in std::iter::once(("coordinator", &frontend))
+        for (role, directory) in std::iter::once(("coordinator", &coordinator))
             .chain(backends.iter().map(|path| ("worker", path)))
         {
             let scopes = directory.join("novarocks/catalog-extensions");
@@ -418,7 +418,7 @@ mod published_role_catalog_tests {
             serde_json::to_vec(&json!({
                 "ready": true,
                 "runtime": {"publication_dir": root},
-                "novarocks": {"role_etc_dirs": {"coordinator":frontend,"worker0":backends[0],"worker1":backends[1],"worker2":backends[2]}},
+                "novarocks": {"role_etc_dirs": {"coordinator":coordinator,"worker0":backends[0],"worker1":backends[1],"worker2":backends[2]}},
                 "object_store": {
                     "config": {"role_name": "fixture-role"},
                     "native_endpoint": "https://oss-cn-beijing-internal.aliyuncs.com"
@@ -426,7 +426,7 @@ mod published_role_catalog_tests {
             })).unwrap(),
         ).unwrap();
         let backend_paths = backends.each_ref().map(PathBuf::as_path);
-        let catalogs = PublishedRoleCatalogs::read(&env_file, &frontend, backend_paths).unwrap();
+        let catalogs = PublishedRoleCatalogs::read(&env_file, &coordinator, backend_paths).unwrap();
         assert!(catalogs.is_node_local());
         let native = "https://oss-cn-beijing-internal.aliyuncs.com";
         assert!(catalogs.require_oss_storage(native).is_ok());
@@ -436,8 +436,8 @@ mod published_role_catalog_tests {
                 .is_err()
         );
         for (role, prefix) in [
-            (ClusterRole::Fe, "s3://bucket/coordinator"),
-            (ClusterRole::Be, "s3://bucket/worker"),
+            (ClusterRole::Coordinator, "s3://bucket/coordinator"),
+            (ClusterRole::Worker, "s3://bucket/worker"),
         ] {
             let (name, prefixes) = catalogs.node_local_scope(role).unwrap();
             assert_eq!(name, "fixture-role");
@@ -447,7 +447,7 @@ mod published_role_catalog_tests {
         assert!(
             PublishedRoleCatalogs::read(
                 &env_file,
-                &frontend,
+                &coordinator,
                 [&backends[0], &backends[0], &backends[2]]
             )
             .is_err()

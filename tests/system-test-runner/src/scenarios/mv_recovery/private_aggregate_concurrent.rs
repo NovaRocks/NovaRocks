@@ -484,7 +484,7 @@ fn verify_shifted_same_state_base(
     if amount == 30 {
         context.handle().kill_fe()?;
         context.handle().remove_stopped_fe_state_store()?;
-        restart_frontend(context, "start a cold FE after net-zero T continuation")?;
+        restart_coordinator(context, "start a cold FE after net-zero T continuation")?;
         *primary = connect(context)?;
         let offset = later_b.offset()?;
         let no_change = require_no_change_refresh(context, primary, &sql)?;
@@ -685,7 +685,7 @@ fn verify_compaction_race(
         }),
     )?;
     race.drop(context, b, rest)?;
-    restart_frontend(context, "restore the primary FE after the compaction race")?;
+    restart_coordinator(context, "restore the primary FE after the compaction race")?;
     *a = connect(context)?;
     Ok(())
 }
@@ -1469,7 +1469,7 @@ fn verify_orphan_result_race(
         }),
     )?;
     race.drop(context, b, rest)?;
-    restart_frontend(context, "restart actor A for the next independent race")?;
+    restart_coordinator(context, "restart actor A for the next independent race")?;
     *a = connect(context)?;
     a.execute("SET SESSION novarocks_enable_materialized_view_rewrite = false")?;
     actor_a.port = context.trino_port();

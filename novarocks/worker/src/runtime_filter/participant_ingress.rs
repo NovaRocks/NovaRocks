@@ -32,14 +32,14 @@ use novarocks_execution::runtime_filter::{
 use novarocks_types::UniqueId;
 use sha2::{Digest, Sha256};
 
-use super::artifact_query::BackendRuntimeFilterArtifactQuery;
+use super::artifact_query::WorkerRuntimeFilterArtifactQuery;
 use super::codec::{artifact as artifact_codec, producer as producer_codec};
 use super::domain::{
     BackendChannelIdentity, BackendDeliveryAdmission, BackendDeliveryPreparation,
     BackendDeliveryRouteIdentity, BackendEnvelopeKind, BackendIngressDedupe, BackendIngressResult,
     BackendParticipantIdentity, BackendParticipantInstall, BackendProducerStreamIdentity,
-    BackendRouteEdgeId, BackendRuntimeFilterEvent, BackendRuntimeFilterEventObserver,
-    BackendRuntimeFilterSession, BackendTransportSequence,
+    BackendRouteEdgeId, BackendTransportSequence, WorkerRuntimeFilterEvent,
+    WorkerRuntimeFilterEventObserver, WorkerRuntimeFilterSession,
 };
 use super::observation::RuntimeFilterObservationEmitter;
 use super::participant::RuntimeFilterWorkDelivery;
@@ -109,7 +109,7 @@ impl<'a> DeliveryIngressFrame<'a> {
 /// Applies a decoded artifact-delivery frame against Worker-owned consumer state.
 pub fn dispatch_delivery_frame(
     install: &BackendParticipantInstall,
-    consumer_sessions: &BTreeMap<RuntimeFilterBindingId, Arc<BackendRuntimeFilterSession>>,
+    consumer_sessions: &BTreeMap<RuntimeFilterBindingId, Arc<WorkerRuntimeFilterSession>>,
     delivery_dedupe: &BackendIngressDedupe,
     memory_delivery: Option<&RuntimeFilterWorkDelivery>,
     route: DeliveryIngressRoute,
@@ -243,7 +243,7 @@ pub fn dispatch_delivery_frame(
 
 fn decode_delivery(
     binding_id: RuntimeFilterBindingId,
-    session: &BackendRuntimeFilterSession,
+    session: &WorkerRuntimeFilterSession,
     consumer: &super::domain::BackendConsumerInstall,
     frame: &DeliveryIngressFrame<'_>,
 ) -> Result<SnapshotAcquireOutcome, BackendIngressResult> {
@@ -287,10 +287,10 @@ fn decode_delivery(
             };
             let query = match consumer.contract().contract() {
                 RuntimeFilterExecutionContract::Membership(schema) => {
-                    BackendRuntimeFilterArtifactQuery::membership_typed(&bundle, schema)
+                    WorkerRuntimeFilterArtifactQuery::membership_typed(&bundle, schema)
                 }
                 RuntimeFilterExecutionContract::Ordered(order) => {
-                    BackendRuntimeFilterArtifactQuery::ordered(&bundle, order)
+                    WorkerRuntimeFilterArtifactQuery::ordered(&bundle, order)
                 }
             };
             let Ok(query) = query else {
@@ -383,7 +383,7 @@ pub enum ProducerIngressCommand {
 /// and its observation evidence.
 pub fn dispatch_producer_frame(
     install: &BackendParticipantInstall,
-    producer_sessions: &BTreeMap<RuntimeFilterBindingId, Arc<BackendRuntimeFilterSession>>,
+    producer_sessions: &BTreeMap<RuntimeFilterBindingId, Arc<WorkerRuntimeFilterSession>>,
     observation: &RuntimeFilterObservationEmitter,
     route: ProducerIngressRoute,
     command: ProducerIngressCommand,
@@ -513,16 +513,16 @@ pub fn record_contribution_outcome(
     );
     observation.record(match outcome {
         RuntimeFilterSubmitOutcome::Duplicate => {
-            BackendRuntimeFilterEvent::ContributionDuplicateIgnored {
+            WorkerRuntimeFilterEvent::ContributionDuplicateIgnored {
                 stream,
                 sequence: sequence.get(),
             }
         }
-        RuntimeFilterSubmitOutcome::Stale => BackendRuntimeFilterEvent::ContributionStaleIgnored {
+        RuntimeFilterSubmitOutcome::Stale => WorkerRuntimeFilterEvent::ContributionStaleIgnored {
             stream,
             sequence: sequence.get(),
         },
-        _ => BackendRuntimeFilterEvent::ContributionAccepted {
+        _ => WorkerRuntimeFilterEvent::ContributionAccepted {
             stream,
             sequence: sequence.get(),
         },
@@ -536,7 +536,7 @@ pub fn record_contribution_outcome(
 /// and the local session verdict are Worker responsibilities.
 pub fn dispatch_producer_failure(
     install: &BackendParticipantInstall,
-    producer_sessions: &BTreeMap<RuntimeFilterBindingId, Arc<BackendRuntimeFilterSession>>,
+    producer_sessions: &BTreeMap<RuntimeFilterBindingId, Arc<WorkerRuntimeFilterSession>>,
     channel_id: RuntimeFilterChannelId,
     binding_id: RuntimeFilterBindingId,
     task_key: UniqueId,

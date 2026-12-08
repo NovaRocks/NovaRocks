@@ -54,7 +54,7 @@ pub struct TaskContext {
     #[allow(dead_code)]
     fe_addr: Option<RuntimeEndpoint>,
     #[allow(dead_code)]
-    backend_num: Option<i32>,
+    instance_ordinal: Option<i32>,
     #[allow(dead_code)]
     enable_profile: bool,
     #[allow(dead_code)]
@@ -75,7 +75,7 @@ impl TaskContext {
         task_key: Option<(i64, i64)>,
         query_id: Option<QueryId>,
         fe_addr: Option<RuntimeEndpoint>,
-        backend_num: Option<i32>,
+        instance_ordinal: Option<i32>,
     ) -> Self {
         let enable_profile = runtime_state
             .query_options()
@@ -89,7 +89,7 @@ impl TaskContext {
             task_key,
             query_id,
             fe_addr,
-            backend_num,
+            instance_ordinal,
             enable_profile,
             runtime_profile_report_interval_ns,
             legacy_progress_reporting: true,
@@ -111,7 +111,7 @@ impl TaskContext {
             task_key,
             query_id: None,
             fe_addr: None,
-            backend_num: None,
+            instance_ordinal: None,
             enable_profile: false,
             runtime_profile_report_interval_ns: None,
             legacy_progress_reporting: false,
@@ -143,8 +143,8 @@ impl TaskContext {
     }
 
     #[allow(dead_code)]
-    pub(crate) fn backend_num(&self) -> Option<i32> {
-        self.backend_num
+    pub(crate) fn instance_ordinal(&self) -> Option<i32> {
+        self.instance_ordinal
     }
 
     #[allow(dead_code)]

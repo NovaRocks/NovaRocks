@@ -116,7 +116,7 @@ impl Scenario for TrinoProtocol {
             Case::Session => ("trino.protocol", &["sql.session"]),
             Case::Delete => ("query.cancel", &["task.lifecycle", "trino.protocol"]),
             Case::Abandon | Case::QueryObservation => ("query.cancel", &["trino.protocol"]),
-            Case::Drain => ("frontend.lifecycle", &["trino.protocol"]),
+            Case::Drain => ("coordinator.lifecycle", &["trino.protocol"]),
             Case::Paging
             | Case::Interrupted
             | Case::RowBudget
@@ -168,7 +168,7 @@ impl Scenario for TrinoProtocol {
                     overlay.set(RoleTarget::Fe, RoleFile::Config, key, value);
                 }
             }
-            Case::QueryObservation => query_observation::apply_frontend_overrides(overlay),
+            Case::QueryObservation => query_observation::apply_coordinator_overrides(overlay),
             Case::Delete => {
                 launch.fault_proxies.backend_retained_byte_limits =
                     (0..3).map(|index| (index, 64 * 1024)).collect();
@@ -1489,7 +1489,7 @@ fn drain(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
         context.remaining("observe Trino FE drain")?;
         let state = context
             .handle()
-            .frontend_local_get("/readyz", Duration::from_secs(1))?;
+            .coordinator_local_get("/readyz", Duration::from_secs(1))?;
         if state.status == 503 {
             break;
         }
@@ -2519,7 +2519,7 @@ pub(super) struct Observation {
 pub(super) fn observation(context: &mut ScenarioContext, label: &str) -> Result<Observation> {
     let response = context
         .handle()
-        .frontend_management_get("/metrics?type=json", Duration::from_secs(1))?;
+        .coordinator_management_get("/metrics?type=json", Duration::from_secs(1))?;
     ensure!(
         response.status == 200,
         "Trino metric source unavailable: HTTP {}",
@@ -2568,7 +2568,7 @@ pub(super) fn observation(context: &mut ScenarioContext, label: &str) -> Result<
 fn require_original_statement_held(context: &mut ScenarioContext, label: &str) -> Result<()> {
     let response = context
         .handle()
-        .frontend_management_get("/novarocks/v1/cluster", Duration::from_secs(1))?;
+        .coordinator_management_get("/novarocks/v1/cluster", Duration::from_secs(1))?;
     ensure!(
         response.status == 200,
         "original statement observation is unavailable"

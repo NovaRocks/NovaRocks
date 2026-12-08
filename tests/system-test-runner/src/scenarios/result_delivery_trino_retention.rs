@@ -18,7 +18,7 @@
 //! Retained root Data/End and exact ACK facts under the public Trino query.
 //! The proxy holds the original captured response; its copy is not a Worker
 //! encoded-response alias. The independent held-late-ACK scene owns that proof.
-use super::independent_root_target::{FrontendIdentitySource, IndependentRootObserver};
+use super::independent_root_target::{CoordinatorIdentitySource, IndependentRootObserver};
 use super::result_delivery::root_census;
 use super::result_delivery_inputs::{CAPTURE, MAX_SAMPLES, QUERY, SAMPLE_INTERVAL};
 use super::result_delivery_support::await_idle;
@@ -132,14 +132,14 @@ impl Scenario for RetainedRoot {
         let primary = (|| -> Result<()> {
             await_idle(context, "root-retention", "before", epoch)?;
             let query_deadline = context.deadline().min(Instant::now() + QUERY);
-            let frontend = context
+            let coordinator = context
                 .handle()
-                .original_root_observation_frontend_identity(query_deadline)?;
+                .original_root_observation_coordinator_identity(query_deadline)?;
             let original = IndependentRootObserver::capture_baseline_until(
                 context,
-                frontend,
+                coordinator,
                 query_deadline,
-                FrontendIdentitySource::RootObservation,
+                CoordinatorIdentitySource::RootObservation,
             )?;
             let mut session =
                 SqlSession::new(context.sql_user(), context.trino_port(), query_deadline)?;
@@ -163,7 +163,7 @@ impl Scenario for RetainedRoot {
                 .await_statement_root_installed(observation.as_ref().unwrap(), deadline)?;
             let target = original.observe_ready_until(context, deadline)?;
             ensure!(
-                target.frontend == frontend && target.root == installed.root,
+                target.coordinator == coordinator && target.root == installed.root,
                 "FE Installed author differs from original BE/FE/source observations"
             );
             evidence["source"] = original.source_evidence(&target)?;
@@ -180,7 +180,7 @@ impl Scenario for RetainedRoot {
                 if let Some(candidate) = control.candidate() {
                     ensure!(
                         candidate.read.root_task() == target.root
-                            && candidate.caller == frontend
+                            && candidate.caller == coordinator
                             && candidate.backend_index == target.root_backend_index
                             && candidate.read.profile().get() == 1
                             && candidate.read.kind()
@@ -189,7 +189,7 @@ impl Scenario for RetainedRoot {
                             && candidate.read.wanted().map(|n| n.get()) == Some(1),
                         "captured response is not the independently installed exact Root"
                     );
-                    control.arm_exact_hold(target.root, frontend, target.root_backend_index)?;
+                    control.arm_exact_hold(target.root, coordinator, target.root_backend_index)?;
                     break;
                 }
                 sleep(deadline);
@@ -211,7 +211,7 @@ impl Scenario for RetainedRoot {
                 let matches = held.as_ref().is_some_and(|h| {
                     h.disposition == RootReplyOriginalDisposition::Held
                         && h.identity.root == target.root
-                        && h.identity.caller == frontend
+                        && h.identity.caller == coordinator
                         && h.identity.backend_index == target.root_backend_index
                 }) && roots.iter().enumerate().all(|(index, root)| {
                     root.as_ref().is_some_and(|r| {

@@ -140,7 +140,7 @@ fn termination_signal() -> std::io::Result<impl std::future::Future<Output = ()>
     })
 }
 
-fn run_frontend(
+fn run_coordinator(
     role: launch::RoleConfig,
     node_version: NodeVersion,
     static_plan: &ServerStaticPlan,
@@ -155,7 +155,7 @@ fn run_frontend(
         &role.config,
         runtime.handle().clone(),
     )?;
-    let frontend = composition::compose_frontend_role_config(
+    let coordinator = composition::compose_coordinator_role_config(
         &role.config,
         &role.rpc_trust,
         &role.http,
@@ -171,16 +171,19 @@ fn run_frontend(
         role.test_session.clone(),
     )?;
     // The synchronous process aggregate owns Host before its borrowed role F.
-    let mut frontend_owner = {
+    let mut coordinator_owner = {
         let _entered = runtime.enter();
-        crate::roles::frontend::FrontendRoleOwner::prepare(frontend, runtime.handle().clone())?
+        crate::roles::coordinator::CoordinatorRoleOwner::prepare(
+            coordinator,
+            runtime.handle().clone(),
+        )?
     };
     runtime
-        .block_on(crate::roles::frontend::run_until_shutdown(
-            &mut frontend_owner,
+        .block_on(crate::roles::coordinator::run_until_shutdown(
+            &mut coordinator_owner,
             &shutdown,
         ))
-        .map_err(|error| anyhow::anyhow!("role=fe: {error}"))
+        .map_err(|error| anyhow::anyhow!("role=coordinator: {error}"))
 }
 
 fn run_backend(
@@ -201,7 +204,7 @@ fn run_backend(
     let filesystem =
         composition::compose_backend_file_resources(runtime.handle().clone(), &memory_authority)?;
     let scan_io = start_backend_scan_io(&role.config, &memory_authority)?;
-    let backend = match composition::compose_backend_server_config(
+    let backend = match composition::compose_worker_server_config(
         &role.config,
         build,
         &role.rpc_trust,
@@ -230,7 +233,7 @@ fn run_backend(
             };
         }
     };
-    let data_runtime = novarocks_native_adapter::BackendDataRuntime::new(
+    let data_runtime = novarocks_native_adapter::WorkerDataRuntime::new(
         runtime.handle().clone(),
         std::sync::Arc::clone(&backend.native_trust),
         backend.rpc_transport.clone(),
@@ -238,13 +241,13 @@ fn run_backend(
     )
     .with_transport_memory_observation(backend.memory_authority.root().create_lane_shards());
     let primary = runtime
-        .block_on(crate::roles::backend::run_until_shutdown(
+        .block_on(crate::roles::worker::run_until_shutdown(
             backend,
             data_runtime,
             scan_io.services(),
             &shutdown,
         ))
-        .map_err(|error| anyhow::anyhow!("role=be: {error}"));
+        .map_err(|error| anyhow::anyhow!("role=worker: {error}"));
     let drain = runtime.block_on(scan_io.shutdown());
     match (primary, drain) {
         (Ok(()), Ok(())) => Ok(()),
@@ -277,7 +280,7 @@ async fn run_all_in_one(
         composition::compose_connector_file_planning_resources(&fe.config, runtime.clone())?;
     let be_filesystem =
         composition::compose_backend_file_resources(runtime.clone(), &memory_authority)?;
-    let frontend = composition::compose_frontend_role_config(
+    let coordinator = composition::compose_coordinator_role_config(
         &fe.config,
         &fe.rpc_trust,
         &fe.http,
@@ -294,7 +297,7 @@ async fn run_all_in_one(
         fe.test_session.clone(),
     )?;
     let scan_io = start_backend_scan_io(&be.config, &memory_authority)?;
-    let backend = match composition::compose_backend_server_config(
+    let backend = match composition::compose_worker_server_config(
         &be.config,
         build,
         &be.rpc_trust,
@@ -321,7 +324,7 @@ async fn run_all_in_one(
             return Err(error);
         }
     };
-    let backend_runtime = novarocks_native_adapter::BackendDataRuntime::new(
+    let backend_runtime = novarocks_native_adapter::WorkerDataRuntime::new(
         runtime.clone(),
         std::sync::Arc::clone(&backend.native_trust),
         backend.rpc_transport.clone(),
@@ -330,23 +333,25 @@ async fn run_all_in_one(
     .with_transport_memory_observation(backend.memory_authority.root().create_lane_shards());
     let backend_scan_io = scan_io.services();
     let (backend_stop_tx, backend_stop) = role_stop_channel();
-    let mut frontend_owner =
-        match crate::roles::frontend::FrontendRoleOwner::prepare(frontend, runtime.clone()) {
-            Ok(owner) => owner,
-            Err(error) => {
-                scan_io.shutdown().await?;
-                return Err(error.into());
-            }
-        };
+    let mut coordinator_owner = match crate::roles::coordinator::CoordinatorRoleOwner::prepare(
+        coordinator,
+        runtime.clone(),
+    ) {
+        Ok(owner) => owner,
+        Err(error) => {
+            scan_io.shutdown().await?;
+            return Err(error.into());
+        }
+    };
     // Owner stays in this existing process aggregate, outside the role F.
-    let frontend_stop = termination.stop();
-    let frontend_run = async {
-        crate::roles::frontend::run_until_shutdown(&mut frontend_owner, &frontend_stop)
+    let coordinator_stop = termination.stop();
+    let coordinator_run = async {
+        crate::roles::coordinator::run_until_shutdown(&mut coordinator_owner, &coordinator_stop)
             .await
             .map_err(|error| anyhow::anyhow!("{error}"))
     };
     let backend_run = async move {
-        crate::roles::backend::run_until_shutdown(
+        crate::roles::worker::run_until_shutdown(
             backend,
             backend_runtime,
             backend_scan_io,
@@ -356,11 +361,11 @@ async fn run_all_in_one(
         .map_err(|error| anyhow::anyhow!("{error}"))
     };
     let primary = crate::supervisor::supervise_all_in_one(
-        frontend_run,
+        coordinator_run,
         backend_run,
         termination.request(),
         backend_stop_tx,
-        frontend_stop.wait(),
+        coordinator_stop.wait(),
     )
     .await;
     let drain = scan_io.shutdown().await;
@@ -457,7 +462,7 @@ fn run(
         crate::supervisor::ProcessTermination::start(runtime.handle(), termination_signal()?)
     };
     let result = startup_ready().and_then(|()| match resolved {
-        launch::ResolvedServerLaunch::Fe(role) => run_frontend(
+        launch::ResolvedServerLaunch::Fe(role) => run_coordinator(
             role,
             node_version,
             &static_plan,
@@ -698,10 +703,10 @@ mod tests {
         let authority = compose_memory_authority(&config).expect("the default config composes");
 
         // What `run()` does for all-in-one: clone the handle per role.
-        let frontend_handle = Arc::clone(&authority);
+        let coordinator_handle = Arc::clone(&authority);
         let backend_handle = Arc::clone(&authority);
         assert!(
-            Arc::ptr_eq(&frontend_handle, &backend_handle),
+            Arc::ptr_eq(&coordinator_handle, &backend_handle),
             "both roles must consume the same authority, not two with equal numbers"
         );
 

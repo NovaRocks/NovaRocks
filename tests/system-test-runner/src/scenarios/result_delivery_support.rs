@@ -122,17 +122,17 @@ fn idle_snapshot(
 ) -> Result<(Value, bool)> {
     let response = context
         .handle()
-        .frontend_management_get("/novarocks/v1/cluster", Duration::from_secs(1))?;
+        .coordinator_management_get("/novarocks/v1/cluster", Duration::from_secs(1))?;
     std::fs::write(
         context
             .scenario_root()
-            .join(format!("{sample_tag}-frontend.body")),
+            .join(format!("{sample_tag}-coordinator.body")),
         response.body.as_bytes(),
     )?;
     std::fs::write(
         context
             .scenario_root()
-            .join(format!("{sample_tag}-frontend-http.json")),
+            .join(format!("{sample_tag}-coordinator-http.json")),
         serde_json::to_vec_pretty(
             &serde_json::json!({"path":"/novarocks/v1/cluster","status":response.status}),
         )?,
@@ -142,8 +142,8 @@ fn idle_snapshot(
         "owner observation returned HTTP {}",
         response.status
     );
-    let frontend: Value = serde_json::from_str(&response.body)?;
-    let workload = &frontend["workload"];
+    let coordinator: Value = serde_json::from_str(&response.body)?;
+    let workload = &coordinator["workload"];
     let governance = &workload["governance"];
     let mut idle = required_count(&workload["active"], "statement")? == 0
         && required_count(&workload["active"], "background")? == 0;
@@ -236,7 +236,7 @@ fn idle_snapshot(
         );
     }
     Ok((
-        serde_json::json!({"frontend_active":workload["active"],"frontend_governance":governance,
+        serde_json::json!({"coordinator_active":workload["active"],"coordinator_governance":governance,
         "backends":backends,"idle":idle}),
         idle,
     ))
@@ -479,8 +479,8 @@ pub(super) async fn await_original_root_idle(
                 .roots
                 .iter()
                 .all(|root| root.values().all(|value| *value == 0));
-        let record = serde_json::json!({"sample":sample,"frontend_active":state["workload"]["active"],
-            "frontend_governance":governance,"roots":backends.roots,"created":backends.created,
+        let record = serde_json::json!({"sample":sample,"coordinator_active":state["workload"]["active"],
+            "coordinator_governance":governance,"roots":backends.roots,"created":backends.created,
             "backend_idle":backends.backend_idle,"execution":backends.execution,"idle":idle});
         let path = context
             .scenario_root()

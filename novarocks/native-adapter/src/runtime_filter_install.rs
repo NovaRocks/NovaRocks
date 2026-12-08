@@ -36,15 +36,15 @@ use novarocks_proto_codec::lifecycle::QueryExecutionId;
 #[cfg(any(test, novarocks_dev_controls))]
 use novarocks_proto_codec::lifecycle::RuntimeFilterContribution;
 use novarocks_proto_codec::{FieldPath, ProtocolError, ProtocolErrorKind};
-use novarocks_types::{BackendProcessId, UniqueId};
+use novarocks_types::{UniqueId, WorkerProcessId};
 
 use novarocks_worker::runtime_filter::domain::{
     BackendChannelInstall, BackendChannelLifecycle, BackendConsumerInstall, BackendCoverage,
-    BackendCoverageWitnessId, BackendEnvelopeKind, BackendFrontendFeedbackPublication,
-    BackendMaterializationOwner, BackendMaterializationPolicy, BackendOutboundMaterializationGroup,
-    BackendParticipantIdentity, BackendParticipantInstall, BackendProducerInstall,
-    BackendRouteEdgeId, BackendRouteEndpoint, BackendRoutePeer, BackendRouteRole,
-    BackendRoutingChannel, BackendRoutingEdge, BackendRoutingShard,
+    BackendCoverageWitnessId, BackendEnvelopeKind, BackendMaterializationOwner,
+    BackendMaterializationPolicy, BackendOutboundMaterializationGroup, BackendParticipantIdentity,
+    BackendParticipantInstall, BackendProducerInstall, BackendRouteEdgeId, BackendRouteEndpoint,
+    BackendRoutePeer, BackendRouteRole, BackendRoutingChannel, BackendRoutingEdge,
+    BackendRoutingShard, WorkerCoordinatorFeedbackPublication,
 };
 use novarocks_worker::{
     RuntimeFilterContractError,
@@ -1184,21 +1184,21 @@ fn decode_core_channel(
         groups,
     )
     .map_err(|error| invalid(path.clone(), error.to_string()))?;
-    if let Some(publication) = wire.frontend_feedback_publication.as_ref() {
-        let publication = decode_frontend_feedback_publication(publication, path.clone())?;
+    if let Some(publication) = wire.coordinator_feedback_publication.as_ref() {
+        let publication = decode_coordinator_feedback_publication(publication, path.clone())?;
         install = install
-            .with_frontend_feedback_publication(publication)
+            .with_coordinator_feedback_publication(publication)
             .map_err(|error| invalid(path.clone(), error.to_string()))?;
     }
     let _ = participant;
     Ok(install)
 }
 
-fn decode_frontend_feedback_publication(
-    wire: &filter::RuntimeFilterFrontendFeedbackPublication,
+fn decode_coordinator_feedback_publication(
+    wire: &filter::RuntimeFilterCoordinatorFeedbackPublication,
     path: FieldPath,
-) -> CodecResult<BackendFrontendFeedbackPublication> {
-    let publication_path = path.field("frontend_feedback_publication");
+) -> CodecResult<WorkerCoordinatorFeedbackPublication> {
+    let publication_path = path.field("coordinator_feedback_publication");
     let publisher_owner =
         match filter::RuntimeFilterOutboundMaterializationOwner::try_from(wire.publisher_owner) {
             Ok(filter::RuntimeFilterOutboundMaterializationOwner::DirectSource) => {
@@ -1212,7 +1212,7 @@ fn decode_frontend_feedback_publication(
                     publication_path.clone().field("publisher_owner"),
                     ProtocolErrorKind::InvalidEnum,
                     format!(
-                        "invalid frontend feedback publisher owner={}",
+                        "invalid coordinator feedback publisher owner={}",
                         wire.publisher_owner
                     ),
                 ));
@@ -1221,24 +1221,24 @@ fn decode_frontend_feedback_publication(
     let contract_digest: [u8; 32] = wire.contract_digest.as_slice().try_into().map_err(|_| {
         invalid(
             publication_path.clone().field("contract_digest"),
-            "frontend feedback contract digest must be 32 bytes",
+            "coordinator feedback contract digest must be 32 bytes",
         )
     })?;
     let max_encoded_domain_bytes =
         usize::try_from(wire.max_encoded_domain_bytes).map_err(|_| {
             invalid(
                 publication_path.clone().field("max_encoded_domain_bytes"),
-                "frontend feedback domain budget does not fit usize",
+                "coordinator feedback domain budget does not fit usize",
             )
         })?;
-    let publication = BackendFrontendFeedbackPublication::new(
+    let publication = WorkerCoordinatorFeedbackPublication::new(
         publisher_owner,
         contract_digest,
         max_encoded_domain_bytes,
     )
     .map(|publication| publication.with_empty_content_demand(wire.publish_empty_content_demand));
     let publication = if wire.required_scope_presence {
-        publication.and_then(BackendFrontendFeedbackPublication::with_required_scope_presence)
+        publication.and_then(WorkerCoordinatorFeedbackPublication::with_required_scope_presence)
     } else {
         publication
     };
@@ -1958,9 +1958,9 @@ fn decode_route_peer(
                 path.clone().field("remote").field("participant_id"),
                 "remote participant id",
             )?;
-            let process_path = path.clone().field("remote").field("backend_process_id");
+            let process_path = path.clone().field("remote").field("worker_process_id");
             let process_bytes = remote
-                .backend_process_id
+                .worker_process_id
                 .as_slice()
                 .try_into()
                 .map_err(|_| {
@@ -1969,11 +1969,11 @@ fn decode_route_peer(
                         "backend process identity must be exactly 16 bytes",
                     )
                 })?;
-            let backend_process_id = BackendProcessId::try_from_bytes(process_bytes)
+            let worker_process_id = WorkerProcessId::try_from_bytes(process_bytes)
                 .map_err(|error| invalid(process_path, error.to_string()))?;
             Ok(BackendRoutePeer::Remote {
                 participant_id: remote.participant_id,
-                backend_process_id,
+                worker_process_id,
                 endpoint: RuntimeEndpoint::parse(&remote.endpoint)
                     .map_err(|error| invalid(path.field("remote").field("endpoint"), error))?,
             })
@@ -2104,7 +2104,7 @@ mod tests {
                 BackendChannelInstall, BackendChannelLifecycle, BackendMaterializationPolicy,
                 BackendParticipantInstall, BackendRoutingShard,
             },
-            fixture::BackendRuntimeFilterFixture,
+            fixture::WorkerRuntimeFilterFixture,
         },
     };
 
@@ -2289,14 +2289,14 @@ mod tests {
     #[test]
     fn remote_peer_retains_the_frozen_process_even_when_endpoint_is_reused() {
         use novarocks_worker::runtime_filter::domain::BackendRoutePeer;
-        let original = novarocks_types::BackendProcessId::new_v7();
-        let replacement = novarocks_types::BackendProcessId::new_v7();
-        let peer = |process: novarocks_types::BackendProcessId| filter::RuntimeFilterRoutePeer {
+        let original = novarocks_types::WorkerProcessId::new_v7();
+        let replacement = novarocks_types::WorkerProcessId::new_v7();
+        let peer = |process: novarocks_types::WorkerProcessId| filter::RuntimeFilterRoutePeer {
             peer: Some(filter::runtime_filter_route_peer::Peer::Remote(
                 filter::RuntimeFilterRemotePeer {
                     participant_id: 4,
                     endpoint: "127.0.0.1:19040".to_owned(),
-                    backend_process_id: process.to_bytes().to_vec(),
+                    worker_process_id: process.to_bytes().to_vec(),
                 },
             )),
         };
@@ -2304,17 +2304,17 @@ mod tests {
         let next = decode_route_peer(Some(&peer(replacement)), FieldPath::root("peer")).unwrap();
         assert_ne!(first, next);
         let BackendRoutePeer::Remote {
-            backend_process_id, ..
+            worker_process_id, ..
         } = first
         else {
             panic!("remote peer must stay remote");
         };
-        assert_eq!(backend_process_id, original);
+        assert_eq!(worker_process_id, original);
     }
 
     #[test]
     fn remote_peer_refuses_missing_wrong_width_nil_and_non_v7_process() {
-        let mut non_v7 = novarocks_types::BackendProcessId::new_v7().to_bytes();
+        let mut non_v7 = novarocks_types::WorkerProcessId::new_v7().to_bytes();
         non_v7[6] = (non_v7[6] & 0x0f) | 0x40;
         for bytes in [
             Vec::new(),
@@ -2328,13 +2328,13 @@ mod tests {
                     filter::RuntimeFilterRemotePeer {
                         participant_id: 4,
                         endpoint: "127.0.0.1:19040".to_owned(),
-                        backend_process_id: bytes,
+                        worker_process_id: bytes,
                     },
                 )),
             };
             let error = decode_route_peer(Some(&wire), FieldPath::root("peer"))
                 .expect_err("unfenced remote process must be refused");
-            assert_eq!(error.path().to_string(), "peer.remote.backend_process_id");
+            assert_eq!(error.path().to_string(), "peer.remote.worker_process_id");
         }
     }
 
@@ -2361,7 +2361,7 @@ mod tests {
                             filter::RuntimeFilterRemotePeer {
                                 participant_id: 4,
                                 endpoint: "127.0.0.1:19040".to_string(),
-                                backend_process_id: novarocks_types::BackendProcessId::new_v7()
+                                worker_process_id: novarocks_types::WorkerProcessId::new_v7()
                                     .to_bytes()
                                     .to_vec(),
                             },
@@ -2397,7 +2397,7 @@ mod tests {
 
     #[test]
     fn accepts_global_coverage_on_participant_without_local_producer() {
-        let fixture = BackendRuntimeFilterFixture::membership();
+        let fixture = WorkerRuntimeFilterFixture::membership();
         let producer = fixture.producer_contract();
         let channel = BackendChannelInstall::new(
             producer.channel_id(),
@@ -2480,7 +2480,7 @@ mod typed_domain_creation_tests {
     }
     fn creator(
         tracker: Arc<MemTracker>,
-        control: &crate::backend_test_support::PureConnectorCompileControl,
+        control: &crate::worker_test_support::PureConnectorCompileControl,
     ) -> TypeConstruction<'_> {
         TypeConstruction::try_with_control(tracker, control).unwrap()
     }
@@ -2497,7 +2497,7 @@ mod typed_domain_creation_tests {
         let tracker = MemTracker::new_root("RF complete domain fixture");
         tracker.install_limit_once(1024 * 1024).unwrap();
         let stop = ConnectorStopOwner::new();
-        let control = crate::backend_test_support::PureConnectorCompileControl(stop.view());
+        let control = crate::worker_test_support::PureConnectorCompileControl(stop.view());
         let creation = creator(tracker.clone(), &control);
         let mut resources = TypeDecodeResources::try_new(&creation).unwrap();
         let decoded = decode_typed_contract_domain(
@@ -2547,7 +2547,7 @@ mod typed_domain_creation_tests {
             let tracker = MemTracker::new_root("RF namespace fixture");
             tracker.install_limit_once(1024 * 1024).unwrap();
             let stop = ConnectorStopOwner::new();
-            let control = crate::backend_test_support::PureConnectorCompileControl(stop.view());
+            let control = crate::worker_test_support::PureConnectorCompileControl(stop.view());
             let creation = creator(tracker, &control);
             let mut resources = TypeDecodeResources::try_new(&creation).unwrap();
             let error = decode_typed_contract_domain(
@@ -2634,7 +2634,7 @@ mod typed_domain_creation_tests {
         wire.logical_domain.as_mut().unwrap().execution_types = Some(table);
         let tracker = MemTracker::new_root("RF scoped child");
         let stop = ConnectorStopOwner::new();
-        let control = crate::backend_test_support::PureConnectorCompileControl(stop.view());
+        let control = crate::worker_test_support::PureConnectorCompileControl(stop.view());
         let creation = creator(tracker.clone(), &control);
         let mut resources = TypeDecodeResources::try_new(&creation).unwrap();
         let contract = decode_typed_contract_domain(
@@ -2672,7 +2672,7 @@ mod typed_domain_creation_tests {
         let wire = domain(&source);
         let tracker = MemTracker::new_root("RF canonical scope");
         let stop = ConnectorStopOwner::new();
-        let control = crate::backend_test_support::PureConnectorCompileControl(stop.view());
+        let control = crate::worker_test_support::PureConnectorCompileControl(stop.view());
         let creation = creator(tracker.clone(), &control);
         let mut resources = TypeDecodeResources::try_new(&creation).unwrap();
         let contract = decode_typed_contract_domain(

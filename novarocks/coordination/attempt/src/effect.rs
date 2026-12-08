@@ -31,7 +31,7 @@ use novarocks_execution_contract::{
     QuiesceParticipation, ReleaseParticipation, RenewParticipationLease, SplitOffer, TaskIdentity,
     TaskOperationId, TaskStatus,
 };
-use novarocks_types::BackendProcessId;
+use novarocks_types::WorkerProcessId;
 use std::num::NonZeroU64;
 
 pub type AttemptEffectId = AttemptActionId;
@@ -125,7 +125,7 @@ pub enum OperationIntent {
 
 #[derive(Clone, Debug)]
 pub struct DispatchBatch {
-    pub backend: BackendProcessId,
+    pub backend: WorkerProcessId,
     pub lane: DispatchLane,
     pub control_progress: bool,
     pub operations: Box<[OperationIntent]>,
@@ -343,21 +343,21 @@ impl OperationIntent {
     pub fn lane(&self) -> DispatchLane {
         crate::config::DispatchBudget::lane_of(self.shape())
     }
-    pub fn backend_process_id(&self) -> BackendProcessId {
+    pub fn worker_process_id(&self) -> WorkerProcessId {
         match self {
-            Self::AcquireParticipationAdmissionTicket(r) => r.participation().backend_process_id(),
+            Self::AcquireParticipationAdmissionTicket(r) => r.participation().worker_process_id(),
             Self::EstablishParticipation { participation, .. }
             | Self::AdvanceParticipationDomain { participation, .. } => {
-                participation.backend_process_id()
+                participation.worker_process_id()
             }
             Self::CreateTask { identity, .. } | Self::UpdateTask { identity, .. } => {
-                identity.backend_process_id()
+                identity.worker_process_id()
             }
-            Self::RenewParticipationLease(r) => r.participation().backend_process_id(),
-            Self::CancelTask(r) => r.identity().backend_process_id(),
-            Self::QuiesceParticipation(r) => r.participation().backend_process_id(),
-            Self::AbortParticipation(r) => r.participation().backend_process_id(),
-            Self::ReleaseParticipation(r) => r.participation().backend_process_id(),
+            Self::RenewParticipationLease(r) => r.participation().worker_process_id(),
+            Self::CancelTask(r) => r.identity().worker_process_id(),
+            Self::QuiesceParticipation(r) => r.participation().worker_process_id(),
+            Self::AbortParticipation(r) => r.participation().worker_process_id(),
+            Self::ReleaseParticipation(r) => r.participation().worker_process_id(),
         }
     }
     pub fn requires_control_progress(&self) -> bool {

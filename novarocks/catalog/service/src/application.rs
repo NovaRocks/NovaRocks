@@ -83,7 +83,7 @@ impl CatalogConfigurationAdmission {
             Self::Unavailable { reason } => Err(CatalogApplicationError::new(
                 CatalogApplicationErrorKind::Unavailable,
                 format!(
-                    "catalog `{}` is unavailable on this frontend: {reason}",
+                    "catalog `{}` is unavailable on this coordinator: {reason}",
                     instance_id.as_str()
                 ),
             )),
@@ -112,7 +112,7 @@ impl CatalogAdmission {
             Self::Unavailable { reason } => Err(CatalogApplicationError::new(
                 CatalogApplicationErrorKind::Unavailable,
                 format!(
-                    "catalog `{}` is unavailable on this frontend: {reason}",
+                    "catalog `{}` is unavailable on this coordinator: {reason}",
                     instance_id.as_str()
                 ),
             )),

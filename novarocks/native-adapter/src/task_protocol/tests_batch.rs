@@ -40,7 +40,7 @@ use novarocks_task_codec::operation::{
     encode_receipt, encode_release_ack,
 };
 use novarocks_types::{
-    AttemptId, BackendProcessId, FrontendProcessId, QueryExecutionId, QueryId, StageId, TaskId,
+    AttemptId, CoordinatorProcessId, QueryExecutionId, QueryId, StageId, TaskId, WorkerProcessId,
 };
 use novarocks_worker::NodeAdmissionTicketObservation;
 use std::collections::VecDeque;
@@ -212,8 +212,8 @@ impl TaskOperationBatchApplier for RecordingAuthor {
 fn participation() -> ParticipationRef {
     ParticipationRef::new(
         QueryExecutionId::new(QueryId::new(31, 32), AttemptId::new(1).unwrap()).unwrap(),
-        FrontendProcessId::new_v7(),
-        BackendProcessId::new_v7(),
+        CoordinatorProcessId::new_v7(),
+        WorkerProcessId::new_v7(),
     )
 }
 fn epoch() -> AdmissionEpochCapability {
@@ -583,7 +583,7 @@ async fn one_refused_control_item_leaves_renewal_receipt_untouched() {
         c.query_execution_id(),
         StageId::new(9).unwrap(),
         TaskId::new(9).unwrap(),
-        c.backend_process_id(),
+        c.worker_process_id(),
     );
     let refusal = reply(a, OperationOutcome::InvalidStateOrRequest, None);
     let renewal = reply(b, OperationOutcome::Accepted, Some(active_ack(c)));

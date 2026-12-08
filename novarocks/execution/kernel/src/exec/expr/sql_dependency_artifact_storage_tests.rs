@@ -17,7 +17,7 @@
 
 //! Executes the actual FE storage leaf with real WorkloadControl accounts.
 //! This proves only storage admission/rollback, not dependency capture.
-#[path = "../../../../../server/frontend/src/query_execution/dependency_artifact_storage.rs"]
+#[path = "../../../../../server/coordinator/src/query_execution/dependency_artifact_storage.rs"]
 mod storage;
 use novarocks_query::session_control::{SessionToken, StatementToken};
 use novarocks_workload_control::{

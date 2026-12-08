@@ -16,7 +16,6 @@
 // under the License.
 
 mod backend;
-mod backend_topology;
 mod binding_receipt;
 mod command;
 mod execution;
@@ -28,9 +27,9 @@ mod plan_scheduling;
 pub(crate) mod result;
 mod root_delivery;
 mod statement;
+mod worker_topology;
 
 pub use backend::*;
-pub use backend_topology::*;
 pub use binding_receipt::*;
 pub use command::*;
 pub use execution::*;
@@ -41,6 +40,7 @@ pub use plan_scheduling::*;
 pub use result::*;
 pub use root_delivery::*;
 pub use statement::*;
+pub use worker_topology::*;
 
 pub use crate::execution_error::{
     ExecutionFailureInput, ExecutionFailurePresentation, ExecutionFailureSite,

@@ -152,7 +152,7 @@ impl Scenario for RoleLocalRestMv {
             .rest_mv_uri
             .clone();
         let role_identities = context.handle().recheck_live_process_launch_identities()?;
-        let backends = context.handle().launched_backend_topology()?;
+        let backends = context.handle().launched_worker_topology()?;
         let mut bindings = Vec::new();
         for (index, backend) in backends.iter().enumerate() {
             bindings.push(read_single_static_catalog(

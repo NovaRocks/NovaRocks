@@ -49,7 +49,7 @@ impl QueryTerminalProfileContributionV1 {
     }
 
     /// Wire leaves remain generated values because their role-local semantic
-    /// interpretation belongs to the Frontend fold and Backend capture paths.
+    /// interpretation belongs to the Coordinator fold and Backend capture paths.
     pub fn channels(&self) -> &[novarocks::QueryTerminalRuntimeFilterChannelV1] {
         &self.raw.channels
     }

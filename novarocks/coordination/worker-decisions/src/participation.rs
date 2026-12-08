@@ -383,7 +383,7 @@ pub enum ParticipationInput {
     RootEndAcknowledged {
         task: TaskIdentity,
     },
-    /// The owning frontend process was fenced. The original lifecycle role
+    /// The owning coordinator process was fenced. The original lifecycle role
     /// binds the target Participation; no RPC token or directory epoch is supplied.
     OwnerFenced,
     /// The driver has consumed this Task's already-admitted summary/cut

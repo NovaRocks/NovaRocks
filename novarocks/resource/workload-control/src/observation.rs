@@ -122,11 +122,11 @@ impl WorkClassTotals {
 pub struct RootLifecycleSnapshot {
     pub rejected_admissions: WorkClassTotals,
     pub completed_after_admission_closed: WorkClassTotals,
-    pub frontend_drain_deadline_cancelled: WorkClassTotals,
+    pub coordinator_drain_deadline_cancelled: WorkClassTotals,
 }
 
 /// Cumulative local endings for remote-observation records. The second count
-/// records a Frontend decision to stop tracking an unknown remote state; it is
+/// records a Coordinator decision to stop tracking an unknown remote state; it is
 /// never evidence that the Worker stopped or released its own resources.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ObligationEndSnapshot {
@@ -472,7 +472,7 @@ impl Obligation {
         })
     }
 
-    /// End only the Frontend's remote-observation responsibility after its
+    /// End only the Coordinator's remote-observation responsibility after its
     /// bounded cleanup has reached its deadline or retry budget. This does not
     /// assert remote completion. A `RunningWork` record is eligible only when
     /// its holder represents an attempt observed through a remote boundary;
