@@ -5,6 +5,7 @@ domain: [memory-governance, pipeline-execution]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by: [ADR-0313]
 partially-supersedes: [ADR-0239]
 related: [ADR-0282, ADR-0289, ADR-0166]
 date: 2026-12-02

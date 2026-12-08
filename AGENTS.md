@@ -453,11 +453,12 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 
 - `novarocks/execution/kernel/src/runtime/node_memory.rs` 和
   `novarocks/execution/kernel/src/exec/pipeline/driver_step/funding.rs` 保管原 Work 的资金等待。
-  原申请退出 Work 后按同一记录访问预算继续结清，节点余额与原约束分别订阅。算子持有自己的输入、续算与授权。
-  driver 只在有效闸门与普通净增长同时成立后拦新摄取，源头仍推进已开始的读取、原范围和已确认的 EOF。
+  原申请在步界退出 Work，按 Memory 界定的页继续结清，节点余额与原约束分别订阅。算子持有自己的输入、续算与授权。
+  driver 在步界读原 Work 的关闭状态和段净增长，有效闸门与正增长同时成立后在本轮拦新摄取。
+  源头仍推进已开始的读取、原范围和已确认的 EOF。同线程对同一 Work 的嵌套普通入口沿用外层活动。
   `novarocks/execution/kernel/src/exec/pipeline/memory_wait.rs` 是停放、结清和排空的验证入口。
   生产强制保持关闭。压力证据、真实同域扩额和集群仲裁分别在各自接入阶段验证。
-  见 [ADR-0307](docs/adr/ADR-0307-memory-waits-follow-original-work-and-step-boundaries.md)。
+  见 [ADR-0313](docs/adr/ADR-0313-driver-owns-time-slices-and-bounded-work-pages.md) 与 [ADR-0307](docs/adr/ADR-0307-memory-waits-follow-original-work-and-step-boundaries.md)。
 
 - `novarocks/execution/kernel/src/exec/pipeline/builder/compiled.rs`
   从 `LocalProgram` 和本 Task 准确绑定的能力建立 pipeline；`builder.rs` 拥有共享图值。

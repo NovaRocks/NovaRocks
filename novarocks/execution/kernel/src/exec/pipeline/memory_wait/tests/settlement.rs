@@ -528,6 +528,7 @@ fn zero_slice_rotates_settlement_pages_through_the_original_dataflow() {
     for turn in 0..8 {
         let before = snapshot();
         let accepted_before = accepted_upstream.load(Ordering::Relaxed);
+        let epoch = authority.activity_epoch();
         let state = driver.process(Duration::ZERO);
         let after = snapshot();
         assert!(after.starts_with(&before));
@@ -536,6 +537,13 @@ fn zero_slice_rotates_settlement_pages_through_the_original_dataflow() {
             after.len() - before.len() + accepted_after - accepted_before <= 1,
             "turn {turn}: {after:?}"
         );
+        if matches!(&after[before.len()..], [Event::Page { .. }]) {
+            assert_eq!(
+                authority.activity_epoch(),
+                epoch,
+                "a settlement-only slice never opens the original Work"
+            );
+        }
         if after.last() == Some(&Event::Consumed) {
             after_grant = Some(state);
             break;

@@ -1147,6 +1147,7 @@ impl PipelineDriver {
     /// Advance settlement at the original traversal position. After
     /// leaving for funding, do not reopen Work just to yield or to park.
     fn settle_at_frontier(&mut self) -> ExecutionResult<Option<DriverState>> {
+        let has_funding = self.turn_work.funding.has_pending();
         loop {
             if let Some(error) = self.active_failure() {
                 return Err(error);
@@ -1170,7 +1171,10 @@ impl PipelineDriver {
             ) else {
                 break;
             };
-            if self.turn_work.step_count() == 0 && !matches!(action, DataflowAction::Funding(_)) {
+            if self.turn_work.step_count() == 0
+                && !matches!(action, DataflowAction::Funding(_))
+                && (!has_funding || self.memory_drain.is_some())
+            {
                 return Ok(None);
             }
             if self.action_is_runnable(action) {
