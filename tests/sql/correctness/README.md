@@ -44,7 +44,7 @@ authoritative current list.
 |---|---|---|
 | `aggregate` | `aggregate` | admission<br>catalogs: ice_rest |
 | `analytic` | `window` | admission / full<br>3 real BEs<br>catalogs: ice_rest<br>cost: Two exhaustive window frame matrices. |
-| `complex-type` | `collection.array` | admission<br>runner-owned cross-process<br>catalogs: ice_rest |
+| `complex-type` | `collection.array` | admission<br>catalogs: ice_rest |
 | `cte` | `cte` | admission<br>runner-owned cross-process<br>catalogs: ice_rest |
 | `decimal` | `decimal` | admission<br>catalogs: ice_rest |
 | `filter` | `filter` | admission<br>catalogs: ice_rest |
@@ -60,7 +60,7 @@ authoritative current list.
 | `iceberg-rest-object-store` | `object-storage` | full<br>3 real BEs<br>catalogs: ice_rest<br>fixture: Requires an explicitly prepared Iceberg REST object store fixture. |
 | `join` | `join` | admission<br>catalogs: ice_rest |
 | `limit` | `limit` | admission<br>catalogs: ice_rest |
-| `low-cardinality` | `dictionary` | admission<br>runner-owned cross-process<br>catalogs: ice_rest |
+| `low-cardinality` | `dictionary` | admission<br>catalogs: ice_rest |
 | `materialized-view` | `mv.lifecycle` | admission<br>catalogs: ice_rest, ice_rest_mv, ice_rest_stock<br>catalogs: ice_rest, ice_rest_stock<br>private MV REST |
 | `mv-rewrite` | `mv.rewrite` | admission<br>private MV REST |
 | `mv-storage` | `mv.storage` | admission / full<br>3 real BEs<br>runner-owned cross-process<br>catalogs: ice_rest, ice_rest_mv<br>catalogs: ice_rest_add_files, ice_rest_mv<br>private MV REST<br>fixture: Accelerator wipe, restart and isolation against a private REST Catalog and MinIO.<br>fixture: Builds the checked-in REST publication-hook image on provisioned base inputs.<br>fixture: Destructive lake wipe and rebuild against a private REST Catalog and MinIO.<br>fixture: Private REST Catalog and MinIO cover MV document and storage recovery and operator continuation.<br>fixture: Requires a private REST Catalog and MinIO with an external target writer. |
