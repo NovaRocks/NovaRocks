@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 
 use novarocks_server_application::deployment_config::{Diagnostic, DiagnosticKind, Impact};
 use novarocks_server_application::launch::{
-    ResolvedServerLaunch, parse_standalone_launch_args, resolve_server_launch,
+    ResolvedServerLaunch, parse_launch_args, resolve_server_launch,
 };
 
 struct Directory {
@@ -59,28 +59,28 @@ impl Directory {
         self.write(
             "config.properties",
             format!(
-                "coordinator={}\nhttp-server.http.port=0\ninternal-communication.shared-secret=0123456789abcdef0123456789abcdef\n{extra}",
-                role == "fe"
+                "coordinator={}\nhttp-server.http.port=0\ninternal-communication.shared-secret=0123456789abcdef0123456789abcdef\n{}{extra}",
+                role == "fe",
+                if role == "be" { "discovery.uri=http://127.0.0.1:19080\n" } else { "" }
             ),
         );
         self.write(
             "novarocks.properties",
             match role {
                 "fe" => "novarocks.local-client.port=0\n",
-                "be" => "novarocks.internal-communication.control-port=19082\nnovarocks.internal-communication.frontend-endpoint=127.0.0.1:19080\n",
+                "be" => "novarocks.internal-communication.control-port=19082\n",
                 _ => panic!("Unsupported test role {role}"),
             },
         );
     }
 
-    fn prepare(&self, role: &str) -> anyhow::Result<ResolvedServerLaunch> {
+    fn prepare(&self, _role: &str) -> anyhow::Result<ResolvedServerLaunch> {
         let options = vec![
-            "--role".to_owned(),
-            role.to_owned(),
+            "run".to_owned(),
             "--etc-dir".to_owned(),
             self.path().display().to_string(),
         ];
-        let args = parse_standalone_launch_args(&options).unwrap().unwrap();
+        let args = parse_launch_args(&options).unwrap().unwrap();
         resolve_server_launch(args)
     }
 

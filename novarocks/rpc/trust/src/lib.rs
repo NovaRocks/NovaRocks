@@ -42,14 +42,16 @@ pub use adapter::{
     RpcIncomingAdapter,
 };
 pub use auth::{
-    AuthenticatedRpcCaller, ManualClock, RpcCallerSubject, RpcClientAuthInterceptor,
-    RpcListenerAuthLayer, RpcListenerAuthService, RpcProcessIdentity, RpcServerAdmission, RpcTrust,
-    RpcTrustClock, SystemClock, TOKEN_LIFETIME_SECONDS,
+    AuthenticatedRpcCaller, INTERNAL_ANNOUNCE_BEARER_HEADER, ManualClock, RpcCallerSubject,
+    RpcClientAuthInterceptor, RpcListenerAuthLayer, RpcListenerAuthService, RpcProcessIdentity,
+    RpcServerAdmission, RpcTrust, RpcTrustClock, SystemClock, TOKEN_LIFETIME_SECONDS,
 };
 pub use deployment::{DeploymentId, ValidatedSharedSecret};
-pub use encoded_host::{decode_ip_hostname, encode_ip_as_hostname};
+pub use encoded_host::{
+    decode_ip_hostname, encode_ip_as_hostname, is_unspecified_rpc_reference_host,
+};
 pub use error::RpcTrustFailureKind;
 pub use transport::{
-    AutomaticTlsMaterial, PemTransportMaterial, RpcTlsMaterial, RpcTransportMode,
-    RpcTransportProfile,
+    AutomaticTlsMaterial, PemClientTlsMaterial, PemTransportMaterial, RpcClientTransport,
+    RpcTlsMaterial, RpcTransportMode, RpcTransportProfile,
 };

@@ -34,11 +34,10 @@ enum ContractReason {
     ProviderMissingProvider = 146,
     ProviderReadUnavailable = 147,
     ProviderWriteUnavailable = 148,
-    CodecRevisionZero = 100,
+    // Codes 100 and 104 were the retired execution codec revision checks.
     CodecProvider = 101,
     CodecCatalog = 102,
     CodecCategory = 103,
-    CodecRevision = 104,
     RecipeBinding = 110,
     RecipeFacts = 111,
     RecipeSplits = 112,
@@ -80,11 +79,9 @@ fn bound(reason: ContractReason, dimension: ResourceDimension, limit: usize) -> 
 impl FailureProjection for ConnectorCodecContractError {
     fn failure_fact(&self) -> FailureFact {
         let reason = match self {
-            Self::RevisionMustBeNonZero => ContractReason::CodecRevisionZero,
             Self::ProviderMismatch => ContractReason::CodecProvider,
             Self::CatalogMismatch => ContractReason::CodecCatalog,
             Self::CategoryMismatch => ContractReason::CodecCategory,
-            Self::RevisionMismatch => ContractReason::CodecRevision,
         };
         fact(reason, FailureClass::Invariant)
     }

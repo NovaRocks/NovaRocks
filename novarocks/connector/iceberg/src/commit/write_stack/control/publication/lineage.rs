@@ -216,6 +216,7 @@ async fn real_writer_fragment(
     let execution = IcebergWriteStackExecution::new(catalog, adapter.clone(), binding);
     let mut writer = execution
         .open_writer(ConnectorOpenWriterRequest {
+            physical_written_bytes: None,
             resources: Some(crate::commit::write_stack::test_support::writer_resources()),
             handle: adapter.wrap_writer_handle(handle),
             target: WriteTargetOrdinal::try_new(0).unwrap(),

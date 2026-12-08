@@ -32,20 +32,17 @@ pub enum FrontendRpcLane {
 pub enum RpcEndpointDomain {
     BackendData,
     BackendControl,
-    FrontendMembership,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RpcDirection {
     FrontendToBackend,
     BackendToBackend,
-    BackendToFrontend,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RpcTrafficClass {
     Frontend(FrontendRpcLane),
     Exchange,
     RuntimeFilter,
-    Membership,
     Retired,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -71,7 +68,6 @@ pub enum RpcMethod {
     RegisterExchangeDemand,
     SubscribeExchangeGrants,
     TransmitRuntimeFilterEnvelope,
-    AnnounceBackend,
     RetiredFetchResult,
     RetiredExchange,
 }
@@ -98,7 +94,7 @@ macro_rules! contract {
 }
 use FrontendRpcLane::{LifecycleControl, Observation, ResultData, Submission};
 use RpcTrafficClass::Frontend;
-pub const RPC_METHODS: [RpcMethodContract; 17] = [
+pub const RPC_METHODS: [RpcMethodContract; 16] = [
     contract!(
         RetiredFetchTaskResult,
         "FetchTaskResult",
@@ -209,14 +205,6 @@ pub const RPC_METHODS: [RpcMethodContract; 17] = [
         RpcTrafficClass::RuntimeFilter,
         BackendData,
         BackendToBackend,
-        Unary
-    ),
-    contract!(
-        AnnounceBackend,
-        "AnnounceBackend",
-        RpcTrafficClass::Membership,
-        FrontendMembership,
-        BackendToFrontend,
         Unary
     ),
     contract!(
@@ -344,7 +332,6 @@ mod tests {
         let method = RpcMethod::FetchCatalogManifestPage;
         assert!(method.is_allowed_at(RpcEndpointDomain::BackendControl));
         assert!(!method.is_allowed_at(RpcEndpointDomain::BackendData));
-        assert!(!method.is_allowed_at(RpcEndpointDomain::FrontendMembership));
         assert_eq!(method.contract().traffic, Frontend(LifecycleControl));
         assert_eq!(method.contract().direction, RpcDirection::FrontendToBackend);
         assert_eq!(method.contract().body, RpcBodyKind::Unary);
@@ -364,7 +351,6 @@ mod tests {
             for endpoint in [
                 RpcEndpointDomain::BackendData,
                 RpcEndpointDomain::BackendControl,
-                RpcEndpointDomain::FrontendMembership,
             ] {
                 assert!(!method.is_allowed_at(endpoint));
             }

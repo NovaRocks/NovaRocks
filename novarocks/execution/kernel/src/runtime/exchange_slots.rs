@@ -17,7 +17,7 @@
 
 //! Cumulative receive credit and active backing for one exact Exchange input.
 
-// Design: ADR-0308 (docs/adr/ADR-0308-fund-complete-exchange-unit-byte-ranges.md)
+// Design: ADR-0311 (docs/adr/ADR-0311-fund-complete-exchange-unit-byte-ranges.md)
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt;
@@ -47,6 +47,7 @@ use super::observable::Observable;
 use super::query_memory::QueryMemoryBinding;
 use super::task::io::exchange_receiver::ExchangeReceiverKey;
 use super::task::io::exchange_unit::{ExchangeStreamObservation, ExchangeUnitStateListener};
+use super::task_measurements::TaskExecutionMeasurements;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ExchangeSlotError {
@@ -1256,6 +1257,7 @@ impl ExchangeSlotInstance {
         stream: ExchangeStreamIdentity,
         range: ExchangeUnitRange,
         payload: &[u8],
+        measurements: Option<&TaskExecutionMeasurements>,
     ) -> Result<ExchangeAdmissionVerdict, ExchangeFailure> {
         if range.wire_bytes != payload.len() as u64 {
             return Err(ExchangeSlotError::Receipt(ExchangeReceiptError::InvalidWireBytes).into());
@@ -1307,7 +1309,7 @@ impl ExchangeSlotInstance {
             settled: false,
         };
         let backing = AlignedExchangeUnit::copy_from(payload, &self.instance.recipe, funding);
-        obligation.complete(backing)
+        obligation.complete(backing, measurements)
     }
 
     pub(super) fn claim(
@@ -1535,6 +1537,7 @@ impl CustodyObligation<'_> {
     fn complete(
         mut self,
         backing: Result<AlignedExchangeUnit, ExchangeFailure>,
+        measurements: Option<&TaskExecutionMeasurements>,
     ) -> Result<ExchangeAdmissionVerdict, ExchangeFailure> {
         let mut state = self.owner.state();
         self.settled = true;
@@ -1563,6 +1566,9 @@ impl CustodyObligation<'_> {
                 let facts = flow.facts;
                 state.queued_bytes += self.range.wire_bytes;
                 state.ready_units += 1;
+                if let Some(measurements) = measurements {
+                    measurements.record_exchange_bytes(self.range.wire_bytes);
+                }
                 state.refresh_stream(self.stream);
                 Ok(facts)
             }

@@ -50,8 +50,8 @@ mod write_schema;
 
 pub use catalog::{CATALOG_VERSION_BYTES, CatalogHandle, CatalogManagementMode, CatalogVersion};
 pub use codec::{
-    ConnectorCodecCategory, ConnectorCodecContractError, ConnectorCodecRevision,
-    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorReadRelationPayload,
+    ConnectorCodecCategory, ConnectorCodecContractError, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorReadRelationPayload,
 };
 pub use error::{
     ConnectorError, ConnectorErrorKind, ConnectorTableFormatVersionUnsupported,

@@ -31,8 +31,8 @@ use novarocks_local_compiler::{compile_fragment, validate_fragment_providers};
 use novarocks_local_program::LocalProgram;
 use novarocks_physical_plan::{
     FragmentBuilder, FragmentCuts, FragmentId, FragmentPackage, FragmentPackageInput, FragmentSink,
-    FrozenFragmentPruning, NodeId, PipelineDopDomain, PlanVersionId, RequiredContracts,
-    ResultField, ResultPort, ValueDef, ValueId, ValueOrigin,
+    FrozenFragmentPruning, NodeId, PipelineDopDomain, PlanVersionId, ResultField, ResultPort,
+    ValueDef, ValueId, ValueOrigin,
 };
 use novarocks_type_contract::{
     CompileCheckpoints, CompilePhase, ControlShape, DecimalOverflowPolicy, EvaluationDemand,
@@ -451,7 +451,6 @@ fn package_with_dictionary(
         FragmentPackage::try_new(
             FragmentPackageInput {
                 version: PlanVersionId::try_new([72; 16]).unwrap(),
-                required: RequiredContracts::default(),
                 constants,
                 pruning: FrozenFragmentPruning::try_new(fragment_id, vec![], &FixtureControl)
                     .unwrap(),

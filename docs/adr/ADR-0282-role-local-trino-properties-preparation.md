@@ -12,6 +12,7 @@ date: 2026-11-28
 provenance:
   - "discussion: 2026-11-28 Trino 484 deployment configuration"
   - "discussion: 2026-12-02 CFG-3d accepted role directories and HTTP listeners"
+  - "discussion: 2026-12-07 CFG-3h accepted launcher, data directory and background logging"
 code-anchors:
   - "novarocks-server/library/src/launch.rs (resolve_server_launch)"
   - "novarocks-server/library/src/deployment_config/role_directory.rs (RoleDirectory)"
@@ -31,7 +32,7 @@ NovaRocks 怎样解释 Trino 部署目录里的属性与插件设置，使角色
 
 Trino 484 launcher 321 读取节点属性后把值传给 JVM，配置、catalog 和日志文件采用 Java Properties。
 前者保留普通 UTF-8 字节和尾空白，后者把输入字节按 ISO-8859-1 解码，并按 Airlift 规则修剪值。
-两个入口都以最后一条解码后同键记录为准。Server 的准备入口让调用者提供文件用途、准确角色和已观察到的文件事实。
+两个入口都以最后一条解码后同键记录为准。Server 固定本次文件发布，从胜出的 `coordinator` 值选择角色，沿同一次观察完成准备和预览。
 
 Trino 根据角色、配置选择器和插件 classloader 注册配置类。还有若干键由 launcher、静态 catalog loader 和插件
 loader 直接消费。配置平台使用版本固定的键和文件清单，按原 Bootstrap 的实际注册集合和直接消费点核对覆盖。
@@ -60,10 +61,19 @@ loader 直接消费。配置平台使用版本固定的键和文件清单，按�
 - **仅在实际消费时展开一次。** Properties 可在值内引用环境。配置层保留私有引用和文本，
   查询当前角色的环境一次并把替换结果作为字面文本。派生的领域对象保留敏感性。
   诊断与报告只消费公开投影；经支持的 owner 校验全部成功后才产出角色快照。
-- **角色目录是启动输入。** 单角色显式使用 `--etc-dir`；组合启动分别使用 `--fe-etc-dir` 和 `--be-etc-dir`。
-  两份配置各自预检，进程共用的实际日志、内存及运行池参数须一致。Launcher 先用节点文件中字面
-  `node.data-dir` 定位数据根，生效的节点层属性覆盖公共文件中的同名键。配置路径中的 `etc/` 以固定角色目录为根。
-  原版 Trino 的 JVM 文件由其 launcher 消费。扩展、专有 catalog 与凭据各沿原作者处理。
+- **同一目录决定角色。** `launcher run` 使用 `--etc-dir` 或安装根下的 `etc`。胜出的
+  `coordinator` 解析为布尔值，缺省为 true。节点层覆盖公共文件中的同名键。发布目录、参考值、文件及行号和
+  一次环境观察交给同一组角色作者。测试用 `all-in-one` 独立准备 `--coordinator-etc-dir` 与
+  `--worker-etc-dir`，核对两个目录与槽位相符，实际日志、内存及运行池参数可在进程内共用。
+- **实例与应用共享数据根。** 按 `--data-dir`、节点文件中非空的字面 `node.data-dir`、安装根选择。
+  显式 CLI 路径和相对节点数据根以调用目录为基准。PID、普通应用相对路径、SQLite 默认和相对路径及
+  后台缺省日志使用同一数据根。支持 `etc/…` 的原配置加载器仍定位到已选定的发布目录。
+  `--pid-file` 可以直接定位原运行实例。原版 Trino 的 JVM 文件仍由其 launcher 消费。
+- **按前后台动作应用日志设置。** 前台 `run` 沿用目录中的合法 `log.path`、`log.enable-console`。
+  后台 `start` 或 `restart` 先按原规则校验文件，再把标准流交给 `--launcher-log-file` 或
+  `<数据根>/var/log/launcher.log`。应用日志关闭 console，使用 `--server-log-file` 或
+  `<数据根>/var/log/server.log`，继续遵循原滚动和脱敏约定。有效设置的来源区分文件、
+  命令行和后台缺省。前台预览只输出报告，准备拒绝时也保持无启动副作用。
 - **公开投影逐字段授权。** 仅闭合集合中的公开值可通过 sidecar 的 `novarocks.public-source.<字段>` 获得整值引用权限。
   授权比较 namespace 与区分大小写的变量名，同一个环境值用作私有配置时仍按私有来源处理。配置优先级在查值前决定。
 - **资源声明保留作用域。** FE SQLite 的数据路径、物理事务限制及应用重试预算分别交给原 owner。

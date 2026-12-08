@@ -37,8 +37,8 @@ use super::read_stack::{
 use super::write_stack::{ConnectorCommitFragment, ConnectorWriterHandle};
 
 pub use novarocks_connector_contract::{
-    ConnectorCodecCategory, ConnectorCodecContractError, ConnectorCodecRevision,
-    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorReadRelationPayload,
+    ConnectorCodecCategory, ConnectorCodecContractError, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorReadRelationPayload,
 };
 
 /// A private type path carries its envelope root in addition to its logical nodes.
@@ -269,10 +269,6 @@ impl From<CompileControlError> for ConnectorCodecError {
 impl From<ConnectorCodecContractError> for ConnectorCodecError {
     fn from(error: ConnectorCodecContractError) -> Self {
         let (path, kind) = match error {
-            ConnectorCodecContractError::RevisionMustBeNonZero => (
-                ConnectorFieldPath::root("codec_revision"),
-                ConnectorCodecErrorKind::VersionMismatch,
-            ),
             ConnectorCodecContractError::ProviderMismatch => (
                 ConnectorFieldPath::root("header").field("provider_id"),
                 ConnectorCodecErrorKind::InconsistentFields,
@@ -284,10 +280,6 @@ impl From<ConnectorCodecContractError> for ConnectorCodecError {
             ConnectorCodecContractError::CategoryMismatch => (
                 ConnectorFieldPath::root("header").field("category"),
                 ConnectorCodecErrorKind::InconsistentFields,
-            ),
-            ConnectorCodecContractError::RevisionMismatch => (
-                ConnectorFieldPath::root("header").field("codec_revision"),
-                ConnectorCodecErrorKind::VersionMismatch,
             ),
         };
         let mut result = Self::new(path, kind, error.to_string());
@@ -469,7 +461,6 @@ impl<'a> ConnectorDecodeContext<'a> {
             self.expected_header.provider_id(),
             self.expected_header.catalog(),
             self.expected_header.category(),
-            self.expected_header.codec_revision(),
         )
     }
 }
@@ -779,7 +770,7 @@ mod tests {
         CatalogHandle, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
     };
 
-    fn header(category: ConnectorCodecCategory, revision: u32) -> ConnectorEnvelopeHeader {
+    fn header(category: ConnectorCodecCategory) -> ConnectorEnvelopeHeader {
         ConnectorEnvelopeHeader::new(
             ConnectorProviderId::parse("iceberg").unwrap(),
             CatalogHandle::new(
@@ -787,7 +778,6 @@ mod tests {
                 CatalogVersion::from_bytes([7; 32]),
             ),
             category,
-            ConnectorCodecRevision::try_new(revision).unwrap(),
         )
     }
 
@@ -873,14 +863,13 @@ mod tests {
     }
 
     #[test]
-    fn envelope_header_requires_exact_binding_category_and_revision() {
-        let expected = header(ConnectorCodecCategory::ReadSplit, 2);
+    fn envelope_header_requires_exact_provider_catalog_and_category() {
+        let expected = header(ConnectorCodecCategory::ReadSplit);
         expected
             .validate_expected::<ConnectorCodecError>(
                 expected.provider_id(),
                 expected.catalog(),
                 ConnectorCodecCategory::ReadSplit,
-                ConnectorCodecRevision::try_new(2).unwrap(),
             )
             .unwrap();
 
@@ -894,7 +883,6 @@ mod tests {
                     expected.provider_id(),
                     &wrong_catalog,
                     ConnectorCodecCategory::ReadSplit,
-                    ConnectorCodecRevision::try_new(2).unwrap(),
                 )
                 .unwrap_err()
                 .kind(),
@@ -906,7 +894,6 @@ mod tests {
                     expected.provider_id(),
                     expected.catalog(),
                     ConnectorCodecCategory::ReadTable,
-                    ConnectorCodecRevision::try_new(2).unwrap(),
                 )
                 .unwrap_err()
                 .kind(),
@@ -915,20 +902,18 @@ mod tests {
         assert_eq!(
             expected
                 .validate_expected::<ConnectorCodecError>(
-                    expected.provider_id(),
+                    &ConnectorProviderId::parse("different").unwrap(),
                     expected.catalog(),
                     ConnectorCodecCategory::ReadSplit,
-                    ConnectorCodecRevision::try_new(3).unwrap(),
                 )
                 .unwrap_err()
-                .kind(),
-            &ConnectorCodecErrorKind::VersionMismatch
+                .contract,
+            Some(ConnectorCodecContractError::ProviderMismatch)
         );
     }
 
     #[test]
-    fn codec_revision_and_limits_are_finite() {
-        assert!(ConnectorCodecRevision::try_new(0).is_err());
+    fn decode_limits_are_finite() {
         assert!(ConnectorDecodeLimits::try_new(0, 1, 1, 1, 1).is_err());
         assert!(
             ConnectorDecodeLimits::try_new(1, 1, 1, 1, MAX_CONNECTOR_CODEC_FIELD_PATH_DEPTH)
@@ -1232,7 +1217,7 @@ mod tests {
                 calls: Default::default(),
                 failure_at: Some((1, cause.clone())),
             };
-            let expected = header(ConnectorCodecCategory::ReadTable, 1);
+            let expected = header(ConnectorCodecCategory::ReadTable);
             let mut ledger = compile_ledger();
             let error =
                 match ConnectorDecodeContext::try_new_for_compile(&expected, &mut ledger, &owner) {
@@ -1259,7 +1244,7 @@ mod tests {
             calls: Default::default(),
             failure_at: None,
         };
-        let expected = header(ConnectorCodecCategory::ReadTable, 1);
+        let expected = header(ConnectorCodecCategory::ReadTable);
         let mut ledger = compile_ledger();
         let mut context =
             ConnectorDecodeContext::try_new_for_compile(&expected, &mut ledger, &owner).unwrap();
@@ -1291,7 +1276,7 @@ mod tests {
                 calls: Default::default(),
                 failure_at: Some((2, cause.clone())),
             };
-            let expected = header(ConnectorCodecCategory::ReadTable, 1);
+            let expected = header(ConnectorCodecCategory::ReadTable);
             let mut ledger = compile_ledger();
             let mut context =
                 ConnectorDecodeContext::try_new_for_compile(&expected, &mut ledger, &owner)
@@ -1336,7 +1321,7 @@ mod tests {
             calls: Default::default(),
             failure_at: Some((2, cause.clone())),
         };
-        let expected = header(ConnectorCodecCategory::ReadTable, 1);
+        let expected = header(ConnectorCodecCategory::ReadTable);
         let mut ledger = compile_ledger();
         let mut context =
             ConnectorDecodeContext::try_new_for_compile(&expected, &mut ledger, &owner).unwrap();
@@ -1391,7 +1376,7 @@ mod tests {
 
     #[test]
     fn legacy_decode_context_keeps_structural_budget_without_compile_owner() {
-        let expected = header(ConnectorCodecCategory::ReadTable, 1);
+        let expected = header(ConnectorCodecCategory::ReadTable);
         let mut ledger = compile_ledger();
         let mut context = ConnectorDecodeContext::new(&expected, &mut ledger);
         assert!(!context.is_compile_observed());

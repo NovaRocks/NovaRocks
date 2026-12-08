@@ -3550,6 +3550,7 @@ mod tests {
             Arc::from([FrozenMember {
                 participation: participant,
                 endpoint: RuntimeEndpoint::new("127.0.0.1", 19091).unwrap(),
+                observation: None,
             }]),
             CoalescingInput::new(
                 standing(ActorId::new(2).unwrap(), InputClass::Ordinary),
@@ -4627,9 +4628,7 @@ mod tests {
         let gathered = metric_registry.gather();
         let process = gathered
             .iter()
-            .find(|family| {
-                family.get_name() == "novarocks_frontend_control_runtime_transport_process"
-            })
+            .find(|family| family.get_name() == "novarocks_control_runtime_transport_process")
             .unwrap();
         let used_items = process
             .get_metric()

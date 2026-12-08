@@ -87,7 +87,6 @@ async fn exact_key_connecting_position_refuses_before_the_connector_runs() {
     for (peer, method) in [
         (Some(process), RpcMethod::DeliverExchangeUnit),
         (Some(process), RpcMethod::TransmitRuntimeFilterEnvelope),
-        (None, RpcMethod::AnnounceBackend),
     ] {
         let key = RpcChannelKey::new(peer, endpoint.clone(), method).unwrap();
         let identity = key.inline_identity().unwrap();

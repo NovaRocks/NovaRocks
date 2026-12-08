@@ -19,5 +19,8 @@
 explicit_only = false
 catalogs = ["ice_rest"]
 
+[fixture_case_local_views]
+trino_table_sequence_view = [{ schema = "${case_db}", view = "sequence_view" }]
+
 [functional]
 primary = "table-function"

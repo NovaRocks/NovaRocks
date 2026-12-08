@@ -2187,7 +2187,6 @@ fn writer_projected_values_cannot_be_transported_by_an_edge() {
         edges,
         runtime_filters: plan.runtime_filters().clone(),
         result_port: plan.result_port().cloned(),
-        required: plan.required(),
         annotations: plan.annotations().into(),
         write_layouts: Default::default(),
     });

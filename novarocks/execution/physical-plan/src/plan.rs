@@ -25,9 +25,9 @@ use novarocks_connector_contract::{
 };
 
 use crate::{
-    AggregateBinding, AggregateCallId, EdgeId, FragmentId, NodeId, NullOrdering,
-    PLAN_CONTRACT_REVISION, PlanVersionId, ProviderColumnReference, Relation, RootOrdinal,
-    RuntimeFilterId, SortDirection, SortExpr, ValueId, ValueType,
+    AggregateBinding, AggregateCallId, EdgeId, FragmentId, NodeId, NullOrdering, PlanVersionId,
+    ProviderColumnReference, Relation, RootOrdinal, RuntimeFilterId, SortDirection, SortExpr,
+    ValueId, ValueType,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2044,19 +2044,6 @@ pub struct RuntimeFilter {
     pub policy: RuntimeFilterPolicy,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct RequiredContracts {
-    pub plan_contract_revision: u32,
-}
-
-impl Default for RequiredContracts {
-    fn default() -> Self {
-        Self {
-            plan_contract_revision: PLAN_CONTRACT_REVISION,
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlanAnnotation {
     pub subject: AnnotationSubject,
@@ -2086,7 +2073,6 @@ pub struct PhysicalPlan {
     >,
     runtime_filters: BTreeMap<RuntimeFilterId, RuntimeFilter>,
     result_port: Option<ResultPort>,
-    required: RequiredContracts,
     annotations: Box<[PlanAnnotation]>,
 }
 
@@ -2156,10 +2142,6 @@ impl PhysicalPlan {
         self.result_port.as_ref()
     }
 
-    pub const fn required(&self) -> RequiredContracts {
-        self.required
-    }
-
     pub fn annotations(&self) -> &[PlanAnnotation] {
         &self.annotations
     }
@@ -2178,7 +2160,6 @@ pub(crate) struct PhysicalPlanParts {
     >,
     pub runtime_filters: BTreeMap<RuntimeFilterId, RuntimeFilter>,
     pub result_port: Option<ResultPort>,
-    pub required: RequiredContracts,
     pub annotations: Box<[PlanAnnotation]>,
 }
 
@@ -2194,7 +2175,6 @@ impl From<PhysicalPlanParts> for PhysicalPlan {
             write_layouts: parts.write_layouts,
             runtime_filters: parts.runtime_filters,
             result_port: parts.result_port,
-            required: parts.required,
             annotations: parts.annotations,
         }
     }

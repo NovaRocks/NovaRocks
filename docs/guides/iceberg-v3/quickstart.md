@@ -44,12 +44,12 @@ source "$fixture_publication/env.sh"
 
 ```bash
 # Debug build（编译快，查询慢，适合学习与功能验证）
-NO_PROXY=127.0.0.1,localhost cargo run -p novarocks-server -- standalone --role all-in-one \
-  --fe-etc-dir "$NOVAROCKS_FE_ETC_DIR" --be-etc-dir "$NOVAROCKS_BE_ETC_DIR"
+NO_PROXY=127.0.0.1,localhost cargo run -p novarocks-server -- all-in-one \
+  --coordinator-etc-dir "$NOVAROCKS_COORDINATOR_ETC_DIR" --worker-etc-dir "$NOVAROCKS_WORKER_ETC_DIR"
 
 # Release build（编译慢，查询快，适合性能测试）
-NO_PROXY=127.0.0.1,localhost cargo run --release -p novarocks-server -- standalone --role all-in-one \
-  --fe-etc-dir "$NOVAROCKS_FE_ETC_DIR" --be-etc-dir "$NOVAROCKS_BE_ETC_DIR"
+NO_PROXY=127.0.0.1,localhost cargo run --release -p novarocks-server -- all-in-one \
+  --coordinator-etc-dir "$NOVAROCKS_COORDINATOR_ETC_DIR" --worker-etc-dir "$NOVAROCKS_WORKER_ETC_DIR"
 ```
 
 FE 的 Trino SQL 本机入口监听 `127.0.0.1`。在 READY 行读取实际的 `trino_port` 后连接。将下方命令的端口替换为该值。

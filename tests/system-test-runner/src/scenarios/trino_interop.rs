@@ -265,7 +265,7 @@ impl Scenario for TrinoInterop {
             launch.config_overlay.set(
                 RoleTarget::Fe,
                 RoleFile::Sidecar,
-                "novarocks.runtime.frontend-workload.concurrency-limit",
+                "novarocks.runtime.coordinator-workload.concurrency-limit",
                 "1",
             );
         }
@@ -353,6 +353,23 @@ impl Scenario for TrinoInterop {
                         result["status"] == "PASS",
                         "released-client probe did not record PASS: {result}"
                     );
+                    if matches!(self.mode, Mode::Cli) {
+                        let report: Value =
+                            serde_json::from_slice(&fs::read(root.join("official-cli.json"))?)?;
+                        let terminal: Value = serde_json::from_slice(&fs::read(
+                            root.join("cli-execution-terminal.json"),
+                        )?)?;
+                        let id = report["execution"]["query_id"]
+                            .as_str()
+                            .context("official CLI execution statistics omitted the query id")?;
+                        ensure!(
+                            terminal["id"].as_str() == Some(id),
+                            "the retained terminal page belongs to another query"
+                        );
+                        context.action(format!(
+                            "retained official CLI scan summary and terminal page for query {id}"
+                        ));
+                    }
                     if matches!(self.mode, Mode::Encoding) {
                         let negotiation: Value = serde_json::from_slice(
                             &fs::read(root.join("variant-sql-negotiation.json"))

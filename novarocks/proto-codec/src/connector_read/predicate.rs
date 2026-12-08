@@ -476,8 +476,8 @@ mod tests {
     use bytes::Bytes;
     use novarocks_spi::connector::read_stack::ConnectorValue;
     use novarocks_spi::connector::{
-        CatalogHandle, CatalogVersion, ConnectorCodecRevision, ConnectorEnvelopeHeader,
-        ConnectorInstanceId, ConnectorProviderId,
+        CatalogHandle, CatalogVersion, ConnectorEnvelopeHeader, ConnectorInstanceId,
+        ConnectorProviderId,
     };
 
     use super::*;
@@ -495,7 +495,6 @@ mod tests {
                     CatalogVersion::from_bytes([7; 32]),
                 ),
                 ConnectorCodecCategory::ReadColumn,
-                ConnectorCodecRevision::try_new(1).unwrap(),
             ),
             Bytes::copy_from_slice(&field_id.to_be_bytes()),
         );

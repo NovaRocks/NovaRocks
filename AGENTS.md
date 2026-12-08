@@ -38,9 +38,9 @@ analytical query engine.
 Its production runtime is the NovaRocks FE/BE role model:
 
 - **FE/BE roles**
-  - `role=fe` owns the Trino HTTP SQL entrypoint, statement admission, planning, and
+  - `coordinator` owns the Trino HTTP SQL entrypoint, statement admission, planning, and
     distributed coordination.
-  - `role=be` owns local fragment execution and the gRPC boundary.
+  - `worker` owns local fragment execution and the gRPC boundary.
   - `all-in-one` is a server-owned local supervisor that reads one normal FE
     config and one normal BE config. It preserves the FE/BE application
     boundary and is not an application role or separate production topology.
@@ -73,7 +73,7 @@ Columnar processing is centered on Arrow `RecordBatch` / `Chunk`.
 
 ```text
 SQL client
-  `- Trino HTTP protocol ------> NovaRocks role=fe
+  `- Trino HTTP protocol ------> NovaRocks coordinator
                                       |
                                       v
                             Frontend SQL / logical execution
@@ -82,7 +82,7 @@ SQL client
                             gRPC fragment submission
                                       |
                                       v
-                            NovaRocks role=be
+                            NovaRocks worker
                                       |
                             Pipeline / Runtime / Connectors
 ```
@@ -117,17 +117,16 @@ SQL client
    must never pass only in standalone while failing under 1FE+3BE.
 
 6. **External orchestration owns backend desired membership**
-   In `role=fe`, `ClusterBackendService` is an in-memory, rebuildable runtime
-   projection. A BE mints one UUIDv7 process identity per start and can enter
-   new-query scheduling only after its authenticated announce and the FE-pull
-   exact heartbeat agree on the immutable descriptor. StateStore is never a
-   backend-membership source; `[cluster].backends` and SQL `ADD BACKEND` /
-   `DROP BACKEND` are removed. Heartbeat/announce loss affects future admission,
-   not an existing attempt; only lifecycle/control/transport evidence or exact
-   process replacement decides that attempt's fate. Core consumes the read-only
-   `BackendTopologyPort` only: do not add a metadata bridge, global registry,
-   in-memory fallback, or direct-call production path. `role=be` never creates
-   frontend membership or StateStore services.
+   In `coordinator`, `ClusterBackendService` owns a rebuildable in-memory address
+   registry. Workers announce their Control address via authenticated
+   `discovery.uri` HTTP requests. The coordinator pulls exact process and
+   catalog facts before granting placement. The registry is keyed by Control
+   address and expires 30 seconds after the last accepted announcement.
+   RPC listeners belong to workers. StateStore never supplies membership.
+   Core reads the topology through `BackendTopologyPort`. Announcement
+   expiry and heartbeat loss affect future admission. Existing attempts
+   retain original lifecycle, control, transport and confirmed replacement
+   evidence. See [ADR-0310](docs/adr/ADR-0310-workers-register-addresses-and-coordinators-pull-membership.md).
 
 7. **Language policy**
    - User interaction and design docs: Chinese
@@ -151,8 +150,9 @@ SQL client
 ### 4.1 Entrypoints and Services
 
 - `novarocks-server/src/main.rs`
-  Top-level command dispatch. The only server command is `standalone`;
-  it chooses `fe`, `be`, or `all-in-one` and prepares the selected role directories before startup side effects.
+  Top-level command dispatch. The installed `bin/launcher` and `bin/novarocks` share one dispatcher.
+  `run` and `start` prepare the role selected by the directory before startup side effects.
+  The `all-in-one` test command prepares a pair of directories.
   Server application composition and role runners live in
   `novarocks-server/library/src/**` (`novarocks-server-application`); the root
   `novarocks-server` package owns the thin CLI; the application library owns
@@ -331,7 +331,7 @@ SQL client
 
 - `novarocks/scalar/expression-types/src/{unit,builder}.rs`
   `BoundExprSet` 已冻结有序端口、局部定义、根、控制流、调用声明与静态请求；
-  codec 用受检的中立 parts 构造单元。修订号 39 的 package 在 PhysicalNode 信封承载单元，
+  codec 用受检的中立 parts 构造单元。物理计划包在 PhysicalNode 信封承载单元，
   类型、常量和函数绑定由 package 共享。节点字段的根与端口由 `novarocks/execution/physical-plan/src/node_roots.rs` 核对。
   见 [ADR-0238](docs/adr/ADR-0238-self-contained-expression-units-and-explicit-environments.md)。
 
@@ -539,7 +539,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   消费领取归还线路窗口，最后一个 Arrow 别名退出结算原 Work。无序输入逐项核对领取与实际移交；
   位置分片按物理 cut 的 `OrderedPerStream` 逐流连续移交。严格 EOF 等待每个实际交付。
   失败封闭仍沿 Worker 准确路由与 Task 首因。见
-  [ADR-0308](docs/adr/ADR-0308-fund-complete-exchange-unit-byte-ranges.md)。
+  [ADR-0311](docs/adr/ADR-0311-fund-complete-exchange-unit-byte-ranges.md)。
 
 - `novarocks/execution/kernel/src/runtime/task/io/**`
   `exchange_edge.rs` 拥有 Installed/正常撤回门。逐流发送方以累计信用选完整 Unit 批次；
@@ -560,7 +560,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   从角色实际使用的同一个 `ExecutionRuntime` 读取原接收字节窗口与发送 scheduler；
   `exchange_flow_snapshot_available=0` 表示 Busy/Unavailable，不把旧值归零。
   分别观测实际 custody 准备与活跃的消费解码，观察用 Weak 保留原实例可见性。
-  接收与发送分别采样，不可相加为原子退出或内存上界。窗口、Task 留存与重放见 [ADR-0308](docs/adr/ADR-0308-fund-complete-exchange-unit-byte-ranges.md)。
+  接收与发送分别采样，不可相加为原子退出或内存上界。窗口、输出缓冲留存与重放见 [ADR-0311](docs/adr/ADR-0311-fund-complete-exchange-unit-byte-ranges.md)。
 
 - `novarocks/worker/src/result_buffer.rs`
   BE-local result buffering, retained budget and fetch behavior.
@@ -618,7 +618,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   `novarocks/server/frontend/src/server.rs` 组合静态注册表；`mv/domain/freshness.rs` 区分基表缺失、
   对象/版本变化和其它类型化读取失败。MV 管理状态由
   `system.runtime.materialized_view_states` 提供，统计由 `SHOW STATS FOR` 提供，BE 拓扑由管理 API
-  `GET /v1/frontend/backends` 提供；旧 SHOW 与作业列表已退出语句集合，见 ADR-0232。
+  `GET /novarocks/v1/workers` 提供；旧 SHOW 与作业列表已退出语句集合，见 ADR-0232。
   元数据列举与任务传输的固定额度退役范围见 ADR-0227；Joint 只记责，不提供回复总字节容量。
 
 - `novarocks/types/src/{naming,schema}.rs`
@@ -697,14 +697,14 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 
 ### 5.1 SQL and Connector Path
 
-1. A Trino client submits SQL to the `role=fe` HTTP statement entrypoint.
+1. A Trino client submits SQL to the `coordinator` HTTP statement entrypoint.
 2. The frontend owns session admission, catalog resolution, planning, and
    supervised statement orchestration and common logical execution assembly.
 3. 持久表属于外部 Provider。Iceberg 拥有 catalog 与 mutation 真相；Paimon 保留注册
    与 catalog 投影，读取已暂停。恢复须待上游闭包支持 Arrow 60 与 zstd 0.14，
    并重新满足授权读取边界，见 ADR-0204。
 4. Frontend 将完成的物理计划冻结成 compiled packages，连同准确的 Connector facts
-   经 gRPC 提交到一个或多个 `role=be` 进程。
+   经 gRPC 提交到一个或多个 `worker` 进程。
 5. BE hosts bind installed Connector execution instances and run Arrow batches
    through the pipeline/runtime stack.
 
@@ -852,15 +852,16 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 
 ### 7.1 Role directories
 
-- `novarocks standalone --role fe|be --etc-dir <role-directory>`
-- `novarocks standalone --role all-in-one --fe-etc-dir <FE-directory> --be-etc-dir <BE-directory>`
+- `novarocks run --etc-dir <role-directory>`
+- `novarocks all-in-one --coordinator-etc-dir <coordinator-directory> --worker-etc-dir <worker-directory>`
 
 `novarocks-server/library/src/deployment_config/role_directory.rs` acquires each role's
 Trino 484 `config.properties` and Launcher `node.properties`, plus the role-local
 `novarocks.properties`, optional `secrets.toml` and selected subordinate files.
-Resolve the role directory and literal data root before opening selected files.
-Freeze winning source locations and authenticate public reference sources field by
-field. See [ADR-0282](docs/adr/ADR-0282-role-local-trino-properties-preparation.md)
+The winning `coordinator` property selects the role. The launcher chooses one
+data directory from `--data-dir`, the literal `node.data-dir`, or the installation.
+Configuration preview uses the same preparation.
+Freeze winning source locations and authenticate public references field by field. See [ADR-0282](docs/adr/ADR-0282-role-local-trino-properties-preparation.md)
 and [role deployment](docs/guides/deployment/standalone.md).
 
 ### 7.2 Common settings
@@ -904,10 +905,10 @@ and [role deployment](docs/guides/deployment/standalone.md).
 
 ### 7.3 Local Test Environment (Iceberg REST + MinIO + Spark)
 
-开发子任务在阿里云上各自使用一台临时 ECS。本地编辑，以准确候选 SHA 在目标机验证。云上 SQL 开发机使用 Ubuntu 24.04 amd64 和同地域 OSS，安装器接收该任务的 `--object-store-config`。现有 Ubuntu 24.04 共享节点显式选择 MinIO profile。见[版本化准备入口](tools/dev/README.md)与[按需 Rust 验证](tools/ci/aliyun_ci/README.md)。
-prepare 负责安装和缺失 fixture 的创建；check 是显式手动诊断，env 只输出环境。fixture 推荐版本与 recipe 集中在 `docker/fixture-inputs/versions.json`。
+开发与验证默认在本机 macOS 上原生进行：在当前 worktree 编译、运行 nextest 与 SQL/System 套件，外部服务使用本节的 Docker fixture。plan 不指定运行环境，也不把被测程序的编译、测试或运行搬进 Linux 容器、虚拟机或远端机器。只有获批 plan 把某个验证点列为 Linux 加测点时，才用 workbench 的 `novarocks-aliyun-ecs-dev`（`.agents/skills/workbench/skills/novarocks-aliyun-ecs-dev/`）申请任务独占的临时阿里云 ECS，只验证这些点；加测点的写法见 workbench 开发工作流契约第 8.9 节。
+Linux 加测机使用 Ubuntu 24.04 amd64 和同地域 OSS，安装器接收该任务的 `--object-store-config`；现有 Ubuntu 24.04 共享节点显式选择 MinIO profile。见[Linux 准备入口](tools/dev/README.md)与[按需 Rust 验证](tools/ci/aliyun_ci/README.md)。Linux 安装器的 prepare 负责安装和缺失 fixture 的创建；check 是显式手动诊断，env 只输出环境。fixture 推荐版本与 recipe 集中在 `docker/fixture-inputs/versions.json`。
 已有 fixture 直接用，不做自动 digest/BOM/版本/健康/能力检查；只有确实缺失时按推荐构建。损坏、不完整或未知状态报错交人工维护，不自动重建、升级或清卷。
-阿里云 Ubuntu 24.04 OSS profile 默认使用 6 路 Cargo、系统盘 16 GiB swap 和 `vm.swappiness=60`。制镜时预置开机服务，工作实例首次启动时创建自己的 swapfile。开发机验证按候选 SHA 记录。
+阿里云 Ubuntu 24.04 OSS profile 默认使用 6 路 Cargo、系统盘 16 GiB swap 和 `vm.swappiness=60`。制镜时预置开机服务，工作实例首次启动时创建自己的 swapfile。Linux 加测按候选 SHA 记录。
 
 
 The canonical local test fixture lives at `docker/iceberg-rest/` and is also
@@ -955,7 +956,7 @@ Important environment variables after sourcing `env.sh`:
 - `NOVAROCKS_ICEBERG_REST_URI`
 - `NOVAROCKS_ICEBERG_REST_WAREHOUSE`
 - `NOVAROCKS_ICEBERG_REST_MV_URI`, `NOVAROCKS_ICEBERG_REST_MV_WAREHOUSE`
-- `NOVAROCKS_FE_ETC_DIR`, `NOVAROCKS_BE_ETC_DIR`
+- `NOVAROCKS_COORDINATOR_ETC_DIR`, `NOVAROCKS_WORKER_ETC_DIR`
 - `NOVAROCKS_SQL_TEST_CONFIG`
 - `NOVAROCKS_SPARK_DEFAULTS`
 - `NOVAROCKS_SPARK_REST_MV_URI`
@@ -974,8 +975,8 @@ Start standalone against the generated config:
 ```bash
 source docker/iceberg-rest/runtime/current/env.sh
 NO_PROXY=127.0.0.1,localhost \
-cargo run -p novarocks-server -- standalone --role all-in-one \
-  --fe-etc-dir "$NOVAROCKS_FE_ETC_DIR" --be-etc-dir "$NOVAROCKS_BE_ETC_DIR"
+cargo run -p novarocks-server -- all-in-one \
+  --coordinator-etc-dir "$NOVAROCKS_COORDINATOR_ETC_DIR" --worker-etc-dir "$NOVAROCKS_WORKER_ETC_DIR"
 ```
 
 When backgrounding the server (e.g. inside an automated test driver), wait
@@ -984,26 +985,32 @@ port alone cannot distinguish a freshly-bound server from a leftover
 process that already owned the port:
 
 ```bash
+source tools/ci/lib/server.sh
 LOG=/tmp/novarocks-server.log
-NO_PROXY=127.0.0.1,localhost target/debug/novarocks standalone --role all-in-one \
-  --fe-etc-dir "$NOVAROCKS_FE_ETC_DIR" --be-etc-dir "$NOVAROCKS_BE_ETC_DIR" >"$LOG" 2>&1 &
+NO_PROXY=127.0.0.1,localhost target/debug/novarocks all-in-one \
+  --coordinator-etc-dir "$NOVAROCKS_COORDINATOR_ETC_DIR" --worker-etc-dir "$NOVAROCKS_WORKER_ETC_DIR" >"$LOG" 2>&1 &
 SRV_PID=$!
 # Wait up to 60 s for the server to bind. If bind fails the line never
 # appears, the process exits with code 1, and `wait` surfaces the failure.
 for i in $(seq 1 60); do
-  if rg -q '^NOVAROCKS_READY role=fe trino_port=' "$LOG"; then break; fi
+  if ci_read_all_in_one_ready "$LOG" "$SRV_PID"; then break; fi
   if ! kill -0 "$SRV_PID" 2>/dev/null; then
-    echo "standalone died during startup; tail of $LOG:" >&2
+    echo "all-in-one exited during startup" >&2
     tail -20 "$LOG" >&2
     exit 1
   fi
   sleep 1
 done
-rg -q '^NOVAROCKS_READY role=fe trino_port=' "$LOG" || { echo "timed out waiting for FE readiness" >&2; kill -9 "$SRV_PID"; exit 1; }
+if ! ci_read_all_in_one_ready "$LOG" "$SRV_PID"; then
+  echo "timed out waiting for local role readiness" >&2
+  kill -TERM "$SRV_PID"
+  wait "$SRV_PID"
+  exit 1
+fi
 ```
 
-FE 绑定 Trino 客户端监听后，在 stdout 输出：
-`NOVAROCKS_READY role=fe trino_port=<actual-port> pid=<pid>`。
+coordinator 绑定 Trino 客户端监听后，在 stdout 发出
+`NOVAROCKS_READY`，其中 `role=coordinator`、`pid`、`process_id` 和 `trino_port` 来自本次实际进程。
 后台启动的编排必须等到这一行再连接，端口取本次实际 marker；不能只探测一个可能已被其他进程占用的端口。
 `NOVA_ENV_TRINO_PORT` 是本地 fixture 导出的 Trino 端口。
 
@@ -1140,23 +1147,23 @@ entry exists.
 **Start standalone (no external FE needed):**
 
 Use the generated FE and BE role directories or copy
-`novarocks-fe.example/` and `novarocks-be.example/`. Load the fixture environment
+`novarocks-coordinator.example/` and `novarocks-worker.example/`. Load the fixture environment
 for the examples' Iceberg REST catalog and check the pair before startup:
 
 ```bash
-target/debug/novarocks standalone --role all-in-one \
-  --fe-etc-dir ./novarocks-fe.example --be-etc-dir ./novarocks-be.example \
+target/debug/novarocks all-in-one \
+  --coordinator-etc-dir ./novarocks-coordinator.example --worker-etc-dir ./novarocks-worker.example \
   --print-config --format json
 ```
 
 ```bash
 # Debug: fast compile, slow query (for fix verification)
-NO_PROXY=127.0.0.1,localhost cargo run -p novarocks-server -- standalone --role all-in-one \
-  --fe-etc-dir ./novarocks-fe.example --be-etc-dir ./novarocks-be.example
+NO_PROXY=127.0.0.1,localhost cargo run -p novarocks-server -- all-in-one \
+  --coordinator-etc-dir ./novarocks-coordinator.example --worker-etc-dir ./novarocks-worker.example
 
 # Release: check a release artifact; daily suite runs use dev
-NO_PROXY=127.0.0.1,localhost cargo run --release -p novarocks-server -- standalone --role all-in-one \
-  --fe-etc-dir ./novarocks-fe.example --be-etc-dir ./novarocks-be.example
+NO_PROXY=127.0.0.1,localhost cargo run --release -p novarocks-server -- all-in-one \
+  --coordinator-etc-dir ./novarocks-coordinator.example --worker-etc-dir ./novarocks-worker.example
 ```
 
 When the local test environment is active:
@@ -1164,8 +1171,8 @@ When the local test environment is active:
 ```bash
 source docker/iceberg-rest/runtime/current/env.sh
 NO_PROXY=127.0.0.1,localhost \
-cargo run -p novarocks-server -- standalone --role all-in-one \
-  --fe-etc-dir "$NOVAROCKS_FE_ETC_DIR" --be-etc-dir "$NOVAROCKS_BE_ETC_DIR"
+cargo run -p novarocks-server -- all-in-one \
+  --coordinator-etc-dir "$NOVAROCKS_COORDINATOR_ETC_DIR" --worker-etc-dir "$NOVAROCKS_WORKER_ETC_DIR"
 ```
 
 When starting a server manually inside a Codex worktree, prefer the generated
@@ -1607,6 +1614,9 @@ Use the generic skills-only plugin under `.agents/skills/workbench/`:
   rules;
 - `ops-lookup`: check our own records for whether a symptom has been hit before,
   and hand off to external-source search when it has not.
+- `novarocks-aliyun-ecs-dev`: run only the Linux test points an approved plan
+  explicitly lists, on a task-scoped temporary Aliyun ECS; every other
+  verification point runs natively on the local macOS machine.
 
 Codex discovers the project-local skill sources directly under `.agents/skills/`.
 

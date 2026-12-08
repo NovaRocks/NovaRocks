@@ -1263,8 +1263,8 @@ mod tests {
     }
     #[test]
     fn distributed_resilience_preserves_real_launches_and_exact_submission_authority() {
-        let sql_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../correctness/distributed-resilience/sql");
+        let sql_dir =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../correctness/query-lifecycle/sql");
         let meta_re = regex::Regex::new(r"^--\s*@([a-zA-Z0-9_]+)\s*=\s*(.+?)\s*$").unwrap();
         let marker_re = regex::Regex::new(r"(?i)^--\s*query\s+(\d+)(?:\s+.*)?$").unwrap();
         let files = crate::config::list_sql_files(&sql_dir, "*.sql").unwrap();
@@ -1288,7 +1288,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let mut input = inputs(Vec::new());
-        input[0].suite_name = "distributed-resilience".into();
+        input[0].suite_name = "query-lifecycle".into();
         input[0].sql_dir = sql_dir;
         input[0].cases = cases;
         let (plan, execution) = plan(&input).unwrap();
@@ -1299,7 +1299,7 @@ mod tests {
 
         let mut tokens = BTreeSet::new();
         for ((suite, case_id, query), control) in &execution.steps {
-            assert_eq!(suite, "distributed-resilience");
+            assert_eq!(suite, "query-lifecycle");
             let source = input[0]
                 .cases
                 .iter()
@@ -1362,11 +1362,9 @@ mod tests {
                 {
                     backend_generations[index] += 1;
                 }
-                if let Some(control) = execution.step(
-                    "distributed-resilience",
-                    &source_case.case_id,
-                    source.query_number,
-                ) {
+                if let Some(control) =
+                    execution.step("query-lifecycle", &source_case.case_id, source.query_number)
+                {
                     for submission in &control.submissions {
                         token_generations
                             .insert(submission.run_token.as_str(), backend_generations);

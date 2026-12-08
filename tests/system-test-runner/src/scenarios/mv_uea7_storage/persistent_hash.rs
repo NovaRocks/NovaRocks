@@ -365,7 +365,10 @@ fn inventory(cluster: &CrossProcessCluster) -> Result<ProcessInventory> {
             && topology.len() == 3
             && topology.iter().all(|row| row.is_eligible_live())
     );
-    let backend_process_ids = topology.into_iter().map(|row| row.process_id).collect();
+    let backend_process_ids = topology
+        .into_iter()
+        .map(|row| row.verified_process_id().map(|id| id.to_string()))
+        .collect::<Result<_>>()?;
     ensure!(roles == cluster.recheck_live_process_launch_identities()?);
     Ok(ProcessInventory {
         roles,

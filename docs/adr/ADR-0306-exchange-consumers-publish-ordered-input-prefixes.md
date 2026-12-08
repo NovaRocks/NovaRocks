@@ -6,7 +6,7 @@ status: active
 supersedes: []
 superseded-by: null
 partially-supersedes: [ADR-0209]
-partially-superseded-by: [ADR-0308]
+partially-superseded-by: [ADR-0311]
 date: 2026-12-02
 provenance:
   - "discussion: 2026-12-02 receiver-side exchange decoding and coalescing"

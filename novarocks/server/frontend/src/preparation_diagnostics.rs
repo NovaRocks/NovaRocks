@@ -339,7 +339,7 @@ impl StatementObservers {
                 .transpose()?;
         let snapshot = run.snapshot.as_deref().map(|snapshot| {
             debug_assert_eq!(run.execution, Some(snapshot.execution_id));
-            crate::rpc::report_server::lifecycle_convergence_debug_json(snapshot.clone())
+            crate::metrics::lifecycle_debug::lifecycle_convergence_debug_json(snapshot.clone())
         });
         Ok(StatementObservationResponse {
             schema_version: 1,

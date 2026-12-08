@@ -217,7 +217,8 @@ impl Pipeline {
                 std::sync::Arc::clone(ctx.runtime_state()),
                 ctx.task_key(),
                 PipelineDriverBindings::new(ctx.event_sink())
-                    .with_query_memory(ctx.runtime_state().query_memory().cloned()),
+                    .with_query_memory(ctx.runtime_state().query_memory().cloned())
+                    .with_task_input_pipeline(self.op_factories[source_idx].counts_task_input()),
             ));
         }
         Ok(drivers)

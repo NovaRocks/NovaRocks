@@ -2656,8 +2656,8 @@ mod conditional_compiled_selection {
     use novarocks_physical_plan::{
         FragmentCuts, FragmentId, FragmentPackage, FragmentPackageAdmission, FragmentPackageInput,
         FragmentSink, FrozenFragmentPruning, NodeId, PipelineDopDomain, PlanLimits, PlanVersionId,
-        PropertyProofProjectionLimits, RequiredContracts, ResultField, ResultPort,
-        ResultValueDomain, StagePlacementPolicy, ValueId, ValueOrigin,
+        PropertyProofProjectionLimits, ResultField, ResultPort, ResultValueDomain,
+        StagePlacementPolicy, ValueId, ValueOrigin,
     };
     use novarocks_type_contract::{
         CompileControlError, CompilePhase, EvaluationDemand, FunctionValueType, PureCompileControl,
@@ -2805,7 +2805,6 @@ mod conditional_compiled_selection {
             FragmentPackage::try_new(
                 FragmentPackageInput {
                     version: PlanVersionId::try_new([219; 16]).unwrap(),
-                    required: RequiredContracts::default(),
                     constants,
                     fragment,
 

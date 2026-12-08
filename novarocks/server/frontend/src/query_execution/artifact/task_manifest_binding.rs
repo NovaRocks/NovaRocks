@@ -3369,7 +3369,7 @@ mod tests {
                 ["http://[2001:db8::1]:443", "http://control.example:443"],
             ),
             (
-                FrontendRpcTransport::automatic(material),
+                material.client_transport(),
                 ["https://[2001:db8::1]", "https://control.example"],
             ),
         ] {

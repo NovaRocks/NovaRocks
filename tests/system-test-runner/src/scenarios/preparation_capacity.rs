@@ -707,12 +707,12 @@ fn parse_snapshot(body: &str) -> Result<Option<Snapshot>> {
             .with_context(|| format!("missing owner sample {name}"))?;
         Ok(value.trim().parse()?)
     };
-    match metric_sample("novarocks_backend_task_preparation_snapshot_available")? {
+    match metric_sample("novarocks_task_preparation_snapshot_available")? {
         0 => {
             ensure!(
                 !body
                     .lines()
-                    .any(|line| line.starts_with("novarocks_backend_task_preparation{")),
+                    .any(|line| line.starts_with("novarocks_task_preparation{")),
                 "unavailable preparation snapshot published owner samples"
             );
             return Ok(None);
@@ -722,7 +722,7 @@ fn parse_snapshot(body: &str) -> Result<Option<Snapshot>> {
     }
     let sample = |resource: &str, dimension: &str| -> Result<usize> {
         metric_sample(&format!(
-            "novarocks_backend_task_preparation{{dimension=\"{dimension}\",resource=\"{resource}\"}}"
+            "novarocks_task_preparation{{dimension=\"{dimension}\",resource=\"{resource}\"}}"
         ))
     };
     Ok(Some(Snapshot {
@@ -882,7 +882,7 @@ mod snapshot_tests {
     #[test]
     fn unavailable_owner_snapshot_is_explicitly_pending() {
         assert!(
-            parse_snapshot("novarocks_backend_task_preparation_snapshot_available 0\n")
+            parse_snapshot("novarocks_task_preparation_snapshot_available 0\n")
                 .unwrap()
                 .is_none()
         );
@@ -890,28 +890,28 @@ mod snapshot_tests {
 
     #[test]
     fn available_owner_snapshot_requires_owner_samples() {
-        let error = parse_snapshot("novarocks_backend_task_preparation_snapshot_available 1\n")
-            .unwrap_err();
+        let error =
+            parse_snapshot("novarocks_task_preparation_snapshot_available 1\n").unwrap_err();
         assert!(
             error
                 .to_string()
-                .contains("missing owner sample novarocks_backend_task_preparation{")
+                .contains("missing owner sample novarocks_task_preparation{")
         );
     }
 
     #[test]
     fn available_owner_snapshot_preserves_nonzero_samples_and_limits() {
         let snapshot = parse_snapshot(concat!(
-            "novarocks_backend_task_preparation_snapshot_available 1\n",
-            "novarocks_backend_task_preparation{dimension=\"used\",resource=\"positions\"} 3\n",
-            "novarocks_backend_task_preparation{dimension=\"limit\",resource=\"positions\"} 7\n",
-            "novarocks_backend_task_preparation{dimension=\"used\",resource=\"participation_positions\"} 2\n",
-            "novarocks_backend_task_preparation{dimension=\"limit\",resource=\"participation_positions\"} 5\n",
-            "novarocks_backend_task_preparation{dimension=\"used\",resource=\"queued_positions\"} 2\n",
-            "novarocks_backend_task_preparation{dimension=\"used\",resource=\"workers\"} 1\n",
-            "novarocks_backend_task_preparation{dimension=\"limit\",resource=\"workers\"} 4\n",
-            "novarocks_backend_task_preparation{dimension=\"used\",resource=\"bytes\"} 1234\n",
-            "novarocks_backend_task_preparation{dimension=\"limit\",resource=\"bytes\"} 8192\n"
+            "novarocks_task_preparation_snapshot_available 1\n",
+            "novarocks_task_preparation{dimension=\"used\",resource=\"positions\"} 3\n",
+            "novarocks_task_preparation{dimension=\"limit\",resource=\"positions\"} 7\n",
+            "novarocks_task_preparation{dimension=\"used\",resource=\"participation_positions\"} 2\n",
+            "novarocks_task_preparation{dimension=\"limit\",resource=\"participation_positions\"} 5\n",
+            "novarocks_task_preparation{dimension=\"used\",resource=\"queued_positions\"} 2\n",
+            "novarocks_task_preparation{dimension=\"used\",resource=\"workers\"} 1\n",
+            "novarocks_task_preparation{dimension=\"limit\",resource=\"workers\"} 4\n",
+            "novarocks_task_preparation{dimension=\"used\",resource=\"bytes\"} 1234\n",
+            "novarocks_task_preparation{dimension=\"limit\",resource=\"bytes\"} 8192\n"
         )).unwrap().expect("available exact owner snapshot");
         assert_eq!(snapshot.positions, 3);
         assert_eq!(snapshot.position_limit, 7);
@@ -927,17 +927,15 @@ mod snapshot_tests {
     #[test]
     fn missing_or_invalid_availability_is_an_error() {
         assert!(parse_snapshot("").is_err());
-        assert!(
-            parse_snapshot("novarocks_backend_task_preparation_snapshot_available 2\n").is_err()
-        );
+        assert!(parse_snapshot("novarocks_task_preparation_snapshot_available 2\n").is_err());
     }
 
     #[test]
     fn unavailable_owner_snapshot_rejects_stale_samples() {
         assert!(
             parse_snapshot(concat!(
-                "novarocks_backend_task_preparation_snapshot_available 0\n",
-                "novarocks_backend_task_preparation{dimension=\"used\",resource=\"positions\"} 0\n"
+                "novarocks_task_preparation_snapshot_available 0\n",
+                "novarocks_task_preparation{dimension=\"used\",resource=\"positions\"} 0\n"
             ))
             .is_err()
         );

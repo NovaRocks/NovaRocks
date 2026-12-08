@@ -732,6 +732,7 @@ impl SingleRootLifecycle {
             CoveredStatusStreamFact::TaskConvergence(TaskConvergenceReceipt::actual_stopped(
                 self.root,
                 TaskConvergenceVersion::FIRST,
+                novarocks_execution_contract::TaskExecutionCounters::default(),
             )),
             self.task_revision,
         ));
@@ -1393,6 +1394,7 @@ impl TaskWirePeer {
                         TaskConvergenceReceipt::actual_stopped(
                             script.root,
                             TaskConvergenceVersion::FIRST,
+                            novarocks_execution_contract::TaskExecutionCounters::default(),
                         ),
                     )
                 };
@@ -1950,13 +1952,6 @@ impl NovaRocksGrpc for TaskWirePeer {
         _request: Request<catalog::PruneCatalogsRequest>,
     ) -> Result<Response<catalog::PruneCatalogsResponse>, Status> {
         Err(Self::rejected("PruneCatalogs"))
-    }
-
-    async fn announce_backend(
-        &self,
-        _request: Request<proto::AnnounceBackendRequest>,
-    ) -> Result<Response<proto::AnnounceBackendResponse>, Status> {
-        Err(Self::rejected("AnnounceBackend"))
     }
 
     async fn fetch_catalog_manifest_page(
@@ -3029,39 +3024,60 @@ async fn frozen_descriptor_routes_ordinary_and_control_runs_to_independent_socke
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn heartbeat_adapter_uses_the_frozen_control_socket_and_preserves_the_whole_descriptor() {
+async fn heartbeat_and_exact_control_share_one_socket_and_keep_the_whole_descriptor() {
     use novarocks_query::api::HeartbeatOutcome;
     let backend = BackendProcessId::new_v7();
     let loopback = Loopback::start().await;
-    let descriptor = loopback.descriptor(backend);
-    loopback.peer.state.lock().unwrap().heartbeat_descriptor = Some(descriptor.clone());
     let runtime = FrontendDataRuntime::new(tokio::runtime::Handle::current());
-    let control = loopback.control_endpoint.clone();
-    let outcome = tokio::task::spawn_blocking(move || {
-        super::super::transport::heartbeat(&runtime, backend, control, Duration::from_secs(5), None)
-    })
-    .await
+    let descriptor = BackendProcessDescriptor::try_new(
+        backend,
+        loopback.endpoint.clone(),
+        loopback.control_endpoint.clone(),
+        runtime.native_trust().deployment_id().as_str(),
+        "task-wire-test",
+        novarocks_execution_contract::membership::NodeVersion::try_new("novarocks-test").unwrap(),
+        4096,
+    )
     .unwrap();
+    loopback.peer.state.lock().unwrap().heartbeat_descriptor = Some(descriptor.clone());
+    let generation = super::super::data_runtime::HeartbeatChannelGeneration::new();
+    let address = loopback.control_endpoint.rpc_endpoint().clone();
+    runtime.register_heartbeat_channel(&address, &generation);
+    let outcome = super::super::transport::heartbeat(
+        &runtime,
+        address,
+        generation,
+        Duration::from_secs(5),
+        None,
+    )
+    .await;
     let HeartbeatOutcome::Ok {
         descriptor: observed,
         ..
-    } = outcome
+    } = outcome.outcome
     else {
         panic!("control heartbeat must complete");
     };
     assert_eq!(observed, descriptor);
-    {
-        let state = loopback.peer.state.lock().unwrap();
-        assert_eq!(state.heartbeats.len(), 1);
-        assert_eq!(
-            state.heartbeats[0]
-                .expected_process_id
-                .as_ref()
-                .unwrap()
-                .value,
-            backend.to_bytes()
-        );
-    }
+    assert_eq!(loopback.peer.state.lock().unwrap().heartbeats.len(), 1);
+    let exact = Client::for_endpoint(
+        loopback.control_endpoint.rpc_endpoint().clone(),
+        RpcEndpointDomain::BackendControl,
+        backend,
+        runtime.clone(),
+    );
+    let (_client, _acquired) = exact
+        .grpc_with_channel_identity(RpcMethod::FetchCatalogManifestPage)
+        .await
+        .unwrap();
+    assert_eq!(
+        runtime
+            .transport_admission()
+            .frontend_outgoing_snapshot()
+            .unwrap()
+            .control_connections,
+        1,
+    );
     let runtime = FrontendDataRuntime::new(tokio::runtime::Handle::current());
     let mut data = Client::for_endpoint(
         loopback.endpoint.rpc_endpoint().clone(),
@@ -3073,12 +3089,10 @@ async fn heartbeat_adapter_uses_the_frozen_control_socket_and_preserves_the_whol
     .await
     .unwrap();
     assert_eq!(
-        data.heartbeat(proto::HeartbeatRequest {
-            expected_process_id: None
-        })
-        .await
-        .unwrap_err()
-        .code(),
+        data.heartbeat(proto::HeartbeatRequest {})
+            .await
+            .unwrap_err()
+            .code(),
         tonic::Code::FailedPrecondition
     );
     assert_eq!(loopback.peer.state.lock().unwrap().heartbeats.len(), 1);
@@ -4379,6 +4393,7 @@ fn covered_identity_violations_retain_their_typed_failure_for_every_carrier() {
             CoveredStatusStreamFact::TaskConvergence(TaskConvergenceReceipt::actual_stopped(
                 foreign_task,
                 TaskConvergenceVersion::FIRST,
+                novarocks_execution_contract::TaskExecutionCounters::default(),
             )),
             CoveredStatusStreamFact::ParticipationConvergence(convergence_receipt(
                 foreign_participation,

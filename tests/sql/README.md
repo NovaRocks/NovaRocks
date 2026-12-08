@@ -50,6 +50,8 @@ SQL 结果旁的 `*.effective-config.json` 记录角色模板目录摘要，以�
 
 用 `--list-declarations` 查看成员的有效条件、来源与批次要求。`--suite` 与 `--suite all` 默认选择普通成员，`--include-explicit` 扩大该范围；`--feature` 和 `--member` 可直接选择显式成员。`--check-run-inputs` 使用实际调用参数，只读检查完整选集。运行先按默认 worker 池执行普通成员，等它们及其清理退出后逐个执行整集群独占成员。`-j` 可调整普通段的 worker 数。
 
+`--selection-group smoke`、`--selection-group targeted` 和 `--selection-group cross-process-core` 将 suite 选择限制到对应组。组归属由 suite manifest 的 `selection_groups` 与 `case_selection_groups.<stem>` 声明，逐例声明覆盖整个默认集合。`--include-explicit` 只扩大组内的资格。`--list-suites` 保留实际有命中的目录，`--list-declarations` 显示所选成员及其有效组。
+
 suite 在 `suite.toml` 的 `[conditions]` 声明默认条件，在 `[case_conditions.<stem>]` 写逐例覆盖。声明的 `catalogs` 是该成员完整的用途集合。runner 按批次选集把用途、物理端点、warehouse 和角色凭据引用写入启动快照。每个成员用原 run 和 ordinal 分配 schema。清理入口按准确 catalog 与 schema 核对资源，FE 重启复用本批快照。
 
 `fixture_case_local_views` 声明该 case 在内置 `default_catalog` 中实际需要的 schema、视图名与操作。runner 在绑定 case 变量后只允许对应视图操作。普通视图支持创建、替换和删除。明确声明的 `create-materialized-view` 让原负例到达 FE 做产品准入。这些声明只授予对象级操作，原 schema 清理仍受 catalog 和 schema 归属检查约束。

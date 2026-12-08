@@ -813,7 +813,6 @@ impl crate::query_execution::package_writes::WriteRecipeSession for MergeSealedR
                 handle.binding().descriptor().provider_id.clone(),
                 handle.binding().catalog_handle().clone(),
                 novarocks_spi::connector::ConnectorCodecCategory::WriteHandle,
-                novarocks_spi::connector::ConnectorCodecRevision::try_new(1).unwrap(),
             ),
             bytes::Bytes::copy_from_slice(&ordinal.to_le_bytes()),
         ))

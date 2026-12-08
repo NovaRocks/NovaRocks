@@ -72,6 +72,17 @@ pub trait BackendProcessObservationPort: Send + Sync + 'static {
         receiver
     }
 
+    /// Freezes a read-only observation of the registration that presently
+    /// holds this exact process and data endpoint. Ports with no registration
+    /// lifetimes may provide a direct observation instead.
+    fn bind_process_at_endpoint(
+        &self,
+        _expected_process: BackendProcessId,
+        _expected_endpoint: &RuntimeEndpoint,
+    ) -> Option<Arc<dyn BackendProcessObservationBinding>> {
+        None
+    }
+
     /// Observes the lifecycle relationship between one frozen process and the
     /// exact endpoint it owned when the attempt was prepared. A missing or
     /// heartbeat-unobservable process is not replacement evidence.
@@ -84,6 +95,10 @@ pub trait BackendProcessObservationPort: Send + Sync + 'static {
 
 pub type BackendProcessObservationService = Arc<dyn BackendProcessObservationPort>;
 
+pub trait BackendProcessObservationBinding: std::fmt::Debug + Send + Sync + 'static {
+    fn observe(&self) -> Result<BackendProcessObservation, BackendTopologyError>;
+}
+
 /// Exact process evidence; it does not select recovery or schedule a successor.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BackendProcessObservation {
@@ -91,7 +106,7 @@ pub enum BackendProcessObservation {
     Current,
     /// No exact positive lifecycle fact is available yet.
     Unobservable,
-    /// A different, exact process identity now owns the frozen endpoint.
+    /// An exact successor was verified in the original registration.
     Replaced { current_process: BackendProcessId },
 }
 
@@ -212,9 +227,8 @@ impl LiveBackendSnapshot {
 )]
 pub enum HeartbeatOutcome {
     Ok {
-        /// The descriptor returned by the backend after it verified the
-        /// process id supplied by the frontend.  The caller must compare it
-        /// with the announced descriptor before changing eligibility.
+        /// The process descriptor returned from the registered control
+        /// address. The topology owner checks the address and deployment.
         descriptor: BackendProcessDescriptor,
         reported_state: BackendReportedState,
         num_cores: u32,

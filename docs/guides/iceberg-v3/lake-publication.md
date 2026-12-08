@@ -135,6 +135,6 @@ tag 交给平台运维或人工处理流程。ANALYZE 以及不带公开 marker 
 
 ## 验收环境
 
-仓库的 `lake-publication` SQL suite 使用真实 Iceberg REST Catalog、MinIO 和 runner-owned 1FE+3BE
+仓库的 `iceberg-publication` SQL suite 使用真实 Iceberg REST Catalog、MinIO 和 runner-owned 1FE+3BE
 拓扑。它的透明代理只对标准 REST `stage-create` 或 table commit 注入一次故障；代理没有私有 Catalog
 endpoint、SQLite ledger 或 publication authority。

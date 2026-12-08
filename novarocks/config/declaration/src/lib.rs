@@ -35,6 +35,7 @@ pub enum FilePurpose {
     Catalog,
     Secrets,
     Plugin,
+    CommandLine,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

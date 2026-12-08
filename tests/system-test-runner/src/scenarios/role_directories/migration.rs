@@ -97,10 +97,10 @@ pub(super) fn prepare_handwritten(
     // The first worker is also the BE template. Stock Trino binds all three
     // individual worker directories, preserving their authored identities.
     let roles = [
-        ("fe", "fe", deployment.frontend.as_path()),
-        ("be0", "be", be0.as_path()),
-        ("be1", "be1", be1.as_path()),
-        ("be2", "be2", be2.as_path()),
+        ("coordinator", "fe", deployment.frontend.as_path()),
+        ("worker0", "be", be0.as_path()),
+        ("worker1", "worker1", be1.as_path()),
+        ("worker2", "worker2", be2.as_path()),
     ];
     let migration = prepare(context, root, "handwritten-migration", roles, true)?;
     let worker_input = snapshot(&migration.roles[1].directory)?;
@@ -119,7 +119,7 @@ pub(super) fn prepare_handwritten(
         })
         .collect::<Result<_>>()?;
     let manifest = StockRoleManifest {
-        schema_version: 1,
+        schema_version: 2,
         roles,
     };
     let name = "stock-role-inputs.json";
@@ -137,7 +137,10 @@ pub(super) fn prepare_helm(
         context,
         root,
         "helm-migration",
-        [("fe", "fe", sources[0]), ("be", "be", sources[1])],
+        [
+            ("coordinator", "fe", sources[0]),
+            ("worker", "be", sources[1]),
+        ],
         false,
     )
 }
@@ -155,7 +158,11 @@ fn prepare<'a>(
     fs::create_dir(&template)?;
     let mut roles = Vec::new();
     for (instance, destination, source) in sources {
-        let role = if instance == "fe" { "fe" } else { "be" };
+        let role = if instance == "coordinator" {
+            "coordinator"
+        } else {
+            "worker"
+        };
         let directory = template.join(destination);
         copy_tree(source, &directory)?;
         if handwritten {
@@ -210,7 +217,7 @@ fn prepare<'a>(
                 );
             }
         }
-        let allowed = apply_changes(&directory, changes, role == "fe")?;
+        let allowed = apply_changes(&directory, changes, role == "coordinator")?;
         check_snapshot(&original, &directory, &allowed)?;
         if handwritten {
             ensure!(
@@ -336,7 +343,7 @@ fn print_rejected(
 ) -> Result<Value> {
     let mut command = ManagedCommand::new(context.server_binary());
     command
-        .args(["standalone", "--role", role, "--etc-dir"])
+        .args(["run", "--etc-dir"])
         .arg(path)
         .args(["--print-config", "--format", "json"]);
     let deadline = context.deadline();
@@ -358,7 +365,7 @@ fn print_rejected(
     );
     let report: Value = serde_json::from_slice(&captured.output.stdout)?;
     ensure!(
-        report["schema_version"] == 1 && report["outcome"] == "rejected",
+        report["schema_version"] == 2 && report["outcome"] == "rejected",
         "unmigrated role did not emit a rejected document"
     );
     captured.release_diagnostics()?;
@@ -436,10 +443,7 @@ fn with_environment_edits(mut allowed: Allowed, frontend: bool) -> Allowed {
     );
     extend(
         "novarocks.properties",
-        &[
-            "novarocks.internal-communication.port",
-            "novarocks.internal-communication.transport",
-        ],
+        &["novarocks.internal-communication.transport"],
     );
     if frontend {
         extend(
@@ -451,7 +455,7 @@ fn with_environment_edits(mut allowed: Allowed, frontend: bool) -> Allowed {
             "novarocks.properties",
             &[
                 "novarocks.internal-communication.control-port",
-                "novarocks.internal-communication.frontend-endpoint",
+                "novarocks.internal-communication.port",
             ],
         );
     }

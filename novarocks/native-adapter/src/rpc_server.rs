@@ -152,49 +152,6 @@ impl RpcListener {
         clippy::too_many_arguments,
         reason = "role identity and its authentication metric remain explicit composition inputs"
     )]
-    pub fn start_frontend_membership<S, F, H>(
-        host: &str,
-        port: u16,
-        service: S,
-        native_trust: Arc<RpcTrust>,
-        incoming_adapter: RpcIncomingAdapter,
-        role_label: &'static str,
-        thread_name: &'static str,
-        on_authentication_failure: F,
-        on_transport_handshake_failure: H,
-        ingress_config: RpcIngressConfig,
-        admission: RpcTransportAdmission,
-    ) -> Result<Self, String>
-    where
-        S: NovaRocksGrpc + Clone + Send + Sync + 'static,
-        F: Fn() + Send + Sync + 'static,
-        H: Fn() + Send + Sync + 'static,
-    {
-        Self::start_inner(
-            host,
-            port,
-            service,
-            native_trust,
-            incoming_adapter,
-            role_label,
-            RpcEndpointDomain::FrontendMembership,
-            thread_name,
-            on_authentication_failure,
-            on_transport_handshake_failure,
-            ingress_config,
-            ListenerAdmission {
-                admission,
-                class: TransportClass::Membership,
-                root_results: None,
-                observation: None,
-            },
-        )
-    }
-
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "role identity and its authentication metric remain explicit composition inputs"
-    )]
     #[cfg(test)]
     pub(crate) fn start_with_admission<S, F, H>(
         host: &str,
@@ -326,10 +283,6 @@ impl RpcListener {
                     RpcEndpointDomain::BackendControl,
                     TransportClass::Control,
                     TransportRole::Backend
-                ) | (
-                    RpcEndpointDomain::FrontendMembership,
-                    TransportClass::Membership,
-                    TransportRole::Frontend
                 )
             );
             if !compatible {
@@ -337,8 +290,10 @@ impl RpcListener {
             }
         }
         let descriptor_capacity =
-            crate::rpc_fd_capacity::verify_rpc_file_descriptor_capacity(domain)
-                .map_err(|error| format!("verify {role_label} RPC descriptor capacity: {error}"))?;
+            crate::rpc_fd_capacity::verify_rpc_file_descriptor_capacity_for_role(
+                novarocks_types::ClusterRole::Be,
+            )
+            .map_err(|error| format!("verify {role_label} RPC descriptor capacity: {error}"))?;
         tracing::info!(
             role = role_label,
             endpoint_domain = ?domain,
@@ -419,10 +374,6 @@ impl RpcListener {
                                     ingress_config.control_request_max_bytes,
                                     ingress_config.control_response_max_bytes,
                                 ),
-                                RpcEndpointDomain::FrontendMembership => (
-                                    ingress_config.ordinary_request_max_bytes,
-                                    ingress_config.ordinary_response_max_bytes,
-                                ),
                             };
                             let ordinary_service = NovaRocksGrpcServer::new(service.clone())
                                 .max_decoding_message_size(request_limit)
@@ -468,7 +419,7 @@ impl RpcListener {
                                 app,
                                 ingress_config,
                                 <NovaRocksGrpcServer<S> as NamedService>::NAME,
-                                domain != RpcEndpointDomain::FrontendMembership,
+                                true,
                                 domain,
                             )
                             .with_lane_streams(Some(admission.admission.clone()));

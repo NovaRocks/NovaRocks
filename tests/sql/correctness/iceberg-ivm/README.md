@@ -30,6 +30,10 @@ Scope:
 - metadata-only / no-op refresh behavior
 - target catalog visibility and DROP cleanup
 
+The `iceberg_mv_*` apply cases use a private REST Catalog and MinIO with a
+runner-owned 1FE+3BE cluster. The private catalog keeps other worktrees
+outside the scope of their catalog cleanup checks.
+
 Recommended invocation:
 
 ```bash
@@ -37,6 +41,7 @@ source docker/iceberg-rest/runtime/current/env.sh
 cargo run --manifest-path tests/sql/runner/Cargo.toml -- \
   --config "$NOVAROCKS_SQL_TEST_CONFIG" \
   --suite iceberg-ivm \
+  --cluster-mode cross-process --cluster-size 3 \
   --mode verify
 ```
 

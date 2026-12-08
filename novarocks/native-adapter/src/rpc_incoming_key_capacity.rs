@@ -38,9 +38,7 @@ const ROWS: usize = FRONTENDS
         * (GEOMETRY.transport_exchange_connections_per_peer
             + GEOMETRY.transport_exchange_closing_positions_per_peer
             + GEOMETRY.transport_runtime_filter_connections_per_peer
-            + GEOMETRY.transport_runtime_filter_closing_positions_per_peer
-            + 1
-            + GEOMETRY.transport_closing_positions_per_lane) as usize;
+            + GEOMETRY.transport_runtime_filter_closing_positions_per_peer) as usize;
 
 /// A validated signed peer and one incoming manifest lane, shared by all of
 /// that lane's methods. The endpoint domain is part of exact identity.
@@ -69,9 +67,6 @@ impl RpcIncomingKey {
                         ) | (
                             RpcProcessIdentity::Backend(_),
                             RpcDirection::BackendToBackend
-                        ) | (
-                            RpcProcessIdentity::Backend(_),
-                            RpcDirection::BackendToFrontend
                         )
                     )
             });
@@ -169,7 +164,6 @@ fn limits(key: RpcIncomingKey) -> (usize, usize) {
             GEOMETRY.transport_runtime_filter_connections_per_peer,
             GEOMETRY.transport_runtime_filter_closing_positions_per_peer,
         ),
-        RpcTrafficClass::Membership => (1, GEOMETRY.transport_closing_positions_per_lane),
         RpcTrafficClass::Retired => {
             unreachable!("validated incoming keys exclude retired traffic")
         }
@@ -297,8 +291,8 @@ impl RpcIncomingKeyCapacity {
 mod tests {
     use super::*;
     use FrontendRpcLane::{LifecycleControl, Observation, ResultData, Submission};
-    use RpcEndpointDomain::{BackendControl, BackendData, FrontendMembership};
-    use RpcTrafficClass::{Exchange, Frontend, Membership, Retired, RuntimeFilter};
+    use RpcEndpointDomain::{BackendControl, BackendData};
+    use RpcTrafficClass::{Exchange, Frontend, Retired, RuntimeFilter};
     use novarocks_types::{BackendProcessId, FrontendProcessId};
 
     fn peer(frontend: bool, suffix: u8) -> RpcProcessIdentity {
@@ -315,7 +309,6 @@ mod tests {
     fn key(frontend: bool, suffix: u8, traffic: RpcTrafficClass) -> RpcIncomingKey {
         let endpoint = match traffic {
             Frontend(LifecycleControl) => BackendControl,
-            Membership => FrontendMembership,
             _ => BackendData,
         };
         RpcIncomingKey::new(peer(frontend, suffix), endpoint, traffic).unwrap()
@@ -326,7 +319,7 @@ mod tests {
 
     #[test]
     fn finite_embedded_layout_and_all_exact_live_quotas() {
-        assert_eq!(ROWS, 254);
+        assert_eq!(ROWS, 190);
         let capacity = RpcIncomingKeyCapacity::new().unwrap();
         for (traffic, expected) in [
             (Frontend(ResultData), 4),
@@ -341,7 +334,7 @@ mod tests {
             }
             blocked(capacity.claim(exact));
         }
-        for (traffic, expected) in [(Exchange, 2), (RuntimeFilter, 1), (Membership, 1)] {
+        for (traffic, expected) in [(Exchange, 2), (RuntimeFilter, 1)] {
             let exact = key(false, 1, traffic);
             assert_eq!(limits(exact), (expected, 1));
             for _ in 0..expected {
@@ -369,8 +362,6 @@ mod tests {
             (true, BackendData, Frontend(LifecycleControl)),
             (true, BackendControl, Frontend(ResultData)),
             (false, BackendControl, Exchange),
-            (false, BackendData, Membership),
-            (true, FrontendMembership, Membership),
         ] {
             assert_eq!(
                 RpcIncomingKey::new(peer(front, 1), endpoint, traffic)
@@ -425,21 +416,17 @@ mod tests {
                 .claim(key(
                     false,
                     (index + 1) as u8,
-                    if index % 3 == 0 {
+                    if index % 2 == 0 {
                         Exchange
-                    } else if index % 3 == 1 {
-                        RuntimeFilter
                     } else {
-                        Membership
+                        RuntimeFilter
                     },
                 ))
                 .unwrap()
         });
-        capacity.claim(key(false, 1, Membership)).unwrap();
         capacity.retire(backends[1]).unwrap();
         blocked(capacity.claim(key(false, 33, Exchange)));
         capacity.exit(backends[1]).unwrap();
-        capacity.claim(key(false, 33, Membership)).unwrap();
     }
 
     #[test]
@@ -475,7 +462,7 @@ mod tests {
             }
         }
         for p in 1..=BACKENDS as u8 {
-            for traffic in [Exchange, RuntimeFilter, Membership] {
+            for traffic in [Exchange, RuntimeFilter] {
                 fill(key(false, p, traffic));
             }
         }

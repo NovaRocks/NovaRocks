@@ -118,12 +118,16 @@ use crate::task_execution::profile_diagnostics::TaskFinalInfoCollector;
 use crate::task_execution::sources::{AttemptEstablishFacts, SubmissionTaskPlans};
 use crate::wake::NotifyWake;
 use novarocks_attempt::config::TaskUpdateRetryPolicy;
-use novarocks_query::api::{BackendProcessObservationService, BackendTopologyService};
+use novarocks_query::api::{
+    BackendProcessObservationBinding, BackendProcessObservationService, BackendTopologyService,
+};
 
 #[derive(Clone, Debug)]
 struct ReplacementCandidate {
     topology_revision: u64,
     targets: BTreeMap<novarocks_types::BackendProcessId, novarocks_query::api::LiveBackendTarget>,
+    observations:
+        BTreeMap<novarocks_types::BackendProcessId, Arc<dyn BackendProcessObservationBinding>>,
 }
 
 #[derive(Clone)]
@@ -174,10 +178,19 @@ impl LogicalReplacementQualificationPort {
         snapshot: &novarocks_query::api::BackendTopologySnapshot,
     ) -> Result<(), AttemptPreparationError> {
         let mut targets = BTreeMap::new();
+        let mut observations = BTreeMap::new();
         for target in snapshot.targets() {
             let process = target.process_id().map_err(|error| {
                 attempt_failure(QueryFailureReason::PreparationProtocol, error.to_string())
             })?;
+            if let Some(observation) = self
+                .inner
+                .runtime
+                .process_observation
+                .bind_process_at_endpoint(process, target.descriptor().endpoint())
+            {
+                observations.insert(process, observation);
+            }
             if targets.insert(process, target.clone()).is_some() {
                 return Err(attempt_failure(
                     QueryFailureReason::PreparationProtocol,
@@ -194,6 +207,7 @@ impl LogicalReplacementQualificationPort {
                 ReplacementCandidate {
                     topology_revision: snapshot.revision(),
                     targets,
+                    observations,
                 },
             );
         Ok(())
@@ -279,6 +293,10 @@ impl LogicalReplacementQualificationPort {
                 .map_err(|_| ReplacementQualificationFailure::InvalidReservation)?;
             wait_for_failed_participation_isolation(
                 &self.inner.runtime.process_observation,
+                failed
+                    .observations
+                    .get(&participation.backend_process_id())
+                    .map(Arc::as_ref),
                 *participation,
                 &endpoint,
                 &self.inner.worker_closed_participations,
@@ -315,6 +333,7 @@ impl LogicalReplacementQualificationPort {
 
 async fn wait_for_failed_participation_isolation(
     process_observation: &BackendProcessObservationService,
+    binding: Option<&dyn BackendProcessObservationBinding>,
     participation: ParticipationRef,
     endpoint: &novarocks_execution::runtime::endpoint::RuntimeEndpoint,
     worker_closed_participations: &Arc<Mutex<BTreeSet<ParticipationRef>>>,
@@ -327,8 +346,11 @@ async fn wait_for_failed_participation_isolation(
         if *cancellation.borrow() {
             return Err(ReplacementQualificationFailure::Rejected);
         }
-        let observation = process_observation
-            .observe_process_at_endpoint(participation.backend_process_id(), endpoint);
+        let observation = match binding {
+            Some(binding) => binding.observe(),
+            None => process_observation
+                .observe_process_at_endpoint(participation.backend_process_id(), endpoint),
+        };
         let closed = worker_closed_participations
             .lock()
             .expect("logical Abort closed-participation facts")
@@ -1042,6 +1064,7 @@ impl LogicalExecutionLauncher for FrontendBackendLogicalExecutionLauncher {
             );
             let factory = ProductionDormantAttemptFactory {
                 logical_binding,
+                statement: original.statement_execution(),
                 metadata_io: OriginalAttemptMetadataSource::Read(Arc::downgrade(io)),
                 runtime: self.runtime.clone(),
                 options,
@@ -1193,6 +1216,7 @@ impl LogicalExecutionLauncher for FrontendBackendLogicalExecutionLauncher {
             );
             let factory = ProductionDormantAttemptFactory {
                 logical_binding,
+                statement: original.statement_execution(),
                 metadata_io: OriginalAttemptMetadataSource::Computation(Arc::downgrade(io)),
                 runtime: self.runtime.clone(),
                 options,
@@ -1275,6 +1299,8 @@ enum OriginalAttemptMetadataSource {
 }
 
 struct ProductionManifestAttemptProjection {
+    statement: Option<super::logical_execution::StatementExecutionProjection>,
+    statement_deadline: Option<Instant>,
     logical_binding: Arc<super::logical_binding::LogicalAttemptBindingCell>,
     metadata_io: OriginalAttemptMetadataSource,
     control_binding: BackendControlBinding,
@@ -1639,6 +1665,8 @@ impl AttemptSourceInputs<'_> {
 }
 
 struct DormantManifestHost {
+    statement: Option<super::logical_execution::StatementExecutionProjection>,
+    statement_deadline: Option<Instant>,
     activation_identity: novarocks_coordination_types::AttemptActivationIdentity,
     logical_binding: Arc<super::logical_binding::LogicalAttemptBindingCell>,
     runtime: FrontendBackendLogicalExecutionRuntime,
@@ -1773,8 +1801,15 @@ impl ProjectedManifestAttempt {
         }
         let prepared = host
             .prepared
-            .take()
+            .as_mut()
             .expect("one original Backend host installation");
+        let observed = match &host.statement {
+            Some(observation) => prepared
+                .bind_statement_execution(observation, host.statement_deadline)
+                .map_err(|error| projection_message(error.to_string()))?,
+            None => false,
+        };
+        let prepared = host.prepared.take().unwrap();
         let leases = crate::task_execution::lease::RequestedLeaseDurations::DEFAULT;
         #[cfg(novarocks_dev_controls)]
         let root_observer = host
@@ -1846,7 +1881,23 @@ impl ProjectedManifestAttempt {
             #[cfg(novarocks_dev_controls)]
             root_observer,
         }
-        .install()?;
+        .install();
+        let original = match original {
+            Ok(original) => original,
+            Err(error) => {
+                // Install returns before releasing the original startup gate.
+                // This graph consequently did not issue any Worker Tasks.
+                if observed
+                    && let Some(observation) = &host.statement
+                    && let Err(detail) = observation
+                        .writer
+                        .close_unstarted_attempt(activation.execution())
+                {
+                    tracing::error!(execution = ?activation.execution(), %detail, "Unstarted statement graph observation conflicts");
+                }
+                return Err(error);
+            }
+        };
         #[cfg(all(test, novarocks_dev_controls))]
         if let Some(row) = &fixture_row {
             row.bind_actual_exit(
@@ -1913,6 +1964,7 @@ fn attempt_id_seed() -> novarocks_attempt::ids::IdSeed {
 }
 
 struct ProductionDormantAttemptFactory {
+    statement: Option<super::logical_execution::StatementExecutionProjection>,
     logical_binding: Arc<super::logical_binding::LogicalAttemptBindingCell>,
     metadata_io: OriginalAttemptMetadataSource,
     runtime: FrontendBackendLogicalExecutionRuntime,
@@ -1964,6 +2016,11 @@ impl FrontendDormantAttemptFactory for ProductionDormantAttemptFactory {
             .backend_action_authority()
             .map_err(|error| attempt_failure(QueryFailureReason::PreparationProtocol, error))?;
         self.pending_projection = Some(ProductionManifestAttemptProjection {
+            statement: self.statement.clone(),
+            statement_deadline: request
+                .cancellation()
+                .deadline()
+                .map(|deadline| deadline.into_std()),
             logical_binding: self.logical_binding.clone(),
             metadata_io: self.metadata_io.clone(),
             control_binding: BackendControlBinding::default(),
@@ -2576,6 +2633,7 @@ impl ProductionManifestAttemptProjection {
                 .map_err(|error| projection_message(error.to_string()))?;
             ManifestAttemptInputs::freeze(manifest, &mut plans, self.runtime.transport_budget())
                 .map_err(|error| projection_message(error.to_string()))?
+                .bind_process_observations(self.runtime.process_observation.as_ref())
         };
         if let Some(admissions) = replacement_admissions.as_deref() {
             crate::task_execution::manifest_projection::validate_replacement_admissions(
@@ -2670,6 +2728,8 @@ impl ProductionManifestAttemptProjection {
             #[cfg(all(test, novarocks_dev_controls))]
             original_root_port,
             host: DormantManifestHost {
+                statement: self.statement.clone(),
+                statement_deadline: self.statement_deadline,
                 activation_identity,
                 logical_binding: self.logical_binding.clone(),
                 runtime: self.runtime.clone(),
@@ -3739,6 +3799,7 @@ mod tests {
         let (_cancel, mut cancellation) = tokio::sync::watch::channel(false);
         let qualification = wait_for_failed_participation_isolation(
             &observation,
+            None,
             old_participation,
             &endpoint,
             &closed,
@@ -3844,6 +3905,7 @@ mod tests {
         let (_cancel, mut cancellation) = tokio::sync::watch::channel(false);
         let wait = wait_for_failed_participation_isolation(
             &observation,
+            None,
             participation,
             &endpoint,
             &closed,
@@ -3897,6 +3959,7 @@ mod tests {
         assert!(matches!(
             wait_for_failed_participation_isolation(
                 &observation,
+                None,
                 participation,
                 &endpoint,
                 &closed,
@@ -3915,6 +3978,7 @@ mod tests {
         assert!(matches!(
             wait_for_failed_participation_isolation(
                 &observation,
+                None,
                 participation,
                 &endpoint,
                 &closed,

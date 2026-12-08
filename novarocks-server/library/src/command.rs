@@ -31,14 +31,26 @@ use novarocks_memory::MemoryAuthority;
 use novarocks_native_adapter::role_stop::{RoleStop, role_stop_channel};
 
 fn usage() {
-    eprintln!("Usage:");
-    eprintln!("  novarocks standalone --role fe --etc-dir <FE-etc-dir>");
-    eprintln!("  novarocks standalone --role be --etc-dir <BE-etc-dir>");
-    eprintln!("  Add --print-config [--format table|json] to inspect a role directory.");
-    eprintln!("  novarocks --config-support");
+    eprintln!("Usage: launcher <run|start|stop|restart|kill|status> [options]");
+    eprintln!("  Instance options: --etc-dir DIR --data-dir DIR --pid-file FILE");
+    eprintln!("  Run, start and restart accept -Dnode.id=ID.");
+    eprintln!("  Start and restart logs: --launcher-log-file FILE --server-log-file FILE");
+    eprintln!("    Run accepts both log flags and uses the role directory's logging settings.");
+    eprintln!("  Preview: launcher run --print-config [--format table|json]");
+    eprintln!("  Test: novarocks all-in-one --coordinator-etc-dir DIR --worker-etc-dir DIR");
+    eprintln!("  Static information: novarocks --config-support | --build-info");
+    eprintln!("  General options: -v/--verbose -h/--help");
+    eprintln!("  Default etc directory: <installation>/etc");
+    eprintln!("  Default data directory: node.data-dir from node.properties, or <installation>");
     eprintln!(
-        "  novarocks standalone --role all-in-one --fe-etc-dir <FE-etc-dir> --be-etc-dir <BE-etc-dir>"
+        "  Default files under the data directory: var/run/launcher.pid, var/log/launcher.log, var/log/server.log"
     );
+    eprintln!(
+        "  Unsupported file options: --config --node-config --secrets-config --log-levels-file"
+    );
+    eprintln!("    Use --etc-dir to select configuration files.");
+    eprintln!("  Unsupported Java options: -J... --jvm-dir --jvm-config --launcher-config");
+    eprintln!("  Set coordinator in config.properties. -D only accepts node.id=ID.");
 }
 
 #[derive(Clone, Copy)]
@@ -194,6 +206,10 @@ fn run_backend(
         build,
         &role.rpc_trust,
         &role.http,
+        &role.discovery_announce_urls,
+        role.worker_rpc_listeners
+            .as_ref()
+            .expect("prepared worker RPC listeners"),
         started_at,
         node_version,
         static_plan,
@@ -283,6 +299,10 @@ async fn run_all_in_one(
         build,
         &be.rpc_trust,
         &be.http,
+        &be.discovery_announce_urls,
+        be.worker_rpc_listeners
+            .as_ref()
+            .expect("prepared worker RPC listeners"),
         be_started_at,
         node_version,
         static_plan,
@@ -402,11 +422,11 @@ fn compose_memory_authority(config: &NovaRocksConfig) -> anyhow::Result<Arc<Memo
 }
 
 fn run(
-    args: launch::StandaloneLaunchArgs,
+    resolved: launch::ResolvedServerLaunch,
     build: &crate::build_information::BuildInformation,
+    startup_ready: &mut dyn FnMut() -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
     let node_version = build.node_version()?;
-    let resolved = launch::resolve_server_launch(args)?;
     let (process_role, other_role) = match &resolved {
         launch::ResolvedServerLaunch::Fe(role) | launch::ResolvedServerLaunch::Be(role) => {
             (role, None)
@@ -436,7 +456,7 @@ fn run(
         let _entered = runtime.enter();
         crate::supervisor::ProcessTermination::start(runtime.handle(), termination_signal()?)
     };
-    let result = match resolved {
+    let result = startup_ready().and_then(|()| match resolved {
         launch::ResolvedServerLaunch::Fe(role) => run_frontend(
             role,
             node_version,
@@ -470,7 +490,7 @@ fn run(
             runtime.handle().clone(),
             &termination,
         )),
-    };
+    });
     let observer = runtime.block_on(termination.join());
     match (result, observer) {
         (Ok(()), observer) => observer,
@@ -528,7 +548,11 @@ fn build_information_value(
 
 pub fn main(build: crate::build_information::BuildInformation) {
     let args = env::args().skip(1).collect::<Vec<_>>();
-    if args.as_slice() == ["--config-support"] {
+    let background = args
+        .first()
+        .is_some_and(|arg| arg == crate::launcher::BACKGROUND_ENTRY);
+    let args = if background { &args[1..] } else { &args[..] };
+    if args == ["--config-support"] {
         match crate::deployment_config::effective::render_support_matrix() {
             Ok(markdown) => print!("{markdown}"),
             Err(error) => {
@@ -538,7 +562,7 @@ pub fn main(build: crate::build_information::BuildInformation) {
         }
         return;
     }
-    if args.as_slice() == ["--build-info"] {
+    if args == ["--build-info"] {
         match build_information_value(&build) {
             Ok(value) => println!("{value}"),
             Err(error) => {
@@ -556,12 +580,7 @@ pub fn main(build: crate::build_information::BuildInformation) {
         usage();
         return;
     }
-    if args.first().is_none_or(|command| command != "standalone") {
-        eprintln!("the only server command is `standalone`");
-        usage();
-        process::exit(1);
-    }
-    let parsed = match launch::parse_standalone_launch_args(&args[1..]) {
+    let parsed = match launch::parse_launch_args(args) {
         Ok(Some(parsed)) => parsed,
         Ok(None) => {
             usage();
@@ -583,9 +602,15 @@ pub fn main(build: crate::build_information::BuildInformation) {
             }
         }
     }
-    if let Err(error) = run(parsed, &build) {
-        eprintln!("{error:#}");
-        process::exit(1);
+    match crate::launcher::dispatch(parsed, args, background, |resolved, startup_ready| {
+        run(resolved, &build, startup_ready)
+    }) {
+        Ok(0) => {}
+        Ok(code) => process::exit(code),
+        Err(error) => {
+            eprintln!("{error:#}");
+            process::exit(1);
+        }
     }
 }
 

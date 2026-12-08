@@ -93,7 +93,6 @@ fn whole_sender_emits_every_component_of_actual_checked_packages() {
         let fragment = out.fragment.as_ref().expect("fragment");
         let original = package.fragment();
         assert_eq!(out.plan_version.len(), 16, "{name}");
-        assert!(out.required.is_some(), "{name}");
         assert!(out.types.is_some(), "{name}");
         assert!(out.calls.is_some(), "{name}");
         assert!(out.pruning.is_some(), "{name}");

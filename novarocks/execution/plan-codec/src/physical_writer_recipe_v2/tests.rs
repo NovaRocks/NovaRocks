@@ -127,12 +127,7 @@ fn draft(input: c::ConnectorWriteInputShape) -> c::ConnectorWriteRecipeDraft {
         catalog.clone(),
     );
     let payload = c::ConnectorEncodedPayload::new(
-        c::ConnectorEnvelopeHeader::new(
-            provider,
-            catalog,
-            c::ConnectorCodecCategory::WriteHandle,
-            c::ConnectorCodecRevision::try_new(1).unwrap(),
-        ),
+        c::ConnectorEnvelopeHeader::new(provider, catalog, c::ConnectorCodecCategory::WriteHandle),
         vec![7u8].into(),
     );
     c::ConnectorWriteRecipeDraft::try_new(binding, payload, input).unwrap()
@@ -741,7 +736,6 @@ fn actual_namespace_provenance_and_write_handle_category_are_not_fallbacks() {
             original.payload().header().provider_id().clone(),
             original.binding().catalog_handle().clone(),
             c::ConnectorCodecCategory::ReadTable,
-            c::ConnectorCodecRevision::try_new(1).unwrap(),
         ),
         vec![7u8].into(),
     );

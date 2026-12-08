@@ -74,8 +74,8 @@ use novarocks_local_program::{KernelAbiVersion, LocalProgram};
 use novarocks_physical_plan::{
     ConstantPools, FragmentBuilder, FragmentCuts, FragmentId, FragmentPackage,
     FragmentPackageAdmission, FragmentPackageInput, FragmentSink, FrozenFragmentPruning, NodeId,
-    PipelineDopDomain, PlanLimits, PlanVersionId, PropertyProofProjectionLimits, RequiredContracts,
-    ResultPort, StagePlacementPolicy,
+    PipelineDopDomain, PlanLimits, PlanVersionId, PropertyProofProjectionLimits, ResultPort,
+    StagePlacementPolicy,
 };
 use novarocks_type_contract::{
     CompileControlError, CompilePhase, PureCompileControl, SemanticParameters,
@@ -161,7 +161,6 @@ fn compiled_count_root() -> Arc<LocalProgram> {
         FragmentPackage::try_new(
             FragmentPackageInput {
                 version: PlanVersionId::try_new([1; 16]).unwrap(),
-                required: RequiredContracts::default(),
                 constants: ConstantPools::empty(),
                 fragment,
 

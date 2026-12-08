@@ -107,6 +107,181 @@ fn full_fact_position_keeps_original_ticket_and_resumes_in_order_after_actual_re
     finish(f, &bank);
 }
 #[test]
+fn exact_create_refusal_is_visible_before_the_same_failure_handoff_is_consumed() {
+    use novarocks_attempt::error::TaskExecutionError;
+    use novarocks_attempt::failure::AttemptFailure;
+    use novarocks_coordination_types::ExecutionFailure;
+    use novarocks_execution_contract::{
+        OperationKind, OperationOutcome, ParticipationRef, TaskIdentity, TaskOperationId,
+        operation::OperationResult,
+    };
+    use novarocks_query::query_control::{
+        ClientQueryConclusion, ClientQueryStart, ClientQueryTime, QueryApplicationControl,
+        StatementExecutionWriter, StatementStagePlan, USER_CANCELED,
+    };
+    use novarocks_query::session_control::{
+        GovernedStatementFinishOutcome, QueryControlService, SessionIdentity,
+    };
+    use novarocks_types::{BackendProcessId, FrontendProcessId, StageId, TaskId};
+    use novarocks_workload_control::{
+        ResultCapacityConfig, ResultWindowAlias, WorkClass, WorkloadConfig, WorkloadControl,
+    };
+
+    for create_rejected_without_custody in [false, true] {
+        let mut f = Fixture::new();
+        let (bank, _) = bank(&f);
+        let workload = WorkloadControl::try_new_counted(WorkloadConfig::default()).unwrap();
+        workload
+            .owner
+            .configure_result_capacity(ResultCapacityConfig::V1)
+            .unwrap();
+        workload.owner.mark_ready().unwrap();
+        let control = QueryControlService::new(Arc::new(QueryApplicationControl::default()));
+        let time = ClientQueryTime::now();
+        let registration = control
+            .register_client_query(
+                control.mint_client_query_id(),
+                "root".into(),
+                None,
+                None,
+                time,
+            )
+            .unwrap();
+        let ClientQueryStart::Claimed(claim) = control.claim_client_query(&registration, time)
+        else {
+            panic!("same registered client query must enter its original session");
+        };
+        let session = control
+            .register_claimed_session(
+                SessionIdentity::client_statement(registration.id().clone(), "root"),
+                claim,
+            )
+            .unwrap();
+        let mut statement = control
+            .begin_governed_statement(
+                session.token(),
+                &workload.root_admission,
+                WorkClass::Management,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        let writer = control
+            .statement_execution_writer(statement.token())
+            .unwrap();
+        let root_window =
+            ResultWindowAlias::from_root_owner(statement.execution_owner_slot().as_ref().unwrap())
+                .unwrap();
+        let backend = BackendProcessId::new_v7();
+        let stage = StageId::new(1).unwrap();
+        let task = TaskIdentity::new(
+            activation().execution(),
+            stage,
+            TaskId::new(1).unwrap(),
+            backend,
+        );
+        let charge = root_window
+            .reserve_payload_bytes(
+                StatementExecutionWriter::attempt_retention_bytes(1, [(1, 0)]).unwrap(),
+            )
+            .unwrap();
+        writer
+            .register_retained_attempt(
+                task,
+                vec![StatementStagePlan {
+                    stage,
+                    tasks: Box::new([task]),
+                    upstream: Box::new([]),
+                    table_scan: true,
+                }],
+                true,
+                None,
+                charge,
+            )
+            .unwrap();
+        bank.bind_statement_execution(writer);
+        let participation = ParticipationRef::new(
+            activation().execution(),
+            FrontendProcessId::new_v7(),
+            backend,
+        );
+        let operation = TaskOperationId::new_v7();
+        let rejection = OperationResult::Verdict {
+            outcome: OperationOutcome::InvalidStateOrRequest,
+            detail: None,
+            acknowledgement: None,
+        };
+        let projected = ExecutionFailure::from_input(
+            novarocks_attempt::port_projection::operation_failure_input(
+                participation,
+                operation,
+                OperationKind::CreateTask,
+                &rejection,
+            ),
+        );
+        let failure = AttemptFailure::TaskProtocol(Box::new(TaskExecutionError::OperationFailed {
+            task: Some(task),
+            create_rejected_without_custody,
+            participation,
+            operation_id: operation,
+            kind: OperationKind::CreateTask,
+            rejection,
+        }));
+        let effect = FrontendEffect::Attempt(AttemptEffectEnvelope::new(AttemptEffect {
+            id: action(17),
+            class: EffectClass::Settlement,
+            body: EffectBody::Port(ApMessage {
+                activation: activation(),
+                action: action(17),
+                body: ApBody::AttemptTerminal(ApTerminal::Failed(failure)),
+            }),
+        }));
+        let ticket = f.emit(false, effect);
+        let mut position = bank.try_loan(FactRole::Lifecycle).unwrap();
+        position
+            .publish_now(
+                &f.runtime,
+                &ticket,
+                AttemptToLogical {
+                    activation: activation(),
+                    action: action(17),
+                    body: AttemptToLogicalBody::AttemptTerminal(AttemptTerminal::Failed(projected)),
+                },
+            )
+            .unwrap();
+        assert!(
+            f.logical.seen.lock().unwrap().is_empty(),
+            "the original LP receiver has not consumed the failure"
+        );
+
+        let conclusion = ClientQueryConclusion::Failed(USER_CANCELED);
+        assert_eq!(
+            control.settle_client_query(&registration, conclusion.clone(), time),
+            Some(conclusion)
+        );
+        let snapshot = registration.execution_snapshot();
+        assert_eq!(snapshot.nodes, create_rejected_without_custody.then_some(0));
+        assert_eq!(
+            snapshot.counters.physical_written_bytes,
+            create_rejected_without_custody.then_some(0)
+        );
+
+        drop(position);
+        f.runtime.effect_completed(ticket).unwrap();
+        finish(f, &bank);
+        drop(snapshot);
+        registration.release_execution_delivery();
+        drop(bank);
+        drop(root_window);
+        assert_eq!(
+            statement.protocol_fail(),
+            GovernedStatementFinishOutcome::ProtocolFailed
+        );
+    }
+}
+
+#[test]
 fn original_producer_exit_after_intake_close_wakes_lp_then_actual_bank_close_wakes_ap() {
     let f = Fixture::new();
     let ap_wake = Arc::new(Probe::default());

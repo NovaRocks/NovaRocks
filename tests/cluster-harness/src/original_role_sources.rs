@@ -183,7 +183,7 @@ fn original_backend_inventory(
     for (index, port) in ports.iter().enumerate() {
         let mut matches = rows
             .iter()
-            .filter(|row| row.grpc_port == *port && row.is_eligible_live());
+            .filter(|row| row.grpc_port == Some(*port) && row.is_eligible_live());
         let row = matches
             .next()
             .context("actual original backend has no live eligible descriptor")?;
@@ -191,9 +191,9 @@ fn original_backend_inventory(
             matches.next().is_none(),
             "actual original backend endpoint has multiple live descriptors"
         );
-        let process: BackendProcessId = row.process_id.parse()?;
+        let process = row.verified_process_id()?;
         ensure!(
-            process.to_string() == row.process_id && !processes.contains(&Some(process)),
+            !processes.contains(&Some(process)),
             "actual original backend UUID is noncanonical or duplicate"
         );
         processes[index] = Some(process);
@@ -210,17 +210,7 @@ mod tests {
     use super::*;
     fn rows() -> Vec<BackendTopologyRow> {
         (0..3)
-            .map(|index| BackendTopologyRow {
-                process_id: BackendProcessId::new_v7().to_string(),
-                grpc_port: 19000 + index,
-                state: "Live".to_owned(),
-                alive: true,
-                scheduled_fragments: 0,
-                build_identity: "actual-build".to_owned(),
-                node_version: "novarocks-test".to_owned(),
-                version_status: "Match".to_owned(),
-                status_detail: String::new(),
-            })
+            .map(|index| crate::tests::backend_row(19000 + index, "Live", true))
             .collect()
     }
     #[test]
@@ -230,9 +220,9 @@ mod tests {
         let ids = original_backend_inventory(&rows, &[19000, 19001, 19002]).unwrap();
         for (index, id) in ids.iter().enumerate() {
             assert_eq!(
-                id.to_string(),
+                Some(id.to_string()),
                 rows.iter()
-                    .find(|row| row.grpc_port == 19000 + index as u16)
+                    .find(|row| row.grpc_port == Some(19000 + index as u16))
                     .unwrap()
                     .process_id
             );
@@ -252,11 +242,11 @@ mod tests {
                 }
                 2 => rows[1].process_id = rows[0].process_id.clone(),
                 3 => rows[1].grpc_port = rows[0].grpc_port,
-                4 => rows[1].state = "Draining".to_owned(),
+                4 => rows[1].grpc_port = None,
                 5 => rows[1].alive = false,
-                6 => rows[1].status_detail = "not eligible".to_owned(),
+                6 => rows[1].build_identity = None,
                 7 => ports[1] = ports[0],
-                _ => rows[1].process_id = "01900000-0000-7000-8000-00000000000A".to_owned(),
+                _ => rows[1].process_id = Some("01900000-0000-7000-8000-00000000000A".to_owned()),
             }
             assert!(
                 original_backend_inventory(&rows, &ports).is_err(),

@@ -87,6 +87,51 @@ def cli_session_observations(stdout):
         "first_id_from_used_schema": int(use_rows[0][0]),
     }
 
+def cli_execution_observations(result):
+    """Match the official CLI summary to its own logged final HTTP response."""
+    terminal_pages = []
+    for line in result.stderr.splitlines():
+        if not line.startswith(b"{"):
+            continue
+        try:
+            page = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(page, dict) and page.get("stats", {}).get("state") == "FINISHED" \
+                and page.get("nextUri") is None:
+            terminal_pages.append((line, page))
+    if len(terminal_pages) != 1:
+        raise ProbeFailure("official CLI did not log exactly one successful terminal page")
+    raw_page, page = terminal_pages[0]
+    stats = page["stats"]
+    query_id = page.get("id")
+    if not isinstance(query_id, str) or not query_id:
+        raise ProbeFailure("official CLI terminal page has no query id")
+    clean = re.sub(rb"\x1b\[[0-?]*[ -/]*[@-~]", b"", result.stderr)
+    summaries = re.findall(rb"^Query (\S+), FINISHED, ([\d,]+) nodes?\s*$", clean, re.MULTILINE)
+    splits = re.findall(
+        rb"^Splits: ([\d,]+) total, ([\d,]+) done \([\d.,]+%\)\s*$",
+        clean, re.MULTILINE,
+    )
+    if len(summaries) != 1 or len(splits) != 1 or summaries[0][0].decode() != query_id:
+        raise ProbeFailure(f"official CLI final progress summary is missing for query {query_id}")
+    nodes, total, done = [int(value.replace(b",", b""))
+                          for value in (summaries[0][1], *splits[0])]
+    if nodes != 3 or total == 0 or done != total:
+        raise ProbeFailure(f"official CLI reported unexpected completed scan: {nodes=}, {total=}, {done=}")
+    if (nodes, total, done) != tuple(stats.get(key) for key in (
+            "nodes", "totalSplits", "completedSplits")):
+        raise ProbeFailure("official CLI summary differs from the same query's terminal page")
+    physical = stats.get("physicalInputBytes")
+    exchange = stats.get("internalNetworkInputBytes")
+    if not isinstance(physical, int) or physical <= 0 or not isinstance(exchange, int) or exchange <= 0 \
+            or stats.get("processedBytes") != physical + exchange \
+            or stats.get("processedRows") != 96 or not isinstance(stats.get("rootStage"), dict):
+        raise ProbeFailure(f"terminal page omitted or miscounted scan and exchange facts for {query_id}")
+    if result.stdout.strip() != b"4560":
+        raise ProbeFailure("the independent scan fixture did not return the sum of 0 through 95")
+    return raw_page, {"query_id": query_id, "nodes": nodes, "total_splits": total, "done_splits": done}
+
 
 class JsonNumber(Decimal):
     def __new__(cls, text):
@@ -789,7 +834,7 @@ SELECT CAST(id AS INT) id, repeat('x', 32768) payload FROM range(96);
         if self.namespace_intent and not preserve_jdbc_data:
             try:
                 self.spark("\n".join(f"DROP TABLE IF EXISTS ice_rest.{self.namespace}.{table} PURGE;" for table in
-                    ("encoding_values", "time_values", "variant_values", "cli_pages", "cli_ddl", "jdbc_prepared", *JAVA_VARIANT_TABLES.values())) +
+                    ("encoding_values", "time_values", "variant_values", "cli_pages", "cli_stats", "cli_ddl", "jdbc_prepared", *JAVA_VARIANT_TABLES.values())) +
                     f"\nDROP NAMESPACE IF EXISTS ice_rest.{self.namespace};\n", "cleanup-independent-catalog", cleanup=True)
                 # Only after catalog removal: reclaim this exact original namespace's
                 # uncommitted objects as well as its formerly reachable files.
@@ -842,6 +887,18 @@ SELECT CAST(id AS INT) id, repeat('x', 32768) payload FROM range(96);
         result = self.invoke_cli(["--catalog", catalog, "--schema", self.namespace, "--output-format", "CSV", "--execute", sql], "cli-multipage")
         if len(result.stdout) <= 1024 * 1024 or result.stdout.count(b"\n") != 96:
             raise ProbeFailure("official CLI did not print the complete multipage fixture")
+        self.spark(f"""
+CREATE TABLE ice_rest.{self.namespace}.cli_stats
+USING iceberg PARTITIONED BY (part)
+LOCATION '{self.scope.replace("'", "''")}/cli_stats' TBLPROPERTIES ('format-version'='2') AS
+SELECT CAST(id AS INT) id, CAST(id % 12 AS INT) part FROM range(96);
+""", "spark-cli-execution-fixture")
+        result = self.invoke_cli([
+            "--catalog", catalog, "--schema", self.namespace, "--output-format", "CSV_UNQUOTED",
+            "--progress", "--network-logging", "BODY", "--execute", "SELECT SUM(id) FROM cli_stats",
+        ], "cli-execution-stats")
+        raw_page, execution_observations = cli_execution_observations(result)
+        runtime.atomic_bytes(self.root / "cli-execution-terminal.json", raw_page)
         session_sql = f"""USE {catalog}.{self.namespace};
 SHOW SESSION LIKE 'max_recursion_depth';
 SET SESSION max_recursion_depth = 2;
@@ -879,9 +936,10 @@ SELECT 'use_schema', id FROM cli_pages ORDER BY id LIMIT 1;
         self.interrupt_cli()
         write_json(self.root / "official-cli.json", {
             "status": "PASS",
-            "cases": ["multipage-catalog-schema", "use-and-session-replay",
+            "cases": ["multipage-catalog-schema", "execution-stats", "use-and-session-replay",
                       "ddl-updateType", "d13-errors", "sigint-cancellation"],
             "session": session_observations,
+            "execution": execution_observations,
         })
 
     def invoke_cli(self, arguments, label, check=True, mount=None):
@@ -911,7 +969,7 @@ SELECT 'use_schema', id FROM cli_pages ORDER BY id LIMIT 1;
             "--", self.args.nova, self.args.user, *arguments], label)
 
     def wait_jdbc_workload(self, expected, *, stop=None):
-        endpoint = urllib.parse.urljoin(self.args.metrics, "/v1/frontend/state")
+        endpoint = urllib.parse.urljoin(self.args.metrics, "/novarocks/v1/cluster")
         while stop is None or not stop.is_set():
             self.budget.check(work=True)
             status, _, body = self.request("nova", "GET", endpoint,
@@ -919,6 +977,8 @@ SELECT 'use_schema', id FROM cli_pages ORDER BY id LIMIT 1;
             if status != 200:
                 raise ProbeFailure(f"JDBC admission observation returned HTTP {status}")
             state = json.loads(body)
+            if state.get("schema_version") != 4:
+                raise ProbeFailure("unsupported cluster resource schema in JDBC admission observation")
             workload = state["workload"]
             governance = workload["governance"]
             observed = (workload["active"]["statement"], governance["admitted_queries"],

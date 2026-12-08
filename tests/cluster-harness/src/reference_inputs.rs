@@ -50,8 +50,8 @@ pub struct ArtifactRef {
 /// Published default chart directories. Copy a role directory before editing it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrinoHelmDirectoriesRef {
-    pub frontend: PathBuf,
-    pub backend: PathBuf,
+    pub coordinator: PathBuf,
+    pub worker: PathBuf,
     pub chart: String,
     pub chart_sha256: String,
     pub helm_image_id: String,
@@ -201,9 +201,9 @@ const TRINO_HELM_DIRECTORIES: &str = "trino-helm-directories";
 
 fn trino_helm_directories(result: &serde_json::Value) -> Result<TrinoHelmDirectoriesRef> {
     let directories = &result["derived_directories"][TRINO_HELM_DIRECTORIES];
-    let frontend = PathBuf::from(required_string(directories, "frontend")?);
-    let backend = PathBuf::from(required_string(directories, "backend")?);
-    for path in [&frontend, &backend] {
+    let coordinator = PathBuf::from(required_string(directories, "coordinator")?);
+    let worker = PathBuf::from(required_string(directories, "worker")?);
+    for path in [&coordinator, &worker] {
         ensure!(
             path.is_absolute() && path.is_dir(),
             "fixture builder role path is not an existing absolute directory: {}",
@@ -211,12 +211,12 @@ fn trino_helm_directories(result: &serde_json::Value) -> Result<TrinoHelmDirecto
         );
     }
     ensure!(
-        frontend != backend,
+        coordinator != worker,
         "fixture builder returned one directory for both roles"
     );
     Ok(TrinoHelmDirectoriesRef {
-        frontend,
-        backend,
+        coordinator,
+        worker,
         chart: required_string(directories, "chart")?.to_owned(),
         chart_sha256: required_string(directories, "chart_sha256")?.to_owned(),
         helm_image_id: required_string(directories, "helm_image_id")?.to_owned(),

@@ -41,12 +41,16 @@ fn suite_member_eligibility_precedes_case_filters_and_limit() {
     std::fs::create_dir_all(suite.join("sql")).unwrap();
     std::fs::write(
         suite.join("suite.toml"),
-        "[functional]\nprimary = 'limit'\n\
+        "selection_groups = ['smoke']\n\
+         [functional]\nprimary = 'limit'\n\
+         [case_selection_groups]\nb_other_explicit = []\n\
          [case_conditions.a_explicit]\nexplicit_only = true\n\
+         heavy = { reason = 'cost', detail = 'Explicit test member' }\n\
+         [case_conditions.b_other_explicit]\nexplicit_only = true\n\
          heavy = { reason = 'cost', detail = 'Explicit test member' }\n",
     )
     .unwrap();
-    for stem in ["a_explicit", "z_regular"] {
+    for stem in ["a_explicit", "b_other_explicit", "z_regular"] {
         std::fs::write(suite.join(format!("sql/{stem}.sql")), "SELECT 1;\n").unwrap();
     }
     let configs = crate::config::build_suite_configs(root.path()).unwrap();
@@ -62,7 +66,7 @@ fn suite_member_eligibility_precedes_case_filters_and_limit() {
         let files = selected_sources(&cli, root.path(), &["mixed".to_owned()], &configs).unwrap();
         filter_selected_sources(&cli, &files, &configs, None, &meta, &marker).unwrap()
     };
-    let regular = select(&["--limit", "1"]);
+    let regular = select(&["--selection-group", "smoke", "--limit", "1"]);
     assert_eq!(
         regular.requirements["mixed"].keys().collect::<Vec<_>>(),
         ["z_regular"]
@@ -70,8 +74,22 @@ fn suite_member_eligibility_precedes_case_filters_and_limit() {
     let both = select(&["--include-explicit"]);
     assert_eq!(
         both.requirements["mixed"].keys().collect::<Vec<_>>(),
+        ["a_explicit", "b_other_explicit", "z_regular"]
+    );
+    let grouped = select(&["--selection-group", "smoke", "--include-explicit"]);
+    assert_eq!(
+        grouped.requirements["mixed"].keys().collect::<Vec<_>>(),
         ["a_explicit", "z_regular"]
     );
+    let outside_group = select(&[
+        "--selection-group",
+        "smoke",
+        "--only",
+        "b_other_explicit",
+        "--include-explicit",
+    ]);
+    assert!(outside_group.active_suite_names().is_empty());
+    assert!(outside_group.excluded_explicit.is_empty());
     let explicit_not_allowed = select(&["--only", "a_explicit"]);
     assert!(explicit_not_allowed.active_suite_names().is_empty());
     assert!(
@@ -332,13 +350,11 @@ fn mv_state_cases_use_the_owned_namespace() {
     for (case, source) in [
         (
             "mv_atomic_repartition",
-            include_str!(
-                "../../../../correctness/lnp-3d-mv-accelerator/sql/mv_atomic_repartition.sql"
-            ),
+            include_str!("../../../../correctness/mv-storage/sql/mv_atomic_repartition.sql"),
         ),
         (
             "mv_retain_restart",
-            include_str!("../../../../correctness/lnp-3d-mv-accelerator/sql/mv_retain_restart.sql"),
+            include_str!("../../../../correctness/mv-storage/sql/mv_retain_restart.sql"),
         ),
     ] {
         let vars = syntax_only_iceberg_case_variables(case);
@@ -395,16 +411,14 @@ fn management_status_rewrites_only_its_positional_namespace_literal() {
 fn lake_and_mv_cases_use_the_owned_namespace() {
     for (case, source) in [
         (
-            "iru5_read_dependency_conflict",
+            "read_dependency_conflict",
             include_str!(
-                "../../../../correctness/lake-publication/sql/iru5_read_dependency_conflict.sql"
+                "../../../../correctness/iceberg-publication/sql/read_dependency_conflict.sql"
             ),
         ),
         (
             "mv_catalog_isolation",
-            include_str!(
-                "../../../../correctness/lnp-3d-mv-accelerator/sql/mv_catalog_isolation.sql"
-            ),
+            include_str!("../../../../correctness/mv-storage/sql/mv_catalog_isolation.sql"),
         ),
     ] {
         let vars = syntax_only_iceberg_case_variables(case);
@@ -858,7 +872,7 @@ fn existing_variant_dml_cases_bind_the_original_producer_namespace_before_writes
     for (case, source) in [
         (
             "variant_get",
-            include_str!("../../../../correctness/iceberg-dml/sql/variant_get.sql"),
+            include_str!("../../../../correctness/iceberg/sql/variant_get.sql"),
         ),
         (
             "variant_insert",

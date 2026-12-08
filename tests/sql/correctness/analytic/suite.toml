@@ -16,8 +16,134 @@
 # under the License.
 
 [conditions]
-explicit_only = false
 catalogs = ["ice_rest"]
+
+[case_conditions.analytic_avg_rows_sliding]
+explicit_only = false
+
+[case_conditions.analytic_count_window_nulls]
+explicit_only = false
+
+[case_conditions.analytic_filter_topn_with_window]
+explicit_only = false
+
+[case_conditions.analytic_first_last_value_frame]
+explicit_only = false
+
+[case_conditions.analytic_lag_lead_default]
+explicit_only = false
+
+[case_conditions.analytic_lead_lag_array_type]
+explicit_only = false
+
+[case_conditions.analytic_lead_lag_col_default]
+explicit_only = false
+
+[case_conditions.analytic_lead_lag_multi_type]
+explicit_only = false
+
+[case_conditions.analytic_min_max_partition]
+explicit_only = false
+
+[case_conditions.analytic_min_max_smallint_cast_union]
+explicit_only = false
+
+[case_conditions.analytic_ntile_percentile]
+explicit_only = false
+
+[case_conditions.analytic_preagg_state_contract]
+explicit_only = false
+
+[case_conditions.analytic_range_unbounded_current]
+explicit_only = false
+
+[case_conditions.analytic_range_unbounded_following_full_partition]
+explicit_only = false
+
+[case_conditions.analytic_row_rank_dense]
+explicit_only = false
+
+[case_conditions.analytic_rows_following_empty_frame]
+explicit_only = false
+
+[case_conditions.analytic_sum_rows_cumulative]
+explicit_only = false
+
+[case_conditions.analytic_test_array_agg_over_window]
+explicit_only = false
+
+[case_conditions.analytic_test_basic_multi_window_function]
+explicit_only = false
+
+[case_conditions.analytic_test_basic_window_function]
+explicit_only = true
+real_backends = 3
+heavy = { reason = "cost", detail = "Two exhaustive window frame matrices." }
+
+[case_conditions.analytic_test_basic_window_function_2]
+explicit_only = true
+real_backends = 3
+heavy = { reason = "cost", detail = "Two exhaustive window frame matrices." }
+
+[case_conditions.analytic_test_cume_dist_percent_rank]
+explicit_only = false
+
+[case_conditions.analytic_test_ignore_nulls]
+explicit_only = false
+
+[case_conditions.analytic_test_leadlag_window_function]
+explicit_only = false
+
+[case_conditions.analytic_test_minmax_by_window_function]
+explicit_only = false
+
+[case_conditions.analytic_test_removable_cumulative_process]
+explicit_only = false
+
+[case_conditions.analytic_test_window_function_half_bounded_streaming]
+explicit_only = false
+
+[case_conditions.analytic_test_window_function_streaming]
+explicit_only = false
+
+[case_conditions.analytic_test_window_function_with_join]
+explicit_only = false
+
+[case_conditions.analytic_test_window_functions_with_complex_types]
+explicit_only = false
+
+[case_conditions.analytic_test_window_pre_agg_with_rank]
+explicit_only = false
+
+[case_conditions.analytic_test_window_with_null_child]
+explicit_only = false
+
+[case_conditions.b9_window_contract]
+explicit_only = false
+
+[case_conditions.ranking_window_topn_correctness]
+explicit_only = false
+
+[case_conditions.topn_dense_rank_filter_tie_expand]
+explicit_only = false
+
+[case_conditions.topn_rank_filter_tie_expand]
+explicit_only = false
+
+[case_conditions.topn_rank_partition_filter_tie_expand]
+explicit_only = false
+
+[case_conditions.trino_offset_window]
+explicit_only = false
+
+[case_conditions.window_result_domain_handoff]
+explicit_only = false
 
 [functional]
 primary = "window"
+
+[case_selection_groups]
+ranking_window_topn_correctness = ["cross-process-core"]
+topn_dense_rank_filter_tie_expand = ["cross-process-core"]
+topn_rank_filter_tie_expand = ["cross-process-core"]
+topn_rank_partition_filter_tie_expand = ["cross-process-core"]

@@ -26,18 +26,18 @@ use std::time::{Duration, Instant};
 use futures::future::{AbortHandle, Abortable};
 use futures::stream::{FuturesUnordered, StreamExt};
 use novarocks_execution_contract::{
-    BackendReportedState, CatalogManagementMode, CatalogManifestCommitment,
-    CatalogManifestProgress, CatalogManifestReader, RuntimeEndpoint, VerifiedCatalogManifest,
+    CatalogManagementMode, CatalogManifestCommitment, CatalogManifestProgress,
+    CatalogManifestReader, RuntimeEndpoint, VerifiedCatalogManifest,
     result_support::ResultSupportGeometry,
 };
 use novarocks_proto_codec::catalog_manifest::{
     CatalogManifestPageRequest, CatalogManifestPageResponse,
 };
-use novarocks_types::BackendProcessId;
+use novarocks_types::{BackendProcessId, RpcEndpoint};
 
 use super::{
-    BackendFacts, ClusterBackendService, NodeVersionStatus, advance_if_membership_changed,
-    revision_members,
+    ClusterBackendService, Registration, advance_if_membership_changed, revision_members,
+    update_endpoint_owner,
 };
 use crate::rpc::data_runtime::FrontendDataRuntime;
 
@@ -74,25 +74,20 @@ impl CatalogManifestFetchLimits {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct ManifestSource {
+    registration_id: u64,
     process_id: BackendProcessId,
     endpoint: RuntimeEndpoint,
     commitment: CatalogManifestCommitment,
 }
 
 impl ManifestSource {
-    fn from_facts(facts: &BackendFacts, now: Instant) -> Option<Self> {
-        if !facts.announce_lease_valid
-            || facts.announce_lease_expires_at <= now
-            || !facts.exact_identity_verified
-            || facts.version_status != NodeVersionStatus::Match
-            || facts.reported_state != BackendReportedState::Running
-            || !facts.endpoint_owned
-            || facts.superseded
-            || facts.catalog_manifest.is_some()
-        {
+    fn from_registration(row: &Registration) -> Option<Self> {
+        let facts = row.process.as_ref()?;
+        if !facts.can_fetch_manifest() || facts.catalog_manifest.is_some() {
             return None;
         }
         Some(Self {
+            registration_id: row.id,
             process_id: facts.descriptor.process_id(),
             endpoint: facts.descriptor.control_endpoint().clone(),
             commitment: facts.descriptor.catalog_manifest()?,
@@ -109,7 +104,7 @@ impl ClusterBackendService {
         Fetch: Fn(RuntimeEndpoint, CatalogManifestPageRequest, Instant) -> Read + Send + Sync,
         Read: Future<Output = Result<CatalogManifestPageResponse, String>> + Send,
     {
-        let mut active = BTreeMap::<BackendProcessId, (ManifestSource, AbortHandle)>::new();
+        let mut active = BTreeMap::<RpcEndpoint, (ManifestSource, AbortHandle)>::new();
         let mut fetches = FuturesUnordered::new();
         // Retry failed pulls at the role's existing observation cadence.
         // A failure cannot synchronously spin or consume the heartbeat round.
@@ -120,33 +115,34 @@ impl ClusterBackendService {
             if self.heartbeat_is_stopping() {
                 return;
             }
-            let candidates = {
-                let state = self.state.lock().expect("frontend topology lock poisoned");
-                let now = Instant::now();
-                for (process_id, (source, abort)) in &active {
+            let candidates = self.with_current_state(|state, _| {
+                for (endpoint, (source, abort)) in &active {
                     let current = state
-                        .processes
-                        .get(process_id)
-                        .and_then(|facts| ManifestSource::from_facts(facts, now));
+                        .registrations
+                        .get(endpoint)
+                        .and_then(ManifestSource::from_registration);
                     if current.as_ref() != Some(source) {
                         abort.abort();
                     }
                 }
                 state
-                    .processes
+                    .registrations
                     .values()
-                    .filter_map(|facts| ManifestSource::from_facts(facts, now))
+                    .filter_map(ManifestSource::from_registration)
                     .filter(|source| {
-                        !active.contains_key(&source.process_id)
-                            && !failed.contains(&source.process_id)
+                        !active.contains_key(source.endpoint.rpc_endpoint())
+                            && !failed.contains(&(source.registration_id, source.process_id))
                     })
                     .take(limits.concurrent_targets.get() - active.len())
                     .collect::<Vec<_>>()
-            };
+            });
 
             for source in candidates {
                 let (abort, registration) = AbortHandle::new_pair();
-                active.insert(source.process_id, (source.clone(), abort));
+                active.insert(
+                    source.endpoint.rpc_endpoint().clone(),
+                    (source.clone(), abort),
+                );
                 let fetch = &fetch;
                 let page_timeout = self.heartbeat_interval;
                 fetches.push(async move {
@@ -170,12 +166,12 @@ impl ClusterBackendService {
                     failed.clear();
                 }
                 Some((source, result)) = fetches.next(), if !fetches.is_empty() => {
-                    active.remove(&source.process_id);
+                    active.remove(source.endpoint.rpc_endpoint());
                     if let Ok(result) = result {
                         match result {
                             Ok(manifest) => self.publish_catalog_manifest(&source, manifest),
                             Err(error) => {
-                                failed.insert(source.process_id);
+                                failed.insert((source.registration_id, source.process_id));
                                 tracing::debug!(process_id = %source.process_id, %error,
                                     "backend catalog manifest pull did not complete");
                             }
@@ -187,33 +183,35 @@ impl ClusterBackendService {
     }
 
     fn publish_catalog_manifest(&self, source: &ManifestSource, manifest: VerifiedCatalogManifest) {
-        // The stop fence and topology publication are serialized; shutdown
-        // cannot run the collector's final stop and then admit a late result.
-        let lifecycle = self.heartbeat_signal.lock().unwrap();
-        if lifecycle.stopping {
-            return;
+        let changed = self.with_current_state(|state, _| {
+            if state.stopping || state.terminal_error.is_some() {
+                return None;
+            }
+            let before = revision_members(state);
+            let row = state
+                .registrations
+                .get_mut(source.endpoint.rpc_endpoint())?;
+            if ManifestSource::from_registration(row).as_ref() != Some(source)
+                || manifest.process_id() != source.process_id
+                || manifest.root() != source.commitment.root()
+                || (source.commitment.mode() == CatalogManagementMode::DevMemory
+                    && !manifest.handles().is_empty())
+            {
+                return None;
+            }
+            let process = row.process.as_mut().expect("validated manifest source");
+            process.catalog_manifest = Some(Arc::new(manifest));
+            update_endpoint_owner(
+                &mut state.endpoint_owners,
+                source.endpoint.rpc_endpoint(),
+                process,
+            );
+            row.publish_process_observation();
+            Some(advance_if_membership_changed(state, before).unwrap_or(false))
+        });
+        if let Some(changed) = changed {
+            self.publish_observation(changed, false);
         }
-        let mut state = self.state.lock().unwrap();
-        if state.terminal_error.is_some() {
-            return;
-        }
-        let before = revision_members(&state);
-        let Some(facts) = state.processes.get_mut(&source.process_id) else {
-            return;
-        };
-        if ManifestSource::from_facts(facts, Instant::now()).as_ref() != Some(source)
-            || manifest.process_id() != source.process_id
-            || manifest.root() != source.commitment.root()
-            || (source.commitment.mode() == CatalogManagementMode::DevMemory
-                && !manifest.handles().is_empty())
-        {
-            return;
-        }
-        facts.catalog_manifest = Some(Arc::new(manifest));
-        let changed = advance_if_membership_changed(&mut state, before).unwrap_or(false);
-        drop(state);
-        drop(lifecycle);
-        self.publish_observation(changed, false);
     }
 
     pub(super) async fn join_catalog_manifest_collector_until(

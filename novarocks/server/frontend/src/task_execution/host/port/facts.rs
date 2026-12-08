@@ -283,7 +283,11 @@ struct State {
 /// O(1) passive projection retained before moving the original message. Only
 /// the successful current-ticket commit invokes this observation tail.
 struct ConvergenceObservation {
-    row: Arc<OriginalAttemptObservation>,
+    row: Option<Arc<OriginalAttemptObservation>>,
+    statement: Option<(
+        novarocks_query::query_control::StatementExecutionWriter,
+        Option<Arc<AttemptConvergenceClosure>>,
+    )>,
     activation: AttemptActivationIdentity,
     local: bool,
     closure: bool,
@@ -291,12 +295,27 @@ struct ConvergenceObservation {
 }
 impl ConvergenceObservation {
     fn committed(self) {
-        self.row
-            .convergence_committed(self.activation, self.local, self.closure, self.lifecycle);
+        if let Some((statement, closure)) = self.statement {
+            let execution = self.activation.execution();
+            if let Some(closure) = closure
+                && let Err(error) = statement.close_attempt(execution, closure)
+            {
+                tracing::error!(activation = ?self.activation, %error, "Original statement convergence observation conflicts");
+            }
+            if self.local
+                && let Err(error) = statement.close_local_observation(execution)
+            {
+                tracing::error!(activation = ?self.activation, %error, "Original statement observation exit conflicts");
+            }
+        }
+        if let Some(row) = self.row {
+            row.convergence_committed(self.activation, self.local, self.closure, self.lifecycle);
+        }
     }
 }
 pub(crate) struct AttemptFactBank {
     observation: OnceLock<Arc<OriginalAttemptObservation>>,
+    statement: OnceLock<novarocks_query::query_control::StatementExecutionWriter>,
     activation: AttemptActivationIdentity,
     attempt: ActorRegistration,
     logical: ActorRegistration,
@@ -316,6 +335,16 @@ impl AttemptFactBank {
             "one original fact-bank observation row"
         );
     }
+    pub(crate) fn bind_statement_execution(
+        &self,
+        statement: novarocks_query::query_control::StatementExecutionWriter,
+    ) {
+        assert!(
+            self.statement.set(statement).is_ok(),
+            "one original statement execution writer"
+        );
+    }
+
     fn prepare_observation(&self, message: &AttemptToLogical) -> Option<ConvergenceObservation> {
         let AttemptToLogicalBody::ConvergenceProgress {
             local_exited,
@@ -325,8 +354,21 @@ impl AttemptFactBank {
         else {
             return None;
         };
-        self.observation.get().map(|row| ConvergenceObservation {
-            row: row.clone(),
+        let row = self.observation.get().cloned();
+        let statement = (*local_exited || closure.is_some())
+            .then(|| {
+                self.statement
+                    .get()
+                    .cloned()
+                    .map(|writer| (writer, closure.clone()))
+            })
+            .flatten();
+        if row.is_none() && statement.is_none() {
+            return None;
+        }
+        Some(ConvergenceObservation {
+            row,
+            statement,
             activation: message.activation,
             local: *local_exited,
             closure: closure.is_some(),
@@ -409,6 +451,7 @@ impl AttemptFactBank {
         let mut positions = positions.into_iter();
         Arc::new(Self {
             observation: OnceLock::new(),
+            statement: OnceLock::new(),
             activation,
             attempt: attempt.clone(),
             logical: logical.clone(),
@@ -912,6 +955,20 @@ impl FactPositionLoanObligation {
                     .is_some_and(|old| !old.same_original(prepared))
             {
                 return Err(FactError::ConflictingCompletion);
+            }
+            // The authenticated AP ticket already carries the exact rejection.
+            // Record it before the same failure handoff can wake the client
+            // settlement owner. The passive fact remains valid if the logical
+            // receiver subsequently closes; it needs no independent publication.
+            use novarocks_attempt::port_output::{
+                AttemptTerminal, AttemptToLogicalBody as Original,
+            };
+            if let Original::AttemptTerminal(AttemptTerminal::Failed(failure)) = &original.body
+                && let Some(task) = failure.rejected_create_without_custody()
+                && let Some(writer) = self.bank.statement.get()
+                && let Err(error) = writer.reject_create(task)
+            {
+                tracing::error!(activation = ?self.bank.activation, %error, "Original statement Create observation conflicts");
             }
             Ok(prepared)
         })();

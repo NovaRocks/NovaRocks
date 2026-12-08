@@ -461,10 +461,13 @@ impl ExecutionExchangeRegistry {
             }
             let mut verdict = ExchangeAdmissionVerdict::Idempotent;
             let mut bytes = 0_u64;
+            let measurements = owner.control.execution_measurements();
             for unit in frame.units {
                 #[cfg(novarocks_dev_controls)]
                 let start = Instant::now();
-                if owner.slots.receive(stream, unit.range, &unit.payload)?
+                if owner
+                    .slots
+                    .receive(stream, unit.range, &unit.payload, measurements)?
                     == ExchangeAdmissionVerdict::Applied
                 {
                     verdict = ExchangeAdmissionVerdict::Applied;

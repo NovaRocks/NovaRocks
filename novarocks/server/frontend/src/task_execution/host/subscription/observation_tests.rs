@@ -3234,6 +3234,7 @@ fn run_frontend_ordered_control(scenario: Option<OrderedRootControl>) {
             .map(|(key, endpoint)| FrozenMember {
                 participation: key.participation,
                 endpoint,
+                observation: None,
             })
             .collect::<Vec<_>>()
             .into();

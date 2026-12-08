@@ -174,13 +174,12 @@ fn exercise_role(
     let root = context.scenario_root().join(format!("{label}-{ordering}"));
     fs::create_dir(&root)?;
     let root = root.canonicalize()?;
-    let (http, rpc, secondary, absent_fe) = (
-        ReservedTcpPort::new()?,
-        ReservedTcpPort::new()?,
-        ReservedTcpPort::new()?,
-        ReservedTcpPort::new()?,
-    );
     let fe = role == SessionRole::Fe;
+    let http = ReservedTcpPort::new()?;
+    let secondary = ReservedTcpPort::new()?;
+    let worker_ports = (!fe)
+        .then(|| Ok::<_, anyhow::Error>((ReservedTcpPort::new()?, ReservedTcpPort::new()?)))
+        .transpose()?;
     let port = http.port();
     let local_port = secondary.port();
     let installation_id = format!("{label}-startup-test");
@@ -211,18 +210,22 @@ fn exercise_role(
     let declaration_path = private.path().join("session.json");
     declaration.write_private(&declaration_path)?;
     let mut session = RunnerSession::start(declaration)?;
-    let sidecar = if fe {
-        format!(
-            "novarocks.local-client.port={}\nnovarocks.local-client.user={STARTUP_SQL_USER}\n",
-            secondary.port()
+    let (sidecar, discovery) = if let Some((rpc, absent_fe)) = &worker_ports {
+        (
+            format!(
+                "novarocks.internal-communication.port={}\nnovarocks.internal-communication.control-port={}\n",
+                rpc.port(),
+                secondary.port()
+            ),
+            format!("discovery.uri=http://127.0.0.1:{}\n", absent_fe.port()),
         )
     } else {
-        format!(
-            "novarocks.internal-communication.control-port={}
-novarocks.internal-communication.frontend-endpoint=127.0.0.1:{}
-",
-            secondary.port(),
-            absent_fe.port(),
+        (
+            format!(
+                "novarocks.local-client.port={}\nnovarocks.local-client.user={STARTUP_SQL_USER}\n",
+                secondary.port()
+            ),
+            String::new(),
         )
     };
     // All roles use a fresh state root, dedicated ports and one run-only trust value.
@@ -246,25 +249,20 @@ node.data-dir={}
             "coordinator={fe}
 http-server.http.port={port}
 internal-communication.shared-secret={}
-",
+{discovery}",
             secrets.fresh_domain_secret()?,
         ),
     )?;
-    fs::write(
-        etc.join("novarocks.properties"),
-        format!(
-            "novarocks.internal-communication.port={}
-{sidecar}",
-            rpc.port()
-        ),
-    )?;
-    let mut command = build_novarocks_command(context.primary_binary(), label, &etc);
+    fs::write(etc.join("novarocks.properties"), sidecar)?;
+    let mut command = build_novarocks_command(context.primary_binary(), &etc);
     command
         .arg("--test-session")
         .arg(&declaration_path)
         .current_dir(&root);
     http.release();
-    rpc.release();
+    if let Some((rpc, _)) = worker_ports {
+        rpc.release();
+    }
     secondary.release();
     let mut process = ManagedProcess::spawn(
         format!("{label}-{ordering}"),

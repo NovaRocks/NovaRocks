@@ -17,6 +17,95 @@
 
 [conditions]
 explicit_only = false
+
+[case_conditions.cast_intrinsic_row_error]
+catalogs = ["ice_rest"]
+
+[case_conditions.concat_array_family]
+catalogs = ["ice_rest"]
+
+[case_conditions.function_binary_functions]
+catalogs = ["ice_rest"]
+
+[case_conditions.function_binary_type]
+catalogs = ["ice_rest"]
+
+[case_conditions.function_cast]
+catalogs = ["ice_rest"]
+
+[case_conditions.function_cast_string_to_datetime]
+catalogs = ["ice_rest"]
+
+[case_conditions.function_cbrt]
+catalogs = ["ice_rest"]
+
+[case_conditions.function_conditional]
+catalogs = ["ice_rest"]
+
+[case_conditions.function_date_format]
+catalogs = ["ice_rest"]
+
+[case_conditions.function_filter_same_columns]
+catalogs = ["ice_rest"]
+
+[case_conditions.function_greatest_least_coalesce_datetime]
+catalogs = ["ice_rest"]
+
+[case_conditions.function_intrinsic_admission]
+catalogs = ["ice_rest"]
+
+[case_conditions.function_math]
+catalogs = ["ice_rest"]
+
+[case_conditions.function_named_arguments]
+catalogs = ["ice_rest"]
+
+[case_conditions.function_number]
+catalogs = ["ice_rest"]
+
+[case_conditions.function_regex]
+catalogs = ["ice_rest"]
+
+[case_conditions.function_round]
+catalogs = ["ice_rest"]
+
+[case_conditions.function_str_to_map]
+catalogs = ["ice_rest"]
+
+[case_conditions.function_substr]
+catalogs = ["ice_rest"]
+
+[case_conditions.function_synopse]
+catalogs = ["ice_rest"]
+
+[case_conditions.function_to_datetime]
+catalogs = ["ice_rest"]
+
+[case_conditions.function_translate]
+catalogs = ["ice_rest"]
+
+[case_conditions.function_typeof]
+catalogs = ["ice_rest"]
+
+[case_conditions.function_typeof_temporal]
+catalogs = ["ice_rest"]
+
+[case_conditions.function_uuid]
+catalogs = ["ice_rest"]
+
+[case_conditions.json_path_scalar]
+catalogs = ["ice_rest"]
+
+[case_conditions.legacy_function_calls_retired]
+default_catalog = "default_catalog"
+
+[case_conditions.map_aggregate_input_schema]
+catalogs = ["ice_rest"]
+
+[case_conditions.murmur_numeric_text]
+catalogs = ["ice_rest"]
+
+[case_conditions.strict_unary_nullable_argument]
 catalogs = ["ice_rest"]
 
 [functional]

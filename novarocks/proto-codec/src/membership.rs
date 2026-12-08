@@ -14,8 +14,6 @@ use novarocks_execution_contract::{
 use novarocks_proto::{catalog, novarocks};
 use novarocks_types::{BackendProcessId as DomainBackendProcessId, BackendProcessIdentityError};
 
-const MAX_SAFE_DETAIL_BYTES: usize = 512;
-
 /// Validated generated backend process identity.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BackendProcessId {
@@ -334,199 +332,6 @@ pub fn encode_catalog_management_mode(mode: CatalogManagementMode) -> i32 {
     }
 }
 
-/// Validated announce request.
-#[derive(Clone, Debug, PartialEq)]
-pub struct BackendAnnounceRequest {
-    raw: novarocks::AnnounceBackendRequest,
-}
-
-impl BackendAnnounceRequest {
-    pub fn new(
-        descriptor: BackendProcessDescriptor,
-        reported_state: BackendReportedState,
-    ) -> Result<Self, ProtocolError> {
-        Self::parse(novarocks::AnnounceBackendRequest {
-            descriptor: Some(descriptor.as_proto().clone()),
-            reported_state: reported_state_to_proto(reported_state),
-        })
-    }
-
-    pub fn parse(raw: novarocks::AnnounceBackendRequest) -> Result<Self, ProtocolError> {
-        Self::parse_with_version(raw, None)
-    }
-
-    pub fn parse_for_version(
-        raw: novarocks::AnnounceBackendRequest,
-        local_version: &NodeVersion,
-    ) -> Result<Self, ProtocolError> {
-        Self::parse_with_version(raw, Some(local_version))
-    }
-
-    fn parse_with_version(
-        mut raw: novarocks::AnnounceBackendRequest,
-        local_version: Option<&NodeVersion>,
-    ) -> Result<Self, ProtocolError> {
-        let descriptor = raw.descriptor.as_mut().ok_or_else(|| {
-            missing(
-                FieldPath::root("announce_backend_request").field("descriptor"),
-                "backend descriptor is required",
-            )
-        })?;
-        let validated = BackendProcessDescriptor::decode(descriptor, local_version)?;
-        if local_version.is_some_and(|local| local != validated.node_version()) {
-            descriptor.catalog_manifest = None;
-        }
-        parse_reported_state(raw.reported_state)?;
-        Ok(Self { raw })
-    }
-
-    pub const fn as_proto(&self) -> &novarocks::AnnounceBackendRequest {
-        &self.raw
-    }
-
-    pub fn descriptor(&self) -> Result<BackendProcessDescriptor, ProtocolError> {
-        let descriptor = self.raw.descriptor.clone().ok_or_else(|| {
-            missing(
-                FieldPath::root("announce_backend_request").field("descriptor"),
-                "backend descriptor is required",
-            )
-        })?;
-        BackendProcessDescriptor::parse(descriptor)
-    }
-
-    pub fn reported_state(&self) -> Result<BackendReportedState, ProtocolError> {
-        parse_reported_state(self.raw.reported_state)
-    }
-}
-
-/// Closed announce rejection reason set.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum BackendAnnounceRejectionReason {
-    DescriptorConflict,
-    DeploymentMismatch,
-}
-
-impl BackendAnnounceRejectionReason {
-    fn parse(raw: i32) -> Result<Self, ProtocolError> {
-        match novarocks::BackendAnnounceRejectionReason::try_from(raw) {
-            Ok(novarocks::BackendAnnounceRejectionReason::BackendAnnounceRejectionDescriptorConflict) => {
-                Ok(Self::DescriptorConflict)
-            }
-            Ok(novarocks::BackendAnnounceRejectionReason::BackendAnnounceRejectionDeploymentMismatch) => {
-                Ok(Self::DeploymentMismatch)
-            }
-            Ok(novarocks::BackendAnnounceRejectionReason::Unspecified) | Err(_) => Err(invalid(
-                FieldPath::root("announce_backend_response")
-                    .field("rejected")
-                    .field("reason"),
-                "unknown or unspecified backend announce rejection reason",
-            )),
-        }
-    }
-
-    fn as_proto(self) -> i32 {
-        (match self {
-            Self::DescriptorConflict => {
-                novarocks::BackendAnnounceRejectionReason::BackendAnnounceRejectionDescriptorConflict
-            }
-            Self::DeploymentMismatch => {
-                novarocks::BackendAnnounceRejectionReason::BackendAnnounceRejectionDeploymentMismatch
-            }
-        }) as i32
-    }
-}
-
-/// Validated announce result.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum BackendAnnounceResult {
-    Accepted {
-        lease_ttl_ms: u64,
-    },
-    Rejected {
-        reason: BackendAnnounceRejectionReason,
-        safe_detail: String,
-    },
-}
-
-impl BackendAnnounceResult {
-    pub fn accepted(lease_ttl_ms: u64) -> Result<Self, ProtocolError> {
-        Self::from_proto(novarocks::AnnounceBackendResponse {
-            outcome: Some(novarocks::announce_backend_response::Outcome::Accepted(
-                novarocks::BackendAnnounceLease { lease_ttl_ms },
-            )),
-        })
-    }
-
-    pub fn rejected(
-        reason: BackendAnnounceRejectionReason,
-        safe_detail: impl Into<String>,
-    ) -> Result<Self, ProtocolError> {
-        Self::from_proto(novarocks::AnnounceBackendResponse {
-            outcome: Some(novarocks::announce_backend_response::Outcome::Rejected(
-                novarocks::BackendAnnounceRejected {
-                    reason: reason.as_proto(),
-                    safe_detail: safe_detail.into(),
-                },
-            )),
-        })
-    }
-
-    pub fn from_proto(raw: novarocks::AnnounceBackendResponse) -> Result<Self, ProtocolError> {
-        use novarocks::announce_backend_response::Outcome;
-
-        match raw.outcome {
-            Some(Outcome::Accepted(lease)) if lease.lease_ttl_ms > 0 => Ok(Self::Accepted {
-                lease_ttl_ms: lease.lease_ttl_ms,
-            }),
-            Some(Outcome::Accepted(_)) => Err(invalid(
-                FieldPath::root("announce_backend_response")
-                    .field("accepted")
-                    .field("lease_ttl_ms"),
-                "backend announce lease ttl must be nonzero",
-            )),
-            Some(Outcome::Rejected(rejected)) => {
-                let reason = BackendAnnounceRejectionReason::parse(rejected.reason)?;
-                bounded_text(
-                    &rejected.safe_detail,
-                    MAX_SAFE_DETAIL_BYTES,
-                    FieldPath::root("announce_backend_response")
-                        .field("rejected")
-                        .field("safe_detail"),
-                    "safe detail",
-                )?;
-                Ok(Self::Rejected {
-                    reason,
-                    safe_detail: rejected.safe_detail,
-                })
-            }
-            None => Err(missing(
-                FieldPath::root("announce_backend_response").field("outcome"),
-                "backend announce outcome is required",
-            )),
-        }
-    }
-
-    pub fn to_proto(&self) -> novarocks::AnnounceBackendResponse {
-        use novarocks::announce_backend_response::Outcome;
-
-        let outcome = match self {
-            Self::Accepted { lease_ttl_ms } => Outcome::Accepted(novarocks::BackendAnnounceLease {
-                lease_ttl_ms: *lease_ttl_ms,
-            }),
-            Self::Rejected {
-                reason,
-                safe_detail,
-            } => Outcome::Rejected(novarocks::BackendAnnounceRejected {
-                reason: reason.as_proto(),
-                safe_detail: safe_detail.clone(),
-            }),
-        };
-        novarocks::AnnounceBackendResponse {
-            outcome: Some(outcome),
-        }
-    }
-}
-
 pub fn parse_reported_state(raw: i32) -> Result<BackendReportedState, ProtocolError> {
     match novarocks::BackendReportedState::try_from(raw) {
         Ok(novarocks::BackendReportedState::Running) => Ok(BackendReportedState::Running),
@@ -535,13 +340,6 @@ pub fn parse_reported_state(raw: i32) -> Result<BackendReportedState, ProtocolEr
             FieldPath::root("backend_reported_state"),
             "backend reported state must be running or draining",
         )),
-    }
-}
-
-fn reported_state_to_proto(state: BackendReportedState) -> i32 {
-    match state {
-        BackendReportedState::Running => novarocks::BackendReportedState::Running as i32,
-        BackendReportedState::Draining => novarocks::BackendReportedState::Draining as i32,
     }
 }
 
@@ -591,24 +389,6 @@ fn domain_process_id(raw: &[u8]) -> Result<DomainBackendProcessId, ProtocolError
             },
         )
     })
-}
-
-fn bounded_text(
-    value: &str,
-    maximum_bytes: usize,
-    path: FieldPath,
-    name: &'static str,
-) -> Result<(), ProtocolError> {
-    if value.trim().is_empty() {
-        return Err(invalid(path, format!("{name} must not be empty")));
-    }
-    if value.len() > maximum_bytes {
-        return Err(invalid(
-            path,
-            format!("{name} exceeds {maximum_bytes} bytes"),
-        ));
-    }
-    Ok(())
 }
 
 fn invalid(path: FieldPath, detail: impl Into<String>) -> ProtocolError {
@@ -779,10 +559,7 @@ fn encode_support_geometry(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        BackendAnnounceRequest, BackendAnnounceResult, BackendProcessDescriptor, BackendProcessId,
-        BackendReportedState,
-    };
+    use super::{BackendProcessDescriptor, BackendProcessId};
     use crate::lifecycle::QueryControlEndpoint;
     use novarocks_execution_contract::membership::NodeVersion;
     use novarocks_execution_contract::{
@@ -829,18 +606,6 @@ mod tests {
     }
 
     #[test]
-    fn announce_requires_descriptor_state_and_closed_outcome() {
-        let request = BackendAnnounceRequest::new(descriptor(), BackendReportedState::Running)
-            .expect("announce request");
-        assert_eq!(
-            request.reported_state().expect("state"),
-            BackendReportedState::Running
-        );
-        assert!(BackendAnnounceResult::accepted(0).is_err());
-        assert!(BackendAnnounceResult::accepted(1).is_ok());
-    }
-
-    #[test]
     fn the_local_version_compares_exact_manifest_facts() {
         let baseline = descriptor().to_contract().unwrap();
         let version = baseline.node_version();
@@ -852,32 +617,15 @@ mod tests {
         ] {
             let commitment = CatalogManifestCommitment::new(mode, root);
             let contract = baseline.clone().with_catalog_manifest(commitment).unwrap();
-            let raw = BackendProcessDescriptor::from_contract(contract.clone()).raw;
-            let mut raw_announce = novarocks::AnnounceBackendRequest {
-                descriptor: Some(raw.clone()),
-                reported_state: novarocks::BackendReportedState::Running as i32,
-            };
-            raw_announce
-                .descriptor
-                .as_mut()
-                .unwrap()
-                .endpoint
-                .as_mut()
-                .unwrap()
-                .host
-                .make_ascii_uppercase();
-            let wire =
-                BackendAnnounceRequest::parse_for_version(raw_announce.clone(), version).unwrap();
-            assert_eq!(wire.as_proto(), &raw_announce);
-            let announced = wire.descriptor().unwrap().to_contract().unwrap();
+            let mut raw = BackendProcessDescriptor::from_contract(contract.clone()).raw;
+            raw.endpoint.as_mut().unwrap().host.make_ascii_uppercase();
             let heartbeat = BackendProcessDescriptor::parse_for_version(raw, version)
                 .unwrap()
                 .to_contract()
                 .unwrap();
-            assert_eq!(announced, contract);
             assert_eq!(heartbeat, contract);
-            assert_eq!(announced.catalog_manifest(), Some(commitment));
-            projected.push(announced);
+            assert_eq!(heartbeat.catalog_manifest(), Some(commitment));
+            projected.push(heartbeat);
         }
         assert_ne!(projected[0], projected[1]);
     }
@@ -1030,11 +778,6 @@ mod tests {
         assert_eq!(contract.endpoint(), changed_contract.endpoint());
         assert_ne!(contract, changed_contract);
         assert_ne!(original, changed);
-        let announce = BackendAnnounceRequest::new(changed, BackendReportedState::Running).unwrap();
-        assert_eq!(
-            announce.descriptor().unwrap().to_contract().unwrap(),
-            changed_contract
-        );
     }
 
     #[test]
@@ -1056,12 +799,6 @@ mod tests {
                 .unwrap()
                 .to_contract()
                 .unwrap(),
-            contract
-        );
-        let announce =
-            BackendAnnounceRequest::new(encoded.clone(), BackendReportedState::Running).unwrap();
-        assert_eq!(
-            announce.descriptor().unwrap().to_contract().unwrap(),
             contract
         );
 

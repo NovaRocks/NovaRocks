@@ -38,8 +38,8 @@ from aliyun_ci import source_bundle
 SUITE = 'iceberg-rest-object-store'
 CASE = 'object_store_read_write_delete'
 PROFILE = 'tools/dev/profiles/aliyun-ubuntu24-amd64.json'
-ROLE_ETC = {'fe': 'NOVAROCKS_FE_ETC_DIR', 'be0': 'NOVAROCKS_BE_ETC_DIR',
-            'be1': 'NOVAROCKS_BE1_ETC_DIR', 'be2': 'NOVAROCKS_BE2_ETC_DIR'}
+ROLE_ETC = {'coordinator': 'NOVAROCKS_COORDINATOR_ETC_DIR', 'worker0': 'NOVAROCKS_WORKER_ETC_DIR',
+            'worker1': 'NOVAROCKS_WORKER1_ETC_DIR', 'worker2': 'NOVAROCKS_WORKER2_ETC_DIR'}
 STORAGE_PROTOCOL = 's3.storage-protocol'
 
 
@@ -126,14 +126,14 @@ def sql_verdict(path, sha):
     run, case, suite, server, end = map(single, ('run', 'case', 'suite', 'server', 'end'))
     topology = run['topology']
     launches = server.get('role_launches', [])
-    fe = [p for p in launches if p['role'] == 'fe']
-    be = [p for p in launches if p['role'].startswith('be-')]
+    coordinators = [p for p in launches if p['role'] == 'coordinator']
+    workers = [p for p in launches if p['role'].startswith('worker-')]
     pids = {p['pid'] for p in launches if p.get('pid', 0) > 0 and p.get('process_start_token')}
     checked = {r['step'] for r in case['oracle']['executed']
                if r['kind'] == 'result_set' and r['outcome'] == 'pass'}
     passed = (run['source'] == {'commit': sha, 'dirty': False} and run['mode'] == 'verify'
               and topology['cluster_mode'] == 'cross-process' and topology['cluster_size'] == 3
-              and len(fe) == 1 and len(be) == 3 and len(pids) == len(launches) == 4
+              and len(coordinators) == 1 and len(workers) == 3 and len(pids) == len(launches) == 4
               and suite['suite'] == case['suite'] == SUITE and case['case'] == CASE
               and case['status'] == 'pass' and {3, 5} <= checked and suite['inputs_stable'] is True
               and suite['executed_cases'] == [CASE] and end['completed'] is True

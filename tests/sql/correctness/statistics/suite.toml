@@ -1,24 +1,105 @@
-[conditions]
+[case_conditions.analyze_admission_errors]
+explicit_only = false
+default_catalog = "default_catalog"
+
+[case_conditions.analyze_ndv_join]
 explicit_only = false
 catalogs = ["ice_rest"]
 
 [case_conditions.analyze_synchronous_terminal]
+explicit_only = false
+catalogs = ["ice_rest"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.analyze_target_replaced]
+explicit_only = false
+catalogs = ["ice_rest"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.ancestor_ndv_survives_table_advance]
+explicit_only = false
+catalogs = ["ice_rest"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.collect_on_write_snapshot_truth]
+explicit_only = false
+catalogs = ["ice_rest"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_statistics_puffin_read_by_spark]
+explicit_only = false
+catalogs = ["ice_rest"]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.optimize_retains_statistics]
+explicit_only = false
+catalogs = ["ice_rest"]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.runtime_state_cut]
+explicit_only = true
+real_backends = 3
+catalogs = ["ice_rest"]
+heavy = { reason = "cost", detail = "Acceptance of runtime-state cut across an FE restart." }
 sequential_reason = { kind = "derived" }
 
 [case_conditions.show_stats_for_contract]
+explicit_only = false
+catalogs = ["ice_rest"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.stats_aggregate_group_ndv]
+explicit_only = false
+catalogs = ["ice_rest"]
+session = { pipeline_dop = 5 }
+
+[case_conditions.stats_catalog_row_count_not_table_name]
+explicit_only = false
+catalogs = ["ice_rest"]
+session = { pipeline_dop = 5 }
+
+[case_conditions.stats_multikey_join_ndv]
+explicit_only = false
+catalogs = ["ice_rest"]
+session = { pipeline_dop = 5 }
+
+[case_conditions.stats_no_collapse_and_chain]
+explicit_only = false
+catalogs = ["ice_rest"]
+session = { pipeline_dop = 5 }
+
+[case_conditions.stats_or_selectivity]
+explicit_only = false
+catalogs = ["ice_rest"]
+session = { pipeline_dop = 5 }
+
+[case_conditions.stats_outer_semi_anti_card]
+explicit_only = false
+catalogs = ["ice_rest"]
+session = { pipeline_dop = 5 }
+
+[case_conditions.stats_overflow_saturation]
+explicit_only = false
+catalogs = ["ice_rest"]
+session = { pipeline_dop = 5 }
+
+[case_conditions.stats_setop_rowcount]
+explicit_only = false
+catalogs = ["ice_rest"]
+session = { pipeline_dop = 5 }
 
 [functional]
 primary = "statistics"
+
+[case_functions.runtime_state_cut]
+primary = "state.lifecycle"
+
+[case_selection_groups]
+stats_aggregate_group_ndv = ["smoke", "targeted"]
+stats_catalog_row_count_not_table_name = ["smoke", "targeted"]
+stats_multikey_join_ndv = ["smoke", "targeted"]
+stats_no_collapse_and_chain = ["smoke", "targeted"]
+stats_or_selectivity = ["smoke", "targeted"]
+stats_outer_semi_anti_card = ["smoke", "targeted"]
+stats_overflow_saturation = ["smoke", "targeted"]
+stats_setop_rowcount = ["smoke", "targeted"]

@@ -157,11 +157,7 @@ pub(super) fn flow_snapshots(context: &mut ScenarioContext) -> Result<Option<Vec
     let mut snapshots = Vec::new();
     for index in 0..context.handle().be_count() {
         let text = context.handle().backend_metrics_text(index)?;
-        match metric(
-            &text,
-            "novarocks_backend_exchange_flow_snapshot_available",
-            None,
-        )? {
+        match metric(&text, "novarocks_exchange_flow_snapshot_available", None)? {
             0 => return Ok(None),
             1 => {}
             other => bail!("invalid Exchange snapshot availability: {other}"),
@@ -169,35 +165,35 @@ pub(super) fn flow_snapshots(context: &mut ScenarioContext) -> Result<Option<Vec
         let operation = |state| {
             metric(
                 &text,
-                "novarocks_backend_exchange_flow_operations",
+                "novarocks_exchange_flow_operations",
                 Some(("state", state)),
             )
         };
         let receive = |state| {
             metric(
                 &text,
-                "novarocks_backend_exchange_receive_window_bytes",
+                "novarocks_exchange_receive_window_bytes",
                 Some(("state", state)),
             )
         };
         let send = |state| {
             metric(
                 &text,
-                "novarocks_backend_exchange_send_buffer_bytes",
+                "novarocks_exchange_send_buffer_bytes",
                 Some(("state", state)),
             )
         };
         let activity = |name| {
             metric(
                 &text,
-                "novarocks_backend_exchange_send_activity",
+                "novarocks_exchange_send_activity",
                 Some(("resource", name)),
             )
         };
         let dispatched = |event| {
             metric(
                 &text,
-                "novarocks_backend_exchange_dispatch_events_total",
+                "novarocks_exchange_dispatch_events_total",
                 Some(("event", event)),
             )
         };
@@ -216,10 +212,10 @@ pub(super) fn flow_snapshots(context: &mut ScenarioContext) -> Result<Option<Vec
             closed_instances: operation("closed_instances")?,
             transport_timeout_ms: metric(
                 &text,
-                "novarocks_backend_exchange_flow_limits",
+                "novarocks_exchange_flow_limits",
                 Some(("limit", "transport_timeout_ms")),
             )?,
-            replays: metric(&text, "novarocks_backend_exchange_unit_replays_total", None)?,
+            replays: metric(&text, "novarocks_exchange_unit_replays_total", None)?,
             calls: activity("calls")?,
             bytes: activity("bytes")?,
             waiting_streams: activity("waiting_streams")?,
@@ -227,12 +223,12 @@ pub(super) fn flow_snapshots(context: &mut ScenarioContext) -> Result<Option<Vec
             dispatched_units: dispatched("data_units")?,
             dispatched_wire_bytes: metric(
                 &text,
-                "novarocks_backend_exchange_dispatched_wire_bytes_total",
+                "novarocks_exchange_dispatched_wire_bytes_total",
                 Some(("kind", "all")),
             )?,
             credit_publications: metric(
                 &text,
-                "novarocks_backend_exchange_credit_events_total",
+                "novarocks_exchange_credit_events_total",
                 Some(("event", "credit_publications")),
             )?,
             standalone_backlogs: dispatched("standalone_backlogs")?,
@@ -2903,7 +2899,7 @@ mod tests {
         let tree = "PLAN FRAGMENT 0\n  OUTPUT EXPRS: *\n  STAGE PLACEMENT: singleton\n  DRIVER DOMAIN: min=1, max=5, power-of-two=false\n  PARTITION: UNPARTITIONED\n0:SORT BY [k ASC NULLS FIRST] stats={rows=24576}\n  1:GATHER stats={rows=24576}\nPLAN FRAGMENT 1\n  OUTPUT EXPRS: *\n  STAGE PLACEMENT: scan-work\n  DRIVER DOMAIN: min=1, max=5, power-of-two=false\n  PARTITION: UNPARTITIONED\n  STREAM DATA SINK\n    EXCHANGE ID: 1\n    PARTITION: UNPARTITIONED\n2:PROJECT [k] stats={rows=24576}\n  3:SCAN flow.rows stats={rows=24576}\n";
         // CONTRACT uses the separate completed.rs renderer's original IDs,
         // original edge identity and explicit fragment/depth fields.
-        let contract = "PHYSICAL PLAN version=01, contract-revision=1\nEDGE GRAPH\n  edge7 kind=relational source={fragment=f1, projection=[v1], distribution=unconstrained, multiplicity=single-copy} destination={fragment=f0, node=n0, mapping=[f1.v1->f0.v2], distribution=singleton, multiplicity=single-copy}\nSORT [fragment=0, node=1, depth=0]\n  EXCHANGE (EXCHANGE ID: 7) [fragment=0, node=0, depth=1]\n    edge=7, imports=[v1->v2]\nSCAN flow.rows [fragment=1, node=0, depth=0]\n";
+        let contract = "PHYSICAL PLAN version=01\nEDGE GRAPH\n  edge7 kind=relational source={fragment=f1, projection=[v1], distribution=unconstrained, multiplicity=single-copy} destination={fragment=f0, node=n0, mapping=[f1.v1->f0.v2], distribution=singleton, multiplicity=single-copy}\nSORT [fragment=0, node=1, depth=0]\n  EXCHANGE (EXCHANGE ID: 7) [fragment=0, node=0, depth=1]\n    edge=7, imports=[v1->v2]\nSCAN flow.rows [fragment=1, node=0, depth=0]\n";
         let plan = ExplainedPlan::new(tree.into(), contract.into()).unwrap();
         let selected = plan.gather_receiver().unwrap();
         assert_eq!(selected.node, 0);
@@ -2917,13 +2913,7 @@ mod tests {
         );
         assert!(ExplainedPlan::new(tree.into(), tree.into()).is_err());
         assert!(ExplainedPlan::new(contract.into(), tree.into()).is_err());
-        assert!(
-            ExplainedPlan::new(
-                tree.into(),
-                "PHYSICAL PLAN version=01, contract-revision=1".into()
-            )
-            .is_err()
-        );
+        assert!(ExplainedPlan::new(tree.into(), "PHYSICAL PLAN version=01".into()).is_err());
         assert!(
             ExplainedPlan::new(tree.into(), contract.replace("edge7 kind=", "edge8 kind="))
                 .unwrap()
@@ -2946,7 +2936,7 @@ mod tests {
         // This is the partitioned tree captured by p10-native03. It contains
         // no frozen build-side field and cannot supply a protocol identity.
         let tree = "PLAN FRAGMENT 0\n0:GATHER stats={rows=24648}\nPLAN FRAGMENT 1\n  STREAM DATA SINK\n    EXCHANGE ID: 0\n    PARTITION: UNPARTITIONED\n1:PROJECT [p.k] stats={rows=24648}\n  2:HASH JOIN (PARTITIONED, INNER, eq: [p.k = b.k]) stats={rows=24648}\n    3:HASH EXCHANGE\n    4:HASH EXCHANGE\nPLAN FRAGMENT 2\n  STREAM DATA SINK\n    EXCHANGE ID: 3\n    PARTITION: HASH_PARTITIONED (p.k)\n5:SCAN flow.rows (alias=p) stats={rows=24576}\nPLAN FRAGMENT 3\n  STREAM DATA SINK\n    EXCHANGE ID: 4\n    PARTITION: HASH_PARTITIONED (b.k)\n6:SCAN flow.rows (alias=b) stats={rows=24576}\n";
-        let contract = "PHYSICAL PLAN version=01, contract-revision=1\nEDGE GRAPH\n edge10 kind=relational source={fragment=f1, projection=[v1]} destination={fragment=f0, node=n0, distribution=singleton, multiplicity=single-copy}\n edge11 kind=relational source={fragment=f2, projection=[v1]} destination={fragment=f1, node=n0, distribution=hash, multiplicity=single-copy}\n edge12 kind=relational source={fragment=f3, projection=[v1]} destination={fragment=f1, node=n1, distribution=hash, multiplicity=single-copy}\nEXCHANGE (EXCHANGE ID: 10) [fragment=0, node=0, depth=0]\nPROJECT [fragment=1, node=3, depth=0]\n HASH JOIN (PARTITIONED, INNER) [fragment=1, node=2, depth=1]\n  kind=INNER, build-side=right, distribution=PARTITIONED\n  HASH EXCHANGE (EXCHANGE ID: 11) [fragment=1, node=0, depth=2]\n  HASH EXCHANGE (EXCHANGE ID: 12) [fragment=1, node=1, depth=2]\nSCAN flow.rows [fragment=2, node=0, depth=0]\nSCAN flow.rows [fragment=3, node=0, depth=0]\n";
+        let contract = "PHYSICAL PLAN version=01\nEDGE GRAPH\n edge10 kind=relational source={fragment=f1, projection=[v1]} destination={fragment=f0, node=n0, distribution=singleton, multiplicity=single-copy}\n edge11 kind=relational source={fragment=f2, projection=[v1]} destination={fragment=f1, node=n0, distribution=hash, multiplicity=single-copy}\n edge12 kind=relational source={fragment=f3, projection=[v1]} destination={fragment=f1, node=n1, distribution=hash, multiplicity=single-copy}\nEXCHANGE (EXCHANGE ID: 10) [fragment=0, node=0, depth=0]\nPROJECT [fragment=1, node=3, depth=0]\n HASH JOIN (PARTITIONED, INNER) [fragment=1, node=2, depth=1]\n  kind=INNER, build-side=right, distribution=PARTITIONED\n  HASH EXCHANGE (EXCHANGE ID: 11) [fragment=1, node=0, depth=2]\n  HASH EXCHANGE (EXCHANGE ID: 12) [fragment=1, node=1, depth=2]\nSCAN flow.rows [fragment=2, node=0, depth=0]\nSCAN flow.rows [fragment=3, node=0, depth=0]\n";
         let plan = ExplainedPlan::new(tree.into(), contract.into()).unwrap();
         let selected = plan.build_receiver(true).unwrap();
         assert_eq!(

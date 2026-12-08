@@ -2314,6 +2314,7 @@ else:
                             ),
                         ),
                         publication_catalog_control: None,
+                        private_mv_rest_uri: None,
                         publication_service_control: None,
                         results: None,
                     };

@@ -111,7 +111,8 @@ impl From<ResolveError> for DiagnosticKind {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Diagnostic {
     pub node: String,
-    pub role: ClusterRole,
+    pub role: Option<ClusterRole>,
+    pub(crate) defaulted_coordinator: bool,
     pub source: Source,
     pub kind: DiagnosticKind,
     /// Frozen declaration or loader evidence. User-supplied value text is never used here.
@@ -122,8 +123,11 @@ impl fmt::Display for Diagnostic {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
-            "{:?} node {:?}, {:?} file {:?}",
-            self.role, self.node, self.source.purpose, self.source.path
+            "{} {:?} source {:?}",
+            self.role
+                .map_or("Unselected role", crate::launch::role_name),
+            self.source.purpose,
+            self.source.path
         )?;
         if let Some(key) = &self.source.key {
             write!(formatter, ", property {key:?}")?;
@@ -133,7 +137,14 @@ impl fmt::Display for Diagnostic {
         }
         write!(formatter, ": {:?}", self.kind)?;
         if let Some(basis) = self.basis {
-            write!(formatter, " ({basis})")?;
+            if self.kind == DiagnosticKind::DefunctKey && basis.starts_with("novarocks.") {
+                write!(formatter, " (Use {basis})")?;
+            } else {
+                write!(formatter, " ({basis})")?;
+            }
+        }
+        if self.defaulted_coordinator {
+            write!(formatter, "; {}", super::DEFAULT_COORDINATOR_HINT)?;
         }
         Ok(())
     }
@@ -198,6 +209,13 @@ pub struct PropertyReport {
     pub status: PropertyStatus,
     pub legacy_alias: bool,
     pub protection: Option<ProtectionReport>,
+    pub(crate) launcher_override: Option<LauncherOverride>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct LauncherOverride {
+    pub(crate) explicit: bool,
+    pub(crate) value: String,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -222,7 +240,6 @@ pub struct PluginReport {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EffectiveReport {
     pub node: String,
-    pub role: ClusterRole,
     pub properties: Vec<PropertyReport>,
     pub catalog_properties: Vec<CatalogPropertyReport>,
     pub plugins: Vec<PluginReport>,
@@ -409,5 +426,6 @@ pub(super) fn property_report(
         status,
         legacy_alias: metadata.is_some_and(|key| key.kind == KeyKind::Legacy),
         protection: None,
+        launcher_override: None,
     }
 }

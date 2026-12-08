@@ -14,13 +14,55 @@ use rustls::{
     version::TLS13,
 };
 
-use crate::{RpcTrust, RpcTrustFailureKind};
+use crate::{RpcEndpointConnector, RpcTrust, RpcTrustFailureKind};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum RpcTransportMode {
     Disabled,
     Automatic,
     Pem,
+}
+
+/// Outbound RPC transport. A coordinator does not need a listener certificate
+/// or a local advertised RPC endpoint to verify a worker.
+#[derive(Clone, Debug)]
+pub enum RpcClientTransport {
+    Plaintext,
+    Automatic(RpcTrust),
+    Pem(PemClientTlsMaterial),
+}
+
+impl RpcClientTransport {
+    pub const fn plaintext() -> Self {
+        Self::Plaintext
+    }
+
+    pub const fn mode(&self) -> RpcTransportMode {
+        match self {
+            Self::Plaintext => RpcTransportMode::Disabled,
+            Self::Automatic(_) => RpcTransportMode::Automatic,
+            Self::Pem(_) => RpcTransportMode::Pem,
+        }
+    }
+
+    pub fn connector_for(&self, endpoint: RpcEndpoint) -> Result<RpcEndpointConnector, String> {
+        match self {
+            Self::Plaintext => Ok(RpcEndpointConnector::plaintext(endpoint)),
+            Self::Automatic(trust) => RpcEndpointConnector::automatic_client(endpoint, trust)
+                .map_err(|error| format!("construct automatic RPC TLS connector failed: {error}")),
+            Self::Pem(material) => Ok(RpcEndpointConnector::pem_client(endpoint, material)),
+        }
+    }
+
+    pub fn selected_network_origin<'a>(
+        &self,
+        endpoint: &'a RpcEndpoint,
+    ) -> Result<
+        novarocks_resource_contract::SelectedNetworkOrigin<'a>,
+        novarocks_resource_contract::DependencyFactError,
+    > {
+        RpcEndpointConnector::selected_origin_for(endpoint, self.mode())
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -96,19 +138,11 @@ impl PemTransportMaterial {
         }
         let private_key = PrivateKeyDer::from_pem_slice(&self.private_key)
             .map_err(|_| RpcTrustFailureKind::TransportConfiguration)?;
-        let roots = CertificateDer::pem_slice_iter(&self.trust_roots)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| RpcTrustFailureKind::TransportConfiguration)?;
-        if roots.is_empty() {
-            return Err(RpcTrustFailureKind::TransportConfiguration);
-        }
-        let mut store = RootCertStore::empty();
-        for root in roots {
-            store
-                .add(root)
-                .map_err(|_| RpcTrustFailureKind::TransportConfiguration)?;
-        }
-        Ok((certificates, private_key, store))
+        Ok((
+            certificates,
+            private_key,
+            parse_pem_roots(&self.trust_roots)?,
+        ))
     }
 }
 
@@ -116,6 +150,48 @@ impl fmt::Debug for PemTransportMaterial {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("PemTransportMaterial(REDACTED)")
     }
+}
+
+fn parse_pem_roots(pem: &[u8]) -> Result<RootCertStore, RpcTrustFailureKind> {
+    let mut store = RootCertStore::empty();
+    for root in CertificateDer::pem_slice_iter(pem) {
+        store
+            .add(root.map_err(|_| RpcTrustFailureKind::TransportConfiguration)?)
+            .map_err(|_| RpcTrustFailureKind::TransportConfiguration)?;
+    }
+    if store.is_empty() {
+        return Err(RpcTrustFailureKind::TransportConfiguration);
+    }
+    Ok(store)
+}
+
+#[derive(Clone)]
+pub struct PemClientTlsMaterial(Arc<ClientConfig>);
+
+impl PemClientTlsMaterial {
+    pub fn from_pem(pem: &[u8]) -> Result<Self, RpcTrustFailureKind> {
+        Ok(Self(client_config_from_roots(parse_pem_roots(pem)?)))
+    }
+
+    pub(crate) fn client_config(&self) -> Arc<ClientConfig> {
+        self.0.clone()
+    }
+}
+
+impl fmt::Debug for PemClientTlsMaterial {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PemClientTlsMaterial(REDACTED)")
+    }
+}
+
+fn client_config_from_roots(roots: RootCertStore) -> Arc<ClientConfig> {
+    let mut client = ClientConfig::builder_with_protocol_versions(&[&TLS13])
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    client.alpn_protocols = vec![b"h2".to_vec()];
+    client.enable_early_data = false;
+    client.resumption = Resumption::disabled();
+    Arc::new(client)
 }
 
 #[derive(Clone)]
@@ -137,15 +213,9 @@ impl RpcTlsMaterial {
         server.alpn_protocols = vec![b"h2".to_vec()];
         server.max_early_data_size = 0;
         server.send_tls13_tickets = 0;
-        let mut client = ClientConfig::builder_with_protocol_versions(&[&TLS13])
-            .with_root_certificates(roots)
-            .with_no_client_auth();
-        client.alpn_protocols = vec![b"h2".to_vec()];
-        client.enable_early_data = false;
-        client.resumption = Resumption::disabled();
         Ok(Self {
             server: Arc::new(server),
-            client: Arc::new(client),
+            client: client_config_from_roots(roots),
         })
     }
     pub(crate) fn server_config(&self) -> Arc<ServerConfig> {
@@ -191,14 +261,44 @@ impl AutomaticTlsMaterial {
         &self,
         remote: &RpcEndpoint,
     ) -> Result<Arc<ClientConfig>, RpcTrustFailureKind> {
-        Self::material_for_seed(self.trust.automatic_tls_seed(), remote)
-            .map(|material| material.client_config())
+        Self::client_config_for_trust(&self.trust, remote)
+    }
+
+    pub fn client_transport(&self) -> RpcClientTransport {
+        RpcClientTransport::Automatic(self.trust.clone())
+    }
+
+    pub(crate) fn client_config_for_trust(
+        trust: &RpcTrust,
+        remote: &RpcEndpoint,
+    ) -> Result<Arc<ClientConfig>, RpcTrustFailureKind> {
+        let (certificate, _) = Self::certificate_for_seed(trust.automatic_tls_seed(), remote)?;
+        Ok(client_config_from_roots(Self::roots_for(certificate)?))
     }
 
     fn material_for_seed(
         seed: &[u8; 32],
         endpoint: &RpcEndpoint,
     ) -> Result<RpcTlsMaterial, RpcTrustFailureKind> {
+        let (certificate, key) = Self::certificate_for_seed(seed, endpoint)?;
+        let roots = Self::roots_for(certificate.clone())?;
+        RpcTlsMaterial::from_parts(vec![certificate], key, roots)
+    }
+
+    fn roots_for(
+        certificate: CertificateDer<'static>,
+    ) -> Result<RootCertStore, RpcTrustFailureKind> {
+        let mut roots = RootCertStore::empty();
+        roots
+            .add(certificate)
+            .map_err(|_| RpcTrustFailureKind::TransportConfiguration)?;
+        Ok(roots)
+    }
+
+    fn certificate_for_seed(
+        seed: &[u8; 32],
+        endpoint: &RpcEndpoint,
+    ) -> Result<(CertificateDer<'static>, PrivateKeyDer<'static>), RpcTrustFailureKind> {
         let signing_key = SigningKey::from_bytes(seed);
         let key_der = signing_key
             .to_pkcs8_der()
@@ -215,16 +315,10 @@ impl AutomaticTlsMaterial {
         let certificate = parameters
             .self_signed(&key_pair)
             .map_err(|_| RpcTrustFailureKind::TransportConfiguration)?;
-        let certificate_der = CertificateDer::from(certificate.der().to_vec());
-        let mut roots = RootCertStore::empty();
-        roots
-            .add(certificate_der.clone())
-            .map_err(|_| RpcTrustFailureKind::TransportConfiguration)?;
-        RpcTlsMaterial::from_parts(
-            vec![certificate_der],
+        Ok((
+            CertificateDer::from(certificate.der().to_vec()),
             PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key_der.as_bytes().to_vec())),
-            roots,
-        )
+        ))
     }
 }
 
@@ -242,7 +336,9 @@ mod tests {
         net::TcpListener,
     };
 
-    use super::{AutomaticTlsMaterial, PemTransportMaterial};
+    use super::{
+        AutomaticTlsMaterial, PemClientTlsMaterial, PemTransportMaterial, RpcClientTransport,
+    };
     use crate::{
         ManualClock, RpcCallerSubject, RpcTransportMode, RpcTrust, RpcTrustFailureKind,
         ValidatedSharedSecret,
@@ -268,7 +364,9 @@ mod tests {
         let endpoint: RpcEndpoint = format!("127-0-0-1.ip:{port}").parse().unwrap();
         let material = AutomaticTlsMaterial::for_endpoint(trust(), endpoint.clone()).unwrap();
         let server = RpcIncomingAdapter::automatic(&material);
-        let client = RpcEndpointConnector::automatic(endpoint, &material).unwrap();
+        let client = RpcClientTransport::Automatic(trust())
+            .connector_for(endpoint)
+            .unwrap();
         let server_task = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             let stream = server.accept(stream).await.unwrap();
@@ -369,6 +467,7 @@ mod tests {
         let certified = generate_simple_self_signed(vec!["127-0-0-1.ip".to_string()]).unwrap();
         let certificate = certified.cert.pem();
         let private_key = certified.key_pair.serialize_pem();
+        let roots_only = PemClientTlsMaterial::from_pem(certificate.as_bytes()).unwrap();
         let material = PemTransportMaterial::new(
             certificate.clone().into_bytes(),
             private_key.into_bytes(),
@@ -381,8 +480,9 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = RpcIncomingAdapter::pem(&tls);
-        let client =
-            RpcEndpointConnector::pem(format!("127-0-0-1.ip:{port}").parse().unwrap(), &tls);
+        let client = RpcClientTransport::Pem(roots_only)
+            .connector_for(format!("127-0-0-1.ip:{port}").parse().unwrap())
+            .unwrap();
         let server_task = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             let mut stream = server.accept(stream).await.unwrap();

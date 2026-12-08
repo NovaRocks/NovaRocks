@@ -19,7 +19,6 @@
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct BackendTopologyMetricsSnapshot {
     pub entries: usize,
-    pub announce_lease_valid: usize,
     pub identity_verified: usize,
     pub reported_running: usize,
     pub reported_draining: usize,

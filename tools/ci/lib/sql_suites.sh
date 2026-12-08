@@ -19,51 +19,21 @@
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/build_capabilities.sh"
 
 
-ci_tier_suites() {
-  local tier="$1"
-  local repo_root="$2"
-
-  case "$tier" in
-    smoke)
-      printf "%s\n" filter project optimizer
-      ;;
-    targeted)
-      printf "%s\n" optimizer optimizer-dist iceberg-rest aggregate runtime-filter
-      ;;
-    full)
-      ci_discover_sql_suites "$repo_root" default
-      ;;
-    *)
-      return 1
-      ;;
-  esac
-}
-
-ci_cross_process_core_suites() {
-  printf "%s\n" join filter sort aggregate cte subquery iceberg-rest runtime-filter-distributed
-}
-
-ci_cross_process_suites() {
-  if [ "${NOVA_CI_NATIVE_CROSS_PROCESS_FULL:-0}" = "1" ]; then
-    ci_tier_suites full "$REPO_ROOT"
-    return $?
-  fi
-
-  ci_cross_process_core_suites
-}
-
 ci_discover_sql_suites() {
   local repo_root="$1"
+  local selection_group="${3:-}"
   local -a selection_args=()
   selection_args=(--suite all)
   if [ "${2:-all}" = all ]; then
     selection_args+=(--include-explicit)
   fi
+  if [ -n "$selection_group" ]; then
+    selection_args+=(--selection-group "$selection_group")
+  fi
 
   local runner
   runner="$(ci_bound_binary novarocks-sql-test)" || return $?
   "$runner" --list-suites "${selection_args[@]}"
-
 }
 
 ci_suite_exists() {

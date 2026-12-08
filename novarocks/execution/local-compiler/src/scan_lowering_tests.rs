@@ -160,7 +160,6 @@ pub(super) fn payload(
             binding.descriptor().provider_id.clone(),
             binding.catalog_handle().clone(),
             category,
-            ConnectorCodecRevision::try_new(1).unwrap(),
         ),
         Bytes::from_static(value),
     )

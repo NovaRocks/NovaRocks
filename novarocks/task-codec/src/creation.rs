@@ -243,7 +243,7 @@ impl DecodedStaticPackage {
 
 /// Decodes one fragment's compiled-package carrier.
 ///
-/// The package owns its plan version, contract revision and parallelism domain.
+/// The package owns its plan identity and parallelism domain.
 /// This outer carrier owns only the exact immutable package bytes.
 pub fn decode_static_package(
     bytes: &FrozenBytes,

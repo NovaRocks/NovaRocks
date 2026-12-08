@@ -43,21 +43,21 @@ import oss_ops
 
 HERE = Path(__file__).resolve().parent
 LOCAL_RANGES = {
-    "trino": 8640, "fe_grpc": 9080, "fe_http": 8240,
+    "trino": 8640, "fe_http": 8240,
     "be_grpc": 9280, "be_control_grpc": 9480, "be_http": 8440,
     "be1_grpc": 9680, "be1_control_grpc": 9880, "be1_http": 10080,
     "be2_grpc": 10280, "be2_control_grpc": 10480, "be2_http": 10680,
 }
 ROLE_ETC_VARIABLES = {
-    "fe": "NOVAROCKS_FE_ETC_DIR",
-    "be0": "NOVAROCKS_BE_ETC_DIR",
-    "be1": "NOVAROCKS_BE1_ETC_DIR",
-    "be2": "NOVAROCKS_BE2_ETC_DIR",
+    "coordinator": "NOVAROCKS_COORDINATOR_ETC_DIR",
+    "worker0": "NOVAROCKS_WORKER_ETC_DIR",
+    "worker1": "NOVAROCKS_WORKER1_ETC_DIR",
+    "worker2": "NOVAROCKS_WORKER2_ETC_DIR",
 }
 MANAGED = """NOVA_ENV_CONFIG_FILE NOVA_ENV_ID NOVA_ENV_SHARED_DOCKER NOVA_ENV_COMPOSE_PROJECT
 NOVA_ENV_RUNTIME_DIR NOVA_ENV_CURRENT_DIR NOVA_ENV_REST_ENV_FILE NOVA_ENV_MANIFEST NOVA_ENV_README
 NOVA_ENV_COMPOSE_FILE NOVA_ENV_COMPOSE_ENV NOVA_ENV_MINIO_PORT NOVA_ENV_MINIO_CONSOLE_PORT
-NOVA_ENV_REST_PORT NOVA_ENV_SPARK_UI_PORT NOVA_ENV_TRINO_PORT NOVA_ENV_MYSQL_PORT NOVA_ENV_FE_GRPC_PORT
+NOVA_ENV_REST_PORT NOVA_ENV_SPARK_UI_PORT NOVA_ENV_TRINO_PORT NOVA_ENV_MYSQL_PORT
 NOVA_ENV_REST_MV_PORT NOVA_ENV_REST_MV_SERVER_WAREHOUSE_URI NOVAROCKS_SPARK_REST_MV_URI
 NOVAROCKS_ICEBERG_REST_MV_URI NOVAROCKS_ICEBERG_REST_MV_WAREHOUSE
 NOVA_ENV_FE_HTTP_PORT NOVA_ENV_BE_GRPC_PORT NOVA_ENV_BE_CONTROL_GRPC_PORT NOVA_ENV_BE_HTTP_PORT NOVAROCKS_INTERNAL_COMMUNICATION_SHARED_SECRET
@@ -175,9 +175,11 @@ def render_entry(context: dict[str, Any], staging_dir: Path) -> list[str]:
     config = context["config"]
     publication_dir = Path(context["publication_dir"])
     stable = Path(context["stable_runtime_dir"])
-    role_paths = {instance: publication_dir / publication.role_etc_path(instance)
+    revision = context.get("renderer_revision", publication.RENDERER_REVISION)
+    role_paths = {instance: publication_dir / publication.role_etc_path(instance, revision)
                   for instance in publication.ROLE_INSTANCES}
-    data_paths = {instance: stable / "data" / instance for instance in publication.ROLE_INSTANCES}
+    data_paths = {instance: stable / "data" / slot
+                  for instance, slot in publication.STABLE_ROLE_SLOTS.items()}
     env_id = context.get("env_id", context["worktree"])
     ready = bool(context["ready"])
     shared = config.get("shared_docker", True)
@@ -201,7 +203,7 @@ def render_entry(context: dict[str, Any], staging_dir: Path) -> list[str]:
         "NOVA_ENV_SHARED_BENCHMARK_ROOT": config["benchmark"]["shared_root"],
         "NOVA_ENV_BENCHMARK_BUILD_TIMEOUT_SECONDS": config["benchmark"]["build_timeout_seconds"],
     }
-    files = publication.files_for_renderer(context.get("renderer_revision", publication.RENDERER_REVISION))
+    files = publication.files_for_renderer(revision)
     for name in files:
         text_file(staging, name, "# Fixture is not ready; run docker/iceberg-rest/up.sh.\n")
     if ready:
@@ -311,7 +313,8 @@ def render_entry(context: dict[str, Any], staging_dir: Path) -> list[str]:
             })
         if context.get("control_uri"):
             exports["NOVA_ENV_PUBLICATION_HOOK_CONTROL_URI"] = context["control_uri"]
-        render_role_configs(staging, stable, env_id, ports,
+        render_role_configs(staging, data_paths, env_id, ports, revision=revision,
+                            state_store_path=manifest["novarocks"]["state_store_path"],
                             rest=manifest["iceberg_rest"], rest_mv=manifest.get("iceberg_rest_mv"),
                             region=region, path_style=path_style, object_store=cloud,
                             native_endpoint=native_endpoint)
@@ -408,21 +411,21 @@ def fixture_environment(env_id):
 def fixture_role_endpoints(env_id, ports):
     environment = fixture_environment(env_id)
     endpoints = {}
-    for instance in publication.ROLE_INSTANCES:
-        port_prefix = "be" if instance == "be0" else instance
-        facts = {"installation_id": f"{environment}-{instance}",
-                 "http_port": ports[port_prefix + "_http"],
-                 "native_port": ports[port_prefix + "_grpc"]}
-        if instance == "fe":
+    for instance, slot in publication.STABLE_ROLE_SLOTS.items():
+        port_prefix = "be" if slot == "be0" else slot
+        facts = {"installation_id": f"{environment}-{slot}",
+                 "http_port": ports[port_prefix + "_http"]}
+        if instance == "coordinator":
             facts.update(local_sql_port=ports["trino"], local_sql_user="root")
         else:
+            facts["native_port"] = ports[port_prefix + "_grpc"]
             facts["control_port"] = ports[port_prefix + "_control_grpc"]
         endpoints[instance] = facts
     return endpoints
 
 
-def render_role_configs(staging: Path, stable: Path, env_id: str, ports: dict, *,
-                        rest, rest_mv, region, path_style, object_store=None, native_endpoint=None) -> None:
+def render_role_configs(staging: Path, data_paths: dict[str, Path], env_id: str, ports: dict, *,
+                        revision, state_store_path, rest, rest_mv, region, path_style, object_store=None, native_endpoint=None) -> None:
     storage = {"fs.s3.enabled": "true", "s3.endpoint": "${ENV:AWS_S3_ENDPOINT}",
                "s3.region": region, "s3.path-style-access": path_style}
     extension = {}
@@ -439,8 +442,8 @@ def render_role_configs(staging: Path, stable: Path, env_id: str, ports: dict, *
 
     environment = fixture_environment(env_id)
     for instance, endpoint in fixture_role_endpoints(env_id, ports).items():
-        front = instance == "fe"
-        root = staging / publication.role_etc_path(instance)
+        front = instance == "coordinator"
+        root = staging / publication.role_etc_path(instance, revision)
         settings = {
             "coordinator": str(front).lower(),
             "http-server.http.port": endpoint["http_port"],
@@ -456,12 +459,11 @@ def render_role_configs(staging: Path, stable: Path, env_id: str, ports: dict, *
         write_properties(root, "node.properties", {
             "node.environment": environment,
             "node.id": endpoint["installation_id"],
-            "node.data-dir": stable / "data" / instance,
+            "node.data-dir": data_paths[instance],
             "node.internal-address": "${ENV:NOVA_TRINO_NODE_ADDRESS}",
             "node.bind-ip": "0.0.0.0",
         }, launcher=True)
         sidecar = {
-            "novarocks.internal-communication.port": endpoint["native_port"],
             "novarocks.public-source.node.internal-address": "env:NOVA_TRINO_NODE_ADDRESS",
         }
         if front:
@@ -471,7 +473,7 @@ def render_role_configs(staging: Path, stable: Path, env_id: str, ports: dict, *
                 "novarocks.runtime.query-control-task-update-retry-error-duration-ms": 30000,
                 "novarocks.runtime.query-control-task-update-retry-initial-backoff-ms": 100,
                 "novarocks.runtime.query-control-task-update-retry-max-backoff-ms": 1000,
-                "novarocks.state-store.path": stable / "frontend-state.sqlite",
+                "novarocks.state-store.path": state_store_path,
                 "novarocks.state-store.cluster-id": env_id,
                 "novarocks.local-client.port": endpoint["local_sql_port"],
                 "novarocks.local-client.user": endpoint["local_sql_user"],
@@ -479,7 +481,7 @@ def render_role_configs(staging: Path, stable: Path, env_id: str, ports: dict, *
         else:
             sidecar.update({
                 "novarocks.internal-communication.control-port": endpoint["control_port"],
-                "novarocks.internal-communication.frontend-endpoint": f"127.0.0.1:{ports['fe_grpc']}",
+                "novarocks.internal-communication.port": endpoint["native_port"],
             })
         write_properties(root, "novarocks.properties", sidecar)
         text_file(root, "jvm.config",

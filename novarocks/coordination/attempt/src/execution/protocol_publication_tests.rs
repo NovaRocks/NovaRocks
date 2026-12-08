@@ -412,3 +412,77 @@ fn convergence_protocol_errors_leave_the_cursor_unchanged() {
         assert!(execution.accepted_protocol_task_changes().is_empty());
     }
 }
+
+#[test]
+fn covered_convergence_publishes_final_counters_after_the_terminal_status() {
+    use novarocks_execution_contract::{TaskConvergenceVersion, TaskExecutionCounters};
+
+    let (mut execution, mut cursor) = fixture();
+    let identity = status(&execution, 1, 2).identity();
+    let participation = execution.task(identity.task_id()).unwrap().participation();
+    let terminal = TaskStatus::try_new(
+        identity,
+        TaskStatusVersion::new(2).unwrap(),
+        TaskState::Finished,
+        None,
+        TaskOutputFacts::new(true),
+    )
+    .unwrap()
+    .with_execution_counters(TaskExecutionCounters {
+        physical_written_bytes: Some(4),
+        ..TaskExecutionCounters::default()
+    });
+    accept(&mut execution, &terminal);
+
+    assert!(cursor.select(&mut execution, false).unwrap());
+    assert_eq!(
+        cursor.advance(&execution, &mut Units::new(1)).unwrap(),
+        PublicationProgress::Ready
+    );
+    let first = cursor.take_ready(effect(1)).unwrap();
+    assert_eq!(first.changes.len(), 1);
+    assert!(first.changes[0].create_ownership_proven);
+    assert_eq!(first.changes[0].status, Some(terminal.clone()));
+    assert_eq!(first.changes[0].convergence, None);
+    assert_eq!(
+        cursor.applied(effect(1), Ok(true)),
+        PublicationApplyDisposition::Applied { published: true }
+    );
+
+    execution.activate_covered_observation();
+    let receipt = TaskConvergenceReceipt::actual_stopped(
+        identity,
+        TaskConvergenceVersion::FIRST,
+        TaskExecutionCounters {
+            physical_written_bytes: Some(8),
+            ..TaskExecutionCounters::default()
+        },
+    );
+    let observe = |execution: &mut QueryTaskExecution, receipt| {
+        execution.apply_covered_frame(
+            participation,
+            1,
+            CoveredStatusStreamEvent {
+                source_revision: None,
+                fact: CoveredStatusStreamFact::TaskConvergence(receipt),
+            },
+            &mut StatusReport::default(),
+        )
+    };
+    observe(&mut execution, receipt).unwrap();
+    assert!(cursor.select(&mut execution, false).unwrap());
+    assert_eq!(
+        cursor.advance(&execution, &mut Units::new(1)).unwrap(),
+        PublicationProgress::Ready
+    );
+    let second = cursor.take_ready(effect(2)).unwrap();
+    assert_eq!(second.changes.len(), 1);
+    assert_eq!(second.changes[0].status, Some(terminal));
+    assert_eq!(second.changes[0].convergence, Some(receipt));
+    assert_eq!(
+        cursor.applied(effect(2), Ok(true)),
+        PublicationApplyDisposition::Applied { published: true }
+    );
+    observe(&mut execution, receipt).unwrap();
+    assert!(!cursor.select(&mut execution, false).unwrap());
+}

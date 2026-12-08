@@ -22,16 +22,12 @@ use novarocks_connector_contract::{
     ConnectorReadRelationRecipeDraft, FrozenConnectorRead, PureProviderCompileError,
 };
 use novarocks_spi::connector::{
-    ConnectorCodecCategory, ConnectorCodecError, ConnectorCodecErrorKind, ConnectorCodecRevision,
-    ConnectorDecodeContext, ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorEncodedPayload,
-    ConnectorFieldPath,
+    ConnectorCodecCategory, ConnectorCodecError, ConnectorCodecErrorKind, ConnectorDecodeContext,
+    ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorEncodedPayload, ConnectorFieldPath,
 };
 use novarocks_type_contract::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
-use super::{
-    ICEBERG_READ_CODEC_REVISION, IcebergReadRecipeCompiler, MAX_PRIVATE_READ_BYTES,
-    MAX_PRIVATE_RETAINED_BYTES,
-};
+use super::{IcebergReadRecipeCompiler, MAX_PRIVATE_READ_BYTES, MAX_PRIVATE_RETAINED_BYTES};
 use crate::provider_types::IcebergReadTypes;
 use crate::typed_read::{
     IcebergRuntimeRelation,
@@ -241,8 +237,6 @@ fn decode<T>(
             &binding.descriptor().provider_id,
             binding.catalog_handle(),
             category,
-            ConnectorCodecRevision::try_new(ICEBERG_READ_CODEC_REVISION)
-                .expect("Iceberg read codec revision is non-zero"),
         )
         .map_err(lift)?;
     work.step()?;

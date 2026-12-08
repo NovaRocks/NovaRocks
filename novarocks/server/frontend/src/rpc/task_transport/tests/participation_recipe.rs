@@ -274,7 +274,11 @@ impl ParticipationOnly {
                 ),
                 self.frame(
                     CoveredStatusStreamFact::TaskConvergence(
-                        TaskConvergenceReceipt::actual_stopped(task, TaskConvergenceVersion::FIRST),
+                        TaskConvergenceReceipt::actual_stopped(
+                            task,
+                            TaskConvergenceVersion::FIRST,
+                            novarocks_execution_contract::TaskExecutionCounters::default(),
+                        ),
                     ),
                     Some(stopped_revision),
                 ),
@@ -647,6 +651,7 @@ impl ParticipationOnly {
                             TaskConvergenceReceipt::actual_stopped(
                                 *task,
                                 TaskConvergenceVersion::FIRST,
+                                novarocks_execution_contract::TaskExecutionCounters::default(),
                             ),
                         )
                     };

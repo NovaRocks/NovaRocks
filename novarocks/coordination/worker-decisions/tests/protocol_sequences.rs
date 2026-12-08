@@ -17,6 +17,9 @@
 
 //! Contract sequences use explicit identities, time and an inline reservation
 //! observer. Driver synchronization and actual holder teardown are separate tests.
+#[path = "it/task_statistics.rs"]
+mod task_statistics;
+
 use novarocks_control_runtime_core::identity::{
     Generation, InputId, ReservationId, ScopeId, ScopedWorkRef, WorkId,
 };
@@ -2327,46 +2330,6 @@ fn expired_create_replay_checks_the_entity_before_claiming_nothing_was_created()
 }
 
 #[test]
-fn metric_deadline_coalesces_facts_without_expiring_the_application_lease_or_erasing_writer_facts()
-{
-    use novarocks_execution_contract::{TaskResourceFacts, TaskWriterFacts};
-    let mut core = core(8, 2);
-    let mut port = Port::default();
-    activate(&mut core, &mut port);
-    create(&mut core, &mut port, 1);
-    loaded(&mut core, &mut port, 1);
-    let writer = TaskWriterFacts::empty().with_written(3, 99);
-    core.handle(
-        at(0),
-        ParticipationInput::Metrics {
-            task: task(1),
-            facts: TaskResourceFacts::empty().with_running_drivers(1),
-            writer: Some(writer),
-        },
-        &mut port,
-    )
-    .unwrap();
-    let pending = core
-        .handle(
-            at(0),
-            ParticipationInput::Metrics {
-                task: task(1),
-                facts: TaskResourceFacts::empty().with_running_drivers(2),
-                writer: None,
-            },
-            &mut port,
-        )
-        .unwrap();
-    assert!(pending.effects.is_empty());
-    let metric_deadline = MonotonicInstant::from_origin(Duration::from_millis(100));
-    assert_eq!(core.next_deadline(), Some(metric_deadline));
-    let tick = core
-        .handle(metric_deadline, ParticipationInput::Tick, &mut port)
-        .unwrap();
-    assert_eq!(core.state(), ParticipationState::Active);
-    assert!(tick.effects.iter().any(|effect| matches!(effect, ParticipationEffect::PublishMetrics { facts, writer: Some(value), .. } if facts.running_drivers() == Some(2) && *value == writer)));
-}
-#[test]
 fn pending_task_close_cuts_do_not_keep_an_unhandled_metric_timer_due() {
     use novarocks_execution_contract::TaskResourceFacts;
     let mut core = core(8, 2);
@@ -4064,8 +4027,11 @@ fn covered_reconnect_positions_validate_convergence_and_skip_known_participation
     };
     use novarocks_worker_decisions::observation::CoveredSubscriptionRequest;
     let mut source = ObservationSource::new(participation(), 8, 2, 1024, 8192);
-    let convergence =
-        TaskConvergenceReceipt::actual_stopped(task(1), TaskConvergenceVersion::FIRST);
+    let convergence = TaskConvergenceReceipt::actual_stopped(
+        task(1),
+        TaskConvergenceVersion::FIRST,
+        novarocks_execution_contract::TaskExecutionCounters::default(),
+    );
     let participation_convergence = ParticipationConvergenceReceipt::new(
         participation(),
         ParticipationConvergenceVersion::FIRST,
@@ -5853,7 +5819,10 @@ fn completion_intent_waits_for_the_original_action_and_fact_exit_without_waiting
     let exited = completion_step(
         &mut core,
         &mut port,
-        ParticipationInput::CompletionExited { task: task(1) },
+        ParticipationInput::CompletionExited {
+            task: task(1),
+            counters: novarocks_execution_contract::TaskExecutionCounters::default(),
+        },
     );
     let record = core.task(task(1)).unwrap();
     assert_eq!(record.state, TaskState::Finished);
@@ -5873,7 +5842,10 @@ fn completion_intent_waits_for_the_original_action_and_fact_exit_without_waiting
         completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::CompletionExited { task: task(1) }
+            ParticipationInput::CompletionExited {
+                task: task(1),
+                counters: novarocks_execution_contract::TaskExecutionCounters::default()
+            }
         )
         .effects
         .is_empty()
@@ -5893,7 +5865,10 @@ fn completion_exit_can_precede_success_intent_and_later_output_facts_close_it() 
     completion_step(
         &mut core,
         &mut port,
-        ParticipationInput::CompletionExited { task: task(1) },
+        ParticipationInput::CompletionExited {
+            task: task(1),
+            counters: novarocks_execution_contract::TaskExecutionCounters::default(),
+        },
     );
     assert!(core.task(task(1)).unwrap().conclusion.accepted.is_none());
     assert_eq!(
@@ -5985,7 +5960,10 @@ fn the_last_original_publication_hold_retries_success_without_waiting_for_whole_
     completion_step(
         &mut core,
         &mut port,
-        ParticipationInput::CompletionExited { task: task(1) },
+        ParticipationInput::CompletionExited {
+            task: task(1),
+            counters: novarocks_execution_contract::TaskExecutionCounters::default(),
+        },
     );
     completion_step(
         &mut core,
@@ -6042,7 +6020,10 @@ fn successful_root_production_waits_for_output_and_drain_reply_follows_the_termi
     completion_step(
         &mut core,
         &mut port,
-        ParticipationInput::CompletionExited { task: task(1) },
+        ParticipationInput::CompletionExited {
+            task: task(1),
+            counters: novarocks_execution_contract::TaskExecutionCounters::default(),
+        },
     );
     assert_eq!(core.task(task(1)).unwrap().state, TaskState::Flushing);
     assert!(core.task(task(1)).unwrap().completion_success_pending);
@@ -6127,7 +6108,10 @@ fn a_cancellation_between_success_intent_and_exit_keeps_its_conclusion_and_indep
     completion_step(
         &mut core,
         &mut port,
-        ParticipationInput::CompletionExited { task: task(1) },
+        ParticipationInput::CompletionExited {
+            task: task(1),
+            counters: novarocks_execution_contract::TaskExecutionCounters::default(),
+        },
     );
     let record = core.task(task(1)).unwrap();
     assert_eq!(record.state, TaskState::Canceled);
@@ -6149,7 +6133,10 @@ fn a_stopped_root_success_intent_is_completed_as_the_later_cancellation_without_
     completion_step(
         &mut core,
         &mut port,
-        ParticipationInput::CompletionExited { task: task(1) },
+        ParticipationInput::CompletionExited {
+            task: task(1),
+            counters: novarocks_execution_contract::TaskExecutionCounters::default(),
+        },
     );
     assert_eq!(core.task(task(1)).unwrap().state, TaskState::Running);
     completion_step(
@@ -6230,7 +6217,10 @@ fn a_cancel_seal_wait_replays_only_after_resume_and_keeps_the_original_terminal_
     completion_step(
         &mut core,
         &mut port,
-        ParticipationInput::CompletionExited { task: task(1) },
+        ParticipationInput::CompletionExited {
+            task: task(1),
+            counters: novarocks_execution_contract::TaskExecutionCounters::default(),
+        },
     );
     let terminal = core.status(task(1)).unwrap().clone();
     assert_eq!(terminal.state(), TaskState::Finished);
@@ -6566,7 +6556,10 @@ fn a_peer_placeholder_refines_to_the_original_failure_before_completion_exit_and
     completion_step(
         &mut core,
         &mut port,
-        ParticipationInput::CompletionExited { task: task(1) },
+        ParticipationInput::CompletionExited {
+            task: task(1),
+            counters: novarocks_execution_contract::TaskExecutionCounters::default(),
+        },
     );
     assert_eq!(core.task(task(1)).unwrap().state, TaskState::Failed);
     assert_eq!(
@@ -6618,7 +6611,10 @@ fn both_predecessor_summaries_are_adjudicated_before_a_pending_completion_can_se
     completion_step(
         &mut core,
         &mut port,
-        ParticipationInput::CompletionExited { task: task(1) },
+        ParticipationInput::CompletionExited {
+            task: task(1),
+            counters: novarocks_execution_contract::TaskExecutionCounters::default(),
+        },
     );
     completion_step(
         &mut core,
@@ -6689,7 +6685,10 @@ fn finishing_a_prior_termination_clears_the_waiting_intent_and_late_success_neve
     completion_step(
         &mut core,
         &mut port,
-        ParticipationInput::CompletionExited { task: task(1) },
+        ParticipationInput::CompletionExited {
+            task: task(1),
+            counters: novarocks_execution_contract::TaskExecutionCounters::default(),
+        },
     );
     assert_eq!(core.task(task(1)).unwrap().state, TaskState::Canceled);
 }
@@ -6706,7 +6705,10 @@ fn completion_intent_rejects_unowned_uninstalled_or_incomplete_positive_output_f
             task: task(1),
             completed_output: None,
         },
-        ParticipationInput::CompletionExited { task: task(1) },
+        ParticipationInput::CompletionExited {
+            task: task(1),
+            counters: novarocks_execution_contract::TaskExecutionCounters::default(),
+        },
     ] {
         assert_eq!(
             core.handle(at(0), input, &mut port).unwrap_err(),
@@ -6785,7 +6787,11 @@ fn completion_summary_with_lease_expiry_source_release_and_task_retirement_stays
                     completion_step(
                         &mut core,
                         &mut port,
-                        ParticipationInput::CompletionExited { task: task(1) },
+                        ParticipationInput::CompletionExited {
+                            task: task(1),
+                            counters: novarocks_execution_contract::TaskExecutionCounters::default(
+                            ),
+                        },
                     );
                     for fact in [
                         PhysicalFact::LoaderExited,
@@ -6873,7 +6879,10 @@ fn task_close_retries_a_stopped_pending_success_as_the_existing_abort() {
     completion_step(
         &mut core,
         &mut port,
-        ParticipationInput::CompletionExited { task: task(1) },
+        ParticipationInput::CompletionExited {
+            task: task(1),
+            counters: novarocks_execution_contract::TaskExecutionCounters::default(),
+        },
     );
     completion_step(
         &mut core,
@@ -6925,7 +6934,10 @@ fn a_root_drain_applies_its_positive_output_before_finishing_a_buffered_peer_abo
     completion_step(
         &mut core,
         &mut port,
-        ParticipationInput::CompletionExited { task: task(1) },
+        ParticipationInput::CompletionExited {
+            task: task(1),
+            counters: novarocks_execution_contract::TaskExecutionCounters::default(),
+        },
     );
     completion_step(
         &mut core,
@@ -7036,151 +7048,6 @@ fn one_finish_with_output_event_preserves_its_causal_failure_source_and_positive
 }
 
 #[test]
-fn actual_publications_carry_each_convergence_field_and_their_exact_versions() {
-    use novarocks_worker_decisions::participation::PreparationExitOwner;
-    let (mut core, mut port) = completion_fixture();
-    completion_step(
-        &mut core,
-        &mut port,
-        ParticipationInput::PreparationExitHold {
-            task: task(1),
-            preparation_exit_owner: PreparationExitOwner::Preparation,
-            held: true,
-        },
-    );
-    let released = completion_step(
-        &mut core,
-        &mut port,
-        ParticipationInput::Physical {
-            task: task(1),
-            fact: PhysicalFact::OutputReleased,
-        },
-    );
-    let released_snapshot = released
-        .effects
-        .iter()
-        .find_map(|effect| match effect {
-            ParticipationEffect::PublishTaskConvergence {
-                version, snapshot, ..
-            } => {
-                assert_eq!(*version, snapshot.version());
-                Some(*snapshot)
-            }
-            _ => None,
-        })
-        .expect("an independent output release publishes even under a preparation hold");
-    assert!(released_snapshot.output_released());
-    assert!(!released_snapshot.actual_stopped());
-    assert_eq!(
-        released
-            .effects
-            .iter()
-            .filter(|e| matches!(e, ParticipationEffect::PublishTaskConvergence { .. }))
-            .count(),
-        1
-    );
-    completion_step(
-        &mut core,
-        &mut port,
-        ParticipationInput::CompletionIntent {
-            task: task(1),
-            completed_output: Some(TaskOutputFacts::new(true)),
-        },
-    );
-    let deferred_exit = completion_step(
-        &mut core,
-        &mut port,
-        ParticipationInput::CompletionExited { task: task(1) },
-    );
-    assert!(
-        !deferred_exit
-            .effects
-            .iter()
-            .any(|e| matches!(e, ParticipationEffect::PublishTaskConvergence { .. }))
-    );
-    let terminal = completion_step(
-        &mut core,
-        &mut port,
-        ParticipationInput::PreparationExitHold {
-            task: task(1),
-            preparation_exit_owner: PreparationExitOwner::Preparation,
-            held: false,
-        },
-    );
-    let actual_exit = terminal
-        .effects
-        .iter()
-        .find_map(|effect| match effect {
-            ParticipationEffect::PublishTaskConvergence {
-                version, snapshot, ..
-            } => {
-                assert_eq!(*version, snapshot.version());
-                Some(*snapshot)
-            }
-            _ => None,
-        })
-        .expect("the real exit publishes the applied receipts");
-    assert!(
-        actual_exit.actual_stopped()
-            && actual_exit.resources_converged()
-            && actual_exit.output_released()
-    );
-    assert!(!actual_exit.conclusion_stable());
-    assert!(actual_exit.version() > released_snapshot.version());
-    let stable = terminal
-        .effects
-        .iter()
-        .find_map(|effect| match effect {
-            ParticipationEffect::PublishTask {
-                state: TaskState::Finished,
-                convergence,
-                ..
-            } => Some(*convergence),
-            _ => None,
-        })
-        .expect("the actual terminal publication carries its final neutral convergence");
-    assert!(stable.conclusion_stable() && stable.retirement_ready());
-    assert!(stable.version() > actual_exit.version());
-    for fact in [
-        PhysicalFact::LoaderExited,
-        PhysicalFact::PreparationBodyExited,
-        PhysicalFact::PreparationExited,
-    ] {
-        completion_step(
-            &mut core,
-            &mut port,
-            ParticipationInput::Physical {
-                task: task(1),
-                fact,
-            },
-        );
-    }
-    let retired = completion_step(
-        &mut core,
-        &mut port,
-        ParticipationInput::Physical {
-            task: task(1),
-            fact: PhysicalFact::RootIdle,
-        },
-    );
-    let final_snapshot = retired
-        .effects
-        .iter()
-        .find_map(|effect| match effect {
-            ParticipationEffect::RetireTask { convergence, .. } => Some(*convergence),
-            _ => None,
-        })
-        .expect("actual retirement publishes the final monotonic view");
-    assert!(final_snapshot.retired());
-    assert!(!final_snapshot.retirement_ready());
-    assert!(final_snapshot.version() > stable.version());
-    assert_eq!(
-        final_snapshot,
-        core.task(task(1)).unwrap().convergence.snapshot()
-    );
-}
-
-#[test]
 fn summary_consumed_contains_the_actual_bounded_diagnostics_author_view() {
     use novarocks_execution_contract::{
         SafeDetail, TaskFailurePhase,
@@ -7260,7 +7127,10 @@ fn a_shorter_operator_snapshot_replaces_counts_but_preserves_prior_truncation_in
     completion_step(
         &mut core,
         &mut port,
-        ParticipationInput::CompletionExited { task: task(1) },
+        ParticipationInput::CompletionExited {
+            task: task(1),
+            counters: novarocks_execution_contract::TaskExecutionCounters::default(),
+        },
     );
     let read = completion_step(
         &mut core,

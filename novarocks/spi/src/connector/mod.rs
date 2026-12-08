@@ -34,6 +34,7 @@ mod execution;
 mod handle;
 mod identity;
 mod io_admission;
+mod io_bytes;
 mod listing;
 mod maintenance_data_size;
 mod maintenance_duration;
@@ -98,9 +99,9 @@ pub use cleanup_maintenance::{
 };
 pub use codec::{
     ConnectorCodecCategory, ConnectorCodecContractError, ConnectorCodecError,
-    ConnectorCodecErrorKind, ConnectorCodecRevision, ConnectorDecodeCheckpoint,
-    ConnectorDecodeContext, ConnectorDecodeDepthGuard, ConnectorDecodeLedger,
-    ConnectorDecodeLimits, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorFieldPath,
+    ConnectorCodecErrorKind, ConnectorDecodeCheckpoint, ConnectorDecodeContext,
+    ConnectorDecodeDepthGuard, ConnectorDecodeLedger, ConnectorDecodeLimits,
+    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorFieldPath,
     ConnectorFieldPathSegment, ConnectorPrivateDecoder, ConnectorPrivateEncoder,
     ConnectorReadRelationPayload, ConnectorReadSplitCategory, ConnectorReadSplitPayload,
     ConnectorReadWireDecoder, ConnectorReadWireEncoder, ConnectorWriteFragmentWireDecoder,
@@ -190,6 +191,7 @@ pub use io_admission::{
     ConnectorOwnedMetadata, ConnectorOwnedMetadataInventory, HdfsServiceOrigin,
     NetworkServiceOrigin, SelectedThriftServiceOrigin, SharedDependency, ThriftServiceOrigin,
 };
+pub use io_bytes::{ConnectorIoBytes, ConnectorIoBytesRecorder};
 pub use listing::{ConnectorListingCollector, ConnectorListingPageSize};
 pub use maintenance_data_size::{ConnectorDataSize, DataSizeParseFailure, parse_airlift_data_size};
 pub use maintenance_duration::{
@@ -290,7 +292,6 @@ pub use provider::{
     CatalogActivityEvents, CatalogActivityPhase, CatalogActivityReader, CatalogActivitySnapshot,
     CatalogActivitySource, CatalogGenerationActivity, CatalogPhaseActivity, CatalogScopeIdentity,
     ProviderCatalogControlFactory, ProviderControlRoleFactory, ProviderExecutionRoleFactory,
-    ProviderRoleDefinition, SealedProviderRoleRegistry,
 };
 pub use provider::{
     ProviderControlRoleFactory as ConnectorControlRoleBindingFactory,

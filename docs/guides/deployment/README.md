@@ -19,59 +19,101 @@ under the License.
 
 # 部署 NovaRocks
 
-生产部署由一个 FE 和一个或多个 BE 进程组成。FE 负责 Trino HTTP 客户端和分布式协调，BE 负责执行。准备同一发布版本的二进制和每个实例的角色目录。单机试用可以将一份 FE 目录和一份 BE 目录交给 all-in-one supervisor。
+生产部署由一个 coordinator 和一个或多个 worker 组成。coordinator 接收 Trino HTTP 请求并协调查询，worker 执行 fragment。每个实例使用同一发布版本的二进制和独立配置目录。
 
-- [分布式部署](distributed.md)
+- [分布式部署及节点诊断](distributed.md)
 - [all-in-one 本地部署](standalone.md)
 - [内部通信、JWT 与 TLS](internal-communication.md)
 - [角色本地 Catalog 部署](catalogs.md)
-- [可重建 FE 状态](disposable-frontend.md)
+- [可重建 coordinator 状态](disposable-frontend.md)
 - [物化视图刷新、启动与升级](mv-management-continuation.md)
 - [部署配置支持矩阵](config-support.md)
 
-## 节点属性
+## 安装和启动
 
-在每份 `node.properties` 中设置独立的 `node.id`、数据目录 `node.data-dir` 和通告地址 `node.internal-address`。同一部署的所有角色共享 `node.environment`。`node.id` 标识安装实例，进程启动时另有独立身份。滚动修改 catalog 或进程配置时保持安装标识，并通过 FE 的放置就绪确认新进程交接。节点通告地址应能从使用该地址的角色访问。
-
-## JVM 配置
-
-可以保留从 Trino 带来的 `jvm.config`。NovaRocks 使用 Rust runtime。通过 `novarocks.properties` 管理进程资源，并在有效配置中查看内存保护的请求、实际保护及缺失项。百分比的基准随对应保护在配置报告中给出。
-
-## 配置属性
-
-在 `config.properties` 使用 Trino 的 `coordinator`、主 HTTP 端口和 catalog 设置，在 `novarocks.properties` 设置内部 RPC、FE 本机 SQL 及 FE StateStore。主 HTTP 提供 `/v1/info`、`/readyz` 等健康和管理能力。FE 的 `/cluster-readyz` 检查放置就绪。本机 SQL 使用 `novarocks.local-client.port`，要求本机 Host 和已配置的用户。在当前认证范围内，远端客户端无法提交 SQL。
-
-节点外的存活探针可访问主监听的 `/v1/info`。固定非零端口的就绪检查可使用 Trino 484 的健康检查脚本。排空时 `/readyz` 返回未就绪，`/v1/info` 仍可用于观察 `SHUTTING_DOWN`。指标抓取携带 `X-Trino-User`。
-
-一个部署内分发相同的内部通信共享秘密，在各角色目录中用 `${ENV:NOVAROCKS_INTERNAL_COMMUNICATION_SHARED_SECRET}` 引用。按内部网络规划认证 h2c 或 TLS 1.3。BE 分别公布 Data 和 Control，FE 有一个接收 announce 和 report 的 RPC 入口。Trino 目录中的 `discovery.uri` 可以保留给 Trino。NovaRocks 的成员发现使用 BE 主动通告和 FE 的精确 heartbeat。
-
-`secrets.toml` 可声明使用 `env` provider 的命名空间。示例以 `${ENV:变量名}` 引用当前角色的环境值，凭据只注入实际使用它的进程。
-
-## 日志
-
-`log.properties` 设置日志级别，`config.properties` 中的 `log.path` 设置文件目的地。启动时以 INFO 记录角色有效配置，缺失的缺省内存保护以 WARN 记录负责组件和恢复条件。使用 `--print-config` 可在启动前读取同一角色配置和诊断，敏感值在输出前脱敏。
-
-## Catalog 属性
-
-每个 FE 和 BE 准备自己的 `catalog/*.properties`、适用的 `novarocks/catalog-extensions/` 及角色凭据。用 `novarocks.catalog.skip-catalogs` 指定 JSON 字符串数组，保留原目录中由 NovaRocks 跳过的公开 catalog 文件。每个角色为每个 catalog 配置自己的访问身份。启用 vended 凭据时，实际执行的 BE 使用本地 catalog 身份从 REST 获取所需凭据。滚动部署时，为原版本和新版本分别保留符合放置条件的 BE。动态内存 catalog 适用于开发构建。
-
-## 运行
-
-以一次性角色目录为例，先给 `novarocks-fe.example/` 和 `novarocks-be.example/` 准备各自引用的环境值，再运行预检。使用一份 FE 和三份 BE 时，为每份 BE 分配自己的安装标识、数据根和端口。
+从仓库构建并生成可移位的归档。解包后 `bin/launcher` 指向同目录的 `novarocks`，两者接受相同命令。
 
 ```bash
 cargo build --release -p novarocks-server
-target/release/novarocks standalone --role fe --etc-dir ./novarocks-fe.example --print-config --format json
-target/release/novarocks standalone --role be --etc-dir ./novarocks-be.example --print-config
-target/release/novarocks --config-support
+tools/package-server.sh --binary target/release/novarocks --output novarocks-server.tar.gz
 ```
 
-按分布式部署指南启动角色，观察每个角色的 `NOVAROCKS_READY`、FE 的放置就绪及实际 BE 数量，再经本机 SQL 入口执行 `SELECT 1`。all-in-one 启动命令见本地部署指南。
+指定 `--etc-dir` 选择配置目录，缺省使用安装根下的 `etc`。目录中的 `coordinator=true` 选择 coordinator，省略时也取 true。worker 必须写 `coordinator=false` 并用 `discovery.uri` 指定一个或多个 coordinator 的主 HTTP(S) 公告入口。worker 使用缺省 Data 和 Control 端口 9080、9081 时，若无需专有配置，可以省去 `novarocks.properties`。
+
+从 [coordinator 示例](../../../novarocks-coordinator.example) 和 [worker 示例](../../../novarocks-worker.example) 复制目录。先注入目录引用的环境值，再预览，确认 `schema_version: 2`、`outcome: prepared` 和 `roles[].role`。
+
+```bash
+bin/launcher run --etc-dir /etc/trino --print-config --format json
+bin/launcher run --etc-dir /etc/trino
+```
+
+预览会报告生效路径、配置来源、缺失的保护及修复指引。拒绝发生在选角前时，JSON 的 `roles[].role` 为 null。缺省选出 coordinator 且目录设置了有效 `discovery.uri` 时，预览和启动会说明该 URI 对 coordinator 无运行效果，并提示 worker 应显式禁用 coordinator。其他受支持的覆盖见 `bin/launcher --help`，包括用于安装身份的 `-Dnode.id=ID`。
+
+## 管理进程
+
+`run` 在前台运行并登记当前进程。使用相同的配置目录、数据根或显式 PID 文件即可跨终端执行 `status`、`stop` 和 `kill`。`start`、`restart` 启动后台进程，输出 PID 后返回。应用就绪由本次启动的 `NOVAROCKS_READY` 和角色探针确认。
+
+| 命令 | 行为与退出码 |
+|---|---|
+| `run` | 接收应用进程退出码。已有活动实例时退出 1。 |
+| `start` | 登记后台 PID 后退出 0。已有活动实例时退出 1。 |
+| `status` | 活动时输出 `Running as <pid>` 并退出 0。已停时输出 `Not running` 并退出 3。 |
+| `stop` | 发送 SIGTERM，等待实际退出。已停或停机成功时退出 0。 |
+| `kill` | 发送 SIGKILL，等待实际退出。已停时退出 1。 |
+| `restart` | 停止原实例，再后台启动。已停时直接启动。 |
+
+PID 文件缺省在 `<数据根>/var/run/launcher.pid`。显式 `--pid-file` 可直接定位实例，即使配置目录已无法准备。多实例应分别配置监听、数据根和 PID 文件。同一实例前后台共用启动排他和 PID 记录。
+
+## 数据目录与日志
+
+数据根依次使用 `--data-dir`、`node.properties` 中非空的原始 `node.data-dir`、安装根。相对 CLI 路径和相对 `node.data-dir` 以调用时工作目录为基准。普通应用相对路径始于同一数据根。支持 `etc/…` 的配置加载器保留相对选定配置目录的解析规则。
+
+coordinator 的 SQLite 缺省位于 `<数据根>/novarocks/frontend-state.sqlite`。相对 `novarocks.state-store.path` 随数据根解析，绝对路径始终指向原文件。若需继续使用原数据库，启动时保持数据根或给出原绝对路径。
+
+`run` 按配置目录中的 `log.path` 与 `log.enable-console` 写应用日志。后台实例将子进程的 stdout/stderr 写到 `--launcher-log-file`，缺省为 `<数据根>/var/log/launcher.log`。后台应用日志关闭 console，写到 `--server-log-file`，缺省为 `<数据根>/var/log/server.log`，沿用原有滚动大小、级别和脱敏设置。后台优先使用这一目标，文件中的日志设置仍会先按原规则校验。配置报告区分文件、命令行和后台日志缺省的来源。
+
+例如，在 `/srv/ops` 执行以下命令时，标准流在 `/var/lib/nova/var/log/launcher.log`，应用日志在 `/srv/ops/logs/app.log`。
+
+```bash
+/opt/novarocks/bin/launcher start --etc-dir /etc/trino \
+  --data-dir /var/lib/nova --server-log-file logs/app.log
+```
+
+## 节点和 Catalog 配置
+
+每个节点设置独立的 `node.id` 和可达的 `node.internal-address`。同一部署共享 `node.environment` 和内部通信共享秘密。通过目录中的 `secrets.toml` 声明使用环境 provider 的命名空间，再以 `${ENV:变量名}` 引用当前角色的值。每个角色只注入其实际用途需要的凭据。
+
+各角色安装自己的 `catalog/*.properties` 和适用的 `novarocks/catalog-extensions/`。启用 Iceberg vended 凭据时，实际执行的 worker 使用其本地 catalog 身份取得所需凭据。通过 `novarocks.catalog.skip-catalogs` 保留原目录中跳过的 catalog。动态内存 catalog 适用于开发构建。
+
+主 HTTP 端口由 `http-server.http.port` 配置，可读 `/v1/info` 和健康探针。coordinator 的本机 SQL 用 `novarocks.local-client.port`，要求本机 Host 和已配置的用户。放置就绪使用 `/cluster-readyz`。指标和产品专有管理读取按各自策略携带 `X-Trino-User`。
 
 ## 从 Trino 484 迁移
 
-将手写目录或 Helm 渲染的 coordinator 和 worker ConfigMap 文件按角色保存。Helm chart 1.45.0 的目录包括公共 catalog ConfigMap，分别复制其中需要保留的文件到两类角色的 `catalog/`。对每份目录运行对应的 `standalone --role ... --etc-dir ... --print-config --format json`。
+将手写目录或 Helm chart 1.45.0 渲染的 coordinator 和 worker ConfigMap 按角色保存，把需要保留的公共 catalog 文件复制到各自的 `catalog/`。保留原目录或渲染件，以便核对改动。运行 `bin/launcher run --etc-dir DIR --print-config --format json`，依照 `required_changes` 的路径和键调整文件。
 
-依照 `required_changes` 的操作、路径和键修改文件。默认 Helm 值会报告 `plugin.dir` 和显式 `query.max-memory`，FE 还会报告 `query.max-memory-per-node`。缺少共享秘密时补上 `internal-communication.shared-secret`，并把使用未注册 provider 的 `tpch` 与 `tpcds` 加到 `novarocks.catalog.skip-catalogs`。其他目录以实际输出为准。支持矩阵列出显式键的拒绝条件和可用角色。
+对缺省 chart，移除 `node.properties` 中的 `plugin.dir` 和 `config.properties` 中的 `query.max-memory`，coordinator 还须移除显式的 `query.max-memory-per-node`。补充共享秘密、coordinator 的本机 SQL 端口及实际 catalog 凭据。将保留的 TPC-H、TPC-DS 示例 catalog 加到 `novarocks.catalog.skip-catalogs`。NovaRocks 会校验目录中的有效属性，`jvm.config` 留给原版 Trino 使用。
 
-另行准备本次部署的节点地址、标识、端口、数据根、FE StateStore 和 Provider 凭据。再次预检，逐项确认 `outcome=prepared`、被接受的无效果设置和缺失保护。每次只将已确认的角色目录配对部署。
+将环境覆盖与必改键分开记录。环境覆盖包括安装标识、数据目录、角色监听和发现入口。在同机运行多个 worker 时，按实际地址冲突给各实例配置不同的 Data、Control 和 HTTP 监听。预检再次通过后观察各角色的 READY、`/v1/info` 和 `system.runtime.nodes`，并执行一次实际数据读取。
+
+官方 chart 的探针命令、镜像路径和 worker 下线策略随上游部署而定。迁移 ConfigMap 后，应分别核对镜像入口、健康探针、SIGTERM 排空期限及配置与数据卷挂载。Trino 484 健康脚本依赖容器内命令和固定非零的本机主 HTTP 端口。使用 NovaRocks 进程的容器可按实际主监听配置 HTTP 探针。
+
+## 从旧版 NovaRocks 迁移
+
+| 原入口或属性 | 当前入口或属性 |
+|---|---|
+| `standalone --role fe\|be --etc-dir DIR` | `bin/launcher run --etc-dir DIR` |
+| `standalone --role all-in-one --fe-etc-dir C --be-etc-dir W` | `novarocks all-in-one --coordinator-etc-dir C --worker-etc-dir W` |
+| `bin/novarocksctl` | 发行包的 `bin/launcher` 六命令，实例由同一数据根或显式 PID 路径定位 |
+| `novarocks.runtime.frontend-workload.*` | `novarocks.runtime.coordinator-workload.*` |
+| `novarocks.server.frontend-{drain,cleanup}-timeout-ms` | `novarocks.server.coordinator-{drain,cleanup}-timeout-ms` |
+| `novarocks.runtime.task-backend-max-queued-{bytes,operations}` | `novarocks.runtime.task-worker-max-queued-{bytes,operations}` |
+| `novarocks.runtime.task-max-active-tasks-per-backend` | `novarocks.runtime.task-max-active-tasks-per-worker` |
+| `novarocks.runtime.task-query-backend-max-queued-{bytes,operations}` | `novarocks.runtime.task-query-worker-max-queued-{bytes,operations}` |
+| `novarocks.internal-communication.frontend-endpoint` | worker 的 `discovery.uri`，指向 coordinator 的主 HTTP(S) 公告入口 |
+| `novarocks.cluster.backend-announce-{initial-backoff-ms,interval-ms,lease-ttl-ms,max-backoff-ms}` | 移除。公告间隔与软状态期限由部署协议给出。 |
+| `/v1/frontend/state` | `/novarocks/v1/cluster`，schema 4，使用 `cluster.eligible_worker_count` |
+| `/v1/frontend/backends` | `/novarocks/v1/workers`，schema 3，使用 `workers[]` |
+| `/v1/memory/authority` | `/novarocks/v1/memory/authority`，schema 2 |
+| `/v1/catalogs/activity` | `/novarocks/v1/catalogs/activity`，schema 1 |
+
+同次部署切换可执行文件、配置、管理读取器、监控及配置报告使用方。按资源路径核对 schema，再解析管理数据。配置预览读取器应使用 schema 2。指标按迁移后的家族和标签更新查询，详见 [指标迁移表](metrics-migration.md)。

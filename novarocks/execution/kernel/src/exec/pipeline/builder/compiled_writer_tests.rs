@@ -32,11 +32,10 @@ use arrow::array::{Array, BinaryArray, Int8Array, Int64Array, StringArray};
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use novarocks_connector_contract::{
-    ConnectorCodecCategory, ConnectorCodecRevision, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorError, ConnectorWriteFieldBinding, ConnectorWriteFieldToken,
-    ConnectorWriteInputShape, ConnectorWriteRecipeCompiler, ConnectorWriteRecipeDraft,
-    PureProviderCompileError, PureProviderManifestEntry, PureProviderProgramCatalog,
-    PureProviderProgramDefinition,
+    ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorError,
+    ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape,
+    ConnectorWriteRecipeCompiler, ConnectorWriteRecipeDraft, PureProviderCompileError,
+    PureProviderManifestEntry, PureProviderProgramCatalog, PureProviderProgramDefinition,
 };
 use novarocks_expression_types::RootScope;
 use novarocks_functions::ConstantValidation;
@@ -151,7 +150,6 @@ fn draft_with_storage(
             binding.descriptor().provider_id.clone(),
             binding.catalog_handle().clone(),
             ConnectorCodecCategory::WriteHandle,
-            ConnectorCodecRevision::try_new(1).unwrap(),
         ),
         bytes::Bytes::from_static(b"writer-handle"),
     );

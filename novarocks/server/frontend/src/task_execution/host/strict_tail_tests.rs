@@ -399,6 +399,7 @@ impl StrictTail {
                 && *exact == participation && *operation_id == operation));
         let failure = AttemptFailure::TaskProtocol(Box::new(ProtocolError::OperationFailed {
             task: None,
+            create_rejected_without_custody: false,
             participation,
             operation_id: operation,
             kind: OperationKind::AbortParticipation,

@@ -702,6 +702,7 @@ mod tests {
             let schema = Arc::new(Schema::new(vec![Field::new("v", DataType::Int64, true)]));
             let mut writer = execution
                 .open_writer(ConnectorOpenWriterRequest {
+                    physical_written_bytes: None,
                     resources: None,
                     handle: adapter().wrap_writer_handle("held".to_owned()),
                     target: WriteTargetOrdinal::try_new(0).unwrap(),
@@ -952,8 +953,6 @@ mod tests {
                     ConnectorProviderId::parse("iceberg").expect("provider id"),
                     catalog_handle(),
                     novarocks_spi::connector::ConnectorCodecCategory::CommitFragment,
-                    novarocks_spi::connector::ConnectorCodecRevision::try_new(1)
-                        .expect("codec revision"),
                 ),
                 bytes::Bytes::from(value),
             ))
@@ -972,8 +971,6 @@ mod tests {
                 ConnectorProviderId::parse("iceberg").expect("provider id"),
                 catalog_handle(),
                 novarocks_spi::connector::ConnectorCodecCategory::CommitFragment,
-                novarocks_spi::connector::ConnectorCodecRevision::try_new(1)
-                    .expect("codec revision"),
             ),
             bytes::Bytes::copy_from_slice(path.as_bytes()),
         );

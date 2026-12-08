@@ -94,7 +94,6 @@ fn payload(
             binding.descriptor().provider_id.clone(),
             binding.catalog_handle().clone(),
             kind,
-            ConnectorCodecRevision::try_new(1).unwrap(),
         ),
         Bytes::from_static(value),
     )
@@ -483,7 +482,6 @@ fn checked_package(
         FragmentPackage::try_new(
             FragmentPackageInput {
                 version: PlanVersionId::try_new([7; 16]).unwrap(),
-                required: RequiredContracts::default(),
                 constants: novarocks_physical_plan::ConstantPools::empty(),
                 fragment,
 

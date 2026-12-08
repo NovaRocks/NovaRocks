@@ -310,12 +310,12 @@ fn launch_planning_config(
     };
     for (key, value) in [
         (
-            "novarocks.runtime.frontend-workload.concurrency-limit",
+            "novarocks.runtime.coordinator-workload.concurrency-limit",
             concurrency_limit,
         ),
-        ("novarocks.runtime.frontend-workload.waiting-limit", 512),
+        ("novarocks.runtime.coordinator-workload.waiting-limit", 512),
         (
-            "novarocks.runtime.frontend-workload.capacity-wait-timeout-ms",
+            "novarocks.runtime.coordinator-workload.capacity-wait-timeout-ms",
             30000,
         ),
     ] {
@@ -798,7 +798,7 @@ fn frontend_workload_state(context: &mut ScenarioContext) -> Result<serde_json::
         .min(Duration::from_secs(2));
     let response = context
         .handle()
-        .frontend_management_get("/v1/frontend/state", timeout)?;
+        .frontend_management_get("/novarocks/v1/cluster", timeout)?;
     ensure!(
         response.status == 200,
         "FE workload HTTP {}",

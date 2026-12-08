@@ -352,17 +352,13 @@ const ROOT_RESOURCES: [&str; 14] = [
 
 pub(super) fn root_census(rows: &[serde_json::Value]) -> Result<Option<BTreeMap<String, u64>>> {
     use super::result_delivery_support::metric;
-    let available = metric(
-        rows,
-        "novarocks_backend_root_ownership_snapshot_available",
-        &[],
-    )?;
+    let available = metric(rows, "novarocks_root_ownership_snapshot_available", &[])?;
     ensure!(available <= 1, "invalid root census availability");
     if available == 0 {
         ensure!(
             !rows
                 .iter()
-                .any(|row| row["tags"]["metric"] == "novarocks_backend_root_ownership"),
+                .any(|row| row["tags"]["metric"] == "novarocks_root_ownership"),
             "unavailable root census published stale ownership"
         );
         return Ok(None);
@@ -372,11 +368,7 @@ pub(super) fn root_census(rows: &[serde_json::Value]) -> Result<Option<BTreeMap<
         .map(|name| {
             Ok((
                 (*name).to_owned(),
-                metric(
-                    rows,
-                    "novarocks_backend_root_ownership",
-                    &[("resource", name)],
-                )?,
+                metric(rows, "novarocks_root_ownership", &[("resource", name)])?,
             ))
         })
         .collect::<Result<BTreeMap<_, _>>>()
@@ -389,11 +381,14 @@ mod census_tests {
     #[test]
     fn census_missing_partial_duplicate_stale_and_invalid_samples_are_refused() {
         use serde_json::json;
-        let available = json!({"tags":{"metric":"novarocks_backend_root_ownership_snapshot_available"},"value":1});
+        let available =
+            json!({"tags":{"metric":"novarocks_root_ownership_snapshot_available"},"value":1});
         assert!(root_census(&[]).is_err());
         assert!(root_census(std::slice::from_ref(&available)).is_err());
         let mut rows = vec![available.clone()];
-        rows.extend(ROOT_RESOURCES.iter().map(|name| json!({"tags":{"metric":"novarocks_backend_root_ownership","resource":name},"value":0})));
+        rows.extend(ROOT_RESOURCES.iter().map(
+            |name| json!({"tags":{"metric":"novarocks_root_ownership","resource":name},"value":0}),
+        ));
         assert!(root_census(&rows).unwrap().is_some());
         rows.push(rows[1].clone());
         assert!(root_census(&rows).is_err());

@@ -200,7 +200,7 @@ mod tests {
     fn manifest_derivation_accepts_unbound_fault_definitions_without_dropping_entries() {
         let temp = tempdir().unwrap();
         let actual = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../correctness/lnp-3d-mv-accelerator/sql/mv_catalog_isolation.sql");
+            .join("../../correctness/mv-storage/sql/mv_catalog_isolation.sql");
         std::fs::copy(&actual, temp.path().join("mv_catalog_isolation.sql")).unwrap();
         std::fs::write(
             temp.path().join("extension.sql"),

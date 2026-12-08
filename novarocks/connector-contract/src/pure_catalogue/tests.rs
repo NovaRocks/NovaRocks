@@ -78,7 +78,6 @@ fn payload(
             binding.descriptor().provider_id.clone(),
             binding.catalog_handle().clone(),
             category,
-            ConnectorCodecRevision::try_new(1).unwrap(),
         ),
         bytes,
     )
@@ -182,7 +181,7 @@ enum Behavior {
     Normal,
     Provider(ConnectorErrorKind),
     Control(CompileControlError),
-    ReadHeaderMutation,
+    ReadRelationMutation,
     ReadRetainedOverflow,
     WriteInputMutation,
 }
@@ -263,18 +262,8 @@ impl ConnectorReadProgramCompiler for Port {
         work.finish()?;
         self.refusal()?;
         let canonical = |original: &ConnectorEncodedPayload| {
-            let revision = if matches!(self.behavior, Behavior::ReadHeaderMutation) {
-                2
-            } else {
-                1
-            };
             ConnectorEncodedPayload::new(
-                ConnectorEnvelopeHeader::new(
-                    original.header().provider_id().clone(),
-                    original.header().catalog().clone(),
-                    original.header().category(),
-                    ConnectorCodecRevision::try_new(revision).unwrap(),
-                ),
+                original.header().clone(),
                 Bytes::copy_from_slice(self.provider.as_str().as_bytes()),
             )
         };
@@ -289,7 +278,11 @@ impl ConnectorReadProgramCompiler for Port {
         ConnectorReadRelationRecipeDraft::try_new(
             draft.binding().clone(),
             ConnectorReadRelationPayload::new(
-                draft.relation().kind(),
+                if matches!(self.behavior, Behavior::ReadRelationMutation) {
+                    ConnectorReadRelationKind::TableFunction
+                } else {
+                    draft.relation().kind()
+                },
                 table,
                 canonical(draft.relation().view()),
             ),
@@ -563,8 +556,8 @@ fn writer_roles_and_all_complete_input_fields_survive_the_existing_seal() {
 }
 
 #[test]
-fn canonicalization_cannot_replace_checked_read_headers_or_write_public_input() {
-    let reader = Port::new("alpha", Behavior::ReadHeaderMutation);
+fn canonicalization_cannot_replace_checked_read_relation_or_write_public_input() {
+    let reader = Port::new("alpha", Behavior::ReadRelationMutation);
     assert!(
         matches!(catalogue(&reader, true, false).compile_read(&frozen_read("alpha", 1), &Control::default()),
         Err(PureProviderProgramError::Contract(error)) if error.kind() == ConnectorErrorKind::InvalidRequest)

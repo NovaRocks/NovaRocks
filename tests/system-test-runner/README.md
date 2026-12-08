@@ -99,8 +99,8 @@ OPTIMIZE statement with another writer. OPTIMIZE and ANALYZE finish inside
 ordinary statements on all supported writable catalogs; no job polling is needed.
 The base runner config supplies inputs for its own FE/BE role directories and
 the FE SQLite StateStore. The fixture's generated
-`$NOVAROCKS_FE_ETC_DIR` / `$NOVAROCKS_BE_ETC_DIR` pair also works
-when started through the exact `--role all-in-one --fe-etc-dir ... --be-etc-dir
+`$NOVAROCKS_COORDINATOR_ETC_DIR` / `$NOVAROCKS_WORKER_ETC_DIR` pair also works
+when started through the exact `all-in-one --coordinator-etc-dir ... --worker-etc-dir
 ...` command; it adds object-store settings that local-filesystem scenarios
 do not read.
 

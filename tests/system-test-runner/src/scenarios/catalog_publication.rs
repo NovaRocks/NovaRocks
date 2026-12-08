@@ -274,7 +274,7 @@ fn require_catalog_activity(context: &ScenarioContext) -> Result<()> {
         .timeout(Duration::from_secs(5))
         .build()?
         .get(format!(
-            "http://127.0.0.1:{}/v1/catalogs/activity",
+            "http://127.0.0.1:{}/novarocks/v1/catalogs/activity",
             context.fe_http_port()
         ))
         .header("X-Trino-User", "observer")

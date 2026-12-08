@@ -44,7 +44,7 @@
 //! it clears the Accelerator and returns, and the deployment then restarts the
 //! frontend so startup rediscovery does the rebuilding through the ordinary
 //! path, barrier and all. The whole property is proven end to end by the
-//! `mv-storage-contract` suite on the product topology.
+//! storage contract cases in the `mv-storage` suite on the product topology.
 
 use std::sync::Arc;
 

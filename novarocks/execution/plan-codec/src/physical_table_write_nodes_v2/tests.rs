@@ -43,9 +43,8 @@ use arrow::{
     datatypes::{DataType, Field},
 };
 use novarocks_connector_contract::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorCodecRevision,
-    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId,
-    ConnectorWriteFieldToken,
+    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId, ConnectorWriteFieldToken,
 };
 use novarocks_constant_contract::{ConstantPolicy, ConstantPool};
 use novarocks_proto::physical_control_v2::Empty;
@@ -307,7 +306,6 @@ fn payload() -> ConnectorEncodedPayload {
                 CatalogVersion::from_bytes([0; 32]),
             ),
             ConnectorCodecCategory::WriteHandle,
-            ConnectorCodecRevision::try_new(1).unwrap(),
         ),
         vec![17, 0, 255].into(),
     )

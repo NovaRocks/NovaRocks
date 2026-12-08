@@ -79,6 +79,7 @@ mod topology_metrics;
 pub use topology::ClusterBackendOpenConfig;
 mod view;
 mod wake;
+mod worker_announce;
 pub(crate) mod workload_lifecycle;
 
 #[cfg(novarocks_dev_controls)]

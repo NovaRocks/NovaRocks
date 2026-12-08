@@ -23,6 +23,7 @@ CI_SERVER_PID=""
 CI_SERVER_PORT=""
 CI_SERVER_HTTP_PORT=""
 CI_SERVER_INSTALLATION_ID=""
+CI_SERVER_PROCESS_ID=""
 CI_EXTERNAL_PREPARED=""
 CI_EXTERNAL_PROOF=""
 CI_EXTERNAL_RUN_CONTEXT=""
@@ -36,8 +37,8 @@ ci_novarocks_binary_path() {
 }
 
 ci_start_all_in_one_server() {
-  local fe_etc_dir="$1"
-  local be_etc_dir="$2"
+  local coordinator_etc_dir="$1"
+  local worker_etc_dir="$2"
   local log_path="$3"
   local timeout_seconds="$4"
   local cargo_profile="${5:-dev}"
@@ -48,25 +49,22 @@ ci_start_all_in_one_server() {
   binary_path="$(ci_novarocks_binary_path "$cargo_profile")" || return
 
   (
-    printf "+ NO_PROXY=127.0.0.1,localhost %q standalone --role all-in-one --fe-etc-dir %q --be-etc-dir %q\n" \
+    printf "+ NO_PROXY=127.0.0.1,localhost %q all-in-one --coordinator-etc-dir %q --worker-etc-dir %q\n" \
       "$binary_path" \
-      "$fe_etc_dir" \
-      "$be_etc_dir"
+      "$coordinator_etc_dir" \
+      "$worker_etc_dir"
     export NO_PROXY=127.0.0.1,localhost
-    exec "$binary_path" standalone \
-        --role all-in-one \
-        --fe-etc-dir "$fe_etc_dir" \
-        --be-etc-dir "$be_etc_dir"
+    exec "$binary_path" all-in-one \
+        --coordinator-etc-dir "$coordinator_etc_dir" \
+        --worker-etc-dir "$worker_etc_dir"
   ) >"$log_path" 2>&1 &
   CI_SERVER_PID=$!
 
   i=0
   while [ "$i" -lt "$timeout_seconds" ]; do
-    marker="$(sed -nE "s/^NOVAROCKS_READY role=fe trino_port=([0-9]+) pid=$CI_SERVER_PID http_port=([0-9]+) node_id=([^[:space:]]+) environment=[^[:space:]]+$/\\1 \\2 \\3/p" "$log_path")"
-    if [[ "$marker" =~ ^([0-9]+)\ ([0-9]+)\ ([^[:space:]]+)$ ]] && kill -0 "$CI_SERVER_PID" 2>/dev/null; then
-      CI_SERVER_PORT="${BASH_REMATCH[1]}"
-      CI_SERVER_HTTP_PORT="${BASH_REMATCH[2]}"
-      CI_SERVER_INSTALLATION_ID="${BASH_REMATCH[3]}"
+    if marker="$(ci_read_all_in_one_ready "$log_path" "$CI_SERVER_PID")" \
+        && kill -0 "$CI_SERVER_PID" 2>/dev/null; then
+      read -r CI_SERVER_PORT CI_SERVER_HTTP_PORT CI_SERVER_INSTALLATION_ID CI_SERVER_PROCESS_ID <<<"$marker"
       return 0
     fi
 
@@ -87,6 +85,67 @@ ci_start_all_in_one_server() {
   return 2
 }
 
+ci_read_all_in_one_ready() {
+  python3 - "$1" "$2" <<'PYTHON'
+from pathlib import Path
+import re
+import sys
+from urllib.parse import urlsplit
+
+log, expected_pid = Path(sys.argv[1]), sys.argv[2]
+marker = "NOVAROCKS_READY "
+roles = {}
+common = {"role", "pid", "http_port", "node_id", "environment", "process_id"}
+ports_by_role = {"coordinator": ("trino_port",), "worker": ("grpc_port", "control_grpc_port")}
+uuid7 = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
+
+with log.open(errors="replace") as handle:
+    for line in handle:
+        if not line.startswith(marker) or not line.endswith("\n"):
+            continue
+        fields = {}
+        for token in line[len(marker):].split():
+            key, separator, value = token.partition("=")
+            if not separator or not value or key in fields:
+                raise SystemExit(1)
+            fields[key] = value
+        role = fields.get("role")
+        if fields.get("pid") != expected_pid:
+            continue
+        ports = ports_by_role.get(role)
+        if ports is None or role in roles:
+            raise SystemExit(1)
+        required = common | set(ports)
+        if role == "worker":
+            required |= {"advertise_host", "control_endpoint"}
+        if not required.issubset(fields) or not uuid7.fullmatch(fields["process_id"]):
+            raise SystemExit(1)
+        for key in (*ports, "http_port"):
+            port = fields[key]
+            if not re.fullmatch(r"[0-9]{1,5}", port) or not 0 < int(port) <= 65535:
+                raise SystemExit(1)
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", fields["node_id"]):
+            raise SystemExit(1)
+        if not re.fullmatch(r"[a-z0-9_]+", fields["environment"]):
+            raise SystemExit(1)
+        if role == "worker":
+            try:
+                endpoint = urlsplit("//" + fields["control_endpoint"])
+                if (not endpoint.port or not endpoint.hostname or endpoint.path or
+                        endpoint.query or endpoint.fragment or endpoint.username is not None or
+                        endpoint.hostname != fields["advertise_host"].strip("[]").lower()):
+                    raise SystemExit(1)
+            except ValueError:
+                raise SystemExit(1)
+        roles[role] = fields
+
+if roles.keys() != ports_by_role.keys() or roles["coordinator"]["process_id"] == roles["worker"]["process_id"]:
+    raise SystemExit(1)
+coordinator = roles["coordinator"]
+print(*(coordinator[key] for key in ("trino_port", "http_port", "node_id", "process_id")))
+PYTHON
+}
+
 ci_stop_all_in_one_server() {
   local code=0
   if [ -n "$CI_SERVER_PID" ]; then
@@ -99,12 +158,13 @@ ci_stop_all_in_one_server() {
   CI_SERVER_PORT=""
   CI_SERVER_HTTP_PORT=""
   CI_SERVER_INSTALLATION_ID=""
+  CI_SERVER_PROCESS_ID=""
   return "$code"
 }
 
 ci_external_sql_launch_proof() {
-  local prepared="$1" proof="$2" host="$3" port="$4" pid="$5" http_port="$6" installation_id="$7"
-  python3 - "$prepared" "$proof" "$host" "$port" "$pid" "$http_port" "$installation_id" <<'PY'
+  local prepared="$1" proof="$2" host="$3" port="$4" pid="$5" http_port="$6" installation_id="$7" process_id="$8"
+  python3 - "$prepared" "$proof" "$host" "$port" "$pid" "$http_port" "$installation_id" "$process_id" <<'PY'
 import http.client
 import json
 import os
@@ -116,7 +176,7 @@ from urllib.parse import urlsplit
 prepared = Path(sys.argv[1]).resolve(strict=True)
 proof = Path(sys.argv[2])
 host, port, pid = sys.argv[3], int(sys.argv[4]), int(sys.argv[5])
-main_http_port, installation_id = int(sys.argv[6]), sys.argv[7]
+main_http_port, installation_id, process_id = int(sys.argv[6]), sys.argv[7], sys.argv[8]
 run = json.loads(prepared.read_text())["run_context"]
 remaining = run["deadline_unix_ms"] / 1000 - run["cleanup_grace_seconds"] - time.time()
 deadline = time.monotonic() + min(15, remaining)
@@ -154,29 +214,48 @@ while True:
     ordinal += 1
 if len(rows) != 1 or len(rows[0]) != 1 or not isinstance(rows[0][0], str) or not rows[0][0]:
     raise SystemExit("launcher coordinator probe did not return one node ID")
+if rows[0][0] != process_id:
+    raise SystemExit("SQL coordinator identity differs from the READY process ID")
 os.kill(pid, 0)
 with proof.open("x") as output:
     json.dump(dict(prepared=str(prepared), host=host, port=port, pid=pid, node_id=rows[0][0],
-                   main_http_port=main_http_port, installation_id=installation_id), output)
+                   main_http_port=main_http_port, installation_id=installation_id, process_id=process_id), output)
     output.write("\n")
 PY
 }
 
+ci_external_role_directory() {
+  python3 - "$1" "$2" <<'PYTHON'
+import json
+import sys
+
+with open(sys.argv[1]) as source:
+    prepared = json.load(source)
+role = sys.argv[2]
+if prepared.get("version") != 4 or role not in ("coordinator", "worker"):
+    raise SystemExit("unsupported external fixture role preparation")
+index = 0 if role == "worker" else None
+[directory] = [item["etc_dir"] for item in prepared["roles"]
+               if item["role"] == role and item["backend_index"] == index]
+print(directory)
+PYTHON
+}
+
 # A launcher owns one runner invocation and keeps the observed process until its exit.
 ci_start_external_sql_fixture() {
-  local directory="$1" runner="$2" fe_etc_dir="$3" be_etc_dir="$4" fixture_env="$5"
+  local directory="$1" runner="$2" coordinator_etc_dir="$3" worker_etc_dir="$4" fixture_env="$5"
   shift 5
-  local generated_fe generated_be startup_seconds code=0
+  local generated_coordinator generated_worker startup_seconds code=0
   [ -z "$CI_SERVER_PID" ] && [ -z "$CI_EXTERNAL_PREPARED" ] || return 1
   (umask 077; mkdir "$directory") || return
   (
     unset NOVA_FIXTURE_RUN_CONTEXT NOVA_FIXTURE_RUN_STORAGE
-    "$runner" "$@" --prepare-fixture-catalogs "$directory" --external-fe-etc-dir "$fe_etc_dir" --external-be-etc-dir "$be_etc_dir"
+    "$runner" "$@" --prepare-fixture-catalogs "$directory" --external-coordinator-etc-dir "$coordinator_etc_dir" --external-worker-etc-dir "$worker_etc_dir"
   ) >"$directory/prepare.log" 2>&1 || return $?
   CI_EXTERNAL_PREPARED="$directory/prepared.json"
   CI_EXTERNAL_ENV_FILE="$fixture_env"
-  generated_fe="$(python3 -c 'import json,sys; roles=json.load(open(sys.argv[1]))["roles"]; [fe]=[r["etc_dir"] for r in roles if r["role"]=="fe"]; print(fe)' "$CI_EXTERNAL_PREPARED")" || return 1
-  generated_be="$(python3 -c 'import json,sys; roles=json.load(open(sys.argv[1]))["roles"]; [be]=[r["etc_dir"] for r in roles if r["role"]=="be" and r["backend_index"]==0]; print(be)' "$CI_EXTERNAL_PREPARED")" || return 1
+  generated_coordinator="$(ci_external_role_directory "$CI_EXTERNAL_PREPARED" coordinator)" || return 1
+  generated_worker="$(ci_external_role_directory "$CI_EXTERNAL_PREPARED" worker)" || return 1
   CI_EXTERNAL_RUN_CONTEXT="$(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))["run_context"], separators=(",",":")))' "$CI_EXTERNAL_PREPARED")" || return
   (
     unset NOVA_FIXTURE_RUN_STORAGE
@@ -193,10 +272,10 @@ if remaining < 1:
 print(min(60, int(remaining)))
 PY
 )" || return 1
-  ci_start_all_in_one_server "$generated_fe" "$generated_be" "$directory/server.log" "$startup_seconds" \
+  ci_start_all_in_one_server "$generated_coordinator" "$generated_worker" "$directory/server.log" "$startup_seconds" \
     "${NOVA_CI_CARGO_PROFILE:-dev}" || return 1
   ci_external_sql_launch_proof "$CI_EXTERNAL_PREPARED" "$directory/proof.json" 127.0.0.1 "$CI_SERVER_PORT" "$CI_SERVER_PID" \
-    "$CI_SERVER_HTTP_PORT" "$CI_SERVER_INSTALLATION_ID" \
+    "$CI_SERVER_HTTP_PORT" "$CI_SERVER_INSTALLATION_ID" "$CI_SERVER_PROCESS_ID" \
     >"$directory/coordinator.log" 2>&1 || code=$?
   if [ "$code" -eq 0 ]; then
     CI_EXTERNAL_PROOF="$directory/proof.json"

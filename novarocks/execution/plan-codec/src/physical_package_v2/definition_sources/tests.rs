@@ -563,9 +563,6 @@ pub(in crate::physical_package_v2) fn rich_package() -> p::FragmentPackage {
         p::FragmentPackageInput {
             constants: pools,
             version: p::PlanVersionId::try_new([3; 16]).unwrap(),
-            required: p::RequiredContracts {
-                plan_contract_revision: p::PLAN_CONTRACT_REVISION,
-            },
             pruning: p::FrozenFragmentPruning::try_new(fragment.id(), vec![], &Setup).unwrap(),
             cuts: p::FragmentCuts {
                 inbound: Box::default(),
@@ -755,9 +752,6 @@ pub(in crate::physical_package_v2) fn cv_package() -> p::FragmentPackage {
     p::FragmentPackage::try_new(
         p::FragmentPackageInput {
             version: p::PlanVersionId::try_new([4; 16]).unwrap(),
-            required: p::RequiredContracts {
-                plan_contract_revision: p::PLAN_CONTRACT_REVISION,
-            },
             result: Some(p::ResultPort {
                 scalar_schema: None,
                 fragment: fragment.id(),
@@ -921,9 +915,6 @@ pub(in crate::physical_package_v2) fn values_package_with_pool(
     p::FragmentPackage::try_new(
         p::FragmentPackageInput {
             version: p::PlanVersionId::try_new([5; 16]).unwrap(),
-            required: p::RequiredContracts {
-                plan_contract_revision: p::PLAN_CONTRACT_REVISION,
-            },
             result: Some(p::ResultPort {
                 scalar_schema: None,
                 fragment: fragment.id(),
@@ -1030,7 +1021,6 @@ fn writer_recipe() -> c::ConnectorWriteRecipeDraft {
                 provider,
                 catalog,
                 c::ConnectorCodecCategory::WriteHandle,
-                c::ConnectorCodecRevision::try_new(1).unwrap(),
             ),
             vec![7].into(),
         ),
@@ -2429,9 +2419,6 @@ pub(in crate::physical_package_v2) fn json_path_package() -> p::FragmentPackage 
     p::FragmentPackage::try_new(
         p::FragmentPackageInput {
             version: p::PlanVersionId::try_new([53; 16]).unwrap(),
-            required: p::RequiredContracts {
-                plan_contract_revision: p::PLAN_CONTRACT_REVISION,
-            },
             result: None,
             cuts: p::FragmentCuts {
                 inbound: Box::default(),

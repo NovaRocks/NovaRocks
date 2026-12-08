@@ -29,9 +29,9 @@ use std::sync::Arc;
 use arrow::datatypes::{DataType, Field, Schema};
 use bytes::Bytes;
 use novarocks_connector_contract::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorCodecRevision,
-    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorError, ConnectorInstanceDescriptor,
-    ConnectorInstanceId, ConnectorProviderId, ConnectorReadArtifactCoverage, ConnectorReadBinding,
+    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorError, ConnectorInstanceDescriptor, ConnectorInstanceId,
+    ConnectorProviderId, ConnectorReadArtifactCoverage, ConnectorReadBinding,
     ConnectorReadInputVersion, ConnectorReadProgramCompiler, ConnectorReadProperties,
     ConnectorReadPublicFacts, ConnectorReadRelationPayload, ConnectorReadRelationRecipeDraft,
     ConnectorReadStaticFacts, ConnectorValueType, Domain, PureProviderCompileError,
@@ -124,7 +124,6 @@ fn payload(
             binding.descriptor().provider_id.clone(),
             binding.catalog_handle().clone(),
             category,
-            ConnectorCodecRevision::try_new(1).unwrap(),
         ),
         Bytes::from_static(value),
     )
@@ -415,6 +414,7 @@ fn bind_filtered(
             ),
             query_options: &options,
             stop: ConnectorStopOwner::new().view(),
+            physical_input_bytes: Default::default(),
             runtime_filters: endpoints,
         },
     )

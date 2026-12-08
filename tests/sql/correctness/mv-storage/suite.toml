@@ -1,0 +1,552 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# Storage and recovery cases declare their own REST isolation and topology.
+
+[case_conditions.iceberg_ivm_aggregate_target]
+explicit_only = false
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.iceberg_ivm_empty_delta_metadata_only]
+explicit_only = false
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.iceberg_ivm_partitioned_aggregate_target]
+explicit_only = false
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.iceberg_ivm_refresh_policy_metadata]
+explicit_only = false
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.iceberg_ivm_target_visibility_and_drop]
+explicit_only = false
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.iceberg_rest_mv_target_catalog]
+explicit_only = false
+catalogs = ["ice_rest", "ice_rest_mv"]
+
+[case_conditions.mv_actual_storage_mapping]
+explicit_only = true
+real_backends = 3
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+heavy = { reason = "fixture", detail = "Private REST Catalog and MinIO cover MV document and storage recovery and operator continuation." }
+default_catalog = "default_catalog"
+sequential_reason = { kind = "derived" }
+
+[case_conditions.mv_atomic_repartition]
+explicit_only = true
+real_backends = 3
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+env_inputs = []
+heavy = { reason = "fixture", detail = "Accelerator wipe, restart and isolation against a private REST Catalog and MinIO." }
+sequential_reason = { kind = "derived" }
+
+[case_conditions.mv_backing_table_physical_purge]
+explicit_only = false
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+env_inputs = []
+query_timeout_secs = 300
+auto_case_db = true
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.mv_catalog_discovery_isolation]
+explicit_only = true
+real_backends = 3
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+env_inputs = []
+heavy = { reason = "fixture", detail = "Accelerator wipe, restart and isolation against a private REST Catalog and MinIO." }
+sequential_reason = { kind = "derived" }
+
+[case_conditions.mv_catalog_isolation]
+explicit_only = true
+real_backends = 3
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+env_inputs = []
+heavy = { reason = "fixture", detail = "Accelerator wipe, restart and isolation against a private REST Catalog and MinIO." }
+sequential_reason = { kind = "derived" }
+
+[case_conditions.mv_definition_recovery]
+explicit_only = true
+real_backends = 3
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+heavy = { reason = "fixture", detail = "Private REST Catalog and MinIO cover MV document and storage recovery and operator continuation." }
+default_catalog = "default_catalog"
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.mv_hidden_equality_key_visibility]
+explicit_only = true
+real_backends = 3
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+heavy = { reason = "fixture", detail = "Private REST Catalog and MinIO cover MV document and storage recovery and operator continuation." }
+default_catalog = "default_catalog"
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.mv_known_committed_crash]
+explicit_only = true
+real_backends = 3
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+env_inputs = []
+heavy = { reason = "fixture", detail = "Accelerator wipe, restart and isolation against a private REST Catalog and MinIO." }
+sequential_reason = { kind = "derived" }
+
+[case_conditions.mv_lake_wipe_rebuild]
+explicit_only = true
+real_backends = 3
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+env_inputs = []
+heavy = { reason = "fixture", detail = "Destructive lake wipe and rebuild against a private REST Catalog and MinIO." }
+default_catalog = "default_catalog"
+sequential_reason = { kind = "derived" }
+
+[case_conditions.mv_partition_affinity]
+explicit_only = false
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+env_inputs = []
+query_timeout_secs = 300
+auto_case_db = true
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.mv_private_state_layout_transition]
+explicit_only = false
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+env_inputs = []
+query_timeout_secs = 300
+auto_case_db = true
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.mv_public_view_read_receipts]
+explicit_only = false
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+env_inputs = []
+query_timeout_secs = 300
+auto_case_db = true
+sequential_reason = { kind = "derived" }
+
+[case_conditions.mv_publication_external_held]
+explicit_only = true
+real_backends = 3
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+heavy = { reason = "fixture", detail = "Builds the checked-in REST publication-hook image on provisioned base inputs." }
+default_catalog = "default_catalog"
+sequential_reason = { kind = "derived" }
+
+[case_conditions.mv_publication_full_refresh_retry]
+explicit_only = true
+real_backends = 3
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+heavy = { reason = "fixture", detail = "Builds the checked-in REST publication-hook image on provisioned base inputs." }
+default_catalog = "default_catalog"
+sequential_reason = { kind = "derived" }
+
+[case_conditions.mv_publication_incremental_external_held]
+explicit_only = true
+real_backends = 3
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+heavy = { reason = "fixture", detail = "Builds the checked-in REST publication-hook image on provisioned base inputs." }
+default_catalog = "default_catalog"
+sequential_reason = { kind = "derived" }
+
+[case_conditions.mv_publication_incremental_storage_moved]
+explicit_only = true
+real_backends = 3
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+heavy = { reason = "fixture", detail = "Builds the checked-in REST publication-hook image on provisioned base inputs." }
+default_catalog = "default_catalog"
+sequential_reason = { kind = "derived" }
+
+[case_conditions.mv_publication_metadata_only_external_held]
+explicit_only = true
+real_backends = 3
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+heavy = { reason = "fixture", detail = "Builds the checked-in REST publication-hook image on provisioned base inputs." }
+default_catalog = "default_catalog"
+sequential_reason = { kind = "derived" }
+
+[case_conditions.mv_publication_repartition_external_held]
+explicit_only = true
+real_backends = 3
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+heavy = { reason = "fixture", detail = "Builds the checked-in REST publication-hook image on provisioned base inputs." }
+default_catalog = "default_catalog"
+sequential_reason = { kind = "derived" }
+
+[case_conditions.mv_publication_service_occ_conflict]
+explicit_only = true
+real_backends = 3
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+heavy = { reason = "fixture", detail = "Builds the checked-in REST publication-hook image on provisioned base inputs." }
+default_catalog = "default_catalog"
+sequential_reason = { kind = "derived" }
+
+[case_conditions.mv_retain_restart]
+explicit_only = true
+real_backends = 3
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+env_inputs = []
+heavy = { reason = "fixture", detail = "Accelerator wipe, restart and isolation against a private REST Catalog and MinIO." }
+sequential_reason = { kind = "derived" }
+
+[case_conditions.mv_runtime_forget_and_fifo]
+explicit_only = true
+real_backends = 3
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+env_inputs = []
+heavy = { reason = "fixture", detail = "Accelerator wipe, restart and isolation against a private REST Catalog and MinIO." }
+sequential_reason = { kind = "derived" }
+
+[case_conditions.mv_storage_contract_configuration_only]
+explicit_only = true
+real_backends = 3
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+heavy = { reason = "fixture", detail = "Private REST Catalog and MinIO cover MV document and storage recovery and operator continuation." }
+default_catalog = "default_catalog"
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.mv_storage_contract_create_location]
+explicit_only = true
+real_backends = 3
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+heavy = { reason = "fixture", detail = "Private REST Catalog and MinIO cover MV document and storage recovery and operator continuation." }
+default_catalog = "default_catalog"
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.mv_storage_contract_empty_and_avg]
+explicit_only = true
+real_backends = 3
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+heavy = { reason = "fixture", detail = "Private REST Catalog and MinIO cover MV document and storage recovery and operator continuation." }
+default_catalog = "default_catalog"
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.mv_storage_contract_external_cleanup]
+explicit_only = true
+real_backends = 3
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+heavy = { reason = "fixture", detail = "Private REST Catalog and MinIO cover MV document and storage recovery and operator continuation." }
+default_catalog = "default_catalog"
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.mv_storage_contract_frozen_external_main]
+explicit_only = true
+real_backends = 3
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+heavy = { reason = "fixture", detail = "Private REST Catalog and MinIO cover MV document and storage recovery and operator continuation." }
+default_catalog = "default_catalog"
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.mv_storage_contract_full_refresh]
+explicit_only = true
+real_backends = 3
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+heavy = { reason = "fixture", detail = "Private REST Catalog and MinIO cover MV document and storage recovery and operator continuation." }
+default_catalog = "default_catalog"
+sequential_reason = { kind = "derived" }
+
+[case_conditions.mv_storage_contract_half_publication]
+explicit_only = true
+real_backends = 3
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+heavy = { reason = "fixture", detail = "Private REST Catalog and MinIO cover MV document and storage recovery and operator continuation." }
+default_catalog = "default_catalog"
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.mv_storage_contract_inline_documents]
+explicit_only = true
+real_backends = 3
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+heavy = { reason = "fixture", detail = "Private REST Catalog and MinIO cover MV document and storage recovery and operator continuation." }
+default_catalog = "default_catalog"
+sequential_reason = { kind = "derived" }
+
+[case_conditions.mv_storage_contract_late_discovery]
+explicit_only = true
+real_backends = 3
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+heavy = { reason = "fixture", detail = "Private REST Catalog and MinIO cover MV document and storage recovery and operator continuation." }
+default_catalog = "default_catalog"
+sequential_reason = { kind = "derived" }
+
+[case_conditions.mv_storage_contract_metadata_only_publication]
+explicit_only = true
+real_backends = 3
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+heavy = { reason = "fixture", detail = "Private REST Catalog and MinIO cover MV document and storage recovery and operator continuation." }
+default_catalog = "default_catalog"
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.mv_storage_contract_physical_occ_conflict]
+explicit_only = true
+real_backends = 3
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+heavy = { reason = "fixture", detail = "Requires a private REST Catalog and MinIO with an external target writer." }
+default_catalog = "default_catalog"
+sequential_reason = { kind = "derived" }
+
+[case_conditions.mv_storage_contract_postcommit_projection_failure]
+explicit_only = true
+real_backends = 3
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+heavy = { reason = "fixture", detail = "Private REST Catalog and MinIO cover MV document and storage recovery and operator continuation." }
+default_catalog = "default_catalog"
+sequential_reason = { kind = "derived" }
+
+[case_conditions.mv_storage_contract_refresh_commit_unknown]
+explicit_only = true
+real_backends = 3
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+heavy = { reason = "fixture", detail = "Private REST Catalog and MinIO cover MV document and storage recovery and operator continuation." }
+default_catalog = "default_catalog"
+sequential_reason = { kind = "derived" }
+
+[case_conditions.mv_storage_contract_repeated_source]
+explicit_only = true
+real_backends = 3
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+heavy = { reason = "fixture", detail = "Private REST Catalog and MinIO cover MV document and storage recovery and operator continuation." }
+default_catalog = "default_catalog"
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.mv_storage_contract_result_rows]
+explicit_only = true
+real_backends = 3
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+heavy = { reason = "fixture", detail = "Private REST Catalog and MinIO cover MV document and storage recovery and operator continuation." }
+default_catalog = "default_catalog"
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.mv_storage_contract_shared_document_revisions]
+explicit_only = true
+real_backends = 3
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+heavy = { reason = "fixture", detail = "Private REST Catalog and MinIO cover MV document and storage recovery and operator continuation." }
+default_catalog = "default_catalog"
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.mv_storage_contract_slot_change]
+explicit_only = true
+real_backends = 3
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+heavy = { reason = "fixture", detail = "Private REST Catalog and MinIO cover MV document and storage recovery and operator continuation." }
+default_catalog = "default_catalog"
+sequential_reason = { kind = "derived" }
+
+[case_conditions.mv_storage_contract_spine]
+explicit_only = true
+real_backends = 3
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+heavy = { reason = "fixture", detail = "Private REST Catalog and MinIO cover MV document and storage recovery and operator continuation." }
+default_catalog = "default_catalog"
+sequential_reason = { kind = "derived" }
+
+[case_conditions.mv_view_rebound_refresh]
+explicit_only = true
+real_backends = 3
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+heavy = { reason = "fixture", detail = "Private REST Catalog and MinIO cover MV document and storage recovery and operator continuation." }
+default_catalog = "default_catalog"
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.mv_wipe_restart]
+explicit_only = true
+real_backends = 3
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+env_inputs = []
+heavy = { reason = "fixture", detail = "Accelerator wipe, restart and isolation against a private REST Catalog and MinIO." }
+sequential_reason = { kind = "derived" }
+
+[case_conditions.novarocks_mv_recursive_schema]
+explicit_only = false
+catalogs = ["ice_rest_add_files", "ice_rest_mv"]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.novarocks_mv_visible_content_encodings]
+explicit_only = false
+catalogs = ["ice_rest_add_files", "ice_rest_mv"]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.novarocks_rest_minio_mv_table_read_by_spark]
+explicit_only = false
+catalogs = ["ice_rest_add_files", "ice_rest_mv"]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.spark_mv_pending_external_maintenance]
+explicit_only = false
+catalogs = ["ice_rest_add_files", "ice_rest_mv"]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.spark_rest_minio_v3_mv_direct_read]
+explicit_only = false
+catalogs = ["ice_rest_add_files", "ice_rest_mv"]
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[case_conditions.trino_mv_column_names]
+explicit_only = false
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+
+[fixture_case_local_views]
+iceberg_rest_mv_target_catalog = [{ schema = "default", view = "mv_bad_${uuid0}", operation = "create-materialized-view" }]
+
+[functional]
+primary = "mv.storage"
+
+[case_functions.iceberg_ivm_empty_delta_metadata_only]
+primary = "mv.publication"
+
+[case_functions.iceberg_ivm_refresh_policy_metadata]
+primary = "mv.publication"
+
+[case_functions.mv_atomic_repartition]
+primary = "mv.publication"
+
+[case_functions.mv_catalog_discovery_isolation]
+primary = "mv.lifecycle"
+
+[case_functions.mv_catalog_isolation]
+primary = "mv.lifecycle"
+
+[case_functions.mv_definition_recovery]
+primary = "mv.recovery"
+
+[case_functions.mv_known_committed_crash]
+primary = "mv.publication"
+
+[case_functions.mv_lake_wipe_rebuild]
+primary = "mv.recovery"
+
+[case_functions.mv_publication_external_held]
+primary = "mv.publication"
+
+[case_functions.mv_publication_full_refresh_retry]
+primary = "mv.publication"
+
+[case_functions.mv_publication_incremental_external_held]
+primary = "mv.publication"
+
+[case_functions.mv_publication_incremental_storage_moved]
+primary = "mv.publication"
+
+[case_functions.mv_publication_metadata_only_external_held]
+primary = "mv.publication"
+
+[case_functions.mv_publication_repartition_external_held]
+primary = "mv.publication"
+
+[case_functions.mv_publication_service_occ_conflict]
+primary = "mv.publication"
+
+[case_functions.mv_retain_restart]
+primary = "mv.recovery"
+
+[case_functions.mv_runtime_forget_and_fifo]
+primary = "mv.recovery"
+
+[case_functions.mv_storage_contract_external_cleanup]
+primary = "mv.publication"
+
+[case_functions.mv_storage_contract_frozen_external_main]
+primary = "mv.publication"
+
+[case_functions.mv_storage_contract_full_refresh]
+primary = "mv.refresh"
+
+[case_functions.mv_storage_contract_half_publication]
+primary = "mv.recovery"
+
+[case_functions.mv_storage_contract_late_discovery]
+primary = "mv.recovery"
+
+[case_functions.mv_storage_contract_metadata_only_publication]
+primary = "mv.publication"
+
+[case_functions.mv_storage_contract_physical_occ_conflict]
+primary = "mv.publication"
+
+[case_functions.mv_storage_contract_postcommit_projection_failure]
+primary = "mv.publication"
+
+[case_functions.mv_storage_contract_refresh_commit_unknown]
+primary = "mv.recovery"
+
+[case_functions.mv_storage_contract_shared_document_revisions]
+primary = "mv.publication"
+
+[case_functions.mv_view_rebound_refresh]
+primary = "mv.refresh"
+
+[case_functions.mv_wipe_restart]
+primary = "mv.recovery"
+
+[case_functions.spark_mv_pending_external_maintenance]
+primary = "mv.publication"
+
+[case_selection_groups]
+iceberg_rest_mv_target_catalog = ["targeted", "cross-process-core"]

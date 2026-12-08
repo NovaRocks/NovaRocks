@@ -16,11 +16,9 @@
 // under the License.
 
 use super::*;
-use crate::topology::ClusterBackendOpenConfig;
+use crate::topology::{ClusterBackendOpenConfig, NodeVersionStatus};
 use novarocks_execution_contract::membership::NodeVersion;
-use novarocks_execution_contract::{
-    AdmissionEpochCapability, BackendProcessDescriptor, CatalogManifest,
-};
+use novarocks_execution_contract::{BackendProcessDescriptor, CatalogManifest};
 use novarocks_query::api::{
     BackendProcessObservation, BackendProcessObservationPort, BackendTopologyPort,
 };
@@ -36,7 +34,6 @@ fn service(strict: bool) -> Arc<ClusterBackendService> {
         NodeVersion::try_new(LOCAL_VERSION).unwrap(),
         Duration::from_secs(1),
         1,
-        Duration::from_secs(30),
     )
     .unwrap();
     let config = if strict {
@@ -46,8 +43,8 @@ fn service(strict: bool) -> Arc<ClusterBackendService> {
     };
     Arc::new(ClusterBackendService::new(
         &config,
+        "manifest-topology".into(),
         |_, _| unreachable!(),
-        |_| {},
     ))
 }
 
@@ -60,7 +57,7 @@ fn backend(
     let descriptor = BackendProcessDescriptor::try_new(
         process,
         RuntimeEndpoint::new("be.test", port).unwrap(),
-        RuntimeEndpoint::new(format!("control-{process}.test"), 19061).unwrap(),
+        RuntimeEndpoint::new("control.test", port + 1000).unwrap(),
         "manifest-topology",
         "test",
         NodeVersion::try_new(version).unwrap(),
@@ -74,17 +71,7 @@ fn backend(
 }
 
 fn observe(service: &ClusterBackendService, descriptor: &BackendProcessDescriptor) {
-    service
-        .record_announce(descriptor.clone(), BackendReportedState::Running)
-        .unwrap();
-    service.record_heartbeat_success(
-        descriptor.process_id(),
-        descriptor.clone(),
-        BackendReportedState::Running,
-        1,
-        AdmissionEpochCapability::try_from_bytes([7; 16]).unwrap(),
-        1,
-    );
+    service.observe_backend_for_test(descriptor);
 }
 
 fn manifest(name: &str) -> Arc<CatalogManifest> {
@@ -101,10 +88,12 @@ fn manifest(name: &str) -> Arc<CatalogManifest> {
 fn a_same_version_requires_a_manifest_and_a_different_version_is_excluded() {
     let strict = service(true);
     let same = backend(9100, LOCAL_VERSION, None);
-    assert!(
-        strict
-            .record_announce(same.clone(), BackendReportedState::Running)
-            .is_err()
+    observe(&strict, &same);
+    let row = &strict.backend_rows().unwrap()[0];
+    assert!(!row.eligible);
+    assert_eq!(
+        row.last_heartbeat_result,
+        Some("invalid_catalog_commitment")
     );
 
     let commitment =
@@ -112,10 +101,11 @@ fn a_same_version_requires_a_manifest_and_a_different_version_is_excluded() {
     let foreign = backend(9101, "novarocks-00000007", Some(commitment));
     observe(&strict, &foreign);
     let state = strict.state.lock().unwrap();
-    let facts = &state.processes[&foreign.process_id()];
+    let row = &state.registrations[foreign.control_endpoint().rpc_endpoint()];
+    let facts = row.process.as_ref().unwrap();
     assert!(facts.exact_identity_verified);
     assert_eq!(facts.version_status, NodeVersionStatus::Mismatch);
-    assert!(ManifestSource::from_facts(facts, Instant::now()).is_none());
+    assert!(ManifestSource::from_registration(row).is_none());
     drop(state);
     let snapshot = strict.snapshot().unwrap();
     assert_eq!(
@@ -133,6 +123,42 @@ fn a_same_version_requires_a_manifest_and_a_different_version_is_excluded() {
 }
 
 #[test]
+fn a_valid_successor_with_an_incompatible_catalog_mode_is_observed_without_placement() {
+    let service = service(true);
+    let root = manifest("source").root();
+    let old = backend(
+        9100,
+        LOCAL_VERSION,
+        Some(CatalogManifestCommitment::new(
+            CatalogManagementMode::Static,
+            root,
+        )),
+    );
+    observe(&service, &old);
+    let binding = service
+        .bind_process_at_endpoint(old.process_id(), old.endpoint())
+        .unwrap();
+    let replacement = backend(
+        9100,
+        LOCAL_VERSION,
+        Some(CatalogManifestCommitment::new(
+            CatalogManagementMode::DevMemory,
+            root,
+        )),
+    );
+    observe(&service, &replacement);
+    let row = &service.backend_rows().unwrap()[0];
+    assert!(row.identity_verified && !row.eligible);
+    assert!(row.diagnostic_status.contains("CatalogModeMismatch"));
+    assert_eq!(
+        binding.observe().unwrap(),
+        BackendProcessObservation::Replaced {
+            current_process: replacement.process_id()
+        }
+    );
+}
+
+#[test]
 fn replacement_is_observed_before_placement_and_cannot_use_an_old_manifest() {
     let service = service(true);
     let material = manifest("shared");
@@ -142,7 +168,10 @@ fn replacement_is_observed_before_placement_and_cannot_use_an_old_manifest() {
     observe(&service, &retired);
     let pending_manifest = |process: &BackendProcessDescriptor| {
         let state = service.state.lock().unwrap();
-        ManifestSource::from_facts(&state.processes[&process.process_id()], Instant::now()).unwrap()
+        ManifestSource::from_registration(
+            &state.registrations[process.control_endpoint().rpc_endpoint()],
+        )
+        .unwrap()
     };
     let old_source = pending_manifest(&retired);
     let before = service.snapshot().unwrap();
@@ -150,12 +179,13 @@ fn replacement_is_observed_before_placement_and_cannot_use_an_old_manifest() {
     let placement_changes = service.subscribe_changes();
     let process_changes = service.subscribe_process_changes();
 
+    let binding = service
+        .bind_process_at_endpoint(retired.process_id(), retired.endpoint())
+        .unwrap();
     let replacement = backend(9100, LOCAL_VERSION, Some(commitment));
     observe(&service, &replacement);
     assert_eq!(
-        service
-            .observe_process_at_endpoint(retired.process_id(), retired.endpoint())
-            .unwrap(),
+        binding.observe().unwrap(),
         BackendProcessObservation::Replaced {
             current_process: replacement.process_id(),
         }
@@ -185,6 +215,26 @@ fn replacement_is_observed_before_placement_and_cannot_use_an_old_manifest() {
     };
     assert_eq!(target.process_id(), Ok(replacement.process_id()));
     assert_eq!(target.catalog_manifest().unwrap().root(), commitment.root());
+
+    use crate::topology::REGISTRATION_TTL;
+    let now = Instant::now() + REGISTRATION_TTL;
+    let endpoint = replacement.control_endpoint().rpc_endpoint().clone();
+    service
+        .register(endpoint.clone(), replacement.process_id(), Some(now))
+        .unwrap();
+    service.complete_probe(
+        &service.test_probe(&endpoint, now),
+        crate::topology::test_heartbeat(&replacement),
+        Some(now),
+    );
+    service.publish_catalog_manifest(&replacement_source, verified(&replacement_source));
+    assert!(service.snapshot().unwrap().targets().is_empty());
+    let new_source = pending_manifest(&replacement);
+    service.publish_catalog_manifest(&new_source, verified(&new_source));
+    assert_eq!(
+        service.snapshot().unwrap().targets()[0].process_id(),
+        Ok(replacement.process_id())
+    );
 }
 
 struct ReportDrop(Arc<Notify>);

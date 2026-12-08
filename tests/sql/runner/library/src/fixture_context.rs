@@ -774,6 +774,9 @@ pub(crate) fn filter_selected_sources(
             if (!only.is_empty() && !only.contains(id))
                 || skip.contains(id)
                 || feature_cases.is_some_and(|selected| !selected[suite].contains(id))
+                || cli
+                    .selection_group
+                    .is_some_and(|group| !manifest.selection_groups_for_case(id).contains(&group))
             {
                 continue;
             }

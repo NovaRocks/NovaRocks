@@ -192,12 +192,6 @@ fn validate_package_core(
             ValidationErrors::from_collector(errors),
         ));
     }
-    if input.required.plan_contract_revision != PLAN_CONTRACT_REVISION {
-        errors.push(ValidationError::new(
-            "package.required",
-            "fragment package plan contract revision differs",
-        ));
-    }
     if let Some((resources, admit, _)) = scratch {
         validate_fragment_structure_into_in(fragment, &mut errors, resources, admit, work)
             .map_err(crate::package::package_resource_error)?;

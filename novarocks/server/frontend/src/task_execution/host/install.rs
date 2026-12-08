@@ -434,6 +434,10 @@ impl InstallAttemptHost<'_> {
         .unwrap_or_else(|original| std::panic::resume_unwind(Box::new(original)));
         let observation = logical.bind_observation(link, activation, observe_lifecycle);
         facts.bind_observation(observation.clone());
+        if let Some(writer) = publications.protocol.statement_execution() {
+            facts.bind_statement_execution(writer.clone());
+        }
+        let unobserved_statement = publications.unobserved_statement;
         endpoints
             .bind_observation(&observation)
             .expect("same original control observation");
@@ -613,6 +617,9 @@ impl InstallAttemptHost<'_> {
             &publication,
             infrastructure,
         );
+        if let Some((writer, output)) = unobserved_statement {
+            writer.note_unobserved_attempt(output);
+        }
         startup
             .release_initialization(runtime)
             .expect("same original initialization release");

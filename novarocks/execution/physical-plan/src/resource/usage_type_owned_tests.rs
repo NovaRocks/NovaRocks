@@ -885,10 +885,9 @@ fn fragment_cuts_and_filter_type_visits_preserve_pending_late_controls() {
 #[test]
 fn actual_scan_relation_schema_and_ordered_runtime_filter_use_the_same_type_author() {
     use novarocks_connector_contract::{
-        CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorCodecRevision,
-        ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId,
-        ConnectorProviderId, ConnectorReadBinding, ConnectorReadRelationKind,
-        ConnectorReadRelationPayload,
+        CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEnvelopeHeader,
+        ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
+        ConnectorReadBinding, ConnectorReadRelationKind, ConnectorReadRelationPayload,
     };
     use novarocks_type_contract::owned_resources::layout::{arc_layout, bytes_shared_upper};
     let provider = ConnectorProviderId::parse("iceberg").unwrap();
@@ -906,7 +905,6 @@ fn actual_scan_relation_schema_and_ordered_runtime_filter_use_the_same_type_auth
                 provider.clone(),
                 binding.catalog_handle().clone(),
                 category,
-                ConnectorCodecRevision::try_new(1).unwrap(),
             ),
             vec![1].into(),
         )

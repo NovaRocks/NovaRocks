@@ -302,7 +302,6 @@ fn package_input(fragment: Fragment) -> FragmentPackageInput {
     FragmentPackageInput {
         constants: ConstantPools::empty(),
         version: PlanVersionId::try_new([9; 16]).unwrap(),
-        required: RequiredContracts::default(),
         fragment,
 
         pruning,

@@ -18,7 +18,7 @@
 use std::{fs, path::Path};
 
 use novarocks_server_application::launch::{
-    ResolvedServerLaunch, parse_standalone_launch_args, resolve_server_launch,
+    ResolvedServerLaunch, parse_launch_args, resolve_server_launch,
 };
 
 const REST_DEFINITION: &str = concat!(
@@ -40,16 +40,15 @@ fn write_role(etc: &Path, data: &Path, role: &str, config: &str, private: &str) 
     fs::write(
         etc.join("config.properties"),
         format!(
-            "coordinator={}\nhttp-server.http.port=0\ninternal-communication.shared-secret=0123456789abcdef0123456789abcdef\n{config}",
-            role == "fe"
+            "coordinator={}\nhttp-server.http.port=0\ninternal-communication.shared-secret=0123456789abcdef0123456789abcdef\n{}{config}",
+            role == "fe",
+            if role == "be" { "discovery.uri=http://127.0.0.1:19080\n" } else { "" }
         ),
     )
     .unwrap();
     let role_settings = match role {
         "fe" => "novarocks.local-client.port=0\n",
-        "be" => {
-            "novarocks.internal-communication.control-port=19082\nnovarocks.internal-communication.frontend-endpoint=127.0.0.1:19080\n"
-        }
+        "be" => "novarocks.internal-communication.control-port=19082\n",
         _ => panic!("unknown test role"),
     };
     fs::write(
@@ -59,14 +58,13 @@ fn write_role(etc: &Path, data: &Path, role: &str, config: &str, private: &str) 
     .unwrap();
 }
 
-fn resolve_role(role: &str, etc: &Path) -> anyhow::Result<ResolvedServerLaunch> {
+fn resolve_role(_role: &str, etc: &Path) -> anyhow::Result<ResolvedServerLaunch> {
     let command = vec![
-        "--role".into(),
-        role.into(),
+        "run".into(),
         "--etc-dir".into(),
         etc.to_str().unwrap().into(),
     ];
-    let args = parse_standalone_launch_args(&command).unwrap().unwrap();
+    let args = parse_launch_args(&command).unwrap().unwrap();
     resolve_server_launch(args)
 }
 

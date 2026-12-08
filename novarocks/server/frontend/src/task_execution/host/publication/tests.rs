@@ -117,6 +117,9 @@ fn protocol_publication_preserves_actual_publish_and_noop_receipts() {
                     1,
                     vec![ProtocolTaskChange {
                         identity: root,
+                        create_ownership_proven: false,
+                        create_rejected: false,
+                        convergence: None,
                         status: Some(status.clone()),
                         first_writer_witness: None,
                     }]
@@ -168,6 +171,9 @@ fn protocol_publication_preserves_typed_error_without_readmodel_mutation() {
             1,
             vec![ProtocolTaskChange {
                 identity: foreign,
+                create_ownership_proven: false,
+                create_rejected: false,
+                convergence: None,
                 status: None,
                 first_writer_witness: None,
             }],

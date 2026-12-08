@@ -419,7 +419,7 @@ pub(super) fn system_declarations(
         "enable_dynamic_filtering",
         Boolean,
         Some(V::Boolean(baseline.enable_dynamic_filtering)),
-        "Enable global runtime filters",
+        "Enable dynamic filtering for joins",
         Any,
         |state, value| {
             state.optimizer_settings.enable_global_runtime_filter = Some(*value);

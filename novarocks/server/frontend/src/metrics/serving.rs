@@ -26,80 +26,80 @@ use novarocks_query::serving_admission::FrontendServingState;
 pub(super) fn serving_families(snapshot: FrontendServingSnapshot) -> Vec<MetricFamily> {
     let serving_state = IntGaugeVec::new(
         Opts::new(
-            "novarocks_frontend_serving_state",
-            "Frontend serving lifecycle state as a one-hot gauge.",
+            "novarocks_coordinator_serving_state",
+            "Coordinator serving lifecycle state as a one-hot gauge.",
         ),
         &["state"],
     )
-    .expect("register novarocks_frontend_serving_state");
+    .expect("register novarocks_coordinator_serving_state");
     let base_ready = IntGauge::with_opts(Opts::new(
-        "novarocks_frontend_base_ready",
-        "Whether this Frontend currently admits base workloads.",
+        "novarocks_coordinator_base_ready",
+        "Whether the coordinator currently admits base workloads.",
     ))
-    .expect("register novarocks_frontend_base_ready");
+    .expect("register novarocks_coordinator_base_ready");
     let catalog_source_mode = IntGaugeVec::new(
         Opts::new(
-            "novarocks_frontend_catalog_source_mode",
+            "novarocks_coordinator_catalog_source_mode",
             "Selected catalog desired-state source mode as a one-hot gauge.",
         ),
         &["mode"],
     )
-    .expect("register novarocks_frontend_catalog_source_mode");
+    .expect("register novarocks_coordinator_catalog_source_mode");
     let catalogs = IntGaugeVec::new(
         Opts::new(
-            "novarocks_frontend_catalogs",
+            "novarocks_coordinator_catalogs",
             "Catalog bootstrap aggregate counts by sanitized state.",
         ),
         &["state"],
     )
-    .expect("register novarocks_frontend_catalogs");
+    .expect("register novarocks_coordinator_catalogs");
     let workload_active = IntGaugeVec::new(
         Opts::new(
-            "novarocks_frontend_workload_active",
-            "Active admitted Frontend workloads by kind.",
+            "novarocks_coordinator_workload_active",
+            "Active workloads admitted by the coordinator, by kind.",
         ),
         &["kind"],
     )
-    .expect("register novarocks_frontend_workload_active");
+    .expect("register novarocks_coordinator_workload_active");
     let workload_admission_rejected = IntCounterVec::new(
         Opts::new(
-            "novarocks_frontend_workload_admission_rejected_total",
-            "Total rejected Frontend workload admissions by kind.",
+            "novarocks_coordinator_workload_admission_rejected_total",
+            "Total rejected coordinator workload admissions by kind.",
         ),
         &["kind"],
     )
-    .expect("register novarocks_frontend_workload_admission_rejected_total");
+    .expect("register novarocks_coordinator_workload_admission_rejected_total");
     let workload_completed_during_drain = IntCounterVec::new(
         Opts::new(
-            "novarocks_frontend_workload_completed_during_drain_total",
-            "Total admitted Frontend workloads that completed while draining.",
+            "novarocks_coordinator_workload_completed_during_drain_total",
+            "Total workloads admitted by the coordinator that completed while draining.",
         ),
         &["kind"],
     )
-    .expect("register novarocks_frontend_workload_completed_during_drain_total");
+    .expect("register novarocks_coordinator_workload_completed_during_drain_total");
     let workload_drain_deadline_cancelled = IntCounterVec::new(
         Opts::new(
-            "novarocks_frontend_workload_drain_deadline_cancelled_total",
-            "Total admitted Frontend workloads cancelled at the drain deadline.",
+            "novarocks_coordinator_workload_drain_deadline_cancelled_total",
+            "Total workloads admitted by the coordinator cancelled at the drain deadline.",
         ),
         &["kind"],
     )
-    .expect("register novarocks_frontend_workload_drain_deadline_cancelled_total");
+    .expect("register novarocks_coordinator_workload_drain_deadline_cancelled_total");
     let drain_started_time_seconds = IntGauge::with_opts(Opts::new(
-        "novarocks_frontend_drain_started_time_seconds",
-        "Unix timestamp at which Frontend drain began, or zero before drain.",
+        "novarocks_coordinator_drain_started_time_seconds",
+        "Unix timestamp at which coordinator drain began, or zero before drain.",
     ))
-    .expect("register novarocks_frontend_drain_started_time_seconds");
+    .expect("register novarocks_coordinator_drain_started_time_seconds");
     let drain_deadline_time_seconds = IntGauge::with_opts(Opts::new(
-        "novarocks_frontend_drain_deadline_time_seconds",
-        "Unix timestamp at which Frontend drain reaches its deadline, or zero before drain.",
+        "novarocks_coordinator_drain_deadline_time_seconds",
+        "Unix timestamp at which coordinator drain reaches its deadline, or zero before drain.",
     ))
-    .expect("register novarocks_frontend_drain_deadline_time_seconds");
+    .expect("register novarocks_coordinator_drain_deadline_time_seconds");
     let drain_elapsed_seconds = IntGauge::with_opts(Opts::new(
-        "novarocks_frontend_drain_elapsed_seconds",
-        "Elapsed time spent draining this Frontend, or zero before drain.",
+        "novarocks_coordinator_drain_elapsed_seconds",
+        "Elapsed time spent draining the coordinator, or zero before drain.",
     ))
-    .expect("register novarocks_frontend_drain_elapsed_seconds");
+    .expect("register novarocks_coordinator_drain_elapsed_seconds");
     for state in [
         FrontendServingState::Starting,
         FrontendServingState::Ready,

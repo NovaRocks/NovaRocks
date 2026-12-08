@@ -45,7 +45,7 @@ use novarocks_native_adapter::FrontendTaskTransportBudget;
 use novarocks_rpc_trust::RpcTransportMode;
 use novarocks_secret::SecretValue;
 use novarocks_state_store_runtime::StateStoreRunPolicy;
-use novarocks_types::{ClusterRole, RpcEndpoint};
+use novarocks_types::ClusterRole;
 use novarocks_worker::LeaseBounds;
 
 pub use crate::memory_limit::DEFAULT_MEM_LIMIT_SPEC;
@@ -189,19 +189,8 @@ fn deserialize_state_store<'de, D: Deserializer<'de>>(
 #[serde(default, deny_unknown_fields)]
 pub struct ClusterConfig {
     pub role: ClusterRole,
-    /// Exact logical FE RPC endpoint used by a BE to announce itself.
-    /// FE membership is self-registration only; no role accepts a BE seed list.
-    pub frontend_endpoint: Option<String>,
-    pub advertise_host: String,
-    pub advertise_port: u16,
-    /// Explicit external Control port; absent means the explicit Control bind port.
-    pub advertise_control_port: Option<u16>,
     pub heartbeat_interval_ms: Option<u64>,
     pub heartbeat_timeout_retries: Option<u32>,
-    pub backend_announce_lease_ttl_ms: Option<u64>,
-    pub backend_announce_interval_ms: Option<u64>,
-    pub backend_announce_initial_backoff_ms: Option<u64>,
-    pub backend_announce_max_backoff_ms: Option<u64>,
 }
 
 fn default_heartbeat_interval_ms() -> u64 {
@@ -212,36 +201,12 @@ fn default_heartbeat_timeout_retries() -> u32 {
     3
 }
 
-fn default_backend_announce_lease_ttl_ms() -> u64 {
-    5000
-}
-
-fn default_backend_announce_interval_ms() -> u64 {
-    1000
-}
-
-fn default_backend_announce_initial_backoff_ms() -> u64 {
-    100
-}
-
-fn default_backend_announce_max_backoff_ms() -> u64 {
-    2000
-}
-
 impl Default for ClusterConfig {
     fn default() -> Self {
         Self {
             role: ClusterRole::Fe,
-            frontend_endpoint: None,
-            advertise_host: String::new(),
-            advertise_port: 0,
-            advertise_control_port: None,
             heartbeat_interval_ms: None,
             heartbeat_timeout_retries: None,
-            backend_announce_lease_ttl_ms: None,
-            backend_announce_interval_ms: None,
-            backend_announce_initial_backoff_ms: None,
-            backend_announce_max_backoff_ms: None,
         }
     }
 }
@@ -249,68 +214,19 @@ impl Default for ClusterConfig {
 impl ClusterConfig {
     /// Validate cluster config consistency. Called at startup after parsing.
     pub fn validate(&self) -> Result<(), String> {
-        if self.advertise_control_port == Some(0) {
-            return Err("[cluster].advertise_control_port must be nonzero".to_string());
-        }
         match self.role {
-            ClusterRole::Fe if self.frontend_endpoint.is_some() => {
-                return Err("role=fe must not configure [cluster].frontend_endpoint".to_string());
+            ClusterRole::Fe
+                if self.heartbeat_interval_ms() == 0 || self.heartbeat_timeout_retries() == 0 =>
+            {
+                return Err("Coordinator heartbeat settings must be nonzero".to_string());
             }
-            ClusterRole::Fe => {
-                if self.backend_announce_interval_ms.is_some()
-                    || self.backend_announce_initial_backoff_ms.is_some()
-                    || self.backend_announce_max_backoff_ms.is_some()
-                {
-                    return Err(
-                        "role=fe must not configure BE announce cadence or backoff".to_string()
-                    );
-                }
-                if self.heartbeat_interval_ms() == 0
-                    || self.heartbeat_timeout_retries() == 0
-                    || self.backend_announce_lease_ttl_ms() == 0
-                {
-                    return Err(
-                        "FE heartbeat and announce lease settings must be nonzero".to_string()
-                    );
-                }
-            }
-            ClusterRole::Be => {
-                self.frontend_endpoint
-                    .as_deref()
-                    .ok_or_else(|| {
-                        "role=be requires [cluster].frontend_endpoint for authenticated self-registration"
-                            .to_string()
-                    })?
-                    .parse::<RpcEndpoint>()
-                    .map_err(|error| {
-                        format!("invalid [cluster].frontend_endpoint: {error}")
-                    })?;
+            ClusterRole::Be
                 if self.heartbeat_interval_ms.is_some()
-                    || self.heartbeat_timeout_retries.is_some()
-                    || self.backend_announce_lease_ttl_ms.is_some()
-                {
-                    return Err(
-                        "role=be must not configure FE heartbeat or announce lease settings"
-                            .to_string(),
-                    );
-                }
-                if self.backend_announce_initial_backoff_ms()
-                    > self.backend_announce_max_backoff_ms()
-                {
-                    return Err(
-                        "[cluster].backend_announce_max_backoff_ms must be at least backend_announce_initial_backoff_ms"
-                            .to_string(),
-                    );
-                }
-                if self.backend_announce_interval_ms() == 0
-                    || self.backend_announce_initial_backoff_ms() == 0
-                    || self.backend_announce_max_backoff_ms() == 0
-                {
-                    return Err(
-                        "BE announce cadence and backoff settings must be nonzero".to_string()
-                    );
-                }
+                    || self.heartbeat_timeout_retries.is_some() =>
+            {
+                return Err("Heartbeat settings are coordinator-only".to_string());
             }
+            _ => {}
         }
         Ok(())
     }
@@ -324,26 +240,6 @@ impl ClusterConfig {
         self.heartbeat_timeout_retries
             .unwrap_or_else(default_heartbeat_timeout_retries)
     }
-
-    pub fn backend_announce_lease_ttl_ms(&self) -> u64 {
-        self.backend_announce_lease_ttl_ms
-            .unwrap_or_else(default_backend_announce_lease_ttl_ms)
-    }
-
-    pub fn backend_announce_interval_ms(&self) -> u64 {
-        self.backend_announce_interval_ms
-            .unwrap_or_else(default_backend_announce_interval_ms)
-    }
-
-    pub fn backend_announce_initial_backoff_ms(&self) -> u64 {
-        self.backend_announce_initial_backoff_ms
-            .unwrap_or_else(default_backend_announce_initial_backoff_ms)
-    }
-
-    pub fn backend_announce_max_backoff_ms(&self) -> u64 {
-        self.backend_announce_max_backoff_ms
-            .unwrap_or_else(default_backend_announce_max_backoff_ms)
-    }
 }
 
 #[cfg(test)]
@@ -355,10 +251,6 @@ mod cluster_hb_tests {
         let c = ClusterConfig::default();
         assert_eq!(c.heartbeat_interval_ms(), 1000);
         assert_eq!(c.heartbeat_timeout_retries(), 3);
-        assert_eq!(c.backend_announce_lease_ttl_ms(), 5000);
-        assert_eq!(c.backend_announce_interval_ms(), 1000);
-        assert_eq!(c.backend_announce_initial_backoff_ms(), 100);
-        assert_eq!(c.backend_announce_max_backoff_ms(), 2000);
     }
 
     #[test]
@@ -371,7 +263,6 @@ mod cluster_hb_tests {
         let c: ClusterConfig = toml::from_str(toml).unwrap();
         assert_eq!(c.heartbeat_interval_ms(), 2000);
         assert_eq!(c.heartbeat_timeout_retries(), 5);
-        assert_eq!(c.backend_announce_lease_ttl_ms(), 5000);
     }
 }
 
@@ -717,31 +608,16 @@ fn validate_frontend_shutdown_timeouts(config: &NovaRocksConfig) -> Result<()> {
 
 #[derive(Clone, Deserialize)]
 pub struct ServerConfig {
-    #[serde(default = "default_server_host")]
-    pub host: String,
-    #[serde(default)]
-    pub priority_networks: String,
     #[serde(default = "default_http_port")]
     pub http_port: u16,
-    #[serde(default = "default_grpc_port")]
-    pub grpc_port: u16,
-    /// Required explicit BE Control listener port. No port is inferred from Data.
-    #[serde(default)]
-    pub control_grpc_port: Option<u16>,
     #[serde(default = "default_frontend_drain_timeout_ms")]
     pub frontend_drain_timeout_ms: u64,
     #[serde(default = "default_frontend_cleanup_timeout_ms")]
     pub frontend_cleanup_timeout_ms: u64,
 }
 
-fn default_server_host() -> String {
-    "127.0.0.1".to_string()
-}
 fn default_http_port() -> u16 {
     8040
-}
-fn default_grpc_port() -> u16 {
-    9080
 }
 fn default_frontend_drain_timeout_ms() -> u64 {
     DEFAULT_FRONTEND_DRAIN_TIMEOUT_MS
@@ -753,38 +629,10 @@ fn default_frontend_cleanup_timeout_ms() -> u64 {
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {
-            host: default_server_host(),
-            priority_networks: String::new(),
             http_port: default_http_port(),
-            grpc_port: default_grpc_port(),
-            control_grpc_port: None,
             frontend_drain_timeout_ms: default_frontend_drain_timeout_ms(),
             frontend_cleanup_timeout_ms: default_frontend_cleanup_timeout_ms(),
         }
-    }
-}
-
-impl ServerConfig {
-    #[cfg(test)]
-    pub(crate) fn validate_for_role(&self, role: ClusterRole) -> std::result::Result<(), String> {
-        if self.grpc_port == self.http_port {
-            return Err("server.grpc_port and server.http_port must differ".to_string());
-        }
-        let control_port = match self.control_grpc_port {
-            Some(0) => return Err("[server].control_grpc_port must be nonzero".to_string()),
-            Some(port) => port,
-            None if role == ClusterRole::Be => {
-                return Err("role=be requires explicit [server].control_grpc_port".to_string());
-            }
-            None => return Ok(()),
-        };
-        if control_port == self.grpc_port || control_port == self.http_port {
-            return Err(
-                "server.control_grpc_port must differ from server.grpc_port and server.http_port"
-                    .to_string(),
-            );
-        }
-        Ok(())
     }
 }
 
@@ -2628,7 +2476,7 @@ impl Default for CacheConfig {
 #[cfg(test)]
 mod tests {
     use super::{
-        DEFAULT_MEM_LIMIT_SPEC, DispatchBudget, LeaseBounds, LeaseValidFor, MaxWait,
+        ClusterConfig, DEFAULT_MEM_LIMIT_SPEC, DispatchBudget, LeaseBounds, LeaseValidFor, MaxWait,
         NovaRocksConfig, RETIRED_STARROCKS_CONFIG_ERROR, RpcIngressRuntimeConfig, RuntimeConfig,
         RuntimeMemoryConfig, StandaloneServerConfig, validate_query_blocking_config,
         validate_query_control_config, validate_result_retained_config,
@@ -3007,7 +2855,6 @@ role = "fe"
             r#"
 [cluster]
 role = "be"
-frontend_endpoint = "127.0.0.1:9070"
 
 [[connector.starrocks.local_bindings]]
 local_binding = "legacy"
@@ -3691,100 +3538,6 @@ max_key_bytes = {max_key_bytes}
     }
 
     #[test]
-    fn test_server_priority_networks_default_is_empty() {
-        let cfg: NovaRocksConfig = toml::from_str(
-            r#"
-[server]
-http_port = 8040
-"#,
-        )
-        .expect("parse config");
-        assert!(cfg.server.priority_networks.is_empty());
-    }
-
-    #[test]
-    fn test_server_host_default_is_loopback() {
-        let cfg: NovaRocksConfig = toml::from_str(
-            r#"
-[server]
-http_port = 8040
-"#,
-        )
-        .expect("parse config");
-        assert_eq!(cfg.server.host, "127.0.0.1");
-    }
-
-    #[test]
-    fn test_server_priority_networks_can_be_overridden() {
-        let cfg: NovaRocksConfig = toml::from_str(
-            r#"
-[server]
-http_port = 8040
-priority_networks = "10.10.10.0/24;192.168.0.0/16"
-"#,
-        )
-        .expect("parse config");
-        assert_eq!(cfg.server.priority_networks, "10.10.10.0/24;192.168.0.0/16");
-    }
-
-    #[test]
-    fn test_server_grpc_port_default_is_9080() {
-        let cfg: NovaRocksConfig = toml::from_str(
-            r#"
-[server]
-http_port = 8040
-"#,
-        )
-        .expect("parse config");
-        assert_eq!(cfg.server.grpc_port, 9080);
-    }
-
-    #[test]
-    fn test_server_grpc_port_can_be_overridden() {
-        let cfg: NovaRocksConfig = toml::from_str(
-            r#"
-[server]
-grpc_port = 19080
-"#,
-        )
-        .expect("parse config");
-        assert_eq!(cfg.server.grpc_port, 19080);
-    }
-
-    #[test]
-    fn control_listener_requires_an_explicit_disjoint_be_port() {
-        let mut server = super::ServerConfig::default();
-        assert_eq!(server.control_grpc_port, None);
-        assert!(server.validate_for_role(ClusterRole::Fe).is_ok());
-        assert!(server.validate_for_role(ClusterRole::Be).is_err());
-        for port in [0, server.grpc_port, server.http_port] {
-            server.control_grpc_port = Some(port);
-            assert!(server.validate_for_role(ClusterRole::Be).is_err());
-        }
-        server.control_grpc_port = Some(19082);
-        assert!(server.validate_for_role(ClusterRole::Be).is_ok());
-        let parsed: NovaRocksConfig = toml::from_str(
-            "[server]\ncontrol_grpc_port = 19082\n[cluster]\nadvertise_control_port = 29082\n",
-        )
-        .expect("parse explicit Control ports");
-        assert_eq!(parsed.server.control_grpc_port, Some(19082));
-        assert_eq!(parsed.cluster.advertise_control_port, Some(29082));
-    }
-
-    #[test]
-    fn control_advertise_port_rejects_zero_instead_of_inferring_a_port() {
-        let mut cluster = super::ClusterConfig::default();
-        assert_eq!(cluster.advertise_control_port, None);
-        cluster.advertise_control_port = Some(0);
-        assert!(
-            cluster
-                .validate()
-                .unwrap_err()
-                .contains("advertise_control_port")
-        );
-    }
-
-    #[test]
     fn trino_query_text_length_is_validated_during_config_deserialization() {
         for units in [0, 1_000_000, 1_000_000_000] {
             let config: NovaRocksConfig = toml::from_str(&format!(
@@ -4307,7 +4060,6 @@ host = "127.0.0.1"
 "#;
         let cfg: NovaRocksConfig = toml::from_str(toml).expect("parse default");
         assert_eq!(cfg.cluster.role, super::ClusterRole::Fe);
-        assert!(cfg.cluster.frontend_endpoint.is_none());
     }
 
     #[test]
@@ -4321,70 +4073,32 @@ backends = ["127.0.0.1:9070"]
     }
 
     #[test]
-    fn test_cluster_role_be_requires_frontend_endpoint() {
-        let toml = r#"
-[cluster]
-role = "be"
-"#;
-        let parsed: NovaRocksConfig = toml::from_str(toml).expect("parse be");
-        assert!(parsed.cluster.validate().is_err());
-    }
-
-    #[test]
-    fn test_cluster_role_be_accepts_dns_frontend_endpoint() {
-        let toml = r#"
-[cluster]
-role = "be"
-frontend_endpoint = "fe.native.example:9070"
-"#;
-        let cfg: NovaRocksConfig = toml::from_str(toml).expect("parse be");
-        cfg.cluster
+    fn test_cluster_heartbeat_settings_are_coordinator_only_and_nonzero() {
+        for cluster in [
+            ClusterConfig {
+                role: ClusterRole::Be,
+                heartbeat_interval_ms: Some(1000),
+                ..ClusterConfig::default()
+            },
+            ClusterConfig {
+                heartbeat_interval_ms: Some(0),
+                ..ClusterConfig::default()
+            },
+            ClusterConfig {
+                heartbeat_timeout_retries: Some(0),
+                ..ClusterConfig::default()
+            },
+        ] {
+            assert!(cluster.validate().is_err());
+        }
+        assert!(
+            ClusterConfig {
+                role: ClusterRole::Be,
+                ..ClusterConfig::default()
+            }
             .validate()
-            .expect("dns frontend endpoint should pass validation");
-    }
-
-    #[test]
-    fn test_cluster_role_fe_rejects_frontend_endpoint() {
-        let toml = r#"
-[cluster]
-role = "fe"
-frontend_endpoint = "fe.native.example:9070"
-"#;
-        let cfg: NovaRocksConfig = toml::from_str(toml).expect("parse");
-        assert!(cfg.cluster.validate().is_err());
-    }
-
-    #[test]
-    fn test_cluster_role_fe_rejects_be_announce_settings() {
-        let toml = r#"
-[cluster]
-role = "fe"
-backend_announce_interval_ms = 1000
-"#;
-        let cfg: NovaRocksConfig = toml::from_str(toml).expect("parse");
-        assert!(cfg.cluster.validate().is_err());
-    }
-
-    #[test]
-    fn test_cluster_role_be_rejects_frontend_lease_settings_and_invalid_backoff() {
-        let lease_toml = r#"
-[cluster]
-role = "be"
-frontend_endpoint = "fe.native.example:9070"
-backend_announce_lease_ttl_ms = 5000
-"#;
-        let cfg: NovaRocksConfig = toml::from_str(lease_toml).expect("parse");
-        assert!(cfg.cluster.validate().is_err());
-
-        let backoff_toml = r#"
-[cluster]
-role = "be"
-frontend_endpoint = "fe.native.example:9070"
-backend_announce_initial_backoff_ms = 2000
-backend_announce_max_backoff_ms = 100
-"#;
-        let cfg: NovaRocksConfig = toml::from_str(backoff_toml).expect("parse");
-        assert!(cfg.cluster.validate().is_err());
+            .is_ok()
+        );
     }
 
     #[test]

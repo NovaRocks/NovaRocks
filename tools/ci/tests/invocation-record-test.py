@@ -142,17 +142,21 @@ class Records(unittest.TestCase):
             'batch_requirements': [{'suite': 'fixture', 'cases': ['a'],
                                     'profile': 'fault-scenario', 'fixture': 'shared-rest'}],
         }
+        selection = ['--skip', 'b', '--suite', 'fixture', '--selection-group', 'targeted']
         runner.write_text('#!/usr/bin/env python3\nimport os, sys\n'
-                          'assert sys.argv[1:] == ["--skip", "b", "--suite", "fixture", "--list-declarations"]\n'
+                          f'assert sys.argv[1:] == {selection + ["--list-declarations"]!r}\n'
                           'assert os.environ["FLAG"] == "actual"\n'
                           f'print({json.dumps(declaration)!r})\n')
         runner.chmod(0o755)
-        argv=['env','FLAG=actual',str(runner),'--skip','b','--suite','fixture']
+        argv=['env','FLAG=actual',str(runner),*selection]
         units,spec=record.sql_selection(self.root,'fixture',argv,record.command_inputs(argv))
         self.assertEqual(units,['sql-case:fixture/a'])
         path=record.start(self.root,self.root,'sql-suite','fixture',units,argv,spec,{'FLAG':'outer'})
         final=record.finish(path,0)
         value=json.loads(final.read_text())
+        self.assertEqual(value['argv'], argv)
+        self.assertEqual(value['units'], ['sql-case:fixture/a'])
+        self.assertEqual(value['batch_requirements'], declaration['batch_requirements'])
         self.assertEqual(value['env']['FLAG'],identity_snapshot.env_inputs(spec['env_inputs'],{'FLAG':'actual'})['FLAG'])
 
     def test_system_cleanup_uses_owner_facts_and_monitor(self):

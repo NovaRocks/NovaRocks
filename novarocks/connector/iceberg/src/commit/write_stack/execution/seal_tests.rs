@@ -221,6 +221,7 @@ impl Fixture {
         let writer = self
             .execution
             .open_writer(ConnectorOpenWriterRequest {
+                physical_written_bytes: None,
                 resources: options
                     .resources
                     .or_else(|| (branch == IcebergWriteBranch::Data).then(writer_resources)),

@@ -18,7 +18,7 @@
 use novarocks_execution_contract::membership::NodeVersion;
 use novarocks_http_access::{ForwardedPolicy, HttpAccess, HttpRole, NodeInfo, NodeInfoLifecycle};
 use novarocks_rpc_trust::RpcTrust;
-use novarocks_types::{ReferenceHost, RpcEndpoint};
+use novarocks_types::{FrontendProcessId, ReferenceHost, RpcEndpoint};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 #[cfg(test)]
@@ -70,7 +70,7 @@ pub struct FrontendApplicationOpenConfig {
     /// Concrete provider registrations supplied only by Server composition.
     pub state_store_provider_registry: StateStoreProviderRegistry,
     /// Server-owned deployment trust capability. It is mandatory for every
-    /// production FE RPC channel and report listener.
+    /// production FE RPC channel and authenticated worker announcement.
     pub native_trust: Arc<RpcTrust>,
     /// Server-materialized plaintext/TLS transport capability paired with the
     /// deployment trust above.
@@ -104,23 +104,20 @@ pub struct FrontendServingConfig {
     /// Executable-frozen version exposed by the Trino information endpoint.
     pub node_version: NodeVersion,
     pub client_query_history: Option<novarocks_query::query_control::ClientQueryHistoryConfig>,
-    pub report_bind_host: String,
-    pub report_grpc_port: u16,
     /// Maximum time admitted FE workload leases may continue after drain starts.
     pub frontend_drain_timeout: Duration,
     /// Upper bound for terminal resource cleanup after graceful/deadline drain.
     pub frontend_cleanup_timeout: Duration,
     pub trino_listener: novarocks_trino_http::TrinoListenerSettings,
     pub memory_authority: Arc<novarocks_memory::MemoryAuthority>,
+    #[cfg(novarocks_dev_controls)]
     pub native_trust: Arc<RpcTrust>,
-    pub rpc_transport: FrontendRpcTransport,
-    pub rpc_ingress: novarocks_native_adapter::rpc_server::RpcIngressConfig,
 }
 
 /// Immutable Frontend role products constructed before SQL session assembly.
 ///
-/// The Server composition creates this graph after the report endpoint
-/// has a concrete port and before it opens MySQL admission.  Query-session
+/// The Server composition creates this graph before it opens SQL admission.
+/// Query-session
 /// assembly consumes these products; it does not start maintenance or MV
 /// workers as a side effect of creating a client-facing factory.
 struct FrontendRoleProducts {
@@ -151,7 +148,6 @@ struct FrontendRoleProducts {
     mv_service: Arc<crate::mv::FrontendMvProductAdapter>,
     maintenance_ports: core_capabilities::MaintenanceCommandPorts,
     mv_storage_observation: Arc<dyn MvStorageObservationPort>,
-    exchange_port: u16,
 }
 
 impl FrontendRoleProducts {
@@ -216,7 +212,6 @@ pub async fn open_frontend_application_for_server(
 /// request resolve services from the lifecycle host.
 async fn build_frontend_role_products(
     host: &mut FrontendApplicationHost,
-    exchange_port: u16,
     mv_storage_observation: Arc<dyn MvStorageObservationPort>,
     system_catalog: Arc<novarocks_query::system_tables::SystemTableRegistry>,
     client_query_history: Option<novarocks_query::query_control::ClientQueryHistoryConfig>,
@@ -327,7 +322,6 @@ async fn build_frontend_role_products(
             Arc::clone(&typed_connector_control),
             Arc::clone(&unified_statistics),
             topology.clone(),
-            exchange_port,
             Arc::clone(&mv_readiness),
             Arc::clone(&mv_storage_observation),
             mv_product_service
@@ -479,7 +473,6 @@ async fn build_frontend_role_products(
         mv_service,
         maintenance_ports,
         mv_storage_observation,
-        exchange_port,
     })
 }
 
@@ -506,7 +499,6 @@ fn build_frontend_query_session_factory_from_role_products(
     let mv_service = Arc::clone(&products.mv_service);
     let maintenance_ports = products.maintenance_ports.clone();
     let mv_storage_observation = Arc::clone(&products.mv_storage_observation);
-    let exchange_port = products.exchange_port;
 
     let query_compiler =
         core_capabilities::query_compiler(core_capabilities::QueryCompilerPorts::new(
@@ -517,7 +509,6 @@ fn build_frontend_query_session_factory_from_role_products(
             Arc::clone(&typed_connector_control),
             Arc::clone(&unified_statistics),
             topology.clone(),
-            exchange_port,
             view_service.clone(),
             products.system_relations.clone(),
             Arc::clone(&mv_readiness),
@@ -671,7 +662,6 @@ fn build_frontend_query_session_factory_from_role_products(
 async fn build_frontend_query_session_factory(
     host: &mut FrontendApplicationHost,
     system_catalog: Arc<novarocks_query::system_tables::SystemTableRegistry>,
-    exchange_port: u16,
     mv_storage_observation: Arc<dyn MvStorageObservationPort>,
 ) -> Result<
     (
@@ -680,14 +670,8 @@ async fn build_frontend_query_session_factory(
     ),
     FrontendApplicationError,
 > {
-    let products = build_frontend_role_products(
-        host,
-        exchange_port,
-        mv_storage_observation,
-        system_catalog,
-        None,
-    )
-    .await?;
+    let products =
+        build_frontend_role_products(host, mv_storage_observation, system_catalog, None).await?;
     let session_factory =
         build_frontend_query_session_factory_from_role_products(host, &products, None)?;
     host.mark_ready()?;
@@ -865,9 +849,18 @@ pub fn start_frontend_management_server(
         }))
     };
     let local_routes = management_routes(local_access);
-    let primary = primary_access.finish(management_routes(primary_access).merge(
-        novarocks_trino_http::primary_statement_refusals(primary_access),
-    ));
+    let membership = host.backend_membership_ingress();
+    let primary = primary_access.finish(
+        management_routes(primary_access)
+            .merge(novarocks_trino_http::primary_statement_refusals(
+                primary_access,
+            ))
+            .merge(crate::worker_announce::routes(
+                primary_access,
+                host.rpc_trust(),
+                move |endpoint, announcer| membership.register_backend(endpoint, announcer),
+            )),
+    );
     #[cfg(novarocks_dev_controls)]
     let primary = novarocks_native_adapter::management_http::ManagementResponseObservation::install(
         host.test_session
@@ -964,14 +957,6 @@ pub async fn serve_ready_frontend_session_factory(
         management_server.begin_final_cleanup(host, shutdown, config.frontend_cleanup_timeout);
         return Ok(());
     }
-    let mut report_server = host.start_report_server_from_host(
-        &config.report_bind_host,
-        config.report_grpc_port,
-        Arc::clone(&config.native_trust),
-        config.rpc_transport.clone(),
-        config.rpc_ingress,
-    )?;
-    let exchange_port = report_server.bound_addr().port();
     // Design: ADR-0226 (docs/adr/ADR-0226-engine-metadata-through-typed-system-relations.md)
     let system_catalog: Arc<novarocks_query::system_tables::SystemTableRegistry> = Arc::new(
         novarocks_query::system_tables::SystemTableRegistry::try_new([
@@ -981,7 +966,6 @@ pub async fn serve_ready_frontend_session_factory(
     );
     let mut products = match build_frontend_role_products(
         host,
-        exchange_port,
         mv_storage_observation,
         system_catalog,
         config.client_query_history,
@@ -991,10 +975,7 @@ pub async fn serve_ready_frontend_session_factory(
         Ok(products) => products,
         Err(error) => {
             management_server.begin_final_cleanup(host, shutdown, config.frontend_cleanup_timeout);
-            let stop_result = report_server
-                .stop()
-                .map_err(FrontendApplicationError::server);
-            return combine_server_and_shutdown(Err(error), stop_result);
+            return Err(error);
         }
     };
     let runtime_metadata = Arc::new(crate::system_tables::FrontendRuntimeMetadata::new(
@@ -1017,13 +998,7 @@ pub async fn serve_ready_frontend_session_factory(
                 config.frontend_cleanup_timeout,
             )
             .await;
-            let stop_result = report_server
-                .stop()
-                .map_err(FrontendApplicationError::server);
-            return combine_server_and_shutdown(
-                combine_server_and_shutdown(Err(error), product_shutdown),
-                stop_result,
-            );
+            return combine_server_and_shutdown(Err(error), product_shutdown);
         }
     };
     let server_result = run_client_listeners_with_supervision(
@@ -1036,7 +1011,6 @@ pub async fn serve_ready_frontend_session_factory(
             runtime_metadata,
         },
         shutdown,
-        &mut report_server,
         management_server,
         host,
         config.frontend_drain_timeout,
@@ -1049,15 +1023,7 @@ pub async fn serve_ready_frontend_session_factory(
         config.frontend_cleanup_timeout,
     )
     .await;
-    crate::application::trace_shutdown_stage("report_listener_stop_started");
-    let stop_result = report_server
-        .stop()
-        .map_err(FrontendApplicationError::server);
-    crate::application::trace_shutdown_stage("report_listener_stop_returned");
-    combine_server_and_shutdown(
-        combine_server_and_shutdown(server_result, product_shutdown),
-        stop_result,
-    )
+    combine_server_and_shutdown(server_result, product_shutdown)
 }
 
 struct ClientListenerInputs {
@@ -1071,7 +1037,6 @@ async fn run_client_listeners_with_supervision(
     #[cfg(novarocks_dev_controls)] native_trust: Arc<RpcTrust>,
     listeners: ClientListenerInputs,
     shutdown: &RoleStop,
-    report_server: &mut crate::rpc::report_server::FrontendReportListener,
     management_server: &mut FrontendManagementServer,
     host: &FrontendApplicationHost,
     drain_timeout: Duration,
@@ -1142,7 +1107,12 @@ async fn run_client_listeners_with_supervision(
             management_server.begin_final_cleanup(host, shutdown, cleanup_timeout);
             return Ok(());
         }
-        emit_frontend_trino_ready(trino_server.bound_addr(), &trino_listener.user, management_server);
+        emit_frontend_trino_ready(
+            trino_server.bound_addr(),
+            &trino_listener.user,
+            management_server,
+            host.frontend_process_id(),
+        );
         tokio::select! {
             biased;
             _ = shutdown.wait() => {
@@ -1170,7 +1140,7 @@ async fn run_client_listeners_with_supervision(
                 host.mark_serving_stopping();
                 Ok(())
             }
-            error = wait_for_frontend_listener_failure(report_server, management_server, &mut trino_server, host) => {
+            error = wait_for_frontend_listener_failure(management_server, &mut trino_server, host) => {
                 management_server.metrics_http_server.begin_drain_at(Instant::now(), cleanup_timeout);
                 host.begin_serving_drain(drain_timeout);
                 trino_server.begin_drain();
@@ -1199,13 +1169,14 @@ fn emit_frontend_trino_ready(
     bind_addr: std::net::SocketAddr,
     user: &str,
     management: &FrontendManagementServer,
+    process_id: FrontendProcessId,
 ) {
     info!(
-        "standalone Trino server listening on {} (user={})",
+        "Coordinator Trino listener bound to {} (user={})",
         bind_addr, user
     );
     println!(
-        "{} role=fe trino_port={} pid={} http_port={} node_id={} environment={}",
+        "{} role=coordinator trino_port={} pid={} http_port={} node_id={} environment={} process_id={process_id}",
         novarocks_failpoint::observation_marker::READY,
         bind_addr.port(),
         std::process::id(),
@@ -1216,7 +1187,6 @@ fn emit_frontend_trino_ready(
 }
 
 async fn wait_for_frontend_listener_failure(
-    report_server: &mut crate::rpc::report_server::FrontendReportListener,
     management_server: &mut FrontendManagementServer,
     trino_server: &mut novarocks_trino_http::TrinoListener,
     host: &FrontendApplicationHost,
@@ -1227,11 +1197,6 @@ async fn wait_for_frontend_listener_failure(
         }
         if host.workload_progress_has_failed() {
             return "frontend governed role service failed or exited unexpectedly".to_string();
-        }
-        match report_server.poll_failure() {
-            Ok(Some(error)) => return format!("frontend report listener failed: {error}"),
-            Ok(None) => {}
-            Err(error) => return format!("poll frontend report listener failed: {error}"),
         }
         match management_server.poll_failure() {
             Ok(Some(error)) => return format!("frontend management listener failed: {error}"),
@@ -1604,7 +1569,6 @@ mod tests {
                 .unwrap(),
             Duration::from_secs(1),
             3,
-            Duration::from_secs(1),
         )
         .expect("valid frontend backend config")
     }
@@ -1735,7 +1699,6 @@ mod tests {
                 novarocks_query::system_tables::SystemTableRegistry::try_new([])
                     .expect("sealed system table declarations"),
             ),
-            0,
             Arc::new(UnavailableMvStorageObservationPort),
         )
         .await
@@ -1901,56 +1864,6 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn frontend_report_endpoint_binds_loopback_without_core_transport_facade() {
-        let state_store = test_state_store_input("frontend-report-listener");
-        let registry = test_state_store_registry();
-        let mut host_receiving_8 = None;
-        let mut host = FrontendApplicationHost::open_with_role_factories_and_state_store_registry(
-            &mut host_receiving_8,
-            Some(state_store),
-            &registry,
-            FrontendExecutionConfig::new_for_test(
-                std::num::NonZeroUsize::new(1).unwrap(),
-                builtin_function_catalog(),
-                crate::application::test_constant_policy(),
-            ),
-            frontend_backend_open_config(),
-            Vec::new(),
-            tokio::runtime::Handle::current(),
-            test_rpc_trust(),
-            FrontendRpcTransport::plaintext(),
-        )
-        .await
-        .expect("open frontend application host");
-        for bind_addr in ["127.0.0.1:0".parse().unwrap(), "[::1]:0".parse().unwrap()] {
-            let mut report_server = host
-                .start_report_server(
-                    bind_addr,
-                    test_rpc_trust(),
-                    FrontendRpcTransport::plaintext(),
-                    novarocks_native_adapter::rpc_server::RpcIngressConfig::default(),
-                )
-                .expect("start frontend-owned report endpoint");
-            let bound_addr = report_server.bound_addr();
-            assert_ne!(
-                bound_addr.port(),
-                0,
-                "ephemeral report listener selects a real port"
-            );
-            assert_eq!(bound_addr.is_ipv6(), bind_addr.is_ipv6());
-            assert_eq!(
-                report_server.poll_failure().expect("poll report listener"),
-                None,
-                "report listener remains live after bind"
-            );
-            report_server.stop().expect("stop frontend report endpoint");
-        }
-        host.shutdown()
-            .await
-            .expect("shutdown frontend application host");
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn sqlx2_application_frontend_services_inject_statistics_application_port() {
         let state_store = test_state_store_input("statistics-application-port");
         let registry = test_state_store_registry();
@@ -1978,7 +1891,6 @@ mod tests {
                 novarocks_query::system_tables::SystemTableRegistry::try_new([])
                     .expect("sealed system table declarations"),
             ),
-            0,
             Arc::new(UnavailableMvStorageObservationPort),
         )
         .await
@@ -2051,7 +1963,6 @@ mod tests {
                 novarocks_query::system_tables::SystemTableRegistry::try_new([])
                     .expect("sealed system table declarations"),
             ),
-            0,
             Arc::new(UnavailableMvStorageObservationPort),
         )
         .await
@@ -2653,7 +2564,6 @@ mod tests {
                     novarocks_query::system_tables::SystemTableRegistry::try_new([])
                         .expect("sealed system table declarations"),
                 ),
-                0,
                 Arc::new(UnavailableMvStorageObservationPort),
             )
             .await;
@@ -2904,7 +2814,6 @@ mod tests {
                     novarocks_query::system_tables::SystemTableRegistry::try_new([])
                         .expect("sealed system table declarations"),
                 ),
-                0,
                 Arc::new(UnavailableMvStorageObservationPort),
             )
             .await;

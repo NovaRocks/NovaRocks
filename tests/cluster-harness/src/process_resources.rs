@@ -120,10 +120,12 @@ pub struct RoleDirectoryLaunch {
     pub configuration_sha256: String,
     pub environment: String,
     pub installation_node_id: String,
+    pub process_id: String,
     pub http_port: u16,
     pub local_sql_port: Option<u16>,
     pub native_data_port: Option<u16>,
     pub native_control_port: Option<u16>,
+    pub control_endpoint: Option<novarocks_types::RpcEndpoint>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -186,7 +188,7 @@ impl ClusterProcessIdentities {
         frontend: &ProcessLaunchIdentity,
         backends: &[ProcessLaunchIdentity],
     ) -> Result<Self> {
-        if frontend.role != "fe" {
+        if frontend.role != "coordinator" {
             bail!(
                 "frontend launch identity has unexpected role {}",
                 frontend.role
@@ -196,7 +198,7 @@ impl ClusterProcessIdentities {
             .iter()
             .enumerate()
             .map(|(index, identity)| {
-                let expected = format!("be-{index}");
+                let expected = format!("worker-{index}");
                 if identity.role != expected {
                     bail!(
                         "backend launch identity at index {index} has unexpected role {}",
@@ -868,7 +870,7 @@ mod tests {
 
     #[test]
     fn resource_identities_preserve_frozen_launch_birth_tokens() {
-        let frontend = capture_process_launch_identity("fe", std::process::id())
+        let frontend = capture_process_launch_identity("coordinator", std::process::id())
             .expect("capture frontend identity");
         let identities = ClusterProcessIdentities::from_launch_identities(&frontend, &[])
             .expect("build exact resource identities");

@@ -54,13 +54,13 @@ pub(super) fn apply_frontend_overrides(
     overlay.set(
         RoleTarget::Fe,
         RoleFile::Sidecar,
-        "novarocks.runtime.frontend-workload.query-history.max-bytes",
+        "novarocks.runtime.coordinator-workload.query-history.max-bytes",
         HISTORY_MAX_BYTES.to_string(),
     );
     overlay.set(
         RoleTarget::Fe,
         RoleFile::Sidecar,
-        "novarocks.runtime.frontend-workload.query-history.max-age-ms",
+        "novarocks.runtime.coordinator-workload.query-history.max-age-ms",
         HISTORY_MAX_AGE_MS.to_string(),
     );
 }

@@ -807,7 +807,7 @@ impl UnitFixture {
         key: ExchangeKey,
         senders: usize,
     ) -> Self {
-        let task = Owner::new();
+        let task = Owner::new_measured();
         let destination = task.identity();
         let streams = (0..senders)
             .map(|ordinal| {
@@ -2960,7 +2960,13 @@ fn later_uncredited_unit_keeps_the_custodied_batch_prefix_and_original_failure()
     fixture.register(&first);
     let mut batch = first.clone();
     batch.units.extend(second.units);
+    let task = fixture.task.view(TaskFailurePhase::Execution);
+    let measurements = task.execution_measurements().unwrap();
     let failure = fixture.receive(batch).unwrap_err().into_execution();
+    assert_eq!(
+        measurements.snapshot().internal_network_input_bytes,
+        Some(first.units[0].range.wire_bytes)
+    );
     assert_eq!(
         fixture.slots().facts(first.stream).unwrap().custody_through,
         1
@@ -2997,11 +3003,22 @@ fn data_batch_replay_keeps_end_and_returns_only_one_row_copy_per_unit() {
     let mut batch = first;
     batch.units.extend(second.units);
     batch.terminal_end = second.terminal_end;
+    let expected_bytes = batch.units.iter().map(|unit| unit.range.wire_bytes).sum();
+    let task = fixture.task.view(TaskFailurePhase::Execution);
+    let measurements = task.execution_measurements().unwrap();
+    assert_eq!(
+        measurements.snapshot().internal_network_input_bytes,
+        Some(0)
+    );
     let first = fixture.receive(batch.clone()).unwrap();
     assert_eq!(first.facts.custody_through, 3);
     let replay = fixture.receive(batch).unwrap();
     assert_eq!(replay.verdict, ExchangeAdmissionVerdict::Idempotent);
     assert_eq!(replay.facts, first.facts);
+    assert_eq!(
+        measurements.snapshot().internal_network_input_bytes,
+        Some(expected_bytes)
+    );
     let pin = fixture.receiver_pin();
     for _ in 0..2 {
         assert!(matches!(
@@ -3009,9 +3026,9 @@ fn data_batch_replay_keeps_end_and_returns_only_one_row_copy_per_unit() {
             Some(ExchangePopResult::Chunk(_))
         ));
     }
-    assert!(matches!(
-        pin.consume_unit_for_fixture(1).unwrap(),
-        Some(ExchangePopResult::Finished(_))
-    ));
+    let Some(ExchangePopResult::Finished(stats)) = pin.consume_unit_for_fixture(1).unwrap() else {
+        panic!("the receiver must finish after both Units");
+    };
+    assert_eq!(stats.bytes_received, u128::from(expected_bytes));
     pin.complete_input_consumption(1).unwrap();
 }

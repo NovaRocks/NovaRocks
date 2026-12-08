@@ -27,9 +27,9 @@ use std::sync::Arc;
 use arrow::datatypes::{DataType, Field};
 use bytes::Bytes;
 use novarocks_connector_contract::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorCodecRevision,
-    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorError, ConnectorInstanceDescriptor,
-    ConnectorInstanceId, ConnectorProviderId, ConnectorWriteBinding, ConnectorWriteFieldBinding,
+    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorError, ConnectorInstanceDescriptor, ConnectorInstanceId,
+    ConnectorProviderId, ConnectorWriteBinding, ConnectorWriteFieldBinding,
     ConnectorWriteFieldToken, ConnectorWriteInputShape, ConnectorWriteRecipeCompiler,
     ConnectorWriteRecipeDraft, PureProviderCompileError,
 };
@@ -81,7 +81,6 @@ fn recipe(binding: ConnectorWriteBinding, handle: &'static [u8]) -> ConnectorWri
             binding.descriptor().provider_id.clone(),
             binding.catalog_handle().clone(),
             ConnectorCodecCategory::WriteHandle,
-            ConnectorCodecRevision::try_new(1).unwrap(),
         ),
         Bytes::from_static(handle),
     );
@@ -131,6 +130,7 @@ fn bind(
             task_key: FINST,
             query_options: &options,
             stop: ConnectorStopOwner::new().view(),
+            physical_written_bytes: Default::default(),
         },
     )
 }
@@ -231,6 +231,7 @@ fn a_compiled_finish_binds_the_canonical_carrier_validator() {
             task_key: FINST,
             query_options: &options,
             stop: ConnectorStopOwner::new().view(),
+            physical_written_bytes: Default::default(),
         },
     )
     .expect("the finish binds");

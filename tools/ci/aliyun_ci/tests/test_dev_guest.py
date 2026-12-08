@@ -125,13 +125,13 @@ class GuestTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'outside the current fixture publication'):
                 job.prepare_fixture()
 
-        root = publication / 'roles/be2'
+        root = publication / 'roles/worker2'
         for relative, original, altered, message in (
-                ('catalog/ice_rest.properties', properties, properties.replace(native, compatible), 'be2 ice_rest'),
+                ('catalog/ice_rest.properties', properties, properties.replace(native, compatible), 'worker2 ice_rest'),
                 ('novarocks/catalog-extensions/ice_rest.properties', 's3.storage-protocol=oss\n',
-                 's3.storage-protocol=s3\n', 'be2 ice_rest'),
+                 's3.storage-protocol=s3\n', 'worker2 ice_rest'),
                 ('catalog/ice_rest.properties', properties, properties.replace('type=rest', 'type=hive_metastore'),
-                 'be2 ice_rest')):
+                 'worker2 ice_rest')):
             path = root / relative
             with self.subTest(relative=relative):
                 path.write_text(altered)
@@ -141,7 +141,7 @@ class GuestTest(unittest.TestCase):
 
     def test_golden_and_actual_role_and_cleanup_witnesses(self):
         procs = [{'role': role, 'pid': n+11, 'process_start_token': 's'+str(n)}
-                 for n, role in enumerate(('fe', 'be-0', 'be-1', 'be-2'))]
+                 for n, role in enumerate(('coordinator', 'worker-0', 'worker-1', 'worker-2'))]
         run = {'kind':'run','mode':'verify','source':{'commit':self.req['sha'],'dirty':False},
                'topology':{'cluster_mode':'cross-process','cluster_size':3}}
         case = {'kind':'case','case':workload.CASE,'suite':workload.SUITE,'status':'pass',

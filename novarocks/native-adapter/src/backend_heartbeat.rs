@@ -25,7 +25,6 @@ use std::sync::Arc;
 
 use novarocks_execution_contract::BackendProcessDescriptor;
 use novarocks_proto::novarocks as proto;
-use novarocks_proto_codec::membership::BackendProcessId;
 use novarocks_types::BackendProcessId as DomainBackendProcessId;
 use novarocks_worker::{WorkerAdmissionEpochAuthority, WorkerDrainState, WorkerServingState};
 
@@ -63,20 +62,8 @@ impl BackendHeartbeatResponder {
 
     pub fn respond(
         &self,
-        request: proto::HeartbeatRequest,
+        _request: proto::HeartbeatRequest,
     ) -> Result<proto::HeartbeatResponse, tonic::Status> {
-        let expected_process_id = request.expected_process_id.ok_or_else(|| {
-            tonic::Status::invalid_argument("heartbeat expected process id is required")
-        })?;
-        let expected_process_id = BackendProcessId::parse(expected_process_id)
-            .map_err(|error| tonic::Status::invalid_argument(error.to_string()))?
-            .domain()
-            .map_err(|error| tonic::Status::invalid_argument(error.to_string()))?;
-        if expected_process_id != self.process_id {
-            return Err(tonic::Status::failed_precondition(
-                "heartbeat expected backend process id does not match this backend",
-            ));
-        }
         let reported_state = reported_state(self.drain.snapshot())?;
         let num_cores = std::thread::available_parallelism()
             .map(|count| count.get() as u32)
@@ -154,22 +141,22 @@ mod tests {
         )
     }
 
-    fn request(process_id: BackendProcessId) -> proto::HeartbeatRequest {
-        proto::HeartbeatRequest {
-            expected_process_id: Some(proto::BackendProcessId {
-                value: process_id.to_bytes().to_vec(),
-            }),
-        }
-    }
-
     #[test]
     fn projects_worker_facts_into_a_running_heartbeat() {
         let (responder, process_id) = responder(Arc::new(WorkerDrainState::new()));
 
-        let response = responder.respond(request(process_id)).expect("heartbeat");
+        let response = responder
+            .respond(proto::HeartbeatRequest {})
+            .expect("heartbeat");
 
         assert!(response.num_cores >= 1);
-        assert!(response.descriptor.is_some());
+        let descriptor = novarocks_proto_codec::membership::BackendProcessDescriptor::parse(
+            response.descriptor.unwrap(),
+        )
+        .unwrap()
+        .to_contract()
+        .unwrap();
+        assert_eq!(descriptor.process_id(), process_id);
         assert_eq!(
             response.reported_state,
             proto::BackendReportedState::Running as i32
@@ -199,36 +186,5 @@ mod tests {
                 proto::BackendReportedState::Draining
             );
         }
-    }
-
-    #[test]
-    fn rejects_missing_invalid_and_foreign_process_id() {
-        let (responder, _process_id) = responder(Arc::new(WorkerDrainState::new()));
-
-        assert_eq!(
-            responder
-                .respond(proto::HeartbeatRequest {
-                    expected_process_id: None,
-                })
-                .expect_err("missing process id must fail")
-                .code(),
-            tonic::Code::InvalidArgument
-        );
-        assert_eq!(
-            responder
-                .respond(proto::HeartbeatRequest {
-                    expected_process_id: Some(proto::BackendProcessId { value: vec![1; 15] }),
-                })
-                .expect_err("invalid process id must fail")
-                .code(),
-            tonic::Code::InvalidArgument
-        );
-        assert_eq!(
-            responder
-                .respond(request(BackendProcessId::new_v7()))
-                .expect_err("foreign process id must fail")
-                .code(),
-            tonic::Code::FailedPrecondition
-        );
     }
 }

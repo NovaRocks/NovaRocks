@@ -31,8 +31,8 @@ use crate::{
     build_novarocks_command_with_profile, test_sessions::capture_command,
 };
 
-const ARTIFACT_SCHEMA_VERSION: u8 = 3;
-const PRODUCT_SCHEMA_VERSION: u64 = 1;
+const ARTIFACT_SCHEMA_VERSION: u8 = 4;
+const PRODUCT_SCHEMA_VERSION: u64 = 2;
 const MAX_PRINT_CONFIG_BYTES: u64 = 32 * 1024 * 1024;
 const FIXED_NO_PROXY: &str = "127.0.0.1,localhost";
 const FORMAL_SECRET_ENVIRONMENT: &[&str] = &[
@@ -243,12 +243,16 @@ fn capture_role(
     directory: &Path,
     environment: &BTreeMap<String, String>,
 ) -> Result<RoleConfigSemantics> {
-    let role = if index.is_none() { "fe" } else { "be" };
-    let slot = index.map_or_else(|| role.to_owned(), |index| format!("be-{index}"));
+    let role = if index.is_none() {
+        "coordinator"
+    } else {
+        "worker"
+    };
+    let slot = index.map_or_else(|| role.to_owned(), |index| format!("worker-{index}"));
     let emitted = root.join(format!("{slot}.json"));
     let stderr = root.join(format!("{slot}.stderr"));
     let launch =
-        build_novarocks_command_with_profile(input.binary, role, directory, input.launch_profile);
+        build_novarocks_command_with_profile(input.binary, directory, input.launch_profile);
     let mut command = Command::new(launch.get_program());
     command
         .args(launch.get_args())
@@ -370,20 +374,22 @@ mod tests {
 
     #[test]
     fn retains_the_product_configuration_report() {
-        let input = br#"{"schema_version":1,"outcome":"prepared","roles":[{"role":"fe","properties":[{"key":"query.max-memory","value":{"state":"unavailable","text":null}}]}],"diagnostics":[]}"#;
-        let report = decode_config(input, "fe", true).unwrap();
+        let input = br#"{"schema_version":2,"outcome":"prepared","roles":[{"role":"coordinator","properties":[{"key":"query.max-memory","value":{"state":"unavailable","text":null}}]}],"diagnostics":[]}"#;
+        let report = decode_config(input, "coordinator", true).unwrap();
         assert_eq!(
             report["roles"][0]["properties"][0]["key"],
             "query.max-memory"
         );
-        assert!(decode_config(input, "be", true).is_err());
-        assert!(decode_config(input, "fe", false).is_err());
+        assert!(decode_config(input, "worker", true).is_err());
+        assert!(decode_config(input, "coordinator", false).is_err());
+        let old = br#"{"schema_version":1,"outcome":"prepared","roles":[{"role":"coordinator"}]}"#;
+        assert!(decode_config(old, "coordinator", true).is_err());
     }
 
     #[test]
     fn failed_preparation_returns_the_exact_product_diagnostic() {
-        let input = br#"{"schema_version":1,"outcome":"rejected","roles":[{"role":"be"}],"diagnostics":[{"code":"unsupported","key":"plugin.dir"}]}"#;
-        let error = decode_config(input, "be", false).unwrap_err();
+        let input = br#"{"schema_version":2,"outcome":"rejected","roles":[{"role":"worker"}],"diagnostics":[{"code":"unsupported","key":"plugin.dir"}]}"#;
+        let error = decode_config(input, "worker", false).unwrap_err();
         assert_eq!(
             error.to_string(),
             r#"product rejected configuration: [{"code":"unsupported","key":"plugin.dir"}]"#

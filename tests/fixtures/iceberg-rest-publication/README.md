@@ -87,7 +87,7 @@ UEA7_USE_SHARED_MINIO=1 \
   tests/fixtures/iceberg-rest-publication/run-v11.sh
 ```
 
-The explicit `mv-publication-v11` SQL suite uses the same checked-in hook in a
+The seven explicit `mv_publication_*` cases in `mv-storage` use the same checked-in hook in a
 runner-owned private REST and MinIO project. The runner builds an image tagged
 with the hook source digest, starts the project with the publication-hook profile, and
 records the live image ID. One case holds an actual NovaRocks MV target commit
@@ -102,7 +102,14 @@ delegation after metadata refresh.
 source docker/iceberg-rest/runtime/current/env.sh
 NOVAROCKS_BIN="$PWD/target/dev-opt/novarocks" \
   cargo run --locked --manifest-path tests/sql/runner/Cargo.toml -- \
-  --config "$NOVAROCKS_SQL_TEST_CONFIG" --suite mv-publication-v11 \
+  --config "$NOVAROCKS_SQL_TEST_CONFIG" \
+  --member sql-case:mv-storage/mv_publication_external_held \
+  --member sql-case:mv-storage/mv_publication_full_refresh_retry \
+  --member sql-case:mv-storage/mv_publication_incremental_external_held \
+  --member sql-case:mv-storage/mv_publication_incremental_storage_moved \
+  --member sql-case:mv-storage/mv_publication_metadata_only_external_held \
+  --member sql-case:mv-storage/mv_publication_repartition_external_held \
+  --member sql-case:mv-storage/mv_publication_service_occ_conflict \
   --cluster-mode cross-process --cluster-size 3 --mode verify \
   --query-timeout 300 -j 1
 ```

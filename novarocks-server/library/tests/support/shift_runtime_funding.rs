@@ -304,7 +304,6 @@ fn source_for_arguments(
     let package = FragmentPackage::try_new(
         FragmentPackageInput {
             version: PlanVersionId::try_new([63; 16]).unwrap(),
-            required: RequiredContracts::default(),
             fragment,
             constants,
             pruning: FrozenFragmentPruning::try_new(id, vec![], &Control).unwrap(),

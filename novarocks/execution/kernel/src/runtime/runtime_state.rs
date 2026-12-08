@@ -155,6 +155,12 @@ impl RuntimeErrorState {
             RuntimeFailureControl::Local(_) => None,
         }
     }
+    pub(crate) fn execution_measurements(
+        &self,
+    ) -> Option<&crate::runtime::task_measurements::TaskExecutionMeasurements> {
+        self.task_execution_control()?.execution_measurements()
+    }
+
     pub fn for_task(
         control: std::sync::Arc<crate::runtime::task_control::TaskExecutionControl>,
     ) -> Self {
@@ -646,6 +652,12 @@ impl RuntimeState {
         self.last_report_exec_state_ns
             .compare_exchange(last_ns, now_ns, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
+    }
+
+    pub(crate) fn should_report_task_counters(&self) -> bool {
+        self.error_state
+            .execution_measurements()
+            .is_some_and(|measurements| measurements.claim_sample(monotonic_now_ns()))
     }
 }
 

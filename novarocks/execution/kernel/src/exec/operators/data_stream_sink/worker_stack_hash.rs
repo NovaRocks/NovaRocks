@@ -27,8 +27,8 @@ use novarocks_physical_plan::{
     FragmentCuts, FragmentId, FragmentOutputPort, FragmentPackage, FragmentPackageAdmission,
     FragmentPackageInput, FragmentSink, FrozenFragmentPruning, NodeId, OutputRole,
     PipelineDopDomain, PlanBuilder, PlanLimits, PlanVersionId, PropertyProofProjectionLimits,
-    RequiredContracts, ResultField, ResultPort, ResultValueDomain, RowMultiplicity,
-    StagePlacementPolicy, ValueOrigin, extract_fragment_packages,
+    ResultField, ResultPort, ResultValueDomain, RowMultiplicity, StagePlacementPolicy, ValueOrigin,
+    extract_fragment_packages,
 };
 use novarocks_type_contract::{
     CompileControlError, CompilePhase, EvaluationDemand, PureCompileControl, SemanticParameters,
@@ -167,7 +167,6 @@ pub(super) fn constant_key() -> (Arc<LocalProgram>, ProgramRootRef) {
     let package = FragmentPackage::try_new(
         FragmentPackageInput {
             version: PlanVersionId::try_new([220; 16]).unwrap(),
-            required: RequiredContracts::default(),
             constants,
             fragment,
 

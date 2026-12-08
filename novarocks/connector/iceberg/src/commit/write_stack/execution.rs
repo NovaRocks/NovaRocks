@@ -50,7 +50,6 @@ use crate::commit::data_writer::{
 };
 use crate::commit::frozen_write::{FrozenDataWriteFacts, staged_write_context_with_file_io};
 use crate::commit::report::{IcebergPartitionReport, partition_path_from_struct};
-use crate::commit::write_io::{build_staged_file_io, build_staged_file_io_with_creation};
 use crate::commit::write_stack::domain::{
     IcebergArtifactMetrics, IcebergArtifactPartition, IcebergCommitFragment,
     IcebergDataFileArtifact, IcebergEqualityDeleteFileArtifact, IcebergWriteBranch,
@@ -263,28 +262,32 @@ fn managed_writer_io(
     binding: &IcebergReadBinding,
     handle: &IcebergWriterHandle,
     physical: ConnectorWriterPhysicalContext,
+    written_bytes: Option<novarocks_spi::connector::ConnectorIoBytesRecorder>,
 ) -> Result<(crate::iceberg::io::FileIO, StagedPathJournal), ConnectorError> {
     let location = handle.table().data_location();
-    if handle.creation_scope().is_some() {
+    if let Some(scope) = handle.creation_scope() {
         let journal = StagedPathJournal::managed();
-        let file_io =
-            build_staged_file_io_with_creation(binding, location, handle, physical, &journal)?;
-        Ok((file_io, journal))
-    } else if handle.branch() == IcebergWriteBranch::Data {
-        binding.resolve_access(location).map_err(|cause| {
-            error(
-                ConnectorErrorKind::InvalidRequest,
-                format!("resolve Iceberg staged output {location}: {cause}"),
-            )
-        })?;
-        let journal = StagedPathJournal::default();
-        let file_io = crate::fs_io::build_tracked_staged_file_io(binding.clone(), journal.clone());
-        Ok((file_io, journal))
-    } else {
-        let file_io = build_staged_file_io(binding, location)
-            .map_err(|message| error(ConnectorErrorKind::InvalidRequest, message))?;
-        Ok((file_io, StagedPathJournal::default()))
+        let file_io = crate::fs_io::build_managed_file_io(
+            location,
+            binding.clone(),
+            scope,
+            physical,
+            handle.output().file_format(),
+            journal.clone(),
+            written_bytes,
+        )?;
+        return Ok((file_io, journal));
     }
+    binding.resolve_access(location).map_err(|cause| {
+        error(
+            ConnectorErrorKind::InvalidRequest,
+            format!("resolve Iceberg staged output {location}: {cause}"),
+        )
+    })?;
+    let journal = StagedPathJournal::default();
+    let tracked = (handle.branch() == IcebergWriteBranch::Data).then(|| journal.clone());
+    let file_io = crate::fs_io::build_task_writer_file_io(binding.clone(), tracked, written_bytes);
+    Ok((file_io, journal))
 }
 
 fn with_creation_receipt(
@@ -384,7 +387,12 @@ impl IcebergDataStackWriter {
                 "Iceberg data writer requires its admitted Task resource ledger",
             )
         })?;
-        let (file_io, staged_paths) = managed_writer_io(&binding, &handle, request.physical)?;
+        let (file_io, staged_paths) = managed_writer_io(
+            &binding,
+            &handle,
+            request.physical,
+            request.physical_written_bytes,
+        )?;
         let context = staged_write_context_with_file_io(&request.expected_schema, facts, file_io)
             .map_err(|message| error(ConnectorErrorKind::InvalidRequest, message))?;
         let cleanup = UnsealedWriterCleanup::new(
@@ -595,7 +603,12 @@ impl IcebergEqualityDeleteStackWriter {
         let target = equality_delete_target_from_recipe(recipe, &request.expected_schema)?;
         let equality_field_ids = recipe.field_ids();
         let binding = execution.binding.for_request(request.context.clone());
-        let (file_io, staged_paths) = managed_writer_io(&binding, &handle, request.physical)?;
+        let (file_io, staged_paths) = managed_writer_io(
+            &binding,
+            &handle,
+            request.physical,
+            request.physical_written_bytes,
+        )?;
         // One directory per query attempt, the same shape every other writer
         // stages into, so an abort has one prefix to clean.
         let staging_dir = format!(

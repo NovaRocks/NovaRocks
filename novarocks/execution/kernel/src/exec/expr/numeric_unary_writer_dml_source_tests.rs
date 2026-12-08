@@ -26,10 +26,9 @@ use novarocks_iceberg_functions::{ICEBERG_THETA_AGGREGATE_NAME, iceberg_theta_re
 use novarocks_physical_plan::{EdgeKind, NodeKind, PipelineDopDomain, PlanVersionId};
 use novarocks_spi::connector::write_stack::WriteTargetOrdinal;
 use novarocks_spi::connector::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorCodecRevision,
-    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId,
-    ConnectorWriteFieldToken, StatisticsArtifactIdentity, StatisticsRequiredAggregation,
-    StatisticsScanColumn,
+    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId, ConnectorWriteFieldToken,
+    StatisticsArtifactIdentity, StatisticsRequiredAggregation, StatisticsScanColumn,
 };
 use novarocks_sql::binding::SqlTableBindingAllocator;
 use novarocks_sql::compiler::{
@@ -155,7 +154,6 @@ fn source(
                 CatalogVersion::from_bytes([9; 32]),
             ),
             ConnectorCodecCategory::WriteHandle,
-            ConnectorCodecRevision::try_new(1).unwrap(),
         ),
         vec![7].into(),
     );
@@ -487,12 +485,7 @@ fn wide_collect_true_source() -> (
         catalog.clone(),
     );
     let handle = ConnectorEncodedPayload::new(
-        ConnectorEnvelopeHeader::new(
-            provider,
-            catalog,
-            ConnectorCodecCategory::WriteHandle,
-            ConnectorCodecRevision::try_new(1).unwrap(),
-        ),
+        ConnectorEnvelopeHeader::new(provider, catalog, ConnectorCodecCategory::WriteHandle),
         vec![31].into(),
     );
     let ordinal = WriteTargetOrdinal::try_new(0).unwrap();

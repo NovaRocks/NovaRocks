@@ -319,7 +319,6 @@ fn build_with_tail(
         FragmentPackage::try_new(
             FragmentPackageInput {
                 version: PlanVersionId::try_new([171; 16]).unwrap(),
-                required: RequiredContracts::default(),
                 fragment,
                 constants,
 

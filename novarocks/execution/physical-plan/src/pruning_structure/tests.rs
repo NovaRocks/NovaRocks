@@ -21,11 +21,11 @@ use crate::tests::unit_fixture::DefinitionFixture;
 use crate::*;
 use arrow_schema::DataType;
 use novarocks_connector_contract::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorCodecRevision,
-    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor,
-    ConnectorInstanceId, ConnectorProviderId, ConnectorReadBinding, ConnectorReadRelationKind,
-    ConnectorReadRelationPayload, ConnectorReadRelationRecipeDraft, ConnectorValue,
-    ConnectorValueType, Domain, FrozenConnectorScan, StaticScanAssignment,
+    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
+    ConnectorReadBinding, ConnectorReadRelationKind, ConnectorReadRelationPayload,
+    ConnectorReadRelationRecipeDraft, ConnectorValue, ConnectorValueType, Domain,
+    FrozenConnectorScan, StaticScanAssignment,
 };
 use novarocks_expression_types::{RootOrdinal, RootScope};
 use novarocks_type_contract::{
@@ -73,7 +73,6 @@ fn encoded(
             binding.descriptor().provider_id.clone(),
             binding.catalog_handle().clone(),
             category,
-            ConnectorCodecRevision::try_new(1).unwrap(),
         ),
         vec![byte].into(),
     )
@@ -365,7 +364,6 @@ fn package(
             constants: fixture_constants.for_fragment(&fragment),
 
             version,
-            required: RequiredContracts::default(),
             cuts: cuts.remove(&fragment.id()).unwrap(),
             fragment,
             pruning,

@@ -30,7 +30,7 @@ use novarocks_fs::{
 use novarocks_iceberg::catalog_config::IcebergS3DeploymentAuthority;
 use novarocks_server_application::{
     deployment_config::{PreparedCatalogDeployment, PreparedRoleCatalog},
-    launch::{ResolvedServerLaunch, parse_standalone_launch_args, resolve_server_launch},
+    launch::{ResolvedServerLaunch, parse_launch_args, resolve_server_launch},
 };
 use novarocks_spi::connector::{ConnectorInstanceId, StorageAccessDomainId};
 
@@ -166,9 +166,8 @@ async fn main() -> Result<()> {
             .as_deref()
             .context("missing required --access-domain")?,
     )?;
-    let launch = parse_standalone_launch_args(&[
-        "--role".to_owned(),
-        "be".to_owned(),
+    let launch = parse_launch_args(&[
+        "run".to_owned(),
         "--etc-dir".to_owned(),
         etc_dir.context("missing required --etc-dir")?,
     ])

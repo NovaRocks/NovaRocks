@@ -103,7 +103,7 @@ fn config(domain: RpcEndpointDomain) -> RpcIngressConfig {
     RpcIngressConfig {
         ordinary_running: usize::from(domain == RpcEndpointDomain::BackendData),
         ordinary_waiting: 0,
-        control_running: usize::from(domain != RpcEndpointDomain::FrontendMembership),
+        control_running: 1,
         control_waiting: 0,
         ordinary_response_max_bytes: 2048,
         control_response_max_bytes: CONTROL_RESPONSE_CAP,
@@ -136,7 +136,6 @@ async fn wrong_domain_and_retired_manifest_entries_refuse_before_body_handler_an
     for domain in [
         RpcEndpointDomain::BackendData,
         RpcEndpointDomain::BackendControl,
-        RpcEndpointDomain::FrontendMembership,
     ] {
         for contract in RPC_METHODS {
             if contract.method.is_allowed_at(domain) {
@@ -183,12 +182,11 @@ async fn unknown_paths_and_service_name_aliases_refuse_before_frontend_bypass() 
     for domain in [
         RpcEndpointDomain::BackendData,
         RpcEndpointDomain::BackendControl,
-        RpcEndpointDomain::FrontendMembership,
     ] {
         for path in [
             "/Other/Heartbeat",
             "/novarocks.NovaRocksGrpc/Unknown",
-            "/Other/AnnounceBackend",
+            "/novarocks.NovaRocksGrpc/AnnounceBackend",
             "/",
         ] {
             let observed = Arc::new(Observed::default());
@@ -207,7 +205,6 @@ async fn every_allowed_manifest_method_uses_its_domain_even_without_metrics() {
     for domain in [
         RpcEndpointDomain::BackendData,
         RpcEndpointDomain::BackendControl,
-        RpcEndpointDomain::FrontendMembership,
     ] {
         for contract in RPC_METHODS {
             if !contract.method.is_allowed_at(domain) {
@@ -229,7 +226,6 @@ async fn every_allowed_manifest_method_uses_its_domain_even_without_metrics() {
                             })
                         }
                         RpcEndpointDomain::BackendControl => Some("control"),
-                        RpcEndpointDomain::FrontendMembership => None,
                     },
                     expected_control_response_max_bytes: (domain
                         == RpcEndpointDomain::BackendControl

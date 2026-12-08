@@ -7,7 +7,7 @@ c1	c2
 -- types	varchar
 Explain String
 RUNTIME FILTER GRAPH
-  runtime filter channel 1
+  dynamic filter channel 1
     producer binding 1, fragment = 1, node = 4, expr = (b.k)
     consumer binding 1, fragment = 1, node = 5, expr = (p.k), activation = BlockingSnapshot
 PLAN FRAGMENT 0
@@ -59,7 +59,7 @@ c1	c2
 -- types	varchar
 Explain String
 RUNTIME FILTER GRAPH
-  runtime filter channel 1
+  dynamic filter channel 1
     producer binding 1, fragment = 1, node = 4, expr = (b.k)
     consumer binding 1, fragment = 2, node = 7, expr = (p.k), activation = BlockingSnapshot
 PLAN FRAGMENT 0

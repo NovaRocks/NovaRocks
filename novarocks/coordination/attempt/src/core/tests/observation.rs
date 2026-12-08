@@ -2335,6 +2335,7 @@ fn create_identity_mismatch_asks_qa_about_original_process_replacement() {
         };
         let refusal = AttemptFailure::TaskProtocol(Box::new(TaskExecutionError::OperationFailed {
             task: Some(task),
+            create_rejected_without_custody: true,
             participation,
             operation_id,
             kind: OperationKind::CreateTask,
@@ -2794,7 +2795,11 @@ fn pending_seal_recovers_only_after_exact_terminal_and_new_catch_up() {
                 negative(
                     at(1),
                     fact(ObservationFact::TaskConvergence(
-                        TaskConvergenceReceipt::actual_stopped(leaf, TaskConvergenceVersion::FIRST),
+                        TaskConvergenceReceipt::actual_stopped(
+                            leaf,
+                            TaskConvergenceVersion::FIRST,
+                            novarocks_execution_contract::TaskExecutionCounters::default(),
+                        ),
                     )),
                 ),
                 negative(at(1), complete(second.generation, 2)),

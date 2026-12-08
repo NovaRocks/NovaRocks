@@ -548,6 +548,7 @@ mod tests {
         let physical = ConnectorWriterPhysicalContext::new([1; 16], 2, [3; 16], 4, 5);
         let mut writer = observed
             .open_writer(ConnectorOpenWriterRequest {
+                physical_written_bytes: None,
                 resources: None,
                 handle: adapter().wrap_writer_handle(()),
                 target: target(),

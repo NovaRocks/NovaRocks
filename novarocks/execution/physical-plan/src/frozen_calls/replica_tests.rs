@@ -672,7 +672,6 @@ fn scalar_package_input(fixture: &Fixture) -> FragmentPackageInput {
     FragmentPackageInput {
         constants: ConstantPools::empty(),
         version: PlanVersionId::try_new([71; 16]).unwrap(),
-        required: RequiredContracts::default(),
         fragment: fixture.fragment.clone(),
 
         pruning: FrozenFragmentPruning::try_new(fixture.fragment.id(), vec![], &Control::default())

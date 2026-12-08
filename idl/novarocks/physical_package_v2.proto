@@ -39,7 +39,8 @@ import "result.proto";
 // field correspondences before the existing checked public constructors run.
 message FragmentPackage {
   bytes plan_version = 1; // Exactly 16 bytes; the all-zero value is invalid.
-  RequiredContracts required = 2;
+  reserved 2;
+  reserved "required";
   Fragment fragment = 3;
   novarocks.physical_type_v2.TypeTable types = 4;
   repeated SchemaDefinition schemas = 5;
@@ -71,10 +72,6 @@ message FragmentPackage {
   repeated FrozenWriteLayoutRecipe layouts = 26;
   reserved 27;
   reserved "source_constant_policy";
-}
-message RequiredContracts {
-  // Check the exact revision before interpreting the package's typed tables.
-  uint32 plan_contract_revision = 1;
 }
 message Fragment {
   uint32 id = 1;

@@ -130,6 +130,8 @@ SET SESSION enable_dynamic_filtering = false;
 
 -- @explain_contains=HASH JOIN
 -- @explain_not_contains=RUNTIME FILTER GRAPH
+-- @explain_not_contains=runtime filter channel
+-- @explain_not_contains=dynamic filter channel
 SELECT l.k
 FROM ${case_db}.i1_join_left l
 JOIN ${case_db}.i1_join_right r
@@ -146,6 +148,8 @@ ORDER BY l.k;
 -- @explain_contains=HASH JOIN
 -- @explain_contains=other:
 -- @explain_not_contains=RUNTIME FILTER GRAPH
+-- @explain_not_contains=runtime filter channel
+-- @explain_not_contains=dynamic filter channel
 SELECT count(*) AS cnt
 FROM (
     SELECT k, s
@@ -173,6 +177,8 @@ SET SESSION novarocks_disable_optimizer_rules = '';
 -- @result_contains=NEST LOOP JOIN
 -- @result_not_contains=HASH JOIN
 -- @result_not_contains=RUNTIME FILTER GRAPH
+-- @result_not_contains=runtime filter channel
+-- @result_not_contains=dynamic filter channel
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT l.k
 FROM ${case_db}.i1_join_left l

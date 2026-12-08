@@ -227,6 +227,7 @@ fn original_runtime_wakes_capacity_and_projects_isolated_failure() {
             participation: *participation,
             endpoint: novarocks_execution_contract::RuntimeEndpoint::new("127.0.0.1", 19091)
                 .unwrap(),
+            observation: None,
         })
         .collect();
     let activation = start.activation.identity;
@@ -775,6 +776,7 @@ fn bound_observation_backing_waits_for_actual_strong_weak_and_progress_aliases()
             participation: *participation,
             endpoint: novarocks_execution_contract::RuntimeEndpoint::new("127.0.0.1", 19091)
                 .unwrap(),
+            observation: None,
         })
         .collect();
     let max_step_work = start.minimum_core_step_units().unwrap() + OUTPUT_UNITS;

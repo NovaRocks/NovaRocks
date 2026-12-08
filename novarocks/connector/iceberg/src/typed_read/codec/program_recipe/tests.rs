@@ -262,13 +262,12 @@ impl Fixture {
         (execution, self.published_source.clone().unwrap_or(source))
     }
     fn build(&self) -> FrozenConnectorRead {
-        self.build_modified(None, None, None)
+        self.build_modified(None, None)
     }
     fn build_modified(
         &self,
         kind: Option<ConnectorReadRelationKind>,
         table_bytes: Option<bytes::Bytes>,
-        revision: Option<u32>,
     ) -> FrozenConnectorRead {
         let instance = ConnectorInstanceId::try_from_canonical("lake").unwrap();
         let binding = ConnectorReadBinding::new(
@@ -285,10 +284,6 @@ impl Fixture {
                     binding.descriptor().provider_id.clone(),
                     binding.catalog_handle().clone(),
                     category,
-                    ConnectorCodecRevision::try_new(
-                        revision.unwrap_or(ICEBERG_READ_CODEC_REVISION),
-                    )
-                    .unwrap(),
                 ),
                 bytes,
             )
@@ -478,14 +473,14 @@ fn the_frozen_read_recipe_distinguishes_zero_bytes_from_an_absent_target() {
     let encoded = codec
         .encode_read_table(&fixture.relation, execution)
         .unwrap();
-    let frozen = fixture.build_modified(None, Some(encoded.clone()), None);
+    let frozen = fixture.build_modified(None, Some(encoded.clone()));
     assert_unchanged(&frozen);
 
     let mut payload = crate::wire::dto::IcebergReadTablePayload::decode(encoded).unwrap();
     let settings = payload.execution.as_mut().unwrap();
     assert_eq!(settings.max_read_bytes, Some(0));
     settings.max_read_bytes = None;
-    let absent = fixture.build_modified(None, Some(payload.encode_to_vec().into()), None);
+    let absent = fixture.build_modified(None, Some(payload.encode_to_vec().into()));
     let error = ConnectorReadProgramRecipe::try_compile_with_provider(
         &absent,
         &IcebergReadRecipeCompiler,
@@ -899,29 +894,20 @@ fn complete_source_version_selection_evidence_distribution_and_coverage_mutation
 }
 
 #[test]
-fn complete_metadata_kind_relation_kind_revision_and_private_bytes_refuse() {
+fn complete_metadata_kind_relation_kind_and_private_bytes_refuse() {
     let fixture = system_fixture(IcebergSystemTableType::Snapshots);
     let mut wrong = fixture.clone();
     wrong.metadata = Some(ConnectorReadMetadataKind::try_new("$files").unwrap());
     assert_provider(&wrong.build(), ConnectorCodecErrorKind::InconsistentFields);
     let table = Fixture::table();
     assert_provider(
-        &table.build_modified(Some(ConnectorReadRelationKind::ChangeWindow), None, None),
+        &table.build_modified(Some(ConnectorReadRelationKind::ChangeWindow), None),
         ConnectorCodecErrorKind::InconsistentFields,
     );
     assert_provider(
-        &table.build_modified(None, Some(bytes::Bytes::new()), None),
+        &table.build_modified(None, Some(bytes::Bytes::new())),
         ConnectorCodecErrorKind::MissingField,
     );
-    let bad_revision = fixture.build_modified(None, None, Some(ICEBERG_READ_CODEC_REVISION - 1));
-    assert!(matches!(
-        ConnectorReadProgramRecipe::try_compile_with_provider(
-            &bad_revision,
-            &IcebergReadRecipeCompiler,
-            &Control::accept()
-        ),
-        Err(ConnectorReadProgramCompileError::Provider(_))
-    ));
 }
 
 #[test]
@@ -1155,7 +1141,7 @@ fn wide_fixture() -> Fixture {
 
 #[test]
 fn complete_read_three_control_causes_refuse_entry_before_private_decode() {
-    let frozen = Fixture::table().build_modified(None, Some(bytes::Bytes::new()), None);
+    let frozen = Fixture::table().build_modified(None, Some(bytes::Bytes::new()));
     for error in causes() {
         let control = Control {
             failure: Some((1, error.clone())),
@@ -1706,7 +1692,7 @@ fn frozen_provider_nominal_properties_distinguish_supported_and_retired_read_dom
 }
 
 #[test]
-fn complete_nominal_table_and_window_use_exact_declarations_and_refuse_old_revisions() {
+fn complete_nominal_table_and_window_use_exact_declarations() {
     use crate::schema_mapping::nominal_declaration::NominalSourceDomain;
     let schema = Schema::builder()
         .with_fields(vec![
@@ -1754,43 +1740,8 @@ fn complete_nominal_table_and_window_use_exact_declarations_and_refuse_old_revis
     };
     let fixture = published(&fixture);
     assert_unchanged(&fixture.build());
-    for revision in [2, 3, 4, 5, 6, 7, 9] {
-        let old = fixture.build_modified(None, None, Some(revision));
-        assert_provider(&old, ConnectorCodecErrorKind::VersionMismatch);
-    }
-    for revision in [3, 4, 5, 6, 7, 9] {
-        let old = fixture.build_modified(
-            None,
-            Some(bytes::Bytes::from_static(b"invalid private body")),
-            Some(revision),
-        );
-        let error = ConnectorReadProgramRecipe::try_compile_with_provider(
-            &old,
-            &IcebergReadRecipeCompiler,
-            &Control::accept(),
-        )
-        .unwrap_err();
-        let ConnectorReadProgramCompileError::Provider(error) = error else {
-            panic!("expected exact provider ABI rejection");
-        };
-        assert_eq!(error.kind(), &ConnectorCodecErrorKind::VersionMismatch);
-        assert_eq!(error.path().to_string(), "header.codec_revision");
-    }
-    let invalid_current = fixture.build_modified(
-        None,
-        Some(bytes::Bytes::from_static(b"invalid private body")),
-        None,
-    );
-    let error = ConnectorReadProgramRecipe::try_compile_with_provider(
-        &invalid_current,
-        &IcebergReadRecipeCompiler,
-        &Control::accept(),
-    )
-    .unwrap_err();
-    assert!(
-        matches!(error, ConnectorReadProgramCompileError::Provider(ref error)
-        if error.kind() != &ConnectorCodecErrorKind::VersionMismatch)
-    );
+    let invalid = fixture.build_modified(None, Some(bytes::Bytes::from_static(&[0x80])));
+    assert_provider(&invalid, ConnectorCodecErrorKind::InvalidValue);
     let mut wrong = fixture.clone();
     let mut wrong_declarations = domains.clone();
     wrong_declarations.insert(3, NominalSourceDomain::Hll);

@@ -4,13 +4,13 @@
 
 ## 静态起步配置
 
-从 `novarocks-fe.example/` 与 `novarocks-be.example/` 复制角色配置目录，
+从 `novarocks-coordinator.example/` 与 `novarocks-worker.example/` 复制角色配置目录，
 为参与同一 catalog 的角色安装声明模板到各自的 `catalog/`。公共配置中的
 `catalog.management` 缺省为 `static`。FE 的关闭配置写入 `novarocks.properties`。
 
 ```properties
-novarocks.server.frontend-drain-timeout-ms=300000
-novarocks.server.frontend-cleanup-timeout-ms=30000
+novarocks.server.coordinator-drain-timeout-ms=300000
+novarocks.server.coordinator-cleanup-timeout-ms=30000
 ```
 
 Kubernetes 可将目录作为只读 ConfigMap/Secret volume 挂载。SQLite carrier 可放在 `emptyDir`，新进程从角色属性重建 catalog，FE 的其它本地 accelerator 状态按原 owner 重建。迁移现有 v3 快照时按[角色本地 catalog 部署](catalogs.md)转换目录和物理授权。

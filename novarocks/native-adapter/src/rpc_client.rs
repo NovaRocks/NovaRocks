@@ -73,7 +73,6 @@ fn exchange_rpc_status(status: tonic::Status) -> ExchangeRpcFailure {
 
 /// BE-origin methods use this role-local cache. Exchange unit methods share a
 /// physical connection owner; manifest routing still names the exact RPC.
-/// Membership has no BE peer identity.
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub(crate) struct RpcChannelKey {
     backend_process_id: Option<BackendProcessId>,
@@ -97,20 +96,13 @@ impl RpcChannelKey {
         method: RpcMethod,
     ) -> Result<Self, String> {
         match (method.contract().traffic, backend_process_id) {
-            (RpcTrafficClass::Exchange | RpcTrafficClass::RuntimeFilter, Some(_))
-            | (RpcTrafficClass::Membership, None) => Ok(Self {
+            (RpcTrafficClass::Exchange | RpcTrafficClass::RuntimeFilter, Some(_)) => Ok(Self {
                 backend_process_id,
                 endpoint,
                 method: crate::rpc_channel_identity::connection_owner_method(method),
             }),
             _ => Err("RPC outbound method requires its exact frozen peer domain".to_owned()),
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn membership(endpoint: RpcEndpoint) -> Self {
-        Self::new(None, endpoint, RpcMethod::AnnounceBackend)
-            .expect("the RPC manifest assigns announcement to membership")
     }
 }
 
@@ -238,14 +230,6 @@ impl RpcClient {
         crate::rpc_server::observe_rpc_work(owner, || call).await
     }
 
-    pub fn new_membership_endpoint(runtime: BackendDataRuntime, endpoint: RpcEndpoint) -> Self {
-        Self {
-            runtime,
-            endpoint,
-            backend_process_id: None,
-        }
-    }
-
     pub fn new_backend_endpoint(
         runtime: BackendDataRuntime,
         endpoint: RpcEndpoint,
@@ -313,40 +297,6 @@ impl RpcClient {
             .map_err(|error| format!("transmit_runtime_filter_envelope rpc failed: {error}"))
         };
         crate::rpc_server::observe_rpc_work(owner, || call).await
-    }
-
-    pub fn blocking_announce_backend_with_timeout(
-        &self,
-        request: proto::AnnounceBackendRequest,
-        timeout: Duration,
-    ) -> Result<proto::AnnounceBackendResponse, String> {
-        let owner = self.runtime.transport_memory_observation().cloned();
-        let call = async {
-            let deadline_at = tokio::time::Instant::now() + timeout;
-            let mut client = self
-                .make_deadline_async_client(
-                    "announce_backend",
-                    RpcMethod::AnnounceBackend,
-                    deadline_at,
-                )
-                .await?;
-            let remaining = deadline_at.saturating_duration_since(tokio::time::Instant::now());
-            if remaining.is_zero() {
-                return Err(
-                    "announce_backend deadline exceeded before unary RPC submission".to_string(),
-                );
-            }
-            let mut request = Request::new(request);
-            request.set_timeout(remaining);
-            let response = tokio::time::timeout_at(deadline_at, client.announce_backend(request))
-                .await
-                .map_err(|_| "announce_backend deadline exceeded during unary RPC".to_string())?
-                .map_err(|error| format!("announce_backend rpc failed: {error}"))?
-                .into_inner();
-            Ok(response)
-        };
-        self.runtime
-            .block_on(crate::rpc_server::observe_rpc_work(owner, || call))
     }
 }
 

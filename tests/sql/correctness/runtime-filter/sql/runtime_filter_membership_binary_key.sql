@@ -36,6 +36,8 @@ SET SESSION novarocks_global_runtime_filter_probe_min_selectivity = 0.0;
 SET SESSION enable_dynamic_filtering = true;
 -- @explain_contains=HASH JOIN
 -- @explain_not_contains=RUNTIME FILTER GRAPH
+-- @explain_not_contains=runtime filter channel
+-- @explain_not_contains=dynamic filter channel
 SELECT p.id
 FROM ${case_db}.rf_membership_binary_probe p
 JOIN ${case_db}.rf_membership_binary_build b ON p.k = b.k

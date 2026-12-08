@@ -30,11 +30,19 @@ import fixture_runtime as runtime
 SCHEMA = 2
 # Presentation changes get a fresh immutable identity without rewriting files
 # still pinned by an existing consumer. Readers verify older schema-2 records.
-RENDERER_REVISION = 14
+ROLE_VOCABULARY_REVISION = 16
+RENDERER_REVISION = ROLE_VOCABULARY_REVISION
 REST_ONLY_REVISION = 14
 ROLE_CATALOGS_REVISION = 10
 ROLE_DIRECTORIES_REVISION = 11
-ROLE_INSTANCES = ("fe", "be0", "be1", "be2")
+# Stable slots keep installation IDs and application data roots across publication revisions.
+STABLE_ROLE_SLOTS = {
+    "coordinator": "fe",
+    "worker0": "be0",
+    "worker1": "be1",
+    "worker2": "be2",
+}
+ROLE_INSTANCES = tuple(STABLE_ROLE_SLOTS)
 LEGACY_CATALOG_SQL = "ice-rest-catalog.sql"
 _LEGACY_ROLE_CONFIGS = ("fe.toml", "be.toml")
 _PUBLICATION_LINKS = tuple(name for name in runtime.ENTRY_FILES if name not in _LEGACY_ROLE_CONFIGS)
@@ -48,10 +56,11 @@ _ROLE_INPUTS = (
 _LEGACY_ROLE_INPUTS = (*_ROLE_INPUTS, "novarocks/catalog/ice_hadoop.properties")
 
 
-def role_etc_path(instance):
+def role_etc_path(instance, revision=ROLE_VOCABULARY_REVISION):
     if instance not in ROLE_INSTANCES:
         raise ValueError(f"Invalid role instance: {instance}")
-    return f"roles/{instance}"
+    name = STABLE_ROLE_SLOTS[instance] if revision < ROLE_VOCABULARY_REVISION else instance
+    return f"roles/{name}"
 
 
 def files_for_renderer(revision):
@@ -66,7 +75,7 @@ def files_for_renderer(revision):
             for part in (f"{role}.toml", *role_inputs)
         ))
     return (*_PUBLICATION_LINKS, *(
-        f"{role_etc_path(instance)}/{part}" for instance in ROLE_INSTANCES
+        f"{role_etc_path(instance, revision)}/{part}" for instance in ROLE_INSTANCES
         for part in ("node.properties", "config.properties", "novarocks.properties", "jvm.config", *role_inputs)
     ))
 

@@ -698,6 +698,7 @@ mod tests {
                         BackendProcessId::try_from_bytes(operation.to_bytes()).unwrap(),
                     ),
                     endpoint: RuntimeEndpoint::new("127.0.0.1", 1234).unwrap(),
+                    observation: None,
                 }
             })
             .collect();

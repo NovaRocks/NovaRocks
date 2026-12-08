@@ -543,6 +543,7 @@ async fn rejected_establish(case: Case) {
         Arc::from([FrozenMember {
             participation,
             endpoint,
+            observation: None,
         }]),
         clock.clone(),
     );

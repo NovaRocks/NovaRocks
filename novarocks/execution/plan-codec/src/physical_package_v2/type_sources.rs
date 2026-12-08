@@ -857,7 +857,6 @@ mod tests {
                 provider,
                 catalog,
                 c::ConnectorCodecCategory::WriteHandle,
-                c::ConnectorCodecRevision::try_new(1).unwrap(),
             ),
             vec![7u8].into(),
         );

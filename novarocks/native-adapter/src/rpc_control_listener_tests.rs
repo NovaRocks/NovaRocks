@@ -138,12 +138,6 @@ impl NovaRocksGrpc for ProbeService {
     ) -> Result<tonic::Response<catalog::PruneCatalogsResponse>, tonic::Status> {
         panic!("unexpected generated handler: prune_catalogs")
     }
-    async fn announce_backend(
-        &self,
-        _request: tonic::Request<proto::AnnounceBackendRequest>,
-    ) -> Result<tonic::Response<proto::AnnounceBackendResponse>, tonic::Status> {
-        panic!("unexpected generated handler: announce_backend")
-    }
     async fn fetch_catalog_manifest_page(
         &self,
         _request: tonic::Request<proto::FetchCatalogManifestPageRequest>,
@@ -227,7 +221,6 @@ fn start(
     let class = match domain {
         RpcEndpointDomain::BackendData => TransportClass::Data,
         RpcEndpointDomain::BackendControl => TransportClass::Control,
-        RpcEndpointDomain::FrontendMembership => unreachable!(),
     };
     RpcListener::start_with_admission(
         "127.0.0.1",
@@ -495,7 +488,6 @@ async fn saturated(blocked: TransportClass, expected: usize) {
             &mut data_client,
             &data_observation,
         ),
-        TransportClass::Membership => panic!("Backend has no membership listener"),
     };
     assert_eq!(factory.handshake_positions(blocked), expected);
     // Every position below is an actual accepted TCP socket withholding the
@@ -545,7 +537,6 @@ async fn saturated(blocked: TransportClass, expected: usize) {
             );
             assert_eq!(observation.data.load(Ordering::SeqCst), 2);
         }
-        TransportClass::Membership => panic!("Backend has no membership listener"),
     }
     // Both entrypoints receive their stop signal before either actor join.
     data.begin_stop();
@@ -588,7 +579,6 @@ fn mismatched_domain_and_stock_class_refuse_before_address_resolution() {
     for (domain, class) in [
         (RpcEndpointDomain::BackendData, TransportClass::Control),
         (RpcEndpointDomain::BackendControl, TransportClass::Data),
-        (RpcEndpointDomain::FrontendMembership, TransportClass::Data),
     ] {
         let outcome = RpcListener::start_with_admission(
             "not-a-real-rpc-endpoint.invalid",

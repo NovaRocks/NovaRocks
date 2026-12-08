@@ -2487,10 +2487,10 @@ mod tests {
         use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
         use novarocks_query::preparation::CompletedPhysicalPlanCandidate;
         use novarocks_spi::connector::{
-            CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorCodecRevision,
-            ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor,
-            ConnectorInstanceId, ConnectorProviderId, ConnectorWriteFieldBinding,
-            ConnectorWriteFieldToken, ConnectorWriteInputShape,
+            CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+            ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId,
+            ConnectorProviderId, ConnectorWriteFieldBinding, ConnectorWriteFieldToken,
+            ConnectorWriteInputShape,
         };
         use novarocks_sql::binding::SqlTableBindingAllocator;
         use novarocks_sql::compiler::{
@@ -2590,12 +2590,7 @@ mod tests {
             catalog.clone(),
         );
         let handle = ConnectorEncodedPayload::new(
-            ConnectorEnvelopeHeader::new(
-                provider,
-                catalog,
-                ConnectorCodecCategory::WriteHandle,
-                ConnectorCodecRevision::try_new(1).unwrap(),
-            ),
+            ConnectorEnvelopeHeader::new(provider, catalog, ConnectorCodecCategory::WriteHandle),
             bytes::Bytes::from_static(b"wide-statistics-owned-test-handle"),
         );
         let ordinal = WriteTargetOrdinal::try_new(0).unwrap();
@@ -3047,8 +3042,8 @@ mod tests {
         byte: u8,
     ) -> novarocks_connector_contract::ConnectorEncodedPayload {
         use novarocks_connector_contract::{
-            CatalogHandle, CatalogVersion, ConnectorCodecRevision, ConnectorEnvelopeHeader,
-            ConnectorInstanceId, ConnectorProviderId,
+            CatalogHandle, CatalogVersion, ConnectorEnvelopeHeader, ConnectorInstanceId,
+            ConnectorProviderId,
         };
         novarocks_connector_contract::ConnectorEncodedPayload::new(
             ConnectorEnvelopeHeader::new(
@@ -3058,7 +3053,6 @@ mod tests {
                     CatalogVersion::from_bytes([3; 32]),
                 ),
                 category,
-                ConnectorCodecRevision::try_new(1).expect("codec revision"),
             ),
             vec![byte].into(),
         )

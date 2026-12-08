@@ -308,7 +308,7 @@ pub struct RpcIngressService<S> {
 impl<S> RpcIngressService<S> {
     /// Install one explicit endpoint domain. The service name is diagnostic;
     /// only exact frozen manifest paths admit requests. Metrics never select
-    /// admission behavior or the frontend bypass.
+    /// admission behavior.
     pub fn new(
         inner: S,
         config: RpcIngressConfig,
@@ -349,22 +349,13 @@ impl<S> RpcIngressService<S> {
                 novarocks_result_types::RootProfileV1::ENVELOPE_BYTES,
             ),
             control: Gate::new(
-                if domain != RpcEndpointDomain::FrontendMembership {
-                    config.control_running
-                } else {
-                    0
+                config.control_running,
+                config.control_waiting,
+                match domain {
+                    RpcEndpointDomain::BackendData => "exchange_control",
+                    RpcEndpointDomain::BackendControl => "control",
                 },
-                if domain != RpcEndpointDomain::FrontendMembership {
-                    config.control_waiting
-                } else {
-                    0
-                },
-                if domain == RpcEndpointDomain::BackendData {
-                    "exchange_control"
-                } else {
-                    "control"
-                },
-                backend_metrics && domain != RpcEndpointDomain::FrontendMembership,
+                backend_metrics,
                 config.control_request_max_bytes,
             ),
             config,
@@ -470,15 +461,6 @@ where
             },
             None => None,
         };
-        if self.domain == RpcEndpointDomain::FrontendMembership {
-            // Membership has no BE task gate. Its transport stream position
-            // still precedes dispatch and follows the response body's exit.
-            let mut inner = self.inner.clone();
-            return Box::pin(async move {
-                let response = inner.ready().await?.call(request).await?;
-                Ok(response.map(|body| RpcLaneStreamBody::boxed(body, stream)))
-            });
-        }
         let class = self.classify(method);
         let gate = match class {
             MethodClass::Control | MethodClass::ControlStream => self.control.clone(),
@@ -1273,7 +1255,7 @@ mod tests {
         let registry = backend_metrics::BackendMetricsRegistry::new().unwrap();
         let has_used = |rendered: &str, value: i64| {
             rendered.lines().any(|line| {
-                line.starts_with("novarocks_backend_rpc_ingress_slots{")
+                line.starts_with("novarocks_rpc_ingress_slots{")
                     && line.contains("class=\"test_current_holder\"")
                     && line.contains("dimension=\"used\"")
                     && line.contains("phase=\"running\"")
@@ -1291,41 +1273,6 @@ mod tests {
         drop(permit);
         let rendered = backend_metrics::render_metrics(&registry).unwrap();
         assert!(has_used(&rendered, 0));
-    }
-
-    #[tokio::test]
-    async fn frontend_listener_bypasses_backend_task_gate() {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let observed = Arc::clone(&calls);
-        let service = tower::service_fn(move |_request: Request<Body>| {
-            let observed = Arc::clone(&observed);
-            async move {
-                observed.fetch_add(1, Ordering::Relaxed);
-                Ok::<_, Infallible>(Response::new(tonic::body::empty_body()))
-            }
-        });
-        let config = RpcIngressConfig {
-            ordinary_running: 0,
-            control_running: 0,
-            ..RpcIngressConfig::default()
-        };
-        let response = RpcIngressService::new(
-            service,
-            config,
-            "Ignored",
-            false,
-            RpcEndpointDomain::FrontendMembership,
-        )
-        .oneshot(
-            Request::builder()
-                .uri(RpcMethod::AnnounceBackend.contract().path)
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-        assert_eq!(response.status(), axum::http::StatusCode::OK);
-        assert_eq!(calls.load(Ordering::Relaxed), 1);
     }
 
     #[tokio::test]

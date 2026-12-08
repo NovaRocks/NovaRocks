@@ -2191,46 +2191,8 @@ impl FrontendApplicationHost {
         Arc::clone(self.topology()) as Arc<dyn crate::topology::BackendClusterSnapshotReader>
     }
 
-    pub fn start_report_server(
-        &self,
-        bind_addr: std::net::SocketAddr,
-        native_trust: Arc<RpcTrust>,
-        rpc_transport: FrontendRpcTransport,
-        rpc_ingress: novarocks_native_adapter::rpc_server::RpcIngressConfig,
-    ) -> Result<crate::rpc::report_server::FrontendReportListener, FrontendApplicationError> {
-        crate::rpc::report_server::FrontendReportListener::start(
-            bind_addr,
-            self.backend_membership_ingress(),
-            self.lifecycle_convergence_reader(),
-            native_trust,
-            rpc_transport,
-            rpc_ingress,
-            self.data_runtime.transport_admission().clone(),
-        )
-        .map_err(FrontendApplicationError::server)
-    }
-
-    /// Starts the Frontend report listener from Server-composed bind and trust
-    /// material.
-    pub fn start_report_server_from_host(
-        &self,
-        host: &str,
-        port: u16,
-        native_trust: Arc<RpcTrust>,
-        rpc_transport: FrontendRpcTransport,
-        rpc_ingress: novarocks_native_adapter::rpc_server::RpcIngressConfig,
-    ) -> Result<crate::rpc::report_server::FrontendReportListener, FrontendApplicationError> {
-        crate::rpc::report_server::FrontendReportListener::start_from_host(
-            host,
-            port,
-            self.backend_membership_ingress(),
-            self.lifecycle_convergence_reader(),
-            native_trust,
-            rpc_transport,
-            rpc_ingress,
-            self.data_runtime.transport_admission().clone(),
-        )
-        .map_err(FrontendApplicationError::server)
+    pub(crate) fn rpc_trust(&self) -> Arc<RpcTrust> {
+        Arc::clone(self.data_runtime.native_trust())
     }
 
     pub(crate) fn lifecycle_convergence_reader(&self) -> Arc<dyn QueryLifecycleConvergenceReader> {
@@ -2900,7 +2862,6 @@ mod tests {
                 .unwrap(),
             Duration::from_secs(1),
             1,
-            Duration::from_secs(1),
         )
         .unwrap();
         let mut host_receiving_11 = None;
@@ -3010,7 +2971,6 @@ mod tests {
                 .unwrap(),
             Duration::from_secs(1),
             1,
-            Duration::from_secs(1),
         )
         .expect("valid frontend backend config");
         let mut host_receiving_10 = None;

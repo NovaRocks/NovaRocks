@@ -28,7 +28,7 @@ use crate::{FieldPath, ProtocolError, ProtocolErrorKind};
 ///
 /// The public codec deliberately retains only the provider-neutral envelope.
 /// The installed provider binding validates provider, catalog generation and
-/// codec revision before interpreting the private bytes.
+/// payload category before interpreting the private bytes.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ValidatedWriterHandle {
     provider_payload: ConnectorEncodedPayload,
@@ -85,8 +85,8 @@ impl ValidatedWriterHandle {
 mod tests {
     use bytes::Bytes;
     use novarocks_spi::connector::{
-        CatalogHandle, CatalogVersion, ConnectorCodecRevision, ConnectorEnvelopeHeader,
-        ConnectorInstanceId, ConnectorProviderId,
+        CatalogHandle, CatalogVersion, ConnectorEnvelopeHeader, ConnectorInstanceId,
+        ConnectorProviderId,
     };
 
     use super::*;
@@ -98,7 +98,6 @@ mod tests {
                 ConnectorProviderId::parse("test").unwrap(),
                 CatalogHandle::new(catalog, CatalogVersion::from_bytes([7; 32])),
                 category,
-                ConnectorCodecRevision::try_new(1).unwrap(),
             ),
             Bytes::from_static(b"private"),
         );

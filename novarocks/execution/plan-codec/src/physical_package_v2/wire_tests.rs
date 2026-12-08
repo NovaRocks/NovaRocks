@@ -100,9 +100,6 @@ fn generated_dto_presence_survives_byte_admission_without_semantic_publication()
     let model = model();
     let source = wire::FragmentPackage {
         plan_version: vec![7; 16],
-        required: Some(wire::RequiredContracts {
-            plan_contract_revision: 2,
-        }),
         fragment: Some(wire::Fragment {
             id: u32::MAX,
             root_node_id: Some(0),
@@ -138,7 +135,7 @@ fn generated_dto_presence_survives_byte_admission_without_semantic_publication()
     // required semantic tables. No checked PhysicalPlan package is returned.
     let empty = decode(&[], &model, &Control::default(), &mut Vec::new()).unwrap();
     assert!(empty.fragment.is_none());
-    assert!(empty.required.is_none());
+    assert!(empty.plan_version.is_empty());
     assert!(empty.calls.is_none());
 }
 
@@ -147,8 +144,8 @@ fn original_prost_unknown_groups_noncanonical_and_overwritten_fields_remain_auth
     let model = model();
     let mut raw = length_delimited(1, &[3; 16]);
     raw.extend(length_delimited(1, &[9; 16]));
-    // Real RequiredContracts revision with a legal noncanonical varint.
-    raw.extend(length_delimited(2, &[0x08, 0x82, 0x00]));
+    // Fragment.id encoded as a legal noncanonical varint.
+    raw.extend(length_delimited(3, &[0x08, 0x82, 0x00]));
     encode_key(9900, WireType::StartGroup, &mut raw);
     encode_key(9901, WireType::Varint, &mut raw);
     encode_varint(u64::MAX, &mut raw);
@@ -160,7 +157,7 @@ fn original_prost_unknown_groups_noncanonical_and_overwritten_fields_remain_auth
         wire::FragmentPackage::decode(raw.as_slice()).unwrap()
     );
     assert_eq!(actual.plan_version, vec![9; 16]);
-    assert_eq!(actual.required.unwrap().plan_contract_revision, 2);
+    assert_eq!(actual.fragment.unwrap().id, 2);
     let projection = model
         .preflight(&raw, limits(), &Control::default())
         .unwrap();

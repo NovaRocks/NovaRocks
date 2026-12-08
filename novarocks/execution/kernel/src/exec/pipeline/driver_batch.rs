@@ -688,6 +688,7 @@ pub(crate) enum Poll {
 
 pub(crate) struct Retirement {
     driver: Option<ManuallyDrop<PipelineDriver>>,
+    measurement_phase: super::super::driver::DriverMeasurementPhase,
     completion: Option<ManuallyDrop<Arc<DriverGroupCompletion>>>,
     context: Option<ManuallyDrop<Arc<TaskContext>>>,
     live_guard: Option<ManuallyDrop<Option<LiveDriverGuard>>>,
@@ -727,6 +728,7 @@ impl Retirement {
             scheduler: Some(ManuallyDrop::new(scheduler)),
             last: false,
             driver: Some(ManuallyDrop::new(driver)),
+            measurement_phase: super::super::driver::DriverMeasurementPhase::Prepared,
             completion: Some(ManuallyDrop::new(completion)),
             context: Some(ManuallyDrop::new(task_ctx)),
             live_guard: Some(ManuallyDrop::new(driver_live_guard)),
@@ -889,6 +891,7 @@ impl Retirement {
                 }
             }
             let driver = self.driver.take().expect("one actual driver destructor");
+            self.measurement_phase = driver.measurement_phase();
             self.phases[3].run(
                 control,
                 ExecutionReason::DriverRetirementDriverDrop.code().get(),
@@ -958,10 +961,14 @@ impl Retirement {
         // This is not ordinary Drop: the real driver and its context/lease
         // already returned from their explicit once destructors.
         let completion = self.completion.as_ref().expect("original completion");
+        let measurement_phase = self.measurement_phase;
         if let Some(last) = self.phases[6].run(
             control,
             ExecutionReason::DriverRetirementCompletion.code().get(),
-            || completion.driver_finished(),
+            || {
+                measurement_phase.retire(control);
+                completion.driver_finished()
+            },
         ) {
             self.last = last;
         }

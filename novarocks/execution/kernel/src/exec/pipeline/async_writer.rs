@@ -2424,6 +2424,7 @@ pub(crate) mod tests {
 
     fn request() -> ConnectorOpenWriterRequest {
         ConnectorOpenWriterRequest {
+            physical_written_bytes: None,
             resources: None,
             handle: writer_handle(),
             target: target(0),

@@ -37,8 +37,7 @@ use novarocks_physical_plan::{
     FragmentPackageAdmission, FragmentPackageInput, FragmentSink, FrozenFragmentPruning,
     JoinDistribution, JoinKey, JoinKind, JoinSide, NestLoopJoinDistribution, NodeId, NodeKind,
     PhysicalProperties, PipelineDopDomain, PlanLimits, PlanVersionId,
-    PropertyProofProjectionLimits, RequiredContracts, ResultField, ResultPort, RowMultiplicity,
-    ValueId, ValueOrigin,
+    PropertyProofProjectionLimits, ResultField, ResultPort, RowMultiplicity, ValueId, ValueOrigin,
 };
 use novarocks_type_contract::{
     CompileControlError, CompilePhase, EvaluationDemand, FunctionValueType, PureCompileControl,
@@ -482,7 +481,6 @@ fn publish(
             FragmentPackageInput {
                 constants,
                 version: PlanVersionId::try_new([41; 16]).unwrap(),
-                required: RequiredContracts::default(),
                 fragment,
 
                 pruning: FrozenFragmentPruning::try_new(id, vec![], &Control).unwrap(),

@@ -172,6 +172,44 @@ pub(crate) struct OriginalComputationStart {
     pub(crate) input: Option<novarocks_query::api::OriginalLogicalStartInput>,
     pub(crate) ready: Option<QueryExecutionFuture>,
     pub(crate) exit: Option<novarocks_query::api::LogicalExecutionExitObserver>,
+    statement_execution: Option<StatementExecutionProjection>,
+    auxiliary: bool,
+}
+
+#[derive(Clone)]
+pub(crate) struct StatementExecutionProjection {
+    pub(crate) writer: novarocks_query::query_control::StatementExecutionWriter,
+    pub(crate) output: bool,
+    pub(crate) retention: Option<novarocks_workload_control::ResultWindowAlias>,
+}
+
+impl OriginalComputationStart {
+    pub(crate) fn bind_statement_execution(
+        &mut self,
+        owner: &novarocks_query::session_control::GovernedActionContext<'_>,
+    ) {
+        if self.statement_execution.is_none()
+            && let Some(writer) = owner.statement_execution_writer()
+        {
+            let retention = owner
+                .result_window_alias()
+                .filter(|retention| retention.is_for_scope(owner.scope()));
+            self.statement_execution = Some(StatementExecutionProjection {
+                writer,
+                output: !self.auxiliary,
+                retention,
+            });
+        }
+    }
+
+    pub(crate) fn use_as_auxiliary(&mut self) {
+        debug_assert!(self.statement_execution.is_none());
+        self.auxiliary = true;
+    }
+
+    pub(super) fn statement_execution(&self) -> Option<StatementExecutionProjection> {
+        self.statement_execution.clone()
+    }
 }
 
 /// Original first-attempt ownership established before domain preparation.

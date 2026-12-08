@@ -63,8 +63,8 @@ impl Scenario for ExampleRoleDirectories {
         let template = root.join("role-template");
         fs::create_dir(&template)?;
         for (role, example) in [
-            ("fe", "novarocks-fe.example"),
-            ("be", "novarocks-be.example"),
+            ("fe", "novarocks-coordinator.example"),
+            ("be", "novarocks-worker.example"),
         ] {
             let source = repository.join(example);
             let copy = template.join(role);

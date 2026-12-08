@@ -336,7 +336,7 @@ class InputBuilder:
         if receipt.get("schema") != 1:
             raise FixtureInputError(f"unknown fixture directory receipt schema: {destination}")
         # Reuse a published directory without reading its role files or recreating dependencies.
-        outputs[name] = {**receipt, "frontend": str(destination / "fe"), "backend": str(destination / "be")}
+        outputs[name] = {**receipt, "coordinator": str(destination / "fe"), "worker": str(destination / "be")}
         return outputs[name]
 
     def prepare(self, consumer):

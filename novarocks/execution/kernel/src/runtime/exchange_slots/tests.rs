@@ -146,6 +146,7 @@ impl Fixture {
                     wire_bytes: len,
                 },
                 &vec![1; len as usize],
+                None,
             )
             .unwrap()
     }

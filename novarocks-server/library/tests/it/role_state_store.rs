@@ -22,9 +22,11 @@ use std::time::{Duration, Instant};
 
 use novarocks_server_application::app_config::{ApplicationConfig, NovaRocksConfig};
 use novarocks_server_application::launch::{
-    ResolvedServerLaunch, parse_standalone_launch_args, resolve_server_launch,
+    ResolvedServerLaunch, parse_launch_args, resolve_server_launch,
 };
-use novarocks_state_store::{StateStoreOpenRequest, StateStoreProviderFactory};
+use novarocks_state_store::{
+    CommitOutcome, Key, Precondition, StateStoreOpenRequest, StateStoreProviderFactory, Value,
+};
 use novarocks_state_store_runtime::StateStoreRunPolicy;
 use novarocks_state_store_sqlite::{SQLITE_STATE_STORE_DESCRIPTOR, SqliteStateStoreContribution};
 
@@ -45,13 +47,19 @@ fn write_role(root: &Path, public: &str, sidecar: &str) -> anyhow::Result<()> {
 }
 
 fn load(root: &Path) -> anyhow::Result<NovaRocksConfig> {
-    let args = vec![
-        "--role".into(),
-        "fe".into(),
+    load_from(root, None)
+}
+
+fn load_from(root: &Path, data_override: Option<&Path>) -> anyhow::Result<NovaRocksConfig> {
+    let mut args = vec![
+        "run".into(),
         "--etc-dir".into(),
         root.to_string_lossy().into_owned(),
     ];
-    let args = parse_standalone_launch_args(&args)
+    if let Some(path) = data_override {
+        args.extend(["--data-dir".to_owned(), path.display().to_string()]);
+    }
+    let args = parse_launch_args(&args)
         .map_err(anyhow::Error::msg)?
         .unwrap();
     let ResolvedServerLaunch::Fe(role) = resolve_server_launch(args)? else {
@@ -259,5 +267,78 @@ async fn literal_launcher_root_and_default_sqlite_identity_reach_the_original_ow
     }
     assert!(path.is_file());
     assert!(!temp.path().join("data").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn launcher_selected_paths_reopen_the_original_sqlite_records() -> anyhow::Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let etc = temporary.path();
+    let selected = etc.join("selected");
+    let moved = etc.join("moved");
+    let explicit = etc.join("absolute.sqlite");
+    for (setting, relative) in [
+        (None, Some("novarocks/frontend-state.sqlite")),
+        (
+            Some("etc/relative.sqlite".to_owned()),
+            Some("etc/relative.sqlite"),
+        ),
+        (Some(explicit.display().to_string()), None),
+    ] {
+        let sidecar = setting.map_or_else(String::new, |path| {
+            format!("novarocks.state-store.path={path}")
+        });
+        write_role(etc, SECRET_CONFIG, &sidecar)?;
+        let resolve = |data: &Path| -> anyhow::Result<_> {
+            Ok(load_from(etc, Some(data))?.state_store.unwrap().store)
+        };
+        let first = resolve(&selected)?;
+        let expected = relative.map_or_else(|| explicit.clone(), |file| selected.join(file));
+        assert_eq!(first.path, expected);
+        assert_eq!(
+            resolve(&moved)?.path,
+            relative.map_or_else(|| explicit.clone(), |file| moved.join(file))
+        );
+        assert!(
+            !expected.exists(),
+            "preview must not create the selected database"
+        );
+        let open = |path, cluster_id| {
+            Box::new(SqliteStateStoreContribution::new(path).into_factory()).open(
+                StateStoreOpenRequest {
+                    cluster_id,
+                    limits: SQLITE_STATE_STORE_DESCRIPTOR.capacity.limits(),
+                    deadline: Instant::now() + Duration::from_secs(5),
+                },
+            )
+        };
+        let mut instance = open(first.path, first.cluster_id).await?;
+        let store = instance.state_store().unwrap();
+        let identity = store.identity().await?;
+        let key = Key::try_from(bytes::Bytes::from_static(b"launcher-path-test"))?;
+        let value = Value::try_from(bytes::Bytes::from_static(b"durable record"))?;
+        let (attempt, observation) = store.attempts().reserve()?;
+        let mut txn = store.begin_write(attempt, "launcher path test").await?;
+        txn.put(key.clone(), value.clone(), Precondition::Any)
+            .await?;
+        assert!(matches!(txn.commit().await, CommitOutcome::Committed(_)));
+        drop(observation);
+        drop(store);
+        instance
+            .shutdown(Instant::now() + Duration::from_secs(5))
+            .await?;
+
+        let successor = resolve(&selected)?;
+        let mut instance = open(successor.path, successor.cluster_id).await?;
+        let store = instance.state_store().unwrap();
+        assert_eq!(store.identity().await?, identity);
+        let mut txn = store.begin_read().await?;
+        assert_eq!(txn.get(&key).await?.unwrap().value, value);
+        txn.abort().await?;
+        drop(store);
+        instance
+            .shutdown(Instant::now() + Duration::from_secs(5))
+            .await?;
+    }
     Ok(())
 }

@@ -807,9 +807,8 @@ pub fn render_completed_plan(
     let context = RenderContext::new(plan, level, profile)?;
     let mut lines = ExplainRenderOutput::new_observed(budget, control)?;
     lines.push(format_args!(
-        "PHYSICAL PLAN version={}, contract-revision={}",
-        format_hex(plan.version().as_bytes()),
-        plan.required().plan_contract_revision
+        "PHYSICAL PLAN version={}",
+        format_hex(plan.version().as_bytes())
     ))?;
     render_result_schema(plan, &mut lines)?;
     render_display_annotations(display_annotations, &mut lines)?;
@@ -1401,19 +1400,11 @@ impl fmt::Display for ValueOriginDisplay<'_> {
                 write!(formatter, "summary({}: {})", field.kind(), field.name())
             }
             ValueOrigin::ProviderField { scan_node, field } => {
-                let payload = &field.column_payload;
-                let header = payload.header();
                 write!(
                     formatter,
-                    "provider-field(scan=n{}, column={{provider={}, catalog={}, catalog-version={}, category={}, revision={}, bytes={}, digest={}}})",
+                    "provider-field(scan=n{}, column={})",
                     scan_node.get(),
-                    header.provider_id().as_str(),
-                    header.catalog().catalog_name().as_str(),
-                    header.catalog().version().short_hex(),
-                    connector_codec_category(header.category()),
-                    header.codec_revision().get(),
-                    payload.payload().len(),
-                    digest_bytes(payload.payload())
+                    ConnectorPayloadDisplay(&field.column_payload)
                 )
             }
             ValueOrigin::Expr { node, root } => {
@@ -1642,12 +1633,11 @@ impl fmt::Display for ConnectorPayloadDisplay<'_> {
         let header = self.0.header();
         write!(
             formatter,
-            "{{provider={}, catalog={}, catalog-version={}, category={}, revision={}, bytes={}, digest={}}}",
+            "{{provider={}, catalog={}, catalog-version={}, category={}, bytes={}, digest={}}}",
             header.provider_id().as_str(),
             header.catalog().catalog_name().as_str(),
             header.catalog().version().short_hex(),
             connector_codec_category(header.category()),
-            header.codec_revision().get(),
             self.0.payload().len(),
             digest_bytes(self.0.payload())
         )
@@ -2063,6 +2053,13 @@ fn render_runtime_filter(
     filter: &novarocks_physical_plan::RuntimeFilter,
     lines: &mut ExplainRenderOutput,
 ) -> Result<(), SqlCompileError> {
+    if context.level == ExplainLevel::Analyze {
+        lines.push(format_args!(
+            "  {} channel {}",
+            super::runtime_filter_purpose(filter),
+            filter.id.get(),
+        ))?;
+    }
     lines.push(format_args!(
         "  RF{} kind={}, lifecycle={}, reduction={}",
         filter.id.get(),
@@ -3995,9 +3992,9 @@ mod tests {
     };
     use novarocks_spi::connector::read_stack::ConnectorReadBinding;
     use novarocks_spi::connector::{
-        CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorCodecRevision,
-        ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor,
-        ConnectorInstanceId, ConnectorProviderId, ConnectorReadRelationPayload,
+        CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+        ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId,
+        ConnectorProviderId, ConnectorReadRelationPayload,
     };
 
     use super::*;
@@ -4404,7 +4401,6 @@ mod tests {
                 binding.descriptor().provider_id.clone(),
                 binding.catalog_handle().clone(),
                 category,
-                ConnectorCodecRevision::try_new(1).expect("codec revision"),
             ),
             vec![category as u8 + 1].into(),
         )
@@ -4787,8 +4783,10 @@ mod tests {
             .join("\n");
 
         assert!(rendered.contains("RESULT PORT"), "{rendered}");
-        assert!(rendered.contains("PHYSICAL PLAN version="), "{rendered}");
-        assert!(rendered.contains("contract-revision="), "{rendered}");
+        assert_eq!(
+            rendered.lines().next().unwrap(),
+            format!("PHYSICAL PLAN version={}", "1f".repeat(16))
+        );
         assert!(rendered.contains("type=Int32, NOT NULL"), "{rendered}");
         assert!(rendered.contains("VALUE DEFINITIONS"), "{rendered}");
         assert!(rendered.contains("origin="), "{rendered}");
@@ -4986,6 +4984,21 @@ mod tests {
             rendered.contains("activation = NonBlockingLive(batch)"),
             "{rendered}"
         );
+        assert!(
+            !rendered.contains("top-N ordered bound channel"),
+            "{rendered}"
+        );
+
+        let analyze = RenderContext::new(completed.plan(), ExplainLevel::Analyze, None)
+            .expect("analyze render context");
+        let mut lines = ExplainRenderOutput::new(ExplainRenderBudget::default());
+        render_runtime_filter(&analyze, &filter, &mut lines).expect("runtime filter");
+        let analyzed = lines.finish().join("\n");
+        assert!(
+            analyzed.contains("top-N ordered bound channel 7"),
+            "{analyzed}"
+        );
+        assert!(analyzed.contains(&rendered), "{analyzed}");
     }
 
     #[test]
@@ -5026,6 +5039,22 @@ mod tests {
             rendered.contains("consumer binding fragment="),
             "{rendered}"
         );
+
+        let tree = super::super::completed_tree::render_completed_plan_tree(
+            completed.plan(),
+            ExplainLevel::Verbose,
+            &SqlCompileControl::unbounded(),
+        )
+        .expect("operator tree");
+        for filter in completed.plan().runtime_filters().values() {
+            assert!(tree.contains(&format!("  dynamic filter channel {}", filter.id.get())));
+            assert!(tree.iter().any(|line| {
+                line.starts_with(&format!("    producer binding {},", filter.id.get()))
+            }));
+            assert!(tree.iter().any(|line| {
+                line.starts_with(&format!("    consumer binding {},", filter.id.get()))
+            }));
+        }
     }
 
     #[test]
@@ -5469,8 +5498,7 @@ mod tests {
             )
             .expect("deep fragment");
         let mut plan = novarocks_physical_plan::PlanBuilder::new(seed.plan().version())
-            .with_constant_pools(constants)
-            .with_required_contracts(seed.plan().required());
+            .with_constant_pools(constants);
         plan.add_fragment(deep_fragment)
             .expect("deep fragment in plan");
         plan.set_result_port(novarocks_physical_plan::ResultPort {
@@ -5641,6 +5669,28 @@ mod tests {
         assert!(
             pruning.contains(&format!("selection-digest={}", "08".repeat(32))),
             "{pruning}"
+        );
+    }
+
+    #[test]
+    fn connector_diagnostics_render_binding_category_and_payload_facts() {
+        let binding = connector_binding();
+        let payload = encoded(&binding, ConnectorCodecCategory::ReadColumn);
+        let description = format!(
+            "{{provider=iceberg, catalog=lakehouse, catalog-version=0303030303030303, category=read-column, bytes=1, digest={}}}",
+            digest_bytes(payload.payload())
+        );
+        assert_eq!(ConnectorPayloadDisplay(&payload).to_string(), description);
+
+        let origin = novarocks_physical_plan::ValueOrigin::ProviderField {
+            scan_node: NodeId::new(7),
+            field: ProviderColumnReference {
+                column_payload: payload,
+            },
+        };
+        assert_eq!(
+            ValueOriginDisplay(&origin).to_string(),
+            format!("provider-field(scan=n7, column={description})")
         );
     }
 

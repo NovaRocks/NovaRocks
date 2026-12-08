@@ -16,36 +16,255 @@
 # under the License.
 
 
-# EXPLAIN snapshots declare their driver domain independently of host CPU count.
+# EXPLAIN snapshots retain their declared driver domain independently of host CPU count.
+
+selection_groups = ["targeted"]
 
 [conditions]
 explicit_only = false
 catalogs = ["ice_rest"]
+
+[case_conditions.aggregate_filter_left_outer_join]
 session = { pipeline_dop = 5 }
 
-[case_conditions.imv_aggregate_filter_join_logical]
-catalogs = ["ice_rest", "ice_rest_mv"]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+[case_conditions.aggregate_pushdown_count_star_rejected]
+session = { pipeline_dop = 5 }
 
-[case_conditions.imv_aggregate_logical_cutover]
-catalogs = ["ice_rest", "ice_rest_mv"]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+[case_conditions.aggregate_pushdown_disabled]
+session = { pipeline_dop = 5 }
 
-[case_conditions.imv_aggregate_nested_join_logical]
-catalogs = ["ice_rest", "ice_rest_mv"]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+[case_conditions.aggregate_pushdown_inner_join]
+session = { pipeline_dop = 5 }
 
-[case_conditions.imv_join_aggregate_logical_cutover]
-catalogs = ["ice_rest", "ice_rest_mv"]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+[case_conditions.aggregate_pushdown_left_outer_preserved]
+session = { pipeline_dop = 5 }
 
-[case_conditions.imv_projection_filter_logical_cutover]
-catalogs = ["ice_rest", "ice_rest_mv"]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+[case_conditions.analyze_header_present]
+session = { pipeline_dop = 5 }
 
-[case_conditions.pir8_mv_refresh_shape]
-catalogs = ["ice_rest", "ice_rest_mv"]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+[case_conditions.baseline_inner_join]
+session = { pipeline_dop = 5 }
+
+[case_conditions.broadcast_risk_backend_count_flip]
+session = { pipeline_dop = 5 }
+
+[case_conditions.broadcast_risk_fallback_large_build_rejected]
+session = { pipeline_dop = 5 }
+
+[case_conditions.broadcast_risk_fallback_large_build_rejected_dist]
+real_backends = 3
+query_timeout_secs = 300
+
+[case_conditions.broadcast_risk_narrow_build_medium_rows_kept]
+session = { pipeline_dop = 5 }
+
+[case_conditions.broadcast_risk_narrow_build_medium_rows_kept_dist]
+real_backends = 3
+query_timeout_secs = 300
+
+[case_conditions.broadcast_risk_scale_invariance]
+session = { pipeline_dop = 5 }
+
+[case_conditions.broadcast_risk_single_node]
+session = { pipeline_dop = 5 }
+
+[case_conditions.broadcast_risk_small_build_kept]
+session = { pipeline_dop = 5 }
+
+[case_conditions.broadcast_risk_small_build_kept_dist]
+real_backends = 3
+query_timeout_secs = 300
+
+[case_conditions.broadcast_risk_wide_build_uncertain_rejected]
+session = { pipeline_dop = 5 }
+
+[case_conditions.broadcast_risk_wide_build_uncertain_rejected_dist]
+real_backends = 3
+query_timeout_secs = 300
+
+[case_conditions.broadcast_risk_zero_stats]
+session = { pipeline_dop = 5 }
+
+[case_conditions.broadcast_risk_zero_stats_dist]
+real_backends = 3
+query_timeout_secs = 300
+
+[case_conditions.column_id_binding_repeat_using]
+session = { pipeline_dop = 5 }
+
+[case_conditions.constant_folding]
+session = { pipeline_dop = 5 }
+
+[case_conditions.cost_model_explain]
+session = { pipeline_dop = 5 }
+
+[case_conditions.cse_agg]
+session = { pipeline_dop = 5 }
+
+[case_conditions.cse_filter]
+session = { pipeline_dop = 5 }
+
+[case_conditions.cse_join]
+session = { pipeline_dop = 5 }
+
+[case_conditions.cse_projection]
+session = { pipeline_dop = 5 }
+
+[case_conditions.derive_join_not_null_anti]
+session = { pipeline_dop = 5 }
+
+[case_conditions.derive_join_not_null_disabled]
+session = { pipeline_dop = 5 }
+
+[case_conditions.derive_join_not_null_inner]
+session = { pipeline_dop = 5 }
+
+[case_conditions.derive_join_not_null_leftsemi]
+session = { pipeline_dop = 5 }
+
+[case_conditions.disable_join_commutativity]
+session = { pipeline_dop = 5 }
+
+[case_conditions.distribution_join_broadcast_gate]
+session = { pipeline_dop = 5 }
+
+[case_conditions.distribution_join_downstream_reuse]
+session = { pipeline_dop = 5 }
+
+[case_conditions.distribution_join_shuffle_reuse]
+session = { pipeline_dop = 5 }
+
+[case_conditions.explain_analyze_actuals]
+session = { pipeline_dop = 5 }
+
+[case_conditions.explain_logical]
+session = { pipeline_dop = 5 }
+
+[case_conditions.g3_broadcast_join_output_inherits_left_hash]
+session = { pipeline_dop = 5 }
+
+[case_conditions.g3_broadcast_right_outer_does_not_inherit]
+session = { pipeline_dop = 5 }
+
+[case_conditions.g3_passthrough_chain_output_inherits_child]
+session = { pipeline_dop = 5 }
+
+[case_conditions.g4_hash_distribution_source]
+session = { pipeline_dop = 5 }
+
+[case_conditions.g7_equivalence_inner_join]
+session = { pipeline_dop = 5 }
+
+[case_conditions.g7_equivalence_outer_join_guard]
+session = { pipeline_dop = 5 }
+
+[case_conditions.join_residual_effects]
+session = { pipeline_dop = 5 }
+
+[case_conditions.materialized_output_layout_dist]
+real_backends = 3
+query_timeout_secs = 300
+
+[case_conditions.oq1a_aggregate_output_pruning]
+session = { pipeline_dop = 5 }
+
+[case_conditions.oq1c_cte_receive_column_remap]
+session = { pipeline_dop = 5 }
+
+[case_conditions.oq1w_window_pruning]
+session = { pipeline_dop = 5 }
+
+[case_conditions.p8_boundary_schema_explain]
+session = { pipeline_dop = 5 }
+
+[case_conditions.predicate_pushdown_scan_disabled_dist]
+real_backends = 3
+query_timeout_secs = 300
+
+[case_conditions.predicate_relation_demand]
+session = { pipeline_dop = 5 }
+
+[case_conditions.push_topn_through_outer_join]
+session = { pipeline_dop = 5 }
+
+[case_conditions.pushdown_topn_to_preagg]
+session = { pipeline_dop = 5 }
+
+[case_conditions.ranking_window_topn]
+session = { pipeline_dop = 5 }
+
+[case_conditions.ranking_window_topn_rejected]
+session = { pipeline_dop = 5 }
+
+[case_conditions.residual_lowest_cover_join]
+session = { pipeline_dop = 5 }
+
+[case_conditions.residual_move_around_disabled]
+session = { pipeline_dop = 5 }
+
+[case_conditions.residual_or_side_filter_inner]
+session = { pipeline_dop = 5 }
+
+[case_conditions.residual_outer_join_guard]
+session = { pipeline_dop = 5 }
+
+[case_conditions.residual_range_envelope_inner]
+session = { pipeline_dop = 5 }
+
+[case_conditions.residual_semi_anti_guard]
+session = { pipeline_dop = 5 }
+
+[case_conditions.split_aggregate_disabled]
+session = { pipeline_dop = 5 }
+
+[case_conditions.split_aggregate_grouped]
+session = { pipeline_dop = 5 }
+
+[case_conditions.split_aggregate_scalar]
+session = { pipeline_dop = 5 }
+
+[case_conditions.strict_equivalence_facts]
+session = { pipeline_dop = 5 }
+
+[case_conditions.subquery_alias_fold]
+session = { pipeline_dop = 5 }
+
+[case_conditions.subquery_exists_to_join]
+session = { pipeline_dop = 5 }
+
+[case_conditions.subquery_in_to_join]
+session = { pipeline_dop = 5 }
+
+[case_conditions.subquery_scalar_to_window]
+session = { pipeline_dop = 5 }
+
+[case_conditions.subquery_scalar_to_window_rejected]
+session = { pipeline_dop = 5 }
+
+[case_conditions.topn_compactness_join_aggregate_setop]
+session = { pipeline_dop = 5 }
+
+[case_conditions.topn_compactness_merge]
+session = { pipeline_dop = 5 }
+
+[case_conditions.topn_compactness_scan_project]
+session = { pipeline_dop = 5 }
+
+[case_conditions.topn_compactness_sort_elision]
+session = { pipeline_dop = 5 }
+
+[case_conditions.trino_numeric_operator_folding]
+session = { pipeline_dop = 5 }
+
+[case_conditions.union_distinct_to_aggregate]
+session = { pipeline_dop = 5 }
+
+[case_conditions.union_distinct_to_aggregate_dist]
+real_backends = 3
+query_timeout_secs = 300
+
+[case_conditions.window_ordering_reuses_child_sort]
+session = { pipeline_dop = 5 }
 
 [functional]
 primary = "optimizer.plan"
@@ -71,7 +290,13 @@ primary = "optimizer.distribution"
 [case_functions.broadcast_risk_fallback_large_build_rejected]
 primary = "optimizer.distribution"
 
+[case_functions.broadcast_risk_fallback_large_build_rejected_dist]
+primary = "optimizer.distribution"
+
 [case_functions.broadcast_risk_narrow_build_medium_rows_kept]
+primary = "optimizer.distribution"
+
+[case_functions.broadcast_risk_narrow_build_medium_rows_kept_dist]
 primary = "optimizer.distribution"
 
 [case_functions.broadcast_risk_scale_invariance]
@@ -83,10 +308,19 @@ primary = "optimizer.distribution"
 [case_functions.broadcast_risk_small_build_kept]
 primary = "optimizer.distribution"
 
+[case_functions.broadcast_risk_small_build_kept_dist]
+primary = "optimizer.distribution"
+
 [case_functions.broadcast_risk_wide_build_uncertain_rejected]
 primary = "optimizer.distribution"
 
+[case_functions.broadcast_risk_wide_build_uncertain_rejected_dist]
+primary = "optimizer.distribution"
+
 [case_functions.broadcast_risk_zero_stats]
+primary = "optimizer.distribution"
+
+[case_functions.broadcast_risk_zero_stats_dist]
 primary = "optimizer.distribution"
 
 [case_functions.constant_folding]
@@ -143,23 +377,11 @@ primary = "optimizer.distribution"
 [case_functions.g7_equivalence_outer_join_guard]
 primary = "optimizer.distribution"
 
-[case_functions.imv_aggregate_filter_join_logical]
-primary = "mv.refresh"
-
-[case_functions.imv_aggregate_logical_cutover]
-primary = "mv.refresh"
-
-[case_functions.imv_aggregate_nested_join_logical]
-primary = "mv.refresh"
-
-[case_functions.imv_join_aggregate_logical_cutover]
-primary = "mv.refresh"
-
-[case_functions.imv_projection_filter_logical_cutover]
-primary = "mv.refresh"
-
 [case_functions.join_residual_effects]
 primary = "optimizer.predicate"
+
+[case_functions.materialized_output_layout_dist]
+primary = "optimizer.distribution"
 
 [case_functions.oq1a_aggregate_output_pruning]
 primary = "optimizer.aggregate"
@@ -173,11 +395,8 @@ primary = "optimizer.column-pruning"
 [case_functions.p8_boundary_schema_explain]
 primary = "optimizer.column-pruning"
 
-[case_functions.pir8_cross_fragment_rf]
-primary = "runtime-filter"
-
-[case_functions.pir8_mv_refresh_shape]
-primary = "mv.refresh"
+[case_functions.predicate_pushdown_scan_disabled_dist]
+primary = "optimizer.predicate"
 
 [case_functions.predicate_relation_demand]
 primary = "optimizer.predicate"
@@ -212,24 +431,6 @@ primary = "optimizer.predicate"
 [case_functions.residual_semi_anti_guard]
 primary = "optimizer.predicate"
 
-[case_functions.runtime_filter_cross_exchange]
-primary = "runtime-filter"
-
-[case_functions.runtime_filter_cross_fragment_shuffle]
-primary = "runtime-filter"
-
-[case_functions.runtime_filter_equivalence]
-primary = "runtime-filter"
-
-[case_functions.runtime_filter_inner_join]
-primary = "runtime-filter"
-
-[case_functions.runtime_filter_project_setop_remap]
-primary = "runtime-filter"
-
-[case_functions.runtime_filter_semi_anti_orientation]
-primary = "runtime-filter"
-
 [case_functions.split_aggregate_disabled]
 primary = "optimizer.aggregate"
 
@@ -238,30 +439,6 @@ primary = "optimizer.aggregate"
 
 [case_functions.split_aggregate_scalar]
 primary = "optimizer.aggregate"
-
-[case_functions.stats_aggregate_group_ndv]
-primary = "statistics"
-
-[case_functions.stats_catalog_row_count_not_table_name]
-primary = "statistics"
-
-[case_functions.stats_multikey_join_ndv]
-primary = "statistics"
-
-[case_functions.stats_no_collapse_and_chain]
-primary = "statistics"
-
-[case_functions.stats_or_selectivity]
-primary = "statistics"
-
-[case_functions.stats_outer_semi_anti_card]
-primary = "statistics"
-
-[case_functions.stats_overflow_saturation]
-primary = "statistics"
-
-[case_functions.stats_setop_rowcount]
-primary = "statistics"
 
 [case_functions.strict_equivalence_facts]
 primary = "optimizer.expression"
@@ -295,3 +472,78 @@ primary = "optimizer.topn"
 
 [case_functions.trino_numeric_operator_folding]
 primary = "optimizer.expression"
+
+[case_functions.union_distinct_to_aggregate_dist]
+primary = "optimizer.aggregate"
+
+[case_selection_groups]
+aggregate_filter_left_outer_join = ["smoke", "targeted"]
+aggregate_pushdown_count_star_rejected = ["smoke", "targeted"]
+aggregate_pushdown_disabled = ["smoke", "targeted"]
+aggregate_pushdown_inner_join = ["smoke", "targeted"]
+aggregate_pushdown_left_outer_preserved = ["smoke", "targeted"]
+analyze_header_present = ["smoke", "targeted"]
+baseline_inner_join = ["smoke", "targeted"]
+broadcast_risk_backend_count_flip = ["smoke", "targeted"]
+broadcast_risk_fallback_large_build_rejected = ["smoke", "targeted"]
+broadcast_risk_narrow_build_medium_rows_kept = ["smoke", "targeted"]
+broadcast_risk_scale_invariance = ["smoke", "targeted"]
+broadcast_risk_single_node = ["smoke", "targeted"]
+broadcast_risk_small_build_kept = ["smoke", "targeted"]
+broadcast_risk_wide_build_uncertain_rejected = ["smoke", "targeted"]
+broadcast_risk_zero_stats = ["smoke", "targeted"]
+column_id_binding_repeat_using = ["smoke", "targeted"]
+constant_folding = ["smoke", "targeted"]
+cost_model_explain = ["smoke", "targeted"]
+cse_agg = ["smoke", "targeted"]
+cse_filter = ["smoke", "targeted"]
+cse_join = ["smoke", "targeted"]
+cse_projection = ["smoke", "targeted"]
+derive_join_not_null_anti = ["smoke", "targeted"]
+derive_join_not_null_disabled = ["smoke", "targeted"]
+derive_join_not_null_inner = ["smoke", "targeted"]
+derive_join_not_null_leftsemi = ["smoke", "targeted"]
+disable_join_commutativity = ["smoke", "targeted"]
+distribution_join_broadcast_gate = ["smoke", "targeted"]
+distribution_join_downstream_reuse = ["smoke", "targeted"]
+distribution_join_shuffle_reuse = ["smoke", "targeted"]
+explain_analyze_actuals = ["smoke", "targeted"]
+explain_logical = ["smoke", "targeted"]
+g3_broadcast_join_output_inherits_left_hash = ["smoke", "targeted"]
+g3_broadcast_right_outer_does_not_inherit = ["smoke", "targeted"]
+g3_passthrough_chain_output_inherits_child = ["smoke", "targeted"]
+g4_hash_distribution_source = ["smoke", "targeted"]
+g7_equivalence_inner_join = ["smoke", "targeted"]
+g7_equivalence_outer_join_guard = ["smoke", "targeted"]
+join_residual_effects = ["smoke", "targeted"]
+oq1a_aggregate_output_pruning = ["smoke", "targeted"]
+oq1c_cte_receive_column_remap = ["smoke", "targeted"]
+oq1w_window_pruning = ["smoke", "targeted"]
+p8_boundary_schema_explain = ["smoke", "targeted"]
+predicate_relation_demand = ["smoke", "targeted"]
+push_topn_through_outer_join = ["smoke", "targeted"]
+pushdown_topn_to_preagg = ["smoke", "targeted"]
+ranking_window_topn = ["smoke", "targeted"]
+ranking_window_topn_rejected = ["smoke", "targeted"]
+residual_lowest_cover_join = ["smoke", "targeted"]
+residual_move_around_disabled = ["smoke", "targeted"]
+residual_or_side_filter_inner = ["smoke", "targeted"]
+residual_outer_join_guard = ["smoke", "targeted"]
+residual_range_envelope_inner = ["smoke", "targeted"]
+residual_semi_anti_guard = ["smoke", "targeted"]
+split_aggregate_disabled = ["smoke", "targeted"]
+split_aggregate_grouped = ["smoke", "targeted"]
+split_aggregate_scalar = ["smoke", "targeted"]
+strict_equivalence_facts = ["smoke", "targeted"]
+subquery_alias_fold = ["smoke", "targeted"]
+subquery_exists_to_join = ["smoke", "targeted"]
+subquery_in_to_join = ["smoke", "targeted"]
+subquery_scalar_to_window = ["smoke", "targeted"]
+subquery_scalar_to_window_rejected = ["smoke", "targeted"]
+topn_compactness_join_aggregate_setop = ["smoke", "targeted"]
+topn_compactness_merge = ["smoke", "targeted"]
+topn_compactness_scan_project = ["smoke", "targeted"]
+topn_compactness_sort_elision = ["smoke", "targeted"]
+trino_numeric_operator_folding = ["smoke", "targeted"]
+union_distinct_to_aggregate = ["smoke", "targeted"]
+window_ordering_reuses_child_sort = ["smoke", "targeted"]

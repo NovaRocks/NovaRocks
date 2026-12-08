@@ -55,7 +55,7 @@ for name in names:
         text=Path(os.environ['FAKE_RUNNER_TEMPLATE']).read_text()
     else:
         info=dict(schema_version=1, actual_cfg=dict(debug_assertions=True), capabilities=[dict(owner='fixture',compiled_capabilities=['test-controls'])])
-        text='#!/usr/bin/env python3\nimport json, sys\n' + ("if '--list-suites' in sys.argv:\n print('filter' if '--suite' in sys.argv else 'filter\\nssb')\n sys.exit(0)\n" if name == 'novarocks-sql-test' else '') + 'print(' + repr(json.dumps(info)) + ')\n'
+        text='#!/usr/bin/env python3\nimport json, sys\n' + ("if '--list-suites' in sys.argv:\n print('filter\\nssb' if '--include-explicit' in sys.argv else 'filter')\n sys.exit(0)\n" if name == 'novarocks-sql-test' else '') + 'print(' + repr(json.dumps(info)) + ')\n'
     path.write_text(text); path.chmod(0o755)
     print(json.dumps(dict(reason='compiler-artifact', target=dict(name=name, kind=['bin']),profile=dict(test=False), executable=str(path))))
 ARTIFACTS
@@ -100,10 +100,10 @@ if sys.argv[2]!='missing':
 cluster_size = int(sys.argv[7])
 roles = [
     {'role': role, 'backend_index': index,
-     'effective_config': {'schema_version': 1, 'outcome': 'prepared', 'roles': [{'role': role}]}}
-    for role, index in [('fe', None)] + [('be', i) for i in range(cluster_size)]
+     'effective_config': {'schema_version': 2, 'outcome': 'prepared', 'roles': [{'role': role}]}}
+    for role, index in [('coordinator', None)] + [('worker', i) for i in range(cluster_size)]
 ]
-config = {'schema_version': 3, 'semantics': {
+config = {'schema_version': 4, 'semantics': {
     'launch_profile': 'fault-scenario', 'cluster_size': cluster_size, 'roles': roles}}
 raw = json.dumps(config).encode()
 digest = hashlib.sha256(raw).hexdigest()

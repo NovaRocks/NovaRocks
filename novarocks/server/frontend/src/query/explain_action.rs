@@ -638,6 +638,7 @@ impl ExplainStatementAction {
                     self.error = Some(error);
                 }
                 if self.error.is_none() {
+                    self.original.bind_statement_execution(owner);
                     match self.launcher.start_computation_in(
                         &mut self.profile.as_mut().expect("original Profile").computation,
                         tail.read_stage.stage.owner_slot(),

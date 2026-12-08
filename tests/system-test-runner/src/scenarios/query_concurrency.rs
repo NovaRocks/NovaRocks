@@ -827,7 +827,7 @@ fn frontend_state(context: &mut ScenarioContext) -> Result<FrontendState> {
     let timeout = bounded_io_timeout(context, "read Frontend workload state")?;
     let response = context
         .handle()
-        .frontend_management_get("/v1/frontend/state", timeout)?;
+        .frontend_management_get("/novarocks/v1/cluster", timeout)?;
     ensure!(
         response.status == 200,
         "Frontend workload state returned HTTP {}",
@@ -978,27 +978,27 @@ fn workload_overlay(concurrency_limit: usize) -> CrossProcessConfigOverlay {
     let mut overlay = CrossProcessConfigOverlay::default();
     for (key, value) in [
         (
-            "novarocks.runtime.frontend-workload.concurrency-limit",
+            "novarocks.runtime.coordinator-workload.concurrency-limit",
             concurrency_limit,
         ),
         (
-            "novarocks.runtime.frontend-workload.waiting-limit",
+            "novarocks.runtime.coordinator-workload.waiting-limit",
             WAITING_LIMIT,
         ),
         (
-            "novarocks.runtime.frontend-workload.control-inflight-limit",
+            "novarocks.runtime.coordinator-workload.control-inflight-limit",
             concurrency_limit,
         ),
         (
-            "novarocks.runtime.frontend-workload.control-ready-limit",
+            "novarocks.runtime.coordinator-workload.control-ready-limit",
             CONTROL_READY_LIMIT,
         ),
         (
-            "novarocks.runtime.frontend-workload.logical-participation-admission-issue-capacity",
+            "novarocks.runtime.coordinator-workload.logical-participation-admission-issue-capacity",
             concurrency_limit,
         ),
         (
-            "novarocks.runtime.frontend-workload.logical-participation-establish-capacity",
+            "novarocks.runtime.coordinator-workload.logical-participation-establish-capacity",
             concurrency_limit,
         ),
     ] {
@@ -1020,7 +1020,7 @@ fn fault_launch_config(concurrency_limit: usize, cleanup_timeout_ms: u64) -> Sce
     overlay.set(
         RoleTarget::Fe,
         RoleFile::Sidecar,
-        "novarocks.runtime.frontend-workload.logical-remote-cleanup-timeout-ms",
+        "novarocks.runtime.coordinator-workload.logical-remote-cleanup-timeout-ms",
         cleanup_timeout_ms.to_string(),
     );
     ScenarioLaunchConfig {
@@ -1369,7 +1369,7 @@ fn await_backend_revoked_for_future_admission(
             .handle()
             .frontend_backend_topology()?
             .iter()
-            .any(|row| row.grpc_port == advertised_port && row.is_eligible_live());
+            .any(|row| row.grpc_port == Some(advertised_port) && row.is_eligible_live());
         if !eligible {
             return Ok(());
         }

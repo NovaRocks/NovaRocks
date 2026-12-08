@@ -4228,9 +4228,9 @@ mod tests {
         use novarocks_spi::connector::read_stack::ConnectorReadBinding;
         use novarocks_spi::connector::read_stack::value::ConnectorValueType;
         use novarocks_spi::connector::{
-            CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorCodecRevision,
-            ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor,
-            ConnectorInstanceId, ConnectorProviderId, ConnectorReadRelationPayload,
+            CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+            ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId,
+            ConnectorProviderId, ConnectorReadRelationPayload,
         };
 
         let sql_binding = crate::binding::SqlTableBindingId::new_for_test(1);
@@ -4262,7 +4262,6 @@ mod tests {
                     binding.descriptor().provider_id.clone(),
                     binding.catalog_handle().clone(),
                     category,
-                    ConnectorCodecRevision::try_new(1).expect("codec revision"),
                 ),
                 vec![category as u8 + 1].into(),
             )
@@ -4325,9 +4324,9 @@ mod tests {
         use arrow::datatypes::{DataType, Field, Schema};
         use novarocks_physical_plan::{Distribution, NodeKind, StagePlacementPolicy};
         use novarocks_spi::connector::{
-            CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorCodecRevision,
-            ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorInstanceId,
-            ConnectorProviderId, ConnectorWriteFieldToken,
+            CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+            ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId,
+            ConnectorWriteFieldToken,
         };
         use std::sync::Arc;
         let binding = crate::binding::SqlTableBindingId::new_for_test(1);
@@ -4373,7 +4372,6 @@ mod tests {
                     CatalogVersion::from_bytes([3; 32]),
                 ),
                 ConnectorCodecCategory::WriteHandle,
-                ConnectorCodecRevision::try_new(1).unwrap(),
             ),
             vec![7].into(),
         );

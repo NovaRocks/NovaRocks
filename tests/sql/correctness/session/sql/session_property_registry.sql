@@ -258,3 +258,9 @@ SET SESSION query_max_memory_per_node = '0B';
 -- query 61
 -- @expect_update_count=NULL
 RESET SESSION query_max_memory_per_node;
+
+-- query 62
+-- @skip_result_check=true
+-- @result_contains=enable_dynamic_filtering
+-- @result_contains=Enable dynamic filtering for joins
+SHOW SESSION LIKE 'enable!_dynamic!_filtering' ESCAPE '!';

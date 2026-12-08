@@ -1160,6 +1160,43 @@ impl RpcTestControls {
         )
     }
 
+    /// Read the exact already-injected Task claim. An observation stream
+    /// cannot claim an execution failure and cannot hold another Task.
+    pub(crate) fn claimed_convergence_hold(
+        &self,
+        identity: TaskIdentity,
+    ) -> Result<Option<RpcFaultClaim>, String> {
+        let claim = self
+            .claimed
+            .lock()
+            .map_err(|_| "Fault claim lock failed")?
+            .get(&(
+                QueryLifecycleFaultKind::TaskExecutionFailureHoldConvergence,
+                identity.query_execution_id(),
+            ))
+            .filter(|claim| {
+                claim.process_id == identity.backend_process_id()
+                    && claim.inner.selected_task
+                        == Some((identity.stage_id().get(), identity.task_id().get()))
+            })
+            .cloned();
+        let Some(claim) = claim else {
+            return Ok(None);
+        };
+        let hit = claim
+            .inner
+            .hit
+            .lock()
+            .map_err(|_| "Fault hit lock failed")?
+            .as_ref()
+            .is_some_and(Result::is_ok);
+        if hit && claim.cancellation().is_active() && !claim.action_ended()? {
+            Ok(Some(claim))
+        } else {
+            Ok(None)
+        }
+    }
+
     fn claim_inner(
         &self,
         kind: QueryLifecycleFaultKind,
@@ -1268,6 +1305,11 @@ impl RpcTestControls {
                     continue;
                 }
                 Some((selected.stage_id, selected.task_id))
+            } else if kind == QueryLifecycleFaultKind::TaskExecutionFailureHoldConvergence {
+                let Some(task) = task else {
+                    continue;
+                };
+                Some((task.stage_id().get(), task.task_id().get()))
             } else {
                 None
             };

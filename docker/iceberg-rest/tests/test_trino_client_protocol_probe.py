@@ -160,6 +160,7 @@ class ReferenceInputTests(unittest.TestCase):
         value.env_file = Path("/original/fixture.env")
         value.image = "exact-entry-image"
         value.nova_catalog = "preset"
+        value.scope = "s3://test-bucket/probe"
         return value
 
     def test_cli_requires_both_exact_type_rejections_before_interrupt(self):
@@ -184,15 +185,18 @@ class ReferenceInputTests(unittest.TestCase):
                 value.namespace = "probe_scope"
                 value.require_catalog = Mock()
                 value.prepare_tables = Mock()
+                value.spark = Mock()
                 value.interrupt_cli = Mock()
                 value.invoke_cli = Mock(side_effect=[
                     subprocess.CompletedProcess([], 0, (b"x" * 11000 + b"\n") * 96, b""),
+                    subprocess.CompletedProcess([], 0, b"", b""),
                     subprocess.CompletedProcess([], 0, b"", b""),
                     subprocess.CompletedProcess([], 0, b"CREATE TABLE\n", b""),
                     observed_largeint,
                     observed_decimal,
                 ])
                 with patch.object(probe.runtime, "atomic_bytes"), patch.object(probe, "cli_session_observations"), \
+                        patch.object(probe, "cli_execution_observations", return_value=(b"{}", {})), \
                         patch.object(probe, "write_json") as write:
                     if failure is None:
                         value.cli()
@@ -203,6 +207,21 @@ class ReferenceInputTests(unittest.TestCase):
                             value.cli()
                         value.interrupt_cli.assert_not_called()
                         write.assert_not_called()
+
+    def test_cli_progress_is_compared_with_the_terminal_raw_page_of_the_same_query(self):
+        page = (b'{"id":"q1","stats":{"state":"FINISHED","nodes":3,"totalSplits":12,'
+                b'"completedSplits":12,"physicalInputBytes":1024,"internalNetworkInputBytes":16,'
+                b'"processedBytes":1040,"processedRows":96,"rootStage":{}}}')
+        summary = (b"Query q1, \x1b[32mFINISHED\x1b[0m, 3 nodes\n"
+                   b"Splits: \x1b[35m12\x1b[0m total, 12 done (0.00%)\n")
+        parsed, facts = probe.cli_execution_observations(
+            subprocess.CompletedProcess([], 0, b"4560\n", page + b"\n" + summary))
+        self.assertEqual(parsed, page)
+        self.assertEqual(facts, {"query_id": "q1", "nodes": 3, "total_splits": 12, "done_splits": 12})
+        for changed in (summary.replace(b"q1", b"q2"), summary.replace(b"12 done", b"11 done")):
+            with self.assertRaises(probe.ProbeFailure):
+                probe.cli_execution_observations(
+                    subprocess.CompletedProcess([], 0, b"4560\n", page + b"\n" + changed))
 
     def test_all_probe_modes_allocate_valid_distinct_scratch_names(self):
         identity = ScratchIdentity.create("s3://test-bucket/worktree")
@@ -397,12 +416,12 @@ class ReferenceInputTests(unittest.TestCase):
 
         def no_waiter(*args, **kwargs):
             stop.set()
-            return 200, b"", b'{"workload":{"active":{"statement":2},"governance":{"admitted_queries":1,"waiting_records":0}}}'
+            return 200, b"", b'{"schema_version":4,"workload":{"active":{"statement":2},"governance":{"admitted_queries":1,"waiting_records":0}}}'
 
         value.request = Mock(side_effect=no_waiter)
         with self.assertRaisesRegex(probe.ProbeFailure, "without an observed FE admission waiter"):
             value.wait_jdbc_workload((2, 1, 1), stop=stop)
-        self.assertEqual(value.request.call_args.args[2], "http://127.0.0.1:9090/v1/frontend/state")
+        self.assertEqual(value.request.call_args.args[2], "http://127.0.0.1:9090/novarocks/v1/cluster")
 
     def test_entry_image_argument_is_forwarded_unchanged(self):
         value = self.probe()

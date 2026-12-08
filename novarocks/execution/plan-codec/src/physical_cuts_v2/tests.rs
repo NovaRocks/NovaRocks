@@ -1211,12 +1211,7 @@ fn lawful_original_checked_package_cuts_project_without_fake_topology() {
         catalog.clone(),
     );
     let payload = c::ConnectorEncodedPayload::new(
-        c::ConnectorEnvelopeHeader::new(
-            provider,
-            catalog,
-            c::ConnectorCodecCategory::WriteHandle,
-            c::ConnectorCodecRevision::try_new(1).unwrap(),
-        ),
+        c::ConnectorEnvelopeHeader::new(provider, catalog, c::ConnectorCodecCategory::WriteHandle),
         vec![7u8].into(),
     );
     let recipe = c::ConnectorWriteRecipeDraft::try_new(

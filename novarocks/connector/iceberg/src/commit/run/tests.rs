@@ -1762,6 +1762,7 @@ async fn receive_writer_row(
         .unwrap();
     let mut writer = execution
         .open_writer(ConnectorOpenWriterRequest {
+            physical_written_bytes: None,
             resources: Some(crate::commit::write_stack::test_support::writer_resources()),
             handle: target.handle().clone(),
             target: target.ordinal(),

@@ -24,10 +24,9 @@ use novarocks_physical_plan::{
 };
 use novarocks_spi::connector::read_stack::ConnectorReadBinding;
 use novarocks_spi::connector::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorCodecRevision,
-    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor,
-    ConnectorInstanceId, ConnectorProviderId, ConnectorReadRelationPayload, ConnectorReadSelector,
-    ConnectorTablePlanningFacts,
+    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
+    ConnectorReadRelationPayload, ConnectorReadSelector, ConnectorTablePlanningFacts,
 };
 use novarocks_sql::binding::SqlTableBindingAllocator;
 use novarocks_sql::compiler::{
@@ -309,7 +308,6 @@ fn encoded(
             binding.descriptor().provider_id.clone(),
             binding.catalog_handle().clone(),
             category,
-            ConnectorCodecRevision::try_new(1).expect("codec revision"),
         ),
         vec![category as u8 + 1].into(),
     )

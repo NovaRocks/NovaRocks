@@ -15,15 +15,16 @@ use novarocks_execution_contract::membership::NodeVersion;
 use novarocks_proto_codec::catalog::{
     PruneCatalogsOutcome, PruneCatalogsRequest, PruneCatalogsResponse,
 };
-use novarocks_proto_codec::membership::{
-    BackendProcessDescriptor, BackendProcessId as ProtocolBackendProcessId, parse_reported_state,
-};
+use novarocks_proto_codec::membership::{BackendProcessDescriptor, parse_reported_state};
 use novarocks_proto_codec::rpc::{RpcEndpointDomain, RpcMethod, RpcTrafficClass};
 use novarocks_query::api::HeartbeatOutcome;
 use novarocks_rpc_trust::RpcClientAuthInterceptor;
 use novarocks_types::{BackendProcessId, RpcEndpoint};
 
-use super::data_runtime::{CachedRpcChannel, FrontendDataRuntime, RpcChannelKey};
+use super::data_runtime::{
+    CachedRpcChannel, FrontendDataRuntime, HeartbeatChannelGeneration, RpcChannelKey,
+    RpcChannelPeer,
+};
 use novarocks_native_adapter::generated::nova_rocks_grpc_client::NovaRocksGrpcClient;
 use novarocks_native_adapter::rpc_lane::{
     RpcLane, RpcLaneChannel, configure_rpc_endpoint, frontend_lane_connector,
@@ -306,9 +307,6 @@ impl Client {
                 RpcEndpointDomain::BackendControl => {
                     Ok(roster[*index].control_endpoint().rpc_endpoint())
                 }
-                RpcEndpointDomain::FrontendMembership => Err(ChannelAcquisitionError::fatal(
-                    "backend descriptor cannot address frontend membership",
-                )),
             },
             FrozenClientEndpoints::Single {
                 endpoint,
@@ -322,14 +320,27 @@ impl Client {
     }
 
     fn channel_key(&self, method: RpcMethod) -> Result<RpcChannelKey, ChannelAcquisitionError> {
+        if method == RpcMethod::Heartbeat {
+            return Err(ChannelAcquisitionError::fatal(
+                "heartbeat requires a registration channel",
+            ));
+        }
         let RpcTrafficClass::Frontend(lane) = method.contract().traffic else {
             return Err(ChannelAcquisitionError::fatal(
                 "method is not a Frontend RPC lane",
             ));
         };
+        let endpoint = self.endpoint_for(method)?.clone();
+        let registered = if lane == novarocks_proto_codec::rpc::FrontendRpcLane::LifecycleControl {
+            self.data_runtime.registered_heartbeat_channel(&endpoint)
+        } else {
+            None
+        };
         Ok(RpcChannelKey {
-            endpoint: self.endpoint_for(method)?.clone(),
-            peer: self.backend_process_id(),
+            endpoint,
+            peer: registered
+                .map(RpcChannelPeer::Heartbeat)
+                .unwrap_or_else(|| self.backend_process_id().into()),
             lane,
         })
     }
@@ -471,7 +482,25 @@ async fn channel(
     let reservation = data_runtime
         .begin_dial(slot)
         .map_err(ChannelAcquisitionError::retryable_network)?;
-    let _dial = data_runtime.dial_lane(key.lane).await;
+    // Address-scoped Control dials already elect a single leader per physical
+    // slot and share the connector's original capacity. A slow registration
+    // must not hold the shared exact-peer dial mutex across IO.
+    let _dial = match &key.peer {
+        RpcChannelPeer::Heartbeat(_) if !reservation.is_leader() => loop {
+            let changed = data_runtime.rpc_ready_notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if let Some(channel) = reservation
+                .ready_channel()
+                .map_err(ChannelAcquisitionError::retryable_network)?
+            {
+                return Ok(channel);
+            }
+            changed.await;
+        },
+        RpcChannelPeer::Heartbeat(_) => None,
+        RpcChannelPeer::Process(_) => Some(data_runtime.dial_lane(key.lane).await),
+    };
     if let Some(channel) = reservation
         .ready_channel()
         .map_err(ChannelAcquisitionError::retryable_network)?
@@ -555,87 +584,136 @@ impl Drop for RpcChannelAttempt<'_> {
     }
 }
 
-pub(crate) fn heartbeat(
+pub(crate) struct HeartbeatReply {
+    pub(crate) outcome: HeartbeatOutcome,
+    pub(crate) channel: Option<CachedRpcChannel>,
+}
+
+impl From<HeartbeatOutcome> for HeartbeatReply {
+    fn from(outcome: HeartbeatOutcome) -> Self {
+        Self {
+            outcome,
+            channel: None,
+        }
+    }
+}
+
+pub(crate) async fn heartbeat(
     data_runtime: &FrontendDataRuntime,
-    process_id: BackendProcessId,
-    endpoint: RuntimeEndpoint,
+    endpoint: RpcEndpoint,
+    generation: HeartbeatChannelGeneration,
     timeout: Duration,
     required_manifest_version: Option<&NodeVersion>,
-) -> HeartbeatOutcome {
+) -> HeartbeatReply {
     let started = Instant::now();
-    let outcome = (|| -> Result<_, String> {
-        let client = Client::for_endpoint(
-            endpoint.rpc_endpoint().clone(),
-            RpcEndpointDomain::BackendControl,
-            process_id,
-            data_runtime.clone(),
-        );
-        data_runtime.block_on(async {
-            tokio::time::timeout(timeout, async {
-                let (mut grpc, acquired) = client
-                    .grpc_with_channel_identity(RpcMethod::Heartbeat)
-                    .await
-                    .map_err(|error| error.to_string())?;
-                let mut attempt = RpcChannelAttempt {
-                    method: RpcMethod::Heartbeat,
-                    client: &client,
-                    acquired,
-                    rpc_completed: false,
-                };
-                let response = grpc
-                    .heartbeat(Request::new(novarocks_proto::novarocks::HeartbeatRequest {
-                        expected_process_id: Some(
-                            ProtocolBackendProcessId::from_domain(process_id)
-                                .as_proto()
-                                .clone(),
-                        ),
-                    }))
-                    .await
-                    .map_err(|error| format!("heartbeat rpc failed: {error}"))?;
-                attempt.rpc_completed = true;
-                Ok(response.into_inner())
-            })
-            .await
-            .map_err(|_| format!("heartbeat did not complete within {timeout:?}"))?
-        })?
-    })();
+    let outcome = tokio::time::timeout(timeout, async {
+        let method = RpcMethod::Heartbeat;
+        let RpcTrafficClass::Frontend(lane) = method.contract().traffic else {
+            unreachable!("heartbeat has a Frontend RPC lane");
+        };
+        let acquired = channel(
+            data_runtime,
+            RpcChannelKey {
+                endpoint: endpoint.clone(),
+                peer: RpcChannelPeer::Heartbeat(generation),
+                lane,
+            },
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+        let mut attempt = HeartbeatRpcAttempt {
+            data_runtime,
+            acquired,
+            completed: false,
+        };
+        let response = attempt.send().await?;
+        let outcome = decode_heartbeat(response, required_manifest_version)?;
+        if let HeartbeatOutcome::Ok { descriptor, .. } = &outcome {
+            attempt.completed = descriptor.control_endpoint().rpc_endpoint() == &endpoint
+                && descriptor.deployment_id()
+                    == data_runtime.native_trust().deployment_id().as_str();
+        }
+        let channel = attempt.completed.then(|| attempt.acquired.clone());
+        Ok(HeartbeatReply { outcome, channel })
+    })
+    .await
+    .map_err(|_| format!("heartbeat did not complete within {timeout:?}"))
+    .and_then(std::convert::identity);
     observe_backend_heartbeat_rtt(started.elapsed());
-    outcome
-        .and_then(|response| {
-            let reported_state =
-                parse_reported_state(response.reported_state).map_err(|error| error.to_string())?;
-            let capability = response
-                .admission_epoch_capability
-                .as_ref()
-                .ok_or_else(|| {
-                    "heartbeat response missing admission epoch capability".to_string()
-                })?;
-            let admission_epoch_capability =
-                novarocks_task_codec::identity::decode_admission_epoch_capability(
-                    capability,
-                    novarocks_proto_codec::FieldPath::root("heartbeat_response")
-                        .field("admission_epoch_capability"),
-                )
-                .map_err(|error| error.to_string())?;
-            let raw_descriptor = response
-                .descriptor
-                .ok_or_else(|| "heartbeat response missing descriptor".to_string())?;
-            let descriptor = match required_manifest_version {
-                Some(local) => BackendProcessDescriptor::parse_for_version(raw_descriptor, local),
-                None => BackendProcessDescriptor::parse(raw_descriptor),
-            }
-            .and_then(|descriptor| descriptor.to_contract())
-            .map_err(|error| error.to_string())?;
-            Ok(HeartbeatOutcome::Ok {
-                descriptor,
-                reported_state,
-                num_cores: response.num_cores,
-                admission_epoch_capability,
-                now_ms: now_millis(),
-            })
-        })
-        .unwrap_or_else(|err| HeartbeatOutcome::Failed { err })
+    outcome.unwrap_or_else(|err| HeartbeatOutcome::Failed { err }.into())
 }
+
+fn decode_heartbeat(
+    response: novarocks_proto::novarocks::HeartbeatResponse,
+    required_manifest_version: Option<&NodeVersion>,
+) -> Result<HeartbeatOutcome, String> {
+    let reported_state =
+        parse_reported_state(response.reported_state).map_err(|error| error.to_string())?;
+    let capability = response
+        .admission_epoch_capability
+        .as_ref()
+        .ok_or_else(|| "heartbeat response missing admission epoch capability".to_string())?;
+    let admission_epoch_capability =
+        novarocks_task_codec::identity::decode_admission_epoch_capability(
+            capability,
+            novarocks_proto_codec::FieldPath::root("heartbeat_response")
+                .field("admission_epoch_capability"),
+        )
+        .map_err(|error| error.to_string())?;
+    let raw_descriptor = response
+        .descriptor
+        .ok_or_else(|| "heartbeat response missing descriptor".to_string())?;
+    let descriptor = match required_manifest_version {
+        Some(local) => BackendProcessDescriptor::parse_for_version(raw_descriptor, local),
+        None => BackendProcessDescriptor::parse(raw_descriptor),
+    }
+    .and_then(|descriptor| descriptor.to_contract())
+    .map_err(|error| error.to_string())?;
+    Ok(HeartbeatOutcome::Ok {
+        descriptor,
+        reported_state,
+        num_cores: response.num_cores,
+        admission_epoch_capability,
+        now_ms: now_millis(),
+    })
+}
+
+struct HeartbeatRpcAttempt<'a> {
+    data_runtime: &'a FrontendDataRuntime,
+    acquired: CachedRpcChannel,
+    completed: bool,
+}
+
+impl HeartbeatRpcAttempt<'_> {
+    async fn send(&self) -> Result<novarocks_proto::novarocks::HeartbeatResponse, String> {
+        if self.acquired.is_heartbeat_retired() {
+            return Err("heartbeat channel generation was retired".into());
+        }
+        let limits = self.data_runtime.task_message_limits();
+        let response = NovaRocksGrpcClient::with_interceptor(
+            self.acquired.channel().clone(),
+            RpcClientAuthInterceptor::new(self.data_runtime.native_trust().as_ref().clone()),
+        )
+        .max_encoding_message_size(limits.request_max_bytes(true))
+        .max_decoding_message_size(limits.response_max_bytes(true))
+        .heartbeat(Request::new(
+            novarocks_proto::novarocks::HeartbeatRequest {},
+        ))
+        .await
+        .map_err(|error| format!("heartbeat rpc failed: {error}"))?;
+        Ok(response.into_inner())
+    }
+}
+
+impl Drop for HeartbeatRpcAttempt<'_> {
+    fn drop(&mut self) {
+        if !self.completed {
+            self.data_runtime
+                .invalidate_channel_if_current(&self.acquired);
+        }
+    }
+}
+
 fn now_millis() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -681,7 +759,6 @@ mod routing_tests {
             );
         }
         for method in [
-            RpcMethod::AnnounceBackend,
             RpcMethod::RetiredFetchResult,
             RpcMethod::RetiredFetchTaskResult,
             RpcMethod::RetiredExchange,
@@ -721,16 +798,13 @@ mod routing_tests {
         let control = client
             .channel_key(RpcMethod::ApplyTaskControlOperations)
             .unwrap();
-        let heartbeat = Client::for_endpoint(
-            descriptor.control_endpoint().rpc_endpoint().clone(),
-            RpcEndpointDomain::BackendControl,
-            descriptor.process_id(),
-            runtime.clone(),
-        );
         assert_eq!(
             control,
-            heartbeat.channel_key(RpcMethod::Heartbeat).unwrap()
+            client
+                .channel_key(RpcMethod::FetchCatalogManifestPage)
+                .unwrap()
         );
+        assert!(client.channel_key(RpcMethod::Heartbeat).is_err());
         let observation = client.channel_key(RpcMethod::SubscribeTaskStatus).unwrap();
         assert_eq!(
             observation,
@@ -760,55 +834,170 @@ mod routing_tests {
         );
         assert_ne!(
             control,
-            replacement.channel_key(RpcMethod::Heartbeat).unwrap()
+            replacement
+                .channel_key(RpcMethod::FetchCatalogManifestPage)
+                .unwrap()
         );
     }
     #[tokio::test]
-    async fn failed_or_cancelled_heartbeat_retires_only_its_acquired_control_generation() {
+    async fn retired_heartbeat_channel_cannot_refill_a_pool_or_evict_its_successor() {
+        use novarocks_proto_codec::rpc::FrontendRpcLane;
         let runtime = FrontendDataRuntime::new(tokio::runtime::Handle::current());
-        let client = Client::for_endpoint(
-            RpcEndpoint::from_host_port("127.0.0.1", 12345).unwrap(),
+        let endpoint = RpcEndpoint::from_host_port("127.0.0.1", 12345).unwrap();
+        let old = HeartbeatChannelGeneration::new();
+        let make_key = |generation| RpcChannelKey {
+            endpoint: endpoint.clone(),
+            peer: RpcChannelPeer::Heartbeat(generation),
+            lane: FrontendRpcLane::LifecycleControl,
+        };
+        let lane_channel = |channel| RpcLaneChannel::new(channel, RpcLane::LifecycleControl, None);
+        runtime.register_heartbeat_channel(&endpoint, &old);
+        let slot = runtime.select_slot(&make_key(old.clone())).unwrap();
+        let (channel, _) = tonic::transport::Channel::balance_channel::<String>(1);
+        let old_response = runtime
+            .begin_dial(slot.clone())
+            .unwrap()
+            .publish(lane_channel(channel))
+            .unwrap();
+        let old_alias = old_response.clone();
+        assert!(runtime.invalidate_channel_if_current(&old_response));
+        let pending_dial = runtime.begin_dial(slot.clone()).unwrap();
+        old.retire();
+        assert!(old_alias.is_retired());
+        assert!(runtime.select_slot(&make_key(old.clone())).is_err());
+        assert!(runtime.begin_dial(slot).is_err());
+        let (late, _) = tonic::transport::Channel::balance_channel::<String>(1);
+        assert!(pending_dial.publish(lane_channel(late)).is_err());
+
+        let new = HeartbeatChannelGeneration::new();
+        runtime.register_heartbeat_channel(&endpoint, &new);
+        let exact = Client::for_endpoint(
+            endpoint.clone(),
             RpcEndpointDomain::BackendControl,
             BackendProcessId::new_v7(),
             runtime.clone(),
         );
-        let lane = client.channel_key(RpcMethod::Heartbeat).unwrap();
-        // Lifecycle control keeps exactly one connection per Backend process.
-        let key = runtime.select_slot(&lane).unwrap();
-        assert_eq!(key.index, 0);
-        let lane_channel = |channel| RpcLaneChannel::new(channel, RpcLane::LifecycleControl, None);
-        for rpc_completed in [false, true] {
-            runtime.invalidate_peer(lane.peer);
-            let (channel, _) = tonic::transport::Channel::balance_channel::<String>(1);
-            let acquired = runtime
-                .begin_dial(key.clone())
-                .unwrap()
-                .publish(lane_channel(channel))
-                .unwrap();
-            drop(RpcChannelAttempt {
-                method: RpcMethod::Heartbeat,
-                client: &client,
-                acquired,
-                rpc_completed,
-            });
-            assert_eq!(runtime.cached_channel(&key).is_some(), rpc_completed);
-        }
-        let old = runtime.cached_channel(&key).unwrap();
-        runtime.invalidate_peer(lane.peer);
+        let exact_key = exact
+            .channel_key(RpcMethod::FetchCatalogManifestPage)
+            .unwrap();
+        assert_eq!(exact_key, make_key(new.clone()));
+        let successor = runtime.select_slot(&make_key(new)).unwrap();
         let (channel, _) = tonic::transport::Channel::balance_channel::<String>(1);
-        let replacement = runtime
-            .begin_dial(key.clone())
+        let current = runtime
+            .begin_dial(successor.clone())
             .unwrap()
             .publish(lane_channel(channel))
             .unwrap();
-        drop(RpcChannelAttempt {
-            method: RpcMethod::Heartbeat,
-            client: &client,
-            acquired: old,
-            rpc_completed: false,
+        runtime.invalidate_heartbeat_channel(old, true);
+        drop(HeartbeatRpcAttempt {
+            data_runtime: &runtime,
+            acquired: old_alias,
+            completed: false,
         });
-        assert!(runtime.cached_channel(&key).is_some());
-        assert!(client.invalidate_channel_if_current(RpcMethod::Heartbeat, &replacement));
+        assert!(
+            runtime
+                .cached_channel(&successor)
+                .unwrap()
+                .same_generation_for_test(&current)
+        );
+        drop(HeartbeatRpcAttempt {
+            data_runtime: &runtime,
+            acquired: current,
+            completed: false,
+        });
+        assert!(runtime.cached_channel(&successor).is_none());
+    }
+
+    #[tokio::test]
+    async fn expiry_retires_address_probes_without_replacing_an_acquired_exact_call() {
+        use novarocks_proto_codec::rpc::FrontendRpcLane;
+        let runtime = FrontendDataRuntime::new(tokio::runtime::Handle::current());
+        let endpoint = RpcEndpoint::from_host_port("127.0.0.1", 12345).unwrap();
+        let process = BackendProcessId::new_v7();
+        let exact = Client::for_endpoint(
+            endpoint.clone(),
+            RpcEndpointDomain::BackendControl,
+            process,
+            runtime.clone(),
+        );
+        let generation = HeartbeatChannelGeneration::new();
+        runtime.register_heartbeat_channel(&endpoint, &generation);
+        let slot = runtime
+            .select_slot(
+                &exact
+                    .channel_key(RpcMethod::ApplyTaskControlOperations)
+                    .unwrap(),
+            )
+            .unwrap();
+        let (channel, _) = tonic::transport::Channel::balance_channel::<String>(1);
+        let acquired = runtime
+            .begin_dial(slot.clone())
+            .unwrap()
+            .publish(RpcLaneChannel::new(
+                channel,
+                RpcLane::LifecycleControl,
+                None,
+            ))
+            .unwrap();
+        generation.retire();
+        assert!(!runtime.invalidate_channel_if_current(&acquired));
+        runtime.invalidate_heartbeat_channel(generation, false);
+        assert!(acquired.is_heartbeat_retired());
+        assert!(!acquired.is_retired());
+        assert!(runtime.cached_channel(&slot).is_none());
+        assert_eq!(
+            exact
+                .channel_key(RpcMethod::ApplyTaskControlOperations)
+                .unwrap()
+                .peer,
+            RpcChannelPeer::Process(process)
+        );
+        assert_eq!(slot.key.lane, FrontendRpcLane::LifecycleControl);
+    }
+
+    #[tokio::test]
+    async fn retired_heartbeat_response_discards_only_the_cache_alias_that_received_it() {
+        let runtime = FrontendDataRuntime::new(tokio::runtime::Handle::current());
+        let endpoint = RpcEndpoint::from_host_port("127.0.0.1", 12345).unwrap();
+        let exact = Client::for_endpoint(
+            endpoint.clone(),
+            RpcEndpointDomain::BackendControl,
+            BackendProcessId::new_v7(),
+            runtime.clone(),
+        );
+        let generation = HeartbeatChannelGeneration::new();
+        runtime.register_heartbeat_channel(&endpoint, &generation);
+        let slot = runtime
+            .select_slot(
+                &exact
+                    .channel_key(RpcMethod::FetchCatalogManifestPage)
+                    .unwrap(),
+            )
+            .unwrap();
+        let publish = || {
+            let (channel, _) = tonic::transport::Channel::balance_channel::<String>(1);
+            runtime
+                .begin_dial(slot.clone())
+                .unwrap()
+                .publish(RpcLaneChannel::new(
+                    channel,
+                    RpcLane::LifecycleControl,
+                    None,
+                ))
+                .unwrap()
+        };
+        let retired_response = publish();
+        assert!(runtime.discard_heartbeat_response_channel(&retired_response));
+        assert!(!retired_response.is_retired());
+        assert!(runtime.cached_channel(&slot).is_none());
+        let current = publish();
+        assert!(!runtime.discard_heartbeat_response_channel(&retired_response));
+        assert!(
+            runtime
+                .cached_channel(&slot)
+                .unwrap()
+                .same_generation_for_test(&current)
+        );
     }
 
     #[tokio::test]
@@ -1113,7 +1302,7 @@ mod routing_tests {
             ),
             (
                 &control_client,
-                RpcMethod::Heartbeat,
+                RpcMethod::FetchCatalogManifestPage,
                 FrontendRpcLane::LifecycleControl,
                 &control_accepted,
             ),

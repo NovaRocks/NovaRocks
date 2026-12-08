@@ -68,7 +68,6 @@ impl InlineRpcChannelIdentity {
                 BackendProcessId::try_from_uuid(peer.as_uuid())
                     .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
             }
-            (RpcTrafficClass::Membership, None) => {}
             _ => return Err(io::ErrorKind::InvalidInput.into()),
         }
         let source = endpoint.host().as_bytes();
@@ -96,7 +95,6 @@ impl InlineRpcChannelIdentity {
         self.peer
     }
 
-    /// Nil bytes identify only the admitted Membership None domain.
     #[cfg(test)]
     pub(crate) const fn peer_bytes(&self) -> [u8; 16] {
         match self.peer {
@@ -265,12 +263,6 @@ mod tests {
                         without_peer.unwrap_err().kind(),
                         io::ErrorKind::InvalidInput
                     );
-                }
-                RpcMethod::AnnounceBackend => {
-                    assert_eq!(with_peer.unwrap_err().kind(), io::ErrorKind::InvalidInput);
-                    let membership = without_peer.unwrap();
-                    assert_eq!(membership.peer(), None);
-                    assert_eq!(membership.peer_bytes(), [0; 16]);
                 }
                 _ => {
                     assert_eq!(with_peer.unwrap_err().kind(), io::ErrorKind::InvalidInput);

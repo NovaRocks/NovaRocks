@@ -294,8 +294,8 @@ mod tests {
 
     fn write_handle(byte: u8) -> ConnectorEncodedPayload {
         use novarocks_spi::connector::{
-            CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorCodecRevision,
-            ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId,
+            CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEnvelopeHeader,
+            ConnectorInstanceId, ConnectorProviderId,
         };
 
         let instance = ConnectorInstanceId::parse("warehouse").unwrap();
@@ -304,7 +304,6 @@ mod tests {
                 ConnectorProviderId::parse("iceberg").unwrap(),
                 CatalogHandle::new(instance, CatalogVersion::from_bytes([byte; 32])),
                 ConnectorCodecCategory::WriteHandle,
-                ConnectorCodecRevision::try_new(1).unwrap(),
             ),
             vec![byte].into(),
         )
