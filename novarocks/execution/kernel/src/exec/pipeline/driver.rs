@@ -2474,6 +2474,9 @@ impl PipelineDriver {
             .with_delivery_account(self.runtime_state.query_delivery_account());
         let result = self.operators[downstream_idx].try_push(&mut context, input);
         let accepted = matches!(result, InputResult::Accepted(_));
+        if accepted && let Some(measurement) = &self.operators[downstream_idx].measurement {
+            measurement.input_rows(push_rows as u64);
+        }
         let elapsed = start.elapsed();
         record_operator_step(self.operator_counters.get(downstream_idx), elapsed);
         if self.profiler.is_some() {
@@ -2506,6 +2509,9 @@ impl PipelineDriver {
                 if let Some(output) = step.output {
                     if downstream_idx >= edge_count {
                         return Err(DriverFailure::TerminalOutput.into());
+                    }
+                    if let Some(measurement) = &self.operators[downstream_idx].measurement {
+                        measurement.output_rows(output.len() as u64);
                     }
                     self.edge_chunks[downstream_idx] = Some(RawInput::new(output, None));
                 }
