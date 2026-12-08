@@ -84,6 +84,13 @@ struct InputRange {
     page: CapturedPageId,
     occurrences: Range<usize>,
 }
+
+enum ClaimAttempt<T> {
+    Selected(T),
+    NoCandidate,
+    PagePending,
+}
+
 impl InputRanges {
     fn new() -> Self {
         Self {
@@ -97,9 +104,14 @@ impl InputRanges {
     fn next(
         &mut self,
         runs: &CapturedRuns,
+        step: &mut StepWork,
+        limit: usize,
         checkpoint: &dyn Fn() -> ExecutionResult<()>,
-    ) -> ExecutionResult<Option<InputRange>> {
+    ) -> ExecutionResult<ClaimAttempt<InputRange>> {
         while self.run < runs.len() {
+            if step.take(limit, 1) == 0 {
+                return Ok(ClaimAttempt::PagePending);
+            }
             super::checkpoint_at(self.run, checkpoint)?;
             let run = runs.run(self.run)?;
             if self.page == run.len() {
@@ -121,9 +133,9 @@ impl InputRanges {
             } else {
                 self.occurrence = end;
             }
-            return Ok(Some(result));
+            return Ok(ClaimAttempt::Selected(result));
         }
-        Ok(None)
+        Ok(ClaimAttempt::NoCandidate)
     }
 }
 
@@ -371,17 +383,20 @@ impl BulkBuildGraph {
                             exhausted,
                             ..
                         } = &mut *state;
-                        let Some(seed) = hash
+                        match hash
                             .as_mut()
                             .ok_or_else(|| invariant(ValueViolation::Layout))?
-                            .claim_route(ranges, exhausted, self.0.workers, work)?
-                        else {
-                            if state.exhausted && self.0.phases.inflight()? == 0 {
-                                continue;
+                            .claim_route(ranges, exhausted, self.0.workers, step, limit, work)?
+                        {
+                            ClaimAttempt::Selected(seed) => Seed::Hash(seed),
+                            ClaimAttempt::NoCandidate => {
+                                if state.exhausted && self.0.phases.inflight()? == 0 {
+                                    continue;
+                                }
+                                return Ok(Some(Claim::Pending));
                             }
-                            return Ok(Some(Claim::Pending));
-                        };
-                        Seed::Hash(seed)
+                            ClaimAttempt::PagePending => return Ok(None),
+                        }
                     }
                     Phase::HashInit
                     | Phase::HashBuild
@@ -397,9 +412,9 @@ impl BulkBuildGraph {
                             .ok_or_else(|| invariant(ValueViolation::Layout))?
                             .claim_partition(phase, exhausted, step, limit, work)?
                         {
-                            hash::PartitionClaim::Seed(seed) => Seed::Hash(seed),
-                            hash::PartitionClaim::Exhausted => continue,
-                            hash::PartitionClaim::PagePending => return Ok(None),
+                            ClaimAttempt::Selected(seed) => Seed::Hash(seed),
+                            ClaimAttempt::NoCandidate => continue,
+                            ClaimAttempt::PagePending => return Ok(None),
                         }
                     }
                     Phase::Init | Phase::Count | Phase::Prefix | Phase::Fill => {
@@ -432,11 +447,16 @@ impl BulkBuildGraph {
                         }
                     }
                     Phase::Mark | Phase::Assign => {
-                        let Some(range) =
-                            state.ranges.next(&self.0.runs, &|| self.0.check(work))?
-                        else {
-                            state.exhausted = true;
-                            continue;
+                        let range = match state
+                            .ranges
+                            .next(&self.0.runs, step, limit, &|| self.0.check(work))?
+                        {
+                            ClaimAttempt::Selected(range) => range,
+                            ClaimAttempt::NoCandidate => {
+                                state.exhausted = true;
+                                continue;
+                            }
+                            ClaimAttempt::PagePending => return Ok(None),
                         };
                         if state.phase == Phase::Mark {
                             Seed::Mark(range)

@@ -621,7 +621,8 @@ fn lazy_input_ranges_observe_original_control_while_skipping_empty_runs() {
     .unwrap();
     let domain = BulkDomain::new(&spec, ports.owner, ports.control).unwrap();
     let mut captures = Vec::new();
-    for _ in 0..513 {
+    const EMPTY_RUNS: usize = 513;
+    for _ in 0..EMPTY_RUNS {
         captures.push(
             domain
                 .begin_capture(&capture)
@@ -630,6 +631,27 @@ fn lazy_input_ranges_observe_original_control_while_skipping_empty_runs() {
                 .unwrap(),
         );
     }
+    let mut writer = domain.begin_capture(&capture).unwrap();
+    let array: ArrayRef = Arc::new(Int64Array::from(vec![7]));
+    let readable = ReachableRows::all(1)
+        .materialize_observed(
+            &mut |layout| ports.owner.request(layout).map_err(ExecutionFailure::from),
+            &mut |_| Ok(()),
+        )
+        .unwrap();
+    let last_page = writer
+        .push_evaluated(
+            EvaluatedPage {
+                arrays: &[array],
+                bindings: &[FunctionValueType::new(DataType::Int64, false)],
+                readable: &readable,
+                occurrences: &[0],
+            },
+            &mut ValueConversionContext::default(),
+            &capture,
+        )
+        .unwrap();
+    captures.push(writer.seal(&capture).unwrap());
     let input = CompleteInput::from_captures(
         BulkInput::new(&domain, captures, &capture).unwrap(),
         IndexPurpose::KeyIds,
@@ -640,18 +662,52 @@ fn lazy_input_ranges_observe_original_control_while_skipping_empty_runs() {
     let cause = invariant(ValueViolation::Bounds);
     let mut ranges = InputRanges::new();
     assert_eq!(
-        error(ranges.next(input.runs(), &|| {
-            checks.set(checks.get() + 1);
-            if checks.get() == 2 {
-                Err(cause.clone())
-            } else {
-                Ok(())
-            }
-        })),
+        error(
+            ranges.next(input.runs(), &mut StepWork::default(), usize::MAX, &|| {
+                checks.set(checks.get() + 1);
+                if checks.get() == 2 {
+                    Err(cause.clone())
+                } else {
+                    Ok(())
+                }
+            })
+        ),
         cause
     );
     assert_eq!(checks.get(), 2);
     assert_eq!(ranges.run, 256);
+
+    let mut ranges = InputRanges::new();
+    let mut step = StepWork::default();
+    assert_eq!(step.take(1, 1), 1);
+    assert!(matches!(
+        ranges.next(input.runs(), &mut step, 1, &|| Ok(())).unwrap(),
+        ClaimAttempt::PagePending
+    ));
+    assert_eq!(ranges.run, 0);
+    for expected in 1..=EMPTY_RUNS {
+        let mut step = StepWork::default();
+        assert!(matches!(
+            ranges.next(input.runs(), &mut step, 1, &|| Ok(())).unwrap(),
+            ClaimAttempt::PagePending
+        ));
+        assert_eq!(ranges.run, expected);
+        assert_eq!(step.visits(), 1);
+    }
+    let mut step = StepWork::default();
+    let ClaimAttempt::Selected(range) =
+        ranges.next(input.runs(), &mut step, 1, &|| Ok(())).unwrap()
+    else {
+        panic!("a one-row page reaches the original nonempty input");
+    };
+    assert_eq!((range.page, range.occurrences), (last_page, 0..1));
+    assert_eq!(step.visits(), 1);
+    assert!(matches!(
+        ranges
+            .next(input.runs(), &mut StepWork::default(), 1, &|| Ok(()))
+            .unwrap(),
+        ClaimAttempt::NoCandidate
+    ));
 }
 
 #[path = "bulk_build_hash_tests.rs"]

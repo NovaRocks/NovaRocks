@@ -3143,7 +3143,7 @@ mod tests {
             DRIVER_TURN_DURATION_SECONDS, DRIVER_TURN_STEPS,
         };
 
-        let backend = BackendMetricsRegistry::new().expect("construct Backend registry");
+        let backend = WorkerMetricsRegistry::new().expect("construct worker registry");
         let prometheus = render_metrics(&backend).expect("render Prometheus metrics");
         let json = render_metrics_json(&backend).expect("render JSON metrics");
         for metric in [

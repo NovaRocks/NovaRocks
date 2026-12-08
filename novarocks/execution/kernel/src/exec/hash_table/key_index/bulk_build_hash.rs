@@ -150,8 +150,10 @@ impl HashState {
         ranges: &mut InputRanges,
         exhausted: &mut bool,
         workers: usize,
+        step: &mut StepWork,
+        limit: usize,
         work: &DirectWork<'_>,
-    ) -> ExecutionResult<Option<HashSeed>> {
+    ) -> ExecutionResult<ClaimAttempt<HashSeed>> {
         if self.merges < workers {
             for slot in 0..self.frontier.len() {
                 super::super::checkpoint_at(slot, &|| {
@@ -171,7 +173,7 @@ impl HashState {
                 };
                 self.partitions[p].busy = true;
                 self.merges += 1;
-                return Ok(Some(HashSeed::Merge {
+                return Ok(ClaimAttempt::Selected(HashSeed::Merge {
                     slot,
                     p,
                     partial,
@@ -180,20 +182,23 @@ impl HashState {
             }
         }
         if *exhausted || !self.frontier.iter().any(|s| matches!(s, Frontier::Empty)) {
-            return Ok(None);
+            return Ok(ClaimAttempt::NoCandidate);
         }
         let Some(worker) = self.workspaces.iter().position(Option::is_some) else {
-            return Ok(None);
+            return Ok(ClaimAttempt::NoCandidate);
         };
-        let Some(range) = ranges.next(self.plan.sources(), &|| {
+        let range = match ranges.next(self.plan.sources(), step, limit, &|| {
             work.control.checkpoint(0).map_err(ExecutionFailure::from)
-        })?
-        else {
-            *exhausted = true;
-            return Ok(None);
+        })? {
+            ClaimAttempt::Selected(range) => range,
+            ClaimAttempt::NoCandidate => {
+                *exhausted = true;
+                return Ok(ClaimAttempt::NoCandidate);
+            }
+            ClaimAttempt::PagePending => return Ok(ClaimAttempt::PagePending),
         };
         let workspace = self.workspaces[worker].take().expect("selected workspace");
-        Ok(Some(HashSeed::Route {
+        Ok(ClaimAttempt::Selected(HashSeed::Route {
             worker,
             workspace,
             range,
@@ -234,15 +239,15 @@ impl HashState {
         step: &mut StepWork,
         limit: usize,
         work: &DirectWork<'_>,
-    ) -> ExecutionResult<PartitionClaim> {
+    ) -> ExecutionResult<ClaimAttempt<HashSeed>> {
         loop {
             let p = self.next_partition;
             if p == self.partitions.len() {
                 *exhausted = true;
-                return Ok(PartitionClaim::Exhausted);
+                return Ok(ClaimAttempt::NoCandidate);
             }
             if phase == Phase::HashMaterialize && step.take(limit, 1) == 0 {
-                return Ok(PartitionClaim::PagePending);
+                return Ok(ClaimAttempt::PagePending);
             }
             work.control.checkpoint(0)?;
             let part = &mut self.partitions[p];
@@ -258,7 +263,7 @@ impl HashState {
                 }
                 let ordinal = self.next_chunk;
                 self.next_chunk += 1;
-                return Ok(PartitionClaim::Seed(HashSeed::Materialize {
+                return Ok(ClaimAttempt::Selected(HashSeed::Materialize {
                     p,
                     ordinal,
                     source: Arc::clone(source),
@@ -266,7 +271,7 @@ impl HashState {
             }
             self.next_partition += 1;
             let missing = || invariant(ValueViolation::RowTransaction);
-            return Ok(PartitionClaim::Seed(match phase {
+            return Ok(ClaimAttempt::Selected(match phase {
                 Phase::HashInit => HashSeed::Init {
                     p,
                     accumulator: part.accumulator.take(),
@@ -471,12 +476,6 @@ impl HashState {
             work.control,
         )
     }
-}
-
-pub(super) enum PartitionClaim {
-    Seed(HashSeed),
-    Exhausted,
-    PagePending,
 }
 
 pub(super) enum HashSeed {
