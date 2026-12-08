@@ -621,7 +621,7 @@ fn single_statement_admission(actor: &TrinoClient) -> Result<()> {
     failed_query(
         actor,
         "USE trc1_catalog.single_statement_boundary",
-        (45, "SCHEMA_NOT_FOUND", "USER_ERROR"),
+        (5, "NOT_FOUND", "USER_ERROR"),
     )?;
     success(
         actor,
