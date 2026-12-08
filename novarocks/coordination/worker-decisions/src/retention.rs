@@ -17,6 +17,37 @@
 
 //! Neutral facts retained after the original execution custody retires.
 use crate::lease::MonotonicInstant;
+use crate::participation::{ParticipationReplyBody, RequestResult};
+use novarocks_execution_contract::{
+    FinalTaskInfo, FinalTaskInfoKey, OperationOutcome, TaskConvergenceVersion,
+};
+use std::sync::Arc;
+
+/// The first actual-stop version also owns an explicit unavailable verdict.
+/// Compaction moves this record intact, including the exact read identity.
+#[derive(Debug)]
+pub(crate) struct FrozenFinalTaskInfo {
+    pub(crate) key: FinalTaskInfoKey,
+    pub(crate) info: Option<Arc<FinalTaskInfo>>,
+}
+
+impl FrozenFinalTaskInfo {
+    pub(crate) fn answer(
+        frozen: Option<&Self>,
+        stop_version: TaskConvergenceVersion,
+    ) -> ParticipationReplyBody {
+        let outcome = match frozen {
+            Some(original) if original.key.stop_version() == stop_version => {
+                if let Some(info) = &original.info {
+                    return ParticipationReplyBody::FinalInfo(info.clone());
+                }
+                OperationOutcome::Idempotent
+            }
+            _ => OperationOutcome::InvalidStateOrRequest,
+        };
+        ParticipationReplyBody::Verdict(RequestResult::Outcome(outcome))
+    }
+}
 
 /// Neutral final facts for one Task whose original execution custody exited.
 /// It owns no live input, reservation, queue, source object or callback.
@@ -28,7 +59,7 @@ pub struct DecidedTask {
     pub(crate) output: novarocks_execution_contract::TaskOutputFacts,
     pub(crate) initial_domains:
         std::sync::Arc<Vec<novarocks_execution_contract::TaskDomainReceipt>>,
-    pub(crate) final_info: Option<std::sync::Arc<novarocks_execution_contract::FinalTaskInfo>>,
+    pub(crate) final_info: Option<FrozenFinalTaskInfo>,
     pub(crate) diagnostics: crate::proposal_summary::Diagnostics,
     pub(crate) convergence: crate::convergence::TaskConvergenceSnapshot,
     pub(crate) source: Option<crate::proposal_summary::SourceId>,
@@ -59,7 +90,9 @@ impl DecidedTask {
     pub fn final_info(
         &self,
     ) -> Option<&std::sync::Arc<novarocks_execution_contract::FinalTaskInfo>> {
-        self.final_info.as_ref()
+        self.final_info
+            .as_ref()
+            .and_then(|frozen| frozen.info.as_ref())
     }
     pub fn diagnostics(&self) -> &crate::proposal_summary::Diagnostics {
         &self.diagnostics

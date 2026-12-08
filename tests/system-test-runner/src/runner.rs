@@ -1342,16 +1342,14 @@ mod tests {
     }
 
     #[test]
-    fn empty_and_paused_feature_runs_do_not_bind_runtime_inputs() {
-        for id in ["table-function", "paimon"] {
-            let cli = Cli::parse(["--feature", id].map(str::to_owned)).unwrap();
-            run_dispatch_with_reference_resolver(
-                cli,
-                crate::build_information::BuildInformation::fixture(),
-                |_, _, _| panic!("empty feature selection must not resolve reference inputs"),
-            )
-            .unwrap();
-        }
+    fn paused_and_unknown_feature_runs_do_not_bind_runtime_inputs() {
+        let cli = Cli::parse(["--feature", "paimon"].map(str::to_owned)).unwrap();
+        run_dispatch_with_reference_resolver(
+            cli,
+            crate::build_information::BuildInformation::fixture(),
+            |_, _, _| panic!("paused feature selection must not resolve reference inputs"),
+        )
+        .unwrap();
         let cli = Cli::parse(["--feature", "unknown-feature"].map(str::to_owned)).unwrap();
         let error = run_dispatch_with_reference_resolver(
             cli,

@@ -305,6 +305,8 @@ impl TrinoCaseSession {
                 sql: statement.clone(),
                 submission_started: false,
                 query_id: None,
+                detail: None,
+                terminal_at: None,
                 completed: false,
                 result: None,
                 failures: Vec::new(),
@@ -339,7 +341,12 @@ impl TrinoCaseSession {
                 facts.submission_started = true;
                 let pending = self
                     .client
-                    .submit_observed(&request_session, statement, deadline, emit_statement_trace)
+                    .submit_observed(&request_session, statement, deadline, |trace| {
+                        facts.query_id = trace.query_id.map(str::to_owned);
+                        facts.detail = trace.detail.cloned();
+                        facts.terminal_at = trace.terminal_monotonic_nanos;
+                        emit_statement_trace(trace);
+                    })
                     .inspect_err(|error| {
                         client_error = Some(error.clone());
                     })?;
@@ -367,7 +374,10 @@ impl TrinoCaseSession {
                     }
                     return Err(error);
                 }
-                let outcome = pending.run_observed(deadline, emit_statement_trace);
+                let outcome = pending.run_observed(deadline, |trace| {
+                    facts.terminal_at = trace.terminal_monotonic_nanos;
+                    emit_statement_trace(trace);
+                });
                 match &outcome {
                     Ok((result, _)) => {
                         facts.completed = true;
@@ -5536,6 +5546,97 @@ mod session_tests {
                     assert!(outcome.log.contains("GENERIC_USER_ERROR"));
                 }
                 assert_eq!(posted_requests(&peer.finish()), [sql]);
+            }
+        }
+    }
+
+    #[test]
+    fn statement_detail_checks_the_matched_sql_error_once_in_verify_and_record() {
+        use crate::statement_detail_directive::StatementDetailDirective;
+        use crate::types::QueryMeta;
+        use serde_json::{Value, json};
+
+        for mode in [crate::Mode::Verify, crate::Mode::Record] {
+            for status in [200, 410] {
+                let mut terminal: Value = serde_json::from_str(&trino_error("expected")).unwrap();
+                terminal["id"] = json!("q-detail");
+                terminal["infoUri"] = json!("$BASE/v1/query/q-detail");
+                let mut detail = Reply::json(
+                    "GET",
+                    "/v1/query/q-detail",
+                    r#"{"queryId":"q-detail","pruned":false,"nova":{"nodes":0,"executions":[],"observation":{"state":"settled","missing":[]}}}"#,
+                );
+                detail.status = status;
+                let peer = Peer::start(vec![
+                    Reply::json("POST", "/v1/statement", &terminal.to_string()),
+                    detail,
+                ]);
+                let temp = tempfile::TempDir::new().unwrap();
+                let sql = "SELECT expected_error";
+                let step = boundary_step(
+                    1,
+                    sql,
+                    QueryMeta {
+                        expect_error: Some("expected".into()),
+                        retry_count: Some(3),
+                        statement_detail: vec![
+                            StatementDetailDirective::parse(
+                                "scope=all,node=scan,metric=readerOpens,sum=0".into(),
+                                None,
+                            )
+                            .unwrap(),
+                        ],
+                        ..Default::default()
+                    },
+                );
+                let (outcome, evidence, _) = run_boundary_steps(
+                    &peer,
+                    &temp,
+                    mode,
+                    false,
+                    vec![step],
+                    None,
+                    Box::new(BoundaryServer),
+                );
+                let passed = status == 200;
+                assert_eq!(
+                    matches!(outcome.status, crate::CaseStatus::Pass),
+                    passed,
+                    "{}",
+                    outcome.log
+                );
+                let [expected_error, observed] = evidence.executed.as_slice() else {
+                    panic!(
+                        "original error and statement detail evidence required: {:?}",
+                        evidence.executed
+                    );
+                };
+                assert_eq!(expected_error["kind"], "expected_error");
+                assert_eq!(expected_error["outcome"], "pass");
+                assert_eq!(observed["kind"], "statement_detail");
+                assert_eq!(observed["outcome"], if passed { "pass" } else { "fail" });
+                assert_eq!(observed["policy"]["query_id"], "q-detail");
+                assert_eq!(observed["policy"]["requested_view"], "full");
+                assert_eq!(observed["policy"]["snapshots"][0]["http_status"], status);
+                assert!(
+                    observed["policy"]["submitted_monotonic_nanos"]
+                        .as_u64()
+                        .is_some()
+                );
+                assert!(
+                    observed["policy"]["terminal_monotonic_nanos"]
+                        .as_u64()
+                        .is_some()
+                );
+                let requests = peer.finish();
+                assert_eq!(posted_requests(&requests), [sql]);
+                assert_eq!(
+                    requests
+                        .iter()
+                        .filter(|request| request.method == "GET")
+                        .count(),
+                    1
+                );
             }
         }
     }

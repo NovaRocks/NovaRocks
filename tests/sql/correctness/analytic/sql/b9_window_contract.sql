@@ -107,7 +107,7 @@ CROSS JOIN (VALUES (1, 'b', 2), (2, 'a', 1), (3, 'c', 3)) payload(seq, v, k);
 
 -- query 10
 -- @explain_contains=WINDOW
--- @be_log_be_count_at_least=NOVAROCKS_CONNECTOR_SCAN_FIRST_CHUNK,2
+-- @statement_detail=scope=output,node=scan,metric=outputPositions,distinctBe>=2
 WITH observed AS (
     SELECT part_id, seq, min_by(v, seq) OVER (PARTITION BY part_id, subpart ORDER BY seq) AS lowest,
            lag(a, 1, ARRAY[-seq]) OVER (PARTITION BY part_id, subpart ORDER BY seq) AS prior,
@@ -167,7 +167,7 @@ FROM (VALUES 1, 2, 3) t(seq);
 -- @skip_result_check=true
 -- @result_contains=WINDOW
 -- @result_contains=act={rows=24588,
--- @be_log_be_count_at_least=NOVAROCKS_CONNECTOR_SCAN_FIRST_CHUNK,2
+-- @statement_detail=scope=analyzed,node=scan,metric=outputPositions,distinctBe>=2
 EXPLAIN ANALYZE
 WITH observed AS (
     SELECT part_id, seq, min_by(v, seq) OVER (PARTITION BY part_id, subpart ORDER BY seq) AS lowest,

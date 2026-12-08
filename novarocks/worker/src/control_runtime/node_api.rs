@@ -1025,6 +1025,7 @@ impl WorkerTaskControl {
             deadline,
             ParticipationCommand::GetFinalInfo {
                 task: request.identity(),
+                stop_version: request.key().stop_version(),
             },
         )
         .await

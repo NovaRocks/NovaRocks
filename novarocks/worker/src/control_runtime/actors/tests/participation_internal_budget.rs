@@ -144,6 +144,7 @@ fn a_paid_source_prefix_and_remaining_close_slice_publish_one_real_internal_wake
     f.run(
         ParticipationInput::CompletionExited {
             task,
+            operators: None,
             counters: novarocks_execution_contract::TaskExecutionCounters::default(),
         },
         None,

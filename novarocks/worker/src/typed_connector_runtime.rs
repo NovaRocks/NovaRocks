@@ -98,6 +98,10 @@ impl<P: ?Sized> ReadProvider<P> {
 /// Everything one typed scan needs, shared by the source, the op, and the
 /// stream the op hands out.
 struct TypedConnectorScanShared {
+    reader_measurement:
+        Option<Arc<novarocks_execution::runtime::task_measurements::OperatorMeasurement>>,
+    #[cfg(novarocks_dev_controls)]
+    reader_close_hold: Option<ReaderCloseHold>,
     /// Immutable SPI facts decoded at the edge. It names the relation,
     /// assignments, and initial complete filter without retaining a carrier.
     descriptor: TypedConnectorReadDescriptor,
@@ -129,6 +133,18 @@ struct TypedConnectorScanShared {
     output_materialization: Option<OutputMaterialization>,
     stream_host: ScanStreamHost,
 }
+
+#[cfg(novarocks_dev_controls)]
+pub type ReaderCloseHold = Arc<
+    dyn Fn(
+            i32,
+            u64,
+        ) -> futures::future::BoxFuture<
+            'static,
+            Result<(), novarocks_spi::connector::ConnectorError>,
+        > + Send
+        + Sync,
+>;
 
 /// How one scan turns the connector's read columns into the node's output.
 struct OutputMaterialization {
@@ -261,6 +277,9 @@ impl TypedConnectorScanSource {
     ) -> Self {
         Self {
             shared: Arc::new(TypedConnectorScanShared {
+                reader_measurement: None,
+                #[cfg(novarocks_dev_controls)]
+                reader_close_hold: None,
                 dynamic_filter: descriptor.complete_dynamic_filter(),
                 descriptor,
                 provider,
@@ -366,9 +385,32 @@ impl TypedConnectorScanSource {
             .map_err(Into::into)
     }
 
+    pub fn with_reader_measurement(
+        mut self,
+        measurement: Option<
+            Arc<novarocks_execution::runtime::task_measurements::OperatorMeasurement>,
+        >,
+    ) -> Self {
+        Arc::get_mut(&mut self.shared)
+            .expect("unshared scan source configuration")
+            .reader_measurement = measurement;
+        self
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    pub fn with_reader_close_hold(mut self, hold: Option<ReaderCloseHold>) -> Self {
+        Arc::get_mut(&mut self.shared)
+            .expect("unshared scan source configuration")
+            .reader_close_hold = hold;
+        self
+    }
+
     fn with_substituted_filter(&self, dynamic_filter: Arc<ConnectorReadDynamicFilter>) -> Self {
         Self {
             shared: Arc::new(TypedConnectorScanShared {
+                reader_measurement: self.shared.reader_measurement.clone(),
+                #[cfg(novarocks_dev_controls)]
+                reader_close_hold: self.shared.reader_close_hold.clone(),
                 descriptor: self.shared.descriptor.clone(),
                 provider: self.shared.provider.clone(),
                 session: self.shared.session.clone(),

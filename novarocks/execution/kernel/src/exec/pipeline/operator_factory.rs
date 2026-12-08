@@ -39,6 +39,10 @@ pub trait OperatorFactory: Send + Sync {
         None
     }
 
+    fn measurement_operator_name(&self) -> Option<&str> {
+        None
+    }
+
     /// Freeze the actual built pipeline geometry before any driver is
     /// instantiated. Host-owned bounded sinks use this to count completion
     /// after sort/gather collapse without guessing the configured DOP.

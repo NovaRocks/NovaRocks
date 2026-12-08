@@ -377,8 +377,9 @@ fn first_nonempty_scan_chunk_keeps_provider_byte_carriers() {
         adapter::ReadRuntimeAdapter, runtime::ConnectorReadAssignment,
     };
     use novarocks_spi::connector::{
-        CatalogHandle, CatalogVersion, ConnectorInstanceDescriptor, ConnectorInstanceId,
-        ConnectorProviderId, ConnectorRangeScope, ConnectorRequestContext, ConnectorStopOwner,
+        CatalogHandle, CatalogVersion, ConnectorErrorKind, ConnectorInstanceDescriptor,
+        ConnectorInstanceId, ConnectorProviderId, ConnectorRangeScope, ConnectorRequestContext,
+        ConnectorStopOwner,
     };
     use novarocks_type_contract::FunctionValueType;
     use novarocks_types::{AttemptId, QueryExecutionId, QueryId, SlotId, UniqueId};
@@ -452,12 +453,21 @@ fn first_nonempty_scan_chunk_keeps_provider_byte_carriers() {
         }
     }
 
-    struct Pages(VecDeque<SourcePage>);
+    struct Pages {
+        pages: VecDeque<SourcePage>,
+        close_release: Option<futures::channel::oneshot::Receiver<()>>,
+    }
     impl Stream for Pages {
         type Item = Result<SourcePage, ConnectorError>;
 
         fn poll_next(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-            Poll::Ready(self.0.pop_front().map(Ok))
+            if self.close_release.is_some() {
+                return Poll::Ready(Some(Err(ConnectorError::new(
+                    ConnectorErrorKind::CorruptData,
+                    "the actual reader failed on its first page",
+                ))));
+            }
+            Poll::Ready(self.pages.pop_front().map(Ok))
         }
     }
     impl ConnectorPageStream for Pages {
@@ -467,8 +477,18 @@ fn first_nonempty_scan_chunk_keeps_provider_byte_carriers() {
         fn memory_usage_bytes(&self) -> u64 {
             0
         }
-        fn close(self: Pin<Box<Self>>) -> BoxFuture<'static, Result<(), ConnectorError>> {
-            Box::pin(async { Ok(()) })
+        fn close(mut self: Pin<Box<Self>>) -> BoxFuture<'static, Result<(), ConnectorError>> {
+            let release = self.close_release.take();
+            Box::pin(async move {
+                if let Some(release) = release {
+                    release.await.expect("test releases the provider close");
+                    return Err(ConnectorError::new(
+                        ConnectorErrorKind::Internal,
+                        "the original provider close returned an error",
+                    ));
+                }
+                Ok(())
+            })
         }
     }
 
@@ -483,6 +503,7 @@ fn first_nonempty_scan_chunk_keeps_provider_byte_carriers() {
     struct Provider {
         adapter: ReadRuntimeAdapter<ReadRuntime>,
         dictionary: bool,
+        close_release: std::sync::Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
     }
     impl ConnectorReadPageSourceProvider for Provider {
         fn create_page_stream(
@@ -527,9 +548,10 @@ fn first_nonempty_scan_chunk_keeps_provider_byte_carriers() {
             let later = columns.iter().map(|column| column.slice(0, 1)).collect();
             let first_nonempty = SourcePage::try_new(2, columns)?;
             let later_nonempty = SourcePage::try_new(1, later)?;
-            Ok(Box::pin(Pages(
-                [empty_page, first_nonempty, later_nonempty].into(),
-            )))
+            Ok(Box::pin(Pages {
+                pages: [empty_page, first_nonempty, later_nonempty].into(),
+                close_release: self.close_release.lock().unwrap().take(),
+            }))
         }
     }
 
@@ -560,13 +582,14 @@ fn first_nonempty_scan_chunk_keeps_provider_byte_carriers() {
         ConnectorSession::try_new("q", "u", "UTC", "en_US", SystemTime::UNIX_EPOCH).unwrap();
 
     use Column::{Id, Label, Payload};
-    for (projection, dictionary) in [
-        (&[Label][..], false),
-        (&[Label][..], true),
-        (&[Payload, Label, Id][..], false),
-        (&[Payload, Label, Id][..], true),
-        (&[Id, Label, Payload][..], false),
-        (&[Id, Label][..], true),
+    for (projection, dictionary, fail_before_first_batch) in [
+        (&[Label][..], false, false),
+        (&[Label][..], true, false),
+        (&[Payload, Label, Id][..], false, false),
+        (&[Payload, Label, Id][..], true, false),
+        (&[Id, Label, Payload][..], false, false),
+        (&[Id, Label][..], true, false),
+        (&[Label][..], false, true),
     ] {
         let adapter = ReadRuntimeAdapter::new(fixture.clone());
         let relation = adapter
@@ -636,6 +659,35 @@ fn first_nonempty_scan_chunk_keeps_provider_byte_carriers() {
             ConnectorRangeScope::for_test(1, 2, 1, 3, 4, NODE).unwrap(),
             ConnectorSourceOperations::for_test(),
         );
+        let measurements =
+            novarocks_execution::runtime::task_measurements::TaskExecutionMeasurements::default();
+        let (release_close, close_release) = futures::channel::oneshot::channel();
+        let reader_counts = || {
+            let (operators, truncated) = measurements.operator_snapshot();
+            assert!(!truncated);
+            assert_eq!(operators.len(), 1);
+            assert_eq!(operators[0].plan_node_id(), NODE);
+            assert_eq!(operators[0].operator().as_str(), "scan");
+            assert_eq!(
+                operators[0].output_rows(),
+                None,
+                "the driver owns output positions"
+            );
+            operators[0]
+                .counters()
+                .iter()
+                .map(|counter| (counter.name().as_str().to_string(), counter.value()))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let assert_readers = |opens, closes| {
+            assert_eq!(
+                reader_counts(),
+                BTreeMap::from([
+                    ("readerOpens".to_string(), opens),
+                    ("readerCloses".to_string(), closes),
+                ])
+            );
+        };
         #[cfg(novarocks_dev_controls)]
         let first_chunks = Arc::new(FirstChunks::default());
         let source = TypedConnectorScanSource::new(
@@ -647,6 +699,9 @@ fn first_nonempty_scan_chunk_keeps_provider_byte_carriers() {
             Arc::new(Provider {
                 adapter,
                 dictionary,
+                close_release: std::sync::Mutex::new(
+                    fail_before_first_batch.then_some(close_release),
+                ),
             }),
             session.clone(),
             request,
@@ -659,7 +714,9 @@ fn first_nonempty_scan_chunk_keeps_provider_byte_carriers() {
             #[cfg(novarocks_dev_controls)]
             Some(first_chunks.clone()),
             stream_host.clone(),
-        );
+        )
+        .with_reader_measurement(measurements.scan_reader_measurement(NODE));
+        assert_readers(0, 0);
         let op = source.bind(BoundScanRanges::None).unwrap();
         let budget = ConnectorPollBudget::new();
         let tracker = MemTracker::new_root("first provider scan chunk");
@@ -672,6 +729,22 @@ fn first_nonempty_scan_chunk_keeps_provider_byte_carriers() {
             .as_mut()
             .take_exit_observation(reports.clone())
             .unwrap();
+        if fail_before_first_batch {
+            runtime.block_on(async {
+                budget.refill(64);
+                assert!(stream.next().await.unwrap().is_err());
+                assert_readers(1, 0);
+                let mut close = stream.close(reports.clone());
+                assert!(futures::poll!(close.as_mut()).is_pending());
+                assert_readers(1, 0);
+                release_close.send(()).unwrap();
+                let (closed, proof) = tokio::join!(close, observer.actual_exit);
+                closed.unwrap();
+                assert_eq!(proof, ScanExitProof::Exited);
+                assert_readers(1, 1);
+            });
+            continue;
+        }
         runtime.block_on(async {
             for sequence in [1_u64, 2] {
                 #[cfg(novarocks_dev_controls)]
@@ -755,6 +828,7 @@ fn first_nonempty_scan_chunk_keeps_provider_byte_carriers() {
             let (closed, proof) = tokio::join!(stream.close(reports.clone()), observer.actual_exit);
             assert_eq!(proof, ScanExitProof::Exited);
             closed.unwrap();
+            assert_readers(2, 2);
         });
         assert!(reports.error().is_none());
     }

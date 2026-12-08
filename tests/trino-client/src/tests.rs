@@ -1524,3 +1524,117 @@ fn exact_interval_metadata_and_legacy_nested_cells_share_the_wire_type() {
         assert!(malformed.validate().is_err(), "{arguments:?}");
     }
 }
+
+#[test]
+fn query_detail_uses_original_submission_uri_identity_and_authentication() {
+    let server = FakeServer::new(vec![
+        Reply::json(r#"{"id":"a","nextUri":"$BASE/a/page","infoUri":"$BASE/v1/query/a"}"#),
+        Reply::json(r#"{"id":"b","nextUri":"$BASE/b/page","infoUri":"$BASE/v1/query/b"}"#),
+        Reply::json(r#"{"id":"b","infoUri":"$BASE/v1/query/a"}"#),
+        Reply::json(r#"{"queryId":"b","pruned":true}"#),
+        Reply::json(r#"{"id":"a","infoUri":"$BASE/v1/query/b"}"#),
+        Reply::json(r#"{"queryId":"a","pruned":false}"#),
+        Reply::json(r#"{"queryId":"b","pruned":false}"#),
+    ]);
+    let client = |user: &str| {
+        TrinoClient::new(ClientConfig {
+            host: "127.0.0.1".into(),
+            port: server.port,
+            user: user.into(),
+            source: "query-detail-tests".into(),
+        })
+        .unwrap()
+    };
+    let mut a_detail = None;
+    let mut b_detail = None;
+    let mut session_a = ClientSession::new("Asia/Shanghai");
+    let session_b = ClientSession::new("UTC");
+    let a = client("user-a")
+        .submit_observed(&session_a, "SELECT 1", deadline(), |trace| {
+            a_detail = trace.detail.cloned();
+        })
+        .unwrap();
+    session_a.time_zone = "Europe/Paris".into();
+    let b = client("user-b")
+        .submit_observed(&session_b, "SELECT 2", deadline(), |trace| {
+            b_detail = trace.detail.cloned();
+        })
+        .unwrap();
+    let a_detail = a_detail.unwrap();
+    let b_detail = b_detail.unwrap();
+    b.run(deadline()).unwrap();
+    assert_eq!(
+        b_detail
+            .get(StatementDetailView::Pruned, deadline())
+            .unwrap(),
+        br#"{"queryId":"b","pruned":true}"#
+    );
+    a.run(deadline()).unwrap();
+    assert_eq!(
+        a_detail.get(StatementDetailView::Full, deadline()).unwrap(),
+        br#"{"queryId":"a","pruned":false}"#
+    );
+    assert!(matches!(
+        a_detail.get(StatementDetailView::Full, deadline()),
+        Err(StatementDetailFailure::InvalidResponse { reason, .. }) if reason.contains("identity changed")
+    ));
+    let requests = server.finish();
+    let actual = requests
+        .iter()
+        .map(|request| {
+            (
+                request.method.as_str(),
+                request.path.as_str(),
+                request.headers["x-trino-user"].as_str(),
+                request.headers["x-trino-time-zone"].as_str(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        actual,
+        [
+            ("POST", "/v1/statement", "user-a", "Asia/Shanghai"),
+            ("POST", "/v1/statement", "user-b", "UTC"),
+            ("GET", "/b/page", "user-b", "UTC"),
+            ("GET", "/v1/query/b?pruned=true", "user-b", "UTC"),
+            ("GET", "/a/page", "user-a", "Asia/Shanghai"),
+            ("GET", "/v1/query/a", "user-a", "Asia/Shanghai"),
+            ("GET", "/v1/query/a", "user-a", "Asia/Shanghai"),
+        ]
+    );
+}
+
+#[test]
+fn query_detail_refuses_foreign_and_misdirected_info_uri_before_http() {
+    for uri in [
+        "$PORT_BASE/v1/query/q",
+        "$USER_BASE/v1/query/q",
+        "$BASE/v1/query/another",
+        "$BASE/v1/statement",
+        "$BASE/v1/query/q?pruned=true",
+    ] {
+        let server = FakeServer::new(vec![Reply::json(&format!(
+            r#"{{"id":"q","infoUri":"{uri}"}}"#
+        ))]);
+        let mut detail = None;
+        let pending = server
+            .client()
+            .submit_observed(
+                &ClientSession::new("UTC"),
+                "SELECT 1",
+                deadline(),
+                |trace| {
+                    detail = trace.detail.cloned();
+                },
+            )
+            .unwrap();
+        pending.run(deadline()).unwrap();
+        assert!(matches!(
+            detail.unwrap().get(StatementDetailView::Full, deadline()),
+            Err(StatementDetailFailure::Request(StatementFailure::Protocol(
+                _
+            )))
+        ));
+        assert_eq!(server.finish().len(), 1);
+    }
+}

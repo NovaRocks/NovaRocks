@@ -40,6 +40,7 @@ use novarocks_memory_failure::WorkPublicationFailure;
 pub(super) struct UnitReceiverOwner {
     pub(super) slots: ExchangeSlotInstance,
     control: Arc<RuntimeErrorState>,
+    measurement: Option<Arc<crate::runtime::task_measurements::OperatorMeasurement>>,
     streams: Vec<ExchangeStreamIdentity>,
     delivery: Option<Account>,
     expected: ExpectedReceiverSchema,
@@ -343,9 +344,13 @@ impl ExecutionExchangeRegistry {
                 .map_err(publication_failure)?,
             None => install(),
         }?;
+        let measurement = control
+            .execution_measurements()
+            .and_then(|task| task.receiver_measurement(key.node_id));
         *binding = Some(UnitReceiverOwner {
             slots,
             control,
+            measurement,
             streams,
             delivery: delivery.clone(),
             expected,
@@ -771,6 +776,9 @@ impl ExchangeReceiverPin {
         state.recv_deserialize_ns = state.recv_deserialize_ns.saturating_add(decode_ns);
         state.recv_chunks = state.recv_chunks.saturating_add(1);
         state.recv_rows = state.recv_rows.saturating_add(decoded.chunk.len() as u128);
+        if let Some(measurement) = &owner.measurement {
+            measurement.received_rows(decoded.chunk.len() as u64);
+        }
         Ok(ExchangeUnitPoll::Unit(ExchangeInputUnit {
             stream,
             sequence,

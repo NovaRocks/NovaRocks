@@ -75,8 +75,9 @@ struct GatedFinalInfo {
 impl TaskResultTransport for GatedFinalInfo {
     fn final_task_info(
         &self,
-        identity: TaskIdentity,
+        key: novarocks_execution_contract::FinalTaskInfoKey,
     ) -> BoxFuture<'_, Result<FinalTaskInfoRead, String>> {
+        let identity = key.identity();
         // Taking the one actual receiver detects a duplicate read even if
         // a previous borrowed wait was cancelled and rebuilt.
         let release = self
@@ -126,7 +127,8 @@ fn effect(index: usize, task: TaskIdentity) -> Arc<AttemptEffectEnvelope> {
         body: EffectBody::CollectDiagnostics {
             request: request(index),
             task,
-            deadline: MonotonicInstant::from_origin(Duration::from_secs(1)),
+            stop_version: novarocks_execution_contract::TaskConvergenceVersion::FIRST,
+            deadline: Some(MonotonicInstant::from_origin(Duration::from_secs(1))),
         },
     })
 }

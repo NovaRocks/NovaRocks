@@ -25,6 +25,7 @@
 
 // Design: ADR-0185 (docs/adr/ADR-0185-compiled-packages-are-the-sole-static-plan-path.md)
 
+use novarocks_execution_contract::PlanNodeId;
 use novarocks_execution_contract::failure::{FailureProjection, SharedFailureCause};
 use std::error::Error;
 use std::fmt;
@@ -171,6 +172,7 @@ enum CompiledProgramOutput {
 struct ValidatedRpcProgram {
     program: LocalProgram,
     multicast_edges: Box<[EdgeId]>,
+    multicast_observation_node: Option<PlanNodeId>,
 }
 impl CompiledTaskProgram {
     /// Independently authored programs retain their original Direct preparation.
@@ -194,6 +196,13 @@ impl CompiledTaskProgram {
         }
     }
 
+    pub(crate) fn multicast_observation_node(&self) -> Option<PlanNodeId> {
+        match &self.output {
+            CompiledProgramOutput::Compiled(source) => source.multicast_observation_node,
+            CompiledProgramOutput::Direct(_) => None,
+        }
+    }
+
     /// Transfer the actual received program to a component execution fixture.
     /// This creates no metadata authority and is absent from product builds.
     #[cfg(any(test, novarocks_dev_controls))]
@@ -208,11 +217,13 @@ impl CompiledTaskProgram {
         program: LocalProgram,
         runtime_filters: CompiledRuntimeFilterEndpoints,
         multicast_edges: Box<[EdgeId]>,
+        multicast_observation_node: Option<PlanNodeId>,
     ) -> Self {
         Self {
             output: CompiledProgramOutput::Compiled(ValidatedRpcProgram {
                 program,
                 multicast_edges,
+                multicast_observation_node,
             }),
             runtime_filters,
         }
@@ -484,6 +495,18 @@ impl<E: Error + FailureProjection + Send + Sync + 'static> CompiledPackageInterp
         .map_err(package_decode_failure)?;
         let runtime_filters = CompiledRuntimeFilterEndpoints::from_package(&package)
             .map_err(CompiledPackageError::RuntimeFilter)?;
+        let multicast_observation_node =
+            if matches!(package.fragment().sink(), FragmentSink::Multicast { .. }) {
+                package
+                    .fragment()
+                    .nodes()
+                    .last_key_value()
+                    .and_then(|(node, _)| i32::try_from(node.get()).ok())
+                    .and_then(|node| PlanNodeId::new(node).ok())
+                    .and_then(PlanNodeId::multicast_sink_observation)
+            } else {
+                None
+            };
         let multicast_edges = match (use_compiled_hosts, package.fragment().sink()) {
             (true, FragmentSink::Multicast { edges }) => {
                 let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)
@@ -581,7 +604,12 @@ impl<E: Error + FailureProjection + Send + Sync + 'static> CompiledPackageInterp
             observation.emit_limits(&original, &program);
         }
         Ok(if use_compiled_hosts {
-            CompiledTaskProgram::compiled(program, runtime_filters, multicast_edges)
+            CompiledTaskProgram::compiled(
+                program,
+                runtime_filters,
+                multicast_edges,
+                multicast_observation_node,
+            )
         } else {
             CompiledTaskProgram::direct(program, runtime_filters)
         })

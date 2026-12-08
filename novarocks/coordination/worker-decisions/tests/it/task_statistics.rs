@@ -85,7 +85,8 @@ fn metric_deadline_coalesces_facts_without_expiring_the_application_lease_or_era
 
 #[test]
 fn actual_publications_carry_each_convergence_field_and_their_exact_versions() {
-    use novarocks_worker_decisions::participation::PreparationExitOwner;
+    use novarocks_execution_contract::{OperatorStatistics, SafeDetail, TaskConvergenceVersion};
+    use novarocks_worker_decisions::participation::{PreparationExitOwner, TerminalStatistics};
     let (mut core, mut port) = completion_fixture();
     completion_step(
         &mut core,
@@ -135,11 +136,16 @@ fn actual_publications_carry_each_convergence_field_and_their_exact_versions() {
             completed_output: Some(TaskOutputFacts::new(true)),
         },
     );
+    let measured = OperatorStatistics::new(1, SafeDetail::new("scan").unwrap()).with_output_rows(0);
     let deferred_exit = completion_step(
         &mut core,
         &mut port,
         ParticipationInput::CompletionExited {
             task: task(1),
+            operators: Some(TerminalStatistics {
+                statistics: vec![measured.clone()],
+                truncated: false,
+            }),
             counters: TaskExecutionCounters {
                 physical_written_bytes: Some(4096),
                 ..TaskExecutionCounters::no_work()
@@ -151,6 +157,22 @@ fn actual_publications_carry_each_convergence_field_and_their_exact_versions() {
             .effects
             .iter()
             .any(|e| matches!(e, ParticipationEffect::PublishTaskConvergence { .. }))
+    );
+    let predicted_version = TaskConvergenceVersion::new(released_snapshot.version() + 2).unwrap();
+    let pending = completion_step(
+        &mut core,
+        &mut port,
+        rpc(
+            operation(9),
+            ParticipationCommand::GetFinalInfo {
+                task: task(1),
+                stop_version: predicted_version,
+            },
+        ),
+    );
+    assert_eq!(
+        pending.requests[0].result,
+        RequestResult::Outcome(OperationOutcome::InvalidStateOrRequest)
     );
     let terminal = completion_step(
         &mut core,
@@ -192,6 +214,22 @@ fn actual_publications_carry_each_convergence_field_and_their_exact_versions() {
         Some(0)
     );
     assert!(actual_exit.version() > released_snapshot.version());
+    let stop_version = TaskConvergenceVersion::new(actual_exit.version()).unwrap();
+    assert_eq!(stop_version, predicted_version);
+    let final_info = completion_step(
+        &mut core,
+        &mut port,
+        rpc(
+            operation(10),
+            ParticipationCommand::GetFinalInfo {
+                task: task(1),
+                stop_version,
+            },
+        ),
+    );
+    let info = final_info_reply(&final_info, port.request_token(operation(10)));
+    assert_eq!(info.key().stop_version(), stop_version);
+    assert_eq!(info.operator_statistics(), &[measured]);
     let stable = terminal
         .effects
         .iter()

@@ -472,7 +472,13 @@ fn an_original_prefix_source_blocks_its_own_r_until_real_alias_exit_and_source_r
         .unwrap()
         .lock()
         .unwrap()
-        .submit_request(work, ParticipationCommand::GetFinalInfo { task })
+        .submit_request(
+            work,
+            ParticipationCommand::GetFinalInfo {
+                task,
+                stop_version: novarocks_execution_contract::TaskConvergenceVersion::FIRST,
+            },
+        )
         .unwrap();
     let actual = f
         .service

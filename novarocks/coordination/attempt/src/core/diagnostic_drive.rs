@@ -30,7 +30,7 @@ use novarocks_execution_contract::TaskIdentity;
 #[derive(Debug, Default)]
 pub(super) struct DiagnosticDrive {
     read: Option<(AttemptActionId, AttemptRequestToken)>,
-    publication: Option<AttemptActionId>,
+    publication: Option<(AttemptActionId, PublicationApplied)>,
     snapshot_settled: bool,
 }
 
@@ -67,13 +67,16 @@ impl Core {
 
     pub(super) fn diagnostic_work_due(&self) -> bool {
         !self.diagnostics_wait_for_publication()
-            && (self.execution.diagnostics().has_snapshot_pending()
+            && (self.execution.diagnostics().task_summary_pending()
+                || self.execution.diagnostics().has_snapshot_pending()
                 || self.execution.diagnostics().read_ready())
     }
 
     pub(super) fn diagnostic_local_ready(&self) -> bool {
         let collector = self.execution.diagnostics();
         collector.actual_reads_exited()
+            && !collector.task_summary_pending()
+            && !collector.read_ready()
             && (!collector.requires_snapshot() || self.diagnostics.snapshot_settled)
             && !self.diagnostics_wait_for_publication()
     }
@@ -86,6 +89,22 @@ impl Core {
     ) -> DiagnosticStep {
         if self.diagnostics_wait_for_publication() {
             return DiagnosticStep::AwaitPublication;
+        }
+        if self.execution.diagnostics().task_summary_pending() {
+            if !context.charge(1) {
+                return DiagnosticStep::Yield;
+            }
+            let summary = self.execution.with_diagnostics(|collector, _| {
+                collector
+                    .take_task_summary()
+                    .expect("original pending Task summary")
+            });
+            self.diagnostics.publication = Some((action, PublicationApplied::TaskSummary));
+            return DiagnosticStep::Effect(AttemptEffect {
+                id: action,
+                class: EffectClass::Publication,
+                body: EffectBody::Publish(Publication::TaskSummary(summary)),
+            });
         }
         if self.execution.diagnostics().has_snapshot_pending() {
             let cut = self.execution.with_diagnostics(|collector, sources| {
@@ -102,7 +121,7 @@ impl Core {
             let Some(cut) = cut else {
                 return DiagnosticStep::Yield;
             };
-            self.diagnostics.publication = Some(action);
+            self.diagnostics.publication = Some((action, PublicationApplied::Diagnostics));
             return DiagnosticStep::Effect(AttemptEffect {
                 id: action,
                 class: EffectClass::Publication,
@@ -125,6 +144,7 @@ impl Core {
             body: EffectBody::CollectDiagnostics {
                 request: read.request,
                 task: read.task,
+                stop_version: read.key.stop_version(),
                 deadline: read.deadline,
             },
         })
@@ -192,19 +212,21 @@ impl Core {
         applied: &Result<PublicationApplied, AttemptFailure>,
         result: &mut AttemptStep,
     ) -> bool {
-        let Some(original) = self.diagnostics.publication else {
+        let Some((original, expected)) = self.diagnostics.publication else {
             return false;
         };
         if original != effect {
             return false;
         }
         match applied {
-            Ok(actual) if *actual != PublicationApplied::Diagnostics => return true,
+            Ok(actual) if *actual != expected => return true,
             Err(failure) => result.diagnostic_failure = Some(failure.clone()),
             Ok(_) => {}
         }
         self.diagnostics.publication = None;
-        self.diagnostics.snapshot_settled = true;
+        if expected == PublicationApplied::Diagnostics {
+            self.diagnostics.snapshot_settled = true;
+        }
         true
     }
 }

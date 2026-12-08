@@ -84,7 +84,13 @@ fn task_rpc_consumes_its_actual_proposal_prefix_before_its_control_event() {
         .unwrap()
         .lock()
         .unwrap()
-        .submit_request(work, ParticipationCommand::GetFinalInfo { task })
+        .submit_request(
+            work,
+            ParticipationCommand::GetFinalInfo {
+                task,
+                stop_version: novarocks_execution_contract::TaskConvergenceVersion::FIRST,
+            },
+        )
         .unwrap();
     let actual = f
         .service

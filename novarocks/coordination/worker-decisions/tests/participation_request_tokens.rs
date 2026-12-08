@@ -376,6 +376,29 @@ fn equal_wire_operations_for_different_observations_keep_each_complete_typed_bod
     m.apply(ParticipationInput::Finish { task: task(1) });
     assert_eq!(m.core.task(task(1)).unwrap().state, TaskState::Canceled);
 
+    let stopped = m.apply(ParticipationInput::CompletionExited {
+        task: task(1),
+        counters: novarocks_execution_contract::TaskExecutionCounters::no_work(),
+        operators: Some(
+            novarocks_worker_decisions::participation::TerminalStatistics {
+                statistics: Vec::new(),
+                truncated: false,
+            },
+        ),
+    });
+    let stop_version = stopped
+        .effects
+        .iter()
+        .find_map(|effect| match effect {
+            ParticipationEffect::PublishTaskConvergence {
+                version,
+                first_actual_stop: true,
+                ..
+            } => novarocks_execution_contract::TaskConvergenceVersion::new(*version).ok(),
+            _ => None,
+        })
+        .expect("the first actual-stop receipt");
+
     let shared = operation(52);
     let filters = request(20, shared, 20);
     let final_info = request(21, shared, 20);
@@ -388,7 +411,10 @@ fn equal_wire_operations_for_different_observations_keep_each_complete_typed_bod
     );
     let final_step = m.command(
         final_info,
-        ParticipationCommand::GetFinalInfo { task: task(1) },
+        ParticipationCommand::GetFinalInfo {
+            task: task(1),
+            stop_version,
+        },
     );
     assert!(filters_step.effects.iter().any(|effect| matches!(effect,
         ParticipationEffect::PrepareReadPayload { request, task: original_task, version: original_version, payload: original_payload }
@@ -415,13 +441,11 @@ fn equal_wire_operations_for_different_observations_keep_each_complete_typed_bod
     let ParticipationReplyBody::FinalInfo(info) = final_replies[0].body.as_ref() else {
         panic!("an equal wire operation cannot substitute the filter body")
     };
-    assert_eq!(
-        info.final_status(),
-        &m.core.task(task(1)).unwrap().published
-    );
     let original_info = info.clone();
-    assert_eq!(info.final_status().identity(), task(1));
-    assert_eq!(info.final_status().state(), TaskState::Canceled);
+    assert_eq!(
+        info.key(),
+        novarocks_execution_contract::FinalTaskInfoKey::new(task(1), stop_version)
+    );
 
     let replay = request(22, shared, 20);
     let repeated = m.command(
@@ -451,7 +475,10 @@ fn equal_wire_operations_for_different_observations_keep_each_complete_typed_bod
     let replay_info = request(23, shared, 20);
     let final_step = m.command(
         replay_info,
-        ParticipationCommand::GetFinalInfo { task: task(1) },
+        ParticipationCommand::GetFinalInfo {
+            task: task(1),
+            stop_version,
+        },
     );
     let repeated_info = m.settle(final_step);
     assert_eq!(repeated_info.len(), 1);

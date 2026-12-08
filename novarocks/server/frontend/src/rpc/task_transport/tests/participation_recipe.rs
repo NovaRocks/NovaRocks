@@ -180,15 +180,22 @@ impl ParticipationOnly {
             .tasks
             .get_mut(&task)
             .ok_or_else(|| Status::failed_precondition("foreign final-info Task"))?;
-        let status = slot
-            .status
-            .clone()
-            .filter(|_| slot.stopped_revision.is_some())
+        slot.stopped_revision
+            .filter(|_| slot.status.is_some())
             .ok_or_else(|| {
                 Status::failed_precondition(
                     "final info requires the original created terminal Task",
                 )
             })?;
+        let key = novarocks_execution_contract::FinalTaskInfoKey::new(
+            task,
+            TaskConvergenceVersion::FIRST,
+        );
+        if request.key() != key {
+            return Err(Status::failed_precondition(
+                "the original actual-stop address is required",
+            ));
+        }
         let original = slot.final_info.as_mut().ok_or_else(|| {
             Status::failed_precondition("original final-info payload is not declared")
         })?;
@@ -198,8 +205,7 @@ impl ParticipationOnly {
             ));
         }
         let info = novarocks_execution_contract::FinalTaskInfo::try_new(
-            task,
-            status,
+            key,
             original.operators.clone(),
             original.truncated,
         )

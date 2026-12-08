@@ -319,6 +319,7 @@ pub struct QueryMeta {
     pub nova_extension: Option<String>,
     pub query_stats_contract: Option<crate::query_stats_contract::QueryStatsContract>,
     pub statement_stats: Vec<crate::statement_stats_directive::StatementStatsDirective>,
+    pub statement_detail: Vec<crate::statement_detail_directive::StatementDetailDirective>,
     pub result_contains: Vec<String>,
     pub result_contains_any: Vec<String>,
     pub result_not_contains: Vec<String>,
@@ -701,6 +702,8 @@ pub struct SqlStatementOutcome {
     /// A POST was attempted; a missing query id does not prove no remote work.
     pub submission_started: bool,
     pub query_id: Option<String>,
+    pub(crate) detail: Option<novarocks_test_trino_client::StatementDetailHandle>,
+    pub(crate) terminal_at: Option<u64>,
     pub completed: bool,
     pub result: Option<novarocks_test_trino_client::StatementResult>,
     pub failures: Vec<SqlExecutionFailure>,

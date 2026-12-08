@@ -208,6 +208,14 @@ internal-communication.shared-secret=${ENV:NOVAROCKS_INTERNAL_COMMUNICATION_SHAR
 catalog.management=static
 ```
 
+### 查询详情与历史
+
+客户端沿初始 SQL 响应的 `infoUri` 读取原语句详情。在 SQL listener 上携带同一身份头请求。记录存在且当前身份有权查看时返回 200，已认证但无权时返回 403，记录缺失时返回 410。`?pruned=true` 只缩减本次响应的字段。查询详情和 `system.runtime.queries` 使用同一索引。
+
+在 coordinator 的 `config.properties` 使用 `query.max-history` 和 `query.min-expire-age`，缺省分别为 `100` 和 `15m`。后台检查超过条数的已结束语句，可先裁剪已定稿阶段的重明细，等最早的超数记录达到最小年龄后再移除。未超出条数时，记录可以超过该年龄。删除旧 sidecar 的 `novarocks.runtime.coordinator-workload.query-history.max-age-ms` 和 `max-bytes`（以及早期 `frontend-workload` 前缀的对应键）。旧年龄阈值和字节设置没有直接换算。
+
+结算时从 FE 服务内存账户尽力保存历史。最小记录仍可查时，详情标记 `storageUnavailable`。完整记录未能保留和显式收缩移除记录分别记入 FE 计数。MEM-1 M08b 在统一的 FE 内存压力轮次中接入原申请续办和回收联动。见 [ADR-0312](../../adr/ADR-0312-observe-query-details-from-the-original-statement.md)。
+
 `coordinator/node.properties` 使用与各 worker 相同的 `node.environment`、独立的 `node.id`，
 并按 coordinator 部署选择 `node.data-dir`、`node.internal-address` 与 `node.bind-ip`。
 

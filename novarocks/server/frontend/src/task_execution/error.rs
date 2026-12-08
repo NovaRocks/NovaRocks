@@ -30,8 +30,6 @@ use std::time::Duration;
 #[cfg(test)]
 use crate::task_execution::operation::OperationDispatchResult;
 #[cfg(test)]
-use novarocks_attempt::status_validation::FinalInfoDisagreement;
-#[cfg(test)]
 use novarocks_execution::task_execution::IdentityMismatch;
 use novarocks_execution::task_execution::{DescriptorError, RequestError};
 #[cfg(test)]
@@ -141,10 +139,6 @@ pub enum TaskExecutionError {
         kind: OperationKind,
         result: OperationDispatchResult,
     },
-    /// A fetched final task info contradicts the terminal status this attempt
-    /// already observed.
-    #[cfg(test)]
-    FinalInfo(FinalInfoDisagreement),
     /// A backend's status subscription settled somewhere resubscribing cannot
     /// repair, so this attempt has no observation of that backend left.
     ///
@@ -335,8 +329,6 @@ impl fmt::Display for TaskExecutionError {
                     "{kind} failed before a Worker receipt: {result:?}"
                 )
             }
-            #[cfg(test)]
-            Self::FinalInfo(disagreement) => write!(formatter, "{disagreement}"),
             Self::ParticipantUnobservable { backend, state } => write!(
                 formatter,
                 "backend {backend} is no longer observable: task status subscription {}",

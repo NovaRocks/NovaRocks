@@ -15,8 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::StatementFailure;
+use crate::{StatementDetailHandle, StatementFailure};
 use serde::Serialize;
+use std::{sync::OnceLock, time::Instant};
 
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -37,6 +38,10 @@ pub struct StatementTrace<'a> {
     pub update_count: Option<u64>,
     pub state: StatementTraceState,
     pub failure: Option<&'a StatementFailure>,
+    #[serde(skip)]
+    pub detail: Option<&'a StatementDetailHandle>,
+    pub submitted_monotonic_nanos: Option<u64>,
+    pub terminal_monotonic_nanos: Option<u64>,
 }
 
 #[derive(Clone, Default)]
@@ -46,6 +51,9 @@ pub(crate) struct TraceProgress {
     pub pages: usize,
     pub update_type: Option<String>,
     pub update_count: Option<u64>,
+    pub detail: Option<StatementDetailHandle>,
+    pub submitted_monotonic_nanos: Option<u64>,
+    pub terminal_monotonic_nanos: Option<u64>,
 }
 impl TraceProgress {
     pub fn observation<'a>(
@@ -61,6 +69,17 @@ impl TraceProgress {
             update_count: self.update_count,
             state,
             failure,
+            detail: self.detail.as_ref(),
+            submitted_monotonic_nanos: self.submitted_monotonic_nanos,
+            terminal_monotonic_nanos: self.terminal_monotonic_nanos,
         }
     }
+}
+
+/// One process-local monotonic clock binds submission, paging and detail reads.
+/// These timestamps are comparable only within the same runner process.
+pub fn observation_monotonic_nanos() -> u64 {
+    static ORIGIN: OnceLock<Instant> = OnceLock::new();
+    u64::try_from(ORIGIN.get_or_init(Instant::now).elapsed().as_nanos())
+        .expect("the test process clock fits in u64 nanoseconds")
 }

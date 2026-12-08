@@ -132,7 +132,7 @@ impl LiveParticipationCore {
                 .note_output_released()
                 .map_err(|_| CoreError::IllegalFact)?;
             record.output_released = true;
-            Self::apply_runtime_exit_receipts(record, before, step)?;
+            Self::apply_runtime_exit_receipts(record, &mut self.final_info, before, step)?;
         }
         self.retire_if_ready(task, step)
     }

@@ -131,6 +131,8 @@ pub(crate) struct FrozenProviderRead {
 /// plan, so they are kept from the moment the read stops being negotiable.
 #[derive(Clone)]
 pub(crate) struct FrozenReadEncoding {
+    /// Qualified display identity of the original admitted relation or table function.
+    pub(crate) detail_relation: Option<Box<str>>,
     /// Each provider column this read projects, paired with how the request
     /// named it. The plan addresses these columns by provider reference; what
     /// a column is *called* is SQL-local and survives only here, so the pairing
@@ -1663,6 +1665,7 @@ fn finish_read_from_opened(
                     generation: planning_pin.clone(),
                     catalog: catalog_properties,
                     encoding: FrozenReadEncoding {
+                        detail_relation: Some(detail_relation_name(relation)?.into_boxed_str()),
                         columns: named_columns,
                         assignments: assignments.clone(),
                         offered_constraint: offered_constraint(&offer),
@@ -2018,6 +2021,21 @@ fn provider_relation_name(
             metadata_kind(*kind)?.as_str()
         )),
         _ => Ok(identity.table.clone()),
+    }
+}
+
+fn detail_relation_name(relation: &ProviderReadRelationNeed) -> Result<String, ProviderReadError> {
+    let identity = relation_identity(relation);
+    match relation {
+        ProviderReadRelationNeed::TableChanges { .. } => {
+            Ok(format!("{}.system.table_changes", identity.catalog))
+        }
+        _ => Ok(format!(
+            "{}.{}.{}",
+            identity.catalog,
+            identity.namespace,
+            provider_relation_name(relation)?
+        )),
     }
 }
 

@@ -19,6 +19,7 @@ use crate::config::{case_placeholder_variables, parse_bool, substitute_placehold
 use crate::engine_error_codes::EngineErrorCode;
 use crate::production_sql_error_descriptors;
 use crate::sql_error_codes::{SqlErrorDescriptor, SqlErrorPhase, lookup_sql_error_descriptor};
+use crate::statement_detail_directive::StatementDetailDirective;
 use crate::statement_stats_directive::{StatementStatsDirective, StatementStatsScope};
 use crate::types::*;
 use anyhow::{Context, Result, bail, ensure};
@@ -94,7 +95,9 @@ pub fn parse_meta_line(line: &str, meta_re: &Regex) -> Option<(String, String)> 
                 .split(|ch: char| ch == '=' || ch.is_whitespace())
                 .next()?
                 .to_ascii_lowercase();
-            if StatementStatsScope::from_directive_name(&leading_key).is_some() {
+            if leading_key == StatementDetailDirective::NAME
+                || StatementStatsScope::from_directive_name(&leading_key).is_some()
+            {
                 return Some((leading_key, String::new()));
             }
             let bare_key = body.trim().to_ascii_lowercase();
@@ -749,6 +752,19 @@ fn parse_meta_with_name_binding(
                 };
                 meta.statement_stats.push(parsed);
             }
+            StatementDetailDirective::NAME => {
+                let source_line = first_line.map(|line| line + index);
+                let parsed =
+                    StatementDetailDirective::parse(raw_value, source_line).with_context(|| {
+                        match source_line {
+                            Some(line) => {
+                                format!("invalid @statement_detail at source line {line}")
+                            }
+                            None => "invalid @statement_detail".into(),
+                        }
+                    })?;
+                meta.statement_detail.push(parsed);
+            }
             "result_contains" => {
                 meta.result_contains.push(raw_value);
             }
@@ -1225,15 +1241,18 @@ fn validate_update_count_expectation(meta: &QueryMeta, sql: Option<&str>) -> Res
     Ok(())
 }
 
-fn validate_statement_stats(
+fn validate_statement_observations(
     meta: &QueryMeta,
     sql: &str,
     name_binding: MetadataNameBinding,
 ) -> Result<()> {
-    let Some(directive) = meta.statement_stats.first() else {
+    let name = if let Some(directive) = meta.statement_stats.first() {
+        directive.scope.directive_name()
+    } else if !meta.statement_detail.is_empty() {
+        StatementDetailDirective::NAME
+    } else {
         return Ok(());
     };
-    let name = directive.scope.directive_name();
     ensure!(
         !crate::shell::is_shell_step(sql),
         "@{name} requires a SQL statement, not shell"
@@ -1367,6 +1386,18 @@ pub fn merge_meta(base: &QueryMeta, override_meta: &QueryMeta) -> QueryMeta {
                 // declared on distinct physical lines.
                 !directive.source_line.is_some_and(|line| {
                     base.statement_stats
+                        .iter()
+                        .any(|inherited| inherited.source_line == Some(line))
+                })
+            }))
+            .cloned()
+            .collect(),
+        statement_detail: base
+            .statement_detail
+            .iter()
+            .chain(override_meta.statement_detail.iter().filter(|directive| {
+                !directive.source_line.is_some_and(|line| {
+                    base.statement_detail
                         .iter()
                         .any(|inherited| inherited.source_line == Some(line))
                 })
@@ -1739,8 +1770,8 @@ pub fn extract_case_source_definition(
         )
         .with_context(|| format!("invalid metadata for query {query_number}"))?;
         let meta = merge_meta(&file_meta, &section_meta);
-        validate_statement_stats(&meta, &sql, MetadataNameBinding::LiteralDefinition)
-            .with_context(|| format!("invalid statement statistics in query {query_number}"))?;
+        validate_statement_observations(&meta, &sql, MetadataNameBinding::LiteralDefinition)
+            .with_context(|| format!("invalid statement observation in query {query_number}"))?;
         steps.push(CaseSourceStep {
             query_number,
             source_range,
@@ -1923,9 +1954,9 @@ fn prepare_sql_case(
         })?;
         let mut merged_meta = merge_meta(&file_meta, &section_meta);
         let sql = crate::fixture_context::rewrite_metadata_filters(&sql, &namespace_rewrites);
-        validate_statement_stats(&merged_meta, &sql, name_binding).with_context(|| {
+        validate_statement_observations(&merged_meta, &sql, name_binding).with_context(|| {
             format!(
-                "{} ({}): invalid statement statistics in query {query_number}",
+                "{} ({}): invalid statement observation in query {query_number}",
                 sql_path.display(),
                 section_id
             )

@@ -44,6 +44,7 @@ use novarocks_query::preparation::CompletedPlanWithAccess;
 use novarocks_type_contract::{CompileCheckpoints, CompilePhase};
 
 mod catalog_requirements;
+mod statement_detail;
 
 use crate::query_execution::artifact::submission::{
     SubmissionFragmentFacts, SubmissionFragmentRole, SubmissionPlanFacts,
@@ -318,7 +319,8 @@ pub(crate) fn encode_empty_values_exchange_program_for_test(
         submission,
         AttemptRuntimeFilterFacts::from_completed(plan, control)?,
         completed_plan_write_root_facts(plan, false)?,
-    );
+    )
+    .with_detail_nodes(statement_detail::project(plan, &encodings));
     control.checkpoint(CompilePhase::Encode, 0)?;
     EncodedStaticPlan {
         candidate,
@@ -739,7 +741,8 @@ fn encode_static_packages(
         // A plan that writes states which targets its root delivers, because
         // that is what the commit is taken over; a read plan says none.
         completed_plan_write_root_facts(plan, !written.is_empty())?,
-    );
+    )
+    .with_detail_nodes(statement_detail::project(plan, encodings));
     Ok(EncodedStaticPlan {
         candidate,
         compiled_fragments,

@@ -1184,6 +1184,7 @@ impl DormantAttemptOwner for RecipeDormant {
             let lease = RequestedLeaseDurations::DEFAULT;
             let installed = Arc::new(
                 InstallAttemptHost {
+                    observe_task_summaries: false,
                     fixture_observation_budget: self.fixture_observation_budget,
                     fixture_send_handoff: split_observation.as_ref().map(|observation| {
                         use crate::task_execution::host::transport::{

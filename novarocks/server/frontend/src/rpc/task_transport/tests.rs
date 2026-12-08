@@ -1737,9 +1737,18 @@ impl NovaRocksGrpc for TaskWirePeer {
         let task = request.identity();
         // This is the SAME status already authored by this peer's original
         // Create/covered subscription. Root End never manufactures Finished.
-        let status = script.static_status(task).ok_or_else(|| {
+        script.static_status(task).ok_or_else(|| {
             Status::failed_precondition("final info requires the original created Task")
         })?;
+        let key = novarocks_execution_contract::FinalTaskInfoKey::new(
+            task,
+            novarocks_execution_contract::TaskConvergenceVersion::FIRST,
+        );
+        if request.key() != key {
+            return Err(Status::failed_precondition(
+                "the original actual-stop address is required",
+            ));
+        }
         let original = script.final_info.get_mut(&task).ok_or_else(|| {
             Status::failed_precondition("final info payload is not declared for this Task")
         })?;
@@ -1749,8 +1758,7 @@ impl NovaRocksGrpc for TaskWirePeer {
             ));
         }
         let info = novarocks_execution_contract::FinalTaskInfo::try_new(
-            task,
-            status,
+            key,
             original.operators.clone(),
             original.truncated,
         )

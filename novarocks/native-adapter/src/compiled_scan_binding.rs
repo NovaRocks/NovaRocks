@@ -75,9 +75,14 @@ use crate::compiled_runtime_filter::{
 /// The Task facts every compiled scan of one task binds with.
 pub(crate) struct CompiledScanTaskFacts<'a> {
     pub(crate) runtime: &'a TypedScanRuntime,
+    pub(crate) measurements:
+        Option<&'a novarocks_execution::runtime::task_measurements::TaskExecutionMeasurements>,
     #[cfg(novarocks_dev_controls)]
     pub(crate) observation_controls:
         Option<Arc<crate::test_observation_controls::BackendObservationControls>>,
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) reader_close_hold:
+        Option<novarocks_worker::typed_connector_runtime::ReaderCloseHold>,
     pub(crate) scan_sources: novarocks_worker::TaskScanSourceIssuer,
     pub(crate) query_options: &'a QueryOptions,
     pub(crate) stop: ConnectorStopView,
@@ -464,7 +469,7 @@ pub(crate) fn bind_compiled_scan(
                 ))
             })
     });
-    Ok(Arc::new(TypedConnectorScanSource::new_deferred(
+    let source = TypedConnectorScanSource::new_deferred(
         descriptor,
         page_source_provider,
         task.runtime.session(),
@@ -496,7 +501,14 @@ pub(crate) fn bind_compiled_scan(
             })?
             .flatten(),
         task.runtime.stream_host().clone(),
-    )))
+    )
+    .with_reader_measurement(
+        task.measurements
+            .and_then(|measurements| measurements.scan_reader_measurement(scan_node)),
+    );
+    #[cfg(novarocks_dev_controls)]
+    let source = source.with_reader_close_hold(task.reader_close_hold.clone());
+    Ok(Arc::new(source))
 }
 
 /// A provider column assigned at several ordinals is one column, and the

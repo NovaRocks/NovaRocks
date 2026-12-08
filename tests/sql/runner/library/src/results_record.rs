@@ -634,6 +634,9 @@ pub(crate) fn required(step: &SqlStep) -> Vec<&'static str> {
             kinds.push(scope.directive_name());
         }
     }
+    if !m.statement_detail.is_empty() {
+        kinds.push(crate::statement_detail_directive::StatementDetailDirective::NAME);
+    }
     if !m.has_error_expectation() && crate::results::step_requires_recorded_result(step) {
         kinds.push("result_set");
     }
@@ -2044,6 +2047,52 @@ mod lifecycle_tests {
                         .contains("development controls require the fault-scenario launch profile"),
                     "{diagnostic}"
                 );
+                assert!(!path.exists());
+            },
+        );
+    }
+
+    #[test]
+    fn statement_detail_backend_bound_is_rejected_by_native_input_preflight() {
+        in_cli_test_process(
+            "results_record::lifecycle_tests::statement_detail_backend_bound_is_rejected_by_native_input_preflight",
+            |root| {
+                use clap::Parser;
+                let (config, sql_dir, result_dir) = local_cli_inputs(
+                    root,
+                    "-- query 1\n-- @statement_detail=scope=output,node=scan,metric=outputPositions,distinctBe>=2\nSELECT 1 AS id;\n",
+                );
+                let path = root.join("results.jsonl");
+                let args = [
+                    "sql-test",
+                    "--suite",
+                    "session",
+                    "--config",
+                    config.to_str().unwrap(),
+                    "--sql-dir",
+                    sql_dir.to_str().unwrap(),
+                    "--result-dir",
+                    result_dir.to_str().unwrap(),
+                    "--results-file",
+                    path.to_str().unwrap(),
+                    "--cluster-mode",
+                    "cross-process",
+                    "--cluster-size",
+                    "1",
+                    "--check-run-inputs",
+                ];
+                let error = crate::run_cli(crate::Cli::try_parse_from(args).unwrap()).unwrap_err();
+                let diagnostic = format!("{error:#}");
+                assert!(diagnostic.contains("sql-case:session/one"), "{diagnostic}");
+                assert!(
+                    diagnostic.contains("requires at least 2 BE processes"),
+                    "{diagnostic}"
+                );
+                assert!(
+                    diagnostic.contains("effective invocation has 1 BE"),
+                    "{diagnostic}"
+                );
+                assert!(diagnostic.contains("statement_detail"), "{diagnostic}");
                 assert!(!path.exists());
             },
         );

@@ -49,6 +49,10 @@ pub(crate) struct RpcPhysicalOffer {
     pub(crate) encoding: Option<super::super::transport_supervisor::RpcTransportEncodingPermit>,
     pub(crate) call: Option<RpcCallSource>,
 }
+#[allow(
+    clippy::large_enum_variant,
+    reason = "move the original warm RPC reservation without allocating another owner"
+)]
 pub(crate) enum RpcCallSource {
     Warm {
         acquired: CachedRpcChannel,

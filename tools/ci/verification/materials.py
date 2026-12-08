@@ -208,7 +208,7 @@ SQL_ORACLES = {"result_set", "expected_error", "explain_contains", "explain_not_
                "be_log", "runtime_lifecycle", "text_assertions", "imv_equivalence",
                "imv_stateless_rebuild", "mv_rest_document_graph", "iceberg_orphan_absent",
                "iceberg_view_fixture", "iceberg_view_fixture_unchanged",
-               "query_stats_contract", "update_count", "statement_stats", "statement_stage_exists"}
+               "query_stats_contract", "update_count", "statement_stats", "statement_stage_exists", "statement_detail"}
 
 
 def sql_obligation(run, case, suite=None):

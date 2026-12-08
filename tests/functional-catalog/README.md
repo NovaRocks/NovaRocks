@@ -157,6 +157,7 @@ Backend registration, placement eligibility, and process replacement
 
 **System primary**
 
+- `system-scenario:membership/discovery-iceberg`
 - `system-scenario:membership/drain-and-replacement`
 - `system-scenario:membership/self-registration`
 - `system-scenario:membership/worker-drain-shutdown`
@@ -209,6 +210,10 @@ Task placement against installed or advertised catalog definitions
 - `system-scenario:connector/static-catalog-placement`
 - `system-scenario:frontend-lifecycle/catalog-partial-readiness`
 - `system-scenario:membership/catalog-manifest-pages`
+
+**System secondary**
+
+- `system-scenario:membership/discovery-iceberg`
 
 ### `catalog.planning`
 
@@ -2032,6 +2037,7 @@ Native Task creation, progress, retry, and closure
 - `system-scenario:task-creation/replacement-memory-60-60-retained`
 - `system-scenario:task-creation/replacement-memory-70-50-released`
 - `system-scenario:task-creation/replacement-memory-70-50-retained`
+- `system-scenario:trino-protocol/delete-cancels`
 
 ### `task.preparation`
 
@@ -2076,6 +2082,7 @@ Trino HTTP statement, metadata, and control protocol behavior
 - `system-scenario:trino-protocol/info-and-head`
 - `system-scenario:trino-protocol/interrupted-response-retry`
 - `system-scenario:trino-protocol/paging-ack-and-replay`
+- `system-scenario:trino-protocol/query-history`
 - `system-scenario:trino-protocol/refusals`
 - `system-scenario:trino-protocol/row-exceeds-page-budget`
 - `system-scenario:trino-protocol/session-effects`

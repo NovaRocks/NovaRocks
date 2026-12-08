@@ -142,6 +142,7 @@ fn make_test_operator(fixture: &Fixture) -> DataStreamSinkOperator {
         construction_factory: None,
         frozen_output: Some(frozen_test_output(typed_int64_chunk(0).chunk_schema())),
         multicast_branch: false,
+        multicast_measurement: None,
         retained_input: None,
         retained_wire_schema: None,
         empty_projection: None,
@@ -1110,6 +1111,57 @@ fn opening_an_edge_lets_the_sinks_frames_through() {
         op.try_enqueue_payload(&dest, test_payload(4)),
         Ok(PayloadEnqueue::Enqueued)
     ));
+}
+
+#[test]
+fn multicast_measurement_counts_only_published_nonempty_payloads() {
+    let fixture = Fixture::new();
+    let mut op = make_test_operator(&fixture);
+    let destination = make_test_destination(&fixture);
+    gate_destinations(&mut op, vec![destination.clone()]);
+    prepare_test_operator(&fixture, &mut op);
+    let measurements = crate::runtime::task_measurements::TaskExecutionMeasurements::default();
+    let node = novarocks_execution_contract::PlanNodeId::new(23).unwrap();
+    measurements.bind_multicast_sink(node);
+    op.multicast_branch = true;
+    op.multicast_measurement = measurements.multicast_measurement();
+    let published_rows = || {
+        let (operators, truncated) = measurements.operator_snapshot();
+        assert!(!truncated);
+        assert_eq!(operators.len(), 1);
+        assert_eq!(operators[0].plan_node_id(), 23);
+        assert_eq!(operators[0].operator().as_str(), "multicastSink");
+        let counter = &operators[0].counters()[0];
+        assert_eq!(counter.name().as_str(), "rowsPublished");
+        counter.value()
+    };
+    let mut payload = test_payload(4);
+    payload.rows = 3;
+    let PayloadEnqueue::NoCapacity(payload) =
+        op.try_enqueue_payload(&destination, payload).unwrap()
+    else {
+        panic!("the original edge is still closed");
+    };
+    assert_eq!(published_rows(), 0);
+    open_edges(&op, &[edge_id(1)]);
+    assert!(matches!(
+        op.try_enqueue_payload(&destination, payload).unwrap(),
+        PayloadEnqueue::Enqueued
+    ));
+    assert!(matches!(
+        op.try_enqueue_payload(&destination, test_payload(4))
+            .unwrap(),
+        PayloadEnqueue::Enqueued
+    ));
+    assert_eq!(published_rows(), 3);
+    cancel_edge(&op, edge_id(1));
+    let mut payload = test_payload(4);
+    payload.rows = 11;
+    assert!(matches!(
+        op.try_enqueue_payload(&destination, payload).unwrap(),
+        PayloadEnqueue::Discarded
+    ));
+    assert_eq!(published_rows(), 3);
 }
 
 #[test]

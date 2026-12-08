@@ -202,6 +202,7 @@ fn fixture() -> (
         ConnectorSourceSchemaFacts::try_new(shape, HashMap::new(), Box::default(), storage.clone())
             .unwrap();
     let encoding = FrozenReadEncoding {
+        detail_relation: None,
         columns: Box::from([(
             column,
             novarocks_sql::compiler::fixtures::provider_read_column_need(

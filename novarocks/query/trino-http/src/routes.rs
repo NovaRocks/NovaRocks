@@ -16,14 +16,14 @@
 // under the License.
 
 use crate::{
-    body,
+    body, query_detail,
     registry::TrinoQueryRegistry,
     request::{ParsedStatementRequest, QueryTextLimit, StatementBody, statement_principal},
 };
 use axum::{
     Extension, Router,
     body::Body,
-    extract::{DefaultBodyLimit, Path, State},
+    extract::{DefaultBodyLimit, Path, RawQuery, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -41,6 +41,7 @@ struct StatementState {
 
 const STATEMENT: &str = "/v1/statement";
 const EXECUTING: &str = "/v1/statement/executing/:id/:slug/:token";
+const QUERY_DETAIL: &str = "/v1/query/:id";
 
 pub(crate) fn routes(
     registry: Arc<TrinoQueryRegistry>,
@@ -66,8 +67,16 @@ pub(crate) fn routes(
             AccessLevel::AuthenticatedUser,
             get(next).delete(cancel).head(heartbeat),
         )
+        .with_state(Arc::clone(&registry));
+    let detail = access
+        .route(
+            Router::new(),
+            QUERY_DETAIL,
+            AccessLevel::AuthenticatedUser,
+            get(query),
+        )
         .with_state(registry);
-    submission.merge(continuation)
+    submission.merge(continuation).merge(detail)
 }
 
 /// Classifies known SQL methods for refusal on the primary listener. That
@@ -82,11 +91,17 @@ pub fn primary_statement_refusals(access: HttpAccess) -> Router {
         AccessLevel::AuthenticatedUser,
         post(forbidden).head(forbidden),
     );
-    access.route(
+    let router = access.route(
         router,
         EXECUTING,
         AccessLevel::AuthenticatedUser,
         get(forbidden).delete(forbidden).head(forbidden),
+    );
+    access.route(
+        router,
+        QUERY_DETAIL,
+        AccessLevel::AuthenticatedUser,
+        get(forbidden),
     )
 }
 
@@ -171,6 +186,24 @@ async fn next(
         Ok(page) => body::response(page, Arc::clone(&entry.progress)),
         Err(status) => status.into_response(),
     }
+}
+
+async fn query(
+    State(registry): State<Arc<TrinoQueryRegistry>>,
+    Path(id): Path<String>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+) -> Response {
+    let principal = match statement_principal(&headers, &registry.user) {
+        Ok(principal) => principal,
+        Err(error) => return (error.status, error.message).into_response(),
+    };
+    let pruned = match query.as_deref() {
+        None | Some("" | "pruned=false") => false,
+        Some("pruned=true") => true,
+        Some(_) => return StatusCode::BAD_REQUEST.into_response(),
+    };
+    query_detail::response(registry.control(), &principal, &id, pruned)
 }
 async fn cancel(
     State(registry): State<Arc<TrinoQueryRegistry>>,

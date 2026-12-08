@@ -248,7 +248,6 @@ fn project_task_failure(
         | E::EdgeAlreadyOpened(_)
         | E::Observation(_)
         | E::IllegalTaskTransition { .. }
-        | E::FinalInfo(_)
         | E::ParticipantUnobservable {
             state: ParticipantObservationFailure::IdentityViolation(_),
             ..

@@ -1196,9 +1196,10 @@ message FetchTaskDynamicFiltersResponse {
   repeated TaskDynamicFilterDomain domains = 3;  // <= 16 MiB encoded in total
 }
 
-// Read one terminal task's final info.
+// Read one Task's operator summary at its first actual-stop receipt version.
 message GetFinalTaskInfoRequest {
   TaskIdentity identity = 1;
+  uint64 actual_stop_version = 2;  // nonzero
 }
 
 // One operation inside a per-backend batch.
@@ -1792,18 +1793,20 @@ message TaskOperatorStatistics {
   bool counters_truncated = 7;
 }
 
-// The bounded, redacted final observation of one terminal task. It is frozen
-// once and never changes, and losing it costs diagnostics only: success and
-// failure are decided by TaskStatus alone.
+// The bounded, redacted operator observation frozen at first actual stop.
+// TaskStatus and task convergence receipts are published independently.
 //
 // It carries no result payload, no raw split, no credential, and no commit
 // fragment: each of those has its own owner and data plane.
 message FinalTaskInfo {
-  TaskStatus final_status = 1;  // must be terminal and identity-exact
+  reserved 1;
+  reserved "final_status";
   repeated TaskOperatorStatistics operator_statistics = 2;  // <= 4096
   // Reported explicitly rather than silently, so a missing operator is never
   // mistaken for an operator that did no work.
   bool operator_statistics_truncated = 3;
+  TaskIdentity identity = 4;
+  uint64 actual_stop_version = 5;  // nonzero
 }
 
 message GetFinalTaskInfoResponse {

@@ -879,14 +879,13 @@ impl PublicationRecord {
                     .ok_or(PublicationError::MissingDiagnosticRecords)?
                     .take_information(*reference)
                     .map_err(PublicationError::Diagnostic)?;
-                if info.final_status().identity() != reference.task() {
+                if info.key().identity() != reference.task() {
                     return Err(PublicationError::Protocol(Box::new(
                         TaskExecutionError::Schedule(
                             "core diagnostic payload names a foreign Task".into(),
                         ),
                     )));
                 }
-                let info = Arc::from(info);
                 if let Some(writer) = self.protocol.statement_execution() {
                     writer
                         .observe_final_task_info(Arc::clone(&info))
@@ -899,6 +898,48 @@ impl PublicationRecord {
                 profile.collected.push(info);
                 Ok(PublicationApplied::FinalTaskInfo)
             }
+            Publication::TaskSummary(summary) => {
+                use novarocks_attempt::effect::TaskSummaryPublication;
+                let writer = self.protocol.statement_execution();
+                let recorded = match *summary {
+                    TaskSummaryPublication::Available {
+                        reference,
+                        retain_for_profile,
+                    } => {
+                        let records = self
+                            .diagnostic_records
+                            .as_ref()
+                            .ok_or(PublicationError::MissingDiagnosticRecords)?;
+                        let info = if retain_for_profile {
+                            records.share_information(reference)
+                        } else {
+                            records.take_information(reference)
+                        }
+                        .map_err(PublicationError::Diagnostic)?;
+                        writer.map(|writer| writer.observe_final_task_info(info))
+                    }
+                    TaskSummaryPublication::Missing { task, reason } => {
+                        use novarocks_attempt::publication::DiagnosticMissing;
+                        use novarocks_execution_contract::OperationOutcome;
+                        use novarocks_query::query_control::StatementDetailMissingReason as Missing;
+                        let projected = match reason {
+                            DiagnosticMissing::Unavailable(OperationOutcome::Gone)
+                            | DiagnosticMissing::ReadFailed => Missing::Lost,
+                            DiagnosticMissing::Unavailable(OperationOutcome::ResourceExhausted) => {
+                                Missing::StorageUnavailable
+                            }
+                            _ => Missing::Unavailable,
+                        };
+                        writer.map(|writer| writer.observe_missing_task_info(task, projected))
+                    }
+                };
+                if let Some(Err(error)) = recorded {
+                    return Err(PublicationError::Protocol(Box::new(
+                        TaskExecutionError::Schedule(error.to_string()),
+                    )));
+                }
+                Ok(PublicationApplied::TaskSummary)
+            }
             Publication::Diagnostics(cut) => {
                 let ready = self
                     .ready
@@ -910,7 +951,7 @@ impl PublicationRecord {
                     .profile
                     .as_mut()
                     .ok_or(PublicationError::MissingProfileObserver)?;
-                let published = profile
+                profile
                     .publish_core_cut(ready, cut, sources, |reference| {
                         self.diagnostic_records
                             .as_ref()
@@ -923,42 +964,25 @@ impl PublicationRecord {
                             .map_err(|error| TaskExecutionError::Schedule(error.to_string()))
                     })
                     .map_err(|error| PublicationError::Protocol(Box::new(error)))?;
-                if published
-                    && let Some(writer) = self.protocol.statement_execution()
-                    && let Some(snapshot) = profile.published_snapshot()
-                {
-                    use crate::task_execution::profile_diagnostics::ProfileTaskDiagnostic;
-                    for (task, diagnostic) in snapshot.tasks.iter() {
-                        let recorded = match diagnostic {
-                            ProfileTaskDiagnostic::Available(info) => {
-                                writer.observe_final_task_info(Arc::clone(info))
-                            }
-                            ProfileTaskDiagnostic::Missing(_) => {
-                                writer.observe_missing_task_info(*task)
-                            }
-                        };
-                        recorded.map_err(|error| {
-                            PublicationError::Protocol(Box::new(TaskExecutionError::Schedule(
-                                error.to_string(),
-                            )))
-                        })?;
-                    }
-                }
                 Ok(PublicationApplied::Diagnostics)
             }
-            Publication::DevRootObservation { status, installed } => {
+            Publication::DevRootObservation {
+                task,
+                status_version,
+                installed,
+            } => {
                 #[cfg(novarocks_dev_controls)]
                 if let Some(observer) = &self.root_observer {
                     observer.publish_root_status(
                         crate::preparation_diagnostics::StatementRootStatusObservation {
-                            root: status.identity(),
+                            root: *task,
                             installed: *installed,
-                            status_version: status.version(),
+                            status_version: *status_version,
                         },
                     );
                 }
                 #[cfg(not(novarocks_dev_controls))]
-                let _ = (status, installed);
+                let _ = (task, status_version, installed);
                 Ok(PublicationApplied::DevRootObservation)
             }
         }

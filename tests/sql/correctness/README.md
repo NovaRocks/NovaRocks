@@ -42,15 +42,15 @@ authoritative current list.
 <!-- sql-suite-map:start -->
 | Suite | Default primary feature | Tier and prerequisites |
 |---|---|---|
-| `aggregate` | `aggregate` | admission<br>runner-owned cross-process<br>catalogs: ice_rest |
-| `analytic` | `window` | admission / full<br>3 real BEs<br>runner-owned cross-process<br>catalogs: ice_rest<br>cost: Two exhaustive window frame matrices. |
+| `aggregate` | `aggregate` | admission<br>catalogs: ice_rest |
+| `analytic` | `window` | admission / full<br>3 real BEs<br>catalogs: ice_rest<br>cost: Two exhaustive window frame matrices. |
 | `complex-type` | `collection.array` | admission<br>runner-owned cross-process<br>catalogs: ice_rest |
 | `cte` | `cte` | admission<br>runner-owned cross-process<br>catalogs: ice_rest |
 | `decimal` | `decimal` | admission<br>catalogs: ice_rest |
 | `filter` | `filter` | admission<br>catalogs: ice_rest |
-| `function` | `scalar-function` | admission<br>runner-owned cross-process<br>catalogs: ice_rest |
-| `iceberg` | `iceberg.metadata` | admission<br>runner-owned cross-process<br>catalogs: ice_rest<br>catalogs: ice_rest_add_files, ice_rest_parquet_session, ice_rest_parquet_output |
-| `iceberg-compatibility` | `iceberg.interop` | admission<br>runner-owned cross-process<br>catalogs: ice_rest_add_files<br>catalogs: ice_rest_add_files, ice_rest_mv |
+| `function` | `scalar-function` | admission<br>catalogs: ice_rest |
+| `iceberg` | `iceberg.metadata` | admission<br>catalogs: ice_rest<br>catalogs: ice_rest_add_files, ice_rest_parquet_session, ice_rest_parquet_output |
+| `iceberg-compatibility` | `iceberg.interop` | admission<br>catalogs: ice_rest_add_files<br>catalogs: ice_rest_add_files, ice_rest_mv |
 | `iceberg-ddl` | `iceberg.ddl` | admission<br>catalogs: ice_rest<br>catalogs: ice_rest, ice_rest_mv |
 | `iceberg-dml` | `iceberg.dml` | admission<br>runner-owned cross-process<br>catalogs: ice_rest<br>catalogs: ice_rest, ice_rest_large_writer<br>catalogs: ice_rest_add_files<br>catalogs: ice_rest_add_files, ice_rest |
 | `iceberg-hms` | `iceberg.interop` | full<br>3 real BEs<br>catalogs: ice_hms<br>fixture: Requires docker/iceberg-hive and Spark-authored HMS inputs; Spark owns writes and cleanup. |
@@ -58,7 +58,7 @@ authoritative current list.
 | `iceberg-publication` | `iceberg.publication` | full<br>3 real BEs<br>catalogs: ice_rest<br>catalogs: ice_rest, ice_rest_no_warehouse<br>fixture: Exercises publication decisions with controlled Catalog faults. |
 | `iceberg-rest` | `iceberg.dml` | admission<br>catalogs: ice_rest<br>catalogs: ice_rest, ice_rest_mv |
 | `iceberg-rest-object-store` | `object-storage` | full<br>3 real BEs<br>catalogs: ice_rest<br>fixture: Requires an explicitly prepared Iceberg REST object store fixture. |
-| `join` | `join` | admission<br>runner-owned cross-process<br>catalogs: ice_rest |
+| `join` | `join` | admission<br>catalogs: ice_rest |
 | `limit` | `limit` | admission<br>catalogs: ice_rest |
 | `low-cardinality` | `dictionary` | admission<br>runner-owned cross-process<br>catalogs: ice_rest |
 | `materialized-view` | `mv.lifecycle` | admission<br>catalogs: ice_rest, ice_rest_mv, ice_rest_stock<br>catalogs: ice_rest, ice_rest_stock<br>private MV REST |
@@ -74,7 +74,7 @@ authoritative current list.
 | `sort` | `sort` | admission<br>catalogs: ice_rest |
 | `sql-reject` | `sql.syntax` | admission |
 | `ssb` | `workload-query` | full<br>3 real BEs<br>ssb scale 1 READY<br>dataset: Requires a READY scale 1 SSB dataset. |
-| `statistics` | `statistics` | admission / full<br>3 real BEs<br>runner-owned cross-process<br>catalogs: ice_rest<br>cost: Acceptance of runtime-state cut across an FE restart. |
+| `statistics` | `statistics` | admission / full<br>3 real BEs<br>catalogs: ice_rest<br>cost: Acceptance of runtime-state cut across an FE restart. |
 | `subquery` | `subquery` | admission<br>catalogs: ice_rest |
 | `table-function` | `table-function` | admission<br>catalogs: ice_rest |
 | `tpc-ds` | `workload-query` | full<br>3 real BEs<br>tpc-ds scale 1GB READY<br>dataset: Requires a READY scale 1GB TPC-DS dataset. |

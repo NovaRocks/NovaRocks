@@ -45,6 +45,7 @@ use crate::task_execution::identity::{
 };
 use crate::task_execution::lease::{LeaseReceipt, LeaseSequence, LeaseValidFor};
 use crate::task_execution::status::{AbortCause, CancelReason, TaskStatus};
+use crate::task_execution::task_convergence::FinalTaskInfoKey;
 use crate::task_execution::transition::ParticipationState;
 
 /// The operations that make up the task control and observation surface.
@@ -1529,21 +1530,21 @@ impl FetchTaskDynamicFilters {
     }
 }
 
-/// Read one terminal task's final info.
+/// Read the bounded operator summary at an exact actual-stop address.
 #[derive(Copy, Clone, Debug)]
 pub struct GetFinalTaskInfo {
     envelope: OperationEnvelope,
-    identity: TaskIdentity,
+    key: FinalTaskInfoKey,
 }
 
 impl GetFinalTaskInfo {
-    pub fn new(operation_id: TaskOperationId, identity: TaskIdentity) -> Self {
+    pub fn new(operation_id: TaskOperationId, key: FinalTaskInfoKey) -> Self {
         Self {
             envelope: OperationEnvelope::with_default_wait(
                 operation_id,
                 OperationKind::GetFinalTaskInfo,
             ),
-            identity,
+            key,
         }
     }
 
@@ -1552,7 +1553,11 @@ impl GetFinalTaskInfo {
     }
 
     pub const fn identity(self) -> TaskIdentity {
-        self.identity
+        self.key.identity()
+    }
+
+    pub const fn key(self) -> FinalTaskInfoKey {
+        self.key
     }
 }
 
@@ -2153,9 +2158,11 @@ mod request_tests {
             None
         );
 
-        let info = GetFinalTaskInfo::new(TaskOperationId::new_v7(), identity);
+        let key = crate::FinalTaskInfoKey::new(identity, crate::TaskConvergenceVersion::FIRST);
+        let info = GetFinalTaskInfo::new(TaskOperationId::new_v7(), key);
         assert_eq!(info.envelope().kind(), OperationKind::GetFinalTaskInfo);
         assert_eq!(info.identity(), identity);
+        assert_eq!(info.key(), key);
 
         for wait in [
             cancel.envelope().max_wait(),

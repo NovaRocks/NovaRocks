@@ -127,6 +127,22 @@ SELECT a.id FROM example.orders a JOIN example.items b ON a.id = b.order_id;
 
 verify 和 record 都从原语句的完成响应取得实际计数，在 `update_count` oracle 中保留 query ID、命令类别、预期和实际计数。计数不符时直接判失败。
 
+### 原语句查询详情
+
+`@statement_detail` 沿本步骤初始 Trino 页的 `infoUri` 查询同一 ID。runner 使用原认证，每次 GET 保存原始响应和语句归属。成功、错误与预期错误步骤沿原 SQL 结果断言。出现晚到的 Task 实退事实时，仅在所需证据仍可能到达及原步骤期限未过时重查。
+
+选择范围 `output`、`analyzed`、`all` 分别定位原输出 attempt、EXPLAIN ANALYZE 的被分析执行和该语句的全部实际执行。按 `scan`、`multicastSink` 或 `partitionedJoin.probeInput` 定位节点。扫描可以加 `relation` 指定全限定名称。按 `metric` 查标准行数或算子 owner 的具名计数。`distinctBe>=2` 要求两个不同的 BE 各有正值，并参与原生最少 BE 条件推导。`sum=0` 和其他精确合计要求可能贡献者的完整证据。缺字段、丢失、截断与裁剪不记零。
+
+`aggregate/aggregate_filter_two_phase` 的 EXPLAIN ANALYZE 步骤随原 golden 验证下面的断言。范围只取被分析执行，`outputPositions` 只取 scan。同一个 BE 的多个 Task 只计一台。
+
+```sql
+-- @statement_detail=scope=analyzed,node=scan,metric=outputPositions,distinctBe>=2
+```
+
+`cte/cte_multicast_consumer_layouts` 用 `rowsPublished` 观察实际发布的行，仍用 `source_finished` 日志证明源的自然结束，因此保留日志独占。
+
+SQL runner 启动的测试 FE 使用 `query.max-history=171`。1FE+3BE 探索批在同一 FE 上以默认 10 个 worker 混跑 19 个成员。最长取证窗口的保守上界约为 1.754 秒，同长度窗口内最多可能完成 169 条语句，单个目标最多可能有 56 条后继完成。配置额外保留用于核对结束顺序的一条查询和目标本身。出现 `detail pruned before observation` 时，按结果记录的 query ID 核对同 FE 结束顺序、生效配置和 GET 时间窗口。产品部署的保留规则见 [ADR-0312](../../docs/adr/ADR-0312-observe-query-details-from-the-original-statement.md)。
+
 ## golden 格式
 
 golden 保存按 Trino 列类型解码后的规范值，不是 CLI 显示文本。格式与来源裁决见 [ADR-0210](../../docs/adr/ADR-0210-sql-golden-is-canonical-rendering-of-typed-trino-results.md)，实现由 runner 的 [golden 模块](runner/library/src/golden/mod.rs) 统一拥有。

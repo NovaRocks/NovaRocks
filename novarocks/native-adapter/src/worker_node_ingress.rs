@@ -1026,6 +1026,11 @@ impl crate::task_protocol::TaskExecutionIngress for WorkerNodeTaskIngress {
         check_operation(request.envelope().operation_id(), original.operation())?;
         let result = match original.body() {
             WorkerParticipationReplyBody::FinalInfo(info) => {
+                if info.key() != request.key() {
+                    return Err(Status::internal(
+                        "the original final-info reply has a different Task or stop version",
+                    ));
+                }
                 proto::get_final_task_info_response::Result::Info(
                     novarocks_task_codec::status::encode_final_task_info(info),
                 )

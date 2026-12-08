@@ -194,12 +194,19 @@ impl Pipeline {
                     _ => op.prepare()?,
                 }
                 op.bind_runtime_state(ctx.runtime_state())?;
-                operators.push(OperatorInstance::new(
-                    idx,
-                    op,
-                    operator_mem_tracker,
-                    ctx.runtime_state().error_state(),
-                ));
+                let control = ctx.runtime_state().error_state();
+                let measurement = control.execution_measurements().and_then(|measurements| {
+                    let identity = factory.compiled_operator_profile()?;
+                    let node = identity.single_plan_node_id()?;
+                    measurements.driver_operator(
+                        node,
+                        factory.measurement_operator_name()?,
+                        &identity.label,
+                    )
+                });
+                let mut instance = OperatorInstance::new(idx, op, operator_mem_tracker, control);
+                instance.measurement = measurement;
+                operators.push(instance);
             }
             let source_idx = source_idx.ok_or(PipelineShapeFailure::MissingSource)?;
             let sink_idx = sink_idx.ok_or(PipelineShapeFailure::MissingSink)?;

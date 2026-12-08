@@ -30,7 +30,10 @@ use crate::{
 use novarocks_execution::runtime::execution_health::ExecutionHealth;
 use novarocks_execution::runtime::task_measurements::TaskExecutionMeasurements;
 use novarocks_execution_contract::TaskIdentity;
-use novarocks_worker_decisions::{participation::ParticipationInput, proposal_summary::CutId};
+use novarocks_worker_decisions::{
+    participation::{ParticipationInput, TerminalStatistics},
+    proposal_summary::CutId,
+};
 use std::{ops::Deref, sync::Arc};
 
 #[derive(Clone)]
@@ -91,9 +94,14 @@ impl CompletionExitCapability for Exit {
             author,
             measurements,
         } = *self;
+        let (statistics, truncated) = measurements.operator_snapshot();
         let _reported = author.publish(ParticipationInput::CompletionExited {
             task,
             counters: measurements.snapshot(),
+            operators: Some(TerminalStatistics {
+                statistics,
+                truncated,
+            }),
         });
     }
     fn withdrawn(self: Box<Self>) {

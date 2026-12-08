@@ -103,11 +103,9 @@ sequential_reason = { kind = "cluster", detail = "The scope of the historical se
 
 [case_conditions.spark_rest_minio_composite_scan_units]
 catalogs = ["ice_rest_add_files"]
-sequential_reason = { kind = "derived" }
 
 [case_conditions.spark_rest_minio_row_group_scan_units]
 catalogs = ["ice_rest_add_files"]
-sequential_reason = { kind = "derived" }
 
 [case_conditions.spark_rest_minio_v3_complex_nested]
 catalogs = ["ice_rest_add_files"]

@@ -26,7 +26,6 @@ use novarocks_execution_contract::failure::{
 use std::time::Duration;
 
 use novarocks_execution_contract::task_execution::domain::DomainVersion;
-use novarocks_execution_contract::task_execution::identity::TaskIdentity;
 use novarocks_execution_contract::task_execution::status::{
     AbortCause, CancelReason, DynamicFilterAdvertisement, FINAL_TASK_INFO_MAX_OPERATORS,
     FinalTaskInfo, OPERATOR_COUNTER_BUDGET, OperatorCounter, OperatorStatistics,
@@ -34,6 +33,7 @@ use novarocks_execution_contract::task_execution::status::{
     TaskResourceFacts, TaskState, TaskStatus, TaskStatusCursor, TaskStatusVersion, TaskWriterFacts,
     TerminationDetail,
 };
+use novarocks_execution_contract::{FinalTaskInfoKey, TaskConvergenceVersion};
 use novarocks_proto::novarocks;
 
 use novarocks_proto_codec::{FieldPath, ProtocolError};
@@ -664,24 +664,38 @@ pub fn encode_task_status_cursor(value: TaskStatusCursor) -> novarocks::TaskStat
     }
 }
 
-/// Decodes the final observation of one terminal task.
-/// Decodes the final observation of one terminal task.
-///
-/// `expected` is the task the caller asked about. The wire message carries only
-/// the status, so without it a caller could be handed another task's final info
-/// and never notice.
+pub(crate) fn decode_final_task_info_key(
+    identity: Option<&novarocks::TaskIdentity>,
+    actual_stop_version: u64,
+    path: FieldPath,
+) -> Result<FinalTaskInfoKey, ProtocolError> {
+    let identity_path = path.clone().field("identity");
+    let identity =
+        identity.ok_or_else(|| missing(identity_path.clone(), "task identity required"))?;
+    let identity = decode_task_identity(identity, identity_path)?;
+    let version = TaskConvergenceVersion::new(actual_stop_version)
+        .map_err(|error| invalid(path.field("actual_stop_version"), error.to_string()))?;
+    Ok(FinalTaskInfoKey::new(identity, version))
+}
+
+/// Decode only the requested Task and first actual-stop version.
 pub fn decode_final_task_info(
-    expected: TaskIdentity,
+    expected: FinalTaskInfoKey,
     src: &novarocks::FinalTaskInfo,
     path: FieldPath,
 ) -> Result<FinalTaskInfo, ProtocolError> {
-    let status = src.final_status.as_ref().ok_or_else(|| {
-        missing(
-            path.clone().field("final_status"),
-            "final task info requires a terminal status",
-        )
-    })?;
-    let status = decode_task_status(status, path.clone().field("final_status"))?;
+    let key =
+        decode_final_task_info_key(src.identity.as_ref(), src.actual_stop_version, path.clone())?;
+    expected
+        .identity()
+        .verify_matches(key.identity())
+        .map_err(|error| inconsistent(path.clone().field("identity"), error.to_string()))?;
+    if key.stop_version() != expected.stop_version() {
+        return Err(inconsistent(
+            path.clone().field("actual_stop_version"),
+            "final task info does not answer the requested actual-stop version",
+        ));
+    }
     if src.operator_statistics.len() > FINAL_TASK_INFO_MAX_OPERATORS {
         return Err(out_of_range(
             path.clone().field("operator_statistics"),
@@ -730,18 +744,14 @@ pub fn decode_final_task_info(
         }
         statistics.push(stats);
     }
-    FinalTaskInfo::try_new(
-        expected,
-        status,
-        statistics,
-        src.operator_statistics_truncated,
-    )
-    .map_err(|error| inconsistent(path, error.to_string()))
+    FinalTaskInfo::try_new(key, statistics, src.operator_statistics_truncated)
+        .map_err(|error| inconsistent(path, error.to_string()))
 }
 
 pub fn encode_final_task_info(value: &FinalTaskInfo) -> novarocks::FinalTaskInfo {
     novarocks::FinalTaskInfo {
-        final_status: Some(encode_task_status(value.final_status())),
+        identity: Some(encode_task_identity(value.key().identity())),
+        actual_stop_version: value.key().stop_version().get(),
         operator_statistics: value
             .operator_statistics()
             .iter()

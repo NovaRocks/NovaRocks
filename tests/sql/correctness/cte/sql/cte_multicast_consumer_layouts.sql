@@ -47,7 +47,7 @@ ORDER BY k;
 
 -- @statement_stats=nodes>=1
 -- @be_log_contains=NOVAROCKS_EXCHANGE_SNAPSHOT event=source_finished
--- @be_log_be_count_at_least=NOVAROCKS_EXCHANGE_MULTICAST_DRIVER_ENQUEUED,2
+-- @statement_detail=scope=output,node=multicastSink,metric=rowsPublished,distinctBe>=2
 WITH shared AS (
     SELECT k FROM ${case_db}.multicast_source
 )
