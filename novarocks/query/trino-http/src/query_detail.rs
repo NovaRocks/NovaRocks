@@ -898,7 +898,6 @@ mod tests {
         let registration = control
             .register_client_query(id, "root".into(), None, Some(&text), ClientQueryTime::now())
             .unwrap();
-        drop(text);
         control
             .settle_client_query(
                 &registration,
@@ -906,6 +905,7 @@ mod tests {
                 ClientQueryTime::now(),
             )
             .unwrap();
+        drop(text);
         drop(registration);
         let response = response(&control, "root", &query_id, false);
         assert_eq!(response.status(), StatusCode::OK);
