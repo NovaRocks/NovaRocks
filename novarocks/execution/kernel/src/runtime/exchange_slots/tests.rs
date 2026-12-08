@@ -490,7 +490,7 @@ fn the_last_claim_defers_the_original_optional_range_to_the_next_data_step() {
                     matches!(result, Err(ExchangeFundingUnavailable::Refused(_))),
                     "{result:?}"
                 );
-                let (claimed, ended_step) = f.owner.claim_for_data_step(1, None).unwrap();
+                let (claimed, ended_step) = f.owner.claim_for_data_step(1, None, true).unwrap();
                 let claimed = claimed.expect("the racing consumer claims the last ready Unit");
                 assert!(!ended_step);
                 assert_eq!(claimed.stream, f.a);
@@ -518,7 +518,12 @@ fn the_last_claim_defers_the_original_optional_range_to_the_next_data_step() {
         "the receiver publishes its retained grant continuation"
     );
 
-    let (claimed, ended_step) = f.owner.claim_for_data_step(1, None).unwrap();
+    let (claimed, ended_step) = f.owner.claim_for_data_step(1, None, false).unwrap();
+    assert!(claimed.is_none());
+    assert!(!ended_step);
+    assert_eq!(f.owner.facts(f.b).unwrap().credit_end_offset, 0);
+
+    let (claimed, ended_step) = f.owner.claim_for_data_step(1, None, true).unwrap();
     assert!(!ended_step);
     assert!(
         claimed.is_none(),
@@ -530,7 +535,7 @@ fn the_last_claim_defers_the_original_optional_range_to_the_next_data_step() {
     assert_eq!(f.snapshot().credit_publications, 2);
     f.deliver(f.b, 1, 0, UNIT);
     f.end(f.b, 2, UNIT);
-    let (claimed, ended_step) = f.owner.claim_for_data_step(1, None).unwrap();
+    let (claimed, ended_step) = f.owner.claim_for_data_step(1, None, true).unwrap();
     let claimed = claimed.expect("the exact previously refused range is delivered");
     assert!(!ended_step);
     assert_eq!((claimed.stream, claimed.sequence), (f.b, range.sequence));

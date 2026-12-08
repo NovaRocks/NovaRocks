@@ -463,6 +463,7 @@ impl SourceKernel for ExchangeSourceOperator {
         );
 
         let mut end_data_step = false;
+        let mut first_unit_poll = true;
         loop {
             if self.builder.is_full() {
                 return self.flush_candidate(ctx, factory.as_ref());
@@ -568,6 +569,7 @@ impl SourceKernel for ExchangeSourceOperator {
                     self.position_source
                 },
                 &ctx.kernel_control(),
+                std::mem::replace(&mut first_unit_poll, false),
             )?;
             end_data_step = refill_ended_step;
             match poll {

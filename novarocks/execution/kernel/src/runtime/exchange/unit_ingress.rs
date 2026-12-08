@@ -586,6 +586,11 @@ impl novarocks_functions::KernelEvaluationControl for ReceiverControl<'_> {
     }
 }
 
+enum UnitClaim {
+    Service,
+    DataStep { first_poll: bool },
+}
+
 impl ExchangeReceiverPin {
     pub(crate) fn construction_factory(
         &self,
@@ -608,8 +613,14 @@ impl ExchangeReceiverPin {
         control: &dyn novarocks_functions::KernelEvaluationControl,
     ) -> Result<ExchangeUnitPoll, ExchangeFailure> {
         let owner = self.consumer_owner()?;
-        self.poll_unit_with_owner(&owner, expected_senders, source, control, false)
-            .map(|(poll, _)| poll)
+        self.poll_unit_with_owner(
+            &owner,
+            expected_senders,
+            source,
+            control,
+            UnitClaim::Service,
+        )
+        .map(|(poll, _)| poll)
     }
 
     pub(crate) fn poll_data_step_unit(
@@ -617,9 +628,16 @@ impl ExchangeReceiverPin {
         expected_senders: usize,
         source: Option<ExchangeSource>,
         control: &dyn novarocks_functions::KernelEvaluationControl,
+        first_poll: bool,
     ) -> Result<(ExchangeUnitPoll, bool), ExchangeFailure> {
         let owner = self.consumer_owner()?;
-        self.poll_unit_with_owner(&owner, expected_senders, source, control, true)
+        self.poll_unit_with_owner(
+            &owner,
+            expected_senders,
+            source,
+            control,
+            UnitClaim::DataStep { first_poll },
+        )
     }
 
     pub(crate) fn poll_drained_unit_eof(
@@ -682,7 +700,7 @@ impl ExchangeReceiverPin {
         expected_senders: usize,
         source: Option<ExchangeSource>,
         control: &dyn novarocks_functions::KernelEvaluationControl,
-        data_step: bool,
+        claim: UnitClaim,
     ) -> Result<(ExchangeUnitPoll, bool), ExchangeFailure> {
         if let Some(original) = owner.control.error() {
             return Err(ExchangeFailure::Execution(original));
@@ -690,13 +708,16 @@ impl ExchangeReceiverPin {
         control.checkpoint(0).map_err(|error| {
             ExchangeFailure::Execution(owner.control.error().unwrap_or_else(|| error.into()))
         })?;
-        let claimed = if data_step {
-            owner.slots.claim_for_data_step(self.consumer, source)
-        } else {
-            owner
+        let claimed = match claim {
+            UnitClaim::DataStep { first_poll } => {
+                owner
+                    .slots
+                    .claim_for_data_step(self.consumer, source, first_poll)
+            }
+            UnitClaim::Service => owner
                 .slots
                 .claim(self.consumer, source)
-                .map(|unit| (unit, false))
+                .map(|unit| (unit, false)),
         };
         if let Err(ExchangeFailure::Execution(failure)) = &claimed {
             owner.control.set_error(failure.clone());

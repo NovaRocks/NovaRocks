@@ -1021,12 +1021,16 @@ impl ExchangeSlotInstance {
                 || state.granting
                 || state.refused.is_some()
                 || state.waiting_for_work.is_some()
-                || (caller == RefillCaller::DataContinuation && state.refill_continuation.is_none())
+                || match caller {
+                    RefillCaller::DataContinuation => state.refill_continuation.is_none(),
+                    RefillCaller::DataClaim => state.refill_continuation.is_some(),
+                    RefillCaller::Service => false,
+                }
             {
                 return Ok(RefillProgress::Continue);
             }
             state.granting = true;
-            if caller.ends_data_step() {
+            if caller == RefillCaller::DataContinuation {
                 state.refill_continuation.take()
             } else {
                 None
@@ -1448,8 +1452,11 @@ impl ExchangeSlotInstance {
         &self,
         consumer: u64,
         source: Option<ExchangeSource>,
+        first_poll: bool,
     ) -> Result<(Option<ClaimedUnit>, bool), ExchangeFailure> {
-        if self.refill_for(RefillCaller::DataContinuation)? == RefillProgress::EndDataStep {
+        if first_poll
+            && self.refill_for(RefillCaller::DataContinuation)? == RefillProgress::EndDataStep
+        {
             return Ok((None, true));
         }
         self.claim_with(consumer, source, RefillCaller::DataClaim)
