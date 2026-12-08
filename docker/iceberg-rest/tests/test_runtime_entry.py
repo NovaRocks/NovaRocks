@@ -529,6 +529,19 @@ class RendererTests(RendererCase):
         self.assertFalse(any(path.endswith("/ice_hadoop.properties")
                              for path in publication.files_for_renderer(new["renderer_revision"])))
 
+    def test_coordinator_state_store_revision_preserves_pinned_role_directories(self):
+        with mock.patch.object(publication, "RENDERER_REVISION", publication.ROLE_VOCABULARY_REVISION):
+            old = self.bind()
+        old_directory = Path(old["published_dir"])
+        old_hashes = self.publication_hashes(old_directory)
+
+        new = self.bind()
+        new_directory = Path(new["published_dir"])
+        self.assertNotEqual(old_directory, new_directory)
+        self.assertEqual(old_hashes, self.publication_hashes(old_directory))
+        self.assertIn(str(self.entry / "frontend-state.sqlite"), (old_directory / "env.sh").read_text())
+        self.assertIn(str(self.entry / "coordinator-state.sqlite"), (new_directory / "env.sh").read_text())
+
     def test_new_activation_changes_identity_and_old_snapshot_remains_immutable(self):
         first = self.bind()
         old_bytes = (Path(first['published_dir']) / 'env.sh').read_bytes()

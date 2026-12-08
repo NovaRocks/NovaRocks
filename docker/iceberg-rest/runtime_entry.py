@@ -176,6 +176,10 @@ def render_entry(context: dict[str, Any], staging_dir: Path) -> list[str]:
     publication_dir = Path(context["publication_dir"])
     stable = Path(context["stable_runtime_dir"])
     revision = context.get("renderer_revision", publication.RENDERER_REVISION)
+    state_store_path = stable / (
+        "coordinator-state.sqlite" if revision >= publication.COORDINATOR_STATE_STORE_REVISION
+        else "frontend-state.sqlite"
+    )
     role_paths = {instance: publication_dir / publication.role_etc_path(instance, revision)
                   for instance in publication.ROLE_INSTANCES}
     data_paths = {instance: stable / "data" / slot
@@ -260,7 +264,7 @@ def render_entry(context: dict[str, Any], staging_dir: Path) -> list[str]:
             "role_etc_dirs": {instance: str(path) for instance, path in role_paths.items()},
             "role_data_dirs": {instance: str(path) for instance, path in data_paths.items()},
             "role_endpoints": fixture_role_endpoints(env_id, ports),
-            "state_store_path": str(stable / "coordinator-state.sqlite"),
+            "state_store_path": str(state_store_path),
             "sql_test_config": str(publication_dir / "sql-test.toml"),
             "iceberg_test_warehouse": warehouse["test"]}
         exports.update({
@@ -279,7 +283,7 @@ def render_entry(context: dict[str, Any], staging_dir: Path) -> list[str]:
             **{variable: str(role_paths[instance]) for instance, variable in ROLE_ETC_VARIABLES.items()},
             "NOVA_TRINO_NODE_ADDRESS": "127.0.0.1",
             "NOVA_TRINO_DISCOVERY_URI": f"http://127.0.0.1:{ports['fe_http']}",
-            "NOVAROCKS_STATE_STORE_PATH": str(stable / "coordinator-state.sqlite"), "NOVAROCKS_SQL_TEST_CONFIG": str(publication_dir / "sql-test.toml"),
+            "NOVAROCKS_STATE_STORE_PATH": str(state_store_path), "NOVAROCKS_SQL_TEST_CONFIG": str(publication_dir / "sql-test.toml"),
             "NOVAROCKS_SPARK_IMAGE": record["images"]["spark"]["tag"],
             "NOVA_ENV_SPARK_VERSION": versions["spark"], "NOVA_ENV_ICEBERG_VERSION": versions["iceberg"],
             "NOVAROCKS_SPARK_UI": endpoint["spark_ui"], "NOVAROCKS_SPARK_REST_URI": endpoint["container_rest_uri"],
