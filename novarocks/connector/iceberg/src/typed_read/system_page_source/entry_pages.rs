@@ -160,17 +160,24 @@ impl EntryPages {
             self.bytes = bytes;
         }
         let soft_bytes = u128::from(ENGINE_OUTPUT_POLICY.soft_target_new_column_bytes);
+        let mut entries_until_cooperation = 0;
         while self.rows.len() < self.max_page_rows.get()
             && self.bytes < soft_bytes
             && self.position.has_entry(&self.manifest)
         {
-            let cooperation = self
-                .cooperation
-                .get_or_insert_with(|| self.turn.cooperate());
-            if Pin::new(cooperation).poll(cx).is_pending() {
-                return Poll::Pending;
+            if entries_until_cooperation == 0 {
+                let cooperation = self
+                    .cooperation
+                    .get_or_insert_with(|| self.turn.cooperate());
+                if Pin::new(cooperation).poll(cx).is_pending() {
+                    return Poll::Pending;
+                }
+                self.cooperation = None;
+                entries_until_cooperation = self.max_page_rows.get();
             }
-            self.cooperation = None;
+            // Filtered entries still spend a physical visit. Cancellation is
+            // checked at the original boundary before advancing the cursor.
+            entries_until_cooperation -= 1;
             self.context.check_active().map_err(map_file_error)?;
             let Some(row) = self
                 .position

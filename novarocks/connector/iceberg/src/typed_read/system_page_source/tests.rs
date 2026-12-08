@@ -2848,3 +2848,86 @@ fn zero_column_manifest_streams_count_exactly_their_visible_rows() {
         }
     }
 }
+
+#[test]
+fn files_entry_cooperation_counts_filtered_entries_and_preserves_original_cancellation() {
+    use std::task::{Context, Poll, Waker};
+
+    let (runtime, binding, context) = runtime_and_binding();
+    let dir = tempfile::tempdir().unwrap();
+    let warehouse = runtime.block_on(build_warehouse(dir.path(), binding.clone()));
+    let (split, columns) = first_manifest_split(&runtime, &binding, &context, &warehouse);
+    let original = runtime
+        .block_on(FrozenMetadataReader::new(&binding, &context).load_manifest(split.manifest()))
+        .unwrap();
+    let fixture = Manifest::new(
+        original.metadata().clone(),
+        (0..6)
+            .map(|ordinal| {
+                let mut entry = original.entries()[0].as_ref().clone();
+                entry.status = if ordinal < 4 {
+                    ManifestStatus::Deleted
+                } else {
+                    ManifestStatus::Added
+                };
+                entry
+            })
+            .collect(),
+    );
+    let source = |context: FileReadContext, turn: ConnectorTurn| {
+        entry_pages::EntryPages::new(
+            FilesSplitRelation::of(&split.scan, &split, &columns).unwrap(),
+            fixture.clone(),
+            context,
+            turn,
+            NonZeroUsize::new(2).unwrap(),
+            0,
+            None,
+        )
+    };
+    let mut cx = Context::from_waker(Waker::noop());
+    let canceled_context = FileReadContext {
+        cancellation: context.cancellation.child(),
+        ..context.clone()
+    };
+    let (mut host, turn) = connector_test_turn();
+    host.begin(Instant::now());
+    let mut canceled = source(canceled_context.clone(), turn);
+    // One cooperation before scanning, then one after two filtered entries.
+    assert!(canceled.poll_next_page(&mut cx).is_pending());
+    assert!(canceled.poll_next_page(&mut cx).is_pending());
+    assert_eq!(host.observation().yields(), 2);
+    assert_eq!(canceled.metrics().completed_positions, 0);
+    assert!(!canceled.is_exhausted());
+
+    canceled_context.cancellation.cancel();
+    let original_error =
+        crate::file_reader::map_file_error(canceled_context.check_active().unwrap_err());
+    let Poll::Ready(Err(error)) = canceled.poll_next_page(&mut cx) else {
+        panic!("canceling the original input must stop the next entry");
+    };
+    assert_eq!(error.kind(), original_error.kind());
+    assert_eq!(error.message(), original_error.message());
+    assert_eq!(canceled.metrics().completed_positions, 0);
+    assert_eq!(host.observation().yields(), 2);
+
+    let (mut host, turn) = connector_test_turn();
+    host.begin(Instant::now());
+    let mut resumed = source(context, turn);
+    for _ in 0..3 {
+        assert!(resumed.poll_next_page(&mut cx).is_pending());
+    }
+    let Poll::Ready(Ok(Some(page))) = resumed.poll_next_page(&mut cx) else {
+        panic!("the admitted original page must follow both filtered ranges");
+    };
+    assert_eq!(host.observation().yields(), 3);
+    assert_eq!(page.position_count(), 2);
+    let (_, arrays) = page.into_columns().unwrap();
+    let pos = split.scan.source_schema().index_of("pos").unwrap();
+    assert_eq!(long_column(&arrays, pos), [Some(4), Some(5)]);
+    assert!(matches!(
+        resumed.poll_next_page(&mut cx),
+        Poll::Ready(Ok(None))
+    ));
+    assert!(resumed.is_exhausted());
+}
