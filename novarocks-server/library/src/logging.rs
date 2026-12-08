@@ -246,6 +246,10 @@ impl LoggingSettings {
         })
     }
 
+    pub(crate) fn file_path(&self) -> Option<&Path> {
+        self.file.as_ref().map(|file| file.path.as_path())
+    }
+
     fn enabled(&self, target: &str, level: &Level) -> bool {
         let target = target.replace("::", ".");
         let mut logger = target.as_str();

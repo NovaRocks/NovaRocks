@@ -397,8 +397,8 @@ impl ExternalFixtureProof {
             .context("decode external fixture launch proof")?;
         let id: novarocks_types::FrontendProcessId = proof.process_id.parse()?;
         ensure!(
-            id.to_string() == proof.process_id,
-            "External fixture process ID is not canonical"
+            id.to_string() == proof.process_id && proof.node_id == proof.process_id,
+            "External fixture SQL node ID differs from its canonical READY process ID"
         );
         Ok(proof)
     }

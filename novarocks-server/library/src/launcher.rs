@@ -21,9 +21,9 @@ use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -40,7 +40,7 @@ pub(crate) fn dispatch(
     args: LaunchArgs,
     original: &[String],
     background: bool,
-    run: impl FnOnce(ResolvedServerLaunch) -> Result<()>,
+    run: impl FnOnce(ResolvedServerLaunch, &mut dyn FnMut() -> Result<()>) -> Result<()>,
 ) -> Result<i32> {
     let location = LaunchLocation::observe()?;
     log_action(&args, &location);
@@ -68,7 +68,10 @@ pub(crate) fn dispatch(
         | LaunchAction::AllInOne => {
             let mut observations = launch::role_observations(&args, &location);
             let action = args.action;
-            let options = InstanceOptions::new(&args, &location);
+            let launcher_log = args
+                .launcher_log_file
+                .as_deref()
+                .map(|path| location.cwd.join(path));
             ensure!(
                 background == matches!(action, LaunchAction::Start | LaunchAction::Restart),
                 "Invalid background launcher action"
@@ -78,26 +81,49 @@ pub(crate) fn dispatch(
                     control_pid_file(&args, &location)?
                 } else {
                     let data = observations[0].observe_restart_data_dir(&location)?;
-                    default_pid_file(&data)
+                    location.pid_file(None, &data).path
                 };
                 Instance::new(path).stop(libc::SIGTERM)?;
             }
-            let resolved = launch::prepare_launch(args, &location, &mut observations)?;
+            let prepared = launch::prepare_launch(args, &location, &mut observations);
+            if !background || prepared.is_err() {
+                launch::print_warnings(&observations);
+            }
+            let resolved = prepared?;
             let role = match &resolved {
                 ResolvedServerLaunch::Fe(role) | ResolvedServerLaunch::Be(role) => role,
                 ResolvedServerLaunch::AllInOne { .. } => {
-                    run(resolved)?;
+                    run(resolved, &mut || Ok(()))?;
                     return Ok(0);
                 }
             };
-            let instance = Instance::new(options.pid_file(&role.data_dir));
-            let claim = instance.claim()?;
-            if background {
-                redirect_background(&options, &role.data_dir, &claim.identity)?;
-            }
-            let result = run(resolved);
-            let cleanup = instance.retire(&claim.identity);
-            claim.finished(result, cleanup)?;
+            let pid_file = &role
+                .pid_file
+                .as_ref()
+                .context("single role omitted its PID location")?
+                .path;
+            let instance = Instance::new(pid_file.clone());
+            let launcher_log = background.then(|| {
+                launcher_log.unwrap_or_else(|| role.data_dir.join("var/log/launcher.log"))
+            });
+            instance.validate_paths(launcher_log.as_deref(), role.logging.file_path())?;
+            let mut claim = instance.claim()?;
+            let mut acknowledgement = if let Some(path) = launcher_log {
+                let output = redirect_background(&path)?;
+                launch::print_warnings(&observations);
+                Some(output)
+            } else {
+                None
+            };
+            let result = run(resolved, &mut || {
+                claim.release_startup_lock();
+                if let Some(mut output) = acknowledgement.take() {
+                    writeln!(output, "{}", claim.identity.pid)
+                        .context("acknowledge the registered background PID")?;
+                }
+                Ok(())
+            });
+            claim.finished(result)?;
             Ok(0)
         }
         _ => bail!("Invalid background launcher action"),
@@ -130,40 +156,13 @@ pub(crate) fn log_action(args: &LaunchArgs, location: &LaunchLocation) {
     }
 }
 
-struct InstanceOptions {
-    pid_file: Option<PathBuf>,
-    launcher_log: Option<PathBuf>,
-    server_log: Option<PathBuf>,
-}
-
-impl InstanceOptions {
-    fn new(args: &LaunchArgs, location: &LaunchLocation) -> Self {
-        let absolute = |path: &PathBuf| location.cwd.join(path);
-        Self {
-            pid_file: args.pid_file.as_ref().map(absolute),
-            launcher_log: args.launcher_log_file.as_ref().map(absolute),
-            server_log: args.server_log_file.as_ref().map(absolute),
-        }
-    }
-
-    fn pid_file(&self, data_dir: &Path) -> PathBuf {
-        self.pid_file
-            .clone()
-            .unwrap_or_else(|| default_pid_file(data_dir))
-    }
-}
-
 fn control_pid_file(args: &LaunchArgs, location: &LaunchLocation) -> Result<PathBuf> {
     if let Some(path) = &args.pid_file {
         return Ok(location.cwd.join(path));
     }
     let etc_dir = location.etc_dir(args.etc_dir.as_deref());
     let data_dir = process_data_dir(location, &etc_dir, args.data_dir.as_deref())?;
-    Ok(default_pid_file(&data_dir))
-}
-
-fn default_pid_file(data_dir: &Path) -> PathBuf {
-    data_dir.join("var/run/launcher.pid")
+    Ok(location.pid_file(None, &data_dir).path)
 }
 
 fn start_background(original: &[String]) -> Result<()> {
@@ -205,29 +204,13 @@ fn start_background(original: &[String]) -> Result<()> {
     bail!("Background launcher exited before reporting its PID ({status})");
 }
 
-fn redirect_background(
-    options: &InstanceOptions,
-    data_dir: &Path,
-    identity: &Identity,
-) -> Result<()> {
-    let launcher = options
-        .launcher_log
-        .clone()
-        .unwrap_or_else(|| data_dir.join("var/log/launcher.log"));
-    let server = options
-        .server_log
-        .clone()
-        .unwrap_or_else(|| data_dir.join("var/log/server.log"));
-    ensure!(
-        launcher != server,
-        "Launcher and server log paths must differ"
-    );
-    fs::create_dir_all(parent(&launcher)?)
+fn redirect_background(launcher: &Path) -> Result<File> {
+    fs::create_dir_all(parent(launcher)?)
         .with_context(|| format!("create launcher log directory for {}", launcher.display()))?;
     let log = OpenOptions::new()
         .create(true)
         .append(true)
-        .open(&launcher)
+        .open(launcher)
         .with_context(|| format!("open launcher log {}", launcher.display()))?;
 
     // SAFETY: stdout is the inherited pipe to the parent launcher. fcntl returns a fresh fd.
@@ -243,8 +226,7 @@ fn redirect_background(
             return Err(io::Error::last_os_error()).context("redirect background standard streams");
         }
     }
-    writeln!(File::from(acknowledgement), "{}", identity.pid)
-        .context("acknowledge the registered background PID")
+    Ok(File::from(acknowledgement))
 }
 
 struct Instance {
@@ -260,6 +242,25 @@ impl Instance {
             pid_file,
             lock_file: PathBuf::from(lock),
         }
+    }
+
+    fn validate_paths(&self, launcher_log: Option<&Path>, server_log: Option<&Path>) -> Result<()> {
+        let mut used = Vec::<(&str, FileLocation)>::new();
+        for (name, path) in [
+            ("PID file", Some(self.pid_file.as_path())),
+            ("PID lock", Some(self.lock_file.as_path())),
+            ("launcher log", launcher_log),
+            ("server log", server_log),
+        ] {
+            let Some(path) = path else { continue };
+            let file = FileLocation::observe(path)
+                .with_context(|| format!("inspect {name} file location"))?;
+            if let Some((previous, _)) = used.iter().find(|(_, other)| other.aliases(&file)) {
+                bail!("{name} conflicts with the {previous}");
+            }
+            used.push((name, file));
+        }
+        Ok(())
     }
 
     fn lock(&self, starting: bool) -> Result<Option<File>> {
@@ -322,7 +323,7 @@ impl Instance {
     }
 
     fn claim(&self) -> Result<Claim<'_>> {
-        let _lock = self
+        let startup_lock = self
             .lock(true)?
             .expect("starting creates the instance lock");
         if let Some(existing) = self.read()?
@@ -351,6 +352,7 @@ impl Instance {
         Ok(Claim {
             instance: self,
             identity,
+            startup_lock: Some(startup_lock),
             retired: false,
         })
     }
@@ -416,11 +418,18 @@ impl Instance {
 struct Claim<'a> {
     instance: &'a Instance,
     identity: Identity,
+    startup_lock: Option<File>,
     retired: bool,
 }
 
 impl Claim<'_> {
-    fn finished(mut self, result: Result<()>, cleanup: Result<()>) -> Result<()> {
+    fn release_startup_lock(&mut self) {
+        self.startup_lock.take();
+    }
+
+    fn finished(mut self, result: Result<()>) -> Result<()> {
+        self.release_startup_lock();
+        let cleanup = self.instance.retire(&self.identity);
         self.retired = cleanup.is_ok();
         match (result, cleanup) {
             (Ok(()), cleanup) => cleanup,
@@ -432,12 +441,72 @@ impl Claim<'_> {
 
 impl Drop for Claim<'_> {
     fn drop(&mut self) {
+        self.release_startup_lock();
         if !self.retired
             && let Err(error) = self.instance.retire(&self.identity)
         {
             eprintln!("{error:#}");
         }
     }
+}
+
+struct FileLocation {
+    path: PathBuf,
+    inode: Option<(u64, u64)>,
+}
+
+impl FileLocation {
+    fn observe(path: &Path) -> io::Result<Self> {
+        let resolved = resolve_file_location(path)?;
+        let inode = match fs::metadata(&resolved) {
+            Ok(metadata) if metadata.is_file() => Some((metadata.dev(), metadata.ino())),
+            Ok(_) => {
+                return Err(io::Error::other(
+                    "Launcher instance paths must identify regular files",
+                ));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
+        Ok(Self {
+            path: resolved,
+            inode,
+        })
+    }
+
+    fn aliases(&self, other: &Self) -> bool {
+        self.path == other.path || (self.inode.is_some() && self.inode == other.inode)
+    }
+}
+
+/// Resolve existing directory links and preserve new path components without creating them.
+fn resolve_file_location(path: &Path) -> io::Result<PathBuf> {
+    match fs::canonicalize(path) {
+        Ok(resolved) => return Ok(resolved),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let directory = path
+        .parent()
+        .ok_or_else(|| io::Error::other("File has no directory"))?;
+    let mut resolved = resolve_file_location(directory)?;
+    match fs::read_link(path) {
+        Ok(link) => return resolve_file_location(&resolved.join(link)),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::InvalidInput
+            ) => {}
+        Err(error) => return Err(error),
+    }
+    match path.components().next_back() {
+        Some(Component::Normal(name)) => resolved.push(name),
+        Some(Component::ParentDir) => {
+            resolved.pop();
+        }
+        _ => return Err(io::Error::other("Expected a regular file path")),
+    }
+    Ok(resolved)
 }
 
 fn parent(path: &Path) -> Result<&Path> {

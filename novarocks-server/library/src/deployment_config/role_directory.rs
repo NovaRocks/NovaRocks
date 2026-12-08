@@ -71,6 +71,7 @@ pub(crate) struct RoleObservation {
     pub(crate) expected: Option<ClusterRole>,
     pub(crate) actual: Option<ClusterRole>,
     pub(crate) catalog_preparation_started: bool,
+    pub(crate) warnings: Vec<String>,
     pub(super) properties: Option<ObservedRoleProperties>,
     restart: Option<RestartSelection>,
 }
@@ -94,6 +95,7 @@ impl RoleObservation {
             expected,
             actual: None,
             catalog_preparation_started: false,
+            warnings: Vec::new(),
             properties: capture.then(ObservedRoleProperties::default),
             restart: None,
         }
@@ -143,6 +145,7 @@ pub(crate) struct RoleDirectory {
     published_sources: BTreeMap<String, WholeReferenceIdentity>,
     namespaces: EnvNamespaces,
     environment: RoleEnvironment,
+    warnings: Vec<String>,
     report: EffectiveReport,
 }
 
@@ -358,6 +361,7 @@ impl RoleDirectory {
                 resolve: Box::new(lookup),
                 observed: BTreeMap::new(),
             },
+            warnings: Vec::new(),
             report: EffectiveReport {
                 node: String::new(),
                 properties: Vec::new(),
@@ -483,6 +487,14 @@ impl RoleDirectory {
 
     pub(crate) fn defaulted_coordinator(&self) -> bool {
         self.defaulted_coordinator
+    }
+
+    pub(crate) fn warn(&mut self, message: impl Into<String>) {
+        self.warnings.push(message.into());
+    }
+
+    pub(crate) fn take_warnings(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.warnings)
     }
 
     pub(crate) fn catalog_mode(&self) -> CatalogManagementMode {

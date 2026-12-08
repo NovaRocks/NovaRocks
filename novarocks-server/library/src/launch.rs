@@ -273,6 +273,22 @@ impl LaunchLocation {
     pub(crate) fn etc_dir(&self, explicit: Option<&Path>) -> PathBuf {
         explicit.map_or_else(|| self.install_root.join("etc"), |path| self.cwd.join(path))
     }
+
+    pub(crate) fn pid_file(&self, explicit: Option<&Path>, data_dir: &Path) -> InstancePidFile {
+        InstancePidFile {
+            path: explicit.map_or_else(
+                || data_dir.join("var/run/launcher.pid"),
+                |path| self.cwd.join(path),
+            ),
+            explicit: explicit.is_some(),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct InstancePidFile {
+    pub(crate) path: PathBuf,
+    pub(crate) explicit: bool,
 }
 
 #[derive(Clone)]
@@ -280,6 +296,7 @@ pub struct RoleConfig {
     pub role: ClusterRole,
     pub path: PathBuf,
     pub data_dir: PathBuf,
+    pub(crate) pid_file: Option<InstancePidFile>,
     pub config: NovaRocksConfig,
     pub rpc_trust: RpcTrustSnapshot,
     pub worker_rpc_listeners: Option<WorkerRpcListeners>,
@@ -314,7 +331,15 @@ pub enum ResolvedServerLaunch {
 pub fn resolve_server_launch(args: LaunchArgs) -> Result<ResolvedServerLaunch> {
     let location = LaunchLocation::observe()?;
     let mut observations = role_observations(&args, &location);
-    prepare_launch(args, &location, &mut observations)
+    let prepared = prepare_launch(args, &location, &mut observations);
+    print_warnings(&observations);
+    prepared
+}
+
+pub(crate) fn print_warnings(observations: &[RoleObservation]) {
+    for warning in observations.iter().flat_map(|slot| &slot.warnings) {
+        eprintln!("Warning: {warning}");
+    }
 }
 
 pub(crate) fn role_observations(
@@ -351,7 +376,7 @@ pub(crate) fn prepare_launch(
 ) -> Result<ResolvedServerLaunch> {
     let resolved = match observations {
         [slot] => {
-            let role = prepare_role(
+            let mut role = prepare_role(
                 location,
                 slot,
                 args.data_dir.as_deref(),
@@ -362,6 +387,7 @@ pub(crate) fn prepare_launch(
                         .map(|path| location.cwd.join(path))
                 }),
             )?;
+            role.pid_file = Some(location.pid_file(args.pid_file.as_deref(), &role.data_dir));
             match role.role {
                 ClusterRole::Fe => ResolvedServerLaunch::Fe(role),
                 ClusterRole::Be => ResolvedServerLaunch::Be(role),
@@ -465,7 +491,9 @@ fn prepare_role_config(
     let data_dir = input.data_dir().to_owned();
     let mut config = NovaRocksConfig::default();
     config.cluster.role = expected;
-    let role_addresses = role_inputs::apply_endpoints(&mut input, &mut config)?;
+    let role_addresses = role_inputs::apply_endpoints(&mut input, &mut config);
+    slot.warnings = input.take_warnings();
+    let role_addresses = role_addresses?;
     let (worker_rpc_listeners, published_worker_rpc) = match role_addresses.worker_rpc {
         Some(rpc) => (Some(rpc.listeners), Some(rpc.published)),
         None => (None, None),
@@ -528,6 +556,7 @@ fn prepare_role_config(
         role: expected,
         path,
         data_dir,
+        pid_file: None,
         process,
         config,
         rpc_trust,

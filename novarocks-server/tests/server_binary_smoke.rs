@@ -928,12 +928,24 @@ fn preview_reports_configured_role_and_path_sources_without_startup() {
             .output()
             .unwrap()
     };
-    let preview = invoke(&["--verbose", "--data-dir=override", "-D", "node.id=from-cli"]);
+    let preview = invoke(&[
+        "--verbose",
+        "--data-dir=override",
+        "--pid-file=managed/pid",
+        "-D",
+        "node.id=from-cli",
+    ]);
     assert!(preview.status.success(), "{preview:?}");
     let report: serde_json::Value = serde_json::from_slice(&preview.stdout).unwrap();
     let role = &report["roles"][0];
     assert_eq!(role["role"], "worker");
     assert_eq!(role["node"], "from-cli");
+    assert_eq!(
+        role["pid_file"],
+        caller.join("managed/pid").to_str().unwrap()
+    );
+    assert_eq!(role["pid_file_origin"], "command-line");
+    assert!(!caller.join("managed").exists());
     let property = |key| {
         role["properties"]
             .as_array()
@@ -1001,6 +1013,47 @@ fn preview_reports_configured_role_and_path_sources_without_startup() {
     );
     let report: serde_json::Value = serde_json::from_slice(&warning.stdout).unwrap();
     assert_eq!(report["roles"][0]["role"], "coordinator");
+    assert_eq!(report["roles"][0]["pid_file_origin"], "launcher-default");
+    assert!(!root.join("data").exists());
+}
+
+#[test]
+fn launcher_refuses_aliases_between_logs_and_instance_records() {
+    let _lock = lock_server_binary_smoke();
+    let pair = ConfigPair::new();
+    let etc = pair.fe_config.path().to_str().unwrap();
+    let root = pair.runtime.path().canonicalize().unwrap();
+    let configured = root.join("logs/server.log");
+    assert_rejected(
+        &[
+            "run",
+            "--etc-dir",
+            etc,
+            "--pid-file",
+            configured.to_str().unwrap(),
+        ],
+        "conflicts with the PID file",
+    );
+    assert!(!configured.exists());
+    assert!(!root.join("logs").exists());
+
+    let launcher = root.join("launcher.log");
+    let server = root.join("server.log");
+    std::fs::write(&launcher, []).unwrap();
+    std::fs::hard_link(&launcher, &server).unwrap();
+    assert_rejected(
+        &[
+            "start",
+            "--etc-dir",
+            etc,
+            "--launcher-log-file",
+            launcher.to_str().unwrap(),
+            "--server-log-file",
+            server.to_str().unwrap(),
+        ],
+        "conflicts with the launcher log",
+    );
+    assert_eq!(std::fs::metadata(&launcher).unwrap().len(), 0);
     assert!(!root.join("data").exists());
 }
 

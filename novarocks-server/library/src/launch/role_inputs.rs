@@ -438,9 +438,10 @@ fn discovery_announce_urls(
     }
     if input.role() == ClusterRole::Fe {
         if input.defaulted_coordinator() {
-            warn_coordinator(
-                "discovery.uri has no runtime effect on a coordinator. coordinator defaults to true; worker directories must set coordinator=false.",
-            );
+            input.warn(format!(
+                "discovery.uri has no runtime effect on a coordinator. {}.",
+                crate::deployment_config::DEFAULT_COORDINATOR_HINT
+            ));
         }
         input.record_value(
             DISCOVERY_URI,
@@ -746,7 +747,7 @@ fn http_policy(input: &mut RoleDirectory) -> Result<(ForwardedPolicy, bool)> {
         let include = parse_boolean(value.as_str())
             .map_err(|_| invalid(input, &value, "Expected true or false"))?;
         if include && input.role() == ClusterRole::Fe {
-            warn_coordinator(
+            input.warn(
                 "node-scheduler.include-coordinator=true has no effect. Deploy an independent worker to execute fragments.",
             );
         }
@@ -758,10 +759,6 @@ fn http_policy(input: &mut RoleDirectory) -> Result<(ForwardedPolicy, bool)> {
         );
     }
     Ok((forwarded, management_read_enabled))
-}
-
-fn warn_coordinator(message: &str) {
-    eprintln!("Warning: {message}");
 }
 
 fn sidecar(input: &mut RoleDirectory, key: &str, description: &'static str) -> Result<Option<u16>> {

@@ -49,6 +49,8 @@ struct Document {
 pub(crate) struct EffectiveRole {
     role: Option<&'static str>,
     expected_role: Option<&'static str>,
+    pid_file: Option<PathBuf>,
+    pid_file_origin: Option<&'static str>,
     etc_dir: PathBuf,
     node: Option<String>,
     properties: Vec<EffectiveProperty>,
@@ -144,6 +146,14 @@ impl EffectiveRole {
     fn prepared(role: &RoleConfig, registry: &DeclarationRegistry) -> Self {
         let mut effective = Self::new(Some(role.role), None, role.path.clone());
         effective.node = Some(role.report.node.clone());
+        if let Some(pid_file) = &role.pid_file {
+            effective.pid_file = Some(pid_file.path.clone());
+            effective.pid_file_origin = Some(if pid_file.explicit {
+                "command-line"
+            } else {
+                "launcher-default"
+            });
+        }
         effective.properties = role
             .report
             .properties
@@ -205,6 +215,8 @@ impl EffectiveRole {
         Self {
             role: role.map(role_name),
             expected_role: expected.map(role_name),
+            pid_file: None,
+            pid_file_origin: None,
             etc_dir,
             node: None,
             properties: Vec::new(),
@@ -223,6 +235,9 @@ impl EffectiveRole {
             ),
             "Key | File | Default | Actual | Origin | Status | Impact | Owner".to_owned(),
         ];
+        if let (Some(path), Some(origin)) = (&self.pid_file, self.pid_file_origin) {
+            lines.insert(1, format!("PID file {} ({origin})", path.display()));
+        }
         if let Some(expected) = self.expected_role {
             lines.insert(1, format!("Expected role {expected}"));
         }
@@ -462,7 +477,7 @@ pub(crate) fn log_role(role: &RoleConfig, registry: &DeclarationRegistry) {
 }
 
 pub(crate) fn print_config(args: LaunchArgs) -> Result<bool> {
-    use crate::launch::{prepare_launch, role_observations};
+    use crate::launch::{prepare_launch, print_warnings, role_observations};
 
     let registry = DeclarationRegistry::trino_484()?;
     let format = args
@@ -472,6 +487,7 @@ pub(crate) fn print_config(args: LaunchArgs) -> Result<bool> {
     crate::launcher::log_action(&args, &location);
     let mut observations = role_observations(&args, &location);
     let result = prepare_launch(args, &location, &mut observations);
+    print_warnings(&observations);
     let (document, success) = match result {
         Ok(launch) => (Document::prepared(&launch, registry), true),
         Err(error) => {

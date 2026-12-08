@@ -419,6 +419,7 @@ fn compose_memory_authority(config: &NovaRocksConfig) -> anyhow::Result<Arc<Memo
 fn run(
     resolved: launch::ResolvedServerLaunch,
     build: &crate::build_information::BuildInformation,
+    startup_ready: &mut dyn FnMut() -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
     let node_version = build.node_version()?;
     let (process_role, other_role) = match &resolved {
@@ -450,7 +451,7 @@ fn run(
         let _entered = runtime.enter();
         crate::supervisor::ProcessTermination::start(runtime.handle(), termination_signal()?)
     };
-    let result = match resolved {
+    let result = startup_ready().and_then(|()| match resolved {
         launch::ResolvedServerLaunch::Fe(role) => run_frontend(
             role,
             node_version,
@@ -484,7 +485,7 @@ fn run(
             runtime.handle().clone(),
             &termination,
         )),
-    };
+    });
     let observer = runtime.block_on(termination.join());
     match (result, observer) {
         (Ok(()), observer) => observer,
@@ -596,7 +597,9 @@ pub fn main(build: crate::build_information::BuildInformation) {
             }
         }
     }
-    match crate::launcher::dispatch(parsed, args, background, |resolved| run(resolved, &build)) {
+    match crate::launcher::dispatch(parsed, args, background, |resolved, startup_ready| {
+        run(resolved, &build, startup_ready)
+    }) {
         Ok(0) => {}
         Ok(code) => process::exit(code),
         Err(error) => {
