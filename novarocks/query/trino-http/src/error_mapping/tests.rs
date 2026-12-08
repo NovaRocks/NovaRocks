@@ -441,8 +441,8 @@ fn every_registered_user_descriptor_has_an_explicit_trino_mapping() {
             descriptor.code
         );
         assert_wire(&wire, expected_descriptor_name(descriptor.code.as_str()));
-        // Trino standard row-match errors deliberately use the standard text
-        // without a NovaRocks descriptor prefix or publication suffix.
+        // Trino standard row-match and object errors retain their public
+        // messages without a NovaRocks descriptor prefix.
         let expected = match descriptor.code.as_str() {
             "query.execution.merge_target_row_multiple_matches" => {
                 "One MERGE target table row matched more than one source row".to_owned()
@@ -450,7 +450,13 @@ fn every_registered_user_descriptor_has_an_explicit_trino_mapping() {
             "query.execution.update_target_row_multiple_matches" => {
                 "One UPDATE target table row matched more than one source row".to_owned()
             }
-            "sql.admit.procedure_not_found" => "original domain detail".to_owned(),
+            "sql.admit.procedure_not_found"
+            | "sql.admit.use_missing_catalog"
+            | "sql.admit.use_catalog_not_found"
+            | "sql.admit.use_schema_not_found"
+            | "sql.analyze.table_reference_catalog_not_found"
+            | "sql.analyze.table_reference_schema_not_found"
+            | "sql.analyze.table_reference_not_found" => "original domain detail".to_owned(),
             _ => format!("[{}] original domain detail", descriptor.code),
         };
         assert_eq!(wire.message, expected);
