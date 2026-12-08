@@ -66,7 +66,7 @@ CREATE TABLE ice_rest.ns_${uuid0}.response_lost AS SELECT id, value FROM ice_res
 -- response open. The runner must kill and restart the only FE while this SQL
 -- client is still blocked, then a later read proves there was no durable DML
 -- recovery/replay owner.
--- @publication_catalog_fault=table-commit,after-commit-hold-for-frontend-kill
+-- @publication_catalog_fault=table-commit,after-commit-hold-for-coordinator-kill
 -- @skip_result_check=true
 CREATE TABLE ice_rest.ns_${uuid0}.inflight_fe_kill AS SELECT id, value FROM ice_rest.ns_${uuid0}.source_rows;
 
