@@ -415,7 +415,7 @@ fn retained_dictionary_is_compacted_before_first_visibility_for_all_readers() {
     };
 
     let (_authority, work) = work(32 * 1024);
-    let lane = RetainedLane::new(2).unwrap();
+    let lane = RetainedLane::new(2, TEST_CLEANUP_ROWS).unwrap();
     let allocator = Arc::new(AttributingAllocator::new(System));
     let body = work
         .run_work_scope(|| buffer(&allocator, WIDE_BYTES))

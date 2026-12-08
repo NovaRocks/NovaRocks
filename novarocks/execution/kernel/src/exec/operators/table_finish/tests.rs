@@ -2740,11 +2740,10 @@ mod compiled_fixture {
     use crate::exec::operators::table_writer::tests::adapter;
     use arrow::array::{MapArray, StructArray};
     use novarocks_connector_contract::{
-        ConnectorCodecCategory, ConnectorEncodedPayload,
-        ConnectorEnvelopeHeader, ConnectorWriteFieldBinding, ConnectorWriteFieldToken,
-        ConnectorWriteInputShape, ConnectorWriteRecipeCompiler, ConnectorWriteRecipeDraft,
-        PureProviderCompileError, PureProviderManifestEntry, PureProviderProgramCatalog,
-        PureProviderProgramDefinition,
+        ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader,
+        ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape,
+        ConnectorWriteRecipeCompiler, ConnectorWriteRecipeDraft, PureProviderCompileError,
+        PureProviderManifestEntry, PureProviderProgramCatalog, PureProviderProgramDefinition,
     };
     use novarocks_expression_types::RootScope;
     use novarocks_expression_types::{BoundFunction, PhysicalCallRequest};

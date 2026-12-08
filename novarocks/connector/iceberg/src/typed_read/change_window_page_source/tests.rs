@@ -463,7 +463,7 @@ fn read_streamed_with<T>(
 ) -> Vec<T> {
     use futures::StreamExt;
 
-    let (host, turn) = connector_test_turn();
+    let (mut host, turn) = connector_test_turn();
     let mut stream = fixture
         .page_stream(handle, split, columns, &turn)
         .expect("page stream");

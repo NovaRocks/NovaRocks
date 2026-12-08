@@ -22,7 +22,9 @@ use arrow::{
     datatypes::{DataType, Field, Schema},
 };
 use novarocks_connector_contract::{ConnectorMutationContributionGroupId, WriteTargetOrdinal};
-use novarocks_execution_contract::{DataStreamPartitionType, ExchangeDeliveryRequirement};
+use novarocks_execution_contract::{
+    DataStreamPartitionType, ExchangeDeliveryRequirement, ExchangeInputOrder,
+};
 use novarocks_local_program::{
     BindingRequirement, BindingRequirements, CompileProfile, CompiledExchangeInput,
     CompiledExchangeRouting, CompiledProgramFacts, DiagnosticSourceNodeId, InputCompletion,
@@ -290,6 +292,7 @@ fn programs() -> [Arc<LocalProgram>; 2] {
         StaticSinkProgram::Result,
         vec![
             BindingRequirement::ExchangeInput {
+                order: ExchangeInputOrder::Unordered,
                 role,
                 delivery,
                 node: leaf,
@@ -302,6 +305,7 @@ fn programs() -> [Arc<LocalProgram>; 2] {
             exchange_inputs: BTreeMap::from([(
                 leaf,
                 CompiledExchangeInput {
+                    order: ExchangeInputOrder::Unordered,
                     wire_layout: input,
                     routing_layout: None,
                     role,

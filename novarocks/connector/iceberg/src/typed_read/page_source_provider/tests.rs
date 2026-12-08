@@ -519,7 +519,7 @@ fn a_stream_promoted_from_a_prepared_split_counts_its_input_from_creation() {
     let split_bytes = prepared.split.retained_size_in_bytes();
     let filter: Arc<dyn DynamicFilter<IcebergColumnHandle>> =
         Arc::new(CompleteAllDynamicFilter::new(Default::default()));
-    let (host, turn) = connector_test_turn();
+    let (mut host, turn) = connector_test_turn();
     let mut stream = <IcebergPreparedPageSource as ProviderPreparedPageSource<
         IcebergExecutionReadRuntime,
     >>::promote(Box::new(prepared), &filter, &turn)
@@ -885,7 +885,7 @@ fn the_provider_streams_a_data_split_and_refuses_a_pair_it_cannot_read() {
     ];
     let filter: Arc<dyn DynamicFilter<IcebergColumnHandle>> =
         Arc::new(CompleteAllDynamicFilter::new(Default::default()));
-    let (host, turn) = connector_test_turn();
+    let (mut host, turn) = connector_test_turn();
     let open = |table: &IcebergRuntimeRelation, split: &IcebergReadSplit| {
         <IcebergPageSourceProvider as ProviderReadPageSourceProvider<
             IcebergExecutionReadRuntime,
