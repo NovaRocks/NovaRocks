@@ -1241,13 +1241,12 @@ impl PipelineDriver {
         // interval, including when the next action is a funding page.
         if let Err(error) =
             super::driver_step::check_work(self.runtime_state.query_delivery_account())
-        {
-            if !matches!(
+            && !matches!(
                 &outcome,
                 ScopedTurn::End(DriverState::Failed(_) | DriverState::Canceled)
-            ) {
-                return ScopedTurn::End(self.finish_with_state(DriverState::Failed(error)));
-            }
+            )
+        {
+            return ScopedTurn::End(self.finish_with_state(DriverState::Failed(error)));
         }
         outcome
     }
