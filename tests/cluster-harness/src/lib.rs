@@ -4712,16 +4712,6 @@ impl CrossProcessCluster {
         self.rpc_trust_fixture.probe_trust()
     }
 
-    pub fn rpc_coordinator_probe_trust(
-        &self,
-        process: novarocks_types::CoordinatorProcessId,
-    ) -> Result<RpcTrust> {
-        self.rpc_trust_fixture.fixture.probe_trust(
-            &self.rpc_trust_fixture.shared_secret,
-            RpcProcessIdentity::Coordinator(process),
-        )
-    }
-
     pub fn rpc_backend_probe_trust(&self) -> Result<RpcTrust> {
         self.rpc_trust_fixture.backend_probe_trust()
     }

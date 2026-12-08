@@ -182,9 +182,10 @@ struct ManifestProbe {
 
 impl ManifestProbe {
     fn new(context: &mut ScenarioContext, index: usize) -> Result<Self> {
-        let process = coordinator(context)?;
         let handle = context.handle();
-        let trust = handle.rpc_coordinator_probe_trust(process)?;
+        // The live coordinator owns its single LifecycleControl connection.
+        // An external reader uses the probe identity and addresses the exact worker.
+        let trust = handle.rpc_probe_trust()?;
         let connector = handle.rpc_probe_connector(
             handle.rpc_be_control_endpoint(index)?,
             handle.rpc_trust_mode(),
