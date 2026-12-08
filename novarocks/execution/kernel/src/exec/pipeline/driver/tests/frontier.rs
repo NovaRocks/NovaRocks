@@ -166,7 +166,7 @@ fn zero_slice_resumes_control_pages_before_data_without_revisiting_a_completed_p
     let source_calls = source.calls.clone();
     let gate = Probe::new(Role::Gate, Arc::new(Observable::new()));
     gate.ready.store(true, Ordering::Release);
-    let offers = gate.offers.clone();
+    let accepted = gate.accepts.clone();
     let visited = Arc::new(AtomicUsize::new(0));
     let mut driver = driver(vec![
         Box::new(source),
@@ -181,18 +181,18 @@ fn zero_slice_resumes_control_pages_before_data_without_revisiting_a_completed_p
         assert!(matches!(driver.process(Duration::ZERO), DriverState::Ready));
         assert_eq!(visited.load(Ordering::Acquire), expected);
         assert_eq!(source_calls.load(Ordering::Acquire), 0);
-        assert_eq!(offers.load(Ordering::Acquire), 0);
+        assert_eq!(accepted.load(Ordering::Acquire), 0);
     }
 
     assert!(matches!(driver.process(Duration::ZERO), DriverState::Ready));
     assert_eq!(source_calls.load(Ordering::Acquire), 1);
-    assert_eq!(offers.load(Ordering::Acquire), 0);
+    assert_eq!(accepted.load(Ordering::Acquire), 0);
     assert!(matches!(
         driver.process(Duration::ZERO),
         DriverState::Blocked(BlockedReason::InputEmpty)
     ));
     assert_eq!(visited.load(Ordering::Acquire), 2);
-    assert_eq!(offers.load(Ordering::Acquire), 1);
+    assert_eq!(accepted.load(Ordering::Acquire), 1);
 }
 
 #[test]

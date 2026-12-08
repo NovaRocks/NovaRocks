@@ -40,7 +40,7 @@ pub(super) struct Probe {
     input: Option<AcceptedInput>,
     page: Option<Chunk>,
     pub(super) calls: Arc<AtomicUsize>,
-    accepts: Arc<AtomicUsize>,
+    pub(super) accepts: Arc<AtomicUsize>,
     deadline: Option<DriverBlockDeadline>,
 }
 impl Probe {
