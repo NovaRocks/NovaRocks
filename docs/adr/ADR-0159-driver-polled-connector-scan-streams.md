@@ -6,9 +6,8 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by: [ADR-0313]
-partially-superseded-by: [ADR-0306]
 partially-superseded-by-scope:
-  ADR-0306: "Host scheduling allowance, split and reader cooperation, and the distinction between cooperation and actual I/O pending."
+  ADR-0313: "Host scheduling allowance, split and reader cooperation, and the distinction between cooperation and actual I/O pending."
 date: 2026-09-25
 provenance:
   - "PR: <backfill after merge>"
