@@ -956,18 +956,14 @@ fn run_content_apply_target_phase(verify_only: bool) {
         InputResult::Accepted(Ok(_))
     ));
     if verify_only {
-        let drive_only = |operator: &mut dyn Operator| {
-            let control = state.error_state();
-            let mut turn = next_turn(1);
-            let mut conversions = ValueConversionContext::default();
-            let mut step = DriverStep::new(&control, &mut turn, &mut conversions);
-            let result = operator.drive(&mut step).unwrap();
+        let mut drive_only = |operator: &mut dyn Operator| {
+            let result = step(operator).unwrap();
             assert!(result.output.is_none(), "verify-only operator emitted data");
             result.next
         };
 
         // The first drive prepares the accepted input and installs the cursor.
-        // Each subsequent one-unit turn probes exactly one of the four rows.
+        // Each subsequent one-row page probes exactly one of the four rows.
         assert!(matches!(drive_only(&mut *probe), NextStep::Runnable));
         for _ in 0..3 {
             assert!(matches!(drive_only(&mut *probe), NextStep::Runnable));
@@ -980,7 +976,7 @@ fn run_content_apply_target_phase(verify_only: bool) {
             NextStep::Wait(_)
         ));
 
-        // The four distinct content keys each use one verification turn.
+        // The four distinct content keys each use one verification page.
         // Completing the last key makes the tail runnable to publish proof.
         for _ in 0..3 {
             assert!(matches!(drive_only(&mut *tail), NextStep::Runnable));

@@ -373,8 +373,9 @@ fn first_nonempty_scan_chunk_keeps_provider_byte_carriers() {
     use novarocks_spi::connector::read_stack::{
         ColumnHandle, CompleteAllDynamicFilter, ConnectorPageStream, ConnectorReadDynamicFilter,
         ConnectorReadRelation, ConnectorReadRelationKind, ConnectorReadSplit, ConnectorSession,
-        ConnectorSplit, ConnectorValueType, PageSourceMetrics, adapter::ProviderReadRuntime,
-        adapter::ReadRuntimeAdapter, runtime::ConnectorReadAssignment,
+        ConnectorSplit, ConnectorTurnControl, ConnectorValueType, PageSourceMetrics,
+        adapter::ProviderReadRuntime, adapter::ReadRuntimeAdapter,
+        runtime::ConnectorReadAssignment,
     };
     use novarocks_spi::connector::{
         CatalogHandle, CatalogVersion, ConnectorErrorKind, ConnectorInstanceDescriptor,
@@ -731,7 +732,7 @@ fn first_nonempty_scan_chunk_keeps_provider_byte_carriers() {
             .unwrap();
         if fail_before_first_batch {
             runtime.block_on(async {
-                host.begin(std::time::Instant::now() + std::time::Duration::from_secs(3600));
+                host.begin(Instant::now() + Duration::from_secs(3600));
                 assert!(stream.next().await.unwrap().is_err());
                 assert_readers(1, 0);
                 let mut close = stream.close(reports.clone());
@@ -749,11 +750,11 @@ fn first_nonempty_scan_chunk_keeps_provider_byte_carriers() {
             for sequence in [1_u64, 2] {
                 #[cfg(novarocks_dev_controls)]
                 let expected_markers = usize::try_from(sequence).unwrap();
-                host.begin(std::time::Instant::now() + std::time::Duration::from_secs(3600));
+                host.begin(Instant::now() + Duration::from_secs(3600));
                 assert!(stream.next().await.unwrap().unwrap().is_empty());
                 #[cfg(novarocks_dev_controls)]
                 assert_eq!(first_chunks.0.lock().unwrap().len(), expected_markers - 1);
-                host.begin(std::time::Instant::now() + std::time::Duration::from_secs(3600));
+                host.begin(Instant::now() + Duration::from_secs(3600));
                 let chunk = stream.next().await.unwrap().unwrap();
                 assert_eq!(chunk.len(), 2);
                 assert_eq!(chunk.columns().len(), projection.len());
@@ -800,7 +801,7 @@ fn first_nonempty_scan_chunk_keeps_provider_byte_carriers() {
                         }
                     }
                 }
-                host.begin(std::time::Instant::now() + std::time::Duration::from_secs(3600));
+                host.begin(Instant::now() + Duration::from_secs(3600));
                 assert_eq!(stream.next().await.unwrap().unwrap().len(), 1);
                 #[cfg(novarocks_dev_controls)]
                 {
@@ -823,7 +824,7 @@ fn first_nonempty_scan_chunk_keeps_provider_byte_carriers() {
                     assert_eq!(fields["rows"], "2");
                 }
             }
-            host.begin(std::time::Instant::now() + std::time::Duration::from_secs(3600));
+            host.begin(Instant::now() + Duration::from_secs(3600));
             assert!(stream.next().await.is_none());
             let (closed, proof) = tokio::join!(stream.close(reports.clone()), observer.actual_exit);
             assert_eq!(proof, ScanExitProof::Exited);
