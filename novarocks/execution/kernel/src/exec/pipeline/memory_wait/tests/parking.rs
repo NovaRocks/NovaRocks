@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::fixtures::{TURN, WaitSource, is_memory_blocked, memory_driver, wait_until};
+use super::fixtures::{TURN, WaitSource, memory_driver, memory_park, wait_until};
 use crate::exec::pipeline::{
     driver::DriverState,
     global_driver_executor::{
@@ -46,8 +46,7 @@ fn sole_memory_publication_between_freeze_and_park_is_delivered() {
     let key = (1, 1);
     let source = WaitSource::new(false);
     let mut driver = memory_driver(1, state.clone(), key, source.clone(), None);
-    is_memory_blocked(&mut driver);
-    let (endpoint, observed, deadline) = driver.blocked_observable_snapshot().unwrap();
+    let (endpoint, observed, deadline) = memory_park(&mut driver);
     assert!(!Arc::ptr_eq(&endpoint, &source.event));
     assert_eq!(deadline, None);
     source.release();

@@ -225,11 +225,13 @@ fn zero_slice_wait_retains_raw_input_until_the_original_wake() {
         open: open.clone(),
         notify_during_admission: false,
     });
-    assert!((0..16).any(|_| match driver.process(Duration::ZERO) {
-        DriverState::Ready => false,
-        DriverState::Blocked(BlockedReason::OutputFull) => true,
-        state => panic!("the downstream owner must block on its own event: {state:?}"),
-    }));
+    assert_eq!(driver.process(Duration::ZERO), DriverState::Ready);
+    assert_eq!(*trace.lock().unwrap(), [Event::Produced]);
+    assert_eq!(
+        driver.process(Duration::ZERO),
+        DriverState::Blocked(BlockedReason::OutputFull),
+        "the last runnable step installed a real wait",
+    );
     assert_eq!(*trace.lock().unwrap(), [Event::Produced, Event::Deferred]);
     assert!(original.upgrade().is_some());
     open.store(true, Ordering::Release);

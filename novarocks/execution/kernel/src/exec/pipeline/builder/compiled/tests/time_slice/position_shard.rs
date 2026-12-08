@@ -390,7 +390,7 @@ fn position_shard_drain_preserves_exact_delivered_batches_and_bitmap_ordinals() 
     let long = delivered(&programs, Duration::from_secs(30));
     assert_eq!(short, long);
     assert_eq!(short.len(), 3);
-    let mut positions = BTreeMap::new();
+    let mut positions = Vec::new();
     for batch in short {
         assert_eq!(batch.num_rows(), 1);
         let file = batch
@@ -436,29 +436,31 @@ fn position_shard_drain_preserves_exact_delivered_batches_and_bitmap_ordinals() 
             .unwrap()
             .value(0);
         assert_eq!(author, 0);
-        assert!(
-            positions
-                .insert(
-                    (file.to_owned(), high),
-                    (
-                        spec,
-                        index,
-                        count,
-                        RoaringBitmap::deserialize_from(bitmap)
-                            .unwrap()
-                            .into_iter()
-                            .collect::<Vec<_>>()
-                    )
-                )
-                .is_none()
-        );
+        let partition = batch
+            .column(2)
+            .as_any()
+            .downcast_ref::<StructArray>()
+            .unwrap();
+        assert!(partition.fields().is_empty());
+        let container = batch
+            .column(5)
+            .as_any()
+            .downcast_ref::<Int32Array>()
+            .unwrap()
+            .value(0);
+        let bits = RoaringBitmap::deserialize_from(bitmap)
+            .unwrap()
+            .into_iter()
+            .collect::<Vec<_>>();
+        positions.push((file.to_owned(), spec, high, container, index, count, bits));
     }
-    assert_eq!(
-        positions,
-        BTreeMap::from([
-            (("a".to_owned(), 0), (1, 0, 2, vec![66_001, 66_003])),
-            (("a".to_owned(), 1), (1, 1, 2, vec![3])),
-            (("b".to_owned(), 0), (2, 0, 1, vec![9, 13])),
-        ])
+    // File iteration is unordered, but a file's windows drain contiguously
+    // in their own order. Each tuple describes one complete singleton batch.
+    let a0 = ("a".to_owned(), 1, 0, 1, 0, 2, vec![66_001, 66_003]);
+    let a1 = ("a".to_owned(), 1, 1, 0, 1, 2, vec![3]);
+    let b0 = ("b".to_owned(), 2, 0, 0, 0, 1, vec![9, 13]);
+    assert!(
+        positions == [a0.clone(), a1.clone(), b0.clone()] || positions == [b0, a0, a1],
+        "{positions:?}"
     );
 }

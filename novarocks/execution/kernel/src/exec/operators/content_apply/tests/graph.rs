@@ -620,6 +620,15 @@ fn summary(buffer: &DeliveryBuffer) -> crate::exec::chunk::Chunk {
     chunk
 }
 
+fn missing_weighted_key_fingerprint() -> [u8; 16] {
+    // Only key 20 was missing. Its canonical frame holds a non-null flag,
+    // the nine-byte payload width, and the Int64 type tag before the value.
+    let mut missing = xxhash_rust::xxh3::Xxh3::with_seed(0x4e52_434f_4e54_454e);
+    missing.update(&[1, 9, 0, 0, 0, 5]);
+    missing.update(&20_i64.to_le_bytes());
+    missing.digest128().to_le_bytes()
+}
+
 fn decode_counts(chunk: &crate::exec::chunk::Chunk) -> [i64; 3] {
     std::array::from_fn(|column| {
         chunk.columns()[column]
@@ -739,27 +748,20 @@ fn compiled_content_apply_keeps_batches_and_summary_boundaries_across_time_slice
             LogicalChangeCounts::try_new(3, 0, 2).unwrap().into_wire()
         );
         assert_eq!(decode_counts(&verification), [3, 2, 1]);
-        assert_ne!(fingerprint, [0; 16]);
-        (batches, fingerprint)
+        assert_eq!(fingerprint, missing_weighted_key_fingerprint());
+        batches
     });
-    assert_eq!(
-        short, long,
-        "batches, row order and verification fingerprint"
-    );
-    let (batches, _) = short;
-    assert!(batches.len() > 1);
-    let mut actual = batches.into_iter().flatten().collect::<Vec<_>>();
-    actual.sort_unstable();
-    assert_eq!(
-        actual,
-        [
-            (10, Effect::Delete as i8),
-            (10, Effect::Delete as i8),
-            (30, Effect::Insert as i8),
-            (30, Effect::Insert as i8),
-            (40, Effect::Insert as i8)
-        ]
-    );
+    // Probe and tail both use the declared single-row page. The two unique
+    // live positions for key 10 precede the weighted insertion outputs.
+    let expected = [
+        vec![(10, Effect::Delete as i8)],
+        vec![(10, Effect::Delete as i8)],
+        vec![(30, Effect::Insert as i8)],
+        vec![(30, Effect::Insert as i8)],
+        vec![(40, Effect::Insert as i8)],
+    ];
+    assert_eq!(short, expected);
+    assert_eq!(long, expected);
 }
 
 #[test]
@@ -1007,12 +1009,7 @@ fn run_content_apply_target_phase(verify_only: bool) {
             .as_any()
             .downcast_ref::<FixedSizeBinaryArray>()
             .unwrap();
-        // Only key 20 was missing. Its canonical frame holds a non-null flag,
-        // the nine-byte payload width, and the Int64 type tag before the value.
-        let mut missing = xxhash_rust::xxh3::Xxh3::with_seed(0x4e52_434f_4e54_454e);
-        missing.update(&[1, 9, 0, 0, 0, 5]);
-        missing.update(&20_i64.to_le_bytes());
-        assert_eq!(fingerprint.value(0), &missing.digest128().to_le_bytes());
+        assert_eq!(fingerprint.value(0), &missing_weighted_key_fingerprint());
         return;
     }
     let delete: Chunk = (0..16)

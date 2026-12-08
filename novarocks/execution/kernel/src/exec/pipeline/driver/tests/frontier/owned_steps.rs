@@ -17,7 +17,7 @@
 
 //! The driver lends one page per call and preserves data at slice boundaries.
 
-use super::{
+use crate::exec::pipeline::{
     driver::{DriverState, PipelineDriver},
     driver_step::{DriverStep, WorkPages},
     input::{AcceptedInput, InputPreparationFailure, PreparedInput, RawInput},

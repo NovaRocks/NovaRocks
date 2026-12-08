@@ -183,28 +183,30 @@ fn compiled_window_keeps_partition_outputs_at_zero_and_large_slices() {
         max_rows: NonZeroU32::new(2).unwrap(),
         ..ENGINE_OUTPUT_POLICY
     };
-    let delivered = run_both_slices(&program, policy);
-    assert!(delivered.len() > 1);
-    assert_eq!(
-        delivered.into_iter().flatten().collect::<Vec<_>>(),
-        expected
-    );
+    // The sorted arrival closes ten rows, followed by the final singleton.
+    let expected = expected.chunks(2).map(<[_]>::to_vec).collect::<Vec<_>>();
+    assert_eq!(run_both_slices(&program, policy), expected);
 }
 
 #[test]
 fn compiled_distinct_intersect_keeps_tail_outputs_at_zero_and_large_slices() {
-    let (program, expected) = super::super::set_op_pipelines::tests::sliced_intersect_program();
+    let (program, _) = super::super::set_op_pipelines::tests::sliced_intersect_program();
     let policy = ScanOutputPolicy {
         max_rows: NonZeroU32::new(3).unwrap(),
         ..ENGINE_OUTPUT_POLICY
     };
-    let delivered = run_both_slices(&program, policy);
-    assert!(delivered.len() > 1);
-    // SQL promises membership here. The same physical execution also keeps
-    // the exact sequence under both time slices, as checked above.
-    let mut rows = delivered.into_iter().flatten().collect::<Vec<_>>();
-    rows.sort();
-    assert_eq!(rows, expected);
+    // The sole build driver owns keys 0..20 and NULL in that order.
+    // Check each nonempty three-key visit range after INTERSECT membership:
+    // the 6..9 and 15..18 ranges retain two keys, and 21 retains NULL.
+    let expected = [
+        vec![Some(7), Some(8)],
+        vec![Some(9), Some(10), Some(11)],
+        vec![Some(12), Some(13), Some(14)],
+        vec![Some(15), Some(16)],
+        vec![None],
+    ]
+    .map(|page| page.into_iter().map(|key| vec![key]).collect::<Vec<_>>());
+    assert_eq!(run_both_slices(&program, policy), expected);
 }
 
 #[test]
@@ -214,28 +216,37 @@ fn compiled_hot_key_probe_keeps_duplicate_outputs_at_zero_and_large_slices() {
         max_rows: NonZeroU32::new(4).unwrap(),
         ..ENGINE_OUTPUT_POLICY
     };
-    let delivered = run_both_slices(&program, policy);
-    assert!(delivered.len() > 1);
-    let mut rows = delivered.into_iter().flatten().collect::<Vec<_>>();
-    rows.sort();
-    assert_eq!(rows, expected);
+    // Five hot probes each match build rows 10 through 26. A page can
+    // start a probe and visit at most three of those matches. Pages may
+    // also close a probe and start the next one, or only visit candidates.
+    let lengths = [
+        3, 4, 4, 4, 3, 4, 4, 4, 4, 3, 4, 4, 4, 3, 4, 4, 4, 4, 3, 4, 4, 4, 2,
+    ];
+    let mut rows = expected.as_slice();
+    let expected = lengths.map(|len| {
+        let (page, remaining) = rows.split_at(len);
+        rows = remaining;
+        page.to_vec()
+    });
+    assert!(rows.is_empty());
+    assert_eq!(run_both_slices(&program, policy), expected);
 }
 
 #[test]
 fn compiled_grouped_count_keeps_outputs_at_zero_and_large_slices() {
-    let (program, expected) = super::super::aggregate_tests::sliced_aggregate_program();
+    let (program, _) = super::super::aggregate_tests::sliced_aggregate_program();
     let policy = ScanOutputPolicy {
         max_rows: NonZeroU32::new(3).unwrap(),
         ..ENGINE_OUTPUT_POLICY
     };
-    let delivered = run_both_slices(&program, policy);
-    assert_eq!(
-        delivered.iter().map(Vec::len).collect::<Vec<_>>(),
-        [4_096, 14]
-    );
-    let mut rows = delivered.into_iter().flatten().collect::<Vec<_>>();
-    rows.sort();
-    assert_eq!(rows, expected);
+    // The fixture introduces increasing keys, then NULL twice. The
+    // complete aggregate emits groups in creation order in a 4,096-row
+    // batch and a short tail, regardless of the three-row Work page.
+    let group = |key| vec![Some(key), Some(1 + key % 3)];
+    let first = (0..4_096).map(group).collect::<Vec<_>>();
+    let mut tail = (4_096..4_109).map(group).collect::<Vec<_>>();
+    tail.push(vec![None, Some(2)]);
+    assert_eq!(run_both_slices(&program, policy), [first, tail]);
 }
 
 #[test]
