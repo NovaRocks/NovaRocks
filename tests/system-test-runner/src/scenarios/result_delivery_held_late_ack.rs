@@ -534,9 +534,10 @@ fn run_owned(
             role_configs.len() == 4,
             "effective role inventory differs from original roles"
         );
-        for (role, expected) in role_configs
-            .iter()
-            .zip(["coordinator", "worker", "worker", "worker"])
+        for (role, expected) in
+            role_configs
+                .iter()
+                .zip(["coordinator", "worker", "worker", "worker"])
         {
             ensure!(
                 role["role"] == expected,
