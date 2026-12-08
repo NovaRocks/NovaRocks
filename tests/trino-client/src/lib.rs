@@ -33,8 +33,8 @@ pub use session::{CLIENT_CAPABILITIES, ClientSession, SessionEffects};
 pub use statement::{CancelHandle, ClientConfig, PendingStatement, TrinoClient};
 pub use trace::{StatementTrace, StatementTraceState};
 pub use value::{
-    Column, NamedTypeSignature, RowFieldName, StatementResult, TrinoValue, TypeArgument,
-    TypeSignature,
+    Column, NamedTypeSignature, RowFieldName, StatementResult, TerminalStatementStats, TrinoValue,
+    TypeArgument, TypeSignature,
 };
 
 #[cfg(test)]

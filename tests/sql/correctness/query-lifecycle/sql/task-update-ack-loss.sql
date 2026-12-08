@@ -64,7 +64,7 @@ INSERT INTO ${case_db}.task_update_ack_loss VALUES ROW(9);
 -- Baseline: each backend receives a real remote split assignment before the
 -- acknowledgement-loss scenario asks one backend to replay it.
 -- @result_contains=45
--- @be_log_be_count_at_least=NOVAROCKS_TASK_CREATE_APPLIED,3
+-- @statement_stats=nodes>=3
 -- @be_log_be_count_at_least=NOVAROCKS_TASK_SPLIT_ASSIGNMENT_ACCEPTED,3
 SELECT SUM(id) AS total FROM ${case_db}.task_update_ack_loss;
 
@@ -75,7 +75,7 @@ SELECT SUM(id) AS total FROM ${case_db}.task_update_ack_loss;
 -- @query_lifecycle_fault=task-update-terminal-ack-drop,0
 -- @task_update_replay_barrier=true
 -- @result_contains=45
--- @be_log_be_count_at_least=NOVAROCKS_TASK_CREATE_APPLIED,3
+-- @statement_stats=nodes>=3
 -- @be_log_contains=NOVAROCKS_TASK_UPDATE_TERMINAL_ACK_DROPPED
 -- @be_log_contains=NOVAROCKS_TASK_SPLIT_ASSIGNMENT_ACCEPTED
 -- @be_log_contains=NOVAROCKS_TASK_SPLIT_ASSIGNMENT_DUPLICATE

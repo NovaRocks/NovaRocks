@@ -588,6 +588,7 @@ mod tests {
     }
     fn result(ty: &str, name: &str, values: Vec<TrinoValue>) -> StatementResult {
         StatementResult {
+            terminal_stats: None,
             columns: vec![novarocks_test_trino_client::Column {
                 name: name.into(),
                 type_name: ty.into(),

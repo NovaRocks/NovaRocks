@@ -318,6 +318,7 @@ pub struct QueryMeta {
     /// extension-manifest listing path and never changes execution behavior.
     pub nova_extension: Option<String>,
     pub query_stats_contract: Option<crate::query_stats_contract::QueryStatsContract>,
+    pub statement_stats: Vec<crate::statement_stats_directive::StatementStatsDirective>,
     pub result_contains: Vec<String>,
     pub result_contains_any: Vec<String>,
     pub result_not_contains: Vec<String>,
@@ -704,6 +705,22 @@ pub struct SqlStatementOutcome {
     pub completed: bool,
     pub result: Option<novarocks_test_trino_client::StatementResult>,
     pub failures: Vec<SqlExecutionFailure>,
+}
+
+impl SqlStatementOutcome {
+    pub(crate) fn terminal_stats(
+        &self,
+    ) -> Option<&novarocks_test_trino_client::TerminalStatementStats> {
+        self.result
+            .as_ref()
+            .and_then(|result| result.terminal_stats.as_ref())
+            .or_else(|| match self.failures.first()? {
+                SqlExecutionFailure::Client(
+                    novarocks_test_trino_client::StatementFailure::Trino(error),
+                ) => error.terminal_stats.as_deref(),
+                _ => None,
+            })
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize)]

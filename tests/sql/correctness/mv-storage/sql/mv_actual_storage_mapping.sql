@@ -34,8 +34,7 @@ SELECT id, price FROM source_table ORDER BY id;
 -- query 6
 -- @skip_result_check=true
 -- @expect_update_count=0
--- @be_log_not_contains=NOVAROCKS_TASK_CREATE_APPLIED
--- @be_log_not_contains=NOVAROCKS_CONNECTOR_WRITER_OPENED
+-- @statement_stats=nodes=0
 CREATE TABLE IF NOT EXISTS source_table AS
 SELECT JSON '1' AS payload FROM missing_json_source;
 
@@ -46,14 +45,12 @@ CREATE TABLE source_table AS SELECT JSON '1' AS payload;
 -- query 8
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 -- @expect_error=Unsupported: Iceberg JSON writes are not supported yet
--- @be_log_not_contains=NOVAROCKS_TASK_CREATE_APPLIED
--- @be_log_not_contains=NOVAROCKS_CONNECTOR_WRITER_OPENED
+-- @statement_stats=nodes=0
 CREATE TABLE rejected_json_ctas AS SELECT id, ARRAY[JSON '1'] AS payload FROM source_table;
 
 -- query 9
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
--- @be_log_not_contains=NOVAROCKS_TASK_CREATE_APPLIED
--- @be_log_not_contains=NOVAROCKS_CONNECTOR_WRITER_OPENED
+-- @statement_stats=nodes=0
 CREATE MATERIALIZED VIEW rejected_json_mv
 AS SELECT id, JSON '1' AS payload FROM source_table;
 

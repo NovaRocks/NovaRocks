@@ -45,7 +45,7 @@ FROM (
 GROUP BY k
 ORDER BY k;
 
--- @be_log_contains=NOVAROCKS_TASK_PREPARED_DOP
+-- @statement_stats=nodes>=1
 -- @be_log_contains=NOVAROCKS_EXCHANGE_SNAPSHOT event=source_finished
 -- @be_log_be_count_at_least=NOVAROCKS_EXCHANGE_MULTICAST_DRIVER_ENQUEUED,2
 WITH shared AS (

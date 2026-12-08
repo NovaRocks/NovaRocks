@@ -30,34 +30,28 @@ INSERT INTO ice_rest.ns_${uuid0}.orders VALUES ROW(1, 10);
 
 -- query 2
 -- @skip_result_check=true
--- @be_log_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_contains=NOVAROCKS_TASK_CREATE_APPLIED
--- @be_log_contains=NOVAROCKS_CONNECTOR_WRITER_OPENED
+-- @statement_stats=nodes>=1
+-- @statement_stats=physicalWrittenBytes>0
+-- @expect_update_count=1
 INSERT INTO ice_rest.ns_${uuid0}.orders VALUES ROW(2, 20);
 
 -- query 3
 -- @db=ice_rest.ns_${uuid0}
--- @be_log_not_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_not_contains=NOVAROCKS_TASK_CREATE_APPLIED
--- @be_log_not_contains=NOVAROCKS_CONNECTOR_WRITER_OPENED
+-- @statement_stats=nodes=0
 -- @expect_trino_error=PROCEDURE_NOT_FOUND,USER_ERROR
 -- @expect_error=Procedure not registered: system.rewrite_manifests
 CALL ice_rest.system.rewrite_manifests("table" => 'ns_${uuid0}.orders');
 
 -- query 4
 -- @db=ice_rest.ns_${uuid0}
--- @be_log_not_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_not_contains=NOVAROCKS_TASK_CREATE_APPLIED
--- @be_log_not_contains=NOVAROCKS_CONNECTOR_WRITER_OPENED
+-- @statement_stats=nodes=0
 -- @expect_trino_error=PROCEDURE_NOT_FOUND,USER_ERROR
 -- @expect_error=Procedure not registered: system.rewrite_position_delete_files
 CALL ice_rest.system.rewrite_position_delete_files("table" => 'ns_${uuid0}.orders');
 
 -- query 5
 -- @db=ice_rest.ns_${uuid0}
--- @be_log_not_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_not_contains=NOVAROCKS_TASK_CREATE_APPLIED
--- @be_log_not_contains=NOVAROCKS_CONNECTOR_WRITER_OPENED
+-- @statement_stats=nodes=0
 -- @expect_trino_error=PROCEDURE_NOT_FOUND,USER_ERROR
 -- @expect_error=Procedure not registered: system.remove_orphan_files
 CALL ice_rest.system.remove_orphan_files("table" => 'ns_${uuid0}.orders', older_than => TIMESTAMP '2020-01-01 00:00:00');
@@ -68,16 +62,14 @@ SELECT id, amount FROM orders ORDER BY id;
 
 -- query 7
 -- @db=ice_rest.ns_${uuid0}
--- @be_log_not_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_not_contains=NOVAROCKS_TASK_CREATE_APPLIED
--- @be_log_not_contains=NOVAROCKS_CONNECTOR_WRITER_OPENED
+-- @statement_stats=nodes=0
 -- @expect_trino_error=PROCEDURE_NOT_FOUND,USER_ERROR
 -- @expect_error=Procedure not registered: system.expire_snapshots
 CALL ice_rest.system.expire_snapshots("table" => 'ns_${uuid0}.orders', retain_last => 1);
 
 -- query 8
 -- @db=ice_rest.ns_${uuid0}
--- @be_log_not_contains=NOVAROCKS_CONNECTOR_WRITER_OPENED
+-- @statement_stats=nodes=0
 -- @expect_trino_error=PROCEDURE_NOT_FOUND,USER_ERROR
 -- @expect_error=Procedure not registered: system.rewrite_data_files
 CALL ice_rest.system.rewrite_data_files("table" => 'ns_${uuid0}.orders', options => MAP(ARRAY['rewrite-all'], ARRAY['true']));

@@ -16,7 +16,6 @@
 -- under the License.
 
 -- @order_sensitive=true
--- @sequential=true
 -- An external Spark reader validates both NovaRocks delete snapshots on v2 and v3.
 
 -- query 1
@@ -32,17 +31,14 @@ INSERT INTO ice_rest_add_files.${case_db}.rwm18_spark_v2_${uuid0} VALUES ROW(1, 
 -- query 3
 -- @skip_result_check=true
 -- @expect_update_count=1
--- @be_log_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_contains=NOVAROCKS_TASK_CREATE_APPLIED
--- @be_log_contains=NOVAROCKS_CONNECTOR_WRITER_OPENED
+-- @statement_stats=nodes>=1
+-- @statement_stats=physicalWrittenBytes>0
 DELETE FROM ice_rest_add_files.${case_db}.rwm18_spark_v2_${uuid0} WHERE id = 1;
 
 -- query 4
 -- @skip_result_check=true
 -- @expect_update_count=1
--- @be_log_not_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_not_contains=NOVAROCKS_TASK_CREATE_APPLIED
--- @be_log_not_contains=NOVAROCKS_CONNECTOR_WRITER_OPENED
+-- @statement_stats=nodes=0
 DELETE FROM ice_rest_add_files.${case_db}.rwm18_spark_v2_${uuid0} WHERE part = 10;
 
 -- query 5
@@ -57,17 +53,14 @@ INSERT INTO ice_rest_add_files.${case_db}.rwm18_spark_v3_${uuid0} VALUES ROW(1, 
 -- query 7
 -- @skip_result_check=true
 -- @expect_update_count=1
--- @be_log_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_contains=NOVAROCKS_TASK_CREATE_APPLIED
--- @be_log_contains=NOVAROCKS_CONNECTOR_WRITER_OPENED
+-- @statement_stats=nodes>=1
+-- @statement_stats=physicalWrittenBytes>0
 DELETE FROM ice_rest_add_files.${case_db}.rwm18_spark_v3_${uuid0} WHERE id = 1;
 
 -- query 8
 -- @skip_result_check=true
 -- @expect_update_count=1
--- @be_log_not_contains=NOVAROCKS_PARTICIPATION_ESTABLISH_APPLIED
--- @be_log_not_contains=NOVAROCKS_TASK_CREATE_APPLIED
--- @be_log_not_contains=NOVAROCKS_CONNECTOR_WRITER_OPENED
+-- @statement_stats=nodes=0
 DELETE FROM ice_rest_add_files.${case_db}.rwm18_spark_v3_${uuid0} WHERE part = 10;
 
 -- query 9

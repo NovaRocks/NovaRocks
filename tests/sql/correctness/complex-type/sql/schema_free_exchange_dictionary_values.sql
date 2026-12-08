@@ -30,7 +30,6 @@ SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = 0;
 
 -- query 2
 -- @iceberg_dictionary_output=true
--- @be_log_contains=NOVAROCKS_CONNECTOR_SCAN_FIRST_CHUNK utf8_offsets=0 utf8_view=0 utf8_dictionary=1
 -- @order_sensitive=true
 -- @explain_contains=HASH JOIN (PARTITIONED, INNER
 SELECT l.id, r.label

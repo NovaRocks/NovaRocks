@@ -106,6 +106,7 @@ fn view_fixture_definition_preserves_placeholder_names_without_authorizing_them(
         &re,
         &[],
         MetadataNameBinding::LiteralDefinition,
+        None,
     )
     .unwrap();
     let fixture = meta.iceberg_view_fixture.unwrap();
@@ -177,6 +178,195 @@ fn update_count_expectation_parses_and_validates_one_statement() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn statement_stats_parses_scoped_fields_and_preserves_predicate_order() {
+    use crate::statement_stats_directive::{
+        StatementStatsComparison, StatementStatsExpected, StatementStatsPredicate,
+        StatementStatsScope,
+    };
+
+    let meta = parse_meta(
+        &[
+            "-- @statement_stats= nodes = 0, physicalWrittenBytes >= 2, scheduled = false ".into(),
+            "-- @statement_stage_exists=failedTasks = 0, done = true, processedRows > 1".into(),
+        ],
+        &meta_re(),
+    )
+    .unwrap();
+    let [query, stage] = meta.statement_stats.as_slice() else {
+        panic!("expected both directives")
+    };
+    assert_eq!(query.scope, StatementStatsScope::Query);
+    assert_eq!(stage.scope, StatementStatsScope::Stage);
+    assert_eq!(
+        query.predicates,
+        [
+            StatementStatsPredicate {
+                field: "nodes",
+                expected: StatementStatsExpected::Integer(StatementStatsComparison::Equal, 0),
+            },
+            StatementStatsPredicate {
+                field: "physicalWrittenBytes",
+                expected: StatementStatsExpected::Integer(StatementStatsComparison::AtLeast, 2),
+            },
+            StatementStatsPredicate {
+                field: "scheduled",
+                expected: StatementStatsExpected::Boolean(false),
+            },
+        ]
+    );
+    assert_eq!(
+        stage.predicates,
+        [
+            StatementStatsPredicate {
+                field: "failedTasks",
+                expected: StatementStatsExpected::Integer(StatementStatsComparison::Equal, 0),
+            },
+            StatementStatsPredicate {
+                field: "done",
+                expected: StatementStatsExpected::Boolean(true),
+            },
+            StatementStatsPredicate {
+                field: "processedRows",
+                expected: StatementStatsExpected::Integer(StatementStatsComparison::GreaterThan, 1),
+            },
+        ]
+    );
+    let shared_fields = "nodes>=1,totalSplits=0,queuedSplits=0,runningSplits=0,completedSplits=0,\
+                         processedRows=0,processedBytes=0,physicalInputBytes=0";
+    parse_meta(
+        &[
+            format!("-- @statement_stats={shared_fields},internalNetworkInputBytes=0"),
+            format!("-- @statement_stage_exists={shared_fields}"),
+        ],
+        &meta_re(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn statement_stats_rejects_malformed_and_cross_scope_predicates() {
+    let too_many_nodes = format!("-- @statement_stage_exists=nodes>{}", usize::MAX);
+    for line in [
+        "-- @statement_stats",
+        "-- @statement_stats nodes=1",
+        "-- @statement_stats= ",
+        "-- @statement_stage_exists=",
+        "-- @statement_stats=nodes=0,",
+        "-- @statement_stats=nodes=0,,scheduled=false",
+        "-- @statement_stats=Nodes=0",
+        "-- @statement_stats=state=0",
+        "-- @statement_stats=failedTasks=0",
+        "-- @statement_stage_exists=physicalWrittenBytes=0",
+        "-- @statement_stage_exists=internalNetworkInputBytes=0",
+        "-- @statement_stage_exists=scheduled=true",
+        "-- @statement_stats=done=true",
+        "-- @statement_stats=nodes<=2",
+        "-- @statement_stats=nodes<2",
+        "-- @statement_stats=nodes==2",
+        "-- @statement_stats=nodes=-1",
+        "-- @statement_stats=nodes=+1",
+        "-- @statement_stats=nodes=1.0",
+        "-- @statement_stats=nodes=1e1",
+        "-- @statement_stats=nodes=true",
+        "-- @statement_stats=processedBytes=18446744073709551616",
+        "-- @statement_stats=scheduled>=true",
+        "-- @statement_stats=scheduled=False",
+        "-- @statement_stage_exists=done=1",
+        &too_many_nodes,
+    ] {
+        assert!(parse_meta(&[line.into()], &meta_re()).is_err(), "{line}");
+    }
+}
+
+#[test]
+fn statement_stats_definition_and_bound_loader_validate_the_same_single_step() {
+    use super::{extract_case_source_definition, load_sql_case_from_source};
+    use std::path::Path;
+
+    let re = meta_re();
+    let marker = regex::Regex::new(r"(?i)^--\s*query\s+(\d+)(?:\s+.*)?$").unwrap();
+    let variables = crate::fixture_context::test_variables(&["stats_case"]);
+    let path = Path::new("stats_case.sql");
+    let load = |source: &str| load_sql_case_from_source(path, source, &re, &marker, &variables);
+    let definition = |source: &str| extract_case_source_definition(source, &re, &marker);
+
+    let raw = "-- @statement_stats=nodes>=1\n\
+               -- query 1\n\
+               -- @statement_stage_exists=processedRows>0\n\
+               -- @statement_stats=nodes>=1\n\
+               SELECT ';' FROM ${case_db}.test; -- comment ;\n\
+               -- query 2\n\
+               -- @expect_trino_error=SYNTAX_ERROR,USER_ERROR,1\n\
+               SELECT #;\n";
+    let listed = definition(raw).unwrap();
+    let bound = load(raw).unwrap().unwrap();
+    assert_eq!(listed.steps.len(), 2);
+    for (listed, loaded) in listed.steps.iter().zip(bound.steps.iter()) {
+        assert_eq!(listed.meta.statement_stats, loaded.meta.statement_stats);
+    }
+    let directives = &listed.steps[0].meta.statement_stats;
+    assert_eq!(
+        directives
+            .iter()
+            .map(|directive| (directive.scope.directive_name(), directive.source_line))
+            .collect::<Vec<_>>(),
+        [
+            ("statement_stats", Some(1)),
+            ("statement_stage_exists", Some(3)),
+            ("statement_stats", Some(4)),
+        ]
+    );
+    assert_eq!(listed.steps[1].meta.statement_stats.len(), 1);
+    let unmarked = "-- @statement_stats=nodes=0\n\n-- @statement_stats=nodes=0\nSELECT 1;";
+    assert_eq!(
+        definition(unmarked).unwrap().steps[0]
+            .meta
+            .statement_stats
+            .len(),
+        2
+    );
+    assert_eq!(
+        load(unmarked).unwrap().unwrap().steps[0]
+            .meta
+            .statement_stats
+            .len(),
+        2
+    );
+
+    for (source, reason) in [
+        (
+            "-- @statement_stats=nodes=0\nSELECT 1; SELECT 2;",
+            "exactly one executable SQL statement",
+        ),
+        (
+            "-- @statement_stage_exists=nodes=1\nshell: exit 0",
+            "requires a SQL statement",
+        ),
+        (
+            "-- @statement_stats=nodes=0\n-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR,2\nSELECT 1;",
+            "select exactly one statement",
+        ),
+        (
+            "-- @statement_stats=\nSELECT 1;",
+            "empty statement statistics predicate",
+        ),
+        (
+            "-- @statement_stats=nodes=0",
+            "exactly one executable SQL statement",
+        ),
+    ] {
+        let source = format!("-- query 1\nSELECT 1;\n-- query 2\n{source}");
+        let listed = format!("{:#}", definition(&source).unwrap_err());
+        let prepared = format!("{:#}", load(&source).unwrap_err());
+        for message in [&listed, &prepared] {
+            assert!(message.contains("query 2"), "{message}");
+            assert!(message.contains(reason), "{message}");
+        }
+        assert!(prepared.contains("stats_case.sql"), "{prepared}");
+    }
 }
 
 /// Observes the private merge and validation of Trino error metadata and statement counts.

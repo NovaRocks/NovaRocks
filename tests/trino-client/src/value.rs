@@ -212,6 +212,23 @@ pub struct StatementResult {
     pub pages: usize,
     pub update_type: Option<String>,
     pub update_count: Option<u64>,
+    pub terminal_stats: Option<TerminalStatementStats>,
+}
+
+/// An observation from the page that ended the statement's continuation chain.
+#[derive(Clone, Debug)]
+pub struct TerminalStatementStats {
+    pub query_id: String,
+    /// `None` means the page omitted `stats`. An explicit JSON null is retained.
+    pub raw_stats: Option<Box<RawValue>>,
+}
+
+impl PartialEq for TerminalStatementStats {
+    fn eq(&self, other: &Self) -> bool {
+        self.query_id == other.query_id
+            && self.raw_stats.as_deref().map(RawValue::get)
+                == other.raw_stats.as_deref().map(RawValue::get)
+    }
 }
 impl StatementResult {
     /// Ordinary command count rows remain completions. Trino table execution

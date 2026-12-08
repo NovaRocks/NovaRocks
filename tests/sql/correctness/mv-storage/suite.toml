@@ -58,7 +58,7 @@ catalogs = ["ice_rest"]
 rest_isolation = "mv"
 heavy = { reason = "fixture", detail = "Private REST Catalog and MinIO cover MV document and storage recovery and operator continuation." }
 default_catalog = "default_catalog"
-sequential_reason = { kind = "derived" }
+sequential_reason = { kind = "cluster", detail = "The MV graph checks the warehouse-wide document-staging prefix and, after CREATE, the CTAS-staging prefix for absence of files." }
 
 [case_conditions.mv_atomic_repartition]
 explicit_only = true

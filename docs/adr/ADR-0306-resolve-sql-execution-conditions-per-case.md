@@ -12,6 +12,10 @@ partially-supersedes:
   - id: ADR-0304
     scope: "Suite-level SQL fixture preparation and the granularity of batch confirmation."
     link: "ADR-0304-verify-declared-features-in-development.md"
+partially-superseded-by:
+  - id: ADR-0311
+    scope: "Evidence source for execution facts proved by the statement terminal page."
+    link: "ADR-0311-assert-sql-stats-on-the-original-statement.md"
 date: 2026-12-06
 provenance:
   - "Discussion: 2026-12-06, per-case SQL conditions and batch scheduling"

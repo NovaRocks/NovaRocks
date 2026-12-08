@@ -229,8 +229,6 @@ struct OpenSplit {
     #[cfg(novarocks_dev_controls)]
     reader_marker: Option<TypedConnectorReaderMarker>,
     #[cfg(novarocks_dev_controls)]
-    first_file_batch_observed: bool,
-    #[cfg(novarocks_dev_controls)]
     first_chunk_observed: bool,
     successor_control_id: Option<u64>,
     file_metrics: PageSourceFileMetrics,
@@ -389,8 +387,6 @@ impl TypedConnectorScanStream {
             stream,
             #[cfg(novarocks_dev_controls)]
             reader_marker,
-            #[cfg(novarocks_dev_controls)]
-            first_file_batch_observed: false,
             #[cfg(novarocks_dev_controls)]
             first_chunk_observed: false,
             successor_control_id: None,
@@ -569,14 +565,6 @@ impl Stream for TypedConnectorScanStream {
                         read_bytes,
                         &mut this.profiled_read_bytes,
                     );
-                    #[cfg(novarocks_dev_controls)]
-                    if !split.first_file_batch_observed
-                        && let Some(marker) = &split.reader_marker
-                        && let Some(batch) = split.stream.first_file_batch()
-                    {
-                        marker.emit_first_file_batch(this.shared.plan_node_id, batch);
-                        split.first_file_batch_observed = true;
-                    }
                     match next {
                         Poll::Pending => {
                             this.step = SplitStep::Reading(split);

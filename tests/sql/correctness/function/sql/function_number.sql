@@ -76,7 +76,7 @@ SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = 0;
 -- query 12
 -- @explain_contains=HASH JOIN (PARTITIONED, INNER
 -- @explain_contains=PARTITION: HASH_PARTITIONED
--- @be_log_be_count_at_least=NOVAROCKS_EXCHANGE_GRANT_ONLY_PROBE event=deliver_started,2
+-- @statement_stage_exists=nodes>=2,processedRows>0
 -- @order_sensitive=true
 WITH p AS (
     SELECT id, CAST(input AS NUMBER) AS n FROM ${case_db}.number_inputs

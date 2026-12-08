@@ -56,7 +56,6 @@ catalogs = ["ice_rest"]
 
 [case_conditions.iceberg_read_block_output_policy]
 catalogs = ["ice_rest_add_files", "ice_rest_parquet_session", "ice_rest_parquet_output"]
-sequential_reason = { kind = "derived" }
 
 [case_conditions.iceberg_read_semantics_equality_partition]
 catalogs = ["ice_rest"]
@@ -81,11 +80,11 @@ catalogs = ["ice_rest"]
 
 [case_conditions.iceberg_spark_procedures_basic]
 catalogs = ["ice_rest"]
-sequential_reason = { kind = "derived" }
+sequential_reason = { kind = "cluster", detail = "Historical procedure-routing isolation predates BE logging. Its original catalog DDL was retired. Concurrent execution of this replacement fixture has not been established." }
 
 [case_conditions.iceberg_spark_procedures_errors]
 catalogs = ["ice_rest"]
-sequential_reason = { kind = "derived" }
+sequential_reason = { kind = "cluster", detail = "Historical procedure-error isolation predates BE logging. Its original catalog DDL was retired. Concurrent v2 DML and procedure-rejection coverage remains unverified." }
 
 [case_conditions.iceberg_time_travel_select]
 catalogs = ["ice_rest"]
